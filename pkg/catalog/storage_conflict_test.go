@@ -1,0 +1,352 @@
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package catalog
+
+import (
+	"context"
+	"strconv"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	sdknode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/qrdbnode"
+)
+
+// The qrdb backends below run a real go-qrdb node under the same
+// consensus-arbitration carve-out as storage_contract_test.go: what is under
+// test is that the store evaluates a batch's conditions and its operations
+// as one transaction, which a double would not prove.
+
+// kvBackend names a KV the catalog runs on in production or in tests.
+type kvBackend struct {
+	name  string
+	newKV func(t *testing.T) KV
+}
+
+// updateIndexBackends returns the in-memory KV and the go-qrdb adapter over
+// both of go-qrdb's write paths: the Raft transaction path of a clustered
+// node and the engine-direct batch path of a standalone node.
+func updateIndexBackends() []kvBackend {
+	return []kvBackend{
+		{name: "memory", newKV: func(*testing.T) KV { return NewMemoryKV() }},
+		{name: "qrdb-raft", newKV: func(t *testing.T) KV {
+			t.Helper()
+			n := qrdbnode.Shared(t)
+			return newNamespacedQRDBKV(t, n.KV, n.Transaction)
+		}},
+		{name: "qrdb-standalone", newKV: func(t *testing.T) KV {
+			t.Helper()
+			c := standaloneQRDBClient(t)
+			return newNamespacedQRDBKV(t, c.KV(), c.Transaction())
+		}},
+	}
+}
+
+func newNamespacedQRDBKV(t *testing.T, kv transport.KVClient, txn transport.TransactionClient) KV {
+	t.Helper()
+	ns := "__sys:catalog-test/" + strconv.FormatUint(contractNamespaces.Add(1), 10) + "/"
+	q, err := NewQRDBKV(kv, txn, ns)
+	if err != nil {
+		t.Fatalf("NewQRDBKV() error = %v", err)
+	}
+	return q
+}
+
+// standaloneQRDBClient starts a standalone go-qrdb node (memory backend) for
+// the test and returns its in-process client.
+func standaloneQRDBClient(t *testing.T) *qrdbsdk.Client {
+	t.Helper()
+	cfg := &qrdbsdk.DaemonConfig{}
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
+		{Name: "default", Engine: "mvcc", Backend: "memory"},
+	}
+	cfg.Protocols.REST = false
+	cfg.Protocols.GRPC = false
+	cfg.Protocols.QUIC = false
+	cfg.Protocols.Unix = false
+	cfg.Protocols.MCP = false
+	node, err := sdknode.NewStandaloneNode(context.Background(), cfg, nil)
+	if err != nil {
+		t.Fatalf("NewStandaloneNode() error = %v", err)
+	}
+	t.Cleanup(func() { _ = node.Close() })
+	return node.Client()
+}
+
+func newStorageOver(t *testing.T, kv KV) Storage {
+	t.Helper()
+	st, err := NewKVStorage(kv)
+	if err != nil {
+		t.Fatalf("NewKVStorage() error = %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+// racingKV runs before, once, ahead of the next Apply, so a second writer
+// can commit between a storage write's read and its commit. It counts the
+// applies the store refused on a failed condition.
+type racingKV struct {
+	KV
+	before    func()
+	conflicts int
+}
+
+func (r *racingKV) Apply(ctx context.Context, batch *KVBatch) error {
+	if f := r.before; f != nil {
+		r.before = nil
+		f()
+	}
+	err := r.KV.Apply(ctx, batch)
+	if isKVConflict(err) {
+		r.conflicts++
+	}
+	return err
+}
+
+// midUpdateIndexEntry is the concurrent writer's entry: every indexed field
+// differs from both oldUpdateIndexEntry and newUpdateIndexEntry.
+func midUpdateIndexEntry() *CatalogEntry {
+	return updateIndexEntry(updateIndexKey, "tenant-c", StatusPending, "v3", "mid", "store-c", "key-c")
+}
+
+// assertNoMidIndexes checks that no index row of midUpdateIndexEntry is left.
+func assertNoMidIndexes(t *testing.T, idx IndexManager) {
+	t.Helper()
+	ctx := context.Background()
+	res, err := idx.ListByTenant(ctx, "tenant-c", nil)
+	assertIndexKeys(t, "ListByTenant(mid)", res, err)
+	res, err = idx.ListByStatus(ctx, StatusPending, nil)
+	assertIndexKeys(t, "ListByStatus(mid)", res, err)
+	res, err = idx.ListByTag(ctx, "k", "v3", nil)
+	assertIndexKeys(t, "ListByTag(mid)", res, err)
+	res, err = idx.ListByChecksum(ctx, checksumOf("mid"), nil)
+	assertIndexKeys(t, "ListByChecksum(mid)", res, err)
+	res, err = idx.ListByStore(ctx, "store-c", nil)
+	assertIndexKeys(t, "ListByStore(mid)", res, err)
+	res, err = idx.ListByEncryptionKey(ctx, "key-c", nil)
+	assertIndexKeys(t, "ListByEncryptionKey(mid)", res, err)
+	n, err := idx.CountByTenant(ctx, "tenant-c")
+	assertIndexCount(t, "CountByTenant(mid)", n, err, 0)
+}
+
+// raceSetup returns a storage whose next Apply is preceded by the other
+// writer's PutEntry of midUpdateIndexEntry, committed straight to the
+// shared KV, and the racing KV under it.
+func raceSetup(t *testing.T, b kvBackend, stored *CatalogEntry) (Storage, *racingKV) {
+	t.Helper()
+	ctx := context.Background()
+	inner := b.newKV(t)
+	rk := &racingKV{KV: inner}
+	st := newStorageOver(t, rk)
+	if stored != nil {
+		if err := st.PutEntry(ctx, stored); err != nil {
+			t.Fatalf("PutEntry(stored) error = %v", err)
+		}
+	}
+	// The other writer is a second storage over the same KV, as a second
+	// manager or node would be. It is not closed: st owns the KV.
+	other := &kvStorage{kv: inner, indexManager: &indexManager{kv: inner, gate: newStoreGate()}, gate: newStoreGate()}
+	rk.before = func() {
+		if err := other.PutEntry(ctx, midUpdateIndexEntry()); err != nil {
+			t.Errorf("other writer PutEntry() error = %v", err)
+		}
+	}
+	return st, rk
+}
+
+func TestCatalogConcurrentReplace_PutEntryRebuildsOnConflict(t *testing.T) {
+	ctx := context.Background()
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			st, rk := raceSetup(t, b, oldUpdateIndexEntry())
+			if err := st.PutEntry(ctx, newUpdateIndexEntry()); err != nil {
+				t.Fatalf("PutEntry(new) error = %v", err)
+			}
+			if rk.conflicts != 1 {
+				t.Fatalf("conflicts = %d, want 1: the first commit must be refused", rk.conflicts)
+			}
+			assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+			assertNoMidIndexes(t, st.Indexes())
+		})
+	}
+}
+
+func TestCatalogConcurrentReplace_PutEntryCreateRebuildsOnConflict(t *testing.T) {
+	ctx := context.Background()
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			// The writer reads absence; the other writer then creates the key.
+			st, rk := raceSetup(t, b, nil)
+			if err := st.PutEntry(ctx, newUpdateIndexEntry()); err != nil {
+				t.Fatalf("PutEntry(new) error = %v", err)
+			}
+			if rk.conflicts != 1 {
+				t.Fatalf("conflicts = %d, want 1", rk.conflicts)
+			}
+			assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+			assertNoMidIndexes(t, st.Indexes())
+		})
+	}
+}
+
+func TestCatalogConcurrentReplace_PutEntriesRebuildsOnConflict(t *testing.T) {
+	ctx := context.Background()
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			st, rk := raceSetup(t, b, oldUpdateIndexEntry())
+			other := updateIndexEntry("ns:docs/other.txt", "tenant-b", StatusArchived, "v2", "other", "store-b", "key-b")
+			if err := st.PutEntries(ctx, []*CatalogEntry{other, newUpdateIndexEntry()}); err != nil {
+				t.Fatalf("PutEntries() error = %v", err)
+			}
+			if rk.conflicts != 1 {
+				t.Fatalf("conflicts = %d, want 1", rk.conflicts)
+			}
+			assertNoMidIndexes(t, st.Indexes())
+			res, err := st.Indexes().ListByTenant(ctx, "tenant-a", nil)
+			assertIndexKeys(t, "ListByTenant(old)", res, err)
+			res, err = st.Indexes().ListByTenant(ctx, "tenant-b", nil)
+			assertIndexKeys(t, "ListByTenant(new)", res, err, "ns:docs/other.txt", updateIndexKey)
+			res, err = st.Indexes().ListByChecksum(ctx, checksumOf("new"), nil)
+			assertIndexKeys(t, "ListByChecksum(new)", res, err, updateIndexKey)
+		})
+	}
+}
+
+func TestCatalogConcurrentReplace_DeleteEntryRebuildsOnConflict(t *testing.T) {
+	ctx := context.Background()
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			st, rk := raceSetup(t, b, oldUpdateIndexEntry())
+			if err := st.DeleteEntry(ctx, updateIndexKey); err != nil {
+				t.Fatalf("DeleteEntry() error = %v", err)
+			}
+			if rk.conflicts != 1 {
+				t.Fatalf("conflicts = %d, want 1", rk.conflicts)
+			}
+			if _, err := st.GetEntry(ctx, updateIndexKey); !IsNotFound(err) {
+				t.Fatalf("GetEntry() after delete error = %v, want not found", err)
+			}
+			assertNoMidIndexes(t, st.Indexes())
+			res, err := st.Indexes().ListByTenant(ctx, "tenant-a", nil)
+			assertIndexKeys(t, "ListByTenant(old)", res, err)
+		})
+	}
+}
+
+func TestCatalogConcurrentReplace_DeleteEntriesRebuildsOnConflict(t *testing.T) {
+	ctx := context.Background()
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			st, rk := raceSetup(t, b, oldUpdateIndexEntry())
+			if err := st.DeleteEntries(ctx, []string{updateIndexKey, updateIndexKey}); err != nil {
+				t.Fatalf("DeleteEntries() error = %v", err)
+			}
+			if rk.conflicts != 1 {
+				t.Fatalf("conflicts = %d, want 1", rk.conflicts)
+			}
+			assertNoMidIndexes(t, st.Indexes())
+			res, err := st.Indexes().ListByTenant(ctx, "tenant-a", nil)
+			assertIndexKeys(t, "ListByTenant(old)", res, err)
+		})
+	}
+}
+
+// TestCatalogKV_ConditionsGuardApply holds every KV to the conditions
+// contract: a failed condition commits nothing and is a *KVConflictError.
+func TestCatalogKV_ConditionsGuardApply(t *testing.T) {
+	ctx := context.Background()
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			kv := b.newKV(t)
+			seed := &KVBatch{}
+			seed.Set([]byte("x"), []byte("v1"))
+			if err := kv.Apply(ctx, seed); err != nil {
+				t.Fatalf("Apply(seed) error = %v", err)
+			}
+
+			refused := []struct {
+				name   string
+				expect func(*KVBatch)
+			}{
+				{"value differs", func(b *KVBatch) { b.ExpectValue([]byte("x"), []byte("v0")) }},
+				{"present, absence expected", func(b *KVBatch) { b.ExpectAbsent([]byte("x")) }},
+				{"absent, value expected", func(b *KVBatch) { b.ExpectValue([]byte("missing"), []byte("v1")) }},
+			}
+			for _, tc := range refused {
+				batch := &KVBatch{}
+				tc.expect(batch)
+				batch.Set([]byte("y"), []byte("w"))
+				batch.Delete([]byte("x"))
+				err := kv.Apply(ctx, batch)
+				if !isKVConflict(err) {
+					t.Fatalf("%s: Apply() error = %v, want *KVConflictError", tc.name, err)
+				}
+				if _, err := kv.Get(ctx, []byte("y")); !isKVKeyNotFound(err) {
+					t.Fatalf("%s: y after refused Apply: error = %v, want not found", tc.name, err)
+				}
+				if got, err := kv.Get(ctx, []byte("x")); err != nil || string(got) != "v1" {
+					t.Fatalf("%s: x after refused Apply = %q, %v, want v1", tc.name, got, err)
+				}
+			}
+
+			ok := &KVBatch{}
+			ok.ExpectValue([]byte("x"), []byte("v1"))
+			ok.ExpectAbsent([]byte("z"))
+			ok.Set([]byte("x"), []byte("v2"))
+			ok.Set([]byte("z"), []byte("z1"))
+			if err := kv.Apply(ctx, ok); err != nil {
+				t.Fatalf("Apply(conditions hold) error = %v", err)
+			}
+			if got, err := kv.Get(ctx, []byte("x")); err != nil || string(got) != "v2" {
+				t.Fatalf("x = %q, %v, want v2", got, err)
+			}
+		})
+	}
+}
+
+// TestQRDBKV_ApplySendsConditionsAsCompares checks the request shape: an
+// expected value is a value compare, an expected absence a version-0
+// compare, and a transaction that fails its compares is a conflict.
+func TestQRDBKV_ApplySendsConditionsAsCompares(t *testing.T) {
+	d := newQRDBDouble(t)
+	d.succeeded = false
+	kv := newTestQRDBKV(t, d)
+
+	batch := &KVBatch{}
+	batch.ExpectValue([]byte("cat:ns:a"), []byte("old"))
+	batch.ExpectAbsent([]byte("cat:ns:b"))
+	batch.Set([]byte("cat:ns:a"), []byte("new"))
+	err := kv.Apply(context.Background(), batch)
+	if !isKVConflict(err) {
+		t.Fatalf("Apply() with failed compares error = %v, want *KVConflictError", err)
+	}
+	if len(d.txns) != 1 {
+		t.Fatalf("transactions = %d, want 1", len(d.txns))
+	}
+	cmps := d.txns[0].Compares
+	if len(cmps) != 2 {
+		t.Fatalf("compares = %d, want 2", len(cmps))
+	}
+	if string(cmps[0].Key) != "__sys:catalog-unit/cat:ns:a" || cmps[0].Target != transport.CompareValue ||
+		cmps[0].Result != transport.CompareEqual || string(cmps[0].Value) != "old" {
+		t.Fatalf("compare[0] = %+v, want value of cat:ns:a equal old", cmps[0])
+	}
+	if string(cmps[1].Key) != "__sys:catalog-unit/cat:ns:b" || cmps[1].Target != transport.CompareVersion ||
+		cmps[1].Result != transport.CompareEqual || cmps[1].Version != 0 {
+		t.Fatalf("compare[1] = %+v, want version of cat:ns:b equal 0", cmps[1])
+	}
+}

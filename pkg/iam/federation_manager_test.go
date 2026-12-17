@@ -1250,6 +1250,46 @@ func TestHandleCallback(t *testing.T) {
 	}
 }
 
+// TestHandleCallback_ExpiredStateIsRefusedAndConsumed pins the expiry guard
+// HandleCallback owns now that TakeState returns expired records: the first
+// callback is refused as expired before any provider lookup, and the state is
+// consumed, so a second callback with it finds nothing. Both state stores.
+func TestHandleCallback_ExpiredStateIsRefusedAndConsumed(t *testing.T) {
+	stores := map[string]func() StateStorage{
+		"memory":  func() StateStorage { return NewMemoryStateStorage() },
+		"backend": func() StateStorage { return NewBackendStateStorage(newRoutingTestKV(), nil) },
+	}
+	for name, newStore := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			states := newStore()
+			manager, providers := newOneTimeUseFederationManager(t, states)
+			state := &LoginState{
+				Nonce:      "expired-state",
+				TenantID:   "acme",
+				ProviderID: "provider-1",
+				ExpiresAt:  time.Now().Add(-time.Hour),
+			}
+			if err := states.SaveState(ctx, state); err != nil {
+				t.Fatalf("SaveState: %v", err)
+			}
+
+			if _, err := manager.HandleCallback(ctx, state.Nonce, "auth-code"); !errors.Is(err, ErrFederationStateExpired) {
+				t.Fatalf("first callback with an expired state: got %v, want ErrFederationStateExpired", err)
+			}
+			if n := providers.lookups.Load(); n != 0 {
+				t.Fatalf("an expired state reached the provider lookup %d times, want 0", n)
+			}
+			if _, err := manager.HandleCallback(ctx, state.Nonce, "auth-code"); !errors.Is(err, ErrFederationStateNotFound) {
+				t.Fatalf("second callback with the same expired state: got %v, want ErrFederationStateNotFound", err)
+			}
+			if n := providers.lookups.Load(); n != 0 {
+				t.Fatalf("a consumed state reached the provider lookup %d times, want 0", n)
+			}
+		})
+	}
+}
+
 // TestLinkAccount tests the LinkAccount method.
 func TestLinkAccount(t *testing.T) {
 	testCases := []struct {
