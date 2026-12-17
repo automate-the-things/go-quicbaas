@@ -284,8 +284,19 @@ func (s *Server) resolveCAStoreType() (xkmssdk.StoreType, error) {
 }
 
 func (s *Server) initializeCA() error {
-	// Release the go-xkms module's resolver on every return (xkmsServiceForModule).
-	defer s.caSettled.Store(true)
+	// Release the go-xkms module's resolver on every return
+	// (xkmsServiceForModule), except while the cluster CA is deferred to the
+	// unseal: initializeDeferredClusterCA settles it once it binds the CA.
+	defer func() {
+		if !s.clusterCADeferred {
+			s.caSettled.Store(true)
+		}
+	}()
+	// A sealed node has no client to reach the replicated cluster CA shard,
+	// nor the node-backed credentials a root key password may name: its
+	// unseal listeners serve without the CA, and the cluster CA, the secret
+	// registry and the stores open once the node is unsealed.
+	sealedCluster := s.sealedClusterCANode()
 	// Build the unified secret resolver registry FIRST, before any of the
 	// CA-specific early returns below. The secrets manager is a core,
 	// always-on service: kms:// / credential:// URIs must resolve in EVERY
@@ -297,7 +308,7 @@ func (s *Server) initializeCA() error {
 	//
 	// Built lazily: a registry already injected by a caller (or test) is left
 	// intact. In production this is always a first build.
-	if s.secretRegistry == nil {
+	if s.secretRegistry == nil && !sealedCluster {
 		s.secretRegistry = s.buildSecretRegistry()
 	}
 
@@ -328,6 +339,10 @@ func (s *Server) initializeCA() error {
 	// supplied — there is nothing to issue a serving certificate for.
 	if !s.config.Security.TLSEnabled {
 		return nil
+	}
+
+	if sealedCluster {
+		return s.deferClusterCAUntilUnseal()
 	}
 
 	// Apply CA config defaults
@@ -593,12 +608,6 @@ func (s *Server) initializeCA() error {
 		// resolves this node's runtime keystore — for the barrier strategy the
 		// first node's bootstrap key is promoted into the replicated
 		// barrier-encrypted store and every node loads it, so any node can issue.
-		// A sealed node has no client to reach the replicated CA shard: its
-		// unseal listeners serve the enrollment credentials, and the cluster
-		// CA opens once the node is unsealed.
-		if node := s.getQRDBNode(); node != nil && node.IsSealed() {
-			return s.deferClusterCAUntilUnseal()
-		}
 		// Adopt the pre-staged certificate set first so Load finds the whole
 		// hierarchy without re-running Init (which would fork a second root).
 		if adoptErr := s.adoptStagedClusterCACerts(cs); adoptErr != nil {

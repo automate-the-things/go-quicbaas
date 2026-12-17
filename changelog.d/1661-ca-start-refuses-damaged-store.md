@@ -22,3 +22,21 @@
   key is created and exported in the node-local keystore; and a sealed
   cluster node serves its unseal listeners with its enrollment credentials,
   opening the cluster CA once it is unsealed (#1661).
+- The unseal listeners of a sealed cluster node apply the configured client
+  authentication, so mutual TLS made mandatory by `security.require_mtls` or
+  `security.tls_client_auth` is mandatory before the unseal too. They serve
+  the configured API certificate and trust the configured client CA when
+  `security.tls_cert_file`, `security.tls_key_file` or
+  `security.tls_ca_file` is set, refusing to start when that material cannot
+  be loaded; otherwise they serve the enrollment certificate and log when it
+  does not cover the unseal address (#1661).
+- A sealed cluster node defers its CA before opening the CA stores or
+  resolving the root key password, so a credential-backed password no longer
+  stops the unseal listeners from starting; the password is resolved through
+  the node once it is unsealed. The CA stays unavailable to modules until the
+  deferred cluster CA is bound (#1661).
+- A published cluster CA hierarchy that differs from the certificates a node
+  holds is refused when the node publishes or imports it, before anything
+  missing is published (#1661).
+- A cluster enrollment that fails after provisioning stops the enrollment
+  advertiser it started (#1661).

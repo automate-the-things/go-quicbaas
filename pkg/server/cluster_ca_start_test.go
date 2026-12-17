@@ -23,6 +23,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,6 +31,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -266,4 +269,353 @@ func TestNewClusterEnrollmentMaterial_NoAnchorRefused(t *testing.T) {
 	_, pair := newTestSelfSigned(t, "No Anchor")
 	_, err := newClusterEnrollmentMaterial(nil, nil, nil, &pair)
 	assert.ErrorIs(t, err, errClusterEnrollmentNoAnchor)
+}
+
+// certPEM encodes a certificate as PEM.
+func certPEM(cert *x509.Certificate) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+}
+
+// writeTestPair writes a certificate and its key as PEM files under dir and
+// returns their paths.
+func writeTestPair(t *testing.T, dir, name string, cert *x509.Certificate, pair tls.Certificate) (string, string) {
+	t.Helper()
+	keyDER, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	require.NoError(t, err)
+	certPath := filepath.Join(dir, name+".crt")
+	keyPath := filepath.Join(dir, name+".key")
+	require.NoError(t, os.WriteFile(certPath, certPEM(cert), 0o600))
+	require.NoError(t, os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600))
+	return certPath, keyPath
+}
+
+// newSealedListenerTestServer returns a server with cluster enrollment
+// credentials and no operator TLS files, as a sealed cluster node has them
+// before deferClusterCAUntilUnseal.
+func newSealedListenerTestServer(t *testing.T) (*Server, tls.Certificate) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Storage.DataDir = t.TempDir()
+	cfg.Logging.Level = "error"
+	cfg.Security.TLSCertFile = ""
+	cfg.Security.TLSKeyFile = ""
+	cfg.Security.TLSCAFile = ""
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	anchor, pair := newTestSelfSigned(t, "Cluster Enrollment Anchor")
+	srv.clusterEnrollment, err = newClusterEnrollmentMaterial(certPEM(anchor), nil, nil, &pair)
+	require.NoError(t, err)
+	return srv, pair
+}
+
+// sealedHandshake runs a TLS handshake against a listener serving serverCfg,
+// with the given client certificate (none when nil), and returns the
+// server's handshake error.
+func sealedHandshake(t *testing.T, serverCfg *tls.Config, client *tls.Certificate) error {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			serverErr <- acceptErr
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		serverErr <- tls.Server(conn, serverCfg).Handshake()
+	}()
+	// The test checks the server's client-certificate policy, not the
+	// server's identity, so the client does not verify the server.
+	clientCfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13} //nolint:gosec // see above
+	if client != nil {
+		clientCfg.Certificates = []tls.Certificate{*client}
+	}
+	conn, dialErr := tls.Dial("tcp", ln.Addr().String(), clientCfg)
+	if dialErr == nil {
+		defer func() { _ = conn.Close() }()
+	}
+	select {
+	case err := <-serverErr:
+		return err
+	case <-time.After(30 * time.Second):
+		t.Fatal("the TLS handshake did not finish")
+		return nil
+	}
+}
+
+// TestSealedListener_MandatoryMTLSRefusesCertlessClient: with mutual TLS
+// made mandatory by security.require_mtls or security.tls_client_auth, the
+// sealed-window listeners refuse a client without a certificate. The sealed
+// REST listener clones, and the sealed gRPC listener wraps, the one shared
+// server TLS configuration, so the test drives that configuration.
+func TestSealedListener_MandatoryMTLSRefusesCertlessClient(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*config.Config)
+	}{
+		{name: "require_mtls", set: func(c *config.Config) { c.Security.RequireMTLS = true }},
+		{name: "tls_client_auth", set: func(c *config.Config) { c.Security.TLSClientAuth = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, enrolled := newSealedListenerTestServer(t)
+			tc.set(srv.config)
+			require.NoError(t, srv.deferClusterCAUntilUnseal())
+			require.NotNil(t, srv.tlsConfig)
+			assert.Equal(t, tls.RequireAndVerifyClientCert, srv.tlsConfig.ClientAuth)
+			assert.Error(t, sealedHandshake(t, srv.tlsConfig, nil),
+				"a client without a certificate does not reach the sealed allowlist")
+			assert.NoError(t, sealedHandshake(t, srv.tlsConfig, &enrolled),
+				"a client with an enrolled certificate is served")
+		})
+	}
+
+	srv, _ := newSealedListenerTestServer(t)
+	require.NoError(t, srv.deferClusterCAUntilUnseal())
+	assert.NoError(t, sealedHandshake(t, srv.tlsConfig, nil),
+		"without mandatory mutual TLS a client certificate stays optional")
+}
+
+// TestSealedListener_UsesConfiguredAPICertificate: when the operator
+// configures the API certificate, key and client CA, the sealed window serves
+// that certificate and trusts that client CA instead of the enrollment
+// credentials; a configured certificate that cannot be loaded is refused.
+func TestSealedListener_UsesConfiguredAPICertificate(t *testing.T) {
+	srv, _ := newSealedListenerTestServer(t)
+	dir := t.TempDir()
+	apiCert, apiPair := newTestSelfSigned(t, "Operator API")
+	clientCA, clientPair := newTestSelfSigned(t, "Operator Client CA")
+	srv.config.Security.TLSCertFile, srv.config.Security.TLSKeyFile = writeTestPair(t, dir, "api", apiCert, apiPair)
+	srv.config.Security.TLSCAFile = filepath.Join(dir, "client-ca.crt")
+	require.NoError(t, os.WriteFile(srv.config.Security.TLSCAFile, certPEM(clientCA), 0o600))
+	srv.config.Security.RequireMTLS = true
+
+	require.NoError(t, srv.deferClusterCAUntilUnseal())
+	require.NotNil(t, srv.tlsConfig)
+	require.Len(t, srv.tlsConfig.Certificates, 1)
+	assert.Equal(t, apiCert.Raw, srv.tlsConfig.Certificates[0].Certificate[0],
+		"the sealed window serves the operator's API certificate")
+	assert.NoError(t, sealedHandshake(t, srv.tlsConfig, &clientPair),
+		"a client of the configured client CA is served")
+	assert.Error(t, sealedHandshake(t, srv.tlsConfig, nil))
+
+	missing, _ := newSealedListenerTestServer(t)
+	missing.config.Security.TLSCertFile = filepath.Join(dir, "absent.crt")
+	missing.config.Security.TLSKeyFile = filepath.Join(dir, "absent.key")
+	assert.Error(t, missing.deferClusterCAUntilUnseal(),
+		"a configured API certificate that cannot be loaded is refused")
+}
+
+// newSealedClusterTestServer returns a server over a passphrase-sealed qrdb
+// node with the barrier cluster CA, enrollment credentials, and the sealed
+// gRPC listener on a drawn port.
+func newSealedClusterTestServer(t *testing.T) *Server {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Server.Embedded = false
+	cfg.Server.Mode = config.ServerModeStandalone
+	cfg.Server.Host = "127.0.0.1"
+	cfg.Storage.Backend = config.StorageBackendPebble
+	cfg.Storage.DataDir = t.TempDir()
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = "passphrase"
+	cfg.Logging.Level = "error"
+	cfg.Security.TLSCertFile = ""
+	cfg.Security.TLSKeyFile = ""
+	cfg.Security.TLSCAFile = ""
+	ports := getFreePorts(t, 2)
+	cfg.Server.REST.Enabled = false
+	cfg.Server.REST.Port = ports[0]
+	cfg.Server.GRPC.Enabled = true
+	cfg.Server.GRPC.Port = ports[1]
+	cfg.Server.MCP.Enabled = false
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
+	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode(), "stopping the qrdb node") })
+	require.True(t, srv.qrdbNode.IsSealed(), "the node boots sealed")
+	srv.config.Security.TLSEnabled = true
+	useBarrierClusterCA(t, srv)
+	anchor, pair := newTestSelfSigned(t, "Cluster Enrollment Anchor")
+	srv.clusterEnrollment, err = newClusterEnrollmentMaterial(certPEM(anchor), nil, nil, &pair)
+	require.NoError(t, err)
+	return srv
+}
+
+// unsealTestNode initializes the sealed node's barrier, which unseals it, and
+// completes the node boot, as runSealedWindow does after an operator unseal.
+func unsealTestNode(t *testing.T, srv *Server) {
+	t.Helper()
+	ctx := context.Background()
+	node := srv.getQRDBNode()
+	require.NoError(t, node.Services().Barrier.BarrierInitialize(ctx, []byte("sealed-cluster-passphrase")))
+	require.NoError(t, node.Unseal(ctx, qrdbsdk.Credentials{}))
+	require.False(t, node.IsSealed())
+}
+
+// TestDeferredClusterCA_KeepsCAUnsettledUntilBound: a sealed cluster node's
+// deferred start does not release the XKMS module, which would cache a
+// keystore with no CA; it is released once the deferred start has bound the
+// CA after the unseal.
+func TestDeferredClusterCA_KeepsCAUnsettledUntilBound(t *testing.T) {
+	srv := newSealedClusterTestServer(t)
+	require.NoError(t, srv.initializeCA())
+	require.True(t, srv.clusterCADeferred)
+	assert.False(t, srv.caSettled.Load(), "the deferred start leaves the CA unsettled")
+	assert.Nil(t, srv.xkmsServiceForModule(), "the XKMS module stays unavailable while the CA is deferred")
+
+	unsealTestNode(t, srv)
+	orig := initializeCAFn
+	t.Cleanup(func() { initializeCAFn = orig })
+	settledInside := true
+	initializeCAFn = func(s *Server) error {
+		settledInside = s.caSettled.Load()
+		return nil
+	}
+	require.NoError(t, srv.initializeDeferredClusterCA())
+	assert.False(t, settledInside, "the CA stays unsettled while the deferred start runs")
+	assert.True(t, srv.caSettled.Load(), "the CA is settled once the deferred start has bound it")
+}
+
+// TestSealedClusterStart_CredentialBackedPasswordDefersResolution: a sealed
+// cluster node whose root key password is a credential reference reaches the
+// sealed window: the password, and the node-backed credential resolver it
+// needs, wait for the unseal.
+func TestSealedClusterStart_CredentialBackedPasswordDefersResolution(t *testing.T) {
+	srv := newSealedClusterTestServer(t)
+	srv.config.CA.RootKeyPassword = "credential://cluster-ca-root-key-password"
+	require.NoError(t, srv.initializeCA(), "the sealed node reaches the unseal listeners")
+	assert.True(t, srv.clusterCADeferred)
+	assert.Nil(t, srv.secretRegistry,
+		"the credential resolver is built after the unseal, when the node's barrier registry exists")
+}
+
+// TestClusterCAHierarchy_RefusesConflictingPublishedChain: a published
+// hierarchy whose certificates differ from the node's own is refused, both
+// when publishing (before any missing entry is written) and when importing
+// into a store that already holds the whole hierarchy.
+func TestClusterCAHierarchy_RefusesConflictingPublishedChain(t *testing.T) {
+	ours := newCAStartHierarchy(t)
+	ours.stage(t)
+	theirs := newCAStartHierarchy(t)
+	theirs.stage(t)
+	require.Equal(t, ours.rootCN, theirs.rootCN)
+	theirRoot, err := theirs.stores.certs.GetCertificate(theirs.rootCN)
+	require.NoError(t, err)
+	ourRoot, err := ours.stores.certs.GetCertificate(ours.rootCN)
+	require.NoError(t, err)
+	require.NotEqual(t, ourRoot.Raw, theirRoot.Raw)
+
+	published := newTestCertStore(t, "published")
+	require.NoError(t, published.StoreCertificate(theirRoot))
+	err = publishClusterCAHierarchy(ours.cfg.Identity, ours.stores.certs, published)
+	require.ErrorIs(t, err, errClusterCAHierarchyConflict)
+	_, err = published.GetCertificate(ours.interCN)
+	assert.True(t, isCertNotFound(err), "nothing is published past a conflict: %v", err)
+
+	whole := newTestCertStore(t, "theirs")
+	require.NoError(t, publishClusterCAHierarchy(theirs.cfg.Identity, theirs.stores.certs, whole))
+	imported, err := importClusterCAHierarchy(ours.cfg.Identity, whole, ours.stores.certs, []*x509.Certificate{ourRoot})
+	require.ErrorIs(t, err, errClusterCAHierarchyConflict,
+		"a complete local hierarchy is still compared with the published one")
+	assert.False(t, imported)
+}
+
+// dialSealedListener dials the sealed listener at addr until it serves TLS
+// and returns the certificate it serves.
+func dialSealedListener(addr string, wait time.Duration) ([]byte, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		// The test reads the served certificate; it does not verify it.
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr,
+			&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}}) //nolint:gosec // see above
+		if err == nil {
+			raw := conn.ConnectionState().PeerCertificates[0].Raw
+			_ = conn.Close()
+			return raw, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// TestSealedClusterStart_UnsealAdoptsOriginalCA drives a sealed cluster node
+// whose first boot pre-staged the cluster CA through the sealed window and
+// the unseal: the sealed window serves the configured API certificate, and
+// after the unseal the node adopts the staged root, binds the ceremony CA to
+// it, and serves the configured API certificate.
+func TestSealedClusterStart_UnsealAdoptsOriginalCA(t *testing.T) {
+	ctx := context.Background()
+	srv := newSealedClusterTestServer(t)
+	dir := t.TempDir()
+	apiCert, apiPair := newTestSelfSigned(t, "Operator API")
+	srv.config.Security.TLSCertFile, srv.config.Security.TLSKeyFile = writeTestPair(t, dir, "api", apiCert, apiPair)
+
+	// The first boot's pre-stage, before the datastore exists: the hierarchy
+	// in the strategy's node-local bootstrap keystore and its certificates in
+	// the staged certificate set.
+	deps, err := srv.clusterStrategyDeps(nil, nil)
+	require.NoError(t, err)
+	resolve, err := srv.clusterCAKeyStrategy.BootstrapBackends(ctx, deps)
+	require.NoError(t, err)
+	bootKeys, err := resolve(string(xkmssdk.StoreSoftware))
+	require.NoError(t, err)
+	staging := newTestCertStore(t, "staging")
+	stagingStorage, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "staging-state"))
+	require.NoError(t, err)
+	stager, err := xkmsca.NewHierarchicalCA(&xkmssdk.TrustedCAMultiIdentityParams{
+		Config:          srv.clusterCAConfig,
+		KeyStore:        bootKeys,
+		CertStore:       staging,
+		SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(stagingStorage)),
+		BackendForStore: func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) { return bootKeys, nil },
+		RevocationStore: stagingStorage,
+	})
+	require.NoError(t, err)
+	require.NoError(t, stager.Init(ctx))
+	var staged []byte
+	for _, id := range srv.clusterCAConfig.Identity {
+		cert, getErr := staging.GetCertificate(id.Subject.CommonName)
+		require.NoError(t, getErr)
+		staged = append(staged, certPEM(cert)...)
+	}
+	stagedPath := clustercasdk.StagedCACertsPath(srv.clusterCACacheDir())
+	require.NoError(t, os.MkdirAll(filepath.Dir(stagedPath), 0o700))
+	require.NoError(t, os.WriteFile(stagedPath, staged, 0o600))
+	stagedRoot, err := staging.GetCertificate(srv.clusterCAConfig.Identity[0].Subject.CommonName)
+	require.NoError(t, err)
+
+	// The operator: reach the sealed gRPC listener, then unseal.
+	addr := sealedListenAddress(srv.config, srv.config.Server.GRPC.Port)
+	served := make(chan []byte, 1)
+	unsealed := make(chan error, 1)
+	go func() {
+		raw, dialErr := dialSealedListener(addr, 60*time.Second)
+		served <- raw
+		if dialErr != nil {
+			srv.TriggerShutdown()
+			unsealed <- dialErr
+			return
+		}
+		unsealed <- srv.getQRDBNode().Services().Barrier.BarrierInitialize(context.Background(), []byte("sealed-cluster-passphrase"))
+	}()
+
+	require.NoError(t, srv.startCAAcrossSeal(), "the sealed cluster node completes its CA start after the unseal")
+	require.NoError(t, <-unsealed)
+	assert.Equal(t, apiCert.Raw, <-served, "the sealed window serves the configured API certificate")
+
+	assert.False(t, srv.clusterCADeferred)
+	require.NotNil(t, srv.xkmsCA, "the cluster CA opens after the unseal")
+	root, err := srv.xkmsCA.TrustedRoot()
+	require.NoError(t, err)
+	assert.Equal(t, stagedRoot.Raw, root.Raw, "the node adopts the original root")
+	assert.NotNil(t, srv.ceremonyCA.resolve(), "the ceremony CA is bound to the cluster CA")
+	assert.True(t, srv.caSettled.Load())
+	require.NotNil(t, srv.tlsConfig)
+	require.NotEmpty(t, srv.tlsConfig.Certificates)
+	assert.Equal(t, apiCert.Raw, srv.tlsConfig.Certificates[0].Certificate[0],
+		"after the unseal the node serves the configured API certificate")
 }
