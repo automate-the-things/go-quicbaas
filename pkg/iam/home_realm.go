@@ -106,6 +106,11 @@ type HomeRealmDirectory struct {
 	// shared is the control-plane/system store. It MUST be the shared store,
 	// not a tenant-barrier-routed store, so HRD reads succeed pre-unseal.
 	shared interfaces.KVStore
+
+	// creator is shared's guarded create. Registration binds a domain or host
+	// to its first tenant with one PutIfAbsent, so of two concurrent
+	// registrations of one name exactly one is stored.
+	creator tenantCreator
 }
 
 var _ HomeRealmResolver = (*HomeRealmDirectory)(nil)
@@ -115,22 +120,26 @@ func NewHomeRealmDirectory(shared interfaces.KVStore) (*HomeRealmDirectory, erro
 	if shared == nil {
 		return nil, &HRDInvalidError{Reason: "shared store must not be nil"}
 	}
-	return &HomeRealmDirectory{shared: shared}, nil
+	// The guarded create is a capability of the store, asserted once here
+	// and never emulated: a read followed by a write cannot decide a create.
+	creator, ok := shared.(tenantCreator)
+	if !ok {
+		return nil, &HRDInvalidError{Reason: "shared store must support PutIfAbsent"}
+	}
+	return &HomeRealmDirectory{shared: shared, creator: creator}, nil
 }
 
 // RegisterDomain binds an email/SNI domain to a tenant. This is the tenant
-// self-service write path; it writes ONLY to the shared store. A domain may be
-// bound to exactly one tenant: re-registering a domain already owned by a
-// different tenant is rejected to prevent tenant hijacking.
+// self-service write path; it writes ONLY to the shared store. Registration is
+// create-if-absent: a domain is bound to the first tenant that registers it,
+// re-registering by that tenant succeeds, and any other tenant gets an
+// *HRDConflictError naming the owner.
 func (d *HomeRealmDirectory) RegisterDomain(ctx context.Context, tenantID, domain string) error {
 	if tenantID == "" || strings.TrimSpace(domain) == "" {
 		return &HRDInvalidError{Reason: "tenant and domain are required"}
 	}
 	key := hrdDomainKey(domain)
-	if err := d.guardOwnership(ctx, key, tenantID); err != nil {
-		return err
-	}
-	return d.shared.Put(ctx, key, []byte(tenantID))
+	return d.registerOwner(ctx, key, tenantID)
 }
 
 // RegisterHost binds an exact SNI/Host value to a tenant (self-service).
@@ -139,10 +148,7 @@ func (d *HomeRealmDirectory) RegisterHost(ctx context.Context, tenantID, host st
 		return &HRDInvalidError{Reason: "tenant and host are required"}
 	}
 	key := hrdHostKey(host)
-	if err := d.guardOwnership(ctx, key, tenantID); err != nil {
-		return err
-	}
-	return d.shared.Put(ctx, key, []byte(tenantID))
+	return d.registerOwner(ctx, key, tenantID)
 }
 
 // UnregisterDomain removes a domain routing entry. Only the owning tenant may
@@ -392,11 +398,23 @@ func (d *HomeRealmDirectory) lookup(ctx context.Context, key string) (string, bo
 	return string(data), true
 }
 
-// guardOwnership rejects writing a routing entry already owned by a different
-// tenant.
-func (d *HomeRealmDirectory) guardOwnership(ctx context.Context, key, tenantID string) error {
-	if existing, ok := d.lookup(ctx, key); ok && existing != tenantID {
-		return &HRDConflictError{Owner: existing}
+// registerOwner binds key to tenantID with one guarded create. When the key
+// is already bound, the call succeeds only if tenantID is the owner; any other
+// tenant gets an *HRDConflictError naming the owner.
+func (d *HomeRealmDirectory) registerOwner(ctx context.Context, key, tenantID string) error {
+	stored, err := d.creator.PutIfAbsent(ctx, key, []byte(tenantID))
+	if err != nil {
+		return err
+	}
+	if stored {
+		return nil
+	}
+	existing, err := d.shared.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if string(existing) != tenantID {
+		return &HRDConflictError{Owner: string(existing)}
 	}
 	return nil
 }
