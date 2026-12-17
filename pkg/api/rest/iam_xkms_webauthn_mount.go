@@ -284,16 +284,16 @@ func warnTenantWebAuthnUnavailable(warned *atomic.Bool, reason string) {
 		"status", http.StatusServiceUnavailable)
 }
 
-// tenantPasskeyLoginFinishSuffix is the ceremony path, under
+// tenantWebAuthnLoginFinishSuffix is the ceremony path, under
 // /api/v1/iam/{tenant_id}/webauthn, whose answer the login exchange replaces.
-const tenantPasskeyLoginFinishSuffix = "/webauthn/login/finish"
+const tenantWebAuthnLoginFinishSuffix = "/webauthn/login/finish"
 
 // isTenantPasskeyLoginFinish reports whether r is the tenant-scoped passkey
 // login finish, POST /api/v1/iam/{tenant_id}/webauthn/login/finish.
 func isTenantPasskeyLoginFinish(r *http.Request) bool {
 	tenantID := chi.URLParam(r, "tenant_id")
 	return r.Method == http.MethodPost && tenantID != "" &&
-		r.URL.Path == "/api/v1/iam/"+tenantID+tenantPasskeyLoginFinishSuffix
+		r.URL.Path == "/api/v1/iam/"+tenantID+tenantWebAuthnLoginFinishSuffix
 }
 
 // tenantPasskeyLoginExchange answers a successful tenant-scoped passkey login
