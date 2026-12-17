@@ -550,7 +550,6 @@ func (s *fleetDeployService) issueNodeCert(ctx context.Context, spec *deploy.Spe
 	return s.certIssuer.IssueFleetNodeCertificate(ctx, req)
 }
 
-
 // nodeCertIdentity returns the identity the certificate of the node spec
 // deploys must carry as its common name: "agent-" and the spec's hostname,
 // the name the issuer gives a request without a subject.
