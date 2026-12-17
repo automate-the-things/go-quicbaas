@@ -103,7 +103,6 @@ func TestServiceRoleClient_PrincipalKeepsItsCheck(t *testing.T) {
 	assert.Equal(t, 1, inner.creates)
 }
 
-
 // TestServiceRoleClient_SystemRoleWorkDropsTheCallerPrincipal proves that
 // system role work started under a caller's principal (a tenant provisioned
 // through the API by its administrator) runs on the in-process role service
