@@ -9,6 +9,7 @@ import (
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // oneTimeUseCallers is how many goroutines race for one record.
@@ -31,6 +32,115 @@ func raceTogether(n int, fn func() error) []error {
 	close(start)
 	wg.Wait()
 	return errs
+}
+
+// guardedDeleteKV is a KV store with the guarded delete the server's stores have.
+type guardedDeleteKV interface {
+	interfaces.KVStore
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// contestedKV holds every successful Get, once armed, until two callers have
+// read: both then hold the same bytes and contest one guarded delete. A take
+// that ignored a lost CompareAndDelete would hand the record to both.
+type contestedKV struct {
+	guardedDeleteKV
+	mu       sync.Mutex
+	armed    bool
+	readers  int
+	release  chan struct{}
+	timedOut atomic.Bool
+}
+
+func newContestedKV(kv guardedDeleteKV) *contestedKV {
+	return &contestedKV{guardedDeleteKV: kv, release: make(chan struct{})}
+}
+
+func (k *contestedKV) arm() {
+	k.mu.Lock()
+	k.armed = true
+	k.mu.Unlock()
+}
+
+func (k *contestedKV) Get(ctx context.Context, key string) ([]byte, error) {
+	data, err := k.guardedDeleteKV.Get(ctx, key)
+	if err != nil {
+		return data, err
+	}
+	k.mu.Lock()
+	hold := k.armed && k.readers < 2
+	if hold {
+		k.readers++
+		if k.readers == 2 {
+			close(k.release)
+		}
+	}
+	k.mu.Unlock()
+	if hold {
+		select {
+		case <-k.release:
+		case <-time.After(10 * time.Second):
+			k.timedOut.Store(true)
+		}
+	}
+	return data, err
+}
+
+// contest runs take twice at once on a contested store and requires one
+// winner and one not-found result.
+func contest(t *testing.T, kv *contestedKV, take func() error, notFound func(error) bool) {
+	t.Helper()
+	kv.arm()
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = take()
+		}(i)
+	}
+	wg.Wait()
+	if kv.timedOut.Load() {
+		t.Fatal("the two callers never both read the record")
+	}
+	winners := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			winners++
+		case notFound(err):
+		default:
+			t.Errorf("the losing caller got %v, want a not-found error", err)
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("%d callers took one record after both read it, want exactly 1", winners)
+	}
+}
+
+func TestOneTimeUse_AuthCode_ContestedGuardedDelete(t *testing.T) {
+	ctx := context.Background()
+	kv := newContestedKV(newMemStore())
+	storage := NewBackendStorage(kv)
+	if err := storage.StoreAuthCode(ctx, newAuthCode("code-contested")); err != nil {
+		t.Fatalf("StoreAuthCode: %v", err)
+	}
+	contest(t, kv, func() error {
+		_, err := storage.TakeAuthCode(ctx, "code-contested")
+		return err
+	}, dberrors.IsNotFound)
+}
+
+func TestOneTimeUse_LoginState_ContestedGuardedDelete(t *testing.T) {
+	ctx := context.Background()
+	kv := newContestedKV(newRoutingTestKV())
+	states := NewBackendStateStorage(kv, nil)
+	token := saveOneTimeUseState(t, states)
+	contest(t, kv, func() error {
+		_, err := states.TakeState(ctx, token)
+		return err
+	}, func(err error) bool { return errors.Is(err, ErrStateNotFound) })
 }
 
 // failingDeleteKV refuses every delete, guarded or not.
