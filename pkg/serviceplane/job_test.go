@@ -265,6 +265,9 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 		!back.Instances[1].Phase.done() || back.Instances[1].Node != "n2" || !back.FinishedAt.Equal(finished) {
 		t.Fatalf("run read back = %+v", back)
 	}
+	if runRunning.done() || instancePlaced.done() || instanceRunning.done() {
+		t.Fatal("a running run or a placed or running instance reads as done")
+	}
 	_, err = store.jobRun(ctx, "acme", "nightly", "0000000009")
 	wantErr(t, err, errRunNotFound)
 
