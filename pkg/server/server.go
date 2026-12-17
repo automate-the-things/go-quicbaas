@@ -1221,42 +1221,9 @@ func (s *Server) initialize() error {
 		s.logger.Info("Standalone mode: real qrdb engine started")
 	}
 
-	// Generate TLS certificates if needed (auto-generate on first startup).
-	// CA initialization runs AFTER the qrdb node is online so that the
-	// credential store is available for RootKeyPassword secret resolution.
-	// It also runs BEFORE the sealed-window phase: the CA is file-backed
-	// under the data dir, and the sealed-window listeners need the TLS
-	// material to serve the unseal flow.
-	if err := initializeCAFn(s); err != nil {
-		return err
-	}
-
-	// Resolve the late-bound ceremony CA now that the platform CA exists. The
-	// embedded qrdb node was constructed with this wrapper (see
-	// buildXKMSCryptoOptions), so from here on every ceremony verb — officer
-	// CSR signing, TLS serving cert issuance, CA bundle / SPKI pin — issues
-	// from the single platform CA instead of failing closed.
-	s.bindCeremonyCA()
-
-	// Sealed boot mode: when the embedded qrdb node booted with seal
-	// enabled and no auto-unseal material, it is SEALED — no data plane, no
-	// SDK client. Instead of dying (or panicking at the first GetKVStore),
-	// serve the sealed window: all five transports come up with ONLY the
-	// canonical barrier/ceremony/health surface reachable, and initialize()
-	// blocks here until an operator drives the barrier unsealed through any
-	// transport. runSealedWindow completes the node boot (node.Unseal) and
-	// tears the sealed listeners down before returning, so the full boot
-	// below proceeds against a fully-booted node. See sealed_window.go.
-	if node := s.getQRDBNode(); node != nil && node.IsSealed() {
-		if err := s.runSealedWindow(); err != nil {
-			return err
-		}
-	}
-
-	// A sealed cluster node deferred its CA to the unseal (the replicated CA
-	// shard needs the node's client): open it now the node is unsealed, and
-	// bind the ceremony CA to it.
-	if err := s.initializeDeferredClusterCA(); err != nil {
+	// Open the CA, serve the sealed window while the node is sealed, and open
+	// a deferred cluster CA after the unseal (startCAAcrossSeal).
+	if err := s.startCAAcrossSeal(); err != nil {
 		return err
 	}
 
@@ -1367,6 +1334,52 @@ func (s *Server) initialize() error {
 	s.ready = true
 	s.mu.Unlock()
 
+	return nil
+}
+
+// startCAAcrossSeal opens the CA and carries it across the sealed window:
+// it initializes the CA, binds the ceremony CA, serves the sealed window
+// while the node is sealed, and then opens the cluster CA a sealed cluster
+// node deferred to the unseal.
+func (s *Server) startCAAcrossSeal() error {
+	// Generate TLS certificates if needed (auto-generate on first startup).
+	// CA initialization runs AFTER the qrdb node is online so that the
+	// credential store is available for RootKeyPassword secret resolution.
+	// It also runs BEFORE the sealed-window phase: the CA is file-backed
+	// under the data dir, and the sealed-window listeners need the TLS
+	// material to serve the unseal flow.
+	if err := initializeCAFn(s); err != nil {
+		return err
+	}
+
+	// Resolve the late-bound ceremony CA now that the platform CA exists. The
+	// embedded qrdb node was constructed with this wrapper (see
+	// buildXKMSCryptoOptions), so from here on every ceremony verb — officer
+	// CSR signing, TLS serving cert issuance, CA bundle / SPKI pin — issues
+	// from the single platform CA instead of failing closed.
+	s.bindCeremonyCA()
+
+	// Sealed boot mode: when the embedded qrdb node booted with seal
+	// enabled and no auto-unseal material, it is SEALED — no data plane, no
+	// SDK client. Instead of dying (or panicking at the first GetKVStore),
+	// serve the sealed window: all five transports come up with ONLY the
+	// canonical barrier/ceremony/health surface reachable, and initialize()
+	// blocks here until an operator drives the barrier unsealed through any
+	// transport. runSealedWindow completes the node boot (node.Unseal) and
+	// tears the sealed listeners down before returning, so the full boot
+	// below proceeds against a fully-booted node. See sealed_window.go.
+	if node := s.getQRDBNode(); node != nil && node.IsSealed() {
+		if err := s.runSealedWindow(); err != nil {
+			return err
+		}
+	}
+
+	// A sealed cluster node deferred its CA to the unseal (the replicated CA
+	// shard needs the node's client): open it now the node is unsealed, and
+	// bind the ceremony CA to it.
+	if err := s.initializeDeferredClusterCA(); err != nil {
+		return err
+	}
 	return nil
 }
 

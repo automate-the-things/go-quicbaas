@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -21,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 
@@ -450,21 +452,85 @@ func newClusterEnrollmentMaterial(caPEM, certPEM, keyPEM []byte, prebuilt *tls.C
 	return material, nil
 }
 
-// listenerTLS returns the TLS configuration the sealed-phase listeners serve
-// with the enrollment credentials: this node's enrolled certificate, with the
-// cluster trust anchors as the optional client CAs.
-func (m *clusterEnrollmentMaterial) listenerTLS() *tls.Config {
-	pool := x509.NewCertPool()
-	for _, anchor := range m.anchors {
-		pool.AddCert(anchor)
+// sealedListenerTLS returns the TLS configuration the sealed-window
+// listeners serve with. The operator's API certificate and key, when
+// configured, are served as after the unseal; without them the listeners
+// serve this node's enrollment certificate. The configured client CA and the
+// cluster trust anchors are the client CAs, and the configured client
+// authentication applies: mutual TLS that security.tls_client_auth or
+// security.require_mtls makes mandatory is mandatory in the sealed window too.
+func (s *Server) sealedListenerTLS() (*tls.Config, error) {
+	sec := s.config.Security
+	tlsConfig := &tls.Config{
+		ClientCAs:  x509.NewCertPool(),
+		ClientAuth: s.optionalMTLSClientAuth(),
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{"h2", "http/1.1"},
 	}
-	return &tls.Config{
-		Certificates: []tls.Certificate{m.certificate},
-		ClientCAs:    pool,
-		ClientAuth:   tls.VerifyClientCertIfGiven,
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{"h2", "http/1.1"},
+	if sec.TLSClientAuth {
+		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
 	}
+	switch {
+	case sec.TLSCertFile != "" || sec.TLSKeyFile != "":
+		pair, err := tls.LoadX509KeyPair(sec.TLSCertFile, sec.TLSKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load the configured API certificate for the sealed listeners: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{pair}
+	case s.clusterEnrollment != nil:
+		tlsConfig.Certificates = []tls.Certificate{s.clusterEnrollment.certificate}
+		s.warnEnrollmentCertificateAddress()
+	default:
+		return nil, errClusterCASealedNoListenerCredentials
+	}
+	if sec.TLSCAFile != "" {
+		caPEM, err := os.ReadFile(sec.TLSCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read the configured client CA for the sealed listeners: %w", err)
+		}
+		if !tlsConfig.ClientCAs.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("the configured client CA %s holds no certificate", sec.TLSCAFile)
+		}
+	}
+	if s.clusterEnrollment != nil {
+		for _, anchor := range s.clusterEnrollment.anchors {
+			tlsConfig.ClientCAs.AddCert(anchor)
+		}
+	}
+	return tlsConfig, nil
+}
+
+// warnEnrollmentCertificateAddress logs when the enrollment certificate the
+// sealed listeners serve does not cover the address they listen on, which
+// clients that verify the server name use to unseal.
+func (s *Server) warnEnrollmentCertificateAddress() {
+	host := s.config.Server.ResolveSealedBindHost()
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = s.config.Server.Host
+	}
+	if host == "" {
+		return
+	}
+	certificate := s.clusterEnrollment.certificate
+	leaf := certificate.Leaf
+	if leaf == nil && len(certificate.Certificate) > 0 {
+		leaf, _ = x509.ParseCertificate(certificate.Certificate[0])
+	}
+	if leaf == nil || leaf.VerifyHostname(host) != nil {
+		s.logger.Warnf("The sealed listeners serve the cluster enrollment certificate, which does not cover %s: "+
+			"a client that verifies the server name cannot unseal through that address. "+
+			"Set security.tls_cert_file and security.tls_key_file to serve a certificate that covers it", host)
+	}
+}
+
+// sealedClusterCANode reports whether this server runs the cluster CA on a
+// qrdb node that is still sealed.
+func (s *Server) sealedClusterCANode() bool {
+	if s.clusterCAConfig == nil || s.clusterCAKeyStrategy == nil {
+		return false
+	}
+	node := s.getQRDBNode()
+	return node != nil && node.IsSealed()
 }
 
 // errClusterCASealedNoListenerCredentials refuses a sealed cluster boot that
@@ -477,10 +543,11 @@ var errClusterCASealedNoListenerCredentials = errors.New("the node is sealed and
 // a sealed node does not have. initialize runs initializeCA again once
 // runSealedWindow has unsealed the node.
 func (s *Server) deferClusterCAUntilUnseal() error {
-	if s.clusterEnrollment == nil {
-		return errClusterCASealedNoListenerCredentials
+	tlsConfig, err := s.sealedListenerTLS()
+	if err != nil {
+		return err
 	}
-	s.tlsConfig = s.clusterEnrollment.listenerTLS()
+	s.tlsConfig = tlsConfig
 	s.config.Security.TLSEnabled = true
 	s.clusterCADeferred = true
 	s.logger.Info("Node is sealed: the unseal listeners serve the cluster enrollment credentials; the cluster CA opens after unseal")
@@ -494,14 +561,21 @@ func (s *Server) initializeDeferredClusterCA() error {
 	if !s.clusterCADeferred {
 		return nil
 	}
+	// The node must be unsealed first; the CA stays deferred until then.
 	if node := s.getQRDBNode(); node == nil || node.IsSealed() {
 		return errClusterCANoQRDBNode
 	}
-	s.clusterCADeferred = false
+	// The CA stays unsettled until the deferred run has bound it, so no
+	// module reaches the CA in between; a failed run settles it as
+	// initializeCA settles a CA that failed to open.
 	if err := initializeCAFn(s); err != nil {
+		s.clusterCADeferred = false
+		s.caSettled.Store(true)
 		return err
 	}
 	s.bindCeremonyCA()
+	s.clusterCADeferred = false
+	s.caSettled.Store(true)
 	return nil
 }
 
@@ -529,6 +603,10 @@ func (s *Server) clusterCAHierarchyStore() (xkmssdk.CertStore, error) {
 // against.
 var errClusterCAHierarchyNotAuthenticated = errors.New("the published cluster CA hierarchy does not chain to the trust anchor this node enrolled against")
 
+// errClusterCAHierarchyConflict refuses a published cluster CA hierarchy
+// whose certificate for an identity differs from the one this node holds.
+var errClusterCAHierarchyConflict = errors.New("the published cluster CA hierarchy differs from the certificates this node holds")
+
 // importClusterCAHierarchy puts the cluster CA hierarchy published in the
 // replicated shard into this node's certificate store, so a node that joined
 // after the first one (which alone pre-staged the hierarchy) loads the
@@ -536,15 +614,17 @@ var errClusterCAHierarchyNotAuthenticated = errors.New("the published cluster CA
 // lacks a configured certificate, only a hierarchy published whole, and only
 // one whose certificates are CA certificates signed by their parents and
 // include a trust anchor the node enrolled against: the root is then the
-// cluster's own. A certificate the store already holds is left as it is. It
+// cluster's own. A certificate the store already holds is left as it is, and
+// a published certificate that differs from it is refused. It
 // does nothing when the hierarchy is not published: start-up then refuses the
 // store as before.
 func importClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, published, local xkmssdk.CertStore, anchors []*x509.Certificate) (bool, error) {
 	present := make(map[string]bool, len(identities))
 	certs := make(map[string]*x509.Certificate, len(identities))
+	whole := true
 	for i := range identities {
 		cn := identities[i].Subject.CommonName
-		_, err := local.GetCertificate(cn)
+		held, err := local.GetCertificate(cn)
 		switch {
 		case err == nil:
 			present[cn] = true
@@ -553,14 +633,20 @@ func importClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, published,
 		}
 		cert, err := published.GetCertificate(cn)
 		if isCertNotFound(err) {
-			return false, nil
+			whole = false
+			continue
 		}
 		if err != nil {
 			return false, fmt.Errorf("read the published certificate of %q: %w", cn, err)
 		}
+		// A published certificate that differs from the one this node holds
+		// is refused, even when this node holds the whole hierarchy.
+		if held != nil && !bytes.Equal(held.Raw, cert.Raw) {
+			return false, fmt.Errorf("%w: %q", errClusterCAHierarchyConflict, cn)
+		}
 		certs[cn] = cert
 	}
-	if len(present) == len(identities) {
+	if !whole || len(present) == len(identities) {
 		return false, nil
 	}
 	if err := (caStore{identities: identities}).verifyHierarchy(certs); err != nil {
@@ -596,17 +682,31 @@ func holdsAnchor(certs map[string]*x509.Certificate, anchors []*x509.Certificate
 // publishClusterCAHierarchy publishes the certificate of each identity of
 // the loaded cluster CA in the replicated shard, for the nodes that join
 // later (importClusterCAHierarchy). A certificate already published is left
-// as it is.
+// as it is when it is the one this node holds, and refused otherwise.
 func publishClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, local, published xkmssdk.CertStore) error {
+	// Every certificate already published must be the one this node holds,
+	// checked before anything missing is published: a node never completes a
+	// hierarchy that differs from its own.
+	var missing []string
 	for i := range identities {
 		cn := identities[i].Subject.CommonName
-		_, err := published.GetCertificate(cn)
-		if err == nil {
-			continue
+		cert, err := local.GetCertificate(cn)
+		if err != nil {
+			return fmt.Errorf("read the certificate of %q: %w", cn, err)
 		}
-		if !isCertNotFound(err) {
+		pub, err := published.GetCertificate(cn)
+		switch {
+		case err == nil:
+			if !bytes.Equal(pub.Raw, cert.Raw) {
+				return fmt.Errorf("%w: %q", errClusterCAHierarchyConflict, cn)
+			}
+		case isCertNotFound(err):
+			missing = append(missing, cn)
+		default:
 			return fmt.Errorf("look up the published certificate of %q: %w", cn, err)
 		}
+	}
+	for _, cn := range missing {
 		cert, err := local.GetCertificate(cn)
 		if err != nil {
 			return fmt.Errorf("read the certificate of %q: %w", cn, err)
