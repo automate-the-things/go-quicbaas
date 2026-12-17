@@ -27,7 +27,7 @@ func (s stubProviderLister) ListProviders(_ context.Context, _ string, _ ListOpt
 
 func newHRDWithTenant(t *testing.T) (*HomeRealmDirectory, context.Context) {
 	t.Helper()
-	dir, err := NewHomeRealmDirectory(newMockKVStore())
+	dir, err := NewHomeRealmDirectory(newHRDStore())
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestHRDProviderAmbiguousError_Message(t *testing.T) {
 
 func mustHRD(t *testing.T) *HomeRealmDirectory {
 	t.Helper()
-	dir, err := NewHomeRealmDirectory(newMockKVStore())
+	dir, err := NewHomeRealmDirectory(newHRDStore())
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
 	}
@@ -409,13 +409,18 @@ func (getErrorKVStore) Get(context.Context, string) ([]byte, error) {
 
 // PutIfAbsent forwards the guarded create the directory requires.
 func (s getErrorKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	return s.KVStore.(tenantCreator).PutIfAbsent(ctx, key, value)
+	return s.KVStore.(ownerBinder).PutIfAbsent(ctx, key, value)
+}
+
+// CompareAndSwap forwards the guarded swap the directory requires.
+func (s getErrorKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return s.KVStore.(ownerBinder).CompareAndSwap(ctx, key, expected, next)
 }
 
 // A shared-store Get error during resolution is a clean miss -> fail closed,
 // never a silent route to a wrong tenant.
 func TestResolve_SharedStoreErrorFailsClosed(t *testing.T) {
-	dir, err := NewHomeRealmDirectory(getErrorKVStore{KVStore: newMockKVStore()})
+	dir, err := NewHomeRealmDirectory(getErrorKVStore{KVStore: newHRDStore()})
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
 	}

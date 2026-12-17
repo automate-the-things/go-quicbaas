@@ -14,23 +14,27 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
-// interleavingKVStore is a concurrency-safe KV store with a guarded create.
-// Get yields after reading so that concurrent callers interleave between a
-// read and a following write, the way independent requests do in a server.
+// interleavingKVStore is a concurrency-safe KV store with the guarded create
+// and swap, standing in for the one store that independent servers share. It
+// rejects an unconditional Put to a home-realm routing key, so a registration
+// that binds a name by read-then-write (whatever lock it holds in its own
+// process) fails here instead of depending on a lucky interleaving.
 type interleavingKVStore struct {
 	interfaces.KVStore
-	mu   sync.Mutex
-	data map[string][]byte
+	mu        sync.Mutex
+	data      map[string][]byte
+	unguarded []string
 }
 
 func newInterleavingKVStore() *interleavingKVStore {
@@ -41,7 +45,6 @@ func (s *interleavingKVStore) Get(_ context.Context, key string) ([]byte, error)
 	s.mu.Lock()
 	v, ok := s.data[key]
 	s.mu.Unlock()
-	time.Sleep(time.Millisecond)
 	if !ok {
 		return nil, fmt.Errorf("key not found: %s", key)
 	}
@@ -51,6 +54,10 @@ func (s *interleavingKVStore) Get(_ context.Context, key string) ([]byte, error)
 func (s *interleavingKVStore) Put(_ context.Context, key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.HasPrefix(key, KeyPrefixHRDDomain) || strings.HasPrefix(key, KeyPrefixHRDHost) {
+		s.unguarded = append(s.unguarded, key)
+		return fmt.Errorf("unconditional put to routing key %s refused", key)
+	}
 	s.data[key] = append([]byte(nil), value...)
 	return nil
 }
@@ -72,6 +79,17 @@ func (s *interleavingKVStore) PutIfAbsent(_ context.Context, key string, value [
 	return true, nil
 }
 
+func (s *interleavingKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.data[key]
+	if !ok || !bytes.Equal(held, expected) {
+		return false, nil
+	}
+	s.data[key] = append([]byte(nil), next...)
+	return true, nil
+}
+
 func (s *interleavingKVStore) value(key string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -79,14 +97,19 @@ func (s *interleavingKVStore) value(key string) string {
 }
 
 // runConcurrentRegistrations starts n tenants behind a barrier, each
-// registering the same name, and checks that exactly one is bound.
+// registering the same name through its own directory (as independent
+// servers do) over one shared store, and checks that exactly one is bound.
 func runConcurrentRegistrations(t *testing.T, register func(*HomeRealmDirectory, string) error, key string) {
 	t.Helper()
 	const n = 16
 	store := newInterleavingKVStore()
-	dir, err := NewHomeRealmDirectory(store)
-	if err != nil {
-		t.Fatalf("NewHomeRealmDirectory: %v", err)
+	dirs := make([]*HomeRealmDirectory, n)
+	for i := range dirs {
+		dir, err := NewHomeRealmDirectory(store)
+		if err != nil {
+			t.Fatalf("NewHomeRealmDirectory: %v", err)
+		}
+		dirs[i] = dir
 	}
 
 	start := make(chan struct{})
@@ -97,7 +120,7 @@ func runConcurrentRegistrations(t *testing.T, register func(*HomeRealmDirectory,
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			errs[i] = register(dir, fmt.Sprintf("tenant-%02d", i))
+			errs[i] = register(dirs[i], fmt.Sprintf("tenant-%02d", i))
 		}(i)
 	}
 	close(start)
@@ -127,12 +150,16 @@ func runConcurrentRegistrations(t *testing.T, register func(*HomeRealmDirectory,
 		t.Errorf("got %d successful registrations, want exactly 1 (stored owner %q)", winners, owner)
 	}
 
-	// The owner re-registering is idempotent.
-	if err := register(dir, owner); err != nil {
+	// The owner re-registering, through a directory of another server, is
+	// idempotent.
+	if err := register(dirs[0], owner); err != nil {
 		t.Errorf("owner %q re-registering: got %v, want nil", owner, err)
 	}
 	if got := store.value(key); got != owner {
 		t.Errorf("after owner re-registration the stored owner is %q, want %q", got, owner)
+	}
+	if len(store.unguarded) != 0 {
+		t.Errorf("registration wrote routing keys with an unconditional Put: %v", store.unguarded)
 	}
 }
 
