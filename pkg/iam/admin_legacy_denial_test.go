@@ -153,7 +153,6 @@ func TestAdminManager_CheckPermission_DenialWinsAcrossAssignments(t *testing.T) 
 	}
 }
 
-
 // idOrderedAdminStorage returns a user's assignments sorted by ID, ascending
 // or descending, so a test fixes which record storage yields first.
 type idOrderedAdminStorage struct {

@@ -17,6 +17,8 @@ import (
 	"context"
 	"strconv"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -1567,5 +1569,154 @@ func TestHandleIAMAdminCheckPermission_SharedAssignmentIDHiddenFromTenantSubject
 		if resp.AssignmentID != "" {
 			t.Errorf("%s: AssignmentID = %q, want none for an assignment shared with another tenant (%s)", name, resp.AssignmentID, shared.ID)
 		}
+	}
+}
+
+// tenantRoutedAdminStorage keeps one store per tenant and serves each call
+// from the store of the tenant bound to its context (the system store when
+// none is), as the production tenant-routed KV store does: an assignment
+// the system creates lives apart from one a tenant creates.
+type tenantRoutedAdminStorage struct {
+	stores map[string]iam.AdminStorage
+}
+
+func (s *tenantRoutedAdminStorage) of(ctx context.Context) iam.AdminStorage {
+	tenant, ok := tenantctx.Lookup(ctx)
+	if !ok || tenant == "" {
+		tenant = tenantctx.SystemTenantID
+	}
+	store, ok := s.stores[tenant]
+	if !ok {
+		store = iam.NewMemoryAdminStorage()
+		s.stores[tenant] = store
+	}
+	return store
+}
+
+func (s *tenantRoutedAdminStorage) CreateAssignment(ctx context.Context, a *iam.AdminAssignment) error {
+	return s.of(ctx).CreateAssignment(ctx, a)
+}
+
+func (s *tenantRoutedAdminStorage) GetAssignment(ctx context.Context, id string) (*iam.AdminAssignment, error) {
+	return s.of(ctx).GetAssignment(ctx, id)
+}
+
+func (s *tenantRoutedAdminStorage) UpdateAssignment(ctx context.Context, a *iam.AdminAssignment) error {
+	return s.of(ctx).UpdateAssignment(ctx, a)
+}
+
+func (s *tenantRoutedAdminStorage) DeleteAssignment(ctx context.Context, id string) error {
+	return s.of(ctx).DeleteAssignment(ctx, id)
+}
+
+func (s *tenantRoutedAdminStorage) ListAssignments(ctx context.Context, opts iam.ListAdminAssignmentsOptions) ([]*iam.AdminAssignment, error) {
+	return s.of(ctx).ListAssignments(ctx, opts)
+}
+
+func (s *tenantRoutedAdminStorage) GetUserAssignments(ctx context.Context, userID uint64) ([]*iam.AdminAssignment, error) {
+	return s.of(ctx).GetUserAssignments(ctx, userID)
+}
+
+// A tenant subject's check weighs the shared assignments the system store
+// holds as well as its tenant's own (#3738): binding the caller's tenant
+// confines what the answer discloses, not which records decide it. A shared
+// grant still grants, and a shared denial still beats a tenant-local grant.
+func TestHandleIAMAdminCheckPermission_SystemAndTenantStoresBothDecide(t *testing.T) {
+	newService := func(t *testing.T) *mockQuicBaaSWithAuthorizedAdmin {
+		t.Helper()
+		mgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
+			AdminStorage:         &tenantRoutedAdminStorage{stores: map[string]iam.AdminStorage{}},
+			ImpersonationStorage: iam.NewMemoryImpersonationStorage(),
+			TargetResolver:       embeddedAllowAllTargetResolver{},
+		})
+		if err != nil {
+			t.Fatalf("NewAdminManager failed: %v", err)
+		}
+		return &mockQuicBaaSWithAuthorizedAdmin{
+			admin:  mgr,
+			policy: iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: allowAllAuthorizer{}}),
+		}
+	}
+	sys := tenantctx.WithSystem(context.Background())
+	t1 := tenantctx.WithTenant(context.Background(), "t-1")
+	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"})
+	check := func(t *testing.T, svc *mockQuicBaaSWithAuthorizedAdmin) *iamsdk.AdminCheckResponse {
+		t.Helper()
+		out, err := handleIAMAdminCheckPermission(ctx, svc, &embeddedAdminCheckEnvelope{
+			Check: &iamsdk.AdminCheckRequest{AdminID: "30022", Permission: string(iam.PermUserRead)},
+		})
+		if err != nil {
+			t.Fatalf("CheckPermission failed: %v", err)
+		}
+		return out.(*iamsdk.AdminCheckResponse)
+	}
+
+	t.Run("shared grant in the system store", func(t *testing.T) {
+		svc := newService(t)
+		if _, err := svc.admin.CreateAssignment(sys, iam.CreateAdminAssignmentOptions{
+			UserID: 30022, AdminRole: iam.AdminRoleUserAdmin, TenantIDs: []string{"t-1", "t-2"}, GrantedBy: "sys",
+		}); err != nil {
+			t.Fatalf("CreateAssignment failed: %v", err)
+		}
+		resp := check(t, svc)
+		if !resp.Allowed {
+			t.Fatalf("expected the shared grant to decide the check: %+v", resp)
+		}
+		if resp.AssignmentID != "" {
+			t.Errorf("AssignmentID = %q, want none for a shared assignment", resp.AssignmentID)
+		}
+	})
+
+	t.Run("shared denial beats a tenant-local grant", func(t *testing.T) {
+		svc := newService(t)
+		if _, err := svc.admin.CreateAssignment(sys, iam.CreateAdminAssignmentOptions{
+			UserID: 30022, AdminRole: iam.AdminRoleReadOnly, TenantIDs: []string{"t-1", "t-2"},
+			DeniedPermissions: []iam.AdminPermission{iam.PermUserRead}, GrantedBy: "sys",
+		}); err != nil {
+			t.Fatalf("CreateAssignment (shared) failed: %v", err)
+		}
+		if _, err := svc.admin.CreateAssignment(t1, iam.CreateAdminAssignmentOptions{
+			UserID: 30022, AdminRole: iam.AdminRoleUserAdmin, TenantIDs: []string{"t-1"}, GrantedBy: "t-1",
+		}); err != nil {
+			t.Fatalf("CreateAssignment (local) failed: %v", err)
+		}
+		resp := check(t, svc)
+		if resp.Allowed {
+			t.Fatalf("expected the shared denial to win over the tenant-local grant: %+v", resp)
+		}
+		if resp.DenialReason != "permission user:read not granted" {
+			t.Errorf("DenialReason = %q, want the not-granted answer that names no hidden denial", resp.DenialReason)
+		}
+	})
+}
+
+// A host that binds a tenant through transport.ContextWithTenant without an
+// auth.Subject may check only in that tenant (#3738): naming another is
+// refused, and an omitted tenant is the bound one, so another tenant's
+// assignment does not answer.
+func TestHandleIAMAdminCheckPermission_TransportTenantWithoutSubjectPinsTarget(t *testing.T) {
+	svc := newAuthorizedAdminTestService(t)
+	sys := tenantctx.WithSystem(context.Background())
+	if _, err := svc.admin.CreateAssignment(sys, iam.CreateAdminAssignmentOptions{
+		UserID: 30022, AdminRole: iam.AdminRoleUserAdmin, TenantIDs: []string{"t-2"}, GrantedBy: "sys",
+	}); err != nil {
+		t.Fatalf("CreateAssignment failed: %v", err)
+	}
+	ctx := transport.ContextWithTenant(context.Background(), "t-1")
+
+	if _, err := handleIAMAdminCheckPermission(ctx, svc, &embeddedAdminCheckEnvelope{
+		Check: &iamsdk.AdminCheckRequest{AdminID: "30022", TenantID: "t-2", Permission: string(iam.PermUserRead)},
+	}); err == nil {
+		t.Fatal("expected naming another tenant than the bound one to be refused")
+	}
+
+	out, err := handleIAMAdminCheckPermission(ctx, svc, &embeddedAdminCheckEnvelope{
+		Check: &iamsdk.AdminCheckRequest{AdminID: "30022", Permission: string(iam.PermUserRead)},
+	})
+	if err != nil {
+		t.Fatalf("CheckPermission failed: %v", err)
+	}
+	if out.(*iamsdk.AdminCheckResponse).Allowed {
+		t.Fatal("an omitted tenant must mean the bound tenant, where no assignment grants")
 	}
 }

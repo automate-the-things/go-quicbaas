@@ -516,6 +516,14 @@ func handleIAMAdminCheckPermission(ctx context.Context, svc service.QuicBaaS, re
 	if err != nil {
 		return nil, err
 	}
+	// The tenant the check names is resolved against the bound caller
+	// (#3738), not only against an auth.Subject: a host that binds a
+	// tenant through transport.ContextWithTenant without a subject may
+	// name only that tenant, and an omitted one means that tenant.
+	tenantID, err = iam.ScopeAdminTenant(mctx, "CheckPermission", tenantID)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := mgr.CheckPermission(mctx, &iam.AdminCheckRequest{
 		UserID:       adminID,
 		Permission:   iam.AdminPermission(permission),

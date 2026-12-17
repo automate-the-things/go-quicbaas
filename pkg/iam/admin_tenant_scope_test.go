@@ -242,7 +242,6 @@ func TestAdminManager_StartImpersonation_ResolverErrorIsNotNotFound(t *testing.T
 		"a lookup failure must not masquerade as target-not-found, got %v", err)
 }
 
-
 // fixedTargetResolver answers every lookup with the same user, whatever was
 // asked: the shape of a resolver that does not verify what it returns.
 type fixedTargetResolver struct{ user *User }
