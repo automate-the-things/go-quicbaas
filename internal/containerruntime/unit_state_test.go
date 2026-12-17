@@ -106,6 +106,8 @@ func TestUnitState_RefusesCorruptOrForeignFile(t *testing.T) {
 		"not json":               []byte("pid=4242\n"),
 		"unknown field":          []byte(`{"kind":"quicbaas-unit-state","version":1,"container_id":"c0ffee","init_pid":1,"init_start_time":1,"cgroup_path":"/x","stdout_log":"","stderr_log":"","owner":"x"}`),
 		"trailing data":          append(marshal(func(*unitState) {}), []byte(`{}`)...),
+		"trailing brace":         append(marshal(func(*unitState) {}), []byte(`}`)...),
+		"trailing bracket":       append(marshal(func(*unitState) {}), []byte(`]`)...),
 		"foreign kind":           marshal(func(s *unitState) { s.Kind = "runc-state" }),
 		"newer version":          marshal(func(s *unitState) { s.Version = unitStateVersion + 1 }),
 		"another container":      marshal(func(s *unitState) { s.ContainerID = "deadbeef" }),
@@ -172,10 +174,14 @@ func TestRuntime_WritesAndRemovesUnitState(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(record), "init_pid")
 
-	// A corrupt unit state stops the listing, as a corrupt record does.
+	// A corrupt unit state leaves the container listed, without a unit
+	// state and with the error that refused it.
 	require.NoError(t, os.WriteFile(filepath.Join(bundleDir, unitStateFile), []byte("{"), 0o600))
-	_, err = later.ListLeftovers()
-	require.ErrorIs(t, err, errUnitStateInvalid)
+	leftovers, err = later.ListLeftovers()
+	require.NoError(t, err)
+	require.Len(t, leftovers, 1)
+	assert.Nil(t, leftovers[0].Unit)
+	require.ErrorIs(t, leftovers[0].unitErr, errUnitStateInvalid)
 	require.NoError(t, writeUnitState(bundleDir, unit))
 
 	// Removing the container removes the unit state with the bundle.
@@ -200,4 +206,103 @@ func TestRuntime_WritesAndRemovesUnitState_NoneWhenInitUnreadable(t *testing.T) 
 	require.NoError(t, rt.StartContainer(ctx, created.ID))
 	_, err = os.Stat(filepath.Join(rt.bundlesDir(), created.ID, unitStateFile))
 	assert.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+// A unit state file that is corrupt, foreign or unreadable costs its own
+// container its unit state, never its place in the listing: the clean-up
+// reaches a container only through the listing.
+func TestListLeftovers_KeepsContainerWithBadUnitState(t *testing.T) {
+	ctx := context.Background()
+	rt, doubles := newTestRuntimeWithBackends(t)
+
+	ids := map[string]string{}
+	for _, name := range []string{"healthy", "malformed", "foreign", "unreadable"} {
+		created, err := rt.CreateContainer(ctx, &ContainerConfig{Name: name, Image: "alpine:latest"})
+		require.NoError(t, err)
+		ids[name] = created.ID
+	}
+	bundle := func(name string) string { return filepath.Join(rt.bundlesDir(), ids[name]) }
+
+	healthy := validUnitState(bundle("healthy"))
+	require.NoError(t, writeUnitState(bundle("healthy"), healthy))
+	require.NoError(t, os.WriteFile(filepath.Join(bundle("malformed"), unitStateFile), []byte(`{"kind":`), 0o600))
+	foreign := validUnitState(bundle("foreign"))
+	foreign.Version = unitStateVersion + 1
+	data, err := json.Marshal(foreign)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(bundle("foreign"), unitStateFile), data, 0o600))
+	// A directory in the file's place cannot be read, even by root.
+	require.NoError(t, os.Mkdir(filepath.Join(bundle("unreadable"), unitStateFile), 0o700))
+
+	later, err := NewRuntime(ctx, rt.config, withBackends(&backends{
+		engine: newFakeEngine(),
+		images: doubles.images,
+		rootfs: doubles.rootfs,
+	}))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, later.Close()) })
+
+	leftovers, err := later.ListLeftovers()
+	require.NoError(t, err)
+	require.Len(t, leftovers, 4, "every container with a valid record is listed")
+	byID := map[string]LeftoverContainer{}
+	for _, leftover := range leftovers {
+		byID[leftover.ID] = leftover
+	}
+
+	got := byID[ids["healthy"]]
+	assert.Equal(t, healthy, got.Unit)
+	assert.NoError(t, got.unitErr)
+
+	for _, name := range []string{"malformed", "foreign", "unreadable"} {
+		got, ok := byID[ids[name]]
+		require.True(t, ok, "%s container listed", name)
+		assert.Nil(t, got.Unit, "%s container offers no unit state", name)
+		assert.Error(t, got.unitErr, "%s container carries its unit state error", name)
+		assert.NotErrorIs(t, got.unitErr, fs.ErrNotExist, name)
+	}
+	assert.ErrorIs(t, byID[ids["malformed"]].unitErr, errUnitStateInvalid)
+	assert.ErrorIs(t, byID[ids["foreign"]].unitErr, errUnitStateInvalid)
+}
+
+// An attached start sends the init's output to the caller, not to the
+// bundle's logs, so its unit state names no log file.
+func TestRuntime_AttachedStartPublishesNoLogPath(t *testing.T) {
+	ctx := context.Background()
+	rt, _ := newTestRuntimeWithBackends(t)
+	fakeUnitProc(t, 1000)
+
+	created, err := rt.CreateContainer(ctx, &ContainerConfig{Name: "attached", Image: "alpine:latest"})
+	require.NoError(t, err)
+	attached, err := rt.StartAttached(ctx, created.ID)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = attached.Stdin.Close(); _ = attached.Stdout.Close() })
+
+	unit, err := readUnitState(filepath.Join(rt.bundlesDir(), created.ID), created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1000, unit.InitPID)
+	assert.Empty(t, unit.StdoutLog)
+	assert.Empty(t, unit.StderrLog)
+}
+
+// A failure after the rename published the file leaves no record a later
+// process could adopt by.
+func TestWriteUnitState_FailureAfterRenameLeavesNoUsableRecord(t *testing.T) {
+	bundleDir := filepath.Join(t.TempDir(), "c0ffee")
+	require.NoError(t, os.Mkdir(bundleDir, 0o700))
+
+	syncErr := errors.New("sync failed")
+	saved := syncUnitStateDir
+	syncUnitStateDir = func(string) error { return syncErr }
+	t.Cleanup(func() { syncUnitStateDir = saved })
+
+	err := writeUnitState(bundleDir, validUnitState(bundleDir))
+	require.ErrorIs(t, err, syncErr)
+
+	got, err := readUnitState(bundleDir, "c0ffee")
+	assert.Nil(t, got)
+	assert.ErrorIs(t, err, fs.ErrNotExist)
+	entries, err := os.ReadDir(bundleDir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing of the write is left in the bundle")
 }
