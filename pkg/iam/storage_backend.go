@@ -1452,6 +1452,49 @@ func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
+// tokenSwapper is the store's compare-and-swap, which decides a refresh
+// credential's consumption across servers.
+type tokenSwapper interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+}
+
+// consumeToken revokes the token jti names, under the context's tenant,
+// unless it is already revoked, with one compare-and-swap on its record: of
+// concurrent callers on any number of servers, exactly one sees true. A store
+// without a compare-and-swap cannot decide that and is an error, never a
+// read followed by a write.
+func (s *BackendStorage) consumeToken(ctx context.Context, jti string) (bool, error) {
+	swapper, ok := s.kv.(tokenSwapper)
+	if !ok {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.consume",
+			Err: errors.New("the token store has no compare-and-swap")}
+	}
+	key := tokenKey(contextTenant(ctx), jti)
+	current, err := s.get(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	var token Token
+	if err := json.Unmarshal(current, &token); err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.consume", Err: err}
+	}
+	if token.Revoked {
+		return false, nil
+	}
+	token.Revoked = true
+	next, err := json.Marshal(token)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.consume", Err: err}
+	}
+	swapped, err := swapper.CompareAndSwap(ctx, key, current, next)
+	if err != nil || !swapped {
+		return false, err
+	}
+	// Keep the legacy global record in sync, as RevokeToken does.
+	_ = s.put(ctx, legacyTokenKey(jti), next)
+	return true, nil
+}
+
 // IsTokenRevoked checks if a token is revoked.
 func (s *BackendStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	token, err := s.GetToken(ctx, jti)

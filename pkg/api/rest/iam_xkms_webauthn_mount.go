@@ -264,7 +264,7 @@ func (s *Server) moduleWebAuthnHandler() http.HandlerFunc {
 		s.tenantWebAuthnWarned.Store(false)
 		dispatch := buildXKMSWebAuthnDispatcher(factory)
 		if isTenantPasskeyLoginFinish(r) {
-			dispatch = h.tenantPasskeyLoginExchange(dispatch)
+			dispatch = h.tenantPasskeyLoginExchange(factory, dispatch)
 		}
 		dispatch(w, r)
 	}
@@ -285,6 +285,17 @@ func warnTenantWebAuthnUnavailable(warned *atomic.Bool, reason string) {
 		"status", http.StatusServiceUnavailable)
 }
 
+// passkeyLoginFactors reports whether the credential a passkey login
+// assertion was verified with is a live login factor of the user;
+// *iam.WebAuthnServiceFactory is the production one.
+type passkeyLoginFactors interface {
+	PasskeyLoginFactorActive(ctx context.Context, userID uint64, assertionBody []byte) (bool, error)
+}
+
+// tenantPasskeyLoginBodyLimit caps the login finish body the exchange reads
+// before the ceremony does.
+const tenantPasskeyLoginBodyLimit = 64 << 10
+
 // tenantWebAuthnLoginFinishSuffix is the ceremony path, under
 // /api/v1/iam/{tenant_id}/webauthn, whose answer the login exchange replaces.
 const tenantWebAuthnLoginFinishSuffix = "/webauthn/login/finish"
@@ -304,9 +315,23 @@ func isTenantPasskeyLoginFinish(r *http.Request) bool {
 // (user_id, the WebAuthn user handle) and nothing a client could present;
 // none of it reaches the client unless the account is a user of that tenant.
 // Every other outcome is passed through, or fails closed with 401 and no
-// token.
-func (h *IAMHandler) tenantPasskeyLoginExchange(next http.HandlerFunc) http.HandlerFunc {
+// token. The credential the assertion was verified with must still be a live
+// login factor of that user: removing a passkey revokes its factor before it
+// deletes the credential, so a credential still stored is not proof the
+// passkey may log in.
+func (h *IAMHandler) tenantPasskeyLoginExchange(factors passkeyLoginFactors, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var assertion []byte
+		if r.Body != nil {
+			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, tenantPasskeyLoginBodyLimit))
+			if err != nil {
+				RespondIAMError(w, r, http.StatusRequestEntityTooLarge,
+					NewIAMAPIError(ErrInvalidRequest, "request body too large"))
+				return
+			}
+			assertion = raw
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
 		rec := newTenantPasskeyAnswer()
 		next(rec, r)
 		if rec.status != http.StatusOK {
@@ -319,6 +344,26 @@ func (h *IAMHandler) tenantPasskeyLoginExchange(next http.HandlerFunc) http.Hand
 		user := h.tenantPasskeyUser(ctx, tenantID, rec.body.Bytes())
 		if user == nil {
 			slog.Default().Warn("webauthn login: the passkey's account is not a user of the URL's tenant",
+				"tenant_id", tenantID)
+			RespondIAMError(w, r, http.StatusUnauthorized,
+				NewIAMAPIError(ErrUnauthorized, "authentication failed"))
+			return
+		}
+		if factors == nil {
+			RespondIAMError(w, r, http.StatusServiceUnavailable,
+				NewIAMAPIError(ErrInternalError, "login factor store not available"))
+			return
+		}
+		active, err := factors.PasskeyLoginFactorActive(ctx, user.ID, assertion)
+		if err != nil {
+			slog.Default().Warn("webauthn login: the passkey's login factor could not be read",
+				"tenant_id", tenantID, "error", err)
+			RespondIAMError(w, r, http.StatusServiceUnavailable,
+				NewIAMAPIError(ErrInternalError, "login factor store not available"))
+			return
+		}
+		if !active {
+			slog.Default().Warn("webauthn login: the passkey's login factor is revoked or absent",
 				"tenant_id", tenantID)
 			RespondIAMError(w, r, http.StatusUnauthorized,
 				NewIAMAPIError(ErrUnauthorized, "authentication failed"))

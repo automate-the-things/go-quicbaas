@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -76,6 +77,36 @@ type xkmsLoginPlatformTokenModule struct {
 	// bearer authorizes the platform bearer a logout presents; its
 	// validator is built on first use.
 	bearer *platformBearerAuthenticator
+	// loginFactors, when set, replaces the IAM WebAuthn factory as the
+	// passkey login factor check; tests use it.
+	loginFactors passkeyLoginFactorChecker
+}
+
+// passkeyLoginFactorChecker reports whether the credential a passkey login
+// assertion was verified with is a live login factor of the user;
+// *iam.WebAuthnServiceFactory is the production one.
+type passkeyLoginFactorChecker interface {
+	PasskeyLoginFactorActive(ctx context.Context, userID uint64, assertionBody []byte) (bool, error)
+}
+
+// passkeyFactors returns the passkey login factor check, or nil when the
+// node has no WebAuthn factory.
+func (m *xkmsLoginPlatformTokenModule) passkeyFactors() passkeyLoginFactorChecker {
+	if m.loginFactors != nil {
+		return m.loginFactors
+	}
+	c := m.server.iamComponents
+	if c == nil {
+		return nil
+	}
+	mgr, ok := c.GetWebAuthnManager().(*iam.XKMSWebAuthnManager)
+	if !ok || mgr == nil {
+		return nil
+	}
+	if factory := mgr.Factory(); factory != nil {
+		return factory
+	}
+	return nil
 }
 
 // xkmsLoginPlatformTokenNilServerError is returned when the exchange is built
@@ -103,6 +134,11 @@ type xkmsLoginExchange struct {
 	// replaceToken also replaces the body's token field, which go-xkms's
 	// passkey clients read the session token from.
 	replaceToken bool
+	// passkey requires the credential the login asserted with to be a live
+	// login factor of the resolved user: removing a passkey revokes its
+	// factor before it deletes the credential, so a credential the module
+	// still verifies is not proof the passkey may log in.
+	passkey bool
 }
 
 // newXKMSLoginPlatformTokenModule wraps mod so that a successful login on one
@@ -180,6 +216,7 @@ func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistr
 					resolve:      m.resolvePasskeyUser,
 					amr:          []string{"webauthn"},
 					replaceToken: true,
+					passkey:      true,
 				})
 			}
 			r.HandlePublic(method, pattern, h)
@@ -288,10 +325,21 @@ func (m *xkmsLoginPlatformTokenModule) platformRefresh(next http.HandlerFunc) ht
 			DPoPProof:    r.Header.Get("DPoP"),
 			DPoPMethod:   r.Method,
 			DPoPURI:      lifecycleRequestURI(r),
+			// The module's route renews login sessions only; an OAuth
+			// client's refresh credential is renewed at /oauth2/token,
+			// which authenticates the client.
+			PlatformSessionOnly: true,
 		})
 		var unknown *iam.SessionRefreshUnknownTokenError
 		if errors.As(err, &unknown) {
 			next(w, r)
+			return
+		}
+		if err != nil && !sessionRefreshRefused(err) {
+			// A store or issuance failure says nothing about the
+			// credential: the client keeps it and retries.
+			slog.Default().Warn("xkms refresh: the session could not be renewed", "error", err)
+			http.Error(w, "identity service unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if err != nil || tokens == nil {
@@ -318,6 +366,17 @@ func (m *xkmsLoginPlatformTokenModule) platformRefresh(next http.HandlerFunc) ht
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(out)
 	}
+}
+
+// sessionRefreshRefused reports whether err is the provider rejecting the
+// presented credential, as opposed to failing to decide.
+func sessionRefreshRefused(err error) bool {
+	var rejected *iam.SessionRefreshRejectedError
+	var dpopRequired *iam.SessionRefreshDPoPRequiredError
+	var dpopMismatch *iam.SessionRefreshDPoPMismatchError
+	var tokenRequired *iam.SessionRefreshTokenRequiredError
+	return errors.As(err, &rejected) || errors.As(err, &dpopRequired) ||
+		errors.As(err, &dpopMismatch) || errors.As(err, &tokenRequired)
 }
 
 // platformLogout fronts go-xkms's logout route. The login exchange replaced
@@ -481,6 +540,15 @@ func passkeyHandleMatches(encoded string, handle []byte) bool {
 // resolved becomes 401 and none of the module's tokens reach the client.
 func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc, ex xkmsLoginExchange) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var assertion []byte
+		if ex.passkey {
+			raw, err := readLifecycleBody(w, r)
+			if err != nil {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			assertion = raw
+		}
 		rec := newBufferedResponseWriter()
 		next(rec, r)
 		if rec.status != http.StatusOK {
@@ -508,6 +576,24 @@ func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc
 		if user == nil {
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
+		}
+		if ex.passkey {
+			factors := m.passkeyFactors()
+			if factors == nil {
+				http.Error(w, "identity service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			active, err := factors.PasskeyLoginFactorActive(tenantctx.WithTenant(r.Context(), user.TenantID), user.ID, assertion)
+			if err != nil {
+				slog.Default().Warn("passkey login: the login factor could not be read",
+					"tenant_id", user.TenantID, "error", err)
+				http.Error(w, "identity service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if !active {
+				http.Error(w, "authentication failed", http.StatusUnauthorized)
+				return
+			}
 		}
 
 		opts := iam.HardwareTokenOptions{User: user, AMR: ex.amr}

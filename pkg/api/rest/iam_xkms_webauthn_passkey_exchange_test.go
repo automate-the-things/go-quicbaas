@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -75,16 +77,41 @@ func passkeyCeremonyAnswer(user *iam.User) http.HandlerFunc {
 // postTenantPasskeyFinish posts the tenant-scoped finish for tenantID through
 // the exchange wrapped around next.
 func postTenantPasskeyFinish(f *introspectFixture, tenantID string, next http.HandlerFunc) *httptest.ResponseRecorder {
+	return postTenantPasskeyFinishWith(f, tenantID, &stubPasskeyFactors{active: true}, next)
+}
+
+// passkeyFinishBody is the assertion the exchange tests post: the browser
+// ceremony's PublicKeyCredential JSON naming the credential cred-1.
+const passkeyFinishBody = `{"id":"Y3JlZC0x","rawId":"Y3JlZC0x","type":"public-key"}`
+
+// stubPasskeyFactors answers PasskeyLoginFactorActive with a fixed result and
+// records what it was asked.
+type stubPasskeyFactors struct {
+	active  bool
+	err     error
+	gotUser uint64
+	gotBody string
+	calls   int
+}
+
+func (s *stubPasskeyFactors) PasskeyLoginFactorActive(_ context.Context, userID uint64, body []byte) (bool, error) {
+	s.calls++
+	s.gotUser = userID
+	s.gotBody = string(body)
+	return s.active, s.err
+}
+
+func postTenantPasskeyFinishWith(f *introspectFixture, tenantID string, factors passkeyLoginFactors, next http.HandlerFunc) *httptest.ResponseRecorder {
 	router := chi.NewRouter()
 	router.Post(passkeyExchangeRoute, func(w http.ResponseWriter, r *http.Request) {
 		if !isTenantPasskeyLoginFinish(r) {
 			next(w, r)
 			return
 		}
-		f.handler.tenantPasskeyLoginExchange(next)(w, r)
+		f.handler.tenantPasskeyLoginExchange(factors, next)(w, r)
 	})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/iam/"+tenantID+"/webauthn/login/finish", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/iam/"+tenantID+"/webauthn/login/finish", strings.NewReader(passkeyFinishBody))
 	router.ServeHTTP(rec, req)
 	return rec
 }
@@ -110,6 +137,38 @@ func TestTenantPasskeyLoginExchange_IssuesTenantBoundTokens(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, passkeyExchangeTenantA, claims.TenantID)
 	assert.Equal(t, userA.ID, claims.UserID)
+}
+
+// TestTenantPasskeyLoginExchange_RevokedFactorRefused: a passkey whose login
+// factor was revoked while its xkms credential is still stored passes the
+// ceremony, but the exchange refuses it with 401 and no token. The factor
+// check sees the account the ceremony named and the assertion it verified.
+func TestTenantPasskeyLoginExchange_RevokedFactorRefused(t *testing.T) {
+	f, userA, _ := newPasskeyExchangeFixture(t)
+	factors := &stubPasskeyFactors{active: false}
+
+	rec := postTenantPasskeyFinishWith(f, passkeyExchangeTenantA, factors, passkeyCeremonyAnswer(userA))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "access_token")
+	assert.NotContains(t, rec.Body.String(), "refresh_token")
+	assert.Equal(t, 1, factors.calls)
+	assert.Equal(t, userA.ID, factors.gotUser)
+	assert.Equal(t, passkeyFinishBody, factors.gotBody, "the factor check reads the assertion the ceremony verified")
+}
+
+// TestTenantPasskeyLoginExchange_FactorStoreFailureUnavailable: a factor
+// store that cannot answer is a 503 with no token, never an admission.
+func TestTenantPasskeyLoginExchange_FactorStoreFailureUnavailable(t *testing.T) {
+	f, userA, _ := newPasskeyExchangeFixture(t)
+
+	rec := postTenantPasskeyFinishWith(f, passkeyExchangeTenantA,
+		&stubPasskeyFactors{err: errors.New("factor store down")}, passkeyCeremonyAnswer(userA))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "access_token")
+
+	rec = postTenantPasskeyFinishWith(f, passkeyExchangeTenantA, nil, passkeyCeremonyAnswer(userA))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "access_token")
 }
 
 // TestTenantPasskeyLoginExchange_OtherTenantUserRefused proves a passkey whose

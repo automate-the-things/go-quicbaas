@@ -1270,6 +1270,25 @@ func (m *MemoryStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
+// consumeToken revokes the token jti names unless it is already revoked, in
+// one step under the store's lock: of concurrent callers, exactly one sees
+// true.
+func (m *MemoryStorage) consumeToken(_ context.Context, jti string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	token, ok := m.tokens[jti]
+	if !ok {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.token.consume", Err: errors.New("token not found")}
+	}
+	if m.revokedTokens[jti] || token.Revoked {
+		return false, nil
+	}
+	m.revokedTokens[jti] = true
+	token.Revoked = true
+	return true, nil
+}
+
 func (m *MemoryStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

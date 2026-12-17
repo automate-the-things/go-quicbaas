@@ -19,6 +19,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -98,6 +99,18 @@ type SessionRefreshRequest struct {
 	// DPoPMethod / DPoPURI supply the proof's htm/htu binding.
 	DPoPMethod string
 	DPoPURI    string
+	// PlatformSessionOnly refuses, before anything is consumed, a refresh
+	// credential minted for an OAuth client: such a credential is renewed
+	// only at the token endpoint, which authenticates the client and checks
+	// its refresh grant. A platform login session carries no client.
+	PlatformSessionOnly bool
+}
+
+// refreshTokenConsumer is a token store that consumes a refresh credential
+// in one conditional step: it revokes the record unless it is already
+// revoked, and reports whether this call did.
+type refreshTokenConsumer interface {
+	consumeToken(ctx context.Context, jti string) (bool, error)
 }
 
 // SessionTokens is the renewed credential pair handed back to the client.
@@ -214,15 +227,19 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	}
 
 	stored, err := p.tokenService.storage.GetTokenByValue(ctx, req.RefreshToken)
+	if err != nil && !dberrors.IsNotFound(err) {
+		// A lookup that failed says nothing about the credential: it is an
+		// outage, never a rejection the client should act on.
+		return nil, fmt.Errorf("iam.session.refresh: look up the refresh token: %w", err)
+	}
 	if err != nil || stored == nil {
-		rejected := &SessionRefreshRejectedError{Reason: "unknown refresh token"}
-		if err == nil || dberrors.IsNotFound(err) {
-			return nil, &SessionRefreshUnknownTokenError{Rejected: rejected}
-		}
-		return nil, rejected
+		return nil, &SessionRefreshUnknownTokenError{Rejected: &SessionRefreshRejectedError{Reason: "unknown refresh token"}}
 	}
 	if stored.TokenType != TokenTypeRefresh {
 		return nil, &SessionRefreshRejectedError{Reason: "not a refresh token"}
+	}
+	if req.PlatformSessionOnly && stored.ClientID != "" {
+		return nil, &SessionRefreshRejectedError{Reason: "refresh token belongs to an OAuth client"}
 	}
 	if stored.Revoked {
 		return nil, &SessionRefreshRejectedError{Reason: "refresh token revoked"}
@@ -256,7 +273,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	// nothing here.
 	live, err := p.principalLive(withTokenTenant(ctx, stored.TenantID), stored.TenantID, stored.Subject, session.UserID, session.PrincipalType)
 	if err != nil {
-		return nil, &SessionRefreshRejectedError{Reason: "principal liveness could not be established"}
+		return nil, fmt.Errorf("iam.session.refresh: establish the liveness of principal %q: %w", stored.Subject, err)
 	}
 	if !live {
 		return nil, &SessionRefreshRejectedError{Reason: "principal is not enabled"}
@@ -271,9 +288,20 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	}
 
 	// Rotate BEFORE minting so a failure downstream cannot leave two live
-	// refresh credentials for one session.
-	if err := p.tokenService.storage.RevokeToken(withTokenTenant(ctx, stored.TenantID), stored.JTI); err != nil {
-		return nil, &SessionRefreshRejectedError{Reason: "refresh token could not be rotated"}
+	// refresh credentials for one session. The rotation is one conditional
+	// step: of concurrent redemptions, on this provider or another sharing
+	// the store, exactly one consumes the credential and the rest are
+	// refused as a replay.
+	consumer, ok := p.tokenService.storage.(refreshTokenConsumer)
+	if !ok {
+		return nil, &SessionRefreshUnavailableError{}
+	}
+	consumed, err := consumer.consumeToken(withTokenTenant(ctx, stored.TenantID), stored.JTI)
+	if err != nil {
+		return nil, fmt.Errorf("iam.session.refresh: rotate refresh token %s: %w", stored.JTI, err)
+	}
+	if !consumed {
+		return nil, &SessionRefreshRejectedError{Reason: "refresh token revoked"}
 	}
 
 	now := time.Now()
