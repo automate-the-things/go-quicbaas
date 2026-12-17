@@ -186,10 +186,10 @@ func (s *kvStorage) commitConditional(ctx context.Context, op string, build func
 // raw is nil.
 func expectStored(batch *KVBatch, objKey *ObjectKey, raw []byte) {
 	if raw == nil {
-		batch.ExpectAbsent(objKey.CatalogKey())
+		batch.expectAbsent(objKey.CatalogKey())
 		return
 	}
-	batch.ExpectValue(objKey.CatalogKey(), raw)
+	batch.expectValue(objKey.CatalogKey(), raw)
 }
 
 // storedEntry returns the entry stored under objKey, or nil when there is

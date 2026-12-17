@@ -282,9 +282,9 @@ func TestCatalogKV_ConditionsGuardApply(t *testing.T) {
 				name   string
 				expect func(*KVBatch)
 			}{
-				{"value differs", func(b *KVBatch) { b.ExpectValue([]byte("x"), []byte("v0")) }},
-				{"present, absence expected", func(b *KVBatch) { b.ExpectAbsent([]byte("x")) }},
-				{"absent, value expected", func(b *KVBatch) { b.ExpectValue([]byte("missing"), []byte("v1")) }},
+				{"value differs", func(b *KVBatch) { b.expectValue([]byte("x"), []byte("v0")) }},
+				{"present, absence expected", func(b *KVBatch) { b.expectAbsent([]byte("x")) }},
+				{"absent, value expected", func(b *KVBatch) { b.expectValue([]byte("missing"), []byte("v1")) }},
 			}
 			for _, tc := range refused {
 				batch := &KVBatch{}
@@ -304,8 +304,8 @@ func TestCatalogKV_ConditionsGuardApply(t *testing.T) {
 			}
 
 			ok := &KVBatch{}
-			ok.ExpectValue([]byte("x"), []byte("v1"))
-			ok.ExpectAbsent([]byte("z"))
+			ok.expectValue([]byte("x"), []byte("v1"))
+			ok.expectAbsent([]byte("z"))
 			ok.Set([]byte("x"), []byte("v2"))
 			ok.Set([]byte("z"), []byte("z1"))
 			if err := kv.Apply(ctx, ok); err != nil {
@@ -327,8 +327,8 @@ func TestQRDBKV_ApplySendsConditionsAsCompares(t *testing.T) {
 	kv := newTestQRDBKV(t, d)
 
 	batch := &KVBatch{}
-	batch.ExpectValue([]byte("cat:ns:a"), []byte("old"))
-	batch.ExpectAbsent([]byte("cat:ns:b"))
+	batch.expectValue([]byte("cat:ns:a"), []byte("old"))
+	batch.expectAbsent([]byte("cat:ns:b"))
 	batch.Set([]byte("cat:ns:a"), []byte("new"))
 	err := kv.Apply(context.Background(), batch)
 	if !isKVConflict(err) {

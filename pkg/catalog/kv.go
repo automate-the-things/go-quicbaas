@@ -72,9 +72,11 @@ type KVBatch struct {
 	conds []KVCondition
 }
 
-// ExpectValue makes the batch conditional on key holding value when it is
-// applied. Both slices are copied.
-func (b *KVBatch) ExpectValue(key, value []byte) {
+// expectValue makes the batch conditional on key holding value when it is
+// applied; an empty value still requires the key to exist. Both slices are
+// copied. Conditions are built only by catalog storage, so the constructors
+// are package-private: a KV adapter reads them through Conditions.
+func (b *KVBatch) expectValue(key, value []byte) {
 	v := cloneBytes(value)
 	if v == nil {
 		v = []byte{}
@@ -82,9 +84,9 @@ func (b *KVBatch) ExpectValue(key, value []byte) {
 	b.conds = append(b.conds, KVCondition{Key: cloneBytes(key), Value: v})
 }
 
-// ExpectAbsent makes the batch conditional on no value being stored under
+// expectAbsent makes the batch conditional on no value being stored under
 // key when it is applied. The slice is copied.
-func (b *KVBatch) ExpectAbsent(key []byte) {
+func (b *KVBatch) expectAbsent(key []byte) {
 	b.conds = append(b.conds, KVCondition{Key: cloneBytes(key), Absent: true})
 }
 
