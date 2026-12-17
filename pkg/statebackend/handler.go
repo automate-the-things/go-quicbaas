@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"regexp"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -37,8 +38,10 @@ const (
 	// methodUnlock is the HTTP method that releases a state's lock.
 	methodUnlock = "UNLOCK"
 
-	// stateNamespace is the object-storage namespace that holds states.
-	stateNamespace = "tfstate"
+	// stateNamespace is the object-storage namespace that holds states: a
+	// reserved one, which no ordinary object can carry and which only a
+	// request marked by objectscope.WithStateScope may write.
+	stateNamespace = objectscope.StateNamespace
 
 	// defaultMaxStateBytes is the state size limit when Config sets none.
 	defaultMaxStateBytes int64 = 64 << 20
@@ -174,7 +177,7 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name stri
 		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
 			return err
 		}
-		_, err := h.objects.PutObject(ctx, &service.PutObjectRequest{
+		_, err := h.objects.PutObject(objectscope.WithStateScope(ctx), &service.PutObjectRequest{
 			Key:         objectKey(name),
 			Value:       body,
 			ContentType: stateContentType,
@@ -195,7 +198,7 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, tenant, name st
 		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
 			return err
 		}
-		_, err := h.objects.DeleteObject(ctx, &service.DeleteObjectRequest{
+		_, err := h.objects.DeleteObject(objectscope.WithStateScope(ctx), &service.DeleteObjectRequest{
 			Key:      objectKey(name),
 			TenantID: tenant,
 		})

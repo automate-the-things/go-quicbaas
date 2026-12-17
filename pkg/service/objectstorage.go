@@ -262,6 +262,25 @@ func refuseRegistryKeys(tenantID, op string, keys ...string) error {
 	return nil
 }
 
+// refuseStateWrites refuses a write to the state keyspace from any request
+// but the state backend's, so the tenant's object API cannot overwrite,
+// delete or retire a state, under its lock or not. Reads stay open: a
+// tenant reads its states back through the object API.
+func refuseStateWrites(ctx context.Context, op string, keys ...string) error {
+	if objectscope.IsStateScope(ctx) {
+		return nil
+	}
+	for _, key := range keys {
+		if objectscope.IsStateKey(key) {
+			return &dberrors.QBError{Code: dberrors.ErrForbidden, Op: op, Err: errStateKeyReserved}
+		}
+	}
+	return nil
+}
+
+// errStateKeyReserved is the cause of a refused write to the state keyspace.
+var errStateKeyReserved = fmt.Errorf("keys under %q are written only by the state backend", objectscope.StateKeyspace)
+
 func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequest) (*PutObjectResponse, error) {
 	start := time.Now()
 	defer func() {
@@ -313,6 +332,9 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.PutObject", req.Key); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.PutObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -832,6 +854,9 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.DeleteObject", req.Key); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.DeleteObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -1380,6 +1405,9 @@ func (s *objectStorageService) CopyObject(ctx context.Context, req *CopyObjectRe
 	if err := refuseRegistryKeys(tenantID, "objectStorage.CopyObject", req.SourceKey, req.DestinationKey); err != nil {
 		return nil, err
 	}
+	if err := refuseStateWrites(ctx, "objectStorage.CopyObject", req.DestinationKey); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1733,6 +1761,9 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 	if err := refuseRegistryKeys(tenantID, "objectStorage.ArchiveObject", req.Key); err != nil {
 		return nil, err
 	}
+	if err := refuseStateWrites(ctx, "objectStorage.ArchiveObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1872,6 +1903,9 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.RestoreObject", req.Key); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.RestoreObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -2145,6 +2179,9 @@ func (s *objectStorageService) SetObjectPolicy(ctx context.Context, req *SetObje
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.SetObjectPolicy", req.Key); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.SetObjectPolicy", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -2539,6 +2576,9 @@ func (s *objectStorageService) BatchPutObjects(ctx context.Context, req *BatchPu
 		if err := refuseRegistryKeys(tenantID, "objectStorage.BatchPutObjects", obj.Key); err != nil {
 			return nil, err
 		}
+		if err := refuseStateWrites(ctx, "objectStorage.BatchPutObjects", obj.Key); err != nil {
+			return nil, err
+		}
 	}
 	req.TenantID = tenantID
 
@@ -2653,6 +2693,9 @@ func (s *objectStorageService) BatchDeleteObjects(ctx context.Context, req *Batc
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.BatchDeleteObjects", req.Keys...); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.BatchDeleteObjects", req.Keys...); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
