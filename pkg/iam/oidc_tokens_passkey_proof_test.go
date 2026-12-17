@@ -71,11 +71,12 @@ func TestPasskeyLogin_AdminTokenAuthorizesOrchestrator(t *testing.T) {
 	// webauthn login-finish path does.
 	set, err := svc.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
 		User: &User{
-			ID:       adminUserID,
-			TenantID: "system",
-			Email:    "admin@example.com",
-			Name:     "Admin",
-			Roles:    []string{"admin"},
+			Lifecycle: LifecycleActive,
+			ID:        adminUserID,
+			TenantID:  "system",
+			Email:     "admin@example.com",
+			Name:      "Admin",
+			Roles:     []string{"admin"},
 		},
 		AMR: []string{"webauthn", "hwk"},
 		ACR: ACRHardwareAttested,

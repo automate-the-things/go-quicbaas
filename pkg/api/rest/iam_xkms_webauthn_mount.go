@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -336,6 +337,12 @@ func (h *IAMHandler) tenantPasskeyLoginExchange(next http.HandlerFunc) http.Hand
 			User: user,
 			AMR:  []string{"webauthn"},
 		})
+		var disabled *iam.SessionPrincipalDisabledError
+		if errors.As(err, &disabled) {
+			RespondIAMError(w, r, http.StatusUnauthorized,
+				NewIAMAPIError(ErrUnauthorized, "authentication failed"))
+			return
+		}
 		if err != nil || tokens == nil {
 			RespondIAMError(w, r, http.StatusInternalServerError,
 				NewIAMAPIError(ErrInternalError, "token issuance failed"))

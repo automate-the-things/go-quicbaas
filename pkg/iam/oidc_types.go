@@ -455,6 +455,20 @@ type Claims struct {
 	// AuthMethod is the authentication method used
 	AuthMethod string `json:"auth_method,omitempty"`
 
+	// AMR is the Authentication Methods References (RFC 8176) an access
+	// token carries. Only the access token of an mTLS service-account login
+	// (TokenService.IssueServiceAccountTokens) sets it, to the
+	// ServiceAccountAMR value, since that grant issues no ID token; every
+	// other access token, renewed ones included, leaves it empty and omits
+	// it. It is kept here so ValidateAccessToken decodes that evidence.
+	AMR []string `json:"amr,omitempty"`
+
+	// ACR is the Authentication Context Class Reference. No access token
+	// carries it: it is set only on a hardware-attested login's ID token
+	// (IDTokenClaims.ACR). It is kept so existing consumers still compile,
+	// and decodes empty.
+	ACR string `json:"acr,omitempty"`
+
 	// AttestAAGUID is the hex-encoded FIDO2 authenticator model identifier of
 	// the credential that authenticated this session. It is empty for PIV
 	// smartcards, which have no AAGUID.
