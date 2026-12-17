@@ -309,9 +309,10 @@ func newSealedListenerTestServer(t *testing.T) (*Server, tls.Certificate) {
 }
 
 // sealedHandshake runs a TLS handshake against a listener serving serverCfg,
-// with the given client certificate (none when nil), and returns the
+// with the given client certificate (none when nil), verifying the server
+// against serverCA, and returns the
 // server's handshake error.
-func sealedHandshake(t *testing.T, serverCfg *tls.Config, client *tls.Certificate) error {
+func sealedHandshake(t *testing.T, serverCfg *tls.Config, serverCA *x509.Certificate, client *tls.Certificate) error {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -326,9 +327,10 @@ func sealedHandshake(t *testing.T, serverCfg *tls.Config, client *tls.Certificat
 		defer func() { _ = conn.Close() }()
 		serverErr <- tls.Server(conn, serverCfg).Handshake()
 	}()
-	// The test checks the server's client-certificate policy, not the
-	// server's identity, so the client does not verify the server.
-	clientCfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}
+	// The client verifies the server against the test's own CA.
+	roots := x509.NewCertPool()
+	roots.AddCert(serverCA)
+	clientCfg := &tls.Config{RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS13}
 	if client != nil {
 		clientCfg.Certificates = []tls.Certificate{*client}
 	}
@@ -360,20 +362,24 @@ func TestSealedListener_MandatoryMTLSRefusesCertlessClient(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, enrolled := newSealedListenerTestServer(t)
+			anchor, err := x509.ParseCertificate(enrolled.Certificate[0])
+			require.NoError(t, err)
 			tc.set(srv.config)
 			require.NoError(t, srv.deferClusterCAUntilUnseal())
 			require.NotNil(t, srv.tlsConfig)
 			assert.Equal(t, tls.RequireAndVerifyClientCert, srv.tlsConfig.ClientAuth)
-			assert.Error(t, sealedHandshake(t, srv.tlsConfig, nil),
+			assert.Error(t, sealedHandshake(t, srv.tlsConfig, anchor, nil),
 				"a client without a certificate does not reach the sealed allowlist")
-			assert.NoError(t, sealedHandshake(t, srv.tlsConfig, &enrolled),
+			assert.NoError(t, sealedHandshake(t, srv.tlsConfig, anchor, &enrolled),
 				"a client with an enrolled certificate is served")
 		})
 	}
 
-	srv, _ := newSealedListenerTestServer(t)
+	srv, enrolled := newSealedListenerTestServer(t)
+	anchor, err := x509.ParseCertificate(enrolled.Certificate[0])
+	require.NoError(t, err)
 	require.NoError(t, srv.deferClusterCAUntilUnseal())
-	assert.NoError(t, sealedHandshake(t, srv.tlsConfig, nil),
+	assert.NoError(t, sealedHandshake(t, srv.tlsConfig, anchor, nil),
 		"without mandatory mutual TLS a client certificate stays optional")
 }
 
@@ -396,9 +402,9 @@ func TestSealedListener_UsesConfiguredAPICertificate(t *testing.T) {
 	require.Len(t, srv.tlsConfig.Certificates, 1)
 	assert.Equal(t, apiCert.Raw, srv.tlsConfig.Certificates[0].Certificate[0],
 		"the sealed window serves the operator's API certificate")
-	assert.NoError(t, sealedHandshake(t, srv.tlsConfig, &clientPair),
+	assert.NoError(t, sealedHandshake(t, srv.tlsConfig, apiCert, &clientPair),
 		"a client of the configured client CA is served")
-	assert.Error(t, sealedHandshake(t, srv.tlsConfig, nil))
+	assert.Error(t, sealedHandshake(t, srv.tlsConfig, apiCert, nil))
 
 	missing, _ := newSealedListenerTestServer(t)
 	missing.config.Security.TLSCertFile = filepath.Join(dir, "absent.crt")
@@ -523,13 +529,16 @@ func TestClusterCAHierarchy_RefusesConflictingPublishedChain(t *testing.T) {
 }
 
 // dialSealedListener dials the sealed listener at addr until it serves TLS
-// and returns the certificate it serves.
-func dialSealedListener(addr string, wait time.Duration) ([]byte, error) {
+// under a certificate that verifies against serverCA, and returns that
+// certificate.
+func dialSealedListener(addr string, wait time.Duration, serverCA *x509.Certificate) ([]byte, error) {
 	deadline := time.Now().Add(wait)
+	roots := x509.NewCertPool()
+	roots.AddCert(serverCA)
 	for {
-		// The test reads the served certificate; it does not verify it.
+		// The client verifies the served certificate against the expected CA.
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr,
-			&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}})
+			&tls.Config{RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}})
 		if err == nil {
 			raw := conn.ConnectionState().PeerCertificates[0].Raw
 			_ = conn.Close()
@@ -593,7 +602,7 @@ func TestSealedClusterStart_UnsealAdoptsOriginalCA(t *testing.T) {
 	served := make(chan []byte, 1)
 	unsealed := make(chan error, 1)
 	go func() {
-		raw, dialErr := dialSealedListener(addr, 60*time.Second)
+		raw, dialErr := dialSealedListener(addr, 60*time.Second, apiCert)
 		served <- raw
 		if dialErr != nil {
 			srv.TriggerShutdown()
