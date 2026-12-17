@@ -454,7 +454,19 @@ func (d *HomeRealmDirectory) registerOwner(ctx context.Context, key, tenantID st
 			}
 			return err
 		}
-		if owner := string(data); owner != "" && owner != tenantID {
+		owner := string(data)
+		if owner == "" || owner == tenantID {
+			continue
+		}
+		// A read may come from a lagging replica and name a former owner, so
+		// the conflict names owner only once a guarded swap of the binding
+		// onto itself confirms the store holds it for owner. A refused swap
+		// means the read was stale or the binding moved: another round.
+		held, err := d.binder.CompareAndSwap(ctx, key, data, data)
+		if err != nil {
+			return err
+		}
+		if held {
 			return &HRDConflictError{Owner: owner}
 		}
 	}

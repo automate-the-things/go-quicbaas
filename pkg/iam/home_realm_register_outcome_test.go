@@ -110,7 +110,6 @@ func TestHomeRealmRegister_StaleOwnerReadIsNotSuccess(t *testing.T) {
 	}
 }
 
-
 // A failing read of a name another tenant holds is returned as the store's
 // error, never retried into a contention outcome that hides the cause.
 func TestHomeRealmRegister_ReadErrorOnBoundNameIsReturned(t *testing.T) {
@@ -137,5 +136,33 @@ func TestHomeRealmRegister_ReadErrorOnBoundNameIsReturned(t *testing.T) {
 	}
 	if got := err.Error(); got != "shared store unavailable" {
 		t.Fatalf("RegisterDomain(tenant-b) = %q, want the store's read error", got)
+	}
+}
+
+// A read naming a former owner never becomes the owner of a conflict: with
+// tenant-b holding the name and a replica still naming tenant-a, tenant-c's
+// registration fails without naming tenant-a.
+func TestHomeRealmRegister_ConflictNeverNamesFormerOwner(t *testing.T) {
+	ctx := context.Background()
+	key := hrdDomainKey("three.example")
+	store := &staleOwnerReadKV{hrdTestStore: newHRDStore().(*hrdTestStore), key: key, stale: "tenant-a"}
+	dir, err := NewHomeRealmDirectory(store)
+	if err != nil {
+		t.Fatalf("NewHomeRealmDirectory: %v", err)
+	}
+	if err := dir.RegisterDomain(ctx, "tenant-b", "three.example"); err != nil {
+		t.Fatalf("RegisterDomain(tenant-b): %v", err)
+	}
+
+	err = dir.RegisterDomain(ctx, "tenant-c", "three.example")
+	if err == nil {
+		t.Fatal("RegisterDomain(tenant-c) succeeded on a name tenant-b holds")
+	}
+	var conflict *HRDConflictError
+	if errors.As(err, &conflict) && conflict.Owner != "tenant-b" {
+		t.Fatalf("conflict Owner = %q, want tenant-b, never the former owner", conflict.Owner)
+	}
+	if got := string(store.data[key]); got != "tenant-b" {
+		t.Fatalf("stored owner = %q, want tenant-b", got)
 	}
 }
