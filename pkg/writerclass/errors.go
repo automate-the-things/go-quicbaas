@@ -53,8 +53,8 @@ func (e *RefusedError) Is(target error) bool {
 }
 
 func display(r Record) string {
-	if r.IsZero() {
+	if r == (Record{}) {
 		return "none"
 	}
-	return r.String()
+	return r.text()
 }
