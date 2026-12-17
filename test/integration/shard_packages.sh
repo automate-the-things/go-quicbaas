@@ -83,7 +83,7 @@ cli_files() {
 	cli-3)
 		echo barrier_ports_test.go barrier_test.go cluster_ops_test.go iam_mfa_test.go \
 			iam_pep_test.go messaging_test.go objectstorage_test.go \
-			policy_documents_test.go secrets_test.go timeseries_test.go transaction_test.go \
+			policy_documents_test.go secrets_seal_test.go secrets_test.go timeseries_test.go transaction_test.go \
 			main_test.go
 		;;
 	esac
