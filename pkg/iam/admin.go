@@ -876,11 +876,19 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 	if m.targetResolver == nil {
 		return nil, ErrImpersonationTargetResolverRequired
 	}
-	if _, err := m.targetResolver.GetUser(ctx, opts.TenantID, opts.TargetUserID); err != nil {
+	target, err := m.targetResolver.GetUser(ctx, opts.TenantID, opts.TargetUserID)
+	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrImpersonationTargetNotFound
 		}
 		return nil, api.NewOperationFailedError("resolve impersonation target", err)
+	}
+	// The lookup succeeding is not enough (#3738): the user it returns must
+	// be the one requested, of the requested tenant, as an assignment's
+	// grantee must be (checkAssignmentUserInTenant). A resolver that answers
+	// nil, another user or another tenant's user has not verified the target.
+	if target == nil || target.ID != opts.TargetUserID || target.TenantID != opts.TenantID {
+		return nil, ErrImpersonationTargetNotFound
 	}
 
 	// Now acquire the write lock for session creation
