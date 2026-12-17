@@ -225,7 +225,7 @@ func (r *fleetRegistry) RegisterFleetNode(ctx context.Context, agent *FleetNode)
 	stored := false
 	defer func() {
 		if !stored {
-			_ = r.releaseNameKeys(ctx, reserved, agent.ID)
+			_ = r.rollbackNameKeys(ctx, reserved, agent.ID)
 		}
 	}()
 
@@ -342,7 +342,7 @@ func (r *fleetRegistry) ReserveFleetNodeNames(ctx context.Context, agent *FleetN
 	release := func(releaseCtx context.Context) error {
 		var releaseErr error
 		once.Do(func() {
-			releaseErr = r.releaseNameKeys(fleetTenantContext(releaseCtx, tenantID), created, nodeID)
+			releaseErr = r.rollbackNameKeys(fleetTenantContext(releaseCtx, tenantID), created, nodeID)
 		})
 		return releaseErr
 	}
@@ -391,7 +391,7 @@ func (r *fleetRegistry) reserveNames(ctx context.Context, agent *FleetNode) ([]s
 	fail := func(err error) ([]string, error) {
 		// A name left reserved by a failed release is reported with the
 		// refusal; the refusal stays matchable through it.
-		if releaseErr := r.releaseNameKeys(ctx, created, agent.ID); releaseErr != nil {
+		if releaseErr := r.rollbackNameKeys(ctx, created, agent.ID); releaseErr != nil {
 			return nil, errors.Join(err, releaseErr)
 		}
 		return nil, err
@@ -419,7 +419,7 @@ func (r *fleetRegistry) reserveNames(ctx context.Context, agent *FleetNode) ([]s
 		}
 	}
 
-	nodes, err := r.ListFleetNodes(ctx, agent.TenantID, nil)
+	nodes, err := r.reservationScan(ctx, agent.TenantID)
 	if err != nil {
 		return fail(err)
 	}
@@ -435,6 +435,54 @@ func (r *fleetRegistry) reserveNames(ctx context.Context, agent *FleetNode) ([]s
 		}
 	}
 	return created, nil
+}
+
+// reservationScan returns the fleet node records stored for tenantID. Unlike
+// ListFleetNodes it skips no record it cannot read: such a record returns an
+// error, so the names are never checked against a partial list.
+func (r *fleetRegistry) reservationScan(ctx context.Context, tenantID string) ([]*FleetNode, error) {
+	prefix, err := fleetNodePrefix(tenantID)
+	if err != nil {
+		return nil, err
+	}
+	var nodes []*FleetNode
+	err = r.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+		node := &FleetNode{}
+		if err := json.Unmarshal(value, node); err != nil {
+			return &FleetRegistryError{
+				Sentinel: ErrFleetRegistryMarshal,
+				Message:  "the fleet node record at " + key + " cannot be read, so the names cannot be checked against it: " + err.Error(),
+			}
+		}
+		// As in ListFleetNodes, a record naming another owner is not one of
+		// the tenant's nodes.
+		if node.TenantID != tenantID {
+			return nil
+		}
+		nodes = append(nodes, node)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}
+
+// fleetRollbackTimeout bounds the release of reservations a failed
+// registration made.
+const fleetRollbackTimeout = 10 * time.Second
+
+// rollbackNameKeys releases the reservations at keys that nodeID holds, under
+// a context of its own: it keeps ctx's values but not its cancellation or
+// deadline, so a registration whose request was canceled still gives back
+// what it reserved. The release is bounded by fleetRollbackTimeout.
+func (r *fleetRegistry) rollbackNameKeys(ctx context.Context, keys []string, nodeID string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fleetRollbackTimeout)
+	defer cancel()
+	return r.releaseNameKeys(rollbackCtx, keys, nodeID)
 }
 
 // reserveName creates the reservation key for nodeID unless one exists. It
