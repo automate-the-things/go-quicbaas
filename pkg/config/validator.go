@@ -617,7 +617,7 @@ func (v *Validator) validateTrust(cfg *xkmsresolver.Config) {
 // would initialise a cluster that silently ignores the configured seed.
 // The typed error stays reachable through errors.Is.
 func (v *Validator) validateBootstrap(cfg BootstrapConfig) {
-	if err := cfg.CheckStartup(); err != nil {
+	if err := cfg.checkStartup(); err != nil {
 		v.errors = append(v.errors, ValidationError{
 			Field:   "bootstrap",
 			Message: err.Error(),

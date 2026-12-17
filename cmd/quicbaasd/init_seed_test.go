@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
@@ -97,5 +98,5 @@ func TestBuildInitConfig_CarriesBootstrap(t *testing.T) {
 
 	got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
 	require.Equal(t, operator.Bootstrap, got.Bootstrap)
-	require.Error(t, got.Bootstrap.CheckStartup())
+	require.Error(t, seedguard.CheckStartup(got.Bootstrap.Seed, bootstrapTrust(got.Bootstrap)))
 }
