@@ -84,6 +84,11 @@ var ErrInvalidConfig = errors.New("provenance: invalid registry configuration")
 // credentials the client's transport adds never leave the registry origin.
 var ErrLeavesRegistry = errors.New("provenance: the registry client refuses a URL on another host or with a scheme other than the registry's, so credentials never leave the registry origin")
 
+// errMalformedRedirect means the registry redirected with a Location header
+// that does not parse. The header itself is never quoted: it may carry a
+// signed query string or credentials.
+var errMalformedRedirect = errors.New("provenance: the registry redirected with a malformed Location header")
+
 // sameOrigin returns nil when u has the registry's scheme and host:port, and
 // an error wrapping ErrLeavesRegistry otherwise.
 func (r *Registry) sameOrigin(u *url.URL) error {
@@ -423,11 +428,20 @@ func pathOf(target string) string {
 	return u.EscapedPath()
 }
 
+// malformedLocation starts the text net/http gives a redirect whose Location
+// header does not parse; the rest of that text quotes the raw header.
+const malformedLocation = "failed to parse Location header"
+
 // withoutURL drops the *url.Error net/http wraps around a request error,
-// whose text carries the request or redirect URL, and keeps its cause.
+// whose text carries the request or redirect URL, and keeps its cause. A
+// redirect whose Location does not parse becomes errMalformedRedirect, since
+// net/http quotes the raw header in that cause.
 func withoutURL(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
+		if ue.Err != nil && strings.HasPrefix(ue.Err.Error(), malformedLocation) {
+			return errMalformedRedirect
+		}
 		return ue.Err
 	}
 	return err

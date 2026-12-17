@@ -233,6 +233,29 @@ func TestNPMRegistry_NoURLInErrorOfARefusedRedirect(t *testing.T) {
 	}
 }
 
+
+// A redirect whose Location does not parse is refused with an error that does
+// not quote the header, which may carry a signed query string or credentials.
+func TestNPMRegistry_MalformedRedirectKeepsLocationOutOfError(t *testing.T) {
+	const marker = "SENSITIVE-MARKER-3726"
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://user:"+marker+"@registry.invalid.test/%zz?sig="+marker)
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(secure.Close)
+	registry, err := NewNPMRegistry(secure.URL, secure.Client())
+	if err != nil {
+		t.Fatalf("NewNPMRegistry: %v", err)
+	}
+	_, err = registry.Latest(t.Context(), "pkg")
+	if !errors.Is(err, errMalformedRedirect) || !errors.Is(err, ErrRegistry) {
+		t.Fatalf("err = %v, want errMalformedRedirect inside a RegistryError", err)
+	}
+	if strings.Contains(err.Error(), marker) {
+		t.Fatalf("error %q quotes the Location header", err)
+	}
+}
+
 func TestLatestAgents_StopsAtTheFirstFailure(t *testing.T) {
 	v := newFakeVersions("2.1.280", "0.156.0")
 	v.err = errFake

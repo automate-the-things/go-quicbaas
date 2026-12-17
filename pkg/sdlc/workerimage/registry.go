@@ -105,11 +105,20 @@ func checkHTTPS(u *url.URL) error {
 	return nil
 }
 
+// malformedLocation starts the text net/http gives a redirect whose Location
+// header does not parse; the rest of that text quotes the raw header.
+const malformedLocation = "failed to parse Location header"
+
 // withoutURL drops the *url.Error net/http wraps around a request error,
-// whose text carries the request or redirect URL, and keeps its cause.
+// whose text carries the request or redirect URL, and keeps its cause. A
+// redirect whose Location does not parse becomes errMalformedRedirect, since
+// net/http quotes the raw header in that cause.
 func withoutURL(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
+		if ue.Err != nil && strings.HasPrefix(ue.Err.Error(), malformedLocation) {
+			return errMalformedRedirect
+		}
 		return ue.Err
 	}
 	return err

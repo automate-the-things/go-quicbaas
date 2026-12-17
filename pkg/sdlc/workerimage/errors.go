@@ -59,6 +59,11 @@ var (
 	// errInsecureRedirect means the package registry redirected to a URL that
 	// is not https, so the redirect was refused before it was sent.
 	errInsecureRedirect = errors.New("worker image: the package registry redirected to a URL that is not https")
+
+	// errMalformedRedirect means the package registry redirected with a
+	// Location header that does not parse. The header itself is never quoted:
+	// it may carry a signed query string or credentials.
+	errMalformedRedirect = errors.New("worker image: the package registry redirected with a malformed Location header")
 )
 
 // insecureRedirectError refuses a registry redirect whose URL is not https:

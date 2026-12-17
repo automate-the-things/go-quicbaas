@@ -280,6 +280,29 @@ func TestRegistryOrigin_NoURLInErrorOfARefusedRedirect(t *testing.T) {
 	}
 }
 
+
+// A redirect whose Location does not parse is refused with an error that does
+// not quote the header, which may carry a signed query string or credentials.
+func TestRegistryOrigin_MalformedRedirectKeepsLocationOutOfError(t *testing.T) {
+	const marker = "SENSITIVE-MARKER-3726"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://user:"+marker+"@registry.invalid.test/%zz?sig="+marker)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	reg, err := NewRegistry(srv.URL, credentialClient(srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reg.Fetch(context.Background(), "team/app", "sha256:"+strings.Repeat("a", 64))
+	if !errors.Is(err, errMalformedRedirect) {
+		t.Fatalf("Fetch with a malformed Location: got %v, want errMalformedRedirect", err)
+	}
+	if strings.Contains(err.Error(), marker) {
+		t.Fatalf("error %q quotes the Location header", err)
+	}
+}
+
 func TestRegistryOrigin_FetchRedirect(t *testing.T) {
 	other := &recorder{}
 	otherSrv := httptest.NewTLSServer(other)
