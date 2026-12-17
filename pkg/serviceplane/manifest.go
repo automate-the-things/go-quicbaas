@@ -45,6 +45,13 @@ type Manifest struct {
 	// Class is the privilege class the service runs in. Empty means
 	// standard. The broker class is refused until its grants exist.
 	Class Class `json:"class,omitempty"`
+	// Scale is how many instances the service runs. Absent is one replica;
+	// an absent scale leaves the signed payload as it was before scale
+	// existed.
+	Scale *Scale `json:"scale,omitempty"`
+	// Rollout is how a release replaces the running instances. Absent is
+	// ab-switch.
+	Rollout *RolloutSpec `json:"rollout,omitempty"`
 }
 
 // Class is a service's privilege class.
@@ -116,6 +123,131 @@ type Placement struct {
 	Strategy placement.Strategy `json:"strategy,omitempty"`
 }
 
+// Scale is the instance count of a service: a replica count, or one
+// instance on every node PerNode matches.
+type Scale struct {
+	// Replicas is the instance count, 0 or more; absent is 1. Mutually
+	// exclusive with PerNode.
+	Replicas *int `json:"replicas,omitempty"`
+	// PerNode runs one instance on every node these label constraints
+	// match.
+	PerNode []placement.Constraint `json:"perNode,omitempty"`
+	// StableIdentity keeps each ordinal's name and volumes, and rolls the
+	// instances out in ordinal order.
+	StableIdentity bool `json:"stableIdentity,omitempty"`
+	// MinAvailable is the instance count kept available during drain and
+	// rollout: 0 to Replicas.
+	MinAvailable int `json:"minAvailable,omitempty"`
+}
+
+// RolloutSpec is the strategy a release rolls out by.
+type RolloutSpec struct {
+	// Strategy is ab-switch or rolling; empty is ab-switch.
+	Strategy string `json:"strategy,omitempty"`
+	// MaxSurge is how many instances rolling may run above the scale;
+	// absent is 1.
+	MaxSurge *int `json:"maxSurge,omitempty"`
+	// MaxUnavailable is how many instances rolling may take below the
+	// scale; absent is 0. MaxSurge and MaxUnavailable are not both 0.
+	MaxUnavailable *int `json:"maxUnavailable,omitempty"`
+}
+
+// The rollout strategies a manifest may name.
+const (
+	strategyABSwitch = "ab-switch"
+	strategyRolling  = "rolling"
+)
+
+// replicas is the manifest's replica count, 1 when it declares none. A
+// perNode scale has no count of its own: it answers 0.
+func (m *Manifest) replicas() int {
+	switch {
+	case m.Scale == nil:
+		return 1
+	case m.Scale.Replicas != nil:
+		return *m.Scale.Replicas
+	case len(m.Scale.PerNode) > 0:
+		return 0
+	}
+	return 1
+}
+
+// perNode reports whether the manifest runs one instance per matching node.
+func (m *Manifest) perNode() bool { return m.Scale != nil && len(m.Scale.PerNode) > 0 }
+
+// minAvailable is the manifest's minimum available instance count, 0 when
+// it declares none.
+func (m *Manifest) minAvailable() int {
+	if m.Scale == nil {
+		return 0
+	}
+	return m.Scale.MinAvailable
+}
+
+// strategy is the manifest's rollout strategy, ab-switch when it names none.
+func (m *Manifest) strategy() string {
+	if m.Rollout == nil || m.Rollout.Strategy == "" {
+		return strategyABSwitch
+	}
+	return m.Rollout.Strategy
+}
+
+// maxSurge is the rolling surge bound, 1 when the manifest declares none.
+func (m *Manifest) maxSurge() int {
+	if m.Rollout == nil || m.Rollout.MaxSurge == nil {
+		return 1
+	}
+	return *m.Rollout.MaxSurge
+}
+
+// maxUnavailable is the rolling unavailable bound, 0 when the manifest
+// declares none.
+func (m *Manifest) maxUnavailable() int {
+	if m.Rollout == nil || m.Rollout.MaxUnavailable == nil {
+		return 0
+	}
+	return *m.Rollout.MaxUnavailable
+}
+
+// validateScale checks the scale and rollout fields.
+func (m *Manifest) validateScale() error {
+	if sc := m.Scale; sc != nil {
+		switch {
+		case sc.Replicas != nil && len(sc.PerNode) > 0:
+			return &ManifestError{Field: "scale", Reason: "replicas and perNode are mutually exclusive"}
+		case sc.Replicas != nil && *sc.Replicas < 0:
+			return &ManifestError{Field: "scale.replicas", Reason: "must be 0 or more"}
+		case sc.MinAvailable < 0:
+			return &ManifestError{Field: "scale.minAvailable", Reason: "must be 0 or more"}
+		case !m.perNode() && m.minAvailable() > m.replicas():
+			return &ManifestError{Field: "scale.minAvailable", Reason: "exceeds replicas"}
+		}
+		if len(sc.PerNode) > 0 {
+			req, err := m.PlacementRequest(m.InstanceName(0))
+			if err != nil {
+				return err
+			}
+			req.Constraints = append(req.Constraints, sc.PerNode...)
+			if err := placement.ValidatePlacementRequest(req); err != nil {
+				return &ManifestError{Field: "scale.perNode", Reason: err.Error()}
+			}
+		}
+	}
+	if ro := m.Rollout; ro != nil {
+		switch {
+		case ro.Strategy != "" && ro.Strategy != strategyABSwitch && ro.Strategy != strategyRolling:
+			return &ManifestError{Field: "rollout.strategy", Reason: "must be ab-switch or rolling"}
+		case ro.MaxSurge != nil && *ro.MaxSurge < 0:
+			return &ManifestError{Field: "rollout.maxSurge", Reason: "must be 0 or more"}
+		case ro.MaxUnavailable != nil && *ro.MaxUnavailable < 0:
+			return &ManifestError{Field: "rollout.maxUnavailable", Reason: "must be 0 or more"}
+		case m.maxSurge() == 0 && m.maxUnavailable() == 0:
+			return &ManifestError{Field: "rollout", Reason: "maxSurge and maxUnavailable are both 0"}
+		}
+	}
+	return nil
+}
+
 // Placement resources an instance requests: the engine's resource names.
 const (
 	PlacementResourceCPU    = "cpu_millis"
@@ -127,6 +259,12 @@ const (
 // service's instances.
 func (m *Manifest) FullName() string {
 	return m.Name + "." + m.NamespaceOrDefault()
+}
+
+// InstanceName is the name of the service's instance of the given ordinal:
+// <name>-<ordinal>.<namespace>.
+func (m *Manifest) InstanceName(ordinal int) string {
+	return m.Name + "-" + strconv.Itoa(ordinal) + "." + m.NamespaceOrDefault()
 }
 
 // PlacementRequest is the placement engine's request for one instance of
@@ -233,6 +371,9 @@ func (m *Manifest) Validate() error {
 		return err
 	}
 	if err := validatePorts(m.Ports); err != nil {
+		return err
+	}
+	if err := m.validateScale(); err != nil {
 		return err
 	}
 	// The placement is checked as the engine will receive it, for a

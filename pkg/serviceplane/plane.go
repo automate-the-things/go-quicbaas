@@ -848,7 +848,24 @@ func (p *Plane) verify(verb Verb, tenant string, sm *SignedManifest) (*Manifest,
 	if err := p.classAllowed(string(verb), m); err != nil {
 		return nil, err
 	}
+	if err := scaleServed(m); err != nil {
+		return nil, &ServiceError{Op: string(verb), Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+	}
 	return m, nil
+}
+
+// scaleServed refuses the scale and rollout fields the plane does not serve
+// yet: it runs exactly one instance and rolls out by ab-switch.
+func scaleServed(m *Manifest) error {
+	switch {
+	case m.perNode():
+		return &ManifestError{Field: "scale.perNode", Reason: "is not served yet: a service runs one instance"}
+	case m.replicas() != 1:
+		return &ManifestError{Field: "scale.replicas", Reason: "is not served yet: a service runs exactly one instance"}
+	case m.strategy() == strategyRolling:
+		return &ManifestError{Field: "rollout.strategy", Reason: "rolling is not served yet: a release rolls out by ab-switch"}
+	}
+	return nil
 }
 
 // claim moves the service to transitioning under verb, if verb is legal in
