@@ -1,12 +1,17 @@
 package policy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
+	"reflect"
 	"strings"
 
+	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -19,8 +24,9 @@ const storeKeyspace = "policy/"
 var (
 	// ErrNotFound is returned by Store.Get when no document is stored.
 	ErrNotFound = errors.New("policy: document not found")
-	// ErrStaleVersion refuses a Put whose version is lower than the stored one.
-	ErrStaleVersion = errors.New("policy: version is older than the stored document")
+	// ErrStaleVersion refuses a Put whose version is lower than the stored
+	// one, or that skips past the stored revision plus one.
+	ErrStaleVersion = errors.New("policy: version is not the next revision of the stored document")
 	// ErrNoResolver refuses a store without a tenant store resolver.
 	ErrNoResolver = errors.New("policy: no tenant store resolver")
 	// ErrNoEngine refuses a store without an engine.
@@ -48,8 +54,14 @@ func NewStore(resolver qrdbsdk.TenantStoreResolver, e *Engine) (*Store, error) {
 }
 
 // Put verifies sd for tenant and stores it under policy/<kind>/<name>. A
-// document that does not verify, or whose version is lower than the stored
-// document's, is refused and nothing is written.
+// document that does not verify is refused and nothing is written. The
+// version must rise with every change: a lower version, or the stored version
+// with different contents, is ErrStaleVersion, while the stored version with
+// identical contents is an idempotent retry that writes nothing. The write is
+// guarded atomically against the record read (a create only while the key is
+// absent, a replacement only while it still holds the bytes read), so two
+// concurrent writers cannot commit out of version order: the loser is
+// ErrStaleVersion. A store without atomic writes is refused.
 func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error {
 	l, err := s.engine.Load(ctx, tenant, sd)
 	if err != nil {
@@ -63,27 +75,105 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	if err != nil {
 		return fmt.Errorf("policy: resolve store for %q: %w", tenant, err)
 	}
+	atomicKV, ok := kv.(qkvstore.AtomicKVStore)
+	if !ok {
+		return fmt.Errorf("policy: store for %q: %w", tenant, qkvstore.ErrAtomicWriteUnsupported)
+	}
 	key := storeKey(d.Kind, d.Name)
 	raw, found, err := kvGet(ctx, kv, key)
 	if err != nil {
 		return fmt.Errorf("policy: read %s/%s: %w", d.Kind, d.Name, err)
-	}
-	if found {
-		// Only a stored document that still verifies holds the version
-		// floor; one that does not is replaced by the verified document.
-		if cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw); lerr == nil && d.Version < cur.doc.Version {
-			return fmt.Errorf("%w: %s/%s version %d, stored %d", ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
-		}
 	}
 	// The verified document is stored, not the caller's value.
 	out, err := json.Marshal(SignedDocument{Document: d, KeyID: sd.KeyID, Signature: sd.Signature})
 	if err != nil {
 		return err
 	}
-	if err := kv.Put(ctx, key, out); err != nil {
+	if !found {
+		stored, err := atomicKV.PutIfAbsent(ctx, key, out)
+		if err != nil {
+			return fmt.Errorf("policy: write %s/%s: %w", d.Kind, d.Name, err)
+		}
+		if !stored {
+			return fmt.Errorf("%w: %s/%s was created by a concurrent write", ErrStaleVersion, d.Kind, d.Name)
+		}
+		return nil
+	}
+	// The stored document holds the version floor. One that does not decode
+	// or verify is left intact and the write refused: replacing it would
+	// drop its version protection (a peer with another key, or a transient
+	// verifier failure, could otherwise overwrite a newer policy).
+	cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw)
+	if lerr != nil {
+		return fmt.Errorf("policy: stored %s/%s does not verify, so it is kept: %w", d.Kind, d.Name, lerr)
+	}
+	// A change carries the revision its editor read plus one, so an editor
+	// that read an older revision cannot replace a change it never saw by
+	// naming a higher number. The same revision with the same contents is a
+	// retry, or a re-signing (key rotation): its envelope replaces the stored
+	// one under the same compare-and-swap guard.
+	switch {
+	case d.Version < cur.doc.Version:
+		return fmt.Errorf("%w: %s/%s version %d, stored %d", ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
+	case d.Version == cur.doc.Version:
+		same, err := sameContents(d, cur.doc)
+		if err != nil {
+			return err
+		}
+		if !same {
+			return fmt.Errorf("%w: %s/%s version %d already holds different contents", ErrStaleVersion, d.Kind, d.Name, d.Version)
+		}
+		if bytes.Equal(out, raw) {
+			return nil
+		}
+	case cur.doc.Version == math.MaxUint64 || d.Version > cur.doc.Version+1:
+		return fmt.Errorf("%w: %s/%s version %d does not follow stored %d: a change carries the revision it read plus one",
+			ErrStaleVersion, d.Kind, d.Name, d.Version, cur.doc.Version)
+	}
+	swapped, err := atomicKV.CompareAndSwap(ctx, key, raw, out)
+	if err != nil {
 		return fmt.Errorf("policy: write %s/%s: %w", d.Kind, d.Name, err)
 	}
+	if !swapped {
+		return fmt.Errorf("%w: %s/%s changed under a concurrent write", ErrStaleVersion, d.Kind, d.Name)
+	}
 	return nil
+}
+
+// sameContents reports whether two verified documents carry the same
+// contents, comparing their canonical JSON (the signature is excluded: a
+// re-signed identical document is the same decision).
+func sameContents(a, b Document) (bool, error) {
+	if a.Kind != b.Kind || a.Name != b.Name || a.Tenant != b.Tenant || a.Version != b.Version {
+		return false, nil
+	}
+	ca, err := canonicalSpec(a.Spec)
+	if err != nil {
+		return false, err
+	}
+	cb, err := canonicalSpec(b.Spec)
+	if err != nil {
+		return false, err
+	}
+	return reflect.DeepEqual(ca, cb), nil
+}
+
+// canonicalSpec decodes a spec for comparison: object member order and
+// whitespace do not count, and every number stays the literal it was written
+// as (json.Number), so no two distinct integers compare equal by rounding. A
+// spec read back through a transport that re-encodes objects (MCP's maps sort
+// their keys) is the same contents as the bytes that were signed.
+func canonicalSpec(spec json.RawMessage) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(spec))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSpec, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("%w: trailing data after the spec", ErrInvalidSpec)
+	}
+	return v, nil
 }
 
 // Get reads, verifies and returns tenant's document kind/name. An absent
@@ -107,6 +197,17 @@ func (s *Store) Get(ctx context.Context, tenant string, kind Kind, name string) 
 		return nil, fmt.Errorf("%w: %s/%s", ErrNotFound, kind, name)
 	}
 	return s.decode(ctx, tenant, kind, name, raw)
+}
+
+// Evaluate loads tenant's document kind/name, verifying it as Get does, and
+// decides input with the engine's evaluator for its kind. An absent document
+// is ErrNotFound; one that does not verify is refused, never evaluated.
+func (s *Store) Evaluate(ctx context.Context, tenant string, kind Kind, name string, input any) (Decision, error) {
+	loaded, err := s.Get(ctx, tenant, kind, name)
+	if err != nil {
+		return Decision{}, err
+	}
+	return s.engine.Evaluate(ctx, loaded, input)
 }
 
 // List reads and verifies every document of kind in tenant's store. It fails
@@ -191,4 +292,29 @@ func kvGet(ctx context.Context, kv qrdbsdk.KVStore, key string) ([]byte, bool, e
 
 func storeKey(kind Kind, name string) string {
 	return storeKeyspace + string(kind) + "/" + name
+}
+
+// Present reports whether tenant's store holds a document kind/name, without
+// verifying it. It serves a node that cannot verify documents (no key
+// manager): absence there is still decided by the store, and a present
+// document the node cannot verify must refuse, never read as absent.
+func Present(ctx context.Context, resolver qrdbsdk.TenantStoreResolver, tenant string, kind Kind, name string) (bool, error) {
+	if resolver == nil {
+		return false, ErrNoResolver
+	}
+	if tenant == "" {
+		return false, ErrTenantRequired
+	}
+	if err := checkName(kind, name); err != nil {
+		return false, err
+	}
+	kv, err := resolver.Resolve(ctx, tenant)
+	if err != nil {
+		return false, fmt.Errorf("policy: resolve store for %q: %w", tenant, err)
+	}
+	_, found, err := kvGet(ctx, kv, storeKey(kind, name))
+	if err != nil {
+		return false, fmt.Errorf("policy: read %s/%s: %w", kind, name, err)
+	}
+	return found, nil
 }

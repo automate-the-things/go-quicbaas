@@ -134,6 +134,10 @@ var (
 	// version it assigned to a write (see VersionedBackend).
 	ErrVersionNotReported = errors.New("secrets: backend does not report the version it assigned")
 
+	// ErrVersionConflict is returned by Manager.StoreVersionIfCurrent when the
+	// secret's current version is no longer the one the caller read.
+	ErrVersionConflict = errors.New("secrets: the current version changed since it was read")
+
 	// ErrVersionNotFound indicates the requested version does not exist.
 	ErrVersionNotFound = errors.New("secrets: version not found")
 

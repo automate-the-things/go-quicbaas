@@ -326,7 +326,9 @@ func WithHostGRPCServers(resolve HostGRPCResolver) Option {
 
 // RequestFieldAuthorizer returns the authorizer that decides the further
 // permissions a request's own fields demand (grpcapi.RequestFieldPermissions),
-// or nil while the host has none yet.
+// or nil while the host has none yet. It also decides the caller grants the
+// IAM handlers require on this listener (roles:assign for a provider's
+// account-binding settings, for example).
 type RequestFieldAuthorizer func() qrdbsdk.Authorizer
 
 // WithRequestFieldAuthorizer wires the authorizer the unified server decides
@@ -378,7 +380,8 @@ type Module struct {
 	// resolveHost carries the WithHostGRPCServers option; nil leaves every
 	// HostGRPCServers service answering Unavailable.
 	resolveHost HostGRPCResolver
-	// resolveFieldAuthz yields the authorizer for request-field permissions.
+	// resolveFieldAuthz yields the authorizer for request-field permissions
+	// and caller grants.
 	resolveFieldAuthz RequestFieldAuthorizer
 
 	// servers memoizes the lazily-constructed gRPC server bundle. Lock-free:
@@ -418,6 +421,7 @@ type grpcServers struct {
 	objectStorage      pb.ObjectStorageServiceServer
 	objectStorageAdmin pb.ObjectStorageAdminServer
 	ollama             pb.OllamaServiceServer
+	rag                pb.RAGServiceServer
 	secretsManagement  pb.SecretsManagementServer
 	keyManagement      pb.KeyManagementServer
 	crypto             pb.CryptoServer
@@ -431,6 +435,7 @@ type grpcServers struct {
 	certificate        pb.CertificateServiceServer
 	trust              pb.TrustServiceServer
 	piv                pb.PIVServiceServer
+	services           pb.ServicesServiceServer
 	ociRegistry        pb.OCIRegistryServiceServer
 }
 
@@ -446,6 +451,9 @@ type HostGRPCServers struct {
 	IAM        iampb.IAMServiceServer
 	Audit      iampb.AuditServiceServer
 	PEP        iampb.PEPServiceServer
+	// PolicyDocuments serves a tenant's signed policy documents; the host
+	// builds it over its documents service, which IAM state does not back.
+	PolicyDocuments pb.PolicyDocumentServiceServer
 }
 
 // HostGRPCResolver returns the host's gRPC servers. The module calls it on
@@ -520,6 +528,7 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &pb.ObjectStorageService_ServiceDesc, capability: "object-storage", pick: func(s *grpcServers) any { return s.objectStorage }},
 	{desc: &pb.ObjectStorageAdmin_ServiceDesc, capability: "object-storage-admin", pick: func(s *grpcServers) any { return s.objectStorageAdmin }},
 	{desc: &pb.OllamaService_ServiceDesc, capability: "ollama", pick: func(s *grpcServers) any { return s.ollama }},
+	{desc: &pb.RAGService_ServiceDesc, capability: "rag", pick: func(s *grpcServers) any { return s.rag }},
 	{desc: &pb.SecretsManagement_ServiceDesc, capability: "secrets-management", pick: func(s *grpcServers) any { return s.secretsManagement }},
 	{desc: &pb.KeyManagement_ServiceDesc, capability: "key-management", pick: func(s *grpcServers) any { return s.keyManagement }},
 	{desc: &pb.Crypto_ServiceDesc, capability: "crypto", pick: func(s *grpcServers) any { return s.crypto }, grpcOnly: true},
@@ -530,6 +539,7 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &pb.AgentCatalogService_ServiceDesc, capability: "agent-catalog", pick: func(s *grpcServers) any { return s.agentCatalog }},
 	{desc: &pb.SDLCService_ServiceDesc, capability: "sdlc", pick: func(s *grpcServers) any { return s.sdlc }},
 	{desc: &pb.RegistryService_ServiceDesc, capability: "registry", pick: func(s *grpcServers) any { return s.registry }},
+	{desc: &pb.ServicesService_ServiceDesc, capability: "services", pick: func(s *grpcServers) any { return s.services }},
 	// Exchange carries /v2 over gRPC; HTTP/3 clients reach /v2 directly.
 	{desc: &pb.OCIRegistryService_ServiceDesc, capability: "oci-registry", pick: func(s *grpcServers) any { return s.ociRegistry }, grpcOnly: true},
 	{desc: &iampb.FederationService_ServiceDesc, capability: "federation", hostPick: func(h HostGRPCServers) any { return h.Federation }},
@@ -537,6 +547,7 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &iampb.IAMService_ServiceDesc, capability: "iam", hostPick: func(h HostGRPCServers) any { return h.IAM }, grpcOnly: true},
 	{desc: &iampb.AuditService_ServiceDesc, capability: "audit", hostPick: func(h HostGRPCServers) any { return h.Audit }, grpcOnly: true},
 	{desc: &iampb.PEPService_ServiceDesc, capability: "pep", hostPick: func(h HostGRPCServers) any { return h.PEP }, grpcOnly: true},
+	{desc: &pb.PolicyDocumentService_ServiceDesc, capability: "policy_documents", hostPick: func(h HostGRPCServers) any { return h.PolicyDocuments }, grpcOnly: true},
 	{desc: &pb.CertificateService_ServiceDesc, capability: "certificate", pick: func(s *grpcServers) any { return s.certificate }, unixOnly: true},
 	{desc: &pb.TrustService_ServiceDesc, capability: "trust", pick: func(s *grpcServers) any { return s.trust }, unixOnly: true},
 	{desc: &pb.PIVService_ServiceDesc, capability: "piv", pick: func(s *grpcServers) any { return s.piv }, unixOnly: true},
@@ -810,6 +821,10 @@ func (m *Module) bind() (*grpcServers, error) {
 	// exactly like the other broker capabilities above, and is unconditionally
 	// nil without the tag — matching lifecycle_rag_noop.go's registerOllamaService.
 	built.ollama = buildOllamaServer(svc.Ollama(), m.log)
+	// buildRAGServer (module_rag_rag.go / module_rag_norag.go) mounts
+	// quicbaas.rag.v1.RAGService under -tags rag, as lifecycle_rag.go's
+	// registerRAGService does on the Unix socket; nil without the tag.
+	built.rag = buildRAGServer(svc, m.log)
 
 	// SecretsManagement is quicbaas's own public wire API over the composed
 	// go-xkms library — registered here exactly like the seven broker
@@ -883,6 +898,7 @@ func (m *Module) bind() (*grpcServers, error) {
 	// resolves its binding service per call and answers Unavailable while
 	// the module is disabled.
 	built.registry = grpcapi.NewRegistryServer(svc.Registry())
+	built.services = grpcapi.NewServicesServer(svc.Services())
 	built.sdlc = grpcapi.NewSDLCServer(svc, m.log)
 
 	// OCIRegistryService carries /v2 exchanges into the REST server's
@@ -911,6 +927,33 @@ func (m *Module) bind() (*grpcServers, error) {
 		return built, nil
 	}
 	return m.servers.Load(), nil
+}
+
+// decideCallerGrant decides a caller grant for a request on this listener
+// with the host's authorizer, for the identity the request authenticated as.
+// It fails closed: no identity, no authorizer or a refusal is an error.
+func (m *Module) decideCallerGrant(ctx context.Context, resource, action string) error {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	var authz qrdbsdk.Authorizer
+	if m.resolveFieldAuthz != nil {
+		authz = m.resolveFieldAuthz()
+	}
+	if authz == nil {
+		return status.Error(codes.Unavailable, "caller grants cannot be decided: no authorizer yet")
+	}
+	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
+		return status.Error(codes.PermissionDenied, "permission denied: "+resource+":"+action)
+	}
+	return nil
+}
+
+// bindCallerGrant binds decideCallerGrant as the request's caller-grant
+// decision, so the IAM handlers' grant checks are decided here.
+func (m *Module) bindCallerGrant(ctx context.Context) context.Context {
+	return grpcapi.ContextWithCallerGrantDecider(ctx, m.decideCallerGrant)
 }
 
 // lazyServiceDesc copies a generated grpc.ServiceDesc, rebinding every unary
@@ -970,34 +1013,6 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 		})
 	}
 	return desc
-}
-
-// bindCallerGrant binds the module's caller-grant decider to a unary call's
-// context, so a handler that requires a further grant of its caller (the
-// federation handlers' roles:assign) has it decided by the node authorizer
-// against the identity the qrdb chain binds.
-func (m *Module) bindCallerGrant(ctx context.Context) context.Context {
-	return grpcapi.ContextWithCallerGrantDecider(ctx, m.decideCallerGrant)
-}
-
-// decideCallerGrant decides resource:action for the caller identity bound to
-// ctx with the request-field authorizer. No identity or no authorizer refuses.
-func (m *Module) decideCallerGrant(ctx context.Context, resource, action string) error {
-	identity := qrdbsdk.IdentityFromContext(ctx)
-	if identity == nil {
-		return status.Error(codes.PermissionDenied, "permission denied")
-	}
-	var authz qrdbsdk.Authorizer
-	if m.resolveFieldAuthz != nil {
-		authz = m.resolveFieldAuthz()
-	}
-	if authz == nil {
-		return status.Error(codes.Unavailable, "caller grants cannot be decided: no authorizer yet")
-	}
-	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
-		return status.Error(codes.PermissionDenied, "permission denied: "+resource+":"+action)
-	}
-	return nil
 }
 
 // projectingInterceptor runs the server's unary chain, if any, and projects
