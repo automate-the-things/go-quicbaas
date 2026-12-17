@@ -607,22 +607,13 @@ func (s *Server) initializeCA() error {
 		if serr != nil {
 			return api.NewOperationFailedError("resolve cluster CA serial store", serr)
 		}
-		// The cluster CA keeps every key in the one runtime keystore its
-		// custody strategy resolved, whatever StoreType a key names.
-		clusterKeys := func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
-			return clusterBackend, nil
-		}
-		xkmsCA, err = xkmssdk.NewTrustedCAFromMultiIdentityConfig(&xkmssdk.TrustedCAMultiIdentityParams{
-			Config:          s.clusterCAConfig,
-			KeyStore:        clusterBackend,
-			CertStore:       cs,
-			SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(serialStorage)),
-			BackendForStore: clusterKeys,
-			RevocationStore: clusterRevocations,
+		xkmsCA, store, err = newClusterCA(s.clusterCAConfig, clusterCAStores{
+			certs:       cs,
+			certIDs:     certAdapter.ListCerts,
+			keys:        clusterBackend,
+			serials:     serialStorage,
+			revocations: clusterRevocations,
 		})
-		// No root key lookup: the custody strategy shares the root key with
-		// every node, so a node without the CA's certificates finds it.
-		store = caStore{identities: s.clusterCAConfig.Identity, certs: cs, certIDs: certAdapter.ListCerts}
 	} else {
 		xkmsCA, err = newCAFn(params)
 		store = caStore{
@@ -861,6 +852,40 @@ func (s *Server) initializeCA() error {
 	}).Info("TLS certificates ready")
 
 	return nil
+}
+
+
+// clusterCAStores are the stores the cluster CA is built over: this node's
+// certificate store, the runtime keystore the cluster CA key custody
+// strategy resolved, and the replicated serial and revocation stores.
+type clusterCAStores struct {
+	certs       xkmssdk.CertStore
+	certIDs     func(context.Context) ([]string, error)
+	keys        xkmssdk.ServiceBackend
+	serials     xkmssdk.StorageBackend
+	revocations xkmssdk.StorageBackend
+}
+
+// newClusterCA builds the cluster CA from its full hierarchy (root and
+// cluster intermediate) over its stores, and the caStore start-up inspects
+// before it loads or creates that CA.
+func newClusterCA(cfg *xkmssdk.TrustedCAMultiIdentityConfig, stores clusterCAStores) (xkmssdk.TrustedCA, caStore, error) {
+	// The cluster CA keeps every key in the one runtime keystore its custody
+	// strategy resolved, whatever StoreType a key names.
+	clusterKeys := func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
+		return stores.keys, nil
+	}
+	ca, err := xkmssdk.NewTrustedCAFromMultiIdentityConfig(&xkmssdk.TrustedCAMultiIdentityParams{
+		Config:          cfg,
+		KeyStore:        stores.keys,
+		CertStore:       stores.certs,
+		SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(stores.serials)),
+		BackendForStore: clusterKeys,
+		RevocationStore: stores.revocations,
+	})
+	// No root key lookup: the custody strategy shares the root key with
+	// every node, so a node without the CA's certificates finds it.
+	return ca, caStore{identities: cfg.Identity, certs: stores.certs, certIDs: stores.certIDs}, err
 }
 
 // adoptCA makes ca the node's certificate authority. The CA adapter built

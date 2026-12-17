@@ -163,13 +163,26 @@ func (st caStore) otherCAs(ctx context.Context) ([]caStoreItem, error) {
 
 // loadOrCreateCA loads the CA from its store and creates a new one only when
 // the store holds none of it: no certificate of any identity the CA
-// configuration names, no CA certificate under another name and no root key. A store that holds some of the CA but
+// configuration names, no CA certificate under another name and no root key.
+// A CA that loads is adopted only when its store holds the certificate of
+// every identity the configuration names. A store that holds some of the CA but
 // not all of it is refused with ErrCAStoreUnloadable naming what is missing,
 // as is any load failure other than a certificate not found. It reports
 // whether a new CA was created.
 func loadOrCreateCA(ctx context.Context, ca xkmssdk.TrustedCA, store caStore) (bool, error) {
 	loadErr := ca.Load(ctx)
 	if loadErr == nil {
+		// A CA can load without every identity it names: a CA that issues
+		// from its root loads the root alone. Each named certificate must
+		// still be in the store, or the CA is not adopted.
+		_, missing, err := store.contents(ctx)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", ErrCAStoreUnloadable, err)
+		}
+		if len(missing) > 0 {
+			return false, fmt.Errorf("%w: the certificate authority loaded, but its store lacks: %s",
+				ErrCAStoreUnloadable, joinCAStoreItems(missing))
+		}
 		return false, nil
 	}
 	if !errors.Is(loadErr, xkmsacme.CAErrCertificateNotFound) {
