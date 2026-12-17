@@ -95,24 +95,33 @@ func TestServer_NodeCertReservedNames_NameTakenIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewXKMSFleetNodeCertIssuer: %v", err)
 	}
+	// A taken extra name or identity is asked for by name: refused. (A taken
+	// hostname is left out: TestServer_NodeCertReservedNames_TakenHostnameLeftOut.)
 	for _, tc := range []struct {
+		name  string
 		host  string
+		cn    string
 		extra []string
 		taken string
 	}{
-		{"control.example", nil, "control.example"},
-		{"localhost", nil, "localhost"},
-		{"node-2.example", nil, "node-2.example"},
-		{"node-3.example", []string{"agent-node-2"}, "agent-node-2"},
+		{"extra another node's identity", "node-3.example", "", []string{"agent-node-2"}, "agent-node-2"},
+		{"extra another node's host", "node-3.example", "", []string{"node-2.example"}, "node-2.example"},
+		{"extra the control plane's name", "node-3.example", "", []string{"control.example"}, "control.example"},
+		{"identity the control plane's name", "node-4.example", "control.example", nil, "control.example"},
+		{"identity localhost", "node-4.example", "localhost", nil, "localhost"},
 	} {
-		t.Run(tc.host, func(t *testing.T) {
-			self := "agent-" + tc.host
+		t.Run(tc.name, func(t *testing.T) {
+			self := tc.cn
+			if self == "" {
+				self = "agent-" + tc.host
+			}
 			reserved, err := s.nodeCertReservedNames(context.Background(), "acme", self)
 			if err != nil {
 				t.Fatalf("nodeCertReservedNames: %v", err)
 			}
 			issued, err := issuer.IssueFleetNodeCertificate(context.Background(), &service.FleetNodeCertificateRequest{
 				TenantID: "acme", Hostname: tc.host, ExtraDNSNames: tc.extra, ReservedNames: reserved,
+				Subject: service.FleetNodeCertificateSubject{CommonName: tc.cn},
 			})
 			if issued != nil {
 				issued.PrivateKey.Destroy()
@@ -121,6 +130,40 @@ func TestServer_NodeCertReservedNames_NameTakenIsRefused(t *testing.T) {
 			var taken *service.FleetNodeCertNameTakenError
 			if !errors.As(err, &taken) || taken.Name != tc.taken {
 				t.Fatalf("err = %v, want *FleetNodeCertNameTakenError for %q", err, tc.taken)
+			}
+		})
+	}
+}
+
+// A node deployed on a host whose name is taken (the control plane's own
+// host, as with --local, or another node's) is issued a certificate without
+// that name: the node link verifies it by its identity, which it carries.
+func TestServer_NodeCertReservedNames_TakenHostnameLeftOut(t *testing.T) {
+	s := reservedNamesServer(t)
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(xkmsca.New(t, "Server Reserved Hostname Root CA"))
+	if err != nil {
+		t.Fatalf("NewXKMSFleetNodeCertIssuer: %v", err)
+	}
+	for _, host := range []string{"control.example", "localhost", "node-2.example"} {
+		t.Run(host, func(t *testing.T) {
+			self := "agent-" + host
+			reserved, err := s.nodeCertReservedNames(context.Background(), "acme", self)
+			if err != nil {
+				t.Fatalf("nodeCertReservedNames: %v", err)
+			}
+			issued, err := issuer.IssueFleetNodeCertificate(context.Background(), &service.FleetNodeCertificateRequest{
+				TenantID: "acme", Hostname: host, ReservedNames: reserved,
+			})
+			if err != nil {
+				t.Fatalf("IssueFleetNodeCertificate on the taken host %q: %v", host, err)
+			}
+			defer issued.PrivateKey.Destroy()
+			names := issued.ParsedCert.DNSNames
+			if slices.Contains(names, host) {
+				t.Errorf("DNS names = %q, want the taken hostname %q left out", names, host)
+			}
+			if !slices.Contains(names, self) {
+				t.Errorf("DNS names = %q, want the identity %q", names, self)
 			}
 		})
 	}

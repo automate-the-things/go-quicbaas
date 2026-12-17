@@ -234,7 +234,7 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 		validity = DefaultFleetNodeCertValidityDays
 	}
 
-	dns, err := fleetNodeDNSNames(req, cn)
+	dns, err := FleetNodeDNSNames(req, cn)
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +452,7 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 
 	// The SANs go in the CSR, which is where the CA reads them from on this
 	// path; there is no prefixed-string list to build.
-	dns, err := fleetNodeDNSNames(req, cn)
+	dns, err := FleetNodeDNSNames(req, cn)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +478,7 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 
 	resp, err := i.ca.SignCSR(ctx, &xkmstransport.SignCSRRequest{
 		CSRPEM:       csrPEM,
-		Profile:      "client",
+		Profile:      FleetNodeCertProfile,
 		ValidityDays: validity,
 		TenantID:     req.TenantID,
 	})
@@ -576,6 +576,13 @@ func parseLeafCertPEM(certPEM []byte) (*x509.Certificate, error) {
 // Typed errors
 // =============================================================================
 
+// FleetNodeCertProfile is the CA profile a fleet node certificate is signed
+// under when it is requested by name (the CA service's SignCSR): the
+// extended key usages of FleetNodeCertExtKeyUsages, so the certificate can
+// both enrol and serve the node link. The control plane registers it on its
+// CA (pkg/server registerFleetNodeProfile).
+const FleetNodeCertProfile = "fleet-node"
+
 // FleetNodeCertExtKeyUsages returns the extended key usages of a fleet node
 // certificate: clientAuth, as the node presents it when it enrols, and
 // serverAuth, as it presents it when the control plane dials its node link.
@@ -583,11 +590,15 @@ func FleetNodeCertExtKeyUsages() []x509.ExtKeyUsage {
 	return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
 }
 
-// fleetNodeDNSNames returns the DNS names a fleet node certificate carries:
+// FleetNodeDNSNames returns the DNS names a fleet node certificate carries:
 // the hostname, every extra name, and the node's identity cn, which the
 // control plane verifies the node by when it dials the node link (whatever
-// address it dials). It refuses a name in req.ReservedNames.
-func fleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, error) {
+// address it dials). A hostname in req.ReservedNames is left out rather than
+// refused -- a node deployed on the control plane's own host (--local)
+// shares its hostname, and the node link verifies the node by cn, not by
+// hostname. An extra name or cn in req.ReservedNames is refused
+// (FleetNodeCertNameTakenError): the request asked for it by name.
+func FleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, error) {
 	reserved := make(map[string]string, len(req.ReservedNames))
 	for _, name := range req.ReservedNames {
 		if trimmed := strings.TrimSpace(name); trimmed != "" {
@@ -600,13 +611,17 @@ func fleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, e
 	candidates = append(candidates, cn)
 	seen := make(map[string]bool, len(candidates))
 	dns := make([]string, 0, len(candidates))
-	for _, name := range candidates {
+	for i, name := range candidates {
 		trimmed := strings.TrimSpace(name)
 		key := strings.ToLower(trimmed)
 		if trimmed == "" || seen[key] {
 			continue
 		}
 		if taken, ok := reserved[key]; ok {
+			if i == 0 {
+				// The hostname: left out, not refused.
+				continue
+			}
 			return nil, &FleetNodeCertNameTakenError{Name: taken}
 		}
 		seen[key] = true
@@ -659,16 +674,23 @@ func FleetNodeReservedNames(controlPlane []string, self string, nodes []Register
 }
 
 // CertificateNames returns the names a certificate answers to: its subject
-// common name and every DNS name. It returns nil for a nil certificate.
+// common name, every DNS name and every IP address. It returns nil for a nil
+// certificate.
 func CertificateNames(cert *x509.Certificate) []string {
 	if cert == nil {
 		return nil
 	}
-	names := make([]string, 0, 1+len(cert.DNSNames))
+	names := make([]string, 0, 1+len(cert.DNSNames)+len(cert.IPAddresses))
 	if cn := strings.TrimSpace(cert.Subject.CommonName); cn != "" {
 		names = append(names, cn)
 	}
-	return append(names, cert.DNSNames...)
+	names = append(names, cert.DNSNames...)
+	for _, ip := range cert.IPAddresses {
+		if ip != nil {
+			names = append(names, ip.String())
+		}
+	}
+	return names
 }
 
 // FleetNodeCertNameTakenError reports a fleet node certificate request naming

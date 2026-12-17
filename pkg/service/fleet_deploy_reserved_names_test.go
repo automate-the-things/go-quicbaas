@@ -11,7 +11,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // A deployed node's certificate never carries the control plane's names, nor
-// the host or identity of another registered node. These tests issue through
+// the host or identity of another registered node: a taken hostname is left
+// out of the certificate. These tests issue through
 // the deploy service against a real CA.
 
 package service
@@ -20,6 +21,8 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
@@ -73,7 +76,7 @@ func reservedNamesDeployService(t *testing.T, lister FleetNodeLister) *fleetDepl
 	return svc
 }
 
-func TestFleetDeploy_ReservedNames_RefusesATakenName(t *testing.T) {
+func TestFleetDeploy_ReservedNames_LeavesOutATakenHostname(t *testing.T) {
 	lister := &pagedNodeLister{nodes: []*orchestratorSDK.FleetNode{
 		registeredNode("node-1.example:7443", "agent-node-1.example"),
 		registeredNode("node-2.example:7443", "agent-node-7.example"),
@@ -92,16 +95,18 @@ func TestFleetDeploy_ReservedNames_RefusesATakenName(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			issued, err := svc.issueNodeCert(context.Background(), &deploy.Spec{Tenant: testAgentTenant, Host: tc.host})
-			if issued != nil {
-				issued.PrivateKey.Destroy()
-				t.Fatal("a certificate was issued for a taken name")
+			if err != nil {
+				t.Fatalf("issueNodeCert: %v", err)
 			}
-			var taken *FleetNodeCertNameTakenError
-			if !errors.As(err, &taken) {
-				t.Fatalf("err = %v, want *FleetNodeCertNameTakenError", err)
+			defer issued.PrivateKey.Destroy()
+			leaf := issued.ParsedCert
+			for _, name := range CertificateNames(leaf) {
+				if strings.EqualFold(name, tc.taken) {
+					t.Errorf("names = %v: the taken name %q was issued", CertificateNames(leaf), tc.taken)
+				}
 			}
-			if taken.Name != tc.taken {
-				t.Errorf("Name = %q, want %q", taken.Name, tc.taken)
+			if !slices.Contains(leaf.DNSNames, leaf.Subject.CommonName) {
+				t.Errorf("DNSNames = %v, want the identity %q", leaf.DNSNames, leaf.Subject.CommonName)
 			}
 		})
 	}

@@ -188,9 +188,13 @@ func (i *sdkFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 		ttl = 365
 	}
 
-	dnsNames := make([]string, 0, 1+len(req.ExtraDNSNames))
-	dnsNames = append(dnsNames, req.Hostname)
-	dnsNames = append(dnsNames, req.ExtraDNSNames...)
+	// The same names the service's issuers request: the hostname (left out
+	// when reserved), the extra names and the identity cn, which the control
+	// plane verifies the node by on the node link.
+	dnsNames, err := service.FleetNodeDNSNames(req, cn)
+	if err != nil {
+		return nil, err
+	}
 
 	signer, keyAlgorithm, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
 	if err != nil {
@@ -211,7 +215,7 @@ func (i *sdkFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 
 	signedCert, chainPEM, err := i.signCSR(ctx, &xkmsSignCSRRequest{
 		CSRPEM:       csrPEM,
-		Profile:      "client",
+		Profile:      service.FleetNodeCertProfile,
 		ValidityDays: ttl,
 		TenantID:     req.TenantID,
 	})

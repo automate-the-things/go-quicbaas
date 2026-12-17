@@ -18,6 +18,8 @@ import (
 	"sync"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // ceremonyProfileSpec describes a certificate profile the qrdb ceremony
@@ -72,6 +74,17 @@ var ceremonyProfileSpecs = []ceremonyProfileSpec{
 	},
 }
 
+// fleetNodeProfileSpec is the profile a fleet node certificate requested by
+// name (service.FleetNodeCertProfile) is signed under: clientAuth, as the
+// node presents it when it enrols, and serverAuth, as it presents it when
+// the control plane dials its node link.
+var fleetNodeProfileSpec = ceremonyProfileSpec{
+	name:         service.FleetNodeCertProfile,
+	keyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+	extKeyUsage:  service.FleetNodeCertExtKeyUsages(),
+	validityDays: service.DefaultFleetNodeCertValidityDays,
+}
+
 // ceremonyProfileMu serializes profile registration across concurrent
 // ceremony CA adapter constructions.
 var ceremonyProfileMu sync.Mutex
@@ -102,16 +115,42 @@ func (s *Server) registerCeremonyProfiles() error {
 	if registry == nil {
 		return nil
 	}
+	return registerProfileSpecs(registry, "register ceremony profile ", ceremonyProfileSpecs)
+}
+
+// registerFleetNodeProfile installs the fleet node profile
+// (service.FleetNodeCertProfile) onto the CA's profile registry, so a node
+// certificate requested by name through the CA service carries both the
+// clientAuth and the serverAuth usage. Called when the CA is adopted. A CA
+// that exposes no profile registry is left untouched.
+func (s *Server) registerFleetNodeProfile() error {
+	if s == nil || s.xkmsCA == nil {
+		return nil
+	}
+	provider, ok := s.xkmsCA.(profileRegistryProvider)
+	if !ok {
+		return nil
+	}
+	registry := provider.Profiles()
+	if registry == nil {
+		return nil
+	}
+	return registerProfileSpecs(registry, "register fleet node profile ", []ceremonyProfileSpec{fleetNodeProfileSpec})
+}
+
+// registerProfileSpecs registers every spec on registry; Register replaces
+// on duplicate names, so it is idempotent.
+func registerProfileSpecs(registry xkmssdk.ProfileRegistry, stage string, specs []ceremonyProfileSpec) error {
 	ceremonyProfileMu.Lock()
 	defer ceremonyProfileMu.Unlock()
-	for _, spec := range ceremonyProfileSpecs {
+	for _, spec := range specs {
 		profile := xkmssdk.NewProfileBuilder(spec.name).
 			WithKeyUsage(spec.keyUsage).
 			WithExtKeyUsage(spec.extKeyUsage...).
 			WithDefaultValidity(spec.validityDays).
 			Build()
 		if err := registry.Register(spec.name, profile); err != nil {
-			return &CeremonyWiringError{Stage: "register ceremony profile " + spec.name, Cause: err}
+			return &CeremonyWiringError{Stage: stage + spec.name, Cause: err}
 		}
 	}
 	return nil

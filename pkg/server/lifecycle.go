@@ -838,6 +838,11 @@ func (s *Server) initializeCA() error {
 // service through bindCAToXKMSService.
 func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 	s.xkmsCA = ca
+	if err := s.registerFleetNodeProfile(); err != nil && s.logger != nil {
+		// Fleet node certificates requested by profile name then fail with
+		// the CA's typed profile-not-found error; nothing else depends on it.
+		s.logger.Warnf("Fleet node certificate profile not registered: %v", err)
+	}
 	if s.caAdapter != nil {
 		s.caAdapter.SetCA(ca)
 	}
