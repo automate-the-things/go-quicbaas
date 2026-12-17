@@ -3,8 +3,8 @@ package unit
 // Order returns the names of defs in an order that starts every unit after
 // the units its After names: a stable topological order, in which units
 // that do not depend on each other keep their order in defs. A name in After
-// that no definition carries is ErrUnknownUnit, and dependencies that form a
-// cycle are ErrDependencyCycle naming the units in it.
+// that no definition carries is UnknownUnitError, and dependencies that form a
+// cycle are DependencyCycleError naming the units in it.
 func Order(defs []Definition) ([]string, error) {
 	index := make(map[string]int, len(defs))
 	for i, def := range defs {
@@ -15,7 +15,7 @@ func Order(defs []Definition) ([]string, error) {
 	for _, def := range defs {
 		for _, dep := range def.After {
 			if _, ok := index[dep]; !ok {
-				return nil, &ErrUnknownUnit{Unit: dep}
+				return nil, &UnknownUnitError{Unit: dep}
 			}
 		}
 	}
@@ -35,7 +35,7 @@ func Order(defs []Definition) ([]string, error) {
 			break
 		}
 		if !progressed {
-			return nil, &ErrDependencyCycle{Units: findCycle(defs, index, placed)}
+			return nil, &DependencyCycleError{Units: findCycle(defs, index, placed)}
 		}
 	}
 	return order, nil

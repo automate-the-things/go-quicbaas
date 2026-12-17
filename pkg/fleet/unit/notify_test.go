@@ -116,9 +116,9 @@ func TestParseNotify_UnknownKeysKept(t *testing.T) {
 func TestParseNotify_Empty(t *testing.T) {
 	for _, in := range []string{"", "\n", "\n\n"} {
 		_, err := ParseNotify([]byte(in))
-		var want *ErrNotifyEmpty
+		var want *NotifyEmptyError
 		if !errors.As(err, &want) {
-			t.Fatalf("ParseNotify(%q) error = %v, want *ErrNotifyEmpty", in, err)
+			t.Fatalf("ParseNotify(%q) error = %v, want *NotifyEmptyError", in, err)
 		}
 	}
 }
@@ -141,9 +141,9 @@ func TestParseNotify_Malformed(t *testing.T) {
 	for name, in := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseNotify([]byte(in))
-			var want *ErrNotifyMalformed
+			var want *NotifyMalformedError
 			if !errors.As(err, &want) {
-				t.Fatalf("ParseNotify(%q) error = %v, want *ErrNotifyMalformed", in, err)
+				t.Fatalf("ParseNotify(%q) error = %v, want *NotifyMalformedError", in, err)
 			}
 		})
 	}
@@ -243,9 +243,9 @@ func TestNotifySocket_ListenOnExistingPathFails(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	_, err := ListenNotify(path, 1, -1)
-	var want *ErrNotifySocket
+	var want *NotifySocketError
 	if !errors.As(err, &want) {
-		t.Fatalf("ListenNotify error = %v, want *ErrNotifySocket", err)
+		t.Fatalf("ListenNotify error = %v, want *NotifySocketError", err)
 	}
 }
 
@@ -331,9 +331,9 @@ func TestNotifySocket_ChownRefusedIsTypedAndCleansUp(t *testing.T) {
 	}
 	path := shortSocketPath(t)
 	_, err = ListenNotify(path, 0, 0)
-	var want *ErrNotifySocket
+	var want *NotifySocketError
 	if !errors.As(err, &want) || want.Op != "chown" {
-		t.Fatalf("ListenNotify error = %v, want *ErrNotifySocket for chown", err)
+		t.Fatalf("ListenNotify error = %v, want *NotifySocketError for chown", err)
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatalf("socket left behind after a failed chown: %v", err)
@@ -350,9 +350,9 @@ func TestNotify_NoSocketIsNoop(t *testing.T) {
 func TestNotify_MissingSocketFails(t *testing.T) {
 	t.Setenv("NOTIFY_SOCKET", shortSocketPath(t))
 	err := Notify("READY=1")
-	var want *ErrNotifySend
+	var want *NotifySendError
 	if !errors.As(err, &want) {
-		t.Fatalf("Notify error = %v, want *ErrNotifySend", err)
+		t.Fatalf("Notify error = %v, want *NotifySendError", err)
 	}
 }
 
@@ -382,9 +382,9 @@ func TestNotify_AFullSocketTimesOut(t *testing.T) {
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("Notify error = %v, want os.ErrDeadlineExceeded", err)
 		}
-		var want *ErrNotifySend
+		var want *NotifySendError
 		if !errors.As(err, &want) {
-			t.Fatalf("Notify error = %v, want *ErrNotifySend", err)
+			t.Fatalf("Notify error = %v, want *NotifySendError", err)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Notify to a full socket blocked past 10 s")

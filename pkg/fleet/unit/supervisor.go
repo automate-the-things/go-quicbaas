@@ -215,7 +215,7 @@ func (s *Supervisor) runtimeDir() (string, error) {
 	}
 	dir, err := os.MkdirTemp("", "units")
 	if err != nil {
-		s.dirErr = &ErrSocketDir{Path: os.TempDir(), Op: "create", Cause: err}
+		s.dirErr = &SocketDirError{Path: os.TempDir(), Op: "create", Cause: err}
 		return "", s.dirErr
 	}
 	s.cfg.RuntimeDir = dir
@@ -223,13 +223,13 @@ func (s *Supervisor) runtimeDir() (string, error) {
 }
 
 // Status returns a unit's state. An exhausted unit's state comes with the
-// ErrRestartBudgetExhausted that left it down.
+// RestartBudgetExhaustedError that left it down.
 func (s *Supervisor) Status(name string) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	u, ok := s.units[name]
 	if !ok {
-		return Stopped, &ErrUnknownUnit{Unit: name}
+		return Stopped, &UnknownUnitError{Unit: name}
 	}
 	if u.state == Exhausted {
 		return u.state, u.failure
@@ -243,7 +243,7 @@ func (s *Supervisor) PID(name string) (int, error) {
 	defer s.mu.Unlock()
 	u, ok := s.units[name]
 	if !ok {
-		return 0, &ErrUnknownUnit{Unit: name}
+		return 0, &UnknownUnitError{Unit: name}
 	}
 	return u.pid, nil
 }
@@ -261,10 +261,10 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 	stopped := s.stopped
 	s.mu.Unlock()
 	if !ok {
-		return &ErrUnknownUnit{Unit: name}
+		return &UnknownUnitError{Unit: name}
 	}
 	if stopped {
-		return &ErrSupervisorStopped{}
+		return &SupervisorStoppedError{}
 	}
 	for _, dep := range u.def.After {
 		if err := s.Start(ctx, dep); err != nil {
@@ -278,7 +278,7 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
-		return &ErrSupervisorStopped{}
+		return &SupervisorStoppedError{}
 	}
 	if u.cancel == nil {
 		runCtx, cancel := context.WithCancel(context.Background())
@@ -299,7 +299,7 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 		return err
 	}
 	if state != Running {
-		return &ErrUnitLaunch{Unit: name, Cause: errors.New("unit is " + state.String())}
+		return &UnitLaunchError{Unit: name, Cause: errors.New("unit is " + state.String())}
 	}
 	return nil
 }
@@ -312,7 +312,7 @@ func (s *Supervisor) Stop(ctx context.Context, name string) error {
 	u, ok := s.units[name]
 	if !ok {
 		s.mu.Unlock()
-		return &ErrUnknownUnit{Unit: name}
+		return &UnknownUnitError{Unit: name}
 	}
 	cancel, done := u.cancel, u.done
 	s.mu.Unlock()
@@ -443,7 +443,7 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func(
 			return ctx.Err()
 		case err := <-exited:
 			s.clearPid(u)
-			return &ErrUnitExited{Unit: def.Name, Cause: err}
+			return &UnitExitedError{Unit: def.Name, Cause: err}
 		case m := <-msgs:
 			if m.Ready && readyTimer != nil {
 				readyTimer = nil
@@ -461,9 +461,9 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised, markReady func(
 			}
 		case <-readyTimer:
 			s.terminate(child, exited)
-			return &ErrUnitLaunch{Unit: def.Name, Cause: errors.New("no READY=1 within " + s.cfg.ReadyTimeout.String())}
+			return &UnitLaunchError{Unit: def.Name, Cause: errors.New("no READY=1 within " + s.cfg.ReadyTimeout.String())}
 		case <-watchdog:
-			missed := &ErrWatchdogMissed{Unit: def.Name, Interval: def.Watchdog}
+			missed := &WatchdogMissedError{Unit: def.Name, Interval: def.Watchdog}
 			s.cfg.Logger.Warn("unit supervisor: watchdog missed, restarting the unit", slog.Any("error", missed))
 			s.terminate(child, exited)
 			return missed
@@ -476,7 +476,7 @@ func readNotify(sock *NotifySocket, msgs chan<- NotifyMessage) {
 	for {
 		m, err := sock.Receive(time.Time{})
 		if err != nil {
-			var se *ErrNotifySocket
+			var se *NotifySocketError
 			if errors.As(err, &se) {
 				return
 			}
@@ -497,7 +497,7 @@ func (s *Supervisor) listen(name string) (*NotifySocket, error) {
 	}
 	path := filepath.Join(dir, filepath.Base(name)+".sock")
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return nil, &ErrNotifySocket{Path: path, Op: "remove stale", Cause: err}
+		return nil, &NotifySocketError{Path: path, Op: "remove stale", Cause: err}
 	}
 	return ListenNotify(path, 0, -1)
 }
@@ -564,7 +564,7 @@ func (s *Supervisor) noteRestart(u *supervised, cause error) (time.Duration, boo
 	u.restarts = append(withinWindow(u.restarts, now, def.RestartWindow), now)
 	if len(u.restarts) > def.RestartBudget {
 		u.state = Exhausted
-		u.failure = &ErrRestartBudgetExhausted{
+		u.failure = &RestartBudgetExhaustedError{
 			Unit:     def.Name,
 			Restarts: len(u.restarts),
 			Window:   def.RestartWindow,

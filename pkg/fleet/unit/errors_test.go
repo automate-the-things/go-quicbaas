@@ -9,13 +9,13 @@ import (
 func TestErrors_WrappingErrorsUnwrapToTheirCause(t *testing.T) {
 	cause := fs.ErrNotExist
 	for _, err := range []error{
-		&ErrUnitLaunch{Unit: "a", Cause: cause},
-		&ErrUnitExited{Unit: "a", Cause: cause},
-		&ErrRestartBudgetExhausted{Unit: "a", Last: cause},
-		&ErrCgroup{Path: "p", Op: "mkdir", Cause: cause},
-		&ErrNotifySocket{Path: "p", Op: "bind", Cause: cause},
-		&ErrNotifySend{Socket: "p", Cause: cause},
-		&ErrSocketDir{Path: "p", Op: "mkdir", Cause: cause},
+		&UnitLaunchError{Unit: "a", Cause: cause},
+		&UnitExitedError{Unit: "a", Cause: cause},
+		&RestartBudgetExhaustedError{Unit: "a", Last: cause},
+		&CgroupError{Path: "p", Op: "mkdir", Cause: cause},
+		&NotifySocketError{Path: "p", Op: "bind", Cause: cause},
+		&NotifySendError{Socket: "p", Cause: cause},
+		&SocketDirError{Path: "p", Op: "mkdir", Cause: cause},
 	} {
 		if !errors.Is(err, cause) {
 			t.Errorf("%T does not unwrap to its cause", err)
@@ -27,7 +27,7 @@ func TestErrors_WrappingErrorsUnwrapToTheirCause(t *testing.T) {
 }
 
 func TestErrors_DependencyCycleNamesItsUnits(t *testing.T) {
-	err := &ErrDependencyCycle{Units: []string{"a", "b", "a"}}
+	err := &DependencyCycleError{Units: []string{"a", "b", "a"}}
 	if got, want := err.Error(), "unit: dependency cycle: a -> b -> a"; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
