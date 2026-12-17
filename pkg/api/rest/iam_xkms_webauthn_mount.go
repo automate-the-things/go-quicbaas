@@ -18,6 +18,9 @@ package rest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -29,6 +32,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // The tenant-scoped WebAuthn ceremony surface,
@@ -257,7 +261,11 @@ func (s *Server) moduleWebAuthnHandler() http.HandlerFunc {
 			return
 		}
 		s.tenantWebAuthnWarned.Store(false)
-		buildXKMSWebAuthnDispatcher(factory)(w, r)
+		dispatch := buildXKMSWebAuthnDispatcher(factory)
+		if isTenantPasskeyLoginFinish(r) {
+			dispatch = h.tenantPasskeyLoginExchange(dispatch)
+		}
+		dispatch(w, r)
 	}
 }
 
@@ -274,4 +282,196 @@ func warnTenantWebAuthnUnavailable(warned *atomic.Bool, reason string) {
 		"reason", reason,
 		"routes", tenantWebAuthnRoutes,
 		"status", http.StatusServiceUnavailable)
+}
+
+// tenantPasskeyLoginFinishSuffix is the ceremony path, under
+// /api/v1/iam/{tenant_id}/webauthn, whose answer the login exchange replaces.
+const tenantPasskeyLoginFinishSuffix = "/webauthn/login/finish"
+
+// isTenantPasskeyLoginFinish reports whether r is the tenant-scoped passkey
+// login finish, POST /api/v1/iam/{tenant_id}/webauthn/login/finish.
+func isTenantPasskeyLoginFinish(r *http.Request) bool {
+	tenantID := chi.URLParam(r, "tenant_id")
+	return r.Method == http.MethodPost && tenantID != "" &&
+		r.URL.Path == "/api/v1/iam/"+tenantID+tenantPasskeyLoginFinishSuffix
+}
+
+// tenantPasskeyLoginExchange answers a successful tenant-scoped passkey login
+// with the access and refresh tokens the node's OIDC provider issues, bound
+// to the tenant the URL names. The tenant's relying party has no token
+// generator of its own, so its answer names the authenticated account
+// (user_id, the WebAuthn user handle) and nothing a client could present;
+// none of it reaches the client unless the account is a user of that tenant.
+// Every other outcome is passed through, or fails closed with 401 and no
+// token.
+func (h *IAMHandler) tenantPasskeyLoginExchange(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rec := newTenantPasskeyAnswer()
+		next(rec, r)
+		if rec.status != http.StatusOK {
+			rec.copyTo(w)
+			return
+		}
+
+		tenantID := chi.URLParam(r, "tenant_id")
+		ctx := tenantctx.WithTenant(r.Context(), tenantID)
+		user := h.tenantPasskeyUser(ctx, tenantID, rec.body.Bytes())
+		if user == nil {
+			slog.Default().Warn("webauthn login: the passkey's account is not a user of the URL's tenant",
+				"tenant_id", tenantID)
+			RespondIAMError(w, r, http.StatusUnauthorized,
+				NewIAMAPIError(ErrUnauthorized, "authentication failed"))
+			return
+		}
+
+		provider := h.tenantPasskeyOIDCProvider(ctx)
+		if provider == nil {
+			RespondIAMError(w, r, http.StatusServiceUnavailable,
+				NewIAMAPIError(ErrInternalError, "OIDC provider not available"))
+			return
+		}
+		// The exchange sees no attestation evidence, so a passkey login
+		// claims amr webauthn and never hwk, with no acr.
+		tokens, err := provider.IssueHardwareTokens(ctx, iam.HardwareTokenOptions{
+			User: user,
+			AMR:  []string{"webauthn"},
+		})
+		if err != nil || tokens == nil {
+			RespondIAMError(w, r, http.StatusInternalServerError,
+				NewIAMAPIError(ErrInternalError, "token issuance failed"))
+			return
+		}
+
+		var payload map[string]any
+		if err := json.Unmarshal(rec.body.Bytes(), &payload); err != nil || payload == nil {
+			RespondIAMError(w, r, http.StatusBadGateway,
+				NewIAMAPIError(ErrInternalError, "login response is not a JSON object"))
+			return
+		}
+		// go-xkms's passkey clients read the session token from token.
+		payload["token"] = tokens.AccessToken
+		payload["access_token"] = tokens.AccessToken
+		payload["id_token"] = tokens.IDToken
+		payload["refresh_token"] = tokens.RefreshToken
+		payload["token_type"] = tokens.TokenType
+		payload["expires_in"] = tokens.ExpiresIn
+		out, err := json.Marshal(payload)
+		if err != nil {
+			RespondIAMError(w, r, http.StatusInternalServerError,
+				NewIAMAPIError(ErrInternalError, "token issuance failed"))
+			return
+		}
+		for key, values := range rec.header {
+			if http.CanonicalHeaderKey(key) == "Content-Length" {
+				continue
+			}
+			w.Header()[key] = append([]string(nil), values...)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(out)
+	}
+}
+
+// tenantPasskeyUser names the user of tenantID the ceremony authenticated,
+// from the user_id of the relying party's answer, or nil when that account is
+// not a user of tenantID.
+func (h *IAMHandler) tenantPasskeyUser(ctx context.Context, tenantID string, answer []byte) *iam.User {
+	var body struct {
+		UserID string `json:"user_id"`
+	}
+	if err := json.Unmarshal(answer, &body); err != nil || body.UserID == "" {
+		return nil
+	}
+	handle := decodeTenantPasskeyHandle(body.UserID)
+	if len(handle) != 8 {
+		return nil
+	}
+	if h == nil || h.server == nil || h.server.service == nil {
+		return nil
+	}
+	getter, ok := h.server.service.(interface {
+		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
+	})
+	if !ok {
+		return nil
+	}
+	store, err := getter.GetIdentityStore(ctx)
+	if err != nil || store == nil {
+		return nil
+	}
+	user, err := store.GetUser(ctx, tenantID, binary.BigEndian.Uint64(handle))
+	if err != nil || user == nil || user.TenantID != tenantID {
+		return nil
+	}
+	return user
+}
+
+// tenantPasskeyOIDCProvider returns the node's OIDC provider, or nil.
+func (h *IAMHandler) tenantPasskeyOIDCProvider(ctx context.Context) *iam.OIDCProvider {
+	if h == nil || h.server == nil || h.server.service == nil {
+		return nil
+	}
+	getter, ok := h.server.service.(interface {
+		GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
+	})
+	if !ok {
+		return nil
+	}
+	provider, err := getter.GetOIDCProvider(ctx)
+	if err != nil {
+		return nil
+	}
+	return provider
+}
+
+// decodeTenantPasskeyHandle decodes the user_id a go-xkms ceremony answers
+// (base64, padded or not), or returns nil.
+func decodeTenantPasskeyHandle(encoded string) []byte {
+	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
+		if decoded, err := enc.DecodeString(encoded); err == nil {
+			return decoded
+		}
+	}
+	return nil
+}
+
+// tenantPasskeyAnswer records the relying party's answer so the exchange can
+// inspect it before anything reaches the client.
+type tenantPasskeyAnswer struct {
+	header      http.Header
+	body        bytes.Buffer
+	status      int
+	wroteHeader bool
+}
+
+func newTenantPasskeyAnswer() *tenantPasskeyAnswer {
+	return &tenantPasskeyAnswer{header: make(http.Header), status: http.StatusOK}
+}
+
+func (a *tenantPasskeyAnswer) Header() http.Header { return a.header }
+
+func (a *tenantPasskeyAnswer) WriteHeader(status int) {
+	if a.wroteHeader {
+		return
+	}
+	a.wroteHeader = true
+	a.status = status
+}
+
+func (a *tenantPasskeyAnswer) Write(p []byte) (int, error) {
+	if !a.wroteHeader {
+		a.WriteHeader(http.StatusOK)
+	}
+	return a.body.Write(p)
+}
+
+// copyTo writes the recorded answer to w unchanged.
+func (a *tenantPasskeyAnswer) copyTo(w http.ResponseWriter) {
+	for key, values := range a.header {
+		w.Header()[key] = append([]string(nil), values...)
+	}
+	w.WriteHeader(a.status)
+	_, _ = w.Write(a.body.Bytes())
 }
