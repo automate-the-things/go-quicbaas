@@ -217,7 +217,7 @@ func TestWithWriter(t *testing.T) {
 	}
 	rec := Record{Class: ClassController, Owner: owner("service", "web")}
 	got, ok := WriterFrom(WithWriter(context.Background(), rec))
-	if !ok || !got.Same(rec) {
+	if !ok || got != rec {
 		t.Fatalf("WriterFrom = %+v, %v; want %+v, true", got, ok, rec)
 	}
 }
