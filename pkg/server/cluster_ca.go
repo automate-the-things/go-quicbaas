@@ -547,11 +547,21 @@ func (s *Server) deferClusterCAUntilUnseal() error {
 	if err != nil {
 		return err
 	}
-	s.tlsConfig = tlsConfig
+	s.sealedTLSConfig = tlsConfig
 	s.config.Security.TLSEnabled = true
 	s.clusterCADeferred = true
 	s.logger.Info("Node is sealed: the unseal listeners serve the cluster enrollment credentials; the cluster CA opens after unseal")
 	return nil
+}
+
+// sealedWindowTLSConfig returns the TLS configuration the sealed-window
+// listeners serve with: the sealed cluster node's own sealed configuration,
+// else the runtime one initializeCA composed before the sealed window.
+func (s *Server) sealedWindowTLSConfig() *tls.Config {
+	if s.sealedTLSConfig != nil {
+		return s.sealedTLSConfig
+	}
+	return s.serverTLSConfigRef()
 }
 
 // initializeDeferredClusterCA opens the cluster CA that

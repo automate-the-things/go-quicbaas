@@ -736,7 +736,7 @@ func (s *Server) initializeCA() error {
 		if loadErr != nil {
 			return api.NewOperationFailedError("load operator server cert/key", loadErr)
 		}
-		s.tlsConfig = &tls.Config{
+		tlsConfig := &tls.Config{
 			Certificates: []tls.Certificate{pair},
 			MinVersion:   tls.VersionTLS13,
 			NextProtos:   []string{"h2", "http/1.1"},
@@ -748,9 +748,9 @@ func (s *Server) initializeCA() error {
 			if caBytes, caErr := os.ReadFile(s.config.Security.TLSCAFile); caErr == nil {
 				pool := x509.NewCertPool()
 				if pool.AppendCertsFromPEM(caBytes) {
-					s.tlsConfig.ClientCAs = pool
+					tlsConfig.ClientCAs = pool
 					if !s.config.Security.TLSClientAuth {
-						s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+						tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
 					}
 				}
 			}
@@ -761,17 +761,18 @@ func (s *Server) initializeCA() error {
 		// clusters also require every client to present a cert
 		// (go-quicbaas#1727).
 		if s.config.Security.TLSClientAuth {
-			if err := s.appendPlatformClientCAs(s.tlsConfig); err != nil {
+			if err := s.appendPlatformClientCAs(tlsConfig); err != nil {
 				return err
 			}
 		} else {
-			if err := s.trustPlatformClientCAs(s.tlsConfig); err != nil {
+			if err := s.trustPlatformClientCAs(tlsConfig); err != nil {
 				return err
 			}
-			if s.tlsConfig.ClientCAs != nil {
-				s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+			if tlsConfig.ClientCAs != nil {
+				tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
 			}
 		}
+		s.publishTLSConfig(tlsConfig)
 		s.logger.Infof("TLS configured from operator-provided cert: %s", s.config.Security.TLSCertFile)
 		return nil
 	}
@@ -812,12 +813,13 @@ func (s *Server) initializeCA() error {
 	// Get in-memory TLS config backed by OpaqueKey. ServerTLSConfig
 	// (not bare TLSConfig) makes server intent explicit and silences
 	// the false-positive "ServerName not specified" WARN.
-	s.tlsConfig, err = xkmsCA.ServerTLSConfig(context.Background(), serverKeyAttrs, false)
+	// Composed here and published once start-up has completed (publishTLSConfig).
+	tlsConfig, err := xkmsCA.ServerTLSConfig(context.Background(), serverKeyAttrs, false)
 	if err != nil {
 		return api.NewOperationFailedError("create server TLS config", err)
 	}
 	// Enforce TLS 1.3 minimum
-	s.tlsConfig.MinVersion = tls.VersionTLS13
+	tlsConfig.MinVersion = tls.VersionTLS13
 	// Wire client-certificate verification onto the in-memory tls.Config that
 	// every public listener (REST, gRPC, QUIC, MCP) clones. The platform xkms CA
 	// bundle MUST be present in ClientCAs in BOTH postures so client certificates
@@ -833,12 +835,12 @@ func (s *Server) initializeCA() error {
 		if caBundle, caErr := xkmsCA.CABundle(); caErr == nil && len(caBundle) > 0 {
 			pool := x509.NewCertPool()
 			if pool.AppendCertsFromPEM(caBundle) {
-				s.tlsConfig.ClientCAs = pool
-				s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+				tlsConfig.ClientCAs = pool
+				tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
 				s.logger.Info("TLS configured with optional mTLS (per-route client cert validation)")
 			}
 		}
-	} else if err := s.appendPlatformClientCAs(s.tlsConfig); err != nil {
+	} else if err := s.appendPlatformClientCAs(tlsConfig); err != nil {
 		return err
 	}
 
@@ -847,7 +849,7 @@ func (s *Server) initializeCA() error {
 	// negotiate HTTP/2 cleanly. http/1.1 is appended for clients that
 	// dial the same TLS config without HTTP/2 support. The REST listener
 	// clones this config and overrides NextProtos for its own dispatch.
-	s.tlsConfig.NextProtos = []string{"h2", "http/1.1"}
+	tlsConfig.NextProtos = []string{"h2", "http/1.1"}
 
 	// Save the server cert to disk when it was issued on this boot (a kept
 	// cert is already there).
@@ -900,6 +902,9 @@ func (s *Server) initializeCA() error {
 		"certs_dir":   certsDir,
 	}).Info("TLS certificates ready")
 
+	// Every check has passed: the listeners serve the runtime configuration
+	// from here on.
+	s.publishTLSConfig(tlsConfig)
 	return nil
 }
 
