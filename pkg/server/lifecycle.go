@@ -563,6 +563,7 @@ func (s *Server) initializeCA() error {
 	}
 
 	var xkmsCA xkmssdk.TrustedCA
+	var store caStore
 	if s.clusterCAConfig != nil && s.clusterCAKeyStrategy != nil {
 		// Cluster-ACME mode: build the CA from the full hierarchy (root +
 		// dedicated cluster intermediate). The cluster CA key custody strategy
@@ -586,34 +587,39 @@ func (s *Server) initializeCA() error {
 		if serr != nil {
 			return api.NewOperationFailedError("resolve cluster CA serial store", serr)
 		}
+		// The cluster CA keeps every key in the one runtime keystore its
+		// custody strategy resolved, whatever StoreType a key names.
+		clusterKeys := func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
+			return clusterBackend, nil
+		}
 		xkmsCA, err = xkmssdk.NewTrustedCAFromMultiIdentityConfig(&xkmssdk.TrustedCAMultiIdentityParams{
-			Config:    s.clusterCAConfig,
-			KeyStore:  clusterBackend,
-			CertStore: cs,
-			SerialGen: xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(serialStorage)),
-			// The cluster CA keeps every key in the one runtime keystore its
-			// custody strategy resolved, whatever StoreType a key names.
-			BackendForStore: func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
-				return clusterBackend, nil
-			},
+			Config:          s.clusterCAConfig,
+			KeyStore:        clusterBackend,
+			CertStore:       cs,
+			SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(serialStorage)),
+			BackendForStore: clusterKeys,
 			RevocationStore: clusterRevocations,
 		})
+		store = caStore{identities: s.clusterCAConfig.Identity, certs: cs, keys: clusterKeys}
 	} else {
 		xkmsCA, err = newCAFn(params)
+		store = caStore{
+			identities: []xkmssdk.TrustedCAIdentity{*issuingIdentity},
+			certs:      cs,
+			keys:       params.BackendForStore,
+		}
 	}
 	if err != nil {
 		return api.NewOperationFailedError("create certificate authority", err)
 	}
 
 	// Load the CA from the store. A new CA is created only when the store
-	// holds none; any other load failure refuses the start.
-	if loadErr := xkmsCA.Load(context.Background()); loadErr != nil {
-		if !caStoreHoldsNoCA(loadErr) {
-			return refuseUnloadableCAStore(loadErr)
-		}
-		if initErr := xkmsCA.Init(context.Background()); initErr != nil {
-			return api.NewOperationFailedError("initialize certificate authority", initErr)
-		}
+	// holds none of it; anything else refuses the start.
+	created, err := loadOrCreateCA(context.Background(), xkmsCA, store)
+	if err != nil {
+		return err
+	}
+	if created {
 		s.logger.Info("Certificate authority initialized with new keys and certificates")
 	} else {
 		s.logger.Info("Certificate authority loaded from existing files")
