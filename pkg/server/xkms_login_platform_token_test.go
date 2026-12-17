@@ -311,7 +311,7 @@ func assertPasskeyPlatformToken(t *testing.T, components service.IAMComponents, 
 }
 
 func TestXKMSLoginPlatformToken_PasskeyLoginReturnsPlatformTokens(t *testing.T) {
-	srv, components, user := newPasskeyLoginNode(t)
+	srv, components, user := newActivePasskeyLoginNode(t)
 
 	t.Run("sdk authentication finish", func(t *testing.T) {
 		router := passkeyRouter(t, srv, &passkeyStubModule{
@@ -715,7 +715,7 @@ func TestXKMSLoginPlatformToken_BeforeIAMReadyUnavailable(t *testing.T) {
 // then publish iamReady). Under -race it proves the login reads iamComponents
 // only after iamReady publishes it; each login is either 503 or 200.
 func TestXKMSLoginPlatformToken_ConcurrentWithIAMAttach(t *testing.T) {
-	srv, components, user := newPasskeyLoginNode(t)
+	srv, components, user := newActivePasskeyLoginNode(t)
 	srv.iamComponents = nil
 	srv.iamReady.Store(false)
 
@@ -808,6 +808,30 @@ func TestXKMSLoginPlatformToken_PasskeyUserIDMismatchRefused(t *testing.T) {
 	})
 
 	assertPasskeyRefused(t, postPlatformTokenRoute(router, passkeyLoginFinishRoute, nil))
+}
+
+// TestXKMSLoginPlatformToken_PasskeyAccountThatCannotAuthenticateRefused
+// proves the exchange issues no platform token to an account that cannot
+// authenticate: a pending account, and one disabled after it was active.
+func TestXKMSLoginPlatformToken_PasskeyAccountThatCannotAuthenticateRefused(t *testing.T) {
+	srv, components, user := newPasskeyLoginNode(t)
+	router := passkeyRouter(t, srv, &passkeyStubModule{
+		platformTokenStubModule: platformTokenStubModule{status: http.StatusOK, body: passkeyLoginBody},
+		identity:                passkeyModuleIdentity(user.ID, ""),
+	})
+
+	pending := postPlatformTokenRoute(router, passkeyLoginFinishRoute, nil)
+	assertPasskeyRefused(t, pending)
+	assert.NotContains(t, pending.Body.String(), passkeyModuleRefresh)
+
+	for _, lifecycle := range []iam.Lifecycle{iam.LifecycleActive, iam.LifecycleDisabled} {
+		_, err := components.GetIdentityStore().UpdateUser(context.Background(), qrdbsdk.SystemTenantID, user.ID,
+			iam.UpdateUserOptions{Lifecycle: &lifecycle})
+		require.NoError(t, err)
+	}
+	disabled := postPlatformTokenRoute(router, passkeyLoginFinishRoute, nil)
+	assertPasskeyRefused(t, disabled)
+	assert.NotContains(t, disabled.Body.String(), passkeyModuleRefresh)
 }
 
 func TestXKMSLoginPlatformToken_PasskeyUnknownUserRefused(t *testing.T) {
