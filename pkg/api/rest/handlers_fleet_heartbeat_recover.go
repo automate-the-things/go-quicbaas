@@ -161,11 +161,11 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 		Backends:     backends,
 		NodeType:     "agent-runtime",
 		Kind:         "daemon",
-		Metadata: map[string]string{
-			"cert_cn":     peer.Subject.CommonName,
-			"cert_serial": peer.SerialNumber.Text(16),
-			"recovered":   "true",
-		},
+		// The certificate's identity, key thumbprint and names are recorded
+		// by the function enrolment records them with, so the runtime link
+		// to a recovered node pins the same identity and key as to an
+		// enrolled one.
+		Metadata: recoveredNodeMetadata(payload, peer),
 	}
 	if err := h.registrar.RegisterFleetNode(ctx, regReq); err != nil {
 		// AlreadyExists from a concurrent recovery is benign — another
@@ -184,6 +184,23 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 	h.logger.Infof("agent re-registered via heartbeat: id=%s tenant=%s reason=registry-lost",
 		nodeID, certTenant)
 	return true
+}
+
+
+// recoveredNodeMetadata returns the metadata a node re-published from a
+// heartbeat is registered with: what enrolment records for the peer
+// certificate (mergeRegisterMetadata: principal, key thumbprint, serial and
+// names), the sandbox policy the heartbeat reports, the hostname the
+// certificate was issued for, and the recovered marker.
+func recoveredNodeMetadata(payload *heartbeatBody, peer *x509.Certificate) map[string]string {
+	req := &fleetEnrollRequest{
+		Hostname: strings.TrimPrefix(strings.TrimSpace(peer.Subject.CommonName), "agent-"),
+		Metadata: map[string]string{"recovered": "true"},
+	}
+	if payload != nil {
+		req.SandboxPolicy = payload.SandboxPolicy
+	}
+	return mergeRegisterMetadata(req, peer)
 }
 
 // validateRecoveryPeerCert mirrors the OU + ClientAuth EKU stamps the
