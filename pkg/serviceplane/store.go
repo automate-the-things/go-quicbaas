@@ -308,3 +308,260 @@ func (s *Service) KeyID() string {
 	}
 	return s.Signed.KeyID
 }
+
+// Job records sit beside the service records in the "__sys:" namespace, a
+// job's runs under a prefix of their own, so a scan of a tenant's jobs
+// never reads a run and a scan of a job's runs never reads another job's.
+const (
+	jobKeyPrefix    = "__sys:serviceplane/jobs/"
+	jobRunKeyPrefix = "__sys:serviceplane/jobruns/"
+)
+
+func jobKey(tenant, name string) string { return jobKeyPrefix + tenant + "/" + name }
+
+func jobRunsPrefix(tenant, name string) string { return jobRunKeyPrefix + tenant + "/" + name + "/" }
+
+func jobRunKey(tenant, name, id string) string { return jobRunsPrefix(tenant, name) + id }
+
+// keyPart reports whether v may name one segment of a record key.
+func keyPart(v string) bool {
+	return strings.TrimSpace(v) != "" && !strings.ContainsAny(v, "/ \t\n")
+}
+
+// storedJob is a job record and the exact bytes it was read as.
+type storedJob struct {
+	job *Job
+	raw []byte
+}
+
+// storedRun is a run record and the exact bytes it was read as.
+type storedRun struct {
+	run *JobRun
+	raw []byte
+}
+
+func (s *Store) failJob(op, tenant, name, run string, sentinel, cause error) error {
+	return &JobError{Op: op, Tenant: tenant, Name: name, Run: run, Sentinel: sentinel, Cause: cause}
+}
+
+// readKey reads key; absent is (nil, nil).
+func (s *Store) readKey(ctx context.Context, key string) ([]byte, error) {
+	raw, err := s.kv.Get(ctx, key)
+	if err != nil {
+		if qberrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (s *Store) createJob(ctx context.Context, job *Job) (*storedJob, error) {
+	if !keyPart(job.Tenant) || !keyPart(job.Name) {
+		return nil, s.failJob("deploy", job.Tenant, job.Name, "", ErrJobNotFound, nil)
+	}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		return nil, s.failJob("deploy", job.Tenant, job.Name, "", ErrStore, err)
+	}
+	ok, err := s.guard.Create(ctx, jobKey(job.Tenant, job.Name), raw)
+	if err != nil {
+		return nil, s.failJob("deploy", job.Tenant, job.Name, "", ErrStore, err)
+	}
+	if !ok {
+		return nil, s.failJob("deploy", job.Tenant, job.Name, "", ErrJobExists, nil)
+	}
+	return &storedJob{job: job, raw: raw}, nil
+}
+
+func (s *Store) loadJob(ctx context.Context, op, tenant, name string) (*storedJob, error) {
+	if !keyPart(tenant) || !keyPart(name) {
+		return nil, s.failJob(op, tenant, name, "", ErrJobNotFound, nil)
+	}
+	raw, err := s.readKey(ctx, jobKey(tenant, name))
+	if err != nil {
+		return nil, s.failJob(op, tenant, name, "", ErrStore, err)
+	}
+	if raw == nil {
+		return nil, s.failJob(op, tenant, name, "", ErrJobNotFound, nil)
+	}
+	job, err := decodeJob(raw)
+	if err != nil {
+		return nil, s.failJob(op, tenant, name, "", ErrStore, err)
+	}
+	return &storedJob{job: job, raw: raw}, nil
+}
+
+// swapJob replaces cur with next; losing the arbitration is ErrConflict.
+func (s *Store) swapJob(ctx context.Context, op string, cur *storedJob, next *Job) (*storedJob, error) {
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return nil, s.failJob(op, next.Tenant, next.Name, "", ErrStore, err)
+	}
+	ok, err := s.guard.Swap(ctx, jobKey(next.Tenant, next.Name), cur.raw, raw)
+	if err != nil {
+		return nil, s.failJob(op, next.Tenant, next.Name, "", ErrStore, err)
+	}
+	if !ok {
+		return nil, s.failJob(op, next.Tenant, next.Name, "", ErrConflict, nil)
+	}
+	return &storedJob{job: next, raw: raw}, nil
+}
+
+// removeJob deletes cur while it still holds what was read; a record
+// already gone is success, a newer one is ErrConflict and is left alone.
+func (s *Store) removeJob(ctx context.Context, op string, cur *storedJob) error {
+	job := cur.job
+	ok, err := s.guard.Delete(ctx, jobKey(job.Tenant, job.Name), cur.raw)
+	if err != nil {
+		return s.failJob(op, job.Tenant, job.Name, "", ErrStore, err)
+	}
+	if ok {
+		return nil
+	}
+	if _, err := s.loadJob(ctx, op, job.Tenant, job.Name); errors.Is(err, ErrJobNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return s.failJob(op, job.Tenant, job.Name, "", ErrConflict, nil)
+}
+
+// Job returns the tenant's job name.
+func (s *Store) Job(ctx context.Context, tenant, name string) (*Job, error) {
+	st, err := s.loadJob(ctx, "get", tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	return st.job, nil
+}
+
+// Jobs returns the tenant's jobs in name order.
+func (s *Store) Jobs(ctx context.Context, tenant string) ([]*Job, error) {
+	if !keyPart(tenant) {
+		return nil, s.failJob("list", tenant, "", "", ErrJobNotFound, nil)
+	}
+	var out []*Job
+	err := s.kv.Scan(ctx, jobKeyPrefix+tenant+"/", func(_ string, value []byte) error {
+		job, err := decodeJob(value)
+		if err != nil {
+			return err
+		}
+		out = append(out, job)
+		return nil
+	})
+	if err != nil {
+		return nil, s.failJob("list", tenant, "", "", ErrStore, err)
+	}
+	return out, nil
+}
+
+func (s *Store) createRun(ctx context.Context, run *JobRun) (*storedRun, error) {
+	if !keyPart(run.Tenant) || !keyPart(run.Name) || !keyPart(run.ID) {
+		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrRunNotFound, nil)
+	}
+	raw, err := json.Marshal(run)
+	if err != nil {
+		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrStore, err)
+	}
+	ok, err := s.guard.Create(ctx, jobRunKey(run.Tenant, run.Name, run.ID), raw)
+	if err != nil {
+		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrStore, err)
+	}
+	if !ok {
+		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrRunExists, nil)
+	}
+	return &storedRun{run: run, raw: raw}, nil
+}
+
+func (s *Store) loadRun(ctx context.Context, op, tenant, name, id string) (*storedRun, error) {
+	if !keyPart(tenant) || !keyPart(name) || !keyPart(id) {
+		return nil, s.failJob(op, tenant, name, id, ErrRunNotFound, nil)
+	}
+	raw, err := s.readKey(ctx, jobRunKey(tenant, name, id))
+	if err != nil {
+		return nil, s.failJob(op, tenant, name, id, ErrStore, err)
+	}
+	if raw == nil {
+		return nil, s.failJob(op, tenant, name, id, ErrRunNotFound, nil)
+	}
+	var run JobRun
+	if err := json.Unmarshal(raw, &run); err != nil {
+		return nil, s.failJob(op, tenant, name, id, ErrStore, err)
+	}
+	return &storedRun{run: &run, raw: raw}, nil
+}
+
+// swapRun replaces cur with next; losing the arbitration is ErrConflict.
+func (s *Store) swapRun(ctx context.Context, op string, cur *storedRun, next *JobRun) (*storedRun, error) {
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return nil, s.failJob(op, next.Tenant, next.Name, next.ID, ErrStore, err)
+	}
+	ok, err := s.guard.Swap(ctx, jobRunKey(next.Tenant, next.Name, next.ID), cur.raw, raw)
+	if err != nil {
+		return nil, s.failJob(op, next.Tenant, next.Name, next.ID, ErrStore, err)
+	}
+	if !ok {
+		return nil, s.failJob(op, next.Tenant, next.Name, next.ID, ErrConflict, nil)
+	}
+	return &storedRun{run: next, raw: raw}, nil
+}
+
+// JobRun returns run id of the tenant's job name.
+func (s *Store) JobRun(ctx context.Context, tenant, name, id string) (*JobRun, error) {
+	st, err := s.loadRun(ctx, "get", tenant, name, id)
+	if err != nil {
+		return nil, err
+	}
+	return st.run, nil
+}
+
+// JobRuns returns the runs of the tenant's job name in id order.
+func (s *Store) JobRuns(ctx context.Context, tenant, name string) ([]*JobRun, error) {
+	if !keyPart(tenant) || !keyPart(name) {
+		return nil, s.failJob("list", tenant, name, "", ErrJobNotFound, nil)
+	}
+	out, err := s.scanRuns(ctx, jobRunsPrefix(tenant, name))
+	if err != nil {
+		return nil, s.failJob("list", tenant, name, "", ErrStore, err)
+	}
+	return out, nil
+}
+
+// listAllRuns returns every tenant's runs, for a node's reconcile tick.
+func (s *Store) listAllRuns(ctx context.Context) ([]*JobRun, error) {
+	out, err := s.scanRuns(ctx, jobRunKeyPrefix)
+	if err != nil {
+		return nil, s.failJob("reconcile", "", "", "", ErrStore, err)
+	}
+	return out, nil
+}
+
+func (s *Store) scanRuns(ctx context.Context, prefix string) ([]*JobRun, error) {
+	var out []*JobRun
+	err := s.kv.Scan(ctx, prefix, func(_ string, value []byte) error {
+		var run JobRun
+		if err := json.Unmarshal(value, &run); err != nil {
+			return err
+		}
+		out = append(out, &run)
+		return nil
+	})
+	return out, err
+}
+
+// decodeJob decodes a job record and the manifest its signed payload
+// carries: the manifest is never a copy stored beside the signature.
+func decodeJob(raw []byte) (*Job, error) {
+	var job Job
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return nil, err
+	}
+	m, err := decodeJobManifest(job.Signed.Payload)
+	if err != nil {
+		return nil, err
+	}
+	job.Manifest = *m
+	return &job, nil
+}

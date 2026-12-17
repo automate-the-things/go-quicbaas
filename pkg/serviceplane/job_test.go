@@ -1,0 +1,304 @@
+package serviceplane
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
+)
+
+func validJob() *JobManifest {
+	m := validManifest()
+	m.Name = "nightly"
+	m.Ports = nil
+	return &JobManifest{Manifest: *m, Completions: 4, Parallelism: 2}
+}
+
+func intp(v int) *int { return &v }
+
+func TestJobManifest_Validate(t *testing.T) {
+	if err := validJob().Validate(); err != nil {
+		t.Fatalf("valid job refused: %v", err)
+	}
+	defaults := validJob()
+	defaults.Completions, defaults.Parallelism = 0, 0
+	if err := defaults.Validate(); err != nil {
+		t.Fatalf("job with defaults refused: %v", err)
+	}
+	if defaults.CompletionsOrDefault() != 1 || defaults.ParallelismOrDefault() != 1 ||
+		defaults.BackoffLimitOrDefault() != DefaultBackoffLimit || defaults.RestartPolicyOrDefault() != RestartOnFailure {
+		t.Fatalf("defaults = %d %d %d %s", defaults.CompletionsOrDefault(), defaults.ParallelismOrDefault(),
+			defaults.BackoffLimitOrDefault(), defaults.RestartPolicyOrDefault())
+	}
+	ok := []func(*JobManifest){
+		func(j *JobManifest) { j.BackoffLimit = intp(0) },
+		func(j *JobManifest) { j.RestartPolicy = RestartNever },
+		func(j *JobManifest) { j.Schedule = "*/5 * * * *" },
+		func(j *JobManifest) { j.Schedule = "@hourly" },
+		func(j *JobManifest) { j.ActiveDeadlineSeconds = 60 },
+		func(j *JobManifest) { j.Parallelism = 4 },
+	}
+	for i, mutate := range ok {
+		j := validJob()
+		mutate(j)
+		if err := j.Validate(); err != nil {
+			t.Errorf("case %d refused: %v", i, err)
+		}
+	}
+	bad := map[string]func(*JobManifest){
+		"name":                    func(j *JobManifest) { j.Name = "Not_A_Label" },
+		"image.reference":         func(j *JobManifest) { j.Image.Reference = "" },
+		"class":                   func(j *JobManifest) { j.Class = ClassBroker },
+		"completions":             func(j *JobManifest) { j.Completions = -1 },
+		"parallelism":             func(j *JobManifest) { j.Parallelism = 5 },
+		"backoff_limit":           func(j *JobManifest) { j.BackoffLimit = intp(-1) },
+		"active_deadline_seconds": func(j *JobManifest) { j.ActiveDeadlineSeconds = -1 },
+		"restart_policy":          func(j *JobManifest) { j.RestartPolicy = RestartAlways },
+		"schedule":                func(j *JobManifest) { j.Schedule = "every tuesday" },
+	}
+	for field, mutate := range bad {
+		j := validJob()
+		mutate(j)
+		err := j.Validate()
+		wantErr(t, err, ErrInvalidManifest)
+		var me *ManifestError
+		if !errors.As(err, &me) || me.Field != field {
+			t.Errorf("%s: error = %v, want field %q", field, err, field)
+		}
+	}
+	unknown := validJob()
+	unknown.RestartPolicy = "Sometimes"
+	wantErr(t, unknown.Validate(), ErrInvalidManifest)
+	negParallel := validJob()
+	negParallel.Parallelism = -1
+	wantErr(t, negParallel.Validate(), ErrInvalidManifest)
+}
+
+func TestJobManifest_PlacementRequestGroup(t *testing.T) {
+	j := validJob()
+	j.Namespace = "batch"
+	j.Placement.Strategy = placement.StrategyBinPack
+	j.Placement.Spread = &placement.SpreadConstraint{TopologyKey: "zone", MaxSkew: 1}
+	if got := j.FullName(); got != "nightly.batch" {
+		t.Fatalf("FullName = %q, want nightly.batch", got)
+	}
+	req, err := j.PlacementRequest("nightly.batch-1-0-0")
+	if err != nil {
+		t.Fatalf("PlacementRequest: %v", err)
+	}
+	if req.Group != "nightly.batch" || req.WorkloadID != "nightly.batch-1-0-0" {
+		t.Fatalf("group %q workload %q", req.Group, req.WorkloadID)
+	}
+	if req.Strategy != placement.StrategyBinPack || req.Spread == nil || req.Spread.TopologyKey != "zone" {
+		t.Fatalf("placement not carried: %+v", req)
+	}
+	if req.Resources[PlacementResourceCPU] != j.Resources.MilliCPU || req.Resources[PlacementResourceMemory] != j.Resources.MemoryBytes {
+		t.Fatalf("resources = %v", req.Resources)
+	}
+	if len(req.Constraints) != 1 || req.Constraints[0].Key != "zone" {
+		t.Fatalf("constraints = %+v", req.Constraints)
+	}
+	if _, err := j.PlacementRequest(""); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("empty instance: error = %v", err)
+	}
+	self := validJob()
+	self.Placement.AntiAffinity = []placement.AffinityTerm{{Group: self.FullName(), Required: true}}
+	wantErr(t, self.Validate(), ErrInvalidManifest)
+}
+
+func TestVerifyJob_RefusesTampered(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := Keyring{"k1": pub}
+	sj, err := SignJob(validJob(), "k1", key)
+	if err != nil {
+		t.Fatalf("SignJob: %v", err)
+	}
+	got, err := ring.VerifyJob(sj)
+	if err != nil {
+		t.Fatalf("VerifyJob: %v", err)
+	}
+	if got.FullName() != "nightly.default" || got.Completions != 4 || got.Parallelism != 2 {
+		t.Fatalf("verified job = %+v", got)
+	}
+
+	tampered := *sj
+	var raw map[string]any
+	if err := json.Unmarshal(sj.Payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["completions"] = 400
+	tampered.Payload, _ = json.Marshal(raw)
+	_, err = ring.VerifyJob(&tampered)
+	wantErr(t, err, ErrSignature)
+
+	badSig := *sj
+	badSig.Signature = append([]byte(nil), sj.Signature...)
+	badSig.Signature[0] ^= 0xff
+	_, err = ring.VerifyJob(&badSig)
+	wantErr(t, err, ErrSignature)
+
+	otherKey := *sj
+	otherKey.KeyID = "k2"
+	_, err = ring.VerifyJob(&otherKey)
+	wantErr(t, err, ErrSignature)
+
+	_, err = ring.VerifyJob(nil)
+	wantErr(t, err, ErrSignature)
+
+	// A service manifest's signature never verifies as a job, nor a job's
+	// as a service manifest: the domains differ.
+	sm, err := Sign(&validJob().Manifest, "k1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ring.VerifyJob(&SignedJob{Payload: sm.Payload, KeyID: sm.KeyID, Signature: sm.Signature})
+	wantErr(t, err, ErrSignature)
+	_, err = ring.Verify(&SignedManifest{Payload: sj.Payload, KeyID: sj.KeyID, Signature: sj.Signature})
+	wantErr(t, err, ErrSignature)
+
+	// A signed payload that does not validate is refused after the
+	// signature checks.
+	invalid := validJob()
+	invalid.RestartPolicy = RestartAlways
+	body, _ := json.Marshal(invalid)
+	sig := ed25519.Sign(key, append([]byte(jobDomain), body...))
+	_, err = ring.VerifyJob(&SignedJob{Payload: body, KeyID: "k1", Signature: sig})
+	wantErr(t, err, ErrInvalidManifest)
+
+	_, err = SignJob(validJob(), "", key)
+	wantErr(t, err, ErrConfig)
+}
+
+func TestStore_JobRunRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	g := &memGuard{kv: kvstore.NewMemory()}
+	store, err := NewStore(g, g.kv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := validJob()
+	m.BackoffLimit = intp(0)
+	sj, err := SignJob(m, "k1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	job := &Job{Tenant: "acme", Name: "nightly", Signed: *sj, Manifest: *m, Generation: "g1", CreatedAt: now, UpdatedAt: now}
+	cur, err := store.createJob(ctx, job)
+	if err != nil {
+		t.Fatalf("createJob: %v", err)
+	}
+	_, err = store.createJob(ctx, job)
+	wantErr(t, err, ErrJobExists)
+
+	got, err := store.Job(ctx, "acme", "nightly")
+	if err != nil {
+		t.Fatalf("Job: %v", err)
+	}
+	if got.Generation != "g1" || got.Manifest.FullName() != "nightly.default" || got.Manifest.BackoffLimitOrDefault() != 0 {
+		t.Fatalf("job = %+v", got)
+	}
+	_, err = store.Job(ctx, "acme", "absent")
+	wantErr(t, err, ErrJobNotFound)
+	_, err = store.Job(ctx, "acme", "a/b")
+	wantErr(t, err, ErrJobNotFound)
+
+	next := *cur.job
+	next.Runs = 1
+	cur2, err := store.swapJob(ctx, "run", cur, &next)
+	if err != nil {
+		t.Fatalf("swapJob: %v", err)
+	}
+	_, err = store.swapJob(ctx, "run", cur, &next)
+	wantErr(t, err, ErrConflict)
+
+	exit0, exit1 := 0, 1
+	run := &JobRun{
+		Tenant: "acme", Name: "nightly", ID: "0000000001", Generation: "g1", Phase: RunRunning, StartedAt: now,
+		Instances: []JobInstance{
+			{ID: "nightly.default-1-0-0", Index: 0, Node: "n1", Phase: InstanceSucceeded, ExitCode: &exit0},
+			{ID: "nightly.default-1-1-0", Index: 1, Node: "n2", Phase: InstancePlaced},
+		},
+		Succeeded: 1,
+	}
+	rcur, err := store.createRun(ctx, run)
+	if err != nil {
+		t.Fatalf("createRun: %v", err)
+	}
+	_, err = store.createRun(ctx, run)
+	wantErr(t, err, ErrRunExists)
+
+	done := *rcur.run
+	done.Instances = append([]JobInstance(nil), rcur.run.Instances...)
+	done.Instances[1].Phase = InstanceFailed
+	done.Instances[1].ExitCode = &exit1
+	done.Failed = 1
+	done.Phase = RunFailed
+	finished := now.Add(time.Minute)
+	done.FinishedAt = &finished
+	done.Reason = "backoff limit reached"
+	if _, err := store.swapRun(ctx, "reconcile", rcur, &done); err != nil {
+		t.Fatalf("swapRun: %v", err)
+	}
+	_, err = store.swapRun(ctx, "reconcile", rcur, &done)
+	wantErr(t, err, ErrConflict)
+
+	back, err := store.JobRun(ctx, "acme", "nightly", "0000000001")
+	if err != nil {
+		t.Fatalf("JobRun: %v", err)
+	}
+	if !back.Phase.Done() || back.Phase != RunFailed || back.Failed != 1 || back.Succeeded != 1 ||
+		len(back.Instances) != 2 || *back.Instances[0].ExitCode != 0 || *back.Instances[1].ExitCode != 1 ||
+		!back.Instances[1].Phase.Done() || back.Instances[1].Node != "n2" || !back.FinishedAt.Equal(finished) {
+		t.Fatalf("run read back = %+v", back)
+	}
+	_, err = store.JobRun(ctx, "acme", "nightly", "0000000009")
+	wantErr(t, err, ErrRunNotFound)
+
+	// A second job's run and a service record never appear in this job's
+	// runs or the tenant's jobs.
+	other := &JobRun{Tenant: "acme", Name: "nightly-2", ID: "0000000001", Generation: "g9", Phase: RunRunning, StartedAt: now}
+	if _, err := store.createRun(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.create(ctx, &Service{Tenant: "acme", Name: "nightly", State: StateRunning}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := store.JobRuns(ctx, "acme", "nightly")
+	if err != nil || len(runs) != 1 || runs[0].ID != "0000000001" || runs[0].Phase != RunFailed {
+		t.Fatalf("JobRuns = %+v, %v", runs, err)
+	}
+	all, err := store.listAllRuns(ctx)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("listAllRuns = %d, %v", len(all), err)
+	}
+	jobs, err := store.Jobs(ctx, "acme")
+	if err != nil || len(jobs) != 1 || jobs[0].Runs != 1 {
+		t.Fatalf("Jobs = %+v, %v", jobs, err)
+	}
+
+	if err := store.removeJob(ctx, "undeploy", cur); !errors.Is(err, ErrConflict) {
+		t.Fatalf("removeJob of a stale read: %v", err)
+	}
+	if err := store.removeJob(ctx, "undeploy", cur2); err != nil {
+		t.Fatalf("removeJob: %v", err)
+	}
+	if err := store.removeJob(ctx, "undeploy", cur2); err != nil {
+		t.Fatalf("removeJob of a removed job: %v", err)
+	}
+	_, err = store.Job(ctx, "acme", "nightly")
+	wantErr(t, err, ErrJobNotFound)
+}
