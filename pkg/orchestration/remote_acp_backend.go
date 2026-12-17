@@ -1259,7 +1259,32 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 		wantKey = strings.TrimSpace(reg.Metadata[FleetNodePrincipalKeyMetadataKey])
 	}
 	prior := base.VerifyConnection
+	priorPeer := base.VerifyPeerCertificate
+	if want != "" {
+		// The chain is verified in VerifyConnection below, against the same
+		// roots and for server authentication as the handshake would, so a
+		// certificate that does not name the identity is refused with a
+		// RemoteBackendNodeIdentityError rather than a bare hostname error.
+		cfg.InsecureSkipVerify = true
+		cfg.VerifyPeerCertificate = nil
+	}
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if want != "" {
+			chains, err := verifyNodeLinkChain(cfg, cs.PeerCertificates)
+			if err != nil {
+				return err
+			}
+			cs.VerifiedChains = chains
+			if priorPeer != nil {
+				raw := make([][]byte, len(cs.PeerCertificates))
+				for i, c := range cs.PeerCertificates {
+					raw[i] = c.Raw
+				}
+				if err := priorPeer(raw, chains); err != nil {
+					return err
+				}
+			}
+		}
 		if prior != nil {
 			if err := prior(cs); err != nil {
 				return err
@@ -1272,7 +1297,7 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 			return nil
 		}
 		leaf := cs.VerifiedChains[0][0]
-		if !certificateNamesIdentity(leaf, want) {
+		if leaf.VerifyHostname(want) != nil || !certificateNamesIdentity(leaf, want) {
 			return &RemoteBackendNodeIdentityError{Host: host, Want: want, Got: leaf.Subject.CommonName}
 		}
 		got := qrdbsdk.ComputeSPKIThumbprint(leaf)
@@ -1282,6 +1307,33 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 		return nil
 	}
 	return cfg, nil
+}
+
+// verifyNodeLinkChain verifies a fleet node's certificate chain as the TLS
+// handshake would, against cfg's root CAs for server authentication at cfg's
+// time, without checking a name: the caller checks the registered identity.
+func verifyNodeLinkChain(cfg *tls.Config, certs []*x509.Certificate) ([][]*x509.Certificate, error) {
+	if len(certs) == 0 {
+		return nil, nil
+	}
+	intermediates := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		intermediates.AddCert(c)
+	}
+	now := time.Now()
+	if cfg.Time != nil {
+		now = cfg.Time()
+	}
+	chains, err := certs[0].Verify(x509.VerifyOptions{
+		Roots:         cfg.RootCAs,
+		Intermediates: intermediates,
+		CurrentTime:   now,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	if err != nil {
+		return nil, &tls.CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
+	}
+	return chains, nil
 }
 
 // certificateNamesIdentity reports whether a verified certificate names

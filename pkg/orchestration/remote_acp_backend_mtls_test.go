@@ -24,6 +24,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -226,6 +227,8 @@ func TestRemoteBackend_WrongNodeIdentityGetsNoToken(t *testing.T) {
 	})
 	if spawnErr == nil {
 		t.Error("Spawn against a node presenting another identity succeeded; want it refused")
+	} else if !strings.Contains(spawnErr.Error(), "its registration names") {
+		t.Errorf("Spawn error = %v, want the node identity refusal", spawnErr)
 	}
 	calls, auth, envs := node.snapshot()
 	if len(calls) != 0 {
@@ -342,7 +345,7 @@ func verifyKeyedLeaf(t *testing.T, leaf *x509.Certificate, pool *x509.CertPool, 
 	if err != nil {
 		t.Fatalf("nodeLinkClientTLS: %v", err)
 	}
-	err = cfg.VerifyConnection(tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leaf}}})
+	err = cfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}})
 	var keyErr *RemoteBackendNodeKeyError
 	if !errors.As(err, &keyErr) {
 		t.Fatalf("connection check = %v, want *RemoteBackendNodeKeyError", err)

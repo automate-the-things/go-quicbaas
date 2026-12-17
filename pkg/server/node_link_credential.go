@@ -73,6 +73,13 @@ func (s *Server) nodeLinkCredentialCommonName() string {
 	return "quicbaas-control-plane-node-link-" + strconv.FormatUint(id, 10)
 }
 
+// NodeLinkClientCredential returns the client certificate this server dials a
+// fleet node's runtime link with (see nodeLinkClientCredential), so a caller
+// that dials a node on the server's behalf presents the same credential.
+func (s *Server) NodeLinkClientCredential(ctx context.Context) (*tls.Certificate, error) {
+	return s.nodeLinkClientCredential(ctx)
+}
+
 // nodeLinkClientCredential returns the client certificate this server dials
 // a fleet node's runtime link with: a certificate the platform CA issues to
 // this server itself, for client authentication only, carrying the
