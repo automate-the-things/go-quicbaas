@@ -1,6 +1,6 @@
 # Certificate Authority — API
 
-> **Status: NORMATIVE** · Last verified: 2026-11-23
+> **Status: NORMATIVE** · Last verified: 2026-12-13
 > The capability on every transport, with permissions. Feature folder: `docs/certificate-authority/`.
 
 The CA, ACME and trust APIs are go-xkms's and are documented there:
@@ -93,6 +93,49 @@ registered server-side: 11.
 
 
 
+
+## go-xkms ACME — SDK package `sdk/go/xkms/acme`
+
+This is the replacement for `quicbaas.ACME` (SPEC row `acme`). Every name in
+`sdk/go/xkms/acme` and its sub-packages is a Go alias of go-xkms's own
+(`github.com/jeremyhahn/go-xkms/sdk/go/acme` and `pkg/acme/*`), so
+go-trusted-platform reaches the go-xkms ACME service through `sdk/go` without
+importing go-xkms. go-quicbaas adds no ACME code. Behaviour, routes and
+permissions are go-xkms's:
+[ACME Issuance — API](../../../go-xkms/docs/acme-issuance/api.md).
+
+| Package | What it re-exports |
+|---|---|
+| `sdk/go/xkms/acme` | The RFC 8555 model (`Account`, `Order`, `Authorization`, `Challenge`, `Directory`, `Certificate`, statuses, revocation reasons), the client and its options, the problem types (`ErrBadNonce`, `ErrBadCSR`, …), EAB, the CAA validator, the pre-issuance and order-finalize hook registries and the permanent-identifier URI SAN hook, the DNS-01, HTTP-01, endorse-01 and enroll-01 verifiers and `ACMEAttestationVerifiers`, and the ACME admin clients |
+| `sdk/go/xkms/acme/client` | The RFC 8555 client, ACME Renewal Information (ARI, RFC 9773) and the cross-signing client |
+| `sdk/go/xkms/acme/deviceattest01` | The device-attest-01 verifier (`tpm` and `dice` formats) and the device-side setup (#1940 part 1) |
+| `sdk/go/xkms/acme/dns01`, `http01` | The DNS-01 solver and the client-side HTTP-01 responder |
+| `sdk/go/xkms/acme/transport` | The client transport types and address and TLS helpers |
+| `sdk/go/xkms/acme/workflow` | The register, request-certificate and revoke workflow |
+
+The client reaches a go-xkms ACME service on each of the six transports.
+`TransportType` selects one of them: `TransportREST`, `TransportGRPC`,
+`TransportQUIC`, `TransportMCP`, `TransportUnix` or `TransportEmbedded`.
+`WithEmbedded` gives the embedded transport its in-process service. The other
+client options (`WithTLSConfig`, `WithInsecure`, `WithKeepalive`, `WithRetry`,
+`WithConnectionPool`, `WithLogger`, …) are re-exported unchanged.
+
+The tests in `sdk/go/xkms/acme/*_reexport_test.go` assert that each alias is
+go-xkms's own type or value.
+
+Still open on the row:
+
+- The node serves go-xkms's RFC 8555 handlers (`NewACMERestService`) at
+  `/acme/*` on its REST listener (`pkg/server/acme.go`,
+  `pkg/api/rest/routes_iam.go`). That is the only transport the ACME protocol
+  has: go-xkms serves RFC 8555 over HTTP only and carries its ACME admin
+  operations on the other transports. The node does not serve go-xkms's ACME
+  admin server (`pkg/acme/api/server`). `Security().ACME()` still goes to
+  `quicbaas.ACME` above. Switching it is part of the removal that needs the
+  owner's word.
+- go-xkms v0.49.1-alpha has no enrolment admission hook, endorsement-approval
+  hook or post-issuance enrolment event, and its challenge verifier does not
+  receive the POST payload (#1940 part 2). These wait on the go-xkms pin bump.
 
 ## Certificate profiles
 
