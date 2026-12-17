@@ -235,25 +235,27 @@ func (h *handler) lock(w http.ResponseWriter, r *http.Request, tenant, name stri
 	w.WriteHeader(http.StatusOK)
 }
 
-// unlock releases the lock. A body naming lock info releases only that
-// lock; an empty body, which a force-unlock sends, releases the held one.
+// unlock releases the lock its body names, and only that lock. An empty
+// body, which a force-unlock sends, is refused as invalid lock info (400):
+// releasing another apply's lock without its id is not enabled until the
+// owner decides it (docs/plans/3548.md, owner question 3).
 func (h *handler) unlock(w http.ResponseWriter, r *http.Request, tenant, name string) {
 	body, err := readLimited(r.Body, maxLockInfoBytes, errInvalidLockInfo)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	id := ""
-	if len(body) > 0 {
-		info, err := parseLockInfo(body)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		id = info.ID
+	if len(body) == 0 {
+		writeError(w, fmt.Errorf("%w: no lock info (force-unlock is not enabled)", errInvalidLockInfo))
+		return
+	}
+	info, err := parseLockInfo(body)
+	if err != nil {
+		writeError(w, err)
+		return
 	}
 	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
-		return h.locks.release(ctx, tenant, name, id)
+		return h.locks.release(ctx, tenant, name, info.ID)
 	})
 	if err != nil {
 		writeError(w, err)
