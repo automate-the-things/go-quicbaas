@@ -328,7 +328,7 @@ func sealedHandshake(t *testing.T, serverCfg *tls.Config, client *tls.Certificat
 	}()
 	// The test checks the server's client-certificate policy, not the
 	// server's identity, so the client does not verify the server.
-	clientCfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13} //nolint:gosec // see above
+	clientCfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}
 	if client != nil {
 		clientCfg.Certificates = []tls.Certificate{*client}
 	}
@@ -529,7 +529,7 @@ func dialSealedListener(addr string, wait time.Duration) ([]byte, error) {
 	for {
 		// The test reads the served certificate; it does not verify it.
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", addr,
-			&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}}) //nolint:gosec // see above
+			&tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13, NextProtos: []string{"h2"}})
 		if err == nil {
 			raw := conn.ConnectionState().PeerCertificates[0].Raw
 			_ = conn.Close()
