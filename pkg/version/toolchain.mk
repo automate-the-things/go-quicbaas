@@ -43,7 +43,10 @@ SHELLCHECK_HELD_RELEASE := v0.12.0
 OPENCODE_VERSION := v2.4.4
 OPENCODE_SHA256_X86_64 := c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
 OPENCODE_SHA256_AARCH64 := dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b527430a2e9a
-# gh, the GitHub CLI the worker image carries.
+# gh, the GitHub CLI the worker image carries. The image installs the release binary as shipped, so
+# GO_TOOL_DEPENDENCY_FLOORS does not reach it: before a bump merges, both release binaries at the
+# pinned SHA-256s pass push-worker-image's gate (trivy, CRITICAL,HIGH, --ignore-unfixed). v2.108.0
+# (Go 1.27.5, golang.org/x/net v0.64.0) passed on 2026-12-17 with trivy v0.77.0: no HIGH or CRITICAL, fixed or not.
 GH_VERSION := v2.108.0
 GH_SHA256_X86_64 := 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
 GH_SHA256_AARCH64 := 46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
