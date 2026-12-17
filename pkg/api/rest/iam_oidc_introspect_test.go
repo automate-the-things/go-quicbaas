@@ -16,6 +16,7 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/rsa"
@@ -31,6 +32,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -80,6 +83,19 @@ func (k *introspectMemKV) Delete(_ context.Context, key string) error {
 	defer k.mu.Unlock()
 	delete(k.data, key)
 	return nil
+}
+
+// CompareAndDelete removes key only while it holds expected, as the server's
+// stores do; one-time records such as authorization codes are taken with it.
+func (k *introspectMemKV) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	v, ok := k.data[key]
+	if !ok || !bytes.Equal(v, expected) {
+		return false, nil
+	}
+	delete(k.data, key)
+	return true, nil
 }
 
 func (k *introspectMemKV) Scan(_ context.Context, prefix string, fn func(string, []byte) error) error {
@@ -206,8 +222,7 @@ func newIntrospectFixture(t *testing.T) *introspectFixture {
 		Scopes: iam.DefaultFleetRuntimeScopes(),
 	}))
 
-	auditLogger, err := iam.NewAuditLogger()
-	require.NoError(t, err)
+	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)

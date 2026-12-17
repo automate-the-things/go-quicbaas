@@ -24,6 +24,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
 	"github.com/stretchr/testify/mock"
 
 	// pkg/api/mcp imports this package for the MCP wire error codes, so
@@ -86,7 +87,7 @@ func TestTransport_KVShardReachesHandler(t *testing.T) {
 				return mcpgo.NewToolResultText(string(raw)), nil
 			})
 	}
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 	defer httpSrv.Close()
 
 	tr, err := mcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
