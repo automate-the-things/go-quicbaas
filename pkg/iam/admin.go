@@ -640,6 +640,15 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	// Track if any assignments were skipped due to expiration
 	hasExpiredAssignments := false
 
+	// A tenant caller is answered from its own tenant's assignments alone
+	// (assignmentWithinTenant, as grantedCheckResponse does): an assignment
+	// that also reaches another tenant still decides the check, but the
+	// answer neither notes it as expired nor names it as the denial.
+	confinedTo := ""
+	if caller, err := tenantctx.FromContext(ctx, assignmentScopeOp); err == nil && !tenantctx.IsSystem(caller) {
+		confinedTo = caller
+	}
+
 	// First pass: collect the applicable assignments (active, unexpired,
 	// tenant- and resource-matching) and deny if ANY of them denies the
 	// permission. Storage returns assignments in no fixed order, so a
@@ -648,17 +657,6 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	// first.
 	applicable := make([]*AdminAssignment, 0, len(assignments))
 	for _, assignment := range assignments {
-		// Skip inactive assignments
-		if !assignment.Active {
-			continue
-		}
-
-		// Check expiration
-		if assignment.ExpiresAt != nil && now.After(*assignment.ExpiresAt) {
-			hasExpiredAssignments = true
-			continue
-		}
-
 		// Check tenant scope on a tenant-scoped request
 		// (assignmentMatchesTenant, the single statement of the rule): an
 		// assignment lists the tenants it applies to explicitly; one with
@@ -672,7 +670,23 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 		// model cannot catch it. There is deliberately no all-tenants
 		// sentinel; reach into a tenant requires naming that tenant in
 		// the grant.
+		// The tenant filter runs first, so nothing below, the expiry note
+		// included, reflects an assignment the request does not reach.
 		if !assignmentMatchesTenant(assignment, req.TenantID) {
+			continue
+		}
+		disclosable := confinedTo == "" || assignmentWithinTenant(assignment, confinedTo)
+
+		// Skip inactive assignments
+		if !assignment.Active {
+			continue
+		}
+
+		// Check expiration
+		if assignment.ExpiresAt != nil && now.After(*assignment.ExpiresAt) {
+			if disclosable {
+				hasExpiredAssignments = true
+			}
 			continue
 		}
 
@@ -706,9 +720,13 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 
 		// Check if permission is explicitly denied
 		if permissionDenied(assignment.DeniedPermissions, req.Permission) {
+			reason := fmt.Sprintf("permission %s is explicitly denied", req.Permission)
+			if !disclosable {
+				reason = fmt.Sprintf("permission %s not granted", req.Permission)
+			}
 			return &AdminCheckResponse{
 				Allowed: false,
-				Reason:  fmt.Sprintf("permission %s is explicitly denied", req.Permission),
+				Reason:  reason,
 			}, nil
 		}
 		applicable = append(applicable, assignment)
