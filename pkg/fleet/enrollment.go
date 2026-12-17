@@ -821,7 +821,7 @@ type presentedClientCert struct {
 // TLS configuration is returned unchanged, with a nil record.
 func recordPresentedClientCert(client *http.Client) (*http.Client, *presentedClientCert) {
 	if client == nil {
-		return client, nil
+		return nil, nil
 	}
 	base, ok := client.Transport.(*http.Transport)
 	if !ok || base == nil || base.TLSClientConfig == nil {
