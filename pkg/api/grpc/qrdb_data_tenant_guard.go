@@ -114,9 +114,14 @@ func qrdbDataTenantCheck(ctx context.Context, method string) error {
 // UnaryQRDBDataTenantInterceptor refuses a registry-backed qrdb data call or a
 // tenant DEK call with PermissionDenied unless a tenant is bound to its
 // context. An absent tenant
-// is refused, never read as the system tenant. Other methods pass through.
+// is refused, never read as the system tenant. Every call, on any method,
+// whose x-tenant-id names another tenant than the caller's is refused too
+// (namedTenantCallCheck). Other calls pass through.
 func UnaryQRDBDataTenantInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+		if err := namedTenantCallCheck(ctx, info.FullMethod); err != nil {
+			return nil, err
+		}
 		if err := qrdbDataTenantCheck(ctx, info.FullMethod); err != nil {
 			return nil, err
 		}
@@ -126,10 +131,14 @@ func UnaryQRDBDataTenantInterceptor() grpc.UnaryServerInterceptor {
 
 // StreamQRDBDataTenantInterceptor refuses a registry-backed qrdb data stream
 // or a tenant DEK stream with PermissionDenied unless a tenant is bound to its context. An absent
-// tenant is refused, never read as the system tenant. Other methods pass
-// through.
+// tenant is refused, never read as the system tenant. Every stream, on any
+// method, whose x-tenant-id names another tenant than the caller's is refused
+// too (namedTenantCallCheck). Other streams pass through.
 func StreamQRDBDataTenantInterceptor() grpc.StreamServerInterceptor {
 	return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if err := namedTenantCallCheck(ss.Context(), info.FullMethod); err != nil {
+			return err
+		}
 		if err := qrdbDataTenantCheck(ss.Context(), info.FullMethod); err != nil {
 			return err
 		}
