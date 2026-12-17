@@ -39,6 +39,11 @@ type LeftoverContainer struct {
 	Image     string            `json:"image"`
 	CreatedAt time.Time         `json:"created_at"`
 	Labels    map[string]string `json:"labels,omitempty"`
+
+	// Unit is the container's unit state file: the init it started, nil
+	// for a container never started or whose start recorded none. It is
+	// a file of its own beside the record, not part of the record.
+	Unit *unitState `json:"-"`
 }
 
 // bundlesDir is the directory holding one bundle per container.
@@ -56,7 +61,8 @@ func writeContainerRecord(bundleDir string, record LeftoverContainer) error {
 }
 
 // ListLeftovers enumerates the containers an earlier process of this runtime
-// left under its root, oldest first. A bundle without a record is one whose
+// left under its root, oldest first, each with its unit state file when its
+// start wrote one. A bundle without a record is one whose
 // create never finished; nothing of it runs and nothing can claim it, so it
 // is skipped. A bundle directory or record that cannot be read is an error:
 // a sweep that skipped it would report itself exact when it is not.
@@ -92,6 +98,14 @@ func (r *Runtime) ListLeftovers() ([]LeftoverContainer, error) {
 		if record.ID != id {
 			return nil, &RuntimeError{Operation: "list leftover containers",
 				Err: fmt.Errorf("bundle %s records container %q", id, record.ID)}
+		}
+		unit, err := readUnitState(filepath.Join(r.bundlesDir(), id), id)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil, &RuntimeError{Operation: "list leftover containers", Err: err}
+		default:
+			record.Unit = unit
 		}
 		leftovers = append(leftovers, record)
 	}
