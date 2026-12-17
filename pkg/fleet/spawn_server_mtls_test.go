@@ -26,7 +26,9 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,6 +239,19 @@ func (l *nodeLink) callerTLS(certs ...tls.Certificate) credentials.TransportCred
 	})
 }
 
+// presentingTLS is a caller that hands cert to the node link whatever CAs the
+// node link names as acceptable.
+func (l *nodeLink) presentingTLS(cert tls.Certificate) credentials.TransportCredentials {
+	return credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    l.ca.pool,
+		ServerName: linkNodeName,
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return &cert, nil
+		},
+	})
+}
+
 func (l *nodeLink) dial(t *testing.T, creds credentials.TransportCredentials) *grpc.ClientConn {
 	t.Helper()
 	conn, err := grpc.NewClient("passthrough:///"+l.addr, grpc.WithTransportCredentials(creds))
@@ -382,11 +397,43 @@ func TestSpawnServer_AnotherNodesCertificateRefused(t *testing.T) {
 	assertEveryMethodRefused(t, l, l.callerTLS(l.otherNode))
 }
 
+// The foreign CA's certificate reaches the node link and the node link
+// refuses it for its issuer: the caller hands it over whatever CAs the node
+// link names, and the node link answers with an unknown-authority or
+// bad-certificate alert, never the alert for a missing certificate.
 func TestSpawnServer_ForeignCARefused(t *testing.T) {
 	l := startNodeLink(t)
 	foreign := newLinkCA(t, "foreign CA")
 	impostor := foreign.controlPlaneCredential(t, linkControlPlaneName)
-	assertEveryMethodRefused(t, l, l.callerTLS(impostor))
+	assertEveryMethodRefused(t, l, l.presentingTLS(impostor))
+
+	var handed atomic.Int32
+	conn, err := tls.Dial("tcp", l.addr, &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    l.ca.pool,
+		ServerName: linkNodeName,
+		NextProtos: []string{"h2"},
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			handed.Add(1)
+			return &impostor, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("dial the node link: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, err = conn.Read(make([]byte, 1))
+	if handed.Load() != 1 {
+		t.Fatalf("the node link asked for a client certificate %d times, want 1", handed.Load())
+	}
+	if err == nil {
+		t.Fatal("the node link accepted the foreign certificate")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "unknown certificate authority") && !strings.Contains(msg, "bad certificate") {
+		t.Fatalf("the node link refused with %q, want the refusal of the certificate it received", msg)
+	}
 }
 
 // An agent or session certificate the cluster CA issued that carries the
