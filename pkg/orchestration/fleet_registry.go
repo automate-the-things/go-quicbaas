@@ -372,7 +372,11 @@ func (r *fleetRegistry) reserveNames(ctx context.Context, agent *FleetNode) ([]s
 
 	var created []string
 	fail := func(err error) ([]string, error) {
-		r.releaseNameKeys(ctx, created, agent.ID)
+		// A name left reserved by a failed release is reported with the
+		// refusal; the refusal stays matchable through it.
+		if releaseErr := r.releaseNameKeys(ctx, created, agent.ID); releaseErr != nil {
+			return nil, errors.Join(err, releaseErr)
+		}
 		return nil, err
 	}
 	seen := make(map[string]bool, len(names))
