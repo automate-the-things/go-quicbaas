@@ -39,6 +39,9 @@ func serverSeedTrustPEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
+// serverSeedPtr returns a pointer to v, for a BootstrapConfig field.
+func serverSeedPtr(v string) *string { return &v }
+
 // TestNewServer_RefusesConfiguredSeed proves direct server construction runs
 // the bootstrap guard (#3736): a config loaded with config.LoadFromFile,
 // which does not validate, cannot reach first boot with a configured seed,
@@ -82,7 +85,7 @@ func TestNewServer_RefusesConfiguredSeed(t *testing.T) {
 func TestNewServer_NoSeedConstructs(t *testing.T) {
 	cfg := createTestConfig(t)
 	defer cleanupTestData(t, cfg)
-	cfg.Bootstrap = config.BootstrapConfig{SeedTrust: serverSeedTrustPEM(t)}
+	cfg.Bootstrap = config.BootstrapConfig{SeedTrust: serverSeedPtr(serverSeedTrustPEM(t))}
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)

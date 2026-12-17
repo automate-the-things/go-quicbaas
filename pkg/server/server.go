@@ -926,15 +926,6 @@ type Server struct {
 // NewServer creates a new QuicBaaS server instance. Optional ServerOption
 // values can be provided to inject external components such as a Certificate
 // Authority or pre-issued TLS certificate.
-// bootstrapTrust returns the pinned key as seedguard reads it: nil when
-// bootstrap.seed_trust pins nothing.
-func bootstrapTrust(b config.BootstrapConfig) *string {
-	if b.SeedTrust == "" {
-		return nil
-	}
-	return &b.SeedTrust
-}
-
 func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	if cfg == nil {
 		return nil, &errors.QBError{
@@ -959,7 +950,7 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	// validation: a host that loads a config and builds the server directly
 	// must not reach first boot with a configured seed that is refused
 	// (#3736). The block is empty unless the operator configured it.
-	if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, bootstrapTrust(cfg.Bootstrap)); err != nil {
+	if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "server.NewServer",

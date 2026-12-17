@@ -39,6 +39,9 @@ func initSeedTrustPEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 
+// initSeedPtr returns a pointer to v, for a BootstrapConfig field.
+func initSeedPtr(v string) *string { return &v }
+
 // TestInit_RefusesConfiguredSeed proves `quicbaasd init` checks the loaded
 // bootstrap block before it creates the data dir or writes state, on every
 // barrier strategy (#3736): a well-formed seed is refused until first boot
@@ -51,9 +54,9 @@ func TestInit_RefusesConfiguredSeed(t *testing.T) {
 	seed := "/etc/quicbaas/seed.json"
 	empty := ""
 	blocks := map[string]config.BootstrapConfig{
-		"seed and key":      {Seed: &seed, SeedTrust: initSeedTrustPEM(t)},
+		"seed and key":      {Seed: &seed, SeedTrust: initSeedPtr(initSeedTrustPEM(t))},
 		"seed without key":  {Seed: &seed},
-		"seed with bad key": {Seed: &seed, SeedTrust: "not a key"},
+		"seed with bad key": {Seed: &seed, SeedTrust: initSeedPtr("not a key")},
 		"empty seed":        {Seed: &empty},
 	}
 	for _, strategy := range []string{"none", "passphrase", barrierStrategyShamir} {
@@ -93,10 +96,10 @@ func TestBuildInitConfig_CarriesBootstrap(t *testing.T) {
 
 	seed := "/etc/quicbaas/seed.json"
 	operator := config.Default()
-	operator.Bootstrap = config.BootstrapConfig{Seed: &seed, SeedTrust: initSeedTrustPEM(t)}
+	operator.Bootstrap = config.BootstrapConfig{Seed: &seed, SeedTrust: initSeedPtr(initSeedTrustPEM(t))}
 	cfg = operator
 
 	got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
 	require.Equal(t, operator.Bootstrap, got.Bootstrap)
-	require.Error(t, seedguard.CheckStartup(got.Bootstrap.Seed, bootstrapTrust(got.Bootstrap)))
+	require.Error(t, seedguard.CheckStartup(got.Bootstrap.Seed, got.Bootstrap.SeedTrust))
 }
