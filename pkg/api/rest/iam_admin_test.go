@@ -415,6 +415,47 @@ func TestCheckAdminPermission(t *testing.T) {
 	assert.True(t, resp.Allowed)
 }
 
+// A tenant caller's permission check answers only with its own tenant's
+// data: an assignment shared with another tenant grants the check but its
+// id, role and the reason naming it are not returned (a system caller still
+// sees them).
+func TestCheckAdminPermission_TenantCallerSeesNoForeignAssignment(t *testing.T) {
+	handler, mockSvc := newTestIAMHandler(t)
+	sys := tenantctx.WithSystem(context.Background())
+	shared, err := mockSvc.adminManager.CreateAssignment(sys, iam.CreateAdminAssignmentOptions{
+		UserID: 50100, AdminRole: iam.AdminRoleTenantAdmin,
+		TenantIDs:   []string{"tenant_1", "tenant_2"},
+		Permissions: []iam.AdminPermission{iam.PermUserCreate}, GrantedBy: "admin",
+	})
+	require.NoError(t, err)
+
+	body, err := json.Marshal(iam.AdminCheckRequest{UserID: 50100, Permission: iam.PermUserCreate, TenantID: "tenant_1"})
+	require.NoError(t, err)
+	check := func(req *http.Request) iam.AdminCheckResponse {
+		rr := httptest.NewRecorder()
+		handler.CheckAdminPermission(rr, req)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var resp iam.AdminCheckResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		return resp
+	}
+
+	req := httptest.NewRequest("POST", "/api/v1/admin/check", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(tenantctx.WithTenant(ctxWithTestUser(req.Context(), 50101, "tenant_1"), "tenant_1"))
+	resp := check(req)
+	assert.True(t, resp.Allowed)
+	assert.Empty(t, resp.AssignmentID, "a shared assignment's id must not reach a tenant caller")
+	assert.Empty(t, resp.AdminRole, "a shared assignment's role must not reach a tenant caller")
+	assert.NotContains(t, resp.Reason, shared.ID)
+
+	sysReq := newSystemRequest("POST", "/api/v1/admin/check", bytes.NewReader(body))
+	sysReq.Header.Set("Content-Type", "application/json")
+	resp = check(asSystemCaller(sysReq))
+	assert.True(t, resp.Allowed)
+	assert.Equal(t, shared.ID, resp.AssignmentID)
+}
+
 // TestStartImpersonation tests the StartImpersonation handler.
 func TestStartImpersonation(t *testing.T) {
 	handler, mockSvc := newTestIAMHandler(t)
