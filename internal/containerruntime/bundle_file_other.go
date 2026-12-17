@@ -17,15 +17,19 @@ package containerruntime
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 )
 
-// openNoFollow opens path with flag, refusing a symbolic link in its last
-// element. Without O_NOFOLLOW the check is made before the open.
-func openNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error) {
-	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%s: %w: a symbolic link", path, errNotRegularFile)
+// openRegularNoFollow opens path for reading only when it is a regular file,
+// refusing a symbolic link in its last element. Without O_NOFOLLOW the
+// check is made before the open.
+func openRegularNoFollow(path string) (*os.File, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
 	}
-	return os.OpenFile(path, flag, perm) // #nosec G304 -- callers pass a file in the runtime's own bundle directory.
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w: mode %s", path, errNotRegularFile, info.Mode().Type())
+	}
+	return os.Open(path) // #nosec G304 -- callers pass a file in the runtime's own bundle directory.
 }

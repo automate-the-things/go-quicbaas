@@ -52,11 +52,13 @@ var errNotRegularFile = errors.New("not a regular file")
 // hundred bytes.
 const maxUnitStateSize = 64 << 10
 
-// openBundleFile opens path, a file in a bundle, with flag. It never follows
-// a symbolic link, never blocks on a FIFO or device and keeps only a regular
-// file: anything else is refused with errNotRegularFile.
-func openBundleFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
-	file, err := openNoFollow(path, flag, perm)
+// openBundleFile opens path, a file in a bundle, for reading. It never
+// follows a symbolic link and keeps only a regular file: anything else is
+// refused with errNotRegularFile. openRegularNoFollow checks the type before
+// it opens the file for I/O, so a FIFO or device node never stalls the read;
+// the check here holds whatever the platform helper does.
+func openBundleFile(path string) (*os.File, error) {
+	file, err := openRegularNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +75,7 @@ func openBundleFile(path string, flag int, perm fs.FileMode) (*os.File, error) {
 // readUnitStateFile reads the unit state file at path through
 // openBundleFile, refusing one larger than maxUnitStateSize.
 func readUnitStateFile(path string) ([]byte, error) {
-	file, err := openBundleFile(path, os.O_RDONLY, 0)
+	file, err := openBundleFile(path)
 	if err != nil {
 		return nil, err
 	}
