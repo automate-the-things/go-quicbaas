@@ -93,6 +93,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			if err := l.v.Unmarshal(cfg); err != nil {
 				return nil, api.NewConfigUnmarshalError("config.Loader.Load", err)
 			}
+			keepBootstrapSeedPresence(l.v, cfg)
 			// Same defence in depth as the loaded path: no decoding route may
 			// turn TLS off.
 			cfg.Security.TLSEnabled = true
@@ -119,6 +120,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 	if err := l.v.Unmarshal(cfg); err != nil {
 		return nil, api.NewConfigUnmarshalError("config.Loader.Load", err)
 	}
+	keepBootstrapSeedPresence(l.v, cfg)
 
 	// TLS is required for EVERYTHING: no config file or environment value
 	// may disable it. The mapstructure binding for security.tls_enabled was
@@ -153,6 +155,25 @@ func BindStorageDirEnv(v *viper.Viper) {
 // and storage.wal_dir was not. An explicit storage.wal_dir always wins, and
 // when neither key is set the defaults-layer pair is kept. Call it once, after
 // every source has been decoded into cfg.
+// keepBootstrapSeedPresence marks a bootstrap.seed key that is present but
+// null (a bare `seed:`, as a template renders an empty value) as an empty
+// path. The decoder leaves a nil value as an absent key, which would read as
+// "no seed"; an empty path is refused as blank by BootstrapConfig.validate.
+// `seed: ""` already decodes to a non-nil empty path.
+func keepBootstrapSeedPresence(v *viper.Viper, cfg *Config) {
+	if cfg.Bootstrap.Seed != nil {
+		return
+	}
+	block, ok := v.Get("bootstrap").(map[string]any)
+	if !ok {
+		return
+	}
+	if _, present := block["seed"]; present {
+		empty := ""
+		cfg.Bootstrap.Seed = &empty
+	}
+}
+
 func DeriveWALDir(v *viper.Viper, cfg *Config) {
 	if !v.IsSet("storage.data_dir") || v.IsSet("storage.wal_dir") {
 		return

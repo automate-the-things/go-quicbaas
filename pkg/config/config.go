@@ -2538,8 +2538,8 @@ var (
 	// single PEM "PUBLIC KEY" block. A private key there is refused.
 	errSeedTrustNotPublicKey = errors.New("config: bootstrap.seed_trust is not a PEM public key")
 
-	// errSeedBlank is returned when bootstrap.seed is set but holds only
-	// whitespace: it names no seed, so it is refused rather than read as
+	// errSeedBlank is returned when bootstrap.seed is present but empty or
+	// only whitespace: it names no seed, so it is refused rather than read as
 	// "no seed".
 	errSeedBlank = errors.New("config: bootstrap.seed is blank")
 
@@ -2559,9 +2559,12 @@ const seedTrustPEMType = "PUBLIC KEY"
 // configuration: the signed seed a new cluster starts from and the public
 // key pinned to verify it.
 type BootstrapConfig struct {
-	// Seed is the path of the signed seed applied at first boot. Empty
-	// means the node starts without a seed.
-	Seed string `mapstructure:"seed" json:"seed,omitempty" yaml:"seed,omitempty"`
+	// Seed is the path of the signed seed applied at first boot. Nil means
+	// the key is absent and the node starts without a seed. A pointer keeps
+	// the key's presence through decoding: `seed: ""` (or a bare `seed:`)
+	// decodes to a non-nil empty path, which validate refuses as blank
+	// rather than reading it as "no seed".
+	Seed *string `mapstructure:"seed" json:"seed,omitempty" yaml:"seed,omitempty"`
 
 	// SeedTrust is the PEM-encoded public key ("PUBLIC KEY" block) the
 	// seed's signature is checked against. It is required when Seed is set.
@@ -2571,12 +2574,15 @@ type BootstrapConfig struct {
 // validate checks the bootstrap block. A seed without a pinned public key
 // returns errSeedWithoutTrust; a seed_trust that is not exactly one PEM
 // "PUBLIC KEY" block returns errSeedTrustNotPublicKey; a seed that is set
-// but blank returns errSeedBlank. An empty block is valid: the node starts
-// without a seed.
+// but empty or blank returns errSeedBlank. A block without a seed key is
+// valid: the node starts without a seed.
 func (b BootstrapConfig) validate() error {
-	seed := strings.TrimSpace(b.Seed)
-	if b.Seed != "" && seed == "" {
-		return errSeedBlank
+	seed := ""
+	if b.Seed != nil {
+		seed = strings.TrimSpace(*b.Seed)
+		if seed == "" {
+			return errSeedBlank
+		}
 	}
 	trust := strings.TrimSpace(b.SeedTrust)
 	if trust == "" {
@@ -3090,6 +3096,12 @@ func (c *Config) Clone() *Config {
 	if c.Seal.PreferenceOrder != nil {
 		clone.Seal.PreferenceOrder = make([]string, len(c.Seal.PreferenceOrder))
 		copy(clone.Seal.PreferenceOrder, c.Seal.PreferenceOrder)
+	}
+
+	// Deep copy the seed path, so the clone does not share it.
+	if c.Bootstrap.Seed != nil {
+		seed := *c.Bootstrap.Seed
+		clone.Bootstrap.Seed = &seed
 	}
 
 	return clone

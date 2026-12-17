@@ -618,7 +618,7 @@ func (v *Validator) validateTrust(cfg *xkmsresolver.Config) {
 // The typed error stays reachable through errors.Is.
 func (v *Validator) validateBootstrap(cfg BootstrapConfig) {
 	err := cfg.validate()
-	if err == nil && cfg.Seed != "" {
+	if err == nil && cfg.Seed != nil {
 		err = errSeedNotApplied
 	}
 	if err != nil {
