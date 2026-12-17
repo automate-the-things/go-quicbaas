@@ -411,7 +411,6 @@ func TestInitializeCA_ClusterJoinerWithSharedKeyRefused(t *testing.T) {
 	assert.Error(t, err, "no root certificate is written on the joiner")
 }
 
-
 // TestInitializeCA_ClusterStoresFromRunningNode drives the cluster CA through
 // initializeCA as a real boot reaches it: the qrdb node is running but
 // startService has not built the sharded client yet. The cluster CA stores
