@@ -51,17 +51,18 @@ type JobManifest struct {
 	// resources, volumes, role and placement, checked as a service's are.
 	Manifest
 	// Completions is the number of instances that must exit zero for a run
-	// to succeed; 0 is 1.
-	Completions int `json:"completions,omitempty"`
+	// to succeed; nil is 1, and a value given must be 1 or more.
+	Completions *int `json:"completions,omitempty"`
 	// Parallelism bounds the instances of a run that run at once, 1 to
-	// Completions; 0 is 1.
-	Parallelism int `json:"parallelism,omitempty"`
+	// Completions; nil is 1, and a value given must be 1 or more.
+	Parallelism *int `json:"parallelism,omitempty"`
 	// BackoffLimit is the number of failed instances after which a run
 	// fails; nil is defaultBackoffLimit, 0 fails the run at the first.
 	BackoffLimit *int `json:"backoff_limit,omitempty"`
 	// ActiveDeadlineSeconds bounds a run's duration from its start; a run
-	// still going at the deadline fails. 0 sets no deadline.
-	ActiveDeadlineSeconds int64 `json:"active_deadline_seconds,omitempty"`
+	// still going at the deadline fails. nil sets no deadline; a value
+	// given must be 1 or more, so an explicit 0 is refused, never unbounded.
+	ActiveDeadlineSeconds *int64 `json:"active_deadline_seconds,omitempty"`
 	// Schedule is the scheduler cron expression that starts a run; empty
 	// runs the job once when it is deployed.
 	Schedule string `json:"schedule,omitempty"`
@@ -71,18 +72,18 @@ type JobManifest struct {
 
 // completionsOrDefault is the completions a run needs.
 func (j *JobManifest) completionsOrDefault() int {
-	if j.Completions == 0 {
+	if j.Completions == nil {
 		return 1
 	}
-	return j.Completions
+	return *j.Completions
 }
 
 // parallelismOrDefault is the number of instances a run runs at once.
 func (j *JobManifest) parallelismOrDefault() int {
-	if j.Parallelism == 0 {
+	if j.Parallelism == nil {
 		return 1
 	}
-	return j.Parallelism
+	return *j.Parallelism
 }
 
 // backoffLimitOrDefault is the number of failed instances a run tolerates.
@@ -124,15 +125,15 @@ func (j *JobManifest) Validate() error {
 	switch {
 	case j.Class == ClassBroker:
 		return &ManifestError{Field: "class", Reason: "a job runs in the standard class"}
-	case j.Completions < 0:
+	case j.Completions != nil && *j.Completions < 1:
 		return &ManifestError{Field: "completions", Reason: "must be 1 or more"}
-	case j.Parallelism < 0:
+	case j.Parallelism != nil && *j.Parallelism < 1:
 		return &ManifestError{Field: "parallelism", Reason: "must be 1 or more"}
 	case j.parallelismOrDefault() > completions:
 		return &ManifestError{Field: "parallelism", Reason: fmt.Sprintf("must not exceed completions (%d)", completions)}
 	case j.BackoffLimit != nil && *j.BackoffLimit < 0:
 		return &ManifestError{Field: "backoff_limit", Reason: "must be 0 or more"}
-	case j.ActiveDeadlineSeconds < 0:
+	case j.ActiveDeadlineSeconds != nil && *j.ActiveDeadlineSeconds < 1:
 		return &ManifestError{Field: "active_deadline_seconds", Reason: "must be 1 or more"}
 	}
 	switch j.restartPolicyOrDefault() {

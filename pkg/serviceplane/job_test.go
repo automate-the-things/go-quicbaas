@@ -17,17 +17,19 @@ func validJob() *JobManifest {
 	m := validManifest()
 	m.Name = "nightly"
 	m.Ports = nil
-	return &JobManifest{Manifest: *m, Completions: 4, Parallelism: 2}
+	return &JobManifest{Manifest: *m, Completions: intp(4), Parallelism: intp(2)}
 }
 
 func intp(v int) *int { return &v }
+
+func int64p(v int64) *int64 { return &v }
 
 func TestJobManifest_Validate(t *testing.T) {
 	if err := validJob().Validate(); err != nil {
 		t.Fatalf("valid job refused: %v", err)
 	}
 	defaults := validJob()
-	defaults.Completions, defaults.Parallelism = 0, 0
+	defaults.Completions, defaults.Parallelism = nil, nil
 	if err := defaults.Validate(); err != nil {
 		t.Fatalf("job with defaults refused: %v", err)
 	}
@@ -41,8 +43,8 @@ func TestJobManifest_Validate(t *testing.T) {
 		func(j *JobManifest) { j.RestartPolicy = RestartNever },
 		func(j *JobManifest) { j.Schedule = "*/5 * * * *" },
 		func(j *JobManifest) { j.Schedule = "@hourly" },
-		func(j *JobManifest) { j.ActiveDeadlineSeconds = 60 },
-		func(j *JobManifest) { j.Parallelism = 4 },
+		func(j *JobManifest) { j.ActiveDeadlineSeconds = int64p(60) },
+		func(j *JobManifest) { j.Parallelism = intp(4) },
 	}
 	for i, mutate := range ok {
 		j := validJob()
@@ -55,10 +57,10 @@ func TestJobManifest_Validate(t *testing.T) {
 		"name":                    func(j *JobManifest) { j.Name = "Not_A_Label" },
 		"image.reference":         func(j *JobManifest) { j.Image.Reference = "" },
 		"class":                   func(j *JobManifest) { j.Class = ClassBroker },
-		"completions":             func(j *JobManifest) { j.Completions = -1 },
-		"parallelism":             func(j *JobManifest) { j.Parallelism = 5 },
+		"completions":             func(j *JobManifest) { j.Completions = intp(-1) },
+		"parallelism":             func(j *JobManifest) { j.Parallelism = intp(5) },
 		"backoff_limit":           func(j *JobManifest) { j.BackoffLimit = intp(-1) },
-		"active_deadline_seconds": func(j *JobManifest) { j.ActiveDeadlineSeconds = -1 },
+		"active_deadline_seconds": func(j *JobManifest) { j.ActiveDeadlineSeconds = int64p(-1) },
 		"restart_policy":          func(j *JobManifest) { j.RestartPolicy = RestartAlways },
 		"schedule":                func(j *JobManifest) { j.Schedule = "every tuesday" },
 	}
@@ -76,8 +78,65 @@ func TestJobManifest_Validate(t *testing.T) {
 	unknown.RestartPolicy = "Sometimes"
 	wantErr(t, unknown.Validate(), ErrInvalidManifest)
 	negParallel := validJob()
-	negParallel.Parallelism = -1
+	negParallel.Parallelism = intp(-1)
 	wantErr(t, negParallel.Validate(), ErrInvalidManifest)
+}
+
+// TestJobManifest_ExplicitZeroLimits proves an explicit zero is refused,
+// not read as omitted (#3724): signing refuses it and the signed decoder
+// refuses it, so a zero deadline never becomes an unbounded run.
+func TestJobManifest_ExplicitZeroLimits(t *testing.T) {
+	zero := map[string]func(*JobManifest){
+		"completions":             func(j *JobManifest) { j.Completions = intp(0) },
+		"parallelism":             func(j *JobManifest) { j.Parallelism = intp(0) },
+		"active_deadline_seconds": func(j *JobManifest) { j.ActiveDeadlineSeconds = int64p(0) },
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := Keyring{"k1": pub}
+	for field, mutate := range zero {
+		j := validJob()
+		mutate(j)
+		var me *ManifestError
+		if err := j.Validate(); !errors.As(err, &me) || me.Field != field {
+			t.Errorf("%s: Validate = %v, want field %q", field, err, field)
+		}
+		if _, err := SignJob(j, "k1", key); !errors.Is(err, ErrInvalidManifest) {
+			t.Errorf("%s: SignJob = %v, want ErrInvalidManifest", field, err)
+		}
+		// A payload carrying the explicit zero, signed by a trusted key,
+		// is refused on verification.
+		body, err := json.Marshal(validJob())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatal(err)
+		}
+		raw[field] = 0
+		payload, _ := json.Marshal(raw)
+		sig := ed25519.Sign(key, append([]byte(jobDomain), payload...))
+		_, err = ring.VerifyJob(&SignedJob{Payload: payload, KeyID: "k1", Signature: sig})
+		if !errors.As(err, &me) || me.Field != field {
+			t.Errorf("%s: VerifyJob = %v, want field %q", field, err, field)
+		}
+	}
+	omitted := validJob()
+	omitted.Completions, omitted.Parallelism, omitted.ActiveDeadlineSeconds = nil, nil, nil
+	sj, err := SignJob(omitted, "k1", key)
+	if err != nil {
+		t.Fatalf("omitted limits refused: %v", err)
+	}
+	got, err := ring.VerifyJob(sj)
+	if err != nil {
+		t.Fatalf("VerifyJob: %v", err)
+	}
+	if got.Completions != nil || got.Parallelism != nil || got.ActiveDeadlineSeconds != nil {
+		t.Fatalf("omitted limits came back present: %+v", got)
+	}
 }
 
 func TestJobManifest_PlacementRequestGroup(t *testing.T) {
@@ -126,7 +185,7 @@ func TestVerifyJob_RefusesTampered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyJob: %v", err)
 	}
-	if got.FullName() != "nightly.default" || got.Completions != 4 || got.Parallelism != 2 {
+	if got.FullName() != "nightly.default" || got.completionsOrDefault() != 4 || got.parallelismOrDefault() != 2 {
 		t.Fatalf("verified job = %+v", got)
 	}
 
