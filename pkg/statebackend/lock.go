@@ -56,7 +56,7 @@ type LockInfo struct {
 func ParseLockInfo(body []byte) (*LockInfo, error) {
 	var info LockInfo
 	if err := json.Unmarshal(body, &info); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidLockInfo, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidLockInfo, err)
 	}
 	if info.ID == "" {
 		return nil, fmt.Errorf("%w: no ID", ErrInvalidLockInfo)
