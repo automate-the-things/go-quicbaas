@@ -57,6 +57,7 @@ func startBackupTestNode(t *testing.T, srv *Server) {
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
+	rememberPlatformTask(t, srv)
 }
 
 func TestServerBackup_RoundTripRestoresLiveKey(t *testing.T) {
@@ -65,7 +66,7 @@ func TestServerBackup_RoundTripRestoresLiveKey(t *testing.T) {
 	require.NoError(t, srv.startBackupManager())
 	t.Cleanup(func() { _ = srv.stopBackupManager() })
 
-	ctx := context.Background()
+	ctx := platformTaskContext(t)
 	kv := srv.GetKVStore(qbshards.PlatformShardID)
 	require.NoError(t, kv.Put(ctx, "backup-test/k1", []byte("v1")))
 
@@ -93,7 +94,7 @@ func TestServerBackup_BackupSurvivesManagerRestart(t *testing.T) {
 	startBackupTestNode(t, srv)
 	require.NoError(t, srv.startBackupManager())
 
-	ctx := context.Background()
+	ctx := platformTaskContext(t)
 	kv := srv.GetKVStore(qbshards.PlatformShardID)
 	require.NoError(t, kv.Put(ctx, "backup-test/k1", []byte("v1")))
 
@@ -131,12 +132,12 @@ func TestServerBackup_WorkDirLayoutSurvivesUpgrade(t *testing.T) {
 	srv.config.Backup.WorkDir = workDir
 	startBackupTestNode(t, srv)
 
-	ctx := context.Background()
+	ctx := platformTaskContext(t)
 	kv := srv.GetKVStore(qbshards.PlatformShardID)
 	require.NoError(t, kv.Put(ctx, "backup-test/k1", []byte("v1")))
 
 	// Seed the old layout: storage path = work dir.
-	oldStore := newBackupLiveStorage(srv.backupLiveStore)
+	oldStore := newBackupLiveStorage(srv.backupLiveStore, srv.backupServiceContext)
 	oldMgr, err := backup.NewBackupManager(&backup.Config{
 		StorageBackend:     "local",
 		StorageConfig:      map[string]string{"path": workDir, "prefix": "backups"},
@@ -281,7 +282,7 @@ func TestBackupLiveStorage_IteratorAndBatch(t *testing.T) {
 		require.NoError(t, fake.Put(ctx, k, []byte("v-"+k)))
 	}
 	fake.puts = nil
-	store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil })
+	store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil }, nil)
 
 	t.Run("sorted", func(t *testing.T) {
 		it := store.NewIterator(&storage.IteratorOptions{})
@@ -386,7 +387,7 @@ func TestBackupLiveStorage_IteratorAndBatch(t *testing.T) {
 	t.Run("resolver error surfaces", func(t *testing.T) {
 		down := newBackupLiveStorage(func() (interfaces.KVStore, error) {
 			return nil, &BackupStoreUnavailableError{}
-		})
+		}, nil)
 		var unavailable *BackupStoreUnavailableError
 		it := down.NewIterator(nil)
 		defer it.Close()
@@ -444,7 +445,7 @@ func TestBackupLiveStorage_WriteBatchChunks(t *testing.T) {
 
 	t.Run("op bound", func(t *testing.T) {
 		fake := &backupBatchFakeKV{backupFakeKV: newBackupFakeKV()}
-		store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil })
+		store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil }, nil)
 
 		kvs := make([]backup.KeyValue, 0, 1200)
 		for i := 0; i < 1200; i++ {
@@ -463,7 +464,7 @@ func TestBackupLiveStorage_WriteBatchChunks(t *testing.T) {
 
 	t.Run("byte bound", func(t *testing.T) {
 		fake := &backupBatchFakeKV{backupFakeKV: newBackupFakeKV()}
-		store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil })
+		store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil }, nil)
 
 		big := make([]byte, 1<<20)
 		kvs := []backup.KeyValue{
@@ -489,7 +490,7 @@ func TestBackupLiveStorage_WriteBatchChunks(t *testing.T) {
 
 func TestBackupLiveStorage_WriteBatchFallsBackToPut(t *testing.T) {
 	fake := newBackupFakeKV()
-	store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil })
+	store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil }, nil)
 
 	kvs := []backup.KeyValue{
 		{Key: []byte("backup-test/c"), Value: []byte("3")},

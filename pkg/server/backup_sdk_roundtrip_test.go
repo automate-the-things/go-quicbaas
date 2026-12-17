@@ -14,7 +14,6 @@
 package server
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -68,7 +67,7 @@ func TestServerBackup_SDKClientRoundTripRestoresLiveKey(t *testing.T) {
 	t.Cleanup(func() { _ = srv.stopBackupManager() })
 	client := newBackupSDKClient(t, srv)
 
-	ctx := context.Background()
+	ctx := platformTaskContext(t)
 	kv := srv.GetKVStore(qbshards.PlatformShardID)
 	require.NoError(t, kv.Put(ctx, "backup-test/sdk-k1", []byte("v1")))
 
