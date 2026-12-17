@@ -13,6 +13,7 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"strconv"
 	"testing"
@@ -265,6 +266,67 @@ func TestCatalogConcurrentReplace_DeleteEntriesRebuildsOnConflict(t *testing.T) 
 	}
 }
 
+// readHookKV runs after, once, straight after the first Get of key, so a
+// second writer can commit between two reads of one storage write.
+type readHookKV struct {
+	KV
+	key   []byte
+	after func()
+}
+
+func (r *readHookKV) Get(ctx context.Context, key []byte) ([]byte, error) {
+	v, err := r.KV.Get(ctx, key)
+	if f := r.after; f != nil && bytes.Equal(key, r.key) {
+		r.after = nil
+		f()
+	}
+	return v, err
+}
+
+// TestCatalogConcurrentReplace_DeleteEntriesKeepsAbsentConditions: A and B
+// are absent; DeleteEntries reads A, a concurrent PutEntries creates A and B
+// together, and DeleteEntries then reads B. The delete must not commit with
+// A gone from its conditions: the result is one serial order of the two
+// batches (here put, then delete), never B deleted and A left behind.
+func TestCatalogConcurrentReplace_DeleteEntriesKeepsAbsentConditions(t *testing.T) {
+	ctx := context.Background()
+	const keyA, keyB = "ns:docs/a.txt", "ns:docs/b.txt"
+	objA, err := ParseKey(keyA)
+	if err != nil {
+		t.Fatalf("ParseKey() error = %v", err)
+	}
+	for _, b := range updateIndexBackends() {
+		t.Run(b.name, func(t *testing.T) {
+			inner := b.newKV(t)
+			hk := &readHookKV{KV: inner, key: objA.CatalogKey()}
+			st := newStorageOver(t, hk)
+			other := &kvStorage{kv: inner, indexManager: &indexManager{kv: inner, gate: newStoreGate()}, gate: newStoreGate()}
+			hk.after = func() {
+				entries := []*CatalogEntry{
+					updateIndexEntry(keyA, "tenant-a", StatusActive, "v1", "a", "store-a", "key-a"),
+					updateIndexEntry(keyB, "tenant-a", StatusActive, "v1", "b", "store-a", "key-a"),
+				}
+				if err := other.PutEntries(ctx, entries); err != nil {
+					t.Errorf("other writer PutEntries() error = %v", err)
+				}
+			}
+			if err := st.DeleteEntries(ctx, []string{keyA, keyB}); err != nil {
+				t.Fatalf("DeleteEntries() error = %v", err)
+			}
+			if hk.after != nil {
+				t.Fatal("the concurrent PutEntries never ran")
+			}
+			for _, key := range []string{keyA, keyB} {
+				if _, err := st.GetEntry(ctx, key); !IsNotFound(err) {
+					t.Errorf("GetEntry(%s) error = %v, want not found", key, err)
+				}
+			}
+			res, err := st.Indexes().ListByTenant(ctx, "tenant-a", nil)
+			assertIndexKeys(t, "ListByTenant", res, err)
+		})
+	}
+}
+
 // TestCatalogKV_ConditionsGuardApply holds every KV to the conditions
 // contract: a failed condition commits nothing and is a *KVConflictError.
 func TestCatalogKV_ConditionsGuardApply(t *testing.T) {
@@ -282,9 +344,9 @@ func TestCatalogKV_ConditionsGuardApply(t *testing.T) {
 				name   string
 				expect func(*KVBatch)
 			}{
-				{"value differs", func(b *KVBatch) { b.ExpectValue([]byte("x"), []byte("v0")) }},
-				{"present, absence expected", func(b *KVBatch) { b.ExpectAbsent([]byte("x")) }},
-				{"absent, value expected", func(b *KVBatch) { b.ExpectValue([]byte("missing"), []byte("v1")) }},
+				{"value differs", func(b *KVBatch) { b.expectValue([]byte("x"), []byte("v0")) }},
+				{"present, absence expected", func(b *KVBatch) { b.expectAbsent([]byte("x")) }},
+				{"absent, value expected", func(b *KVBatch) { b.expectValue([]byte("missing"), []byte("v1")) }},
 			}
 			for _, tc := range refused {
 				batch := &KVBatch{}
@@ -303,9 +365,48 @@ func TestCatalogKV_ConditionsGuardApply(t *testing.T) {
 				}
 			}
 
+			// An expected empty value needs the key to exist: a missing
+			// key does not hold it, a present empty one does.
+			empty := &KVBatch{}
+			empty.Set([]byte("e"), nil)
+			if err := kv.Apply(ctx, empty); err != nil {
+				t.Fatalf("Apply(empty value) error = %v", err)
+			}
+			for _, tc := range []struct {
+				key  string
+				want bool
+			}{{"missing-empty", false}, {"e", true}} {
+				batch := &KVBatch{}
+				batch.expectValue([]byte(tc.key), nil)
+				batch.Set([]byte("w-"+tc.key), []byte("w"))
+				err := kv.Apply(ctx, batch)
+				if tc.want && err != nil {
+					t.Fatalf("expect empty on %s: Apply() error = %v", tc.key, err)
+				}
+				if !tc.want && !isKVConflict(err) {
+					t.Fatalf("expect empty on %s: Apply() error = %v, want *KVConflictError", tc.key, err)
+				}
+				_, err = kv.Get(ctx, []byte("w-"+tc.key))
+				if tc.want != (err == nil) {
+					t.Fatalf("expect empty on %s: write landed = %v, want %v", tc.key, err == nil, tc.want)
+				}
+			}
+
+			condOnly := &KVBatch{}
+			condOnly.expectAbsent([]byte("x"))
+			if err := kv.Apply(ctx, condOnly); !isKVConflict(err) {
+				t.Fatalf("Apply(condition only, fails) error = %v, want *KVConflictError", err)
+			}
+			condOnly = &KVBatch{}
+			condOnly.expectValue([]byte("x"), []byte("v1"))
+			condOnly.expectAbsent([]byte("z"))
+			if err := kv.Apply(ctx, condOnly); err != nil {
+				t.Fatalf("Apply(condition only, holds) error = %v", err)
+			}
+
 			ok := &KVBatch{}
-			ok.ExpectValue([]byte("x"), []byte("v1"))
-			ok.ExpectAbsent([]byte("z"))
+			ok.expectValue([]byte("x"), []byte("v1"))
+			ok.expectAbsent([]byte("z"))
 			ok.Set([]byte("x"), []byte("v2"))
 			ok.Set([]byte("z"), []byte("z1"))
 			if err := kv.Apply(ctx, ok); err != nil {
@@ -327,8 +428,8 @@ func TestQRDBKV_ApplySendsConditionsAsCompares(t *testing.T) {
 	kv := newTestQRDBKV(t, d)
 
 	batch := &KVBatch{}
-	batch.ExpectValue([]byte("cat:ns:a"), []byte("old"))
-	batch.ExpectAbsent([]byte("cat:ns:b"))
+	batch.expectValue([]byte("cat:ns:a"), []byte("old"))
+	batch.expectAbsent([]byte("cat:ns:b"))
 	batch.Set([]byte("cat:ns:a"), []byte("new"))
 	err := kv.Apply(context.Background(), batch)
 	if !isKVConflict(err) {
