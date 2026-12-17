@@ -64,10 +64,10 @@ func newHeldTestWriteThrough(t *testing.T, inner xkmswebauthn.CredentialStore, f
 	return wt
 }
 
-// TestWriteThroughSave_RefusesCredentialHeldByAnotherAccount proves a second
+// TestWriteThroughSave_RefusesCredentialHeldByAnotherAccountWithFactorListing proves a second
 // account cannot overwrite a credential ID the first one holds: the upsert
 // store would replace user 7's credential with user 42's.
-func TestWriteThroughSave_RefusesCredentialHeldByAnotherAccount(t *testing.T) {
+func TestWriteThroughSave_RefusesCredentialHeldByAnotherAccountWithFactorListing(t *testing.T) {
 	t.Parallel()
 	credID := []byte{1, 2, 3}
 	inner := newStubCredentialStore()
@@ -103,10 +103,10 @@ func TestWriteThroughSave_RefusesCredentialHeldByAnotherAccount(t *testing.T) {
 	}
 }
 
-// TestWriteThroughSave_RefusesFactorHeldByAnotherAccount proves an
+// TestWriteThroughSave_RefusesFactorHeldByAnotherAccountWithFactorListing proves an
 // already-enrolled answer for a factor the registrant does not own is a
 // refusal, and the credential this call wrote is rolled back.
-func TestWriteThroughSave_RefusesFactorHeldByAnotherAccount(t *testing.T) {
+func TestWriteThroughSave_RefusesFactorHeldByAnotherAccountWithFactorListing(t *testing.T) {
 	t.Parallel()
 	credID := []byte{1, 2, 3}
 	inner := newStubCredentialStore()
@@ -133,9 +133,9 @@ func TestWriteThroughSave_RefusesFactorHeldByAnotherAccount(t *testing.T) {
 	}
 }
 
-// TestWriteThroughSave_SameAccountReRegistrationStaysIdempotent proves the
+// TestWriteThroughSave_SameAccountReRegistrationStaysIdempotentWithFactorListing proves the
 // already-enrolled answer for the registrant's own active factor is success.
-func TestWriteThroughSave_SameAccountReRegistrationStaysIdempotent(t *testing.T) {
+func TestWriteThroughSave_SameAccountReRegistrationStaysIdempotentWithFactorListing(t *testing.T) {
 	t.Parallel()
 	credID := []byte{1, 2, 3}
 	inner := newStubCredentialStore()

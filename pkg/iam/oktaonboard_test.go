@@ -133,7 +133,7 @@ func TestOnboardTenant_EndToEnd(t *testing.T) {
 
 	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, err := NewHomeRealmDirectory(shared)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -232,7 +232,7 @@ func TestOnboardTenant_InvalidRequestRejected(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, err := NewHomeRealmDirectory(shared)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -289,7 +289,7 @@ func TestOnboardTenant_InvalidRequestRejected(t *testing.T) {
 func TestNewOktaOnboarder_NilCollaborators(t *testing.T) {
 	t.Parallel()
 	manager, _, _, _, _, _ := setupTestFederationManager(t)
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	hrd, _ := NewHomeRealmDirectory(shared)
 	prov := newOnboardProvisioner(t)
 

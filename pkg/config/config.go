@@ -472,6 +472,7 @@ type Config struct {
 	IAM           IAMConfig           `mapstructure:"iam"`
 	Backup        BackupConfig        `mapstructure:"backup"`
 	ObjectStorage ObjectStorageConfig `mapstructure:"object_storage"`
+	OCIRegistry   OCIRegistryConfig   `mapstructure:"oci_registry"`
 	Logging       LoggingConfig       `mapstructure:"logging"`
 	Discovery     DiscoveryConfig     `mapstructure:"discovery"`
 	Cache         EnhancedCacheConfig `mapstructure:"cache"`
@@ -1992,6 +1993,21 @@ type ObjectStorageConfig struct {
 	// exactly one backend is configured, that backend is primary; with
 	// several backends it is required. See ResolvePrimaryBackend.
 	PrimaryBackend string `mapstructure:"primary_backend"`
+}
+
+// OCIRegistryConfig configures the OCI distribution registry a node serves
+// at /v2 over its object-storage service. The registry is served when the
+// object-storage service runs and iam.spiffe_trust_domain is set.
+type OCIRegistryConfig struct {
+	// AllowUnattested serves a verified workload identity without TPM
+	// attestation. Default: false (attestation required).
+	AllowUnattested bool `mapstructure:"allow_unattested"`
+
+	// RequireEncryptedLayers refuses a manifest that lists a layer whose
+	// media type is not an ocicrypt encrypted-layer media type (one ending
+	// in +encrypted). The registry reads only the layer media types of the
+	// pushed manifest. Default: false.
+	RequireEncryptedLayers bool `mapstructure:"require_encrypted_layers"`
 }
 
 // StorageBackendConfig defines configuration for a single storage backend.

@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -47,19 +48,20 @@ func (m *mockKVStore) Get(_ context.Context, key string) ([]byte, error) {
 	return valueCopy, nil
 }
 
-// CompareAndSwap replaces key's value only while it still holds expected.
-func (m *mockKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
-	cur, ok := m.data[key]
-	if !ok || string(cur) != string(expected) {
-		return false, nil
-	}
-	m.data[key] = append([]byte(nil), next...)
-	return true, nil
-}
-
 func (m *mockKVStore) Delete(_ context.Context, key string) error {
 	delete(m.data, key)
 	return nil
+}
+
+// CompareAndDelete is the guarded delete the server's stores have: it removes
+// key only while it holds expected.
+func (m *mockKVStore) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
 }
 
 func (m *mockKVStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
@@ -103,7 +105,9 @@ var _ interfaces.KVStore = (*mockKVStore)(nil)
 
 func TestBackendStorage_TenantCRUD(t *testing.T) {
 	ctx := context.Background()
-	kv := newMockKVStore()
+	// UpdateTenant swaps the record under CompareAndSwap, which the plain
+	// mock leaves out.
+	kv := newHRDStore()
 	storage := NewBackendStorage(kv)
 
 	tenant := &Tenant{
@@ -1426,6 +1430,17 @@ func (m *mockKVStore91) CompareAndSwap(_ context.Context, key string, expected, 
 func (m *mockKVStore91) Delete(_ context.Context, key string) error {
 	delete(m.data, key)
 	return nil
+}
+
+// CompareAndDelete is the guarded delete the server's stores have: it removes
+// key only while it holds expected.
+func (m *mockKVStore91) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
 }
 
 func (m *mockKVStore91) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
@@ -3296,6 +3311,12 @@ func (f *failPutKV) Put(ctx context.Context, key string, value []byte) error {
 		return f.err
 	}
 	return f.mockKVStore.Put(ctx, key, value)
+}
+
+// CompareAndSwap is the guarded swap BackendStorage needs to consume a
+// refresh token; mockKVStore leaves it out, so failPutKV takes hrdTestStore's.
+func (f *failPutKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return (&hrdTestStore{mockKVStore: f.mockKVStore}).CompareAndSwap(ctx, key, expected, next)
 }
 
 // TestBackendStorage_StoreToken_WritesNoGlobalCopy pins that a token lives

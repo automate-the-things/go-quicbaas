@@ -221,6 +221,19 @@ func (e *errorStateStorage) DeleteState(ctx context.Context, token string) error
 	return e.deleteErr
 }
 
+func (e *errorStateStorage) TakeState(ctx context.Context, token string) (*LoginState, error) {
+	if e.getErr != nil {
+		return nil, e.getErr
+	}
+	if e.deleteErr != nil {
+		return nil, e.deleteErr
+	}
+	if e.state != nil {
+		return e.state, nil
+	}
+	return nil, ErrStateNotFound
+}
+
 func (e *errorStateStorage) CleanupExpired(ctx context.Context) (int, error) {
 	return 0, e.cleanupErr
 }
@@ -1249,6 +1262,46 @@ func TestHandleCallback(t *testing.T) {
 				if err != nil {
 					t.Fatalf("expected no error, got: %v", err)
 				}
+			}
+		})
+	}
+}
+
+// TestHandleCallback_ExpiredStateIsRefusedAndConsumed pins the expiry guard
+// HandleCallback owns now that TakeState returns expired records: the first
+// callback is refused as expired before any provider lookup, and the state is
+// consumed, so a second callback with it finds nothing. Both state stores.
+func TestHandleCallback_ExpiredStateIsRefusedAndConsumed(t *testing.T) {
+	stores := map[string]func() StateStorage{
+		"memory":  func() StateStorage { return NewMemoryStateStorage() },
+		"backend": func() StateStorage { return NewBackendStateStorage(newRoutingTestKV(), nil) },
+	}
+	for name, newStore := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			states := newStore()
+			manager, providers := newOneTimeUseFederationManager(t, states)
+			state := &LoginState{
+				Nonce:      "expired-state",
+				TenantID:   "acme",
+				ProviderID: "provider-1",
+				ExpiresAt:  time.Now().Add(-time.Hour),
+			}
+			if err := states.SaveState(ctx, state); err != nil {
+				t.Fatalf("SaveState: %v", err)
+			}
+
+			if _, err := manager.HandleCallback(ctx, state.Nonce, "auth-code"); !errors.Is(err, ErrFederationStateExpired) {
+				t.Fatalf("first callback with an expired state: got %v, want ErrFederationStateExpired", err)
+			}
+			if n := providers.lookups.Load(); n != 0 {
+				t.Fatalf("an expired state reached the provider lookup %d times, want 0", n)
+			}
+			if _, err := manager.HandleCallback(ctx, state.Nonce, "auth-code"); !errors.Is(err, ErrFederationStateNotFound) {
+				t.Fatalf("second callback with the same expired state: got %v, want ErrFederationStateNotFound", err)
+			}
+			if n := providers.lookups.Load(); n != 0 {
+				t.Fatalf("a consumed state reached the provider lookup %d times, want 0", n)
 			}
 		})
 	}

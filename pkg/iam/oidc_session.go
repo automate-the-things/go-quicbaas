@@ -123,7 +123,7 @@ func (p *OIDCProvider) IssueSessionToken(ctx context.Context, identity SessionId
 		JTI:          jti,
 		TenantID:     identity.TenantID,
 		UserID:       user.ID,
-		Roles:        user.Roles,
+		Roles:        EffectiveRoleIDs(user),
 		Groups:       groups,
 		Email:        user.Email,
 		Name:         user.Name,

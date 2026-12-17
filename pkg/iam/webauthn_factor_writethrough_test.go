@@ -285,6 +285,10 @@ func newTestWriteThrough(t *testing.T, factors qrdbtransport.UserAuthFactorClien
 	return wt, users, creds
 }
 
+// errTestCredentialNotFound is go-xkms's credential-store not-found sentinel,
+// for test files that reach the WebAuthn types through the SDK aliases.
+var errTestCredentialNotFound = xkmswebauthn.ErrCredentialNotFound
+
 type tenantRoutedWebAuthnFactorClient struct {
 	qrdbtransport.UserAuthFactorClient
 	svc qrdbsdk.UserAuthFactorServicer
@@ -517,23 +521,21 @@ func TestWriteThroughSave_UnknownUserStillEnrolls(t *testing.T) {
 
 // TestWriteThroughSave_IdempotentReRegistration proves re-registering the same
 // authenticator does not error the ceremony. qrdb answers the duplicate with
-// FactorAlreadyEnrolledError; the write-through treats that as success because
-// the login-resolvable factor already exists.
+// FactorAlreadyEnrolledError; the write-through treats that as success once it
+// has confirmed the login-resolvable factor is the registrant's own.
 func TestWriteThroughSave_IdempotentReRegistration(t *testing.T) {
 	t.Parallel()
 	credID := []byte{1, 2, 3}
-	factors := &fakeUserAuthFactorClient{
-		addErr: &qrdbtransport.FactorAlreadyEnrolledError{
-			Type:     qrdbtransport.FactorTypeFIDO2,
-			FactorID: "factor-1",
+	factors := &reapableFactorClient{
+		fakeUserAuthFactorClient: fakeUserAuthFactorClient{
+			addErr: &qrdbtransport.FactorAlreadyEnrolledError{
+				Type:     qrdbtransport.FactorTypeFIDO2,
+				FactorID: "factor-1",
+			},
 		},
-		// The registrant's own listing holds the factor: the same account
-		// re-running the ceremony.
-		listResp: &qrdbtransport.AuthFactorListResponse{Factors: []qrdbtransport.AuthFactorRecord{{
-			ID:         "factor-1",
-			Type:       string(qrdbtransport.FactorTypeFIDO2),
-			Credential: []byte(webAuthnCredentialLookupKey([]byte{1, 2, 3})),
-		}}, Total: 1},
+		// The duplicate is the registrant's own factor: only that makes the
+		// re-registration idempotent (#2887).
+		stored: []qrdbtransport.AuthFactorRecord{fido2Record("factor-1", 42, credID)},
 	}
 	wt, users, creds := newTestWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")

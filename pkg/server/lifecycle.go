@@ -618,9 +618,9 @@ func (s *Server) initializeCA() error {
 		if revErr != nil {
 			return api.NewOperationFailedError("resolve cluster CA revocation store", revErr)
 		}
-		serialStorage, serr := xkmssdk.NewFileStorageBackend(filepath.Join(s.clusterCACacheDir(), "ca-serials"))
+		serialStorage, serr := s.clusterCASerialStore()
 		if serr != nil {
-			return api.NewOperationFailedError("create cluster CA serial storage", serr)
+			return api.NewOperationFailedError("resolve cluster CA serial store", serr)
 		}
 		xkmsCA, err = xkmssdk.NewTrustedCAFromMultiIdentityConfig(&xkmssdk.TrustedCAMultiIdentityParams{
 			Config:    s.clusterCAConfig,
@@ -1326,22 +1326,16 @@ func (s *Server) kmsReplicatedKeyOwnerStore(local xkmssdk.StorageBackend) (xkmss
 func (s *Server) startSecrets() error {
 	s.logger.Info("Initializing Secrets manager...")
 
-	// Choose backend: when the qrdb SDK client is available use the
-	// persistent KV-backed backend so secrets survive restarts.
-	// startSecrets runs before startService (which creates qrdbClient), so
-	// the KV backend is only available on a re-invocation path. For the
-	// initial start the in-memory backend is used; the caller can replace
-	// it by calling startSecrets again after startService completes.
-	// The qrdbClient guard prevents a nil-pointer panic in GetKVStore.
-	var backend secrets.Backend
-	if s.qrdbClient != nil {
-		kvStore := s.GetKVStore(qbshards.PlatformShardID)
-		backend = secrets.NewKVBackend(kvStore)
-		s.logger.Info("Secrets backend: persistent KV store (qrdb client)")
-	} else {
-		backend = secrets.NewMemoryBackend()
-		s.logger.Info("Secrets backend: in-memory (qrdb client not yet initialized)")
+	// Secrets live on the one embedded qrdb node, in the platform shard.
+	// startService calls this once the node's client exists and before the
+	// facade captures the manager (issue #138). There is no in-memory
+	// fallback: a second store beside the node would hold secrets that die
+	// with the process.
+	if s.qrdbClient == nil {
+		return api.NewOperationFailedError("start secrets manager", ErrSecretsNeedNode)
 	}
+	backend := secrets.NewKVBackend(s.GetKVStore(qbshards.PlatformShardID))
+	s.logger.Info("Secrets backend: the embedded qrdb node's platform shard")
 
 	// Create secrets manager with logger adapter.
 	//
@@ -1592,7 +1586,7 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 	if client == nil {
 		return nil, ErrCatalogNeedsQRDB
 	}
-	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch())
+	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch(), client.KV())
 	if err != nil {
 		return nil, err
 	}
@@ -1612,7 +1606,7 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 // and leaving an entry without its index keys after a failed write. A
 // cluster-like mode has no fallback: a catalog written outside raft would
 // diverge between nodes, so a silent plane there is fatal.
-func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch transport.BatchClient) (cas.Transactor, error) {
+func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch transport.BatchClient, kv catalogKeyReader) (cas.Transactor, error) {
 	planeErr := ErrCatalogNeedsQRDB
 	if tx != nil {
 		planeErr = verifyTransactionPlane(ctx, tx)
@@ -1634,7 +1628,7 @@ func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch
 	if _, err := batch.ExecuteBatch(ctx, probe); err != nil {
 		return nil, fmt.Errorf("object catalog: no atomic write plane: %w", errors.Join(planeErr, err))
 	}
-	return &catalogBatchTransactor{batch: batch}, nil
+	return &catalogBatchTransactor{batch: batch, kv: kv}, nil
 }
 
 // catalogBatchProbeKey is the key the boot probe of the batch plane writes
@@ -2074,7 +2068,8 @@ func (s *Server) startService() error {
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
 		// Cluster members trust each other's platform CA as a client CA:
-		// publish this node's bundle for the other members' listeners.
+		// publish this node's bundle for the other members' listeners, then
+		// keep the trusted set to the current members' bundles.
 		if s.isClusterMode() {
 			go s.runClusterClientCAPublisher()
 		}

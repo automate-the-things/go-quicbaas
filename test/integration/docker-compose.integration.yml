@@ -168,6 +168,10 @@ services:
     build:
       context: ../..
       dockerfile: test/integration/Dockerfile
+      # The Go build cache the test-runner build starts from (#3481): the
+      # Makefile's IT_GOCACHE_DIR, else the empty seed directory.
+      additional_contexts:
+        gocache: ${IT_GOCACHE_DIR:-../../build/docker/gocache-seed}
       args:
         BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
       secrets:
@@ -195,6 +199,9 @@ services:
       - QUICBAAS_LOG_LEVEL=debug
       - QUICBAAS_LOG_FORMAT=text
       - CGO_ENABLED=0
+      # SPEC row kubernetes-build-tag: the suite checks the default build
+      # tags, which the Makefile exports to every compose run.
+      - QUICBAAS_BUILD_TAGS=${QUICBAAS_BUILD_TAGS:-}
 
       # Cluster configuration
       - QUICBAAS_NODES=test-node1:8080,test-node2:8080,test-node3:8080
@@ -220,6 +227,9 @@ services:
       - QUICBAAS_UNIX_SOCKET=/var/run/quicbaas/node1.sock
       # The node image tag, for tests that drive this compose file through the Docker socket.
       - QUICBAAS_INTEGRATION_IMAGE=${QUICBAAS_INTEGRATION_IMAGE:-${IT_IMAGE}}
+      # This runner's own image tag: the SSH checkout test runs its fixture
+      # forge on it, as it carries sshd, ssh and git already (#3575).
+      - QUICBAAS_SSH_FORGE_IMAGE=${IT_TEST_IMAGE:-quicbaas-integration-test:local}
       - QUICBAAS_QUIC_ENABLED=true
       - QUICBAAS_QUIC_ADDRESS=test-node1:8080
       - QUICBAAS_MCP_ENABLED=true
