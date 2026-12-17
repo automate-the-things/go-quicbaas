@@ -49,7 +49,7 @@ func TestWriterClassReexport(t *testing.T) {
 	// The aliases are the same types: a value of one is a value of the other.
 	var rec writerclass.Record = WriterRecord{
 		Class: WriterClassController,
-		Owner: &WriterOwnerReference{Kind: "service", Name: "web"},
+		Owner: WriterOwnerReference{Kind: "service", Name: "web"},
 	}
 	if err := rec.Validate(); err != nil {
 		t.Fatalf("Validate = %v", err)
