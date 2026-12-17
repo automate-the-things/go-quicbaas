@@ -33,6 +33,21 @@
   name another registered node of the tenant holds, with
   `409 agent_name_conflict`; the same node enrolling again is accepted
   (#3666).
+- Enrolment reserves the node's certificate names before it creates any
+  application, grant, client or certificate identity, so a refused enrolment
+  writes none of them (#3666).
+- The fleet registry reserves each certificate name with one guarded create
+  owned by the node ID: of two nodes registering the same name at once, one
+  is refused with `ErrFleetNodeNameTaken`; the owner registering again keeps
+  the name, and removing the node releases it (#3666).
+- Registration metadata keys starting `cert_` come only from the node's
+  certificate; a request body that supplies them has them dropped (#3666).
+- A spawn placed on a fleet node whose node-link TLS, credential or backend
+  cannot be built fails with `*RemoteNodeUnusableError`
+  (`ErrRemoteNodeUnusable`) and never runs on a local backend (#3666).
+- The control plane files a node's backend under the binding it was built
+  for, reading both under one lock; a backend built before the node's binding
+  changed is discarded and built again (#3666).
 
 ### Removed
 
