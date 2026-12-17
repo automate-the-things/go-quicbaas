@@ -45,9 +45,10 @@ func TestCgroupManager_WritesTheUnitLimitsIntoALeaf(t *testing.T) {
 	require.NoError(t, manager.Remove(context.Background(), "proxy"), "removing an absent leaf is not an error")
 }
 
-// A restart reuses the leaf: a swap limit left on it from before must not
-// reach the successor, whose limits come from its definition alone.
-func TestCgroupManager_ARelaunchResetsALeftoverSwapLimit(t *testing.T) {
+// A unit's limits name no swap policy, so Prepare never rewrites
+// memory.swap.max: a limit already set on a reused leaf is kept, never
+// silently widened to unlimited swap (#3689).
+func TestCgroupManager_KeepsAnExistingSwapLimit(t *testing.T) {
 	root := t.TempDir()
 	manager := &CgroupManager{Root: root, Parent: "units"}
 	path := filepath.Join(root, "units", "routing")
@@ -60,7 +61,7 @@ func TestCgroupManager_ARelaunchResetsALeftoverSwapLimit(t *testing.T) {
 
 	swap, err := os.ReadFile(filepath.Join(path, "memory.swap.max"))
 	require.NoError(t, err)
-	assert.Equal(t, "max", string(swap))
+	assert.Equal(t, "0", string(swap))
 }
 
 // Without swap accounting the kernel provides no memory.swap.max, and Prepare
