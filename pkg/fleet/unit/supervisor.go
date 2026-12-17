@@ -493,10 +493,11 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised) error {
 		return ctx.Err()
 	}
 
-	msgs := make(chan NotifyMessage, 16)
-	go readNotify(sock, msgs)
+	notified := newNotifySignals()
+	go readNotify(sock, notified)
 
 	readyTimer := s.cfg.Clock.After(s.cfg.ReadyTimeout)
+	readySignal := notified.ready
 	var watchdog <-chan time.Time
 	for {
 		select {
@@ -506,18 +507,17 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised) error {
 		case err := <-exited:
 			s.clearPid(u)
 			return &UnitExitedError{Unit: def.Name, Cause: err}
-		case m := <-msgs:
-			if m.Ready && readyTimer != nil {
-				readyTimer = nil
-				s.mu.Lock()
-				u.upSince = s.cfg.Clock.Now()
-				s.setState(u, Running)
-				s.mu.Unlock()
-				if def.Watchdog > 0 {
-					watchdog = s.cfg.Clock.After(def.Watchdog)
-				}
+		case <-readySignal:
+			readySignal, readyTimer = nil, nil
+			s.mu.Lock()
+			u.upSince = s.cfg.Clock.Now()
+			s.setState(u, Running)
+			s.mu.Unlock()
+			if def.Watchdog > 0 {
+				watchdog = s.cfg.Clock.After(def.Watchdog)
 			}
-			if m.Watchdog && watchdog != nil {
+		case <-notified.keepAlive:
+			if watchdog != nil {
 				watchdog = s.cfg.Clock.After(def.Watchdog)
 			}
 		case <-readyTimer:
@@ -532,8 +532,24 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised) error {
 	}
 }
 
-// readNotify forwards the socket's messages until the socket is closed.
-func readNotify(sock *NotifySocket, msgs chan<- NotifyMessage) {
+// readNotify turns the socket's messages into signals until the socket is
+// closed.
+// notifySignals is what one launch's notify socket tells its run. No
+// message is queued: READY=1 closes ready, which no later datagram can
+// displace, and WATCHDOG=1 coalesces into one pending keep-alive. Status and
+// other assignments carry nothing the supervisor acts on and are read and
+// discarded, so a burst of them never delays or drops readiness.
+type notifySignals struct {
+	ready     chan struct{}
+	keepAlive chan struct{}
+}
+
+func newNotifySignals() notifySignals {
+	return notifySignals{ready: make(chan struct{}), keepAlive: make(chan struct{}, 1)}
+}
+
+func readNotify(sock *NotifySocket, signals notifySignals) {
+	readyOnce := false
 	for {
 		m, err := sock.Receive(time.Time{})
 		if err != nil {
@@ -543,9 +559,15 @@ func readNotify(sock *NotifySocket, msgs chan<- NotifyMessage) {
 			}
 			continue // a malformed datagram is dropped
 		}
-		select {
-		case msgs <- m:
-		default: // the loop is gone or behind; a keep-alive is not queued for ever
+		if m.Ready && !readyOnce {
+			readyOnce = true
+			close(signals.ready)
+		}
+		if m.Watchdog {
+			select {
+			case signals.keepAlive <- struct{}{}:
+			default: // one is already pending; keep-alives coalesce
+			}
 		}
 	}
 }
