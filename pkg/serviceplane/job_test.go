@@ -169,6 +169,34 @@ func TestJobManifest_ExplicitZeroLimits(t *testing.T) {
 	}
 }
 
+// TestDecodeJobManifest_RefusesExplicitNullLimits: an explicit null on a
+// limit is refused naming the field, never read as the field omitted.
+func TestDecodeJobManifest_RefusesExplicitNullLimits(t *testing.T) {
+	body, err := json.Marshal(validJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"completions", "parallelism", "backoff_limit", "active_deadline_seconds"} {
+		var raw map[string]any
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatal(err)
+		}
+		raw[field] = nil
+		payload, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := decodeJobManifest(payload)
+		var me *ManifestError
+		if !errors.As(err, &me) || me.Field != field {
+			t.Errorf("%s: decodeJobManifest = %+v, %v; want a refusal naming %q", field, got, err, field)
+		}
+	}
+	if _, err := decodeJobManifest(body); err != nil {
+		t.Fatalf("decodeJobManifest of a valid job: %v", err)
+	}
+}
+
 func TestJobManifest_PlacementRequestGroup(t *testing.T) {
 	j := validJob()
 	j.Namespace = "batch"
@@ -414,4 +442,41 @@ func TestStore_JobRunRoundTrip(t *testing.T) {
 	stray.ID, stray.Generation = "0000000002", ""
 	_, err = store.createRun(ctx, stray)
 	wantErr(t, err, errRunNotFound)
+}
+
+// TestRunIDOf_RefusesOtherGeneration: a run ID is of a generation only in
+// the exact form runID writes for it.
+func TestRunIDOf_RefusesOtherGeneration(t *testing.T) {
+	if !runIDOf(runID("a", 1), "a") || !runIDOf(runID("a-b", 7), "a-b") {
+		t.Fatal("a run ID is not of its own generation")
+	}
+	for _, id := range []string{
+		runID("a-b", 1), "a-", "a-1", "a-00000000001", "a-000000000x", "a-0000000001-x", "a-+000000001", "0000000001", "b-0000000001",
+	} {
+		if runIDOf(id, "a") {
+			t.Errorf("runIDOf(%q, %q) = true", id, "a")
+		}
+	}
+	if runIDOf(runID("", 1), "") {
+		t.Error("a run ID is of the empty generation")
+	}
+}
+
+// TestStore_RefusesRunOfAnotherGeneration: the store refuses a run whose ID
+// is of another generation, even one its own generation prefixes.
+func TestStore_RefusesRunOfAnotherGeneration(t *testing.T) {
+	ctx := context.Background()
+	g := &memGuard{kv: kvstore.NewMemory()}
+	store, err := NewStore(g, g.kv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	foreign := &JobRun{Tenant: "acme", Name: "nightly", ID: runID("a-b", 1), Generation: "a", Phase: runRunning, StartedAt: now}
+	_, err = store.createRun(ctx, foreign)
+	wantErr(t, err, errRunNotFound)
+	own := &JobRun{Tenant: "acme", Name: "nightly", ID: runID("a", 1), Generation: "a", Phase: runRunning, StartedAt: now}
+	if _, err := store.createRun(ctx, own); err != nil {
+		t.Fatalf("createRun of the generation's own run: %v", err)
+	}
 }

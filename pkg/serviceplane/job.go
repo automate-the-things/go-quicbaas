@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 
@@ -232,6 +233,17 @@ func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
 		return nil, &ManifestError{Field: "job", Reason: "trailing data after the job"}
 	}
+	// A limit decodes into a pointer, so an explicit null would read as the
+	// field omitted and take its default: refuse it instead.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		return nil, &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
+	}
+	for _, field := range []string{"completions", "parallelism", "backoff_limit", "active_deadline_seconds"} {
+		if v, ok := raw[field]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return nil, &ManifestError{Field: field, Reason: "is null; omit it for the default"}
+		}
+	}
 	return &j, nil
 }
 
@@ -327,5 +339,22 @@ type JobRun struct {
 // leaves behind never take the IDs of a later deployment's runs (#3724).
 func runID(gen string, seq int64) string { return fmt.Sprintf("%s-%010d", gen, seq) }
 
-// runIDOf reports whether id names a run of generation gen.
-func runIDOf(id, gen string) bool { return gen != "" && strings.HasPrefix(id, gen+"-") }
+// runIDOf reports whether id names a run of generation gen: exactly the
+// form runID writes, the generation, a dash and the zero-padded sequence
+// digits, so a run of generation "a-b" is never taken as one of "a".
+func runIDOf(id, gen string) bool {
+	if gen == "" || !strings.HasPrefix(id, gen+"-") {
+		return false
+	}
+	seq := id[len(gen)+1:]
+	if seq == "" {
+		return false
+	}
+	for _, c := range seq {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	n, err := strconv.ParseInt(seq, 10, 64)
+	return err == nil && runID(gen, n) == id
+}
