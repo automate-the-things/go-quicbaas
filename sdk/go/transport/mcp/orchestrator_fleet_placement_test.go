@@ -24,13 +24,14 @@ import (
 func TestFleetPlacementToolNames(t *testing.T) {
 	tr := &Transport{}
 	for method, want := range map[string]string{
-		"DeclareFleetPlacementSpec":   "quicbaas_fleet_placement_declare",
-		"GetFleetPlacementSpec":       "quicbaas_fleet_placement_get",
-		"ListFleetPlacementSpecs":     "quicbaas_fleet_placement_list",
-		"WithdrawFleetPlacementSpec":  "quicbaas_fleet_placement_withdraw",
-		"GetFleetPlacementDrift":      "quicbaas_fleet_placement_drift",
-		"ListFleetPlacementConsents":  "quicbaas_fleet_placement_consent_list",
-		"AnswerFleetPlacementConsent": "quicbaas_fleet_placement_consent_answer",
+		"DeclareFleetPlacementSpec":    "quicbaas_fleet_placement_declare",
+		"GetFleetPlacementSpec":        "quicbaas_fleet_placement_get",
+		"ListFleetPlacementSpecs":      "quicbaas_fleet_placement_list",
+		"WithdrawFleetPlacementSpec":   "quicbaas_fleet_placement_withdraw",
+		"GetFleetPlacementDrift":       "quicbaas_fleet_placement_drift",
+		"ListFleetPlacementConsents":   "quicbaas_fleet_placement_consent_list",
+		"AnswerFleetPlacementConsent":  "quicbaas_fleet_placement_consent_answer",
+		"ListFleetPlacementActuations": "quicbaas_fleet_placement_actuation_list",
 	} {
 		if got := tr.mapToToolName("quicbaas.Orchestrator", method); got != want {
 			t.Errorf("mapToToolName(%s) = %q, want %q", method, got, want)
@@ -78,6 +79,14 @@ func TestDecodeMCPFleetPlacement(t *testing.T) {
 	answered := decode("AnswerFleetPlacementConsent", `{"id":"c1","tenant_id":"acme","move":{"spec_name":"agents","spec_generation":2,"class":"agent","work_id":"s1","source_host":"h2"},"state":"granted","by":"alice","reason":"ok","raised_at":"2026-11-01T10:00:00Z","answered_at":"2026-11-01T10:05:00Z"}`).(*orchestrator.FleetPlacementConsentRequest)
 	if answered.State != "granted" || answered.By != "alice" || answered.Reason != "ok" || answered.AnsweredAt.IsZero() {
 		t.Fatalf("answered = %+v", answered)
+	}
+	actuations := decode("ListFleetPlacementActuations", `{"actuations":[{"id":"a1","tenant_id":"acme","spec_name":"reviews","spec_generation":3,"role":"review","work_id":"s1","from_host":"h2","to_host":"h1","finding_kind":"host_not_admitted","outcome":"relocated","ordered_at":"2026-12-14T09:00:00Z"}],"count":1,"total":4,"limit":1,"offset":0,"next_offset":1}`).(*orchestrator.ListFleetPlacementActuationsResponse)
+	if actuations.Total != 4 || actuations.Limit != 1 || actuations.NextOffset != 1 {
+		t.Fatalf("envelope = %+v, want the served page", actuations.Envelope)
+	}
+	if actuations.Count != 1 || actuations.Actuations[0].ID != "a1" || actuations.Actuations[0].SpecGeneration != 3 ||
+		actuations.Actuations[0].Outcome != "relocated" || actuations.Actuations[0].OrderedAt.IsZero() {
+		t.Fatalf("actuations = %+v", actuations)
 	}
 	if _, err := orchestratorMCPTransforms["GetFleetPlacementDrift"]([]byte(`{`)); err == nil {
 		t.Fatal("an undecodable result must be a failure, not an empty report")
