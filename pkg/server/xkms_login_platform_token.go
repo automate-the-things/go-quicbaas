@@ -78,11 +78,11 @@ type xkmsLoginPlatformTokenModule struct {
 	bearer *platformBearerAuthenticator
 }
 
-// XKMSLoginPlatformTokenNilServerError is returned when the exchange is built
+// xkmsLoginPlatformTokenNilServerError is returned when the exchange is built
 // without the node whose OIDC provider issues the platform tokens.
-type XKMSLoginPlatformTokenNilServerError struct{}
+type xkmsLoginPlatformTokenNilServerError struct{}
 
-func (e *XKMSLoginPlatformTokenNilServerError) Error() string {
+func (e *xkmsLoginPlatformTokenNilServerError) Error() string {
 	return "xkms login platform token: server is nil"
 }
 
@@ -111,7 +111,7 @@ func newXKMSLoginPlatformTokenModule(s *Server, mod qrdbsdk.ServiceModule, certR
 		return nil, &apimodule.NilModuleError{}
 	}
 	if s == nil {
-		return nil, &XKMSLoginPlatformTokenNilServerError{}
+		return nil, &xkmsLoginPlatformTokenNilServerError{}
 	}
 	toolPermissions, ok := mod.(qrdbsdk.ModuleMCPToolPermissioner)
 	if !ok {

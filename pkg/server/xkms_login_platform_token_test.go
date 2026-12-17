@@ -107,7 +107,7 @@ func TestXKMSLoginPlatformToken_RefusesModuleWithoutExtensions(t *testing.T) {
 	assert.True(t, errors.As(err, &nilModule), "nil module: got %v", err)
 
 	_, err = newXKMSLoginPlatformTokenModule(nil, &platformTokenStubModule{}, nil, nil)
-	var nilServer *XKMSLoginPlatformTokenNilServerError
+	var nilServer *xkmsLoginPlatformTokenNilServerError
 	assert.True(t, errors.As(err, &nilServer), "nil server: got %v", err)
 
 	_, err = newXKMSLoginPlatformTokenModule(&Server{}, &platformTokenBareModule{}, nil, nil)
@@ -579,7 +579,6 @@ func TestXKMSLoginPlatformToken_LogoutWithPeerCertificateRevokesProviderBearer(t
 	refresh := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
 	assert.Equal(t, http.StatusUnauthorized, refresh.Code, refresh.Body.String())
 }
-
 
 // TestXKMSLoginPlatformToken_LogoutRefusesBearerBoundToAnotherCertificate:
 // a cnf.x5t#S256 bearer presented with another client certificate, or with
