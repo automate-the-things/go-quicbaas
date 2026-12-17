@@ -161,3 +161,43 @@ func TestInitConfig_BareBootstrapKeyIsRefused(t *testing.T) {
 		require.Nil(t, cfg.Bootstrap.SeedTrust)
 	})
 }
+
+// TestDiscoverConfigFile_ParseErrorIsReturned proves quicbaasd's default-name
+// config search, used with no --config path, stops on a file it found but
+// cannot parse instead of moving on to the next name or to defaults (#3739).
+func TestDiscoverConfigFile_ParseErrorIsReturned(t *testing.T) {
+	search := func(t *testing.T, files map[string]string) (*viper.Viper, bool, error) {
+		t.Helper()
+		dir := t.TempDir()
+		for name, content := range files {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+		}
+		v := viper.New()
+		v.SetConfigType("yaml")
+		v.AddConfigPath(dir)
+		found, err := discoverConfigFile(v, []string{"quicbaas", "config"})
+		return v, found, err
+	}
+
+	t.Run("broken first name", func(t *testing.T) {
+		_, found, err := search(t, map[string]string{
+			"quicbaas.yaml": "bootstrap:\n  seed: /etc/quicbaas/seed.json\n   seed_trust: not indented right\n",
+			"config.yaml":   "logging:\n  level: info\n",
+		})
+		require.Error(t, err)
+		require.False(t, found)
+	})
+
+	t.Run("missing first name moves on", func(t *testing.T) {
+		v, found, err := search(t, map[string]string{"config.yaml": "bootstrap:\n  seed: /s.json\n"})
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, "/s.json", v.GetString("bootstrap.seed"))
+	})
+
+	t.Run("no file", func(t *testing.T) {
+		_, found, err := search(t, nil)
+		require.NoError(t, err)
+		require.False(t, found)
+	})
+}
