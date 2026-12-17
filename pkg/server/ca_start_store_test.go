@@ -538,7 +538,6 @@ func TestInitializeCA_ClusterIntermediateKeyMissingRefused(t *testing.T) {
 	assert.Equal(t, int32(0), ca.initCalls.Load())
 }
 
-
 // TestInitializeCA_BackendChangeStillSeesLocalCAKey: the CA certificates are
 // lost and the configured signing backend changes (software to hardware), so
 // the configured identities name a backend that holds nothing. The old root
