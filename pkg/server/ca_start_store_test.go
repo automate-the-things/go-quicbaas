@@ -30,7 +30,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
@@ -257,17 +256,24 @@ func TestInitializeCA_RenamedRootRefused(t *testing.T) {
 	assert.Equal(t, oldRoot.Raw, kept.Raw, "the old root is left as it was")
 }
 
-// caStartHierarchy is a CA with a root and one intermediate over stores in
-// a test directory.
+// caStartHierarchy is the cluster CA — a root and the cluster intermediate,
+// as the server configures them — over stores in a test directory.
 type caStartHierarchy struct {
-	params  *xkmssdk.TrustedCAMultiIdentityParams
-	store   caStore
+	cfg     *xkmssdk.TrustedCAMultiIdentityConfig
+	stores  clusterCAStores
+	keys    xkmssdk.TrustedCABackendForStoreFunc
+	store   caStore // the store start-up inspects, set by newCA
 	rootCN  string
 	interCN string
 }
 
 func newCAStartHierarchy(t *testing.T) *caStartHierarchy {
 	t.Helper()
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+
 	dir := t.TempDir()
 	newStorage := func(name string) xkmssdk.StorageBackend {
 		st, err := xkmssdk.NewFileStorageBackend(filepath.Join(dir, name))
@@ -290,65 +296,41 @@ func newCAStartHierarchy(t *testing.T) *caStartHierarchy {
 		CertStorage: certStorage,
 	})
 	require.NoError(t, err)
-	keys := func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) { return backend, nil }
 
-	keyConfig := func() *xkmssdk.KeyConfig {
-		return &xkmssdk.KeyConfig{
-			KeyAlgorithm:       xkmssdk.AlgorithmECDSA,
-			KeyType:            xkmssdk.KeyTypeStringCA,
-			Hash:               xkmssdk.HashSHA256,
-			SignatureAlgorithm: xkmssdk.SigECDSAWithSHA256,
-			StoreType:          xkmssdk.StoreSoftware,
-			ECCConfig:          &xkmssdk.KeyECCConfig{Curve: xkmssdk.CurveP256},
-		}
-	}
-	rootCN, interCN := "Start Test Root CA", "Start Test Intermediate CA"
-	cfg := &xkmssdk.TrustedCAMultiIdentityConfig{
-		Identity: []xkmssdk.TrustedCAIdentity{
-			{
-				Subject: xkmssdk.TrustedCASubject{CommonName: rootCN},
-				Valid:   10,
-				Keys:    []*xkmssdk.KeyConfig{keyConfig()},
-				IsRoot:  true,
-			},
-			{
-				Subject:  xkmssdk.TrustedCASubject{CommonName: interCN},
-				Valid:    5,
-				Keys:     []*xkmssdk.KeyConfig{keyConfig()},
-				ParentCA: rootCN,
-			},
-		},
-		DefaultValidityDays: 30,
-		HomeDir:             dir,
-	}
+	caConfig := srv.buildClusterCAMultiIdentityConfig(xkmssdk.StoreSoftware)
+	require.Len(t, caConfig.Identity, 2)
+	require.Equal(t, 0, caConfig.SelectedCA, "the cluster CA issues from its root")
 	return &caStartHierarchy{
-		params: &xkmssdk.TrustedCAMultiIdentityParams{
-			Config:          cfg,
-			KeyStore:        backend,
-			CertStore:       certs,
-			SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(newStorage("serials"))),
-			BackendForStore: keys,
-			RevocationStore: newStorage("revocations"),
+		cfg: caConfig,
+		stores: clusterCAStores{
+			certs:       certs,
+			certIDs:     certAdapter.ListCerts,
+			keys:        backend,
+			serials:     newStorage("serials"),
+			revocations: newStorage("revocations"),
 		},
-		store:   caStore{identities: cfg.Identity, certs: certs, keys: keys, certIDs: certAdapter.ListCerts},
-		rootCN:  rootCN,
-		interCN: interCN,
+		keys:    func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) { return backend, nil },
+		rootCN:  caConfig.Identity[0].Subject.CommonName,
+		interCN: caConfig.Identity[1].Subject.CommonName,
 	}
 }
 
-// newCA builds a CA that keeps the whole hierarchy over the hierarchy's
-// stores, so Init creates and Load reads every intermediate, and wraps it to
-// count Init.
+// newCA builds the cluster CA through the server's constructor over the
+// hierarchy's stores, keeps the store start-up inspects, and wraps the CA
+// to count Init.
 func (h *caStartHierarchy) newCA(t *testing.T) *caStartStoreCA {
 	t.Helper()
-	inner, err := xkmsca.NewHierarchicalCA(h.params)
+	inner, store, err := newClusterCA(h.cfg, h.stores)
 	require.NoError(t, err)
+	h.store = store
 	return &caStartStoreCA{TrustedCA: inner}
 }
 
-// TestInitializeCA_RootPresentIntermediateMissingRefused: the root
-// certificate and key are present and the intermediate certificate is not.
-// Start-up refuses, names the intermediate, and leaves the root certificate
+// TestInitializeCA_RootPresentIntermediateMissingRefused: the cluster CA,
+// built by the server's constructor over its store wiring, issues from its
+// root, so it loads with the root alone. With the root certificate and key
+// present and the intermediate certificate removed, start-up refuses before
+// the CA is adopted, names the intermediate, and leaves the root certificate
 // as it was.
 func TestInitializeCA_RootPresentIntermediateMissingRefused(t *testing.T) {
 	ctx := context.Background()
@@ -359,6 +341,8 @@ func TestInitializeCA_RootPresentIntermediateMissingRefused(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created, "an empty store gets a new CA")
 
+	dbgIDs, _ := h.stores.certIDs(ctx)
+	t.Logf("DBG ids=%q inter=%q", dbgIDs, h.interCN)
 	rootBefore, err := h.store.certs.GetCertificate(h.rootCN)
 	require.NoError(t, err)
 	require.NoError(t, h.store.certs.DeleteCertificate(h.interCN))
@@ -410,7 +394,7 @@ func TestInitializeCA_StoreLookupFailureRefused(t *testing.T) {
 		},
 		"key_lookup": func(h *caStartHierarchy, lookupErr error) caStore {
 			st := h.store
-			keys := st.keys
+			keys := h.keys
 			st.keys = func(cn string, storeType xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
 				backend, err := keys(cn, storeType)
 				if err != nil {
