@@ -2597,6 +2597,23 @@ func (b BootstrapConfig) validate() error {
 	return nil
 }
 
+// CheckStartup is the bootstrap guard every path that can initialise a node
+// runs before it writes state: the daemon's start-up validation, `quicbaasd
+// init` and server construction. It returns validate's typed errors, and
+// errSeedNotApplied for any configured seed: this build checks the seed's
+// pinned key but does not apply a seed at first boot yet, so it refuses
+// rather than initialise a cluster that silently ignores the seed. The
+// typed errors stay reachable through errors.Is.
+func (b BootstrapConfig) CheckStartup() error {
+	if err := b.validate(); err != nil {
+		return err
+	}
+	if b.Seed != nil {
+		return errSeedNotApplied
+	}
+	return nil
+}
+
 // seedTrustKey returns the DER bytes of the pinned public key, or
 // errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
 // "PUBLIC KEY" block whose bytes parse as one PKIX public key. Nothing but

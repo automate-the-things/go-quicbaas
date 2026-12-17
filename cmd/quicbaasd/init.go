@@ -231,6 +231,15 @@ type initDoneMarker = initmarker.Marker
 // init after an interrupted run will see the marker is absent and proceed
 // (the embedded Server's firstBootBootstrap is itself idempotent).
 func runInlineInit(cmd *cobra.Command, f *inlineInitFlags) error {
+	// The loaded bootstrap block is checked first, before init creates a
+	// directory or writes state, on every strategy: shamir starts no server
+	// but still writes the init-done marker (#3736).
+	if cfg != nil {
+		if err := cfg.Bootstrap.CheckStartup(); err != nil {
+			return &OpError{Op: "init: check bootstrap", Cause: err}
+		}
+	}
+
 	if err := validateInlineInitFlags(f); err != nil {
 		return err
 	}
@@ -468,6 +477,12 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	}
 	if f.hostname != "" {
 		cfg.Server.Host = f.hostname
+	}
+	// The operator's bootstrap block (signed seed and its pinned key) is
+	// the first-boot input this run applies, so it is carried, not dropped:
+	// the embedded server's construction guard then sees it too.
+	if operatorCfg != nil {
+		cfg.Bootstrap = operatorCfg.Clone().Bootstrap
 	}
 
 	// Disable optional subsystems so init runs without external deps.

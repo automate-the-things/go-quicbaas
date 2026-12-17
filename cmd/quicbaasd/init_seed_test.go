@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"path/filepath"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+)
+
+// initSeedTrustPEM returns a fresh PEM "PUBLIC KEY" block.
+func initSeedTrustPEM(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
+// TestInit_RefusesConfiguredSeed proves `quicbaasd init` checks the loaded
+// bootstrap block before it creates the data dir or writes state, on every
+// barrier strategy (#3736): a well-formed seed is refused until first boot
+// applies it, and a seed with a missing or malformed key is refused too. No
+// data dir, init-done marker or admin certificate is left behind.
+func TestInit_RefusesConfiguredSeed(t *testing.T) {
+	prev := cfg
+	t.Cleanup(func() { cfg = prev })
+
+	seed := "/etc/quicbaas/seed.json"
+	empty := ""
+	blocks := map[string]config.BootstrapConfig{
+		"seed and key":      {Seed: &seed, SeedTrust: initSeedTrustPEM(t)},
+		"seed without key":  {Seed: &seed},
+		"seed with bad key": {Seed: &seed, SeedTrust: "not a key"},
+		"empty seed":        {Seed: &empty},
+	}
+	for _, strategy := range []string{"none", "passphrase", barrierStrategyShamir} {
+		for name, block := range blocks {
+			t.Run(strategy+"/"+name, func(t *testing.T) {
+				cfg = config.Default()
+				cfg.IAM.SPIFFETrustDomain = "quicbaas.example.test"
+				cfg.Bootstrap = block
+
+				dataDir := filepath.Join(t.TempDir(), "not-yet-created")
+				f := &inlineInitFlags{
+					barrierStrategy:    strategy,
+					credentialStrategy: "barrier",
+					dataDir:            dataDir,
+					shares:             3,
+					threshold:          2,
+				}
+
+				err := runInlineInit(&cobra.Command{Use: "init"}, f)
+				require.Error(t, err, "init must refuse the configured seed")
+				assert.Contains(t, err.Error(), "bootstrap")
+
+				assert.NoDirExists(t, dataDir, "init must not create the data dir before the check")
+				assert.NoFileExists(t, filepath.Join(dataDir, initDoneMarkerName))
+				assert.NoFileExists(t, filepath.Join(dataDir, "admin", "admin.crt"))
+			})
+		}
+	}
+}
+
+// TestBuildInitConfig_CarriesBootstrap proves the embedded configuration init
+// builds from defaults keeps the operator's bootstrap block, so the embedded
+// server's construction guard sees it too (#3736).
+func TestBuildInitConfig_CarriesBootstrap(t *testing.T) {
+	prev := cfg
+	t.Cleanup(func() { cfg = prev })
+
+	seed := "/etc/quicbaas/seed.json"
+	operator := config.Default()
+	operator.Bootstrap = config.BootstrapConfig{Seed: &seed, SeedTrust: initSeedTrustPEM(t)}
+	cfg = operator
+
+	got := buildInitConfig(t.TempDir(), &inlineInitFlags{barrierStrategy: "none"}, false)
+	require.Equal(t, operator.Bootstrap, got.Bootstrap)
+	require.Error(t, got.Bootstrap.CheckStartup())
+}
