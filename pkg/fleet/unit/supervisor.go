@@ -256,10 +256,13 @@ func (s *Supervisor) PID(name string) (int, error) {
 	return u.pid, nil
 }
 
-// Start starts a unit after every unit in its After is ready, starting those
-// first, and returns once the unit has sent READY=1. A unit that is already
-// started is waited for, not started again. Start never stops or restarts
-// another unit.
+// Start starts one unit once every unit in its After is ready, and returns
+// once the unit has sent READY=1. A dependency that is starting or
+// restarting is waited for; one that is not started (never started, or
+// stopped by an operator) fails the Start with a DependencyNotReadyError:
+// Start never starts, stops or restarts another unit. StartAll starts a
+// whole node in dependency order. A unit that is already started is waited
+// for, not started again.
 func (s *Supervisor) Start(ctx context.Context, name string) error {
 	if s.orderErr != nil {
 		return s.orderErr
@@ -275,7 +278,7 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 		return &SupervisorStoppedError{}
 	}
 	for _, dep := range u.def.After {
-		if err := s.Start(ctx, dep); err != nil {
+		if err := s.awaitDependency(ctx, name, dep); err != nil {
 			return err
 		}
 	}
@@ -311,6 +314,51 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 	done := u.done
 	s.mu.Unlock()
 	return s.awaitRunning(ctx, u, done)
+}
+
+// StartAll starts every unit of the node in dependency order: the node's
+// orchestration, and the only call that starts more than one unit.
+func (s *Supervisor) StartAll(ctx context.Context) error {
+	if s.orderErr != nil {
+		return s.orderErr
+	}
+	for _, name := range s.order {
+		if err := s.Start(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// activeRun returns the done channel of a unit's current run, nil when the
+// unit has none or its run is being stopped.
+func (s *Supervisor) activeRun(name string) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.units[name]
+	if d == nil || d.cancel == nil || d.stopping {
+		return nil
+	}
+	return d.done
+}
+
+// awaitDependency waits for the dependency dep of unit to be running,
+// without starting it.
+func (s *Supervisor) awaitDependency(ctx context.Context, unit, dep string) error {
+	done := s.activeRun(dep)
+	if done == nil {
+		return &DependencyNotReadyError{Unit: unit, Dependency: dep}
+	}
+	s.mu.Lock()
+	d := s.units[dep]
+	s.mu.Unlock()
+	if err := s.awaitRunning(ctx, d, done); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return &DependencyNotReadyError{Unit: unit, Dependency: dep, Cause: err}
+	}
+	return nil
 }
 
 // awaitRunning waits until the current launch of the run done belongs to
@@ -379,8 +427,22 @@ func (s *Supervisor) Stop(ctx context.Context, name string) error {
 	}
 }
 
-// Restart stops one unit and starts it again.
+// Restart stops one unit and starts it again. It acts on that unit alone: a
+// unit in its After that is not started fails the Restart with a
+// DependencyNotReadyError before the unit is stopped, and is never started
+// by it.
 func (s *Supervisor) Restart(ctx context.Context, name string) error {
+	s.mu.Lock()
+	u, ok := s.units[name]
+	s.mu.Unlock()
+	if !ok {
+		return &UnknownUnitError{Unit: name}
+	}
+	for _, dep := range u.def.After {
+		if s.activeRun(dep) == nil {
+			return &DependencyNotReadyError{Unit: name, Dependency: dep}
+		}
+	}
 	if err := s.Stop(ctx, name); err != nil {
 		return err
 	}

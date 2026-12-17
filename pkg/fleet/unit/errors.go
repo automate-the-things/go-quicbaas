@@ -15,6 +15,26 @@ func (e *UnknownUnitError) Error() string {
 	return fmt.Sprintf("unit: unknown unit %q", e.Unit)
 }
 
+// DependencyNotReadyError is a unit that was not started because a unit in
+// its After is not running: single-unit operations never start another
+// unit, so the dependency has to be started on its own first (StartAll
+// starts a node in order). Cause is why the dependency is not ready, nil
+// when it was simply not started.
+type DependencyNotReadyError struct {
+	Unit       string
+	Dependency string
+	Cause      error
+}
+
+func (e *DependencyNotReadyError) Error() string {
+	if e.Cause == nil {
+		return fmt.Sprintf("unit: %q waits for %q, which is not started", e.Unit, e.Dependency)
+	}
+	return fmt.Sprintf("unit: %q waits for %q: %v", e.Unit, e.Dependency, e.Cause)
+}
+
+func (e *DependencyNotReadyError) Unwrap() error { return e.Cause }
+
 // InvalidUnitNameError is a unit name that cannot name the unit's own notify
 // socket and cgroup leaf, or that another unit of the node already uses.
 type InvalidUnitNameError struct {
