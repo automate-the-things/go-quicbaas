@@ -15,6 +15,7 @@ package catalog
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"testing"
 )
 
@@ -306,4 +307,102 @@ func updateIndexCasePutEntriesInterleavedSameKey(t *testing.T, st Storage) {
 		t.Errorf("stored tenant = %q, want %q", got.TenantID, "tenant-b")
 	}
 	assertOnlyNewIndexes(t, st.Indexes(), updateIndexKey)
+}
+
+// errInjectedGet is the read failure failingGetKV injects.
+var errInjectedGet = errors.New("injected get failure")
+
+// failingGetKV fails Get for one catalog key with errInjectedGet, an error
+// other than key-not-found, and counts Apply calls.
+type failingGetKV struct {
+	KV
+	failKey string
+	applies int
+}
+
+func (f *failingGetKV) Get(ctx context.Context, key []byte) ([]byte, error) {
+	if string(key) == f.failKey {
+		return nil, errInjectedGet
+	}
+	return f.KV.Get(ctx, key)
+}
+
+func (f *failingGetKV) Apply(ctx context.Context, batch *KVBatch) error {
+	f.applies++
+	return f.KV.Apply(ctx, batch)
+}
+
+// newFailingGetStorage stores oldUpdateIndexEntry, then returns a storage
+// over the same KV whose reads of failKey's catalog key fail.
+func newFailingGetStorage(t *testing.T, failKey string) (Storage, *failingGetKV, Storage) {
+	t.Helper()
+	inner := NewMemoryKV()
+	seed := newStorageOver(t, inner)
+	if err := seed.PutEntry(context.Background(), oldUpdateIndexEntry()); err != nil {
+		t.Fatalf("PutEntry(seed) error = %v", err)
+	}
+	objKey, err := ParseKey(failKey)
+	if err != nil {
+		t.Fatalf("ParseKey(%q) error = %v", failKey, err)
+	}
+	fk := &failingGetKV{KV: inner, failKey: string(objKey.CatalogKey())}
+	st := &kvStorage{kv: fk, indexManager: &indexManager{kv: fk, gate: newStoreGate()}, gate: newStoreGate()}
+	return st, fk, seed
+}
+
+// assertOldEntryUnchanged checks that the stored entry and its index rows
+// are still oldUpdateIndexEntry's.
+func assertOldEntryUnchanged(t *testing.T, st Storage) {
+	t.Helper()
+	ctx := context.Background()
+	got, err := st.GetEntry(ctx, updateIndexKey)
+	if err != nil {
+		t.Fatalf("GetEntry() error = %v", err)
+	}
+	if got.TenantID != "tenant-a" {
+		t.Errorf("stored tenant = %q, want tenant-a", got.TenantID)
+	}
+	res, err := st.Indexes().ListByTenant(ctx, "tenant-a", nil)
+	assertIndexKeys(t, "ListByTenant(old)", res, err, updateIndexKey)
+	res, err = st.Indexes().ListByTag(ctx, "k", "v1", nil)
+	assertIndexKeys(t, "ListByTag(old)", res, err, updateIndexKey)
+	res, err = st.Indexes().ListByTenant(ctx, "tenant-b", nil)
+	assertIndexKeys(t, "ListByTenant(new)", res, err)
+}
+
+// TestCatalogUpdateIndex_PutEntryReadErrorFailsWrite: a read error other
+// than not found is never taken for absence. PutEntry returns it and
+// commits nothing, so no replacement lands without its old rows deleted.
+func TestCatalogUpdateIndex_PutEntryReadErrorFailsWrite(t *testing.T) {
+	st, fk, seed := newFailingGetStorage(t, updateIndexKey)
+
+	err := st.PutEntry(context.Background(), newUpdateIndexEntry())
+	if !errors.Is(err, errInjectedGet) {
+		t.Fatalf("PutEntry() error = %v, want the injected read error", err)
+	}
+	if fk.applies != 0 {
+		t.Fatalf("Apply called %d times, want 0", fk.applies)
+	}
+	assertOldEntryUnchanged(t, seed)
+}
+
+// TestCatalogUpdateIndex_PutEntriesReadErrorFailsWholeBatch fails the read
+// of a later entry's key: PutEntries returns the error without calling
+// Apply, so the entries queued before it are not written either.
+func TestCatalogUpdateIndex_PutEntriesReadErrorFailsWholeBatch(t *testing.T) {
+	const laterKey = "ns:docs/later.txt"
+	st, fk, seed := newFailingGetStorage(t, laterKey)
+
+	later := updateIndexEntry(laterKey, "tenant-b", StatusArchived, "v2", "later", "store-b", "key-b")
+	err := st.PutEntries(context.Background(), []*CatalogEntry{newUpdateIndexEntry(), later})
+	if !errors.Is(err, errInjectedGet) {
+		t.Fatalf("PutEntries() error = %v, want the injected read error", err)
+	}
+	if fk.applies != 0 {
+		t.Fatalf("Apply called %d times, want 0", fk.applies)
+	}
+	assertOldEntryUnchanged(t, seed)
+	if _, err := seed.GetEntry(context.Background(), laterKey); !IsNotFound(err) {
+		t.Fatalf("GetEntry(later) error = %v, want not found", err)
+	}
 }
