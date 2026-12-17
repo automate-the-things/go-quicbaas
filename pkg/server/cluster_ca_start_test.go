@@ -501,6 +501,43 @@ func TestSealedClusterStart_CredentialBackedPasswordDefersResolution(t *testing.
 		"the credential resolver is built after the unseal, when the node's barrier registry exists")
 }
 
+// TestSealedClusterStart_SecretRegistryBuiltAfterUnsealOnEveryPath: a sealed
+// cluster node defers its secret registry to the unseal whatever CA it runs.
+// With an external CA, or with TLS off, initializeCA returns before the
+// cluster CA is deferred, and the registry is still built once the node is
+// unsealed, so the facade gets its credential:// and kms:// resolvers (#3737).
+func TestSealedClusterStart_SecretRegistryBuiltAfterUnsealOnEveryPath(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, srv *Server)
+	}{
+		{"external CA", func(t *testing.T, srv *Server) {
+			srv.config.Security.TLSEnabled = false
+			srv.opts.externalCA = newFakeTrustedCA(t)
+		}},
+		{"TLS off", func(t *testing.T, srv *Server) {
+			srv.config.Security.TLSEnabled = false
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newSealedClusterTestServer(t)
+			tc.setup(t, srv)
+			require.NoError(t, srv.initializeCA())
+			assert.False(t, srv.clusterCADeferred, "this path does not defer the cluster CA")
+			assert.Nil(t, srv.secretRegistry, "the registry waits for the node's barrier registry")
+			assert.True(t, srv.secretRegistryDeferred)
+
+			srv.initializeDeferredSecretRegistry()
+			assert.Nil(t, srv.secretRegistry, "a sealed node still has no registry")
+
+			unsealTestNode(t, srv)
+			srv.initializeDeferredSecretRegistry()
+			assert.NotNil(t, srv.secretRegistry, "the registry is built once the node is unsealed")
+			assert.False(t, srv.secretRegistryDeferred)
+		})
+	}
+}
+
 // TestClusterCAHierarchy_RefusesConflictingPublishedChain: a published
 // hierarchy whose certificates differ from the node's own is refused, both
 // when publishing (before any missing entry is written) and when importing

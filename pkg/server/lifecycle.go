@@ -308,8 +308,15 @@ func (s *Server) initializeCA() error {
 	//
 	// Built lazily: a registry already injected by a caller (or test) is left
 	// intact. In production this is always a first build.
-	if s.secretRegistry == nil && !sealedCluster {
-		s.secretRegistry = s.buildSecretRegistry()
+	// A sealed cluster node defers it to the unseal on every path below
+	// (initializeDeferredSecretRegistry), not only when the internal CA is
+	// deferred: the external-CA and TLS-off returns need it too.
+	if s.secretRegistry == nil {
+		if sealedCluster {
+			s.secretRegistryDeferred = true
+		} else {
+			s.secretRegistry = s.buildSecretRegistry()
+		}
 	}
 
 	// When the caller provides an external CA, adopt it. This MUST happen

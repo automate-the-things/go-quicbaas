@@ -579,6 +579,24 @@ func (s *Server) initializeDeferredClusterCA() error {
 	return nil
 }
 
+// initializeDeferredSecretRegistry builds the secret registry a sealed
+// cluster node deferred in initializeCA, once the node is unsealed. It runs
+// independently of the deferred cluster CA, so a node with an external CA or
+// with TLS off gets its credential:// and kms:// resolvers too. A registry
+// already built is kept.
+func (s *Server) initializeDeferredSecretRegistry() {
+	if !s.secretRegistryDeferred {
+		return
+	}
+	if node := s.getQRDBNode(); node == nil || node.IsSealed() {
+		return
+	}
+	s.secretRegistryDeferred = false
+	if s.secretRegistry == nil {
+		s.secretRegistry = s.buildSecretRegistry()
+	}
+}
+
 // clusterCAHierarchyPrefix keys the cluster CA hierarchy (the certificate of
 // each identity, root and cluster intermediate) in the control-plane shard,
 // where a node that loaded it publishes it for the nodes that join later.
