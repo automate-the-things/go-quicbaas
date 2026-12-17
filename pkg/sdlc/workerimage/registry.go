@@ -48,11 +48,13 @@ type NPMRegistry struct {
 }
 
 // NewNPMRegistry returns a registry client for baseURL, which must be an
-// absolute http(s) URL. A nil client takes one with a bounded timeout.
+// absolute https URL: the versions it reads become image tags and build
+// arguments, so they are never read over plaintext. A nil client takes one
+// with a bounded timeout.
 func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		return nil, &InvalidConfigError{Field: "registry_url", Message: "must be an absolute http(s) URL"}
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return nil, &InvalidConfigError{Field: "npm_registry_url", Message: "must be an absolute https URL"}
 	}
 	if client == nil {
 		client = &http.Client{Timeout: defaultRegistryTimeout}
