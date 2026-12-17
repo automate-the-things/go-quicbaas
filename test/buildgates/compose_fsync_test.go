@@ -141,6 +141,11 @@ func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 			Tmpfs       yaml.Node   `yaml:"tmpfs"`
 			Volumes     []yaml.Node `yaml:"volumes"`
 		} `yaml:"services"`
+		// Volumes are the named volumes; one whose driver_opts type is tmpfs
+		// keeps its data in memory as a tmpfs entry does, and can be shared.
+		Volumes map[string]struct {
+			DriverOpts map[string]string `yaml:"driver_opts"`
+		} `yaml:"volumes"`
 	}
 	if err := yaml.Unmarshal([]byte(readFile(t, path)), &doc); err != nil {
 		t.Fatalf("parse %s: %v", path, err)
@@ -161,6 +166,9 @@ func composeDataDirMounts(t *testing.T, path string) map[string][]composeMount {
 			m, err := parseComposeMount(v)
 			if err != nil {
 				t.Fatalf("%s: service %s: %v", path, name, err)
+			}
+			if m.Type == "volume" && m.Source != "" && doc.Volumes[m.Source].DriverOpts["type"] == "tmpfs" {
+				m.Type = "tmpfs"
 			}
 			if m.Target == dataDir {
 				mounts = append(mounts, m)
@@ -258,6 +266,45 @@ func TestIntegrationComposeNodeDataOnTmpfs(t *testing.T) {
 	for node, mounts := range nodes {
 		if len(mounts) != 1 || (mounts[0].Type != "volume" && mounts[0].Type != "bind") {
 			t.Errorf("%s: service %s mounts its data directory as %+v, want one volume or bind mount that survives a restart", cluster, node, mounts)
+		}
+	}
+}
+
+
+// TestComposeDataDirMountsReadsTmpfsVolumes fails when the gate counts a named
+// volume on disk as tmpfs, or misses that a volume whose driver_opts type is
+// tmpfs keeps its data in memory.
+func TestComposeDataDirMountsReadsTmpfsVolumes(t *testing.T) {
+	compose := `services:
+  mem:
+    environment:
+      - ` + storageDataDirVar + `=/data
+    volumes:
+      - mem-data:/data
+  disk:
+    environment:
+      - ` + storageDataDirVar + `=/data
+    volumes:
+      - disk-data:/data
+volumes:
+  mem-data:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+  disk-data:
+    driver: local
+`
+	path := filepath.Join(t.TempDir(), "compose.yml")
+	if err := os.WriteFile(path, []byte(compose), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	nodes := composeDataDirMounts(t, path)
+	want := map[string]string{"mem (/data)": "tmpfs", "disk (/data)": "volume"}
+	for node, typ := range want {
+		mounts := nodes[node]
+		if len(mounts) != 1 || mounts[0].Type != typ {
+			t.Errorf("service %s: mounts %+v, want one mount of type %s", node, mounts, typ)
 		}
 	}
 }

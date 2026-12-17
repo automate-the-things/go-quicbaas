@@ -477,10 +477,12 @@ services:
       - MINIO_SECRET_KEY=minioadmin
     # Data and WAL on tmpfs: every quorum write is synced, and the runner's disk made each one slow. This list
     # replaces the node-hardening anchor's, so it keeps /tmp.
+    # test-node1's /data is the tmpfs-backed test-data-node1 volume instead, so the test runner can read it
+    # for the secrets at-rest check.
     tmpfs:
       - /tmp
-      - /data
     volumes:
+      - test-data-node1:/data
       - ${QUICBAAS_COVDATA_DIR_NODE1:-/tmp/quicbaas-covdata-disabled-node1}:/covdata
       - test-logs-node1:/var/log/quicbaas
       - quicbaas-sockets:/var/run/quicbaas
@@ -1145,8 +1147,16 @@ volumes:
   quicbaas-certs:
     driver: local
 
-  # Node data and WAL live on tmpfs (see each node's tmpfs list), so no data volume is declared; a restarted
-  # node comes back empty. The node-restart suite uses docker-compose.cluster.yml, which keeps its data on disk.
+  # Node data and WAL live on tmpfs (see each node's tmpfs list); a restarted node comes back empty. The
+  # node-restart suite uses docker-compose.cluster.yml, which keeps its data on disk.
+
+  # test-node1's data, on tmpfs too, as a named volume the test runner mounts read-only for the secrets
+  # at-rest check (TestSecretsSealedNotPlaintextOnDisk).
+  test-data-node1:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
 
   # Log volumes
   test-logs-node1:
