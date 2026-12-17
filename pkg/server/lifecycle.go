@@ -1545,8 +1545,17 @@ func (s *Server) startCatalogManager() error {
 		}
 	}
 
-	// Start all registered workers
-	if err := workerMgrStartAllFn(workerMgr, context.Background()); err != nil {
+	// Start all registered workers. The catalog's background workers are
+	// platform work: they run as the service principal.
+	workerCtx := context.Background()
+	if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
+		bound, bindErr := bind(workerCtx)
+		if bindErr != nil {
+			return api.NewOperationFailedError("bind the catalog workers' service principal", bindErr)
+		}
+		workerCtx = bound
+	}
+	if err := workerMgrStartAllFn(workerMgr, workerCtx); err != nil {
 		s.logger.WithError(err).Warn("Failed to start some background workers")
 	}
 
@@ -1575,7 +1584,13 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 	if client == nil {
 		return nil, ErrCatalogNeedsQRDB
 	}
-	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch())
+	// Proving the catalog's write plane at boot is platform work: it runs as
+	// the service principal.
+	ctx, err := node.ServiceContext(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	txn, err := s.catalogTransactor(ctx, client.Transaction(), client.Batch())
 	if err != nil {
 		return nil, err
 	}
