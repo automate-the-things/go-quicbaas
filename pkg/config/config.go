@@ -2537,6 +2537,17 @@ var (
 	// errSeedTrustNotPublicKey is returned when bootstrap.seed_trust is not a
 	// single PEM "PUBLIC KEY" block. A private key there is refused.
 	errSeedTrustNotPublicKey = errors.New("config: bootstrap.seed_trust is not a PEM public key")
+
+	// errSeedBlank is returned when bootstrap.seed is set but holds only
+	// whitespace: it names no seed, so it is refused rather than read as
+	// "no seed".
+	errSeedBlank = errors.New("config: bootstrap.seed is blank")
+
+	// errSeedNotApplied is returned by start-up validation for any
+	// configured bootstrap.seed: this build checks the seed's pinned key but
+	// does not apply a seed at first boot yet, so it refuses to start rather
+	// than initialise a cluster without the seed.
+	errSeedNotApplied = errors.New("config: bootstrap.seed is set, but this build does not apply a seed at first boot yet")
 )
 
 // seedTrustPEMType is the PEM block type of a PKIX SubjectPublicKeyInfo.
@@ -2559,10 +2570,14 @@ type BootstrapConfig struct {
 
 // validate checks the bootstrap block. A seed without a pinned public key
 // returns errSeedWithoutTrust; a seed_trust that is not exactly one PEM
-// "PUBLIC KEY" block returns errSeedTrustNotPublicKey. An empty block is
-// valid: the node starts without a seed.
+// "PUBLIC KEY" block returns errSeedTrustNotPublicKey; a seed that is set
+// but blank returns errSeedBlank. An empty block is valid: the node starts
+// without a seed.
 func (b BootstrapConfig) validate() error {
 	seed := strings.TrimSpace(b.Seed)
+	if b.Seed != "" && seed == "" {
+		return errSeedBlank
+	}
 	trust := strings.TrimSpace(b.SeedTrust)
 	if trust == "" {
 		if seed != "" {
@@ -2578,9 +2593,15 @@ func (b BootstrapConfig) validate() error {
 
 // seedTrustKey returns the DER bytes of the pinned public key, or
 // errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
-// "PUBLIC KEY" block whose bytes parse as one PKIX public key.
+// "PUBLIC KEY" block whose bytes parse as one PKIX public key. Nothing but
+// whitespace may precede the block's BEGIN line: pem.Decode skips any text
+// before it, so that is checked here.
 func (b BootstrapConfig) seedTrustKey() ([]byte, error) {
-	block, rest := pem.Decode([]byte(strings.TrimSpace(b.SeedTrust)))
+	trust := strings.TrimSpace(b.SeedTrust)
+	if !strings.HasPrefix(trust, "-----BEGIN "+seedTrustPEMType+"-----") {
+		return nil, errSeedTrustNotPublicKey
+	}
+	block, rest := pem.Decode([]byte(trust))
 	if block == nil || block.Type != seedTrustPEMType || len(block.Bytes) == 0 ||
 		len(block.Headers) != 0 || len(strings.TrimSpace(string(rest))) != 0 {
 		return nil, errSeedTrustNotPublicKey
