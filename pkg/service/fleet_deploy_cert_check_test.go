@@ -59,7 +59,7 @@ func certCheckService(issuer FleetNodeCertIssuer) (*fleetDeployService, *fakeUpl
 }
 
 // Deploy refuses an issued certificate that lacks clientAuth, serverAuth or
-// the node identity, with *FleetNodeCertCheckError naming the miss, and
+// the node identity as a name the node link verifies, with *FleetNodeCertCheckError naming the miss, and
 // installs nothing.
 func TestDeploy_RefusesCertificateTheNodeLinkCannotUse(t *testing.T) {
 	cases := []struct {
@@ -86,6 +86,15 @@ func TestDeploy_RefusesCertificateTheNodeLinkCannotUse(t *testing.T) {
 			mutate: func(cert *x509.Certificate) {
 				cert.Subject.CommonName = "agent-other.example.com"
 				cert.DNSNames = []string{"other.example.com", "agent-other.example.com"}
+			},
+			missing: "node identity agent-remote.example.com",
+		},
+		{
+			// The node-link handshake verifies the identity as a name the
+			// certificate answers to, which a common name alone is not.
+			name: "identity in the common name only",
+			mutate: func(cert *x509.Certificate) {
+				cert.DNSNames = []string{"remote.example.com"}
 			},
 			missing: "node identity agent-remote.example.com",
 		},

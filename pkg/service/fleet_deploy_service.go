@@ -559,41 +559,17 @@ func nodeCertIdentity(spec *deploy.Spec) string {
 
 // checkNodeCert checks the issued certificate before deploy installs it: its
 // extended key usages carry clientAuth (the node enrols with it) and
-// serverAuth (the node serves the node link with it), and its common name is
-// the node identity of spec, the name the control plane verifies the node by
-// when it dials. A miss returns *FleetNodeCertCheckError naming each missing
-// item.
+// serverAuth (the node serves the node link with it), and it names the node
+// identity of spec as the node-link handshake verifies it, by the one check
+// that handshake's names follow (orchestration.FleetNodeCertificateMisses). A
+// miss returns *FleetNodeCertCheckError naming each missing item.
 func checkNodeCert(spec *deploy.Spec, issued *IssuedFleetNodeCertificate) error {
 	identity := nodeCertIdentity(spec)
 	var cert *x509.Certificate
 	if issued != nil {
 		cert = issued.ParsedCert
 	}
-	if cert == nil {
-		return &FleetNodeCertCheckError{Identity: identity, Missing: []string{"clientAuth", "serverAuth", "node identity " + identity}}
-	}
-	var client, server bool
-	for _, usage := range cert.ExtKeyUsage {
-		switch usage {
-		case x509.ExtKeyUsageClientAuth:
-			client = true
-		case x509.ExtKeyUsageServerAuth:
-			server = true
-		case x509.ExtKeyUsageAny:
-			client, server = true, true
-		}
-	}
-	var missing []string
-	if !client {
-		missing = append(missing, "clientAuth")
-	}
-	if !server {
-		missing = append(missing, "serverAuth")
-	}
-	if !strings.EqualFold(strings.TrimSpace(cert.Subject.CommonName), identity) {
-		missing = append(missing, "node identity "+identity)
-	}
-	if len(missing) > 0 {
+	if missing := orchestration.FleetNodeCertificateMisses(cert, identity); len(missing) > 0 {
 		return &FleetNodeCertCheckError{Identity: identity, Missing: missing}
 	}
 	return nil

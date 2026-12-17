@@ -47,6 +47,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +57,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -110,6 +113,10 @@ type persistedCredentials struct {
 	Scopes           []string `json:"scopes"`
 	EventIngestAddr  string   `json:"event_ingest_addr,omitempty"`
 	MTLSClientID     string   `json:"mtls_client_id,omitempty"`
+	// NodeKeySPKI is the SPKI thumbprint of the node key the credentials
+	// were enrolled with. They are reused only while the node certificate
+	// carries that key: a node given a new key enrols again.
+	NodeKeySPKI string `json:"node_key_spki,omitempty"`
 }
 
 // tokenResponse mirrors the RFC 6749 token response shape emitted by
@@ -301,17 +308,26 @@ func (e *ProductionEnroller) loadOrBootstrapWithSource(ctx context.Context, cfg 
 	if err != nil {
 		return nil, false, err
 	}
-	if ok {
+	nodeKey, err := nodeKeyThumbprint(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+	if ok && creds.NodeKeySPKI == nodeKey {
 		if e.logger != nil {
 			e.logger.Infof("agent enroller: using cached credentials at %s (agent_id=%s)",
 				path, creds.AgentID)
 		}
 		return creds, true, nil
 	}
+	if ok && e.logger != nil {
+		e.logger.Infof("agent enroller: cached credentials at %s were enrolled with another node key; enrolling again",
+			path)
+	}
 	creds, err = e.bootstrap(ctx, cfg, client)
 	if err != nil {
 		return nil, false, err
 	}
+	creds.NodeKeySPKI = nodeKey
 	if err := writeCredentials(path, creds); err != nil {
 		return nil, false, err
 	}
@@ -522,10 +538,15 @@ func (e *ProductionEnroller) ReregisterWithConfig(ctx context.Context, cfg *Conf
 	if err != nil {
 		return nil, err
 	}
+	nodeKey, err := nodeKeyThumbprint(cfg)
+	if err != nil {
+		return nil, err
+	}
 	creds, err := e.bootstrap(ctx, cfg, client)
 	if err != nil {
 		return nil, err
 	}
+	creds.NodeKeySPKI = nodeKey
 	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
 		return nil, err
 	}
@@ -755,6 +776,28 @@ func buildMTLSHTTPClient(cfg *Config) (*http.Client, error) {
 
 // credentialsPath returns the absolute path to credentials.json inside
 // the daemon's work directory.
+// nodeKeyThumbprint returns the SPKI thumbprint of the key in the node
+// certificate cfg names, the key credentials are enrolled with. A config that
+// names no node certificate has no key to bind and returns "".
+func nodeKeyThumbprint(cfg *Config) (string, error) {
+	if strings.TrimSpace(cfg.NodeCertFile) == "" {
+		return "", nil
+	}
+	pemBytes, err := os.ReadFile(cfg.NodeCertFile)
+	if err != nil {
+		return "", &EnrollmentTLSError{Op: "read node cert", Cause: err}
+	}
+	block, _ := pem.Decode(pemBytes)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", &EnrollmentTLSError{Op: "parse node cert", Cause: errors.New("no PEM certificate in node cert file")}
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", &EnrollmentTLSError{Op: "parse node cert", Cause: err}
+	}
+	return qrdbsdk.ComputeSPKIThumbprint(cert), nil
+}
+
 func credentialsPath(cfg *Config) string {
 	return filepath.Join(cfg.WorkDir, credentialsFileName)
 }
