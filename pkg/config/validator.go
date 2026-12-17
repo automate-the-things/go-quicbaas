@@ -612,9 +612,16 @@ func (v *Validator) validateTrust(cfg *xkmsresolver.Config) {
 
 // validateBootstrap checks the bootstrap block, so a node refuses to start
 // with a seed that has no pinned public key or with a seed_trust that is
-// not one. The typed error stays reachable through errors.Is.
+// not one. A well-formed seed is refused too (errSeedNotApplied): this
+// build does not apply a seed at first boot yet, and starting without it
+// would initialise a cluster that silently ignores the configured seed.
+// The typed error stays reachable through errors.Is.
 func (v *Validator) validateBootstrap(cfg BootstrapConfig) {
-	if err := cfg.validate(); err != nil {
+	err := cfg.validate()
+	if err == nil && cfg.Seed != "" {
+		err = errSeedNotApplied
+	}
+	if err != nil {
 		v.errors = append(v.errors, ValidationError{
 			Field:   "bootstrap",
 			Message: err.Error(),

@@ -1,9 +1,12 @@
 ### Added
 
 - A node's configuration gains a top-level `bootstrap` block: `bootstrap.seed`
-  names the signed seed a new cluster starts from and `bootstrap.seed_trust`
-  pins the PEM public key its signature is checked against. Start-up refuses
-  a seed without a valid pinned key: a `bootstrap.seed` with no
-  `bootstrap.seed_trust`, or a `seed_trust` that is not exactly one PEM
-  `PUBLIC KEY` block holding one parseable public key, fails configuration
-  validation and the node does not start (#3523).
+  names the signed seed file and `bootstrap.seed_trust` pins the PEM public
+  key its signature is to be checked against. This build does not apply a
+  seed at first boot yet, so start-up refuses any configured `bootstrap.seed`
+  rather than initialise a cluster without it; the refusal stays until the
+  first-boot apply lands. Start-up also refuses a malformed block: a blank
+  `bootstrap.seed`, a `bootstrap.seed` with no `bootstrap.seed_trust`, or a
+  `seed_trust` that is not exactly one PEM `PUBLIC KEY` block, with nothing
+  before it, holding one parseable public key. A configuration without a seed
+  starts as before (#3523).
