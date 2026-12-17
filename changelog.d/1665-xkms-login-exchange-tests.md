@@ -8,3 +8,8 @@
   both (#1665).
 - A passkey login by a tenant user is tested end to end: its bearer reaches
   the user's own tenant and is refused another tenant's (#1665).
+- The tenant-scoped passkey login finish,
+  `POST /api/v1/iam/{tenant_id}/webauthn/login/finish`, issues the OIDC
+  provider's tokens bound to the path's tenant and refuses another tenant's
+  user; the public `/api/v1/webauthn/login/finish` still issues none to a
+  tenant user (#1665).
