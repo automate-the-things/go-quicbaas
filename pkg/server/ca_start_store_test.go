@@ -262,6 +262,39 @@ func TestInitializeCA_RenamedRootRefused(t *testing.T) {
 	assert.Equal(t, oldRoot.Raw, kept.Raw, "the old root is left as it was")
 }
 
+// TestInitializeCA_RootAlgorithmChangedRefused: the root certificate is lost
+// and the configured root key algorithm changes from ECDSA to RSA while the
+// common name stays. The lookup of the configured (RSA) key misses, but the
+// old ECDSA root key under the same name is still in the store: start-up
+// refuses, names that CA key, and creates no replacement trust anchor.
+func TestInitializeCA_RootAlgorithmChangedRefused(t *testing.T) {
+	ctx := context.Background()
+	srv, seam := newCAStartServer(t)
+	require.NotEqual(t, "RSA", srv.config.CA.RootKeyAlgorithm, "the first boot uses ECDSA")
+	require.NoError(t, srv.initializeCA())
+	rootCN := srv.config.CA.RootCommonName
+	keyAttrs, err := seam.ca.CAKeyAttributes("")
+	require.NoError(t, err)
+	keys, err := seam.params.BackendForStore(rootCN, keyAttrs.StoreType)
+	require.NoError(t, err)
+	keyBefore, err := keys.GetKey(ctx, keyAttrs)
+	require.NoError(t, err)
+	require.NoError(t, seam.params.CertStore.DeleteCertificate(rootCN))
+
+	srv.config.CA.RootKeyAlgorithm = "RSA"
+	startErr := srv.initializeCA()
+	require.Error(t, startErr, "start-up must refuse a store that holds the root key under another algorithm")
+	assert.ErrorIs(t, startErr, ErrCAStoreUnloadable)
+	assert.ErrorContains(t, startErr, fmt.Sprintf("CA key of %q", rootCN))
+	assert.Equal(t, int32(0), seam.ca.initCalls.Load(), "no replacement trust anchor may be created")
+
+	keyAfter, err := keys.GetKey(ctx, keyAttrs)
+	require.NoError(t, err)
+	assert.Equal(t, keyBefore, keyAfter, "the old root key is left as it was")
+	_, err = seam.params.CertStore.GetCertificate(rootCN)
+	assert.Error(t, err, "no root certificate is written")
+}
+
 // caStartHierarchy is the cluster CA — a root and the cluster intermediate,
 // as the server configures them — over stores in a test directory.
 type caStartHierarchy struct {
