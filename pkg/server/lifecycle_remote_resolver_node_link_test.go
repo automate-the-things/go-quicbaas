@@ -1,3 +1,5 @@
+//go:build !integration && raft && local && quic && rest && mcp && vector && timeseries && rag
+
 // Copyright (c) 2026 Jeremy Hahn
 // Copyright (c) 2026 Automate The Things, LLC
 //
@@ -80,16 +82,5 @@ func TestNodeLinkClientTLS_GetCertificateIsPresentedAsTheClientCertificate(t *te
 	}
 	if presented != cert {
 		t.Error("the presented client certificate is not the server's certificate")
-	}
-}
-
-// constructionNodeLinkTLS is the node link's client TLS for tests that only
-// construct a remote backend and never complete a handshake: it carries a
-// control-plane certificate and a root pool, which is what construction checks.
-func constructionNodeLinkTLS() *tls.Config {
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{{Certificate: [][]byte{{0x01}}}},
-		RootCAs:      x509.NewCertPool(),
 	}
 }
