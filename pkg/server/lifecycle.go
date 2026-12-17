@@ -891,9 +891,9 @@ func (s *Server) initializeCA() error {
 // strategy resolved for the CA keys, the node-local keystore for leaf keys,
 // and the replicated serial and revocation stores.
 type clusterCAStores struct {
-	certs       xkmssdk.CertStore
-	certIDs     func(context.Context) ([]string, error)
-	keys        xkmssdk.ServiceBackend
+	certs   xkmssdk.CertStore
+	certIDs func(context.Context) ([]string, error)
+	keys    xkmssdk.ServiceBackend
 	// leafKeys is the node-local software keystore the CA creates leaf keys
 	// in (the server's TLS serving key), the same one start-up exports the
 	// serving key from.
