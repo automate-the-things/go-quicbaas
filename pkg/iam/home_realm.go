@@ -17,6 +17,7 @@ import (
 	"context"
 	"strings"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -442,10 +443,18 @@ func (d *HomeRealmDirectory) registerOwner(ctx context.Context, key, tenantID st
 			return nil
 		}
 		// Another tenant holds the name, or it was unbound since the create.
-		// The read only names the owner for the conflict; a miss, or a read
-		// naming tenantID (which the swap just refuted), means the binding
-		// moved, so the guarded create runs again.
-		if owner, ok := d.lookup(ctx, key); ok && owner != tenantID {
+		// The read only names the owner for the conflict; a confirmed miss,
+		// or a read naming tenantID (which the swap just refuted), means the
+		// binding moved, so the guarded create runs again. Any other read
+		// failure is the store's, and is returned as is.
+		data, err := d.shared.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		if owner := string(data); owner != "" && owner != tenantID {
 			return &HRDConflictError{Owner: owner}
 		}
 	}

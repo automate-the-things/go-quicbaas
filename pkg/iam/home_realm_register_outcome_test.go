@@ -109,3 +109,33 @@ func TestHomeRealmRegister_StaleOwnerReadIsNotSuccess(t *testing.T) {
 		t.Fatalf("RegisterHost(tenant-current) again: %v, want nil", err)
 	}
 }
+
+
+// A failing read of a name another tenant holds is returned as the store's
+// error, never retried into a contention outcome that hides the cause.
+func TestHomeRealmRegister_ReadErrorOnBoundNameIsReturned(t *testing.T) {
+	ctx := context.Background()
+	dir, err := NewHomeRealmDirectory(getErrorKVStore{KVStore: newHRDStore()})
+	if err != nil {
+		t.Fatalf("NewHomeRealmDirectory: %v", err)
+	}
+	if err := dir.RegisterDomain(ctx, "tenant-a", "bound.example"); err != nil {
+		t.Fatalf("RegisterDomain(tenant-a): %v", err)
+	}
+
+	err = dir.RegisterDomain(ctx, "tenant-b", "bound.example")
+	if err == nil {
+		t.Fatal("RegisterDomain(tenant-b) succeeded on a name tenant-a holds")
+	}
+	var contended *HRDRegistrationContendedError
+	if errors.As(err, &contended) {
+		t.Fatalf("RegisterDomain(tenant-b) = %v, want the read error, not contention", err)
+	}
+	var conflict *HRDConflictError
+	if errors.As(err, &conflict) {
+		t.Fatalf("RegisterDomain(tenant-b) = %v, want the read error, not a conflict", err)
+	}
+	if got := err.Error(); got != "shared store unavailable" {
+		t.Fatalf("RegisterDomain(tenant-b) = %q, want the store's read error", got)
+	}
+}
