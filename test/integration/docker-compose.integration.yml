@@ -168,6 +168,10 @@ services:
     build:
       context: ../..
       dockerfile: test/integration/Dockerfile
+      # The Go build cache the test-runner build starts from (#3481): the
+      # Makefile's IT_GOCACHE_DIR, else the empty seed directory.
+      additional_contexts:
+        gocache: ${IT_GOCACHE_DIR:-../../build/docker/gocache-seed}
       args:
         BUILD_TAGS: "${BUILD_TAGS:-local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio}"
       secrets:
@@ -195,6 +199,9 @@ services:
       - QUICBAAS_LOG_LEVEL=debug
       - QUICBAAS_LOG_FORMAT=text
       - CGO_ENABLED=0
+      # SPEC row kubernetes-build-tag: the suite checks the default build
+      # tags, which the Makefile exports to every compose run.
+      - QUICBAAS_BUILD_TAGS=${QUICBAAS_BUILD_TAGS:-}
 
       # Cluster configuration
       - QUICBAAS_NODES=test-node1:8080,test-node2:8080,test-node3:8080

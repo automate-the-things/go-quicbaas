@@ -174,10 +174,15 @@ import (
 // public because the registry authenticates each request itself.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
+// PLUS 3 for a user's role bindings (GET/POST .../users/{user_id}/role-bindings,
+// DELETE .../role-bindings/{role}, iam_user_role_bindings.go, go-quicbaas#1689)
+// under users:read, roles:assign and roles:unassign.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // PLUS 4 for the go-xkms TCG CA routes (/api/v1/xkms/ca/tcg/{ak,ek,enroll,sign-csr}) under certs:generate.
-const baseRouteTableSize = 705
+// PLUS 1 for the placement actuation list
+// (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
+const baseRouteTableSize = 709
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
