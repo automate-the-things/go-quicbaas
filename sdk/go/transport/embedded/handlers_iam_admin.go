@@ -509,7 +509,14 @@ func handleIAMAdminCheckPermission(ctx context.Context, svc service.QuicBaaS, re
 	if err != nil {
 		return nil, err
 	}
-	resp, err := mgr.CheckPermission(ctx, &iam.AdminCheckRequest{
+	// The manager confines its answer to the caller's tenant
+	// (adminManagerContext), as on the REST and gRPC paths: a grant from an
+	// assignment that also reaches another tenant comes back without its ID.
+	mctx, err := adminManagerContext(ctx, "CheckPermission")
+	if err != nil {
+		return nil, err
+	}
+	resp, err := mgr.CheckPermission(mctx, &iam.AdminCheckRequest{
 		UserID:       adminID,
 		Permission:   iam.AdminPermission(permission),
 		TenantID:     tenantID,

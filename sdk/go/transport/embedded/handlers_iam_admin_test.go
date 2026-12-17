@@ -1534,3 +1534,38 @@ func TestHandleIAMAdminCheckPermission_TenantPinnedForScopedSubject(t *testing.T
 		t.Fatalf("inspecting another admin in the caller's own tenant must be allowed: %v", err)
 	}
 }
+
+// A tenant-scoped subject is answered with the tenant-confined result the
+// REST and gRPC paths give: a grant from an assignment shared with another
+// tenant is reported without its ID, whatever tenant the incoming context
+// carries.
+func TestHandleIAMAdminCheckPermission_SharedAssignmentIDHiddenFromTenantSubject(t *testing.T) {
+	svc := newAuthorizedAdminTestService(t)
+	sys := tenantctx.WithSystem(context.Background())
+	shared, err := svc.admin.CreateAssignment(sys, iam.CreateAdminAssignmentOptions{
+		UserID: 30022, AdminRole: iam.AdminRoleUserAdmin, TenantIDs: []string{"t-1", "t-2"}, GrantedBy: "sys",
+	})
+	if err != nil {
+		t.Fatalf("CreateAssignment failed: %v", err)
+	}
+	subject := interfaces.Subject{ID: "30021", UserID: 30021, TenantID: "t-1"}
+	for name, base := range map[string]context.Context{
+		"no tenant bound":     context.Background(),
+		"system tenant bound": sys,
+	} {
+		ctx := auth.SubjectIntoContext(base, subject)
+		out, err := handleIAMAdminCheckPermission(ctx, svc, &embeddedAdminCheckEnvelope{
+			Check: &iamsdk.AdminCheckRequest{AdminID: "30022", Permission: string(iam.PermUserRead)},
+		})
+		if err != nil {
+			t.Fatalf("%s: CheckPermission failed: %v", name, err)
+		}
+		resp := out.(*iamsdk.AdminCheckResponse)
+		if !resp.Allowed {
+			t.Fatalf("%s: expected the shared assignment to grant %s", name, iam.PermUserRead)
+		}
+		if resp.AssignmentID != "" {
+			t.Errorf("%s: AssignmentID = %q, want none for an assignment shared with another tenant (%s)", name, resp.AssignmentID, shared.ID)
+		}
+	}
+}
