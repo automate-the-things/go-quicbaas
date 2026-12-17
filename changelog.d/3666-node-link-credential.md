@@ -26,8 +26,8 @@
   registration the control plane dials (#3666).
 - `quicbaas fleet deploy` checks the issued node certificate before it
   installs anything: a certificate without the client or server
-  authentication extended key usage, or whose common name is not the node's
-  identity, stops the deploy with `FleetNodeCertCheckError` naming what is
+  authentication extended key usage, or that does not name the node's
+  identity as the node link verifies it, stops the deploy with `FleetNodeCertCheckError` naming what is
   missing, and nothing is written to the node (#3666).
 - Enrolment refuses a node whose certificate names the control plane or a
   name another registered node of the tenant holds, with
@@ -48,6 +48,23 @@
 - The control plane files a node's backend under the binding it was built
   for, reading both under one lock; a backend built before the node's binding
   changed is discarded and built again (#3666).
+- The control plane reuses its node-link client credential only while the CA
+  that issued it is still its CA; after a CA change the next dial uses a
+  credential from the new CA (#3666).
+- A fleet node gives its workers the MCP client certificate and key named by
+  `--mcp-cert` and `--mcp-key` (`mcp_cert_file`, `mcp_key_file`), which must
+  be a client-authentication-only pair with a key other than the node's, and
+  MCP session certificates carry client authentication as their only
+  extended key usage (#3666).
+- A node registered again through heartbeat recovery records the same
+  certificate metadata as enrolment, so the control plane reaches it by its
+  enrolled key (#3666).
+- A fleet node reuses its cached enrolment credentials only while its node
+  certificate carries the key they were enrolled with, and enrols again after
+  a new key is installed (#3666).
+- Certificates signed for a request on an ordinary profile never carry the
+  control plane's node-link marker, also when the request asks for it
+  (#3666).
 
 ### Removed
 
