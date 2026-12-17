@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"math/big"
 	"net"
 	"sync"
@@ -160,6 +161,12 @@ func serveRecordingNode(t *testing.T, cert tls.Certificate, clientCAs *x509.Cert
 	return node, lis.Addr().String()
 }
 
+// constructionOnlyDialer is the in-process dialer of a test that builds a
+// backend and makes no call through it.
+func constructionOnlyDialer(context.Context, string) (*grpc.ClientConn, error) {
+	return nil, net.ErrClosed
+}
+
 func TestRemoteBackend_NoTLSConfigRefused(t *testing.T) {
 	_, err := NewRemoteACPBackend(RemoteACPBackendDeps{
 		Registration: &FleetNode{
@@ -228,5 +235,70 @@ func TestRemoteBackend_WrongNodeIdentityGetsNoToken(t *testing.T) {
 	}
 	if len(envs) != 0 {
 		t.Errorf("spawn environments sent to the node = %d, want none", len(envs))
+	}
+}
+
+func TestRemoteBackend_TLSConfigWithoutControlPlaneCertificateRefused(t *testing.T) {
+	_, _, pool := mintLinkCA(t)
+	_, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+		Registration: &FleetNode{
+			ID:       "node-a",
+			TenantID: "tenant-a",
+			Name:     "node-a",
+			Host:     "127.0.0.1:9443",
+			Backend:  "acp",
+			Kind:     FleetNodeKindDaemon,
+		},
+		Backend:         "acp",
+		Logger:          &peerTestLogger{},
+		ClientTLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool},
+	})
+	var required *RemoteBackendTLSRequiredError
+	if !errors.As(err, &required) {
+		t.Fatalf("error = %v, want *RemoteBackendTLSRequiredError", err)
+	}
+}
+
+func TestRemoteBackend_RegisteredNodeIdentityReceivesTheCall(t *testing.T) {
+	ca, caKey, pool := mintLinkCA(t)
+	controlPlane := mintLinkLeaf(t, ca, caKey, "control-plane.quicbaas.test", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	nodeA := mintLinkLeaf(t, ca, caKey, "node-a", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	node, addr := serveRecordingNode(t, nodeA, pool)
+
+	b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+		Registration: &FleetNode{
+			ID:       "node-a",
+			TenantID: "tenant-a",
+			Name:     "node-a",
+			Host:     addr,
+			Backend:  "acp",
+			Kind:     FleetNodeKindDaemon,
+			Metadata: map[string]string{FleetNodePrincipalMetadataKey: "node-a"},
+		},
+		Backend:     "acp",
+		Logger:      &peerTestLogger{},
+		TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+		ClientTLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{controlPlane},
+			RootCAs:      pool,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteACPBackend: %v", err)
+	}
+	t.Cleanup(func() { _ = b.CloseAll() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// The recording node answers an empty spawn; what matters here is that
+	// the call reached the registered node with its bearer token.
+	_, _ = b.Spawn(ctx, &SpawnRequest{ProjectID: "project-1"})
+	calls, auth, _ := node.snapshot()
+	if len(calls) == 0 {
+		t.Fatal("no call reached the node its registration names")
+	}
+	if len(auth) == 0 || auth[0] != "Bearer node-link-bearer" {
+		t.Errorf("authorization sent = %v, want the bearer token", auth)
 	}
 }

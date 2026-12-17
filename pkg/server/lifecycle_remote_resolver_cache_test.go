@@ -59,6 +59,7 @@ func cachePool(regs ...*orchestration.FleetNode) *remoteBackendPool {
 		tokenURL:    "https://127.0.0.1:19999/oauth2/token",
 		logger:      strictNoopLogger{},
 		entries:     map[string]*pooledDaemon{},
+		nodeLinkTLS: constructionNodeLinkTLS,
 	}
 }
 
@@ -276,9 +277,10 @@ func newPooledRemoteBackend(
 	t.Helper()
 
 	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      backend,
-		Logger:       strictNoopLogger{},
+		Registration:    reg,
+		Backend:         backend,
+		Logger:          strictNoopLogger{},
+		ClientTLSConfig: constructionNodeLinkTLS(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend(backend=%q): %v", backend, err)

@@ -103,6 +103,11 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 	}
 	pool.embeddedDialers = s.embeddedDialerRegistry
 
+	// A fleet node is dialed with mutual TLS: this server's certificate and
+	// the cluster CA, read at each backend's construction so a rotated
+	// certificate is the one presented.
+	pool.nodeLinkTLS = s.nodeLinkClientTLS
+
 	// The embedded agent heartbeats nothing, so placement samples this host
 	// for it. Without a sampler it stays unmeasured and admission refuses it.
 	if sampler, samplerErr := s.embeddedHostMetricsSampler(adapter); samplerErr != nil {
@@ -172,6 +177,34 @@ func ownListenHost(cfg *config.ServerConfig) (host string, wildcard bool) {
 		return h, true
 	}
 	return h, false
+}
+
+// nodeLinkClientTLS returns the mutual TLS this server dials a fleet node's
+// runtime link with: its own certificate, which the node accepts as the
+// control plane's identity, and the CAs it verifies client certificates
+// against (the cluster CA, with every member's in cluster mode), which signed
+// the node's certificate. Nil while the CA-backed configuration is not yet
+// composed; orchestration.NewRemoteACPBackend then refuses the dial.
+func (s *Server) nodeLinkClientTLS() *tls.Config {
+	base := s.serverTLSConfigRef()
+	if base == nil {
+		return nil
+	}
+	composed := s.clusterClientCAConfig(base)
+	cfg := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    composed.ClientCAs,
+	}
+	switch {
+	case len(composed.Certificates) > 0:
+		cfg.Certificates = composed.Certificates
+	case composed.GetCertificate != nil:
+		getCertificate := composed.GetCertificate
+		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return getCertificate(&tls.ClientHelloInfo{})
+		}
+	}
+	return cfg
 }
 
 // newTokenSource builds the central token source for a remote backend. When
@@ -287,6 +320,12 @@ type remoteBackendPool struct {
 
 	// signingAudit records every signature relayed to a fleet node.
 	signingAudit orchestration.SigningRelayAuditor
+
+	// nodeLinkTLS returns the mutual TLS a fleet node is dialed with (the
+	// control plane's certificate and the cluster CA). Nil, or a nil answer,
+	// leaves a node reachable only through an embedded dialer:
+	// orchestration.NewRemoteACPBackend refuses a dial without TLS.
+	nodeLinkTLS func() *tls.Config
 
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
@@ -1014,19 +1053,24 @@ func (p *remoteBackendPool) backendFor(
 	// client tries to hit /oauth2/token. Skip the token source for embedded
 	// agents; only remote daemon backends need OAuth2 bearer tokens.
 	var tokenSource orchestration.RemoteTokenSource
+	var linkTLS *tls.Config
 	if !isEmbedded {
 		tokenSource = p.newTokenSource()
+		if p.nodeLinkTLS != nil {
+			linkTLS = p.nodeLinkTLS()
+		}
 	}
 
 	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      backend,
-		TokenSource:  tokenSource,
-		ConnDialer:   connDialer,
-		Logger:       p.logger,
-		Auditor:      p.auditor,
-		SigningTrait: p.localSigningTrait,
-		SigningAudit: p.signingAudit,
+		Registration:    reg,
+		Backend:         backend,
+		TokenSource:     tokenSource,
+		ClientTLSConfig: linkTLS,
+		ConnDialer:      connDialer,
+		Logger:          p.logger,
+		Auditor:         p.auditor,
+		SigningTrait:    p.localSigningTrait,
+		SigningAudit:    p.signingAudit,
 	})
 	if err != nil {
 		p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",
