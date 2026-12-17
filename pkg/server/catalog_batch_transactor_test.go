@@ -69,9 +69,10 @@ func TestCatalogBatchTransactor_FailureIsNotSuccess(t *testing.T) {
 
 func TestCatalogBatchTransactor_RefusesConditionalRequests(t *testing.T) {
 	for name, req := range map[string]*transport.TransactionRequest{
-		"compares":    {Compares: []transport.Compare{{Key: []byte("a")}}, SuccessOps: putOps()},
-		"failure ops": {SuccessOps: putOps(), FailureOps: putOps()},
-		"nil request": nil,
+		"mod revision compare": {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareModRevision}}, SuccessOps: putOps()},
+		"greater compare":      {Compares: []transport.Compare{{Key: []byte("a"), Target: transport.CompareValue, Result: transport.CompareGreater}}, SuccessOps: putOps()},
+		"failure ops":          {SuccessOps: putOps(), FailureOps: putOps()},
+		"nil request":          nil,
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &recordingBatch{}
@@ -98,13 +99,89 @@ func TestCatalogBatchTransactor_EmptyRequestDoesNotWrite(t *testing.T) {
 	}
 }
 
+// mapReader is a catalogKeyReader over a map that fails with err when set.
+type mapReader struct {
+	values map[string][]byte
+	err    error
+}
+
+func (m *mapReader) Get(_ context.Context, key string, _ ...transport.ReadOption) ([]byte, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
+	v, ok := m.values[key]
+	if !ok {
+		return nil, &transport.KeyNotFoundError{Key: key}
+	}
+	return v, nil
+}
+
+func absentCompare(key string) transport.Compare {
+	return transport.Compare{Key: []byte(key), Target: transport.CompareVersion, Result: transport.CompareEqual, Version: 0}
+}
+
+func valueCompare(key, value string) transport.Compare {
+	return transport.Compare{Key: []byte(key), Target: transport.CompareValue, Result: transport.CompareEqual, Value: []byte(value)}
+}
+
+// TestCatalogBatchTransactor_ComparesGuardTheBatch: the fallback applies the
+// batch only when every compare holds, and otherwise reports the
+// transaction not succeeded without writing.
+func TestCatalogBatchTransactor_ComparesGuardTheBatch(t *testing.T) {
+	reader := &mapReader{values: map[string][]byte{"cat/a": []byte("v1")}}
+	for name, tc := range map[string]struct {
+		compares []transport.Compare
+		want     bool
+	}{
+		"value equal and key absent": {[]transport.Compare{valueCompare("cat/a", "v1"), absentCompare("cat/b")}, true},
+		"value differs":              {[]transport.Compare{valueCompare("cat/a", "v0")}, false},
+		"value expected, key absent": {[]transport.Compare{valueCompare("cat/b", "v1")}, false},
+		"absence expected, present":  {[]transport.Compare{absentCompare("cat/a")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &recordingBatch{}
+			txn := &catalogBatchTransactor{batch: fake, kv: reader}
+			resp, err := txn.ExecuteTransaction(context.Background(), &transport.TransactionRequest{Compares: tc.compares, SuccessOps: putOps()})
+			if err != nil {
+				t.Fatalf("ExecuteTransaction() error = %v", err)
+			}
+			if resp == nil || resp.Succeeded != tc.want {
+				t.Fatalf("ExecuteTransaction() = %+v, want Succeeded %v", resp, tc.want)
+			}
+			wantCalls := 0
+			if tc.want {
+				wantCalls = 1
+			}
+			if len(fake.calls) != wantCalls {
+				t.Fatalf("ExecuteBatch calls = %d, want %d", len(fake.calls), wantCalls)
+			}
+		})
+	}
+}
+
+// TestCatalogBatchTransactor_CompareReadErrorFails: a read error other than
+// key-not-found fails the transaction and writes nothing; it is never taken
+// for an absent key.
+func TestCatalogBatchTransactor_CompareReadErrorFails(t *testing.T) {
+	errRead := errors.New("read failed")
+	fake := &recordingBatch{}
+	txn := &catalogBatchTransactor{batch: fake, kv: &mapReader{err: errRead}}
+	_, err := txn.ExecuteTransaction(context.Background(), &transport.TransactionRequest{Compares: []transport.Compare{absentCompare("cat/a")}, SuccessOps: putOps()})
+	if !errors.Is(err, errRead) {
+		t.Fatalf("ExecuteTransaction() error = %v, want the read error", err)
+	}
+	if len(fake.calls) != 0 {
+		t.Fatalf("ExecuteBatch called %d times, want 0", len(fake.calls))
+	}
+}
+
 func TestCatalogBatchTransactor_FailedProbeFailsClosed(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Server.Mode = config.ServerModeStandalone
 	s := &Server{logger: buildTestLogger(t), config: cfg}
 	errBatch := errors.New("batch plane down")
 	fake := &recordingBatch{err: errBatch}
-	txn, err := s.catalogTransactor(context.Background(), nil, fake)
+	txn, err := s.catalogTransactor(context.Background(), nil, fake, nil)
 	if txn != nil {
 		t.Fatalf("catalogTransactor() = %T, want nil", txn)
 	}
