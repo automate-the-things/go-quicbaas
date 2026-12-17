@@ -21,6 +21,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
@@ -38,8 +39,11 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/dynamicpb"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 // The names the node link's certificates carry in these tests.
@@ -482,6 +486,74 @@ func TestIsNodeLinkControlPlaneCertificate(t *testing.T) {
 		if got := IsNodeLinkControlPlaneCertificate(tc.leaf); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+
+// The served signing path signs a certificate request on an ordinary profile
+// without the control plane's node-link marker, also when the request asks
+// for it: no node, session or agent certificate becomes the control plane's
+// node-link credential through a request.
+func TestServedSigning_NeverMarksACertificateForTheControlPlane(t *testing.T) {
+	svc := xkmsca.NewCAService(t, "cluster CA")
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:         pkix.Name{CommonName: linkControlPlaneName},
+		DNSNames:        []string{linkControlPlaneName},
+		ExtraExtensions: []pkix.Extension{NodeLinkControlPlaneExtension()},
+	}, key)
+	if err != nil {
+		t.Fatalf("certificate request: %v", err)
+	}
+	csr, err := x509.ParseCertificateRequest(der)
+	if err != nil {
+		t.Fatalf("parse certificate request: %v", err)
+	}
+	asked := false
+	for _, ext := range csr.Extensions {
+		if ext.Id.Equal(NodeLinkControlPlaneExtension().Id) {
+			asked = true
+		}
+	}
+	if !asked {
+		t.Fatal("the certificate request does not ask for the marker")
+	}
+	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+
+	for _, profile := range []string{"client", xkmsca.FleetNodeProfile} {
+		t.Run(profile, func(t *testing.T) {
+			resp, err := svc.SignCSR(context.Background(), &xkmssdk.SignCSRRequest{
+				CSRPEM:       csrPEM,
+				Profile:      profile,
+				ValidityDays: 7,
+				TenantID:     linkTenant,
+			})
+			if err != nil {
+				t.Fatalf("SignCSR: %v", err)
+			}
+			block, _ := pem.Decode(resp.CertificatePEM)
+			if block == nil {
+				t.Fatal("no certificate in the signing response")
+			}
+			leaf, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatalf("parse certificate: %v", err)
+			}
+			if err := svc.VerifyAsClientCert(leaf); err != nil {
+				t.Fatalf("signed certificate does not verify as a client certificate: %v", err)
+			}
+			for _, ext := range leaf.Extensions {
+				if ext.Id.Equal(NodeLinkControlPlaneExtension().Id) {
+					t.Fatalf("the %s profile signed the control plane's node-link marker into the certificate", profile)
+				}
+			}
+			if IsNodeLinkControlPlaneCertificate(leaf) {
+				t.Fatalf("a certificate signed on the %s profile is the control plane's node-link credential", profile)
+			}
+		})
 	}
 }
 
