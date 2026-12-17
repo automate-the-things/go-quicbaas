@@ -56,6 +56,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -327,7 +328,6 @@ func (e *ProductionEnroller) loadOrBootstrapWithSource(ctx context.Context, cfg 
 	if err != nil {
 		return nil, false, err
 	}
-	creds.NodeKeySPKI = nodeKey
 	if err := writeCredentials(path, creds); err != nil {
 		return nil, false, err
 	}
@@ -475,6 +475,13 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
+	// The request goes out on a fresh connection that records the
+	// certificate its handshake presents, so the key stored with the
+	// credentials is the key this enrolment proved.
+	client, presented := recordPresentedClientCert(client)
+	if presented != nil {
+		defer presented.closeIdle()
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &EnrollmentRejectedError{Status: 0, Cause: err}
@@ -501,6 +508,11 @@ func (e *ProductionEnroller) bootstrap(ctx context.Context, cfg *Config, client 
 	if creds.Role == "" {
 		creds.Role = "agent-runtime"
 	}
+	nodeKey, err := enrolledNodeKey(cfg, presented)
+	if err != nil {
+		return nil, err
+	}
+	creds.NodeKeySPKI = nodeKey
 	return &creds, nil
 }
 
@@ -538,15 +550,10 @@ func (e *ProductionEnroller) ReregisterWithConfig(ctx context.Context, cfg *Conf
 	if err != nil {
 		return nil, err
 	}
-	nodeKey, err := nodeKeyThumbprint(cfg)
-	if err != nil {
-		return nil, err
-	}
 	creds, err := e.bootstrap(ctx, cfg, client)
 	if err != nil {
 		return nil, err
 	}
-	creds.NodeKeySPKI = nodeKey
 	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
 		return nil, err
 	}
@@ -796,6 +803,102 @@ func nodeKeyThumbprint(cfg *Config) (string, error) {
 		return "", &EnrollmentTLSError{Op: "parse node cert", Cause: err}
 	}
 	return qrdbsdk.ComputeSPKIThumbprint(cert), nil
+}
+
+
+// presentedClientCert records the client certificate a TLS handshake
+// presented.
+type presentedClientCert struct {
+	transport *http.Transport
+	mu        sync.Mutex
+	asked     bool
+	leaf      *x509.Certificate
+}
+
+// recordPresentedClientCert returns a client that sends requests as client
+// does, over a transport of its own (so the request opens a new connection
+// and runs a handshake), and records the certificate that handshake
+// presents. A client whose transport is not an *http.Transport carrying a
+// TLS configuration is returned unchanged, with a nil record.
+func recordPresentedClientCert(client *http.Client) (*http.Client, *presentedClientCert) {
+	if client == nil {
+		return client, nil
+	}
+	base, ok := client.Transport.(*http.Transport)
+	if !ok || base == nil || base.TLSClientConfig == nil {
+		return client, nil
+	}
+	rec := &presentedClientCert{transport: base.Clone()}
+	tlsCfg := rec.transport.TLSClientConfig
+	get := tlsCfg.GetClientCertificate
+	certs := tlsCfg.Certificates
+	tlsCfg.GetClientCertificate = func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		// The choice crypto/tls makes for this configuration: its callback,
+		// else the first certificate the server accepts, else none.
+		chosen := &tls.Certificate{}
+		if get != nil {
+			c, err := get(cri)
+			if err != nil {
+				return nil, err
+			}
+			if c != nil {
+				chosen = c
+			}
+		} else {
+			for i := range certs {
+				if cri.SupportsCertificate(&certs[i]) == nil {
+					chosen = &certs[i]
+					break
+				}
+			}
+		}
+		rec.record(chosen)
+		return chosen, nil
+	}
+	wrapped := *client
+	wrapped.Transport = rec.transport
+	return &wrapped, rec
+}
+
+// record notes cert as the certificate the handshake presented.
+func (p *presentedClientCert) record(cert *tls.Certificate) {
+	var leaf *x509.Certificate
+	if cert.Leaf != nil {
+		leaf = cert.Leaf
+	} else if len(cert.Certificate) > 0 {
+		if parsed, err := x509.ParseCertificate(cert.Certificate[0]); err == nil {
+			leaf = parsed
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = true
+	p.leaf = leaf
+}
+
+// closeIdle closes the recording transport's idle connections.
+func (p *presentedClientCert) closeIdle() {
+	p.transport.CloseIdleConnections()
+}
+
+// enrolledNodeKey returns the SPKI thumbprint of the key an enrolment
+// proved: the key of the certificate its handshake presented. When the
+// server asked for no certificate, or the client is not one whose handshake
+// can be observed, it is the key of cfg's node certificate. A handshake that
+// was asked for a certificate and presented none proved no key.
+func enrolledNodeKey(cfg *Config, presented *presentedClientCert) (string, error) {
+	if presented != nil {
+		presented.mu.Lock()
+		asked, leaf := presented.asked, presented.leaf
+		presented.mu.Unlock()
+		if asked {
+			if leaf == nil {
+				return "", &EnrollmentTLSError{Op: "node key", Cause: errors.New("the enrolment presented no client certificate")}
+			}
+			return qrdbsdk.ComputeSPKIThumbprint(leaf), nil
+		}
+	}
+	return nodeKeyThumbprint(cfg)
 }
 
 func credentialsPath(cfg *Config) string {

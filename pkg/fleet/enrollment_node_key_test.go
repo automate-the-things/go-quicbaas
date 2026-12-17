@@ -15,9 +15,15 @@ package fleet
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/agentcert"
@@ -115,5 +121,85 @@ func TestProductionEnroller_NewNodeKeyEnrolsAgain(t *testing.T) {
 	}
 	if stored.ClientID != "client-new" {
 		t.Errorf("stored client = %q, want client-new", stored.ClientID)
+	}
+}
+
+
+// The key stored with the credentials is the key of the certificate the
+// enrolment handshake presented, not the key the node certificate file
+// holds when the two differ.
+func TestProductionEnroller_StoresTheKeyTheEnrolmentProved(t *testing.T) {
+	t.Parallel()
+	stub := &serverStub{
+		t: t,
+		registerBody: mustJSON(t, map[string]any{
+			"client_id":          "client-a",
+			"client_secret":      "secret-a",
+			"agent_id":           "agent-a",
+			"service_account_id": "sa-a",
+			"role":               "agent-runtime",
+			"scopes":             []string{orchestration.AgentScopeRuntimeSpawn},
+		}),
+		tokenBody: mustJSON(t, map[string]any{
+			"access_token": "jwt",
+			"token_type":   "Bearer",
+			"expires_in":   300,
+		}),
+	}
+	var seen atomic.Pointer[x509.Certificate]
+	srv := httptest.NewUnstartedServer(stub.handler())
+	srv.TLS = &tls.Config{
+		ClientAuth: tls.RequireAnyClientCert,
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+			if len(raw) > 0 {
+				if c, err := x509.ParseCertificate(raw[0]); err == nil {
+					seen.Store(c)
+				}
+			}
+			return nil
+		},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	// Key A is the one the client presents; the config's files hold key B.
+	certA, keyA, _ := agentcert.Write(t, t.TempDir())
+	pairA, err := tls.LoadX509KeyPair(certA, keyA)
+	if err != nil {
+		t.Fatalf("load key A: %v", err)
+	}
+	client := srv.Client()
+	client.Transport.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{pairA}
+	leafA, err := x509.ParseCertificate(pairA.Certificate[0])
+	if err != nil {
+		t.Fatalf("parse key A certificate: %v", err)
+	}
+	wantA := qrdbsdk.ComputeSPKIThumbprint(leafA)
+
+	cfg := newEnrollerConfig(t, srv.URL)
+	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	keyB, err := nodeKeyThumbprint(cfg)
+	if err != nil {
+		t.Fatalf("key B thumbprint: %v", err)
+	}
+	if keyB == wantA {
+		t.Fatal("keys A and B are the same key")
+	}
+
+	enroller := newProdEnroller(t, client)
+	if _, err := enroller.ReregisterWithConfig(context.Background(), cfg); err != nil {
+		t.Fatalf("ReregisterWithConfig: %v", err)
+	}
+	if got := seen.Load(); got == nil || qrdbsdk.ComputeSPKIThumbprint(got) != wantA {
+		t.Fatal("the server did not receive key A's certificate")
+	}
+	stored, ok, err := readCredentials(credentialsPath(cfg))
+	if err != nil || !ok {
+		t.Fatalf("read stored credentials: ok=%v err=%v", ok, err)
+	}
+	if stored.NodeKeySPKI != wantA {
+		t.Errorf("stored node key = %q, want key A %q (key B is %q)", stored.NodeKeySPKI, wantA, keyB)
 	}
 }
