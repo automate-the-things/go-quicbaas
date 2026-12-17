@@ -583,6 +583,67 @@ func TestStop_ReportsALeafThatNeverEmpties(t *testing.T) {
 	require.NoError(t, s.Start(testCtx(t), "a"))
 }
 
+
+// identityLauncher records the notify socket a unit with its own identity
+// is given, then launches it as the test's own user.
+type identityLauncher struct {
+	ExecLauncher
+	mu       sync.Mutex
+	gid      int
+	sockMode os.FileMode
+}
+
+func (l *identityLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
+	info, err := os.Stat(spec.NotifySocket)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.gid, l.sockMode = int(info.Sys().(*syscall.Stat_t).Gid), info.Mode().Perm()
+	l.mu.Unlock()
+	spec.Definition.User = nil
+	return l.ExecLauncher.Launch(ctx, spec)
+}
+
+// A unit that runs under its own identity can reach its notify socket: the
+// runtime directory is traversable and the socket belongs to the unit's
+// group, mode 0660 (#3689).
+func TestNotifySocket_ReachableByTheUnitsOwnIdentity(t *testing.T) {
+	gid := os.Getegid()
+	if groups, err := os.Getgroups(); err == nil {
+		for _, g := range groups {
+			if g != gid {
+				gid = g
+				break
+			}
+		}
+	}
+	def := helperUnit("a", "ready")
+	def.User = &Identity{UID: uint32(os.Geteuid()), GID: uint32(gid)}
+	launcher := &identityLauncher{}
+	s := newSupervisor(t, Config{Units: []Definition{def}, Launcher: launcher})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	launcher.mu.Lock()
+	defer launcher.mu.Unlock()
+	assert.Equal(t, gid, launcher.gid)
+	assert.Equal(t, os.FileMode(0o660), launcher.sockMode)
+
+	fresh := New(Config{})
+	dir, err := fresh.runtimeDir()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(runtimeDirMode), info.Mode().Perm())
+
+	configured := filepath.Join(t.TempDir(), "run", "units")
+	_, err = New(Config{RuntimeDir: configured}).runtimeDir()
+	require.NoError(t, err)
+	info, err = os.Stat(configured)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(runtimeDirMode), info.Mode().Perm())
+}
+
 func TestCrashedUnit_IsRestartedWithGrowingBackoff(t *testing.T) {
 	clock := &recordingClock{}
 	s := newSupervisor(t, Config{

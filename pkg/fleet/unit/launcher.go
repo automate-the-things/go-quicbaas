@@ -25,6 +25,11 @@ type Definition struct {
 	Env     []string
 	// Limits are written into the unit's cgroup leaf.
 	Limits Limits
+	// User, when set, is the identity the unit runs under. ExecLauncher
+	// drops to it, and the unit's notify socket is given its group, so a
+	// unit that is not the supervisor's user can still report readiness and
+	// keep-alives. Nil runs the unit as the supervisor's own user.
+	User *Identity
 	// After names the units that must be ready before this one starts
 	// (supervision.after).
 	After []string
@@ -42,6 +47,11 @@ type Definition struct {
 
 // Spec is one unit launch: the unit's definition, with the supervisor's
 // defaults applied, and what the supervisor prepared for it.
+// Identity is a unit's user and group ids.
+type Identity struct {
+	UID, GID uint32
+}
+
 type Spec struct {
 	// Definition is the unit being launched.
 	Definition Definition
@@ -166,11 +176,15 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 const parentDeathSignal = syscall.SIGKILL
 
 // sysProcAttr builds the unit's clone attributes: its own process group,
-// the cgroup leaf to be born into, and the parent-death signal.
+// the unit's identity when it has one (with no supplementary groups), the
+// cgroup leaf to be born into, and the parent-death signal.
 func sysProcAttr(spec Spec) *syscall.SysProcAttr {
 	attr := &syscall.SysProcAttr{
 		Setpgid:   true,
 		Pdeathsig: parentDeathSignal,
+	}
+	if user := spec.Definition.User; user != nil {
+		attr.Credential = &syscall.Credential{Uid: user.UID, Gid: user.GID}
 	}
 	if spec.CgroupFD >= 0 {
 		attr.UseCgroupFD = true

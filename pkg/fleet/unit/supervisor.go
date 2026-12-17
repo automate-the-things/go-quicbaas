@@ -204,8 +204,9 @@ type Supervisor struct {
 
 	mu      sync.Mutex
 	units   map[string]*supervised
-	stopped bool
-	dirErr  error
+	stopped  bool
+	dirReady bool
+	dirErr   error
 }
 
 // New returns a supervisor for cfg.Units. An invalid or repeated unit name
@@ -225,19 +226,45 @@ func New(cfg Config) *Supervisor {
 	return s
 }
 
-// runtimeDir returns the notify socket directory, creating it once.
+// runtimeDirMode lets a unit running under its own identity reach its
+// socket in the runtime directory without being able to list the directory.
+const runtimeDirMode = 0o711
+
+// runtimeDir returns the notify socket directory, creating it once: a fresh
+// one with runtimeDirMode, or the configured one, created with that mode
+// when it does not exist (an existing one keeps the operator's mode).
 func (s *Supervisor) runtimeDir() (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.cfg.RuntimeDir != "" || s.dirErr != nil {
+	if s.dirReady || s.dirErr != nil {
 		return s.cfg.RuntimeDir, s.dirErr
 	}
-	dir, err := os.MkdirTemp("", "units")
-	if err != nil {
-		s.dirErr = &SocketDirError{Path: os.TempDir(), Op: "create", Cause: err}
-		return "", s.dirErr
+	dir := s.cfg.RuntimeDir
+	if dir == "" {
+		created, err := os.MkdirTemp("", "units")
+		if err != nil {
+			s.dirErr = &SocketDirError{Path: os.TempDir(), Op: "create", Cause: err}
+			return "", s.dirErr
+		}
+		// Traversable by every unit identity, listable by none: a unit
+		// reaches its own socket by path and is checked by its pid.
+		if err := os.Chmod(created, runtimeDirMode); err != nil { // #nosec G302 -- search-only for others, see above
+			s.dirErr = &SocketDirError{Path: created, Op: "chmod", Cause: err}
+			return "", s.dirErr
+		}
+		dir = created
+	} else if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if err := os.MkdirAll(dir, runtimeDirMode); err != nil {
+			s.dirErr = &SocketDirError{Path: dir, Op: "create", Cause: err}
+			return "", s.dirErr
+		}
+		// MkdirAll's mode is masked by the umask.
+		if err := os.Chmod(dir, runtimeDirMode); err != nil { // #nosec G302 -- search-only for others, see above
+			s.dirErr = &SocketDirError{Path: dir, Op: "chmod", Cause: err}
+			return "", s.dirErr
+		}
 	}
-	s.cfg.RuntimeDir = dir
+	s.cfg.RuntimeDir, s.dirReady = dir, true
 	return dir, nil
 }
 
@@ -553,7 +580,7 @@ func (s *Supervisor) runOnce(ctx context.Context, u *supervised) (cause, teardow
 	if err := s.clearLeaf(def.Name); err != nil {
 		return err, err
 	}
-	sock, err := s.listen(def.Name)
+	sock, err := s.listen(def)
 	if err != nil {
 		return err, nil
 	}
@@ -676,17 +703,23 @@ func readNotify(sock *NotifySocket, signals notifySignals) {
 	}
 }
 
-// listen binds a fresh notify socket for one launch of a unit.
-func (s *Supervisor) listen(name string) (*NotifySocket, error) {
+// listen binds a fresh notify socket for one launch of a unit. A unit with
+// its own identity gets the socket in its group (mode 0660), so it can send
+// to it; the sender is still checked by pid.
+func (s *Supervisor) listen(def Definition) (*NotifySocket, error) {
 	dir, err := s.runtimeDir()
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, name+".sock")
+	path := filepath.Join(dir, def.Name+".sock")
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return nil, &NotifySocketError{Path: path, Op: "remove stale", Cause: err}
 	}
-	return ListenNotify(path, 0, -1)
+	gid := -1
+	if def.User != nil {
+		gid = int(def.User.GID)
+	}
+	return ListenNotify(path, 0, gid)
 }
 
 func (s *Supervisor) closeSocket(u *supervised, sock *NotifySocket) {

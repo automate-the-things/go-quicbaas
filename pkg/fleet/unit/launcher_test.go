@@ -78,6 +78,18 @@ func TestExecLauncher_RefusesAUnitWithoutACommand(t *testing.T) {
 	}
 }
 
+
+// A unit with an identity is dropped to it, with no supplementary groups.
+func TestSysProcAttr_DropsToTheUnitsIdentity(t *testing.T) {
+	attr := sysProcAttr(Spec{Definition: Definition{User: &Identity{UID: 1234, GID: 5678}}, CgroupFD: -1})
+	if attr.Credential == nil || attr.Credential.Uid != 1234 || attr.Credential.Gid != 5678 || len(attr.Credential.Groups) != 0 {
+		t.Fatalf("Credential = %+v", attr.Credential)
+	}
+	if sysProcAttr(Spec{CgroupFD: -1}).Credential != nil {
+		t.Fatal("a unit without an identity was given one")
+	}
+}
+
 func TestExecLauncher_ACgroupFDThatIsNotACgroupFailsTheLaunch(t *testing.T) {
 	dir, err := os.Open(t.TempDir())
 	if err != nil {
