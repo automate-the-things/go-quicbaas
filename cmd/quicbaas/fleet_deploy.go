@@ -136,6 +136,10 @@ func createFleetDeployService() (service.FleetDeployService, error) {
 	// identity this deploy uploads.
 	deps.MCPEndpoint = resolveDeployMCPEndpoint()
 
+	// The control plane's certificate names: no deployed node's
+	// certificate may carry one.
+	deps.ControlPlaneNames = resolveDeployControlPlaneNames()
+
 	return service.NewFleetDeployService(deps), nil
 }
 
@@ -471,6 +475,13 @@ var resolveFleetNodeCertIssuer = defaultResolveFleetNodeCertIssuer
 // "quicbaas" preset is left unresolved (current behavior). The desktop build
 // overrides this seam to read the endpoint published by the embedded server.
 var resolveDeployMCPEndpoint = func() string { return "" }
+
+// resolveDeployControlPlaneNames returns the names on the control plane's
+// server certificate, which no deployed node's certificate may carry. The
+// default returns none: the CLI-only build has no in-process server to read
+// them from. The desktop build overrides this seam to read the names the
+// embedded server published.
+var resolveDeployControlPlaneNames = func() []string { return nil }
 
 // defaultResolveFleetNodeCertIssuer falls back to the SDK-backed issuer,
 // which calls the running daemon's /api/v1/xkms/ca/* surface over

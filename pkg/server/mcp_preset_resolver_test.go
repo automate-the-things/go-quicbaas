@@ -230,6 +230,7 @@ func newTestResolver(t *testing.T, issuer service.FleetNodeCertIssuer, defaultTe
 		Hostname:          "host-1",
 		DefaultTenant:     defaultTenant,
 		SPIFFETrustDomain: testTrustDomain,
+		ReservedNames:     noReservedNames,
 		Logger:            makeNoopLogger(),
 	})
 	if err != nil {
@@ -237,6 +238,9 @@ func newTestResolver(t *testing.T, issuer service.FleetNodeCertIssuer, defaultTe
 	}
 	return r, memory
 }
+
+// noReservedNames reserves no certificate name.
+func noReservedNames(context.Context, string, string) ([]string, error) { return nil, nil }
 
 // staticIdentityStore adapts an already-constructed store to the per-spawn
 // resolver seam.
@@ -770,6 +774,7 @@ func TestAgentMCPPresetResolver_IdentityStoreUnavailable(t *testing.T) {
 			Hostname:          "host-1",
 			DefaultTenant:     "system",
 			SPIFFETrustDomain: testTrustDomain,
+			ReservedNames:     noReservedNames,
 			Logger:            makeNoopLogger(),
 		})
 		if err != nil {
@@ -861,6 +866,7 @@ func newScriptedResolver(t *testing.T, store *scriptedIdentityStore) (*AgentMCPP
 		Hostname:          "host-1",
 		DefaultTenant:     "system",
 		SPIFFETrustDomain: testTrustDomain,
+		ReservedNames:     noReservedNames,
 		Logger:            makeNoopLogger(),
 	})
 	if err != nil {
@@ -944,6 +950,7 @@ func TestNewAgentMCPPresetResolver_Validation(t *testing.T) {
 			Hostname:          "host",
 			DefaultTenant:     "system",
 			SPIFFETrustDomain: testTrustDomain,
+			ReservedNames:     noReservedNames,
 			Logger:            makeNoopLogger(),
 		}
 	}
@@ -981,6 +988,11 @@ func TestNewAgentMCPPresetResolver_Validation(t *testing.T) {
 			name:    "no trust domain",
 			mutate:  func(c *AgentMCPPresetResolverConfig) { c.SPIFFETrustDomain = " " },
 			wantErr: ErrMCPPresetResolverNoTrustDomain,
+		},
+		{
+			name:    "no reserved names source",
+			mutate:  func(c *AgentMCPPresetResolverConfig) { c.ReservedNames = nil },
+			wantErr: ErrMCPPresetResolverNoReservedNames,
 		},
 	}
 	for _, tt := range tests {

@@ -42,6 +42,12 @@ var embeddedFleetCARef atomic.Pointer[xkmssdk.TrustedCA]
 // embedded server has MCP disabled or no reachable host could be derived.
 var embeddedMCPEndpointRef atomic.Pointer[string]
 
+// embeddedControlPlaneNamesRef holds the names on the embedded server's
+// certificate, published when the server starts and cleared on Stop. The
+// agent-deploy factory reads them via the resolveDeployControlPlaneNames seam
+// so no deployed node's certificate carries one.
+var embeddedControlPlaneNamesRef atomic.Pointer[[]string]
+
 // init installs the embedded cert-issuer resolver so `quicbaas fleet
 // deploy` talks to the in-process CA when the desktop build is active.
 // The CLI-only build preserves its default resolver (which returns a
@@ -49,6 +55,7 @@ var embeddedMCPEndpointRef atomic.Pointer[string]
 func init() {
 	resolveFleetNodeCertIssuer = resolveEmbeddedFleetNodeCertIssuer
 	resolveDeployMCPEndpoint = resolveEmbeddedDeployMCPEndpoint
+	resolveDeployControlPlaneNames = resolveEmbeddedControlPlaneNames
 }
 
 // installEmbeddedFleetCA publishes the running server's CA into the
@@ -90,6 +97,27 @@ func resolveEmbeddedDeployMCPEndpoint() string {
 		return *p
 	}
 	return ""
+}
+
+// installEmbeddedControlPlaneNames publishes the names on the embedded
+// server's certificate into the process-wide seam.
+func installEmbeddedControlPlaneNames(names []string) {
+	published := append([]string(nil), names...)
+	embeddedControlPlaneNamesRef.Store(&published)
+}
+
+// uninstallEmbeddedControlPlaneNames clears the names seam on server Stop.
+func uninstallEmbeddedControlPlaneNames() {
+	embeddedControlPlaneNamesRef.Store(nil)
+}
+
+// resolveEmbeddedControlPlaneNames returns the published names on the
+// embedded server's certificate, or none when no server published them.
+func resolveEmbeddedControlPlaneNames() []string {
+	if p := embeddedControlPlaneNamesRef.Load(); p != nil {
+		return append([]string(nil), (*p)...)
+	}
+	return nil
 }
 
 // resolveEmbeddedFleetNodeCertIssuer wraps the currently-installed embedded

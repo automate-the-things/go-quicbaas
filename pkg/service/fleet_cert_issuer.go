@@ -29,6 +29,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -614,6 +615,62 @@ func fleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, e
 	return dns, nil
 }
 
+// RegisteredFleetNodeName is what a registered fleet node answers to on the
+// node link: the host it registered and the identity its registration
+// records (empty for a registration an operator created).
+type RegisteredFleetNodeName struct {
+	// Host is the node's registered host, with or without a port.
+	Host string
+	// Identity is the node's recorded certificate identity.
+	Identity string
+}
+
+// FleetNodeReservedNames returns the names a certificate issued for the node
+// identity self must not carry: every control plane name, and the host and
+// identity of every registered node other than self. A registration whose
+// identity is self is the node being re-issued, so its names stay free.
+// Names are trimmed, empty ones dropped and duplicates (case-insensitive)
+// listed once.
+func FleetNodeReservedNames(controlPlane []string, self string, nodes []RegisteredFleetNodeName) []string {
+	self = strings.TrimSpace(self)
+	seen := make(map[string]bool, len(controlPlane)+2*len(nodes))
+	reserved := make([]string, 0, len(controlPlane)+2*len(nodes))
+	add := func(name string) {
+		trimmed := strings.TrimSpace(name)
+		key := strings.ToLower(trimmed)
+		if trimmed == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		reserved = append(reserved, trimmed)
+	}
+	for _, name := range controlPlane {
+		add(name)
+	}
+	for _, node := range nodes {
+		identity := strings.TrimSpace(node.Identity)
+		if self != "" && strings.EqualFold(identity, self) {
+			continue
+		}
+		add(identity)
+		add(deploy.Hostname(strings.TrimSpace(node.Host)))
+	}
+	return reserved
+}
+
+// CertificateNames returns the names a certificate answers to: its subject
+// common name and every DNS name. It returns nil for a nil certificate.
+func CertificateNames(cert *x509.Certificate) []string {
+	if cert == nil {
+		return nil
+	}
+	names := make([]string, 0, 1+len(cert.DNSNames))
+	if cn := strings.TrimSpace(cert.Subject.CommonName); cn != "" {
+		names = append(names, cn)
+	}
+	return append(names, cert.DNSNames...)
+}
+
 // FleetNodeCertNameTakenError reports a fleet node certificate request naming
 // a name another party holds: the control plane's, or another registered
 // node's. No certificate is issued.
@@ -626,6 +683,24 @@ type FleetNodeCertNameTakenError struct {
 func (e *FleetNodeCertNameTakenError) Error() string {
 	return fmt.Sprintf("agent cert issuer: the name %q belongs to another party", e.Name)
 }
+
+// FleetNodeReservedNamesError reports that the names a node certificate must
+// not carry could not be listed: the registered nodes of Tenant could not be
+// read. No certificate is issued.
+type FleetNodeReservedNamesError struct {
+	// Tenant is the tenant whose nodes were listed.
+	Tenant string
+	// Cause is the listing's error.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *FleetNodeReservedNamesError) Error() string {
+	return fmt.Sprintf("agent cert issuer: list the registered nodes of tenant %q: %v", e.Tenant, e.Cause)
+}
+
+// Unwrap returns the listing's error.
+func (e *FleetNodeReservedNamesError) Unwrap() error { return e.Cause }
 
 // ErrFleetNodeCertIssuerNilCA is returned by NewXKMSFleetNodeCertIssuer when called
 // with a nil CA. Treating this as a programming error (fail-fast at wiring)

@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 )
@@ -195,6 +196,16 @@ type fleetDeployService struct {
 	// omitted and behavior is unchanged.
 	mcpEndpoint string
 
+	// controlPlaneNames are the names on the control plane's server
+	// certificate. A node certificate never carries one of them, nor the
+	// host or identity of another registered node.
+	controlPlaneNames []string
+
+	// registered lists the registered nodes whose hosts and identities a
+	// node certificate is refused. NewFleetDeployService wires the fleet
+	// node lister; nil reserves the control plane's names only.
+	registered FleetNodeLister
+
 	// resolveHome resolves the remote login user's $HOME on a connected
 	// session. Production wires the real SSH-exec implementation; tests
 	// substitute a deterministic value so the fake session need not
@@ -246,6 +257,13 @@ type FleetDeployServiceDeps struct {
 	// MCP endpoint with the long-lived mTLS identity this deploy uploads. When
 	// empty the daemon command line is unchanged (no behavior change).
 	MCPEndpoint string
+
+	// ControlPlaneNames are the names on the control plane's server
+	// certificate (CertificateNames). Every node certificate the deploy
+	// issues is refused one of these names, and the hosts and identities of
+	// the other nodes FleetNodeLister lists, so no node can answer the node
+	// link, or the control plane's address, as another party.
+	ControlPlaneNames []string
 }
 
 // NewFleetDeployService wires the default SSH/SFTP/systemd primitives
@@ -270,6 +288,9 @@ func NewFleetDeployService(deps FleetDeployServiceDeps) FleetDeployService {
 		resolveHome: defaultResolveRemoteHome,
 		mcpEndpoint: deps.MCPEndpoint,
 		localTarget: newLocalTarget,
+
+		controlPlaneNames: deps.ControlPlaneNames,
+		registered:        deps.FleetNodeLister,
 	}
 }
 
@@ -493,11 +514,52 @@ func sshAuthConflict(spec *deploy.Spec) error {
 // The caller owns the returned *secure.Buffer and MUST Destroy() it on
 // every exit path. Deploy() does this via defer.
 func (s *fleetDeployService) issueNodeCert(ctx context.Context, spec *deploy.Spec) (*IssuedFleetNodeCertificate, error) {
+	hostname := hostnameForCert(spec.Host)
+	reserved, err := s.reservedNodeCertNames(ctx, spec.Tenant, "agent-"+hostname)
+	if err != nil {
+		return nil, err
+	}
 	req := &FleetNodeCertificateRequest{
-		TenantID: spec.Tenant,
-		Hostname: hostnameForCert(spec.Host),
+		TenantID:      spec.Tenant,
+		Hostname:      hostname,
+		ReservedNames: reserved,
 	}
 	return s.certIssuer.IssueFleetNodeCertificate(ctx, req)
+}
+
+// reservedNodeCertNames returns the names the certificate of the node
+// identity self must not carry: the control plane's names and the host and
+// identity of every other node registered in tenant. With no fleet node
+// lister only the control plane's names are reserved; a listing that fails
+// stops the deploy before a certificate is issued.
+func (s *fleetDeployService) reservedNodeCertNames(ctx context.Context, tenant, self string) ([]string, error) {
+	var nodes []RegisteredFleetNodeName
+	if s.registered != nil {
+		req := &orchestratorSDK.ListFleetNodesRequest{TenantID: tenant}
+		for {
+			resp, err := s.registered.ListFleetNodes(ctx, req)
+			if err != nil {
+				return nil, &FleetNodeReservedNamesError{Tenant: tenant, Cause: err}
+			}
+			if resp == nil {
+				break
+			}
+			for _, node := range resp.Nodes {
+				if node == nil {
+					continue
+				}
+				nodes = append(nodes, RegisteredFleetNodeName{
+					Host:     node.Host,
+					Identity: node.Metadata[orchestration.FleetNodePrincipalMetadataKey],
+				})
+			}
+			if resp.NextOffset <= req.Offset {
+				break
+			}
+			req.Offset = resp.NextOffset
+		}
+	}
+	return FleetNodeReservedNames(s.controlPlaneNames, self, nodes), nil
 }
 
 // uploadNodeIdentity writes the daemon's mTLS materials into DataDir
