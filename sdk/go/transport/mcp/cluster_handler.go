@@ -14,9 +14,13 @@
 package mcp
 
 import (
+	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // isMCPClusterService returns true if the service is a Cluster service.
@@ -30,6 +34,36 @@ func isMCPClusterService(service string) bool {
 
 // transformClusterResponse converts a raw MCP response to the appropriate SDK cluster type.
 func transformClusterResponse(method string, result interface{}) (interface{}, error) {
+	switch method {
+	case "Status":
+		var body mcpClusterStatus
+		if err := decodeClusterResult("mcp.cluster.Status", result, &body); err != nil {
+			return nil, err
+		}
+		return convertMCPClusterStatus(&body), nil
+	case "Nodes":
+		var body mcpClusterStatus
+		if err := decodeClusterResult("mcp.cluster.Nodes", result, &body); err != nil {
+			return nil, err
+		}
+		return convertMCPClusterNodes(&body), nil
+	case "AddNode", "RemoveNode":
+		var body mcpMembershipResult
+		if err := decodeClusterResult("mcp.cluster."+method, result, &body); err != nil {
+			return nil, err
+		}
+		if !body.Success {
+			message := body.Message
+			if message == "" {
+				message = camelToSnake(method) + " failed"
+			}
+			return nil, errors.NewInternal("mcp.cluster."+method, message)
+		}
+		// The SDK client takes a nil response as success, as the gRPC
+		// transport returns it.
+		return nil, nil
+	}
+
 	data, ok := result.(map[string]interface{})
 	if !ok {
 		return result, nil
@@ -42,6 +76,156 @@ func transformClusterResponse(method string, result interface{}) (interface{}, e
 		return convertMCPGetRebalanceProgressResponse(data), nil
 	default:
 		return result, nil
+	}
+}
+
+
+// mcpClusterStatus is the quicbaas_cluster_status tool's result: the
+// daemon's service.ClusterStatusResponse in its JSON form.
+type mcpClusterStatus struct {
+	ClusterID string `json:"cluster_id"`
+	Nodes     []struct {
+		NodeID       uint64 `json:"node_id"`
+		Address      string `json:"address"`
+		IsLeader     bool   `json:"is_leader"`
+		HealthStatus int    `json:"health_status"`
+	} `json:"nodes"`
+	Shards []struct {
+		ShardID  uint64   `json:"shard_id"`
+		LeaderID uint64   `json:"leader_id"`
+		Replicas []uint64 `json:"replicas"`
+	} `json:"shards"`
+}
+
+// mcpMembershipResult is the quicbaas_add_node and quicbaas_remove_node
+// tools' result: service.AddNodeResponse or RemoveNodeResponse, which carry
+// no JSON tags.
+type mcpMembershipResult struct {
+	Success bool
+	Message string
+}
+
+// Service health statuses as the daemon encodes them (service.HealthStatus).
+const (
+	mcpHealthHealthy   = 1
+	mcpHealthDegraded  = 2
+	mcpHealthUnhealthy = 3
+)
+
+// decodeClusterResult decodes a tool result into out. A result that is not
+// a JSON object, or does not decode into out, is an error: the client never
+// gets a reply it cannot read as success.
+func decodeClusterResult(op string, result interface{}, out interface{}) error {
+	if _, ok := result.(map[string]interface{}); !ok {
+		return errors.NewInternal(op, fmt.Sprintf("unexpected tool result type %T", result))
+	}
+	data, err := json.Marshal(result)
+	if err != nil {
+		return errors.Wrap(err, errors.CodeInternal, op, "failed to encode tool result")
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return errors.Wrap(err, errors.CodeInternal, op, "failed to decode tool result")
+	}
+	return nil
+}
+
+// convertMCPClusterStatus converts the status tool's result to the SDK
+// cluster client's ClusterStatus, as the gRPC transport does: the cluster
+// is healthy when it has members and every member is healthy.
+func convertMCPClusterStatus(body *mcpClusterStatus) *cluster.ClusterStatus {
+	status := &cluster.ClusterStatus{
+		ClusterID: body.ClusterID,
+		Members:   make([]cluster.ClusterMember, 0, len(body.Nodes)),
+		Healthy:   len(body.Nodes) > 0,
+		Shards:    make([]cluster.ClusterShard, 0, len(body.Shards)),
+	}
+	for _, node := range body.Nodes {
+		member := cluster.ClusterMember{
+			ID:       strconv.FormatUint(node.NodeID, 10),
+			Name:     node.Address,
+			Address:  node.Address,
+			IsLeader: node.IsLeader,
+			Healthy:  node.HealthStatus == mcpHealthHealthy,
+		}
+		status.Members = append(status.Members, member)
+		if member.IsLeader {
+			status.LeaderID = member.ID
+		}
+		if !member.Healthy {
+			status.Healthy = false
+		}
+	}
+	for _, shard := range body.Shards {
+		status.Shards = append(status.Shards, cluster.ClusterShard{
+			ShardID:  shard.ShardID,
+			LeaderID: shard.LeaderID,
+			Replicas: shard.Replicas,
+		})
+	}
+	return status
+}
+
+// convertMCPClusterNodes converts the status tool's result to the SDK
+// cluster client's NodesResponse, as the gRPC transport serves Nodes.
+func convertMCPClusterNodes(body *mcpClusterStatus) *cluster.NodesResponse {
+	resp := &cluster.NodesResponse{Nodes: make([]cluster.NodeInfo, 0, len(body.Nodes))}
+	for _, node := range body.Nodes {
+		state := cluster.NodeStateUnknown
+		switch node.HealthStatus {
+		case mcpHealthHealthy:
+			state = cluster.NodeStateHealthy
+		case mcpHealthDegraded, mcpHealthUnhealthy:
+			state = cluster.NodeStateUnhealthy
+		}
+		resp.Nodes = append(resp.Nodes, cluster.NodeInfo{
+			ID:      strconv.FormatUint(node.NodeID, 10),
+			Name:    node.Address,
+			Address: node.Address,
+			State:   state,
+		})
+	}
+	return resp
+}
+
+// clusterArguments builds the tool arguments for a cluster method. Status and
+// Nodes ask the status tool for details; AddNode and RemoveNode use the
+// membership tools' camelCase names. Any other method takes the generic
+// conversion.
+func clusterArguments(method string, req interface{}, generic func(interface{}) map[string]interface{}) (map[string]interface{}, error) {
+	switch method {
+	case "Status", "Nodes":
+		return map[string]interface{}{"includeDetails": true}, nil
+	case "AddNode":
+		r, ok := req.(*cluster.AddNodeRequest)
+		if !ok || r == nil {
+			return nil, errors.NewInvalidInput("mcp.cluster.AddNode",
+				"invalid request type, expected *cluster.AddNodeRequest")
+		}
+		args := map[string]interface{}{
+			"shardID": r.ShardID,
+			"nodeID":  r.NodeID,
+			"address": r.Address,
+		}
+		if r.Identity != "" {
+			args["identity"] = r.Identity
+		}
+		return args, nil
+	case "RemoveNode":
+		r, ok := req.(*cluster.RemoveNodeRequest)
+		if !ok || r == nil {
+			return nil, errors.NewInvalidInput("mcp.cluster.RemoveNode",
+				"invalid request type, expected *cluster.RemoveNodeRequest")
+		}
+		nodeID, err := strconv.ParseUint(r.NodeID, 10, 64)
+		if err != nil {
+			return nil, errors.Wrap(err, errors.CodeInvalidInput, "mcp.cluster.RemoveNode",
+				"invalid node ID format: "+r.NodeID)
+		}
+		// The SDK request names no shard, so shardID is zero, as the gRPC
+		// transport sends it.
+		return map[string]interface{}{"shardID": uint64(0), "nodeID": nodeID}, nil
+	default:
+		return generic(req), nil
 	}
 }
 
