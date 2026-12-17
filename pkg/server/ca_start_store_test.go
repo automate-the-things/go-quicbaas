@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
@@ -326,6 +327,25 @@ func (h *caStartHierarchy) newCA(t *testing.T) *caStartStoreCA {
 	return &caStartStoreCA{TrustedCA: inner}
 }
 
+
+// stage creates the whole hierarchy in the stores, root and intermediate,
+// as the cluster's first node pre-stages it before the runtime CA loads.
+func (h *caStartHierarchy) stage(t *testing.T) {
+	t.Helper()
+	staging, err := xkmsca.NewHierarchicalCA(&xkmssdk.TrustedCAMultiIdentityParams{
+		Config:          h.cfg,
+		KeyStore:        h.stores.keys,
+		CertStore:       h.stores.certs,
+		SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(h.stores.serials)),
+		BackendForStore: h.keys,
+		RevocationStore: h.stores.revocations,
+	})
+	require.NoError(t, err)
+	require.NoError(t, staging.Init(context.Background()))
+	_, err = h.stores.certs.GetCertificate(h.interCN)
+	require.NoError(t, err, "the staged hierarchy holds the intermediate")
+}
+
 // TestInitializeCA_RootPresentIntermediateMissingRefused: the cluster CA,
 // built by the server's constructor over its store wiring, issues from its
 // root, so it loads with the root alone. With the root certificate and key
@@ -336,13 +356,12 @@ func TestInitializeCA_RootPresentIntermediateMissingRefused(t *testing.T) {
 	ctx := context.Background()
 	h := newCAStartHierarchy(t)
 
+	h.stage(t)
+
 	first := h.newCA(t)
 	created, err := loadOrCreateCA(ctx, first, h.store)
 	require.NoError(t, err)
-	require.True(t, created, "an empty store gets a new CA")
-
-	dbgIDs, _ := h.stores.certIDs(ctx)
-	t.Logf("DBG ids=%q inter=%q", dbgIDs, h.interCN)
+	require.False(t, created, "the staged CA loads")
 	rootBefore, err := h.store.certs.GetCertificate(h.rootCN)
 	require.NoError(t, err)
 	require.NoError(t, h.store.certs.DeleteCertificate(h.interCN))
