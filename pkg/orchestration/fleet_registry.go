@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -210,10 +211,22 @@ func (r *fleetRegistry) RegisterFleetNode(ctx context.Context, agent *FleetNode)
 		return err
 	}
 
-	if err := r.refuseTakenName(ctx, agent); err != nil {
+	// The names come first: of two registrations naming one name, the one
+	// that loses the reservation writes nothing.
+	reserved, err := r.reserveNames(ctx, agent)
+	if err != nil {
 		r.audit(ctx, agent.TenantID, agent.ID, AuditActionCreate, false)
 		return err
 	}
+	// A registration that stores no record gives back the reservations it
+	// made. One refused because the record exists keeps them: that is the
+	// node re-registering, and its refresh carries the same names.
+	stored := false
+	defer func() {
+		if !stored {
+			_ = r.releaseNameKeys(ctx, reserved, agent.ID)
+		}
+	}()
 
 	now := time.Now().UnixNano()
 	agent.RegisteredAt = now
@@ -251,30 +264,87 @@ func (r *fleetRegistry) RegisterFleetNode(ctx context.Context, agent *FleetNode)
 	unlock := r.locks.lock(key)
 	defer unlock()
 
-	stored, err := r.creator.PutIfAbsent(ctx, key, data)
+	created, err := r.creator.PutIfAbsent(ctx, key, data)
 	if err != nil {
 		r.audit(ctx, agent.TenantID, agent.ID, AuditActionCreate, false)
 		return err
 	}
-	if !stored {
+	if !created {
+		stored = true
 		r.audit(ctx, agent.TenantID, agent.ID, AuditActionCreate, false)
 		return &FleetNodeAlreadyExistsError{NodeID: agent.ID}
 	}
+	stored = true
 
 	r.audit(ctx, agent.TenantID, agent.ID, AuditActionCreate, true)
 	return nil
 }
 
-// refuseTakenName refuses, with *FleetNodeNameTakenError, a registration
-// whose certificate (FleetNodeCertNames) names the control plane or a name
-// another fleet node registered in the same tenant holds: its certificate's
-// names or the host it is dialed at. The record with the same fleet node ID
-// is the node re-registering, so its names stay free. A record no
-// certificate registered names nothing and is not checked.
-func (r *fleetRegistry) refuseTakenName(ctx context.Context, agent *FleetNode) error {
+// fleetNodeNameKeyspace holds the tenant-scoped certificate name -> fleet
+// node ID reservations: orch/agentname/{tenantID}/{escaped lower-case name}.
+const fleetNodeNameKeyspace = "orch/agentname/"
+
+// fleetNodeNameReserveAttempts bounds how often a reservation is retried when
+// the holder it lost to releases the name before it could be read.
+const fleetNodeNameReserveAttempts = 3
+
+// FleetNodeNameReserver is implemented by a registry that reserves the names
+// on a fleet node's certificate ahead of its registration
+// (ReserveFleetNodeNames), so an enrolment can be refused before it writes
+// anything else.
+type FleetNodeNameReserver interface {
+	ReserveFleetNodeNames(ctx context.Context, agent *FleetNode) error
+}
+
+// fleetNodeNameKey returns the key reserving name within tenantID. Names are
+// compared ignoring case and surrounding space, so the key is made from the
+// trimmed lower-case name, escaped so it is always one key segment.
+func fleetNodeNameKey(tenantID, name string) (string, error) {
+	key, err := entityKey(fleetNodeNameKeyspace, tenantID, "name", url.PathEscape(strings.ToLower(strings.TrimSpace(name))))
+	if err != nil {
+		return "", &FleetNodeKeyError{Cause: err}
+	}
+	return key, nil
+}
+
+// ReserveFleetNodeNames reserves, for agent.ID, every name its certificate
+// answers to (FleetNodeCertNames). It refuses with *FleetNodeNameTakenError a
+// name of the control plane or a name another fleet node of the tenant holds,
+// and then reserves nothing. A name agent.ID already holds stays its own, so
+// a node re-registering succeeds. RegisterFleetNode makes the same
+// reservation; calling this first lets a caller refuse an enrolment before it
+// writes anything else.
+func (r *fleetRegistry) ReserveFleetNodeNames(ctx context.Context, agent *FleetNode) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := r.checkStore(); err != nil {
+		return err
+	}
+	if agent == nil {
+		return &FleetRegistryError{
+			Sentinel: ErrFleetRegistryInvalidInput,
+			Message:  "agent must not be nil",
+		}
+	}
+	ctx = fleetTenantContext(ctx, agent.TenantID)
+	_, err := r.reserveNames(ctx, agent)
+	return err
+}
+
+// reserveNames reserves agent's certificate names for agent.ID, each by one
+// create-if-absent in the shared store, so of two registrations naming one
+// name exactly one holds it. It returns the reservations this call created,
+// which a registration that fails afterwards releases. On a refusal it
+// releases what it created and returns *FleetNodeNameTakenError.
+//
+// Records stored before names were reserved, and the hosts fleet nodes are
+// dialed at, hold their names without a reservation, so the reserved names
+// are also checked against the tenant's stored records.
+func (r *fleetRegistry) reserveNames(ctx context.Context, agent *FleetNode) ([]string, error) {
 	names := FleetNodeCertNames(agent)
 	if len(names) == 0 {
-		return nil
+		return nil, nil
 	}
 	taken := func(name, holder string) error {
 		return &FleetNodeNameTakenError{TenantID: agent.TenantID, NodeID: agent.ID, Name: name, Holder: holder}
@@ -282,17 +352,55 @@ func (r *fleetRegistry) refuseTakenName(ctx context.Context, agent *FleetNode) e
 	if r.controlPlaneNames != nil {
 		controlPlane, err := r.controlPlaneNames()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, name := range names {
 			if fleetNameIn(name, controlPlane) {
-				return taken(name, FleetNodeNameHolderControlPlane)
+				return nil, taken(name, FleetNodeNameHolderControlPlane)
 			}
 		}
 	}
+	if _, err := fleetNodeKey(agent.TenantID, agent.ID); err != nil {
+		return nil, err
+	}
+	if r.creator == nil {
+		return nil, &FleetRegistryError{
+			Sentinel: ErrFleetRegistryRequired,
+			Message:  "name reservation needs a store that can decide a create; this one cannot guard one",
+		}
+	}
+
+	var created []string
+	fail := func(err error) ([]string, error) {
+		r.releaseNameKeys(ctx, created, agent.ID)
+		return nil, err
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		key, err := fleetNodeNameKey(agent.TenantID, name)
+		if err != nil {
+			return fail(err)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		stored, holder, err := r.reserveName(ctx, key, agent.ID)
+		if err != nil {
+			return fail(err)
+		}
+		if stored {
+			created = append(created, key)
+			continue
+		}
+		if holder != agent.ID {
+			return fail(taken(name, holder))
+		}
+	}
+
 	nodes, err := r.ListFleetNodes(ctx, agent.TenantID, nil)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	for _, node := range nodes {
 		if node == nil || node.ID == agent.ID {
@@ -301,11 +409,98 @@ func (r *fleetRegistry) refuseTakenName(ctx context.Context, agent *FleetNode) e
 		held := append(FleetNodeCertNames(node), fleetNodeHostName(node.Host))
 		for _, name := range names {
 			if fleetNameIn(name, held) {
-				return taken(name, node.ID)
+				return fail(taken(name, node.ID))
 			}
 		}
 	}
-	return nil
+	return created, nil
+}
+
+// reserveName creates the reservation key for nodeID unless one exists. It
+// reports whether this call created it and, when it did not, the node ID
+// holding it (empty when the name kept changing hands).
+func (r *fleetRegistry) reserveName(ctx context.Context, key, nodeID string) (bool, string, error) {
+	for attempt := 0; attempt < fleetNodeNameReserveAttempts; attempt++ {
+		stored, err := r.creator.PutIfAbsent(ctx, key, []byte(nodeID))
+		if err != nil {
+			return false, "", err
+		}
+		if stored {
+			return true, nodeID, nil
+		}
+		holder, err := r.kv.Get(ctx, key)
+		if err != nil && !qerrors.IsNotFound(err) {
+			return false, "", err
+		}
+		if len(holder) > 0 {
+			return false, string(holder), nil
+		}
+	}
+	// The name kept changing hands: it is refused as taken, which a retried
+	// registration settles.
+	return false, "", nil
+}
+
+// releaseNameKeys removes the reservations at keys that nodeID holds. A key
+// another node holds is left alone. It returns the first failure.
+func (r *fleetRegistry) releaseNameKeys(ctx context.Context, keys []string, nodeID string) error {
+	var first error
+	for _, key := range keys {
+		if err := r.releaseNameKey(ctx, key, nodeID); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// releaseNameKey removes the reservation at key when nodeID holds it, by a
+// guarded delete where the store has one.
+func (r *fleetRegistry) releaseNameKey(ctx context.Context, key, nodeID string) error {
+	if deleter, ok := r.kv.(guardedDeleter); ok {
+		_, err := deleter.CompareAndDelete(ctx, key, []byte(nodeID))
+		return err
+	}
+	holder, err := r.kv.Get(ctx, key)
+	if err != nil {
+		if qerrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if string(holder) != nodeID {
+		return nil
+	}
+	return r.kv.Delete(ctx, key)
+}
+
+// releaseNodeNames removes every name reservation nodeID holds in tenantID.
+// An empty nodeID releases every reservation of the tenant.
+func (r *fleetRegistry) releaseNodeNames(ctx context.Context, tenantID, nodeID string) error {
+	prefix, err := tenantPrefix(fleetNodeNameKeyspace, tenantID)
+	if err != nil {
+		return &FleetNodeKeyError{Cause: err}
+	}
+	held := make(map[string]string)
+	if err := r.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+		if nodeID == "" || string(value) == nodeID {
+			held[key] = string(value)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(held))
+	for key := range held {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var first error
+	for _, key := range keys {
+		if err := r.releaseNameKey(ctx, key, held[key]); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // fleetNameIn reports whether name is one of names, ignoring case and
@@ -672,6 +867,14 @@ func (r *fleetRegistry) RemoveFleetNode(ctx context.Context, tenantID, nodeID st
 		return err
 	}
 
+	// The node's names are released before its record goes, so a removal
+	// that fails part way is retried against the record and releases the
+	// rest.
+	if err := r.releaseNodeNames(ctx, tenantID, nodeID); err != nil {
+		r.audit(ctx, tenantID, nodeID, AuditActionDelete, false)
+		return err
+	}
+
 	if err := r.kv.Delete(ctx, key); err != nil {
 		r.audit(ctx, tenantID, nodeID, AuditActionDelete, false)
 		return err
@@ -947,6 +1150,10 @@ func (r *fleetRegistry) DeleteTenantFleetNodes(ctx context.Context, tenantID str
 		r.audit(ctx, tenantID, nodeID, AuditActionDelete, true)
 	}
 
+	if err := r.releaseNodeNames(ctx, tenantID, ""); err != nil {
+		r.audit(ctx, tenantID, "", AuditActionDelete, false)
+		return err
+	}
 	return nil
 }
 
