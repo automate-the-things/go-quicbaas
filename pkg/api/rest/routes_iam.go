@@ -443,6 +443,7 @@ func apiAuthPublicRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/auth/providers/{tenant_id}/{provider_name}/login", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.BeginFederatedLogin })},
 		{Method: "GET", Pattern: "/api/v1/auth/providers/{tenant_id}/{provider_name}/callback", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.HandleFederatedCallback })},
 		{Method: "POST", Pattern: "/api/v1/fleet/enroll", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.HandleFleetEnroll }},
+		{Method: "POST", Pattern: "/api/v1/fleet/join", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.HandleFleetNodeJoin }},
 	}
 }
 
