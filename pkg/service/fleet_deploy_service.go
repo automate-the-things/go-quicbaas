@@ -31,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
@@ -561,7 +562,7 @@ func nodeCertIdentity(spec *deploy.Spec) string {
 // extended key usages carry clientAuth (the node enrols with it) and
 // serverAuth (the node serves the node link with it), and it names the node
 // identity of spec as the node-link handshake verifies it, by the one check
-// that handshake's names follow (orchestration.FleetNodeCertificateMisses). A
+// that handshake's names follow (fleetnodecert.FleetNodeCertificateMisses). A
 // miss returns *FleetNodeCertCheckError naming each missing item.
 func checkNodeCert(spec *deploy.Spec, issued *IssuedFleetNodeCertificate) error {
 	identity := nodeCertIdentity(spec)
@@ -569,7 +570,7 @@ func checkNodeCert(spec *deploy.Spec, issued *IssuedFleetNodeCertificate) error 
 	if issued != nil {
 		cert = issued.ParsedCert
 	}
-	if missing := orchestration.FleetNodeCertificateMisses(cert, identity); len(missing) > 0 {
+	if missing := fleetnodecert.FleetNodeCertificateMisses(cert, identity); len(missing) > 0 {
 		return &FleetNodeCertCheckError{Identity: identity, Missing: missing}
 	}
 	return nil
@@ -1077,14 +1078,14 @@ func (e *FleetNodeIdentityUploadError) Unwrap() error { return e.Cause }
 type FleetNodeCertCheckError struct {
 	// Identity is the node identity the certificate must carry.
 	Identity string
-	// Missing names each item the certificate lacks: "clientAuth",
-	// "serverAuth", or "node identity <identity>".
+	// Missing names each item the certificate lacks: "common name
+	// <identity>", "clientAuth", "serverAuth", or "node identity <identity>".
 	Missing []string
 }
 
 // Error implements the error interface.
 func (e *FleetNodeCertCheckError) Error() string {
-	return "agent deploy: the issued node certificate lacks " + strings.Join(e.Missing, ", ")
+	return "agent deploy: the issued node certificate lacks " + strings.Join(e.Missing, ", ") + ": " + fleetnodecert.Remedy
 }
 
 // FleetNodeConfigUploadError wraps a failure while writing the rendered daemon

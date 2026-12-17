@@ -1336,42 +1336,6 @@ func verifyNodeLinkChain(cfg *tls.Config, certs []*x509.Certificate) ([][]*x509.
 	return chains, nil
 }
 
-// certificateNamesIdentity reports whether a verified certificate names
-// identity: as its subject common name, a DNS name, an IP address or a URI.
-// FleetNodeCertificateMisses reports what cert lacks to serve as the
-// certificate of the fleet node identity: client authentication (the node
-// enrols with it), server authentication (it serves the node link with it)
-// and identity as a name the node-link handshake verifies. It returns nil
-// when nothing is missing; a nil cert misses all three.
-func FleetNodeCertificateMisses(cert *x509.Certificate, identity string) []string {
-	nameMiss := "node identity " + identity
-	if cert == nil {
-		return []string{"clientAuth", "serverAuth", nameMiss}
-	}
-	var client, server bool
-	for _, usage := range cert.ExtKeyUsage {
-		switch usage {
-		case x509.ExtKeyUsageClientAuth:
-			client = true
-		case x509.ExtKeyUsageServerAuth:
-			server = true
-		case x509.ExtKeyUsageAny:
-			client, server = true, true
-		}
-	}
-	var missing []string
-	if !client {
-		missing = append(missing, "clientAuth")
-	}
-	if !server {
-		missing = append(missing, "serverAuth")
-	}
-	if !fleetNodeCertNamesIdentity(cert, identity) {
-		missing = append(missing, nameMiss)
-	}
-	return missing
-}
-
 // fleetNodeCertNamesIdentity reports whether cert names identity the way the
 // node-link handshake requires: as a name the certificate verifies for, and
 // as its common name or one of its subject alternative names.
@@ -1379,6 +1343,8 @@ func fleetNodeCertNamesIdentity(cert *x509.Certificate, identity string) bool {
 	return cert.VerifyHostname(identity) == nil && certificateNamesIdentity(cert, identity)
 }
 
+// certificateNamesIdentity reports whether a verified certificate names
+// identity: as its subject common name, a DNS name, an IP address or a URI.
 func certificateNamesIdentity(leaf *x509.Certificate, identity string) bool {
 	if leaf == nil || identity == "" {
 		return false

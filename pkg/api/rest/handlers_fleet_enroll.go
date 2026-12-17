@@ -31,6 +31,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -424,8 +425,8 @@ func (s *Server) fleetNodeDialAddress(ctx context.Context, req *fleetEnrollReque
 }
 
 // extractFleetNodePeerCertificate pulls the mTLS peer certificate from the
-// request's TLS state and asserts the cert carries the required OU and
-// EKU stamps. Any missing/invalid value is surfaced as a typed error.
+// request's TLS state and asserts the cert carries the required OU stamp
+// and is a fleet node certificate (fleetnodecert.Check). Any missing/invalid value is surfaced as a typed error.
 func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error) {
 	if r.TLS == nil {
 		return nil, errMissingPeerCertificate
@@ -451,16 +452,10 @@ func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error)
 		return nil, errInvalidPeerOU
 	}
 
-	// Require ClientAuth EKU.
-	hasClientAuth := false
-	for _, usage := range peer.ExtKeyUsage {
-		if usage == x509.ExtKeyUsageClientAuth {
-			hasClientAuth = true
-			break
-		}
-	}
-	if !hasClientAuth {
-		return nil, errInvalidPeerEKU
+	// The certificate a deploy issued the node: its own common name as a
+	// name it verifies for, clientAuth and serverAuth.
+	if err := fleetnodecert.Check(peer, peer.Subject.CommonName); err != nil {
+		return nil, fmt.Errorf("agent register: %w", err)
 	}
 	return peer, nil
 }
@@ -603,23 +598,15 @@ func mergeRegisterMetadata(req *fleetEnrollRequest, cert *x509.Certificate) map[
 			out[orchestration.FleetNodeCertNamesMetadataKey] = names
 		}
 	}
-	for k, v := range req.Metadata {
-		// The cert_ keys are the certificate's to fill: a body never sets
-		// one, also when the certificate has no value for it.
-		if strings.HasPrefix(k, fleetCertMetadataPrefix) {
-			continue
-		}
+	// The cert_ keys are the certificate's to fill: a body never sets one,
+	// also when the certificate has no value for it.
+	for k, v := range fleetnodecert.CallerMetadata(req.Metadata) {
 		if _, exists := out[k]; !exists {
 			out[k] = v
 		}
 	}
 	return out
 }
-
-// fleetCertMetadataPrefix prefixes the registration metadata keys the
-// enrolling certificate fills (cert_serial, cert_cn, cert_names and the key
-// thumbprint).
-const fleetCertMetadataPrefix = "cert_"
 
 // registerMTLSApp creates a secondary OAuth2 application pinned to the fleet node's
 // mTLS peer certificate using self_signed_tls_client_auth (RFC 8705 §2.2).
@@ -812,10 +799,6 @@ var (
 	// errInvalidPeerOU indicates the peer certificate's OU value is not
 	// the canonical "agents" stamp.
 	errInvalidPeerOU = errors.New("agent register: peer certificate missing required OU=agents stamp")
-
-	// errInvalidPeerEKU indicates the peer certificate does not carry
-	// the ClientAuth Extended Key Usage.
-	errInvalidPeerEKU = errors.New("agent register: peer certificate missing ClientAuth EKU")
 )
 
 // dialableFleetNodeHost returns a "host:port" string the orchestrator can

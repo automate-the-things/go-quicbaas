@@ -19,6 +19,7 @@ import (
 	"errors"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,28 +59,29 @@ func certCheckService(issuer FleetNodeCertIssuer) (*fleetDeployService, *fakeUpl
 	return svc, up, files
 }
 
-// Deploy refuses an issued certificate that lacks clientAuth, serverAuth or
-// the node identity as a name the node link verifies, with *FleetNodeCertCheckError naming the miss, and
-// installs nothing.
+// Deploy refuses an issued certificate that lacks the node identity as its
+// common name, clientAuth, serverAuth or the node identity as a name the node
+// link verifies, with *FleetNodeCertCheckError naming the miss and saying
+// redeploy the node, and installs nothing.
 func TestDeploy_RefusesCertificateTheNodeLinkCannotUse(t *testing.T) {
 	cases := []struct {
 		name    string
 		mutate  func(cert *x509.Certificate)
-		missing string
+		missing []string
 	}{
 		{
 			name: "no clientAuth",
 			mutate: func(cert *x509.Certificate) {
 				cert.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 			},
-			missing: "clientAuth",
+			missing: []string{"clientAuth"},
 		},
 		{
 			name: "no serverAuth",
 			mutate: func(cert *x509.Certificate) {
 				cert.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 			},
-			missing: "serverAuth",
+			missing: []string{"serverAuth"},
 		},
 		{
 			name: "another node's name",
@@ -87,7 +89,14 @@ func TestDeploy_RefusesCertificateTheNodeLinkCannotUse(t *testing.T) {
 				cert.Subject.CommonName = "agent-other.example.com"
 				cert.DNSNames = []string{"other.example.com", "agent-other.example.com"}
 			},
-			missing: "node identity agent-remote.example.com",
+			missing: []string{"common name agent-remote.example.com", "node identity agent-remote.example.com"},
+		},
+		{
+			name: "a different common name",
+			mutate: func(cert *x509.Certificate) {
+				cert.Subject.CommonName = "agent-other.example.com"
+			},
+			missing: []string{"common name agent-remote.example.com"},
 		},
 		{
 			// The node-link handshake verifies the identity as a name the
@@ -96,7 +105,7 @@ func TestDeploy_RefusesCertificateTheNodeLinkCannotUse(t *testing.T) {
 			mutate: func(cert *x509.Certificate) {
 				cert.DNSNames = []string{"remote.example.com"}
 			},
-			missing: "node identity agent-remote.example.com",
+			missing: []string{"node identity agent-remote.example.com"},
 		},
 	}
 	for _, tc := range cases {
@@ -110,8 +119,11 @@ func TestDeploy_RefusesCertificateTheNodeLinkCannotUse(t *testing.T) {
 			if !errors.As(err, &checkErr) {
 				t.Fatalf("err = %v, want *FleetNodeCertCheckError", err)
 			}
-			if !slices.Equal(checkErr.Missing, []string{tc.missing}) {
-				t.Fatalf("Missing = %q, want [%q]", checkErr.Missing, tc.missing)
+			if !slices.Equal(checkErr.Missing, tc.missing) {
+				t.Fatalf("Missing = %q, want %q", checkErr.Missing, tc.missing)
+			}
+			if !strings.Contains(err.Error(), "redeploy the node") {
+				t.Fatalf("err = %q, want it to say redeploy the node", err)
 			}
 			if checkErr.Identity != "agent-remote.example.com" {
 				t.Fatalf("Identity = %q, want agent-remote.example.com", checkErr.Identity)
@@ -142,7 +154,7 @@ func TestDeploy_InstallsCertificateTheNodeLinkCanUse(t *testing.T) {
 }
 
 // checkNodeCert reports every miss at once, and a certificate with no parsed
-// form as missing all three.
+// form as missing all four.
 func TestCheckNodeCert_NamesEveryMiss(t *testing.T) {
 	spec := validSpec()
 	bare := &x509.Certificate{SerialNumber: big.NewInt(1)}
@@ -151,11 +163,11 @@ func TestCheckNodeCert_NamesEveryMiss(t *testing.T) {
 	if !errors.As(err, &checkErr) {
 		t.Fatalf("err = %v, want *FleetNodeCertCheckError", err)
 	}
-	want := []string{"clientAuth", "serverAuth", "node identity agent-remote.example.com"}
+	want := []string{"common name agent-remote.example.com", "clientAuth", "serverAuth", "node identity agent-remote.example.com"}
 	if !slices.Equal(checkErr.Missing, want) {
 		t.Fatalf("Missing = %q, want %q", checkErr.Missing, want)
 	}
-	if err := checkNodeCert(spec, &IssuedFleetNodeCertificate{}); !errors.As(err, &checkErr) || len(checkErr.Missing) != 3 {
+	if err := checkNodeCert(spec, &IssuedFleetNodeCertificate{}); !errors.As(err, &checkErr) || !slices.Equal(checkErr.Missing, want) {
 		t.Fatalf("no parsed certificate: err = %v", err)
 	}
 	good := nodeLinkTestCert(big.NewInt(2), "agent-remote.example.com")

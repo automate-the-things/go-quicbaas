@@ -19,11 +19,13 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -105,7 +107,7 @@ func NewIAMHeartbeatRecoverer(deps IAMHeartbeatRecovererDeps) (*IAMHeartbeatReco
 // Recover walks the recovery decision tree:
 //
 //  1. Extract & validate the mTLS peer certificate (OU=fleet nodes stamp +
-//     ClientAuth EKU). Missing/invalid → return false.
+//     fleetnodecert.Check). Missing/invalid → return false.
 //  2. Read the certificate tenant from Subject.Organization. Missing or
 //     not matching the supplied tenantID → return false.
 //  3. Derive the canonical AgentID from (certTenant, cert CN) via
@@ -202,8 +204,8 @@ func recoveredNodeMetadata(payload *heartbeatBody, peer *x509.Certificate) map[s
 	return mergeRegisterMetadata(req, peer)
 }
 
-// validateRecoveryPeerCert mirrors the OU + ClientAuth EKU stamps the
-// mTLS register handler enforces, so a cert that was minted for any
+// validateRecoveryPeerCert applies the OU stamp and the fleet node
+// certificate check (fleetnodecert.Check) the mTLS register handler applies, so a cert that was minted for any
 // other purpose cannot drive a recovery. Returns the cert verbatim on
 // success.
 func validateRecoveryPeerCert(peer *x509.Certificate) (*x509.Certificate, error) {
@@ -220,15 +222,8 @@ func validateRecoveryPeerCert(peer *x509.Certificate) (*x509.Certificate, error)
 	if !hasOU {
 		return nil, ErrHeartbeatRecoverInvalidPeerOU
 	}
-	hasClientAuth := false
-	for _, usage := range peer.ExtKeyUsage {
-		if usage == x509.ExtKeyUsageClientAuth {
-			hasClientAuth = true
-			break
-		}
-	}
-	if !hasClientAuth {
-		return nil, ErrHeartbeatRecoverInvalidPeerEKU
+	if err := fleetnodecert.Check(peer, peer.Subject.CommonName); err != nil {
+		return nil, fmt.Errorf("agent heartbeat recover: %w", err)
 	}
 	return peer, nil
 }
@@ -382,10 +377,6 @@ var ErrHeartbeatRecoverNoPeerCert = errors.New("agent heartbeat recover: missing
 // ErrHeartbeatRecoverInvalidPeerOU indicates the peer cert is missing
 // the canonical "agents" OU stamp.
 var ErrHeartbeatRecoverInvalidPeerOU = errors.New("agent heartbeat recover: peer certificate missing required OU=agents stamp")
-
-// ErrHeartbeatRecoverInvalidPeerEKU indicates the peer cert is missing
-// the ClientAuth Extended Key Usage.
-var ErrHeartbeatRecoverInvalidPeerEKU = errors.New("agent heartbeat recover: peer certificate missing ClientAuth EKU")
 
 // ErrHeartbeatRecoverIdentityMismatch indicates the cert's
 // (tenant, CN) pair does not derive the supplied nodeID via
