@@ -78,6 +78,17 @@
   presented to the enrolment endpoint (#3666).
 - The node-link tests check that a node link receives a foreign CA's
   certificate and refuses it for its issuer (#3666).
+- A certificate issued under the fleet-node profile carries no wildcard
+  name (#3666).
+- Each read of the control plane's client-CA state takes one snapshot under
+  its lock (#3666).
+- A fleet node registration keeps no `cert_` metadata key from the caller's
+  request (#3666).
+- A registration that fails after reserving names releases them within a
+  bounded time, also when its request was cancelled; a stored record the
+  reservation scan cannot read refuses the registration (#3666).
+- Deploy, enrolment and heartbeat recovery check a fleet node certificate with
+  one shared check, whose refusal says "redeploy the node" (#3666).
 - BREAKING: nodes enrolled by an earlier alpha build must be redeployed with
   `quicbaas fleet deploy` (#3666).
 
