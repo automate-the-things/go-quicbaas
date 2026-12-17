@@ -792,6 +792,20 @@ func (m *DefaultFederationManager) beginLoginForProvider(ctx context.Context, pr
 	}, nil
 }
 
+// takeStateFailure classifies a failed state take other than not-found. The
+// failure is the server's (a storage error, or a store without a guarded
+// delete), never the request's, so it keeps a server-class code: a transport
+// then logs the cause and answers the caller a stable sentence instead of
+// echoing the backend's text as a validation message.
+func takeStateFailure(err error) error {
+	code := dberrors.ErrStorage
+	var qbErr *dberrors.QBError
+	if errors.As(err, &qbErr) && !dberrors.DescribesRequest(qbErr.Code) {
+		code = qbErr.Code
+	}
+	return dberrors.Wrapf(err, code, "iam.federation.callback", "failed to take state")
+}
+
 // HandleCallback processes the OAuth2 callback.
 func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToken, authCode string) (*FederationResult, error) {
 	if stateToken == "" || authCode == "" {
@@ -799,20 +813,16 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 			"state token and auth code are required", nil)
 	}
 
-	// Retrieve and validate state
-	state, err := m.stateStorage.GetState(ctx, stateToken)
+	// Take the state (one-time use): of concurrent callbacks with one state
+	// exactly one takes it. An expired state is consumed as well, and a
+	// failed take refuses the callback.
+	state, err := m.stateStorage.TakeState(ctx, stateToken)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrFederationStateNotFound
 		}
-		return nil, NewIAMError(ErrFederationStateInvalid, "iam.federation.callback",
-			"failed to get state", err)
+		return nil, takeStateFailure(err)
 	}
-
-	// Delete state (one-time use)
-	defer func() {
-		_ = m.stateStorage.DeleteState(ctx, stateToken)
-	}()
 
 	// Check expiry (5-minute window) against the manager clock so freshness is
 	// deterministic in tests and consistent with state creation in BeginLogin.

@@ -1621,7 +1621,7 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 	if client == nil {
 		return nil, ErrCatalogNeedsQRDB
 	}
-	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch())
+	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch(), client.KV())
 	if err != nil {
 		return nil, err
 	}
@@ -1641,7 +1641,7 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 // and leaving an entry without its index keys after a failed write. A
 // cluster-like mode has no fallback: a catalog written outside raft would
 // diverge between nodes, so a silent plane there is fatal.
-func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch transport.BatchClient) (cas.Transactor, error) {
+func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch transport.BatchClient, kv catalogKeyReader) (cas.Transactor, error) {
 	planeErr := ErrCatalogNeedsQRDB
 	if tx != nil {
 		planeErr = verifyTransactionPlane(ctx, tx)
@@ -1663,7 +1663,7 @@ func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch
 	if _, err := batch.ExecuteBatch(ctx, probe); err != nil {
 		return nil, fmt.Errorf("object catalog: no atomic write plane: %w", errors.Join(planeErr, err))
 	}
-	return &catalogBatchTransactor{batch: batch}, nil
+	return &catalogBatchTransactor{batch: batch, kv: kv}, nil
 }
 
 // catalogBatchProbeKey is the key the boot probe of the batch plane writes

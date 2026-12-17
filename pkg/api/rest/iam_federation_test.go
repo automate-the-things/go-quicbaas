@@ -1785,6 +1785,60 @@ func TestHandleFederatedCallback_ServiceError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
+// failingTakeKV refuses every guarded delete with a backend error whose text
+// must never reach a caller.
+type failingTakeKV struct {
+	*introspectMemKV
+	err error
+}
+
+func (k *failingTakeKV) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	return false, k.err
+}
+
+// TestHandleFederatedCallback_FailedStateTakeIsSanitized drives a real
+// federation manager whose state store cannot consume the state: the callback
+// answers a server error with a stable sentence, and the backend's text stays
+// out of the response (#3661).
+func TestHandleFederatedCallback_FailedStateTakeIsSanitized(t *testing.T) {
+	const backendText = "shard 7 raft log corrupt at /var/lib/quicbaas/secret-path"
+	states := iam.NewBackendStateStorage(&failingTakeKV{introspectMemKV: newIntrospectMemKV(), err: errors.New(backendText)}, nil)
+	realMgr, err := iam.NewFederationManager(
+		iam.WithProviderStorage(iam.NewMemoryProviderStorage()),
+		iam.WithLinkStorage(iam.NewMemoryFederationStorage()),
+		iam.WithStateStorage(states),
+		iam.WithFederationIdentityStore(&iam.IdentityStore{}),
+	)
+	require.NoError(t, err)
+	state := &iam.LoginState{
+		Nonce:      "state-take-fails",
+		TenantID:   "tenant123",
+		ProviderID: "provider-1",
+		ExpiresAt:  time.Now().Add(5 * time.Minute),
+	}
+	require.NoError(t, states.SaveState(context.Background(), state))
+
+	_, callbackErr := realMgr.HandleCallback(context.Background(), state.Nonce, "auth_code_123")
+	require.Error(t, callbackErr)
+
+	fedMgr := newMockFederationManager()
+	fedMgr.handleCallbackErr = callbackErr
+	handler, _ := createFederationTestHandler(fedMgr)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/providers/tenant123/google/callback?code=auth_code_123&state="+state.Nonce, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("tenant_id", "tenant123")
+	rctx.URLParams.Add("provider_name", "google")
+	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+
+	rec := httptest.NewRecorder()
+	handler.HandleFederatedCallback(rec, req)
+
+	assert.GreaterOrEqual(t, rec.Code, http.StatusInternalServerError)
+	assert.NotContains(t, rec.Body.String(), backendText)
+	assert.NotContains(t, rec.Body.String(), "raft log corrupt")
+}
+
 // TestLinkAccount_ServiceError tests account linking with service error.
 func TestLinkAccount_ServiceError(t *testing.T) {
 	fedMgr := newMockFederationManager()
