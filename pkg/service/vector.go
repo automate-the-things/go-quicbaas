@@ -44,12 +44,12 @@ import (
 // Write operations are delegated through the qrdb SDK client which handles
 // Raft consensus internally. Read operations use the local storage backend.
 type vectorService struct {
-	storage        interfaces.VectorStorage
-	sdkProvider    QRDBClientProvider
-	raftNode       interfaces.RaftNode
-	shardID        uint64
-	indexes        map[string]interfaces.VectorIndex // Map namespace -> vector index
-	indexFactory   interfaces.VectorIndexFactory     // Factory for creating vector indexes
+	storage      interfaces.VectorStorage
+	sdkProvider  QRDBClientProvider
+	raftNode     interfaces.RaftNode
+	shardID      uint64
+	indexes      map[string]interfaces.VectorIndex // Map namespace -> vector index
+	indexFactory interfaces.VectorIndexFactory     // Factory for creating vector indexes
 	// serviceContext binds the service principal for the boot load.
 	serviceContext func(context.Context) (context.Context, error)
 	logger         interfaces.Logger
