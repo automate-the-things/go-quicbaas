@@ -1,0 +1,189 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package statebackend
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+)
+
+// pausingObjects pauses the next PutObject after it is entered, until
+// release is closed, as a slow commit would.
+type pausingObjects struct {
+	*memObjects
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (o *pausingObjects) PutObject(ctx context.Context, req *service.PutObjectRequest) (*service.PutObjectResponse, error) {
+	close(o.entered)
+	<-o.release
+	return o.memObjects.PutObject(ctx, req)
+}
+
+// newNodeHandler is one node's handler over shared stores, as two nodes of a
+// cluster serve the same object store and go-qrdb.
+func newNodeHandler(t *testing.T, objects service.ObjectStorageService, locks LockStore) *handler {
+	t.Helper()
+	h, err := NewHandler(Config{Objects: objects, Locks: locks, Tenant: headerTenant, Name: headerName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h.(*handler)
+}
+
+func serve(h http.Handler, method, query string, body io.Reader) *httptest.ResponseRecorder {
+	target := "/api/v1/state/prod"
+	if query != "" {
+		target += "?" + query
+	}
+	req := httptest.NewRequest(method, target, body)
+	req.Header.Set(tenantHeader, "t1")
+	req.Header.Set(nameHeader, "prod")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestHandler_LockWaitsForAdmittedPost: a POST admitted while the state is
+// unlocked pauses in its commit while a second handler takes the lock. The
+// LOCK does not return until the POST has committed, so the apply that holds
+// the lock reads the POST's state, never one the POST overwrites later
+// (#3728).
+func TestHandler_LockWaitsForAdmittedPost(t *testing.T) {
+	mem := newMemObjects()
+	objects := &pausingObjects{memObjects: mem, entered: make(chan struct{}), release: make(chan struct{})}
+	locks := newMemLockStore()
+	nodeA := newNodeHandler(t, objects, locks)
+	nodeB := newNodeHandler(t, mem, locks)
+	nodeB.locks.poll = time.Millisecond
+
+	state := []byte(`{"serial":2}`)
+	postDone := make(chan *httptest.ResponseRecorder)
+	go func() { postDone <- serve(nodeA, http.MethodPost, "", bytes.NewReader(state)) }()
+	<-objects.entered
+
+	lockDone := make(chan *httptest.ResponseRecorder)
+	go func() {
+		lockDone <- serve(nodeB, methodLock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "b"})))
+	}()
+	select {
+	case rec := <-lockDone:
+		t.Fatalf("LOCK returned %d while an admitted POST was still committing", rec.Code)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(objects.release)
+	wantStatus(t, <-postDone, http.StatusOK, "POST")
+	wantStatus(t, <-lockDone, http.StatusOK, "LOCK after the POST committed")
+
+	rec := serve(nodeB, http.MethodGet, "", nil)
+	wantStatus(t, rec, http.StatusOK, "GET under the lock")
+	if !bytes.Equal(rec.Body.Bytes(), state) {
+		t.Fatalf("GET under the lock read %q, want the POST's %q", rec.Body.Bytes(), state)
+	}
+}
+
+// stallReader blocks its first Read until release is closed.
+type stallReader struct {
+	started chan struct{}
+	release chan struct{}
+	r       io.Reader
+	once    bool
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	if !s.once {
+		s.once = true
+		close(s.started)
+		<-s.release
+	}
+	return s.r.Read(p)
+}
+
+// TestHandler_StalledPostBodyLosesToLock: a POST without a lock id that
+// stalls in its body while another apply takes the lock is refused with 423
+// when the body arrives, and the state is unchanged.
+func TestHandler_StalledPostBodyLosesToLock(t *testing.T) {
+	objects := newMemObjects()
+	locks := newMemLockStore()
+	nodeA := newNodeHandler(t, objects, locks)
+	nodeB := newNodeHandler(t, objects, locks)
+
+	body := &stallReader{started: make(chan struct{}), release: make(chan struct{}), r: bytes.NewReader([]byte(`{"serial":9}`))}
+	postDone := make(chan *httptest.ResponseRecorder)
+	go func() { postDone <- serve(nodeA, http.MethodPost, "", body) }()
+	<-body.started
+
+	wantStatus(t, serve(nodeB, methodLock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "b"}))), http.StatusOK, "LOCK")
+	close(body.release)
+	rec := <-postDone
+	wantHolder(t, rec, "b")
+	if len(objects.puts) != 0 {
+		t.Fatalf("the refused POST wrote the state")
+	}
+}
+
+// TestLock_GuardBusyAnswers503: a request that waits out a live guard held
+// by another request is refused as unavailable and changes nothing.
+func TestLock_GuardBusyAnswers503(t *testing.T) {
+	locks := newMemLockStore()
+	h := newNodeHandler(t, newMemObjects(), locks)
+	h.locks.wait = 20 * time.Millisecond
+	h.locks.poll = time.Millisecond
+	live, _ := json.Marshal(guardRecord{Token: "other", Expires: time.Now().Add(time.Hour).UnixNano()})
+	locks.set(guardKey("t1", "prod"), live)
+
+	wantStatus(t, serve(h, methodLock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "a"}))), http.StatusServiceUnavailable, "LOCK on a busy guard")
+	if _, err := locks.Get(context.Background(), lockKey("t1", "prod")); !service.IsNotFound(err) {
+		t.Fatalf("LOCK on a busy guard took the lock: %v", err)
+	}
+}
+
+// TestLock_ExpiredGuardIsCleared: a guard left by a request that died is
+// cleared once it expires, and the guard is released after use.
+func TestLock_ExpiredGuardIsCleared(t *testing.T) {
+	locks := newMemLockStore()
+	h := newNodeHandler(t, newMemObjects(), locks)
+	h.locks.wait = 20 * time.Millisecond
+	for name, stale := range map[string][]byte{
+		"expired": func() []byte {
+			b, _ := json.Marshal(guardRecord{Token: "dead", Expires: time.Now().Add(-time.Second).UnixNano()})
+			return b
+		}(),
+		"corrupt": []byte("not json"),
+	} {
+		locks.set(guardKey("t1", "prod"), stale)
+		wantStatus(t, serve(h, http.MethodPost, "", bytes.NewReader([]byte(`{}`))), http.StatusOK, "POST over a "+name+" guard")
+		if _, err := locks.Get(context.Background(), guardKey("t1", "prod")); !service.IsNotFound(err) {
+			t.Fatalf("%s: the guard was not released after the POST: %v", name, err)
+		}
+	}
+}
+
+// TestLock_GuardKeyDistinctFromLockKey: the guard and the lock are separate
+// records.
+func TestLock_GuardKeyDistinctFromLockKey(t *testing.T) {
+	if guardKey("t1", "prod") == lockKey("t1", "prod") {
+		t.Fatal("the write guard shares the lock's record")
+	}
+}

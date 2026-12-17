@@ -20,6 +20,7 @@
 package statebackend
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,7 +104,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}
 	return &handler{
 		objects:  cfg.Objects,
-		locks:    &locker{store: cfg.Locks},
+		locks:    newLocker(cfg.Locks),
 		tenant:   cfg.Tenant,
 		name:     cfg.Name,
 		maxState: maxState,
@@ -160,22 +161,28 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request, tenant, name strin
 }
 
 func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name string) {
-	ctx := r.Context()
-	if err := h.locks.admits(ctx, tenant, name, r.URL.Query().Get(lockIDParam)); err != nil {
-		writeError(w, err)
-		return
-	}
+	// The body is read before the lock check: the check and the commit run
+	// together under the write guard, so a slow body cannot hold a lock
+	// check open while another apply takes the lock.
 	body, err := readLimited(r.Body, h.maxState, errStateTooLarge)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if _, err := h.objects.PutObject(ctx, &service.PutObjectRequest{
-		Key:         objectKey(name),
-		Value:       body,
-		ContentType: stateContentType,
-		TenantID:    tenant,
-	}); err != nil {
+	id := r.URL.Query().Get(lockIDParam)
+	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
+		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
+			return err
+		}
+		_, err := h.objects.PutObject(ctx, &service.PutObjectRequest{
+			Key:         objectKey(name),
+			Value:       body,
+			ContentType: stateContentType,
+			TenantID:    tenant,
+		})
+		return err
+	})
+	if err != nil {
 		writeError(w, err)
 		return
 	}
@@ -183,16 +190,21 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name stri
 }
 
 func (h *handler) delete(w http.ResponseWriter, r *http.Request, tenant, name string) {
-	ctx := r.Context()
-	if err := h.locks.admits(ctx, tenant, name, r.URL.Query().Get(lockIDParam)); err != nil {
-		writeError(w, err)
-		return
-	}
-	_, err := h.objects.DeleteObject(ctx, &service.DeleteObjectRequest{
-		Key:      objectKey(name),
-		TenantID: tenant,
+	id := r.URL.Query().Get(lockIDParam)
+	err := h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
+		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
+			return err
+		}
+		_, err := h.objects.DeleteObject(ctx, &service.DeleteObjectRequest{
+			Key:      objectKey(name),
+			TenantID: tenant,
+		})
+		if err != nil && !service.IsNotFound(err) {
+			return err
+		}
+		return nil
 	})
-	if err != nil && !service.IsNotFound(err) {
+	if err != nil {
 		writeError(w, err)
 		return
 	}
@@ -210,7 +222,10 @@ func (h *handler) lock(w http.ResponseWriter, r *http.Request, tenant, name stri
 		writeError(w, err)
 		return
 	}
-	if err := h.locks.acquire(r.Context(), tenant, name, info); err != nil {
+	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
+		return h.locks.acquire(ctx, tenant, name, info)
+	})
+	if err != nil {
 		writeError(w, err)
 		return
 	}
@@ -234,7 +249,10 @@ func (h *handler) unlock(w http.ResponseWriter, r *http.Request, tenant, name st
 		}
 		id = info.ID
 	}
-	if err := h.locks.release(r.Context(), tenant, name, id); err != nil {
+	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
+		return h.locks.release(ctx, tenant, name, id)
+	})
+	if err != nil {
 		writeError(w, err)
 		return
 	}
@@ -291,6 +309,8 @@ func statusOf(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, errStateTooLarge):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, errGuardBusy):
+		return http.StatusServiceUnavailable
 	case service.IsNotFound(err):
 		return http.StatusNotFound
 	case service.IsForbidden(err), service.IsUnauthorized(err):

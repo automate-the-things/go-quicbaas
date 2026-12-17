@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -260,6 +261,35 @@ func TestHandler_StoreErrorsAreInternal(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "secret detail") {
 		t.Fatalf("error body leaks the store error: %q", rec.Body.String())
 	}
+}
+
+
+// lookupFailObjects fails GET and DELETE as the object-storage service does
+// when its catalog lookup fails for a reason other than a miss.
+type lookupFailObjects struct {
+	*memObjects
+	err error
+}
+
+func (o *lookupFailObjects) GetObject(context.Context, *service.GetObjectRequest) (*service.GetObjectResponse, error) {
+	return nil, o.err
+}
+
+func (o *lookupFailObjects) DeleteObject(context.Context, *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
+	return nil, o.err
+}
+
+// TestHandler_CatalogLookupFailureIsNotAbsence: a failed lookup is a server
+// error, never "no state" on GET or "deleted" on DELETE (#3728).
+func TestHandler_CatalogLookupFailureIsNotAbsence(t *testing.T) {
+	objects := &lookupFailObjects{memObjects: newMemObjects(), err: fmt.Errorf("objectstorage: read catalog entry: %w", errors.New("catalog unavailable"))}
+	h, err := NewHandler(Config{Objects: objects, Locks: newMemLockStore(), Tenant: headerTenant, Name: headerName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{h: h, objects: objects.memObjects}
+	wantStatus(t, f.do(t, "t1", http.MethodGet, "prod", "", nil), http.StatusInternalServerError, "GET on failed lookup")
+	wantStatus(t, f.do(t, "t1", http.MethodDelete, "prod", "", nil), http.StatusInternalServerError, "DELETE on failed lookup")
 }
 
 func TestHandler_NewHandlerNeedsEachDependency(t *testing.T) {
