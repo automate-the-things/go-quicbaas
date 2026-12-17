@@ -138,8 +138,11 @@ var (
 //  2. POST /oauth2/register (RFC 7591 Dynamic Client Registration) with that
 //     bearer to mint a confidential client allowed the client_credentials
 //     grant.
-//  3. POST /oauth2/token (public) with grant_type=client_credentials and the
-//     required data-plane scopes to mint the suite's Bearer access token.
+//  3. The bootstrap admin grants the client the data-plane scopes
+//     (PUT /api/v1/tenants/system/apps/{client_id}); DCR itself grants none.
+//  4. POST /oauth2/token (public) with grant_type=client_credentials and the
+//     data-plane scopes granted in step 3 to mint the suite's Bearer access
+//     token.
 //
 // Every HTTPS client pins the integration CA fixture (see newHTTPClient).
 // The token is cached for the whole suite. Returns an error when the
@@ -159,6 +162,9 @@ func doAcquirePlatformToken(ctx context.Context) (string, error) {
 	}
 	clientID, clientSecret, err := registerBootstrapClient(ctx, initialAccessToken)
 	if err != nil {
+		return "", err
+	}
+	if err := grantBootstrapScopes(ctx, initialAccessToken, clientID); err != nil {
 		return "", err
 	}
 	return clientCredentialsToken(ctx, clientID, clientSecret)
@@ -271,6 +277,36 @@ func registerBootstrapClient(ctx context.Context, initialAccessToken string) (cl
 		return "", "", &qberrors.MessageError{Message: "DCR returned empty client credentials: " + string(respBody)}
 	}
 	return dcr.ClientID, dcr.ClientSecret, nil
+}
+
+// grantBootstrapScopes has the bootstrap admin grant the DCR client exactly the
+// data-plane scopes the suite requests. DCR grants a client no scopes, and the
+// grant goes through the protected app update, where the granter must hold each
+// scope.
+func grantBootstrapScopes(ctx context.Context, adminToken, clientID string) error {
+	body, _ := json.Marshal(map[string]interface{}{"scopes": dataPlaneScopes})
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
+		GetRESTAddress()+"/api/v1/tenants/system/apps/"+clientID, bytes.NewReader(body))
+	if err != nil {
+		return &qberrors.WrappedMessageError{Message: "build scope grant request", Cause: err}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+
+	resp, err := newHTTPClient(15 * time.Second).Do(req)
+	if err != nil {
+		return &qberrors.WrappedMessageError{Message: "scope grant request failed", Cause: err}
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return &qberrors.MessageError{
+			Message: "grant bootstrap client scopes failed with status " + strconv.Itoa(resp.StatusCode) + ": " + string(respBody),
+		}
+	}
+	return nil
 }
 
 // clientCredentialsToken exchanges the bootstrap client credentials for a

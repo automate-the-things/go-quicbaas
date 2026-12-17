@@ -618,12 +618,11 @@ RUN set -eux; \
     rm -rf "/tmp/$zipname" /tmp/protoc; \
     test "$(protoc --version)" = "libprotoc ${PROTOC_VERSION}"
 
-# NODE.JS runs the claude and codex CLIs, the npm-built language servers
-# below and a project's own frontend build. FROM THE nodejs.org RELEASE
-# TARBALL, because Debian's nodejs is a major behind the line the agent CLIs
-# track. Each architecture's SHA-256 is pinned beside the version, as the
-# release's SHASUMS256.txt publishes it (toolchain.mk NODE_*), and the bundled
-# npm is upgraded to NPM_VERSION in the npm layer below.
+# NODE.JS runs the agent CLIs and the language servers below; npm is used to
+# install them and removed afterwards (see the agent-CLI layer). FROM THE
+# nodejs.org RELEASE TARBALL, because Debian's nodejs is a major behind the
+# line the agent CLIs track. Each architecture's SHA-256 is pinned beside the
+# version, as the release's SHASUMS256.txt publishes it (toolchain.mk NODE_*).
 ARG NODE_VERSION
 ARG NODE_SHA256_X86_64
 ARG NODE_SHA256_AARCH64
@@ -736,20 +735,12 @@ RUN set -eux; \
 # only when it is set and the cache answers; unset or unreachable, npm keeps
 # its own default registry. It is eval'd in every RUN that installs from npm.
 #
-# NPM_BUNDLED_DEPENDENCY_FLOORS replaces packages npm bundles in its own
-# node_modules with the patch release that fixes a CVE the trivy gate reads
-# there (toolchain.mk). Each name@version=integrity entry is fetched with
-# `npm pack` -- through the same registry as every other npm fetch here -- its
-# tarball checked against the pinned registry integrity, and unpacked over
-# npm's copy. The build fails when npm already bundles the floor or newer, or
-# no longer bundles the package, so a stale floor cannot outlive the npm
-# release that fixed it; and when a floor is more than a patch release of
-# npm's copy, so npm keeps the major and minor its own dependents declared.
-# An empty NPM_BUNDLED_DEPENDENCY_FLOORS means npm bundles no copy that needs
-# a floor.
-# The language-server install that follows is the proof npm still works.
+# NPM IS A BUILD TOOL HERE. It is upgraded to NPM_VERSION because npm 12 is
+# what runs the agent-CLI install below with --allow-scripts. The agent-CLI
+# layer removes npm, npx and corepack after the last global install, so the
+# image ships node without npm, and a project's own npm build does not run in
+# it.
 ARG NPM_VERSION
-ARG NPM_BUNDLED_DEPENDENCY_FLOORS
 ARG PYRIGHT_VERSION
 ARG TYPESCRIPT_VERSION
 ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION
@@ -765,39 +756,6 @@ RUN set -eux; \
     done; \
     eval "$(devcache-env)"; \
     npm install -g "npm@${NPM_VERSION}"; \
-    test "$(npm --version)" = "${NPM_VERSION}"; \
-    npm_modules="$(npm root -g)/npm/node_modules"; \
-    floors_dir="$(mktemp -d)"; \
-    for floor in ${NPM_BUNDLED_DEPENDENCY_FLOORS}; do \
-        spec="${floor%%=*}"; \
-        integrity="${floor#*=}"; \
-        name="${spec%@*}"; \
-        want="${spec##*@}"; \
-        if [ ! -f "$npm_modules/$name/package.json" ]; then \
-            echo "npm ${NPM_VERSION} no longer bundles $name: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS." >&2; \
-            exit 1; \
-        fi; \
-        have="$(node -p 'require(process.argv[1]).version' "$npm_modules/$name/package.json")"; \
-        if [ "$(printf '%s\n%s\n' "$want" "$have" | sort -V | tail -n 1)" = "$have" ]; then \
-            echo "npm ${NPM_VERSION} bundles $name $have, at or above the floor $want: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS." >&2; \
-            exit 1; \
-        fi; \
-        if [ "${have%.*}" != "${want%.*}" ]; then \
-            echo "The $name floor $want is not a patch release of npm's bundled $have." >&2; \
-            exit 1; \
-        fi; \
-        tarball="$floors_dir/$(npm pack --silent --pack-destination "$floors_dir" "$spec")"; \
-        actual="$(node -p '"sha512-" + require("crypto").createHash("sha512").update(require("fs").readFileSync(process.argv[1])).digest("base64")' "$tarball")"; \
-        if [ "$actual" != "$integrity" ]; then \
-            echo "$spec: tarball integrity $actual, pinned $integrity." >&2; \
-            exit 1; \
-        fi; \
-        rm -rf "${npm_modules:?}/$name"; \
-        mkdir "$npm_modules/$name"; \
-        tar -xzf "$tarball" -C "$npm_modules/$name" --strip-components=1 --no-same-owner; \
-        test "$(node -p 'require(process.argv[1]).version' "$npm_modules/$name/package.json")" = "$want"; \
-    done; \
-    rm -rf "$floors_dir"; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
     npm install -g --prefix /opt/serena/language-servers \
         "pyright@${PYRIGHT_VERSION}" \
@@ -863,7 +821,14 @@ RUN set -eux; \
     npm cache clean --force; \
     claude --version; \
     codex --version; \
-    gemini --version
+    gemini --version; \
+    rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /root/.npm /root/.cache/node; \
+    rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
+    for tool in npm npx corepack; do \
+        if command -v "$tool" >/dev/null 2>&1; then echo "$tool is still on the PATH after its removal" >&2; exit 1; fi; \
+    done; \
+    node --version; \
+    claude --version
 
 # OPENCODE, the third agent CLI: the one a fleet node drives against a LOCAL
 # model server, where claude and codex drive hosted ones. A node that serves
@@ -1108,12 +1073,9 @@ ENV GOPATH=/home/agent/go
 # asks for another fails loudly here rather than silently downloading one into
 # a sandboxed container whose network policy is the operator's to decide.
 #
-# NODE_ENV is deliberately NOT set. This image runs the project's own `make
-# build` and `make test`, whose TypeScript SDK and frontend install their
-# compilers as devDependencies; under NODE_ENV=production `npm ci` omits
-# devDependencies, tsc never lands, and `make build` fails on every project
-# that builds a frontend (go-quicbaas #966, 2026-09-21). The grep is GNU grep,
-# Debian's essential one, for the same reason: the Makefile's checks use
+# NODE_ENV is deliberately NOT set. The grep is GNU grep, Debian's essential
+# one, because this image runs the project's own `make build` and `make test`:
+# the Makefile's checks use
 # --include/--exclude-dir and -E, which a minimal grep rejects, and a rejected
 # grep in a `|| true` pipeline passes a security check that never ran.
 ENV PATH="/usr/local/go/bin:${GOPATH}/bin:${PATH}" \
@@ -1419,7 +1381,6 @@ LABEL org.opencontainers.image.title="QuicBaaS Software Factory Worker" \
       io.quicbaas.worker.protoc-gen-go.version="${PROTOC_GEN_GO_VERSION}" \
       io.quicbaas.worker.protoc-gen-go-grpc.version="${PROTOC_GEN_GO_GRPC_VERSION}" \
       io.quicbaas.worker.node.version="${NODE_VERSION}" \
-      io.quicbaas.worker.npm.version="${NPM_VERSION}" \
       io.quicbaas.worker.uv.version="${UV_VERSION}" \
       io.quicbaas.worker.pyright.version="${PYRIGHT_VERSION}" \
       io.quicbaas.worker.typescript.version="${TYPESCRIPT_VERSION}" \
