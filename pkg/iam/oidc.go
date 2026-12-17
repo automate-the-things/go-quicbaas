@@ -1514,7 +1514,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		SessionID:    session.ID,
 		TenantID:     user.TenantID,
 		UserID:       user.ID,
-		Roles:        user.Roles,
+		Roles:        EffectiveRoleIDs(user),
 		Groups:       groups,
 		Email:        user.Email,
 		Name:         user.Name,
@@ -1554,7 +1554,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 		// the identifier this rotation had to mint. See grantSession.
 		SessionID: sessionEstablishedID(session, accessClaims.SessionID),
 		UserID:    user.ID,
-		Roles:     user.Roles,
+		Roles:     EffectiveRoleIDs(user),
 		Groups:    groups,
 		Audience:  audience,
 		Email:     user.Email,
@@ -1600,7 +1600,7 @@ func (p *OIDCProvider) generateTokenResponseForSession(ctx context.Context, user
 			EmailVerified: true,
 			Name:          user.Name,
 			TenantID:      user.TenantID,
-			Roles:         user.Roles,
+			Roles:         EffectiveRoleIDs(user),
 			Groups:        groups,
 			// MFAVerified is deliberately not set. It asserts that MFA was
 			// verified in THIS session, and this authorization-code exchange

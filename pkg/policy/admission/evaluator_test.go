@@ -58,7 +58,7 @@ func load(t *testing.T, spec string) (*policy.Engine, *policy.Loaded, error) {
 		t.Fatal(err)
 	}
 	sd, err := policy.Sign(ctx, key, policy.Document{
-		Kind: policy.KindAdmission, Name: "admission", Tenant: "acme", Version: 1, Spec: json.RawMessage(spec),
+		Kind: policy.KindIntake, Name: "admission", Tenant: "acme", Version: 1, Spec: json.RawMessage(spec),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func TestAdmissionKindDecisions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Evaluate: %v", err)
 			}
-			if d.Allow != tc.allow || !strings.Contains(d.Reason, tc.reason) || d.Kind != policy.KindAdmission {
+			if d.Allow != tc.allow || !strings.Contains(d.Reason, tc.reason) || d.Kind != policy.KindIntake {
 				t.Errorf("decision = %+v, want allow=%v reason~%q", d, tc.allow, tc.reason)
 			}
 			if tc.project != nil && tc.project.Parked != wasParked {

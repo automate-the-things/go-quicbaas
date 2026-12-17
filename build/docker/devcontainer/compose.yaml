@@ -5,6 +5,10 @@ include:
 x-build: &build
   context: ../../..
   dockerfile: build/docker/devcontainer/Dockerfile
+  # The Go build cache the integration build starts from (#3481): the
+  # Makefile's IT_GOCACHE_DIR, else the empty seed directory.
+  additional_contexts:
+    gocache: ${IT_GOCACHE_DIR:-../gocache-seed}
   args:
     GO_VERSION: ${GO_VERSION:-}
     GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
@@ -38,6 +42,9 @@ services:
     build:
       <<: *build
       target: integration
+      secrets:
+        - gomodauth
+        - goproxy
       args:
         GO_VERSION: ${GO_VERSION:-}
         GO_IMAGE_DIGEST: ${GO_IMAGE_DIGEST:-}
