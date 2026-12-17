@@ -107,7 +107,7 @@ func TestSign_VerifiesForEachKeyType(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: verify: %v", name, err)
 		}
-		if m.Name != "web" || m.Placement.NodeSelector["zone"] != "a" {
+		if m.Name != "web" || len(m.Placement.Constraints) != 1 || m.Placement.Constraints[0].Values[0] != "a" {
 			t.Fatalf("%s: verified manifest = %+v", name, m)
 		}
 	}
