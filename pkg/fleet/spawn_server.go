@@ -248,13 +248,11 @@ func (s *GRPCSpawnServer) Start(ctx context.Context) error {
 	default:
 		return &SpawnServerTLSRequiredError{Addr: s.bindAddr, Missing: "a server TLS configuration"}
 	}
-	opts = append(opts,
-		grpc.ChainUnaryInterceptor(s.unaryCallerInterceptor),
-		grpc.ChainStreamInterceptor(s.streamCallerInterceptor),
-	)
 	// The same bound the daemon dials with (orchestration.RemoteACPMaxMessageBytes):
 	// a worker's reply is text plus quoted tool output and has measured 16.9 MB.
 	opts = append(opts,
+		grpc.ChainUnaryInterceptor(s.unaryCallerInterceptor),
+		grpc.ChainStreamInterceptor(s.streamCallerInterceptor),
 		grpc.MaxRecvMsgSize(orchestration.RemoteACPMaxMessageBytes),
 		grpc.MaxSendMsgSize(orchestration.RemoteACPMaxMessageBytes),
 	)
