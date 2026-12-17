@@ -45,6 +45,14 @@ var (
 	// settled: the grant is dropped from the record, or the renewed
 	// credential kept, and the prior one runs out on its own.
 	ErrLeftToExpire = errors.New("serviceplane: the credential's issuer is not reachable from this node; it is not revoked anywhere and is left to expire")
+	// ErrJobNotFound marks a job that is not deployed.
+	ErrJobNotFound = errors.New("serviceplane: job not found")
+	// ErrJobExists marks a deploy of a job name that is already deployed.
+	ErrJobExists = errors.New("serviceplane: job already deployed")
+	// ErrRunNotFound marks a run the job has no record of.
+	ErrRunNotFound = errors.New("serviceplane: job run not found")
+	// ErrRunExists marks the opening of a run whose id is already taken.
+	ErrRunExists = errors.New("serviceplane: job run already exists")
 )
 
 // ManifestError names the manifest field that failed validation.
@@ -106,6 +114,37 @@ func (e *ServiceError) Error() string {
 
 // Unwrap returns the sentinel and the cause, so errors.Is matches either.
 func (e *ServiceError) Unwrap() []error {
+	if e.Cause == nil {
+		return []error{e.Sentinel}
+	}
+	return []error{e.Sentinel, e.Cause}
+}
+
+// JobError carries the tenant, job and run a job verb or store call acted
+// on, the sentinel that classifies the failure and the cause below it. Run
+// is empty for a call on the job itself.
+type JobError struct {
+	Op       string
+	Tenant   string
+	Name     string
+	Run      string
+	Sentinel error
+	Cause    error
+}
+
+func (e *JobError) Error() string {
+	msg := fmt.Sprintf("%s: %s job %s/%s", e.Sentinel, e.Op, e.Tenant, e.Name)
+	if e.Run != "" {
+		msg += " run " + e.Run
+	}
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the sentinel and the cause, so errors.Is matches either.
+func (e *JobError) Unwrap() []error {
 	if e.Cause == nil {
 		return []error{e.Sentinel}
 	}
