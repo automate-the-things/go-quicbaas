@@ -2549,34 +2549,32 @@ type BootstrapConfig struct {
 
 	// SeedTrust is the PEM-encoded public key ("PUBLIC KEY" block) the
 	// seed's signature is checked against. It is required when Seed is set.
-	SeedTrust string `mapstructure:"seed_trust" json:"seed_trust,omitempty" yaml:"seed_trust,omitempty"`
-}
-
-// trust returns SeedTrust as seedguard reads it: nil when no key is pinned.
-func (b BootstrapConfig) trust() *string {
-	if strings.TrimSpace(b.SeedTrust) == "" {
-		return nil
-	}
-	return &b.SeedTrust
+	// Nil means the key is absent; a supplied value, a blank one included,
+	// must hold exactly one public key, so a pointer keeps a blank pin
+	// distinct from no pin.
+	SeedTrust *string `mapstructure:"seed_trust" json:"seed_trust,omitempty" yaml:"seed_trust,omitempty"`
 }
 
 // validate checks the bootstrap block (seedguard.Validate). A block without
 // a seed key is valid: the node starts without a seed.
 func (b BootstrapConfig) validate() error {
-	return seedguard.Validate(b.Seed, b.trust())
+	return seedguard.Validate(b.Seed, b.SeedTrust)
 }
 
 // checkStartup is the start-up guard on the block (seedguard.CheckStartup):
 // validate's errors, and errSeedNotApplied for any configured seed.
 func (b BootstrapConfig) checkStartup() error {
-	return seedguard.CheckStartup(b.Seed, b.trust())
+	return seedguard.CheckStartup(b.Seed, b.SeedTrust)
 }
 
 // seedTrustKey returns the DER bytes of the pinned public key, or
 // errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
 // "PUBLIC KEY" block (seedguard.TrustKey).
 func (b BootstrapConfig) seedTrustKey() ([]byte, error) {
-	return seedguard.TrustKey(b.SeedTrust)
+	if b.SeedTrust == nil {
+		return nil, errSeedTrustNotPublicKey
+	}
+	return seedguard.TrustKey(*b.SeedTrust)
 }
 
 // StorageConfig contains storage engine configuration.
@@ -3055,10 +3053,15 @@ func (c *Config) Clone() *Config {
 		copy(clone.Seal.PreferenceOrder, c.Seal.PreferenceOrder)
 	}
 
-	// Deep copy the seed path, so the clone does not share it.
+	// Deep copy the seed path and pinned key, so the clone does not share
+	// them.
 	if c.Bootstrap.Seed != nil {
 		seed := *c.Bootstrap.Seed
 		clone.Bootstrap.Seed = &seed
+	}
+	if c.Bootstrap.SeedTrust != nil {
+		trust := *c.Bootstrap.SeedTrust
+		clone.Bootstrap.SeedTrust = &trust
 	}
 
 	return clone

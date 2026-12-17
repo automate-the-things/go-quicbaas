@@ -69,7 +69,7 @@ func TestBootstrapConfig_SeedTrust(t *testing.T) {
 		cfg := loadSeedYAML(t, "bootstrap:\n  seed: /etc/quicbaas/seed.json\n  seed_trust: |\n"+
 			indentYAML(keyPEM, "    ")+"\n")
 		require.Equal(t, seedPath("/etc/quicbaas/seed.json"), cfg.Bootstrap.Seed)
-		require.Equal(t, strings.TrimSpace(keyPEM), strings.TrimSpace(cfg.Bootstrap.SeedTrust))
+		require.Equal(t, strings.TrimSpace(keyPEM), strings.TrimSpace(*cfg.Bootstrap.SeedTrust))
 		require.NoError(t, cfg.Bootstrap.validate())
 		got, err := cfg.Bootstrap.seedTrustKey()
 		require.NoError(t, err)
@@ -81,7 +81,7 @@ func TestBootstrapConfig_SeedTrust(t *testing.T) {
 	})
 
 	t.Run("trust pinned with no seed is valid", func(t *testing.T) {
-		require.NoError(t, BootstrapConfig{SeedTrust: keyPEM}.validate())
+		require.NoError(t, BootstrapConfig{SeedTrust: seedPath(keyPEM)}.validate())
 	})
 
 	privDER := []byte{0x30, 0x03, 0x02, 0x01, 0x00}
@@ -98,7 +98,7 @@ func TestBootstrapConfig_SeedTrust(t *testing.T) {
 	}
 	for name, trust := range refused {
 		t.Run("refuses "+name, func(t *testing.T) {
-			b := BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: trust}
+			b := BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: seedPath(trust)}
 			require.ErrorIs(t, b.validate(), errSeedTrustNotPublicKey)
 			_, err := b.seedTrustKey()
 			require.ErrorIs(t, err, errSeedTrustNotPublicKey)
@@ -110,12 +110,12 @@ func TestBootstrapConfig_SeedWithoutTrustRefused(t *testing.T) {
 	t.Run("loaded from a file", func(t *testing.T) {
 		cfg := loadSeedYAML(t, "bootstrap:\n  seed: /etc/quicbaas/seed.json\n")
 		require.Equal(t, seedPath("/etc/quicbaas/seed.json"), cfg.Bootstrap.Seed)
-		require.Empty(t, cfg.Bootstrap.SeedTrust)
+		require.Nil(t, cfg.Bootstrap.SeedTrust)
 		require.ErrorIs(t, cfg.Bootstrap.validate(), errSeedWithoutTrust)
 	})
 
 	t.Run("blank trust", func(t *testing.T) {
-		b := BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: "  \n"}
+		b := BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: seedPath("  \n")}
 		require.ErrorIs(t, b.validate(), errSeedWithoutTrust)
 	})
 }
@@ -123,7 +123,7 @@ func TestBootstrapConfig_SeedWithoutTrustRefused(t *testing.T) {
 func TestConfigClone_KeepsBootstrap(t *testing.T) {
 	keyPEM, _ := seedTrustPEM(t)
 	cfg := DefaultConfig()
-	cfg.Bootstrap = BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: keyPEM}
+	cfg.Bootstrap = BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: seedPath(keyPEM)}
 
 	clone := cfg.Clone()
 	require.Equal(t, cfg.Bootstrap, clone.Bootstrap)
@@ -150,17 +150,17 @@ func TestConfigValidate_RefusesSeedWithoutTrust(t *testing.T) {
 	require.ErrorIs(t, Validate(cfg), errSeedWithoutTrust)
 
 	keyPEM, _ := seedTrustPEM(t)
-	cfg.Bootstrap.SeedTrust = keyPEM
+	cfg.Bootstrap.SeedTrust = seedPath(keyPEM)
 	require.ErrorIs(t, Validate(cfg), errSeedNotApplied,
 		"a seed with a pinned public key passes the trust check and is refused until first boot applies it")
 }
 
 func TestConfigValidate_RefusesBadSeedTrust(t *testing.T) {
 	cfg := validatableConfig(t)
-	cfg.Bootstrap = BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: "not a key"}
+	cfg.Bootstrap = BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: seedPath("not a key")}
 	require.ErrorIs(t, Validate(cfg), errSeedTrustNotPublicKey)
 
-	cfg.Bootstrap = BootstrapConfig{SeedTrust: "not a key"}
+	cfg.Bootstrap = BootstrapConfig{SeedTrust: seedPath("not a key")}
 	require.ErrorIs(t, Validate(cfg), errSeedTrustNotPublicKey, "a bad seed_trust is refused without a seed too")
 }
 
@@ -185,14 +185,14 @@ func TestBootstrap_RefusesNonKeyPublicKeyBlock(t *testing.T) {
 	}
 	for name, trust := range refused {
 		t.Run(name, func(t *testing.T) {
-			b := BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: trust}
+			b := BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: seedPath(trust)}
 			require.ErrorIs(t, b.validate(), errSeedTrustNotPublicKey)
 			_, err := b.seedTrustKey()
 			require.ErrorIs(t, err, errSeedTrustNotPublicKey)
 		})
 	}
 
-	got, err := BootstrapConfig{SeedTrust: keyPEM}.seedTrustKey()
+	got, err := BootstrapConfig{SeedTrust: seedPath(keyPEM)}.seedTrustKey()
 	require.NoError(t, err)
 	require.Equal(t, der, got)
 }
@@ -201,8 +201,8 @@ func TestBootstrap_RefusesWhitespaceSeed(t *testing.T) {
 	keyPEM, _ := seedTrustPEM(t)
 	for name, b := range map[string]BootstrapConfig{
 		"blank seed alone":            {Seed: seedPath("  ")},
-		"blank seed with blank trust": {Seed: seedPath(" \t\n"), SeedTrust: "  \n"},
-		"blank seed with a key":       {Seed: seedPath("  "), SeedTrust: keyPEM},
+		"blank seed with blank trust": {Seed: seedPath(" \t\n"), SeedTrust: seedPath("  \n")},
+		"blank seed with a key":       {Seed: seedPath("  "), SeedTrust: seedPath(keyPEM)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.ErrorIs(t, b.validate(), errSeedBlank)
@@ -217,7 +217,7 @@ func TestBootstrap_RefusesWhitespaceSeed(t *testing.T) {
 
 	t.Run("through Validate", func(t *testing.T) {
 		cfg := validatableConfig(t)
-		cfg.Bootstrap = BootstrapConfig{Seed: seedPath("  "), SeedTrust: "  "}
+		cfg.Bootstrap = BootstrapConfig{Seed: seedPath("  "), SeedTrust: seedPath("  ")}
 		require.ErrorIs(t, Validate(cfg), errSeedBlank)
 	})
 }
@@ -265,12 +265,50 @@ func TestBootstrap_EmptySeedIsNotOmitted(t *testing.T) {
 	})
 }
 
+// TestBootstrap_BlankTrustIsNotOmitted proves a supplied bootstrap.seed_trust
+// keeps its presence through the loader and must hold exactly one public key
+// even without a seed (#3739): a blank, empty or bare pin is refused, while
+// an omitted pin is still "no pin".
+func TestBootstrap_BlankTrustIsNotOmitted(t *testing.T) {
+	for name, content := range map[string]string{
+		"whitespace": "bootstrap:\n  seed_trust: \"  \\n\"\n",
+		"empty":      "bootstrap:\n  seed_trust: \"\"\n",
+		"bare key":   "bootstrap:\n  seed_trust:\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := loadSeedYAML(t, content)
+			require.Nil(t, cfg.Bootstrap.Seed)
+			require.NotNil(t, cfg.Bootstrap.SeedTrust, "the pin's presence survives decoding")
+			require.ErrorIs(t, cfg.Bootstrap.validate(), errSeedTrustNotPublicKey)
+
+			full := validatableConfig(t)
+			full.Bootstrap = cfg.Bootstrap
+			require.ErrorIs(t, Validate(full), errSeedTrustNotPublicKey)
+		})
+	}
+
+	t.Run("omitted", func(t *testing.T) {
+		cfg := loadSeedYAML(t, "bootstrap: {}\n")
+		require.Nil(t, cfg.Bootstrap.SeedTrust)
+		require.NoError(t, cfg.Bootstrap.validate())
+	})
+
+	t.Run("clone keeps the pin", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Bootstrap.SeedTrust = seedPath(" ")
+		clone := cfg.Clone()
+		require.Equal(t, cfg.Bootstrap, clone.Bootstrap)
+		*cfg.Bootstrap.SeedTrust = "changed"
+		require.Equal(t, " ", *clone.Bootstrap.SeedTrust, "the clone does not share the pin")
+	})
+}
+
 func TestConfigValidate_RefusesSeedUntilApplied(t *testing.T) {
 	keyPEM, _ := seedTrustPEM(t)
 
 	t.Run("a valid seed and key are refused at start-up", func(t *testing.T) {
 		cfg := validatableConfig(t)
-		cfg.Bootstrap = BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: keyPEM}
+		cfg.Bootstrap = BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: seedPath(keyPEM)}
 		require.NoError(t, cfg.Bootstrap.validate(), "the block itself is well formed")
 		err := Validate(cfg)
 		require.ErrorIs(t, err, errSeedNotApplied)
@@ -280,7 +318,7 @@ func TestConfigValidate_RefusesSeedUntilApplied(t *testing.T) {
 	t.Run("no seed starts as before", func(t *testing.T) {
 		cfg := validatableConfig(t)
 		require.NoError(t, Validate(cfg))
-		cfg.Bootstrap = BootstrapConfig{SeedTrust: keyPEM}
+		cfg.Bootstrap = BootstrapConfig{SeedTrust: seedPath(keyPEM)}
 		require.NoError(t, Validate(cfg), "a pinned key without a seed is accepted")
 	})
 }
@@ -294,14 +332,14 @@ func TestBootstrap_RefusesContentBeforeKey(t *testing.T) {
 	}
 	for name, trust := range refused {
 		t.Run(name, func(t *testing.T) {
-			b := BootstrapConfig{SeedTrust: trust}
+			b := BootstrapConfig{SeedTrust: seedPath(trust)}
 			require.ErrorIs(t, b.validate(), errSeedTrustNotPublicKey)
 			_, err := b.seedTrustKey()
 			require.ErrorIs(t, err, errSeedTrustNotPublicKey)
 		})
 	}
 
-	got, err := BootstrapConfig{SeedTrust: "\n  " + keyPEM + "\n"}.seedTrustKey()
+	got, err := BootstrapConfig{SeedTrust: seedPath("\n  " + keyPEM + "\n")}.seedTrustKey()
 	require.NoError(t, err, "surrounding whitespace is still accepted")
 	require.Equal(t, der, got)
 }
@@ -318,7 +356,7 @@ func TestBootstrap_RefusesMalformedLeadingBlock(t *testing.T) {
 	}
 	for name, trust := range refused {
 		t.Run(name, func(t *testing.T) {
-			b := BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: trust}
+			b := BootstrapConfig{Seed: seedPath("/etc/quicbaas/seed.json"), SeedTrust: seedPath(trust)}
 			require.ErrorIs(t, b.validate(), errSeedTrustNotPublicKey)
 			_, err := b.seedTrustKey()
 			require.ErrorIs(t, err, errSeedTrustNotPublicKey)
