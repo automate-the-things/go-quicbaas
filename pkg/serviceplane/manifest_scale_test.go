@@ -74,15 +74,17 @@ func TestManifest_ScaleValidation(t *testing.T) {
 		{name: "replicas 3", scale: &Scale{Replicas: intp(3)}},
 		{name: "replicas 0", scale: &Scale{Replicas: intp(0)}},
 		{name: "replicas negative", scale: &Scale{Replicas: intp(-1)}, field: "scale.replicas"},
-		{name: "perNode", scale: &Scale{PerNode: zone}},
-		{name: "perNode and replicas", scale: &Scale{Replicas: intp(2), PerNode: zone}, field: "scale"},
-		{name: "perNode invalid constraint", scale: &Scale{PerNode: []placement.Constraint{{Key: "zone", Operator: placement.OperatorExists, Values: []string{"a"}}}}, field: "scale.perNode"},
+		{name: "perNode", scale: &Scale{PerNode: &zone}},
+		{name: "perNode and replicas", scale: &Scale{Replicas: intp(2), PerNode: &zone}, field: "scale"},
+		{name: "perNode invalid constraint", scale: &Scale{PerNode: &[]placement.Constraint{{Key: "zone", Operator: placement.OperatorExists, Values: []string{"a"}}}}, field: "scale.perNode"},
+		{name: "perNode empty", scale: &Scale{PerNode: &[]placement.Constraint{}}},
+		{name: "perNode empty and replicas", scale: &Scale{Replicas: intp(1), PerNode: &[]placement.Constraint{}}, field: "scale"},
 		{name: "minAvailable equals replicas", scale: &Scale{Replicas: intp(3), MinAvailable: 3}},
 		{name: "minAvailable default replicas", scale: &Scale{MinAvailable: 1}},
 		{name: "minAvailable above replicas", scale: &Scale{Replicas: intp(2), MinAvailable: 3}, field: "scale.minAvailable"},
 		{name: "minAvailable above default replicas", scale: &Scale{MinAvailable: 2}, field: "scale.minAvailable"},
 		{name: "minAvailable negative", scale: &Scale{MinAvailable: -1}, field: "scale.minAvailable"},
-		{name: "minAvailable with perNode", scale: &Scale{PerNode: zone, MinAvailable: 2}},
+		{name: "minAvailable with perNode", scale: &Scale{PerNode: &zone, MinAvailable: 2}},
 		{name: "stableIdentity", scale: &Scale{Replicas: intp(2), StableIdentity: true}},
 		{name: "strategy ab-switch", ro: &RolloutSpec{Strategy: "ab-switch"}},
 		{name: "strategy rolling", ro: &RolloutSpec{Strategy: "rolling"}},
@@ -116,6 +118,42 @@ func TestManifest_ScaleValidation(t *testing.T) {
 	}
 }
 
+// An explicitly empty perNode selector is present: it is a per-node scale
+// (every node the placement admits), not one replica, and it survives
+// signing and verification as an empty list (#3731).
+func TestManifest_EmptyPerNodeIsPresent(t *testing.T) {
+	m := validManifest()
+	m.Scale = &Scale{PerNode: &[]placement.Constraint{}}
+	if !m.perNode() {
+		t.Fatal("perNode = false for an empty selector, want true")
+	}
+	if got := m.replicas(); got != 0 {
+		t.Fatalf("replicas = %d for an empty selector, want 0 (no count of its own)", got)
+	}
+	payload, err := signingPayload(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields struct {
+		Scale map[string]json.RawMessage `json:"scale"`
+	}
+	if err := json.Unmarshal(payload[len(manifestDomain):], &fields); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(fields.Scale["perNode"]); got != "[]" {
+		t.Fatalf("signed perNode = %q, want []", got)
+	}
+	f := newFixture(t)
+	sm := f.sign(t, m)
+	got, err := f.plane.verifier.Verify(sm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.perNode() {
+		t.Fatal("the verified manifest lost its empty perNode selector")
+	}
+}
+
 func TestManifest_InstanceName(t *testing.T) {
 	m := validManifest()
 	m.Name = "web"
@@ -139,7 +177,8 @@ func TestPlane_VerifyRefusesScaleNotYetServed(t *testing.T) {
 	}{
 		{name: "replicas 2", scale: &Scale{Replicas: intp(2)}, field: "scale.replicas"},
 		{name: "replicas 0", scale: &Scale{Replicas: intp(0)}, field: "scale.replicas"},
-		{name: "perNode", scale: &Scale{PerNode: zone}, field: "scale.perNode"},
+		{name: "perNode", scale: &Scale{PerNode: &zone}, field: "scale.perNode"},
+		{name: "perNode empty", scale: &Scale{PerNode: &[]placement.Constraint{}}, field: "scale.perNode"},
 		{name: "rolling", ro: &RolloutSpec{Strategy: "rolling"}, field: "rollout.strategy"},
 	}
 	for _, tc := range refused {
