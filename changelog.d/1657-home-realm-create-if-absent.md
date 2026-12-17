@@ -1,0 +1,8 @@
+### Fixed
+
+- Home-realm domain and host registration is create-if-absent:
+  `HomeRealmDirectory.RegisterDomain` and `RegisterHost` bind a name to its
+  first tenant with one guarded write (`PutIfAbsent`), re-registering by the
+  owner still succeeds, and any other tenant gets `*HRDConflictError` naming
+  the owner. `NewHomeRealmDirectory` now returns `*HRDInvalidError` for a
+  shared store without `PutIfAbsent` (#1657).
