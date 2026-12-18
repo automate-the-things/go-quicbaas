@@ -402,6 +402,22 @@ func (s *agentServiceImpl) resumeSession(
 	}
 	spawn.TrustLevel = trustLevel
 
+	// The replacement container is authorized as a spawn's is, on the mounts
+	// and network it is launched with: a mount or network the tenant's policy
+	// has stopped admitting since the session started is refused here rather
+	// than bound again. An untenanted caller resumes under the record's tenant.
+	launchCtx := ctx
+	if TenantFromContext(ctx) == "" && record.TenantID != SystemTenantID {
+		launchCtx = ContextWithTenant(ctx, record.TenantID)
+	}
+	if _, launchErr := s.authorizeSandboxLaunch(launchCtx, backend, sandboxLaunch{
+		extraMounts: spawn.ExtraMounts,
+		workDir:     spawn.WorkDir,
+		mode:        spawn.SandboxMode,
+	}); launchErr != nil {
+		return launchErr
+	}
+
 	result, err := resumer.Resume(ctx, &ResumeRequest{
 		SessionID:  sessionID,
 		Spawn:      spawn,
