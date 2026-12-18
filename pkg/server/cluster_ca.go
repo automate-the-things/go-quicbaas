@@ -515,10 +515,9 @@ func (s *Server) sealedListenerTLS() (*tls.Config, error) {
 		// A restart: the API certificate this node's CA issued on an earlier
 		// boot keeps serving, so a client that verified the API before the
 		// node sealed still reaches it under the same name.
-		certFile, keyFile := s.generatedAPICertificatePaths()
-		pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+		pair, err := s.loadGeneratedAPICertificate()
 		if err != nil {
-			return nil, fmt.Errorf("load the generated API certificate for the sealed listeners: %w", err)
+			return nil, fmt.Errorf("the sealed listeners: %w", err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{pair}
 	case s.clusterEnrollment != nil:
@@ -553,15 +552,43 @@ func (s *Server) generatedAPICertificatePaths() (certFile, keyFile string) {
 }
 
 // generatedAPICertificateExists reports whether an earlier boot left the
-// generated API certificate and key in the data directory.
+// generated API certificate or key in the data directory. Either file is
+// enough: a node whose generated pair is damaged or half missing refuses to
+// start rather than serve another identity.
 func (s *Server) generatedAPICertificateExists() bool {
 	certFile, keyFile := s.generatedAPICertificatePaths()
 	for _, path := range []string{certFile, keyFile} {
-		if _, err := os.Stat(path); err != nil {
-			return false
+		if _, err := os.Lstat(path); err == nil || !os.IsNotExist(err) {
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// loadGeneratedAPICertificate loads the generated API certificate and key an
+// earlier boot left in the data directory. An error names the file that
+// cannot be read or parsed, or both files when they do not form a pair.
+func (s *Server) loadGeneratedAPICertificate() (tls.Certificate, error) {
+	certFile, keyFile := s.generatedAPICertificatePaths()
+	certPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("read the generated API certificate %s: %w", certFile, err)
+	}
+	keyPEM, err := os.ReadFile(keyFile)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("read the generated API key %s: %w", keyFile, err)
+	}
+	if block, _ := pem.Decode(certPEM); block == nil || block.Type != "CERTIFICATE" {
+		return tls.Certificate{}, fmt.Errorf("the generated API certificate %s holds no PEM certificate", certFile)
+	}
+	if block, _ := pem.Decode(keyPEM); block == nil {
+		return tls.Certificate{}, fmt.Errorf("the generated API key %s holds no PEM key", keyFile)
+	}
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, fmt.Errorf("load the generated API certificate %s and key %s: %w", certFile, keyFile, err)
+	}
+	return pair, nil
 }
 
 // warnEnrollmentCertificateAddress logs when the enrollment certificate the
