@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // nodeUnixSocketDirMode and nodeUnixSocketMode are the modes the legacy
@@ -38,11 +38,11 @@ func prepareNodeUnixSocketDir(socket string) error {
 // construction, on a deferred unseal boot and on each encryption-migration
 // recycle, each of which binds the socket afresh.
 type unixSocketModeModule struct {
-	qrdbsdk.BaseModule
+	qrdbsdksrv.BaseModule
 	socket string
 }
 
-var _ qrdbsdk.ServiceModule = (*unixSocketModeModule)(nil)
+var _ qrdbsdksrv.ServiceModule = (*unixSocketModeModule)(nil)
 
 // Name identifies the module on the node.
 func (m *unixSocketModeModule) Name() string { return "quicbaas-unix-socket-mode" }

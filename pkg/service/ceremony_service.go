@@ -186,30 +186,8 @@ type CeremonyServicer interface {
 	// CeremonyStatus returns the current ceremony state.
 	CeremonyStatus(ctx context.Context) (*CeremonyStatusInfo, error)
 
-	// CeremonyBeginClaimCert starts a certificate claim challenge.
-	CeremonyBeginClaimCert(ctx context.Context, username string) (*CeremonyChallenge, error)
-
-	// CeremonyCompleteClaimCert completes a certificate claim with a
-	// signed nonce.
-	CeremonyCompleteClaimCert(ctx context.Context, username, nonceHex, signatureBase64 string) (*CeremonyClaimCertResult, error)
-
-	// CeremonyBeginClaimShare starts the Shamir share claim handshake for
-	// an officer who has already claimed their certificate. The caller's
-	// certificate thumbprint is derived by the qrdb node from the transport
-	// connection; it never travels through this facade.
-	CeremonyBeginClaimShare(ctx context.Context, username string) (*CeremonyChallenge, error)
-
-	// CeremonyCompleteClaimShare completes the Shamir share claim handshake
-	// by submitting the signed challenge nonce. The share is released
-	// exactly once.
-	CeremonyCompleteClaimShare(ctx context.Context, username, nonceHex string, signature []byte) (*CeremonyClaimShareResult, error)
-
 	// CeremonySignCSR signs a CSR during the ceremony.
 	CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*CeremonySignCSRResult, error)
-
-	// CeremonyEnrollExternalOfficer enrols an officer whose key material
-	// lives outside the daemon.
-	CeremonyEnrollExternalOfficer(ctx context.Context, req *CeremonyEnrollExternalOfficerRequest) (*CeremonyEnrollExternalOfficerResponse, error)
 }
 
 // CeremonyService implements CeremonyServicer by delegating to a
@@ -248,8 +226,8 @@ func (s *CeremonyService) CeremonyInitialize(ctx context.Context, req *CeremonyI
 		})
 	}
 	resp, err := s.client.CeremonyInitialize(ctx, &transport.CeremonyInitializeRequest{
-		SOPin:                  req.SOPin,
-		UserPin:                req.UserPin,
+		SOPin:                  transport.Secret(req.SOPin),
+		UserPin:                transport.Secret(req.UserPin),
 		CredentialSealStrategy: req.CredentialSealStrategy,
 		Threshold:              req.Threshold,
 		Officers:               officers,
@@ -283,85 +261,6 @@ func (s *CeremonyService) CeremonyStatus(ctx context.Context) (*CeremonyStatusIn
 	}, nil
 }
 
-// CeremonyBeginClaimCert starts a certificate claim challenge.
-func (s *CeremonyService) CeremonyBeginClaimCert(ctx context.Context, username string) (*CeremonyChallenge, error) {
-	if s.client == nil {
-		return nil, &CeremonyServiceMissingError{}
-	}
-	resp, err := s.client.CeremonyClaimCertBegin(ctx, &transport.ClaimCertBeginRequest{Username: username})
-	if err != nil {
-		return nil, err
-	}
-	ch := &CeremonyChallenge{NonceHex: resp.NonceHex}
-	if resp.ExpiresAt != "" {
-		if t, parseErr := time.Parse(time.RFC3339, resp.ExpiresAt); parseErr == nil {
-			ch.ExpiresAt = t
-		}
-	}
-	return ch, nil
-}
-
-// CeremonyCompleteClaimCert completes a certificate claim handshake.
-func (s *CeremonyService) CeremonyCompleteClaimCert(ctx context.Context, username, nonceHex, signatureBase64 string) (*CeremonyClaimCertResult, error) {
-	if s.client == nil {
-		return nil, &CeremonyServiceMissingError{}
-	}
-	resp, err := s.client.CeremonyClaimCertComplete(ctx, &transport.ClaimCertCompleteRequest{
-		Username:  username,
-		NonceHex:  nonceHex,
-		Signature: signatureBase64,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &CeremonyClaimCertResult{
-		CertPEM:   []byte(resp.CertPEM),
-		CACertPEM: []byte(resp.CACertPEM),
-	}, nil
-}
-
-// CeremonyBeginClaimShare starts the Shamir share claim handshake for an
-// officer. The qrdb node derives the caller's certificate thumbprint from
-// the transport connection and issues a challenge nonce the officer must
-// sign with the private key matching their enrolled certificate.
-func (s *CeremonyService) CeremonyBeginClaimShare(ctx context.Context, username string) (*CeremonyChallenge, error) {
-	if s.client == nil {
-		return nil, &CeremonyServiceMissingError{}
-	}
-	resp, err := s.client.CeremonyBeginClaimShare(ctx, &transport.BeginClaimShareRequest{Username: username})
-	if err != nil {
-		return nil, err
-	}
-	ch := &CeremonyChallenge{NonceHex: resp.NonceHex}
-	if resp.ExpiresAt != "" {
-		if t, parseErr := time.Parse(time.RFC3339, resp.ExpiresAt); parseErr == nil {
-			ch.ExpiresAt = t
-		}
-	}
-	return ch, nil
-}
-
-// CeremonyCompleteClaimShare completes the Shamir share claim handshake by
-// submitting the signed challenge nonce. The qrdb node re-verifies the
-// caller's certificate thumbprint and releases the share exactly once.
-func (s *CeremonyService) CeremonyCompleteClaimShare(ctx context.Context, username, nonceHex string, signature []byte) (*CeremonyClaimShareResult, error) {
-	if s.client == nil {
-		return nil, &CeremonyServiceMissingError{}
-	}
-	resp, err := s.client.CeremonyCompleteClaimShare(ctx, &transport.CompleteClaimShareRequest{
-		Username:  username,
-		NonceHex:  nonceHex,
-		Signature: signature,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &CeremonyClaimShareResult{
-		ShareIndex: resp.ShareIndex,
-		ShareJSON:  resp.ShareJSON,
-	}, nil
-}
-
 // CeremonySignCSR signs a CSR during the ceremony.
 func (s *CeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*CeremonySignCSRResult, error) {
 	if s.client == nil {
@@ -369,7 +268,7 @@ func (s *CeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, 
 	}
 	resp, err := s.client.CeremonySignCSR(ctx, &transport.SignCSRInitRequest{
 		Username: username,
-		SOPin:    soPin,
+		SOPin:    transport.Secret(soPin),
 		CSRPEM:   csrPEM,
 		Role:     role,
 	})
@@ -377,26 +276,4 @@ func (s *CeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, 
 		return nil, err
 	}
 	return &CeremonySignCSRResult{CertPEM: []byte(resp.CertPEM)}, nil
-}
-
-// CeremonyEnrollExternalOfficer enrols an externally-keyed officer.
-func (s *CeremonyService) CeremonyEnrollExternalOfficer(ctx context.Context, req *CeremonyEnrollExternalOfficerRequest) (*CeremonyEnrollExternalOfficerResponse, error) {
-	if s.client == nil {
-		return nil, &CeremonyServiceMissingError{}
-	}
-	if req == nil {
-		req = &CeremonyEnrollExternalOfficerRequest{}
-	}
-	resp, err := s.client.CeremonyEnrollExternalOfficer(ctx, &transport.EnrollExternalOfficerRequest{
-		Username:   req.Username,
-		CertPEM:    req.CertPEM,
-		PubKeyPEM:  req.PubKeyPEM,
-		ShareIndex: req.ShareIndex,
-		AuthFactor: req.AuthFactor,
-		ShareBytes: req.ShareBytes,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &CeremonyEnrollExternalOfficerResponse{SealedShare: resp.SealedShare}, nil
 }

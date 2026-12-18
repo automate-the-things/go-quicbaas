@@ -38,7 +38,7 @@ import (
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -54,21 +54,21 @@ const qrdbRAGMaxDocSize = 0
 // caller ingests or queries is in the caller's own database. The service is
 // created once. It returns nil when no go-qrdb embedding service is composed,
 // so it must run after qrdbEmbeddingServerOptions.
-func (s *Server) qrdbRAGServerOptions() []qrdbsdk.ServerOption {
+func (s *Server) qrdbRAGServerOptions() []qrdbsdksrv.ServerOption {
 	if s.qrdbEmbeddingSvc == nil {
 		return nil
 	}
 	if s.qrdbRAGSvc == nil {
 		s.qrdbRAGSvc = newQRDBRAGService(qrdbservice.NewEmbedProviderAdapter(s.qrdbEmbeddingSvc), qrdbservice.NewRAGBinding(), s.isClusterMode())
 	}
-	return []qrdbsdk.ServerOption{qrdbserver.WithRAG(s.qrdbRAGSvc)}
+	return []qrdbsdksrv.ServerOption{qrdbserver.WithRAG(s.qrdbRAGSvc)}
 }
 
 // qrdbRAGRegisterOptions registers go-qrdb's RAG service on the broker's
 // gRPC servers (the Unix socket among them). Those servers register before
 // the node builds its RAG servicer, so the proxy resolves it per call.
-func (s *Server) qrdbRAGRegisterOptions() []qrdbsdk.GRPCRegisterOption {
-	return []qrdbsdk.GRPCRegisterOption{qrdbgrpc.WithRegisterRAGService(&qrdbRAGServicerProxy{resolve: s.GetQRDBRAGServicer})}
+func (s *Server) qrdbRAGRegisterOptions() []qrdbsdksrv.GRPCRegisterOption {
+	return []qrdbsdksrv.GRPCRegisterOption{qrdbgrpc.WithRegisterRAGService(&qrdbRAGServicerProxy{resolve: s.GetQRDBRAGServicer})}
 }
 
 // qrdbRAGServicerProxy forwards each RAG call to the node's servicer as it
@@ -1292,6 +1292,54 @@ func (a *qrdbRAGIngestor) ingest(ctx context.Context, req *qrdbservice.IngestDoc
 		ChunkCount: resp.ChunkCount,
 		Namespace:  resp.Namespace,
 	}, nil
+}
+
+// RemoveChunks removes every chunk vector and chunk key the document's write
+// journal records, and what is stored under its key prefix, but leaves the
+// document record (and its journal entry): go-qrdb's service removes that
+// once RemoveChunks succeeds, so a failed removal is retried by calling it
+// again. It runs under the document's lock and lease, as Ingest does.
+func (a *qrdbRAGIngestor) RemoveChunks(ctx context.Context, namespace, documentID string) error {
+	if err := qrdbRAGCheckIDs(namespace, documentID); err != nil {
+		return err
+	}
+	unlock, err := a.locks.lock(ctx, namespace, documentID)
+	if err != nil {
+		return fmt.Errorf("document %q: %w", documentID, err)
+	}
+	defer unlock()
+	opCtx, release, err := a.leases.acquire(ctx, namespace, documentID)
+	if err != nil {
+		return fmt.Errorf("document %q: %w", documentID, err)
+	}
+	defer release()
+	err = a.removeChunks(opCtx, namespace, documentID)
+	if lost := qrdbRAGLeaseErr(opCtx, nil); lost != nil {
+		return fmt.Errorf("document %q: %w", documentID, lost)
+	}
+	return err
+}
+
+// removeChunks removes the document's chunks under the lease's context.
+func (a *qrdbRAGIngestor) removeChunks(ctx context.Context, namespace, documentID string) error {
+	entries, err := qrdbRAGLoadJournal(ctx, a.kv, namespace, documentID)
+	if err != nil {
+		return fmt.Errorf("document %q: %w", documentID, err)
+	}
+	stored, err := qrdbRAGStoredEntries(ctx, a.kv, namespace, documentID)
+	if err != nil {
+		return fmt.Errorf("document %q: %w", documentID, err)
+	}
+	for e, seq := range stored {
+		if _, ok := entries[e]; !ok {
+			entries[e] = seq
+		}
+	}
+	delete(entries, qrdbRAGJournalKV+qrdbRAGDocMetaKey(namespace, documentID))
+	if _, err := qrdbRAGRemoveJournaled(ctx, a.kv, a.vectors, namespace, documentID, entries); err != nil {
+		return fmt.Errorf("document %q: %w", documentID, err)
+	}
+	return nil
 }
 
 // qrdbRAGRetriever adapts go-qrdb's rag.Retriever to the service layer's

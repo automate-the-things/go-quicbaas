@@ -158,7 +158,7 @@ func (m *DefaultMFAManager) BeginEnrollment(ctx context.Context, userID uint64, 
 
 	secret, err := otp.EncodeSecret(seed)
 	if err != nil {
-		seed.Destroy()
+		_ = seed.Destroy() // best-effort wipe; the encode error is the one reported
 		return nil, NewIAMError(ErrMFAInvalid, "iam.mfa.enroll", "failed to encode secret", err)
 	}
 
@@ -840,7 +840,7 @@ func (e *MFASecretMalformedError) Unwrap() error { return e.Cause }
 //
 // The caller owns the key until it hands it to otp.NewAuthenticator, which
 // takes ownership and destroys it in Close.
-func protectedSharedSecret(op, base32Secret string) (*enclave.MemoryEnclave, error) {
+func protectedSharedSecret(op, base32Secret string) (enclave.ByteAccess, error) {
 	// EVERY way a stored secret can fail to become a key is the same kind of
 	// fault, so they all carry the same type. An empty value, a character
 	// outside the base32 alphabet and a final group of 1, 3 or 6 characters --
@@ -872,11 +872,11 @@ func (m *DefaultMFAManager) checkTOTPCode(ctx context.Context, op, base32Secret,
 
 	// The code arrives as a string from the transport and cannot be wiped;
 	// the enclave keeps the comparison itself out of ordinary memory.
-	submitted, err := enclave.NewMemoryEnclaveFromString(code)
+	submitted, err := enclave.NewMemory([]byte(code))
 	if err != nil {
 		return NewIAMError(ErrMFAInvalid, op, "failed to load code into protected memory", err)
 	}
-	defer submitted.Destroy()
+	defer func() { _ = submitted.Destroy() }()
 
 	seed, err := protectedSharedSecret(op, base32Secret)
 	if err != nil {

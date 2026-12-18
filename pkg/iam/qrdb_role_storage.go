@@ -68,6 +68,17 @@ func NewQRDBRoleStorage(resolver RoleClientResolver) *QRDBRoleStorage {
 	return &QRDBRoleStorage{resolver: resolver}
 }
 
+// roleTenantContext binds tenantID as the target tenant of a role call:
+// go-qrdb acts on a role in the tenant the context binds (an unbound context
+// is the system tenant) and refuses a role of any other tenant. An empty
+// tenantID leaves ctx unchanged.
+func roleTenantContext(ctx context.Context, tenantID string) context.Context {
+	if tenantID == "" {
+		return ctx
+	}
+	return qrdbsdk.ContextWithTenant(ctx, tenantID)
+}
+
 // client resolves the qrdb RoleClient or returns a typed configuration error.
 func (s *QRDBRoleStorage) client(ctx context.Context) (qrdbtransport.RoleClient, error) {
 	if s == nil || s.resolver == nil {
@@ -99,7 +110,7 @@ func (s *QRDBRoleStorage) CreateRole(ctx context.Context, r *Role) error {
 	if err != nil {
 		return err
 	}
-	if _, err := rc.CreateRole(ctx, &qrdbtransport.CreateRoleRequest{
+	if _, err := rc.CreateRole(roleTenantContext(ctx, r.TenantID), &qrdbtransport.CreateRoleRequest{
 		ID:          r.ID,
 		Name:        r.Name,
 		TenantID:    r.TenantID,
@@ -117,7 +128,7 @@ func (s *QRDBRoleStorage) GetRole(ctx context.Context, tenantID, roleID string) 
 	if err != nil {
 		return nil, err
 	}
-	tr, err := rc.GetRole(ctx, roleID)
+	tr, err := rc.GetRole(roleTenantContext(ctx, tenantID), roleID)
 	if err != nil {
 		return nil, mapQRDBRoleError("get", err)
 	}
@@ -137,7 +148,7 @@ func (s *QRDBRoleStorage) GetRoleByName(ctx context.Context, tenantID, name stri
 	if err != nil {
 		return nil, err
 	}
-	tr, err := rc.GetRoleByName(ctx, &qrdbtransport.GetRoleByNameRequest{
+	tr, err := rc.GetRoleByName(roleTenantContext(ctx, tenantID), &qrdbtransport.GetRoleByNameRequest{
 		TenantID: tenantID,
 		Name:     name,
 	})
@@ -168,7 +179,7 @@ func (s *QRDBRoleStorage) UpdateRole(ctx context.Context, r *Role) error {
 	if err != nil {
 		return err
 	}
-	if _, err := rc.UpdateRole(ctx, &qrdbtransport.UpdateRoleRequest{
+	if _, err := rc.UpdateRole(roleTenantContext(ctx, r.TenantID), &qrdbtransport.UpdateRoleRequest{
 		ID:          r.ID,
 		Name:        r.Name,
 		Permissions: r.Permissions,
@@ -185,7 +196,7 @@ func (s *QRDBRoleStorage) DeleteRole(ctx context.Context, tenantID, roleID strin
 	if err != nil {
 		return err
 	}
-	if err := rc.DeleteRole(ctx, roleID); err != nil {
+	if err := rc.DeleteRole(roleTenantContext(ctx, tenantID), roleID); err != nil {
 		return mapQRDBRoleError("delete", err)
 	}
 	return nil
@@ -200,7 +211,7 @@ func (s *QRDBRoleStorage) ListRoles(ctx context.Context, tenantID string, opts L
 		return nil, err
 	}
 	transportRoles, err := OffsetWindow(opts.Offset, opts.Limit, func(page, size int) ([]*qrdbtransport.Role, error) {
-		resp, err := rc.ListRoles(ctx, &qrdbtransport.ListRolesRequest{
+		resp, err := rc.ListRoles(roleTenantContext(ctx, tenantID), &qrdbtransport.ListRolesRequest{
 			TenantID: tenantID,
 			Page:     page,
 			PageSize: size,

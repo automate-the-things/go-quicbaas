@@ -16,6 +16,7 @@ package server
 import (
 	"path/filepath"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -48,11 +49,15 @@ func (s *Server) wireProjectWorkspaces(projectStore orchestration.ProjectStore, 
 		// store persists first-contact pins under the projects root so later
 		// clones verify against them.
 		if sshClient := s.quicBaaSService.SSHClient(); sshClient != nil {
-			hostKeyBackend, hkErr := xkmsssh.NewFileStorage(filepath.Join(projectsRoot, hostKeysDirName))
+			hostKeyBackend, hkErr := xkmssdk.NewFileStorageBackend(filepath.Join(projectsRoot, hostKeysDirName))
 			if hkErr != nil {
 				return hkErr
 			}
-			hostKeys, hkStoreErr := xkmsssh.NewHostKeyStore(hostKeyBackend)
+			hostKeyDAOs, hkDAOErr := xkmssdk.NewBackendDAOFactory(hostKeyBackend)
+			if hkDAOErr != nil {
+				return hkDAOErr
+			}
+			hostKeys, hkStoreErr := xkmsssh.NewHostKeyStore(hostKeyDAOs)
 			if hkStoreErr != nil {
 				return hkStoreErr
 			}

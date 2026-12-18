@@ -101,6 +101,10 @@ func (f *fakeRoleClient) ListRoles(_ context.Context, req *qrdbtransport.ListRol
 	return &qrdbtransport.ListRolesResponse{Roles: roles}, nil
 }
 
+func (f *fakeRoleClient) ReconcileBuiltInRolesAllTenants(context.Context) (*qrdbtransport.ReconcileAllTenantsRolesResponse, error) {
+	return &qrdbtransport.ReconcileAllTenantsRolesResponse{}, nil
+}
+
 func (f *fakeRoleClient) ReconcileBuiltInRoles(_ context.Context, req *qrdbtransport.ReconcileRolesRequest) (*qrdbtransport.ReconcileRolesResponse, error) {
 	f.gotRec = req
 	return f.recResp, f.recErr

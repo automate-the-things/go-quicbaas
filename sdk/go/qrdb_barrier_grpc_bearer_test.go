@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,7 +52,7 @@ func serveQRDBBarrierGRPC(t *testing.T, lis net.Listener) *barrierCallRecorder {
 	t.Helper()
 	rec := &barrierCallRecorder{}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(rec.intercept))
-	qrdbsdk.RegisterGRPCService(srv, nil, nil)
+	qrdbserver.RegisterGRPCService(srv, nil, nil)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {
@@ -166,6 +166,36 @@ func (f *fakeBarrierClient) BarrierSeal(ctx context.Context) error {
 	return nil
 }
 
+func (f *fakeBarrierClient) BarrierChangePassphrase(ctx context.Context, _ *qrdbtransport.BarrierChangePassphraseRequest) error {
+	f.rec(ctx, "BarrierChangePassphrase")
+	return nil
+}
+
+func (f *fakeBarrierClient) BarrierClusterUnseal(ctx context.Context) (*qrdbtransport.ClusterSeal, error) {
+	f.rec(ctx, "BarrierClusterUnseal")
+	return nil, nil
+}
+
+func (f *fakeBarrierClient) BarrierQuorumBegin(ctx context.Context, _ *qrdbtransport.QuorumBeginRequest) (*qrdbtransport.QuorumChallenge, error) {
+	f.rec(ctx, "BarrierQuorumBegin")
+	return nil, nil
+}
+
+func (f *fakeBarrierClient) BarrierQuorumSubmit(ctx context.Context, _ *qrdbtransport.QuorumSubmitRequest) (*qrdbtransport.QuorumOutcome, error) {
+	f.rec(ctx, "BarrierQuorumSubmit")
+	return nil, nil
+}
+
+func (f *fakeBarrierClient) BarrierRekeyStart(ctx context.Context, _ *qrdbtransport.RekeyStartRequest) (*qrdbtransport.QuorumRound, error) {
+	f.rec(ctx, "BarrierRekeyStart")
+	return nil, nil
+}
+
+func (f *fakeBarrierClient) BarrierOfficerRevoke(ctx context.Context, _ *qrdbtransport.OfficerRevokeRequest) (*qrdbtransport.QuorumRound, error) {
+	f.rec(ctx, "BarrierOfficerRevoke")
+	return nil, nil
+}
+
 func (f *fakeBarrierClient) BarrierStatus(ctx context.Context) (*qrdbtransport.BarrierStatusResponse, error) {
 	f.rec(ctx, "BarrierStatus")
 	return nil, nil
@@ -173,21 +203,6 @@ func (f *fakeBarrierClient) BarrierStatus(ctx context.Context) (*qrdbtransport.B
 
 func (f *fakeBarrierClient) BarrierInitializeShamir(ctx context.Context, _ *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
 	f.rec(ctx, "BarrierInitializeShamir")
-	return nil, nil
-}
-
-func (f *fakeBarrierClient) BarrierUnsealWithShare(ctx context.Context, _ *qrdbtransport.BarrierUnsealShareRequest) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-	f.rec(ctx, "BarrierUnsealWithShare")
-	return nil, nil
-}
-
-func (f *fakeBarrierClient) BarrierUnsealWithShares(ctx context.Context, _ *qrdbtransport.BarrierUnsealSharesRequest) error {
-	f.rec(ctx, "BarrierUnsealWithShares")
-	return nil
-}
-
-func (f *fakeBarrierClient) BarrierRekey(ctx context.Context, _ *qrdbtransport.BarrierRekeyRequest) (*qrdbtransport.BarrierRekeyResponse, error) {
-	f.rec(ctx, "BarrierRekey")
 	return nil, nil
 }
 
@@ -201,11 +216,6 @@ func (f *fakeBarrierClient) BarrierGenerateRecoveryKeys(ctx context.Context, _ *
 	return nil, nil
 }
 
-func (f *fakeBarrierClient) BarrierRecoverWithKeys(ctx context.Context, _ *qrdbtransport.BarrierRecoverWithKeysRequest) error {
-	f.rec(ctx, "BarrierRecoverWithKeys")
-	return nil
-}
-
 func (f *fakeBarrierClient) BarrierDeleteRecoveryKeys(ctx context.Context) error {
 	f.rec(ctx, "BarrierDeleteRecoveryKeys")
 	return nil
@@ -213,11 +223,6 @@ func (f *fakeBarrierClient) BarrierDeleteRecoveryKeys(ctx context.Context) error
 
 func (f *fakeBarrierClient) BarrierHasRecoveryKeys(ctx context.Context) (*qrdbtransport.BarrierHasRecoveryKeysResponse, error) {
 	f.rec(ctx, "BarrierHasRecoveryKeys")
-	return nil, nil
-}
-
-func (f *fakeBarrierClient) BarrierGenerateRootToken(ctx context.Context, _ *qrdbtransport.BarrierGenerateRootTokenRequest) (*qrdbtransport.BarrierRootTokenResponse, error) {
-	f.rec(ctx, "BarrierGenerateRootToken")
 	return nil, nil
 }
 
@@ -231,11 +236,6 @@ func (f *fakeBarrierClient) OfficerList(ctx context.Context) ([]*qrdbtransport.O
 	return nil, nil
 }
 
-func (f *fakeBarrierClient) OfficerClaimStatus(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error) {
-	f.rec(ctx, "OfficerClaimStatus")
-	return nil, nil
-}
-
 func (f *fakeBarrierClient) ShareClaimBegin(ctx context.Context, _ *qrdbtransport.ShareClaimBeginRequest) (*qrdbtransport.ShareClaimBeginResponse, error) {
 	f.rec(ctx, "ShareClaimBegin")
 	return nil, nil
@@ -243,11 +243,6 @@ func (f *fakeBarrierClient) ShareClaimBegin(ctx context.Context, _ *qrdbtranspor
 
 func (f *fakeBarrierClient) ShareClaimComplete(ctx context.Context, _ *qrdbtransport.ShareClaimCompleteRequest) (*qrdbtransport.ShareClaimCompleteResponse, error) {
 	f.rec(ctx, "ShareClaimComplete")
-	return nil, nil
-}
-
-func (f *fakeBarrierClient) ShamirSealVote(ctx context.Context, _ *qrdbtransport.ShamirSealVoteRequest) (*qrdbtransport.ShamirSealVoteResponse, error) {
-	f.rec(ctx, "ShamirSealVote")
 	return nil, nil
 }
 
@@ -266,7 +261,7 @@ func (f *fakeBarrierClient) RecoveryShareClaimComplete(ctx context.Context, _ *q
 	return nil, nil
 }
 
-// TestQRDBBarrier_BearerClientForwardsEveryVerb: each of the 23 barrier verbs
+// TestQRDBBarrier_BearerClientForwardsEveryVerb: each of the 22 barrier verbs
 // reaches the matching inner verb with the bearer attached exactly once.
 func TestQRDBBarrier_BearerClientForwardsEveryVerb(t *testing.T) {
 	fake := &fakeBarrierClient{got: map[string][]string{}}
@@ -280,32 +275,31 @@ func TestQRDBBarrier_BearerClientForwardsEveryVerb(t *testing.T) {
 	require.NoError(t, err)
 	_, err = b.BarrierInitializeShamir(ctx, nil)
 	require.NoError(t, err)
-	_, err = b.BarrierUnsealWithShare(ctx, nil)
-	require.NoError(t, err)
-	require.NoError(t, b.BarrierUnsealWithShares(ctx, nil))
-	_, err = b.BarrierRekey(ctx, nil)
-	require.NoError(t, err)
 	_, err = b.BarrierEnableEncryption(ctx, nil)
 	require.NoError(t, err)
 	_, err = b.BarrierGenerateRecoveryKeys(ctx, nil)
 	require.NoError(t, err)
-	require.NoError(t, b.BarrierRecoverWithKeys(ctx, nil))
 	require.NoError(t, b.BarrierDeleteRecoveryKeys(ctx))
 	_, err = b.BarrierHasRecoveryKeys(ctx)
-	require.NoError(t, err)
-	_, err = b.BarrierGenerateRootToken(ctx, nil)
 	require.NoError(t, err)
 	_, err = b.OfficerRegister(ctx, nil)
 	require.NoError(t, err)
 	_, err = b.OfficerList(ctx)
 	require.NoError(t, err)
-	_, err = b.OfficerClaimStatus(ctx)
-	require.NoError(t, err)
 	_, err = b.ShareClaimBegin(ctx, nil)
 	require.NoError(t, err)
 	_, err = b.ShareClaimComplete(ctx, nil)
 	require.NoError(t, err)
-	_, err = b.ShamirSealVote(ctx, nil)
+	require.NoError(t, b.BarrierChangePassphrase(ctx, nil))
+	_, err = b.BarrierClusterUnseal(ctx)
+	require.NoError(t, err)
+	_, err = b.BarrierQuorumBegin(ctx, nil)
+	require.NoError(t, err)
+	_, err = b.BarrierQuorumSubmit(ctx, nil)
+	require.NoError(t, err)
+	_, err = b.BarrierRekeyStart(ctx, nil)
+	require.NoError(t, err)
+	_, err = b.BarrierOfficerRevoke(ctx, nil)
 	require.NoError(t, err)
 	_, err = b.RecoveryOfficerRegister(ctx, nil)
 	require.NoError(t, err)
@@ -314,7 +308,7 @@ func TestQRDBBarrier_BearerClientForwardsEveryVerb(t *testing.T) {
 	_, err = b.RecoveryShareClaimComplete(ctx, nil)
 	require.NoError(t, err)
 
-	require.Len(t, fake.got, 23)
+	require.Len(t, fake.got, 22)
 	for verb, auth := range fake.got {
 		assert.Equal(t, []string{"Bearer t-2427"}, auth, verb)
 	}

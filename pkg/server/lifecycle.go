@@ -41,6 +41,7 @@ import (
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -425,10 +426,11 @@ func (s *Server) initializeCA() error {
 	}
 
 	// Create certificate store
-	certAdapter := xkmssdk.NewStorageCertAdapter(certFileStorage)
-	cs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
-		CertStorage: certAdapter,
-	})
+	certDAOs, err := xkmssdk.NewBackendDAOFactory(certFileStorage)
+	if err != nil {
+		return api.NewOperationFailedError("create certificate DAO factory", err)
+	}
+	cs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{DAOs: certDAOs})
 	if err != nil {
 		return api.NewOperationFailedError("create cert store", err)
 	}
@@ -523,7 +525,7 @@ func (s *Server) initializeCA() error {
 
 	// Create CA - derive KeyAttributes and CAConfig from the identity
 	issuingIdentity := caConfig.IssuingIdentity()
-	keyAttrs, err := issuingIdentity.ToKeyAttributes()
+	keyAttrs, err := issuingIdentity.ToKeyAttributes(context.Background())
 	if err != nil {
 		return api.NewOperationFailedError("derive CA key attributes", err)
 	}
@@ -708,17 +710,22 @@ func (s *Server) initializeCA() error {
 	// the key through its keystore backend. A self-issued cert at configured
 	// paths takes this path too, and is written back to those paths.
 
+	// The node's own TLS certificate belongs to the system tenant; the CA refuses a request that names none.
 	serverRequest := &xkmssdk.TrustedCACertificateRequest{
 		Subject: xkmssdk.TrustedCASubject{
 			CommonName:   certCN,
 			Organization: s.config.CA.RootOrganization,
 		},
-		SANS:  s.serverCertSANs(),
-		Valid: s.config.CA.DefaultValidityDays,
+		SANS:     s.serverCertSANs(),
+		Valid:    s.config.CA.DefaultValidityDays,
+		TenantID: qrdbsdk.SystemTenantID,
 	}
 
 	issuedCert, err := s.issueServerCert(context.Background(), xkmsCA, serverRequest)
 	if err != nil {
+		return err
+	}
+	if err := storeServerCertInKeyStore(context.Background(), xkmsCA, certCN, issuedCert); err != nil {
 		return err
 	}
 
@@ -731,7 +738,7 @@ func (s *Server) initializeCA() error {
 	// hardware backend — preventing the "key not found: tpm2:tls:..." boot crash.
 	keyConfig.KeyType = xkmssdk.KeyTypeStringTLS
 	keyConfig.StoreType = xkmssdk.StoreSoftware
-	serverKeyAttrs, err := xkmssdk.KeyAttributesFromConfig(keyConfig)
+	serverKeyAttrs, err := xkmssdk.KeyAttributesFromConfig(context.Background(), keyConfig)
 	if err != nil {
 		return api.NewOperationFailedError("parse server key config", err)
 	}
@@ -850,6 +857,7 @@ func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 	if s.caAdapter != nil {
 		s.caAdapter.SetCA(ca)
 	}
+	s.bindQRDBClusterCA(ca)
 	s.bindCAToXKMSService()
 }
 
@@ -880,6 +888,11 @@ func (s *Server) bindCAToXKMSService() {
 		trustDomain = s.config.IAM.SPIFFETrustDomain
 	}
 	x.SetCA(newTenantBoundXKMSCA(pc, trustDomain))
+	// The signing service stamps the caller's tenant SPIFFE SAN only when it
+	// knows the cluster trust domain.
+	if trustDomain != "" {
+		x.SetSPIFFETrustDomain(trustDomain)
+	}
 }
 
 // issueTLSCertFromExternalCA configures TLS using the externally injected CA.
@@ -911,8 +924,9 @@ func (s *Server) issueTLSCertFromExternalCA() error {
 			CommonName:   certCN,
 			Organization: s.config.CA.RootOrganization,
 		},
-		SANS:  s.serverCertSANs(),
-		Valid: s.config.CA.DefaultValidityDays,
+		SANS:     s.serverCertSANs(),
+		Valid:    s.config.CA.DefaultValidityDays,
+		TenantID: qrdbsdk.SystemTenantID,
 	}
 
 	if _, err := s.issueServerCert(context.Background(), s.xkmsCA, serverRequest); err != nil {
@@ -947,7 +961,7 @@ func (s *Server) issueTLSCertFromExternalCA() error {
 		}
 	}
 
-	serverKeyAttrs, err := xkmssdk.KeyAttributesFromConfig(keyConfig)
+	serverKeyAttrs, err := xkmssdk.KeyAttributesFromConfig(context.Background(), keyConfig)
 	if err != nil {
 		return api.NewOperationFailedError("parse server key config for external CA", err)
 	}
@@ -2062,7 +2076,11 @@ func (s *Server) startService() error {
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
 		// stack.
-		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil {
+		// go-qrdb sets a Barrier service on a seal-disabled node too, so the
+		// seal layer is taken only when this node was built sealed; a
+		// seal-disabled boot falls through to the data-plane barrier.
+		sealOn := s.nodeSealEnabled || (s.config != nil && s.config.Seal.Enabled)
+		if svcs := node.Services(); sealOn && svcs != nil && svcs.Barrier != nil {
 			s.ceremonyServices = &CeremonyServices{
 				Barrier:    svcs.Barrier,
 				Credential: svcs.Credential,
@@ -2071,9 +2089,9 @@ func (s *Server) startService() error {
 			s.publishBarrierServicer(svcs.Barrier)
 			s.logger.Info("Node barrier/ceremony/credential services wired from qrdb node")
 		} else {
-			// Seal is disabled: the node exposes no seal-layer services and
-			// its embedded transport carries no Barrier/Ceremony/Credential
-			// servicers (qrdb wires them only when cfg.Seal.Enabled). Build
+			// Seal is disabled: the node's seal-layer services, if any, are a
+			// seal-disabled barrier this boot does not serve, and its embedded
+			// transport carries no Ceremony/Credential servicers. Build
 			// the bootstrap ceremony stack (manual credential + ceremony
 			// service) plus an in-process qrdb SDK client over it so every
 			// transport — REST, gRPC, QUIC, MCP, Unix, and the SDK embedded
@@ -2087,7 +2105,7 @@ func (s *Server) startService() error {
 			}
 
 			// Issue from the platform xkms CA. Unlike the node-owned ceremony
-			// service (which receives the CA through qrdbsdk.WithCeremonyCA at
+			// service (which receives the CA through qrdbsdksrv.WithCeremonyCA at
 			// node construction), this stack is built here, after initializeCA,
 			// so the CA is attached directly to its core. Without it every
 			// CA-dependent ceremony verb fails closed.
@@ -2355,7 +2373,8 @@ func (s *Server) startService() error {
 	// Wire the embedded node's identity clients into the GLOBAL XKMSService
 	// singleton (distinct from svc, quicbaas's own QuicBaaS facade above):
 	// mirrors xkmsd's own composition (go-xkms pkg/server/server.go's
-	// XKMSService.SetUserClients / SetUserAuthFactorClient call sites).
+	// XKMSService.SetUserClients call site; xkms no longer re-hosts
+	// go-qrdb's auth-factor services, so it takes no factor client).
 	// Without this the xkms ServiceModule's self-built REST surface (wired
 	// in unifiedModuleServerOptions, qrdb_node.go) has a nil users client,
 	// so BindUserCert, WebAuthn user resolution, and the credential
@@ -2378,8 +2397,7 @@ func (s *Server) startService() error {
 			// than holding a typed-nil client that would panic on first
 			// call (mirrors xkmsd's own nil-check at server.go:672-677).
 			if factors := client.UserAuthFactors(); factors != nil {
-				xkmsService.SetUserAuthFactorClient(factors)
-				// The same client lets a WebAuthn login REPLAY the attestation
+				// The auth-factor client lets a WebAuthn login REPLAY the attestation
 				// its factor recorded at enrollment onto the session it issues
 				// (#394). Before this the evidence was written at enrollment and
 				// read nowhere, so only the registering session carried it.
@@ -2390,7 +2408,7 @@ func (s *Server) startService() error {
 					issuer.SetAuthFactorClient(factors)
 				}
 			}
-			s.logger.Info("embedded qrdb node's user/role/user-auth-factor clients wired into xkms service")
+			s.logger.Info("embedded qrdb node's user/role clients wired into xkms service")
 		}
 	}
 
@@ -2461,9 +2479,9 @@ func (s *Server) grpcServerInterceptors() ([]ggrpc.UnaryServerInterceptor, []ggr
 	sealedProbe := s.SealedWindowProbe()
 	sealedAllow := qbsealedwindow.GRPCFullMethodAllowlist()
 	unaryInterceptors = append(unaryInterceptors,
-		qrdbsdk.SealedWindowUnaryInterceptor(sealedProbe, sealedAllow))
+		qrdbsdksrv.SealedWindowUnaryInterceptor(sealedProbe, sealedAllow))
 	streamInterceptors = append(streamInterceptors,
-		qrdbsdk.SealedWindowStreamInterceptor(sealedProbe, sealedAllow))
+		qrdbsdksrv.SealedWindowStreamInterceptor(sealedProbe, sealedAllow))
 
 	// Gate the canonical qrdb.v1 BarrierSeal on the SO PIN, as the
 	// BarrierService facade gates REST, MCP and quicbaas.v1 seal (#946).
@@ -3041,7 +3059,11 @@ func (s *Server) keyVersionStore() (*xkmssdk.KeyVersionStore, error) {
 		return nil, err
 	}
 	router := newKeyVersionRouter(backend)
-	store, err := xkmssdk.NewKeyVersionStore(router)
+	daos, err := xkmssdk.NewBackendDAOFactory(router)
+	if err != nil {
+		return nil, err
+	}
+	store, err := xkmssdk.NewKeyVersionStore(daos)
 	if err != nil {
 		return nil, err
 	}

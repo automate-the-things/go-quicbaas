@@ -48,6 +48,13 @@ func (s *Server) startVector() error {
 
 	nodeClient := s.getQRDBNode().Client()
 	nodeStorage := newNodeVectorStorage(nodeClient)
+	if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
+		// The vector namespaces are quicbaas's own store on its embedded
+		// node: its calls run as the node's service principal.
+		if ns, ok := nodeStorage.(*nodeVectorStorage); ok {
+			ns.vc = &serviceVectorClient{VectorClient: nodeClient.Vector(), bind: bind}
+		}
+	}
 	logAdapter := logger.NewAdapter(s.logger)
 	opts := []service.VectorServiceOption{
 		service.WithVectorShardID(s.config.Vector.ShardID),

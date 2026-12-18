@@ -16,12 +16,14 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1887,12 +1889,28 @@ func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
 	var files []string
 	require.NoError(t, filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
-			files = append(files, filepath.Base(p))
+			rel, relErr := filepath.Rel(target, p)
+			if relErr != nil {
+				return relErr
+			}
+			files = append(files, filepath.ToSlash(rel))
 		}
 		return err
 	}))
-	assert.Contains(t, files, "data")
-	assert.Contains(t, files, "metadata.json")
+	// go-qrdb's v2 layout stores key K as "k/" + hex(K) in 128-character segments + "_", next to its format marker.
+	assert.Contains(t, files, "qrdb-objstore-format")
+	var keys []string
+	for _, f := range files {
+		if strings.HasPrefix(f, "k/") && strings.HasSuffix(f, "_") {
+			h := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(f, "k/"), "_"), "/", "")
+			raw, decErr := hex.DecodeString(h)
+			if decErr == nil {
+				keys = append(keys, string(raw))
+			}
+		}
+	}
+	assert.Contains(t, keys, mgr.dataKey(b.ID))
+	assert.Contains(t, keys, mgr.metadataKey(b.ID))
 
 	reopened := newLocalTestManager(t, workDir, link)
 	defer reopened.Close()

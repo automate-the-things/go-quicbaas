@@ -31,7 +31,7 @@ func declaration(t *testing.T) string {
     {"file": "node1", "common_name": "test-node1", "dns_names": ["localhost"], "ip_addresses": ["127.0.0.1"]}
   ],
   "clients": [
-    {"file": "admin", "common_name": "admin@cmd.test", "email": "admin@cmd.test", "tenant_id": "system"}
+    {"file": "admin", "common_name": "admin", "email": "admin@cmd.test", "tenant_id": "system"}
   ]
 }
 `

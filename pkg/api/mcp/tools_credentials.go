@@ -248,9 +248,13 @@ func executeCredentialSubmit(ctx context.Context, svc qrdbsdk.ServiceCredentialS
 	return "credential submitted", nil
 }
 
-func executeCredentialStrategy(_ context.Context, svc qrdbsdk.ServiceCredentialServicer, _ map[string]interface{}) (interface{}, error) {
+func executeCredentialStrategy(ctx context.Context, svc qrdbsdk.ServiceCredentialServicer, _ map[string]interface{}) (interface{}, error) {
+	strategy, err := svc.CredentialStrategy(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]interface{}{
-		"strategy": svc.CredentialStrategy(),
+		"strategy": strategy,
 	}, nil
 }
 
@@ -310,11 +314,20 @@ func executeCredentialRetrieveVersion(ctx context.Context, svc qrdbsdk.ServiceCr
 		return nil, &CredentialNameRequiredError{}
 	}
 	version := getUint64(args, "version")
-	value, err := svc.CredentialRetrieveVersion(ctx, name, version)
+	buf, err := svc.CredentialRetrieveVersionBuffer(ctx, name, version)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]interface{}{"value": string(value)}, nil
+	defer buf.Destroy()
+	var value string
+	if err := buf.WithBytes(func(b []byte) error {
+		//secure:unwiped returned-to-caller an MCP tool result is a JSON text string by protocol, so the retrieved credential is returned as one.
+		value = string(b)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"value": value}, nil
 }
 
 func executeCredentialListVersions(ctx context.Context, svc qrdbsdk.ServiceCredentialServicer, args map[string]interface{}) (interface{}, error) {

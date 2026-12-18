@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
@@ -341,7 +342,7 @@ func TestTenantDEK_GRPCAndUnix_SendPlatformBearer(t *testing.T) {
 				return handler(ctx, req)
 			}
 			srv := grpc.NewServer(grpc.UnaryInterceptor(record))
-			qrdbsdk.RegisterGRPCService(srv, nil, nil, qrdbapigrpc.WithRegisterDEKService(newTenantKeyringDEKServicer()))
+			qrdbserver.RegisterGRPCService(srv, nil, nil, qrdbapigrpc.WithRegisterDEKService(newTenantKeyringDEKServicer()))
 			served := make(chan error, 1)
 			go func() { served <- srv.Serve(lis) }()
 			t.Cleanup(func() {
@@ -430,7 +431,7 @@ func (r *perTenantMemoryStores) Resolve(_ context.Context, tenantID string) (kvs
 // DEKService, that an embedded client bound to tenant acme cannot read,
 // change or use tenant other's keyring by naming it in a request.
 func TestTenantDEK_EmbeddedRefusesAnotherTenant(t *testing.T) {
-	keyring, err := qrdbdek.NewKeyring(&perTenantMemoryStores{})
+	keyring, err := qrdbdek.NewKeyring(&perTenantMemoryStores{}, qrdbdek.WithKeyDir(dekKeyDir(t, "other")))
 	require.NoError(t, err)
 	svc, err := qrdbservice.NewDEKService(keyring)
 	require.NoError(t, err)

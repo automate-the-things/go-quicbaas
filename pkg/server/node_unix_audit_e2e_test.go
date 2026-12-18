@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,7 +89,7 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 		require.NoError(t, err)
 		var out []qrdbsdk.NodeAuditEvent
 		for _, ev := range page.Events {
-			if ev.Actor == admin.Username && ev.TenantID == qrdbsdk.SystemTenantID &&
+			if ev.Actor == strconv.FormatUint(admin.ID, 10) && ev.TenantID == qrdbsdk.SystemTenantID &&
 				strings.Contains(ev.Resource, "audit") && strings.Contains(ev.Resource, "query") {
 				out = append(out, ev)
 			}
@@ -104,7 +105,7 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 		"the node must write an auth.authorize success decision for the admin's audit query to the sink quicbaas gave it")
 	ev := recorded[len(recorded)-1]
 	assert.Equal(t, "auth.authorize", ev.Action)
-	assert.Equal(t, admin.Username, ev.Actor)
+	assert.Equal(t, strconv.FormatUint(admin.ID, 10), ev.Actor, "go-qrdb records the user's ID as the actor")
 	assert.Equal(t, qrdbsdk.SystemTenantID, ev.TenantID)
 	assert.Equal(t, "success", ev.Outcome)
 

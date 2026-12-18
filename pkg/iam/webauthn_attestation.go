@@ -507,24 +507,13 @@ func (r *adminRoleResolver) IsAdministrativeAccount(ctx context.Context, tenantI
 		return false, &WebAuthnUserResolverError{Reason: "canonical user resolver returned nil user"}
 	}
 
-	adminRoleIDs, err := qrdbsdk.SystemRoleIDs(lookupCtx, r.roles, tenantID, qrdbsdk.RoleNameAdmin)
-	if err != nil {
-		return true, nil
-	}
-	soRoleIDs, err := qrdbsdk.SystemRoleIDs(lookupCtx, r.roles, tenantID, qrdbsdk.RoleNameSO)
-	if err != nil {
-		return true, nil
-	}
-
-	administrativeRoleIDs := make(map[string]struct{}, len(adminRoleIDs)+len(soRoleIDs))
-	for _, roleID := range adminRoleIDs {
-		administrativeRoleIDs[roleID] = struct{}{}
-	}
-	for _, roleID := range soRoleIDs {
-		administrativeRoleIDs[roleID] = struct{}{}
-	}
-	for _, roleID := range user.Roles {
-		if _, ok := administrativeRoleIDs[roleID]; ok {
+	// The role store decides which persisted role ID is the tenant's Admin
+	// or SO role (qrdb's HoldsSystemRole). A role lookup that fails is
+	// treated as administrative: this answer only ever makes enrollment
+	// stricter, so "cannot tell" must not read as "not an administrator".
+	for _, roleName := range []string{qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameSO} {
+		holds, err := qrdbsdk.HoldsSystemRole(lookupCtx, r.roles, tenantID, user.Roles, roleName)
+		if err != nil || holds {
 			return true, nil
 		}
 	}

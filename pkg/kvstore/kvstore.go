@@ -15,8 +15,8 @@
 // interfaces.KVStore contract.
 //
 // QuicBaaS does not implement storage engines. qrdb owns them and re-exports
-// them through its Go SDK (qrdbsdk.Storage, qrdbsdk.NewMemoryStorage,
-// qrdbsdk.NewPebbleStorage, ...). This package is the single, thin bridge
+// them through its Go SDK (sdkstorage.Storage, sdkstorage.NewMemoryStorage,
+// sdkstorage.NewPebbleStorage, ...). This package is the single, thin bridge
 // between that engine interface (byte-slice keys, iterator-based scans) and
 // the six-verb, string-keyed interfaces.KVStore that every quicbaas component
 // consumes.
@@ -35,7 +35,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	sdkstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -43,7 +43,7 @@ import (
 
 // Store implements interfaces.KVStore over a qrdb storage engine.
 type Store struct {
-	engine qrdbsdk.Storage
+	engine sdkstorage.Storage
 
 	// closed guards iteration after Close. The engines report a closed store
 	// from their point lookups, but an iterator created on a closed engine can
@@ -66,7 +66,7 @@ var _ interfaces.KVStore = (*Store)(nil)
 
 // New wraps an existing qrdb storage engine. The caller retains ownership of
 // the engine and is responsible for closing it.
-func New(engine qrdbsdk.Storage) *Store {
+func New(engine sdkstorage.Storage) *Store {
 	return &Store{engine: engine}
 }
 
@@ -75,7 +75,7 @@ func New(engine qrdbsdk.Storage) *Store {
 // exactly like the durable engines do. This is the backend unit tests should
 // use: it needs no disk, no daemon and no barrier.
 func NewMemory() *Store {
-	return New(qrdbsdk.NewMemoryStorage())
+	return New(sdkstorage.NewMemoryStorage())
 }
 
 // Put stores a key-value pair.
@@ -237,19 +237,19 @@ func notFound(op string) error {
 
 // prefixBounds converts a string prefix into an inclusive/exclusive key range.
 // An empty prefix scans the whole keyspace.
-func prefixBounds(prefix string) *qrdbsdk.StorageIteratorOptions {
+func prefixBounds(prefix string) *sdkstorage.StorageIteratorOptions {
 	if prefix == "" {
-		return &qrdbsdk.StorageIteratorOptions{}
+		return &sdkstorage.StorageIteratorOptions{}
 	}
 	lower := []byte(prefix)
-	return &qrdbsdk.StorageIteratorOptions{
+	return &sdkstorage.StorageIteratorOptions{
 		LowerBound: lower,
 		UpperBound: prefixUpperBound(lower),
 	}
 }
 
 // keysOnlyBounds is prefixBounds with value reads suppressed.
-func keysOnlyBounds(prefix string) *qrdbsdk.StorageIteratorOptions {
+func keysOnlyBounds(prefix string) *sdkstorage.StorageIteratorOptions {
 	opts := prefixBounds(prefix)
 	opts.OnlyKeys = true
 	return opts

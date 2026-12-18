@@ -68,8 +68,7 @@ type fakeFleetNodeCertIssuer struct {
 	// omitParsedCert leaves IssuedFleetNodeCertificate.ParsedCert nil.
 	omitParsedCert bool
 
-	// malformedSPIFFE emits a SPIFFE SAN whose tenant segment is empty, the
-	// shape go-qrdb's verifier fails closed on.
+	// malformedSPIFFE emits a SPIFFE SAN whose name segment is empty, the shape go-qrdb's verifier fails closed on.
 	malformedSPIFFE bool
 }
 
@@ -95,14 +94,13 @@ func (f *fakeFleetNodeCertIssuer) IssueFleetNodeCertificate(_ context.Context, r
 	if omitSPIFFE {
 		trustDomain = ""
 	}
+	spiffeName := req.Subject.CommonName
 	if malformed {
-		// An empty tenant segment: a well-formed URI carrying an
-		// unusable identity, which the verifier must reject rather
-		// than read as "no SAN".
-		spiffeTenant = " "
+		// An empty name segment: a SPIFFE SAN that is present but is not a valid workload ID, which the verifier must reject rather than read as "no SAN".
+		spiffeName = ""
 	}
 
-	certPEM, keyPEM, parsed, err := mintTestAgentCert(req, trustDomain, spiffeTenant)
+	certPEM, keyPEM, parsed, err := mintTestAgentCert(req, trustDomain, spiffeTenant, spiffeName)
 	if err != nil {
 		return nil, err
 	}
@@ -151,13 +149,10 @@ func (f *fakeFleetNodeCertIssuer) setError(err error) {
 	f.err = err
 }
 
-// mintTestAgentCert produces a self-signed client certificate shaped exactly
-// like the one the agent cert issuer produces for a spawn: O=<tenant>,
-// OU=agents, CN=<requested>, and — when a trust domain is supplied — the
-// tenant-scoped SPIFFE URI SAN go-qrdb derives the identity's tenant from.
+// mintTestAgentCert produces a self-signed client certificate shaped exactly like the one go-xkms's CA signs for a spawn: O=<tenant>, OU=<tenant> (the CA stamps the tenant as the first OU), CN=<requested>, and, when a trust domain is configured, the workload SPIFFE URI SAN spiffe://<tenant>/svc/<name> go-qrdb derives the identity's tenant from. The trust domain only decides whether the SAN is minted; the URI does not carry it.
 func mintTestAgentCert(
 	req *service.FleetNodeCertificateRequest,
-	trustDomain, spiffeTenant string,
+	trustDomain, spiffeTenant, spiffeName string,
 ) (certPEM, keyPEM []byte, parsed *x509.Certificate, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -172,7 +167,7 @@ func mintTestAgentCert(
 		Subject: pkix.Name{
 			CommonName:         req.Subject.CommonName,
 			Organization:       []string{req.Subject.Organization},
-			OrganizationalUnit: []string{req.Subject.OrganizationalUnit},
+			OrganizationalUnit: []string{spiffeTenant},
 		},
 		NotBefore:   time.Now().Add(-time.Minute),
 		NotAfter:    time.Now().Add(time.Duration(req.ValidityDays) * 24 * time.Hour),
@@ -181,12 +176,11 @@ func mintTestAgentCert(
 		DNSNames:    append([]string{req.Hostname}, req.ExtraDNSNames...),
 	}
 	if trustDomain != "" && spiffeTenant != "" {
-		uri, parseErr := url.Parse("spiffe://" + trustDomain + "/tenant/" + spiffeTenant +
-			"/" + qrdbsdk.SpiffeKindService + "/" + req.Subject.CommonName)
-		if parseErr != nil {
-			return nil, nil, nil, parseErr
-		}
-		template.URIs = []*url.URL{uri}
+		template.URIs = []*url.URL{{
+			Scheme: "spiffe",
+			Host:   spiffeTenant,
+			Path:   "/" + qrdbsdk.SpiffeKindService + "/" + spiffeName,
+		}}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {

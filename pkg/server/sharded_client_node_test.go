@@ -34,18 +34,25 @@ import (
 // standalone (memory) node for tests that need ForShard to succeed.
 func newTestNodeBackedClient(t *testing.T) *ShardedClient {
 	t.Helper()
+	return newNodeBackedShardedClient(newTestNode(t))
+}
+
+// newTestNode starts a real qrdb standalone (memory) node, closed when the
+// test ends.
+func newTestNode(t *testing.T) *qrdbnode.Node {
+	t.Helper()
 	ctx := context.Background()
 	qcfg := &qrdbsdk.DaemonConfig{}
 	// Vector storage is PebbleDB-backed and requires a data directory even
 	// when the KV data plane runs in memory.
 	qcfg.Raft.DataDir = t.TempDir()
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
 	require.NoError(t, err, "standalone node must start for ForShard tests")
 	t.Cleanup(func() { _ = node.Close() })
-	return newNodeBackedShardedClient(node)
+	return node
 }
 
 // TestShardedClient_ForShard_NoNodeReturnsTypedError verifies that a

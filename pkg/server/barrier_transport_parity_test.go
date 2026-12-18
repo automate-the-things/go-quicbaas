@@ -22,7 +22,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"google.golang.org/protobuf/types/known/emptypb"
 
@@ -261,10 +260,7 @@ func barrierVerbOverREST(t *testing.T, svc service.BarrierServicer, verb, path, 
 	}
 	srv.SetBarrierService(svc)
 	handlers := map[string]http.HandlerFunc{
-		"rekey":             srv.HandleBarrierRekey,
 		"recovery-generate": srv.HandleBarrierRecoveryGenerate,
-		"unseal-share":      srv.HandleBarrierShamirUnsealShare,
-		"root-token":        srv.HandleBarrierRootToken,
 	}
 
 	rec := httptest.NewRecorder()
@@ -299,9 +295,8 @@ func barrierVerbOverMCP(t *testing.T, svc service.BarrierServicer, tool string, 
 // TestBarrierRekeyAndRecovery_CarryGoQrdbShareCount pins rekey and recovery
 // key generation to go-qrdb's share-free responses on every transport: the
 // quorum and the count of shares go-qrdb sealed to officers, never the shares.
-func TestBarrierRekeyAndRecovery_CarryGoQrdbShareCount(t *testing.T) {
+func TestBarrierRecovery_CarriesGoQrdbShareCount(t *testing.T) {
 	client := &stubBarrierClient{
-		rekeyResp:    &qrdbtransport.BarrierRekeyResponse{Threshold: 2, TotalShares: 3, ShareCount: 3},
 		recoveryResp: &qrdbtransport.BarrierRecoveryKeysResponse{Threshold: 3, Total: 5, ShareCount: 5},
 	}
 	svc := service.NewBarrierService(client)
@@ -309,48 +304,14 @@ func TestBarrierRekeyAndRecovery_CarryGoQrdbShareCount(t *testing.T) {
 	grpcSrv := grpcapi.NewBarrierServer(svc, parityLogger(t))
 	qrdbSvc := newQRDBBarrierClientServicer(client)
 
-	t.Run("rekey", func(t *testing.T) {
-		answers := map[string]qrdbtransport.BarrierRekeyResponse{}
-
-		var rest qrdbtransport.BarrierRekeyResponse
-		barrierVerbOverREST(t, svc, "rekey", "/api/v1/barrier/rekey", `{"threshold":2,"total":3}`, &rest)
-		answers["rest"] = rest
-
-		g, err := grpcSrv.BarrierRekey(ctx, &pb.BarrierRekeyRequest{Threshold: 2, Total: 3})
-		if err != nil {
-			t.Fatalf("gRPC BarrierRekey: %v", err)
-		}
-		answers["grpc+unix"] = qrdbtransport.BarrierRekeyResponse{
-			Threshold: int(g.GetThreshold()), TotalShares: int(g.GetTotalShares()), ShareCount: int(g.GetShareCount()),
-		}
-
-		var mcp qrdbtransport.BarrierRekeyResponse
-		barrierVerbOverMCP(t, svc, "qrdb_barrier_rekey", map[string]any{"threshold": 2, "total": 3}, &mcp)
-		answers["mcp"] = mcp
-
-		q, err := qrdbSvc.BarrierRekey(ctx, 2, 3)
-		if err != nil {
-			t.Fatalf("qrdb BarrierServicer adapter BarrierRekey: %v", err)
-		}
-		answers["qrdb-servicer-adapter"] = qrdbtransport.BarrierRekeyResponse{
-			Threshold: q.Threshold, TotalShares: q.TotalShares, ShareCount: q.ShareCount,
-		}
-
-		for transport, got := range answers {
-			if got != *client.rekeyResp {
-				t.Errorf("%s: rekey = %+v, want go-qrdb's %+v", transport, got, *client.rekeyResp)
-			}
-		}
-	})
-
 	t.Run("recovery-generate", func(t *testing.T) {
 		answers := map[string]qrdbtransport.BarrierRecoveryKeysResponse{}
 
 		var rest qrdbtransport.BarrierRecoveryKeysResponse
-		barrierVerbOverREST(t, svc, "recovery-generate", "/api/v1/barrier/recovery/generate", `{"threshold":3,"total":5}`, &rest)
+		barrierVerbOverREST(t, svc, "recovery-generate", "/api/v1/barrier/recovery/generate", `{"threshold":3}`, &rest)
 		answers["rest"] = rest
 
-		g, err := grpcSrv.BarrierRecoveryGenerate(ctx, &pb.BarrierRecoveryGenerateRequest{Threshold: 3, Total: 5})
+		g, err := grpcSrv.BarrierRecoveryGenerate(ctx, &pb.BarrierRecoveryGenerateRequest{Threshold: 3})
 		if err != nil {
 			t.Fatalf("gRPC BarrierRecoveryGenerate: %v", err)
 		}
@@ -359,10 +320,10 @@ func TestBarrierRekeyAndRecovery_CarryGoQrdbShareCount(t *testing.T) {
 		}
 
 		var mcp qrdbtransport.BarrierRecoveryKeysResponse
-		barrierVerbOverMCP(t, svc, "qrdb_barrier_recovery_generate", map[string]any{"threshold": 3, "total": 5}, &mcp)
+		barrierVerbOverMCP(t, svc, "qrdb_barrier_recovery_generate", map[string]any{"threshold": 3}, &mcp)
 		answers["mcp"] = mcp
 
-		q, err := qrdbSvc.BarrierGenerateRecoveryKeys(ctx, 3, 5)
+		q, err := qrdbSvc.BarrierGenerateRecoveryKeys(ctx, 3, "")
 		if err != nil {
 			t.Fatalf("qrdb BarrierServicer adapter BarrierGenerateRecoveryKeys: %v", err)
 		}
@@ -382,83 +343,6 @@ func TestBarrierRekeyAndRecovery_CarryGoQrdbShareCount(t *testing.T) {
 // remaining answer-bearing share verbs to go-qrdb's responses on every
 // transport: unseal-share reports go-qrdb's quorum progress, root-token
 // go-qrdb's token and creation time.
-func TestBarrierUnsealShareAndRootToken_CarryGoQrdbResponses(t *testing.T) {
-	client := &stubBarrierClient{
-		shareResp:     &qrdbtransport.BarrierUnsealShareResponse{Required: 3, Submitted: 2, Complete: false},
-		rootTokenResp: &qrdbtransport.BarrierRootTokenResponse{Token: "root-1650", CreatedAt: "2026-08-25T04:40:05Z"},
-	}
-	svc := service.NewBarrierService(client)
-	ctx := context.Background()
-	grpcSrv := grpcapi.NewBarrierServer(svc, parityLogger(t))
-	qrdbSvc := newQRDBBarrierClientServicer(client)
-
-	t.Run("unseal-share", func(t *testing.T) {
-		answers := map[string]qrdbtransport.BarrierUnsealShareResponse{}
-
-		var rest qrdbtransport.BarrierUnsealShareResponse
-		barrierVerbOverREST(t, svc, "unseal-share", "/api/v1/barrier/shamir/unseal-share", `{"share":"s1"}`, &rest)
-		answers["rest"] = rest
-
-		g, err := grpcSrv.BarrierShamirUnsealShare(ctx, &pb.BarrierShamirUnsealShareRequest{Share: []byte("s1")})
-		if err != nil {
-			t.Fatalf("gRPC BarrierShamirUnsealShare: %v", err)
-		}
-		answers["grpc+unix"] = qrdbtransport.BarrierUnsealShareResponse{
-			Required: int(g.GetRequired()), Submitted: int(g.GetSubmitted()), Complete: g.GetComplete(),
-		}
-
-		var mcp qrdbtransport.BarrierUnsealShareResponse
-		barrierVerbOverMCP(t, svc, "qrdb_barrier_shamir_unseal_share", map[string]any{"share": "s1"}, &mcp)
-		answers["mcp"] = mcp
-
-		q, err := qrdbSvc.BarrierUnsealWithShare(ctx, "s1")
-		if err != nil {
-			t.Fatalf("qrdb BarrierServicer adapter BarrierUnsealWithShare: %v", err)
-		}
-		answers["qrdb-servicer-adapter"] = qrdbtransport.BarrierUnsealShareResponse{
-			Required: q.Required, Submitted: q.Submitted, Complete: q.Complete,
-		}
-
-		for transport, got := range answers {
-			if got != *client.shareResp {
-				t.Errorf("%s: unseal-share = %+v, want go-qrdb's %+v", transport, got, *client.shareResp)
-			}
-		}
-	})
-
-	t.Run("root-token", func(t *testing.T) {
-		answers := map[string]qrdbtransport.BarrierRootTokenResponse{}
-
-		var rest qrdbtransport.BarrierRootTokenResponse
-		barrierVerbOverREST(t, svc, "root-token", "/api/v1/barrier/root-token", `{"shares":["s1","s2"]}`, &rest)
-		answers["rest"] = rest
-
-		g, err := grpcSrv.BarrierRootToken(ctx, &pb.BarrierRootTokenRequest{Shares: [][]byte{[]byte("s1"), []byte("s2")}})
-		if err != nil {
-			t.Fatalf("gRPC BarrierRootToken: %v", err)
-		}
-		answers["grpc+unix"] = qrdbtransport.BarrierRootTokenResponse{Token: g.GetToken(), CreatedAt: g.GetCreatedAt()}
-
-		var mcp qrdbtransport.BarrierRootTokenResponse
-		barrierVerbOverMCP(t, svc, "qrdb_barrier_root_token", map[string]any{"shares": []any{"s1", "s2"}}, &mcp)
-		answers["mcp"] = mcp
-
-		q, err := qrdbSvc.BarrierGenerateRootToken(ctx, []string{"s1", "s2"})
-		if err != nil {
-			t.Fatalf("qrdb BarrierServicer adapter BarrierGenerateRootToken: %v", err)
-		}
-		answers["qrdb-servicer-adapter"] = qrdbtransport.BarrierRootTokenResponse{
-			Token: q.Token, CreatedAt: q.CreatedAt.UTC().Format(time.RFC3339),
-		}
-
-		for transport, got := range answers {
-			if got != *client.rootTokenResp {
-				t.Errorf("%s: root-token = %+v, want go-qrdb's %+v", transport, got, *client.rootTokenResp)
-			}
-		}
-	})
-}
-
 // TestBarrierStatus_SealedIsIdenticalOnEveryTransport is the same acceptance
 // for a sealed node: "sealed" must be reported as sealed everywhere, never as
 // an absent or unconfigured barrier.

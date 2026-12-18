@@ -90,6 +90,7 @@ func Write(tb testing.TB, dir string) (certPath, keyPath, caPath string) {
 	}
 	agentCert, err := ca.SignCSR(ctx, csrPEM, &xkmssdk.TrustedCASignOptions{
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		TenantID:    agentTenant,
 	})
 	if err != nil {
 		tb.Fatalf("agentcert: sign agent csr: %v", err)

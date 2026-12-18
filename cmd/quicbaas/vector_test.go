@@ -925,12 +925,8 @@ func (m *mockSDKClientWithVector) Barrier() (quicbaas.QRDBBarrierClient, error) 
 func (m *mockSDKClientWithVector) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) {
 	return nil, nil
 }
-func (m *mockSDKClientWithVector) SealStore() (quicbaas.QRDBSealStoreClient, error) { return nil, nil }
-func (m *mockSDKClientWithVector) TenantMgmt() (quicbaas.QRDBTenantClient, error)   { return nil, nil }
-func (m *mockSDKClientWithVector) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
-	return nil, nil
-}
-func (m *mockSDKClientWithVector) Share() (quicbaas.QRDBShareClient, error)          { return nil, nil }
+func (m *mockSDKClientWithVector) SealStore() (quicbaas.QRDBSealStoreClient, error)  { return nil, nil }
+func (m *mockSDKClientWithVector) TenantMgmt() (quicbaas.QRDBTenantClient, error)    { return nil, nil }
 func (m *mockSDKClientWithVector) QRDBCluster() (*quicbaas.QRDBClusterClient, error) { return nil, nil }
 func (m *mockSDKClientWithVector) QRDBMembership() (quicbaas.QRDBMembershipClient, error) {
 	return nil, nil
@@ -1321,12 +1317,8 @@ func (m *testSDKClientForVector) Barrier() (quicbaas.QRDBBarrierClient, error) {
 func (m *testSDKClientForVector) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error) {
 	return nil, nil
 }
-func (m *testSDKClientForVector) SealStore() (quicbaas.QRDBSealStoreClient, error) { return nil, nil }
-func (m *testSDKClientForVector) TenantMgmt() (quicbaas.QRDBTenantClient, error)   { return nil, nil }
-func (m *testSDKClientForVector) CustodianGroup() (quicbaas.QRDBCustodianGroupClient, error) {
-	return nil, nil
-}
-func (m *testSDKClientForVector) Share() (quicbaas.QRDBShareClient, error)          { return nil, nil }
+func (m *testSDKClientForVector) SealStore() (quicbaas.QRDBSealStoreClient, error)  { return nil, nil }
+func (m *testSDKClientForVector) TenantMgmt() (quicbaas.QRDBTenantClient, error)    { return nil, nil }
 func (m *testSDKClientForVector) QRDBCluster() (*quicbaas.QRDBClusterClient, error) { return nil, nil }
 func (m *testSDKClientForVector) QRDBMembership() (quicbaas.QRDBMembershipClient, error) {
 	return nil, nil

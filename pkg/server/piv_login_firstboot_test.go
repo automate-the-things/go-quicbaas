@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmslib "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -83,7 +84,7 @@ func xkmsPIVLoginRouter(t *testing.T, srv *Server) http.Handler {
 
 // newXKMSPIVLoginModule builds the go-xkms service module with the PIV login
 // options srv derives from its configuration, as the qrdb node builds it.
-func newXKMSPIVLoginModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule {
+func newXKMSPIVLoginModule(t *testing.T, srv *Server) qrdbsdksrv.ServiceModule {
 	t.Helper()
 	module, err := xkmssdk.NewServiceModule(
 		func() *xkmslib.XKMSService {
@@ -103,10 +104,13 @@ func newXKMSPIVLoginModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule {
 
 // moduleRouter mounts every HTTP route module registers, guarded and public,
 // on a bare router.
-func moduleRouter(module qrdbsdk.ServiceModule) http.Handler {
+func moduleRouter(module qrdbsdksrv.ServiceModule) http.Handler {
 	router := chi.NewRouter()
-	module.RegisterHTTP(qrdbsdk.NewModuleHTTPRegistrar(router,
+	module.RegisterHTTP(qrdbsdksrv.NewModuleHTTPRegistrar(router,
 		func(method, pattern string, _ qrdbsdk.Permission, h http.HandlerFunc) {
+			router.MethodFunc(method, pattern, h)
+		},
+		func(method, pattern string, h http.HandlerFunc) {
 			router.MethodFunc(method, pattern, h)
 		},
 		func(method, pattern string, h http.HandlerFunc) {

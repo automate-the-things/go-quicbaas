@@ -90,8 +90,8 @@ func TestPasswordFieldUnmarshalJSON(t *testing.T) {
 			if f.Size() != len(tc.wantBytes) {
 				t.Fatalf("size mismatch: got %d, want %d", f.Size(), len(tc.wantBytes))
 			}
-			if string(f.Buffer().Bytes()) != string(tc.wantBytes) {
-				t.Fatalf("bytes mismatch: got %q, want %q", f.Buffer().Bytes(), tc.wantBytes)
+			if !bufEqual(t, f.Buffer(), tc.wantBytes) {
+				t.Fatalf("bytes mismatch: want %q (size %d), got size %d", tc.wantBytes, len(tc.wantBytes), f.Buffer().Size())
 			}
 		})
 	}

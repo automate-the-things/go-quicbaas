@@ -22,7 +22,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -669,7 +669,7 @@ var File_api_proto_registry_proto protoreflect.FileDescriptor
 
 const file_api_proto_registry_proto_rawDesc = "" +
 	"\n" +
-	"\x18api/proto/registry.proto\x12\x14quicbaas.registry.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\xe3\x01\n" +
+	"\x18api/proto/registry.proto\x12\x14quicbaas.registry.v1\x1a\x18qrdb/v1/permission.proto\"\xe3\x01\n" +
 	"\x0fServiceInstance\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
 	"\aservice\x18\x02 \x01(\tR\aservice\x12\x18\n" +

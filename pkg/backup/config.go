@@ -16,6 +16,8 @@ package backup
 import (
 	"time"
 
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
+
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
@@ -27,6 +29,11 @@ type Config struct {
 
 	// StorageConfig contains backend-specific configuration.
 	StorageConfig map[string]string
+
+	// StorageCredentials references the object-store credential files
+	// (owner-only, mode 0600). Credentials are never put in StorageConfig:
+	// go-qrdb refuses inline credential settings.
+	StorageCredentials qrdbstorage.ObjStoreCredentialFiles
 
 	// DefaultCompression specifies the default compression algorithm.
 	DefaultCompression CompressionType

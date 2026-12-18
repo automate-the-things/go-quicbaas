@@ -17,13 +17,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -381,6 +384,96 @@ func (r *keyVersionRouter) replicatedTransactions() transport.TransactionClient 
 	return r.replicatedTx
 }
 
+// keyVersionDAOPrefix is the key prefix the pinned key-version store saves
+// each record under: key_versions/<id>, where id hashes the record's Name
+// {tenant}/{backend}/{keyID}.
+const keyVersionDAOPrefix = "key_versions/"
+
+// keyVersionIDs is the key-version store's id generator for a record Name.
+var keyVersionIDs = qrdbsdk.NewCryptoFieldHashGenerator("Name")
+
+// keyVersionDAOKey is the key the key-version store saves the record named
+// name under.
+func keyVersionDAOKey(name string) string {
+	return keyVersionDAOPrefix + strconv.FormatUint(keyVersionIDs.IDForValue(name), 10)
+}
+
+// oidcReplicatedRecordKey maps a record Name {tenant}/oidc-replicated/{cn} to
+// the record's key on the replicated store, {tenant}/key-versions/oidc-replicated/{cn}.
+func oidcReplicatedRecordKey(name string) (string, bool) {
+	tenant, cn, ok := strings.Cut(name, "/"+oidcSigningBackendName+"/")
+	if !ok || tenant == "" || cn == "" {
+		return "", false
+	}
+	return tenant + oidcSigningVersionSegment + cn, true
+}
+
+// oidcReplicatedRecordName is the record Name of a replicated store key.
+func oidcReplicatedRecordName(key string) (string, bool) {
+	tenant, cn, ok := strings.Cut(key, oidcSigningVersionSegment)
+	if !ok || tenant == "" || cn == "" {
+		return "", false
+	}
+	return tenant + "/" + oidcSigningBackendName + "/" + cn, true
+}
+
+// recordKey translates a key-version store key to the key its record has on
+// the routed store. A key_versions/<id> key of an "oidc-replicated" record
+// keeps the replicated layout {tenant}/key-versions/oidc-replicated/{cn}, so
+// the fence and every node agree on one record; every other key is unchanged.
+// The record Name comes from a written value, from the context's fence, or
+// from the replicated store's own records.
+func (r *keyVersionRouter) recordKey(ctx context.Context, key string, values ...[]byte) (string, error) {
+	if !strings.HasPrefix(key, keyVersionDAOPrefix) {
+		return key, nil
+	}
+	replicated := r.replicatedStore()
+	if replicated == nil {
+		return key, nil
+	}
+	for _, value := range values {
+		var entity struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(value, &entity) != nil || entity.Name == "" || keyVersionDAOKey(entity.Name) != key {
+			continue
+		}
+		if old, ok := oidcReplicatedRecordKey(entity.Name); ok {
+			return old, nil
+		}
+		return key, nil
+	}
+	if fence, ok := oidcFenceFrom(ctx); ok {
+		if name, ok := oidcReplicatedRecordName(fence.key); ok && keyVersionDAOKey(name) == key {
+			return fence.key, nil
+		}
+	}
+	shared, err := replicatedDAOKeys(ctx, replicated)
+	if err != nil {
+		return "", err
+	}
+	if old, ok := shared[key]; ok {
+		return old, nil
+	}
+	return key, nil
+}
+
+// replicatedDAOKeys maps the key_versions/<id> key of every "oidc-replicated"
+// record on the replicated store to the record's key there.
+func replicatedDAOKeys(ctx context.Context, replicated xkmssdk.StorageBackend) (map[string]string, error) {
+	keys, err := replicated.List(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	shared := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if name, ok := oidcReplicatedRecordName(k); ok {
+			shared[keyVersionDAOKey(name)] = k
+		}
+	}
+	return shared, nil
+}
+
 // route returns the store the record at key lives on.
 func (r *keyVersionRouter) route(key string) xkmssdk.StorageBackend {
 	if strings.Contains(key, oidcSigningVersionSegment) {
@@ -392,10 +485,18 @@ func (r *keyVersionRouter) route(key string) xkmssdk.StorageBackend {
 }
 
 func (r *keyVersionRouter) Get(ctx context.Context, key string) ([]byte, error) {
+	key, err := r.recordKey(ctx, key)
+	if err != nil {
+		return nil, err
+	}
 	return r.route(key).Get(ctx, key)
 }
 
 func (r *keyVersionRouter) Put(ctx context.Context, key string, value []byte) error {
+	key, err := r.recordKey(ctx, key, value)
+	if err != nil {
+		return err
+	}
 	if fence, ok := oidcFenceFrom(ctx); ok && fence.key == key {
 		return fence.commit(ctx, r.replicatedTransactions(), value)
 	}
@@ -411,11 +512,134 @@ func (r *keyVersionRouter) replicatedRecord(key string) bool {
 	return strings.Contains(key, oidcSigningVersionSegment) && r.replicatedStore() != nil
 }
 
+// unfencedReplicatedWrite reports whether a write of key would change an
+// oidc-replicated version record outside the rotation fence that owns it.
+// The key service creates and swaps its version records with PutIfAbsent and
+// CompareAndSwap as well as Put (maintainer decision 2026-12-11), so each is
+// refused the same way.
+func (r *keyVersionRouter) unfencedReplicatedWrite(ctx context.Context, key string) bool {
+	if !r.replicatedRecord(key) {
+		return false
+	}
+	fence, ok := oidcFenceFrom(ctx)
+	return !ok || fence.key != key
+}
+
 func (r *keyVersionRouter) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	// The key service's version store creates a record under its own
+	// key_versions/<id> key as the first step of a rotation; an
+	// oidc-replicated record so created outside the fence is a rotation
+	// that bypassed the signing key manager.
+	viaKeyService := strings.HasPrefix(key, keyVersionDAOPrefix)
+	key, err := r.recordKey(ctx, key, value)
+	if err != nil {
+		return false, err
+	}
+	if fence, ok := oidcFenceFrom(ctx); ok && fence.key == key {
+		return fence.commitIfAbsent(ctx, r.replicatedTransactions(), value)
+	}
+	if viaKeyService && r.unfencedReplicatedWrite(ctx, key) {
+		return false, &OIDCRotationUnfencedError{Key: key, Op: "put"}
+	}
 	return r.route(key).PutIfAbsent(ctx, key, value)
 }
 
+// keyVersionCompareAndSwapper is the optional atomic compare-and-swap of a
+// storage backend (go-xkms's CompareAndSwapper), declared here so the router
+// forwards it without importing the backend package.
+type keyVersionCompareAndSwapper interface {
+	CompareAndSwap(ctx context.Context, key string, expected, new []byte) (bool, []byte, error)
+}
+
+// keyVersionCompareAndDeleter is the optional atomic compare-and-delete of a
+// storage backend (go-xkms's CompareAndDeleter).
+type keyVersionCompareAndDeleter interface {
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// keyVersionGuardedWriteReporter is a backend's own answer to whether its
+// guarded writes can execute (go-xkms's GuardedWriteReporter).
+type keyVersionGuardedWriteReporter interface {
+	GuardedWritesAvailable() bool
+}
+
+// CompareAndSwap forwards the atomic compare-and-swap to the store the key
+// routes to, exactly as PutIfAbsent does.
+func (r *keyVersionRouter) CompareAndSwap(ctx context.Context, key string, expected, new []byte) (bool, []byte, error) {
+	key, err := r.recordKey(ctx, key, new, expected)
+	if err != nil {
+		return false, nil, err
+	}
+	if fence, ok := oidcFenceFrom(ctx); ok && fence.key == key {
+		return fence.commitSwap(ctx, r.replicatedTransactions(), expected, new)
+	}
+	if r.unfencedReplicatedWrite(ctx, key) {
+		return false, nil, &OIDCRotationUnfencedError{Key: key, Op: "compare-and-swap"}
+	}
+	cas, ok := r.route(key).(keyVersionCompareAndSwapper)
+	if !ok {
+		return false, nil, &OIDCKeyVersionStoreUnguardedError{Key: key, Op: "compare-and-swap"}
+	}
+	return cas.CompareAndSwap(ctx, key, expected, new)
+}
+
+// CompareAndDelete forwards the atomic compare-and-delete to the store the
+// key routes to, exactly as PutIfAbsent does.
+func (r *keyVersionRouter) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	key, err := r.recordKey(ctx, key, expected)
+	if err != nil {
+		return false, err
+	}
+	if fence, ok := oidcFenceFrom(ctx); ok && fence.key == key {
+		return fence.commitDelete(ctx, r.replicatedTransactions(), expected)
+	}
+	if r.unfencedReplicatedWrite(ctx, key) {
+		return false, &OIDCRotationUnfencedError{Key: key, Op: "compare-and-delete"}
+	}
+	cad, ok := r.route(key).(keyVersionCompareAndDeleter)
+	if !ok {
+		return false, &OIDCKeyVersionStoreUnguardedError{Key: key, Op: "compare-and-delete"}
+	}
+	return cad.CompareAndDelete(ctx, key, expected)
+}
+
+// GuardedWritesAvailable reports the routed stores' own answer: the router's
+// guarded writes run only when every store a key can route to runs them.
+func (r *keyVersionRouter) GuardedWritesAvailable() bool {
+	stores := []xkmssdk.StorageBackend{r.local}
+	if replicated := r.replicatedStore(); replicated != nil {
+		stores = append(stores, replicated)
+	}
+	for _, store := range stores {
+		if _, ok := store.(keyVersionCompareAndSwapper); !ok {
+			return false
+		}
+		if _, ok := store.(keyVersionCompareAndDeleter); !ok {
+			return false
+		}
+		if reporter, ok := store.(keyVersionGuardedWriteReporter); ok && !reporter.GuardedWritesAvailable() {
+			return false
+		}
+	}
+	return true
+}
+
+// OIDCKeyVersionStoreUnguardedError reports a conditional write routed to a
+// store that has no atomic primitive for it.
+type OIDCKeyVersionStoreUnguardedError struct {
+	Key string
+	Op  string
+}
+
+func (e *OIDCKeyVersionStoreUnguardedError) Error() string {
+	return "oidc signing store: " + e.Op + " of " + e.Key + ": the routed store has no atomic " + e.Op
+}
+
 func (r *keyVersionRouter) Delete(ctx context.Context, key string) error {
+	key, err := r.recordKey(ctx, key)
+	if err != nil {
+		return err
+	}
 	if fence, ok := oidcFenceFrom(ctx); r.replicatedRecord(key) && (!ok || fence.key != key) {
 		return &OIDCRotationUnfencedError{Key: key, Op: "delete"}
 	}
@@ -423,11 +647,16 @@ func (r *keyVersionRouter) Delete(ctx context.Context, key string) error {
 }
 
 func (r *keyVersionRouter) Exists(ctx context.Context, key string) (bool, error) {
+	key, err := r.recordKey(ctx, key)
+	if err != nil {
+		return false, err
+	}
 	return r.route(key).Exists(ctx, key)
 }
 
 // List lists the keys under prefix on both stores: the node-local records,
-// then the replicated ones.
+// then the replicated ones, each replicated "oidc-replicated" record also
+// under its key-version store key_versions/<id>.
 func (r *keyVersionRouter) List(ctx context.Context, prefix string) ([]string, error) {
 	keys, err := r.local.List(ctx, prefix)
 	if err != nil {
@@ -437,21 +666,56 @@ func (r *keyVersionRouter) List(ctx context.Context, prefix string) ([]string, e
 	if replicated == nil {
 		return keys, nil
 	}
+	shared, err := replicatedDAOKeys(ctx, replicated)
+	if err != nil {
+		return nil, err
+	}
 	keys = slices.DeleteFunc(keys, func(k string) bool {
-		return strings.Contains(k, oidcSigningVersionSegment)
+		_, ok := shared[k]
+		return ok || strings.Contains(k, oidcSigningVersionSegment)
 	})
 	more, err := replicated.List(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
-	return append(keys, more...), nil
+	keys = append(keys, more...)
+	for _, dao := range sharedDAOKeysUnder(shared, prefix) {
+		if !slices.Contains(more, dao) {
+			keys = append(keys, dao)
+		}
+	}
+	return keys, nil
+}
+
+// sharedDAOKeysUnder returns, sorted, the key_versions/<id> keys of shared
+// under prefix.
+func sharedDAOKeysUnder(shared map[string]string, prefix string) []string {
+	var keys []string
+	for dao := range shared {
+		if strings.HasPrefix(dao, prefix) {
+			keys = append(keys, dao)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // Scan visits the records under prefix on both stores: the node-local
-// records, then the replicated ones.
+// records, then the replicated ones, each replicated "oidc-replicated" record
+// also under its key-version store key_versions/<id>.
 func (r *keyVersionRouter) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	replicated := r.replicatedStore()
+	var shared map[string]string
+	if replicated != nil {
+		var err error
+		if shared, err = replicatedDAOKeys(ctx, replicated); err != nil {
+			return err
+		}
+	}
 	if err := r.local.Scan(ctx, prefix, func(key string, value []byte) error {
+		if _, ok := shared[key]; ok {
+			return nil
+		}
 		if replicated != nil && strings.Contains(key, oidcSigningVersionSegment) {
 			return nil
 		}
@@ -462,7 +726,26 @@ func (r *keyVersionRouter) Scan(ctx context.Context, prefix string, fn func(key 
 	if replicated == nil {
 		return nil
 	}
-	return replicated.Scan(ctx, prefix, fn)
+	seen := make(map[string]bool)
+	if err := replicated.Scan(ctx, prefix, func(key string, value []byte) error {
+		seen[key] = true
+		return fn(key, value)
+	}); err != nil {
+		return err
+	}
+	for _, dao := range sharedDAOKeysUnder(shared, prefix) {
+		if seen[dao] {
+			continue
+		}
+		value, err := replicated.Get(ctx, shared[dao])
+		if err != nil {
+			return err
+		}
+		if err := fn(dao, value); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close closes the node-local store. The replicated store belongs to the
@@ -897,6 +1180,8 @@ func (f *oidcVersionFence) observeMaterial(key string, value []byte) {
 	f.material[key] = oidcMaterial{value: slices.Clone(value), present: true}
 }
 
+// seenMaterial reports whether the fence has observed or written key under
+// its lease.
 // oidcKeyCompare is the condition that key still holds value, or, when
 // present is false, that key is still absent.
 func oidcKeyCompare(key string, value []byte, present bool) transport.Compare {
@@ -1087,6 +1372,71 @@ func (f *oidcVersionFence) commit(ctx context.Context, tx transport.TransactionC
 	}
 	f.expected, f.present = slices.Clone(value), true
 	return nil
+}
+
+// commitIfAbsent creates the version record under the lease when the fence
+// last saw it absent; a record the fence saw present is left as it is.
+func (f *oidcVersionFence) commitIfAbsent(ctx context.Context, tx transport.TransactionClient, value []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.present {
+		return false, nil
+	}
+	committed, err := f.leasedWrite(ctx, tx,
+		transport.Op{Type: transport.OpPut, Key: []byte(f.recordKey), Value: value},
+		f.recordCompare())
+	if err != nil {
+		return false, err
+	}
+	if !committed {
+		return false, &OIDCRotationFencedError{Key: f.key}
+	}
+	f.expected, f.present = slices.Clone(value), true
+	return true, nil
+}
+
+// commitSwap replaces the version record under the lease when the fence last
+// saw it holding expected. A caller expecting a record the fence did not see
+// read one that changed since the lease was taken, and is fenced.
+func (f *oidcVersionFence) commitSwap(ctx context.Context, tx transport.TransactionClient, expected, value []byte) (bool, []byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.present || !slices.Equal(f.expected, expected) {
+		return false, nil, &OIDCRotationFencedError{Key: f.key}
+	}
+	committed, err := f.leasedWrite(ctx, tx,
+		transport.Op{Type: transport.OpPut, Key: []byte(f.recordKey), Value: value},
+		f.recordCompare())
+	if err != nil {
+		return false, nil, err
+	}
+	if !committed {
+		return false, nil, &OIDCRotationFencedError{Key: f.key}
+	}
+	f.expected = slices.Clone(value)
+	return true, nil, nil
+}
+
+// commitDelete deletes the version record under the lease when the fence
+// last saw it holding expected; a caller expecting another record is fenced,
+// as commitSwap's is.
+func (f *oidcVersionFence) commitDelete(ctx context.Context, tx transport.TransactionClient, expected []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.present || !slices.Equal(f.expected, expected) {
+		return false, &OIDCRotationFencedError{Key: f.key}
+	}
+	committed, err := f.leasedWrite(ctx, tx,
+		transport.Op{Type: transport.OpDelete, Key: []byte(f.recordKey)},
+		f.recordCompare())
+	if err != nil {
+		return false, err
+	}
+	if !committed {
+		return false, &OIDCRotationFencedError{Key: f.key}
+	}
+	f.expected, f.present = nil, false
+	return true, nil
 }
 
 // OIDCRotationFencedError reports a write under the rotation lease refused

@@ -128,36 +128,50 @@ func TestAuthBypass_GRPC(t *testing.T) {
 		preOp      bool
 		op         bool
 	}{
-		// ScopeAlways: the unseal / recovery surface. A daemon restarted after
-		// a completed ceremony is operational AND sealed, and these are the
-		// only way back to a usable data plane — they must be admitted in BOTH
-		// states or a sealed daemon can never be unsealed.
+		// ScopeAlways: the unseal surface of go-qrdb v0.58.7. A daemon
+		// restarted after a completed ceremony is operational AND sealed, and
+		// these are the only way back to a usable data plane — they must be
+		// admitted in BOTH states or a sealed daemon can never be unsealed.
 		{"qrdb.v1 unseal", "/qrdb.v1.QRDBService/BarrierUnseal", true, true},
 		{"quicbaas mirror unseal", "/quicbaas.barrier.v1.Barrier/BarrierUnseal", true, true},
 		{"barrier status", "/qrdb.v1.QRDBService/BarrierStatus", true, true},
-		{"shamir unseal-share", "/qrdb.v1.QRDBService/BarrierShamirUnsealShare", true, true},
-		{"shamir unseal-shares", "/qrdb.v1.QRDBService/BarrierShamirUnsealShares", true, true},
-		{"submit unseal-share", "/qrdb.v1.QRDBService/CeremonySubmitUnsealShare", true, true},
-		{"recovery recover", "/qrdb.v1.QRDBService/BarrierRecoveryRecover", true, true},
-		{"root token", "/qrdb.v1.QRDBService/BarrierRootToken", true, true},
+		{"quorum begin", "/qrdb.v1.QRDBService/BarrierQuorumBegin", true, true},
+		{"quorum submit", "/qrdb.v1.QRDBService/BarrierQuorumSubmit", true, true},
 		{"barrier share-claim begin", "/qrdb.v1.QRDBService/BarrierShareClaimBegin", true, true},
 		{"barrier share-claim complete", "/qrdb.v1.QRDBService/BarrierShareClaimComplete", true, true},
-		{"ceremony list-officers mirror", "/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers", true, true},
-		{"quicbaas health", "/quicbaas.v1.QuicBaaS/Health", true, true},
+		{"recovery share-claim begin", "/qrdb.v1.QRDBService/BarrierRecoveryShareClaimBegin", true, true},
+		{"recovery share-claim complete", "/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete", true, true},
 
-		// ScopePreOperational: the self-authorizing ceremony claim handshakes
-		// and the read-only status probe. Exempt only while the ceremony is
-		// unfinished; on an already-initialized sealed daemon they require
-		// authentication.
-		{"ceremony status", "/qrdb.v1.QRDBService/CeremonyStatus", true, false},
-		{"ceremony status mirror", "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus", true, false},
-		{"claim-cert begin", "/qrdb.v1.QRDBService/CeremonyClaimCertBegin", true, false},
-		{"claim-cert begin mirror", "/quicbaas.ceremony.v1.Ceremony/CeremonyClaimCertBegin", true, false},
-		{"claim-cert complete", "/qrdb.v1.QRDBService/CeremonyClaimCertComplete", true, false},
-		{"officer-share begin", "/qrdb.v1.QRDBService/CeremonyBeginClaimShare", true, false},
-		{"officer-share complete", "/qrdb.v1.QRDBService/CeremonyCompleteClaimShare", true, false},
-		{"custodian claim-share begin", "/qrdb.v1.QRDBService/CeremonyClaimShareBegin", true, false},
-		{"custodian claim-share complete", "/qrdb.v1.QRDBService/CeremonyClaimShareComplete", true, false},
+		// ScopePreOperational: first initialization and officer enrollment.
+		// Exempt only while the ceremony is unfinished; on an
+		// already-initialized sealed daemon they require authentication.
+		{"barrier initialize", "/qrdb.v1.QRDBService/BarrierInitialize", true, false},
+		{"shamir initialize", "/qrdb.v1.QRDBService/BarrierShamirInitialize", true, false},
+		{"officer register", "/qrdb.v1.QRDBService/BarrierOfficerRegister", true, false},
+		{"recovery officer register", "/qrdb.v1.QRDBService/BarrierRecoveryOfficerRegister", true, false},
+
+		// AuthenticatedOnly: cluster unseal is admitted behind the
+		// listener's authentication and never bypasses it.
+		{"cluster unseal authenticated only", "/qrdb.v1.QRDBService/BarrierClusterUnseal", false, false},
+
+		// Removed at go-qrdb v0.58.7: no longer in the sealed window, so
+		// never exempt in any state.
+		{"shamir unseal-share removed", "/qrdb.v1.QRDBService/BarrierShamirUnsealShare", false, false},
+		{"shamir unseal-shares removed", "/qrdb.v1.QRDBService/BarrierShamirUnsealShares", false, false},
+		{"submit unseal-share removed", "/qrdb.v1.QRDBService/CeremonySubmitUnsealShare", false, false},
+		{"recovery recover removed", "/qrdb.v1.QRDBService/BarrierRecoveryRecover", false, false},
+		{"root token removed", "/qrdb.v1.QRDBService/BarrierRootToken", false, false},
+		{"ceremony status removed", "/qrdb.v1.QRDBService/CeremonyStatus", false, false},
+		{"ceremony status mirror removed", "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus", false, false},
+		{"claim-cert begin removed", "/qrdb.v1.QRDBService/CeremonyClaimCertBegin", false, false},
+		{"claim-cert begin mirror removed", "/quicbaas.ceremony.v1.Ceremony/CeremonyClaimCertBegin", false, false},
+		{"claim-cert complete removed", "/qrdb.v1.QRDBService/CeremonyClaimCertComplete", false, false},
+		{"officer-share begin removed", "/qrdb.v1.QRDBService/CeremonyBeginClaimShare", false, false},
+		{"officer-share complete removed", "/qrdb.v1.QRDBService/CeremonyCompleteClaimShare", false, false},
+		{"custodian claim-share begin removed", "/qrdb.v1.QRDBService/CeremonyClaimShareBegin", false, false},
+		{"custodian claim-share complete removed", "/qrdb.v1.QRDBService/CeremonyClaimShareComplete", false, false},
+		{"ceremony list-officers mirror removed", "/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers", false, false},
+		{"quicbaas health removed", "/quicbaas.v1.QuicBaaS/Health", false, false},
 
 		// Strict ceremony model: the verbs that MINT or SIGN credential
 		// material never bypass authentication, in EITHER state. qrdb keeps
@@ -212,25 +226,37 @@ func TestAuthBypass_RESTPath(t *testing.T) {
 		{"unseal wire mount", "/v1/barrier/unseal", true, true, ""},
 		{"unseal api mirror", "/api/v1/barrier/unseal", true, true, ""},
 		{"barrier status", "/v1/barrier/status", true, true, ""},
-		{"shamir unseal-share", "/v1/barrier/shamir/unseal-share", true, true, ""},
-		{"submit unseal-share", "/v1/barrier/unseal-share", true, true, ""},
-		{"recovery recover", "/v1/barrier/recovery/recover", true, true, ""},
-		{"officer claim prefix", "/v1/barrier/officers/alice/claim/begin", true, true, ""},
-		{"officer list init mirror", "/api/v1/init/officers", true, true, ""},
+		{"quorum begin", "/v1/barrier/quorum/begin", true, true, ""},
+		{"quorum submit", "/v1/barrier/quorum/submit", true, true, ""},
+		{"officer claim begin", "/v1/barrier/officers/alice/claim/begin", true, true, ""},
+		{"officer claim complete", "/v1/barrier/officers/alice/claim/complete", true, true, ""},
+		{"recovery officer claim begin", "/v1/barrier/recovery/officers/alice/claim/begin", true, true, ""},
 		{"bootstrap prefix", "/v1/bootstrap/trust", true, true, ""},
 		{"cluster secret", "/api/v1/cluster/secret", true, true, ""},
-		{"health", "/health", true, true, ""},
 
 		// ScopePreOperational.
-		{"ceremony status", "/v1/ceremony/status", true, false, ""},
-		{"init status mirror", "/api/v1/init/status", true, false, ""},
-		{"claim-cert begin", "/v1/ceremony/claim-cert/begin", true, false, ""},
-		{"claim-cert begin mirror", "/api/v1/init/claim-cert/begin", true, false, ""},
-		{"claim-cert complete mirror", "/api/v1/init/claim-cert/complete", true, false, ""},
-		{"officer-share begin", "/v1/ceremony/officer-share/begin", true, false, ""},
-		{"officer-share complete mirror", "/api/v1/init/officer-share/complete", true, false, ""},
-		{"custodian claim-share begin", "/v1/ceremony/claim-share/begin", true, false, ""},
-		{"custodian claim-share complete", "/v1/ceremony/claim-share/complete", true, false, ""},
+		{"barrier initialize", "/v1/barrier/initialize", true, false, ""},
+		{"barrier initialize mirror", "/api/v1/barrier/initialize", true, false, ""},
+		{"shamir initialize", "/v1/barrier/shamir/initialize", true, false, ""},
+
+		// AuthenticatedOnly: never exempt.
+		{"cluster unseal authenticated only", "/v1/barrier/cluster-unseal", false, false, ""},
+
+		// Removed at go-qrdb v0.58.7, denied in every state.
+		{"health removed", "/health", false, false, ""},
+		{"shamir unseal-share removed", "/v1/barrier/shamir/unseal-share", false, false, ""},
+		{"submit unseal-share removed", "/v1/barrier/unseal-share", false, false, ""},
+		{"recovery recover removed", "/v1/barrier/recovery/recover", false, false, ""},
+		{"root token removed", "/v1/barrier/root-token", false, false, ""},
+		{"officer claim-status removed", "/v1/barrier/officers/claim-status", false, false, http.MethodGet},
+		{"officer list init mirror removed", "/api/v1/init/officers", false, false, http.MethodGet},
+		{"ceremony status removed", "/v1/ceremony/status", false, false, http.MethodGet},
+		{"init status mirror removed", "/api/v1/init/status", false, false, http.MethodGet},
+		{"claim-cert begin removed", "/v1/ceremony/claim-cert/begin", false, false, ""},
+		{"claim-cert complete mirror removed", "/api/v1/init/claim-cert/complete", false, false, ""},
+		{"officer-share begin removed", "/v1/ceremony/officer-share/begin", false, false, ""},
+		{"custodian claim-share begin removed", "/v1/ceremony/claim-share/begin", false, false, ""},
+		{"officer path prefix no longer admitted", "/v1/barrier/officers/alice/other", false, false, ""},
 
 		// Strict exclusions and off-allowlist paths, denied in every state.
 		{"ceremony initialize excluded", "/v1/ceremony/initialize", false, false, ""},
@@ -283,21 +309,25 @@ func TestAuthBypass_NativeQUIC(t *testing.T) {
 		op      bool
 	}{
 		// ScopeAlways.
-		{"health no sub-op", opHealth, nil, true, true},
 		{"barrier status", opBarrier, []byte{subBarrierStatus}, true, true},
 		{"barrier unseal", opBarrier, []byte{subBarrierUnseal}, true, true},
-		{"shamir unseal-share", opBarrier, []byte{subBarrierShamirUnsealShare}, true, true},
-		{"shamir unseal-shares", opBarrier, []byte{subBarrierShamirUnsealShares}, true, true},
-		{"recovery recover", opBarrier, []byte{subBarrierRecoveryRecover}, true, true},
-		{"root token", opBarrier, []byte{subBarrierRootToken}, true, true},
-		{"ceremony list-officers", opCeremony, []byte{subCeremonyListOfficers}, true, true},
 
 		// ScopePreOperational.
-		{"ceremony status", opCeremony, []byte{subCeremonyStatus}, true, false},
-		{"claim-cert begin", opCeremony, []byte{subCeremonyClaimCertBegin}, true, false},
-		{"claim-cert complete", opCeremony, []byte{subCeremonyClaimCertComplete}, true, false},
-		{"officer-share begin", opCeremony, []byte{subCeremonyBeginClaimShare}, true, false},
-		{"officer-share complete", opCeremony, []byte{subCeremonyCompleteClaimShare}, true, false},
+		{"barrier initialize", opBarrier, []byte{subBarrierInitialize}, true, false},
+		{"shamir initialize", opBarrier, []byte{subBarrierShamirInitialize}, true, false},
+
+		// Removed at go-qrdb v0.58.7, denied in every state.
+		{"health removed", opHealth, nil, false, false},
+		{"shamir unseal-share removed", opBarrier, []byte{subBarrierShamirUnsealShare}, false, false},
+		{"shamir unseal-shares removed", opBarrier, []byte{subBarrierShamirUnsealShares}, false, false},
+		{"recovery recover removed", opBarrier, []byte{subBarrierRecoveryRecover}, false, false},
+		{"root token removed", opBarrier, []byte{subBarrierRootToken}, false, false},
+		{"ceremony list-officers removed", opCeremony, []byte{subCeremonyListOfficers}, false, false},
+		{"ceremony status removed", opCeremony, []byte{subCeremonyStatus}, false, false},
+		{"claim-cert begin removed", opCeremony, []byte{subCeremonyClaimCertBegin}, false, false},
+		{"claim-cert complete removed", opCeremony, []byte{subCeremonyClaimCertComplete}, false, false},
+		{"officer-share begin removed", opCeremony, []byte{subCeremonyBeginClaimShare}, false, false},
+		{"officer-share complete removed", opCeremony, []byte{subCeremonyCompleteClaimShare}, false, false},
 
 		// The trust-minting ceremony verbs are withheld by
 		// StrictCeremonyExclusions on EVERY transport and in EVERY state: an
@@ -347,21 +377,33 @@ func TestAuthBypass_QRDBQUIC(t *testing.T) {
 		// ScopeAlways.
 		{"barrier.Unseal", "barrier.Unseal", true, true},
 		{"barrier.Status", "barrier.Status", true, true},
-		{"barrier.ShamirUnsealShare", "barrier.ShamirUnsealShare", true, true},
-		{"barrier.ShamirUnsealShares", "barrier.ShamirUnsealShares", true, true},
-		{"barrier.RecoveryRecover", "barrier.RecoveryRecover", true, true},
+		{"barrier.QuorumBegin", "barrier.QuorumBegin", true, true},
+		{"barrier.QuorumSubmit", "barrier.QuorumSubmit", true, true},
 		{"barrier.ShareClaimBegin", "barrier.ShareClaimBegin", true, true},
-		{"ceremony.SubmitUnsealShare", "ceremony.SubmitUnsealShare", true, true},
-		{"admin.Health", "admin.Health", true, true},
+		{"barrier.RecoveryShareClaimComplete", "barrier.RecoveryShareClaimComplete", true, true},
 
 		// ScopePreOperational.
-		{"ceremony.Status", "ceremony.Status", true, false},
-		{"ceremony.ClaimCertBegin", "ceremony.ClaimCertBegin", true, false},
-		{"ceremony.ClaimCertComplete", "ceremony.ClaimCertComplete", true, false},
-		{"ceremony.BeginClaimShare", "ceremony.BeginClaimShare", true, false},
-		{"ceremony.CompleteClaimShare", "ceremony.CompleteClaimShare", true, false},
-		{"ceremony.ClaimShareBegin", "ceremony.ClaimShareBegin", true, false},
-		{"ceremony.ClaimShareComplete", "ceremony.ClaimShareComplete", true, false},
+		{"barrier.Initialize", "barrier.Initialize", true, false},
+		{"barrier.ShamirInitialize", "barrier.ShamirInitialize", true, false},
+		{"barrier.OfficerRegister", "barrier.OfficerRegister", true, false},
+
+		// AuthenticatedOnly: never exempt.
+		{"barrier.ClusterUnseal authenticated only", "barrier.ClusterUnseal", false, false},
+
+		// Removed at go-qrdb v0.58.7, denied in every state.
+		{"barrier.ShamirUnsealShare removed", "barrier.ShamirUnsealShare", false, false},
+		{"barrier.ShamirUnsealShares removed", "barrier.ShamirUnsealShares", false, false},
+		{"barrier.RecoveryRecover removed", "barrier.RecoveryRecover", false, false},
+		{"barrier.RootToken removed", "barrier.RootToken", false, false},
+		{"ceremony.SubmitUnsealShare removed", "ceremony.SubmitUnsealShare", false, false},
+		{"admin.Health removed", "admin.Health", false, false},
+		{"ceremony.Status removed", "ceremony.Status", false, false},
+		{"ceremony.ClaimCertBegin removed", "ceremony.ClaimCertBegin", false, false},
+		{"ceremony.ClaimCertComplete removed", "ceremony.ClaimCertComplete", false, false},
+		{"ceremony.BeginClaimShare removed", "ceremony.BeginClaimShare", false, false},
+		{"ceremony.CompleteClaimShare removed", "ceremony.CompleteClaimShare", false, false},
+		{"ceremony.ClaimShareBegin removed", "ceremony.ClaimShareBegin", false, false},
+		{"ceremony.ClaimShareComplete removed", "ceremony.ClaimShareComplete", false, false},
 
 		// StrictCeremonyExclusions applies to the bridge too.
 		{"ceremony.SignCSR excluded", "ceremony.SignCSR", false, false},
@@ -399,20 +441,30 @@ func TestAuthBypass_MCPTool(t *testing.T) {
 		// ScopeAlways.
 		{"barrier unseal", "qrdb_barrier_unseal", true, true},
 		{"barrier status", "qrdb_barrier_status", true, true},
-		{"shamir unseal-share", "qrdb_barrier_shamir_unseal_share", true, true},
-		{"shamir unseal-shares", "qrdb_barrier_shamir_unseal_shares", true, true},
-		{"recovery recover", "qrdb_barrier_recovery_recover", true, true},
-		{"submit unseal-share", "qrdb_ceremony_submit_unseal_share", true, true},
-		{"quicbaas officer list", "quicbaas_ceremony_list_officers", true, true},
+		{"quorum begin", "qrdb_barrier_quorum_begin", true, true},
+		{"quorum submit", "qrdb_barrier_quorum_submit", true, true},
+		{"share claim begin", "qrdb_barrier_share_claim_begin", true, true},
 
 		// ScopePreOperational.
-		{"ceremony status", "qrdb_ceremony_status", true, false},
-		{"claim-cert begin", "qrdb_ceremony_claim_cert_begin", true, false},
-		{"claim-cert complete", "qrdb_ceremony_claim_cert_complete", true, false},
-		{"begin claim-share", "qrdb_ceremony_begin_claim_share", true, false},
-		{"complete claim-share", "qrdb_ceremony_complete_claim_share", true, false},
-		{"custodian claim-share begin", "qrdb_ceremony_claim_share_begin", true, false},
-		{"custodian claim-share complete", "qrdb_ceremony_claim_share_complete", true, false},
+		{"barrier initialize", "qrdb_barrier_initialize", true, false},
+		{"officer register", "qrdb_barrier_officer_register", true, false},
+
+		// AuthenticatedOnly: never exempt.
+		{"cluster unseal authenticated only", "qrdb_barrier_cluster_unseal", false, false},
+
+		// Removed at go-qrdb v0.58.7, denied in every state.
+		{"shamir unseal-share removed", "qrdb_barrier_shamir_unseal_share", false, false},
+		{"shamir unseal-shares removed", "qrdb_barrier_shamir_unseal_shares", false, false},
+		{"recovery recover removed", "qrdb_barrier_recovery_recover", false, false},
+		{"submit unseal-share removed", "qrdb_ceremony_submit_unseal_share", false, false},
+		{"quicbaas officer list removed", "quicbaas_ceremony_list_officers", false, false},
+		{"ceremony status removed", "qrdb_ceremony_status", false, false},
+		{"claim-cert begin removed", "qrdb_ceremony_claim_cert_begin", false, false},
+		{"claim-cert complete removed", "qrdb_ceremony_claim_cert_complete", false, false},
+		{"begin claim-share removed", "qrdb_ceremony_begin_claim_share", false, false},
+		{"complete claim-share removed", "qrdb_ceremony_complete_claim_share", false, false},
+		{"custodian claim-share begin removed", "qrdb_ceremony_claim_share_begin", false, false},
+		{"custodian claim-share complete removed", "qrdb_ceremony_claim_share_complete", false, false},
 
 		// StrictCeremonyExclusions applies to MCP too.
 		{"ceremony initialize excluded", "qrdb_ceremony_initialize", false, false},
@@ -659,7 +711,7 @@ func TestAuthBypass_OperationalProbeFailsClosed(t *testing.T) {
 
 			// ScopePreOperational is withheld.
 			assert.False(t, b.BypassesGRPC("/qrdb.v1.QRDBService/CeremonyClaimCertBegin"))
-			assert.False(t, b.BypassesRESTPath(http.MethodPost, "/api/v1/init/claim-cert/begin"))
+			assert.False(t, b.BypassesRESTPath(http.MethodPost, "/api/v1/barrier/initialize"))
 			assert.False(t, b.BypassesNativeQUIC(opCeremony, []byte{subCeremonyClaimCertBegin}))
 			assert.False(t, b.BypassesQRDBQUIC("ceremony.ClaimCertBegin"))
 			assert.False(t, b.BypassesMCPTool("qrdb_ceremony_claim_cert_begin"))
@@ -698,14 +750,14 @@ func TestAuthBypass_ResealCycle(t *testing.T) {
 func TestAuthBypass_CeremonyCompletionNarrowsLiveInstance(t *testing.T) {
 	b, _, operational, sink := newBypassFixture(true, statePreOperational)
 
-	assert.True(t, b.BypassesRESTPath(http.MethodPost, "/api/v1/init/claim-cert/begin"))
+	assert.True(t, b.BypassesRESTPath(http.MethodPost, "/api/v1/barrier/initialize"))
 	assert.True(t, b.BypassesRESTPath(http.MethodPost, "/v1/barrier/unseal"))
 	assert.Len(t, sink.events, 2)
 
 	operational.operationalState = true
 
-	assert.False(t, b.BypassesRESTPath(http.MethodPost, "/api/v1/init/claim-cert/begin"),
-		"ceremony claim must stop bypassing once operational")
+	assert.False(t, b.BypassesRESTPath(http.MethodPost, "/api/v1/barrier/initialize"),
+		"barrier initialize must stop bypassing once operational")
 	assert.True(t, b.BypassesRESTPath(http.MethodPost, "/v1/barrier/unseal"),
 		"unseal must keep bypassing after the ceremony completes")
 	assert.Len(t, sink.events, 3, "only the unseal admit is audited after completion")
@@ -727,7 +779,7 @@ func TestAuthBypass_NilSafety(t *testing.T) {
 	// A nil sink must not panic on a bypass, in either scope.
 	nilSink := NewAuthBypass(&togglableProbe{sealedState: true}, &togglableOperational{}, nil)
 	assert.True(t, nilSink.BypassesGRPC("/qrdb.v1.QRDBService/BarrierUnseal"))
-	assert.True(t, nilSink.BypassesRESTPath(http.MethodPost, "/api/v1/init/status"))
+	assert.True(t, nilSink.BypassesRESTPath(http.MethodPost, "/api/v1/barrier/initialize"))
 }
 
 // TestNewLoggerAuditSink covers both the nil-logger contract and a real

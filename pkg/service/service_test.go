@@ -2770,6 +2770,10 @@ func (v *vecTransport) CreateNamespace(ctx context.Context, req *qrdbtransport.C
 	}, nil
 }
 
+func (v *vecTransport) UpdateNamespace(_ context.Context, req *qrdbtransport.UpdateNamespaceRequest) (*qrdbtransport.UpdateNamespaceResponse, error) {
+	return &qrdbtransport.UpdateNamespaceResponse{Namespace: req.Namespace, Timestamp: time.Now().UnixNano(), Success: true}, nil
+}
+
 func (v *vecTransport) DeleteNamespace(ctx context.Context, req *qrdbtransport.DeleteNamespaceRequest) (*qrdbtransport.DeleteNamespaceResponse, error) {
 	if v.deleteNamespaceFn != nil {
 		return v.deleteNamespaceFn(ctx, req)

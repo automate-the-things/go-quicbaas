@@ -30,6 +30,7 @@ import (
 
 	ggrpc "google.golang.org/grpc"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/firstboot"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -312,7 +313,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// the BackendStorage. This mirrors the KVStore-seam tenant routing: the
 	// IdentityStore needs no interface change, it just sees a different
 	// RoleStorage.
-	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient))
+	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient).
+		withServiceContext(nodeServiceContext(s.getQRDBNode())).
+		withSystemRoleService(nodeSystemRoleService(s.getQRDBNode())))
 
 	// Route user persistence to qrdb's canonical UserServicer (via the embedded
 	// node) so the broker and the qrdb policy decision point share ONE user
@@ -355,7 +358,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// tenant created at runtime carries the identical role set — same names,
 	// same deterministic IDs, same live permission projection. Without this a
 	// fresh tenant has zero roles and cannot hold a user at all (#269).
-	tenantManager.SetRoleSeeder(qrdbadapter.WrapRole(identityStore))
+	tenantManager.SetRoleSeeder(wrapSystemRoles(identityStore))
 
 	// Copy the system prompt set into every new tenant after its roles, so a
 	// tenant's prompts are its own versioned records from the start
@@ -956,6 +959,31 @@ var writeFirstBootBannerFn = func(w interface{ WriteString(string) (int, error) 
 	}
 }
 
+// reportUnusableReenteredAdmin maps go-qrdb's first-boot refusal of a
+// bootstrap admin who cannot log in onto BootstrapAdminUnusableError, the
+// error a re-entered first boot reports for such an admin. go-qrdb's
+// certificate-binding check refuses that admin before quicbaas's own check
+// runs; what is refused is unchanged, only the error names the account's
+// lifecycle. Any other error, or a failed lookup, is returned as it was.
+func (s *Server) reportUnusableReenteredAdmin(ctx context.Context, c *iamComponents, err error) error {
+	var bindErr *qrdbsdk.AdminCertBindingRequiredError
+	if !errors.As(err, &bindErr) || bindErr.Reason != firstboot.AdminBindingCannotAuthenticate {
+		return err
+	}
+	user, lookupErr := c.identityStore.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, bootstrapAdminUsername)
+	if lookupErr != nil || user == nil || user.CanAuthenticate() {
+		return err
+	}
+	return &FirstBootBootstrapError{
+		Op: "verify re-entered bootstrap admin",
+		Cause: &BootstrapAdminUnusableError{
+			UserID:    user.ID,
+			Email:     user.Email,
+			Lifecycle: user.Lifecycle,
+		},
+	}
+}
+
 // firstBootBootstrap detects a fresh installation (zero admin assignments) and
 // runs qrdb's canonical first-boot: system tenant, built-in roles, platform
 // admin user, and — the point of this function — the admin's mTLS enrollment.
@@ -1080,7 +1108,7 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retE
 	// state the operator never asked for.
 	result, err := s.runBootstrapSystem(ctx, deps)
 	if err != nil {
-		return err
+		return s.reportUnusableReenteredAdmin(ctx, c, err)
 	}
 
 	// Look up the bootstrap admin user first-boot just created (or confirmed
@@ -1371,7 +1399,7 @@ func reportUnusableAdministrators(ctx context.Context, c *iamComponents, assignm
 // enrolls through the PIV path or a later ceremony.
 func (s *Server) firstBootDependencies(c *iamComponents) (*qrdbsdk.FirstBootDependencies, *qrdbadapter.UserAdapter, error) {
 	users := qrdbadapter.WrapUser(c.identityStore)
-	roles := qrdbadapter.WrapRole(c.identityStore)
+	roles := wrapSystemRoles(c.identityStore)
 	deps := &qrdbsdk.FirstBootDependencies{
 		Tenants: qrdbadapter.WrapTenant(c.tenantManager),
 		Roles:   roles,

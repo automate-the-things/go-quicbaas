@@ -64,17 +64,12 @@ func (b *statusOnlyBarrier) BarrierStatus(context.Context) (*qrdbsdk.BarrierStat
 // adminBarrier records the Shamir administrative calls the proxy forwards.
 type adminBarrier struct {
 	statusOnlyBarrier
-	rekeys, recoveries atomic.Int32
+	recoveries atomic.Int32
 }
 
-func (b *adminBarrier) BarrierRekey(_ context.Context, threshold, total int) (*qrdbsdk.ShamirInitInfo, error) {
-	b.rekeys.Add(1)
-	return &qrdbsdk.ShamirInitInfo{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
-}
-
-func (b *adminBarrier) BarrierGenerateRecoveryKeys(_ context.Context, threshold, total int) (*qrdbsdk.RecoveryKeysInfo, error) {
+func (b *adminBarrier) BarrierGenerateRecoveryKeys(_ context.Context, threshold int, _ seal.FactorPolicy) (*qrdbsdk.RecoveryKeysInfo, error) {
 	b.recoveries.Add(1)
-	return &qrdbsdk.RecoveryKeysInfo{Threshold: threshold, Total: total, ShareCount: total}, nil
+	return &qrdbsdk.RecoveryKeysInfo{Threshold: threshold, Total: threshold, ShareCount: threshold}, nil
 }
 
 // concurrentStatusBarrier answers BarrierStatus without shared mutable
@@ -186,14 +181,15 @@ func TestQRDBBarrierServicerProxy_BarrierInitializeIdempotent(t *testing.T) {
 // listener with the proxy as its barrier service -- the registration
 // qrdbserver.WithBarrierService gives the node's TCP gRPC server -- and
 // returns a qrdb.v1 client dialled over TCP.
-func serveQRDBBarrierOverTCP(t *testing.T, s *Server) qrdbv1.QRDBServiceClient {
+func serveQRDBBarrierOverTCP(t *testing.T, s *Server, opts ...qrdbgrpc.RegisterOption) qrdbv1.QRDBServiceClient {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	node := ggrpc.NewServer()
-	qrdbgrpc.RegisterService(node, nil, nil, qrdbgrpc.WithRegisterBarrierService(newQRDBBarrierServicerProxy(s)))
+	opts = append([]qrdbgrpc.RegisterOption{qrdbgrpc.WithRegisterBarrierService(newQRDBBarrierServicerProxy(s))}, opts...)
+	qrdbgrpc.RegisterService(node, nil, nil, opts...)
 	served := make(chan error, 1)
 	go func() { served <- node.Serve(listener) }()
 	t.Cleanup(func() {
@@ -263,20 +259,26 @@ func TestQRDBBarrierStatusOverTCP_CarriesShamirCounts(t *testing.T) {
 // the call the way the client adapter did.
 func TestQRDBBarrierAdminOverTCP_ReachesPublishedServicer(t *testing.T) {
 	s := &Server{logger: buildTestLogger(t)}
-	client := serveQRDBBarrierOverTCP(t, s)
+	// go-qrdb v0.58.7 refuses every PIN-gated operation when its server has
+	// no PIN backend (maintainer decision 2026-12-11: go-quicbaas conforms),
+	// so the node is handed one holding the SO PIN the call presents.
+	pins, err := qrdbsdk.NewSoftwareBackend(nil, qrdbsdk.DefaultHashConfig())
+	if err != nil {
+		t.Fatalf("PIN backend: %v", err)
+	}
+	if err := pins.SetSOPIN("", "123456"); err != nil {
+		t.Fatalf("set SO PIN: %v", err)
+	}
+	client := serveQRDBBarrierOverTCP(t, s, qrdbgrpc.WithRegisterPINBackend(pins))
 	backing := &adminBarrier{}
 	s.publishBarrierServicer(backing)
 	ctx := context.Background()
 
-	if _, err := client.BarrierRekey(ctx, &qrdbv1.BarrierRekeyRequest{Threshold: 3, Total: 5, SoPin: "123456"}); err != nil {
-		t.Fatalf("BarrierRekey with an SO PIN: %v (code %s)", err, status.Code(err))
-	}
-	if _, err := client.BarrierRecoveryGenerate(ctx, &qrdbv1.BarrierRecoveryGenerateRequest{Threshold: 3, Total: 5, SoPin: "123456"}); err != nil {
+	if _, err := client.BarrierRecoveryGenerate(ctx, &qrdbv1.BarrierRecoveryGenerateRequest{Threshold: 3, SoPin: "123456"}); err != nil {
 		t.Fatalf("BarrierRecoveryGenerate with an SO PIN: %v (code %s)", err, status.Code(err))
 	}
-	if backing.rekeys.Load() != 1 || backing.recoveries.Load() != 1 {
-		t.Fatalf("the published servicer must see one rekey and one recovery-generate, got %d and %d",
-			backing.rekeys.Load(), backing.recoveries.Load())
+	if backing.recoveries.Load() != 1 {
+		t.Fatalf("the published servicer must see one recovery-generate, got %d", backing.recoveries.Load())
 	}
 }
 
@@ -373,7 +375,7 @@ func TestNodeBarrierServerOptions_SealDisabledProbeArmsOnSealedBarrier(t *testin
 	srv.publishDataPlaneBarrier(barrier)
 
 	probe := srv.SealedWindowProbe()
-	creds, err := qrdbsdk.CredentialsFor([]byte("seal-disabled-probe-unit-test-passphrase"))
+	creds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("seal-disabled-probe-unit-test-passphrase"))
 	if err != nil {
 		t.Fatalf("protect the passphrase: %v", err)
 	}
@@ -415,7 +417,7 @@ func TestNodeBarrierServerOptions_NativeGRPCGatedBySealedBarrier(t *testing.T) {
 		t.Fatalf("build the data-plane barrier: barrier=%v closer=%v err=%v", barrier, closer, err)
 	}
 	t.Cleanup(func() { _ = closer.Close() })
-	creds, err := qrdbsdk.CredentialsFor([]byte("native-grpc-sealed-gate-unit-test-passphrase"))
+	creds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("native-grpc-sealed-gate-unit-test-passphrase"))
 	if err != nil {
 		t.Fatalf("protect the passphrase: %v", err)
 	}

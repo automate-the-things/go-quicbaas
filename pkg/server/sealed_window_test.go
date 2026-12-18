@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
@@ -72,7 +73,7 @@ func TestSealedWindowProbe_DataPlaneBarrierStates(t *testing.T) {
 
 	// Initialize (deferred software strategy unseals on init).
 	ctx := context.Background()
-	initCreds, err := qrdbsdk.CredentialsFor([]byte("test-passphrase"))
+	initCreds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("test-passphrase"))
 	require.NoError(t, err)
 	defer initCreds.Secret.Destroy()
 	require.NoError(t, barrier.Initialize(ctx, initCreds))
@@ -83,7 +84,7 @@ func TestSealedWindowProbe_DataPlaneBarrierStates(t *testing.T) {
 	assert.True(t, probe.IsSealed(), "initialized+sealed must gate")
 
 	// Unseal: pass-through again.
-	unsealCreds, err := qrdbsdk.CredentialsFor([]byte("test-passphrase"))
+	unsealCreds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("test-passphrase"))
 	require.NoError(t, err)
 	defer unsealCreds.Secret.Destroy()
 	require.NoError(t, barrier.Unseal(ctx, unsealCreds))
@@ -175,7 +176,7 @@ func TestConstantSealedProbe(t *testing.T) {
 func TestLiveSealedWindowProbe_RefusesAfterUnseal(t *testing.T) {
 	var unsealed atomic.Bool
 	probe := liveSealedWindowProbe{sealed: func() bool { return !unsealed.Load() }}
-	handler := qrdbsdk.NewSealedWindowHandler(nil, nil, nil, qrdbsdk.NewSealedWindowListenerProbe(probe, nil))
+	handler := qrdbsdksrv.NewSealedWindowHandler(nil, nil, nil, qrdbsdksrv.NewSealedWindowListenerProbe(probe, nil))
 
 	routes := []struct{ method, path string }{
 		{http.MethodGet, "/v1/barrier/status"},

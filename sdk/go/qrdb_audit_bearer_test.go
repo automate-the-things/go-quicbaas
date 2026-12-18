@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
+
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // TestQRDBAudit_REST_SendsPlatformBearer proves Security().QRDBAudit() over
@@ -162,6 +164,16 @@ func (f *fakeBearerAuditClient) EmitAudit(ctx context.Context, _ QRDBAuditEvent)
 func (f *fakeBearerAuditClient) QueryAudit(ctx context.Context, _ QRDBAuditFilter) (*QRDBAuditPage, error) {
 	f.record(ctx)
 	return &QRDBAuditPage{}, nil
+}
+
+func (f *fakeBearerAuditClient) VerifyChain(ctx context.Context) (*qrdbtransport.AuditVerifyResult, error) {
+	f.record(ctx)
+	return &qrdbtransport.AuditVerifyResult{}, nil
+}
+
+func (f *fakeBearerAuditClient) VerifyReplicatedChain(ctx context.Context, _ string) (*qrdbtransport.ChainContinuityResult, error) {
+	f.record(ctx)
+	return &qrdbtransport.ChainContinuityResult{}, nil
 }
 
 // TestQRDBAudit_BearerClientForwardsQueryAndEmit proves the gRPC/Unix

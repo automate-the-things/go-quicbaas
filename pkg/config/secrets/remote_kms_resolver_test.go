@@ -168,8 +168,8 @@ func TestRemoteKMSResolver_Resolve_Success(t *testing.T) {
 	}
 
 	// Verify value
-	if result.String() != string(secretData) {
-		t.Errorf("Value = %q, want %q", result.String(), string(secretData))
+	if !secretEqual(t, result, secretData) {
+		t.Errorf("Value does not equal %q", string(secretData))
 	}
 
 	// Verify client was called with correct parameters
@@ -252,8 +252,8 @@ func TestRemoteKMSResolver_Resolve_URIParsing(t *testing.T) {
 			if client.lastSecretID != tt.wantSecretID {
 				t.Errorf("Parsed secretID = %q, want %q", client.lastSecretID, tt.wantSecretID)
 			}
-			if result.String() != string(secretData) {
-				t.Errorf("Value = %q, want %q", result.String(), string(secretData))
+			if !secretEqual(t, result, secretData) {
+				t.Errorf("Value does not equal %q", string(secretData))
 			}
 		})
 	}
@@ -593,8 +593,8 @@ func TestRemoteKMSResolver_Resolve_BinaryData(t *testing.T) {
 
 	// The value is stored as string, which may not preserve binary data well
 	// This test documents the current behavior
-	if len(result.String()) != len(binaryData) {
-		t.Errorf("Value length = %d, want %d", len(result.String()), len(binaryData))
+	if secretLen(t, result) != len(binaryData) {
+		t.Errorf("Value length = %d, want %d", secretLen(t, result), len(binaryData))
 	}
 }
 
@@ -611,8 +611,8 @@ func TestRemoteKMSResolver_Resolve_EmptySecret(t *testing.T) {
 		t.Fatalf("Resolve() error = %v", err)
 	}
 
-	if result.String() != "" {
-		t.Errorf("Value = %q, want empty string", result.String())
+	if !secretEqual(t, result, []byte("")) {
+		t.Errorf("value does not equal %q", "")
 	}
 
 	if result.Strategy != StrategyRemoteKMS {

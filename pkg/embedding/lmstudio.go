@@ -48,6 +48,8 @@ var _ Provider = (*LMStudioProvider)(nil)
 // LMStudioProvider wraps qrdbsdk.LMStudioEmbeddingProvider with the single-text Embed API.
 type LMStudioProvider struct {
 	inner *qrdbsdk.LMStudioEmbeddingProvider
+	// model is the configured default model; empty means the provider picks its own.
+	model string
 }
 
 // NewLMStudioProvider creates a new LMStudio embedding provider.
@@ -56,7 +58,7 @@ func NewLMStudioProvider(config LMStudioConfig) (*LMStudioProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &LMStudioProvider{inner: inner}, nil
+	return &LMStudioProvider{inner: inner, model: config.Model}, nil
 }
 
 // Embed generates an embedding for a single text.

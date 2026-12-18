@@ -98,7 +98,7 @@ type FleetNodeCertificateRequest struct {
 	// SPIFFETrustDomain is the operator-configured SPIFFE trust domain
 	// (config iam.spiffe_trust_domain). When set, the issued certificate
 	// carries the tenant-scoped SPIFFE URI SAN
-	// spiffe://<trust-domain>/tenant/<TenantID>/svc/<CommonName>.
+	// spiffe://<TenantID>/svc/<CommonName> under the cluster trust domain.
 	//
 	// That SAN is not decoration: go-qrdb derives an mTLS identity's TENANT
 	// from it and falls back to the first Subject OU when it is absent
@@ -314,10 +314,11 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 	signOpts := &xkmssdk.TrustedCASignOptions{
 		ValidityDays: validity,
 		ExtKeyUsage:  req.extKeyUsages(),
+		TenantID:     req.TenantID,
+		FleetAgent:   true,
 	}
 	if trustDomain := strings.TrimSpace(req.SPIFFETrustDomain); trustDomain != "" {
 		signOpts.SPIFFETrustDomain = trustDomain
-		signOpts.TenantID = req.TenantID
 		signOpts.SPIFFEKind = qrdbsdk.SpiffeKindService
 		signOpts.SPIFFEName = cn
 	}

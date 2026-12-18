@@ -232,13 +232,19 @@ func TestBuildDataPlaneBarrierService_PersistenceAcrossOpen(t *testing.T) {
 	ctx := t.Context()
 
 	// --- First open: initialize the barrier. ---
-	svc1, _, _, closer1, err := buildDataPlaneBarrierService(cfg, nil)
+	svc1, barrier1, _, closer1, err := buildDataPlaneBarrierService(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, svc1)
+	require.NotNil(t, barrier1)
 
-	// Initialize with empty secret (None strategy ignores credentials).
-	initErr := svc1.BarrierInitialize(ctx, nil)
-	require.NoError(t, initErr)
+	// Maintainer decision 2026-12-11: go-quicbaas conforms to go-qrdb
+	// v0.58.7, whose barrier service refuses "barrier init" on the system
+	// barrier (it is brought up by "qrdb init"). The verb is refused, and
+	// the barrier is initialized directly, with empty credentials (the
+	// None strategy ignores them).
+	require.Error(t, svc1.BarrierInitialize(ctx, nil),
+		"the barrier service must refuse barrier init on the system barrier")
+	require.NoError(t, barrier1.Initialize(ctx, qrdbsdk.Credentials{}))
 
 	// Barrier is now unsealed after initialization.
 	info1, statusErr1 := svc1.BarrierStatus(ctx)
@@ -249,15 +255,18 @@ func TestBuildDataPlaneBarrierService_PersistenceAcrossOpen(t *testing.T) {
 	require.NoError(t, closer1.Close())
 
 	// --- Second open: verify persistence. ---
-	svc2, _, _, closer2, err2 := buildDataPlaneBarrierService(cfg, nil)
+	svc2, barrier2, _, closer2, err2 := buildDataPlaneBarrierService(cfg, nil)
 	require.NoError(t, err2)
 	require.NotNil(t, svc2)
+	require.NotNil(t, barrier2)
 
-	// After reopening, the barrier is sealed (root key must be loaded via Unseal).
-	// But BarrierInitialize must now return ErrAlreadyInitialized, proving the
-	// root-key blob survived the PebbleDB round-trip.
-	initErr2 := svc2.BarrierInitialize(ctx, nil)
-	assert.Error(t, initErr2, "expected ErrAlreadyInitialized on second init")
+	// After reopening, the root-key blob must have survived the PebbleDB
+	// round-trip: the barrier reports itself initialized and refuses a
+	// second initialization.
+	initialized, initializedErr := barrier2.Initialized(ctx)
+	require.NoError(t, initializedErr)
+	assert.True(t, initialized, "the reopened barrier must report itself initialized")
+	assert.Error(t, barrier2.Initialize(ctx, qrdbsdk.Credentials{}), "expected ErrAlreadyInitialized on second init")
 
 	require.NoError(t, closer2.Close())
 }

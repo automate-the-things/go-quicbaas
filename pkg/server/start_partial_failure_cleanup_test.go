@@ -70,6 +70,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
@@ -295,9 +297,12 @@ func TestServer_Shutdown_TenantDatabaseManager_IsReleased(t *testing.T) {
 	srv := withInMemoryServer(t)
 
 	mgr := qrdbsdk.NewManager(slog.Default(), t.TempDir())
-	_, err := mgr.Create(qrdbsdk.DatabaseConfig{
+	// Creating a database records it in the database catalog.
+	cat, err := database.NewKVCatalog(kvstore.NewMemoryKVStore(), nil)
+	require.NoError(t, err, "building the in-memory database catalog must succeed")
+	mgr.SetCatalog(cat)
+	_, err = mgr.Create(qrdbsdk.DatabaseConfig{
 		Name:    "tenant-db",
-		Engine:  qrdbsdk.EngineKV,
 		Backend: qrdbsdk.BackendMemory,
 	})
 	require.NoError(t, err, "creating the tenant database under test must succeed")

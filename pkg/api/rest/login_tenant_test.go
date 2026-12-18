@@ -98,6 +98,7 @@ func spiffeLeafCert(t *testing.T, cn, spiffeURI string) *x509.Certificate {
 			t.Fatalf("uri: %v", err)
 		}
 		tmpl.URIs = []*url.URL{u}
+		tmpl.Subject.OrganizationalUnit = []string{u.Host}
 	}
 	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	cert, err := x509.ParseCertificate(der)
@@ -110,7 +111,7 @@ func spiffeLeafCert(t *testing.T, cn, spiffeURI string) *x509.Certificate {
 // Scenario (c): mTLS login resolves the tenant from the SPIFFE SAN.
 func TestDeriveLoginTenant_FromSPIFFESAN(t *testing.T) {
 	srv := newDeriveTestServer(t, "example.com", nil)
-	cert := spiffeLeafCert(t, "alice", "spiffe://example.com/tenant/tenant-acme/user/alice")
+	cert := spiffeLeafCert(t, "alice", "spiffe://tenant-acme/user/alice")
 	req := httptest.NewRequest(http.MethodPost, "/login", nil)
 
 	got, err := srv.deriveLoginTenant(context.Background(), req, cert, "")
@@ -125,7 +126,7 @@ func TestDeriveLoginTenant_FromSPIFFESAN(t *testing.T) {
 // The SO / bootstrap cert (tenant/system) resolves the system tenant.
 func TestDeriveLoginTenant_SystemBootstrap(t *testing.T) {
 	srv := newDeriveTestServer(t, "example.com", nil)
-	cert := spiffeLeafCert(t, "so", "spiffe://example.com/tenant/system/user/so")
+	cert := spiffeLeafCert(t, "so", "spiffe://system/user/so")
 	req := httptest.NewRequest(http.MethodPost, "/login", nil)
 
 	got, err := srv.deriveLoginTenant(context.Background(), req, cert, "")

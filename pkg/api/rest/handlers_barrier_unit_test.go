@@ -43,22 +43,16 @@ type fakeBarrierService struct {
 	initializeFn       func(ctx context.Context, secret []byte) error
 	unsealFn           func(ctx context.Context, secret []byte) error
 	sealFn             func(ctx context.Context, req *service.BarrierSealRequest) error
-	initShamirFn       func(ctx context.Context, secret []byte, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error)
-	unsealWithShareFn  func(ctx context.Context, share string) (*qrdbtransport.BarrierUnsealShareResponse, error)
-	unsealWithSharesFn func(ctx context.Context, shares []string) error
-	rekeyFn            func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRekeyResponse, error)
-	genRecoveryFn      func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRecoveryKeysResponse, error)
-	recoverWithKeysFn  func(ctx context.Context, keys []string) error
+	initShamirFn       func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error)
+	genRecoveryFn      func(ctx context.Context, threshold int) (*qrdbtransport.BarrierRecoveryKeysResponse, error)
 	deleteRecoveryFn   func(ctx context.Context) error
 	hasRecoveryFn      func(ctx context.Context) (bool, error)
-	genRootTokenFn     func(ctx context.Context, shares []string) (*qrdbtransport.BarrierRootTokenResponse, error)
 	enableEncryptionFn func(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error
 
 	// Copies of the requests the facade received, so tests can assert the
 	// PINs and strategy were forwarded unchanged.
 	gotInit       qrdbtransport.BarrierInitializeRequest
 	gotInitShamir qrdbtransport.BarrierInitializeShamirRequest
-	gotRekey      qrdbtransport.BarrierRekeyRequest
 	gotGenRecover qrdbtransport.BarrierGenerateRecoveryKeysRequest
 }
 
@@ -94,46 +88,17 @@ func (f *fakeBarrierService) BarrierSeal(ctx context.Context, req *service.Barri
 func (f *fakeBarrierService) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
 	f.gotInitShamir = *req
 	if f.initShamirFn != nil {
-		return f.initShamirFn(ctx, req.Secret, req.Threshold, req.TotalShares)
+		return f.initShamirFn(ctx, req.Threshold, req.TotalShares)
 	}
 	return &qrdbtransport.BarrierInitializeShamirResponse{}, nil
-}
-
-func (f *fakeBarrierService) BarrierUnsealWithShare(ctx context.Context, share string) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-	if f.unsealWithShareFn != nil {
-		return f.unsealWithShareFn(ctx, share)
-	}
-	return &qrdbtransport.BarrierUnsealShareResponse{}, nil
-}
-
-func (f *fakeBarrierService) BarrierUnsealWithShares(ctx context.Context, shares []string) error {
-	if f.unsealWithSharesFn != nil {
-		return f.unsealWithSharesFn(ctx, shares)
-	}
-	return nil
-}
-
-func (f *fakeBarrierService) BarrierRekey(ctx context.Context, req *qrdbtransport.BarrierRekeyRequest) (*qrdbtransport.BarrierRekeyResponse, error) {
-	f.gotRekey = *req
-	if f.rekeyFn != nil {
-		return f.rekeyFn(ctx, req.Threshold, req.Total)
-	}
-	return &qrdbtransport.BarrierRekeyResponse{}, nil
 }
 
 func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
 	f.gotGenRecover = *req
 	if f.genRecoveryFn != nil {
-		return f.genRecoveryFn(ctx, req.Threshold, req.Total)
+		return f.genRecoveryFn(ctx, req.Threshold)
 	}
 	return &qrdbtransport.BarrierRecoveryKeysResponse{}, nil
-}
-
-func (f *fakeBarrierService) BarrierRecoverWithKeys(ctx context.Context, keys []string) error {
-	if f.recoverWithKeysFn != nil {
-		return f.recoverWithKeysFn(ctx, keys)
-	}
-	return nil
 }
 
 func (f *fakeBarrierService) BarrierDeleteRecoveryKeys(ctx context.Context) error {
@@ -148,13 +113,6 @@ func (f *fakeBarrierService) BarrierHasRecoveryKeys(ctx context.Context) (bool, 
 		return f.hasRecoveryFn(ctx)
 	}
 	return false, nil
-}
-
-func (f *fakeBarrierService) BarrierGenerateRootToken(ctx context.Context, shares []string) (*qrdbtransport.BarrierRootTokenResponse, error) {
-	if f.genRootTokenFn != nil {
-		return f.genRootTokenFn(ctx, shares)
-	}
-	return &qrdbtransport.BarrierRootTokenResponse{}, nil
 }
 
 func (f *fakeBarrierService) EnableEncryption(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
@@ -380,7 +338,7 @@ func TestHandleBarrierSeal_ServiceError(t *testing.T) {
 
 func TestHandleBarrierShamirInitialize_OK(t *testing.T) {
 	svc := &fakeBarrierService{
-		initShamirFn: func(ctx context.Context, secret []byte, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+		initShamirFn: func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
 			return &qrdbtransport.BarrierInitializeShamirResponse{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
 		},
 	}
@@ -419,7 +377,7 @@ func TestHandleBarrierShamirInitialize_Validation(t *testing.T) {
 
 func TestHandleBarrierShamirInitialize_ServiceError(t *testing.T) {
 	svc := &fakeBarrierService{
-		initShamirFn: func(ctx context.Context, secret []byte, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+		initShamirFn: func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
 			return nil, errBarrierBoom
 		},
 	}
@@ -431,123 +389,16 @@ func TestHandleBarrierShamirInitialize_ServiceError(t *testing.T) {
 }
 
 // =============================================================================
-// Shamir unseal-share / unseal-shares
-// =============================================================================
-
-func TestHandleBarrierShamirUnsealShare_OK(t *testing.T) {
-	svc := &fakeBarrierService{
-		unsealWithShareFn: func(ctx context.Context, share string) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-			return &qrdbtransport.BarrierUnsealShareResponse{Required: 3, Submitted: 1, Complete: false}, nil
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/unseal-share", `{"share":"abc"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp["required"].(float64) != 3 || resp["submitted"].(float64) != 1 || resp["complete"] != false {
-		t.Fatalf("unexpected progress body: %v", resp)
-	}
-}
-
-func TestHandleBarrierShamirUnsealShare_MissingShare(t *testing.T) {
-	w := doBarrierReq(t, barrierServer(t, &fakeBarrierService{}), http.MethodPost, "/api/v1/barrier/shamir/unseal-share", `{"share":""}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierShamirUnsealShare_ServiceError(t *testing.T) {
-	svc := &fakeBarrierService{
-		unsealWithShareFn: func(ctx context.Context, share string) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-			return nil, errBarrierBoom
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/unseal-share", `{"share":"abc"}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierShamirUnsealShares_OK(t *testing.T) {
-	svc := &fakeBarrierService{unsealWithSharesFn: func(ctx context.Context, shares []string) error { return nil }}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/unseal-shares", `{"shares":["a","b"]}`)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierShamirUnsealShares_Empty(t *testing.T) {
-	w := doBarrierReq(t, barrierServer(t, &fakeBarrierService{}), http.MethodPost, "/api/v1/barrier/shamir/unseal-shares", `{"shares":[]}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierShamirUnsealShares_ServiceError(t *testing.T) {
-	svc := &fakeBarrierService{unsealWithSharesFn: func(ctx context.Context, shares []string) error { return errBarrierBoom }}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/unseal-shares", `{"shares":["a","b"]}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
-	}
-}
-
-// =============================================================================
-// Rekey
-// =============================================================================
-
-func TestHandleBarrierRekey_OK(t *testing.T) {
-	svc := &fakeBarrierService{
-		rekeyFn: func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRekeyResponse, error) {
-			return &qrdbtransport.BarrierRekeyResponse{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/rekey", `{"threshold":2,"total":3}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierRekey_Validation(t *testing.T) {
-	svc := &fakeBarrierService{}
-	for _, body := range []string{
-		`{"threshold":0,"total":3}`,
-		`{"threshold":2,"total":0}`,
-		`{"threshold":4,"total":3}`,
-	} {
-		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/rekey", body)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("body %s: expected 400, got %d", body, w.Code)
-		}
-	}
-}
-
-func TestHandleBarrierRekey_ServiceError(t *testing.T) {
-	svc := &fakeBarrierService{
-		rekeyFn: func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRekeyResponse, error) {
-			return nil, errBarrierBoom
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/rekey", `{"threshold":2,"total":3}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
-	}
-}
-
-// =============================================================================
 // Recovery generate / recover / delete / status
 // =============================================================================
 
 func TestHandleBarrierRecoveryGenerate_OK(t *testing.T) {
 	svc := &fakeBarrierService{
-		genRecoveryFn: func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
-			return &qrdbtransport.BarrierRecoveryKeysResponse{Threshold: threshold, Total: total, ShareCount: total}, nil
+		genRecoveryFn: func(ctx context.Context, threshold int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
+			return &qrdbtransport.BarrierRecoveryKeysResponse{Threshold: threshold, Total: 3, ShareCount: 3}, nil
 		},
 	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/generate", `{"threshold":2,"total":3}`)
+	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/generate", `{"threshold":2}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
@@ -579,7 +430,7 @@ func TestHandleBarrier_ForwardsPINs(t *testing.T) {
 		if w.Code >= 300 {
 			t.Fatalf("expected 2xx, got %d", w.Code)
 		}
-		if svc.gotInit.SOPin != "so-1" || svc.gotInit.UserPin != "user-1" || svc.gotInit.BarrierStrategy != "software" {
+		if string(svc.gotInit.SOPin) != "so-1" || string(svc.gotInit.UserPin) != "user-1" || svc.gotInit.BarrierStrategy != "software" {
 			t.Fatalf("initialize request not forwarded: so=%q user=%q strategy=%q",
 				svc.gotInit.SOPin, svc.gotInit.UserPin, svc.gotInit.BarrierStrategy)
 		}
@@ -592,29 +443,18 @@ func TestHandleBarrier_ForwardsPINs(t *testing.T) {
 			t.Fatalf("expected 200, got %d", w.Code)
 		}
 		got := svc.gotInitShamir
-		if got.SOPin != "so-2" || got.UserPin != "user-2" || got.Threshold != 2 || got.TotalShares != 3 {
+		if string(got.SOPin) != "so-2" || string(got.UserPin) != "user-2" || got.Threshold != 2 || got.TotalShares != 3 {
 			t.Fatalf("shamir request not forwarded: %+v", got)
-		}
-	})
-	t.Run("rekey", func(t *testing.T) {
-		svc := &fakeBarrierService{}
-		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/rekey",
-			`{"threshold":2,"total":3,"so_pin":"so-3"}`)
-		if w.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d", w.Code)
-		}
-		if svc.gotRekey.SOPin != "so-3" || svc.gotRekey.Threshold != 2 || svc.gotRekey.Total != 3 {
-			t.Fatalf("rekey request not forwarded: %+v", svc.gotRekey)
 		}
 	})
 	t.Run("recovery generate", func(t *testing.T) {
 		svc := &fakeBarrierService{}
 		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/generate",
-			`{"threshold":2,"total":3,"so_pin":"so-4"}`)
+			`{"threshold":2,"so_pin":"so-4"}`)
 		if w.Code != http.StatusOK {
 			t.Fatalf("expected 200, got %d", w.Code)
 		}
-		if svc.gotGenRecover.SOPin != "so-4" || svc.gotGenRecover.Threshold != 2 || svc.gotGenRecover.Total != 3 {
+		if string(svc.gotGenRecover.SOPin) != "so-4" || svc.gotGenRecover.Threshold != 2 {
 			t.Fatalf("recovery request not forwarded: %+v", svc.gotGenRecover)
 		}
 	})
@@ -623,9 +463,7 @@ func TestHandleBarrier_ForwardsPINs(t *testing.T) {
 func TestHandleBarrierRecoveryGenerate_Validation(t *testing.T) {
 	svc := &fakeBarrierService{}
 	for _, body := range []string{
-		`{"threshold":0,"total":3}`,
-		`{"threshold":2,"total":0}`,
-		`{"threshold":5,"total":3}`,
+		`{"threshold":0}`,
 	} {
 		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/generate", body)
 		if w.Code != http.StatusBadRequest {
@@ -636,34 +474,11 @@ func TestHandleBarrierRecoveryGenerate_Validation(t *testing.T) {
 
 func TestHandleBarrierRecoveryGenerate_ServiceError(t *testing.T) {
 	svc := &fakeBarrierService{
-		genRecoveryFn: func(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
+		genRecoveryFn: func(ctx context.Context, threshold int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
 			return nil, errBarrierBoom
 		},
 	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/generate", `{"threshold":2,"total":3}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierRecoveryRecover_OK(t *testing.T) {
-	svc := &fakeBarrierService{recoverWithKeysFn: func(ctx context.Context, keys []string) error { return nil }}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/recover", `{"keys":["a","b"]}`)
-	if w.Code != http.StatusNoContent {
-		t.Fatalf("expected 204, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierRecoveryRecover_Empty(t *testing.T) {
-	w := doBarrierReq(t, barrierServer(t, &fakeBarrierService{}), http.MethodPost, "/api/v1/barrier/recovery/recover", `{"keys":[]}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierRecoveryRecover_ServiceError(t *testing.T) {
-	svc := &fakeBarrierService{recoverWithKeysFn: func(ctx context.Context, keys []string) error { return errBarrierBoom }}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/recover", `{"keys":["a","b"]}`)
+	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/generate", `{"threshold":2}`)
 	if w.Code < 500 {
 		t.Fatalf("expected 5xx, got %d", w.Code)
 	}
@@ -730,72 +545,5 @@ func TestHandleBarrierRecoveryStatus_ServiceError(t *testing.T) {
 	w := doBarrierReq(t, barrierServer(t, svc), http.MethodGet, "/api/v1/barrier/recovery/status", "")
 	if w.Code < 500 {
 		t.Fatalf("expected 5xx, got %d", w.Code)
-	}
-}
-
-// =============================================================================
-// Root token
-// =============================================================================
-
-func TestHandleBarrierRootToken_OK(t *testing.T) {
-	now := time.Now().UTC().Format(time.RFC3339)
-	svc := &fakeBarrierService{
-		genRootTokenFn: func(ctx context.Context, shares []string) (*qrdbtransport.BarrierRootTokenResponse, error) {
-			return &qrdbtransport.BarrierRootTokenResponse{Token: "deadbeef", CreatedAt: now}, nil
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/root-token", `{"shares":["a","b"]}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp["token"] != "deadbeef" {
-		t.Fatalf("unexpected root token body: %v", resp)
-	}
-	if _, ok := resp["created_at"]; !ok {
-		t.Fatalf("expected created_at in body: %v", resp)
-	}
-}
-
-func TestHandleBarrierRootToken_Empty(t *testing.T) {
-	w := doBarrierReq(t, barrierServer(t, &fakeBarrierService{}), http.MethodPost, "/api/v1/barrier/root-token", `{"shares":[]}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierRootToken_ServiceError(t *testing.T) {
-	svc := &fakeBarrierService{
-		genRootTokenFn: func(ctx context.Context, shares []string) (*qrdbtransport.BarrierRootTokenResponse, error) {
-			return nil, errBarrierBoom
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/root-token", `{"shares":["a"]}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
-	}
-}
-
-func TestHandleBarrierRootToken_ServesGoQrdbShape(t *testing.T) {
-	want := qrdbtransport.BarrierRootTokenResponse{Token: "deadbeef", CreatedAt: "2026-01-01T00:00:00Z"}
-	svc := &fakeBarrierService{
-		genRootTokenFn: func(ctx context.Context, shares []string) (*qrdbtransport.BarrierRootTokenResponse, error) {
-			resp := want
-			return &resp, nil
-		},
-	}
-	w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/root-token", `{"shares":["a"]}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var got qrdbtransport.BarrierRootTokenResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatalf("decode: %v: %s", err, w.Body.String())
-	}
-	if got != want {
-		t.Fatalf("root token body = %+v, want go-qrdb's %+v", got, want)
 	}
 }

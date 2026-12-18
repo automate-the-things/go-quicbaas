@@ -139,8 +139,14 @@ func (i *oidcSessionIssuer) Issue(ctx context.Context, identity *qrdbsdk.Identit
 	if provider == nil {
 		return "", time.Time{}, &LoginCeremonyUnavailableError{}
 	}
+	// go-qrdb's Identity.Subject is the numeric user subject; the session's
+	// sub names the account, so it is the username whenever there is one.
+	subject := identity.Username
+	if subject == "" {
+		subject = identity.Subject
+	}
 	session := iam.SessionIdentity{
-		Subject:     identity.Subject,
+		Subject:     subject,
 		TenantID:    identity.TenantID,
 		Roles:       identity.Roles,
 		MFAVerified: true,

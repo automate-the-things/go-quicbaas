@@ -37,11 +37,10 @@ var errTenantBarrierGRPCBoom = stderrors.New("tenant barrier grpc boom")
 // service.TenantBarrierServicer. Methods delegate to optional function fields
 // so a test can shape each path.
 type fakeTenantBarrierServicer struct {
-	initFn        func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
-	unsealFn      func(ctx context.Context, tenantID string, key []byte) error
-	unsealShareFn func(ctx context.Context, tenantID, share string) (*qrdbtransport.TenantBarrierUnsealProgress, error)
-	sealFn        func(ctx context.Context, tenantID string) error
-	statusFn      func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
+	initFn   func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
+	unsealFn func(ctx context.Context, tenantID string, key []byte) error
+	sealFn   func(ctx context.Context, tenantID string) error
+	statusFn func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
 }
 
 func (f *fakeTenantBarrierServicer) TenantBarrierInit(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error) {
@@ -56,13 +55,6 @@ func (f *fakeTenantBarrierServicer) TenantBarrierUnseal(ctx context.Context, ten
 		return f.unsealFn(ctx, tenantID, key)
 	}
 	return nil
-}
-
-func (f *fakeTenantBarrierServicer) TenantBarrierUnsealShare(ctx context.Context, tenantID, share string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	if f.unsealShareFn != nil {
-		return f.unsealShareFn(ctx, tenantID, share)
-	}
-	return &qrdbtransport.TenantBarrierUnsealProgress{TenantID: tenantID}, nil
 }
 
 func (f *fakeTenantBarrierServicer) TenantBarrierSeal(ctx context.Context, tenantID string) error {
@@ -142,10 +134,7 @@ func TestTenantBarrierRPCs_BarrierNotEnabled_FailedPrecondition(t *testing.T) {
 			return nil, sentinel
 		},
 		unsealFn: func(context.Context, string, []byte) error { return sentinel },
-		unsealShareFn: func(context.Context, string, string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-			return nil, sentinel
-		},
-		sealFn: func(context.Context, string) error { return sentinel },
+		sealFn:   func(context.Context, string) error { return sentinel },
 		statusFn: func(context.Context, string) (*qrdbtransport.TenantBarrierStatusResponse, error) {
 			return nil, sentinel
 		},
@@ -163,10 +152,6 @@ func TestTenantBarrierRPCs_BarrierNotEnabled_FailedPrecondition(t *testing.T) {
 		}},
 		{"unseal", func() error {
 			_, err := srv.Unseal(ctx, &pb.TenantBarrierUnsealRequest{TenantId: "t1", Key: []byte("k")})
-			return err
-		}},
-		{"unseal_share", func() error {
-			_, err := srv.UnsealShare(ctx, &pb.TenantBarrierUnsealShareRequest{TenantId: "t1", Share: "s"})
 			return err
 		}},
 		{"seal", func() error {
@@ -212,13 +197,6 @@ func TestTenantBarrierRPCs_ResponseOutOfRange(t *testing.T) {
 			},
 		}
 	}
-	unsealProgress := func(required, submitted int) *fakeTenantBarrierServicer {
-		return &fakeTenantBarrierServicer{
-			unsealShareFn: func(context.Context, string, string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-				return &qrdbtransport.TenantBarrierUnsealProgress{TenantID: "t1", Required: required, Submitted: submitted}, nil
-			},
-		}
-	}
 	statusInfo := func(threshold, total int) *fakeTenantBarrierServicer {
 		return &fakeTenantBarrierServicer{
 			statusFn: func(context.Context, string) (*qrdbtransport.TenantBarrierStatusResponse, error) {
@@ -228,10 +206,6 @@ func TestTenantBarrierRPCs_ResponseOutOfRange(t *testing.T) {
 	}
 	initCall := func(srv *TenantBarrierGRPCServer) error {
 		_, err := srv.Init(ctx, &pb.TenantBarrierInitRequest{TenantId: "t1", Strategy: "shamir"})
-		return err
-	}
-	unsealShareCall := func(srv *TenantBarrierGRPCServer) error {
-		_, err := srv.UnsealShare(ctx, &pb.TenantBarrierUnsealShareRequest{TenantId: "t1", Share: "s"})
 		return err
 	}
 	statusCall := func(srv *TenantBarrierGRPCServer) error {
@@ -247,8 +221,6 @@ func TestTenantBarrierRPCs_ResponseOutOfRange(t *testing.T) {
 	}{
 		{name: "init threshold", field: "threshold", svc: initResult(tooBig, 5), call: initCall},
 		{name: "init total shares", field: "total_shares", svc: initResult(3, tooBig), call: initCall},
-		{name: "unseal share required", field: "required", svc: unsealProgress(tooBig, 1), call: unsealShareCall},
-		{name: "unseal share submitted", field: "submitted", svc: unsealProgress(3, tooBig), call: unsealShareCall},
 		{name: "status shamir threshold", field: "shamir_threshold", svc: statusInfo(tooBig, 5), call: statusCall},
 		{name: "status shamir total", field: "shamir_total", svc: statusInfo(3, tooBig), call: statusCall},
 	}
@@ -307,13 +279,16 @@ func TestTenantBarrierEnableEncryption_NonUTF8PassphraseReachesServiceIntact(t *
 			if tenantID != "t1" {
 				t.Errorf("tenant = %q, want t1", tenantID)
 			}
-			plain, err := opts.Credentials.Secret.Open()
+			plain, err := opts.Credentials.Secret.Open(context.Background())
 			if err != nil {
 				t.Errorf("open the forwarded credential: %v", err)
 				return nil
 			}
 			defer plain.Destroy()
-			matched = plain.EqualTo(nonUTF8Credential)
+			matched, err = plain.EqualTo(nonUTF8Credential)
+			if err != nil {
+				t.Errorf("compare the forwarded credential: %v", err)
+			}
 			return nil
 		},
 	}

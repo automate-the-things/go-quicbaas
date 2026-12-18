@@ -33,6 +33,14 @@ import (
 // URI SAN when spiffeURI is empty).
 func spiffeLeaf(t *testing.T, spiffeURI string) *x509.Certificate {
 	t.Helper()
+	return spiffeLeafWithOU(t, spiffeURI, "")
+}
+
+// spiffeLeafWithOU is spiffeLeaf with ou as the first Subject OU (none when ou
+// is empty): a certificate names a tenant only when its first OU and the trust
+// domain of its SPIFFE SAN agree (maintainer decision 2026-12-11).
+func spiffeLeafWithOU(t *testing.T, spiffeURI, ou string) *x509.Certificate {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("key: %v", err)
@@ -42,6 +50,9 @@ func spiffeLeaf(t *testing.T, spiffeURI string) *x509.Certificate {
 		Subject:      pkix.Name{CommonName: "leaf"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
+	}
+	if ou != "" {
+		tmpl.Subject.OrganizationalUnit = []string{ou}
 	}
 	if spiffeURI != "" {
 		u, err := url.Parse(spiffeURI)
@@ -88,7 +99,7 @@ func (r *stubResolver) Resolve(_ context.Context, hints RealmHints) (string, err
 
 // A SPIFFE cert resolves to its tenant when the trust domain matches.
 func TestTenantFromPeerCert_SPIFFESAN(t *testing.T) {
-	cert := spiffeLeaf(t, "spiffe://example.com/tenant/tenant-acme/user/alice")
+	cert := spiffeLeafWithOU(t, "spiffe://tenant-acme/user/alice", "tenant-acme")
 
 	got, err := TenantFromPeerCert(context.Background(), cert, "example.com", nil, RealmHints{})
 	if err != nil {
@@ -146,7 +157,7 @@ func TestTenantFromPeerCert_NoSANNoHintCarriesCause(t *testing.T) {
 // A foreign trust domain fails closed immediately and does NOT fall through to
 // HRD, even when HRD could resolve a tenant.
 func TestTenantFromPeerCert_ForeignTrustDomain(t *testing.T) {
-	cert := spiffeLeaf(t, "spiffe://evil.example/tenant/tenant-acme/user/m")
+	cert := spiffeLeaf(t, "spiffe://evil.example/user/m")
 	hrd := &stubResolver{byHost: map[string]string{"acme.example.com": "tenant-acme"}}
 
 	_, err := TenantFromPeerCert(context.Background(), cert, "example.com", hrd, RealmHints{SNIHost: "acme.example.com"})

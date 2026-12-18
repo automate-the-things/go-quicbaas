@@ -177,8 +177,10 @@ var (
 	// through an ACMEChallengeClient.
 	ACMEVerifyEnroll01 = trustedca.ACMEVerifyEnroll01
 
-	// ACMEVerifyEndorse01 verifies an endorse-01 ACME challenge.
-	ACMEVerifyEndorse01 = trustedca.ACMEVerifyEndorse01
+	// ACMEVerifyEndorse01 is not re-exported: go-xkms deprecates it because it
+	// verifies nothing (endorse-01 is authorized by the account's External
+	// Account Binding). Use ACMEAttestingVerifiers from
+	// github.com/jeremyhahn/go-xkms/sdk/go/acme.
 
 	// NewACMEClient creates a new ACME protocol client.
 	NewACMEClient = trustedca.NewACMEClient
@@ -1982,7 +1984,7 @@ func (c *tpmPolicyTransportClient) TPMPolicyList(ctx context.Context, req *xkmst
 	return tpmPolicyCall[xkmstransport.TPMPolicyListResponse](ctx, c.t, "TPMPolicyList", req, req == nil)
 }
 
-func (c *tpmPolicyTransportClient) TPMPolicyUpdate(ctx context.Context, req *xkmstransport.TPMPolicyRequest) (*xkmstransport.TPMPolicy, error) {
+func (c *tpmPolicyTransportClient) TPMPolicyUpdate(ctx context.Context, req *xkmstransport.TPMPolicyUpdateRequest) (*xkmstransport.TPMPolicy, error) {
 	return tpmPolicyCall[xkmstransport.TPMPolicy](ctx, c.t, "TPMPolicyUpdate", req, req == nil)
 }
 

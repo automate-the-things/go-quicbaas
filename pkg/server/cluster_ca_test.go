@@ -27,6 +27,8 @@ func clusterACMEServer(mutate func(*config.Config)) *Server {
 	cfg.Raft.RaftEnrollment.ACME.Enabled = true
 	cfg.CA.RootCommonName = "QuicBaaS Root CA"
 	cfg.CA.RootOrganization = "QuicBaaS"
+	// Cluster mode needs a raft address: the node URI hook is built from the member list.
+	cfg.Raft.RaftAddress = "127.0.0.1:7000"
 	if mutate != nil {
 		mutate(cfg)
 	}

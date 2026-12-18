@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	qrdbapigrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,7 +53,7 @@ func serveQRDBBackupGRPC(t *testing.T, lis net.Listener, svc *stubBackupService)
 	t.Helper()
 	rec := &backupBearerRecorder{}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(rec.intercept))
-	qrdbsdk.RegisterGRPCService(srv, nil, nil, qrdbapigrpc.WithRegisterBackupService(svc))
+	qrdbserver.RegisterGRPCService(srv, nil, nil, qrdbapigrpc.WithRegisterBackupService(svc))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {

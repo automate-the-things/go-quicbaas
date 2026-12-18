@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // InviteActivationService redeems the one-time invitation a pending user is
@@ -195,6 +196,9 @@ func (s *inviteActivationService) ActivateFIDO2Begin(ctx context.Context, tenant
 	if err != nil {
 		return nil, err
 	}
+	if !inviteInTenant(record, tenantID) {
+		return nil, iam.ErrInviteNotFound
+	}
 	mgr, err := s.webAuthnManager(ctx)
 	if err != nil {
 		return nil, err
@@ -207,7 +211,17 @@ func (s *inviteActivationService) ActivateFIDO2Begin(ctx context.Context, tenant
 	// The invite's account already exists and is pending: its first passkey
 	// is enrolled through the invitation ceremony, the one unauthenticated
 	// path go-xkms allows for a pre-existing account (go-xkms#1294).
-	return mgr.BeginInviteRegistration(ctx, record.TenantID, email)
+	// The activation caller is unauthenticated, so the ceremony reads the
+	// invited account inside the invite's own tenant (maintainer decision
+	// 2026-12-11).
+	return mgr.BeginInviteRegistration(tenantctx.WithTenant(ctx, record.TenantID), record.TenantID, email)
+}
+
+// inviteInTenant reports whether the invite record belongs to the requested
+// tenant. A record without a tenant, or of another tenant, is answered like
+// an unknown token (fail closed).
+func inviteInTenant(record *iam.InviteRecord, tenantID string) bool {
+	return record != nil && record.TenantID != "" && record.TenantID == tenantID
 }
 
 // ActivateFIDO2Finish implements InviteActivationService.
@@ -215,6 +229,9 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 	inviteStore, record, err := s.usableInvite(ctx, tenantID, token)
 	if err != nil {
 		return nil, err
+	}
+	if !inviteInTenant(record, tenantID) {
+		return nil, iam.ErrInviteNotFound
 	}
 	// Checked after the invite so an unusable token gets the same opaque
 	// answer whatever the body carried.
@@ -234,7 +251,9 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 	// Invite activation does not mint a session: it transitions the account
 	// to active and the user logs in afterwards. The gate has already refused
 	// the ceremony if this account's policy required hardware.
-	if err := mgr.FinishInviteRegistration(ctx, record.TenantID, email, credential); err != nil {
+	// The activation caller is unauthenticated: the ceremony reads the
+	// invited account inside the invite's own tenant.
+	if err := mgr.FinishInviteRegistration(tenantctx.WithTenant(ctx, record.TenantID), record.TenantID, email, credential); err != nil {
 		return nil, err
 	}
 

@@ -88,7 +88,9 @@ func bootOIDCSigningNode(t *testing.T, kv xkmssdk.StorageBackend, tx transport.T
 // backend and a key-version store, as the server wires them.
 func initOIDCSigningDefault(t *testing.T) {
 	t.Helper()
-	keyVersions, err := xkmssdk.NewKeyVersionStore(xkmssdk.NewStorageMemory())
+	versionDAOs, err := xkmssdk.NewBackendDAOFactory(xkmssdk.NewStorageMemory())
+	require.NoError(t, err)
+	keyVersions, err := xkmssdk.NewKeyVersionStore(versionDAOs)
 	require.NoError(t, err)
 	initOIDCSigningDefaultWith(t, keyVersions)
 }

@@ -126,7 +126,7 @@ func TestQRDBDataTenantGuard_NonDataMethodPassesThrough(t *testing.T) {
 func TestStreamQRDBDataTenantGuard_DeniesUnbound(t *testing.T) {
 	ran := false
 	err := StreamQRDBDataTenantInterceptor()(nil, &fakeServerStream{ctx: context.Background()},
-		&grpc.StreamServerInfo{FullMethod: "/qrdb.v1.QRDBService/BatchImport", IsClientStream: true},
+		&grpc.StreamServerInfo{FullMethod: "/qrdb.v1.QRDBService/Scan"},
 		func(interface{}, grpc.ServerStream) error { ran = true; return nil })
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))

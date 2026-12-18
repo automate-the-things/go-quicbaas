@@ -51,6 +51,8 @@ var _ Provider = (*OllamaProvider)(nil)
 // exposes the single-text Embed API used in go-quicbaas.
 type OllamaProvider struct {
 	inner *qrdbsdk.OllamaEmbeddingProvider
+	// model is the configured default model; empty means the provider picks its own.
+	model string
 }
 
 // NewOllamaProvider creates a new OllamaProvider.
@@ -59,7 +61,7 @@ func NewOllamaProvider(config OllamaConfig) (*OllamaProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &OllamaProvider{inner: inner}, nil
+	return &OllamaProvider{inner: inner, model: config.Model}, nil
 }
 
 // Embed generates an embedding for a single text.

@@ -159,3 +159,20 @@ func prepareTenantContext(ctx context.Context) (string, error) {
 	}
 	return tenantID, nil
 }
+
+// caTenant resolves the tenant a CA request names. go-xkms v0.66 refuses a
+// CA request that names no tenant, so the system tenant is named as
+// tenantctx.SystemTenantID, never "".
+func caTenant(ctx context.Context) (string, error) {
+	tenantID, err := tenantctx.FromContext(ctx, "service.tenant")
+	if err != nil {
+		return "", err
+	}
+	if tenantctx.IsSystem(tenantID) {
+		return tenantctx.SystemTenantID, nil
+	}
+	if err := validateTenantID(tenantID); err != nil {
+		return "", err
+	}
+	return tenantID, nil
+}

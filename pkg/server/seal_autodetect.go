@@ -18,6 +18,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmstpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -108,14 +109,16 @@ func buildTPM2AutoSealStrategy(cfg *config.Config, logger *slog.Logger) (qrdbsdk
 	tpmCfg := cfg.Seal.TPM2
 	res := xkmssdk.BuildBestSealStrategy(xkmssdk.SealAutodetectOptions{
 		TPM2: &xkmssdk.TPM2ProbeConfig{
-			Device:          tpmCfg.Device,
-			KeyDir:          tpmCfg.KeyDir,
-			UseSimulator:    tpmCfg.UseSimulator,
-			SimulatorHost:   tpmCfg.SimulatorHost,
-			SimulatorPort:   tpmCfg.SimulatorPort,
-			SRKHandle:       tpmCfg.SRKHandle,
-			PlatformPCR:     tpmCfg.PCR,
-			PlatformPCRBank: tpmCfg.PCRBank,
+			Device:        tpmCfg.Device,
+			KeyDir:        tpmCfg.KeyDir,
+			UseSimulator:  tpmCfg.UseSimulator,
+			SimulatorHost: tpmCfg.SimulatorHost,
+			SimulatorPort: tpmCfg.SimulatorPort,
+			SRKHandle:     tpmCfg.SRKHandle,
+			PlatformPCRSelection: xkmstpm2.PlatformPCRSelection{
+				PlatformPCRs:    tpmPlatformPCRs(tpmCfg.PCR),
+				PlatformPCRBank: tpmCfg.PCRBank,
+			},
 		},
 		ProbeTimeout: sealAutoProbeTimeout,
 		Logger:       logger,

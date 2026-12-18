@@ -146,7 +146,6 @@ func TestSDK_M10_Surface_Reachable(t *testing.T) {
 		_ = quicbaas.ACMEVerifyHTTP01
 		_ = quicbaas.ACMEVerifyDNS01
 		_ = quicbaas.ACMEVerifyEnroll01
-		_ = quicbaas.ACMEVerifyEndorse01
 	)
 }
 

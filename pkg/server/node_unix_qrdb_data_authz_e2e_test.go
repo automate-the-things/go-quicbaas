@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 		})
 		require.NoError(t, err, "create user %s", name)
 		if len(perms) > 0 {
-			role, err := identities.CreateRole(ctx, qrdbsdk.SystemTenantID, iam.CreateRoleOptions{
+			role, err := identities.CreateRole(systemRoleWorkIn(ctx, qrdbsdk.SystemTenantID), qrdbsdk.SystemTenantID, iam.CreateRoleOptions{
 				Name:        "role-" + name,
 				Description: "grants only " + strings.Join(perms, ", "),
 				Permissions: perms,
@@ -74,7 +75,8 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 			AuthMethod: "mtls",
 		})
 		require.NoError(t, err, "issue a bearer for %s", name)
-		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), user.Username
+		// go-qrdb records a user's decisions under the user's ID.
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), strconv.FormatUint(user.ID, 10)
 	}
 
 	// authorized counts the node's success decisions for actor on perm.

@@ -35,6 +35,14 @@ func (s *qrdbAuditSink) QueryAudit(context.Context, qrdbtransport.AuditFilter) (
 	return &qrdbtransport.AuditPage{}, nil
 }
 
+func (s *qrdbAuditSink) VerifyChain(context.Context) (*qrdbtransport.AuditVerifyResult, error) {
+	return &qrdbtransport.AuditVerifyResult{}, nil
+}
+
+func (s *qrdbAuditSink) VerifyReplicatedChain(context.Context, string) (*qrdbtransport.ChainContinuityResult, error) {
+	return &qrdbtransport.ChainContinuityResult{}, nil
+}
+
 // TestQRDBAuditClient_IsGoQRDBAuditService pins SPEC row audit-logging
 // (#1659): the SDK's audit service is a re-export of go-qrdb's AuditClient,
 // so the audit sink behind it is go-qrdb's, not a parallel QuicBaaS type.

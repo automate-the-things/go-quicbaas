@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -172,6 +173,16 @@ func newSealedWindowClient(s *Server, cs *CeremonyServices) (*qrdbsdk.Client, er
 	// the SAME backend the node verifies post-unseal.
 	if s.pinBackend != nil {
 		opts = append(opts, qrdbembedded.WithPINBackend(s.pinBackend))
+	}
+	// The first-boot ceremony runs on this client (in-process, as `quicbaasd
+	// init` does): hand it the node's late-bound ceremony CA, the same one the
+	// node itself holds, so Initialize self-issues the TLS identity and SPKI
+	// pin from the CA once one is bound. Without it the embedded transport
+	// passes a nil CA and a node with no server certificate of its own fails
+	// with ceremony.NoServerCertificateError. Checked as the concrete pointer
+	// so a nil wrapper never reaches the transport as a non-nil interface.
+	if s.ceremonyCA != nil {
+		opts = append(opts, qrdbembedded.WithCeremonyCA(s.ceremonyCA))
 	}
 	tp, err := qrdbembedded.New(
 		newSealedKVServicerProxy(s),
@@ -374,13 +385,13 @@ func (s *Server) startSealedGRPCServer() error {
 			grpcapi.UnaryTimeoutInterceptor(30*time.Second),
 			grpcapi.UnaryLoggingInterceptor(s.logger),
 			grpcapi.UnaryRecoveryInterceptor(s.logger),
-			qrdbsdk.SealedWindowUnaryInterceptor(probe, allow),
+			qrdbsdksrv.SealedWindowUnaryInterceptor(probe, allow),
 			s.qrdbSealSOPINInterceptor(),
 		),
 		ggrpc.ChainStreamInterceptor(
 			grpcapi.StreamLoggingInterceptor(s.logger),
 			grpcapi.StreamRecoveryInterceptor(s.logger),
-			qrdbsdk.SealedWindowStreamInterceptor(probe, allow),
+			qrdbsdksrv.SealedWindowStreamInterceptor(probe, allow),
 		),
 	}
 

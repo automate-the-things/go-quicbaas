@@ -69,7 +69,9 @@ func (s *Server) reconcileTenantBuiltInRoles(ctx context.Context, roles builtInR
 	}
 
 	for _, tenantID := range tenantIDs {
-		report, err := roles.ReconcileBuiltInRoles(ctx, tenantID)
+		// A tenant's built-in roles carry permissions no principal may grant:
+		// converging them at boot is system role work, acting in that tenant.
+		report, err := roles.ReconcileBuiltInRoles(systemRoleWorkIn(ctx, tenantID), tenantID)
 		if err != nil {
 			return &RoleReconcileError{TenantID: tenantID, Cause: err}
 		}

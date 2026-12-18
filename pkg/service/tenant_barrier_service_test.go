@@ -102,9 +102,6 @@ type mockTenantClient struct {
 	initErr    error
 	unsealReq  *qrdbtransport.TenantBarrierUnsealRequest
 	unsealErr  error
-	shareReq   *qrdbtransport.TenantBarrierUnsealShareRequest
-	shareResp  *qrdbtransport.TenantBarrierUnsealProgress
-	shareErr   error
 	sealReq    *qrdbtransport.TenantBarrierSealRequest
 	sealErr    error
 	statusReq  *qrdbtransport.TenantBarrierStatusRequest
@@ -120,11 +117,6 @@ func (m *mockTenantClient) TenantBarrierInit(_ context.Context, req *qrdbtranspo
 func (m *mockTenantClient) TenantBarrierUnseal(_ context.Context, req *qrdbtransport.TenantBarrierUnsealRequest) error {
 	m.unsealReq = req
 	return m.unsealErr
-}
-
-func (m *mockTenantClient) TenantBarrierUnsealShare(_ context.Context, req *qrdbtransport.TenantBarrierUnsealShareRequest) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	m.shareReq = req
-	return m.shareResp, m.shareErr
 }
 
 func (m *mockTenantClient) TenantBarrierSeal(_ context.Context, req *qrdbtransport.TenantBarrierSealRequest) error {
@@ -144,17 +136,38 @@ func (m *mockTenantClient) TenantBarrierOfficerRegister(context.Context, *qrdbtr
 func (m *mockTenantClient) TenantBarrierOfficerList(context.Context, string) ([]*qrdbtransport.OfficerStatus, error) {
 	return nil, nil
 }
-func (m *mockTenantClient) TenantBarrierOfficerClaimStatus(context.Context, string) ([]*qrdbtransport.OfficerStatus, error) {
-	return nil, nil
-}
 func (m *mockTenantClient) TenantBarrierShareClaimBegin(context.Context, *qrdbtransport.TenantShareClaimBeginRequest) (*qrdbtransport.ShareClaimBeginResponse, error) {
 	return nil, nil
 }
 func (m *mockTenantClient) TenantBarrierShareClaimComplete(context.Context, *qrdbtransport.TenantShareClaimCompleteRequest) (*qrdbtransport.ShareClaimCompleteResponse, error) {
 	return nil, nil
 }
-func (m *mockTenantClient) TenantBarrierShamirSealVote(context.Context, *qrdbtransport.TenantShamirSealVoteRequest) (*qrdbtransport.ShamirSealVoteResponse, error) {
+func (m *mockTenantClient) TenantBarrierSignedInitBegin(context.Context, *qrdbtransport.TenantBarrierSignedInitBeginRequest) (*qrdbtransport.TenantBarrierSignedInitBeginResponse, error) {
 	return nil, nil
+}
+func (m *mockTenantClient) TenantBarrierSignedInitComplete(context.Context, *qrdbtransport.TenantBarrierSignedInitCompleteRequest) (*qrdbtransport.TenantBarrierInitResponse, error) {
+	return nil, nil
+}
+func (m *mockTenantClient) TenantBarrierQuorumBegin(context.Context, *qrdbtransport.TenantQuorumBeginRequest) (*qrdbtransport.QuorumChallenge, error) {
+	return nil, nil
+}
+func (m *mockTenantClient) TenantBarrierQuorumSubmit(context.Context, *qrdbtransport.TenantQuorumSubmitRequest) (*qrdbtransport.QuorumOutcome, error) {
+	return nil, nil
+}
+func (m *mockTenantClient) TenantBarrierRekeyStart(context.Context, *qrdbtransport.TenantRekeyStartRequest) (*qrdbtransport.QuorumRound, error) {
+	return nil, nil
+}
+func (m *mockTenantClient) TenantBarrierOfficerRevoke(context.Context, *qrdbtransport.TenantOfficerRevokeRequest) (*qrdbtransport.QuorumRound, error) {
+	return nil, nil
+}
+func (m *mockTenantClient) AddTrustAnchors(context.Context, *qrdbtransport.AddTrustAnchorsRequest) (*qrdbtransport.TrustAnchorList, error) {
+	return nil, nil
+}
+func (m *mockTenantClient) ListTrustAnchors(context.Context, string) (*qrdbtransport.TrustAnchorList, error) {
+	return nil, nil
+}
+func (m *mockTenantClient) RemoveTrustAnchor(context.Context, string, string) error {
+	return nil
 }
 
 // Non-barrier TenantClient methods are unused by the facade.
@@ -164,7 +177,7 @@ func (m *mockTenantClient) CreateTenant(context.Context, *qrdbtransport.CreateTe
 func (m *mockTenantClient) GetTenant(context.Context, string) (*qrdbtransport.GetTenantResponse, error) {
 	return nil, nil
 }
-func (m *mockTenantClient) ListTenants(context.Context) (*qrdbtransport.ListTenantsResponse, error) {
+func (m *mockTenantClient) ListTenants(context.Context, *qrdbtransport.ListTenantsRequest) (*qrdbtransport.ListTenantsResponse, error) {
 	return nil, nil
 }
 func (m *mockTenantClient) DeleteTenant(context.Context, string) error { return nil }
@@ -257,25 +270,6 @@ func TestTenantBarrierService_Unseal_Delegates(t *testing.T) {
 	}
 }
 
-func TestTenantBarrierService_UnsealShare_DelegatesAndReturnsProgress(t *testing.T) {
-	mock := &mockTenantClient{
-		shareResp: &qrdbtransport.TenantBarrierUnsealProgress{
-			TenantID: "acme", Required: 2, Submitted: 1, Complete: false, Sealed: true,
-		},
-	}
-	svc := NewTenantBarrierService(mock)
-	prog, err := svc.TenantBarrierUnsealShare(tenantCtx("acme"), "acme", "share-1")
-	if err != nil {
-		t.Fatalf("TenantBarrierUnsealShare: %v", err)
-	}
-	if mock.shareReq == nil || mock.shareReq.TenantID != "acme" || mock.shareReq.Share != "share-1" {
-		t.Fatalf("unexpected unseal-share request: %+v", mock.shareReq)
-	}
-	if prog == nil || prog.Required != 2 || prog.Submitted != 1 || prog.Complete || !prog.Sealed {
-		t.Fatalf("unexpected progress: %+v", prog)
-	}
-}
-
 func TestTenantBarrierService_Seal_Delegates(t *testing.T) {
 	mock := &mockTenantClient{}
 	svc := NewTenantBarrierService(mock)
@@ -327,9 +321,6 @@ func TestTenantBarrierService_CrossTenantDenied(t *testing.T) {
 	if err := svc.TenantBarrierUnseal(ctx, "beta", []byte("k")); !isForbidden(err) {
 		t.Errorf("Unseal: expected ErrForbidden for cross-tenant, got %v", err)
 	}
-	if _, err := svc.TenantBarrierUnsealShare(ctx, "beta", "share"); !isForbidden(err) {
-		t.Errorf("UnsealShare: expected ErrForbidden for cross-tenant, got %v", err)
-	}
 	if err := svc.TenantBarrierSeal(ctx, "beta"); !isForbidden(err) {
 		t.Errorf("Seal: expected ErrForbidden for cross-tenant, got %v", err)
 	}
@@ -338,7 +329,7 @@ func TestTenantBarrierService_CrossTenantDenied(t *testing.T) {
 	}
 
 	// The mock must not have been called — the check rejects before delegating.
-	if mock.initReq != nil || mock.unsealReq != nil || mock.shareReq != nil || mock.sealReq != nil || mock.statusReq != nil {
+	if mock.initReq != nil || mock.unsealReq != nil || mock.sealReq != nil || mock.statusReq != nil {
 		t.Error("mock was called despite cross-tenant denial; check must fire before delegation")
 	}
 }
@@ -370,15 +361,12 @@ func TestTenantBarrierService_SystemTenantWritesDenied(t *testing.T) {
 			if err := svc.TenantBarrierUnseal(ctx, "acme", []byte("k")); !isForbidden(err) {
 				t.Errorf("Unseal: expected ErrForbidden for system-tenant caller, got %v", err)
 			}
-			if _, err := svc.TenantBarrierUnsealShare(ctx, "acme", "share"); !isForbidden(err) {
-				t.Errorf("UnsealShare: expected ErrForbidden for system-tenant caller, got %v", err)
-			}
 			if err := svc.TenantBarrierSeal(ctx, "acme"); !isForbidden(err) {
 				t.Errorf("Seal: expected ErrForbidden for system-tenant caller, got %v", err)
 			}
 
 			// The mock must never see a mutating request.
-			if mock.initReq != nil || mock.unsealReq != nil || mock.shareReq != nil || mock.sealReq != nil {
+			if mock.initReq != nil || mock.unsealReq != nil || mock.sealReq != nil {
 				t.Error("mock received a mutating request despite system-tenant denial")
 			}
 		})
@@ -467,9 +455,6 @@ func TestTenantBarrierService_UnauthenticatedDenied(t *testing.T) {
 	}
 	if err := svc.TenantBarrierUnseal(ctx, "acme", []byte("k")); !isForbidden(err) {
 		t.Errorf("Unseal: expected ErrForbidden for unauthenticated context, got %v", err)
-	}
-	if _, err := svc.TenantBarrierUnsealShare(ctx, "acme", "share"); !isForbidden(err) {
-		t.Errorf("UnsealShare: expected ErrForbidden for unauthenticated context, got %v", err)
 	}
 	if err := svc.TenantBarrierSeal(ctx, "acme"); !isForbidden(err) {
 		t.Errorf("Seal: expected ErrForbidden for unauthenticated context, got %v", err)

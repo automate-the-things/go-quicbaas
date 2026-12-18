@@ -38,11 +38,10 @@ var errTenantBarrierMCPBoom = stderrors.New("tenant barrier mcp boom")
 // fakeTenantBarrierMCPService is a hand-written test double for
 // service.TenantBarrierServicer scoped to the MCP tool tests.
 type fakeTenantBarrierMCPService struct {
-	initFn        func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
-	unsealFn      func(ctx context.Context, tenantID string, key []byte) error
-	unsealShareFn func(ctx context.Context, tenantID, share string) (*qrdbtransport.TenantBarrierUnsealProgress, error)
-	sealFn        func(ctx context.Context, tenantID string) error
-	statusFn      func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
+	initFn   func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
+	unsealFn func(ctx context.Context, tenantID string, key []byte) error
+	sealFn   func(ctx context.Context, tenantID string) error
+	statusFn func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
 }
 
 func (f *fakeTenantBarrierMCPService) TenantBarrierInit(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error) {
@@ -57,13 +56,6 @@ func (f *fakeTenantBarrierMCPService) TenantBarrierUnseal(ctx context.Context, t
 		return f.unsealFn(ctx, tenantID, key)
 	}
 	return nil
-}
-
-func (f *fakeTenantBarrierMCPService) TenantBarrierUnsealShare(ctx context.Context, tenantID, share string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	if f.unsealShareFn != nil {
-		return f.unsealShareFn(ctx, tenantID, share)
-	}
-	return &qrdbtransport.TenantBarrierUnsealProgress{TenantID: tenantID}, nil
 }
 
 func (f *fakeTenantBarrierMCPService) TenantBarrierSeal(ctx context.Context, tenantID string) error {
@@ -142,10 +134,7 @@ func TestTenantBarrierTools_BarrierNotEnabled_PreconditionFailed(t *testing.T) {
 			return nil, sentinel
 		},
 		unsealFn: func(context.Context, string, []byte) error { return sentinel },
-		unsealShareFn: func(context.Context, string, string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-			return nil, sentinel
-		},
-		sealFn: func(context.Context, string) error { return sentinel },
+		sealFn:   func(context.Context, string) error { return sentinel },
 		statusFn: func(context.Context, string) (*qrdbtransport.TenantBarrierStatusResponse, error) {
 			return nil, sentinel
 		},
@@ -159,7 +148,6 @@ func TestTenantBarrierTools_BarrierNotEnabled_PreconditionFailed(t *testing.T) {
 	}{
 		{"qrdb_tenant_barrier_init", map[string]interface{}{"tenant_id": "t1", "strategy": "passphrase", "passphrase": "p"}},
 		{"qrdb_tenant_barrier_unseal", map[string]interface{}{"tenant_id": "t1", "key": "a2V5"}},
-		{"qrdb_tenant_barrier_unseal_share", map[string]interface{}{"tenant_id": "t1", "share": "s"}},
 		{"qrdb_tenant_barrier_seal", map[string]interface{}{"tenant_id": "t1"}},
 		{"qrdb_tenant_barrier_status", map[string]interface{}{"tenant_id": "t1"}},
 	}

@@ -91,18 +91,6 @@ func TestTenantMgmt_TenantBarrierUnseal_RefusesRedirect(t *testing.T) {
 	assert.Zero(t, hits.Load(), "the unseal key must never follow a redirect to an http:// target")
 }
 
-func TestTenantMgmt_TenantBarrierUnsealShare_RefusesRedirect(t *testing.T) {
-	plain, hits := countingPlainServer(t)
-	srv := redirectingTLSServer(t, "/v1/tenants/t1/barrier/unseal-share", http.StatusPermanentRedirect, plain.URL)
-	c := tlsClientFor(t, srv, WithREST())
-
-	tc, err := c.TenantMgmt()
-	require.NoError(t, err)
-	_, err = tc.TenantBarrierUnsealShare(hopTestContext(t), &QRDBTenantBarrierUnsealShareRequest{TenantID: "t1", Share: "s"})
-	require.Error(t, err, "a 308 on a tenant barrier unseal-share must fail the call")
-	assert.Zero(t, hits.Load(), "the share must never follow a redirect to an http:// target")
-}
-
 func TestTenantMgmt_TenantBarrierSecrets_RefuseHTTPBase(t *testing.T) {
 	plain, hits := countingPlainServer(t)
 	c, err := NewClient(plain.URL, WithREST(), WithTimeout(2*time.Second))
@@ -117,10 +105,6 @@ func TestTenantMgmt_TenantBarrierSecrets_RefuseHTTPBase(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "needs https")
 
-	_, err = tc.TenantBarrierUnsealShare(ctx, &QRDBTenantBarrierUnsealShareRequest{TenantID: "t1", Share: "s"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "needs https")
-
 	_, err = tc.TenantBarrierInit(ctx, &QRDBTenantBarrierInitRequest{TenantID: "t1", Passphrase: []byte("p")})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "needs https")
@@ -128,10 +112,6 @@ func TestTenantMgmt_TenantBarrierSecrets_RefuseHTTPBase(t *testing.T) {
 	_, err = tc.TenantBarrierShareClaimComplete(ctx, &QRDBTenantShareClaimCompleteRequest{
 		TenantID: "t1", Username: "u", NonceHex: "abcd", Signature: []byte("sig"),
 	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "needs https")
-
-	_, err = tc.TenantBarrierShamirSealVote(ctx, &QRDBTenantShamirSealVoteRequest{TenantID: "t1", Share: "s"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "needs https")
 

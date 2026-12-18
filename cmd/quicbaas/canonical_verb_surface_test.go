@@ -29,7 +29,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -41,30 +40,24 @@ import (
 // of go-qrdb's Security Officer distribution model plus the ceremony
 // lifecycle, in the order an operator performs them.
 var canonicalInitVerbs = []string{
-	"initialize",              // run the ceremony (split, seal one share per officer)
-	"status",                  // ceremony state
-	"officer",                 // register / list / status
-	"claim-cert",              // officer claims their issued certificate
-	"claim-share",             // officer claims their share (release-once)
-	"sign-csr",                // SO-authorised CSR signing
-	"enroll-external-officer", // officer whose key material is external
+	"initialize", // run the ceremony (split, seal one share per officer)
+	"status",     // ceremony state
+	"officer",    // register / list
+	"sign-csr",   // SO-authorised CSR signing
 }
 
 // canonicalInitOfficerVerbs is the locked `init officer` sub-surface.
-var canonicalInitOfficerVerbs = []string{"register", "list", "status"}
+var canonicalInitOfficerVerbs = []string{"register", "list"}
 
 // canonicalBarrierVerbs is the locked `barrier` surface: the full lifecycle
-// plus the two administrative verbs quicbaas previously lacked.
+// plus the enable-encryption administrative verb.
 var canonicalBarrierVerbs = []string{
 	"status",
 	"init",
 	"init-shamir",
 	"unseal",
-	"unseal-shares",
 	"seal",
-	"rekey",
 	"recovery",
-	"root-token",
 	"enable-encryption",
 }
 
@@ -163,49 +156,11 @@ func TestCanonicalSurface_LoginFactors(t *testing.T) {
 	}
 }
 
-// shareQuorumVerbs are the barrier verbs that collect a QUORUM of share-class
-// secrets. Every one of them must offer both input modes.
-//
-// The list is a path from the `barrier` group, because two of the three are
-// nested. `tenant barrier unseal-share` is deliberately absent: it submits
-// exactly ONE share toward a quorum accumulated server-side, so a
-// newline-delimited file is the wrong shape for it — it takes the share
-// on stdin with --share-stdin instead (TestTenantBarrierUnsealShare_HasAStdinFlag).
-var shareQuorumVerbs = [][]string{
-	{"unseal-shares"},
-	{"root-token"},
-	{"recovery", "recover"},
-}
-
 // TestCanonicalSurface_BarrierVerbsCarryTheirFlags pins the flags an operator
-// needs. A verb whose required input has no flag cannot be driven, so its
-// presence in the tree would be misleading.
-//
-// The share-quorum verbs are checked as a CLASS rather than one at a time
-// (#227). `barrier recovery recover` had --share and no --shares-file, so a
-// recovery quorum could be supplied only on argv — where every process on the
-// host reads it out of /proc/<pid>/cmdline — while its two siblings had
-// offered a file since #222. Nothing stated a reason for the difference; it
-// was an omission, and a per-verb assertion is exactly what let it sit. A
-// fourth quorum verb added to the list without both flags fails here.
+// needs on `barrier enable-encryption`: the tenant scope and the strategy
+// parameters of the migration.
 func TestCanonicalSurface_BarrierVerbsCarryTheirFlags(t *testing.T) {
 	barrier := newBarrierCommand()
-
-	for _, path := range shareQuorumVerbs {
-		t.Run(strings.Join(path, " "), func(t *testing.T) {
-			cmd := barrier
-			for _, name := range path {
-				cmd = findSubcommand(cmd, name)
-				require.NotNil(t, cmd, "`barrier %s` is missing from the tree", strings.Join(path, " "))
-			}
-			for _, flag := range []string{"share", "shares-file"} {
-				assert.NotNil(t, cmd.Flags().Lookup(flag),
-					"`barrier %s --%s` is missing; a quorum cannot be supplied without it, "+
-						"and without --shares-file it can be supplied only on argv",
-					strings.Join(path, " "), flag)
-			}
-		})
-	}
 
 	enableEnc := findSubcommand(barrier, "enable-encryption")
 	require.NotNil(t, enableEnc)

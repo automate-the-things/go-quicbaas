@@ -68,6 +68,17 @@ func (r nodeRoleClient) RoleClient(context.Context) (qrdbtransport.RoleClient, e
 	return r.rc, nil
 }
 
+// newNodeRoleClient wraps node's role client as platformRoleClientResolver
+// wraps it in production: calls run as the service principal, and system
+// role work runs on the node's in-process role service.
+func newNodeRoleClient(node *qrdbnode.Node) nodeRoleClient {
+	return nodeRoleClient{rc: &serviceRoleClient{
+		inner:  node.Client().Roles(),
+		bind:   nodeServiceContext(node),
+		system: nodeSystemRoleService(node),
+	}}
+}
+
 // passkeyFixture composes the invite-mode provisioner, the WebAuthn invite
 // activation and the login ceremony over one in-process qrdb node, wired as
 // iam_init.go and initStandaloneQRDBNode wire them.
@@ -84,7 +95,14 @@ func newPasskeyFixture(t *testing.T) *passkeyFixture {
 	srv := withTempServer(t)
 	srv.buildLoginSessionIssuer()
 	srv.buildLoginFactorVerifiers()
-	nodeOpts := []qrdbnode.NodeOption{qrdbnode.WithSessionIssuer(srv.loginSessionIssuer)}
+	// The node carries the service principal and anonymous-call binder
+	// production gives it (initQRDBNode): go-qrdb v0.58.7 refuses system
+	// role work on a node with no service principal.
+	nodeOpts := []qrdbnode.NodeOption{
+		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
+		qrdbnode.WithContextBinder(srv.bindServicePrincipalWhenAnonymous),
+		qrdbnode.WithSessionIssuer(srv.loginSessionIssuer),
+	}
 	for _, v := range srv.loginFactorVerifiers {
 		nodeOpts = append(nodeOpts, qrdbnode.WithLoginFactorVerifier(v))
 	}
@@ -94,7 +112,7 @@ func newPasskeyFixture(t *testing.T) *passkeyFixture {
 
 	storage := iam.NewMemoryStorage()
 	users := qrdbadapter.NewQRDBUserStorage(nodeUserServicer{svc: node.UserService()})
-	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
+	roles := iam.NewQRDBRoleStorage(newNodeRoleClient(node))
 	c, _ := buildTestIAMComponentsOver(t, storage, users, roles)
 	auditLogger := iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000))
 	c.auditLogger = auditLogger
@@ -181,15 +199,14 @@ func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*se
 	if err != nil {
 		return nil, err
 	}
-	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
 	return login.FinishLogin(ctx, &qrdbtransport.FinishLoginRequest{
 		SessionID: begin.SessionID,
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte(credentialID),
+		LookupKey: f.key.cred.ID,
 		Signature: []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		MethodMetadata: map[string]string{
 			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"credential_id": string(f.key.cred.ID),
 		},
 	})
 }
