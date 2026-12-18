@@ -519,3 +519,45 @@ func TestStore_RefusesRunOfAnotherGeneration(t *testing.T) {
 		t.Fatalf("createRun of the generation's own run: %v", err)
 	}
 }
+
+
+// TestStore_RunUpdateKeepsItsIdentity pins #3735 and #3743: an update can
+// change a run's state, never its tenant, job name, ID or generation.
+func TestStore_RunUpdateKeepsItsIdentity(t *testing.T) {
+	ctx := context.Background()
+	g := &memGuard{kv: kvstore.NewMemory()}
+	store, err := NewStore(g, g.kv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	run := &JobRun{Tenant: "acme", Name: "nightly", ID: runID("a", 1), Generation: "a", Phase: runRunning, StartedAt: now}
+	cur, err := store.createRun(ctx, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*JobRun){
+		"generation": func(r *JobRun) { r.Generation = "b" },
+		"id":         func(r *JobRun) { r.ID = runID("a", 2) },
+		"name":       func(r *JobRun) { r.Name = "weekly" },
+		"tenant":     func(r *JobRun) { r.Tenant = "other" },
+	} {
+		next := *run
+		change(&next)
+		if _, err := store.swapRun(ctx, "run", cur, &next); !errors.Is(err, ErrStore) {
+			t.Errorf("swapRun changing the %s: %v; want ErrStore", name, err)
+		}
+	}
+	got, err := store.jobRun(ctx, "acme", "nightly", run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Generation != "a" {
+		t.Fatalf("stored run generation = %q, want %q", got.Generation, "a")
+	}
+	next := *run
+	next.Phase = runSucceeded
+	if _, err := store.swapRun(ctx, "run", cur, &next); err != nil {
+		t.Fatalf("swapRun of the run's own state: %v", err)
+	}
+}

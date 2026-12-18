@@ -497,7 +497,15 @@ func (s *Store) loadRun(ctx context.Context, op, tenant, name, id string) (*stor
 }
 
 // swapRun replaces cur with next; losing the arbitration is ErrConflict.
+//
+// A run's identity is immutable: next must keep cur's tenant, job name, ID
+// and generation, so a stored run is never attributed to another deployment.
 func (s *Store) swapRun(ctx context.Context, op string, cur *storedRun, next *JobRun) (*storedRun, error) {
+	if c := cur.run; next.Tenant != c.Tenant || next.Name != c.Name || next.ID != c.ID || next.Generation != c.Generation {
+		return nil, s.failJob(op, c.Tenant, c.Name, c.ID, ErrStore,
+			fmt.Errorf("run identity is immutable: %s/%s/%s of generation %q cannot become %s/%s/%s of generation %q",
+				c.Tenant, c.Name, c.ID, c.Generation, next.Tenant, next.Name, next.ID, next.Generation))
+	}
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return nil, s.failJob(op, next.Tenant, next.Name, next.ID, ErrStore, err)
