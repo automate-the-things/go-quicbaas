@@ -316,8 +316,9 @@ func requiresApproval(labels []string) bool {
 //
 // The exempt context (the required review context of a pull request that
 // needs no review; empty for none) is judged the same way except that no
-// run of it is not a refusal: it is returned as the context to publish
-// green. Contexts compare case-insensitively after trimming, as the forge's
+// run of it at all is not a refusal: it is returned as the context to
+// publish green. A skipped run is a run, so a context that only skipped on
+// the head is missing, never published (SF-MR-01). Contexts compare case-insensitively after trimming, as the forge's
 // do (ForgeBranchProtection.RequiresContext).
 func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSHA, exempt string) ([]MergeRefusal, string) {
 	if !p.RequireStatusChecks || len(p.RequiredContexts) == 0 {
@@ -329,11 +330,16 @@ func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSH
 	for _, context := range p.RequiredContexts {
 		var newest *CheckRecord
 		pending := false
+		// ran is any run of the context on the head, a skipped one
+		// included: only a context that never ran may be published green
+		// (SF-MR-01); a skipped run verified nothing and is missing.
+		ran := false
 		for i := range checks {
 			check := &checks[i]
 			if !sameContext(check.Name, context) || check.HeadSHA != headSHA || headSHA == "" {
 				continue
 			}
+			ran = true
 			if !check.Status.Finished() {
 				pending = true
 				continue
@@ -351,7 +357,7 @@ func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSH
 		case pending:
 			refusals = append(refusals, MergeRefusal{Code: MergeRefusedCheckPending, Context: context,
 				Detail: context + " has not finished on the head"})
-		case newest == nil && exempt != "" && sameContext(context, exempt):
+		case newest == nil && !ran && exempt != "" && sameContext(context, exempt):
 			publish = context
 		case newest == nil:
 			refusals = append(refusals, MergeRefusal{Code: MergeRefusedCheckMissing, Context: context,
