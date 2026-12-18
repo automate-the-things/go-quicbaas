@@ -94,6 +94,19 @@ func TestSF_MR_01_EvaluateMergeGate(t *testing.T) {
 				{Reviewer: "carol", Verdict: VerdictRequestChanges, HeadSHA: mergeTestHead, SubmittedAt: later},
 			}
 		}, want: []MergeRefusalCode{MergeRefusedChangesRequested, MergeRefusedChangesRequested, MergeRefusedApprovalNotOnHead}},
+		{name: "errored review beside a request for changes", mutate: func(c *MergeCandidate) {
+			c.Review.Reviews = append(c.Review.Reviews,
+				ReviewRecord{Reviewer: "bob", Verdict: VerdictError, HeadSHA: mergeTestHead, SubmittedAt: later},
+				ReviewRecord{Reviewer: "carol", Verdict: VerdictRequestChanges, HeadSHA: mergeTestHead, SubmittedAt: later})
+		}, want: []MergeRefusalCode{MergeRefusedReview, MergeRefusedChangesRequested}},
+		{name: "errored review, requests for changes and no approval", mutate: func(c *MergeCandidate) {
+			c.Review.Reviews = []ReviewRecord{
+				{Reviewer: "carol", Verdict: VerdictRequestChanges, HeadSHA: mergeTestHead, SubmittedAt: later},
+				{Reviewer: "bob", Verdict: VerdictError, HeadSHA: mergeTestHead, SubmittedAt: later},
+				{Reviewer: "erin", Verdict: VerdictRequestChanges, HeadSHA: mergeTestHead, SubmittedAt: later},
+			}
+		}, want: []MergeRefusalCode{MergeRefusedReview, MergeRefusedChangesRequested, MergeRefusedChangesRequested,
+			MergeRefusedApprovalNotOnHead}},
 		{name: "opener unknown", mutate: func(c *MergeCandidate) { c.PullRequest.Author = "" },
 			want: []MergeRefusalCode{MergeRefusedReview}},
 		{name: "opener from the review input", mutate: func(c *MergeCandidate) {
