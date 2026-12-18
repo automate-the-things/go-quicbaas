@@ -16,10 +16,16 @@
   or a supplied `seed_trust` (a blank or bare one included) that is not
   exactly one PEM `PUBLIC KEY` block, with nothing before it and no other
   block (even a broken one) beside it, holding one parseable public key. A
-  configuration without a seed starts as before (#3523).
+  configuration without a seed starts as before (#3523). Both keys can also
+  be set as `QUICBAAS_BOOTSTRAP_SEED` and `QUICBAAS_BOOTSTRAP_SEED_TRUST`,
+  and a bare key in the file is refused even when a host sets the other key
+  as an override (#3742).
 
 ### Fixed
 
 - A configuration file found by its default name (no `--config` path) that
   fails to read or parse is now an error, in `quicbaasd` and in the config
   loader, instead of being skipped for defaults (#3739).
+- A reused configuration `Validator` reports the configuration it is given:
+  errors from an earlier call no longer stop the later sections from being
+  checked or reach the next result (#3742).
