@@ -45,6 +45,9 @@ const (
 	// clusterClientCARefreshInterval is how often the trusted set is
 	// re-read from the replicated store and the platform shard's membership.
 	clusterClientCARefreshInterval = 2 * time.Second
+	// clusterClientCAUpdatePublishTimeout bounds how long UpdateCA waits for
+	// the replicated store to hold the adopted CA's bundle.
+	clusterClientCAUpdatePublishTimeout = 15 * time.Second
 )
 
 // clusterClientCAKey is the key a member publishes its bundle under.
@@ -231,6 +234,29 @@ func (s *Server) republishClusterClientCA() {
 	}()
 }
 
+
+// publishAdoptedCA writes the CA just adopted as this member's published
+// bundle before UpdateCA returns, so a peer that reads the store after
+// UpdateCA succeeds reads the adopted CA, never the one it replaced. Writes
+// are serialised and each reads the CA at the write, so no earlier write
+// lands after this one. When the store does not take the bundle within
+// clusterClientCAUpdatePublishTimeout the writes go on in the background and
+// the error is returned.
+func (s *Server) publishAdoptedCA() error {
+	if s.config == nil || !s.isClusterMode() {
+		return nil
+	}
+	parent, cancelParent := s.untilShutdown()
+	defer cancelParent()
+	ctx, cancel := context.WithTimeout(parent, clusterClientCAUpdatePublishTimeout)
+	defer cancel()
+	if err := s.publishClusterClientCA(ctx); err != nil {
+		s.republishClusterClientCA()
+		return fmt.Errorf("the CA is adopted, but publishing its bundle to the cluster did not complete and goes on in the background: %w", err)
+	}
+	return nil
+}
+
 // runClusterClientCAPublisher publishes this node's bundle, then refreshes
 // the trusted set every clusterClientCARefreshInterval, until the server
 // shuts down.
@@ -370,9 +396,10 @@ func (s *Server) NodeLinkTrustBundle(ctx context.Context) ([]byte, error) {
 }
 
 // memberCABundles reads the published bundles and the platform shard's
-// membership and returns the bundle of every current member, ordered by
-// node ID. This node's own bundle is the platform CA, so it is not required
-// in the store. Any other member without a parsable published bundle makes
+// membership and returns the bundle of every current member other than
+// this node, ordered by node ID. This node's own bundle is its current
+// platform CA, which the caller adds: its published copy is never read,
+// since it may still hold a CA this node has since replaced. Any other member without a parsable published bundle makes
 // the set incomplete: the error names each such member and no bundle is
 // returned.
 func (s *Server) memberCABundles(ctx context.Context) ([][]byte, error) {
@@ -413,11 +440,11 @@ func (s *Server) memberCABundles(ctx context.Context) ([][]byte, error) {
 	var out [][]byte
 	var missing []string
 	for _, id := range ids {
-		if b, ok := published[id]; ok {
-			out = append(out, b)
+		if id == self {
 			continue
 		}
-		if id == self {
+		if b, ok := published[id]; ok {
+			out = append(out, b)
 			continue
 		}
 		if cause, ok := unusable[id]; ok {
