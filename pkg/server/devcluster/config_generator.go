@@ -111,6 +111,11 @@ func (g *ConfigGenerator) GenerateConfigFiles(outputDir string) error {
 	// supplied as the pin by mistake would be copied into each of them
 	// before any startup guard refused it.
 	for _, node := range nodes {
+		// A node without a Config carries no pin: its file is written
+		// from the node's ports, address and data directory.
+		if node.Config == nil {
+			continue
+		}
 		if trust := node.Config.Bootstrap.SeedTrust; trust != nil {
 			if _, err := seedguard.TrustKey(*trust); err != nil {
 				return &qberrors.QBError{
