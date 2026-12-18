@@ -41,12 +41,12 @@ MCP tools: `quicbaas_embedding_batch`, `quicbaas_embedding_cache_clear`, `quicba
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
 | `BatchGenerateEmbeddings` | `POST /api/v1/embedding/batch` | yes | yes | yes | MISSING | `embedding:embed` |
-| `ClearCache` | `DELETE /api/v1/embedding/cache` | yes | yes | yes | MISSING | `embedding:embed` |
+| `ClearCache` | `DELETE /api/v1/embedding/cache` | yes | yes | yes | MISSING | `shared_state:write` (system tenant only) |
 | `GenerateEmbedding` | `POST /api/v1/embedding/generate` | yes | yes | yes | MISSING | `embedding:embed` |
 | `GetCacheStats` | `GET /api/v1/embedding/cache/stats` | yes | yes | yes | MISSING | `embedding:list_models` |
 | `GetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | yes | yes | yes | MISSING | `embedding:list_models` |
 | `ListProviders` | `GET /api/v1/embedding/providers` | yes | yes | yes | MISSING | `embedding:list_models` |
-| `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | yes | yes | yes | MISSING | `embedding:list_models` |
+| `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | yes | yes | yes | MISSING | `shared_state:write` (system tenant only) |
 
 ### `quicbaas.AI().QRDBEmbedding()` — go-qrdb's embedding service, re-exported
 
