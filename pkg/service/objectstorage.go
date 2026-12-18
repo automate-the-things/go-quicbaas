@@ -480,6 +480,13 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 		entry.RetentionPolicy = req.RetentionPolicy
 	}
 
+	// A caller's commit check (objectscope.WithCommitCheck) runs last,
+	// after the blob is written: a failed check stores nothing.
+	if err := objectscope.CommitCheck(ctx); err != nil {
+		s.discardBackendObject(ctx, backend, objectRef, "failed to clean up object refused at commit")
+		return nil, err
+	}
+
 	// Store catalog entry
 	if err := s.catalogMgr.Put(ctx, entry); err != nil {
 		// Attempt to clean up the backend object
@@ -894,6 +901,12 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	}
 
 	size := entry.Size
+
+	// A caller's commit check (objectscope.WithCommitCheck) runs just
+	// before the catalog entry is removed: a failed check removes nothing.
+	if err := objectscope.CommitCheck(ctx); err != nil {
+		return nil, err
+	}
 
 	// Delete the catalog entry first: a deadline or failure after it leaves
 	// at most an unreferenced blob, never an entry pointing at a deleted one.

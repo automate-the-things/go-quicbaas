@@ -44,9 +44,13 @@ func newMemObjects() *memObjects {
 	return &memObjects{data: map[string][]byte{}}
 }
 
-func (m *memObjects) PutObject(_ context.Context, req *service.PutObjectRequest) (*service.PutObjectResponse, error) {
+func (m *memObjects) PutObject(ctx context.Context, req *service.PutObjectRequest) (*service.PutObjectResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// The commit check runs at commit time, as the object service runs it.
+	if err := objectscope.CommitCheck(ctx); err != nil {
+		return nil, err
+	}
 	m.data[req.TenantID+"|"+req.Key] = append([]byte(nil), req.Value...)
 	m.puts = append(m.puts, req)
 	return &service.PutObjectResponse{}, nil
@@ -62,12 +66,15 @@ func (m *memObjects) GetObject(_ context.Context, req *service.GetObjectRequest)
 	return &service.GetObjectResponse{Key: req.Key, Value: append([]byte(nil), v...)}, nil
 }
 
-func (m *memObjects) DeleteObject(_ context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
+func (m *memObjects) DeleteObject(ctx context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := req.TenantID + "|" + req.Key
 	if _, ok := m.data[k]; !ok {
 		return nil, service.ErrNotFound
+	}
+	if err := objectscope.CommitCheck(ctx); err != nil {
+		return nil, err
 	}
 	delete(m.data, k)
 	return &service.DeleteObjectResponse{}, nil

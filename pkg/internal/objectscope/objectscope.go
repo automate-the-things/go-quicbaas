@@ -108,3 +108,25 @@ func IsStateScope(ctx context.Context) bool {
 	v, _ := ctx.Value(stateKey{}).(bool)
 	return v
 }
+
+type commitCheckKey struct{}
+
+// WithCommitCheck attaches check to ctx: the object service runs it at
+// commit time, after a PutObject's blob is written and just before its
+// catalog entry is stored, and just before a DeleteObject removes its
+// catalog entry. A check that fails aborts the commit: the put's blob is
+// discarded, nothing in the catalog changes, and the call returns the
+// check's error. The state backend fences its writes with it, so a write
+// whose write guard was lost while its blob was written does not commit.
+func WithCommitCheck(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, commitCheckKey{}, check)
+}
+
+// CommitCheck runs the commit check attached to ctx, if any.
+func CommitCheck(ctx context.Context) error {
+	check, _ := ctx.Value(commitCheckKey{}).(func(context.Context) error)
+	if check == nil {
+		return nil
+	}
+	return check(ctx)
+}
