@@ -89,12 +89,21 @@
   reservation scan cannot read refuses the registration (#3666).
 - Deploy, enrolment and heartbeat recovery check a fleet node certificate with
   one shared check, whose refusal says "redeploy the node" (#3666).
-- BREAKING: nodes enrolled by an earlier alpha build must be redeployed with
-  `quicbaas fleet deploy` (#3666).
+- A fleet node verifies a runtime caller's client certificate against the
+  member CA bundle named by `--member-ca` (`member_ca_file`) alone, which
+  `quicbaas fleet deploy` writes to `member-ca.crt`; a node started without
+  that bundle refuses to start (#3666).
+- The server no longer exports a method to dial a fleet node; the control
+  plane dials nodes only through its remote backend resolver (#3666).
+- A fleet node certificate request no longer exports the field that limits
+  the certificate to client authentication; only the server's own MCP
+  certificate issuance sets it (#3666).
+- BREAKING: nodes deployed by an earlier alpha build have no `--member-ca`
+  bundle and must be redeployed with `quicbaas fleet deploy` (#3666).
 
 ### Removed
 
 - The fleet node setting `control_plane_names` is removed: the node accepts
-  the node-link credential of any member whose CA its `server-ca.crt` holds,
+  the node-link credential of any member whose CA its `member-ca.crt` holds,
   not a caller by name. Remove the setting from fleet node configuration
   (#3666).
