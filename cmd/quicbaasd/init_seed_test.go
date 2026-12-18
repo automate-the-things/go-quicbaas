@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/bootstrapdecode"
 	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
@@ -189,7 +190,7 @@ func TestDiscoverConfigFile_ParseErrorIsReturned(t *testing.T) {
 		for name, content := range files {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
 		}
-		v := viper.New()
+		v := bootstrapdecode.New()
 		v.SetConfigType("yaml")
 		v.AddConfigPath(dir)
 		found, err := discoverConfigFile(v, []string{"quicbaas", "config"})

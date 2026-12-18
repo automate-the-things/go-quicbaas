@@ -74,3 +74,20 @@ func TestLoader_EnvironmentOnlySeed(t *testing.T) {
 		})
 	}
 }
+
+// TestLoader_YAMLInJSONNamedFile proves the Loader, which reads YAML, accepts
+// a node.json holding YAML with and without a bare seed (#3753): the bare
+// keys are found with the format the Loader decodes, not the extension.
+func TestLoader_YAMLInJSONNamedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.json")
+	require.NoError(t, os.WriteFile(path, []byte("logging:\n  level: info\n"), 0o600))
+	cfg, err := NewLoader().Load(path)
+	require.NoError(t, err)
+	require.Nil(t, cfg.Bootstrap.Seed)
+
+	require.NoError(t, os.WriteFile(path, []byte("bootstrap:\n  seed:\n"), 0o600))
+	cfg, err = NewLoader().Load(path)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Bootstrap.Seed, "the bare seed is kept")
+	require.Empty(t, *cfg.Bootstrap.Seed)
+}

@@ -35,7 +35,7 @@ type Loader struct {
 // NewLoader creates a new configuration loader.
 func NewLoader() *Loader {
 	return &Loader{
-		v: viper.New(),
+		v: bootstrapdecode.New(),
 	}
 }
 
@@ -74,7 +74,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		// that was found but cannot be read or parsed is an error: skipping
 		// it would drop every setting it holds, the bootstrap block included,
 		// and start the node from defaults.
-		if err := bootstrapdecode.ReadInConfig(l.v); err != nil {
+		if err := l.v.ReadInConfig(); err != nil {
 			var notFound viper.ConfigFileNotFoundError
 			if !errors.As(err, &notFound) {
 				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
@@ -129,7 +129,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		}
 
 		l.v.SetConfigFile(configFile)
-		if err := bootstrapdecode.ReadInConfig(l.v); err != nil {
+		if err := l.v.ReadInConfig(); err != nil {
 			return nil, api.NewConfigFileReadError("config.Loader.Load", err)
 		}
 	}
