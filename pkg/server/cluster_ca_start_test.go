@@ -534,7 +534,6 @@ func TestSealedListener_RestartKeepsGeneratedAPICertificate(t *testing.T) {
 		"the sealed window keeps the generated API certificate")
 }
 
-
 // newTestEnrollmentPair returns a self-signed enrollment certificate with
 // the given extended key usages and names.
 func newTestEnrollmentPair(t *testing.T, usages []x509.ExtKeyUsage, dns []string, ips []net.IP) (*x509.Certificate, tls.Certificate) {
@@ -598,6 +597,27 @@ func TestSealedListener_EnrollmentCertificateMustServeUnsealClients(t *testing.T
 			assert.NoError(t, err)
 		})
 	}
+}
+
+// TestSealedListener_GeneratedCAFileIsNotAClientTrustSource: with no
+// operator API certificate the CA file is an output initializeCA writes, so
+// a chain left in it from another cluster does not let the sealed listener
+// accept that cluster's client certificates; the enrollment anchors do
+// (#3754).
+func TestSealedListener_GeneratedCAFileIsNotAClientTrustSource(t *testing.T) {
+	srv, enrolled := newSealedListenerTestServer(t)
+	anchor, err := x509.ParseCertificate(enrolled.Certificate[0])
+	require.NoError(t, err)
+	foreignCA, foreignPair := newTestSelfSigned(t, "Other Cluster CA")
+	srv.config.Security.TLSCAFile = filepath.Join(t.TempDir(), "ca-chain.crt")
+	require.NoError(t, os.WriteFile(srv.config.Security.TLSCAFile, certPEM(foreignCA), 0o600))
+	srv.config.Security.RequireMTLS = true
+
+	require.NoError(t, srv.deferClusterCAUntilUnseal())
+	assert.Error(t, sealedHandshake(t, srv.sealedTLSConfig, anchor, &foreignPair),
+		"a client of the chain left in the generated CA file is refused")
+	assert.NoError(t, sealedHandshake(t, srv.sealedTLSConfig, anchor, &enrolled),
+		"a client of the enrollment anchors is served")
 }
 
 // newSealedClusterTestServer returns a server over a passphrase-sealed qrdb
