@@ -5264,18 +5264,14 @@ func (s *agentServiceImpl) lookupBackendCtx(ctx context.Context, name, projectID
 		return s.lookupBackend(name)
 	}
 	if s.remoteResolver != nil {
-		// The resolver reports a refusal through the context's holder; one
-		// is installed when the caller did not bring its own.
-		if ResolveErrorHolderFromContext(ctx) == nil {
-			ctx = WithResolveErrorHolder(ctx, NewResolveErrorHolder())
-		}
-		if backend, ok := s.remoteResolver(ctx, name, projectID); ok && backend != nil {
+		backend, resolveErr := s.resolveRemoteBackend(ctx, name, projectID)
+		if backend != nil {
 			return backend, nil
 		}
 		// The node the call was routed to could not be used: the call fails
 		// rather than run on a local backend it was never routed to.
 		var unusable *RemoteNodeUnusableError
-		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &unusable) {
+		if errors.As(resolveErr, &unusable) {
 			return nil, unusable
 		}
 	}
@@ -5288,6 +5284,22 @@ func (s *agentServiceImpl) lookupBackendCtx(ctx context.Context, name, projectID
 	return s.lookupBackend(name)
 }
 
+// resolveRemoteBackend runs the remote resolver with a resolve-error holder of
+// its own, so the routing decision reads only what this resolution recorded,
+// never a refusal an earlier resolution left on the caller's holder. The
+// recorded error is returned, and also recorded on the caller's holder when
+// the context carries one, so the caller can still report it.
+func (s *agentServiceImpl) resolveRemoteBackend(ctx context.Context, name, projectID string) (AgentBackend, error) {
+	holder := NewResolveErrorHolder()
+	backend, ok := s.remoteResolver(WithResolveErrorHolder(ctx, holder), name, projectID)
+	resolveErr := holder.Err()
+	ResolveErrorHolderFromContext(ctx).Set(resolveErr)
+	if ok && backend != nil {
+		return backend, nil
+	}
+	return nil, resolveErr
+}
+
 // resolveBackendForSpawn resolves a backend at Spawn time and reports whether
 // the resolution came from the RemoteBackendResolver (fromRemote=true) or fell
 // through to the local backend table (fromRemote=false). Spawn records this
@@ -5297,28 +5309,28 @@ func (s *agentServiceImpl) resolveBackendForSpawn(ctx context.Context, name, pro
 	// A local pin skips the fleet: the spawn continues a workspace that lives
 	// on this daemon (workspaceSpawnContext).
 	if s.remoteResolver != nil && !localBackendPinned(ctx) {
-		// The resolver reports a refusal through the context's holder; one
-		// is installed when the caller did not bring its own.
-		if ResolveErrorHolderFromContext(ctx) == nil {
-			ctx = WithResolveErrorHolder(ctx, NewResolveErrorHolder())
-		}
-		if b, ok := s.remoteResolver(WithSpawnPlacement(ctx), name, projectID); ok && b != nil {
+		b, resolveErr := s.resolveRemoteBackend(WithSpawnPlacement(ctx), name, projectID)
+		if b != nil {
 			return b, true, nil
 		}
 		// FAIL SAFE: every fleet node refused the spawn on health or
 		// capacity, and running it on an unmeasured local backend instead
 		// would be failing open.
 		var refused *FleetCapacityRefusedError
-		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &refused) {
+		if errors.As(resolveErr, &refused) {
 			return nil, false, refused
 		}
 		// The node the spawn was placed on could not be used: the spawn
 		// fails rather than run somewhere it was not placed.
 		var unusable *RemoteNodeUnusableError
-		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &unusable) {
+		if errors.As(resolveErr, &unusable) {
 			return nil, false, unusable
 		}
-		if err := strictAffinityRefusal(ctx, name); err != nil {
+		// The strict-affinity check reads this resolution's refusal only.
+		resolved := NewResolveErrorHolder()
+		resolved.Set(resolveErr)
+		if err := strictAffinityRefusal(WithResolveErrorHolder(ctx, resolved), name); err != nil {
+			ResolveErrorHolderFromContext(ctx).Set(err)
 			return nil, false, err
 		}
 	}
