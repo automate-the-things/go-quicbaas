@@ -83,7 +83,7 @@ func TestAwaitClusterMode_WaitsForTheLeader(t *testing.T) {
 	calls := 0
 	probe := func(_ context.Context, endpoint string) (*cluster.ClusterStatus, error) {
 		calls++
-		if endpoint == "n1:1" {
+		if endpoint == "n1:1" && calls < 4 {
 			return nil, errors.New("not yet")
 		}
 		if calls < 6 {
@@ -105,6 +105,69 @@ func TestAwaitClusterMode_SoleMemberIsStandalone(t *testing.T) {
 	mode, err := awaitClusterMode(t.Context(), []string{"n1:1"}, probe, time.Second, time.Millisecond)
 	require.NoError(t, err)
 	require.Equal(t, ClusterModeStandalone, mode)
+
+	mode, err = awaitClusterMode(t.Context(), []string{"n1:1", "n2:2", "n3:3"}, probe, time.Second, time.Millisecond)
+	require.NoError(t, err)
+	require.Equal(t, ClusterModeStandalone, mode, "every endpoint a sole member is a standalone deployment")
+}
+
+// A node that failed to join reports itself the sole member while the others
+// report the cluster: that is a broken cluster, which fails and never skips,
+// whichever endpoint is probed first.
+func TestAwaitClusterMode_MixedMembershipFailsAndDoesNotSkip(t *testing.T) {
+	for _, loner := range []string{"n1:1", "n2:2", "n3:3"} {
+		t.Run(loner, func(t *testing.T) {
+			probe := func(_ context.Context, endpoint string) (*cluster.ClusterStatus, error) {
+				if endpoint == loner {
+					return &cluster.ClusterStatus{Members: members(1, 0)}, nil
+				}
+				return &cluster.ClusterStatus{Members: members(3, 0)}, nil
+			}
+
+			mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2", "n3:3"}, probe, 20*time.Millisecond, time.Millisecond)
+			require.Error(t, err)
+			require.Equal(t, ClusterModeUnknown, mode)
+			require.ErrorContains(t, err, "disagree")
+			require.ErrorContains(t, err, loner+" report themselves the sole member")
+		})
+	}
+}
+
+// A sole-member status from one endpoint while another cannot be reached
+// does not establish standalone mode: the unreachable endpoint fails the test.
+func TestAwaitClusterMode_SoleMemberWithAnUnreachablePeerFails(t *testing.T) {
+	probe := func(_ context.Context, endpoint string) (*cluster.ClusterStatus, error) {
+		if endpoint == "n1:1" {
+			return &cluster.ClusterStatus{Members: members(1, 0)}, nil
+		}
+		return nil, errors.New("connection refused")
+	}
+
+	mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2"}, probe, 20*time.Millisecond, time.Millisecond)
+	require.Error(t, err)
+	require.Equal(t, ClusterModeUnknown, mode)
+	require.ErrorContains(t, err, "cluster unreachable")
+	require.ErrorContains(t, err, "n2:2")
+}
+
+// A node still joining reports itself the sole member for a while; once it
+// reports the cluster the others do, the mode is Raft.
+func TestAwaitClusterMode_JoiningNodeSettlesToRaft(t *testing.T) {
+	rounds := 0
+	probe := func(_ context.Context, endpoint string) (*cluster.ClusterStatus, error) {
+		if endpoint == "n1:1" {
+			rounds++
+		}
+		if endpoint == "n2:2" && rounds < 3 {
+			return &cluster.ClusterStatus{Members: members(1, 0)}, nil
+		}
+		return &cluster.ClusterStatus{Members: members(2, 0)}, nil
+	}
+
+	mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2"}, probe, 5*time.Second, time.Millisecond)
+	require.NoError(t, err)
+	require.Equal(t, ClusterModeRaft, mode)
+	require.GreaterOrEqual(t, rounds, 3)
 }
 
 func TestAwaitClusterMode_NoEndpointsFails(t *testing.T) {

@@ -99,13 +99,14 @@ func GetClusterMemberEndpoints() []string {
 // clusterModeProbe asks one endpoint for its cluster status.
 type clusterModeProbe func(ctx context.Context, endpoint string) (*cluster.ClusterStatus, error)
 
-// RequireRaftCluster returns when a node of endpoints reports a Raft
+// RequireRaftCluster returns when every node of endpoints reports a Raft
 // cluster of more than one member with an elected leader. It skips the test
-// only when a node it reached reports itself the sole member of its cluster
-// (standalone mode, positively established). An endpoint that cannot be
-// reached, or a cluster that has elected no leader within timeout, fails
-// the test: a configured cluster that does not answer is a failure, never
-// a skip.
+// only when every node reports itself the sole member of its cluster
+// (standalone mode, positively established by all of them). An endpoint
+// that cannot be reached, endpoints that disagree (one a sole member, the
+// others a cluster), or a cluster that has elected no leader within timeout
+// fail the test: a configured cluster that does not answer is a failure,
+// never a skip.
 func RequireRaftCluster(t *testing.T, endpoints []string, timeout time.Duration) {
 	t.Helper()
 
@@ -127,14 +128,18 @@ func RequireRaftCluster(t *testing.T, endpoints []string, timeout time.Duration)
 	case err != nil:
 		t.Fatalf("RequireRaftCluster: %v", err)
 	case mode == ClusterModeStandalone:
-		t.Skip("cluster running in standalone/embedded mode (a node reports itself the sole member); the test needs a Raft cluster")
+		t.Skip("cluster running in standalone/embedded mode (every node reports itself the sole member); the test needs a Raft cluster")
 	}
 }
 
-// awaitClusterMode probes every endpoint, round after round, until one
-// status settles the mode or timeout passes. Standalone and Raft are
-// returned as found. It fails at once on a refused credential, and at the
-// deadline with the last error of each endpoint that never gave a status.
+// awaitClusterMode probes every endpoint, round after round, until a round
+// in which every endpoint answers and all their statuses establish the same
+// mode, or timeout passes. Standalone is returned only when every configured
+// endpoint reports itself the sole member: one node that has not joined the
+// cluster the others report never makes the deployment standalone. It fails
+// at once on a refused credential, and at the deadline with the last error
+// of each endpoint that never gave a status, or with the endpoints whose
+// statuses disagree.
 func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterModeProbe,
 	timeout, interval time.Duration) (ClusterMode, error) {
 	if len(endpoints) == 0 {
@@ -143,7 +148,9 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 
 	deadline := time.Now().Add(timeout)
 	lastErr := make(map[string]error, len(endpoints))
+	var lastModes map[string]ClusterMode
 	for {
+		modes := make(map[string]ClusterMode, len(endpoints))
 		for _, endpoint := range endpoints {
 			status, err := probe(ctx, endpoint)
 			if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) {
@@ -154,10 +161,14 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 				continue
 			}
 			delete(lastErr, endpoint)
-			if mode := ClusterModeOf(status); mode != ClusterModeUnknown {
+			modes[endpoint] = ClusterModeOf(status)
+		}
+		if len(modes) == len(endpoints) {
+			if mode, ok := agreedClusterMode(modes); ok {
 				return mode, nil
 			}
 		}
+		lastModes = modes
 		if !time.Now().Before(deadline) {
 			break
 		}
@@ -177,5 +188,55 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 		}
 		return ClusterModeUnknown, fmt.Errorf("cluster unreachable after %v%s", timeout, b.String())
 	}
-	return ClusterModeUnknown, fmt.Errorf("no node reported an elected leader of a multi-member cluster within %v", timeout)
+	if describeModes(endpoints, lastModes, ClusterModeStandalone) != "" {
+		return ClusterModeUnknown, fmt.Errorf("the endpoints disagree on the cluster after %v: %s report themselves the sole member, %s do not",
+			timeout, describeModes(endpoints, lastModes, ClusterModeStandalone),
+			describeOtherModes(endpoints, lastModes, ClusterModeStandalone))
+	}
+	return ClusterModeUnknown, fmt.Errorf("no node reported an elected leader of a multi-member cluster within %v (%s)",
+		timeout, describeOtherModes(endpoints, lastModes, ClusterModeRaft))
+}
+
+// agreedClusterMode returns the mode every endpoint's status establishes,
+// and whether they all establish the same, settled mode. One endpoint that
+// reports itself the sole member while another does not is no deployment
+// mode: it is a node that has not joined the configured cluster.
+func agreedClusterMode(modes map[string]ClusterMode) (ClusterMode, bool) {
+	agreed := ClusterModeUnknown
+	for _, mode := range modes {
+		if mode == ClusterModeUnknown {
+			return ClusterModeUnknown, false
+		}
+		if agreed == ClusterModeUnknown {
+			agreed = mode
+			continue
+		}
+		if mode != agreed {
+			return ClusterModeUnknown, false
+		}
+	}
+	return agreed, agreed != ClusterModeUnknown
+}
+
+// describeModes lists, in endpoint order, the endpoints whose mode is mode.
+func describeModes(endpoints []string, modes map[string]ClusterMode, mode ClusterMode) string {
+	var names []string
+	for _, endpoint := range endpoints {
+		if m, ok := modes[endpoint]; ok && m == mode {
+			names = append(names, endpoint)
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+// describeOtherModes lists, in endpoint order, each endpoint whose mode is
+// not mode, with the mode it reported.
+func describeOtherModes(endpoints []string, modes map[string]ClusterMode, mode ClusterMode) string {
+	var parts []string
+	for _, endpoint := range endpoints {
+		if m, ok := modes[endpoint]; ok && m != mode {
+			parts = append(parts, endpoint+" "+m.String())
+		}
+	}
+	return strings.Join(parts, ", ")
 }
