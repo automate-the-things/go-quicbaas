@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+// hookTargetResolver answers GetUser with the user asked for, of the tenant
+// asked for, after running onLookup once: the hook runs between an update's
+// authorization and its write.
+type hookTargetResolver struct {
+	onLookup func()
+}
+
+func (r *hookTargetResolver) GetUser(_ context.Context, tenantID string, userID uint64) (*User, error) {
+	if hook := r.onLookup; hook != nil {
+		r.onLookup = nil
+		hook()
+	}
+	return &User{ID: userID, TenantID: tenantID}, nil
+}
+
+// An update commits only against the assignment version its authorization
+// was decided on: a record another writer changes between the check and
+// the write is read and checked again, never overwritten unchecked.
+func TestUpdateAssignmentForCaller_CommitsOnlyTheCheckedVersion(t *testing.T) {
+	storages := map[string]func() AdminStorage{
+		"memory":  func() AdminStorage { return NewMemoryAdminStorage() },
+		"backend": func() AdminStorage { return NewBackendAdminStorage(newMockKVStore()) },
+	}
+	for name, newStorage := range storages {
+		t.Run(name, func(t *testing.T) {
+			sys := tenantctx.WithSystem(context.Background())
+			ctx := tenantCtx("tenant-1")
+			setup := func(t *testing.T) (*AdminManager, AdminStorage, *hookTargetResolver, *AdminAssignment) {
+				storage := newStorage()
+				resolver := &hookTargetResolver{}
+				m, err := NewAdminManager(AdminManagerOptions{
+					AdminStorage:         storage,
+					ImpersonationStorage: NewMemoryImpersonationStorage(),
+					TargetResolver:       resolver,
+				})
+				require.NoError(t, err)
+				a := seedAssignment(t, m, 50001, []string{"tenant-1"})
+				return m, storage, resolver, a
+			}
+
+			t.Run("moved out of reach", func(t *testing.T) {
+				m, storage, resolver, a := setup(t)
+				resolver.onLookup = func() {
+					moved, err := storage.GetAssignment(sys, a.ID)
+					require.NoError(t, err)
+					moved.TenantIDs = []string{"tenant-2"}
+					require.NoError(t, storage.UpdateAssignment(sys, moved))
+				}
+				_, err := m.UpdateAssignmentForCaller(ctx, a.ID, UpdateAdminAssignmentOptions{
+					Permissions: []AdminPermission{PermUserRead},
+				})
+				assert.ErrorIs(t, err, ErrAdminAssignmentNotFound)
+				after, err := m.GetAssignment(sys, a.ID)
+				require.NoError(t, err)
+				assert.Equal(t, []string{"tenant-2"}, after.TenantIDs, "the other writer's change must stand")
+				assert.Empty(t, after.Permissions, "a refused update must change nothing")
+			})
+
+			t.Run("changed within reach", func(t *testing.T) {
+				m, storage, resolver, a := setup(t)
+				resolver.onLookup = func() {
+					changed, err := storage.GetAssignment(sys, a.ID)
+					require.NoError(t, err)
+					changed.Metadata = map[string]string{"other": "writer"}
+					require.NoError(t, storage.UpdateAssignment(sys, changed))
+				}
+				_, err := m.UpdateAssignmentForCaller(ctx, a.ID, UpdateAdminAssignmentOptions{
+					Permissions: []AdminPermission{PermUserRead},
+				})
+				require.NoError(t, err)
+				after, err := m.GetAssignment(sys, a.ID)
+				require.NoError(t, err)
+				assert.Equal(t, []AdminPermission{PermUserRead}, after.Permissions)
+				assert.Equal(t, "writer", after.Metadata["other"], "the update must apply over the version it re-checked")
+			})
+		})
+	}
+}

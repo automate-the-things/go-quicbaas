@@ -287,40 +287,130 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 	if err != nil {
 		return nil, err
 	}
-
-	// Get existing assignment
-	assignment, err := m.adminStorage.GetAssignment(ctx, id)
+	versioned, _ := m.adminStorage.(versionedAdminStorage)
+	auditID, err := generateAuditLogID()
 	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return nil, ErrAdminAssignmentNotFound
-		}
-		return nil, api.NewOperationFailedError("get assignment", err)
+		return nil, err
 	}
+
+	var assignment *AdminAssignment
+	var prev AdminAssignment
+	for attempt := 1; ; attempt++ {
+		// Read the assignment with the version it is decided on.
+		var version []byte
+		if versioned != nil {
+			assignment, version, err = versioned.getAssignmentVersion(ctx, id)
+		} else {
+			assignment, err = m.adminStorage.GetAssignment(ctx, id)
+		}
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return nil, ErrAdminAssignmentNotFound
+			}
+			return nil, api.NewOperationFailedError("get assignment", err)
+		}
+		if err := checkAssignmentUpdate(assignment, opts, callerTenant, system, check); err != nil {
+			return nil, err
+		}
+
+		// Snapshot before the updates change the assignment in place, so a
+		// failed audit write can restore it.
+		prev = *assignment
+		prev.Metadata = maps.Clone(assignment.Metadata)
+
+		if err := applyAssignmentUpdate(assignment, opts); err != nil {
+			return nil, err
+		}
+
+		if versioned == nil {
+			if err := m.adminStorage.UpdateAssignment(ctx, assignment); err != nil {
+				return nil, api.NewOperationFailedError("update assignment", err)
+			}
+			break
+		}
+		// Commit only over the version that was checked: a record another
+		// writer changed meanwhile is read and checked again.
+		swapped, err := versioned.swapAssignment(ctx, assignment, version)
+		if err != nil {
+			return nil, api.NewOperationFailedError("update assignment", err)
+		}
+		if swapped {
+			break
+		}
+		if attempt >= assignmentUpdateAttempts {
+			return nil, &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.admin.assignment.update",
+				Err: &IAMMessageError{Message: "the assignment kept changing while the update was written"}}
+		}
+	}
+
+	// Audit log. A change with no record must not stand: restore the
+	// assignment as it was before the update.
+	if err := m.logAuditEvent(ctx, &AuditEvent{
+		ID:        auditID,
+		TenantID:  SystemTenantID, // admin assignments are control-plane records
+		Timestamp: time.Now().UTC(),
+		Action:    "admin.assignment.update",
+		EventType: AuditEventUserManagement,
+		Category:  AuditCategoryAdministration,
+		Outcome:   AuditOutcomeSuccess,
+		Resource: &AuditResource{
+			Type: "admin_assignment",
+			ID:   id,
+		},
+		Details: map[string]interface{}{
+			"user_id": assignment.UserID,
+		},
+	}); err != nil {
+		auditErr := api.NewOperationFailedError("audit admin.assignment.update", err)
+		if rbErr := m.adminStorage.UpdateAssignment(ctx, &prev); rbErr != nil {
+			return nil, errors.Join(auditErr, rbErr)
+		}
+		return nil, auditErr
+	}
+
+	return assignment, nil
+}
+
+
+// assignmentUpdateAttempts bounds the reads updateAssignment makes when its
+// conditional write keeps losing to concurrent assignment writes.
+const assignmentUpdateAttempts = 5
+
+// versionedAdminStorage is the conditional-write surface of an AdminStorage:
+// getAssignmentVersion reads an assignment with an opaque version of the
+// stored record, and swapAssignment writes only while the record is still
+// that version (false when it changed or is gone).
+type versionedAdminStorage interface {
+	getAssignmentVersion(ctx context.Context, id string) (*AdminAssignment, []byte, error)
+	swapAssignment(ctx context.Context, assignment *AdminAssignment, version []byte) (bool, error)
+}
+
+// checkAssignmentUpdate refuses an update of assignment the caller may not
+// make: a tenant caller reaches only an assignment wholly in its tenant
+// and retargets only within it; check, when set, judges it further.
+func checkAssignmentUpdate(assignment *AdminAssignment, opts UpdateAdminAssignmentOptions, callerTenant string, system bool, check func(*AdminAssignment) error) error {
 	if !system {
 		if !assignmentWithinTenant(assignment, callerTenant) {
-			return nil, ErrAdminAssignmentNotFound
+			return ErrAdminAssignmentNotFound
 		}
 		if opts.TenantIDs != nil {
 			if target, ok := tenantIDsWithinTenant(opts.TenantIDs, callerTenant); !ok {
-				return nil, crossTenantAssignmentError("iam.admin.assignment.update", callerTenant, target)
+				return crossTenantAssignmentError("iam.admin.assignment.update", callerTenant, target)
 			}
 		}
 	}
 	if check != nil {
-		if err := check(assignment); err != nil {
-			return nil, err
-		}
+		return check(assignment)
 	}
+	return nil
+}
 
-	// Snapshot before the updates change the assignment in place, so a
-	// failed audit write can restore it.
-	prev := *assignment
-	prev.Metadata = maps.Clone(assignment.Metadata)
-
-	// Apply updates
+// applyAssignmentUpdate merges opts into assignment in place and validates
+// the result.
+func applyAssignmentUpdate(assignment *AdminAssignment, opts UpdateAdminAssignmentOptions) error {
 	if opts.AdminRole != nil {
 		if !IsValidAdminRole(*opts.AdminRole) {
-			return nil, api.NewInvalidFormatMessageError("admin_role", string(*opts.AdminRole))
+			return api.NewInvalidFormatMessageError("admin_role", string(*opts.AdminRole))
 		}
 		assignment.AdminRole = *opts.AdminRole
 	}
@@ -350,48 +440,7 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 			assignment.Metadata[k] = v
 		}
 	}
-
-	// Validate updated assignment
-	if err := assignment.Validate(); err != nil {
-		return nil, err
-	}
-
-	auditID, err := generateAuditLogID()
-	if err != nil {
-		return nil, err
-	}
-
-	// Store updated assignment
-	if err := m.adminStorage.UpdateAssignment(ctx, assignment); err != nil {
-		return nil, api.NewOperationFailedError("update assignment", err)
-	}
-
-	// Audit log. A change with no record must not stand: restore the
-	// assignment as it was before the update.
-	if err := m.logAuditEvent(ctx, &AuditEvent{
-		ID:        auditID,
-		TenantID:  SystemTenantID, // admin assignments are control-plane records
-		Timestamp: time.Now().UTC(),
-		Action:    "admin.assignment.update",
-		EventType: AuditEventUserManagement,
-		Category:  AuditCategoryAdministration,
-		Outcome:   AuditOutcomeSuccess,
-		Resource: &AuditResource{
-			Type: "admin_assignment",
-			ID:   id,
-		},
-		Details: map[string]interface{}{
-			"user_id": assignment.UserID,
-		},
-	}); err != nil {
-		auditErr := api.NewOperationFailedError("audit admin.assignment.update", err)
-		if rbErr := m.adminStorage.UpdateAssignment(ctx, &prev); rbErr != nil {
-			return nil, errors.Join(auditErr, rbErr)
-		}
-		return nil, auditErr
-	}
-
-	return assignment, nil
+	return assignment.Validate()
 }
 
 // DeleteAssignment deletes an admin assignment. A non-system caller
