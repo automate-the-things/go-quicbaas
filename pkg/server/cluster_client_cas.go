@@ -231,6 +231,8 @@ func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 type clientCAState struct {
 	ca      xkmssdk.TrustedCA
 	members [][]byte
+	// sum identifies the member set the copy was taken from.
+	sum [sha256.Size]byte
 }
 
 // clientCASnapshot returns a copy of the CA state, the platform CA read under
@@ -248,6 +250,7 @@ func (s *Server) clientCASnapshot() clientCAState {
 	c := &s.clusterClientCAs
 	c.mu.Lock()
 	state.members = append([][]byte(nil), c.bundles...)
+	state.sum = c.sum
 	c.mu.Unlock()
 	return state
 }
@@ -370,21 +373,23 @@ func (s *Server) clusterClientCASource() clusterClientCASource {
 // with no member bundles, base is returned unchanged. Only ClientCAs differs
 // from base; ClientAuth, Certificates and every other field are kept.
 //
-// It runs on every handshake and never reads the store: it serves the cached
-// set and, when that is older than clusterClientCARefreshInterval, starts a
+// It reads the member set through clientCASnapshot. It runs on every
+// handshake and never reads the store: it serves the cached set and, when that is older than clusterClientCARefreshInterval, starts a
 // refresh in the background, so a slow scan cannot stall a handshake.
 func (s *Server) clusterClientCAConfig(base *tls.Config) *tls.Config {
 	if base == nil || !s.isClusterMode() {
 		return base
 	}
 	s.startClusterClientCARefresh()
+	state := s.clientCASnapshot()
+	if len(state.members) == 0 {
+		return base
+	}
 	c := &s.clusterClientCAs
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.loaded || len(c.bundles) == 0 {
-		return base
-	}
-	if c.base == base && c.cfg != nil {
+	current := c.sum == state.sum
+	if current && c.base == base && c.cfg != nil {
 		return c.cfg
 	}
 	var pool *x509.CertPool
@@ -393,13 +398,17 @@ func (s *Server) clusterClientCAConfig(base *tls.Config) *tls.Config {
 	} else {
 		pool = x509.NewCertPool()
 	}
-	for _, b := range c.bundles {
+	for _, b := range state.members {
 		// Every cached bundle parsed when the refresh admitted it.
 		pool.AppendCertsFromPEM(b)
 	}
 	cfg := base.Clone()
 	cfg.ClientCAs = pool
-	c.base, c.cfg = base, cfg
+	// A refresh that replaced the set after the copy was taken has cleared
+	// the cache; a config built from the older copy is not cached over it.
+	if current {
+		c.base, c.cfg = base, cfg
+	}
 	return cfg
 }
 
