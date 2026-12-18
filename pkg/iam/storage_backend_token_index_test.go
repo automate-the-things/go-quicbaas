@@ -15,8 +15,11 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // =============================================================================
@@ -271,5 +274,80 @@ func TestDeleteExpiredTokens_RemovesTheValueIndex(t *testing.T) {
 	}
 	if _, err := storage.GetTokenByValue(context.Background(), secret); err == nil {
 		t.Fatal("the expired credential still resolves")
+	}
+}
+
+
+// TestGetTokenByValue_IndexOutageDoesNotFallBack proves an outage of the
+// shared index fails closed: the tenant-scoped copy is read on not-found
+// only, never when the shared store itself cannot answer.
+func TestGetTokenByValue_IndexOutageDoesNotFallBack(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	storage := NewBackendStorage(kv)
+	const secret = "opaque-refresh-secret"
+	storeRefreshToken(t, storage, "acme", "jti-1", secret)
+
+	kv.sealTenant("")
+
+	_, err := storage.GetTokenByValue(withTokenTenant(context.Background(), "acme"), secret)
+	if err == nil {
+		t.Fatal("a shared-index outage resolved the tenant-scoped copy; it must fail closed")
+	}
+	if dberrors.IsNotFound(err) {
+		t.Fatalf("a shared-index outage read as not-found: %v", err)
+	}
+}
+
+// faultingGetKV fails the read of one key with a store fault and delegates
+// every other call to the routing double.
+type faultingGetKV struct {
+	*routingTestKV
+	failKey string
+}
+
+func (f *faultingGetKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == f.failKey {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "test"}
+	}
+	return f.routingTestKV.Get(ctx, key)
+}
+
+// TestGetToken_ScopedReadFaultDoesNotReadLegacy proves a store fault on the
+// tenant-scoped token key is returned instead of resolving the legacy copy.
+func TestGetToken_ScopedReadFaultDoesNotReadLegacy(t *testing.T) {
+	kv := &faultingGetKV{routingTestKV: newRoutingTestKV(), failKey: tokenKey("acme", "jti-1")}
+	storage := NewBackendStorage(kv)
+	storeRefreshToken(t, storage, "acme", "jti-1", "opaque-refresh-secret")
+
+	_, err := storage.GetToken(withTokenTenant(context.Background(), "acme"), "jti-1")
+	if err == nil {
+		t.Fatal("a scoped-key fault resolved the legacy token record; it must fail closed")
+	}
+	if !dberrors.Is(err, dberrors.ErrInternal) {
+		t.Fatalf("GetToken error = %v, want the store fault", err)
+	}
+}
+
+// TestGetApp_ScopedReadFaultDoesNotReadLegacy proves a store fault on the
+// client id's tenant-scoped key is returned instead of resolving a stale
+// legacy client record.
+func TestGetApp_ScopedReadFaultDoesNotReadLegacy(t *testing.T) {
+	kv := &faultingGetKV{routingTestKV: newRoutingTestKV(), failKey: appKey("acme", "app_acme_x")}
+	storage := NewBackendStorage(kv)
+	stale, err := json.Marshal(Application{ClientID: "app_acme_x", TenantID: "acme"})
+	if err != nil {
+		t.Fatalf("marshal stale app: %v", err)
+	}
+	if err := kv.Put(context.Background(), legacyAppKey("app_acme_x"), stale); err != nil {
+		t.Fatalf("seed legacy app: %v", err)
+	}
+
+	_, err = storage.GetApp(context.Background(), "app_acme_x")
+	if err == nil {
+		t.Fatal("a scoped-key fault resolved the legacy client record; it must fail closed")
+	}
+	if !dberrors.Is(err, dberrors.ErrInternal) {
+		t.Fatalf("GetApp error = %v, want the store fault", err)
 	}
 }
