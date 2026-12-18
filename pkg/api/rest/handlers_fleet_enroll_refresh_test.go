@@ -106,10 +106,11 @@ func TestHandleAgentRegister_DisabledAgentIsRefused(t *testing.T) {
 	assert.Equal(t, "agent_disabled", resp["error"])
 }
 
-// TestHandleAgentRegister_OperationalRegistrarFailureStaysNonFatal pins the
-// other half: a registry that is merely broken must not cost the daemon its
-// credentials, because the heartbeat recovery path re-publishes it.
-func TestHandleAgentRegister_OperationalRegistrarFailureStaysNonFatal(t *testing.T) {
+// TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable pins the
+// other half: a registry that is merely broken refuses the enrolment as
+// retryable (503), because a node whose key binding was not committed
+// would heartbeat as healthy while no work can be dispatched to it.
+func TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable(t *testing.T) {
 	w := registerRequestWithRegistrar(t, &refusingRegistrar{
 		err: &orchestration.FleetRegistryError{
 			Sentinel: orchestration.ErrFleetRegistryRequired,
@@ -117,7 +118,13 @@ func TestHandleAgentRegister_OperationalRegistrarFailureStaysNonFatal(t *testing
 		},
 	}, "agent03")
 
-	require.Equal(t, http.StatusCreated, w.Code, "body=%s", w.Body.String())
+	// The registry record binds the node's certificate key; a refresh that
+	// did not commit must not answer 201, or the node caches an enrolment
+	// under a key no dispatch will accept. 503 is what the enroller retries.
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
+	require.Contains(t, w.Body.String(), "temporarily_unavailable")
+	require.NotEmpty(t, w.Header().Get("Retry-After"))
+	require.NotContains(t, w.Body.String(), "client_secret", "a refused enrolment must hand back no credentials")
 }
 
 // TestAgentRegistrarRefusal covers the classifier's whole vocabulary: the two

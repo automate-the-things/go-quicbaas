@@ -353,15 +353,24 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		// than refused (pkg/server fleetRegistrarAdapter), so the failures
 		// that reach here are either a refusal about WHO is registering --
 		// which the response must state, because the caller is being told it
-		// may not have this record -- or an operational fault, which stays
-		// non-fatal: the daemon leaves with credentials it can use and the
-		// heartbeat recovery path re-publishes it.
+		// may not have this record -- or an operational fault.
+		//
+		// An operational fault is RETRYABLE, never a success: the record is
+		// what binds the node's certificate key (runtime dispatch pins it),
+		// and a refresh that did not commit leaves the old key there. A 201
+		// would let the node cache this enrolment under its new key and
+		// heartbeat as healthy while no work can reach it; the 503 makes it
+		// enrol again until the binding is committed.
 		if regErr := registrar.RegisterFleetNode(ctx, regReq); regErr != nil {
 			if status, code, refused := fleetRegistrarRefusal(regErr); refused {
 				respondFleetEnrollError(w, r, status, code, regErr.Error())
 				return
 			}
-			s.logger.Warnf("agent register: registrar failed for agent_id=%s: %v (the heartbeat recovery path will re-publish it)", appName, regErr)
+			s.logger.Warnf("agent register: registrar failed for agent_id=%s: %v (the enrolment is refused as retryable)", appName, regErr)
+			w.Header().Set("Retry-After", "5")
+			respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable",
+				"the fleet registration could not be committed; retry the enrolment")
+			return
 		}
 	}
 
