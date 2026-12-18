@@ -423,6 +423,74 @@ func TestStoreReadRefusesStoredNonObjectSpec(t *testing.T) {
 	}
 }
 
+
+// TestStorePutRepairsStoredInvalidSpec pins the repair path for a signed
+// document whose spec no longer loads: only a verified envelope at the next
+// revision replaces it, and its spec is never readable.
+func TestStorePutRepairsStoredInvalidSpec(t *testing.T) {
+	ctx := context.Background()
+	s, r := newStore(t)
+	kv, _ := r.Resolve(ctx, "acme")
+	signedNull := mustSign(t, doc(KindSpend, `null`))
+	raw, err := json.Marshal(signedNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Put(ctx, "policy/spend/cap", raw); err != nil {
+		t.Fatal(err)
+	}
+	same := doc(KindSpend, `{"max":5}`)
+	if err := s.Put(ctx, "acme", mustSign(t, same)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("repair at the stored revision = %v, want ErrStaleVersion", err)
+	}
+	skip := doc(KindSpend, `{"max":5}`)
+	skip.Version = 3
+	if err := s.Put(ctx, "acme", mustSign(t, skip)); !errors.Is(err, ErrStaleVersion) {
+		t.Fatalf("repair skipping a revision = %v, want ErrStaleVersion", err)
+	}
+	if _, err := s.Get(ctx, "acme", KindSpend, "cap"); !errors.Is(err, ErrInvalidSpec) {
+		t.Fatalf("Get of the unrepaired document = %v, want ErrInvalidSpec", err)
+	}
+
+	// A stored envelope that does not verify is kept, even at the next revision.
+	tampered := signedNull
+	tampered.Signature = append([]byte(nil), signedNull.Signature...)
+	tampered.Signature[0] ^= 0xff
+	bad, _ := json.Marshal(tampered)
+	if err := kv.Put(ctx, "policy/spend/cap", bad); err != nil {
+		t.Fatal(err)
+	}
+	next := doc(KindSpend, `{"max":5}`)
+	next.Version = 2
+	if err := s.Put(ctx, "acme", mustSign(t, next)); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("repair over an unverifiable envelope = %v, want ErrBadSignature", err)
+	}
+	// A verified envelope stored under another document's key is kept.
+	moved := doc(KindSpend, `null`)
+	moved.Name = "other"
+	movedRaw, _ := json.Marshal(mustSign(t, moved))
+	if err := kv.Put(ctx, "policy/spend/cap", movedRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ctx, "acme", mustSign(t, next)); !errors.Is(err, ErrInvalidDoc) {
+		t.Fatalf("repair over a moved envelope = %v, want ErrInvalidDoc", err)
+	}
+
+	if err := kv.Put(ctx, "policy/spend/cap", raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(ctx, "acme", mustSign(t, next)); err != nil {
+		t.Fatalf("repair at the next revision = %v, want nil", err)
+	}
+	got, err := s.Get(ctx, "acme", KindSpend, "cap")
+	if err != nil || got.Document().Version != 2 || !bytes.Equal(got.Document().Spec, next.Spec) {
+		t.Fatalf("repaired document = %+v, %v", got, err)
+	}
+	if l, err := s.List(ctx, "acme", KindSpend); err != nil || len(l) != 1 {
+		t.Fatalf("List after repair = %v, %v", l, err)
+	}
+}
+
 // TestStoreChangeCarriesTheRevisionItRead pins that an editor who read
 // revision 1 cannot replace an intervening revision 2 by writing 3: a change
 // must name the stored revision plus one.
