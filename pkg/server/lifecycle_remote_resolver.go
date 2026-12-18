@@ -1263,10 +1263,39 @@ func nodeLinkLeafIsRegistered(leaf *x509.Certificate, principal, key string) boo
 	if principal == "" {
 		return true
 	}
-	if leaf == nil || key == "" || leaf.VerifyHostname(principal) != nil {
+	if leaf == nil || key == "" || leaf.VerifyHostname(principal) != nil || !nodeLinkLeafNamesIdentity(leaf, principal) {
 		return false
 	}
 	return qrdbsdk.ComputeSPKIThumbprint(leaf) == key
+}
+
+// nodeLinkLeafNamesIdentity reports whether leaf names identity exactly, as
+// orchestration's node-identity check requires on top of VerifyHostname: as
+// its common name, a DNS name (case-insensitively), an IP address or a URI.
+// A name VerifyHostname accepts only through a wildcard does not count, so
+// the CA of a handshake that check refuses is never recorded.
+func nodeLinkLeafNamesIdentity(leaf *x509.Certificate, identity string) bool {
+	if leaf.Subject.CommonName == identity {
+		return true
+	}
+	for _, name := range leaf.DNSNames {
+		if strings.EqualFold(name, identity) {
+			return true
+		}
+	}
+	if ip := net.ParseIP(identity); ip != nil {
+		for _, addr := range leaf.IPAddresses {
+			if addr.Equal(ip) {
+				return true
+			}
+		}
+	}
+	for _, uri := range leaf.URIs {
+		if uri != nil && uri.String() == identity {
+			return true
+		}
+	}
+	return false
 }
 
 // nodeIdentity names the node a backend for reg is dialed against: the
@@ -1307,13 +1336,29 @@ func (p *remoteBackendPool) stillVerified(b *orchestration.RemoteACPBackend) boo
 }
 
 // retainVerifiedBackends drops, from entry, every backend whose node link
-// did not verify under a CA that is still trusted (stillVerified). Called
-// with mu held.
-func (p *remoteBackendPool) retainVerifiedBackends(entry *pooledDaemon) {
+// did not verify under a CA that is still trusted (stillVerified), and
+// returns them for the caller to close (closeEvicted) once mu is released,
+// so no session keeps a connection whose CA has left the trust. Called with
+// mu held.
+func (p *remoteBackendPool) retainVerifiedBackends(entry *pooledDaemon) []*orchestration.RemoteACPBackend {
+	var evicted []*orchestration.RemoteACPBackend
 	for name, b := range entry.backends {
 		if !p.stillVerified(b) {
 			delete(entry.backends, name)
 			delete(p.links, b)
+			evicted = append(evicted, b)
+		}
+	}
+	return evicted
+}
+
+// closeEvicted closes the backends retainVerifiedBackends dropped: their
+// connections are torn down and every later call on them fails. Called
+// without mu held.
+func (p *remoteBackendPool) closeEvicted(evicted []*orchestration.RemoteACPBackend) {
+	for _, b := range evicted {
+		if err := b.CloseAll(); err != nil && p.logger != nil {
+			p.logger.Warnf("Closing a node-link backend whose CA left the trust: %v", err)
 		}
 	}
 }
@@ -1342,6 +1387,8 @@ func (p *remoteBackendPool) cachedBackend(
 	reg *orchestration.FleetNode,
 	backend string,
 ) (*orchestration.RemoteACPBackend, string, bool) {
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	binding := p.backendBinding(reg)
@@ -1355,7 +1402,7 @@ func (p *remoteBackendPool) cachedBackend(
 			delete(p.entries, reg.Host)
 			return nil, binding, false
 		}
-		p.retainVerifiedBackends(entry)
+		evicted = p.retainVerifiedBackends(entry)
 		entry.binding = binding
 	}
 	cached, ok := entry.backends[backend]
@@ -1376,6 +1423,8 @@ func (p *remoteBackendPool) storeBackend(
 	binding string,
 	built *orchestration.RemoteACPBackend,
 ) (*orchestration.RemoteACPBackend, bool) {
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.backendBinding(reg) != binding {
@@ -1384,7 +1433,7 @@ func (p *remoteBackendPool) storeBackend(
 	}
 	entry, ok := p.entries[reg.Host]
 	if ok && entry.binding != binding && entry.identity == nodeIdentity(reg) {
-		p.retainVerifiedBackends(entry)
+		evicted = p.retainVerifiedBackends(entry)
 		entry.binding = binding
 	}
 	if !ok || entry.binding != binding {
