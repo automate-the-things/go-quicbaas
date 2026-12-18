@@ -120,8 +120,6 @@ func NewOIDCProvider(config *OIDCConfig, deps OIDCDependencies) (*OIDCProvider, 
 		tenantKeys:   config.TenantSigningKeys,
 		config:       config,
 		permResolver: deps.PermissionResolver,
-
-		permServiceContext: deps.PermissionServiceContext,
 	}
 
 	provider := &OIDCProvider{

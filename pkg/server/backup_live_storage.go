@@ -55,46 +55,14 @@ type backupStoreResolver func() (interfaces.KVStore, error)
 // interfaces.Storage over the embedded qrdb node's platform-shard
 // keyspace. It resolves the key/value store on every call, so the manager
 // can be built before the node runs and always sees the running node.
-//
-// A backup reads and restores the whole platform keyspace, so the storage
-// is the backup task's entry point: bind, when set, gives every call the
-// service principal.
 type backupLiveStorage struct {
 	resolve backupStoreResolver
-	bind    serviceContextFunc
 }
 
 var _ interfaces.Storage = (*backupLiveStorage)(nil)
 
-func newBackupLiveStorage(resolve backupStoreResolver, bind serviceContextFunc) *backupLiveStorage {
-	return &backupLiveStorage{resolve: resolve, bind: bind}
-}
-
-// runningNodeServiceContext binds the running node's service principal on
-// ctx. It resolves the node at call time, for tasks built before the node
-// runs, and returns ctx unchanged when no embedded node runs.
-func (s *Server) runningNodeServiceContext(ctx context.Context) (context.Context, error) {
-	bind := nodeServiceContext(s.getQRDBNode())
-	if bind == nil {
-		return ctx, nil
-	}
-	return bind(ctx)
-}
-
-// open resolves the key/value store and binds ctx for the backup task.
-func (a *backupLiveStorage) open(ctx context.Context) (interfaces.KVStore, context.Context, error) {
-	kv, err := a.resolve()
-	if err != nil {
-		return nil, nil, err
-	}
-	if a.bind == nil {
-		return kv, ctx, nil
-	}
-	bound, err := a.bind(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	return kv, bound, nil
+func newBackupLiveStorage(resolve backupStoreResolver) *backupLiveStorage {
+	return &backupLiveStorage{resolve: resolve}
 }
 
 // backupLiveStore resolves the platform shard's raw key/value store. It
@@ -124,17 +92,17 @@ func (a *backupLiveStorage) Set(key, value []byte) error {
 
 // Delete implements interfaces.Storage.
 func (a *backupLiveStorage) Delete(key []byte) error {
-	kv, ctx, err := a.open(context.Background())
+	kv, err := a.resolve()
 	if err != nil {
 		return err
 	}
 	defer lockCatalogKeys(key)()
-	return kv.Delete(ctx, string(key))
+	return kv.Delete(context.Background(), string(key))
 }
 
 // GetWithContext implements interfaces.Storage.
 func (a *backupLiveStorage) GetWithContext(ctx context.Context, key []byte) ([]byte, error) {
-	kv, ctx, err := a.open(ctx)
+	kv, err := a.resolve()
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +111,7 @@ func (a *backupLiveStorage) GetWithContext(ctx context.Context, key []byte) ([]b
 
 // SetWithContext implements interfaces.Storage.
 func (a *backupLiveStorage) SetWithContext(ctx context.Context, key, value []byte) error {
-	kv, ctx, err := a.open(ctx)
+	kv, err := a.resolve()
 	if err != nil {
 		return err
 	}
@@ -176,7 +144,7 @@ var _ backup.BatchWriter = (*backupLiveStorage)(nil)
 // ctx is done. A write that touches the object catalog's keyspace holds
 // catalogBatchMu throughout, so no live catalog mutation interleaves with it.
 func (a *backupLiveStorage) WriteBatch(ctx context.Context, kvs []backup.KeyValue) error {
-	kv, ctx, err := a.open(ctx)
+	kv, err := a.resolve()
 	if err != nil {
 		return err
 	}
@@ -269,12 +237,12 @@ type backupKV struct {
 }
 
 func (a *backupLiveStorage) scan() ([]backupKV, error) {
-	kv, ctx, err := a.open(context.Background())
+	kv, err := a.resolve()
 	if err != nil {
 		return nil, err
 	}
 	var entries []backupKV
-	err = kv.Scan(ctx, "", func(key string, value []byte) error {
+	err = kv.Scan(context.Background(), "", func(key string, value []byte) error {
 		entries = append(entries, backupKV{key: []byte(key), value: append([]byte(nil), value...)})
 		return nil
 	})
