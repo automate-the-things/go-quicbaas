@@ -1780,7 +1780,7 @@ func (s *Server) startBackupManager() error {
 	// platform-shard keyspace. It resolves the node per call and fails
 	// closed when no node is running, so startup without a node still
 	// succeeds.
-	s.backupStorage = newBackupLiveStorage(s.backupLiveStore, s.backupServiceContext)
+	s.backupStorage = newBackupLiveStorage(s.backupLiveStore, s.runningNodeServiceContext)
 
 	// Create the backup manager
 	mgr, err := backup.NewBackupManager(backupConfig, s.backupStorage, s.raftNode, s.logger)

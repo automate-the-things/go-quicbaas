@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 )
@@ -795,4 +796,11 @@ type OIDCDependencies struct {
 	// falls back to the OIDC scope (today's behavior), so non-server callers and
 	// tests need not wire it.
 	PermissionResolver PermissionResolver
+
+	// PermissionServiceContext, when set, binds the platform's service
+	// principal for the effective-permission read at access-token issuance.
+	// Issuance runs on a login request no caller has authenticated yet, so
+	// the read is the platform's own task, not the caller's. Nil runs the
+	// read on the caller's context.
+	PermissionServiceContext func(context.Context) (context.Context, error)
 }

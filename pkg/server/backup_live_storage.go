@@ -70,10 +70,10 @@ func newBackupLiveStorage(resolve backupStoreResolver, bind serviceContextFunc) 
 	return &backupLiveStorage{resolve: resolve, bind: bind}
 }
 
-// backupServiceContext binds the running node's service principal on ctx.
-// It resolves the node at call time, as backupLiveStore does, and returns
-// ctx unchanged when no embedded node runs.
-func (s *Server) backupServiceContext(ctx context.Context) (context.Context, error) {
+// runningNodeServiceContext binds the running node's service principal on
+// ctx. It resolves the node at call time, for tasks built before the node
+// runs, and returns ctx unchanged when no embedded node runs.
+func (s *Server) runningNodeServiceContext(ctx context.Context) (context.Context, error) {
 	bind := nodeServiceContext(s.getQRDBNode())
 	if bind == nil {
 		return ctx, nil
