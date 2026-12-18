@@ -17,6 +17,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/pem"
 	"strings"
 	"testing"
@@ -115,6 +116,60 @@ func TestNodeLinkTrustBundle_StandaloneIsPlatformCA(t *testing.T) {
 func TestNodeLinkTrustBundle_NoCA(t *testing.T) {
 	if got, err := (&Server{}).NodeLinkTrustBundle(context.Background()); err == nil || got != nil {
 		t.Fatalf("NodeLinkTrustBundle without a CA = (%q, %v), want no bundle and an error", got, err)
+	}
+}
+
+// publish records a member's bundle as the replicated store would.
+func (f *fakeClusterClientCASource) publish(_ context.Context, key string, bundle []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.entries == nil {
+		f.entries = map[string][]byte{}
+	}
+	f.entries[key] = bytes.Clone(bundle)
+	return nil
+}
+
+// leafPEM is a certificate the CA issued for a node: parsable, but not a CA.
+func leafPEM(t *testing.T) []byte {
+	t.Helper()
+	ca := newTestCA(t, "leaf issuer")
+	leaf := ca.issue(t, "node.leaf.test", x509.ExtKeyUsageServerAuth)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Certificate[0]})
+}
+
+// A member whose published record holds only a leaf certificate has no CA
+// that could verify its node-link credential: the set is incomplete and
+// the error names the member and why.
+func TestNodeLinkTrustBundle_LeafOnlyMemberIsNamed(t *testing.T) {
+	s, _ := nodeLinkTrustTestServer(t, config.ServerModeCluster, newFakeTrustedCA(t).bundlePEM, leafPEM(t))
+
+	got, err := s.NodeLinkTrustBundle(context.Background())
+	if err == nil || got != nil {
+		t.Fatalf("NodeLinkTrustBundle = (%q, %v), want no bundle and an error", got, err)
+	}
+	if !strings.Contains(err.Error(), "node-3") || !strings.Contains(err.Error(), "is a CA certificate") || strings.Contains(err.Error(), "node-2") {
+		t.Fatalf("NodeLinkTrustBundle error = %v, want only node-3 named, as holding no CA certificate", err)
+	}
+}
+
+// A platform CA bundle that holds no CA certificate, or no certificate at
+// all, gives no bundle.
+func TestNodeLinkTrustBundle_PlatformBundleWithoutCARefused(t *testing.T) {
+	for name, bundle := range map[string][]byte{
+		"a leaf only":       leafPEM(t),
+		"no certificate":    []byte("not a PEM bundle"),
+		"a non-certificate": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{1, 2, 3}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, mode := range []string{config.ServerModeStandalone, config.ServerModeCluster} {
+				s, ca := nodeLinkTrustTestServer(t, mode, newFakeTrustedCA(t).bundlePEM)
+				ca.bundlePEM = bundle
+				if got, err := s.NodeLinkTrustBundle(context.Background()); err == nil || got != nil {
+					t.Fatalf("%s: NodeLinkTrustBundle = (%q, %v), want no bundle and an error", mode, got, err)
+				}
+			}
+		})
 	}
 }
 

@@ -80,6 +80,8 @@ type clusterClientCASource interface {
 	bundles(ctx context.Context) (map[string][]byte, error)
 	members(ctx context.Context) (clusterClientCAMembers, error)
 	remove(ctx context.Context, key string) error
+	// publish writes this member's bundle under key.
+	publish(ctx context.Context, key string, bundle []byte) error
 }
 
 // serverClusterClientCASource reads the server's replicated store.
@@ -131,6 +133,14 @@ func (src serverClusterClientCASource) remove(ctx context.Context, key string) e
 	return kv.Delete(ctx, key)
 }
 
+func (src serverClusterClientCASource) publish(ctx context.Context, key string, bundle []byte) error {
+	kv, err := src.s.clusterClientCABackend()
+	if err != nil {
+		return err
+	}
+	return kv.Put(ctx, key, bundle)
+}
+
 // clusterClientCABackend opens the replicated prefix the same way the cluster
 // CA's runtime backend does.
 func (s *Server) clusterClientCABackend() (xkmssdk.StorageBackend, error) {
@@ -153,7 +163,7 @@ func (s *Server) isClusterMode() bool {
 // replicated store so every other member trusts certificates it issued. It
 // retries with backoff until written or ctx is done.
 func (s *Server) publishClusterClientCA(ctx context.Context) error {
-	if !s.isClusterMode() || s.clientCASnapshot().ca == nil || s.qrdbClient == nil {
+	if s.config == nil || !s.isClusterMode() || s.clientCASnapshot().ca == nil || !s.clusterClientCAStoreReady() {
 		return nil
 	}
 	key := clusterClientCAKey(s.config.Raft.NodeID)
@@ -177,12 +187,20 @@ func (s *Server) publishClusterClientCA(ctx context.Context) error {
 	}
 }
 
-// runClusterClientCAPublisher publishes this node's bundle, then refreshes
-// the trusted set every clusterClientCARefreshInterval, until the server
-// shuts down.
-func (s *Server) runClusterClientCAPublisher() {
+// clusterClientCAStoreReady reports whether there is a store to publish to:
+// the replicated store once the qrdb client is up, or a source a test set.
+func (s *Server) clusterClientCAStoreReady() bool {
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	overridden := c.source != nil
+	c.mu.Unlock()
+	return overridden || s.qrdbClient != nil
+}
+
+// untilShutdown returns a context cancelled when the server shuts down, or
+// when cancel is called.
+func (s *Server) untilShutdown() (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	if s.shutdownChan != nil {
 		go func() {
 			select {
@@ -192,6 +210,33 @@ func (s *Server) runClusterClientCAPublisher() {
 			}
 		}()
 	}
+	return ctx, cancel
+}
+
+// republishClusterClientCA publishes, in the background, the bundle of the
+// CA UpdateCA adopted, retrying until it is written or the server shuts
+// down, so a member that reads this member's published bundle (a deploy's
+// node-link trust, the cluster listener's client trust) reads the CA this
+// member now issues its node-link credential under.
+func (s *Server) republishClusterClientCA() {
+	if s.config == nil || !s.isClusterMode() {
+		return
+	}
+	ctx, cancel := s.untilShutdown()
+	go func() {
+		defer cancel()
+		if err := s.publishClusterClientCA(ctx); err != nil && s.logger != nil {
+			s.logger.Warnf("Republishing platform CA bundle after a CA change stopped: %v", err)
+		}
+	}()
+}
+
+// runClusterClientCAPublisher publishes this node's bundle, then refreshes
+// the trusted set every clusterClientCARefreshInterval, until the server
+// shuts down.
+func (s *Server) runClusterClientCAPublisher() {
+	ctx, cancel := s.untilShutdown()
+	defer cancel()
 	if err := s.publishClusterClientCA(ctx); err != nil {
 		return
 	}
@@ -207,7 +252,13 @@ func (s *Server) runClusterClientCAPublisher() {
 	}
 }
 
+// writeClusterClientCA writes the current platform CA's bundle under key.
+// Writes are serialized and each reads the CA when it holds the lock, so a
+// write of an older CA never lands after a write of a newer one.
 func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
+	c := &s.clusterClientCAs
+	c.publishMu.Lock()
+	defer c.publishMu.Unlock()
 	ca := s.clientCASnapshot().ca
 	if ca == nil {
 		return fmt.Errorf("the platform CA is not ready")
@@ -216,14 +267,10 @@ func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 	if err != nil {
 		return fmt.Errorf("read platform CA bundle: %w", err)
 	}
-	if len(bundle) == 0 {
-		return fmt.Errorf("platform CA bundle is empty")
+	if err := checkMemberCABundle(bundle); err != nil {
+		return fmt.Errorf("platform CA bundle: %w", err)
 	}
-	kv, err := s.clusterClientCABackend()
-	if err != nil {
-		return err
-	}
-	return kv.Put(ctx, key, bundle)
+	return s.clusterClientCASource().publish(ctx, key, bundle)
 }
 
 // clientCAState is a copy of the CA state the node link and the cluster
@@ -304,17 +351,22 @@ func (s *Server) NodeLinkTrustBundle(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("node-link trust: read the platform CA bundle: %w", err)
 	}
-	if len(bundle) == 0 {
-		return nil, errors.New("node-link trust: the platform CA bundle is empty")
+	if err := checkMemberCABundle(bundle); err != nil {
+		return nil, fmt.Errorf("node-link trust: the platform CA bundle: %w", err)
 	}
-	if !s.isClusterMode() {
-		return service.MergeCertificatePEM(bundle), nil
+	parts := [][]byte{bundle}
+	if s.isClusterMode() {
+		members, err := s.memberCABundles(ctx)
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, members...)
 	}
-	members, err := s.memberCABundles(ctx)
-	if err != nil {
-		return nil, err
+	merged := service.MergeCertificatePEM(parts...)
+	if err := checkMemberCABundle(merged); err != nil {
+		return nil, fmt.Errorf("node-link trust: the merged bundle: %w", err)
 	}
-	return service.MergeCertificatePEM(append([][]byte{bundle}, members...)...), nil
+	return merged, nil
 }
 
 // memberCABundles reads the published bundles and the platform shard's
@@ -337,9 +389,14 @@ func (s *Server) memberCABundles(ctx context.Context) ([][]byte, error) {
 		return nil, fmt.Errorf("node-link trust: platform shard %d membership is empty", qbshards.PlatformShardID)
 	}
 	published := make(map[uint64][]byte, len(entries))
+	unusable := make(map[uint64]error)
 	for key, b := range entries {
 		id, ok := parseClusterClientCAKey(key)
-		if !ok || !members.ids[id] || !x509.NewCertPool().AppendCertsFromPEM(b) {
+		if !ok || !members.ids[id] {
+			continue
+		}
+		if err := checkMemberCABundle(b); err != nil {
+			unusable[id] = err
 			continue
 		}
 		published[id] = b
@@ -360,12 +417,17 @@ func (s *Server) memberCABundles(ctx context.Context) ([][]byte, error) {
 			out = append(out, b)
 			continue
 		}
-		if id != self {
-			missing = append(missing, clusterClientCAKey(id))
+		if id == self {
+			continue
 		}
+		if cause, ok := unusable[id]; ok {
+			missing = append(missing, fmt.Sprintf("%s (%v)", clusterClientCAKey(id), cause))
+			continue
+		}
+		missing = append(missing, clusterClientCAKey(id))
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("node-link trust is incomplete: no published CA for cluster members %s", strings.Join(missing, ", "))
+		return nil, fmt.Errorf("node-link trust is incomplete: no usable published CA for cluster members %s", strings.Join(missing, ", "))
 	}
 	return out, nil
 }
@@ -412,6 +474,39 @@ func (s *Server) nodeLinkTrustsCA(der []byte) bool {
 	return false
 }
 
+// checkMemberCABundle checks that bundle holds at least one certificate that
+// can act as a CA: a parsable CERTIFICATE block whose basic constraints mark
+// it a CA and whose key usage, when present, allows certificate signing. A
+// leaf certificate, an empty bundle or one with no parsable certificate is
+// refused, with what it lacked.
+func checkMemberCABundle(bundle []byte) error {
+	certs := 0
+	rest := bundle
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		certs++
+		if cert.BasicConstraintsValid && cert.IsCA &&
+			(cert.KeyUsage == 0 || cert.KeyUsage&x509.KeyUsageCertSign != 0) {
+			return nil
+		}
+	}
+	if certs == 0 {
+		return errors.New("no parsable certificate")
+	}
+	return fmt.Errorf("none of its %d certificates is a CA certificate", certs)
+}
+
 // pemHoldsCertificate reports whether bundle has a CERTIFICATE block whose
 // bytes are der.
 func pemHoldsCertificate(bundle, der []byte) bool {
@@ -440,6 +535,9 @@ func writeTrustPart(h hash.Hash, b []byte) {
 // its zero value is ready to use.
 type clusterClientCACache struct {
 	mu sync.Mutex
+	// publishMu serializes writes of this member's bundle
+	// (writeClusterClientCA).
+	publishMu sync.Mutex
 	// source overrides the server's replicated store; nil reads the server's.
 	source clusterClientCASource
 	// loaded is set once a refresh has succeeded.
