@@ -12,3 +12,4 @@
   and its instances in place (#3534).
 - A signed manifest or release whose scale writes `"perNode": null` is
   refused, as an empty `perNode` is (#3534).
+- A signed job manifest that carries `scale` or `rollout` is refused (#3534).

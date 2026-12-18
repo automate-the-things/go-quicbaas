@@ -267,6 +267,46 @@ func TestVerify_RefusesANullPerNode(t *testing.T) {
 	}
 }
 
+// TestVerifyJob_RefusesServiceScaleAndRollout signs job manifests that
+// carry the service-only scale or rollout and expects a refusal on that
+// field at decode; the same job without them verifies.
+func TestVerifyJob_RefusesServiceScaleAndRollout(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	verify := func(j *JobManifest) error {
+		body, err := json.Marshal(j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := ed25519.Sign(key, append([]byte(jobDomain), body...))
+		_, err = ring.VerifyJob(&SignedJob{Payload: body, KeyID: "k1", Signature: sig})
+		return err
+	}
+	if err := verify(validJob()); err != nil {
+		t.Fatalf("VerifyJob of a job without scale or rollout: %v", err)
+	}
+	cases := []struct {
+		name  string
+		edit  func(*JobManifest)
+		field string
+	}{
+		{"scale", func(j *JobManifest) { j.Scale = &Scale{Replicas: intp(1)} }, "scale"},
+		{"empty scale", func(j *JobManifest) { j.Scale = &Scale{} }, "scale"},
+		{"rollout", func(j *JobManifest) { j.Rollout = &RolloutSpec{Strategy: strategyABSwitch} }, "rollout"},
+		{"empty rollout", func(j *JobManifest) { j.Rollout = &RolloutSpec{} }, "rollout"},
+	}
+	for _, tc := range cases {
+		j := validJob()
+		tc.edit(j)
+		err := verify(j)
+		wantErr(t, err, ErrInvalidManifest)
+		var me *ManifestError
+		if !errors.As(err, &me) || me.Field != tc.field {
+			t.Errorf("%s: VerifyJob = %v, want a ManifestError on %s", tc.name, err, tc.field)
+		}
+	}
+}
+
 func TestManifestValidate_PerNodeBoundsMinAvailable(t *testing.T) {
 	zone := []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}
 	m := validManifest()

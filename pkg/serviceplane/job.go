@@ -218,7 +218,7 @@ func (k Keyring) VerifyJob(sj *SignedJob) (*JobManifest, error) {
 }
 
 // decodeJobManifest decodes a job manifest's payload strictly: an unknown
-// field or trailing data refuses it.
+// field, trailing data, or the service-only scale or rollout refuses it.
 func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	var j JobManifest
 	dec := json.NewDecoder(bytes.NewReader(payload))
@@ -228,6 +228,15 @@ func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	}
 	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
 		return nil, &ManifestError{Field: "job", Reason: "trailing data after the job"}
+	}
+	// The embedded manifest carries the service-only fields: a job's
+	// instance count is its completions and parallelism, and a job is not
+	// rolled out.
+	switch {
+	case j.Scale != nil:
+		return nil, &ManifestError{Field: "scale", Reason: "is a service field: a job runs its completions under its parallelism"}
+	case j.Rollout != nil:
+		return nil, &ManifestError{Field: "rollout", Reason: "is a service field: a job is not rolled out"}
 	}
 	return &j, nil
 }
