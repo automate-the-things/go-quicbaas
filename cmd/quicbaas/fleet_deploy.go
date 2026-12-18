@@ -519,23 +519,45 @@ var resolveDeployControlPlaneNames = func() []string { return nil }
 // control-plane member that may dial a deployed node's link: the platform CA
 // and every cluster member's published CA, read from the control plane at the
 // call. It returns an error naming the members whose CA is missing while the
-// set is incomplete. The default refuses: the CLI-only build has no
-// in-process server to read them from, and a deploy that cannot establish
-// the complete set fails before anything is issued or written.
-// The desktop build overrides this seam to read the embedded server.
-var resolveDeployNodeLinkTrust = func(context.Context) ([]byte, error) {
-	return nil, &deployNodeLinkTrustUnavailableError{}
+// set is incomplete. The default reads the target control plane's
+// GET /api/v1/xkms/ca/node-link-trust over the CLI's authenticated transport
+// (--address and the --tls* flags), and refuses when that read cannot be
+// made, so a deploy that cannot establish the complete set fails before
+// anything is issued or written. The desktop build overrides this seam to
+// read the embedded server.
+var resolveDeployNodeLinkTrust = readControlPlaneNodeLinkTrust
+
+// readControlPlaneNodeLinkTrust reads the member CAs from the control plane
+// the CLI is configured to reach. A control plane that is not configured or
+// not reachable, or that refuses the caller, is an unavailable source; a set
+// it reports incomplete is an ordinary error, read again by
+// readCompleteNodeLinkTrust.
+func readControlPlaneNodeLinkTrust(ctx context.Context) ([]byte, error) {
+	issuer, err := newSDKFleetNodeCertIssuer()
+	if err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	return issuer.fetchNodeLinkTrust(ctx)
 }
 
 // deployNodeLinkTrustUnavailableError reports that no source of the
 // control-plane members' CAs is available to this process, so the
-// completeness of the set a deploy writes cannot be established.
-type deployNodeLinkTrustUnavailableError struct{}
+// completeness of the set a deploy writes cannot be established. Cause, when
+// set, is why the control plane could not be read.
+type deployNodeLinkTrustUnavailableError struct {
+	Cause error
+}
 
 // Error implements the error interface.
 func (e *deployNodeLinkTrustUnavailableError) Error() string {
-	return "agent deploy: no source of the control-plane member CAs is available — run `quicbaas fleet deploy` on the QuicBaaS server host so the deploy reads every member's CA"
+	if e.Cause != nil {
+		return "agent deploy: the control-plane member CAs could not be read: " + e.Cause.Error()
+	}
+	return "agent deploy: no source of the control-plane member CAs is available — pass --address of the QuicBaaS server so the deploy reads every member's CA"
 }
+
+// Unwrap returns the cause.
+func (e *deployNodeLinkTrustUnavailableError) Unwrap() error { return e.Cause }
 
 // deployNodeLinkTrustAttempts bounds how often a deploy reads the member CAs
 // while the set is incomplete; deployNodeLinkTrustRetryDelay is the wait

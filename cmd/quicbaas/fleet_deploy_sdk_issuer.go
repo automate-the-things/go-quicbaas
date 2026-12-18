@@ -357,3 +357,37 @@ func (i *sdkFleetNodeCertIssuer) fetchCABundle(ctx context.Context) ([]byte, err
 	}
 	return out.BundlePEM, nil
 }
+
+// fetchNodeLinkTrust reads the control-plane members' CAs from
+// /api/v1/xkms/ca/node-link-trust. A 503 is the server reporting the set
+// incomplete (or not yet available), returned as an ordinary error so the
+// deploy reads again; a failed call or any other refusal is an unavailable
+// source, which the deploy refuses at once.
+func (i *sdkFleetNodeCertIssuer) fetchNodeLinkTrust(ctx context.Context) ([]byte, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, i.baseURL+"/api/v1/xkms/ca/node-link-trust", nil)
+	if err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	resp, err := i.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusServiceUnavailable:
+		return nil, &MessageError{Message: fmt.Sprintf("node-link-trust HTTP %d: %s", resp.StatusCode, string(body))}
+	default:
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: &MessageError{Message: fmt.Sprintf("node-link-trust HTTP %d: %s", resp.StatusCode, string(body))}}
+	}
+	var out xkmsCABundleResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	return out.BundlePEM, nil
+}

@@ -418,6 +418,7 @@ func (s *Server) syncRESTCA() {
 	for _, rs := range servers {
 		if rs != nil {
 			wireRESTCA(rs, ca, delivery)
+			rs.SetNodeLinkTrustSource(s.NodeLinkTrustBundle)
 		}
 	}
 }
