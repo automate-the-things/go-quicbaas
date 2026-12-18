@@ -18,6 +18,8 @@ package helpers
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,31 +36,59 @@ func members(n int, leader int) []cluster.ClusterMember {
 	return out
 }
 
+// view is the answer of replica self whose cluster has n members, member
+// leader (or none, when out of range) the leader.
+func view(self uint64, n, leader int) nodeClusterView {
+	return nodeClusterView{SelfID: self, Status: &cluster.ClusterStatus{Members: members(n, leader)}}
+}
+
+// soleView is the answer of replica self that is the only member of its
+// cluster.
+func soleView(self uint64) nodeClusterView {
+	return nodeClusterView{SelfID: self, Status: &cluster.ClusterStatus{
+		Members: []cluster.ClusterMember{{ID: strconv.FormatUint(self, 10), IsLeader: true}},
+	}}
+}
+
+// replicaOf is the replica the test endpoint "nK:K" reaches: K.
+func replicaOf(t *testing.T, endpoint string) uint64 {
+	t.Helper()
+	_, port, ok := strings.Cut(endpoint, ":")
+	require.True(t, ok, "endpoint %q", endpoint)
+	id, err := strconv.ParseUint(port, 10, 64)
+	require.NoError(t, err, "endpoint %q", endpoint)
+	return id
+}
+
 func TestClusterModeOf_OnlyASoleMemberIsStandalone(t *testing.T) {
 	cases := map[string]struct {
+		self   uint64
 		status *cluster.ClusterStatus
 		want   ClusterMode
 	}{
-		"nil status":                      {nil, ClusterModeUnknown},
-		"no members, no leader":           {&cluster.ClusterStatus{}, ClusterModeUnknown},
-		"no members, leader id":           {&cluster.ClusterStatus{LeaderID: "1"}, ClusterModeUnknown},
-		"sole member, leader":             {&cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeStandalone},
-		"sole member, no leader":          {&cluster.ClusterStatus{Members: members(1, -1)}, ClusterModeStandalone},
-		"three members, no leader":        {&cluster.ClusterStatus{Members: members(3, -1)}, ClusterModeUnknown},
-		"three members, leader id zero":   {&cluster.ClusterStatus{Members: members(3, -1), LeaderID: "0"}, ClusterModeUnknown},
-		"three members, member is leader": {&cluster.ClusterStatus{Members: members(3, 1)}, ClusterModeRaft},
-		"four members, leader id":         {&cluster.ClusterStatus{Members: members(4, -1), LeaderID: "2"}, ClusterModeRaft},
+		"nil status":                      {1, nil, ClusterModeUnknown},
+		"no members, no leader":           {1, &cluster.ClusterStatus{}, ClusterModeUnknown},
+		"no members, leader id":           {1, &cluster.ClusterStatus{LeaderID: "1"}, ClusterModeUnknown},
+		"sole member, leader":             {1, &cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeStandalone},
+		"sole member, no leader":          {1, &cluster.ClusterStatus{Members: members(1, -1)}, ClusterModeStandalone},
+		"sole member is self":             {1, &cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeStandalone},
+		"sole member is another node":     {2, &cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeUnknown},
+		"sole member, self unknown":       {0, &cluster.ClusterStatus{Members: members(1, 0)}, ClusterModeUnknown},
+		"three members, no leader":        {1, &cluster.ClusterStatus{Members: members(3, -1)}, ClusterModeUnknown},
+		"three members, leader id zero":   {1, &cluster.ClusterStatus{Members: members(3, -1), LeaderID: "0"}, ClusterModeUnknown},
+		"three members, member is leader": {1, &cluster.ClusterStatus{Members: members(3, 1)}, ClusterModeRaft},
+		"four members, leader id":         {1, &cluster.ClusterStatus{Members: members(4, -1), LeaderID: "2"}, ClusterModeRaft},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			require.Equal(t, tc.want, ClusterModeOf(tc.status))
+			require.Equal(t, tc.want, ClusterModeOf(tc.self, tc.status))
 		})
 	}
 }
 
 func TestAwaitClusterMode_UnreachableClusterFailsAndDoesNotSkip(t *testing.T) {
 	down := errors.New("connection refused")
-	probe := func(context.Context, string) (*cluster.ClusterStatus, error) { return nil, down }
+	probe := func(context.Context, string) (nodeClusterView, error) { return nodeClusterView{}, down }
 
 	mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2"}, probe, 20*time.Millisecond, time.Millisecond)
 	require.Error(t, err)
@@ -69,8 +99,8 @@ func TestAwaitClusterMode_UnreachableClusterFailsAndDoesNotSkip(t *testing.T) {
 }
 
 func TestAwaitClusterMode_LeaderlessClusterFailsAtDeadline(t *testing.T) {
-	probe := func(context.Context, string) (*cluster.ClusterStatus, error) {
-		return &cluster.ClusterStatus{Members: members(3, -1)}, nil
+	probe := func(_ context.Context, endpoint string) (nodeClusterView, error) {
+		return view(replicaOf(t, endpoint), 3, -1), nil
 	}
 
 	mode, err := awaitClusterMode(t.Context(), []string{"n1:1"}, probe, 20*time.Millisecond, time.Millisecond)
@@ -81,15 +111,15 @@ func TestAwaitClusterMode_LeaderlessClusterFailsAtDeadline(t *testing.T) {
 
 func TestAwaitClusterMode_WaitsForTheLeader(t *testing.T) {
 	calls := 0
-	probe := func(_ context.Context, endpoint string) (*cluster.ClusterStatus, error) {
+	probe := func(_ context.Context, endpoint string) (nodeClusterView, error) {
 		calls++
 		if endpoint == "n1:1" && calls < 4 {
-			return nil, errors.New("not yet")
+			return nodeClusterView{}, errors.New("not yet")
 		}
 		if calls < 6 {
-			return &cluster.ClusterStatus{Members: members(4, -1)}, nil
+			return view(replicaOf(t, endpoint), 4, -1), nil
 		}
-		return &cluster.ClusterStatus{Members: members(4, 3)}, nil
+		return view(replicaOf(t, endpoint), 4, 3), nil
 	}
 
 	mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2"}, probe, 5*time.Second, time.Millisecond)
@@ -98,8 +128,8 @@ func TestAwaitClusterMode_WaitsForTheLeader(t *testing.T) {
 }
 
 func TestAwaitClusterMode_SoleMemberIsStandalone(t *testing.T) {
-	probe := func(context.Context, string) (*cluster.ClusterStatus, error) {
-		return &cluster.ClusterStatus{Members: members(1, 0)}, nil
+	probe := func(context.Context, string) (nodeClusterView, error) {
+		return soleView(1), nil
 	}
 
 	mode, err := awaitClusterMode(t.Context(), []string{"n1:1"}, probe, time.Second, time.Millisecond)
@@ -108,7 +138,24 @@ func TestAwaitClusterMode_SoleMemberIsStandalone(t *testing.T) {
 
 	mode, err = awaitClusterMode(t.Context(), []string{"n1:1", "n2:2", "n3:3"}, probe, time.Second, time.Millisecond)
 	require.NoError(t, err)
-	require.Equal(t, ClusterModeStandalone, mode, "every endpoint a sole member is a standalone deployment")
+	require.Equal(t, ClusterModeStandalone, mode, "one node, its own sole member, behind every endpoint is a standalone deployment")
+}
+
+// Three configured nodes that never joined each other each report themselves
+// the sole member: that is a cluster that did not form, which fails and never
+// skips.
+func TestAwaitClusterMode_DistinctSoleMembersFailAndDoNotSkip(t *testing.T) {
+	probe := func(_ context.Context, endpoint string) (nodeClusterView, error) {
+		return soleView(replicaOf(t, endpoint)), nil
+	}
+
+	mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2", "n3:3"}, probe, 20*time.Millisecond, time.Millisecond)
+	require.Error(t, err)
+	require.Equal(t, ClusterModeUnknown, mode)
+	require.ErrorContains(t, err, "have not joined one cluster")
+	require.ErrorContains(t, err, "n1:1 replica 1")
+	require.ErrorContains(t, err, "n2:2 replica 2")
+	require.ErrorContains(t, err, "n3:3 replica 3")
 }
 
 // A node that failed to join reports itself the sole member while the others
@@ -117,11 +164,11 @@ func TestAwaitClusterMode_SoleMemberIsStandalone(t *testing.T) {
 func TestAwaitClusterMode_MixedMembershipFailsAndDoesNotSkip(t *testing.T) {
 	for _, loner := range []string{"n1:1", "n2:2", "n3:3"} {
 		t.Run(loner, func(t *testing.T) {
-			probe := func(_ context.Context, endpoint string) (*cluster.ClusterStatus, error) {
+			probe := func(_ context.Context, endpoint string) (nodeClusterView, error) {
 				if endpoint == loner {
-					return &cluster.ClusterStatus{Members: members(1, 0)}, nil
+					return soleView(replicaOf(t, endpoint)), nil
 				}
-				return &cluster.ClusterStatus{Members: members(3, 0)}, nil
+				return view(replicaOf(t, endpoint), 3, 0), nil
 			}
 
 			mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2", "n3:3"}, probe, 20*time.Millisecond, time.Millisecond)
@@ -136,11 +183,11 @@ func TestAwaitClusterMode_MixedMembershipFailsAndDoesNotSkip(t *testing.T) {
 // A sole-member status from one endpoint while another cannot be reached
 // does not establish standalone mode: the unreachable endpoint fails the test.
 func TestAwaitClusterMode_SoleMemberWithAnUnreachablePeerFails(t *testing.T) {
-	probe := func(_ context.Context, endpoint string) (*cluster.ClusterStatus, error) {
+	probe := func(_ context.Context, endpoint string) (nodeClusterView, error) {
 		if endpoint == "n1:1" {
-			return &cluster.ClusterStatus{Members: members(1, 0)}, nil
+			return soleView(1), nil
 		}
-		return nil, errors.New("connection refused")
+		return nodeClusterView{}, errors.New("connection refused")
 	}
 
 	mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2"}, probe, 20*time.Millisecond, time.Millisecond)
@@ -154,14 +201,14 @@ func TestAwaitClusterMode_SoleMemberWithAnUnreachablePeerFails(t *testing.T) {
 // reports the cluster the others do, the mode is Raft.
 func TestAwaitClusterMode_JoiningNodeSettlesToRaft(t *testing.T) {
 	rounds := 0
-	probe := func(_ context.Context, endpoint string) (*cluster.ClusterStatus, error) {
+	probe := func(_ context.Context, endpoint string) (nodeClusterView, error) {
 		if endpoint == "n1:1" {
 			rounds++
 		}
 		if endpoint == "n2:2" && rounds < 3 {
-			return &cluster.ClusterStatus{Members: members(1, 0)}, nil
+			return soleView(2), nil
 		}
-		return &cluster.ClusterStatus{Members: members(2, 0)}, nil
+		return view(replicaOf(t, endpoint), 2, 0), nil
 	}
 
 	mode, err := awaitClusterMode(t.Context(), []string{"n1:1", "n2:2"}, probe, 5*time.Second, time.Millisecond)

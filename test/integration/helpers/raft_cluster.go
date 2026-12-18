@@ -19,10 +19,17 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	grpcstatus "google.golang.org/grpc/status"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -40,7 +47,8 @@ const (
 	// ClusterModeUnknown: the status does not settle the question (no
 	// leader elected yet, or no members listed).
 	ClusterModeUnknown ClusterMode = iota
-	// ClusterModeStandalone: the node is the only member of its cluster.
+	// ClusterModeStandalone: the node is the only member of its cluster, by
+	// its own replica ID.
 	ClusterModeStandalone
 	// ClusterModeRaft: more than one member and an elected leader.
 	ClusterModeRaft
@@ -58,16 +66,22 @@ func (m ClusterMode) String() string {
 	}
 }
 
-// ClusterModeOf returns what status establishes. Only a node that lists
-// itself as the one member is standalone; a status with several members
-// and no leader, or with none, establishes nothing.
-func ClusterModeOf(status *cluster.ClusterStatus) ClusterMode {
+// ClusterModeOf returns what status, reported by the node whose own replica
+// ID is selfID, establishes. Only a node that lists itself, by that replica
+// ID, as the one member is standalone: a single member that is another node,
+// or a reporting node whose replica ID is unknown (zero), establishes
+// nothing, and neither does a status with several members and no leader, or
+// with none.
+func ClusterModeOf(selfID uint64, status *cluster.ClusterStatus) ClusterMode {
 	if status == nil {
 		return ClusterModeUnknown
 	}
 	switch {
 	case len(status.Members) == 1:
-		return ClusterModeStandalone
+		if selfID != 0 && status.Members[0].ID == strconv.FormatUint(selfID, 10) {
+			return ClusterModeStandalone
+		}
+		return ClusterModeUnknown
 	case len(status.Members) > 1 && clusterStatusHasLeader(status):
 		return ClusterModeRaft
 	default:
@@ -128,31 +142,64 @@ func CheckEndpointsAreDistinctMembers(endpoints []string, replicaIDs, members []
 	return nil
 }
 
-// clusterModeProbe asks one endpoint for its cluster status.
-type clusterModeProbe func(ctx context.Context, endpoint string) (*cluster.ClusterStatus, error)
+// nodeClusterView is what one endpoint answers: the replica ID its node's
+// Health reports for itself, and that node's cluster status.
+type nodeClusterView struct {
+	SelfID uint64
+	Status *cluster.ClusterStatus
+}
+
+// clusterModeProbe asks one endpoint for its node's replica ID and cluster
+// status.
+type clusterModeProbe func(ctx context.Context, endpoint string) (nodeClusterView, error)
 
 // RequireRaftCluster returns when every node of endpoints reports a Raft
 // cluster of more than one member with an elected leader. It skips the test
-// only when every node reports itself the sole member of its cluster
-// (standalone mode, positively established by all of them). An endpoint
-// that cannot be reached, endpoints that disagree (one a sole member, the
-// others a cluster), or a cluster that has elected no leader within timeout
-// fail the test: a configured cluster that does not answer is a failure,
-// never a skip.
+// only when one node, the sole member of its cluster by its own replica ID
+// (from Health), is behind every endpoint (standalone mode, positively
+// established). An endpoint that cannot be reached, endpoints that disagree
+// (one a sole member, the others a cluster), distinct nodes that are each
+// their own sole member (nodes that never joined one cluster), or a cluster
+// that has elected no leader within timeout fail the test: a configured
+// cluster that does not answer is a failure, never a skip.
 func RequireRaftCluster(t *testing.T, endpoints []string, timeout time.Duration) {
 	t.Helper()
 
 	bearer := tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
-	probe := func(ctx context.Context, endpoint string) (*cluster.ClusterStatus, error) {
+	tlsCfg, err := IntegrationTLSConfig()
+	if err != nil {
+		t.Fatalf("RequireRaftCluster: TLS config: %v", err)
+	}
+	creds := TenantOperatorGRPCCredentialsAt(t, GetRESTEndpoints()[0])
+	healthClients := make(map[string]pb.QuicBaaSClient, len(endpoints))
+	for _, endpoint := range endpoints {
+		conn, err := grpc.NewClient(endpoint,
+			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+			grpc.WithPerRPCCredentials(creds))
+		if err != nil {
+			t.Fatalf("RequireRaftCluster: dial %s: %v", endpoint, err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		healthClients[endpoint] = pb.NewQuicBaaSClient(conn)
+	}
+	probe := func(ctx context.Context, endpoint string) (nodeClusterView, error) {
 		client, err := connectToNode(ctx, endpoint, 10*time.Second, 1, 500*time.Millisecond,
 			quicbaas.WithAuthToken(bearer))
 		if err != nil {
-			return nil, fmt.Errorf("connect: %w", err)
+			return nodeClusterView{}, fmt.Errorf("connect: %w", err)
 		}
 		defer func() { _ = client.Close() }()
 		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		return client.Cluster().Status(sctx)
+		status, err := client.Cluster().Status(sctx)
+		if err != nil {
+			return nodeClusterView{}, err
+		}
+		health, err := healthClients[endpoint].Health(sctx, &pb.HealthRequest{})
+		if err != nil {
+			return nodeClusterView{}, fmt.Errorf("health: %w", err)
+		}
+		return nodeClusterView{SelfID: health.GetNodeId(), Status: status}, nil
 	}
 
 	mode, err := awaitClusterMode(t.Context(), endpoints, probe, timeout, clusterModeProbeInterval)
@@ -160,15 +207,17 @@ func RequireRaftCluster(t *testing.T, endpoints []string, timeout time.Duration)
 	case err != nil:
 		t.Fatalf("RequireRaftCluster: %v", err)
 	case mode == ClusterModeStandalone:
-		t.Skip("cluster running in standalone/embedded mode (every node reports itself the sole member); the test needs a Raft cluster")
+		t.Skip("cluster running in standalone/embedded mode (one node, its own sole member, behind every endpoint); the test needs a Raft cluster")
 	}
 }
 
 // awaitClusterMode probes every endpoint, round after round, until a round
 // in which every endpoint answers and all their statuses establish the same
-// mode, or timeout passes. Standalone is returned only when every configured
-// endpoint reports itself the sole member: one node that has not joined the
-// cluster the others report never makes the deployment standalone. It fails
+// mode, or timeout passes. Standalone is returned only when one replica, its
+// own sole member, is behind every configured endpoint: one node that has not
+// joined the cluster the others report never makes the deployment
+// standalone, and distinct replicas each claiming sole membership are nodes
+// that never joined one cluster, an error and never a skip. It fails
 // at once on a refused credential, and at the deadline with the last error
 // of each endpoint that never gave a status, or with the endpoints whose
 // statuses disagree.
@@ -181,11 +230,14 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 	deadline := time.Now().Add(timeout)
 	lastErr := make(map[string]error, len(endpoints))
 	var lastModes map[string]ClusterMode
+	var lastSelves map[string]uint64
 	for {
 		modes := make(map[string]ClusterMode, len(endpoints))
+		selves := make(map[string]uint64, len(endpoints))
 		for _, endpoint := range endpoints {
-			status, err := probe(ctx, endpoint)
-			if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) {
+			view, err := probe(ctx, endpoint)
+			if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) ||
+				grpcstatus.Code(err) == codes.Unauthenticated || grpcstatus.Code(err) == codes.PermissionDenied {
 				return ClusterModeUnknown, fmt.Errorf("%s refused the tenant operator's cluster status call: %w", endpoint, err)
 			}
 			if err != nil {
@@ -193,14 +245,16 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 				continue
 			}
 			delete(lastErr, endpoint)
-			modes[endpoint] = ClusterModeOf(status)
+			selves[endpoint] = view.SelfID
+			modes[endpoint] = ClusterModeOf(view.SelfID, view.Status)
 		}
 		if len(modes) == len(endpoints) {
-			if mode, ok := agreedClusterMode(modes); ok {
+			if mode, ok := agreedClusterMode(modes); ok && (mode != ClusterModeStandalone || oneSelf(selves)) {
 				return mode, nil
 			}
 		}
 		lastModes = modes
+		lastSelves = selves
 		if !time.Now().Before(deadline) {
 			break
 		}
@@ -219,6 +273,14 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 			}
 		}
 		return ClusterModeUnknown, fmt.Errorf("cluster unreachable after %v%s", timeout, b.String())
+	}
+	if len(lastModes) == len(endpoints) && describeOtherModes(endpoints, lastModes, ClusterModeStandalone) == "" {
+		parts := make([]string, 0, len(endpoints))
+		for _, endpoint := range endpoints {
+			parts = append(parts, fmt.Sprintf("%s replica %d", endpoint, lastSelves[endpoint]))
+		}
+		return ClusterModeUnknown, fmt.Errorf("the nodes have not joined one cluster after %v: each endpoint reaches a node that is its own sole member (%s)",
+			timeout, strings.Join(parts, ", "))
 	}
 	if describeModes(endpoints, lastModes, ClusterModeStandalone) != "" {
 		return ClusterModeUnknown, fmt.Errorf("the endpoints disagree on the cluster after %v: %s report themselves the sole member, %s do not",
@@ -248,6 +310,22 @@ func agreedClusterMode(modes map[string]ClusterMode) (ClusterMode, bool) {
 		}
 	}
 	return agreed, agreed != ClusterModeUnknown
+}
+
+// oneSelf reports whether every endpoint reaches the same replica.
+func oneSelf(selves map[string]uint64) bool {
+	var first uint64
+	seen := false
+	for _, id := range selves {
+		if !seen {
+			first, seen = id, true
+			continue
+		}
+		if id != first {
+			return false
+		}
+	}
+	return true
 }
 
 // describeModes lists, in endpoint order, the endpoints whose mode is mode.
