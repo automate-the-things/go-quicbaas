@@ -635,20 +635,11 @@ func (s *Server) initializeCA() error {
 		// A node that joined after the first one has nothing staged: it
 		// adopts the hierarchy its go-xkms enrollment delivered, checked
 		// against its anchors, the runtime signing keys and the certificates
-		// it holds before anything is stored.
-		// The enrollment delivers the root from truststrap, and the
-		// cluster intermediate only when the anchor bundle carries it: a
-		// fresh joiner reads the intermediate from the hierarchy the first
-		// node published into the replicated shard, now readable, and
-		// takes it only if it chains to that enrolled root.
+		// it holds before anything is stored. The enrollment is the only
+		// delivery: the root from truststrap and the cluster intermediate
+		// from the chain of the certificate the cluster CA issued at
+		// enrollment. QuicBaaS keeps no replicated copy of the hierarchy.
 		candidates := s.clusterEnrollment.caCertificates()
-		if len(anchors) > 0 {
-			published, shardErr := s.shardClusterCAHierarchy(identities, anchors)
-			if shardErr != nil {
-				return fmt.Errorf("%w: join the cluster CA: %w", ErrCAStoreUnloadable, shardErr)
-			}
-			candidates = append(candidates, published...)
-		}
 		if adopted, adoptErr := adoptEnrolledClusterCAHierarchy(identities, candidates, cs, anchors, verify); adoptErr != nil {
 			return fmt.Errorf("%w: adopt the enrolled cluster CA hierarchy: %w", ErrCAStoreUnloadable, adoptErr)
 		} else if adopted {
@@ -658,12 +649,6 @@ func (s *Server) initializeCA() error {
 		// earlier boot, is the cluster's only if it holds an enrolled anchor.
 		if anchorErr := checkClusterCAAnchors(identities, cs, anchors); anchorErr != nil {
 			return fmt.Errorf("%w: %w", ErrCAStoreUnloadable, anchorErr)
-		}
-		// The first node publishes the hierarchy it holds into the
-		// replicated shard, where a node that joins later reads the
-		// cluster intermediate.
-		if pubErr := s.publishClusterCAHierarchy(cs, identities); pubErr != nil {
-			return fmt.Errorf("%w: publish the cluster CA hierarchy: %w", ErrCAStoreUnloadable, pubErr)
 		}
 		clusterRevocations, revErr := s.clusterCARevocationStore()
 		if revErr != nil {

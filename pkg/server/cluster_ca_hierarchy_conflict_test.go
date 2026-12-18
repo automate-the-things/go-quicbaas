@@ -228,69 +228,55 @@ func newJoinerClusterCAServer(t *testing.T) (*Server, map[string]*x509.Certifica
 	return srv, certs
 }
 
-// publishTestHierarchy writes certificates into the replicated shard where
-// the first node publishes the cluster CA hierarchy.
-func publishTestHierarchy(t *testing.T, srv *Server, certs ...*x509.Certificate) {
-	t.Helper()
-	shard, err := srv.clusterCAShardStorage()
-	require.NoError(t, err)
-	for _, cert := range certs {
-		require.NoError(t, shard.Put(context.Background(), "cluster-ca-hierarchy/"+cert.Subject.CommonName, certPEM(cert)))
-	}
-}
-
-// enrollTestJoiner gives srv the enrollment material of a joiner whose
-// truststrap delivered only the root.
-func enrollTestJoiner(t *testing.T, srv *Server, root *x509.Certificate) {
+// enrollTestJoiner gives srv the enrollment material of a joiner: the
+// truststrap root as its anchor and, as go-xkms ACME enrollment delivers
+// it, the chain of its node certificate (the cluster intermediate).
+func enrollTestJoiner(t *testing.T, srv *Server, root *x509.Certificate, chain ...*x509.Certificate) {
 	t.Helper()
 	_, pair := newTestSelfSigned(t, "Cluster Node")
+	for _, cert := range chain {
+		pair.Certificate = append(pair.Certificate, cert.Raw)
+	}
 	var err error
 	srv.clusterEnrollment, err = newClusterEnrollmentMaterial(certPEM(root), nil, nil, &pair)
 	require.NoError(t, err)
 }
 
-// TestInitializeCA_FreshJoinerAdoptsShardIntermediate: a fresh joiner whose
-// enrollment carries only the truststrap root reads the cluster intermediate
-// from the replicated shard, checks it chains to that root, and loads the
-// cluster CA under the original root.
-func TestInitializeCA_FreshJoinerAdoptsShardIntermediate(t *testing.T) {
+// TestInitializeCA_FreshJoinerAdoptsEnrolledChainIntermediate: a fresh
+// joiner takes the cluster intermediate from the chain its enrollment
+// delivered, checked against the enrolled root, and loads the cluster CA
+// under the original root. Nothing is published into, or read from, a
+// replicated hierarchy namespace (#3754).
+func TestInitializeCA_FreshJoinerAdoptsEnrolledChainIntermediate(t *testing.T) {
 	srv, certs := newJoinerClusterCAServer(t)
 	rootCN := srv.clusterCAConfig.Identity[0].Subject.CommonName
-	root := certs[rootCN]
-	var hierarchy []*x509.Certificate
-	for _, cert := range certs {
-		hierarchy = append(hierarchy, cert)
-	}
-	publishTestHierarchy(t, srv, hierarchy...)
-	enrollTestJoiner(t, srv, root)
+	interCN := srv.clusterCAConfig.Identity[1].Subject.CommonName
+	enrollTestJoiner(t, srv, certs[rootCN], certs[interCN])
 
 	require.NoError(t, srv.initializeCA(), "the joiner loads the cluster CA")
 	served, err := srv.xkmsCA.TrustedRoot()
 	require.NoError(t, err)
-	assert.Equal(t, root.Raw, served.Raw, "the joiner serves the original root")
+	assert.Equal(t, certs[rootCN].Raw, served.Raw, "the joiner serves the original root")
+
+	shard, err := srv.clusterCAShardStorage()
+	require.NoError(t, err)
+	_, getErr := shard.Get(context.Background(), "cluster-ca-hierarchy/"+interCN)
+	assert.Error(t, getErr, "start-up publishes no replicated copy of the hierarchy")
 }
 
-// TestInitializeCA_JoinerRefusesShardIntermediateUnderAnotherRoot: a shard
-// intermediate that does not chain to the enrolled root fails the join with
-// the typed error, and no CA opens.
-func TestInitializeCA_JoinerRefusesShardIntermediateUnderAnotherRoot(t *testing.T) {
+// TestInitializeCA_JoinerWithoutEnrolledIntermediateRefused: a joiner whose
+// enrollment delivered only the root does not reach for a replicated copy of
+// the hierarchy: start-up is refused and no CA opens (#3754).
+func TestInitializeCA_JoinerWithoutEnrolledIntermediateRefused(t *testing.T) {
 	srv, certs := newJoinerClusterCAServer(t)
 	rootCN := srv.clusterCAConfig.Identity[0].Subject.CommonName
 	interCN := srv.clusterCAConfig.Identity[1].Subject.CommonName
-	h := newCAStartHierarchy(t)
-	h.stage(t)
-	_, foreignInter := h.stagedCerts(t)
-	require.NotEqual(t, certs[interCN].Raw, foreignInter.Raw)
-	publishTestHierarchy(t, srv, certs[rootCN])
 	shard, err := srv.clusterCAShardStorage()
 	require.NoError(t, err)
-	require.NoError(t, shard.Put(context.Background(), "cluster-ca-hierarchy/"+interCN, certPEM(foreignInter)))
+	require.NoError(t, shard.Put(context.Background(), "cluster-ca-hierarchy/"+interCN, certPEM(certs[interCN])))
 	enrollTestJoiner(t, srv, certs[rootCN])
 
 	err = srv.initializeCA()
-	var joinErr *clusterCAShardIntermediateError
-	require.ErrorAs(t, err, &joinErr, "the join fails with the typed error")
-	assert.Equal(t, interCN, joinErr.CommonName)
-	assert.Same(t, errClusterCAShardIntermediateUnchained, joinErr.Unwrap())
+	require.ErrorIs(t, err, ErrCAStoreUnloadable)
 	assert.Nil(t, srv.xkmsCA, "no CA opens")
 }
