@@ -21,3 +21,15 @@
 - The server's CA getters, the lazily built REST and MCP servers, and the
   code paths that read the platform CA after start read it through the same
   snapshot `UpdateCA` replaces it under (#1677).
+- The member-CA bundle takes this node's CA from its current CA, never from
+  the copy it published earlier (#1677).
+- In cluster mode `UpdateCA` returns once the cluster holds the new CA's
+  bundle for this member, and returns an error while that write goes on in
+  the background (#1677).
+- A node-link connection records the CA it verified under only when the
+  node's certificate names the registered identity exactly (#1677).
+- A node-link backend removed from the pool is closed (#1677).
+- After `UpdateCA` the REST `/api/v1/xkms/ca/*` handlers sign with the new
+  CA (#1677).
+- The lazily built REST server and its cluster secret delivery handler read
+  the CA through the same snapshot `UpdateCA` replaces it under (#1677).
