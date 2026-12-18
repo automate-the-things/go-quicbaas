@@ -13,34 +13,60 @@
 
 package sdlc
 
+import (
+	"fmt"
+	"strings"
+)
+
 // Launch gates (SF-LN-02, SF-LN-03): the checks the factory makes before
 // every lane launch. Each gate reuses a rule the package already has: the
-// epic PR match (EpicBranch, isEpicPull), the base branch's health
-// (BaseState, admitOnBase) and the open-PR cap (HoldDraftAtOpenPRCap). None
-// counts or classifies anything of its own.
+// epic's issue number in a head branch (issueBranchNumber), the base
+// branch's health (BaseState, admitOnBase) and the open-PR cap
+// (HoldDraftAtOpenPRCap). None counts or classifies anything of its own. The
+// epic's pull request is found by the epic's issue number, never its title,
+// so a renamed epic keeps its pull request.
 
 // laneLaunchBranch is the branch a lane for a row launches on (SF-LN-02).
 // When the row belongs to an epic (epic non-nil) and the epic has an open
-// pull request from its epic branch in repo itself, the lane runs on that
-// pull request's head branch, so the row's work lands in the epic PR. Every
-// other case, including no epic, an epic with no open PR, a merged or
-// closed epic PR, or a fork's PR whose head carries the same branch name,
-// launches on rowBranch. An epic whose branch cannot be named (EpicBranch
-// refuses it) is refused with that *InvalidInputError.
+// pull request in repo itself whose head branch is issue/<n> or
+// issue/<n>-<slug> for the epic's issue number n, the lane runs on that pull
+// request's head branch, so the row's work lands in the epic PR. The pull
+// request is found by the epic's issue number, never its title, so a renamed
+// epic keeps its PR. Every other case, including no epic, an epic with no
+// open PR, a merged or closed epic PR, or a fork's PR whose head carries the
+// same branch name, launches on rowBranch. An epic whose branch cannot be
+// named (EpicBranch refuses it) is refused with that *InvalidInputError, and
+// so are two or more open pull requests from the epic's branches.
 func laneLaunchBranch(repo RepoRef, epic *IssueRef, rowBranch string, pulls []ForgePullRequest) (string, error) {
 	if epic == nil {
 		return rowBranch, nil
 	}
-	head, err := EpicBranch(*epic)
-	if err != nil {
+	if _, err := EpicBranch(*epic); err != nil {
 		return "", err
 	}
+	var found []string
 	for _, pr := range pulls {
-		if isEpicPull(repo, head, pr) {
-			return pr.HeadRef, nil
+		if !strings.EqualFold(pr.State, "open") || pr.Merged {
+			continue
+		}
+		if !strings.EqualFold(pr.HeadRepo.Owner, repo.Owner) || !strings.EqualFold(pr.HeadRepo.Repo, repo.Repo) {
+			continue
+		}
+		if n, ok := issueBranchNumber(pr.HeadRef); ok && n == epic.Number {
+			found = append(found, pr.HeadRef)
 		}
 	}
-	return rowBranch, nil
+	switch len(found) {
+	case 0:
+		return rowBranch, nil
+	case 1:
+		return found[0], nil
+	default:
+		return "", &InvalidInputError{
+			Field:   "head_ref",
+			Message: fmt.Sprintf("%d open pull requests come from the branch of epic #%d; an epic has one", len(found), epic.Number),
+		}
+	}
 }
 
 // laneGateDecision is the launch gate's answer for one lane (SF-LN-02,

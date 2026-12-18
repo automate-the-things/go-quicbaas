@@ -73,6 +73,50 @@ func TestSF_LN_02_EpicCheck(t *testing.T) {
 	})
 }
 
+// TestSF_LN_02_EpicCheckSurvivesARename: the epic's open pull request is
+// found by the epic's issue number in its head branch, never by the slug of
+// the epic's current title, so a renamed epic keeps its pull request.
+func TestSF_LN_02_EpicCheckSurvivesARename(t *testing.T) {
+	const rowBranch = "issue/41-row-work"
+	epic := &IssueRef{Number: 40, Title: "Lane gates, renamed"}
+	pr := func(n int, head string, repo RepoRef) ForgePullRequest {
+		return ForgePullRequest{Number: n, State: "open", HeadRef: head, HeadRepo: repo}
+	}
+	fork := RepoRef{Owner: "someone", Repo: "widgets"}
+
+	tests := []struct {
+		name  string
+		pulls []ForgePullRequest
+		want  string
+	}{
+		{name: "old slug", pulls: []ForgePullRequest{pr(7, "issue/40-lane-gates", lgRepo)}, want: "issue/40-lane-gates"},
+		{name: "bare number", pulls: []ForgePullRequest{pr(7, "issue/40", lgRepo)}, want: "issue/40"},
+		{name: "longer number", pulls: []ForgePullRequest{pr(7, "issue/400-x", lgRepo)}, want: rowBranch},
+		{name: "leading zero", pulls: []ForgePullRequest{pr(7, "issue/040-x", lgRepo)}, want: rowBranch},
+		{name: "fork", pulls: []ForgePullRequest{pr(7, "issue/40-lane-gates", fork)}, want: rowBranch},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := laneLaunchBranch(lgRepo, epic, rowBranch, tc.pulls)
+			if err != nil {
+				t.Fatalf("laneLaunchBranch: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("branch = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("two open epic PRs refused", func(t *testing.T) {
+		pulls := []ForgePullRequest{pr(7, "issue/40-a", lgRepo), pr(8, "issue/40-b", lgRepo)}
+		_, err := laneLaunchBranch(lgRepo, epic, rowBranch, pulls)
+		var invalid *InvalidInputError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("err = %v, want *InvalidInputError", err)
+		}
+	})
+}
+
 // lgOpenPRs is n open, non-draft pull requests in lgRepo.
 func lgOpenPRs(n int) []ForgePullRequest {
 	pulls := make([]ForgePullRequest, 0, n)
