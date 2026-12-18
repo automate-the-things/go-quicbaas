@@ -120,10 +120,10 @@ func (a *pkiClientAuth) AuthenticateClient(ctx context.Context, cert *x509.Certi
 	if err != nil {
 		// An unknown or undecodable client is a credential failure; a store
 		// fault says nothing about the client and answers unavailable.
-		if dberrors.IsNotFound(err) || errors.As(err, new(*AppRecordCorruptError)) {
+		if dberrors.IsNotFound(err) || errors.As(err, new(*appRecordCorruptError)) {
 			return nil, ErrMTLSClientNotFound
 		}
-		return nil, dberrors.Wrap(&ClientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
+		return nil, dberrors.Wrap(&clientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
 	}
 
 	if app.TokenEndpointAuthMethod != AuthMethodTLSClientAuth {
@@ -176,10 +176,10 @@ func (a *selfSignedClientAuth) AuthenticateClient(ctx context.Context, cert *x50
 	if err != nil {
 		// An unknown or undecodable client is a credential failure; a store
 		// fault says nothing about the client and answers unavailable.
-		if dberrors.IsNotFound(err) || errors.As(err, new(*AppRecordCorruptError)) {
+		if dberrors.IsNotFound(err) || errors.As(err, new(*appRecordCorruptError)) {
 			return nil, ErrMTLSClientNotFound
 		}
-		return nil, dberrors.Wrap(&ClientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
+		return nil, dberrors.Wrap(&clientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
 	}
 
 	if app.TokenEndpointAuthMethod != AuthMethodSelfSignedTLSClientAuth {

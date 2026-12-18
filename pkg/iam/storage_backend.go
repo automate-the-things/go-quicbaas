@@ -999,7 +999,7 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 
 	var app Application
 	if err := json.Unmarshal(data, &app); err != nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &AppRecordCorruptError{ClientID: clientID, Cause: err}}
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
 	}
 
 	return &app, nil
@@ -1140,21 +1140,21 @@ func (s *BackendStorage) ValidateClientSecret(ctx context.Context, clientID, cli
 		//
 		// A record that does not decode IS a per-client signal (the id exists),
 		// so it is equalized like a missing one. A store outage is returned as
-		// ClientStoreUnavailableError, so the token endpoint can answer
+		// clientStoreUnavailableError, so the token endpoint can answer
 		// server_error instead of telling the client its credentials are wrong.
 		switch {
 		case dberrors.IsNotFound(err):
 			_ = verifySecret(timingEqualizerDigest, clientSecret)
 			s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonUnknownClient)
 			return false, err
-		case errors.As(err, new(*AppRecordCorruptError)):
+		case errors.As(err, new(*appRecordCorruptError)):
 			_ = verifySecret(timingEqualizerDigest, clientSecret)
 			s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonRecordCorrupt)
 			return false, err
 		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 			return false, err
 		default:
-			return false, &ClientStoreUnavailableError{ClientID: clientID, Cause: err}
+			return false, &clientStoreUnavailableError{ClientID: clientID, Cause: err}
 		}
 	}
 

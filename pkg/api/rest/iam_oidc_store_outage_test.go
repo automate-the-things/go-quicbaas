@@ -24,7 +24,7 @@ import (
 )
 
 // outageKV is a KV store whose every read fails with a storage fault, so
-// the OIDC provider's client lookup returns *iam.ClientStoreUnavailableError.
+// the OIDC provider's client lookup returns the iam package's clientStoreUnavailableError.
 type outageKV struct{ *introspectMemKV }
 
 func (outageKV) Get(context.Context, string) ([]byte, error) {

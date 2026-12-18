@@ -78,8 +78,8 @@ func TestValidateClient_CorruptRecordPaysOneDerivation(t *testing.T) {
 	assertInvalidClientCredentials(t, err)
 
 	_, getErr := store.GetApp(context.Background(), "app_t1_corrupt")
-	if !errors.As(getErr, new(*AppRecordCorruptError)) {
-		t.Fatalf("GetApp error = %v, want AppRecordCorruptError", getErr)
+	if !errors.As(getErr, new(*appRecordCorruptError)) {
+		t.Fatalf("GetApp error = %v, want appRecordCorruptError", getErr)
 	}
 }
 
@@ -140,8 +140,8 @@ func TestValidateClient_StoreOutageIsNotInvalidCredentials(t *testing.T) {
 	if got != 0 {
 		t.Fatalf("an outage must derive nothing, got %d", got)
 	}
-	if !errors.As(err, new(*ClientStoreUnavailableError)) {
-		t.Fatalf("error = %v, want ClientStoreUnavailableError", err)
+	if !errors.As(err, new(*clientStoreUnavailableError)) {
+		t.Fatalf("error = %v, want clientStoreUnavailableError", err)
 	}
 }
 
@@ -163,7 +163,7 @@ func TestBackendStorage_ValidateClientSecret_CorruptRecordDerives(t *testing.T) 
 	if ok {
 		t.Fatal("a corrupt record must not authenticate")
 	}
-	if !errors.As(err, new(*AppRecordCorruptError)) {
-		t.Fatalf("error = %v, want AppRecordCorruptError", err)
+	if !errors.As(err, new(*appRecordCorruptError)) {
+		t.Fatalf("error = %v, want appRecordCorruptError", err)
 	}
 }
