@@ -170,30 +170,44 @@ func resolveEmbeddedFleetNodeCertIssuer() (service.FleetNodeCertIssuer, error) {
 
 // resolveEmbeddedFleetNodeProfile returns the template check of the fleet-node
 // profile registered on the embedded server's CA, so a local deploy runs the
-// check the CA runs when it signs. No running CA, or a CA without a profile
-// registry, gives none; a registry without the profile is an error.
+// check the CA runs when it signs. No running CA, a CA without a profile
+// registry, a registry without the profile, or a profile without a template
+// check is an error: the local deploy then has no check to run, and it is
+// refused before anything is issued or written.
 func resolveEmbeddedFleetNodeProfile() (xkmssdk.TemplateValidator, error) {
 	caPtr := embeddedFleetCARef.Load()
 	if caPtr == nil || *caPtr == nil {
-		return nil, nil
+		return nil, &deployNoCertIssuerError{}
 	}
 	provider, ok := (*caPtr).(interface {
 		Profiles() xkmssdk.ProfileRegistry
 	})
 	if !ok {
-		return nil, nil
+		return nil, &deployFleetNodeProfileUnavailableError{Reason: "the embedded CA has no profile registry"}
 	}
 	registry := provider.Profiles()
 	if registry == nil {
-		return nil, nil
+		return nil, &deployFleetNodeProfileUnavailableError{Reason: "the embedded CA's profile registry is not set"}
 	}
 	profile, err := registry.Get(service.FleetNodeCertProfile)
 	if err != nil {
-		return nil, err
+		return nil, &OpError{Op: "agent deploy: read the " + service.FleetNodeCertProfile + " profile", Cause: err}
 	}
 	validator, ok := profile.(xkmssdk.TemplateValidator)
-	if !ok {
-		return nil, nil
+	if !ok || validator == nil {
+		return nil, &deployFleetNodeProfileUnavailableError{Reason: "the " + service.FleetNodeCertProfile + " profile has no template check"}
 	}
 	return validator, nil
+}
+
+// deployFleetNodeProfileUnavailableError reports that the embedded CA gives
+// no fleet-node template check, so a local deploy's node names cannot be
+// checked before anything is issued.
+type deployFleetNodeProfileUnavailableError struct {
+	Reason string
+}
+
+// Error implements the error interface.
+func (e *deployFleetNodeProfileUnavailableError) Error() string {
+	return "agent deploy: the fleet node profile check is unavailable: " + e.Reason
 }
