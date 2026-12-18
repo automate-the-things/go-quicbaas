@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/spf13/afero"
 	"github.com/stretchr/testify/require"
 )
 
@@ -162,4 +163,34 @@ func TestLoader_SaveToFileRefusesNonPublicKeyPin(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, loaded.Bootstrap.SeedTrust)
 	require.Equal(t, keyPEM, *loaded.Bootstrap.SeedTrust)
+}
+
+// TestLoader_ExplicitPathReadsHostFilesystem proves an explicit config path
+// is read through the filesystem a host set with GetViper().SetFs (#3758): a
+// seeded file that exists only there is read, its seed refused by Validate
+// as not applied, and a path missing from that filesystem still falls back
+// to defaults.
+func TestLoader_ExplicitPathReadsHostFilesystem(t *testing.T) {
+	keyPEM, _ := seedTrustPEM(t)
+	memFs := afero.NewMemMapFs()
+	path := filepath.Join(t.TempDir(), "only-in-host-fs.yaml")
+	content := "bootstrap:\n  seed: /etc/quicbaas/seed.json\n  seed_trust: |\n" + indentYAML(keyPEM, "    ")
+	require.NoError(t, afero.WriteFile(memFs, path, []byte(content), 0o600))
+	_, statErr := os.Stat(path)
+	require.True(t, os.IsNotExist(statErr), "the file exists only in the host's filesystem")
+
+	l := NewLoader()
+	l.GetViper().SetFs(memFs)
+	cfg, err := l.Load(path)
+	require.NoError(t, err)
+	require.Equal(t, seedPath("/etc/quicbaas/seed.json"), cfg.Bootstrap.Seed, "the seed is read from the host's filesystem")
+	full := validatableConfig(t)
+	full.Bootstrap = cfg.Bootstrap
+	require.ErrorIs(t, Validate(full), errSeedNotApplied)
+
+	l = NewLoader()
+	l.GetViper().SetFs(memFs)
+	cfg, err = l.Load(filepath.Join(t.TempDir(), "missing.yaml"))
+	require.NoError(t, err)
+	require.Nil(t, cfg.Bootstrap.Seed, "a path missing from the host's filesystem is defaults")
 }
