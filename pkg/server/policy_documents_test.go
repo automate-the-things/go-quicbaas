@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/tenantpolicy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -134,6 +135,29 @@ func TestPolicyKeyOps_ResignAfterRotationUsesCurrentGeneration(t *testing.T) {
 	require.NoError(t, adapter.Verify(ctx, "acme", firstID, payload, firstSig), "the older envelope verifies with its generation")
 	require.Error(t, adapter.Verify(ctx, "acme", firstID, payload, secondSig), "the rotated signature is not the original key's")
 	require.Error(t, adapter.Verify(ctx, "acme", secondID, payload, firstSig), "the original signature is not the rotated key's")
+}
+
+// Orchestration's tenant policy provider verifies a document signed after the
+// tenant's key was rotated.
+func TestTenantPolicyProvider_VerifiesAfterRotation(t *testing.T) {
+	manager := policyDocsKMSForTest(t)
+	stores := oneStoreResolver{kv: qrdbsdk.NewMemoryKVStore()}
+	svc, err := newPolicyDocumentService(manager, stores, false)
+	require.NoError(t, err)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	require.NoError(t, kmsKeyProvisioner{kms: manager}.EnsureKey(ctx, "acme"))
+	_, err = manager.RotateKey(ctx, xkmssign.DefaultKeyFor("acme"))
+	require.NoError(t, err)
+	sd, err := svc.Put(ctx, "acme", policy.Document{Kind: policy.KindSandbox, Name: tenantpolicy.DocumentName, Tenant: "acme", Version: 1,
+		Spec: json.RawMessage(`{"policy":"required"}`)})
+	require.NoError(t, err)
+	require.Equal(t, xkmssign.VersionedKeyID(xkmssign.DefaultKeyFor("acme"), 2), sd.KeyID)
+
+	provider, err := newTenantPolicyProvider(manager, stores)
+	require.NoError(t, err)
+	sp, err := provider.LookupSandboxPolicy(ctx, "acme")
+	require.NoError(t, err, "the rotated generation's signature verifies")
+	require.NotNil(t, sp)
 }
 
 // On a cluster node whose KMS keeps keys on the node alone, no policy signing

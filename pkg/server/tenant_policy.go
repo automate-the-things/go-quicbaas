@@ -16,7 +16,9 @@ package server
 import (
 	"fmt"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/tenantpolicy"
@@ -40,7 +42,14 @@ func (s *Server) tenantPolicyProvider() (*tenantpolicy.Provider, error) {
 		// confirmed absence defers to the server policies.
 		return tenantpolicy.NewUnverified(s.liveTenantStoreResolver())
 	}
-	adapter, err := xkmssign.New(crypto.NewMemoryCryptoManager(s.kmsManager), nil)
+	return newTenantPolicyProvider(s.kmsManager, s.liveTenantStoreResolver())
+}
+
+// newTenantPolicyProvider builds the verified provider over km and stores.
+// It verifies through the same generation-aware key operations the documents
+// service signs with, so a document signed after a key rotation verifies.
+func newTenantPolicyProvider(km *kms.KMSService, stores qrdbsdk.TenantStoreResolver) (*tenantpolicy.Provider, error) {
+	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(km), kms: km}, nil)
 	if err != nil {
 		return nil, fmt.Errorf("tenant policy provider: %w", err)
 	}
@@ -48,7 +57,7 @@ func (s *Server) tenantPolicyProvider() (*tenantpolicy.Provider, error) {
 	if err != nil {
 		return nil, fmt.Errorf("tenant policy provider: %w", err)
 	}
-	store, err := policy.NewStore(s.liveTenantStoreResolver(), engine)
+	store, err := policy.NewStore(stores, engine)
 	if err != nil {
 		return nil, fmt.Errorf("tenant policy provider: %w", err)
 	}
