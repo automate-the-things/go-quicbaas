@@ -97,7 +97,6 @@ func authorizeTenantCommand(ctx context.Context, job *JobContext, criterion Revi
 	return &TenantCommandDeniedError{Name: criterion.Name, Reason: decision.Reason}
 }
 
-
 // containerCommandValidatorKind is the criterion kind whose command runs
 // inside the job's worker container (the SDLC module's verification
 // validator). Its validator is registered from outside this package, so the
