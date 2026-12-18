@@ -68,9 +68,6 @@ type TokenService struct {
 	// scope passthrough. When nil (qrdb not wired) scp falls back to the OIDC
 	// scope, preserving today's behavior.
 	permResolver PermissionResolver
-	// permServiceContext, when set, binds the service principal for the
-	// effective-permission read at issuance (OIDCDependencies).
-	permServiceContext func(context.Context) (context.Context, error)
 	// verifyClaims is the provider's verified access-token parse
 	// (OIDCProvider.parseVerifiedAccessTokenClaims), set by NewOIDCProvider.
 	// RevokeToken acts on a JWT's claims only through it; when nil no JWT
@@ -301,13 +298,6 @@ func (s *TokenService) resolveEffectivePermissions(ctx context.Context, claims *
 		Subject:  claims.Subject,
 		TenantID: claims.TenantID,
 		Roles:    claims.Roles,
-	}
-	if s.permServiceContext != nil {
-		bound, err := s.permServiceContext(ctx)
-		if err != nil {
-			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.TokenService.resolveEffectivePermissions", "failed to bind the service principal")
-		}
-		ctx = bound
 	}
 	return listEffectivePermissions(ctx, rbac, claims.TenantID, identity)
 }

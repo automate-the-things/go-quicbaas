@@ -20,27 +20,60 @@ import (
 const quicbaasServicePrincipal = "quicbaas"
 
 // quicbaasServicePrincipalPermissions is the exact authority of the service
-// principal: one entry per permission a platform task uses, each naming the
-// task. No wildcard and no built-in role.
+// principal: the role operations of the platform role store and the vector
+// operations of the node vector storage. No wildcard and no built-in role.
 var quicbaasServicePrincipalPermissions = []qrdbperm.Permission{
-	qrdbperm.RolesCreate,         // platform role store: serviceRoleClient.CreateRole
-	qrdbperm.RolesRead,           // platform role store: serviceRoleClient.GetRole, GetRoleByName
-	qrdbperm.RolesUpdate,         // platform role store: serviceRoleClient.UpdateRole
-	qrdbperm.RolesDelete,         // platform role store: serviceRoleClient.DeleteRole
-	qrdbperm.RolesList,           // platform role store: serviceRoleClient.ListRoles
-	qrdbperm.PermissionsResolve,  // token issuance: TokenService.resolveEffectivePermissions
-	qrdbperm.VectorNamespaceList, // vector boot load: vectorService.loadNamespaces
-	qrdbperm.VectorNamespaceInfo, // vector boot load: vectorService.loadNamespaces
-	qrdbperm.VectorList,          // vector boot load: vectorService.loadIndexVectors
-	qrdbperm.VectorGet,           // vector boot load: vectorService.loadIndexVectors (vector bodies)
-	qrdbperm.KVPut,               // OIDC signing store, cluster CA serial store, catalog, backup restore
-	qrdbperm.KVGet,               // OIDC signing store, cluster CA serial store, catalog, backup storage
-	qrdbperm.KVDelete,            // OIDC signing store, cluster CA serial store, catalog, backup restore
-	qrdbperm.KVList,              // workflow rehydrate: kvWorkflowPersistor.LoadAll
-	qrdbperm.KVExists,            // OIDC signing store: rotation version check
-	qrdbperm.KVRange,             // backup snapshot: backupLiveStorage.scan
-	qrdbperm.BatchExecute,        // backup restore: backupLiveStorage.WriteBatch; catalog batches
-	qrdbperm.TransactionExecute,  // OIDC signing store, catalog transactor, scheduler run claims
+	qrdbperm.RolesCreate,
+	qrdbperm.RolesRead,
+	qrdbperm.RolesUpdate,
+	qrdbperm.RolesDelete,
+	qrdbperm.RolesList,
+	// The IAM server resolves a user's effective (unioned) permissions when
+	// it issues the user a bearer: platform work no end user is behind.
+	qrdbperm.PermissionsResolve,
+	// Certificate login (PIV, operator mTLS) runs before any caller is
+	// authenticated: the login resolves the presenter's verified certificate
+	// to its user, in the tenant the certificate names.
+	qrdbperm.UsersGetByCertThumbprint,
+	// The readiness probe reads the node-host topology (every Raft shard has
+	// a leader) on an unauthenticated health request.
+	qrdbperm.AdminTopology,
+	qrdbperm.VectorNamespaceCreate,
+	qrdbperm.VectorNamespaceUpdate,
+	qrdbperm.VectorNamespaceDelete,
+	qrdbperm.VectorNamespaceList,
+	qrdbperm.VectorNamespaceInfo,
+	qrdbperm.VectorUpsert,
+	qrdbperm.VectorGet,
+	qrdbperm.VectorDelete,
+	qrdbperm.VectorBatchUpsert,
+	qrdbperm.VectorBatchDelete,
+	qrdbperm.VectorList,
+	qrdbperm.VectorGetIndexStats,
+	qrdbperm.VectorCompact,
+	qrdbperm.VectorGetCompactProg,
+	// The platform's own stores on the node's key-value space: the scheduler's
+	// job store, the OIDC signing-key store, the IAM and catalog records.
+	qrdbperm.KVPut,
+	qrdbperm.KVGet,
+	qrdbperm.KVDelete,
+	qrdbperm.KVList,
+	qrdbperm.KVExists,
+	qrdbperm.KVRange,
+	qrdbperm.BatchExecute,
+	qrdbperm.TransactionExecute,
+	qrdbperm.WatchWatch,
+	qrdbperm.WatchWatchPrefix,
+	qrdbperm.LeaseGrant,
+	qrdbperm.LeaseRevoke,
+	qrdbperm.LeaseKeepAlive,
+	qrdbperm.LeaseTTL,
+	qrdbperm.LeaseList,
+	qrdbperm.LocksAcquire,
+	qrdbperm.LocksRelease,
+	qrdbperm.LocksExtend,
+	qrdbperm.LocksStatus,
+	qrdbperm.LocksList,
 }
 
 var registerServicePrincipalGrantOnce sync.Once
