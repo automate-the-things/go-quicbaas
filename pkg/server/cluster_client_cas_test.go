@@ -489,7 +489,6 @@ func TestParseClusterClientCAKey(t *testing.T) {
 	}
 }
 
-
 // The bundle a deploy installs holds this node's current CA and not the
 // copy it published before a CA change, while that copy is still stored.
 func TestNodeLinkTrustBundle_OwnCAIsTheCurrentOne(t *testing.T) {

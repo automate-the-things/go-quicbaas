@@ -234,7 +234,6 @@ func (s *Server) republishClusterClientCA() {
 	}()
 }
 
-
 // publishAdoptedCA writes the CA just adopted as this member's published
 // bundle before UpdateCA returns, so a peer that reads the store after
 // UpdateCA succeeds reads the adopted CA, never the one it replaced. Writes
