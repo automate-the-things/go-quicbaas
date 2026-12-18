@@ -70,6 +70,8 @@ func newNamespacedQRDBKV(t *testing.T, kv transport.KVClient, txn transport.Tran
 func standaloneQRDBClient(t *testing.T) *qrdbsdk.Client {
 	t.Helper()
 	cfg := &qrdbsdk.DaemonConfig{}
+	// Not an authorization test: these tests hold the catalog's KV contract, and the embedded transport authorizes every call when auth is on.
+	cfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: "memory"},
