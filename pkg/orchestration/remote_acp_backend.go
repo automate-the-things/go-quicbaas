@@ -474,6 +474,13 @@ func (b *RemoteACPBackend) Close(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
+	return b.closeAdmitted(ctx, client, sessionID)
+}
+
+// closeAdmitted sends FleetRuntime.Close inside an operation the caller was
+// already admitted for, so a Retire since then does not refuse it: the pool
+// is open while that operation holds it.
+func (b *RemoteACPBackend) closeAdmitted(ctx context.Context, client proto.FleetRuntimeClient, sessionID string) error {
 	rpcCtx, err := b.authCtx(ctx)
 	if err != nil {
 		return err
@@ -631,7 +638,10 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 	// fails the spawn, and the session it was for is closed.
 	if relaySpec != nil {
 		if relayErr := b.openSigningRelay(ctx, client, resp.GetSessionId(), relaySocket, relaySpec.GetPublicKeys()); relayErr != nil {
-			if closeErr := b.Close(context.WithoutCancel(ctx), resp.GetSessionId()); closeErr != nil {
+			// Closed inside the spawn's own operation: a Retire meanwhile
+			// must not leave the session running without its relay.
+			b.stopSigningRelay(resp.GetSessionId())
+			if closeErr := b.closeAdmitted(context.WithoutCancel(ctx), client, resp.GetSessionId()); closeErr != nil {
 				b.logger.Warnf("remote_acp_backend: close session %s after its relay failed: %v", resp.GetSessionId(), closeErr)
 			}
 			return nil, relayErr
