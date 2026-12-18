@@ -44,12 +44,14 @@ const txnCreateIfAbsentRounds = 50
 func TestClusterTransactionCreateIfAbsent_TwoNodesOneWins(t *testing.T) {
 	// Skips only when a reached node reports itself the sole member; an
 	// unreachable or leaderless configured cluster fails the test.
-	helpers.RequireRaftCluster(t, helpers.GetClusterEndpoints(), 120*time.Second)
+	endpoints := helpers.GetClusterMemberEndpoints()
+	helpers.RequireRaftCluster(t, endpoints, 120*time.Second)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	tc, err := helpers.NewClusterBuilder().
+		WithEndpoints(endpoints).
 		WithAuthToken(helpers.TenantOperatorBearer(t)).
 		WithHealthCheck(180*time.Second, 2*time.Second).
 		Build(ctx)
@@ -60,6 +62,16 @@ func TestClusterTransactionCreateIfAbsent_TwoNodesOneWins(t *testing.T) {
 	_, _, err = helpers.WaitForLeaderElection(t, tc, 60*time.Second)
 	require.NoError(t, err, "leader election")
 	require.GreaterOrEqual(t, len(tc.Clients), 2, "the race needs clients on two different nodes")
+
+	// Every member of the cluster serves the winner's value, so every member
+	// must have a client: a member the suite has no endpoint for fails here.
+	sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
+	status, err := tc.Clients[0].Cluster().Status(sctx)
+	scancel()
+	require.NoError(t, err, "cluster status")
+	require.Len(t, status.Members, len(tc.Clients),
+		"the cluster's members %v are not the %d nodes the test verifies (%v)",
+		status.Members, len(tc.Clients), endpoints)
 
 	kvs := make([]quicbaas.QRDBKVClient, len(tc.Clients))
 	txns := make([]quicbaas.QRDBTransactionClient, len(tc.Clients))

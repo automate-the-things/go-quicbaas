@@ -111,3 +111,18 @@ func TestAwaitClusterMode_NoEndpointsFails(t *testing.T) {
 	_, err := awaitClusterMode(t.Context(), nil, nil, time.Second, time.Millisecond)
 	require.ErrorContains(t, err, "no cluster endpoints configured")
 }
+
+func TestGetClusterMemberEndpoints_IncludesTheJoinedFourthNode(t *testing.T) {
+	t.Setenv("QUICBAAS_NODE1_GRPC", "localhost:32001")
+	t.Setenv("QUICBAAS_NODE2_GRPC", "localhost:32002")
+	t.Setenv("QUICBAAS_NODE3_GRPC", "localhost:32003")
+	t.Setenv("QUICBAAS_NODE4_GRPC", "localhost:32004")
+	require.Equal(t,
+		[]string{"localhost:32001", "localhost:32002", "localhost:32003", "localhost:32004"},
+		GetClusterMemberEndpoints())
+
+	t.Setenv("QUICBAAS_NODE4_GRPC", "")
+	require.Equal(t,
+		[]string{"localhost:32001", "localhost:32002", "localhost:32003"},
+		GetClusterMemberEndpoints())
+}

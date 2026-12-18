@@ -18,6 +18,7 @@ package helpers
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,17 @@ func clusterStatusHasLeader(status *cluster.ClusterStatus) bool {
 		}
 	}
 	return status.LeaderID != "" && status.LeaderID != "0"
+}
+
+// GetClusterMemberEndpoints returns the gRPC endpoint of every node the
+// cluster suite runs against: GetClusterEndpoints' three bootstrap nodes,
+// and the dynamically joined fourth node when QUICBAAS_NODE4_GRPC names it.
+func GetClusterMemberEndpoints() []string {
+	endpoints := GetClusterEndpoints()
+	if node4 := strings.TrimSpace(os.Getenv("QUICBAAS_NODE4_GRPC")); node4 != "" {
+		endpoints = append(endpoints, node4)
+	}
+	return endpoints
 }
 
 // clusterModeProbe asks one endpoint for its cluster status.
