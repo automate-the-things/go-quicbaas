@@ -5,3 +5,4 @@
 ### Changed
 
 - Object storage: a state key counts as one in its tenant-qualified form too, and replicating or migrating a state is refused outside the state backend, like its other writes (#3548).
+- `pkg/statebackend`: a POST or DELETE re-checks its write guard just before it writes, and one whose guard expired or passed to another request writes nothing and answers 503 (#3548).

@@ -187,3 +187,59 @@ func TestLock_GuardKeyDistinctFromLockKey(t *testing.T) {
 		t.Fatal("the write guard shares the lock's record")
 	}
 }
+
+// pausingLockStore pauses after the first read of key returns, until release
+// is closed, as a holder stalled between its lock check and its commit
+// would.
+type pausingLockStore struct {
+	*memLockStore
+	key     string
+	entered chan struct{}
+	release chan struct{}
+	paused  bool
+}
+
+func (s *pausingLockStore) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := s.memLockStore.Get(ctx, key)
+	if key == s.key && !s.paused {
+		s.paused = true
+		close(s.entered)
+		<-s.release
+	}
+	return v, err
+}
+
+// TestLock_ExpiredGuardHolderCannotCommit: a POST admitted under its own
+// lock stalls past its guard's expiry; another node clears the expired
+// guard, the stale lock is released and a new apply takes the lock. When the
+// stalled POST resumes, its commit is refused and the state is unchanged.
+func TestLock_ExpiredGuardHolderCannotCommit(t *testing.T) {
+	objects := newMemObjects()
+	mem := newMemLockStore()
+	stalling := &pausingLockStore{memLockStore: mem, key: lockKey("t1", "prod"), entered: make(chan struct{}), release: make(chan struct{})}
+	nodeA := newNodeHandler(t, objects, stalling)
+	nodeB := newNodeHandler(t, objects, mem)
+	// nodeB's clock is past the guard's expiry: nodeA's guard is abandoned.
+	nodeB.locks.now = func() time.Time { return time.Now().Add(2 * defaultGuardTTL) }
+
+	if err := nodeB.locks.acquire(context.Background(), "t1", "prod", &LockInfo{ID: "a"}); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	postDone := make(chan *httptest.ResponseRecorder)
+	go func() {
+		postDone <- serve(nodeA, http.MethodPost, lockIDParam+"=a", bytes.NewReader([]byte(`{"serial":1}`)))
+	}()
+	<-stalling.entered
+
+	wantStatus(t, serve(nodeB, methodUnlock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "a"}))), http.StatusOK, "UNLOCK of the stale lock")
+	wantStatus(t, serve(nodeB, methodLock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "b"}))), http.StatusOK, "LOCK by the new holder")
+	close(stalling.release)
+
+	rec := <-postDone
+	if rec.Code == http.StatusOK {
+		t.Fatal("the POST whose guard expired committed after another apply took the lock")
+	}
+	if len(objects.puts) != 0 {
+		t.Fatalf("the refused POST wrote the state")
+	}
+}

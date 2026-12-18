@@ -14,6 +14,7 @@
 package statebackend
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -127,9 +128,54 @@ func (l *locker) serialize(ctx context.Context, tenant, name string, fn func(ctx
 		// A failed release leaves the guard to expire.
 		_, _ = l.store.CompareAndDelete(context.WithoutCancel(ctx), key, record)
 	}()
+	var held guardRecord
+	if err := json.Unmarshal(record, &held); err != nil {
+		return fmt.Errorf("statebackend: decode write guard: %w", err)
+	}
 	workCtx, cancel := context.WithTimeout(ctx, l.ttl/2)
 	defer cancel()
+	workCtx = context.WithValue(workCtx, guardHoldKey{}, &guardHold{key: key, record: record, expires: held.Expires})
 	return fn(workCtx)
+}
+
+// guardHoldKey is the context key of the write guard a serialize call holds.
+type guardHoldKey struct{}
+
+// guardHold is the write guard a serialize call took: its key, the record
+// it stored, whose random token is the guard's generation, and its expiry.
+type guardHold struct {
+	key     string
+	record  []byte
+	expires int64
+}
+
+// fence reports whether the write guard that ctx's serialize call took still
+// stands, and is called at commit time, just before a state is written: the
+// guard must not have expired, and the store must still hold this holder's
+// record, which no later holder's can equal. A holder whose guard expired,
+// and was cleared by another request, gets errGuardLost and writes nothing.
+func (l *locker) fence(ctx context.Context) error {
+	hold, _ := ctx.Value(guardHoldKey{}).(*guardHold)
+	if hold == nil {
+		return fmt.Errorf("%w: no write guard held", errGuardLost)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if l.now().UnixNano() >= hold.expires {
+		return fmt.Errorf("%w: expired", errGuardLost)
+	}
+	cur, err := l.store.Get(ctx, hold.key)
+	if err != nil {
+		if service.IsNotFound(err) {
+			return fmt.Errorf("%w: cleared", errGuardLost)
+		}
+		return fmt.Errorf("statebackend: read write guard: %w", err)
+	}
+	if !bytes.Equal(cur, hold.record) {
+		return fmt.Errorf("%w: taken by another request", errGuardLost)
+	}
+	return nil
 }
 
 // takeGuard takes the write guard at key, waiting up to l.wait while another

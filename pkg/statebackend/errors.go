@@ -42,6 +42,10 @@ var (
 	// errGuardBusy is returned when another request held the state's write
 	// guard for the whole wait.
 	errGuardBusy = errors.New("statebackend: state is busy")
+
+	// errGuardLost is returned when a request's write guard expired or was
+	// taken by another request before its commit, which is then not made.
+	errGuardLost = errors.New("statebackend: write guard lost")
 )
 
 // lockedError reports that another lock holds the state. Holder is the
