@@ -1148,7 +1148,7 @@ func (p *grpcConnPool) dial(ctx context.Context, target string) (*grpc.ClientCon
 	if p.cfg.TLSConfig == nil {
 		return nil, &RemoteBackendTLSRequiredError{Host: target, Missing: "a client TLS configuration"}
 	}
-	var creds credentials.TransportCredentials = credentials.NewTLS(p.cfg.TLSConfig)
+	creds := credentials.NewTLS(p.cfg.TLSConfig)
 	if p.cfg.RootCAs != nil {
 		creds = &currentRootsCreds{TransportCredentials: creds, cfg: p.cfg.TLSConfig, roots: p.cfg.RootCAs}
 	}
