@@ -850,9 +850,10 @@ func snapshotFleetNodeApp(ctx context.Context, appStorage iam.AppStorage, client
 // enrolment created them), and the certificate principal is bound to the key
 // it was bound to before.
 func (p *fleetNodePriorCredentials) restore(ctx context.Context) error {
-	var errs []error
-	errs = append(errs, restoreFleetNodeApp(ctx, p.appStorage, p.appID, p.app))
-	errs = append(errs, restoreFleetNodeApp(ctx, p.appStorage, p.mtlsAppID, p.mtlsApp))
+	errs := []error{
+		restoreFleetNodeApp(ctx, p.appStorage, p.appID, p.app),
+		restoreFleetNodeApp(ctx, p.appStorage, p.mtlsAppID, p.mtlsApp),
+	}
 	if p.identity != nil && p.hasUser && p.spki != "" {
 		spki := p.spki
 		if _, err := p.identity.UpdateUser(tenantctx.WithTenant(ctx, p.tenantID), p.tenantID, p.userID,
