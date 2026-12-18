@@ -17,8 +17,8 @@
   whose stores hold none of the staged hierarchy refuses to start with
   `server.ErrCAStoreUnloadable`, naming the hierarchy not staged (#1661).
 - A cluster node that joins after the first one imports the cluster CA
-  hierarchy the cluster published, authenticated by the trust anchor it
-  enrolled against, and loads the original root; the server's TLS serving
+  hierarchy its go-xkms enrollment delivered, authenticated by the trust
+  anchor it enrolled against, and loads the original root; the server's TLS serving
   key is created and exported in the node-local keystore; and a sealed
   cluster node serves its unseal listeners with its enrollment credentials,
   opening the cluster CA once it is unsealed (#1661).
@@ -29,16 +29,17 @@
   `security.tls_cert_file`, `security.tls_key_file` or
   `security.tls_ca_file` is set, refusing to start when that material cannot
   be loaded; otherwise they serve the enrollment certificate only when a
-  client can verify it for the unseal address, and refuse to start naming
+  client can verify it as a server for the unseal address (or, with every
+  bind host unspecified, when it names a DNS name or IP address), trusting
+  only the enrollment anchors for clients, and refuse to start naming
   `server.sealed_bind_host` when it cannot (#1661).
 - A sealed cluster node defers its CA before opening the CA stores or
   resolving the root key password, so a credential-backed password no longer
   stops the unseal listeners from starting; the password is resolved through
   the node once it is unsealed. The CA stays unavailable to modules until the
   deferred cluster CA is bound (#1661).
-- A published cluster CA hierarchy that differs from the certificates a node
-  holds is refused when the node publishes or imports it, before anything
-  missing is published (#1661).
+- An enrolled cluster CA hierarchy that differs from the certificates a node
+  holds is refused when the node imports it (#1661).
 - A cluster enrollment that fails after provisioning stops the enrollment
   advertiser it started (#1661).
 - The enrolled and staged cluster CA certificates are checked together
@@ -48,7 +49,7 @@
   with an error naming the file (#1661).
 - The unseal listeners no longer read an auto-provisioned CA file before the
   CA has written it (#1661).
-- A joining node reads the cluster intermediate from the hierarchy the first
-  node publishes to the replicated store once that store is readable, and
-  adopts it only when it chains to the root delivered at enrollment; one that
-  does not chain fails the join with a typed error (#1661).
+- A joining node takes the cluster intermediate only from the chain of the
+  certificate its enrollment delivered, and only when it chains to the root
+  delivered at enrollment. QuicBaaS keeps no replicated copy of the cluster
+  CA hierarchy (#1661).
