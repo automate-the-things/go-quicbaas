@@ -172,7 +172,6 @@ func TestSF_LN_02_RedMainAdmitsOnlyMainFix(t *testing.T) {
 	}
 }
 
-
 // TestSF_LN_02_RedMainBeforeOpenPRCap: at the open-PR cap a red main still
 // refuses an ordinary feature lane (the draft hold never admits it), and a
 // main-fix lane is admitted with the draft hold set.
