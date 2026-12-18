@@ -497,6 +497,31 @@ func TestLoader_ReuseMissingFileDropsPreviousSeed(t *testing.T) {
 	require.Equal(t, "debug", cfg.Logging.Level, "an override survives the cleared file layer")
 }
 
+// TestLoader_ReuseDiscoveryMissDropsPreviousSeed proves a Loader reused for
+// Load("") empties its file layer when the search finds no file (#3752):
+// the previous file's seed is not decoded again, while an override stays.
+func TestLoader_ReuseDiscoveryMissDropsPreviousSeed(t *testing.T) {
+	pin, _ := seedTrustPEM(t)
+	configFile := filepath.Join(t.TempDir(), "node.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte(
+		"bootstrap:\n  seed: /etc/quicbaas/seed.json\n  seed_trust: |\n"+indentYAML(pin, "    ")), 0o600))
+
+	loader := NewLoader()
+	cfg, err := loader.Load(configFile)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Bootstrap.Seed)
+
+	// No quicbaas.yaml in the working directory or the home directory.
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	loader.GetViper().Set("logging.level", "debug")
+	cfg, err = loader.Load("")
+	require.NoError(t, err)
+	require.Nil(t, cfg.Bootstrap.Seed, "the previous file's seed is not carried over")
+	require.Nil(t, cfg.Bootstrap.SeedTrust, "the previous file's pin is not carried over")
+	require.NoError(t, cfg.Bootstrap.validate())
+	require.Equal(t, "debug", cfg.Logging.Level, "an override survives the cleared file layer")
+}
 
 // TestLoader_BareDottedBootstrapKeys proves a literal top-level
 // `bootstrap.seed` or `bootstrap.seed_trust` key with a null value is kept

@@ -45,3 +45,6 @@
   `bootstrap.seed_trust` key is refused as the nested form is; and a pin an
   embedding host sets as an override is no longer replaced by the
   environment or a bare file key (#3752).
+- A config `Loader` reused for `Load("")` whose search finds no file no
+  longer decodes the settings, the bootstrap seed included, of the file it
+  read before (#3752).

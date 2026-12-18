@@ -79,6 +79,14 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			if !errors.As(err, &notFound) {
 				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
 			}
+			// Nothing found: the file layer is emptied, as on the missing
+			// explicit file below. A Loader reused after a Load that read a
+			// file still holds that file's settings, its bootstrap seed
+			// included, and a search that finds no file names none.
+			// Bindings, overrides and defaults are other layers and stay.
+			if err := l.v.ReadConfig(strings.NewReader("")); err != nil {
+				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
+			}
 		}
 	} else {
 		// Check if file exists before trying to load
