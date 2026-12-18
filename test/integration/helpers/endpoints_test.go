@@ -148,3 +148,43 @@ func TestRebindNodeURLs(t *testing.T) {
 		})
 	}
 }
+
+
+// TestRebindNodeGRPCEndpoints: a restart that publishes new gRPC host ports
+// moves QUICBAAS_NODE<n>_GRPC with them, matched by old endpoint whatever the
+// container order, and leaves the REST URLs alone.
+func TestRebindNodeGRPCEndpoints(t *testing.T) {
+	t.Setenv("QUICBAAS_NODE1_GRPC", "localhost:32001")
+	t.Setenv("QUICBAAS_NODE2_GRPC", "localhost:32002")
+	t.Setenv("QUICBAAS_NODE3_GRPC", "localhost:32003")
+	t.Setenv("QUICBAAS_NODE4_GRPC", "localhost:32004")
+	t.Setenv("QUICBAAS_NODE1_URL", "https://localhost:32001")
+
+	before := []string{"localhost:32003", "localhost:32001", "localhost:32004", "localhost:32002"}
+	after := []string{"localhost:33003", "localhost:33001", "localhost:33004", "localhost:33002"}
+	if err := RebindNodeGRPCEndpoints(before, after); err != nil {
+		t.Fatalf("RebindNodeGRPCEndpoints: %v", err)
+	}
+	for n, want := range []string{"localhost:33001", "localhost:33002", "localhost:33003", "localhost:33004"} {
+		name := "QUICBAAS_NODE" + string(rune('1'+n)) + "_GRPC"
+		if got := os.Getenv(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if got := os.Getenv("QUICBAAS_NODE1_URL"); got != "https://localhost:32001" {
+		t.Errorf("QUICBAAS_NODE1_URL = %q, want it unchanged", got)
+	}
+	// The cluster suite reads the rebound endpoints.
+	if got := GetClusterMemberEndpoints(); got[0] != "localhost:33001" || got[3] != "localhost:33004" {
+		t.Errorf("GetClusterMemberEndpoints = %v, want the rebound endpoints", got)
+	}
+
+	t.Setenv("QUICBAAS_NODE2_GRPC", "localhost:39999")
+	err := RebindNodeGRPCEndpoints(after, before)
+	if err == nil || !strings.Contains(err.Error(), "QUICBAAS_NODE2_GRPC") {
+		t.Fatalf("RebindNodeGRPCEndpoints with an unmatched variable: err = %v, want one naming QUICBAAS_NODE2_GRPC", err)
+	}
+	if got := os.Getenv("QUICBAAS_NODE1_GRPC"); got != "localhost:33001" {
+		t.Errorf("QUICBAAS_NODE1_GRPC = %q after a failed rebind, want it unchanged", got)
+	}
+}
