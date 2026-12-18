@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -438,7 +439,8 @@ func (r *fleetRegistry) reserveNames(ctx context.Context, agent *FleetNode) ([]s
 }
 
 // reservationScan returns the fleet node records stored for tenantID. Unlike
-// ListFleetNodes it skips no record it cannot read: such a record returns an
+// ListFleetNodes it skips no record: one that does not decode, or whose
+// tenant field is missing or differs from the tenant of its key, returns an
 // error, so the names are never checked against a partial list.
 func (r *fleetRegistry) reservationScan(ctx context.Context, tenantID string) ([]*FleetNode, error) {
 	prefix, err := fleetNodePrefix(tenantID)
@@ -454,10 +456,14 @@ func (r *fleetRegistry) reservationScan(ctx context.Context, tenantID string) ([
 				Message:  "the fleet node record at " + key + " cannot be read, so the names cannot be checked against it: " + err.Error(),
 			}
 		}
-		// As in ListFleetNodes, a record naming another owner is not one of
-		// the tenant's nodes.
+		// A record whose tenant field is missing or names another tenant than
+		// its key cannot be checked as one of the tenant's nodes, so it
+		// refuses the check as an unreadable record does.
 		if node.TenantID != tenantID {
-			return nil
+			return &FleetRegistryError{
+				Sentinel: ErrFleetRegistryMarshal,
+				Message:  "the fleet node record at " + key + " names tenant " + strconv.Quote(node.TenantID) + ", not the tenant of its key, so the names cannot be checked against it",
+			}
 		}
 		nodes = append(nodes, node)
 		return nil
