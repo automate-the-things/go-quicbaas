@@ -110,7 +110,7 @@ func (d keepBare) Decode(b []byte, m map[string]any) error {
 	if err := d.Decoder.Decode(b, m); err != nil {
 		return err
 	}
-	blankNulls(m)
+	BlankNulls(m)
 	if d.observe != nil {
 		d.observe(m)
 	}
@@ -139,10 +139,10 @@ func fileLayer(v *viper.Viper) reflect.Value {
 	return layer
 }
 
-// blankNulls sets every bootstrap.seed or bootstrap.seed_trust key of the
+// BlankNulls sets every bootstrap.seed or bootstrap.seed_trust key of the
 // decoded map m that holds a null to an empty string, in either key form.
 // Keys are matched without regard to case, as viper matches them.
-func blankNulls(m map[string]any) {
+func BlankNulls(m map[string]any) {
 	for key, value := range m {
 		if value == nil && (strings.EqualFold(key, SeedKey) || strings.EqualFold(key, SeedTrustKey)) {
 			m[key] = ""
