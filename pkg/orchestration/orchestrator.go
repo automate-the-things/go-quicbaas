@@ -5263,23 +5263,30 @@ func (s *agentServiceImpl) lookupBackendCtx(ctx context.Context, name, projectID
 	if localBackendPinned(ctx) {
 		return s.lookupBackend(name)
 	}
+	var resolveErr error
 	if s.remoteResolver != nil {
-		backend, resolveErr := s.resolveRemoteBackend(ctx, name, projectID)
+		var backend AgentBackend
+		backend, resolveErr = s.resolveRemoteBackend(ctx, name, projectID)
 		if backend != nil {
 			return backend, nil
-		}
-		// The node the call was routed to could not be used: the call fails
-		// rather than run on a local backend it was never routed to.
-		var unusable *RemoteNodeUnusableError
-		if errors.As(resolveErr, &unusable) {
-			return nil, unusable
 		}
 	}
 	// A REMOTE SESSION IS ROUTED TO ITS HOST OR NOWHERE. The local backend
 	// never held it, and its "not found" would conclude a session that is
-	// still running on the agent. See session_routing.go.
+	// still running on the agent. See session_routing.go. The resolver's
+	// reason, when it gave one, travels with the session's error.
 	if pin, remote := remoteSessionPinFrom(ctx); remote {
-		return nil, &SessionHostUnavailableError{SessionID: pin.sessionID, Host: pin.host}
+		hostErr := &SessionHostUnavailableError{SessionID: pin.sessionID, Host: pin.host}
+		if resolveErr != nil {
+			return nil, errors.Join(hostErr, resolveErr)
+		}
+		return nil, hostErr
+	}
+	// The node the call was routed to could not be used: the call fails
+	// rather than run on a local backend it was never routed to.
+	var unusable *RemoteNodeUnusableError
+	if errors.As(resolveErr, &unusable) {
+		return nil, unusable
 	}
 	return s.lookupBackend(name)
 }
