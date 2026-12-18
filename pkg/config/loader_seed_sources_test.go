@@ -42,3 +42,35 @@ func TestLoader_OverrideDoesNotHideBareSeed(t *testing.T) {
 	full.Bootstrap = cfg.Bootstrap
 	require.ErrorIs(t, Validate(full), errSeedBlank)
 }
+
+// TestLoader_EnvironmentOnlySeed proves the Loader decodes a seed and pin
+// supplied only through the environment (#3742), with a file that omits the
+// bootstrap block, with a missing file and with no file, and Validate
+// refuses the seed: a node cannot start without applying it.
+func TestLoader_EnvironmentOnlySeed(t *testing.T) {
+	keyPEM, _ := seedTrustPEM(t)
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED", "/etc/quicbaas/seed.json")
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED_TRUST", keyPEM)
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+
+	omitting := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(omitting, []byte("logging:\n  level: info\n"), 0o600))
+	for name, path := range map[string]string{
+		"file omits the block": omitting,
+		"missing file":         filepath.Join(t.TempDir(), "missing.yaml"),
+		"no file":              "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := NewLoader().Load(path)
+			require.NoError(t, err)
+			require.Equal(t, seedPath("/etc/quicbaas/seed.json"), cfg.Bootstrap.Seed)
+			require.NotNil(t, cfg.Bootstrap.SeedTrust)
+			require.Equal(t, keyPEM, *cfg.Bootstrap.SeedTrust)
+
+			full := validatableConfig(t)
+			full.Bootstrap = cfg.Bootstrap
+			require.ErrorIs(t, Validate(full), errSeedNotApplied)
+		})
+	}
+}

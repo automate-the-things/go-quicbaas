@@ -40,8 +40,12 @@ const (
 // bootstrap guard. `seed: ""` already decodes to a non-nil empty value.
 // Each key's presence is tracked on its own across every source v merges.
 //
-// Neither key may be bound with BindEnv: a bound key is listed by viper
-// whether or not its variable is set, and would read as present.
+// Both keys are bound to the environment here, for every caller: a key the
+// configuration file omits is read from QUICBAAS_BOOTSTRAP_SEED or
+// QUICBAAS_BOOTSTRAP_SEED_TRUST through the environment set up on v (its
+// prefix, key replacer and AutomaticEnv). They are resolved by lookup rather
+// than with BindEnv: viper lists a bound key whether or not its variable is
+// set, so a bound key would read as present.
 func Decode(v *viper.Viper, out any, seed, trust **string) error {
 	// Presence is read per leaf across every source viper merges (config
 	// file, Set overrides, defaults, flags), before the decode drops a null
@@ -61,7 +65,19 @@ func Decode(v *viper.Viper, out any, seed, trust **string) error {
 		SeedKey:      seed,
 		SeedTrustKey: trust,
 	} {
-		if present[key] && *field == nil {
+		if *field != nil {
+			continue
+		}
+		// An environment-only value (QUICBAAS_BOOTSTRAP_SEED,
+		// QUICBAAS_BOOTSTRAP_SEED_TRUST) is resolved here: Unmarshal decodes
+		// only the keys some other source names, while a lookup of the key
+		// reads the environment the caller set up on v.
+		if v.IsSet(key) {
+			value := v.GetString(key)
+			*field = &value
+			continue
+		}
+		if present[key] {
 			empty := ""
 			*field = &empty
 		}
