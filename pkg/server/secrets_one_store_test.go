@@ -14,7 +14,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -55,7 +54,7 @@ func TestStartSecrets_SecretsAreTheOneEmbeddedNode(t *testing.T) {
 	require.NoError(t, srv.startSecrets())
 	require.NotNil(t, srv.secretsManager)
 
-	ctx := context.Background()
+	ctx := platformTaskContext(t)
 	shard, err := srv.qrdbClient.ForShard(qbshards.PlatformShardID)
 	require.NoError(t, err)
 	before, err := shard.KV().Scan(ctx, "")

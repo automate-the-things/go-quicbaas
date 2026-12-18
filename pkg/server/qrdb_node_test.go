@@ -891,7 +891,10 @@ func TestInitClusteredQRDBNode_MemoryKVRoundTrip(t *testing.T) {
 	// Retry until the single-node Raft leader is elected and the Put
 	// succeeds. Leader election in WithoutTransport mode is typically
 	// sub-10ms but may take a few election RTT cycles under CPU contention.
-	deadline := context.Background()
+	// The round trip is platform work: it runs as the node's service
+	// principal.
+	deadline, err := nodeServiceContext(s.qrdbNode)(context.Background())
+	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(deadline, 30*time.Second)
 	defer cancel()
 
