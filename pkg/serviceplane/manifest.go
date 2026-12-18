@@ -253,6 +253,34 @@ func (m *Manifest) validateScale() error {
 	return nil
 }
 
+// perNodeProbe reads a manifest's perNode as the JSON it was written as. A
+// struct decode gives "perNode": null the same nil as an absent perNode,
+// which runs one replica; the probe tells the two apart. It decodes with
+// encoding/json, so it matches the key the struct decode matched.
+type perNodeProbe struct {
+	Scale *struct {
+		PerNode json.RawMessage `json:"perNode"`
+	} `json:"scale"`
+}
+
+// refuse refuses a perNode written as null, as an empty perNode is.
+func (p *perNodeProbe) refuse() error {
+	if p.Scale != nil && string(p.Scale.PerNode) == "null" {
+		return &ManifestError{Field: "scale.perNode", Reason: "is null: omit it, or give the node constraints"}
+	}
+	return nil
+}
+
+// refuseNullPerNode refuses a manifest payload that writes "perNode": null.
+// payload has already decoded as a Manifest.
+func refuseNullPerNode(payload []byte) error {
+	var p perNodeProbe
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return &ManifestError{Field: "manifest", Reason: "does not decode: " + err.Error()}
+	}
+	return p.refuse()
+}
+
 // Placement resources an instance requests: the engine's resource names.
 const (
 	PlacementResourceCPU    = "cpu_millis"

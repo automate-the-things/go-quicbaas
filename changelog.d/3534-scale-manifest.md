@@ -10,3 +10,5 @@
   0, and the `rolling` strategy (#3534).
 - A release redeploy that these checks refuse leaves the previous release
   and its instances in place (#3534).
+- A signed manifest or release whose scale writes `"perNode": null` is
+  refused, as an empty `perNode` is (#3534).

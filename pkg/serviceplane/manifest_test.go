@@ -200,6 +200,73 @@ func TestManifestValidate_RefusesEmptyPerNode(t *testing.T) {
 	}
 }
 
+// withScale is v's JSON with the scale (and, in a release, the manifest's
+// scale) replaced by the raw scale given.
+func withScale(t *testing.T, v any, inRelease bool, scale string) []byte {
+	t.Helper()
+	body, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !inRelease {
+		doc["scale"] = json.RawMessage(scale)
+	} else {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(doc["manifest"], &m); err != nil {
+			t.Fatal(err)
+		}
+		m["scale"] = json.RawMessage(scale)
+		if doc["manifest"], err = json.Marshal(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestVerify_RefusesANullPerNode signs a manifest and a release whose scale
+// writes "perNode": null, under the key spellings encoding/json matches,
+// and expects the refusal an empty perNode gets; an absent perNode still
+// verifies.
+func TestVerify_RefusesANullPerNode(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	verifyManifest := func(payload []byte) error {
+		sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+		_, err := ring.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
+		return err
+	}
+	verifyRelease := func(payload []byte) error {
+		sig := ed25519.Sign(key, append([]byte(releaseDomain), payload...))
+		_, err := ring.VerifyRelease(&SignedRelease{Payload: payload, KeyID: "k1", Signature: sig})
+		return err
+	}
+	for _, scale := range []string{`{"perNode":null}`, `{"PERNODE":null}`, `{"perNode":null,"minAvailable":0}`} {
+		var me *ManifestError
+		if err := verifyManifest(withScale(t, validManifest(), false, scale)); !errors.As(err, &me) || me.Field != "scale.perNode" {
+			t.Errorf("Verify of scale %s = %v, want a ManifestError on scale.perNode", scale, err)
+		}
+		if err := verifyRelease(withScale(t, validRelease(), true, scale)); !errors.As(err, &me) || me.Field != "scale.perNode" {
+			t.Errorf("VerifyRelease of scale %s = %v, want a ManifestError on scale.perNode", scale, err)
+		}
+	}
+	for _, scale := range []string{`{}`, `{"replicas":1}`, `null`} {
+		if err := verifyManifest(withScale(t, validManifest(), false, scale)); err != nil {
+			t.Errorf("Verify of scale %s: %v", scale, err)
+		}
+		if err := verifyRelease(withScale(t, validRelease(), true, scale)); err != nil {
+			t.Errorf("VerifyRelease of scale %s: %v", scale, err)
+		}
+	}
+}
+
 func TestManifestValidate_PerNodeBoundsMinAvailable(t *testing.T) {
 	zone := []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}
 	m := validManifest()
