@@ -2548,6 +2548,15 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE1_HTTP_PORT=$${NODE1_HTTP##*:}; \
 	NODE2_HTTP_PORT=$${NODE2_HTTP##*:}; \
 	NODE3_HTTP_PORT=$${NODE3_HTTP##*:}; \
+	NODE1_GRPC=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 50051); \
+	NODE2_GRPC=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 50051); \
+	NODE3_GRPC=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node3 50051); \
+	NODE1_GRPC_PORT=$${NODE1_GRPC##*:}; \
+	NODE2_GRPC_PORT=$${NODE2_GRPC##*:}; \
+	NODE3_GRPC_PORT=$${NODE3_GRPC##*:}; \
+	if [ -z "$$NODE1_GRPC_PORT" ] || [ -z "$$NODE2_GRPC_PORT" ] || [ -z "$$NODE3_GRPC_PORT" ]; then \
+		echo "$(RED)Error: a cluster node published no gRPC port$(NC)"; exit 1; \
+	fi; \
 	echo "$(YELLOW)Waiting for all 3 cluster nodes to become ready (up to 120s)...$(NC)"; \
 	NODE_URLS="https://localhost:$$NODE1_HTTP_PORT https://localhost:$$NODE2_HTTP_PORT https://localhost:$$NODE3_HTTP_PORT"; \
 	WAIT_STACK_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; export WAIT_STACK_CA; \
@@ -2578,6 +2587,9 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	QUICBAAS_NODE2_URL="https://localhost:$$NODE2_HTTP_PORT" \
 	QUICBAAS_NODE3_URL="https://localhost:$$NODE3_HTTP_PORT" \
 	QUICBAAS_NODE4_URL="https://localhost:$$NODE4_HTTP_PORT" \
+	QUICBAAS_NODE1_GRPC="localhost:$$NODE1_GRPC_PORT" \
+	QUICBAAS_NODE2_GRPC="localhost:$$NODE2_GRPC_PORT" \
+	QUICBAAS_NODE3_GRPC="localhost:$$NODE3_GRPC_PORT" \
 	QUICBAAS_NODE1_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node1" \
 	QUICBAAS_NODE2_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node2" \
 	QUICBAAS_NODE3_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node3" \

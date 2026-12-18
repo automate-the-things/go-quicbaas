@@ -42,9 +42,9 @@ const txnCreateIfAbsentRounds = 50
 // carries a non-zero revision, and every node then serves the winner's value.
 // Across rounds the winner's revision grows.
 func TestClusterTransactionCreateIfAbsent_TwoNodesOneWins(t *testing.T) {
-	if helpers.IsStandaloneMode(t, helpers.GetClusterEndpoints()) {
-		t.Skip("cluster running in standalone/embedded mode; the cross-node transaction race needs a Raft cluster")
-	}
+	// Skips only when a reached node reports itself the sole member; an
+	// unreachable or leaderless configured cluster fails the test.
+	helpers.RequireRaftCluster(t, helpers.GetClusterEndpoints(), 120*time.Second)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
