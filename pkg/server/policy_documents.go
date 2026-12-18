@@ -62,6 +62,17 @@ func kmsBackendNodeLocal(backend config.BackendType) bool {
 	return false
 }
 
+// selectedKMSBackendNodeLocal reports whether the KMS backend cfg selects
+// (kmsBackendSpec) keeps its key material on the node alone. An auto backend
+// resolves to a TPM or software, both node-local.
+func selectedKMSBackendNodeLocal(cfg *config.Config) bool {
+	backend := kmsBackendSpec(cfg).Backend
+	if config.IsAutoBackend(backend) {
+		return true
+	}
+	return kmsBackendNodeLocal(backend)
+}
+
 var _ documents.KeyProvisioner = kmsKeyProvisioner{}
 
 // EnsureKey makes sure tenant's policy signing key exists. The key ID comes
@@ -77,7 +88,7 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 		return policy.ErrTenantRequired
 	}
 	if p.nodeLocalInCluster {
-		return fmt.Errorf("%w: this cluster's KMS backend keeps keys on each node, so a policy signing key made here could not verify the replicated documents on a peer; configure a cluster-shared KMS backend (kms.backend) for policy documents", documents.ErrUnavailable)
+		return fmt.Errorf("%w: this cluster's KMS backend keeps keys on each node, so a policy signing key made here could not verify the replicated documents on a peer; select a cluster-shared KMS backend for policy documents", documents.ErrUnavailable)
 	}
 	keyID := xkmssign.DefaultKeyFor(tenant)
 	if _, err := p.kms.GetKey(ctx, keyID); err == nil {
@@ -223,7 +234,7 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if s.kmsManager == nil {
 		return nil, documents.ErrUnavailable
 	}
-	nodeLocalInCluster := s.config != nil && kmsBackendNodeLocal(s.config.KMS.Backend) && s.isClusterMode()
+	nodeLocalInCluster := s.config != nil && selectedKMSBackendNodeLocal(s.config) && s.isClusterMode()
 	svc, err := newPolicyDocumentService(s.kmsManager, s.liveTenantStoreResolver(), nodeLocalInCluster)
 	if err != nil {
 		return nil, err

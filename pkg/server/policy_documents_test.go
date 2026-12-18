@@ -170,6 +170,41 @@ func TestKmsKeyProvisioner_NodeLocalBackendInClusterRefuses(t *testing.T) {
 	require.Empty(t, fake.gens, "no node-local key is generated")
 }
 
+// The cluster signing guard reads the KMS backend the node selects, not the
+// legacy kms.backend field the selection overrides.
+func TestPolicyDocuments_ClusterGuardReadsSelectedKMSBackend(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Server.Mode = config.ServerModeCluster
+	cfg.KMS.Backend = config.BackendType("vault")
+	cfg.Crypto.Subsystems.KMS.Backend = config.BackendTypeSoftware
+	s := &Server{config: cfg, kmsManager: policyDocsKMSForTest(t)}
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := s.policyDocuments().Put(ctx, "acme", policy.Document{Kind: policy.KindIntake, Name: "default", Tenant: "acme", Version: 1, Spec: json.RawMessage(`{"intake":"open"}`)})
+	require.ErrorIs(t, err, documents.ErrUnavailable)
+	_, err = s.kmsManager.GetKey(ctx, xkmssign.DefaultKeyFor("acme"))
+	require.Error(t, err, "no node-local policy signing key is made")
+
+	for _, tc := range []struct {
+		name      string
+		subsystem config.BackendType
+		top       config.BackendType
+		legacy    config.BackendType
+		nodeLocal bool
+	}{
+		{"subsystem software over legacy shared", config.BackendTypeSoftware, "", "vault", true},
+		{"crypto default software over legacy shared", "", config.BackendTypeSoftware, "vault", true},
+		{"subsystem shared over legacy software", config.BackendType("pkcs11"), "", config.BackendTypeSoftware, false},
+		{"legacy shared with no crypto backend", "", "", "vault", false},
+		{"nothing selected is auto", "", "", "", true},
+	} {
+		c := &config.Config{}
+		c.Crypto.Subsystems.KMS.Backend = tc.subsystem
+		c.Crypto.Backend = tc.top
+		c.KMS.Backend = tc.legacy
+		assert.Equal(t, tc.nodeLocal, selectedKMSBackendNodeLocal(c), tc.name)
+	}
+}
+
 func TestKMSBackendNodeLocal(t *testing.T) {
 	for _, b := range []string{"", "software", "tpm2", "quantum"} {
 		require.True(t, kmsBackendNodeLocal(config.BackendType(b)), b)
