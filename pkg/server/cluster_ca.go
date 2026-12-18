@@ -533,10 +533,17 @@ func (s *Server) sealedListenerTLS() (*tls.Config, error) {
 	}
 	if sec.TLSCAFile != "" {
 		caPEM, err := os.ReadFile(sec.TLSCAFile)
+		if os.IsNotExist(err) && sec.TLSCertFile == "" && sec.TLSKeyFile == "" {
+			// Without an operator API certificate, the CA file is where
+			// initializeCA writes the CA chain once the CA is provisioned:
+			// until then the cluster trust anchors held in memory are the
+			// client CAs.
+			caPEM, err = nil, nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("read the configured client CA for the sealed listeners: %w", err)
 		}
-		if !tlsConfig.ClientCAs.AppendCertsFromPEM(caPEM) {
+		if caPEM != nil && !tlsConfig.ClientCAs.AppendCertsFromPEM(caPEM) {
 			return nil, fmt.Errorf("the configured client CA %s holds no certificate", sec.TLSCAFile)
 		}
 	}

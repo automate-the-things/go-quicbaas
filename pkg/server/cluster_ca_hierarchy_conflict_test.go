@@ -175,3 +175,18 @@ func TestSealedListener_ClientVerifiesUnsealAddress(t *testing.T) {
 		t.Fatal("the TLS handshake did not finish")
 	}
 }
+
+// TestSealedListener_AutoProvisionedCAFileNotYetWritten: with no operator
+// API certificate, the configured CA file is where the CA writes its chain
+// once provisioned. A sealed first boot comes up before that file exists,
+// with the cluster trust anchors as its client CAs.
+func TestSealedListener_AutoProvisionedCAFileNotYetWritten(t *testing.T) {
+	srv, _ := newSealedListenerTestServer(t)
+	srv.config.Security.TLSCAFile = filepath.Join(srv.config.Storage.DataDir, "certs", "ca-chain.crt")
+	_, statErr := os.Stat(srv.config.Security.TLSCAFile)
+	require.True(t, os.IsNotExist(statErr), "the CA file is not written yet")
+
+	require.NoError(t, srv.deferClusterCAUntilUnseal(), "the sealed listener comes up")
+	require.NotNil(t, srv.sealedTLSConfig)
+	assert.Len(t, srv.sealedTLSConfig.Certificates, 1)
+}
