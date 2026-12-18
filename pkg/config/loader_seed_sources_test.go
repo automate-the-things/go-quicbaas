@@ -14,6 +14,11 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"testing"
@@ -125,4 +130,37 @@ func TestLoader_YAMLInJSONNamedFile(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, cfg.Bootstrap.Seed, "the bare seed is kept")
 	require.Empty(t, *cfg.Bootstrap.Seed)
+}
+
+
+// TestLoader_SaveToFileRefusesNonPublicKeyPin proves SaveToFile checks the
+// bootstrap.seed_trust pin before it writes (#3758): a signing private key
+// supplied as the pin is refused and the group-readable node config it would
+// overwrite keeps its bytes, while a public-key pin is saved.
+func TestLoader_SaveToFileRefusesNonPublicKeyPin(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	private := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+
+	path := filepath.Join(t.TempDir(), "node.yaml")
+	original := []byte("logging:\n  level: info\n")
+	require.NoError(t, os.WriteFile(path, original, 0o600))
+	require.NoError(t, os.Chmod(path, 0o640))
+
+	cfg := Default()
+	cfg.Bootstrap.SeedTrust = &private
+	require.Error(t, NewLoader().SaveToFile(cfg, path))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, original, got, "the refused pin leaves the destination untouched")
+
+	keyPEM, _ := seedTrustPEM(t)
+	cfg.Bootstrap.SeedTrust = &keyPEM
+	require.NoError(t, NewLoader().SaveToFile(cfg, path))
+	loaded, err := NewLoader().Load(path)
+	require.NoError(t, err)
+	require.NotNil(t, loaded.Bootstrap.SeedTrust)
+	require.Equal(t, keyPEM, *loaded.Bootstrap.SeedTrust)
 }

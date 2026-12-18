@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/bootstrapdecode"
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
@@ -416,7 +417,19 @@ func (l *Loader) bindLoggingFlags(cmd *cobra.Command) error {
 }
 
 // SaveToFile saves the configuration to a YAML file at the specified path.
+//
+// A bootstrap.seed_trust pin is checked with seedguard.TrustKey before
+// anything is written, as the devcluster generator checks it: the writer
+// marshals the pin verbatim, and os.WriteFile keeps the permissions of a file
+// it overwrites, so a signing private key supplied as the pin by mistake
+// would reach a group-readable node config before any startup guard refused
+// it. A refused pin leaves the destination untouched.
 func (l *Loader) SaveToFile(cfg *Config, path string) error {
+	if trust := cfg.Bootstrap.SeedTrust; trust != nil {
+		if _, err := seedguard.TrustKey(*trust); err != nil {
+			return api.NewConfigSectionValidationError("config.Loader.SaveToFile", "bootstrap", err)
+		}
+	}
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
 		return api.NewConfigMarshalError("config.Loader.SaveToFile", err)
