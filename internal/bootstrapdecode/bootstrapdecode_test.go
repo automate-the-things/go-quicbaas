@@ -46,7 +46,7 @@ func fileViper(t *testing.T, content string) *viper.Viper {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 	v.SetConfigFile(path)
-	require.NoError(t, v.ReadInConfig())
+	require.NoError(t, ReadInConfig(v))
 	return v
 }
 
@@ -147,6 +147,77 @@ func TestDecode_UnsetBindingIsAbsent(t *testing.T) {
 	n := decodeNode(t, v)
 	require.Nil(t, n.Bootstrap.Seed, "an unset binding is no seed")
 	require.Nil(t, n.Bootstrap.SeedTrust, "an unset binding is no pin")
+}
+
+
+// TestReadInConfig_OneSnapshot proves the key presence and the values come
+// from the same read of the file (#3752): a file replaced after viper's own
+// read cannot leave the null of one version beside the values of the other.
+func TestReadInConfig_OneSnapshot(t *testing.T) {
+	swap := func(t *testing.T, content string) {
+		t.Helper()
+		orig := readFile
+		t.Cleanup(func() { readFile = orig })
+		readFile = func(string) ([]byte, error) { return []byte(content), nil }
+	}
+
+	// Viper reads a seed path, the snapshot a bare seed: the bare seed is
+	// kept, so the node refuses to start rather than run unseeded.
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("bootstrap:\n  seed: /etc/quicbaas/seed.json\n"), 0o600))
+	swap(t, "bootstrap:\n  seed:\n")
+	v := viper.New()
+	v.SetConfigFile(path)
+	require.NoError(t, ReadInConfig(v))
+	n := decodeNode(t, v)
+	require.NotNil(t, n.Bootstrap.Seed)
+	require.Empty(t, *n.Bootstrap.Seed, "the snapshot's bare seed is kept")
+
+	// Viper reads a bare seed, the snapshot a seed path: the path is used.
+	require.NoError(t, os.WriteFile(path, []byte("bootstrap:\n  seed:\n"), 0o600))
+	swap(t, "bootstrap:\n  seed: /etc/quicbaas/seed.json\n")
+	v = viper.New()
+	v.SetConfigFile(path)
+	require.NoError(t, ReadInConfig(v))
+	n = decodeNode(t, v)
+	require.NotNil(t, n.Bootstrap.Seed)
+	require.Equal(t, "/etc/quicbaas/seed.json", *n.Bootstrap.Seed)
+}
+
+// TestDecode_BareDottedKeyIsPresent proves a literal top-level
+// `bootstrap.seed` or `bootstrap.seed_trust` key with a null value, which
+// viper accepts, is kept present like the nested form (#3752).
+func TestDecode_BareDottedKeyIsPresent(t *testing.T) {
+	n := decodeNode(t, fileViper(t, "bootstrap.seed:\nbootstrap.seed_trust:\n"))
+	require.NotNil(t, n.Bootstrap.Seed, "a bare dotted seed is present")
+	require.Empty(t, *n.Bootstrap.Seed)
+	require.NotNil(t, n.Bootstrap.SeedTrust, "a bare dotted pin is present")
+	require.Empty(t, *n.Bootstrap.SeedTrust)
+
+	v := fileViper(t, "bootstrap.seed:\n")
+	v.SetDefault(SeedKey, "/etc/quicbaas/seed.json")
+	n = decodeNode(t, v)
+	require.NotNil(t, n.Bootstrap.Seed)
+	require.Empty(t, *n.Bootstrap.Seed, "the default does not mask the bare dotted seed")
+	require.Nil(t, n.Bootstrap.SeedTrust)
+}
+
+// TestDecode_OverrideOutranksEnvironmentAndFile proves the decode keeps
+// viper's precedence (#3752): a key an embedding host sets with Set wins
+// over the environment and over a bare key in the file.
+func TestDecode_OverrideOutranksEnvironmentAndFile(t *testing.T) {
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED_TRUST", "from-env")
+	v := fileViper(t, "bootstrap:\n  seed:\n  seed_trust: from-file\n")
+	v.Set(SeedTrustKey, "from-host")
+	v.Set(SeedKey, "/from/host.json")
+	n := decodeNode(t, v)
+	require.Equal(t, "from-host", *n.Bootstrap.SeedTrust, "the override wins over the environment")
+	require.Equal(t, "/from/host.json", *n.Bootstrap.Seed, "the override wins over the file's bare seed")
+
+	v = fileViper(t, "bootstrap.seed_trust:\n")
+	v.Set(SeedTrustKey, "from-host")
+	n = decodeNode(t, v)
+	require.Equal(t, "from-host", *n.Bootstrap.SeedTrust, "the override wins over a bare dotted key")
 }
 
 // TestConfigPackage_PublishesNoDecode proves the shared decode is not part of
