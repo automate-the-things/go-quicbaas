@@ -18,7 +18,7 @@ import (
 func TestNodeTimeSeriesStorage_ListMetricsCarriesTheCallersContext(t *testing.T) {
 	srv := withTempServer(t)
 	rec := &identityRecorder{}
-	node := buildMemoryStandaloneNode(t, rec.binder(srv.bindServicePrincipalWhenAnonymous))
+	node := buildMemoryStandaloneNode(t, rec.binder(refuseAnonymousCall))
 	t.Cleanup(func() { require.NoError(t, node.Close()) })
 	srv.setQRDBNode(node)
 	rec.reset()

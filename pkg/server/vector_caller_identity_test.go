@@ -61,7 +61,7 @@ func TestStartVector_TenantUsersCallKeepsTheUsersIdentity(t *testing.T) {
 	rec := &identityRecorder{}
 	node := buildMemoryStandaloneNode(t,
 		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
-		rec.binder(srv.bindServicePrincipalWhenAnonymous),
+		rec.binder(refuseAnonymousCall),
 	)
 	t.Cleanup(func() { require.NoError(t, node.Close()) })
 	srv.setQRDBNode(node)

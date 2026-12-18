@@ -47,9 +47,9 @@ func (s *Server) startVector() error {
 	s.logger.Info("Initializing vector service...")
 
 	nodeClient := s.getQRDBNode().Client()
-	// Every call keeps its caller's identity: the node's context binder
-	// (bindServicePrincipalWhenAnonymous) decides, per call, whether an
-	// anonymous call runs as the service principal.
+	// Every call keeps its caller's identity; the node's context binder
+	// (refuseAnonymousCall) refuses a call with none. Platform work binds the
+	// service principal itself.
 	nodeStorage := newNodeVectorStorage(nodeClient)
 	logAdapter := logger.NewAdapter(s.logger)
 	opts := []service.VectorServiceOption{

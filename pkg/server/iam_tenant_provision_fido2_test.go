@@ -100,7 +100,7 @@ func newPasskeyFixture(t *testing.T) *passkeyFixture {
 	// role work on a node with no service principal.
 	nodeOpts := []qrdbnode.NodeOption{
 		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
-		qrdbnode.WithContextBinder(srv.bindServicePrincipalWhenAnonymous),
+		qrdbnode.WithContextBinder(refuseAnonymousCall),
 		qrdbnode.WithSessionIssuer(srv.loginSessionIssuer),
 	}
 	for _, v := range srv.loginFactorVerifiers {
