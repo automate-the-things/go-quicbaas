@@ -332,10 +332,7 @@ func TestKVWorkflowPersistor_LoadAllRoundTrip(t *testing.T) {
 	require.NotNil(t, client)
 
 	p := newKVWorkflowPersistor(client, 1)
-	// LoadAll is the boot rehydrate, a platform task: the test runs as the
-	// service principal it binds.
-	ctx, err := nodeServiceContext(srv.getQRDBNode())(context.Background())
-	require.NoError(t, err)
+	ctx := context.Background()
 
 	require.NoError(t, p.Save(ctx, &orchestration.WorkflowDefinition{TenantID: "acme", Name: "wf-load-A"}))
 

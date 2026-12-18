@@ -47,17 +47,18 @@ func (s *Server) startVector() error {
 	s.logger.Info("Initializing vector service...")
 
 	nodeClient := s.getQRDBNode().Client()
-	// Every call keeps its caller's identity; the node's context binder
-	// (refuseAnonymousCall) refuses a call with none. Platform work binds the
-	// service principal itself.
 	nodeStorage := newNodeVectorStorage(nodeClient)
+	if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
+		// The vector namespaces are quicbaas's own store on its embedded
+		// node: its calls run as the node's service principal.
+		if ns, ok := nodeStorage.(*nodeVectorStorage); ok {
+			ns.vc = &serviceVectorClient{VectorClient: nodeClient.Vector(), bind: bind}
+		}
+	}
 	logAdapter := logger.NewAdapter(s.logger)
 	opts := []service.VectorServiceOption{
 		service.WithVectorShardID(s.config.Vector.ShardID),
 		service.WithVectorIndexFactory(NewVectorIndexFactory()),
-		// The boot load of the namespaces is platform work: it binds the
-		// service principal itself.
-		service.WithVectorServiceContext(nodeServiceContext(s.getQRDBNode())),
 	}
 	vectorSvc, err := service.NewVectorService(nodeStorage, logAdapter, opts...)
 	if err != nil {

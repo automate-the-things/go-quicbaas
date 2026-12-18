@@ -258,7 +258,7 @@ func TestCatalogBatchTransactor_RestoreWaitsForCompareAndCommit(t *testing.T) {
 	<-reader.reading
 
 	fake := &backupBatchFakeKV{backupFakeKV: newBackupFakeKV()}
-	store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil }, nil)
+	store := newBackupLiveStorage(func() (interfaces.KVStore, error) { return fake, nil })
 	if err := store.WriteBatch(ctx, []backup.KeyValue{{Key: []byte("other/key"), Value: []byte("v")}}); err != nil {
 		t.Fatalf("WriteBatch(non-catalog) error = %v", err)
 	}
