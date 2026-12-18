@@ -534,6 +534,72 @@ func TestSealedListener_RestartKeepsGeneratedAPICertificate(t *testing.T) {
 		"the sealed window keeps the generated API certificate")
 }
 
+
+// newTestEnrollmentPair returns a self-signed enrollment certificate with
+// the given extended key usages and names.
+func newTestEnrollmentPair(t *testing.T, usages []x509.ExtKeyUsage, dns []string, ips []net.IP) (*x509.Certificate, tls.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "Cluster Enrollment"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           usages,
+		DNSNames:              dns,
+		IPAddresses:           ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}
+}
+
+// TestSealedListener_EnrollmentCertificateMustServeUnsealClients: the
+// enrollment certificate is served on the sealed listeners only when an
+// unseal client can verify it as a server: a certificate restricted to
+// client authentication is refused, and with every bind host unspecified a
+// certificate that names no DNS name or IP is refused (#3754).
+func TestSealedListener_EnrollmentCertificateMustServeUnsealClients(t *testing.T) {
+	loopback := []net.IP{net.ParseIP(config.DefaultSealedBindHost)}
+	for _, tc := range []struct {
+		name        string
+		usages      []x509.ExtKeyUsage
+		dns         []string
+		ips         []net.IP
+		unspecified bool
+		wantErr     bool
+	}{
+		{name: "client auth only", usages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, ips: loopback, wantErr: true},
+		{name: "server auth", usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, ips: loopback},
+		{name: "unspecified hosts, no names", usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, unspecified: true, wantErr: true},
+		{name: "unspecified hosts, a DNS name", usages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, dns: []string{"node-1.cluster"}, unspecified: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newSealedListenerTestServer(t)
+			cert, pair := newTestEnrollmentPair(t, tc.usages, tc.dns, tc.ips)
+			var err error
+			srv.clusterEnrollment, err = newClusterEnrollmentMaterial(certPEM(cert), nil, nil, &pair)
+			require.NoError(t, err)
+			if tc.unspecified {
+				srv.config.Server.SealedBindHost = "0.0.0.0"
+				srv.config.Server.Host = "::"
+			}
+			err = srv.deferClusterCAUntilUnseal()
+			if tc.wantErr {
+				assert.ErrorIs(t, err, errSealedListenerCertificateUnverifiable)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
 // newSealedClusterTestServer returns a server over a passphrase-sealed qrdb
 // node with the barrier cluster CA, enrollment credentials, and the sealed
 // gRPC listener on a drawn port.

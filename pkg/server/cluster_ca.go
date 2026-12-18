@@ -636,13 +636,20 @@ func (s *Server) checkEnrollmentCertificateForUnseal() error {
 	for _, cert := range s.clusterEnrollment.chain {
 		intermediates.AddCert(cert)
 	}
+	// An unseal client verifies a server: the certificate must be good for
+	// serverAuth, not merely for some usage.
 	if _, err := leaf.Verify(x509.VerifyOptions{
 		DNSName:       host,
 		Roots:         roots,
 		Intermediates: intermediates,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}); err != nil {
 		return fmt.Errorf("%w for %q: %w", errSealedListenerCertificateUnverifiable, host, err)
+	}
+	// With every bind host unspecified there is no address to check it
+	// against: it must at least name a DNS name or IP a client can verify.
+	if host == "" && len(leaf.DNSNames) == 0 && len(leaf.IPAddresses) == 0 {
+		return fmt.Errorf("%w: the certificate names no DNS name or IP address", errSealedListenerCertificateUnverifiable)
 	}
 	return nil
 }
