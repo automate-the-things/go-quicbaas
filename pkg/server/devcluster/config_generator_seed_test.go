@@ -150,7 +150,6 @@ func TestGenerateConfigFiles_RefusesPrivateKeyPin(t *testing.T) {
 	require.True(t, os.IsNotExist(statErr), "no output directory is created")
 }
 
-
 // TestGenerateConfigFiles_NodeWithoutConfig proves generation still writes
 // the file of a node whose Config a caller cleared through the manager's
 // node pointers (#3753): the pin check skips it, and the file comes from the
