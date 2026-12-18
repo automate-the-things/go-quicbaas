@@ -668,6 +668,13 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
 		preserveEnvArgument(reqBody, arguments)
+	} else if isCluster {
+		// The membership tools read camelCase arguments (shardID, nodeID)
+		// the generic snake_case conversion does not produce.
+		arguments, err = clusterArguments(method, reqBody, t.convertToArguments)
+		if err != nil {
+			return nil, err
+		}
 	} else if isMCPKVService(service) {
 		arguments = t.kvArguments(method, reqBody)
 	} else {
@@ -1325,7 +1332,13 @@ func ToolName(service, method string) string {
 			return "quicbaas_health_" + camelToSnake(method)
 		}
 	case "Cluster":
+		// The cluster client's Nodes is served from the status tool, as
+		// the gRPC transport serves it; node membership tools carry no
+		// "cluster" segment (pkg/api/mcp/tools.go).
 		clusterToolMap := map[string]string{
+			"Nodes":              "quicbaas_cluster_status",
+			"AddNode":            "quicbaas_add_node",
+			"RemoveNode":         "quicbaas_remove_node",
 			"Rebalance":          "quicbaas_rebalance_cluster",
 			"GetRebalanceStatus": "quicbaas_rebalance_status",
 		}

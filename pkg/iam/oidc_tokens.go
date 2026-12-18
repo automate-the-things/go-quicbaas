@@ -439,23 +439,20 @@ func (s *TokenService) GenerateAuthCode(ctx context.Context, req *AuthorizeReque
 }
 
 // ValidateAuthCode validates an authorization code and returns its data.
-// The code is deleted after successful validation (one-time use).
+// The code is taken by one guarded operation (one-time use): of concurrent
+// validations of one code exactly one succeeds. An expired code is consumed
+// as well, and a failed take refuses the code.
 func (s *TokenService) ValidateAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
-	// Get authorization code
-	authCode, err := s.storage.GetAuthCode(ctx, code)
+	authCode, err := s.storage.TakeAuthCode(ctx, code)
 	if err != nil {
-		return nil, dberrors.NotFound("iam.TokenService.ValidateAuthCode", "authorization code")
-	}
-
-	// Check if expired
-	if authCode.IsExpired() {
-		_ = s.storage.DeleteAuthCode(ctx, code)
-		return nil, dberrors.New(dberrors.ErrForbidden, "iam.TokenService.ValidateAuthCode", "authorization code expired")
-	}
-
-	// Delete code (one-time use)
-	if err := s.storage.DeleteAuthCode(ctx, code); err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, dberrors.NotFound("iam.TokenService.ValidateAuthCode", "authorization code")
+		}
 		return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.TokenService.ValidateAuthCode", "failed to consume authorization code")
+	}
+
+	if authCode.IsExpired() {
+		return nil, dberrors.New(dberrors.ErrForbidden, "iam.TokenService.ValidateAuthCode", "authorization code expired")
 	}
 
 	return authCode, nil
