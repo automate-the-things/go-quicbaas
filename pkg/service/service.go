@@ -1750,6 +1750,11 @@ type ServiceBuilder interface {
 	// incomplete value fails service construction rather than degrading.
 	WithSchedulerClustering(clustering *SchedulerClustering) ServiceBuilder
 
+	// WithSchedulerServiceContext sets the binder the scheduler's start runs
+	// under. The engine's counter load and its sweeps are platform work no
+	// caller is behind, so they run as the service principal it binds.
+	WithSchedulerServiceContext(bind func(context.Context) (context.Context, error)) ServiceBuilder
+
 	// WithOrchestrationKVStore sets the store that backs durable orchestration
 	// state — projects, agent registrations and tasks. The server passes its
 	// tenant-routed store so a barrier-isolated tenant's orchestration records
@@ -1870,6 +1875,7 @@ type serviceBuilder struct {
 	cryptoManager             interfaces.CryptoManager
 	kvStoreProvider           func(shardID uint64) interface{}
 	schedulerClustering       *SchedulerClustering
+	schedulerServiceContext   func(context.Context) (context.Context, error)
 	orchestrationKVStore      interfaces.KVStore
 	orchestrationAuditor      orchestration.StoreAuditor
 	caService                 interface{}
@@ -1959,6 +1965,11 @@ func (b *serviceBuilder) WithKVStoreProvider(provider func(shardID uint64) inter
 
 func (b *serviceBuilder) WithSchedulerClustering(clustering *SchedulerClustering) ServiceBuilder {
 	b.schedulerClustering = clustering
+	return b
+}
+
+func (b *serviceBuilder) WithSchedulerServiceContext(bind func(context.Context) (context.Context, error)) ServiceBuilder {
+	b.schedulerServiceContext = bind
 	return b
 }
 

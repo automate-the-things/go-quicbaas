@@ -286,7 +286,12 @@ func (s *Server) oidcSigningStoreType() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := s.useReplicatedOIDCSigningStore(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), shardClient.Transaction()); err != nil {
+	// The OIDC signing-key store is the platform's own: the issuer reads,
+	// rotates and versions its keys as the service principal.
+	bind := nodeServiceContext(s.getQRDBNode())
+	kv := servicePrincipalKV(shardClient.KV(), bind)
+	tx := servicePrincipalTransaction(shardClient.Transaction(), bind)
+	if err := s.useReplicatedOIDCSigningStore(xkmssdk.NewQRDBStorageBackend(kv), tx); err != nil {
 		return "", err
 	}
 	return oidcSigningBackendName, nil

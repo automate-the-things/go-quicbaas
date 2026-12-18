@@ -55,6 +55,9 @@ func (s *Server) startVector() error {
 	opts := []service.VectorServiceOption{
 		service.WithVectorShardID(s.config.Vector.ShardID),
 		service.WithVectorIndexFactory(NewVectorIndexFactory()),
+		// The boot load of the namespaces is platform work: it binds the
+		// service principal itself.
+		service.WithVectorServiceContext(nodeServiceContext(s.getQRDBNode())),
 	}
 	vectorSvc, err := service.NewVectorService(nodeStorage, logAdapter, opts...)
 	if err != nil {
