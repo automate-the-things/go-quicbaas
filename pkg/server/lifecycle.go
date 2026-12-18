@@ -1310,7 +1310,8 @@ func (s *Server) kmsReplicatedKeyOwnerStore(local xkmssdk.StorageBackend) (xkmss
 	if err != nil {
 		return nil, err
 	}
-	return xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), "kms-key-owners/")
+	// The ownership proofs are the platform's; the KMS service checks the caller's tenant before it reads one.
+	return xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(newSystemKVClient(shardClient.KV())), "kms-key-owners/")
 }
 
 // startSecrets initializes the secrets manager unconditionally when the

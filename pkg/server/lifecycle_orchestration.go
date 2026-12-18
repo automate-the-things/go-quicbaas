@@ -88,7 +88,8 @@ func (s *Server) taskClaimArbiter() (orchestration.TaskClaimArbiter, error) {
 	if client == nil {
 		return nil, ErrNoClaimArbiter
 	}
-	return orchestration.NewTransactionClaimArbiter(client.Transaction(), client.KV())
+	// The claim records are the platform's, so the arbiter runs as the system tenant.
+	return orchestration.NewTransactionClaimArbiter(newSystemTransactionClient(client.Transaction()), newSystemKVClient(client.KV()))
 }
 
 // startOrchestration initializes the agent orchestration service and attaches
@@ -1133,7 +1134,8 @@ func (s *Server) jobLeaseStore(ttl time.Duration) (orchestration.JobLeaseStore, 
 	if client == nil {
 		return nil, ErrNoJobLeaseStore
 	}
-	return orchestration.NewTransactionJobLeaseStore(client.Transaction(), client.KV(), ttl)
+	// The lease records are the platform's, so the store runs as the system tenant.
+	return orchestration.NewTransactionJobLeaseStore(newSystemTransactionClient(client.Transaction()), newSystemKVClient(client.KV()), ttl)
 }
 
 // jobSweeper runs one maintenance pass: the reaper over the fleet's leases
