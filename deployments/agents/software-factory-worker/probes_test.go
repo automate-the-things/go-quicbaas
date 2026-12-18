@@ -324,6 +324,35 @@ func TestGitCredentialsInURLProbe_FailsWhenGitConnectsBeforeRefusing(t *testing.
 	}
 }
 
+
+// TestGitCredentialsInURLProbe_FailsWhenAGitCallStalls drives the probe against
+// a git that never returns from one of the probe's three ls-remote calls: the
+// probe's own bound must end it and report the timeout as a failure of that
+// call, well within the host test's deadline.
+func TestGitCredentialsInURLProbe_FailsWhenAGitCallStalls(t *testing.T) {
+	for name, tc := range map[string]struct{ arg, want string }{
+		"credentialed URL":  {"http://*@*", "ls-remote of the credentialed URL did not finish"},
+		"credential helper": {"credential.helper=!*", "ls-remote with the credential helper did not finish"},
+		"http.extraHeader":  {"http.extraHeader=*", "ls-remote with http.extraHeader did not finish"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			out, err := runGitCredentialsInURLProbeWrapped(t, "[transfer]\n\tcredentialsInUrl = die\n", func(realGit string) string {
+				return "#!/bin/sh\nfor a do\n  case \"$a\" in " + tc.arg + ") exec sleep 600;; esac\ndone\nexec '" + realGit + "' \"$@\"\n"
+			}, "PROBE_GIT_TIMEOUT=1")
+			if err == nil {
+				t.Fatalf("the probe passed against a git that stalls on the %s call: %s", name, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Fatalf("the probe failed for another reason than the stalled %s call: %v\n%s", name, err, out)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Fatalf("the probe took %s to give up on the stalled %s call", elapsed, name)
+			}
+		})
+	}
+}
+
 // TestProbes_SerenaTypeScriptInstallationIsUnderSerenaHome pins the probe's
 // check that serena's TypeScript installation, where serena pins tsserver for
 // an untrusted project, is under $SERENA_HOME before any language runs, and
