@@ -65,7 +65,6 @@ func (p *Plane) Redeploy(ctx context.Context, tenant string, sr *SignedRelease) 
 	return p.Get(ctx, tenant, name)
 }
 
-
 // admitRelease runs the admission FillSlot runs on a service release (its
 // class, scale and rollout) before the roller touches a slot. A fill the
 // checks refuse is rolled back by draining the target slot, and that slot

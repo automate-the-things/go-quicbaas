@@ -69,7 +69,6 @@ func TestRedeploy_RollsThroughTheRollerAndAnswersTheService(t *testing.T) {
 	}
 }
 
-
 // TestRedeploy_ARefusedReleaseKeepsThePreviousReleaseServing rolls
 // releases out as the ab-switch strategy does: fill the inactive slot and
 // switch to it, or, when the fill fails, drain it. After two rollouts the
