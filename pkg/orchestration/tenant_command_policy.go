@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // CommandDecision is a tenant's signed lifecycle policy's answer for one
@@ -94,4 +95,29 @@ func authorizeTenantCommand(ctx context.Context, job *JobContext, criterion Revi
 		return nil
 	}
 	return &TenantCommandDeniedError{Name: criterion.Name, Reason: decision.Reason}
+}
+
+
+// containerCommandValidatorKind is the criterion kind whose command runs
+// inside the job's worker container (the SDLC module's verification
+// validator). Its validator is registered from outside this package, so the
+// pipeline puts its command through the tenant's lifecycle policy as
+// validateWithCommand does for a host command.
+const containerCommandValidatorKind = "container_command"
+
+// authorizeContainerCommand applies the tenant's signed lifecycle policy to a
+// container command criterion before its validator runs. A command the
+// operator's allowlist refuses is left to the validator, which refuses it with
+// the allowlist's own error; the tenant policy is asked only about a command
+// the allowlist carries, since it can only narrow it.
+func authorizeContainerCommand(ctx context.Context, job *JobContext, criterion ReviewCriterion) error {
+	if job == nil || criterion.Validator != containerCommandValidatorKind {
+		return nil
+	}
+	command := strings.TrimSpace(criterion.Config)
+	if command == "" || job.Guard.CheckCommand(criterion.Name, command) != nil {
+		return nil
+	}
+	criterion.Config = command
+	return authorizeTenantCommand(ctx, job, criterion)
 }

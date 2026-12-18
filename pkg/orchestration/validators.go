@@ -294,6 +294,13 @@ func (r *ValidatorRegistry) RunPipeline(ctx context.Context, job *JobContext, cr
 			return results, false, vErr
 		}
 
+		if tenantErr := authorizeContainerCommand(ctx, job, criterion); tenantErr != nil {
+			return results, false, &ValidatorExecutionError{
+				Validator: criterion.Validator,
+				Cause:     tenantErr,
+			}
+		}
+
 		result, execErr := v(ctx, job, criterion)
 		if execErr != nil {
 			return results, false, &ValidatorExecutionError{

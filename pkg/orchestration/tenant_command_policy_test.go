@@ -108,6 +108,50 @@ func TestValidateWithCommand_OperatorAllowlistDecidesFirst(t *testing.T) {
 	}
 }
 
+
+// TestRunPipeline_ContainerCommandGoesThroughTenantLifecyclePolicy: a command
+// run in the worker's container is decided by the tenant's signed lifecycle
+// policy as a host command is, and a refused one never reaches its validator.
+func TestRunPipeline_ContainerCommandGoesThroughTenantLifecyclePolicy(t *testing.T) {
+	t.Parallel()
+	lookup := &commandLookupPolicies{decision: &CommandDecision{Reason: "not in the tenant's commands"}}
+	job, criterion, _ := touchJob(t, lookup)
+	criterion.Validator = containerCommandValidatorKind
+	criterion.Config = "  touch ran  "
+
+	invoked := 0
+	reg := NewValidatorRegistry()
+	if err := reg.Register(containerCommandValidatorKind, func(context.Context, *JobContext, ReviewCriterion) (ValidationResult, error) {
+		invoked++
+		return ValidationResult{Name: "marker", Passed: true}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	_, passed, err := reg.RunPipeline(context.Background(), job, []ReviewCriterion{criterion})
+	var denied *TenantCommandDeniedError
+	if !errors.As(err, &denied) || !errors.Is(err, ErrCommandRefused) {
+		t.Fatalf("RunPipeline error = %v, want a TenantCommandDeniedError", err)
+	}
+	if passed || invoked != 0 {
+		t.Fatalf("passed=%v invoked=%d, want a refusal before the validator runs", passed, invoked)
+	}
+	if lookup.gotTenant != "acme" || lookup.gotCommand != "touch ran" || !lookup.daemonAllows {
+		t.Fatalf("the lookup must be asked for the job's tenant and command under the operator's guard: %+v", lookup)
+	}
+
+	// The tenant policy only narrows: a command the operator refuses is left
+	// to the validator and its own refusal, and the tenant is not asked.
+	lookup.calls = 0
+	criterion.Config = "rm -rf /"
+	if _, _, err := reg.RunPipeline(context.Background(), job, []ReviewCriterion{criterion}); err != nil {
+		t.Fatalf("RunPipeline error = %v, want the validator to decide", err)
+	}
+	if lookup.calls != 0 || invoked != 1 {
+		t.Fatalf("calls=%d invoked=%d, want the validator asked and the tenant not", lookup.calls, invoked)
+	}
+}
+
 // TestValidateWithCommand_TenantLifecyclePolicyErrorRefuses: a policy that
 // cannot be read or verified refuses the command rather than standing aside.
 func TestValidateWithCommand_TenantLifecyclePolicyErrorRefuses(t *testing.T) {
