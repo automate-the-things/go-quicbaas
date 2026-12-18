@@ -15,6 +15,8 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +28,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
@@ -321,6 +325,12 @@ func runFleetDeploy(cmd *cobra.Command, args []string) error {
 	}
 	spec.SkipPreflight = deploySkipPreflight
 
+	// A local deploy is checked against the CA's fleet-node profile before
+	// anything is issued or written.
+	if err := checkLocalDeployNames(spec); err != nil {
+		return formatError(err)
+	}
+
 	// The deploy service talks to the remote host over SSH and may
 	// also poll the server registry. Use the global timeout so long
 	// deploys share the same budget as other CLI commands.
@@ -543,6 +553,49 @@ func readCompleteNodeLinkTrust(ctx context.Context) ([]byte, error) {
 		lastErr = err
 	}
 	return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: lastErr}
+}
+
+
+// resolveDeployFleetNodeProfile returns the template check of the CA's
+// fleet-node profile (service.FleetNodeCertProfile): the function the CA runs
+// before it signs a fleet node certificate, which refuses a wildcard name and
+// a name on the control plane's certificate. The default returns none: the
+// CLI-only build has no in-process CA, and the remote CA runs the check when
+// it signs. The desktop build overrides this seam to read the embedded CA's
+// profile registry.
+var resolveDeployFleetNodeProfile = func() (xkmssdk.TemplateValidator, error) { return nil, nil }
+
+// checkLocalDeployNames refuses a local deploy whose node certificate would
+// carry a name the CA's fleet-node profile refuses. The template holds the
+// names the deploy requests: the node identity as common name and the DNS
+// names service.FleetNodeDNSNames gives for the target host, the hostname
+// left out where the control plane holds it. It runs before anything is
+// issued or written.
+func checkLocalDeployNames(spec *deploy.Spec) error {
+	if spec == nil || !spec.Local {
+		return nil
+	}
+	profile, err := resolveDeployFleetNodeProfile()
+	if err != nil {
+		return &OpError{Op: "agent deploy: read the fleet node profile", Cause: err}
+	}
+	if profile == nil {
+		return nil
+	}
+	hostname := deploy.Hostname(spec.Host)
+	cn := "agent-" + hostname
+	dns, err := service.FleetNodeDNSNames(&service.FleetNodeCertificateRequest{
+		Hostname:      hostname,
+		ReservedNames: resolveDeployControlPlaneNames(),
+	}, cn)
+	if err != nil {
+		return &OpError{Op: "agent deploy: check the node certificate names", Cause: err}
+	}
+	template := &x509.Certificate{Subject: pkix.Name{CommonName: cn}, DNSNames: dns}
+	if err := profile.ValidateTemplate(template); err != nil {
+		return &OpError{Op: "agent deploy: check the node certificate names", Cause: err}
+	}
+	return nil
 }
 
 // defaultResolveFleetNodeCertIssuer falls back to the SDK-backed issuer,
