@@ -16,8 +16,11 @@ package orchestration
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,9 +29,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	grpcstatus "google.golang.org/grpc/status"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	proto "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -208,16 +212,22 @@ type RemoteACPBackendDeps struct {
 	Backend string
 
 	// TokenSource supplies OAuth2 bearer tokens for daemon RPCs. May be nil
-	// in tests that use ConnDialer to establish insecure connections.
+	// with an in-process ConnDialer, whose server takes no bearer token.
 	TokenSource RemoteTokenSource
 
-	// ClientTLSConfig is used for mTLS to the daemon. When nil and ConnDialer
-	// is also nil, the backend dials plaintext — only safe for tests.
+	// ClientTLSConfig is the mutual TLS the backend dials its fleet node with:
+	// the control plane's certificate (Certificates or GetClientCertificate)
+	// and the cluster CA (RootCAs). The node's certificate must also name the
+	// identity its registration records (FleetNodePrincipal); a node that
+	// presents another is refused during the handshake, before any call, token
+	// or spawn environment is sent. Required unless ConnDialer is set:
+	// without either, NewRemoteACPBackend returns a
+	// *RemoteBackendTLSRequiredError.
 	ClientTLSConfig *tls.Config
 
-	// ConnDialer, when non-nil, replaces the default grpc.NewClient path.
-	// Intended for bufconn-backed tests. When set, the backend does not
-	// configure credentials itself (the dialer is expected to).
+	// ConnDialer, when non-nil, replaces the default grpc.NewClient path. It
+	// is the in-process path (the embedded fleet node's listener, and tests);
+	// the backend does not configure credentials itself (the dialer does).
 	ConnDialer func(ctx context.Context, target string) (*grpc.ClientConn, error)
 
 	// Logger is used for lifecycle and per-call diagnostics. Required.
@@ -297,8 +307,20 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 		return nil, newUnservedBackendError(deps.Registration, served)
 	}
 
+	// THE NODE LINK IS MUTUAL TLS. Without an in-process dialer the backend
+	// dials only with the control plane's certificate and the cluster CA, and
+	// checks the node's identity before anything is sent.
+	var linkTLS *tls.Config
+	if deps.ConnDialer == nil {
+		cfg, err := nodeLinkClientTLS(deps.Registration, deps.ClientTLSConfig)
+		if err != nil {
+			return nil, err
+		}
+		linkTLS = cfg
+	}
+
 	pool := newGRPCConnPool(grpcConnPoolConfig{
-		TLSConfig: deps.ClientTLSConfig,
+		TLSConfig: linkTLS,
 		Dialer:    deps.ConnDialer,
 		Logger:    deps.Logger,
 	})
@@ -1112,12 +1134,10 @@ func (p *grpcConnPool) dial(ctx context.Context, target string) (*grpc.ClientCon
 		}
 		return conn, nil
 	}
-	var opts []grpc.DialOption
-	if p.cfg.TLSConfig != nil {
-		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(p.cfg.TLSConfig)))
-	} else {
-		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if p.cfg.TLSConfig == nil {
+		return nil, &RemoteBackendTLSRequiredError{Host: target, Missing: "a client TLS configuration"}
 	}
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(p.cfg.TLSConfig))}
 	// A WORKER'S REPLY IS NOT A SMALL MESSAGE. gRPC's default receive limit is
 	// 4 MiB; one Prompt reply carrying a 35-minute delivery turn -- the
 	// worker's text, its tool calls and the verification output it quoted --
@@ -1141,6 +1161,216 @@ func (p *grpcConnPool) dial(ctx context.Context, target string) (*grpc.ClientCon
 // wrote plus the tool output it quoted, and the largest measured (16.9 MB)
 // sits well inside it; a message beyond this is a runaway, not a turn.
 const RemoteACPMaxMessageBytes = 64 << 20
+
+// =============================================================================
+// The node link's mutual TLS
+// =============================================================================
+
+// RemoteBackendTLSRequiredError reports a remote backend that was given no
+// means to dial its fleet node with mutual TLS. The one dial without TLS is an
+// explicit in-process dialer (RemoteACPBackendDeps.ConnDialer).
+type RemoteBackendTLSRequiredError struct {
+	// Host is the fleet node's address.
+	Host string
+	// Missing names what the backend lacks.
+	Missing string
+}
+
+func (e *RemoteBackendTLSRequiredError) Error() string {
+	return "remote_acp_backend: the node link to " + e.Host + " is mutual TLS only; " + e.Missing + " is required"
+}
+
+// RemoteBackendNodeIdentityError reports a fleet node whose verified
+// certificate does not name the identity its registration records. The
+// handshake fails with it, so the node receives no call.
+type RemoteBackendNodeIdentityError struct {
+	// Host is the fleet node's address.
+	Host string
+	// Want is the identity the registration records.
+	Want string
+	// Got is the subject common name of the certificate the node presented,
+	// or "" when it presented no verified certificate.
+	Got string
+}
+
+func (e *RemoteBackendNodeIdentityError) Error() string {
+	return "remote_acp_backend: the node at " + e.Host + " presented the certificate of " +
+		strconv.Quote(e.Got) + "; its registration names " + strconv.Quote(e.Want)
+}
+
+// RemoteBackendNodeKeyError reports a fleet node whose verified certificate
+// names the identity its registration records but carries a different key
+// than the one recorded at enrolment (FleetNodePrincipalKeyMetadataKey), or
+// a registration that records an identity but no key. The handshake fails
+// with it, so the node receives no call.
+type RemoteBackendNodeKeyError struct {
+	// Host is the fleet node's address.
+	Host string
+	// Identity is the identity the registration records.
+	Identity string
+	// Want is the key thumbprint the registration records, or "" when it
+	// records none.
+	Want string
+	// Got is the key thumbprint of the certificate the node presented.
+	Got string
+}
+
+func (e *RemoteBackendNodeKeyError) Error() string {
+	if e.Want == "" {
+		return "remote_acp_backend: the registration of " + strconv.Quote(e.Identity) + " at " + e.Host +
+			" records no certificate key; the node must enrol again"
+	}
+	return "remote_acp_backend: the node at " + e.Host + " presented a certificate for " +
+		strconv.Quote(e.Identity) + " with key " + strconv.Quote(e.Got) +
+		"; its registration records key " + strconv.Quote(e.Want)
+}
+
+// nodeLinkClientTLS returns the TLS configuration the control plane dials
+// reg's fleet node with: a copy of base over TLS 1.3 that presents base's
+// certificate and verifies the node's chain against base's root CAs under the
+// identity reg records (FleetNodePrincipal) as the server name, so the address
+// is only where the dial goes and a node registered by its IP address verifies
+// by its identity. The verified certificate must then name that identity and
+// carry the key the registration recorded at enrolment
+// (FleetNodePrincipalKeyMetadataKey); a registration that records an identity
+// but no key is refused. A registration that records no identity (one an
+// operator created) is checked by the address it records.
+func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
+	host := reg.Host
+	if base == nil {
+		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "a client TLS configuration"}
+	}
+	if len(base.Certificates) == 0 && base.GetClientCertificate == nil {
+		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "the control plane's certificate"}
+	}
+	if base.RootCAs == nil {
+		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "the cluster CA (root CAs)"}
+	}
+	cfg := base.Clone()
+	if cfg.MinVersion < tls.VersionTLS13 {
+		cfg.MinVersion = tls.VersionTLS13
+	}
+	want := strings.TrimSpace(FleetNodePrincipal(reg))
+	if want != "" {
+		cfg.ServerName = want
+	}
+	wantKey := ""
+	if reg != nil && reg.Metadata != nil {
+		wantKey = strings.TrimSpace(reg.Metadata[FleetNodePrincipalKeyMetadataKey])
+	}
+	prior := base.VerifyConnection
+	priorPeer := base.VerifyPeerCertificate
+	if want != "" {
+		// The chain is verified in VerifyConnection below, against the same
+		// roots and for server authentication as the handshake would, so a
+		// certificate that does not name the identity is refused with a
+		// RemoteBackendNodeIdentityError rather than a bare hostname error.
+		cfg.InsecureSkipVerify = true
+		cfg.VerifyPeerCertificate = nil
+	}
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if want != "" {
+			chains, err := verifyNodeLinkChain(cfg, cs.PeerCertificates)
+			if err != nil {
+				return err
+			}
+			cs.VerifiedChains = chains
+			if priorPeer != nil {
+				raw := make([][]byte, len(cs.PeerCertificates))
+				for i, c := range cs.PeerCertificates {
+					raw[i] = c.Raw
+				}
+				if err := priorPeer(raw, chains); err != nil {
+					return err
+				}
+			}
+		}
+		if prior != nil {
+			if err := prior(cs); err != nil {
+				return err
+			}
+		}
+		if len(cs.VerifiedChains) == 0 || len(cs.VerifiedChains[0]) == 0 {
+			return &RemoteBackendNodeIdentityError{Host: host, Want: want}
+		}
+		if want == "" {
+			return nil
+		}
+		leaf := cs.VerifiedChains[0][0]
+		if !fleetNodeCertNamesIdentity(leaf, want) {
+			return &RemoteBackendNodeIdentityError{Host: host, Want: want, Got: leaf.Subject.CommonName}
+		}
+		got := qrdbsdk.ComputeSPKIThumbprint(leaf)
+		if wantKey == "" || got != wantKey {
+			return &RemoteBackendNodeKeyError{Host: host, Identity: want, Want: wantKey, Got: got}
+		}
+		return nil
+	}
+	return cfg, nil
+}
+
+// verifyNodeLinkChain verifies a fleet node's certificate chain as the TLS
+// handshake would, against cfg's root CAs for server authentication at cfg's
+// time, without checking a name: the caller checks the registered identity.
+func verifyNodeLinkChain(cfg *tls.Config, certs []*x509.Certificate) ([][]*x509.Certificate, error) {
+	if len(certs) == 0 {
+		return nil, nil
+	}
+	intermediates := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		intermediates.AddCert(c)
+	}
+	now := time.Now()
+	if cfg.Time != nil {
+		now = cfg.Time()
+	}
+	chains, err := certs[0].Verify(x509.VerifyOptions{
+		Roots:         cfg.RootCAs,
+		Intermediates: intermediates,
+		CurrentTime:   now,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	if err != nil {
+		return nil, &tls.CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
+	}
+	return chains, nil
+}
+
+// fleetNodeCertNamesIdentity reports whether cert names identity the way the
+// node-link handshake requires: as a name the certificate verifies for, and
+// as its common name or one of its subject alternative names.
+func fleetNodeCertNamesIdentity(cert *x509.Certificate, identity string) bool {
+	return cert.VerifyHostname(identity) == nil && certificateNamesIdentity(cert, identity)
+}
+
+// certificateNamesIdentity reports whether a verified certificate names
+// identity: as its subject common name, a DNS name, an IP address or a URI.
+func certificateNamesIdentity(leaf *x509.Certificate, identity string) bool {
+	if leaf == nil || identity == "" {
+		return false
+	}
+	if leaf.Subject.CommonName == identity {
+		return true
+	}
+	for _, name := range leaf.DNSNames {
+		if strings.EqualFold(name, identity) {
+			return true
+		}
+	}
+	if ip := net.ParseIP(identity); ip != nil {
+		for _, addr := range leaf.IPAddresses {
+			if addr.Equal(ip) {
+				return true
+			}
+		}
+	}
+	for _, uri := range leaf.URIs {
+		if uri != nil && uri.String() == identity {
+			return true
+		}
+	}
+	return false
+}
 
 // =============================================================================
 // Translation helpers
