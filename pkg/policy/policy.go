@@ -276,6 +276,9 @@ func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*L
 	if err := ev.Validate(doc.Spec); err != nil {
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
 	}
+	if err := checkPeerIdentityTenant(doc); err != nil {
+		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
+	}
 	return &Loaded{doc: doc, engine: e}, nil
 }
 
@@ -295,6 +298,47 @@ func (e *Engine) Evaluate(ctx context.Context, l *Loaded, input any) (Decision, 
 	d.Kind = l.doc.Kind
 	d.Policy = l.doc.Name
 	return d, nil
+}
+
+// peerIdentityRules is the part of a workload-network spec that names peers
+// by service identity.
+type peerIdentityRules struct {
+	Ingress []peerIdentityRule `json:"ingress"`
+	Egress  []peerIdentityRule `json:"egress"`
+}
+
+type peerIdentityRule struct {
+	Peers []struct {
+		Identity string `json:"identity"`
+	} `json:"peers"`
+}
+
+// checkPeerIdentityTenant refuses a workload-network document whose peer
+// service identity (spiffe://<tenant>/svc/<name>.<namespace>) names a tenant
+// other than the document's.
+func checkPeerIdentityTenant(doc Document) error {
+	if doc.Kind != KindWorkloadNetwork {
+		return nil
+	}
+	var spec peerIdentityRules
+	if err := json.Unmarshal(doc.Spec, &spec); err != nil {
+		return err
+	}
+	for _, rules := range [][]peerIdentityRule{spec.Ingress, spec.Egress} {
+		for _, r := range rules {
+			for _, p := range r.Peers {
+				if p.Identity == "" {
+					continue
+				}
+				rest, _ := strings.CutPrefix(p.Identity, "spiffe://")
+				domain, _, _ := strings.Cut(rest, "/")
+				if domain != doc.Tenant {
+					return fmt.Errorf("peer identity %q is not tenant %q's", p.Identity, doc.Tenant)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func isIAMKind(k Kind) bool {

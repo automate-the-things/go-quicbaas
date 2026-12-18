@@ -255,6 +255,12 @@ func TestPolicyDocuments_WorkloadNetworkRoundTrip(t *testing.T) {
 	_, err = svc.Put(ctx, "acme", policy.Document{Kind: policy.KindWorkloadNetwork, Name: "bad", Tenant: "acme", Version: 1,
 		Spec: json.RawMessage(`{"selector":{},"ingress":[{"peers":[]}]}`)})
 	assert.ErrorIs(t, err, policy.ErrInvalidSpec)
+
+	_, err = svc.Put(ctx, "acme", policy.Document{Kind: policy.KindWorkloadNetwork, Name: "foreign", Tenant: "acme", Version: 1,
+		Spec: json.RawMessage(`{"selector":{},"egress":[{"peers":[{"identity":"spiffe://globex/svc/db.default"}]}]}`)})
+	require.ErrorIs(t, err, policy.ErrInvalidSpec, "a peer identity of another tenant is refused")
+	_, err = svc.Get(ctx, "acme", policy.KindWorkloadNetwork, "foreign")
+	assert.Error(t, err, "the refused document is not stored")
 }
 
 // policyDocumentsSetterFacade is a facade that accepts the documents service.
