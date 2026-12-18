@@ -69,10 +69,29 @@ const StateNamespace = "_tfstate"
 // StateKeyspace prefixes every object key of a state.
 const StateKeyspace = StateNamespace + ":"
 
+// tenantNamespacePrefix starts a tenant-qualified namespace,
+// tenant/{tenant}/{namespace}; it is the catalog's TenantNamespacePrefix,
+// which this package cannot import.
+const tenantNamespacePrefix = "tenant/"
+
 // IsStateKey reports whether key lies in the state keyspace, which only a
-// request marked by WithStateScope may write.
+// request marked by WithStateScope may write. Both forms the catalog
+// accepts count: _tfstate:{name}, and the tenant-qualified
+// tenant/{tenant}/_tfstate:{name} that a system-scope caller passes through
+// unscoped.
 func IsStateKey(key string) bool {
-	return strings.HasPrefix(key, StateKeyspace)
+	ns, _, ok := strings.Cut(key, ":")
+	if !ok {
+		return false
+	}
+	if rest, scoped := strings.CutPrefix(ns, tenantNamespacePrefix); scoped {
+		_, inner, found := strings.Cut(rest, "/")
+		if !found {
+			return false
+		}
+		ns = inner
+	}
+	return ns == StateNamespace
 }
 
 type stateKey struct{}

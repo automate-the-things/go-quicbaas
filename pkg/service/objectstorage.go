@@ -264,7 +264,7 @@ func refuseRegistryKeys(tenantID, op string, keys ...string) error {
 
 // refuseStateWrites refuses a write to the state keyspace from any request
 // but the state backend's, so the tenant's object API cannot overwrite,
-// delete or retire a state, under its lock or not. Reads stay open: a
+// delete, replicate, migrate or retire a state, under its lock or not. Reads stay open: a
 // tenant reads its states back through the object API.
 func refuseStateWrites(ctx context.Context, op string, keys ...string) error {
 	if objectscope.IsStateScope(ctx) {
@@ -1491,6 +1491,9 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 	if err := refuseRegistryKeys(tenantID, "objectStorage.ReplicateObject", req.Key); err != nil {
 		return nil, err
 	}
+	if err := refuseStateWrites(ctx, "objectStorage.ReplicateObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1648,6 +1651,9 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 		return nil, err
 	}
 	if err := refuseRegistryKeys(tenantID, "objectStorage.MigrateObject", req.Key); err != nil {
+		return nil, err
+	}
+	if err := refuseStateWrites(ctx, "objectStorage.MigrateObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
