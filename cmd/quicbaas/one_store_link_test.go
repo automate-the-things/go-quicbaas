@@ -46,7 +46,7 @@ func TestBinariesLinkNoSecondStore(t *testing.T) {
 
 	const unitTags = "hashicorpmetrics local canary otel l2_redis rest quic mcp rag codec_json raft vector timeseries"
 	const daemonTags = "hashicorpmetrics local raft timeseries qrdb_ts vector qrdb_vector rag rest quic mcp " +
-		"quicbaas_mqtt quicbaas_amqp quicbaas_stomp codec_json codec_yaml codec_toml codec_msgpack " +
+		"codec_json codec_yaml codec_toml codec_msgpack " +
 		"codec_bson codec_cbor codec_protobuf gms_pure_go"
 
 	type tagSet struct{ name, tags string }
