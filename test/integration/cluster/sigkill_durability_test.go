@@ -124,7 +124,6 @@ func containerRESTURLs(t *testing.T, containers []string) []string {
 	return urls
 }
 
-
 // containerGRPCEndpoints returns each container's gRPC endpoint on its
 // current published 50051/tcp host port, in the form the Makefile gives
 // QUICBAAS_NODE<n>_GRPC ("localhost:<port>").

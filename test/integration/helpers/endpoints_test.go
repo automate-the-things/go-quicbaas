@@ -149,7 +149,6 @@ func TestRebindNodeURLs(t *testing.T) {
 	}
 }
 
-
 // TestRebindNodeGRPCEndpoints: a restart that publishes new gRPC host ports
 // moves QUICBAAS_NODE<n>_GRPC with them, matched by old endpoint whatever the
 // container order, and leaves the REST URLs alone.
