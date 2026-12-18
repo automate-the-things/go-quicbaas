@@ -14,10 +14,18 @@
 package server
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,5 +103,75 @@ func TestSealedListener_DamagedGeneratedAPIKeyRefused(t *testing.T) {
 			assert.Contains(t, err.Error(), keyFile, "the error names the key file")
 			assert.Nil(t, srv.sealedTLSConfig, "nothing is served")
 		})
+	}
+}
+
+// newTestNamedSelfSigned returns a self-signed CA certificate for the given
+// DNS names only, and its key pair.
+func newTestNamedSelfSigned(t *testing.T, cn string, names ...string) (*x509.Certificate, tls.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		DNSNames:              names,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}
+}
+
+// TestSealedListener_ClientVerifiesUnsealAddress: on a first sealed boot the
+// sealed listeners serve the enrollment certificate only when a client that
+// trusts the cluster anchors verifies it for the unseal address; otherwise
+// start-up is refused with an error naming the settings.
+func TestSealedListener_ClientVerifiesUnsealAddress(t *testing.T) {
+	uncovered, _ := newSealedListenerTestServer(t)
+	anchor, pair := newTestNamedSelfSigned(t, "Cluster Enrollment Anchor", "node.cluster.test")
+	var err error
+	uncovered.clusterEnrollment, err = newClusterEnrollmentMaterial(certPEM(anchor), nil, nil, &pair)
+	require.NoError(t, err)
+	err = uncovered.deferClusterCAUntilUnseal()
+	require.ErrorIs(t, err, errSealedListenerCertificateUnverifiable)
+	assert.Contains(t, err.Error(), "server.sealed_bind_host")
+	assert.Contains(t, err.Error(), "security.tls_cert_file")
+	assert.Nil(t, uncovered.sealedTLSConfig, "nothing is served")
+
+	srv, _ := newSealedListenerTestServer(t)
+	require.NoError(t, srv.deferClusterCAUntilUnseal())
+	host := srv.config.Server.ResolveSealedBindHost()
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	require.NoError(t, err)
+	defer func() { _ = ln.Close() }()
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			serverErr <- acceptErr
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		serverErr <- tls.Server(conn, srv.sealedTLSConfig).Handshake()
+	}()
+	roots := x509.NewCertPool()
+	for _, a := range srv.clusterEnrollment.anchors {
+		roots.AddCert(a)
+	}
+	conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS13})
+	require.NoError(t, err, "a client verifying against the unseal address reaches the sealed listener")
+	_ = conn.Close()
+	select {
+	case err := <-serverErr:
+		require.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the TLS handshake did not finish")
 	}
 }

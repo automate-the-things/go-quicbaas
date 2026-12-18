@@ -522,8 +522,12 @@ func (s *Server) sealedListenerTLS() (*tls.Config, error) {
 		tlsConfig.Certificates = []tls.Certificate{pair}
 	case s.clusterEnrollment != nil:
 		// First boot: the CA has issued no API certificate yet.
+		// It is served only when a client that trusts the cluster anchors
+		// can verify it for the unseal address.
+		if err := s.checkEnrollmentCertificateForUnseal(); err != nil {
+			return nil, err
+		}
 		tlsConfig.Certificates = []tls.Certificate{s.clusterEnrollment.certificate}
-		s.warnEnrollmentCertificateAddress()
 	default:
 		return nil, errClusterCASealedNoListenerCredentials
 	}
@@ -591,28 +595,54 @@ func (s *Server) loadGeneratedAPICertificate() (tls.Certificate, error) {
 	return pair, nil
 }
 
-// warnEnrollmentCertificateAddress logs when the enrollment certificate the
-// sealed listeners serve does not cover the address they listen on, which
-// clients that verify the server name use to unseal.
-func (s *Server) warnEnrollmentCertificateAddress() {
+// checkEnrollmentCertificateForUnseal refuses the enrollment certificate as
+// the sealed listeners' certificate unless it chains to the cluster trust
+// anchors and its names cover the unseal address, which clients that verify
+// the server name use to unseal. An unspecified address names no host, so
+// only the chain is checked.
+func (s *Server) checkEnrollmentCertificateForUnseal() error {
+	certificate := s.clusterEnrollment.certificate
+	leaf := certificate.Leaf
+	if leaf == nil && len(certificate.Certificate) > 0 {
+		parsed, err := x509.ParseCertificate(certificate.Certificate[0])
+		if err != nil {
+			return fmt.Errorf("%w: %w", errSealedListenerCertificateUnverifiable, err)
+		}
+		leaf = parsed
+	}
+	if leaf == nil {
+		return errSealedListenerCertificateUnverifiable
+	}
 	host := s.config.Server.ResolveSealedBindHost()
 	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
 		host = s.config.Server.Host
 	}
-	if host == "" {
-		return
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = ""
 	}
-	certificate := s.clusterEnrollment.certificate
-	leaf := certificate.Leaf
-	if leaf == nil && len(certificate.Certificate) > 0 {
-		leaf, _ = x509.ParseCertificate(certificate.Certificate[0])
+	roots := x509.NewCertPool()
+	for _, anchor := range s.clusterEnrollment.anchors {
+		roots.AddCert(anchor)
 	}
-	if leaf == nil || leaf.VerifyHostname(host) != nil {
-		s.logger.Warnf("The sealed listeners serve the cluster enrollment certificate, which does not cover %s: "+
-			"a client that verifies the server name cannot unseal through that address. "+
-			"Set security.tls_cert_file and security.tls_key_file to serve a certificate that covers it", host)
+	intermediates := x509.NewCertPool()
+	for _, cert := range s.clusterEnrollment.chain {
+		intermediates.AddCert(cert)
 	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		DNSName:       host,
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}); err != nil {
+		return fmt.Errorf("%w for %q: %w", errSealedListenerCertificateUnverifiable, host, err)
+	}
+	return nil
 }
+
+// errSealedListenerCertificateUnverifiable refuses a first sealed boot whose
+// enrollment certificate a client could not verify for the unseal address.
+var errSealedListenerCertificateUnverifiable = errors.New("the cluster enrollment certificate cannot be verified for the unseal address " +
+	"(server.sealed_bind_host): set security.tls_cert_file and security.tls_key_file to a certificate that covers it")
 
 // sealedClusterCANode reports whether this server runs the cluster CA on a
 // qrdb node that is still sealed.
