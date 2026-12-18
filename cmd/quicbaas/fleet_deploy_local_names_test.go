@@ -61,7 +61,7 @@ func localNamesDeploy(t *testing.T, profile xkmssdk.TemplateValidator, controlPl
 	reads := new(int)
 	resolveDeployNodeLinkTrust = func(context.Context) ([]byte, error) {
 		*reads++
-		return nil, nil
+		return []byte("-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----\n"), nil
 	}
 	built := new(int)
 	origFactory := fleetDeployServiceFactory

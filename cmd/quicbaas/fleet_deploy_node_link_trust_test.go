@@ -76,6 +76,37 @@ func TestFleetDeploy_IncompleteMemberCAsRefused(t *testing.T) {
 	}
 }
 
+// The CLI-only build has no source of the member CAs: its default refuses
+// at once, and an empty bundle is refused the same way. Neither builds a
+// deploy service, so nothing is issued or written.
+func TestFleetDeploy_UnavailableMemberCAsRefused(t *testing.T) {
+	sources := map[string]func(context.Context) ([]byte, error){
+		"the default source": resolveDeployNodeLinkTrust,
+		"an empty bundle":    func(context.Context) ([]byte, error) { return []byte(" \n"), nil },
+	}
+	for name, source := range sources {
+		t.Run(name, func(t *testing.T) {
+			reads := 0
+			built := nodeLinkTrustDeploy(t, func(ctx context.Context) ([]byte, error) {
+				reads++
+				return source(ctx)
+			})
+
+			err := runFleetDeploy(nil, nil)
+			var unavailable *deployNodeLinkTrustUnavailableError
+			if !errors.As(err, &unavailable) {
+				t.Fatalf("runFleetDeploy = %v, want the unavailable-source refusal", err)
+			}
+			if reads != 1 {
+				t.Fatalf("member CAs read %d times, want 1", reads)
+			}
+			if len(*built) != 0 {
+				t.Fatalf("a deploy service was built %d times without the member set", len(*built))
+			}
+		})
+	}
+}
+
 // With every member CA present the deploy is built with the full bundle; a
 // set that completes on a later read is used.
 func TestFleetDeploy_CompleteMemberCAsWritten(t *testing.T) {
