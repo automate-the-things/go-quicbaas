@@ -2528,6 +2528,11 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// the caller's tenant. A failure is returned rather than swallowed: the
 	// alternative is a fresh, context-free agent answering as though it
 	// remembered the conversation.
+	// A turn that queued behind another may hold a backend retired since it
+	// was planned; it is resolved again before anything is sent.
+	if err := s.refreshRetiredTurnBackend(ctx, plan); err != nil {
+		return nil, err
+	}
 	if err := s.ensureSessionLive(ctx, plan.backend, plan.request.SessionID); err != nil {
 		return nil, err
 	}
@@ -2579,6 +2584,16 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// an active session and nothing else (session_reconcile.go joblessIdle).
 	s.markSessionTurn(ctx, plan.request.SessionID, true)
 	resp, err := plan.backend.Prompt(ctx, plan.request)
+	// A backend retired while the turn waited (its node re-enrolled or its
+	// trust changed) admits no RPC; the turn is sent on the backend the
+	// session's host resolves to now.
+	for attempt := 0; attempt < retiredBackendResolveAttempts && errors.Is(err, errRemoteBackendRetired); attempt++ {
+		if refreshErr := s.refreshRetiredTurnBackend(ctx, plan); refreshErr != nil {
+			err = refreshErr
+			break
+		}
+		resp, err = plan.backend.Prompt(ctx, plan.request)
+	}
 	elapsed := time.Since(started)
 	endOccupancy(started.Add(elapsed))
 	if err != nil {
@@ -2649,6 +2664,29 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 		Usage:      resp.Usage,
 		ToolUse:    resp.ToolUse,
 	}, nil
+}
+
+// retiredBackendResolveAttempts bounds how often a turn resolves its backend
+// again because the instance it was about to use was retired.
+const retiredBackendResolveAttempts = 2
+
+// refreshRetiredTurnBackend resolves the turn's backend again, pinned to the
+// session's host, when the instance it holds was retired. A live instance is
+// kept.
+func (s *agentServiceImpl) refreshRetiredTurnBackend(ctx context.Context, plan *promptTurnPlan) error {
+	remote, ok := plan.backend.(*RemoteACPBackend)
+	if !ok || !remote.isRetired() {
+		return nil
+	}
+	if plan.request.SessionID != "" {
+		ctx = s.pinSessionBackend(ctx, plan.request.SessionID)
+	}
+	backend, err := s.lookupBackendCtx(ctx, plan.backendName, plan.request.ProjectID)
+	if err != nil {
+		return err
+	}
+	plan.backend = backend
+	return nil
 }
 
 // markSessionTurn records on the durable session record whether a turn is in
