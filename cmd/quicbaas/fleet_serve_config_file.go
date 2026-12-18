@@ -68,6 +68,7 @@ var serveFlagFields = map[string]string{
 	"node-cert":                   "NodeCertFile",
 	"node-key":                    "NodeKeyFile",
 	"server-ca":                   "ServerCAFile",
+	"member-ca":                   "MemberCAFile",
 	"heartbeat-interval":          "HeartbeatInterval",
 	"shutdown-grace":              "ShutdownGrace",
 	"enroll-retry-base":           "EnrollRetryBase",

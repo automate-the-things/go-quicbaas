@@ -620,6 +620,10 @@ func (s *fleetDeployService) reservedNodeCertNames(ctx context.Context, tenant, 
 //	                    issuing CA's chain and every control-plane
 //	                    member's CA (nodeLinkTrust), since the node
 //	                    verifies the member that dials it against this file
+//	member-ca.crt 0644 - every control-plane member's CA (nodeLinkTrust),
+//	                    the issuing CA's chain when none is published; the
+//	                    daemon's --member-ca, which alone verifies a
+//	                    runtime caller
 //
 // The caller retains ownership of issued.PrivateKey; this function
 // only reads its bytes. Destruction happens in Deploy via defer.
@@ -646,6 +650,18 @@ func (s *fleetDeployService) uploadNodeIdentity(
 	trust := MergeCertificatePEM(issued.CAPEM, memberTrust)
 	if err := s.files.WriteRemoteFile(ctx, sess, path.Join(dataDir, deploy.ServerCAFilename), trust, 0o644); err != nil {
 		return &FleetNodeIdentityUploadError{File: deploy.ServerCAFilename, Cause: err}
+	}
+
+	// The node verifies the member that dials its runtime link against
+	// member-ca.crt alone, so the file holds the member trust and nothing
+	// of the server-ca.crt roots beyond it. Without published member
+	// trust the issuing CA's chain stands for the single member.
+	members := MergeCertificatePEM(memberTrust)
+	if len(members) == 0 {
+		members = MergeCertificatePEM(issued.CAPEM)
+	}
+	if err := s.files.WriteRemoteFile(ctx, sess, path.Join(dataDir, fleetnodecert.MemberCAFilename), members, 0o644); err != nil {
+		return &FleetNodeIdentityUploadError{File: fleetnodecert.MemberCAFilename, Cause: err}
 	}
 	return nil
 }

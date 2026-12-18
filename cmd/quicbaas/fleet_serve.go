@@ -78,6 +78,7 @@ var (
 	serveNodeCertFile     string
 	serveNodeKeyFile      string
 	serveServerCAFile     string
+	serveMemberCAFile     string
 	serveHeartbeatEvery   time.Duration
 	serveShutdownGrace    time.Duration
 	serveMaxJobs          int
@@ -159,6 +160,7 @@ Examples:
 	cmd.Flags().StringVar(&serveNodeCertFile, "node-cert", "", "Path to the daemon's PEM-encoded mTLS client certificate (required)")
 	cmd.Flags().StringVar(&serveNodeKeyFile, "node-key", "", "Path to the daemon's PEM-encoded mTLS private key (required)")
 	cmd.Flags().StringVar(&serveServerCAFile, "server-ca", "", "Path to the PEM-encoded CA bundle the daemon trusts when dialing --server (required)")
+	cmd.Flags().StringVar(&serveMemberCAFile, "member-ca", "", "Path to the PEM-encoded CA bundle of the cluster members that may dial this node's runtime link; a runtime caller's client certificate is verified against this bundle alone (required to serve the runtime link)")
 	cmd.Flags().DurationVar(&serveHeartbeatEvery, "heartbeat-interval", 30*time.Second, "How often to heartbeat into the fleet registry")
 	cmd.Flags().DurationVar(&serveShutdownGrace, "shutdown-grace", 30*time.Second, "How long to wait for in-flight sessions to drain on shutdown")
 	cmd.Flags().DurationVar(&serveEnrollRetry, "enroll-retry-base", time.Second, "First backoff wait before retrying an enrollment that failed because the server was unreachable. Doubles per attempt up to --enroll-retry-max. Rejections (bad credentials, untrusted certificate) are never retried.")
@@ -617,7 +619,8 @@ func buildFleetTLSConfig(cfg *fleet.Config) *tls.Config {
 
 // buildNodeLinkServerTLS returns the TLS the node serves its runtime link
 // with: its enrollment certificate and key, and client certificates verified
-// against the cluster members' CAs in ServerCAFile. The spawn server accepts
+// against the cluster members' CAs in MemberCAFile (--member-ca) alone, never
+// the ServerCAFile roots. The spawn server accepts
 // only a member's node-link client credential among those certificates. A
 // file that cannot be read is an error; the link has no plain-text fallback.
 func buildNodeLinkServerTLS(cfg *fleet.Config) (*tls.Config, error) {
@@ -625,13 +628,16 @@ func buildNodeLinkServerTLS(cfg *fleet.Config) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fleet serve: load the node certificate for the node link: %w", err)
 	}
-	pemBytes, err := os.ReadFile(cfg.ServerCAFile)
+	if strings.TrimSpace(cfg.MemberCAFile) == "" {
+		return nil, fmt.Errorf("fleet serve: the node link needs --member-ca, the CA bundle of the cluster members that may dial it")
+	}
+	pemBytes, err := os.ReadFile(cfg.MemberCAFile)
 	if err != nil {
-		return nil, fmt.Errorf("fleet serve: read the server CA for the node link: %w", err)
+		return nil, fmt.Errorf("fleet serve: read the --member-ca bundle for the node link: %w", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(pemBytes) {
-		return nil, fmt.Errorf("fleet serve: the server CA file %s holds no certificate", cfg.ServerCAFile)
+		return nil, fmt.Errorf("fleet serve: the --member-ca file %s holds no certificate", cfg.MemberCAFile)
 	}
 	return fleet.NodeLinkServerTLSConfig(cert, pool), nil
 }
@@ -748,6 +754,7 @@ func buildServeConfig() (*fleet.Config, error) {
 		NodeCertFile:             serveNodeCertFile,
 		NodeKeyFile:              serveNodeKeyFile,
 		ServerCAFile:             serveServerCAFile,
+		MemberCAFile:             serveMemberCAFile,
 		HeartbeatInterval:        serveHeartbeatEvery,
 		ShutdownGrace:            serveShutdownGrace,
 		MaxConcurrentJobs:        serveMaxJobs,

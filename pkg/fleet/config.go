@@ -149,6 +149,13 @@ type Config struct {
 	// quicbaasd installations).
 	ServerCAFile string `json:"server_ca_file" yaml:"server_ca_file"`
 
+	// MemberCAFile is the path to a PEM-encoded bundle of the CA
+	// certificates of the cluster members that may dial this node's runtime
+	// link. The node verifies a runtime caller's client certificate against
+	// this bundle alone; the ServerCAFile roots are never consulted for it.
+	// Required to serve the runtime link.
+	MemberCAFile string `json:"member_ca_file,omitempty" yaml:"member_ca_file,omitempty"`
+
 	// HeartbeatInterval is how often the daemon heartbeats into the control plane
 	// fleet registry. Zero means 30 seconds.
 	HeartbeatInterval time.Duration `json:"heartbeat_interval,omitempty" yaml:"heartbeat_interval,omitempty"`

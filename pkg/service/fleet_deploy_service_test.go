@@ -589,6 +589,63 @@ func TestDeploy_ServerCAHoldsEveryMember(t *testing.T) {
 	if want := append(append([]byte(nil), issuing...), second...); !bytes.Equal(ca.content, want) {
 		t.Fatalf("server-ca.crt = %q, want %q", ca.content, want)
 	}
+	members, ok := files.get("/home/deploy/.quicbaas/agent/member-ca.crt")
+	if !ok {
+		t.Fatalf("member-ca.crt not written")
+	}
+	if want := append(append([]byte(nil), issuing...), second...); !bytes.Equal(members.content, want) {
+		t.Fatalf("member-ca.crt = %q, want %q", members.content, want)
+	} else if members.mode != 0o644 {
+		t.Fatalf("member-ca.crt mode=%o want 0644", members.mode)
+	}
+}
+
+// Deploy writes member-ca.crt with the member trust alone: a root the issuing
+// CA's chain carries beyond the members is in server-ca.crt, never in
+// member-ca.crt. Without published member trust the issuing chain stands for
+// the single member.
+func TestDeploy_MemberCAHoldsOnlyMemberTrust(t *testing.T) {
+	issuing, root, member := testCertPEM("issuing-ca"), testCertPEM("server-root"), testCertPEM("member-ca")
+	cases := []struct {
+		name  string
+		trust func() []byte
+		want  []byte
+	}{
+		{"published", func() []byte { return member }, member},
+		{"unpublished", nil, append(append([]byte(nil), issuing...), root...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := validSpec()
+			on := true
+			spec.Systemd = &on
+			files := newFakeFileUploader()
+			svc := &fleetDeployService{
+				ssh:           &fakeDialer{},
+				upload:        &fakeUploader{},
+				files:         files,
+				systemd:       &fakeSystemd{},
+				nohup:         &fakeNohup{},
+				renderer:      fakeRenderer{},
+				node:          &fakeNode{},
+				certIssuer:    &nodeLinkTrustIssuer{caPEM: append(append([]byte(nil), issuing...), root...)},
+				now:           time.Now,
+				sleep:         func(ctx context.Context, d time.Duration) error { return nil },
+				resolveHome:   func(ctx context.Context, sess sshSession) (string, error) { return "/home/deploy", nil },
+				nodeLinkTrust: tc.trust,
+			}
+			if _, err := svc.Deploy(acmeCtx, spec); err != nil {
+				t.Fatalf("Deploy: %v", err)
+			}
+			members, ok := files.get("/home/deploy/.quicbaas/agent/member-ca.crt")
+			if !ok {
+				t.Fatalf("member-ca.crt not written")
+			}
+			if !bytes.Equal(members.content, tc.want) {
+				t.Fatalf("member-ca.crt = %q, want %q", members.content, tc.want)
+			}
+		})
+	}
 }
 
 // TestDeploy_CertIssuerError surfaces issuer failures without touching

@@ -44,6 +44,12 @@ func CallerMetadata(meta map[string]string) map[string]string {
 	return out
 }
 
+// MemberCAFilename is the basename, inside the node's data directory, of the
+// bundle deploy writes with the CA certificates of the cluster members that
+// may dial the node link. The deployed daemon names it with --member-ca and
+// verifies a runtime caller against it alone.
+const MemberCAFilename = "member-ca.crt"
+
 // Remedy is what a refused node does: a deploy issues it a certificate that
 // passes every check.
 const Remedy = "redeploy the node"
