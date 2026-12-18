@@ -16,11 +16,16 @@
 package rest
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // caHandlerSet is the minimum interface the xkms CA handler wiring must
@@ -54,7 +59,8 @@ var _ caHandlerSet = (*xkmssdk.CAHandlers)(nil)
 // at the time of dispatch.
 //
 // Wired from pkg/server.lifecycle_rest.go once the embedded TrustedCA
-// has completed bootstrap.
+// has completed bootstrap. Service-kind SPIFFE issuance is refused on
+// these routes (see xkmsca.RefuseServiceKind).
 func (s *Server) SetCertificateAuthority(ca xkmssdk.TrustedCA) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -67,7 +73,13 @@ func (s *Server) SetCertificateAuthority(ca xkmssdk.TrustedCA) {
 	// xkmsca.New wraps the TrustedCA so it satisfies go-xkms's transport
 	// CAService interface. go-xkms's CAHandlers then treats the adapter as a
 	// regular servicer. MCP uses the same adapter.
-	servicer := xkmsca.New(ca, s.config.SPIFFETrustDomain)
+	//
+	// The issue and sign routes are gated by certs:generate, which is not a
+	// grant to mint a workload identity: a tenant-bound request whose profile
+	// would stamp a service-kind SPIFFE ID is refused (403) before the CA is
+	// called, as on MCP (#3108). Service identities are issued only by the
+	// service plane's grant path.
+	servicer := xkmsca.New(ca, s.config.SPIFFETrustDomain, xkmsca.RefuseServiceKind())
 
 	// nil logger → CAHandlers falls back to slog.Default(), which is
 	// already configured by the server process.
@@ -81,4 +93,60 @@ func (s *Server) caHandlers() caHandlerSet {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.xkmsCAHandlers
+}
+
+// xkmsCARequestMaxBody caps the issue and sign request bodies the
+// service-kind pre-check buffers. A CSR or an issue request is a few KiB.
+const xkmsCARequestMaxBody = 1 << 20
+
+// refuseXKMSCAServiceKind answers 403 and reports true when the issue or sign
+// request in r would mint a service-kind SPIFFE identity (#3108). Those routes
+// are gated by certs:generate, which is no grant to mint a workload identity.
+// The servicer refuses the same request (xkmsca.RefuseServiceKind), but
+// go-xkms's CA error mapping has no forbidden status, so the refusal is made
+// here, before the request is handed on. profileOf decodes the request's
+// profile; a body it cannot decode is passed on for go-xkms to answer 400.
+// r.Body is restored for the handler that follows.
+func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request, op string, profileOf func([]byte) (string, error)) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, xkmsCARequestMaxBody+1))
+	_ = r.Body.Close()
+	if err != nil {
+		respondXKMSError(w, http.StatusBadRequest, fmt.Errorf("xkms ca %s: read request body: %w", op, err))
+		return true
+	}
+	if len(body) > xkmsCARequestMaxBody {
+		respondXKMSError(w, http.StatusRequestEntityTooLarge,
+			fmt.Errorf("xkms ca %s: request body exceeds %d bytes", op, xkmsCARequestMaxBody))
+		return true
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	profile, err := profileOf(body)
+	if err != nil {
+		return false
+	}
+	if refusal := xkmsca.ServiceKindRefusal(op, s.config.SPIFFETrustDomain, profile); refusal != nil {
+		respondXKMSError(w, http.StatusForbidden, refusal)
+		return true
+	}
+	return false
+}
+
+// signCSRProfile decodes the profile of a go-xkms SignCSR request body.
+func signCSRProfile(body []byte) (string, error) {
+	var req xkmstransport.SignCSRRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return "", err
+	}
+	return req.Profile, nil
+}
+
+// issueCertificateProfile decodes the profile of a go-xkms IssueCertificate
+// request body.
+func issueCertificateProfile(body []byte) (string, error) {
+	var req xkmstransport.IssueCertificateRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return "", err
+	}
+	return req.Profile, nil
 }
