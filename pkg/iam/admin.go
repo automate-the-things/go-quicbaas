@@ -273,7 +273,13 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.updateAssignment(ctx, id, opts, nil)
+}
 
+// updateAssignment applies opts to the stored assignment. The caller holds
+// m.mu. check, when non-nil, runs on the stored assignment right after it
+// is loaded and before anything is changed; its error is returned as is.
+func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions, check func(*AdminAssignment) error) (*AdminAssignment, error) {
 	if id == "" {
 		return nil, api.NewRequiredFieldError("assignment ID")
 	}
@@ -298,6 +304,11 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 			if target, ok := tenantIDsWithinTenant(opts.TenantIDs, callerTenant); !ok {
 				return nil, crossTenantAssignmentError("iam.admin.assignment.update", callerTenant, target)
 			}
+		}
+	}
+	if check != nil {
+		if err := check(assignment); err != nil {
+			return nil, err
 		}
 	}
 
@@ -389,7 +400,13 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.deleteAssignment(ctx, id, nil)
+}
 
+// deleteAssignment removes the stored assignment. The caller holds m.mu.
+// check, when non-nil, runs on the stored assignment right after it is
+// loaded and before it is deleted; its error is returned as is.
+func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check func(*AdminAssignment) error) error {
 	if id == "" {
 		return api.NewRequiredFieldError("assignment ID")
 	}
@@ -408,6 +425,11 @@ func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 	}
 	if !system && !assignmentWithinTenant(assignment, callerTenant) {
 		return ErrAdminAssignmentNotFound
+	}
+	if check != nil {
+		if err := check(assignment); err != nil {
+			return err
+		}
 	}
 
 	auditID, err := generateAuditLogID()
