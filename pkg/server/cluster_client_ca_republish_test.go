@@ -105,7 +105,6 @@ func waitForPeerTrust(t *testing.T, peer *Server, want, gone []byte) {
 	}
 }
 
-
 // gatedPublishSource is the replicated store whose writes count, fail while
 // failing is set, and block, ignoring their context, while gate is set.
 type gatedPublishSource struct {
