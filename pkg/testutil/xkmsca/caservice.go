@@ -153,15 +153,49 @@ func NewCAService(t *testing.T, commonName string) *CAService {
 // error on an otherwise healthy CA.
 func NewCAServiceOver(t *testing.T, ca xkmssdk.TrustedCA) *CAService {
 	t.Helper()
+	registerServedProfiles(t, ca)
 	return &CAService{ca: ca, t: t}
+}
+
+// FleetNodeProfile is the profile a served control plane registers on its
+// CA for fleet node certificates (service.FleetNodeCertProfile, registered
+// by pkg/server registerFleetNodeProfile): clientAuth and serverAuth. The
+// service package's tests reach this CA through the transport, and cannot
+// import the service package from here, so the name is repeated.
+const FleetNodeProfile = "fleet-node"
+
+// registerServedProfiles registers on ca the profiles a served control
+// plane adds to its CA, so a caller naming one is signed as it is in
+// production. A CA with no profile registry (NewUninitialized) is left as
+// it is.
+func registerServedProfiles(t *testing.T, ca xkmssdk.TrustedCA) {
+	t.Helper()
+	provider, ok := ca.(interface {
+		Profiles() xkmssdk.ProfileRegistry
+	})
+	if !ok {
+		return
+	}
+	registry := provider.Profiles()
+	if registry == nil {
+		return
+	}
+	profile := xkmssdk.NewProfileBuilder(FleetNodeProfile).
+		WithKeyUsage(x509.KeyUsageDigitalSignature|x509.KeyUsageKeyEncipherment).
+		WithExtKeyUsage(x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth).
+		WithDefaultValidity(365).
+		Build()
+	if err := registry.Register(FleetNodeProfile, profile); err != nil {
+		t.Fatalf("xkmsca: register the %q profile: %v", FleetNodeProfile, err)
+	}
 }
 
 // TrustedCA exposes the underlying CA so a test can verify an issued
 // certificate against the authority that signed it.
 func (s *CAService) TrustedCA() xkmssdk.TrustedCA { return s.ca }
 
-// SignCSR signs the supplied PKCS#10 CSR with the real CA, under the client
-// profile when one is named.
+// SignCSR signs the supplied PKCS#10 CSR with the real CA, under the profile
+// the request names.
 func (s *CAService) SignCSR(ctx context.Context, req *xkmstransport.SignCSRRequest) (*xkmstransport.SignCSRResponse, error) {
 	s.mu.Lock()
 	s.signCSRCalls++
@@ -288,13 +322,25 @@ func (s *CAService) bundle() []byte {
 // authentication — the check a peer's mTLS authenticator performs.
 func (s *CAService) VerifyAsClientCert(leaf *x509.Certificate) error {
 	s.t.Helper()
+	return s.verifyFor(leaf, x509.ExtKeyUsageClientAuth)
+}
+
+// VerifyAsServerCert reports whether leaf chains to this CA for server
+// authentication — the check the control plane's dial to a node performs.
+func (s *CAService) VerifyAsServerCert(leaf *x509.Certificate) error {
+	s.t.Helper()
+	return s.verifyFor(leaf, x509.ExtKeyUsageServerAuth)
+}
+
+func (s *CAService) verifyFor(leaf *x509.Certificate, usage x509.ExtKeyUsage) error {
+	s.t.Helper()
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(s.bundle()) {
 		s.t.Fatal("xkmsca: CA bundle is not usable as a trust anchor")
 	}
 	_, err := leaf.Verify(x509.VerifyOptions{
 		Roots:     pool,
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		KeyUsages: []x509.ExtKeyUsage{usage},
 	})
 	return err
 }

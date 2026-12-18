@@ -843,8 +843,17 @@ func (s *Server) initializeCA() error {
 // served (the unified listeners start before initializeCA) see either no CA
 // and fail closed, or this one. It also hands the CA to the composed XKMS
 // service through bindCAToXKMSService.
+//
+// The CA is changed under the node-link credential's lock, the lock its
+// issuance holds, and the cached credential is dropped with it, so no
+// credential the previous CA issued is stored after the change.
 func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
-	s.xkmsCA = ca
+	s.nodeLinkCredential.adoptCA(&s.xkmsCA, ca)
+	if err := s.registerFleetNodeProfile(); err != nil && s.logger != nil {
+		// Fleet node certificates requested by profile name then fail with
+		// the CA's typed profile-not-found error; nothing else depends on it.
+		s.logger.Warnf("Fleet node certificate profile not registered: %v", err)
+	}
 	if s.caAdapter != nil {
 		s.caAdapter.SetCA(ca)
 	}
