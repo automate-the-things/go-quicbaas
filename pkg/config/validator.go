@@ -127,12 +127,19 @@ func (v *Validator) Validate(cfg *Config) error {
 		return api.NewNilConfigError("config.Validator.Validate")
 	}
 
+	// Each call reports the configuration it is given: errors recorded by
+	// an earlier call on this validator are dropped, so they neither reach
+	// this result nor stop the sections below from being checked.
+	v.errors = make(ValidationErrors, 0)
+
 	// The bootstrap block is checked first, and a refusal returns before
 	// any other section: validateStorage creates directories and probes
 	// them with a write, and a node refusing its seed writes nothing
-	// (docs/SPEC.md, bootstrap.seed).
+	// (docs/SPEC.md, bootstrap.seed). The return rests on this call's
+	// bootstrap check alone.
+	before := len(v.errors)
 	v.validateBootstrap(cfg.Bootstrap)
-	if len(v.errors) > 0 {
+	if len(v.errors) > before {
 		return v.errors
 	}
 
