@@ -420,6 +420,11 @@ type Server struct {
 	// server.go does not import the go-xkms rest package directly.
 	xkmsCAHandlers caHandlerSet
 
+	// nodeLinkTrust, when set via SetNodeLinkTrustSource, reads the CA
+	// certificates (PEM) of every control-plane member that may dial a
+	// fleet node's link. GET /api/v1/xkms/ca/node-link-trust serves it.
+	nodeLinkTrust func(context.Context) ([]byte, error)
+
 	// iamHandler holds the *IAMHandler created during route registration under
 	// the rest build tag. Typed as interface{} so server.go does not need to
 	// import pkg/iam — lifecycle_iam_mtls.go performs the type assertion.
