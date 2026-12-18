@@ -91,10 +91,17 @@ type MergeCandidate struct {
 	// the author's model families and the advisory reviewers.
 	Review GateInput
 
-	// ReverifyCost is what re-verifying this pull request would cost if an
-	// earlier merge moved the main tip under it. The caller supplies it;
-	// the gate and the order never compute it.
-	ReverifyCost int
+	// RowIssue is the issue of the SPEC row the pull request delivers, as
+	// the forge reports it; nil when the pull request names no row. Its
+	// priority labels, release-blocker label and milestone place the pull
+	// request in the queue order.
+	RowIssue *ForgeIssue
+
+	// Priority is the row's project priority inputs (sdlc.Ranker's Inputs
+	// for the project's binding): the blast radius and the project default
+	// the row issue's rank is computed from. The caller supplies it; the
+	// order never reads a binding.
+	Priority PriorityInputs
 }
 
 // MergeGateResult is the merge gate's answer: Mergeable only when Reasons is
@@ -261,18 +268,27 @@ func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSH
 	return refusals
 }
 
-// OrderByReverifyCost returns the candidates in merge order: the cheapest to
-// re-verify first, so a merge that moves the main tip invalidates the
-// least verification behind it. Equal costs keep pull request number order.
-// It is pure: the input slice is not reordered, and the cost is the caller's
-// ReverifyCost, never computed here.
-func OrderByReverifyCost(candidates []MergeCandidate) []MergeCandidate {
+// OrderForQueue returns the candidates in the order they enter the merge
+// queue (SF-MR-04): critical-path rows first, by the descending rank of the
+// pull request's row issue (QueueRank), then by ascending pull request
+// number. It is pure: the input slice is not reordered, and the rank is
+// computed only from the candidate's own RowIssue and Priority.
+func OrderForQueue(candidates []MergeCandidate) []MergeCandidate {
 	ordered := slices.Clone(candidates)
 	slices.SortStableFunc(ordered, func(a, b MergeCandidate) int {
 		return cmp.Or(
-			cmp.Compare(a.ReverifyCost, b.ReverifyCost),
+			cmp.Compare(b.QueueRank(), a.QueueRank()),
 			cmp.Compare(a.PullRequest.Number, b.PullRequest.Number),
 		)
 	})
 	return ordered
+}
+
+// QueueRank is the candidate's critical-path rank: its row issue's priority
+// computed from its project's priority inputs (PriorityInputs.
+// ComputedForIssue), so a release blocker or a priority:critical row ranks
+// above an unlabelled one. A candidate with no row issue ranks at its
+// project's computed priority.
+func (c MergeCandidate) QueueRank() int {
+	return c.Priority.ComputedForIssue(c.RowIssue)
 }

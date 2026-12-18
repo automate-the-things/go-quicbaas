@@ -157,9 +157,13 @@ func TestSF_MR_01_EvaluateMergeGateDoesNotMutateReviews(t *testing.T) {
 	}
 }
 
-func TestSF_MR_04_OrderByReverifyCost(t *testing.T) {
-	candidate := func(number, cost int) MergeCandidate {
-		return MergeCandidate{PullRequest: ForgePullRequest{Number: number}, ReverifyCost: cost}
+func TestSF_MR_04_OrderForQueue(t *testing.T) {
+	candidate := func(number int, labels ...string) MergeCandidate {
+		c := MergeCandidate{PullRequest: ForgePullRequest{Number: number}}
+		if labels != nil {
+			c.RowIssue = &ForgeIssue{Number: 1000 + number, Labels: labels}
+		}
+		return c
 	}
 	numbers := func(cs []MergeCandidate) []int {
 		out := make([]int, 0, len(cs))
@@ -168,21 +172,34 @@ func TestSF_MR_04_OrderByReverifyCost(t *testing.T) {
 		}
 		return out
 	}
+	milestoned := candidate(5, "bug")
+	milestoned.RowIssue.Milestone = "v1.0"
+	wideBlast := candidate(8, "bug")
+	wideBlast.Priority = PriorityInputs{BlastRadius: 3}
 	cases := []struct {
 		name string
 		in   []MergeCandidate
 		want []int
 	}{
 		{name: "empty", in: nil, want: []int{}},
-		{name: "differing costs", in: []MergeCandidate{candidate(1, 30), candidate(2, 10), candidate(3, 20)},
-			want: []int{2, 3, 1}},
-		{name: "ties by pull request number", in: []MergeCandidate{candidate(9, 5), candidate(4, 5), candidate(6, 1), candidate(2, 5)},
-			want: []int{6, 2, 4, 9}},
+		{name: "equal ranks by pull request number",
+			in:   []MergeCandidate{candidate(9, "bug"), candidate(4), candidate(6, "bug"), candidate(2)},
+			want: []int{2, 4, 6, 9}},
+		{name: "release blocker and critical before unlabelled",
+			in: []MergeCandidate{candidate(1), candidate(2, "priority:low"), candidate(3, "priority:critical"),
+				candidate(4, "release-blocker"), candidate(5, "priority:high")},
+			want: []int{4, 3, 5, 1, 2}},
+		{name: "release blocker outranks critical with a lower number",
+			in:   []MergeCandidate{candidate(2, "priority:critical"), candidate(7, "release-blocker", "priority:low")},
+			want: []int{7, 2}},
+		{name: "milestone and blast radius lift a row",
+			in:   []MergeCandidate{candidate(1, "bug"), wideBlast, milestoned},
+			want: []int{5, 8, 1}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			before := numbers(tc.in)
-			got := numbers(OrderByReverifyCost(tc.in))
+			got := numbers(OrderForQueue(tc.in))
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("order = %v, want %v", got, tc.want)
 			}
