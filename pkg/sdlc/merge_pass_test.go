@@ -103,6 +103,21 @@ func TestSF_MR_01_EvaluateMergeGate(t *testing.T) {
 		{name: "required check missing", mutate: func(c *MergeCandidate) {
 			c.Review.Checks = c.Review.Checks[:1]
 		}, want: []MergeRefusalCode{MergeRefusedCheckMissing}},
+		// Contexts match the way the forge's do (#3775): case-insensitively
+		// after trimming, for the protection's spelling and the run's.
+		{name: "required check green under another case", mutate: func(c *MergeCandidate) {
+			c.Protection.RequiredContexts = []string{" Build", "TEST "}
+		}, want: nil},
+		{name: "required check run named in another case, green", mutate: func(c *MergeCandidate) {
+			c.Review.Checks[1].Name = " Test"
+		}, want: nil},
+		{name: "required check run named in another case, pending", mutate: func(c *MergeCandidate) {
+			c.Review.Checks = append(c.Review.Checks, CheckRecord{Name: "TEST ", HeadSHA: mergeTestHead, Status: CheckPending})
+		}, want: []MergeRefusalCode{MergeRefusedCheckPending}},
+		{name: "required check run named in another case, failed", mutate: func(c *MergeCandidate) {
+			c.Review.Checks[1].Name = "Test"
+			c.Review.Checks[1].Status = CheckFailure
+		}, want: []MergeRefusalCode{MergeRefusedCheckFailed}},
 		{name: "required check only skipped", mutate: func(c *MergeCandidate) {
 			c.Review.Checks[1].Status = CheckSkipped
 		}, want: []MergeRefusalCode{MergeRefusedCheckMissing}},
@@ -259,6 +274,24 @@ func TestSF_MR_01_OrdinaryPullRequestUnderDefaultProtection(t *testing.T) {
 			c.ReviewContext = "acme/review"
 			c.Protection.RequiredContexts = []string{"Acme/Review ", "build", "test"}
 		}, wantPublish: "Acme/Review "},
+		{name: "ordinary pull request, review status in another case green", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.ReviewContext = "acme/review"
+			c.Protection.RequiredContexts = []string{"Acme/Review ", "build", "test"}
+			c.Review.Checks = append(c.Review.Checks, CheckRecord{Name: "acme/review", HeadSHA: mergeTestHead, Status: CheckSuccess, FinishedAt: later})
+		}},
+		{name: "ordinary pull request, review status in another case pending", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.ReviewContext = "acme/review"
+			c.Protection.RequiredContexts = []string{"Acme/Review ", "build", "test"}
+			c.Review.Checks = append(c.Review.Checks, CheckRecord{Name: "acme/review", HeadSHA: mergeTestHead, Status: CheckPending})
+		}, want: []MergeRefusalCode{MergeRefusedCheckPending}},
+		{name: "ordinary pull request, review status in another case red is never overwritten", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.ReviewContext = "acme/review"
+			c.Protection.RequiredContexts = []string{"Acme/Review ", "build", "test"}
+			c.Review.Checks = append(c.Review.Checks, CheckRecord{Name: " ACME/review", HeadSHA: mergeTestHead, Status: CheckFailure, FinishedAt: later})
+		}, want: []MergeRefusalCode{MergeRefusedCheckFailed}},
 		{name: "ordinary pull request with another refusal publishes nothing", mutate: func(c *MergeCandidate) {
 			c.PullRequest.Labels = nil
 			c.PullRequest.Draft = true

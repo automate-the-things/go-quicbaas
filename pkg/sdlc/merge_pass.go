@@ -328,7 +328,7 @@ func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSH
 		pending := false
 		for i := range checks {
 			check := &checks[i]
-			if check.Name != context || check.HeadSHA != headSHA || headSHA == "" {
+			if !sameContext(check.Name, context) || check.HeadSHA != headSHA || headSHA == "" {
 				continue
 			}
 			if !check.Status.Finished() {
