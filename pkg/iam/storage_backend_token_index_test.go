@@ -277,7 +277,6 @@ func TestDeleteExpiredTokens_RemovesTheValueIndex(t *testing.T) {
 	}
 }
 
-
 // TestGetTokenByValue_IndexOutageDoesNotFallBack proves an outage of the
 // shared index fails closed: the tenant-scoped copy is read on not-found
 // only, never when the shared store itself cannot answer.
@@ -349,5 +348,32 @@ func TestGetApp_ScopedReadFaultDoesNotReadLegacy(t *testing.T) {
 	}
 	if !dberrors.Is(err, dberrors.ErrInternal) {
 		t.Fatalf("GetApp error = %v, want the store fault", err)
+	}
+}
+
+// TestBackendStorage_RevokeTokenIfLive_SecondCallLoses proves the conditional
+// revocation spends a credential once: the first call revokes, the second
+// reports it already spent.
+func TestBackendStorage_RevokeTokenIfLive_SecondCallLoses(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	storage := NewBackendStorage(kv)
+	storeRefreshToken(t, storage, "acme", "jti-1", "opaque-refresh-secret")
+	ctx := withTokenTenant(context.Background(), "acme")
+
+	first, err := storage.RevokeTokenIfLive(ctx, "jti-1")
+	if err != nil || !first {
+		t.Fatalf("first RevokeTokenIfLive = %v, %v; want true, nil", first, err)
+	}
+	second, err := storage.RevokeTokenIfLive(ctx, "jti-1")
+	if err != nil || second {
+		t.Fatalf("second RevokeTokenIfLive = %v, %v; want false, nil", second, err)
+	}
+	token, err := storage.GetToken(ctx, "jti-1")
+	if err != nil {
+		t.Fatalf("GetToken: %v", err)
+	}
+	if !token.Revoked {
+		t.Fatal("the spent credential is not marked revoked")
 	}
 }

@@ -92,6 +92,10 @@ type BackendStorage struct {
 	// one-time record needs it and refuses without it.
 	deleter linkIndexConditionalDeleter
 
+	// swapper is kv's compare-and-swap, or nil when kv has none. Spending a
+	// refresh credential once needs it and refuses without it.
+	swapper deletionSwapper
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
 }
@@ -113,10 +117,14 @@ func NewBackendStorage(kv interfaces.KVStore, opts ...StorageOption) *BackendSto
 	// The guarded delete is asserted the same way: a read followed by a
 	// plain delete cannot decide which caller took a one-time record.
 	deleter, _ := kv.(linkIndexConditionalDeleter)
+	// The compare-and-swap likewise: a read followed by a plain write cannot
+	// decide which of two concurrent revocations spent a credential.
+	swapper, _ := kv.(deletionSwapper)
 	return &BackendStorage{
 		kv:      kv,
 		creator: creator,
 		deleter: deleter,
+		swapper: swapper,
 		logger:  o.logger,
 	}
 }
@@ -1460,6 +1468,52 @@ func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 	// legacy-path read observes the revocation too.
 	_ = s.put(ctx, legacyTokenKey(jti), data)
 	return nil
+}
+
+// RevokeTokenIfLive marks a token revoked only if it is not already, and
+// reports whether this call did it. The write is a compare-and-swap against
+// the bytes read, so of two concurrent calls exactly one returns true.
+func (s *BackendStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	const op = "iam.token.revoke_if_live"
+	if s.swapper == nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op}
+	}
+	scopedKey := tokenKey(contextTenant(ctx), jti)
+	readKey := scopedKey
+	raw, err := s.get(ctx, readKey)
+	if err != nil && dberrors.IsNotFound(err) {
+		// The legacy global key is read on not-found only, as GetToken does.
+		readKey = legacyTokenKey(jti)
+		raw, err = s.get(ctx, readKey)
+	}
+	if err != nil {
+		return false, err
+	}
+	var token Token
+	if err := json.Unmarshal(raw, &token); err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	if token.Revoked {
+		return false, nil
+	}
+	token.Revoked = true
+	next, err := json.Marshal(&token)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	ok, err := s.swapper.CompareAndSwap(ctx, readKey, raw, next)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !ok {
+		return false, nil
+	}
+	if readKey == scopedKey {
+		// Keep the legacy global record in sync during the migration window,
+		// best effort, as RevokeToken does.
+		_ = s.put(ctx, legacyTokenKey(jti), next)
+	}
+	return true, nil
 }
 
 // IsTokenRevoked checks if a token is revoked.

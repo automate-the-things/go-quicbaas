@@ -20,9 +20,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -52,6 +54,9 @@ type mockTokenStorage struct {
 	tokens      map[string]*Token
 	authCodes   map[string]*AuthCodeData
 	tokenValues map[string]*Token // For refresh tokens
+
+	// revokeMu serialises RevokeTokenIfLive's check and write.
+	revokeMu sync.Mutex
 }
 
 func newMockTokenStorage() *mockTokenStorage {
@@ -115,6 +120,22 @@ func (m *mockTokenStorage) RevokeToken(ctx context.Context, jti string) error {
 		token.Revoked = true
 	}
 	return nil
+}
+
+// RevokeTokenIfLive marks the token revoked only on the first call, checking
+// and writing under one lock.
+func (m *mockTokenStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	m.revokeMu.Lock()
+	defer m.revokeMu.Unlock()
+	token, ok := m.tokens[jti]
+	if !ok {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "mock.token.revoke_if_live"}
+	}
+	if token.Revoked {
+		return false, nil
+	}
+	token.Revoked = true
+	return true, nil
 }
 
 func (m *mockTokenStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {

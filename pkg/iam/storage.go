@@ -251,6 +251,11 @@ type TokenStorage interface {
 	// RevokeToken marks a token as revoked.
 	RevokeToken(ctx context.Context, jti string) error
 
+	// RevokeTokenIfLive marks the token revoked only if it is not already,
+	// and reports whether this call did it: of two concurrent calls for one
+	// token exactly one returns true.
+	RevokeTokenIfLive(ctx context.Context, jti string) (revoked bool, err error)
+
 	// IsTokenRevoked checks if a token is revoked.
 	IsTokenRevoked(ctx context.Context, jti string) (bool, error)
 

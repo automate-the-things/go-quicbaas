@@ -797,6 +797,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 			// it is what makes a renewal of THIS hardware login carry the same
 			// session identifier the login handed out.
 			SessionID: accessClaims.SessionID,
+			Origin:    sessionRefreshOrigin,
 			UserID:    opts.User.ID,
 			Roles:     EffectiveRoleIDs(opts.User),
 			Groups:    opts.groups,

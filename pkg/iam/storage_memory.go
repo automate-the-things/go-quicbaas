@@ -1270,6 +1270,25 @@ func (m *MemoryStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
+// RevokeTokenIfLive marks a token revoked only if it is not already, and
+// reports whether this call did it. The check and the write happen under one
+// lock, so of two concurrent calls exactly one returns true.
+func (m *MemoryStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	token, ok := m.tokens[jti]
+	if !ok {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.token.revoke_if_live"}
+	}
+	if m.revokedTokens[jti] || token.Revoked {
+		return false, nil
+	}
+	m.revokedTokens[jti] = true
+	token.Revoked = true
+	return true, nil
+}
+
 func (m *MemoryStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

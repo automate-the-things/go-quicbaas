@@ -125,8 +125,13 @@ func (p *OIDCProvider) IssueSessionRefresh(ctx context.Context, opts SessionRefr
 	if p.tokenService == nil {
 		return "", time.Time{}, &SessionRefreshUnavailableError{}
 	}
+	opts.Session.Origin = sessionRefreshOrigin
 	return p.tokenService.issueRefreshCredential(ctx, opts, time.Time{})
 }
+
+// sessionRefreshOrigin is the TokenSessionContext.Origin of a refresh
+// credential a session login minted; RefreshSession redeems no other.
+const sessionRefreshOrigin = "session"
 
 // IssueRefreshForSessionBearer mints the renewal credential for a session whose
 // access token was just issued.
@@ -224,6 +229,13 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	if stored.TokenType != TokenTypeRefresh {
 		return nil, &SessionRefreshRejectedError{Reason: "not a refresh token"}
 	}
+	// Only a credential a session login minted is renewable here. An OAuth
+	// refresh token was minted by a grant that authenticated a client, and
+	// this route authenticates none; a session credential minted before the
+	// origin was recorded is refused too (fail closed: the user logs in again).
+	if stored.Session == nil || stored.Session.Origin != sessionRefreshOrigin {
+		return nil, &SessionRefreshUnknownTokenError{Rejected: &SessionRefreshRejectedError{Reason: "not a session refresh token"}}
+	}
 	if stored.Revoked {
 		return nil, &SessionRefreshRejectedError{Reason: "refresh token revoked"}
 	}
@@ -271,9 +283,15 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	}
 
 	// Rotate BEFORE minting so a failure downstream cannot leave two live
-	// refresh credentials for one session.
-	if err := p.tokenService.storage.RevokeToken(withTokenTenant(ctx, stored.TenantID), stored.JTI); err != nil {
+	// refresh credentials for one session. The revocation is conditional: of
+	// two concurrent redemptions of one credential exactly one spends it, and
+	// the other is refused as a replay.
+	spent, err := p.tokenService.storage.RevokeTokenIfLive(withTokenTenant(ctx, stored.TenantID), stored.JTI)
+	if err != nil {
 		return nil, &SessionRefreshRejectedError{Reason: "refresh token could not be rotated"}
+	}
+	if !spent {
+		return nil, &SessionRefreshRejectedError{Reason: "refresh token revoked"}
 	}
 
 	now := time.Now()
