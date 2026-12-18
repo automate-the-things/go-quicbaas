@@ -86,9 +86,24 @@ type MergeCandidate struct {
 	// MainTipSHA is the tip of the protected branch when the gate runs.
 	MainTipSHA string
 
+	// TargetBranch is the protected branch the pull request must target:
+	// the branch the caller read Protection for (the binding's protected
+	// branch). It is carried apart from Protection.Branch, which is the
+	// rule's name and may be a pattern ("release/*", "main*") rather than a
+	// branch. Empty refuses the pull request: an unrecorded target verifies
+	// nothing.
+	TargetBranch string
+
 	// Protection is the protected branch's rule; its RequiredContexts are
 	// the checks that must be green on the head.
 	Protection ForgeBranchProtection
+
+	// ReviewContext is the project's required review status context
+	// (ProjectBinding.RequiredReviewContext); empty takes
+	// DefaultReviewStatusContext. On a pull request without the code-review
+	// label no review is ever requested (SF-RV-01), so this context is not
+	// waited for there: see MergeGateResult.PublishReviewNotRequired.
+	ReviewContext string
 
 	// Review carries the review policy, the recorded verdicts and checks,
 	// the author's model families and the advisory reviewers.
@@ -116,6 +131,33 @@ type MergeGateResult struct {
 	HeadSHA     string
 	Approvals   int
 	Reasons     []MergeRefusal
+
+	// PublishReviewNotRequired is the required review context the merge
+	// pass must publish green on HeadSHA (ReviewNotRequiredStatus) before it
+	// arms the pull request; empty when there is none to publish. It is set
+	// only on a pull request without the code-review label whose head has
+	// no run of the required review context: the branch protection keeps
+	// requiring the context, and the factory satisfies it with a status
+	// that says no review is required rather than with a review nobody
+	// requested. A pending or red run of the context on the head is judged
+	// like any other required check and is never overwritten.
+	PublishReviewNotRequired string
+}
+
+// ReviewNotRequiredDescription is the description of the status the merge
+// pass publishes under the required review context on the head of a pull
+// request that needs no review.
+const ReviewNotRequiredDescription = "no review required: the pull request does not carry the code-review label"
+
+// ReviewNotRequiredStatus is the commit status the merge pass publishes on
+// the gated head of a pull request that needs no review, when the gate
+// names a context in PublishReviewNotRequired. It is empty otherwise.
+func (r MergeGateResult) ReviewNotRequiredStatus() (CommitStatus, bool) {
+	if r.PublishReviewNotRequired == "" || !r.Mergeable {
+		return CommitStatus{}, false
+	}
+	return CommitStatus{Context: r.PublishReviewNotRequired, Status: CheckSuccess,
+		Description: ReviewNotRequiredDescription}, true
 }
 
 // EvaluateMergeGate decides whether a pull request may merge, listing every
@@ -140,9 +182,12 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
 			Detail: "the forge reports the pull request cannot merge cleanly into " + pr.BaseRef})
 	}
 	switch {
-	case c.Protection.Branch != "" && pr.BaseRef != c.Protection.Branch:
+	case c.TargetBranch == "":
 		refuse(MergeRefusal{Code: MergeRefusedBaseNotMainTip,
-			Detail: "the pull request targets " + pr.BaseRef + ", not the protected branch " + c.Protection.Branch})
+			Detail: "the protected branch the pull request must target is not recorded"})
+	case pr.BaseRef != c.TargetBranch:
+		refuse(MergeRefusal{Code: MergeRefusedBaseNotMainTip,
+			Detail: "the pull request targets " + pr.BaseRef + ", not the protected branch " + c.TargetBranch})
 	case c.MainTipSHA == "" || c.BaseSHA == "":
 		refuse(MergeRefusal{Code: MergeRefusedBaseNotMainTip,
 			Detail: "the head's base or the main tip is not recorded"})
@@ -151,7 +196,15 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
 			Detail: "the head is built on " + c.BaseSHA + ", the main tip is " + c.MainTipSHA})
 	}
 
-	for _, r := range requiredCheckRefusals(c.Protection, c.Review.Checks, pr.HeadSHA) {
+	// A pull request without the code-review label waits for no review
+	// (SF-RV-01), so a required review context with no run on its head is
+	// not a missing check: the pass publishes it green instead.
+	exempt := ""
+	if !requiresApproval(pr.Labels) {
+		exempt = cmp.Or(strings.TrimSpace(c.ReviewContext), DefaultReviewStatusContext)
+	}
+	checkRefusals, publish := requiredCheckRefusals(c.Protection, c.Review.Checks, pr.HeadSHA, exempt)
+	for _, r := range checkRefusals {
 		refuse(r)
 	}
 
@@ -162,6 +215,9 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
 	}
 
 	result.Mergeable = len(result.Reasons) == 0
+	if result.Mergeable {
+		result.PublishReviewNotRequired = publish
+	}
 	return result
 }
 
@@ -250,19 +306,23 @@ func requiresApproval(labels []string) bool {
 	})
 }
 
-// changesRequestedBy names the reviewer whose request for changes the
-// review gate reported: the first, in the gate's own order, of the binding
-// verdicts on the head.
 // requiredCheckRefusals judges each required context of the protection on
 // the head: missing when no run of it covers the head (a skipped run
 // verified nothing), pending when a run has not finished, failed when the
 // newest finished run is not a success.
-func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSHA string) []MergeRefusal {
+//
+// The exempt context (the required review context of a pull request that
+// needs no review; empty for none) is judged the same way except that no
+// run of it is not a refusal: it is returned as the context to publish
+// green. Contexts compare case-insensitively after trimming, as the forge's
+// do (ForgeBranchProtection.RequiresContext).
+func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSHA, exempt string) ([]MergeRefusal, string) {
 	if !p.RequireStatusChecks || len(p.RequiredContexts) == 0 {
 		return []MergeRefusal{{Code: MergeRefusedNoRequiredChecks,
-			Detail: "the branch protection requires no status check, so nothing verifies the head"}}
+			Detail: "the branch protection requires no status check, so nothing verifies the head"}}, ""
 	}
 	var refusals []MergeRefusal
+	publish := ""
 	for _, context := range p.RequiredContexts {
 		var newest *CheckRecord
 		pending := false
@@ -288,6 +348,8 @@ func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSH
 		case pending:
 			refusals = append(refusals, MergeRefusal{Code: MergeRefusedCheckPending, Context: context,
 				Detail: context + " has not finished on the head"})
+		case newest == nil && exempt != "" && sameContext(context, exempt):
+			publish = context
 		case newest == nil:
 			refusals = append(refusals, MergeRefusal{Code: MergeRefusedCheckMissing, Context: context,
 				Detail: context + " is required and did not run on the head"})
@@ -296,7 +358,13 @@ func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSH
 				Detail: context + " finished " + newest.Status.String() + " on the head"})
 		}
 	}
-	return refusals
+	return refusals, publish
+}
+
+// sameContext compares two status contexts the way the forge does:
+// case-insensitively after trimming.
+func sameContext(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
 
 // OrderForQueue returns the candidates in the order they enter the merge
