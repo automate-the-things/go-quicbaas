@@ -23,6 +23,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -102,6 +103,22 @@ func (g *ConfigGenerator) GenerateConfigFiles(outputDir string) error {
 			Code: qberrors.ErrInternal,
 			Op:   "devcluster.GenerateConfigFiles",
 			Err:  &DevClusterMessageError{Message: "devcluster manager not started: no nodes configured"},
+		}
+	}
+
+	// Every pin is checked before the output directory or the first node
+	// file is written. A node file is 0640, one per node: a private key
+	// supplied as the pin by mistake would be copied into each of them
+	// before any startup guard refused it.
+	for _, node := range nodes {
+		if trust := node.Config.Bootstrap.SeedTrust; trust != nil {
+			if _, err := seedguard.TrustKey(*trust); err != nil {
+				return &qberrors.QBError{
+					Code: qberrors.ErrValidation,
+					Op:   "devcluster.GenerateConfigFiles",
+					Err:  &ConfigGenNodeError{NodeID: node.NodeID, Cause: err},
+				}
+			}
 		}
 	}
 
