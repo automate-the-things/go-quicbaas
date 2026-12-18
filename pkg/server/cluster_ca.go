@@ -406,6 +406,13 @@ func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore, identities []xk
 	// store already holds, chain, hold a trust anchor this node enrolled
 	// against and certify the runtime signing keys. A staged set that fails
 	// any check leaves the store as it was.
+	// The staged set and the hierarchy the enrollment delivered are checked
+	// against each other before the first write: a staged certificate that
+	// differs from the enrolled one for its identity is a conflict, and
+	// nothing staged is stored.
+	if _, err := clusterCACandidatesByCN(identities, append(append([]*x509.Certificate(nil), staged...), s.clusterEnrollment.caCertificates()...)); err != nil {
+		return err
+	}
 	adopted, err := adoptClusterCAHierarchy(identities, staged, cs, anchors, verifySigners, true)
 	if err != nil {
 		return err
@@ -737,13 +744,9 @@ func adoptClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, candidates 
 			return false, fmt.Errorf("look up the certificate of %q: %w", cn, err)
 		}
 	}
-	byCN := make(map[string]*x509.Certificate, len(candidates))
-	for _, cert := range candidates {
-		if cert.IsCA {
-			if _, dup := byCN[cert.Subject.CommonName]; !dup {
-				byCN[cert.Subject.CommonName] = cert
-			}
-		}
+	byCN, err := clusterCACandidatesByCN(identities, candidates)
+	if err != nil {
+		return false, err
 	}
 	for i := range identities {
 		cn := identities[i].Subject.CommonName
@@ -787,6 +790,31 @@ func adoptClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, candidates 
 		}
 	}
 	return true, nil
+}
+
+// clusterCACandidatesByCN returns the candidate CA certificates of the
+// configured identities by common name. Two candidates with the same common
+// name that differ are a conflict: neither is chosen over the other.
+func clusterCACandidatesByCN(identities []xkmssdk.TrustedCAIdentity, candidates []*x509.Certificate) (map[string]*x509.Certificate, error) {
+	configured := make(map[string]bool, len(identities))
+	for i := range identities {
+		configured[identities[i].Subject.CommonName] = true
+	}
+	byCN := make(map[string]*x509.Certificate, len(identities))
+	for _, cert := range candidates {
+		cn := cert.Subject.CommonName
+		if !cert.IsCA || !configured[cn] {
+			continue
+		}
+		if prev, dup := byCN[cn]; dup {
+			if !bytes.Equal(prev.Raw, cert.Raw) {
+				return nil, fmt.Errorf("%w: two certificates for %q", errClusterCAHierarchyConflict, cn)
+			}
+			continue
+		}
+		byCN[cn] = cert
+	}
+	return byCN, nil
 }
 
 // checkClusterCAAnchors checks the cluster CA hierarchy the node's store
