@@ -402,6 +402,10 @@ func TestStoreBackend_StaleEntryIsReplaced(t *testing.T) {
 	pool := cachePool(old)
 	stale := remoteBackendOrFail(t, pool, old, "claude")
 
+	// The replacement's lookup finds the entry under the old binding.
+	if _, _, ok := pool.cachedBackend(replacement, "claude"); ok {
+		t.Fatal("the replacement must not be served the old daemon's instance")
+	}
 	fresh := newPooledRemoteBackend(t, replacement, "claude")
 	if got, ok := pool.storeBackend(replacement, "claude", pool.backendBinding(replacement), fresh); !ok || got != fresh {
 		t.Fatal("a store under a new registration id must not return the stale instance")
@@ -465,11 +469,61 @@ func TestStoreBackend_ReplacedEntryRetiresItsBackends(t *testing.T) {
 	pool := cachePool(old)
 	stale := remoteBackendOrFail(t, pool, old, "claude")
 
+	// The replacement's lookup finds the entry under the old binding.
+	if _, _, ok := pool.cachedBackend(replacement, "claude"); ok {
+		t.Fatal("the replacement must not be served the old daemon's instance")
+	}
 	fresh := newPooledRemoteBackend(t, replacement, "claude")
 	if got, ok := pool.storeBackend(replacement, "claude", pool.backendBinding(replacement), fresh); !ok || got != fresh {
 		t.Fatal("storeBackend must store the replacement's instance")
 	}
 	if !stale.PoolClosed() {
 		t.Fatal("the replaced entry's idle backend must have its pool closed")
+	}
+}
+
+// TestStoreBackend_OlderSnapshotDoesNotRetireTheNewerBinding pins that a
+// build for an older registration snapshot (key A) that finishes after the
+// backend for the node's current key (B) was installed for the same host
+// neither replaces nor retires B, and A is not published.
+func TestStoreBackend_OlderSnapshotDoesNotRetireTheNewerBinding(t *testing.T) {
+	t.Parallel()
+
+	const host = "10.0.0.17:9090"
+	regA := remoteDaemonReg("daemon-rekeyed", host, "claude")
+	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regB := remoteDaemonReg("daemon-rekeyed", host, "claude")
+	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	pool := cachePool(regB)
+
+	// The build for A starts from a lookup that found nothing...
+	if _, _, ok := pool.cachedBackend(regA, "claude"); ok {
+		t.Fatal("nothing is cached before the first build")
+	}
+	bindingA := pool.backendBinding(regA)
+	// ...and B is installed while it runs.
+	current := remoteBackendOrFail(t, pool, regB, "claude")
+
+	builtA := newPooledRemoteBackend(t, regA, "claude")
+	if got, ok := pool.storeBackend(regA, "claude", bindingA, builtA); ok || got != nil {
+		t.Fatal("a build for an older snapshot must not be published once another binding was installed")
+	}
+
+	pool.mu.Lock()
+	entry := pool.entries[host]
+	pool.mu.Unlock()
+	if entry == nil || entry.binding != pool.backendBinding(regB) {
+		t.Fatalf("the entry must keep the current binding, got %+v", entry)
+	}
+	if entry.backends["claude"] != current {
+		t.Fatal("the current binding's backend must stay cached")
+	}
+	if current.PoolClosed() {
+		t.Fatal("the current binding's backend must keep its pool open")
+	}
+
+	// The caller resolves the registration again and is served B.
+	if got := remoteBackendOrFail(t, pool, regB, "claude"); got != current {
+		t.Fatal("a resolution of the current registration must reuse its backend")
 	}
 }

@@ -1082,6 +1082,19 @@ func (p *remoteBackendPool) backendFor(
 		stored, ok := p.storeBackend(reg, backend, binding, built)
 		if !ok {
 			_ = built.CloseAll()
+			// Another binding may have been installed for this host while
+			// built was being made: the registration is read again, so the
+			// next attempt builds for the current one, never the snapshot.
+			current, err := p.registry.GetFleetNode(ctx, reg.TenantID, reg.ID)
+			if err != nil || current == nil {
+				p.logger.Warnf("remote resolver: re-reading registration failed: host=%s backend=%s err=%v",
+					reg.Host, backend, err)
+				orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+					NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: errRemoteBindingChanged,
+				})
+				return nil, false
+			}
+			reg = current
 			continue
 		}
 		p.logger.Infof("remote resolver: routed backend=%q tenant=%s → daemon=%s host=%s primary=%q",
@@ -1210,6 +1223,12 @@ func (p *remoteBackendPool) cachedBackend(
 // The binding is read again under the same lock as the pool entry: when it
 // is no longer the node's binding, built was made for the old one and is
 // neither stored nor returned (false), and the caller builds again.
+//
+// An entry under another binding was installed after the lookup, because the
+// lookup removed every entry it did not match: another binding won while
+// built was being made. It is kept, built is neither stored nor returned
+// (false), and the caller resolves the registration again, so an older
+// registration snapshot never retires the backend of a newer one.
 func (p *remoteBackendPool) storeBackend(
 	reg *orchestration.FleetNode,
 	backend string,
@@ -1217,19 +1236,15 @@ func (p *remoteBackendPool) storeBackend(
 	built *orchestration.RemoteACPBackend,
 ) (*orchestration.RemoteACPBackend, bool) {
 	p.mu.Lock()
-	var stale *pooledDaemon
-	defer func() {
-		p.mu.Unlock()
-		retireBackends(stale)
-	}()
+	defer p.mu.Unlock()
 	if p.backendBinding(reg) != binding {
 		return nil, false
 	}
 	entry, ok := p.entries[reg.Host]
-	if !ok || entry.binding != binding {
-		if ok {
-			stale = entry
-		}
+	if ok && entry.binding != binding {
+		return nil, false
+	}
+	if !ok {
 		entry = &pooledDaemon{
 			binding:  binding,
 			backends: map[string]*orchestration.RemoteACPBackend{},
