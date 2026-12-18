@@ -48,3 +48,7 @@
 - A config `Loader` reused for `Load("")` whose search finds no file no
   longer decodes the settings, the bootstrap seed included, of the file it
   read before (#3752).
+- `devcluster` config generation refuses a `bootstrap.seed_trust` that is not
+  one PEM public key before it writes any node file, so a private key given
+  as the pin by mistake is not copied into every node's configuration
+  (#3752).

@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -53,11 +54,12 @@ func TestGenerateConfigFiles_KeepsBootstrapBlock(t *testing.T) {
 		name      string
 		bootstrap config.BootstrapConfig
 		want      error
+		refused   bool // generation itself refuses the pin
 	}{
 		{name: "seed and pin", bootstrap: config.BootstrapConfig{Seed: str("/etc/quicbaas/seed.json"), SeedTrust: str(pin)}, want: seedguard.ErrSeedNotApplied},
 		{name: "seed without pin", bootstrap: config.BootstrapConfig{Seed: str("/etc/quicbaas/seed.json")}, want: seedguard.ErrSeedWithoutTrust},
 		{name: "empty seed", bootstrap: config.BootstrapConfig{Seed: str(""), SeedTrust: str(pin)}, want: seedguard.ErrSeedBlank},
-		{name: "blank pin", bootstrap: config.BootstrapConfig{SeedTrust: str("  \n")}, want: seedguard.ErrSeedTrustNotPublicKey},
+		{name: "blank pin", bootstrap: config.BootstrapConfig{SeedTrust: str("  \n")}, want: seedguard.ErrSeedTrustNotPublicKey, refused: true},
 		{name: "no block", bootstrap: config.BootstrapConfig{}, want: nil},
 	}
 	for _, tt := range tests {
@@ -81,7 +83,15 @@ func TestGenerateConfigFiles_KeepsBootstrapBlock(t *testing.T) {
 			require.NoError(t, mgr.Start(context.Background()))
 
 			outputDir := t.TempDir()
-			require.NoError(t, NewConfigGenerator(mgr).GenerateConfigFiles(outputDir))
+			err = NewConfigGenerator(mgr).GenerateConfigFiles(outputDir)
+			if tt.refused {
+				require.ErrorIs(t, err, tt.want)
+				entries, err := os.ReadDir(outputDir)
+				require.NoError(t, err)
+				require.Empty(t, entries, "no node file is written")
+				return
+			}
+			require.NoError(t, err)
 
 			for _, node := range mgr.Nodes() {
 				inMemory := seedguard.CheckStartup(node.Config.Bootstrap.Seed, node.Config.Bootstrap.SeedTrust)
@@ -103,4 +113,39 @@ func TestGenerateConfigFiles_KeepsBootstrapBlock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGenerateConfigFiles_RefusesPrivateKeyPin proves a private key supplied
+// as the pin by mistake is refused before generation writes anything
+// (#3752): no node file, nor the output directory, holds a copy of it.
+func TestGenerateConfigFiles_RefusesPrivateKeyPin(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	private := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+
+	base := createTestBaseConfig()
+	base.Bootstrap = config.BootstrapConfig{SeedTrust: &private}
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	dataDir := t.TempDir()
+	mgr, err := NewManager(&ManagerConfig{
+		DevCluster: &config.DevClusterConfig{
+			NodeCount:         3,
+			DataDir:           dataDir,
+			BasePorts:         config.DefaultDevClusterPorts(),
+			UnixSocketPattern: filepath.Join(dataDir, "quicbaas-node-{n}.sock"),
+		},
+		BaseConfig: base,
+		Logger:     log,
+	})
+	require.NoError(t, err)
+	require.NoError(t, mgr.Start(context.Background()))
+
+	outputDir := filepath.Join(t.TempDir(), "nodes")
+	err = NewConfigGenerator(mgr).GenerateConfigFiles(outputDir)
+	require.ErrorIs(t, err, seedguard.ErrSeedTrustNotPublicKey)
+	_, statErr := os.Stat(outputDir)
+	require.True(t, os.IsNotExist(statErr), "no output directory is created")
 }
