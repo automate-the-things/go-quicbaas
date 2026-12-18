@@ -371,7 +371,6 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 	return assignment, nil
 }
 
-
 // assignmentUpdateAttempts bounds the reads updateAssignment makes when its
 // conditional write keeps losing to concurrent assignment writes.
 const assignmentUpdateAttempts = 5
@@ -676,6 +675,14 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	}
 	if req.Permission == "" {
 		return nil, api.NewRequiredFieldError("permission")
+	}
+
+	// A tenant caller checks only in its own tenant: the scope is settled
+	// before any store is read, so another tenant's store is never read
+	// for it.
+	if caller, err := tenantctx.FromContext(ctx, assignmentScopeOp); err == nil &&
+		!tenantctx.IsSystem(caller) && req.TenantID != "" && req.TenantID != caller {
+		return nil, crossTenantAssignmentError("iam.admin.check", caller, req.TenantID)
 	}
 
 	// Get user's active assignments, from every store one may live in
