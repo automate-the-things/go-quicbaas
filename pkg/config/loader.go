@@ -15,6 +15,7 @@ package config
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -110,8 +111,14 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			l.fileRead = true
 		}
 	} else {
-		// Check if file exists before trying to load
-		if _, err := os.Stat(configFile); os.IsNotExist(err) {
+		// Viper reads the explicit path through its own filesystem, the one
+		// a host may set through GetViper().SetFs: a file that exists only
+		// there is read, and only that read's not-found error means no file.
+		// An os.Stat on the host's disk would report such a file missing and
+		// drop its settings, its bootstrap seed included.
+		l.v.SetConfigFile(configFile)
+		readErr := l.v.ReadInConfig()
+		if errors.Is(readErr, fs.ErrNotExist) {
 			// FILE DOESN'T EXIST, SO THE FILE LAYER IS EMPTY — the ENVIRONMENT
 			// layer is not, and this path used to skip it.
 			//
@@ -147,10 +154,8 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			DeriveWALDir(l.v, cfg)
 			return cfg, nil
 		}
-
-		l.v.SetConfigFile(configFile)
-		if err := l.v.ReadInConfig(); err != nil {
-			return nil, api.NewConfigFileReadError("config.Loader.Load", err)
+		if readErr != nil {
+			return nil, api.NewConfigFileReadError("config.Loader.Load", readErr)
 		}
 		l.fileRead = true
 	}
