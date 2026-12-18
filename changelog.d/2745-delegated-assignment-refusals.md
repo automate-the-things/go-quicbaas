@@ -21,3 +21,16 @@
   resolved user belongs to the caller's tenant (#2745).
 - The embedded admin permission check gives a tenant caller the same
   tenant-confined answer as REST and gRPC (#2745).
+- A tenant caller's assignment update is written only if the stored
+  assignment is still the version that was checked; a concurrent change
+  causes the update to be re-read and re-checked (#2745).
+- A tenant caller's assignment create or update requires the resolved
+  user's id to equal the requested user id (#2745).
+- An admin permission check confirms the caller's tenant scope before
+  reading the requested tenant's assignments (#2745).
+- An admin permission check counts a shared assignment only by its system
+  record, so a revoked or expired shared assignment grants nothing (#2745).
+- A granted admin permission check is explained from a grant the caller
+  may see whenever one exists (#2745).
+- The REST role-assignment test binds the caller's tenant from its
+  identity and covers a cross-tenant caller and a system caller (#2745).
