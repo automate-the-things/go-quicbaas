@@ -171,3 +171,46 @@ func TestSF_LN_02_RedMainAdmitsOnlyMainFix(t *testing.T) {
 		})
 	}
 }
+
+
+// TestSF_LN_02_RedMainBeforeOpenPRCap: at the open-PR cap a red main still
+// refuses an ordinary feature lane (the draft hold never admits it), and a
+// main-fix lane is admitted with the draft hold set.
+func TestSF_LN_02_RedMainBeforeOpenPRCap(t *testing.T) {
+	red := BaseState{Branch: "main", CI: CIFailure}
+	capPolicy := OpenPRCapPolicy{Cap: 3}
+	atCap := lgOpenPRs(3)
+
+	t.Run("feature refused at cap", func(t *testing.T) {
+		got, err := laneLaunchGate(red, []string{"feature"}, capPolicy, atCap)
+		if err != nil {
+			t.Fatalf("laneLaunchGate: %v", err)
+		}
+		if got.admit {
+			t.Fatalf("admit = true (%s), want refused on a red main", got.reason)
+		}
+		if got.holdDraft {
+			t.Fatal("holdDraft = true on a refused lane")
+		}
+		want := "base branch main is red: only a lane labelled main-fix is admitted"
+		if got.reason != want {
+			t.Fatalf("reason = %q, want %q", got.reason, want)
+		}
+	})
+
+	t.Run("main-fix admitted with draft hold at cap", func(t *testing.T) {
+		got, err := laneLaunchGate(red, []string{"main-fix"}, capPolicy, atCap)
+		if err != nil {
+			t.Fatalf("laneLaunchGate: %v", err)
+		}
+		if !got.admit {
+			t.Fatalf("admit = false (%s), want a main-fix lane admitted", got.reason)
+		}
+		if !got.holdDraft {
+			t.Fatal("holdDraft = false at the cap, want true")
+		}
+		if got.reason == "" {
+			t.Fatal("a draft hold carries no reason")
+		}
+	})
+}
