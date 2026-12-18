@@ -1,3 +1,7 @@
 ### Added
 
 - `pkg/statebackend`: the OpenTofu http state backend library, a handler that stores state through the object-storage service and takes, holds and releases its lock as a compare-and-swap record, answering 423 with the holder's lock info (#3548).
+
+### Changed
+
+- Object storage: a state key counts as one in its tenant-qualified form too, and replicating or migrating a state is refused outside the state backend, like its other writes (#3548).
