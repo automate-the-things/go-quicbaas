@@ -11,12 +11,14 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // roleAssignDecision is one decision the node authorizer was asked to make.
@@ -318,37 +320,81 @@ func (a *homeTenantAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.
 	return nil
 }
 
-// TestIAMHandler_UpdateUserRolesConfinedToCallerTenant pins that a delegated
-// admin holding roles:assign in its own tenant cannot assign roles to a user
-// of another tenant over REST: roles:assign is decided in the target tenant,
-// the write is refused 403 and the user's roles are unchanged.
+// withRouteParams sets the chi route parameters of r and nothing else: the
+// caller's tenant stays whatever the request's context already binds, as
+// it does when the router, not the test, resolves the route.
+func withRouteParams(r *http.Request, params map[string]string) *http.Request {
+	rctx := chi.NewRouteContext()
+	for k, v := range params {
+		rctx.URLParams.Add(k, v)
+	}
+	return r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
+}
+
+// TestIAMHandler_UpdateUserRolesConfinedToCallerTenant pins how a role
+// write over REST is authorized when the URL names a tenant other than the
+// caller's own. The caller's tenant is bound from its identity, as the
+// middleware does, never from the URL: a delegated tenant1 admin is
+// refused 403 by the handler's tenant check before any authorization or
+// write, and a system caller's roles:assign check is decided in the tenant
+// the URL names.
 func TestIAMHandler_UpdateUserRolesConfinedToCallerTenant(t *testing.T) {
-	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
-	t.Cleanup(cleanup)
-	ctx := context.Background()
-	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
-	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant2", Name: "Tenant 2"})
-	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-admin2", TenantID: "tenant2", Name: "admin"}))
-	require.NoError(t, memStorage.CreateUser(ctx, &iam.User{
-		ID: 21, TenantID: "tenant2", Email: "user2@example.com",
-		Username: "user2", Name: "User 2", Lifecycle: iam.LifecycleActive,
-	}))
-	authz := &homeTenantAuthorizer{}
-	server.SetBarrierScopeAuthorizer(authz)
+	setup := func(t *testing.T) (*Server, *iam.MemoryStorage, *IAMHandler) {
+		server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+		t.Cleanup(cleanup)
+		ctx := context.Background()
+		_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+		_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant2", Name: "Tenant 2"})
+		require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-admin2", TenantID: "tenant2", Name: "admin"}))
+		require.NoError(t, memStorage.CreateUser(ctx, &iam.User{
+			ID: 21, TenantID: "tenant2", Email: "user2@example.com",
+			Username: "user2", Name: "User 2", Lifecycle: iam.LifecycleActive,
+		}))
+		return server, memStorage, handler
+	}
+	request := func(ctx context.Context, identity *qrdbsdk.Identity) *http.Request {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant2/users/21",
+			bytes.NewReader([]byte(`{"roles":["role-admin2"]}`)))
+		req.Header.Set("Content-Type", "application/json")
+		ctx = withRoutePermission(qrdbsdk.WithIdentity(ctx, identity), "users", "update")
+		req = req.WithContext(ctx)
+		return withRouteParams(req, map[string]string{"tenant_id": "tenant2", "user_id": "21"})
+	}
 
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant2/users/21",
-		bytes.NewReader([]byte(`{"roles":["role-admin2"]}`)))
-	req.Header.Set("Content-Type", "application/json")
-	req = req.WithContext(qrdbsdk.WithIdentity(req.Context(),
-		&qrdbsdk.Identity{Subject: "delegated-admin", TenantID: "tenant1"}))
-	req = withChiParams(req, map[string]string{"tenant_id": "tenant2", "user_id": "21"})
-	w := httptest.NewRecorder()
+	t.Run("cross-tenant caller refused before any write", func(t *testing.T) {
+		server, memStorage, handler := setup(t)
+		authz := &homeTenantAuthorizer{}
+		server.SetBarrierScopeAuthorizer(authz)
 
-	handler.UpdateUser(w, req)
+		req := request(tenantctx.WithTenant(context.Background(), "tenant1"),
+			&qrdbsdk.Identity{Subject: "delegated-admin", TenantID: "tenant1"})
+		w := httptest.NewRecorder()
+		handler.UpdateUser(w, req)
 
-	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-	u, err := memStorage.GetUser(ctx, "tenant2", 21)
-	require.NoError(t, err)
-	assert.Empty(t, u.Roles, "a tenant1 admin assigned a role in tenant2")
-	assert.Contains(t, authz.made(), roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant2"})
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		u, err := memStorage.GetUser(context.Background(), "tenant2", 21)
+		require.NoError(t, err)
+		assert.Empty(t, u.Roles, "a tenant1 admin assigned a role in tenant2")
+		assert.Empty(t, authz.made(), "the tenant check must refuse before any authorization")
+	})
+
+	t.Run("system caller's roles:assign decided in the target tenant", func(t *testing.T) {
+		server, memStorage, handler := setup(t)
+		authz := &roleAssignAuthorizer{grantRolesAssign: true}
+		server.SetBarrierScopeAuthorizer(authz)
+
+		req := request(tenantctx.WithSystem(context.Background()),
+			&qrdbsdk.Identity{Subject: "system-admin", TenantID: tenantctx.SystemTenantID})
+		w := httptest.NewRecorder()
+		handler.UpdateUser(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+		u, err := memStorage.GetUser(context.Background(), "tenant2", 21)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"role-admin2"}, u.Roles)
+		made := authz.made()
+		assert.Contains(t, made, roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant2"})
+		assert.NotContains(t, made, roleAssignDecision{resource: "roles", action: "assign", tenant: tenantctx.SystemTenantID},
+			"roles:assign must be decided in the target tenant, not the caller's")
+	})
 }
