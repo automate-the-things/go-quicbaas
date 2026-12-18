@@ -23,6 +23,11 @@
 package bootstrapdecode
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
 	"github.com/spf13/viper"
 )
 
@@ -32,31 +37,37 @@ const (
 	SeedTrustKey = "bootstrap.seed_trust"
 )
 
-// Decode unmarshals every source v holds into out, then marks a
-// bootstrap.seed or bootstrap.seed_trust key that is present but null (a
-// bare `seed:`, as a template renders an empty value) as an empty value in
-// seed or trust. The decoder leaves a null value as an absent key, which
-// would read as "no seed" or "no pin"; an empty value is refused by the
-// bootstrap guard. `seed: ""` already decodes to a non-nil empty value.
-// Each key's presence is tracked on its own across every source v merges.
+// Decode unmarshals every source v holds into out, then settles the
+// bootstrap.seed and bootstrap.seed_trust keys in seed and trust, each on its
+// own, in this order:
 //
-// Both keys are bound to the environment here, for every caller: a key the
-// configuration file omits is read from QUICBAAS_BOOTSTRAP_SEED or
-// QUICBAAS_BOOTSTRAP_SEED_TRUST through the environment set up on v (its
-// prefix, key replacer and AutomaticEnv). They are resolved by lookup rather
-// than with BindEnv: viper lists a bound key whether or not its variable is
-// set, so a bound key would read as present.
+//   - a value in the environment (QUICBAAS_BOOTSTRAP_SEED,
+//     QUICBAAS_BOOTSTRAP_SEED_TRUST, named from the prefix set up on v) is
+//     used, as the environment outranks the configuration file;
+//   - a key the configuration file names with a null value (a bare `seed:`,
+//     as a template renders an empty value) is an empty value, which the
+//     bootstrap guard refuses. Viper's decoder reads a null as an absent key
+//     and falls through it to a lower source: a default would then mask the
+//     blank the operator wrote, and an absent key would read as "no seed" or
+//     "no pin". A file null is settled before any default, and before a Set
+//     override of the same key too, as viper publishes no way to tell an
+//     override from a default: that case is refused as blank;
+//   - otherwise the value any source resolves is used, and a key no source
+//     sets stays nil. `seed: ""` already decodes to a non-nil empty value.
+//
+// A key is never present only because it is registered: viper lists a key
+// bound with BindEnv whether or not its variable is set, so an unset
+// binding, which an embedding host may add through Loader.GetViper, leaves
+// the key nil.
+//
+// The file's nulls are read from the file v last read (ConfigFileUsed), the
+// one layer viper does not let a caller inspect apart from the others; a
+// configuration v holds from a reader (ReadConfig) has no file to read and
+// no null of it is kept.
 func Decode(v *viper.Viper, out any, seed, trust **string) error {
-	// Presence is read per leaf across every source viper merges (config
-	// file, Set overrides, defaults, flags), before the decode drops a null
-	// value. A `bootstrap` map from one source does not stand for the
-	// block: an override setting only bootstrap.seed_trust shadows the
-	// file's `bootstrap` map on lookup, and would hide a bare seed beside it.
-	present := make(map[string]bool, 2)
-	for _, key := range v.AllKeys() {
-		if key == SeedKey || key == SeedTrustKey {
-			present[key] = true
-		}
+	nulls, err := fileNulls(v)
+	if err != nil {
+		return err
 	}
 	if err := v.Unmarshal(out); err != nil {
 		return err
@@ -65,22 +76,59 @@ func Decode(v *viper.Viper, out any, seed, trust **string) error {
 		SeedKey:      seed,
 		SeedTrustKey: trust,
 	} {
-		if *field != nil {
-			continue
-		}
-		// An environment-only value (QUICBAAS_BOOTSTRAP_SEED,
-		// QUICBAAS_BOOTSTRAP_SEED_TRUST) is resolved here: Unmarshal decodes
-		// only the keys some other source names, while a lookup of the key
-		// reads the environment the caller set up on v.
-		if v.IsSet(key) {
-			value := v.GetString(key)
+		if value, ok := envValue(v, key); ok {
 			*field = &value
 			continue
 		}
-		if present[key] {
+		if nulls[key] {
 			empty := ""
 			*field = &empty
+			continue
+		}
+		// A value Unmarshal did not enumerate (bound under another name) is
+		// resolved by lookup.
+		if *field == nil && v.IsSet(key) {
+			value := v.GetString(key)
+			*field = &value
 		}
 	}
 	return nil
+}
+
+// envValue returns the non-empty value of key's environment variable, named
+// from v's prefix with the key's dots as underscores, as the Loader and
+// quicbaasd set it up. An empty variable is no value, as viper reads it.
+func envValue(v *viper.Viper, key string) (string, bool) {
+	name := strings.ToUpper(strings.ReplaceAll(key, ".", "_"))
+	if prefix := v.GetEnvPrefix(); prefix != "" {
+		name = strings.ToUpper(prefix) + "_" + name
+	}
+	value, ok := os.LookupEnv(name)
+	return value, ok && value != ""
+}
+
+// fileNulls returns the bootstrap keys the file layer of v names with a null
+// value. It reads nothing when v holds no file layer with a bootstrap block,
+// so a file layer cleared after a read (the Loader's missing-file path)
+// carries no null of the file read before.
+func fileNulls(v *viper.Viper) (map[string]bool, error) {
+	path := v.ConfigFileUsed()
+	if path == "" || !v.InConfig("bootstrap") {
+		return nil, nil
+	}
+	file := viper.New()
+	file.SetConfigFile(path)
+	if ext := strings.TrimPrefix(filepath.Ext(path), "."); !slices.Contains(viper.SupportedExts, ext) {
+		file.SetConfigType("yaml")
+	}
+	if err := file.ReadInConfig(); err != nil {
+		return nil, err
+	}
+	nulls := make(map[string]bool, 2)
+	for _, key := range file.AllKeys() {
+		if (key == SeedKey || key == SeedTrustKey) && file.Get(key) == nil {
+			nulls[key] = true
+		}
+	}
+	return nulls, nil
 }

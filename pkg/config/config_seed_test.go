@@ -414,3 +414,61 @@ func TestBootstrap_RefusesMalformedLeadingBlock(t *testing.T) {
 		})
 	}
 }
+
+// TestLoader_FileNullOutranksDefaultPin proves a bare seed_trust key in the
+// file is a blank pin even when an embedding host set a valid pin as a viper
+// default (#3748): viper falls through the null file value to the default,
+// which would skip the presence check and let the blank pass.
+func TestLoader_FileNullOutranksDefaultPin(t *testing.T) {
+	pin, _ := seedTrustPEM(t)
+	loader := NewLoader()
+	loader.GetViper().SetDefault("bootstrap.seed_trust", pin)
+	configFile := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte("bootstrap:\n  seed_trust:\n"), 0o600))
+
+	cfg, err := loader.Load(configFile)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Bootstrap.SeedTrust, "the file's blank pin is not masked by the default")
+	require.Empty(t, *cfg.Bootstrap.SeedTrust)
+	require.ErrorIs(t, cfg.Bootstrap.validate(), errSeedTrustNotPublicKey)
+
+	full := validatableConfig(t)
+	full.Bootstrap = cfg.Bootstrap
+	require.ErrorIs(t, Validate(full), errSeedTrustNotPublicKey)
+
+	// The default still applies when the file names no pin.
+	require.NoError(t, os.WriteFile(configFile, []byte("logging:\n  level: info\n"), 0o600))
+	cfg, err = loader.Load(configFile)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Bootstrap.SeedTrust)
+	require.Equal(t, pin, *cfg.Bootstrap.SeedTrust)
+}
+
+// TestLoader_UnsetSeedBindingIsAbsent proves a bootstrap.seed environment
+// binding whose variable is unset is no seed (#3748): viper lists a bound
+// key whether or not its variable is set, and reading that as presence
+// manufactured an empty seed that refused the start.
+func TestLoader_UnsetSeedBindingIsAbsent(t *testing.T) {
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED", "")
+	require.NoError(t, os.Unsetenv("QUICBAAS_BOOTSTRAP_SEED"))
+	loader := NewLoader()
+	require.NoError(t, loader.GetViper().BindEnv("bootstrap.seed"))
+
+	configFile := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte("logging:\n  level: info\n"), 0o600))
+	cfg, err := loader.Load(configFile)
+	require.NoError(t, err)
+	require.Nil(t, cfg.Bootstrap.Seed, "an unset binding leaves the seed nil")
+	require.NoError(t, cfg.Bootstrap.validate())
+
+	cfg, err = loader.Load(filepath.Join(t.TempDir(), "missing.yaml"))
+	require.NoError(t, err)
+	require.Nil(t, cfg.Bootstrap.Seed, "an unset binding leaves the seed nil without a file")
+
+	// A set variable is still the seed.
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED", "/etc/quicbaas/seed.json")
+	cfg, err = loader.Load(configFile)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Bootstrap.Seed)
+	require.Equal(t, "/etc/quicbaas/seed.json", *cfg.Bootstrap.Seed)
+}
