@@ -30,9 +30,11 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // fleetAppManagerAccessor is the narrow interface the register handler
@@ -281,6 +283,28 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		respondFleetEnrollError(w, r, http.StatusInternalServerError, "server_error", "IAM AppManager not initialized")
 		return
 	}
+
+	// The writes below replace the credentials a re-enrolling node is
+	// working with: its client secret, the key its certificate principal
+	// is bound to and the mTLS application's pin. They are read first and
+	// put back when this enrolment does not commit, so a refused
+	// re-enrolment leaves the node holding credentials that still work.
+	prior, err := snapshotFleetNodeCredentials(ctx, s.service, accessor, req.TenantID, commonName, appName)
+	if err != nil {
+		s.logger.Warnf("agent register: reading the current credentials of agent_id=%s: %v", appName, err)
+		w.Header().Set("Retry-After", "5")
+		respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable",
+			"the current credentials could not be read; retry the enrolment")
+		return
+	}
+	defer func() {
+		if enrolled {
+			return
+		}
+		if err := prior.restore(context.WithoutCancel(ctx)); err != nil {
+			s.logger.Warnf("agent register: restoring the credentials of agent_id=%s: %v", appName, err)
+		}
+	}()
 
 	// Create the OAuth2 application the daemon will use for all future
 	// authenticated calls (heartbeat, event forwarding). The app lives
@@ -725,6 +749,137 @@ func enrollFleetNodeCertIdentity(ctx context.Context, service interface{}, tenan
 	})
 	return err
 }
+
+
+// fleetNodePriorCredentials is the IAM state a re-enrolment replaces, read
+// before the enrolment writes anything so it can be put back when the
+// enrolment does not commit.
+type fleetNodePriorCredentials struct {
+	appStorage iam.AppStorage
+	identity   *iam.IdentityStore
+	tenantID   string
+
+	// appID and app are the OAuth2 application and its record (holding the
+	// secret digest and grant); app is nil when none existed.
+	appID string
+	app   *iam.Application
+
+	// mtlsAppID and mtlsApp are the self_signed_tls_client_auth application
+	// and its record (holding the certificate pin); mtlsApp is nil when none
+	// existed.
+	mtlsAppID string
+	mtlsApp   *iam.Application
+
+	// userID and spki name the certificate principal and the key it was
+	// bound to; hasUser is false when no principal existed.
+	hasUser bool
+	userID  uint64
+	spki    string
+}
+
+// snapshotFleetNodeCredentials reads the credentials the enrolment of
+// (tenantID, commonName) is about to replace. A record that does not exist is
+// recorded as absent; any other read failure is returned, because an
+// enrolment that cannot put the credentials back must not replace them.
+func snapshotFleetNodeCredentials(ctx context.Context, service interface{}, accessor fleetAppManagerAccessor, tenantID, commonName, appName string) (*fleetNodePriorCredentials, error) {
+	appStorage, err := accessor.GetAppStorage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if appStorage == nil {
+		return nil, errFleetNodeAppStorageUnavailable
+	}
+	prior := &fleetNodePriorCredentials{
+		appStorage: appStorage,
+		tenantID:   tenantID,
+		appID:      iam.FleetNodeClientID(tenantID, commonName),
+		mtlsAppID:  appName + "-mtls",
+	}
+	if prior.app, err = snapshotFleetNodeApp(ctx, appStorage, prior.appID); err != nil {
+		return nil, err
+	}
+	if prior.mtlsApp, err = snapshotFleetNodeApp(ctx, appStorage, prior.mtlsAppID); err != nil {
+		return nil, err
+	}
+
+	if store, ok := service.(fleetIdentityStoreAccessor); ok {
+		identity, err := store.GetIdentityStore(ctx)
+		if err != nil {
+			return nil, err
+		}
+		prior.identity = identity
+	}
+	if prior.identity == nil || strings.TrimSpace(commonName) == "" {
+		return prior, nil
+	}
+	user, err := prior.identity.GetUserByUsername(tenantctx.WithTenant(ctx, tenantID), tenantID, strings.TrimSpace(commonName))
+	switch {
+	case err == nil && user != nil:
+		prior.hasUser = true
+		prior.userID = user.ID
+		for _, binding := range user.CertBindings {
+			if binding.Kind == qrdbsdk.CertBindingSPKIThumbprint {
+				prior.spki = binding.Thumbprint
+			}
+		}
+	case err != nil && !dberrors.IsNotFound(err):
+		return nil, err
+	}
+	return prior, nil
+}
+
+// snapshotFleetNodeApp returns a copy of the application stored under
+// clientID, or nil when there is none.
+func snapshotFleetNodeApp(ctx context.Context, appStorage iam.AppStorage, clientID string) (*iam.Application, error) {
+	app, err := appStorage.GetApp(ctx, clientID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if app == nil {
+		return nil, nil
+	}
+	saved := *app
+	saved.Scopes = append([]string(nil), app.Scopes...)
+	return &saved, nil
+}
+
+// restore puts the snapshotted credentials back: the OAuth2 application and
+// the mTLS application are rewritten as they were (or removed when the
+// enrolment created them), and the certificate principal is bound to the key
+// it was bound to before.
+func (p *fleetNodePriorCredentials) restore(ctx context.Context) error {
+	var errs []error
+	errs = append(errs, restoreFleetNodeApp(ctx, p.appStorage, p.appID, p.app))
+	errs = append(errs, restoreFleetNodeApp(ctx, p.appStorage, p.mtlsAppID, p.mtlsApp))
+	if p.identity != nil && p.hasUser && p.spki != "" {
+		spki := p.spki
+		if _, err := p.identity.UpdateUser(tenantctx.WithTenant(ctx, p.tenantID), p.tenantID, p.userID,
+			iam.UpdateUserOptions{SPKICertThumbprint: &spki}); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// restoreFleetNodeApp writes saved back under clientID, or removes what the
+// enrolment created there when saved is nil.
+func restoreFleetNodeApp(ctx context.Context, appStorage iam.AppStorage, clientID string, saved *iam.Application) error {
+	if saved != nil {
+		restored := *saved
+		return appStorage.UpdateApp(ctx, &restored)
+	}
+	if err := appStorage.DeleteApp(ctx, clientID); err != nil && !dberrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+// errFleetNodeAppStorageUnavailable indicates the application storage the
+// node's current credentials are read from is not wired.
+var errFleetNodeAppStorageUnavailable = errors.New("agent register: IAM application storage not available")
 
 // FleetNodeCertTenantMismatchError reports a client certificate whose SPIFFE SAN
 // authenticates into a different tenant than the one being registered.
