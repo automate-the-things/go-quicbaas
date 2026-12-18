@@ -180,18 +180,32 @@ func (tr *switchableTrust) install(t *testing.T, pool *remoteBackendPool) {
 		return tr.cas[string(der)] != nil
 	}
 	pool.nodeLinkTLS = func() *tls.Config {
-		tr.mu.Lock()
-		defer tr.mu.Unlock()
-		roots := x509.NewCertPool()
-		for _, c := range tr.cas {
-			roots.AddCert(c)
-		}
 		return &tls.Config{
 			MinVersion:   tls.VersionTLS13,
 			Certificates: []tls.Certificate{{Certificate: [][]byte{{0x01}}}},
-			RootCAs:      roots,
+			RootCAs:      tr.roots(),
 		}
 	}
+	pool.nodeLinkRoots = tr.roots
+}
+
+// roots is the pool of the CAs trusted now.
+func (tr *switchableTrust) roots() *x509.CertPool {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	roots := x509.NewCertPool()
+	for _, c := range tr.cas {
+		roots.AddCert(c)
+	}
+	return roots
+}
+
+// add trusts ca from now on.
+func (tr *switchableTrust) add(ca *testCA) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.cas[string(ca.cert.Raw)] = ca.cert
+	tr.generation++
 }
 
 const handshakeRefusedText = "authentication handshake failed"
@@ -297,9 +311,10 @@ func TestRemoteBackendPool_TrustGenerationIsPerHost(t *testing.T) {
 	}
 
 	// Host B's node reconnects with a certificate, for its own key, under
-	// the removed CA, which the kept backend's captured roots still hold.
+	// the removed CA, which the kept backend's construction roots still
+	// hold: the handshake verifies under the roots trusted now, which do not.
 	nodeB.serve(issueNodeCert(t, caA, "agent-host-b", keyB))
-	refuseLink(t, first[regB.Host], "a reconnect under the removed CA", "does not verify under a CA the control plane trusts now")
+	refuseLink(t, first[regB.Host], "a reconnect under the removed CA", "certificate signed by unknown authority")
 	nodeB.serve(issueNodeCert(t, caB, "agent-host-b", keyB))
 	acceptLinkAfterRefusal(t, first[regB.Host], "a reconnect under the still-trusted CA")
 }

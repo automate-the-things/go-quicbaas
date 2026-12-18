@@ -109,8 +109,13 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 	// credential, read at each handshake so a renewed one is presented, and
 	// the CAs that sign fleet node certificates.
 	pool.nodeLinkTLS = s.nodeLinkClientTLS
+	pool.nodeLinkRoots = s.nodeLinkRootCAs
 	pool.trustGeneration = s.nodeLinkTrustGeneration
 	pool.trustsCA = s.nodeLinkTrustsCA
+	// A change of the trusted CAs (UpdateCA, a member CA refresh) revalidates
+	// the pool's node links at once, so a connection under a withdrawn CA is
+	// closed without waiting for the next lookup of its host.
+	s.onNodeLinkTrustChange(pool.revalidateLinks)
 
 	// The embedded agent heartbeats nothing, so placement samples this host
 	// for it. Without a sampler it stays unmeasured and admission refuses it.
@@ -333,6 +338,12 @@ type remoteBackendPool struct {
 	// leaves a node reachable only through an embedded dialer:
 	// orchestration.NewRemoteACPBackend refuses a dial without TLS.
 	nodeLinkTLS func() *tls.Config
+
+	// nodeLinkRoots returns the CAs a node's certificate must verify under,
+	// read at each node-link handshake (Server.nodeLinkRootCAs), so a
+	// backend built before a CA joined the trust verifies a node that
+	// reconnects under it. Nil verifies against nodeLinkTLS's RootCAs as built.
+	nodeLinkRoots func() *x509.CertPool
 
 	// trustGeneration names the CAs nodeLinkTLS verifies nodes against
 	// (Server.nodeLinkTrustGeneration). A change retires every pooled backend
@@ -1167,12 +1178,18 @@ func (p *remoteBackendPool) buildBackend(
 			linkTLS = p.recordingLinkTLS(p.nodeLinkTLS(), reg, link)
 		}
 	}
+	// Only a TLS node link reads the roots at each handshake.
+	var rootsNow func() *x509.CertPool
+	if linkTLS != nil {
+		rootsNow = p.nodeLinkRoots
+	}
 
 	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
 		Registration:    reg,
 		Backend:         backend,
 		TokenSource:     tokenSource,
 		ClientTLSConfig: linkTLS,
+		ClientRootCAs:   rootsNow,
 		ConnDialer:      connDialer,
 		Logger:          p.logger,
 		Auditor:         p.auditor,
@@ -1314,13 +1331,62 @@ func nodeIdentity(reg *orchestration.FleetNode) string {
 // verifies under. A re-enrolment that changes the key makes a new binding
 // for every backend of the host; a change of trust makes a new binding too,
 // and cachedBackend keeps only the backends whose own node link verified
-// under a CA that is still trusted (retainVerifiedBackends).
+// under a CA that is still trusted (retainVerifiedBackends). An embedded
+// agent's binding carries no trust generation: only its registration binds
+// it.
 func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
 	trust := ""
-	if p.trustGeneration != nil {
+	if p.embeddedHost(reg.Host) {
+		// An embedded agent's in-process link has no TLS chain to
+		// revalidate: a change of trust leaves its binding, and its live
+		// connections, as they are. Its registration still binds it.
+		trust = embeddedLinkTrust
+	} else if p.trustGeneration != nil {
 		trust = p.trustGeneration()
 	}
 	return nodeIdentity(reg) + "\x00" + trust
+}
+
+// embeddedLinkTrust is the trust part of an embedded agent's binding
+// (backendBinding): constant, since its link is not verified under a CA.
+const embeddedLinkTrust = "embedded"
+
+// embeddedHost reports whether the pool dials host through an embedded
+// (in-process) dialer, as buildBackend does.
+func (p *remoteBackendPool) embeddedHost(host string) bool {
+	if p.embeddedDialers == nil {
+		return false
+	}
+	_, ok := p.embeddedDialers.Lookup(host)
+	return ok
+}
+
+// revalidateLinks retires, at once, every pooled node-link backend whose
+// link did not verify under a CA that is still trusted, and closes it: a
+// change of the trusted CAs (Server.onNodeLinkTrustChange) calls it, so a
+// long-running stream under a withdrawn CA is torn down without waiting for
+// a later lookup of its host (cachedBackend). Embedded agents' backends are
+// not CA-bound and are left alone.
+func (p *remoteBackendPool) revalidateLinks() {
+	if p.trustGeneration == nil {
+		return
+	}
+	trust := p.trustGeneration()
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for host, entry := range p.entries {
+		if p.embeddedHost(host) {
+			continue
+		}
+		binding := entry.identity + "\x00" + trust
+		if entry.binding == binding {
+			continue
+		}
+		evicted = append(evicted, p.retainVerifiedBackends(entry)...)
+		entry.binding = binding
+	}
 }
 
 // stillVerified reports whether b's node link last verified under a CA the
