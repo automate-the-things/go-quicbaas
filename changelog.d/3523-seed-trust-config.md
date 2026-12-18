@@ -39,3 +39,9 @@
 - A config `Loader` reused for a missing file no longer carries over the
   settings, the bootstrap seed included, of the file it read before;
   overrides and bindings set on it stay (#3748).
+- The bootstrap keys are read from one read of the configuration file, so a
+  file replaced while it is read cannot leave a bare seed of one version
+  hidden by the other; a bare top-level `bootstrap.seed` or
+  `bootstrap.seed_trust` key is refused as the nested form is; and a pin an
+  embedding host sets as an override is no longer replaced by the
+  environment or a bare file key (#3752).
