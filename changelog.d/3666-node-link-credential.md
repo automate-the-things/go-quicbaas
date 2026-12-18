@@ -98,6 +98,12 @@
 - A fleet node certificate request no longer exports the field that limits
   the certificate to client authentication; only the server's own MCP
   certificate issuance sets it (#3666).
+- The ceremony CA adapter and the cluster client-CA configuration read the
+  platform CA and the member CA bundles from the same locked snapshot as the
+  node link (#3666).
+- Enrolment is refused, with nothing stored, when a stored fleet node record
+  of the tenant has no tenant field or a tenant field that differs from the
+  tenant of its key (#3666).
 - BREAKING: nodes deployed by an earlier alpha build have no `--member-ca`
   bundle and must be redeployed with `quicbaas fleet deploy` (#3666).
 
