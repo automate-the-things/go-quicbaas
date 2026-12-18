@@ -524,12 +524,12 @@ func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientI
 // The secret is checked before the app is read, so an unknown client, a record
 // that does not decode and a known client each pay exactly one derivation, and
 // client ids cannot be told apart by latency. A store outage is reported as an
-// error wrapping ClientStoreUnavailableError; every other failure is the one
+// error wrapping clientStoreUnavailableError; every other failure is the one
 // opaque "invalid client credentials".
 func (m *AppManager) ValidateClient(ctx context.Context, clientID, clientSecret string) (*Application, error) {
 	valid, err := m.storage.ValidateClientSecret(ctx, clientID, clientSecret)
 	if err != nil || !valid {
-		if errors.As(err, new(*ClientStoreUnavailableError)) {
+		if errors.As(err, new(*clientStoreUnavailableError)) {
 			return nil, &IAMContextError{Message: "client authentication unavailable", Cause: err}
 		}
 		return nil, &IAMMessageError{Message: "invalid client credentials"}
