@@ -519,10 +519,23 @@ var resolveDeployControlPlaneNames = func() []string { return nil }
 // control-plane member that may dial a deployed node's link: the platform CA
 // and every cluster member's published CA, read from the control plane at the
 // call. It returns an error naming the members whose CA is missing while the
-// set is incomplete. The default returns none: the CLI-only build has no
-// in-process server, and the node then trusts the issuing CA's chain only.
+// set is incomplete. The default refuses: the CLI-only build has no
+// in-process server to read them from, and a deploy that cannot establish
+// the complete set fails before anything is issued or written.
 // The desktop build overrides this seam to read the embedded server.
-var resolveDeployNodeLinkTrust = func(context.Context) ([]byte, error) { return nil, nil }
+var resolveDeployNodeLinkTrust = func(context.Context) ([]byte, error) {
+	return nil, &deployNodeLinkTrustUnavailableError{}
+}
+
+// deployNodeLinkTrustUnavailableError reports that no source of the
+// control-plane members' CAs is available to this process, so the
+// completeness of the set a deploy writes cannot be established.
+type deployNodeLinkTrustUnavailableError struct{}
+
+// Error implements the error interface.
+func (e *deployNodeLinkTrustUnavailableError) Error() string {
+	return "agent deploy: no source of the control-plane member CAs is available — run `quicbaas fleet deploy` on the QuicBaaS server host so the deploy reads every member's CA"
+}
 
 // deployNodeLinkTrustAttempts bounds how often a deploy reads the member CAs
 // while the set is incomplete; deployNodeLinkTrustRetryDelay is the wait
@@ -535,7 +548,8 @@ var (
 // readCompleteNodeLinkTrust reads the member CAs through
 // resolveDeployNodeLinkTrust, retrying up to deployNodeLinkTrustAttempts
 // times while the read fails. It returns the last error, which names the
-// missing members, when the set stays incomplete.
+// missing members, when the set stays incomplete. An unavailable source and
+// an empty bundle are refused at once: neither establishes the set.
 func readCompleteNodeLinkTrust(ctx context.Context) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt < deployNodeLinkTrustAttempts; attempt++ {
@@ -547,7 +561,13 @@ func readCompleteNodeLinkTrust(ctx context.Context) ([]byte, error) {
 			}
 		}
 		trust, err := resolveDeployNodeLinkTrust(ctx)
-		if err == nil {
+		var unavailable *deployNodeLinkTrustUnavailableError
+		switch {
+		case errors.As(err, &unavailable):
+			return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: err}
+		case err == nil && strings.TrimSpace(string(trust)) == "":
+			return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: &deployNodeLinkTrustUnavailableError{}}
+		case err == nil:
 			return trust, nil
 		}
 		lastErr = err

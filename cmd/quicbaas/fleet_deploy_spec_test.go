@@ -199,6 +199,7 @@ func installFullStub(t *testing.T, stub *stubDeployService) {
 	orig := fleetDeployServiceFactory
 	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) { return stub, nil }
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
+	installStubNodeLinkTrust(t)
 }
 
 // TestRunAgentDeploy_PreflightOnly: --preflight reports and never deploys;

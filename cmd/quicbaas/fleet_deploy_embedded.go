@@ -146,13 +146,14 @@ func uninstallEmbeddedNodeLinkTrust() {
 }
 
 // resolveEmbeddedNodeLinkTrust returns the embedded server's node-link trust
-// bundle, read from the control plane at the call, or none when no server
-// published a source. An incomplete member set is the server's error.
+// bundle, read from the control plane at the call. No published source is
+// an error: the set cannot be established. An incomplete member set is the
+// server's error.
 func resolveEmbeddedNodeLinkTrust(ctx context.Context) ([]byte, error) {
 	if p := embeddedNodeLinkTrustRef.Load(); p != nil && *p != nil {
 		return (*p)(ctx)
 	}
-	return nil, nil
+	return nil, &deployNodeLinkTrustUnavailableError{}
 }
 
 // resolveEmbeddedFleetNodeCertIssuer wraps the currently-installed embedded

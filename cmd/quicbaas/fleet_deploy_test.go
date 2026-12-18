@@ -64,6 +64,18 @@ func installStubService(t *testing.T, fn func(ctx context.Context, spec *deploy.
 		return &stubDeployService{fn: fn}, nil
 	}
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
+	installStubNodeLinkTrust(t)
+}
+
+// installStubNodeLinkTrust gives the deploy a complete member-CA set, so a
+// test of another step reaches the service.
+func installStubNodeLinkTrust(t *testing.T) {
+	t.Helper()
+	orig := resolveDeployNodeLinkTrust
+	resolveDeployNodeLinkTrust = func(context.Context) ([]byte, error) {
+		return []byte("-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----\n"), nil
+	}
+	t.Cleanup(func() { resolveDeployNodeLinkTrust = orig })
 }
 
 // resetDeployFlags reverts the package-level deploy flags to their
