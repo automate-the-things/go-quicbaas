@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"testing"
 )
@@ -55,7 +56,11 @@ func TestEmbeddedNodeLinkTrust_ReachesDeploy(t *testing.T) {
 		t.Fatalf("resolveDeployNodeLinkTrust after refresh = (%q, %v), want %q", got, err, bundle)
 	}
 	uninstallEmbeddedNodeLinkTrust()
-	if got, err := resolveDeployNodeLinkTrust(ctx); err != nil || got != nil {
-		t.Fatalf("after Stop = (%q, %v), want none", got, err)
+	var unavailable *deployNodeLinkTrustUnavailableError
+	if got, err := resolveDeployNodeLinkTrust(ctx); !errors.As(err, &unavailable) || got != nil {
+		t.Fatalf("after Stop = (%q, %v), want the unavailable-source refusal", got, err)
+	}
+	if _, err := readCompleteNodeLinkTrust(ctx); !errors.As(err, &unavailable) {
+		t.Fatalf("readCompleteNodeLinkTrust after Stop = %v, want the unavailable-source refusal", err)
 	}
 }
