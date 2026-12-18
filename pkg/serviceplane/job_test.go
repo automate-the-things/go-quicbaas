@@ -197,7 +197,6 @@ func TestDecodeJobManifest_RefusesExplicitNullLimits(t *testing.T) {
 	}
 }
 
-
 // TestDecodeJobManifest_RefusesNullAndRepeatedLimitsInAnySpelling pins
 // #3735 and #3743: the struct decoder matches keys case-insensitively and
 // keeps the last of repeated keys, so a null limit in another spelling, or
@@ -519,7 +518,6 @@ func TestStore_RefusesRunOfAnotherGeneration(t *testing.T) {
 		t.Fatalf("createRun of the generation's own run: %v", err)
 	}
 }
-
 
 // TestStore_RunUpdateKeepsItsIdentity pins #3735 and #3743: an update can
 // change a run's state, never its tenant, job name, ID or generation.
