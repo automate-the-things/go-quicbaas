@@ -236,32 +236,44 @@ func (e *Engine) evaluator(k Kind) (Evaluator, error) {
 	return ev, nil
 }
 
-// Load verifies sd for tenant and validates its spec. Nothing in a document
-// is used before both pass: an unsigned, tampered, other tenant's,
-// unknown-kind, IAM-kind or invalid-spec document is refused.
-func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
+// verifyEnvelope checks sd is signed for tenant and that its signature
+// verifies, returning the document it covers (owning its spec bytes). It does
+// not validate the spec: Load does, and only the store's repair path uses a
+// verified envelope whose spec is invalid, for its version floor alone.
+func (e *Engine) verifyEnvelope(ctx context.Context, tenant string, sd SignedDocument) (Document, error) {
 	if tenant == "" {
-		return nil, ErrTenantRequired
+		return Document{}, ErrTenantRequired
 	}
 	if e.verifier == nil {
-		return nil, ErrNoVerifier
+		return Document{}, ErrNoVerifier
 	}
 	doc := sd.Document
 	// The spec is copied before it is verified: the Loaded value must own the
 	// bytes the signature covers, or a caller could change them afterwards.
 	doc.Spec = append(json.RawMessage(nil), sd.Document.Spec...)
 	if doc.Tenant != tenant {
-		return nil, fmt.Errorf("%w: %s/%s is %q's, not %q", ErrWrongTenant, doc.Kind, doc.Name, doc.Tenant, tenant)
+		return Document{}, fmt.Errorf("%w: %s/%s is %q's, not %q", ErrWrongTenant, doc.Kind, doc.Name, doc.Tenant, tenant)
 	}
 	if len(sd.Signature) == 0 || sd.KeyID == "" {
-		return nil, fmt.Errorf("%w: %s/%s", ErrUnsigned, doc.Kind, doc.Name)
+		return Document{}, fmt.Errorf("%w: %s/%s", ErrUnsigned, doc.Kind, doc.Name)
 	}
 	payload, err := doc.Payload()
 	if err != nil {
-		return nil, err
+		return Document{}, err
 	}
 	if err := e.verifier.Verify(ctx, tenant, sd.KeyID, payload, sd.Signature); err != nil {
-		return nil, fmt.Errorf("%w: %s/%s: %w", ErrBadSignature, doc.Kind, doc.Name, err)
+		return Document{}, fmt.Errorf("%w: %s/%s: %w", ErrBadSignature, doc.Kind, doc.Name, err)
+	}
+	return doc, nil
+}
+
+// Load verifies sd for tenant and validates its spec. Nothing in a document
+// is used before both pass: an unsigned, tampered, other tenant's,
+// unknown-kind, IAM-kind or invalid-spec document is refused.
+func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
+	doc, err := e.verifyEnvelope(ctx, tenant, sd)
+	if err != nil {
+		return nil, err
 	}
 	ev, err := e.evaluator(doc.Kind)
 	if err != nil {
