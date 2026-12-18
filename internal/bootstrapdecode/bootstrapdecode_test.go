@@ -117,6 +117,38 @@ func TestDecode_EmptyEnvironmentIsAbsent(t *testing.T) {
 	require.Nil(t, n.Bootstrap.Seed)
 }
 
+// TestDecode_FileNullOutranksDefault proves a bare key in the file is an
+// empty value even when a default supplies one (#3748): viper's decoder
+// falls through the null file value to the default.
+func TestDecode_FileNullOutranksDefault(t *testing.T) {
+	v := fileViper(t, "bootstrap:\n  seed:\n  seed_trust:\n")
+	v.SetDefault(SeedKey, "/etc/quicbaas/seed.json")
+	v.SetDefault(SeedTrustKey, "pinned")
+	n := decodeNode(t, v)
+	require.NotNil(t, n.Bootstrap.Seed)
+	require.Empty(t, *n.Bootstrap.Seed, "the default does not mask the file's blank seed")
+	require.NotNil(t, n.Bootstrap.SeedTrust)
+	require.Empty(t, *n.Bootstrap.SeedTrust, "the default does not mask the file's blank pin")
+
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED_TRUST", "from-env")
+	n = decodeNode(t, v)
+	require.Equal(t, "from-env", *n.Bootstrap.SeedTrust, "the environment still outranks the file")
+}
+
+// TestDecode_UnsetBindingIsAbsent proves a key bound to the environment
+// whose variable is unset stays nil (#3748): viper lists a bound key whether
+// or not its variable is set.
+func TestDecode_UnsetBindingIsAbsent(t *testing.T) {
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED", "")
+	require.NoError(t, os.Unsetenv("QUICBAAS_BOOTSTRAP_SEED"))
+	v := fileViper(t, "logging:\n  level: info\n")
+	require.NoError(t, v.BindEnv(SeedKey))
+	require.NoError(t, v.BindEnv(SeedTrustKey))
+	n := decodeNode(t, v)
+	require.Nil(t, n.Bootstrap.Seed, "an unset binding is no seed")
+	require.Nil(t, n.Bootstrap.SeedTrust, "an unset binding is no pin")
+}
+
 // TestConfigPackage_PublishesNoDecode proves the shared decode is not part of
 // pkg/config's exported API (#3742): the seed row asks for no general
 // decoding function, so it lives in this internal package.

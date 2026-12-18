@@ -32,3 +32,7 @@
 - `devcluster` node config files keep the base configuration's `bootstrap`
   block, so a node started from a generated file is refused as the node
   configuration in memory is (#3748).
+- A bare `bootstrap.seed` or `bootstrap.seed_trust` key in the file is
+  refused as blank even when an embedding host sets a default for it, and a
+  `bootstrap.seed` environment binding whose variable is unset no longer
+  reads as an empty seed that refuses the start (#3748).
