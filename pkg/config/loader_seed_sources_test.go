@@ -21,6 +21,7 @@ import (
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/spf13/afero"
@@ -193,4 +194,45 @@ func TestLoader_ExplicitPathReadsHostFilesystem(t *testing.T) {
 	cfg, err = l.Load(filepath.Join(t.TempDir(), "missing.yaml"))
 	require.NoError(t, err)
 	require.Nil(t, cfg.Bootstrap.Seed, "a path missing from the host's filesystem is defaults")
+}
+
+// TestLoader_ReusedLoaderKeepsHostSeedAfterFileLoad proves one Loader that
+// read a file, then had its file layer updated by the host through
+// GetViper, keeps the host's seed on a Load that finds no file (#3758),
+// while the settings only the file held are dropped.
+func TestLoader_ReusedLoaderKeepsHostSeedAfterFileLoad(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	read := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(read, []byte(
+		"bootstrap:\n  seed: /from/file.json\nstorage:\n  data_dir: /from/file\n"), 0o600))
+	hostUpdates := map[string]func(t *testing.T, l *Loader){
+		"ReadConfig replaces the layer": func(t *testing.T, l *Loader) {
+			require.NoError(t, l.GetViper().ReadConfig(strings.NewReader("bootstrap:\n  seed: /from/host.json\n")))
+		},
+		"MergeConfigMap adds a seed": func(t *testing.T, l *Loader) {
+			require.NoError(t, l.GetViper().MergeConfigMap(map[string]any{
+				"bootstrap": map[string]any{"seed": "/from/host.json"},
+			}))
+		},
+	}
+	for update, apply := range hostUpdates {
+		for name, missing := range map[string]string{
+			"no file":      "",
+			"missing file": filepath.Join(t.TempDir(), "missing.yaml"),
+		} {
+			t.Run(update+"/"+name, func(t *testing.T) {
+				l := NewLoader()
+				cfg, err := l.Load(read)
+				require.NoError(t, err)
+				require.Equal(t, seedPath("/from/file.json"), cfg.Bootstrap.Seed)
+
+				apply(t, l)
+				cfg, err = l.Load(missing)
+				require.NoError(t, err)
+				require.Equal(t, seedPath("/from/host.json"), cfg.Bootstrap.Seed, "the host's seed is kept")
+				require.NotEqual(t, "/from/file", cfg.Storage.DataDir, "the file's settings are dropped")
+			})
+		}
+	}
 }
