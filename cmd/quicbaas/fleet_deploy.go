@@ -555,7 +555,6 @@ func readCompleteNodeLinkTrust(ctx context.Context) ([]byte, error) {
 	return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: lastErr}
 }
 
-
 // resolveDeployFleetNodeProfile returns the template check of the CA's
 // fleet-node profile (service.FleetNodeCertProfile): the function the CA runs
 // before it signs a fleet node certificate, which refuses a wildcard name and

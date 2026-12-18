@@ -167,7 +167,6 @@ func resolveEmbeddedFleetNodeCertIssuer() (service.FleetNodeCertIssuer, error) {
 	return service.NewXKMSFleetNodeCertIssuer(*caPtr)
 }
 
-
 // resolveEmbeddedFleetNodeProfile returns the template check of the fleet-node
 // profile registered on the embedded server's CA, so a local deploy runs the
 // check the CA runs when it signs. No running CA, or a CA without a profile
@@ -177,7 +176,9 @@ func resolveEmbeddedFleetNodeProfile() (xkmssdk.TemplateValidator, error) {
 	if caPtr == nil || *caPtr == nil {
 		return nil, nil
 	}
-	provider, ok := (*caPtr).(interface{ Profiles() xkmssdk.ProfileRegistry })
+	provider, ok := (*caPtr).(interface {
+		Profiles() xkmssdk.ProfileRegistry
+	})
 	if !ok {
 		return nil, nil
 	}
