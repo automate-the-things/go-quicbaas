@@ -96,6 +96,14 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			//
 			// Measured: with QUICBAAS_SDLC_SURFACING_RETRY_INTERVAL=7m,
 			// Load("/missing") returned 2m while Load("") returned 7m.
+			//
+			// The file layer is emptied first: a Loader reused after a Load
+			// that read a file still holds that file's settings, its
+			// bootstrap seed included, and this configuration names none.
+			// Bindings, overrides and defaults are other layers and stay.
+			if err := l.v.ReadConfig(strings.NewReader("")); err != nil {
+				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
+			}
 			if err := RefuseRemovedKeys(l.v); err != nil {
 				return nil, err
 			}

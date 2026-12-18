@@ -472,3 +472,27 @@ func TestLoader_UnsetSeedBindingIsAbsent(t *testing.T) {
 	require.NotNil(t, cfg.Bootstrap.Seed)
 	require.Equal(t, "/etc/quicbaas/seed.json", *cfg.Bootstrap.Seed)
 }
+
+// TestLoader_ReuseMissingFileDropsPreviousSeed proves a Loader reused for a
+// missing file does not carry over the seed of the file it read before
+// (#3748), while the overrides set on its viper stay.
+func TestLoader_ReuseMissingFileDropsPreviousSeed(t *testing.T) {
+	pin, _ := seedTrustPEM(t)
+	configFile := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte(
+		"bootstrap:\n  seed: /etc/quicbaas/seed.json\n  seed_trust: |\n"+indentYAML(pin, "    ")), 0o600))
+
+	loader := NewLoader()
+	cfg, err := loader.Load(configFile)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Bootstrap.Seed)
+	require.NotNil(t, cfg.Bootstrap.SeedTrust)
+
+	loader.GetViper().Set("logging.level", "debug")
+	cfg, err = loader.Load(filepath.Join(t.TempDir(), "missing.yaml"))
+	require.NoError(t, err)
+	require.Nil(t, cfg.Bootstrap.Seed, "the previous file's seed is not carried over")
+	require.Nil(t, cfg.Bootstrap.SeedTrust, "the previous file's pin is not carried over")
+	require.NoError(t, cfg.Bootstrap.validate())
+	require.Equal(t, "debug", cfg.Logging.Level, "an override survives the cleared file layer")
+}
