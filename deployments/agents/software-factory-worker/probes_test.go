@@ -307,7 +307,6 @@ func TestGitCredentialsInURLProbe_FailsWhenAnAuthenticationMethodIsIgnored(t *te
 	}
 }
 
-
 // TestGitCredentialsInURLProbe_FailsWhenGitConnectsBeforeRefusing drives the
 // probe against a git that contacts the remote of a credentialed URL, with the
 // credential stripped so its request carries no Authorization and the fixture
