@@ -40,9 +40,7 @@ const (
 
 // readFile reads the configuration file's snapshot; a test replaces it to
 // stand for a file swapped after viper's own read.
-var readFile = func(path string) ([]byte, error) {
-	return os.ReadFile(path) // #nosec G304 -- the file viper just read
-}
+var readFile = os.ReadFile
 
 // ReadInConfig reads v's configuration file as viper's own ReadInConfig
 // does (the explicit file or the one its search finds, with the same
