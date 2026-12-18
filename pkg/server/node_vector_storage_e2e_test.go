@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // newEmbeddedVectorClient builds an in-memory standalone qrdb node and returns
@@ -61,7 +62,6 @@ func newEmbeddedVectorServer(t *testing.T) *Server {
 	require.NoError(t, srv.startIndexes())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
-	rememberPlatformTask(t, srv)
 	return srv
 }
 
@@ -73,7 +73,7 @@ func newEmbeddedVectorServer(t *testing.T) *Server {
 func TestNodeVectorStorage_E2E(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns = "docs"
 
@@ -178,7 +178,7 @@ func TestNodeVectorStorage_E2E(t *testing.T) {
 func TestNodeVectorStorage_GetVector_NotFound(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := context.Background()
 
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
 		Name:           "empty",
@@ -267,7 +267,7 @@ func TestNodeVectorStorage_ScanNamespace_Missing(t *testing.T) {
 func TestNodeVectorStorage_ScanNamespace_Offset(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := tenantctx.WithSystem(context.Background())
 
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
 		Name:           "paged",
@@ -338,7 +338,7 @@ func TestNodeVectorStorage_ScanNamespace_Offset(t *testing.T) {
 func TestNodeVectorStorage_ScanNamespace_OffsetSeesOwnWrite(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns = "paged-write"
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
@@ -377,7 +377,7 @@ func TestNodeVectorStorage_ScanNamespace_OffsetSeesOwnWrite(t *testing.T) {
 // scanIDs returns the ids of one ScanNamespace page.
 func scanIDs(t *testing.T, vs interfaces.VectorStorage, ns string, offset, limit int) []uint64 {
 	t.Helper()
-	page, err := vs.ScanNamespace(platformTaskContext(t), ns, &interfaces.VectorScanOptions{Offset: offset, Limit: limit, IncludeVectors: true})
+	page, err := vs.ScanNamespace(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorScanOptions{Offset: offset, Limit: limit, IncludeVectors: true})
 	require.NoError(t, err)
 	ids := make([]uint64, 0, len(page))
 	for _, v := range page {
@@ -392,7 +392,7 @@ func scanIDs(t *testing.T, vs interfaces.VectorStorage, ns string, offset, limit
 func TestNodeVectorStorage_ScanNamespace_FreshListingSeesOtherClientWrite(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := context.Background()
 
 	const ns = "paged-other"
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
@@ -437,7 +437,7 @@ func (c *getHookVectorClient) GetVector(ctx context.Context, req *qrdbtransport.
 func TestListAllVectors_DirectUpdateAtVersionOneDuringScan(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := context.Background()
 
 	const ns, total = "same-version", 1500
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
@@ -481,7 +481,7 @@ func (p oneClientProvider) Close() error                             { return ni
 
 func listIDs(t *testing.T, svc service.VectorService, req *service.ListVectorsRequest) ([]uint64, string) {
 	t.Helper()
-	resp, err := svc.ListVectors(platformTaskContext(t), req)
+	resp, err := svc.ListVectors(tenantctx.WithSystem(context.Background()), req)
 	require.NoError(t, err)
 	ids := make([]uint64, 0, len(resp.Vectors))
 	for _, v := range resp.Vectors {
@@ -497,10 +497,9 @@ func TestVectorService_ListVectorsAfterServiceWrites(t *testing.T) {
 	storage := newNodeVectorStorage(srv.qrdbNode.Client())
 	svc, err := service.NewVectorService(storage, logger.NewAdapter(srv.logger),
 		service.WithVectorIndexFactory(NewVectorIndexFactory()),
-		service.WithVectorSDKProvider(oneClientProvider{srv.qrdbNode.Client()}),
-		service.WithVectorServiceContext(platformTaskBinder(t)))
+		service.WithVectorSDKProvider(oneClientProvider{srv.qrdbNode.Client()}))
 	require.NoError(t, err)
-	ctx := platformTaskContext(t)
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns = "lv"
 	_, err = svc.CreateNamespace(ctx, &service.CreateNamespaceRequest{Namespace: ns, Dimension: 2, DistanceMetric: "cosine", IndexType: "flat"})
@@ -531,7 +530,7 @@ func TestVectorService_ListVectorsAfterServiceWrites(t *testing.T) {
 func TestNodeVectorStorage_ScanNamespace_OffsetPastOnePage(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns, total = "paged-big", 2500
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
@@ -586,7 +585,7 @@ func TestNodeVectorStorage_ScanNamespace_OffsetPastOnePage(t *testing.T) {
 func TestNodeVectorStorage_Compact_WaitsForCompletion(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := context.Background()
 
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
 		Name:           "compact",
@@ -669,7 +668,7 @@ func newCountedVectorStorage(t *testing.T, ns string, n int) (*nodeVectorStorage
 	counter := &countingVectorClient{VectorClient: client.Vector()}
 	vs := newNodeVectorStorage(client).(*nodeVectorStorage)
 	vs.vc = counter
-	ctx := platformTaskContext(t)
+	ctx := tenantctx.WithSystem(context.Background())
 	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{Name: ns, Dimension: 2, DistanceMetric: "cosine", IndexType: "flat"}))
 	for start := 1; start <= n; start += 500 {
 		var batch []*interfaces.VectorValue
@@ -703,7 +702,7 @@ func TestNodeVectorStorage_ScanNamespace_FirstPageReusesRead(t *testing.T) {
 	assert.Equal(t, idRange(102, 202), scanIDs(t, vs, ns, 101, 101))
 	assert.Equal(t, reads, counter.lists.Load(), "an unchanged namespace must not be read again for its first page")
 
-	require.NoError(t, vs.UpsertVector(platformTaskContext(t), ns, &interfaces.VectorValue{ID: 2000, Embedding: []float32{2000, 1}}))
+	require.NoError(t, vs.UpsertVector(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorValue{ID: 2000, Embedding: []float32{2000, 1}}))
 	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
 	assert.Greater(t, counter.lists.Load(), reads, "a write must make the first page read again")
 	assert.Equal(t, []uint64{2000}, scanIDs(t, vs, ns, 1500, 101))
@@ -736,7 +735,6 @@ func TestNodeVectorStorage_ScanNamespace_ConcurrentFirstPagesShareRead(t *testin
 	const ns = "shared"
 	vs, counter := newCountedVectorStorage(t, ns, 500)
 
-	scanCtx := platformTaskContext(t)
 	const callers = 8
 	start := make(chan struct{})
 	results := make([][]uint64, callers)
@@ -747,7 +745,7 @@ func TestNodeVectorStorage_ScanNamespace_ConcurrentFirstPagesShareRead(t *testin
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			page, err := vs.ScanNamespace(scanCtx, ns, &interfaces.VectorScanOptions{Offset: 0, Limit: 101, IncludeVectors: true})
+			page, err := vs.ScanNamespace(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorScanOptions{Offset: 0, Limit: 101, IncludeVectors: true})
 			errs[i] = err
 			for _, v := range page {
 				results[i] = append(results[i], v.ID)

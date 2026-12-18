@@ -125,7 +125,7 @@ type TimeSeriesStorage interface {
 
 	// WriteBatch writes multiple data points atomically.
 	// Returns an error if any point is invalid or the batch write fails.
-	WriteBatch(ctx context.Context, points []DataPoint) error
+	WriteBatch(points []DataPoint) error
 
 	// QueryRich performs a time range query with optional filtering and aggregation.
 	// Returns the query result containing matching data points or aggregated values.
@@ -137,13 +137,13 @@ type TimeSeriesStorage interface {
 
 	// GetRetentionPolicy retrieves the retention policy for a metric.
 	// Returns a default policy if none is explicitly configured.
-	GetRetentionPolicy(ctx context.Context, metric string) (*RetentionPolicy, error)
+	GetRetentionPolicy(metric string) (*RetentionPolicy, error)
 
 	// SetRetentionPolicy sets the retention policy for a metric.
 	// The policy defines how long data is retained and downsampling rules.
-	SetRetentionPolicy(ctx context.Context, metric string, policy *RetentionPolicy) error
+	SetRetentionPolicy(metric string, policy *RetentionPolicy) error
 
 	// ListMetrics returns metric names matching the optional prefix.
 	// Limit controls the maximum number of metrics returned.
-	ListMetrics(ctx context.Context, prefix string, limit int) ([]string, error)
+	ListMetrics(prefix string, limit int) ([]string, error)
 }

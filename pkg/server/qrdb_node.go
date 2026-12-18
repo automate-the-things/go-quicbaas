@@ -1061,7 +1061,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 	// the quicbaas logger so log lines route correctly.
 	nodeOpts := []qrdbnode.NodeOption{
 		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
-		qrdbnode.WithContextBinder(refuseAnonymousCall),
+		qrdbnode.WithContextBinder(s.bindServicePrincipalWhenAnonymous),
 		qrdbnode.WithLogger(slog.Default()),
 		// Enable per-tenant volume/raft isolation so the node accepts tenant
 		// barriers under dedicated DataRoots. Required for EnableEncryption
@@ -1300,7 +1300,7 @@ func (s *Server) initClusteredQRDBNode() error {
 
 	nodeOpts := []qrdbnode.NodeOption{
 		qrdbnode.WithServicePrincipal(quicbaasServicePrincipal),
-		qrdbnode.WithContextBinder(refuseAnonymousCall),
+		qrdbnode.WithContextBinder(s.bindServicePrincipalWhenAnonymous),
 		qrdbnode.WithLogger(slog.Default()),
 		// Enable per-tenant volume/raft isolation (see initStandaloneQRDBNode
 		// for rationale).
