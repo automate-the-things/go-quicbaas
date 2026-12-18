@@ -618,24 +618,24 @@ func (s *Server) initializeCA() error {
 		}
 		identities := s.clusterCAConfig.Identity
 		anchors := s.enrollmentAnchors()
-		// Adopt the pre-staged certificate set first so Load finds the whole
-		// hierarchy without re-running Init (which would fork a second root).
-		if adoptErr := s.adoptStagedClusterCACerts(cs, anchors); adoptErr != nil {
-			if errors.Is(adoptErr, errClusterCAHierarchyNotAuthenticated) {
-				return fmt.Errorf("%w: the staged cluster CA hierarchy: %w", ErrCAStoreUnloadable, adoptErr)
-			}
-			return api.NewOperationFailedError("adopt staged cluster CA certificates", adoptErr)
-		}
-		// A node that joined after the first one has nothing staged: it
-		// adopts the hierarchy its go-xkms enrollment delivered, checked
-		// against its anchors and the runtime signing keys before it is
-		// stored.
 		signers := caStore{identities: identities, keys: func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
 			return clusterBackend, nil
 		}}
 		verify := func(certs map[string]*x509.Certificate) error {
 			return signers.verifySigners(context.Background(), certs)
 		}
+		// Adopt the pre-staged certificate set first so Load finds the whole
+		// hierarchy without re-running Init (which would fork a second root).
+		// The whole set, its anchors, its runtime signing keys and its
+		// agreement with the certificates held are checked before the first
+		// write.
+		if adoptErr := s.adoptStagedClusterCACerts(cs, identities, anchors, verify); adoptErr != nil {
+			return fmt.Errorf("%w: the staged cluster CA hierarchy: %w", ErrCAStoreUnloadable, adoptErr)
+		}
+		// A node that joined after the first one has nothing staged: it
+		// adopts the hierarchy its go-xkms enrollment delivered, checked
+		// against its anchors, the runtime signing keys and the certificates
+		// it holds before anything is stored.
 		if adopted, adoptErr := adoptEnrolledClusterCAHierarchy(identities, s.clusterEnrollment.caCertificates(), cs, anchors, verify); adoptErr != nil {
 			return fmt.Errorf("%w: adopt the enrolled cluster CA hierarchy: %w", ErrCAStoreUnloadable, adoptErr)
 		} else if adopted {

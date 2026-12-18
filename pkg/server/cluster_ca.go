@@ -368,8 +368,10 @@ func (s *Server) buildClusterCAMultiIdentityConfig(caStoreType xkmssdk.StoreType
 // configured intermediate — succeeds without re-running Init (which would fork a
 // second root). It is a no-op when no staged material is present (non-cluster
 // deployments, joining nodes, or a subsequent boot after adoption), so it is
-// safe to call unconditionally before Load.
-func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore, anchors []*x509.Certificate) error {
+// safe to call unconditionally before Load. The staged set is checked whole
+// (adoptClusterCAHierarchy) before its first certificate is stored, and a
+// storage failure is returned, never taken for a duplicate.
+func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore, identities []xkmssdk.TrustedCAIdentity, anchors []*x509.Certificate, verifySigners func(map[string]*x509.Certificate) error) error {
 	path := clustercasdk.StagedCACertsPath(s.clusterCACacheDir())
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -396,26 +398,20 @@ func (s *Server) adoptStagedClusterCACerts(cs xkmssdk.CertStore, anchors []*x509
 		}
 		staged = append(staged, cert)
 	}
-	// The staged set is checked against the trust anchors this node
-	// enrolled against before anything is stored: a staged hierarchy from
-	// another cluster is never adopted.
-	if len(anchors) > 0 && len(staged) > 0 {
-		byIndex := make(map[string]*x509.Certificate, len(staged))
-		for i, cert := range staged {
-			byIndex[fmt.Sprint(i)] = cert
-		}
-		if !holdsAnchor(byIndex, anchors) {
-			return errClusterCAHierarchyNotAuthenticated
-		}
+	if len(staged) == 0 {
+		return nil
 	}
-	for _, cert := range staged {
-		// Idempotent: a certificate already present from a prior boot's adoption
-		// is harmless. Log-and-continue so a duplicate never fails startup.
-		if storeErr := cs.StoreCertificate(cert); storeErr != nil {
-			s.logger.Debug("staged cluster CA certificate already present or unstorable",
-				"cn", cert.Subject.CommonName, "error", storeErr.Error())
-			continue
-		}
+	// The whole staged set is checked before anything is stored: it must
+	// hold every configured certificate, agree with the certificates the
+	// store already holds, chain, hold a trust anchor this node enrolled
+	// against and certify the runtime signing keys. A staged set that fails
+	// any check leaves the store as it was.
+	adopted, err := adoptClusterCAHierarchy(identities, staged, cs, anchors, verifySigners, true)
+	if err != nil {
+		return err
+	}
+	if adopted {
+		s.logger.Info("Adopted the staged cluster CA hierarchy into the node's certificate store")
 	}
 	return nil
 }
@@ -645,7 +641,11 @@ var errClusterCAHierarchyNotAuthenticated = errors.New("the cluster CA hierarchy
 
 // errClusterCAHierarchyConflict refuses an enrolled cluster CA certificate
 // that differs from the one this node holds for the same identity.
-var errClusterCAHierarchyConflict = errors.New("the enrolled cluster CA hierarchy differs from the certificates this node holds")
+var errClusterCAHierarchyConflict = errors.New("the cluster CA hierarchy differs from the certificates this node holds")
+
+// errClusterCAStagedIncomplete refuses a staged cluster CA certificate set
+// that lacks a configured certificate the store does not hold.
+var errClusterCAStagedIncomplete = errors.New("the staged cluster CA certificate set lacks a configured certificate")
 
 // caCertificates returns the CA certificates the cluster enrollment
 // delivered: its trust anchors and the CA certificates of the enrollment
@@ -684,6 +684,18 @@ func (s *Server) enrollmentAnchors() []*x509.Certificate {
 // fails leaves the store as it was, so a corrected retry is not blocked by a
 // certificate this node imported.
 func adoptEnrolledClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, candidates []*x509.Certificate, local xkmssdk.CertStore, anchors []*x509.Certificate, verifySigners func(map[string]*x509.Certificate) error) (bool, error) {
+	return adoptClusterCAHierarchy(identities, candidates, local, anchors, verifySigners, false)
+}
+
+// adoptClusterCAHierarchy checks the candidate cluster CA certificates and
+// stores those the node's certificate store lacks. Every check runs before
+// the first write, and before the no-write return of a store that already
+// holds the whole hierarchy: a candidate that differs from the certificate
+// held for its identity is a conflict, whether or not anything would be
+// written. complete requires the candidates to hold every configured
+// certificate (a staged set); otherwise a candidate set that lacks one the
+// store does not hold adopts nothing. A storage failure is returned.
+func adoptClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, candidates []*x509.Certificate, local xkmssdk.CertStore, anchors []*x509.Certificate, verifySigners func(map[string]*x509.Certificate) error, complete bool) (bool, error) {
 	held := make(map[string]*x509.Certificate, len(identities))
 	for i := range identities {
 		cn := identities[i].Subject.CommonName
@@ -695,9 +707,6 @@ func adoptEnrolledClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, can
 			return false, fmt.Errorf("look up the certificate of %q: %w", cn, err)
 		}
 	}
-	if len(held) == len(identities) {
-		return false, nil
-	}
 	byCN := make(map[string]*x509.Certificate, len(candidates))
 	for _, cert := range candidates {
 		if cert.IsCA {
@@ -706,27 +715,36 @@ func adoptEnrolledClusterCAHierarchy(identities []xkmssdk.TrustedCAIdentity, can
 			}
 		}
 	}
+	for i := range identities {
+		cn := identities[i].Subject.CommonName
+		if h, cand := held[cn], byCN[cn]; h != nil && cand != nil && !bytes.Equal(h.Raw, cand.Raw) {
+			return false, fmt.Errorf("%w: %q", errClusterCAHierarchyConflict, cn)
+		}
+	}
+	if len(held) == len(identities) {
+		return false, nil
+	}
 	certs := make(map[string]*x509.Certificate, len(identities))
 	for i := range identities {
 		cn := identities[i].Subject.CommonName
 		cand := byCN[cn]
 		if cand == nil {
+			if complete {
+				return false, fmt.Errorf("%w: %q", errClusterCAStagedIncomplete, cn)
+			}
 			return false, nil
-		}
-		if h := held[cn]; h != nil && !bytes.Equal(h.Raw, cand.Raw) {
-			return false, fmt.Errorf("%w: %q", errClusterCAHierarchyConflict, cn)
 		}
 		certs[cn] = cand
 	}
 	if err := (caStore{identities: identities}).verifyHierarchy(certs); err != nil {
-		return false, fmt.Errorf("the enrolled cluster CA hierarchy: %w", err)
+		return false, fmt.Errorf("the cluster CA hierarchy: %w", err)
 	}
-	if !holdsAnchor(certs, anchors) {
+	if len(anchors) > 0 && !holdsAnchor(certs, anchors) {
 		return false, errClusterCAHierarchyNotAuthenticated
 	}
 	if verifySigners != nil {
 		if err := verifySigners(certs); err != nil {
-			return false, fmt.Errorf("the enrolled cluster CA hierarchy: %w", err)
+			return false, fmt.Errorf("the cluster CA hierarchy: %w", err)
 		}
 	}
 	for i := range identities {

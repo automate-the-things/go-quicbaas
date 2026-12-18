@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -696,12 +697,131 @@ func TestAdoptStagedClusterCACerts_UnrelatedAnchorRefused(t *testing.T) {
 	require.NoError(t, os.WriteFile(stagedPath, append(certPEM(root), certPEM(inter)...), 0o600))
 
 	local := newTestCertStore(t, "node")
-	err := srv.adoptStagedClusterCACerts(local, []*x509.Certificate{other})
+	err := srv.adoptStagedClusterCACerts(local, h.cfg.Identity, []*x509.Certificate{other}, h.verifySigners())
 	require.ErrorIs(t, err, errClusterCAHierarchyNotAuthenticated)
 	for _, cn := range []string{h.rootCN, h.interCN} {
 		_, getErr := local.GetCertificate(cn)
 		assert.True(t, isCertNotFound(getErr), "nothing of %q is written: %v", cn, getErr)
 	}
+}
+
+// writeStagedCerts writes certs as the staged cluster CA certificate set of
+// a new server over h's configuration, and returns the server.
+func writeStagedCerts(t *testing.T, h *caStartHierarchy, certs ...*x509.Certificate) *Server {
+	t.Helper()
+	srv := withTempServer(t)
+	srv.clusterCAConfig = h.cfg
+	stagedPath := clustercasdk.StagedCACertsPath(srv.clusterCACacheDir())
+	require.NoError(t, os.MkdirAll(filepath.Dir(stagedPath), 0o700))
+	var data []byte
+	for _, cert := range certs {
+		data = append(data, certPEM(cert)...)
+	}
+	require.NoError(t, os.WriteFile(stagedPath, data, 0o600))
+	return srv
+}
+
+// TestAdoptStagedClusterCACerts_StaleIntermediateNotWritten: a staged set
+// with the cluster's root and an intermediate that does not certify the
+// runtime signing key is refused before its first certificate is written,
+// so removing the bad staging file leaves the store empty; a staged set that
+// lacks a configured certificate is refused the same way (#3740).
+func TestAdoptStagedClusterCACerts_StaleIntermediateNotWritten(t *testing.T) {
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	root, inter := h.stagedCerts(t)
+	stale := h.reissueIntermediate(t, root)
+
+	srv := writeStagedCerts(t, h, root, stale)
+	local := newTestCertStore(t, "node")
+	err := srv.adoptStagedClusterCACerts(local, h.cfg.Identity, []*x509.Certificate{root}, h.verifySigners())
+	require.Error(t, err)
+	assert.ErrorContains(t, err, fmt.Sprintf("signing key of %q does not match", h.interCN))
+	for _, cn := range []string{h.rootCN, h.interCN} {
+		_, getErr := local.GetCertificate(cn)
+		assert.True(t, isCertNotFound(getErr), "nothing of %q is written: %v", cn, getErr)
+	}
+
+	srv = writeStagedCerts(t, h, root)
+	err = srv.adoptStagedClusterCACerts(local, h.cfg.Identity, []*x509.Certificate{root}, h.verifySigners())
+	require.ErrorIs(t, err, errClusterCAStagedIncomplete)
+	_, getErr := local.GetCertificate(h.rootCN)
+	assert.True(t, isCertNotFound(getErr), "nothing is written: %v", getErr)
+
+	srv = writeStagedCerts(t, h, root, inter)
+	require.NoError(t, srv.adoptStagedClusterCACerts(local, h.cfg.Identity, []*x509.Certificate{root}, h.verifySigners()))
+	held, getErr := local.GetCertificate(h.interCN)
+	require.NoError(t, getErr)
+	assert.Equal(t, inter.Raw, held.Raw, "the corrected staged set is adopted")
+}
+
+// TestAdoptStagedClusterCACerts_ConflictWithHeldRefused: a staged
+// intermediate that differs from the one the store holds is refused and the
+// held certificate is kept (#3740).
+func TestAdoptStagedClusterCACerts_ConflictWithHeldRefused(t *testing.T) {
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	root, inter := h.stagedCerts(t)
+	stale := h.reissueIntermediate(t, root)
+
+	local := newTestCertStore(t, "node")
+	require.NoError(t, local.StoreCertificate(inter))
+	srv := writeStagedCerts(t, h, root, stale)
+	err := srv.adoptStagedClusterCACerts(local, h.cfg.Identity, []*x509.Certificate{root}, h.verifySigners())
+	require.ErrorIs(t, err, errClusterCAHierarchyConflict)
+	held, getErr := local.GetCertificate(h.interCN)
+	require.NoError(t, getErr)
+	assert.Equal(t, inter.Raw, held.Raw, "the held intermediate is kept")
+	_, getErr = local.GetCertificate(h.rootCN)
+	assert.True(t, isCertNotFound(getErr), "nothing is written past a conflict: %v", getErr)
+}
+
+// failingStoreCertStore is a certificate store whose writes fail.
+type failingStoreCertStore struct {
+	xkmssdk.CertStore
+}
+
+func (failingStoreCertStore) StoreCertificate(*x509.Certificate) error {
+	return errors.New("disk full")
+}
+
+// TestAdoptStagedClusterCACerts_StorageFailurePropagated: a certificate the
+// store cannot write fails the adoption; it is not taken for a duplicate
+// (#3740).
+func TestAdoptStagedClusterCACerts_StorageFailurePropagated(t *testing.T) {
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	root, inter := h.stagedCerts(t)
+	srv := writeStagedCerts(t, h, root, inter)
+	local := failingStoreCertStore{CertStore: newTestCertStore(t, "node")}
+	err := srv.adoptStagedClusterCACerts(local, h.cfg.Identity, []*x509.Certificate{root}, h.verifySigners())
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "disk full")
+}
+
+// TestAdoptEnrolledClusterCAHierarchy_CompleteStoreConflictRefused: a node
+// whose store already holds the whole hierarchy, with an older intermediate
+// than the one its enrollment delivered, is refused: the conflict is
+// checked before the no-write return of a complete store (#3740).
+func TestAdoptEnrolledClusterCAHierarchy_CompleteStoreConflictRefused(t *testing.T) {
+	h := newCAStartHierarchy(t)
+	h.stage(t)
+	root, inter := h.stagedCerts(t)
+	renewed := h.reissueIntermediate(t, root)
+
+	local := newTestCertStore(t, "node")
+	require.NoError(t, local.StoreCertificate(root))
+	require.NoError(t, local.StoreCertificate(inter))
+	imported, err := adoptEnrolledClusterCAHierarchy(h.cfg.Identity, []*x509.Certificate{root, renewed}, local, []*x509.Certificate{root}, h.verifySigners())
+	require.ErrorIs(t, err, errClusterCAHierarchyConflict)
+	assert.False(t, imported)
+	held, err := local.GetCertificate(h.interCN)
+	require.NoError(t, err)
+	assert.Equal(t, inter.Raw, held.Raw, "the held intermediate is kept")
+
+	imported, err = adoptEnrolledClusterCAHierarchy(h.cfg.Identity, []*x509.Certificate{root, inter}, local, []*x509.Certificate{root}, h.verifySigners())
+	require.NoError(t, err, "the matching enrollment passes")
+	assert.False(t, imported)
 }
 
 // TestNewClusterEnrollmentMaterial_KeepsChainCAs: the enrollment material
