@@ -29,3 +29,6 @@
 - A reused configuration `Validator` reports the configuration it is given:
   errors from an earlier call no longer stop the later sections from being
   checked or reach the next result (#3742).
+- `devcluster` node config files keep the base configuration's `bootstrap`
+  block, so a node started from a generated file is refused as the node
+  configuration in memory is (#3748).
