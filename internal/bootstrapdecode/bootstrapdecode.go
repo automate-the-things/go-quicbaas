@@ -38,19 +38,30 @@ const (
 // seed or trust. The decoder leaves a null value as an absent key, which
 // would read as "no seed" or "no pin"; an empty value is refused by the
 // bootstrap guard. `seed: ""` already decodes to a non-nil empty value.
+// Each key's presence is tracked on its own across every source v merges.
+//
+// Neither key may be bound with BindEnv: a bound key is listed by viper
+// whether or not its variable is set, and would read as present.
 func Decode(v *viper.Viper, out any, seed, trust **string) error {
+	// Presence is read per leaf across every source viper merges (config
+	// file, Set overrides, defaults, flags), before the decode drops a null
+	// value. A `bootstrap` map from one source does not stand for the
+	// block: an override setting only bootstrap.seed_trust shadows the
+	// file's `bootstrap` map on lookup, and would hide a bare seed beside it.
+	present := make(map[string]bool, 2)
+	for _, key := range v.AllKeys() {
+		if key == SeedKey || key == SeedTrustKey {
+			present[key] = true
+		}
+	}
 	if err := v.Unmarshal(out); err != nil {
 		return err
 	}
-	block, ok := v.Get("bootstrap").(map[string]any)
-	if !ok {
-		return nil
-	}
 	for key, field := range map[string]**string{
-		"seed":       seed,
-		"seed_trust": trust,
+		SeedKey:      seed,
+		SeedTrustKey: trust,
 	} {
-		if _, present := block[key]; present && *field == nil {
+		if present[key] && *field == nil {
 			empty := ""
 			*field = &empty
 		}
