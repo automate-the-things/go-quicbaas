@@ -3,6 +3,7 @@ package sdlc
 import (
 	"cmp"
 	"slices"
+	"strings"
 )
 
 // MergeRefusalCode names one reason the factory merge gate refuses a pull
@@ -38,9 +39,11 @@ const (
 	// head.
 	MergeRefusedCheckFailed MergeRefusalCode = "check_failed"
 
-	// MergeRefusedApprovalNotOnHead is a head without the approvals the
-	// review policy needs: none given, given to an earlier head, or given
-	// by a reviewer who is not independent of the author.
+	// MergeRefusedApprovalNotOnHead is a code-review pull request whose
+	// head lacks the approvals the review policy needs: none given, given
+	// to an earlier head, or given by a reviewer who is not independent of
+	// the author. A pull request without the code-review label needs no
+	// approval and is never refused for one.
 	MergeRefusedApprovalNotOnHead MergeRefusalCode = "approval_not_on_head"
 
 	// MergeRefusedChangesRequested is a reviewer's standing request for
@@ -119,8 +122,9 @@ type MergeGateResult struct {
 // reason it may not rather than the first. It is pure: it reads only the
 // candidate and calls nothing.
 //
-// The review part is the review gate's (EvaluateReviewGate) on the forge's
-// current head; the check part is judged per required context of the branch
+// The review part lists every standing request for changes and errored
+// review on the forge's current head, then, for a code-review pull request
+// only, the review gate's (EvaluateReviewGate) approval answer; the check part is judged per required context of the branch
 // protection, because a required check that never reported is a refusal of
 // its own that a count of the checks present cannot see.
 func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
@@ -201,6 +205,23 @@ func reviewRefusals(in GateInput, pr ForgePullRequest) (int, []MergeRefusal) {
 		standing[review.Reviewer] = true
 	}
 
+	// ONLY A code-review PULL REQUEST WAITS FOR AN APPROVAL (SF-MR-01,
+	// SF-D-33). The factory requests a review only for that class
+	// (SF-RV-01), so any other pull request would wait for a review that
+	// never comes. Its standing refusals above still hold; past them only
+	// the state and the head are judged.
+	if !requiresApproval(pr.Labels) {
+		switch {
+		case in.PullRequestState != PullRequestOpen:
+			refusals = append(refusals, MergeRefusal{Code: MergeRefusedReview, Gate: GateBlockedPullRequestNotOpen,
+				Detail: "pull request is " + in.PullRequestState.String()})
+		case in.HeadSHA == "":
+			refusals = append(refusals, MergeRefusal{Code: MergeRefusedReview, Gate: GateBlockedHeadUnknown,
+				Detail: "no head commit recorded, so no verdict can bind to it"})
+		}
+		return 0, refusals
+	}
+
 	// The review gate then judges the rest (the state, the head, the
 	// approvals) with the reviewers already refused set aside, so its
 	// answer is about what is left and not a repeat of them.
@@ -218,6 +239,15 @@ func reviewRefusals(in GateInput, pr ForgePullRequest) (int, []MergeRefusal) {
 			Gate: decision.Reason, Detail: decision.Detail})
 	}
 	return decision.Approvals, refusals
+}
+
+// requiresApproval reports whether a pull request's labels put it in the
+// review class: the code-review label, matched like the forge's labels are
+// elsewhere, case-insensitively after trimming.
+func requiresApproval(labels []string) bool {
+	return slices.ContainsFunc(labels, func(label string) bool {
+		return strings.EqualFold(strings.TrimSpace(label), EpicCodeReviewLabel)
+	})
 }
 
 // changesRequestedBy names the reviewer whose request for changes the
