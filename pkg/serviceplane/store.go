@@ -460,6 +460,10 @@ func (s *Store) createRun(ctx context.Context, run *JobRun) (*storedRun, error) 
 	if !keyPart(run.Tenant) || !keyPart(run.Name) || !keyPart(run.ID) {
 		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, errRunNotFound, nil)
 	}
+	if !keyPart(run.Generation) || !runIDOf(run.ID, run.Generation) {
+		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, errRunNotFound,
+			fmt.Errorf("run id %q is not of generation %q", run.ID, run.Generation))
+	}
 	raw, err := json.Marshal(run)
 	if err != nil {
 		return nil, s.failJob("run", run.Tenant, run.Name, run.ID, ErrStore, err)
@@ -493,7 +497,15 @@ func (s *Store) loadRun(ctx context.Context, op, tenant, name, id string) (*stor
 }
 
 // swapRun replaces cur with next; losing the arbitration is ErrConflict.
+//
+// A run's identity is immutable: next must keep cur's tenant, job name, ID
+// and generation, so a stored run is never attributed to another deployment.
 func (s *Store) swapRun(ctx context.Context, op string, cur *storedRun, next *JobRun) (*storedRun, error) {
+	if c := cur.run; next.Tenant != c.Tenant || next.Name != c.Name || next.ID != c.ID || next.Generation != c.Generation {
+		return nil, s.failJob(op, c.Tenant, c.Name, c.ID, ErrStore,
+			fmt.Errorf("run identity is immutable: %s/%s/%s of generation %q cannot become %s/%s/%s of generation %q",
+				c.Tenant, c.Name, c.ID, c.Generation, next.Tenant, next.Name, next.ID, next.Generation))
+	}
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return nil, s.failJob(op, next.Tenant, next.Name, next.ID, ErrStore, err)

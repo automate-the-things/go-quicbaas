@@ -48,7 +48,7 @@ func validUnitState(bundleDir string) *unitState {
 		ContainerID:   filepath.Base(bundleDir),
 		InitPID:       4242,
 		InitStartTime: 123456,
-		CgroupPath:    "/sys/fs/cgroup/quicbaas/unit",
+		CgroupPath:    filepath.Join(cgroupRoot, "quicbaas", "unit"),
 		StdoutLog:     filepath.Join(bundleDir, stdoutLogName),
 		StderrLog:     filepath.Join(bundleDir, stderrLogName),
 	}
@@ -115,8 +115,15 @@ func TestUnitState_RefusesCorruptOrForeignFile(t *testing.T) {
 		"negative pid":           marshal(func(s *unitState) { s.InitPID = -1 }),
 		"no start time":          marshal(func(s *unitState) { s.InitStartTime = 0 }),
 		"relative cgroup":        marshal(func(s *unitState) { s.CgroupPath = "quicbaas/unit" }),
+		"cgroup outside root":    marshal(func(s *unitState) { s.CgroupPath = "/etc/quicbaas" }),
+		"cgroup root itself":     marshal(func(s *unitState) { s.CgroupPath = cgroupRoot }),
+		"cgroup escapes root":    marshal(func(s *unitState) { s.CgroupPath = cgroupRoot + "/a/../../etc" }),
+		"cgroup sibling of root": marshal(func(s *unitState) { s.CgroupPath = cgroupRoot + "x/unit" }),
 		"stdout outside bundle":  marshal(func(s *unitState) { s.StdoutLog = "/etc/shadow" }),
 		"stderr in other bundle": marshal(func(s *unitState) { s.StderrLog = filepath.Join(other, stderrLogName) }),
+		"stdout only, outside":   marshal(func(s *unitState) { s.StdoutLog, s.StderrLog = "/etc/shadow", "" }),
+		"stderr only, outside":   marshal(func(s *unitState) { s.StdoutLog, s.StderrLog = "", "/etc/shadow" }),
+		"logs swapped":           marshal(func(s *unitState) { s.StdoutLog, s.StderrLog = s.StderrLog, s.StdoutLog }),
 	}
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -124,6 +131,28 @@ func TestUnitState_RefusesCorruptOrForeignFile(t *testing.T) {
 			got, err := readUnitState(bundleDir, "c0ffee")
 			require.ErrorIs(t, err, errUnitStateInvalid)
 			assert.Nil(t, got)
+		})
+	}
+}
+
+// Each stream's log is recorded and validated on its own: a state naming
+// either log, both or neither is accepted.
+func TestUnitState_AcceptsEachLogOnItsOwn(t *testing.T) {
+	bundleDir := filepath.Join(t.TempDir(), "c0ffee")
+	require.NoError(t, os.Mkdir(bundleDir, 0o700))
+	for name, mutate := range map[string]func(*unitState){
+		"both":        func(*unitState) {},
+		"stdout only": func(s *unitState) { s.StderrLog = "" },
+		"stderr only": func(s *unitState) { s.StdoutLog = "" },
+		"neither":     func(s *unitState) { s.StdoutLog, s.StderrLog = "", "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := validUnitState(bundleDir)
+			mutate(state)
+			require.NoError(t, writeUnitState(bundleDir, state))
+			got, err := readUnitState(bundleDir, "c0ffee")
+			require.NoError(t, err)
+			assert.Equal(t, state, got)
 		})
 	}
 }
@@ -265,9 +294,9 @@ func TestListLeftovers_KeepsContainerWithBadUnitState(t *testing.T) {
 	assert.ErrorIs(t, byID[ids["foreign"]].unitErr, errUnitStateInvalid)
 }
 
-// An attached start sends the init's output to the caller, not to the
-// bundle's logs, so its unit state names no log file.
-func TestRuntime_AttachedStartPublishesNoLogPath(t *testing.T) {
+// An attached start sends the init's stdout to the caller and leaves its
+// stderr on the bundle's log, so its unit state names the stderr log only.
+func TestRuntime_AttachedStartRecordsStderrLogOnly(t *testing.T) {
 	ctx := context.Background()
 	rt, _ := newTestRuntimeWithBackends(t)
 	fakeUnitProc(t, 1000)
@@ -282,7 +311,7 @@ func TestRuntime_AttachedStartPublishesNoLogPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1000, unit.InitPID)
 	assert.Empty(t, unit.StdoutLog)
-	assert.Empty(t, unit.StderrLog)
+	assert.Equal(t, filepath.Join(rt.bundlesDir(), created.ID, stderrLogName), unit.StderrLog)
 }
 
 // A failure after the rename published the file leaves no record a later
