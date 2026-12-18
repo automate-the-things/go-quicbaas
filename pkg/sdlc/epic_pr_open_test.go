@@ -433,8 +433,8 @@ func (s *prefixDraftServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges proves that on Gitea and
 // GitLab, which mark a draft by a title prefix, refreshing an unlabelled epic
-// PR leaves it draft (SF-TR-05, SF-D-25): the rewrite keeps the prefix (on
-// Gitea, whose prefixes are the server's, the whole title), and a
+// PR leaves it draft (SF-TR-05, SF-D-25): the refresh rewrites the body and
+// keeps the title, prefix and all, as the forge holds it, and a
 // second call with the same body sees the prefixed title as current and
 // writes nothing.
 func TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges(t *testing.T) {
@@ -451,7 +451,7 @@ func TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges(t *testing.T) {
 		{ForgeGitea, "WIP: " + spec.Title, "WIP: " + spec.Title},
 		{ForgeGitea, "[wip] old title", "[wip] old title"},
 		{ForgeGitLab, "Draft: " + spec.Title, "Draft: " + spec.Title},
-		{ForgeGitLab, "(Draft) old title", "(Draft) " + spec.Title},
+		{ForgeGitLab, "(Draft) old title", "(Draft) old title"},
 	}
 	for _, tc := range cases {
 		t.Run(string(tc.kind)+"/"+tc.title, func(t *testing.T) {
@@ -534,81 +534,38 @@ func TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixDraft(t *testing.T) {
 	}
 }
 
-// TestSF_TR_05_EpicPRRefreshKeepsAPRMarkedReadySinceTheListing proves that a
-// refresh does not return to draft a Gitea or GitLab PR someone marked ready
-// after EpicPR listed it (SF-TR-05): a body-only edit sends no title, and a
-// title change reads the PR again and takes the title from its state then.
-// TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixThatStartsWithADefault proves
-// that on a Gitea server whose only draft prefix is a custom marker beginning
-// with a shipped default (`WIP: HOLD`), a refresh leaves the draft's title as
-// it is and so leaves it draft (SF-TR-05, SF-D-25): keeping only the default
-// `WIP: ` would write `WIP: Epic #…`, which this server holds as ready.
-func TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixThatStartsWithADefault(t *testing.T) {
-	in := epicOpenInput()
-	spec, err := EpicPullRequestSpec(in)
-	if err != nil {
-		t.Fatalf("EpicPullRequestSpec: %v", err)
-	}
-	const title = "WIP: HOLD old title"
-	srv := &prefixDraftServer{
-		kind: ForgeGitea, branch: spec.HeadRef, prefixes: []string{"WIP: HOLD"},
-		title: title, body: "old body",
-	}
-	ts := httptest.NewServer(srv)
-	t.Cleanup(ts.Close)
-	forge, err := NewGiteaBackend(GiteaConfig{BaseURL: ts.URL, Token: "t", Waiter: &immediateWaiter{}})
-	if err != nil {
-		t.Fatalf("gitea backend: %v", err)
-	}
-
-	got, err := EpicPR(context.Background(), forge, epicRepo, in)
-	if err != nil {
-		t.Fatalf("EpicPR: %v", err)
-	}
-	srv.mu.Lock()
-	sent := append([]map[string]string(nil), srv.sent...)
-	srv.mu.Unlock()
-	state := srv.state()
-	if !got.Updated || !got.PullRequest.Draft || !state.draft {
-		t.Fatalf("updated=%v draft=%v, forge draft=%v; want an update that stays draft",
-			got.Updated, got.PullRequest.Draft, state.draft)
-	}
-	if state.title != title || state.body != spec.Body {
-		t.Errorf("forge holds %q, want the title untouched (%q) and the rendered body", state.title, title)
-	}
-	if len(sent) != 1 {
-		t.Fatalf("%d edits, want 1", len(sent))
-	}
-	if _, titled := sent[0]["title"]; titled {
-		t.Errorf("edit %v sends a title, want a body-only edit", sent[0])
-	}
-}
-
-func TestSF_TR_05_EpicPRRefreshKeepsAPRMarkedReadySinceTheListing(t *testing.T) {
+// TestSF_TR_05_EpicPRRefreshLeavesADraftChangeMadeSinceTheRead proves that a
+// refresh does not undo a draft change someone makes to a Gitea or GitLab PR
+// after EpicPR read it and before it writes (SF-TR-05, SF-D-25): marked ready,
+// it is not returned to draft, and marked draft, it is not made ready. The
+// change lands after the last read the refresh makes, and the edit sends no
+// title, so the forge keeps the title, and the draft state, it holds then.
+func TestSF_TR_05_EpicPRRefreshLeavesADraftChangeMadeSinceTheRead(t *testing.T) {
 	in := epicOpenInput()
 	spec, err := EpicPullRequestSpec(in)
 	if err != nil {
 		t.Fatalf("EpicPullRequestSpec: %v", err)
 	}
 	cases := []struct {
-		name   string
-		kind   ForgeType
-		listed string // the title the listing shows, draft
-		ready  string // the title once marked ready, before the write
-		want   string // the title the forge holds after the refresh
-		titled bool   // whether the edit sends a title
+		name    string
+		kind    ForgeType
+		listed  string // the title the read shows
+		changed string // the title once someone changes the draft state, before the write
+		draft   bool   // whether the changed title is draft
 	}{
-		{"gitea/body-only", ForgeGitea, "WIP: " + spec.Title, spec.Title, spec.Title, false},
-		{"gitea/draft-title", ForgeGitea, "WIP: old title", "old title", "old title", false},
-		{"gitlab/body-only", ForgeGitLab, "Draft: " + spec.Title, spec.Title, spec.Title, false},
-		{"gitlab/title", ForgeGitLab, "Draft: old title", "old title", spec.Title, true},
+		{"gitea/marked-ready", ForgeGitea, "WIP: old title", "old title", false},
+		{"gitea/marked-ready-same-title", ForgeGitea, "WIP: " + spec.Title, spec.Title, false},
+		{"gitea/marked-draft", ForgeGitea, "old title", "WIP: old title", true},
+		{"gitlab/marked-ready", ForgeGitLab, "Draft: old title", "old title", false},
+		{"gitlab/marked-ready-same-title", ForgeGitLab, "Draft: " + spec.Title, spec.Title, false},
+		{"gitlab/marked-draft", ForgeGitLab, "old title", "Draft: old title", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ready := tc.ready
+			changed := tc.changed
 			srv := &prefixDraftServer{
 				kind: tc.kind, branch: spec.HeadRef, title: tc.listed, body: "old body",
-				afterList: func(s *prefixDraftServer) { s.title = ready },
+				afterList: func(s *prefixDraftServer) { s.title = changed },
 			}
 			ts := httptest.NewServer(srv)
 			t.Cleanup(ts.Close)
@@ -630,18 +587,18 @@ func TestSF_TR_05_EpicPRRefreshKeepsAPRMarkedReadySinceTheListing(t *testing.T) 
 			sent := append([]map[string]string(nil), srv.sent...)
 			srv.mu.Unlock()
 			state := srv.state()
-			if !got.Updated || state.draft || got.PullRequest.Draft {
-				t.Fatalf("updated=%v draft=%v, forge draft=%v; want an update that leaves the PR ready",
-					got.Updated, got.PullRequest.Draft, state.draft)
+			if !got.Updated || state.draft != tc.draft || got.PullRequest.Draft != tc.draft {
+				t.Fatalf("updated=%v draft=%v, forge draft=%v; want an update that leaves draft=%v",
+					got.Updated, got.PullRequest.Draft, state.draft, tc.draft)
 			}
-			if state.title != tc.want || state.body != spec.Body {
-				t.Errorf("forge holds %q, want %q and the rendered body", state.title, tc.want)
+			if state.title != tc.changed || state.body != spec.Body {
+				t.Errorf("forge holds %q, want %q and the rendered body", state.title, tc.changed)
 			}
 			if len(sent) != 1 {
 				t.Fatalf("%d edits, want 1", len(sent))
 			}
-			if _, titled := sent[0]["title"]; titled != tc.titled {
-				t.Errorf("edit %v: sends a title = %v, want %v", sent[0], titled, tc.titled)
+			if _, titled := sent[0]["title"]; titled {
+				t.Errorf("edit %v sends a title, want a body-only edit", sent[0])
 			}
 		})
 	}
@@ -672,7 +629,7 @@ func (f *readyingEditForge) EditPullRequest(ctx context.Context, repo RepoRef, n
 	return pr, nil
 }
 
-func TestKeepDraftTitle(t *testing.T) {
+func TestRefreshTitle(t *testing.T) {
 	cases := []struct {
 		kind    ForgeType
 		current ForgePullRequest
@@ -680,21 +637,16 @@ func TestKeepDraftTitle(t *testing.T) {
 		want    string
 	}{
 		{ForgeGitHub, ForgePullRequest{Draft: true, Title: "WIP: old"}, "new", "new"},
-		{ForgeGitea, ForgePullRequest{Draft: false, Title: "old"}, "new", "new"},
+		{ForgeGitHub, ForgePullRequest{Draft: false, Title: "old"}, "new", "new"},
+		{ForgeGitea, ForgePullRequest{Draft: false, Title: "old"}, "new", "old"},
 		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: old"}, "new", "WIP: old"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: HOLD old"}, "new", "WIP: HOLD old"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "[WIP] old"}, "new", "[WIP] old"},
-		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "draft:old"}, "new", "draft:new"},
-		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "Draft: old"}, "Draft: new", "Draft: new"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "custom old"}, "new", "custom old"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "custom old"}, "WIP: new", "custom old"},
-		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "Draft: old"}, "new", "Draft: new"},
-		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "[Draft] old"}, "new", "[Draft] new"},
-		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "old"}, "new", "old"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: HOLD old"}, "WIP: new", "WIP: HOLD old"},
+		{ForgeGitLab, ForgePullRequest{Draft: false, Title: "old"}, "new", "old"},
+		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "Draft: old"}, "new", "Draft: old"},
 	}
 	for _, tc := range cases {
-		if got := keepDraftTitle(tc.kind, tc.current, tc.title); got != tc.want {
-			t.Errorf("keepDraftTitle(%s, %q draft=%v, %q) = %q, want %q",
+		if got := refreshTitle(tc.kind, tc.current, tc.title); got != tc.want {
+			t.Errorf("refreshTitle(%s, %q draft=%v, %q) = %q, want %q",
 				tc.kind, tc.current.Title, tc.current.Draft, tc.title, got, tc.want)
 		}
 	}
