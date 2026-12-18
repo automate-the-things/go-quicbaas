@@ -4278,7 +4278,7 @@ func (t *timeSeriesService) WriteBatch(ctx context.Context, req *WriteBatchReque
 	} else {
 		// Fallback to direct storage write when Raft not available
 		valuePoints := localPointsToStorageBatch(points)
-		if err := t.tsStorage.WriteBatch(valuePoints); err != nil {
+		if err := t.tsStorage.WriteBatch(ctx, valuePoints); err != nil {
 			return nil, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   "timeSeriesService.WriteBatch",
@@ -4506,7 +4506,7 @@ func (t *timeSeriesService) GetRetentionPolicy(ctx context.Context, req *TSGetRe
 	}
 
 	// Get retention policy from storage
-	policy, err := t.tsStorage.GetRetentionPolicy(scopedMetric)
+	policy, err := t.tsStorage.GetRetentionPolicy(ctx, scopedMetric)
 	if err != nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
@@ -4575,7 +4575,7 @@ func (t *timeSeriesService) SetRetentionPolicy(ctx context.Context, req *TSSetRe
 	storagePolicy := newTimeSeriesRetentionPolicy(req.Policy.Duration, req.Policy.Resolution, parseAggFunc(req.Policy.Aggregation))
 
 	// Set retention policy in storage
-	if err := t.tsStorage.SetRetentionPolicy(scopedMetric, storagePolicy); err != nil {
+	if err := t.tsStorage.SetRetentionPolicy(ctx, scopedMetric, storagePolicy); err != nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "timeSeriesService.SetRetentionPolicy",
@@ -4621,7 +4621,7 @@ func (t *timeSeriesService) ListMetrics(ctx context.Context, req *TSListMetricsR
 	scopedPrefix := tsTenantListPrefix(tenantID) + req.Prefix
 
 	// Get metrics from storage
-	metrics, err := t.tsStorage.ListMetrics(scopedPrefix, limit)
+	metrics, err := t.tsStorage.ListMetrics(ctx, scopedPrefix, limit)
 	if err != nil {
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
