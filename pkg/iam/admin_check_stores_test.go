@@ -143,3 +143,25 @@ func TestCheckPermission_ScopeBeforeStoreRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, resp.Allowed, "reason: %s", resp.Reason)
 }
+
+// A revoked shared grant stays revoked: a copy of it read through the
+// tenant's store does not grant once the system's record is inactive.
+func TestCheckPermission_RevokedSharedGrantStaysRevoked(t *testing.T) {
+	m, storage := newTenantStoresManager(t)
+	putAssignment(t, storage, tenantctx.SystemTenantID, "shared-grant", []string{"tenant-1"})
+	putAssignment(t, storage, "tenant-1", "shared-grant", []string{"tenant-1"})
+	req := &AdminCheckRequest{UserID: 60001, Permission: PermUserRead, TenantID: "tenant-1"}
+
+	resp, err := m.CheckPermission(tenantCtx("tenant-1"), req)
+	require.NoError(t, err)
+	require.True(t, resp.Allowed, "reason: %s", resp.Reason)
+
+	sys := tenantctx.WithSystem(context.Background())
+	inactive := false
+	_, err = m.UpdateAssignment(sys, "shared-grant", UpdateAdminAssignmentOptions{Active: &inactive})
+	require.NoError(t, err)
+
+	resp, err = m.CheckPermission(tenantCtx("tenant-1"), req)
+	require.NoError(t, err)
+	assert.False(t, resp.Allowed, "a revoked shared grant must not grant: %s", resp.Reason)
+}
