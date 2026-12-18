@@ -30,22 +30,27 @@ import (
 )
 
 // =============================================================================
-// go-quicbaas#3104 — the embedding operations that change state every tenant
-// shares (the cache flush, the default provider, a provider's status) require
-// the admin action PUT /api/v1/cache/config already uses, admin:capabilities.
-// A caller holding only embedding:embed or embedding:list_models is refused.
+// go-quicbaas#3104 and #3156 — the operations that change state every tenant
+// shares (the embedding cache flush, the default provider, a provider's
+// status, the query cache flush and the cache configuration) require
+// shared_state:write, which qrdb scopes ScopeCross: only a system-tenant
+// Admin holds it. A tenant Admin, which holds admin:capabilities, is refused,
+// as is a caller holding only embedding:embed or embedding:list_models.
 //
 // The gRPC and MCP planes pin the same grant:
 //
 //	gRPC: pkg/api/grpc/authz_embedding_parity_test.go
 //	MCP:  pkg/api/mcp/embedding_admin_perms_test.go (quicbaas_embedding_cache_clear,
-//	      quicbaas_embedding_set_default)
+//	      quicbaas_embedding_set_default, quicbaas_cache_clear,
+//	      quicbaas_cache_config_update)
 // =============================================================================
 
 var embeddingAdminRoutes = []struct{ method, pattern string }{
 	{"DELETE", "/api/v1/embedding/cache"},
 	{"PUT", "/api/v1/embedding/providers/default"},
 	{"PUT", "/api/v1/embedding/providers/{name}/status"},
+	{"POST", "/api/v1/cache/clear"},
+	{"PUT", "/api/v1/cache/config"},
 }
 
 // routeAdmits reports whether a caller holding grants passes the
@@ -60,7 +65,7 @@ func routeAdmits(spec RouteSpec, grants ...string) bool {
 	return false
 }
 
-func TestEmbeddingAdminRoutes_RequireAdminCapabilities(t *testing.T) {
+func TestEmbeddingAdminRoutes_RequireSharedStateWrite(t *testing.T) {
 	specs := map[string]RouteSpec{}
 	for _, s := range Routes() {
 		specs[s.Method+" "+s.Pattern] = s
@@ -76,20 +81,19 @@ func TestEmbeddingAdminRoutes_RequireAdminCapabilities(t *testing.T) {
 			if spec.Auth != RouteAuthPermission {
 				t.Fatalf("route %q auth = %v, want RouteAuthPermission", key, spec.Auth)
 			}
-			if got := spec.Resource + ":" + spec.Action; got != "admin:capabilities" {
-				t.Fatalf("route %q requires %s, want admin:capabilities", key, got)
+			if got := spec.Resource + ":" + spec.Action; got != string(quicbaaspermission.SharedStateWrite) {
+				t.Fatalf("route %q requires %s, want %s", key, got, quicbaaspermission.SharedStateWrite)
 			}
-			if routeAdmits(spec, "embedding:embed") {
-				t.Errorf("route %q admits an embedding:embed-only caller", key)
+			for _, grant := range []string{"admin:capabilities", "embedding:embed", "embedding:list_models"} {
+				if routeAdmits(spec, grant) {
+					t.Errorf("route %q admits a %s-only caller", key, grant)
+				}
 			}
-			if routeAdmits(spec, "embedding:list_models") {
-				t.Errorf("route %q admits an embedding:list_models-only caller", key)
+			if routeAdmits(spec, "admin:capabilities", "embedding:embed", "embedding:list_models") {
+				t.Errorf("route %q admits a caller holding admin:capabilities and both embedding verbs", key)
 			}
-			if routeAdmits(spec, "embedding:embed", "embedding:list_models") {
-				t.Errorf("route %q admits a caller holding both embedding verbs", key)
-			}
-			if !routeAdmits(spec, "admin:capabilities") {
-				t.Errorf("route %q refuses an admin:capabilities caller", key)
+			if !routeAdmits(spec, string(quicbaaspermission.SharedStateWrite)) {
+				t.Errorf("route %q refuses a shared_state:write caller", key)
 			}
 		})
 	}
@@ -144,13 +148,14 @@ func authorizeEmbeddingAdminRoute(t *testing.T, servicer role.RoleServicer, meth
 }
 
 // TestEmbeddingAdminRoutes_RealAuthorizer asks the real RBAC authorizer, not
-// a string compare, whether each embedding admin route refuses an
-// embedding-only caller and admits a system-tenant admin (#3104).
+// a string compare, whether each shared-state route refuses an embedding-only
+// caller and a tenant Admin, and admits a system-tenant Admin (#3104, #3156).
 func TestEmbeddingAdminRoutes_RealAuthorizer(t *testing.T) {
+	shared := quicbaaspermission.SharedStateWrite
 	for _, r := range embeddingAdminRoutes {
 		key := r.method + " " + r.pattern
 		t.Run(key, func(t *testing.T) {
-			for _, grant := range []permission.Permission{"embedding:embed", "embedding:list_models"} {
+			for _, grant := range []permission.Permission{"embedding:embed", "embedding:list_models", "admin:capabilities"} {
 				svc := &singleGrantRoleServicer{granted: grant}
 				if err := authorizeEmbeddingAdminRoute(t, svc, r.method, r.pattern, "tenant-a", "tenant-a"); err == nil {
 					t.Errorf("%s admits a %s-only caller in its own tenant", key, grant)
@@ -159,9 +164,18 @@ func TestEmbeddingAdminRoutes_RealAuthorizer(t *testing.T) {
 					t.Errorf("%s admits a %s-only caller in the system tenant", key, grant)
 				}
 			}
-			admin := &singleGrantRoleServicer{granted: "admin:capabilities"}
-			if err := authorizeEmbeddingAdminRoute(t, admin, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err != nil {
-				t.Errorf("%s refuses an admin:capabilities caller in the system tenant: %v", key, err)
+			// The state is process-wide, so a tenant identity is refused even
+			// when its role carries the permission: it is cross-tenant
+			// (#3156). Both its own tenant and another tenant are refused.
+			holder := &singleGrantRoleServicer{granted: shared}
+			if err := authorizeEmbeddingAdminRoute(t, holder, r.method, r.pattern, "tenant-a", "tenant-a"); err == nil {
+				t.Errorf("%s admits a tenant identity holding %s in its own tenant", key, shared)
+			}
+			if err := authorizeEmbeddingAdminRoute(t, holder, r.method, r.pattern, "tenant-a", "tenant-b"); err == nil {
+				t.Errorf("%s admits a tenant identity holding %s in another tenant", key, shared)
+			}
+			if err := authorizeEmbeddingAdminRoute(t, holder, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err != nil {
+				t.Errorf("%s refuses a system-tenant caller holding %s: %v", key, shared, err)
 			}
 			if err := authorizeEmbeddingAdminRoute(t, failingRoleServicer{}, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
 				t.Errorf("%s admits a caller whose roles failed to resolve", key)

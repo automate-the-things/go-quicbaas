@@ -1605,7 +1605,7 @@ paths:
         default:
           description: Response of POST /api/v1/cache/clear
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:write
   /api/v1/cache/config:
     get:
       operationId: get_api_v1_cache_config
@@ -1628,7 +1628,7 @@ paths:
         default:
           description: Response of PUT /api/v1/cache/config
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:write
   /api/v1/cache/stats:
     get:
       operationId: get_api_v1_cache_stats
@@ -2231,7 +2231,7 @@ paths:
         default:
           description: Response of DELETE /api/v1/embedding/cache
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:write
   /api/v1/embedding/cache/stats:
     get:
       operationId: get_api_v1_embedding_cache_stats
@@ -2285,7 +2285,7 @@ paths:
         default:
           description: Response of PUT /api/v1/embedding/providers/{name}/status
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:write
   /api/v1/embedding/providers/{provider}:
     get:
       operationId: get_api_v1_embedding_providers_provider
@@ -2315,7 +2315,7 @@ paths:
         default:
           description: Response of PUT /api/v1/embedding/providers/default
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:write
   /api/v1/entities/{type}/:
     get:
       operationId: get_api_v1_entities_type_slash

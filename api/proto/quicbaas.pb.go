@@ -10376,9 +10376,9 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x10GetUpgradeStatus\x12$.quicbaas.v1.GetUpgradeStatusRequest\x1a%.quicbaas.v1.GetUpgradeStatusResponse\"\x10\xc2\xf3\x18\fadmin:status\x12h\n" +
 	"\rGetCacheStats\x12!.quicbaas.v1.GetCacheStatsRequest\x1a\".quicbaas.v1.GetCacheStatsResponse\"\x10\xc2\xf3\x18\fadmin:status\x12e\n" +
 	"\n" +
-	"ClearCache\x12\x1e.quicbaas.v1.ClearCacheRequest\x1a\x1f.quicbaas.v1.ClearCacheResponse\"\x16\xc2\xf3\x18\x12admin:capabilities\x12k\n" +
+	"ClearCache\x12\x1e.quicbaas.v1.ClearCacheRequest\x1a\x1f.quicbaas.v1.ClearCacheResponse\"\x16\xc2\xf3\x18\x12shared_state:write\x12k\n" +
 	"\x0eGetCacheConfig\x12\".quicbaas.v1.GetCacheConfigRequest\x1a#.quicbaas.v1.GetCacheConfigResponse\"\x10\xc2\xf3\x18\fadmin:status\x12z\n" +
-	"\x11UpdateCacheConfig\x12%.quicbaas.v1.UpdateCacheConfigRequest\x1a&.quicbaas.v1.UpdateCacheConfigResponse\"\x16\xc2\xf3\x18\x12admin:capabilitiesB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\x11UpdateCacheConfig\x12%.quicbaas.v1.UpdateCacheConfigRequest\x1a&.quicbaas.v1.UpdateCacheConfigResponse\"\x16\xc2\xf3\x18\x12shared_state:writeB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_quicbaas_proto_rawDescOnce sync.Once

@@ -1771,9 +1771,9 @@ const file_api_proto_embedding_proto_rawDesc = "" +
 	"\x16EmbeddingBatchGenerate\x124.quicbaas.embedding.v1.EmbeddingBatchGenerateRequest\x1a5.quicbaas.embedding.v1.EmbeddingBatchGenerateResponse\"\x13\xc2\xf3\x18\x0fembedding:embed\x12\xa0\x01\n" +
 	"\x16EmbeddingListProviders\x124.quicbaas.embedding.v1.EmbeddingListProvidersRequest\x1a5.quicbaas.embedding.v1.EmbeddingListProvidersResponse\"\x19\xc2\xf3\x18\x15embedding:list_models\x12\xa6\x01\n" +
 	"\x18EmbeddingGetProviderInfo\x126.quicbaas.embedding.v1.EmbeddingGetProviderInfoRequest\x1a7.quicbaas.embedding.v1.EmbeddingGetProviderInfoResponse\"\x19\xc2\xf3\x18\x15embedding:list_models\x12\xac\x01\n" +
-	"\x1bEmbeddingSetDefaultProvider\x129.quicbaas.embedding.v1.EmbeddingSetDefaultProviderRequest\x1a:.quicbaas.embedding.v1.EmbeddingSetDefaultProviderResponse\"\x16\xc2\xf3\x18\x12admin:capabilities\x12\xa0\x01\n" +
+	"\x1bEmbeddingSetDefaultProvider\x129.quicbaas.embedding.v1.EmbeddingSetDefaultProviderRequest\x1a:.quicbaas.embedding.v1.EmbeddingSetDefaultProviderResponse\"\x16\xc2\xf3\x18\x12shared_state:write\x12\xa0\x01\n" +
 	"\x16EmbeddingGetCacheStats\x124.quicbaas.embedding.v1.EmbeddingGetCacheStatsRequest\x1a5.quicbaas.embedding.v1.EmbeddingGetCacheStatsResponse\"\x19\xc2\xf3\x18\x15embedding:list_models\x12\x94\x01\n" +
-	"\x13EmbeddingClearCache\x121.quicbaas.embedding.v1.EmbeddingClearCacheRequest\x1a2.quicbaas.embedding.v1.EmbeddingClearCacheResponse\"\x16\xc2\xf3\x18\x12admin:capabilitiesB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\x13EmbeddingClearCache\x121.quicbaas.embedding.v1.EmbeddingClearCacheRequest\x1a2.quicbaas.embedding.v1.EmbeddingClearCacheResponse\"\x16\xc2\xf3\x18\x12shared_state:writeB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_embedding_proto_rawDescOnce sync.Once

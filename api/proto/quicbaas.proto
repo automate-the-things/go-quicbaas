@@ -320,7 +320,7 @@ service QuicBaaS {
 
   // ClearCache clears the cache.
   rpc ClearCache(ClearCacheRequest) returns (ClearCacheResponse) {
-      option (qrdb.v1.permission) = "admin:capabilities";
+      option (qrdb.v1.permission) = "shared_state:write";
   }
 
   // GetCacheConfig returns the cache configuration.
@@ -330,7 +330,7 @@ service QuicBaaS {
 
   // UpdateCacheConfig updates the cache configuration.
   rpc UpdateCacheConfig(UpdateCacheConfigRequest) returns (UpdateCacheConfigResponse) {
-      option (qrdb.v1.permission) = "admin:capabilities";
+      option (qrdb.v1.permission) = "shared_state:write";
   }
 
 }

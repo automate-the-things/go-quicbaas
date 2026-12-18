@@ -198,6 +198,16 @@ const (
 	WorkerImageRead    qrdbsdk.Permission = "worker_images:read"
 	WorkerImageRefresh qrdbsdk.Permission = "worker_images:refresh"
 
+	// SharedStateWrite ("shared_state:write") authorizes changing process-wide
+	// state every tenant shares: flushing the query cache and the embedding
+	// cache, replacing the cache configuration, choosing the default embedding
+	// provider and enabling or disabling a provider (go-quicbaas#3156). None
+	// of that state is scoped to a tenant, so the permission is cross-tenant:
+	// only a system-tenant Admin exercises it. A tenant's Admin, which holds
+	// admin:capabilities, can no longer change what every other tenant sees.
+	// Reading the same state stays on admin:status and embedding:list_models.
+	SharedStateWrite qrdbsdk.Permission = "shared_state:write"
+
 	// AgentAccountMaterialize ("agent_accounts:materialize") authorizes
 	// RELEASING one pooled provider account's credential envelope to the
 	// caller — the single verb in this stack whose response body is secret
@@ -686,6 +696,10 @@ var contributions = []contribution{
 	// module governance: outside the Security Officer's duties.
 	{permission: WorkerImageRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
 	{permission: WorkerImageRefresh, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
+	// The shared cache and embedding-provider state (#3156). Process-wide, so
+	// cross-tenant: only a system-tenant Admin changes it. No key material,
+	// no module governance: outside the Security Officer's duties.
+	{permission: SharedStateWrite, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
 	{
 		// agent_accounts:materialize releases a pooled login's plaintext
 		// credential envelope. Admin alone among the built-ins, by the same

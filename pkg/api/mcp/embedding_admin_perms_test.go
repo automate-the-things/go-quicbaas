@@ -27,14 +27,20 @@ import (
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
-// go-quicbaas#3104 — the MCP tools that flush the shared embedding cache and
-// change the default provider require admin:capabilities, as REST and gRPC
-// do; an embedding:embed or embedding:list_models grant does not satisfy them.
-// The read and generate tools keep their embedding:* grants.
-func TestEmbeddingAdminTools_RequireAdminCapabilities(t *testing.T) {
+// go-quicbaas#3104 and #3156 — the MCP tools that change state every tenant
+// shares (the embedding cache flush, the default provider, the query cache
+// flush and the cache configuration) require the cross-tenant
+// shared_state:write, as REST and gRPC do; admin:capabilities, which a tenant
+// Admin holds, and an embedding:embed or embedding:list_models grant do not
+// satisfy them. The read and generate tools keep their grants.
+func TestEmbeddingAdminTools_RequireSharedStateWrite(t *testing.T) {
 	want := map[string]string{
-		"quicbaas_embedding_cache_clear":    "admin:capabilities",
-		"quicbaas_embedding_set_default":    "admin:capabilities",
+		"quicbaas_embedding_cache_clear":    "shared_state:write",
+		"quicbaas_embedding_set_default":    "shared_state:write",
+		"quicbaas_cache_clear":              "shared_state:write",
+		"quicbaas_cache_config_update":      "shared_state:write",
+		"quicbaas_cache_stats":              "admin:status",
+		"quicbaas_cache_config_get":         "admin:status",
 		"quicbaas_embedding_generate":       "embedding:embed",
 		"quicbaas_embedding_batch":          "embedding:embed",
 		"quicbaas_embedding_list_providers": "embedding:list_models",
@@ -51,8 +57,8 @@ func TestEmbeddingAdminTools_RequireAdminCapabilities(t *testing.T) {
 		if got != perm {
 			t.Errorf("tool %q requires %s, want %s", tool, got, perm)
 		}
-		if perm == "admin:capabilities" && (got == "embedding:embed" || got == "embedding:list_models") {
-			t.Errorf("tool %q is satisfied by an embedding-only grant", tool)
+		if perm == "shared_state:write" && (got == "admin:capabilities" || got == "embedding:embed" || got == "embedding:list_models") {
+			t.Errorf("tool %q is satisfied by a tenant-held grant %s", tool, got)
 		}
 	}
 }
@@ -84,12 +90,13 @@ func authorizeEmbeddingAdminTool(t *testing.T, servicer role.RoleServicer, tool,
 }
 
 // TestEmbeddingAdminTools_RealAuthorizer asks the real RBAC authorizer, not a
-// string compare, whether the embedding admin tools refuse an embedding-only
-// caller and admit a system-tenant admin (#3104).
+// string compare, whether the shared-state tools refuse an embedding-only
+// caller and a tenant Admin, and admit a system-tenant Admin (#3104, #3156).
 func TestEmbeddingAdminTools_RealAuthorizer(t *testing.T) {
-	for _, tool := range []string{"quicbaas_embedding_cache_clear", "quicbaas_embedding_set_default"} {
+	shared := quicbaaspermission.SharedStateWrite
+	for _, tool := range []string{"quicbaas_embedding_cache_clear", "quicbaas_embedding_set_default", "quicbaas_cache_clear", "quicbaas_cache_config_update"} {
 		t.Run(tool, func(t *testing.T) {
-			for _, grant := range []permission.Permission{"embedding:embed", "embedding:list_models"} {
+			for _, grant := range []permission.Permission{"embedding:embed", "embedding:list_models", "admin:capabilities"} {
 				svc := &secretsVaultRoleServicer{granted: grant}
 				if err := authorizeEmbeddingAdminTool(t, svc, tool, "tenant-a", "tenant-a"); err == nil {
 					t.Errorf("%s admits a %s-only caller in its own tenant", tool, grant)
@@ -98,9 +105,17 @@ func TestEmbeddingAdminTools_RealAuthorizer(t *testing.T) {
 					t.Errorf("%s admits a %s-only caller in the system tenant", tool, grant)
 				}
 			}
-			admin := &secretsVaultRoleServicer{granted: "admin:capabilities"}
-			if err := authorizeEmbeddingAdminTool(t, admin, tool, tenant.SystemTenantID, tenant.SystemTenantID); err != nil {
-				t.Errorf("%s refuses an admin:capabilities caller in the system tenant: %v", tool, err)
+			// Cross-tenant: a tenant identity is refused even when its role
+			// carries the permission, in its own tenant and in another.
+			holder := &secretsVaultRoleServicer{granted: shared}
+			if err := authorizeEmbeddingAdminTool(t, holder, tool, "tenant-a", "tenant-a"); err == nil {
+				t.Errorf("%s admits a tenant identity holding %s in its own tenant", tool, shared)
+			}
+			if err := authorizeEmbeddingAdminTool(t, holder, tool, "tenant-a", "tenant-b"); err == nil {
+				t.Errorf("%s admits a tenant identity holding %s in another tenant", tool, shared)
+			}
+			if err := authorizeEmbeddingAdminTool(t, holder, tool, tenant.SystemTenantID, tenant.SystemTenantID); err != nil {
+				t.Errorf("%s refuses a system-tenant caller holding %s: %v", tool, shared, err)
 			}
 			if err := authorizeEmbeddingAdminTool(t, embeddingFailingRoleServicer{}, tool, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
 				t.Errorf("%s admits a caller whose roles failed to resolve", tool)
