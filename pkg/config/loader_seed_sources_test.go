@@ -132,7 +132,6 @@ func TestLoader_YAMLInJSONNamedFile(t *testing.T) {
 	require.Empty(t, *cfg.Bootstrap.Seed)
 }
 
-
 // TestLoader_SaveToFileRefusesNonPublicKeyPin proves SaveToFile checks the
 // bootstrap.seed_trust pin before it writes (#3758): a signing private key
 // supplied as the pin is refused and the group-readable node config it would
