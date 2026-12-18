@@ -161,11 +161,10 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
 	return result
 }
 
-// reviewRefusals runs the review gate on the forge's current head and turns
-// its answer into merge refusals. The review gate stops at the first
-// request for changes, so each requesting reviewer is set aside and the gate
-// asked again, until it answers with something else: every standing
-// request is listed, and so is the approval count behind them.
+// reviewRefusals judges the review on the forge's current head and turns it
+// into merge refusals: every standing binding request for changes and
+// every errored review on the head, each on its own, then the review gate's
+// answer on what remains (the approvals, the state, the head).
 func reviewRefusals(in GateInput, pr ForgePullRequest) (int, []MergeRefusal) {
 	in.HeadSHA = pr.HeadSHA
 	if pr.Author != "" {
@@ -182,46 +181,48 @@ func reviewRefusals(in GateInput, pr ForgePullRequest) (int, []MergeRefusal) {
 	in.Policy.RequireGreenChecks = false
 	in.Checks = nil
 
+	// Every standing binding verdict on the head is a refusal of its own,
+	// collected here rather than read from the review gate, which stops at
+	// the first: an errored review would otherwise hide a request for
+	// changes beside it.
 	var refusals []MergeRefusal
-	reviews := in.Reviews
-	for range len(in.Reviews) + 1 {
-		in.Reviews = reviews
-		decision := EvaluateReviewGate(in)
-		switch decision.Reason {
-		case GateClear:
-			return decision.Approvals, refusals
-		case GateBlockedChangesRequested:
-			reviewer := changesRequestedBy(in)
-			refusals = append(refusals, MergeRefusal{Code: MergeRefusedChangesRequested,
-				Gate: decision.Reason, Detail: decision.Detail})
-			reviews = slices.DeleteFunc(slices.Clone(reviews), func(r ReviewRecord) bool {
-				return r.Reviewer == reviewer
-			})
-		case GateBlockedInsufficientApprovals, GateBlockedReviewerNotIndependent, GateBlockedSelfApproval:
-			return decision.Approvals, append(refusals, MergeRefusal{Code: MergeRefusedApprovalNotOnHead,
-				Gate: decision.Reason, Detail: decision.Detail})
+	standing := map[string]bool{}
+	for _, review := range latestVerdictsForHead(in.Advisory.Binding(in.Reviews), in.HeadSHA) {
+		switch review.Verdict {
+		case VerdictError:
+			refusals = append(refusals, MergeRefusal{Code: MergeRefusedReview, Gate: GateBlockedReviewErrored,
+				Detail: "review by " + review.Reviewer + " could not be produced for this head"})
+		case VerdictRequestChanges:
+			refusals = append(refusals, MergeRefusal{Code: MergeRefusedChangesRequested, Gate: GateBlockedChangesRequested,
+				Detail: review.Reviewer + " requested changes"})
 		default:
-			return decision.Approvals, append(refusals, MergeRefusal{Code: MergeRefusedReview,
-				Gate: decision.Reason, Detail: decision.Detail})
+			continue
 		}
+		standing[review.Reviewer] = true
 	}
-	// Unreachable: each round removes one reviewer. Fail closed regardless.
-	return 0, append(refusals, MergeRefusal{Code: MergeRefusedReview,
-		Gate: GateBlockedChangesRequested, Detail: "requests for changes could not be resolved"})
+
+	// The review gate then judges the rest (the state, the head, the
+	// approvals) with the reviewers already refused set aside, so its
+	// answer is about what is left and not a repeat of them.
+	in.Reviews = slices.DeleteFunc(slices.Clone(in.Reviews), func(r ReviewRecord) bool {
+		return standing[r.Reviewer]
+	})
+	decision := EvaluateReviewGate(in)
+	switch decision.Reason {
+	case GateClear:
+	case GateBlockedInsufficientApprovals, GateBlockedReviewerNotIndependent, GateBlockedSelfApproval:
+		refusals = append(refusals, MergeRefusal{Code: MergeRefusedApprovalNotOnHead,
+			Gate: decision.Reason, Detail: decision.Detail})
+	default:
+		refusals = append(refusals, MergeRefusal{Code: MergeRefusedReview,
+			Gate: decision.Reason, Detail: decision.Detail})
+	}
+	return decision.Approvals, refusals
 }
 
 // changesRequestedBy names the reviewer whose request for changes the
 // review gate reported: the first, in the gate's own order, of the binding
 // verdicts on the head.
-func changesRequestedBy(in GateInput) string {
-	for _, review := range latestVerdictsForHead(in.Advisory.Binding(in.Reviews), in.HeadSHA) {
-		if review.Verdict == VerdictRequestChanges {
-			return review.Reviewer
-		}
-	}
-	return ""
-}
-
 // requiredCheckRefusals judges each required context of the protection on
 // the head: missing when no run of it covers the head (a skipped run
 // verified nothing), pending when a run has not finished, failed when the
