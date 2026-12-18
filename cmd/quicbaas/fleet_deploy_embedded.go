@@ -16,6 +16,7 @@
 package main
 
 import (
+	"context"
 	"sync/atomic"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -52,7 +53,7 @@ var embeddedControlPlaneNamesRef atomic.Pointer[[]string]
 // source, published when the server starts and cleared on Stop. The
 // agent-deploy factory reads it via the resolveDeployNodeLinkTrust seam so
 // each deployed node trusts every control-plane member that may dial it.
-var embeddedNodeLinkTrustRef atomic.Pointer[func() []byte]
+var embeddedNodeLinkTrustRef atomic.Pointer[func(context.Context) ([]byte, error)]
 
 // init installs the embedded cert-issuer resolver so `quicbaas fleet
 // deploy` talks to the in-process CA when the desktop build is active.
@@ -129,7 +130,7 @@ func resolveEmbeddedControlPlaneNames() []string {
 
 // installEmbeddedNodeLinkTrust publishes the embedded server's node-link
 // trust source into the process-wide seam. A nil source clears it.
-func installEmbeddedNodeLinkTrust(trust func() []byte) {
+func installEmbeddedNodeLinkTrust(trust func(context.Context) ([]byte, error)) {
 	if trust == nil {
 		embeddedNodeLinkTrustRef.Store(nil)
 		return
@@ -143,13 +144,14 @@ func uninstallEmbeddedNodeLinkTrust() {
 	embeddedNodeLinkTrustRef.Store(nil)
 }
 
-// resolveEmbeddedNodeLinkTrust returns the embedded server's current
-// node-link trust bundle, or none when no server published a source.
-func resolveEmbeddedNodeLinkTrust() []byte {
+// resolveEmbeddedNodeLinkTrust returns the embedded server's node-link trust
+// bundle, read from the control plane at the call, or none when no server
+// published a source. An incomplete member set is the server's error.
+func resolveEmbeddedNodeLinkTrust(ctx context.Context) ([]byte, error) {
 	if p := embeddedNodeLinkTrustRef.Load(); p != nil && *p != nil {
-		return (*p)()
+		return (*p)(ctx)
 	}
-	return nil
+	return nil, nil
 }
 
 // resolveEmbeddedFleetNodeCertIssuer wraps the currently-installed embedded

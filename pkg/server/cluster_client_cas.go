@@ -287,24 +287,86 @@ func (s *Server) nodeLinkRootCAs() *x509.CertPool {
 
 // NodeLinkTrustBundle returns, as PEM, the CAs a deployed fleet node must
 // trust for the control plane that dials its node link: this server's
-// platform CA bundle and, in cluster mode, every current member's published
-// bundle, so the node accepts the node-link credential of whichever member
-// dials it. Each certificate appears once. Nil while the platform CA is not
-// ready.
-func (s *Server) NodeLinkTrustBundle() []byte {
+// platform CA bundle and, in cluster mode, the published bundle of every
+// current member of the platform shard, read from the replicated store and
+// the shard's membership at the call, so the node accepts the node-link
+// credential of whichever member dials it. Each certificate appears once.
+// It returns an error, and no bundle, while the platform CA is not ready or
+// while any member other than this one has no parsable published bundle; the
+// error names those members.
+func (s *Server) NodeLinkTrustBundle(ctx context.Context) ([]byte, error) {
 	state := s.clientCASnapshot()
 	if state.ca == nil {
-		return nil
-	}
-	if s.isClusterMode() {
-		s.startClusterClientCARefresh()
+		return nil, errors.New("node-link trust: the platform CA is not ready")
 	}
 	bundle, err := state.ca.CABundle()
-	if err != nil || len(bundle) == 0 {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("node-link trust: read the platform CA bundle: %w", err)
 	}
-	parts := append([][]byte{bundle}, state.members...)
-	return service.MergeCertificatePEM(parts...)
+	if len(bundle) == 0 {
+		return nil, errors.New("node-link trust: the platform CA bundle is empty")
+	}
+	if !s.isClusterMode() {
+		return service.MergeCertificatePEM(bundle), nil
+	}
+	members, err := s.memberCABundles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return service.MergeCertificatePEM(append([][]byte{bundle}, members...)...), nil
+}
+
+// memberCABundles reads the published bundles and the platform shard's
+// membership and returns the bundle of every current member, ordered by
+// node ID. This node's own bundle is the platform CA, so it is not required
+// in the store. Any other member without a parsable published bundle makes
+// the set incomplete: the error names each such member and no bundle is
+// returned.
+func (s *Server) memberCABundles(ctx context.Context) ([][]byte, error) {
+	src := s.clusterClientCASource()
+	entries, err := src.bundles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("node-link trust: list published member CAs: %w", err)
+	}
+	members, err := src.members(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("node-link trust: read cluster membership: %w", err)
+	}
+	if len(members.ids) == 0 {
+		return nil, fmt.Errorf("node-link trust: platform shard %d membership is empty", qbshards.PlatformShardID)
+	}
+	published := make(map[uint64][]byte, len(entries))
+	for key, b := range entries {
+		id, ok := parseClusterClientCAKey(key)
+		if !ok || !members.ids[id] || !x509.NewCertPool().AppendCertsFromPEM(b) {
+			continue
+		}
+		published[id] = b
+	}
+	ids := make([]uint64, 0, len(members.ids))
+	for id := range members.ids {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	var self uint64
+	if s.config != nil {
+		self = s.config.Raft.NodeID
+	}
+	var out [][]byte
+	var missing []string
+	for _, id := range ids {
+		if b, ok := published[id]; ok {
+			out = append(out, b)
+			continue
+		}
+		if id != self {
+			missing = append(missing, clusterClientCAKey(id))
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("node-link trust is incomplete: no published CA for cluster members %s", strings.Join(missing, ", "))
+	}
+	return out, nil
 }
 
 // nodeLinkTrustGeneration names the trust the node link verifies fleet nodes
