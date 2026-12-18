@@ -93,6 +93,30 @@ func TestDecode_SiblingOverrideKeepsBareSeed(t *testing.T) {
 	require.Nil(t, n.Bootstrap.Seed, "a seed no source names stays absent")
 }
 
+// TestDecode_EnvironmentOnlySeed proves a seed and pin supplied only through
+// the environment are decoded (#3742): Unmarshal does not enumerate a key
+// no other source names, so the decode resolves both keys itself.
+func TestDecode_EnvironmentOnlySeed(t *testing.T) {
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED", "/etc/quicbaas/seed.json")
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED_TRUST", "pinned")
+	n := decodeNode(t, fileViper(t, "logging:\n  level: info\n"))
+	require.NotNil(t, n.Bootstrap.Seed)
+	require.Equal(t, "/etc/quicbaas/seed.json", *n.Bootstrap.Seed)
+	require.NotNil(t, n.Bootstrap.SeedTrust)
+	require.Equal(t, "pinned", *n.Bootstrap.SeedTrust)
+
+	n = decodeNode(t, fileViper(t, "bootstrap:\n  seed: /from/file.json\n"))
+	require.Equal(t, "/etc/quicbaas/seed.json", *n.Bootstrap.Seed, "the environment wins over the file")
+}
+
+// TestDecode_EmptyEnvironmentIsAbsent proves an empty variable is no seed,
+// as viper reads an empty variable as unset.
+func TestDecode_EmptyEnvironmentIsAbsent(t *testing.T) {
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED", "")
+	n := decodeNode(t, fileViper(t, "logging:\n  level: info\n"))
+	require.Nil(t, n.Bootstrap.Seed)
+}
+
 // TestConfigPackage_PublishesNoDecode proves the shared decode is not part of
 // pkg/config's exported API (#3742): the seed row asks for no general
 // decoding function, so it lives in this internal package.

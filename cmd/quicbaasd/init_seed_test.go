@@ -163,6 +163,22 @@ func TestInitConfig_BareBootstrapKeyIsRefused(t *testing.T) {
 	})
 }
 
+// TestInitConfig_EnvironmentOnlySeed proves quicbaasd's own config decode
+// reads a seed and pin supplied only through the environment (#3742), so
+// `start` and `init` refuse the seed instead of initialising without it.
+func TestInitConfig_EnvironmentOnlySeed(t *testing.T) {
+	keyPEM := initSeedTrustPEM(t)
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED", "/etc/quicbaas/seed.json")
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED_TRUST", keyPEM)
+	withDaemonConfigFile(t, "iam:\n  spiffe_trust_domain: quicbaas.example.test\n")
+
+	require.NotNil(t, cfg.Bootstrap.Seed, "an environment-only seed is not ignored")
+	require.Equal(t, "/etc/quicbaas/seed.json", *cfg.Bootstrap.Seed)
+	require.NotNil(t, cfg.Bootstrap.SeedTrust)
+	require.Equal(t, keyPEM, *cfg.Bootstrap.SeedTrust)
+	require.ErrorIs(t, seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust), seedguard.ErrSeedNotApplied)
+}
+
 // TestDiscoverConfigFile_ParseErrorIsReturned proves quicbaasd's default-name
 // config search, used with no --config path, stops on a file it found but
 // cannot parse instead of moving on to the next name or to defaults (#3739).
