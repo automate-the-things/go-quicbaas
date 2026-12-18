@@ -177,6 +177,9 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name stri
 		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
 			return err
 		}
+		if err := h.locks.fence(ctx); err != nil {
+			return err
+		}
 		_, err := h.objects.PutObject(objectscope.WithStateScope(ctx), &service.PutObjectRequest{
 			Key:         objectKey(name),
 			Value:       body,
@@ -196,6 +199,9 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, tenant, name st
 	id := r.URL.Query().Get(lockIDParam)
 	err := h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
 		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
+			return err
+		}
+		if err := h.locks.fence(ctx); err != nil {
 			return err
 		}
 		_, err := h.objects.DeleteObject(objectscope.WithStateScope(ctx), &service.DeleteObjectRequest{
@@ -314,7 +320,7 @@ func statusOf(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, errStateTooLarge):
 		return http.StatusRequestEntityTooLarge
-	case errors.Is(err, errGuardBusy):
+	case errors.Is(err, errGuardBusy), errors.Is(err, errGuardLost):
 		return http.StatusServiceUnavailable
 	case service.IsNotFound(err):
 		return http.StatusNotFound
