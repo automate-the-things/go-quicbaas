@@ -177,10 +177,9 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name stri
 		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
 			return err
 		}
-		if err := h.locks.fence(ctx); err != nil {
-			return err
-		}
-		_, err := h.objects.PutObject(objectscope.WithStateScope(ctx), &service.PutObjectRequest{
+		// The guard is fenced at commit time, after the blob is written and
+		// just before the catalog entry is stored.
+		_, err := h.objects.PutObject(objectscope.WithCommitCheck(objectscope.WithStateScope(ctx), h.locks.fence), &service.PutObjectRequest{
 			Key:         objectKey(name),
 			Value:       body,
 			ContentType: stateContentType,
@@ -201,10 +200,9 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, tenant, name st
 		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
 			return err
 		}
-		if err := h.locks.fence(ctx); err != nil {
-			return err
-		}
-		_, err := h.objects.DeleteObject(objectscope.WithStateScope(ctx), &service.DeleteObjectRequest{
+		// The guard is fenced at commit time, just before the catalog entry
+		// is removed.
+		_, err := h.objects.DeleteObject(objectscope.WithCommitCheck(objectscope.WithStateScope(ctx), h.locks.fence), &service.DeleteObjectRequest{
 			Key:      objectKey(name),
 			TenantID: tenant,
 		})

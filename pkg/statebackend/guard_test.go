@@ -244,6 +244,37 @@ func TestLock_ExpiredGuardHolderCannotCommit(t *testing.T) {
 	}
 }
 
+// TestLock_GuardLostDuringPutDoesNotCommit: a POST whose guard is fenced
+// before its object write starts loses the guard while the write runs:
+// another node clears it as expired and a new apply takes the lock. The
+// commit-time check refuses the POST's catalog commit, so the state is
+// unchanged (#3759).
+func TestLock_GuardLostDuringPutDoesNotCommit(t *testing.T) {
+	mem := newMemObjects()
+	objects := &pausingObjects{memObjects: mem, entered: make(chan struct{}), release: make(chan struct{})}
+	locks := newMemLockStore()
+	nodeA := newNodeHandler(t, objects, locks)
+	nodeB := newNodeHandler(t, mem, locks)
+	// nodeB's clock is past the guard's expiry: nodeA's guard is abandoned.
+	nodeB.locks.now = func() time.Time { return time.Now().Add(2 * defaultGuardTTL) }
+
+	wantStatus(t, serve(nodeB, methodLock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "a"}))), http.StatusOK, "LOCK by a")
+	postDone := make(chan *httptest.ResponseRecorder)
+	go func() {
+		postDone <- serve(nodeA, http.MethodPost, lockIDParam+"=a", bytes.NewReader([]byte(`{"serial":1}`)))
+	}()
+	<-objects.entered
+
+	wantStatus(t, serve(nodeB, methodUnlock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "a"}))), http.StatusOK, "UNLOCK of the stale lock")
+	wantStatus(t, serve(nodeB, methodLock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "b"}))), http.StatusOK, "LOCK by the new holder")
+	close(objects.release)
+
+	wantStatus(t, <-postDone, http.StatusServiceUnavailable, "POST whose guard was lost during its write")
+	if len(mem.puts) != 0 {
+		t.Fatalf("the POST whose guard was lost committed the state")
+	}
+}
+
 // stallingLockStore answers PutIfAbsent only when its context ends, as a
 // store that stops answering would.
 type stallingLockStore struct {
