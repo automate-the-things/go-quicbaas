@@ -902,7 +902,7 @@ func (m *AdminManager) checkAssignments(ctx context.Context, req *AdminCheckRequ
 // sys, holds an assignment with id in any state.
 func (m *AdminManager) systemHoldsAssignment(sys context.Context, id string) (bool, error) {
 	if _, err := m.adminStorage.GetAssignment(sys, id); err != nil {
-		if dberrors.IsNotFound(err) || errors.Is(err, ErrAdminAssignmentNotFound) {
+		if dberrors.IsNotFound(err) {
 			return false, nil
 		}
 		return false, err
