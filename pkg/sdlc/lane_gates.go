@@ -42,3 +42,42 @@ func laneLaunchBranch(repo RepoRef, epic *IssueRef, rowBranch string, pulls []Fo
 	}
 	return rowBranch, nil
 }
+
+// laneGateDecision is the launch gate's answer for one lane (SF-LN-02,
+// SF-LN-03). A refused lane does not launch and reason says why. An
+// admitted lane with holdDraft set launches, but its pull request must stay
+// draft: the repository is at its open-PR cap, so verified work waits in
+// its branch until an open pull request merges or closes.
+type laneGateDecision struct {
+	admit     bool
+	holdDraft bool
+	reason    string
+}
+
+// laneLaunchGate decides one lane launch from the base branch's health and
+// the repository's open-PR cap. The cap is validated first: a cap of zero or
+// less refuses the lane and returns the *InvalidInputError the policy gives
+// (fail closed). While base is red (BaseState.Red: a pending or unchecked
+// base is not red) only a lane whose labels carry DefaultMainFixLabel is
+// admitted (admitOnBase). An admitted lane holds its PR as draft when
+// HoldDraftAtOpenPRCap says the repository is at its cap; drafts are not
+// counted against it.
+func laneLaunchGate(base BaseState, labels []string, policy OpenPRCapPolicy, pulls []ForgePullRequest) (laneGateDecision, error) {
+	hold, err := HoldDraftAtOpenPRCap(policy, pulls, 0)
+	if err != nil {
+		return laneGateDecision{holdDraft: true, reason: err.Error()}, err
+	}
+	if !admitOnBase(base, labels, DefaultMainFixLabel) {
+		return laneGateDecision{
+			reason: "base branch " + base.Branch + " is red: only a lane labelled " + DefaultMainFixLabel + " is admitted",
+		}, nil
+	}
+	if hold {
+		return laneGateDecision{
+			admit:     true,
+			holdDraft: true,
+			reason:    "repository is at its open-PR cap: the pull request stays draft and verified work waits in its branch",
+		}, nil
+	}
+	return laneGateDecision{admit: true}, nil
+}

@@ -72,3 +72,102 @@ func TestSF_LN_02_EpicCheck(t *testing.T) {
 		}
 	})
 }
+
+// lgOpenPRs is n open, non-draft pull requests in lgRepo.
+func lgOpenPRs(n int) []ForgePullRequest {
+	pulls := make([]ForgePullRequest, 0, n)
+	for i := 1; i <= n; i++ {
+		pulls = append(pulls, ForgePullRequest{Number: i, State: "open", HeadRepo: lgRepo})
+	}
+	return pulls
+}
+
+// TestSF_LN_03_OpenPRCapGate: the launch gate admits a lane below the cap,
+// admits it with a draft hold at the cap, counts no drafts, and refuses
+// every lane on an invalid cap with the policy's *InvalidInputError.
+func TestSF_LN_03_OpenPRCapGate(t *testing.T) {
+	green := BaseState{Branch: "main", CI: CISuccess}
+	drafts := lgOpenPRs(3)
+	for i := range drafts {
+		drafts[i].Draft = true
+	}
+	tests := []struct {
+		name      string
+		limit     int
+		pulls     []ForgePullRequest
+		holdDraft bool
+	}{
+		{name: "below cap", limit: 3, pulls: lgOpenPRs(2), holdDraft: false},
+		{name: "at cap", limit: 3, pulls: lgOpenPRs(3), holdDraft: true},
+		{name: "drafts not counted", limit: 3, pulls: append(lgOpenPRs(2), drafts...), holdDraft: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := laneLaunchGate(green, nil, OpenPRCapPolicy{Cap: tc.limit}, tc.pulls)
+			if err != nil {
+				t.Fatalf("laneLaunchGate: %v", err)
+			}
+			if !got.admit {
+				t.Fatalf("admit = false (%s), want true", got.reason)
+			}
+			if got.holdDraft != tc.holdDraft {
+				t.Fatalf("holdDraft = %v, want %v", got.holdDraft, tc.holdDraft)
+			}
+			if tc.holdDraft && got.reason == "" {
+				t.Fatal("a draft hold carries no reason")
+			}
+		})
+	}
+
+	t.Run("cap 0 refused", func(t *testing.T) {
+		got, err := laneLaunchGate(green, nil, OpenPRCapPolicy{Cap: 0}, nil)
+		var invalid *InvalidInputError
+		if !errors.As(err, &invalid) || invalid.Field != "open_pr_cap" {
+			t.Fatalf("err = %v, want *InvalidInputError on open_pr_cap", err)
+		}
+		if got.admit {
+			t.Fatal("admit = true on an invalid cap, want refused")
+		}
+		if got.reason != err.Error() {
+			t.Fatalf("reason = %q, want %q", got.reason, err.Error())
+		}
+	})
+}
+
+// TestSF_LN_02_RedMainAdmitsOnlyMainFix: while main is red only a main-fix
+// lane is admitted; a green or pending main admits every lane.
+func TestSF_LN_02_RedMainAdmitsOnlyMainFix(t *testing.T) {
+	red := BaseState{Branch: "main", CI: CIFailure}
+	tests := []struct {
+		name   string
+		base   BaseState
+		labels []string
+		admit  bool
+	}{
+		{name: "red refuses feature", base: red, labels: []string{"feature"}, admit: false},
+		{name: "red admits main-fix", base: red, labels: []string{"feature", " Main-Fix "}, admit: true},
+		{name: "green admits all", base: BaseState{Branch: "main", CI: CISuccess}, labels: []string{"feature"}, admit: true},
+		{name: "pending is not red", base: BaseState{Branch: "main", CI: CIPending}, labels: []string{"feature"}, admit: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := laneLaunchGate(tc.base, tc.labels, OpenPRCapPolicy{Cap: 5}, lgOpenPRs(1))
+			if err != nil {
+				t.Fatalf("laneLaunchGate: %v", err)
+			}
+			if got.admit != tc.admit {
+				t.Fatalf("admit = %v (%s), want %v", got.admit, got.reason, tc.admit)
+			}
+			if got.holdDraft {
+				t.Fatal("holdDraft = true below the cap")
+			}
+			want := ""
+			if !tc.admit {
+				want = "base branch main is red: only a lane labelled main-fix is admitted"
+			}
+			if got.reason != want {
+				t.Fatalf("reason = %q, want %q", got.reason, want)
+			}
+		})
+	}
+}
