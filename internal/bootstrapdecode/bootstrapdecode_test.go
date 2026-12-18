@@ -69,6 +69,30 @@ func TestDecode_BareKeyIsPresent(t *testing.T) {
 	require.Nil(t, n.Bootstrap.SeedTrust, "an omitted pin stays absent")
 }
 
+// TestDecode_SiblingOverrideKeepsBareSeed proves a bare bootstrap.seed in
+// the file stays present when bootstrap.seed_trust is set as an override
+// (#3742): the override's `bootstrap` map shadows the file's on lookup, so
+// presence is read per leaf across the sources.
+func TestDecode_SiblingOverrideKeepsBareSeed(t *testing.T) {
+	v := fileViper(t, "bootstrap:\n  seed:\n")
+	v.Set(SeedTrustKey, "pinned")
+	n := decodeNode(t, v)
+	require.NotNil(t, n.Bootstrap.Seed, "the file's bare seed is not hidden by the override")
+	require.Empty(t, *n.Bootstrap.Seed)
+	require.Equal(t, "pinned", *n.Bootstrap.SeedTrust)
+
+	v = fileViper(t, "bootstrap:\n  seed_trust:\n")
+	v.Set(SeedKey, "/etc/quicbaas/seed.json")
+	n = decodeNode(t, v)
+	require.NotNil(t, n.Bootstrap.SeedTrust, "the file's bare pin is not hidden by the override")
+	require.Empty(t, *n.Bootstrap.SeedTrust)
+
+	v = fileViper(t, "logging:\n  level: info\n")
+	v.Set(SeedTrustKey, "pinned")
+	n = decodeNode(t, v)
+	require.Nil(t, n.Bootstrap.Seed, "a seed no source names stays absent")
+}
+
 // TestConfigPackage_PublishesNoDecode proves the shared decode is not part of
 // pkg/config's exported API (#3742): the seed row asks for no general
 // decoding function, so it lives in this internal package.
