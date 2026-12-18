@@ -651,11 +651,44 @@ func TestNodeLinkMTLS_EnrolThroughTheIssuerAndSpawn(t *testing.T) {
 	registration := enrolOverMTLS(t, controlPlane, roots, cfg.Server.Host, nodeCert, addr)
 	require.Equal(t, addr, registration.Host, "the registration does not record the advertised address")
 
-	// The control plane dials through the node-link TLS its remote backend
-	// resolver uses: the credential its platform CA issues it, not its
-	// listener certificate, and only the CAs that sign fleet node certificates.
-	b, err := srv.DialFleetNode(registration, nodeLinkBackend, nodeLinkBearer{})
+	// The control plane dials the registration the enrolment wrote with a
+	// node-link client credential its platform CA issues, not its listener
+	// certificate, trusting only the CAs that sign fleet node certificates.
+	nodeRoots := x509.NewCertPool()
+	require.True(t, nodeRoots.AppendCertsFromPEM(issued.CAPEM))
+	b, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
+		Registration: registration,
+		Backend:      nodeLinkBackend,
+		Logger:       newTestLogger(t),
+		TokenSource:  nodeLinkBearer{},
+		ClientTLSConfig: &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{nodeLinkCredential(t, ca)},
+			RootCAs:      nodeRoots,
+		},
+	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.CloseAll() })
 	spawnPromptStop(t, b)
+}
+
+// nodeLinkCredential has the control plane's certificate authority issue a
+// node-link client credential: a client-authentication certificate carrying
+// the control-plane extension.
+func nodeLinkCredential(t *testing.T, ca xkmssdk.TrustedCA) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	csrPEM, err := xkmssdk.CreateCSRWithKey(&xkmssdk.TrustedCACertificateRequest{
+		Subject: xkmssdk.TrustedCASubject{CommonName: nodeLinkControlPlane},
+	}, key)
+	require.NoError(t, err)
+	leaf, err := ca.SignCSR(context.Background(), csrPEM, &xkmssdk.TrustedCASignOptions{
+		ValidityDays:    1,
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		ExtraExtensions: []pkix.Extension{fleet.NodeLinkControlPlaneExtension()},
+	})
+	require.NoError(t, err)
+	return tls.Certificate{Certificate: [][]byte{leaf.Raw}, PrivateKey: key, Leaf: leaf}
 }

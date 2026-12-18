@@ -28,8 +28,6 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
-	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -137,30 +135,6 @@ func (s *Server) nodeLinkClientCredential(ctx context.Context) (*tls.Certificate
 
 // issueNodeLinkClientCredential has the platform CA sign a fresh key for the
 // node link.
-// DialFleetNode builds the runtime link to the fleet node reg records for
-// backend the way the remote backend resolver does: mutual TLS with this
-// server's node-link client credential (nodeLinkClientTLS), verified against
-// the CAs that sign fleet node certificates and pinned to the identity and
-// key the registration records. tokens supplies the bearer the node checks.
-// The credential stays inside the server; the caller closes the returned
-// backend with CloseAll.
-func (s *Server) DialFleetNode(reg *orchestration.FleetNode, backend string, tokens orchestration.RemoteTokenSource) (*orchestration.RemoteACPBackend, error) {
-	linkTLS := s.nodeLinkClientTLS()
-	if linkTLS == nil {
-		return nil, &NodeLinkCredentialError{Op: "dial", Cause: errors.New("the node-link TLS is not available")}
-	}
-	deps := orchestration.RemoteACPBackendDeps{
-		Registration:    reg,
-		Backend:         backend,
-		TokenSource:     tokens,
-		ClientTLSConfig: linkTLS,
-	}
-	if s.logger != nil {
-		deps.Logger = logger.NewAdapter(s.logger)
-	}
-	return orchestration.NewRemoteACPBackend(deps)
-}
-
 func (s *Server) issueNodeLinkClientCredential(ctx context.Context, ca xkmssdk.TrustedCA) (*tls.Certificate, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodeLinkCredentialIssueTimeout)
 	defer cancel()
