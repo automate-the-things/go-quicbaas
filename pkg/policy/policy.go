@@ -159,6 +159,17 @@ type Evaluator interface {
 	Evaluate(ctx context.Context, spec json.RawMessage, input any) (Decision, error)
 }
 
+
+// TenantEvaluator is an Evaluator whose validation and decisions are bound to
+// the verified document's tenant (a kind that names units or identities of
+// the tenant). The engine calls ValidateFor and EvaluateFor in place of
+// Validate and Evaluate, passing the tenant the document was verified for.
+type TenantEvaluator interface {
+	Evaluator
+	ValidateFor(tenant string, spec json.RawMessage) error
+	EvaluateFor(ctx context.Context, tenant string, spec json.RawMessage, input any) (Decision, error)
+}
+
 // Loaded is a document the engine verified and validated. Only Load makes one.
 type Loaded struct {
 	doc    Document
@@ -285,7 +296,11 @@ func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*L
 	if err := CheckSpecObject(doc.Spec); err != nil {
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
 	}
-	if err := ev.Validate(doc.Spec); err != nil {
+	validate := ev.Validate
+	if tev, ok := ev.(TenantEvaluator); ok {
+		validate = func(spec json.RawMessage) error { return tev.ValidateFor(doc.Tenant, spec) }
+	}
+	if err := validate(doc.Spec); err != nil {
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
 	}
 	return &Loaded{doc: doc, engine: e}, nil
@@ -300,7 +315,12 @@ func (e *Engine) Evaluate(ctx context.Context, l *Loaded, input any) (Decision, 
 	if err != nil {
 		return Decision{}, err
 	}
-	d, err := ev.Evaluate(ctx, l.doc.Spec, input)
+	var d Decision
+	if tev, ok := ev.(TenantEvaluator); ok {
+		d, err = tev.EvaluateFor(ctx, l.doc.Tenant, l.doc.Spec, input)
+	} else {
+		d, err = ev.Evaluate(ctx, l.doc.Spec, input)
+	}
 	if err != nil {
 		return Decision{}, fmt.Errorf("policy: evaluate %s/%s: %w", l.doc.Kind, l.doc.Name, err)
 	}
