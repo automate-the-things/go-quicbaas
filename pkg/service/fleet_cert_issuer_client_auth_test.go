@@ -26,7 +26,7 @@ import (
 // A request marked through fleetcertreq is issued for client authentication
 // alone by the XKMS issuer and refused by the SDK issuer, whose CA profile
 // also allows serving TLS.
-func TestFleetNodeCertificate_ClientAuthOnlyThroughMarker(t *testing.T) {
+func TestFleetNodeCertificate_ClientAuthLimitThroughMarker(t *testing.T) {
 	for name, issuer := range nodeLinkIssuers(t) {
 		t.Run(name, func(t *testing.T) {
 			req := &FleetNodeCertificateRequest{
@@ -68,7 +68,7 @@ func TestFleetNodeCertificate_ClientAuthOnlyThroughMarker(t *testing.T) {
 
 // An unmarked request keeps the fleet node usages; the marker refuses a value
 // that is not a request.
-func TestMarkClientAuthOnly_OnlyMarksRequests(t *testing.T) {
+func TestClientAuthMarker_OnlyMarksRequests(t *testing.T) {
 	req := &FleetNodeCertificateRequest{}
 	if !slices.Equal(req.extKeyUsages(), FleetNodeCertExtKeyUsages()) {
 		t.Fatalf("unmarked usages = %v, want %v", req.extKeyUsages(), FleetNodeCertExtKeyUsages())
