@@ -23,31 +23,23 @@
 package bootstrapdecode
 
 import (
-	"bytes"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/spf13/viper"
 )
 
-// Keys of the bootstrap block whose presence ReadInConfig keeps.
+// Keys of the bootstrap block whose presence the decoder keeps.
 const (
 	SeedKey      = "bootstrap.seed"
 	SeedTrustKey = "bootstrap.seed_trust"
 )
 
-// readFile reads the configuration file's snapshot; a test replaces it to
-// stand for a file swapped after viper's own read.
-var readFile = os.ReadFile
-
-// ReadInConfig reads v's configuration file as viper's own ReadInConfig
-// does (the explicit file or the one its search finds, with the same
-// errors), then replaces v's file layer with one snapshot of that file in
-// which a bootstrap.seed or bootstrap.seed_trust key named with a null value
-// (a bare `seed:`, as a template renders an empty value) holds an empty
-// string instead.
+// Option returns the viper option that keeps the presence of a bare
+// bootstrap.seed or bootstrap.seed_trust key: every configuration the viper
+// decodes (ReadInConfig, ReadConfig, MergeConfig) holds an empty string, not
+// a null, for such a key (a bare `seed:`, as a template renders an empty
+// value), in either key form: the nested bootstrap block and a literal
+// top-level `bootstrap.seed` key, which viper also accepts.
 //
 // Viper's decoder reads a null as an absent key and falls through it to a
 // lower source: a default would then mask the blank the operator wrote, and
@@ -57,36 +49,71 @@ var readFile = os.ReadFile
 // changed flag and the environment still win over it, as viper resolves
 // them.
 //
-// The key presence and the values come from the same bytes: the file is
-// read once more after viper's read, and both the layer v decodes and the
-// null scan are built from that one read, so a file replaced between the
-// two reads cannot leave a null of one version beside the values of the
-// other. Both key forms are scanned: the nested bootstrap block and a
-// literal top-level `bootstrap.seed` key, which viper also accepts.
-func ReadInConfig(v *viper.Viper) error {
-	if err := v.ReadInConfig(); err != nil {
-		return err
-	}
-	path := v.ConfigFileUsed()
-	data, err := readFile(path)
+// The blanking is done inside viper's own decode: the bytes viper read once,
+// through its own filesystem (SetFs) or reader, parsed by the decoder of the
+// format viper selected (SetConfigType, else the file's extension). No second
+// read of the file and no second parse can disagree with the values.
+//
+// The option replaces the viper's decoder registry with viper's default
+// codecs, each wrapped.
+func Option() viper.Option {
+	return viper.WithDecoderRegistry(registry{codecs: viper.NewCodecRegistry()})
+}
+
+// New returns a viper built with Option.
+func New() *viper.Viper {
+	return viper.NewWithOptions(Option())
+}
+
+// registry returns viper's default decoder for a format, wrapped so that a
+// bare bootstrap key decodes to an empty string.
+type registry struct {
+	codecs *viper.DefaultCodecRegistry
+}
+
+// Decoder implements viper.DecoderRegistry.
+func (r registry) Decoder(format string) (viper.Decoder, error) {
+	d, err := r.codecs.Decoder(format)
 	if err != nil {
+		return nil, err
+	}
+	return keepBare{d}, nil
+}
+
+// keepBare decodes with the format's decoder, then blanks the bare bootstrap
+// keys of the result.
+type keepBare struct {
+	viper.Decoder
+}
+
+// Decode implements viper.Decoder.
+func (d keepBare) Decode(b []byte, m map[string]any) error {
+	if err := d.Decoder.Decode(b, m); err != nil {
 		return err
 	}
-	if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
-		return err
+	blankNulls(m)
+	return nil
+}
+
+// blankNulls sets every bootstrap.seed or bootstrap.seed_trust key of the
+// decoded map m that holds a null to an empty string, in either key form.
+// Keys are matched without regard to case, as viper matches them.
+func blankNulls(m map[string]any) {
+	for key, value := range m {
+		if value == nil && (strings.EqualFold(key, SeedKey) || strings.EqualFold(key, SeedTrustKey)) {
+			m[key] = ""
+			continue
+		}
+		block, ok := value.(map[string]any)
+		if !ok || !strings.EqualFold(key, "bootstrap") {
+			continue
+		}
+		for leaf, v := range block {
+			if v == nil && (strings.EqualFold(leaf, "seed") || strings.EqualFold(leaf, "seed_trust")) {
+				block[leaf] = ""
+			}
+		}
 	}
-	nulls, err := fileNulls(path, data)
-	if err != nil {
-		return err
-	}
-	if len(nulls) == 0 {
-		return nil
-	}
-	block := make(map[string]any, len(nulls))
-	for _, key := range nulls {
-		block[strings.TrimPrefix(key, "bootstrap.")] = ""
-	}
-	return v.MergeConfigMap(map[string]any{"bootstrap": block})
 }
 
 // Decode unmarshals every source v holds into out, then settles the
@@ -95,15 +122,14 @@ func ReadInConfig(v *viper.Viper) error {
 // lists for no other source) is resolved by lookup, through viper's own
 // precedence, and a key no source sets stays nil. `seed: ""` already
 // decodes to a non-nil empty value, and a bare key keeps its presence when
-// the file was read through ReadInConfig.
+// the viper was built with Option.
 //
 // A key is never present only because it is registered: viper lists a key
 // bound with BindEnv whether or not its variable is set, so an unset
 // binding, which an embedding host may add through Loader.GetViper, leaves
 // the key nil. An empty variable is no value, as viper reads it.
 //
-// A configuration v holds from a reader (ReadConfig) or a file read by
-// viper's own ReadInConfig keeps no null.
+// A configuration a viper built without Option decodes keeps no null.
 func Decode(v *viper.Viper, out any, seed, trust **string) error {
 	if err := v.Unmarshal(out); err != nil {
 		return err
@@ -118,27 +144,4 @@ func Decode(v *viper.Viper, out any, seed, trust **string) error {
 		}
 	}
 	return nil
-}
-
-// fileNulls returns the bootstrap keys the configuration data names with a
-// null value, in either key form. data is parsed as the file at path is: by
-// its extension, or as YAML when the extension is not one viper reads.
-func fileNulls(path string, data []byte) ([]string, error) {
-	file := viper.New()
-	ext := strings.TrimPrefix(filepath.Ext(path), ".")
-	if !slices.Contains(viper.SupportedExts, ext) {
-		ext = "yaml"
-	}
-	file.SetConfigType(ext)
-	if err := file.ReadConfig(bytes.NewReader(data)); err != nil {
-		return nil, err
-	}
-	var nulls []string
-	keys := file.AllKeys()
-	for _, key := range []string{SeedKey, SeedTrustKey} {
-		if slices.Contains(keys, key) && file.Get(key) == nil {
-			nulls = append(nulls, key)
-		}
-	}
-	return nulls, nil
 }

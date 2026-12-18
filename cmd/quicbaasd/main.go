@@ -283,10 +283,14 @@ func initConfig() {
 	viper.SetDefault("backup.default_compression", "zstd")
 	viper.SetDefault("backup.default_encryption", "aes-256-gcm")
 
+	// The decode keeps a bare bootstrap.seed or seed_trust key present, in
+	// viper's own single read of the file, so the bootstrap guard refuses it.
+	viper.SetOptions(bootstrapdecode.Option())
+
 	if cfgFile != "" {
 		// If config file is explicitly specified, use it.
 		viper.SetConfigFile(cfgFile)
-		if err := bootstrapdecode.ReadInConfig(viper.GetViper()); err != nil {
+		if err := viper.ReadInConfig(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error reading config file: %v\n", err)
 			os.Exit(1)
 		}
@@ -400,7 +404,7 @@ func initConfig() {
 func discoverConfigFile(v *viper.Viper, names []string) (bool, error) {
 	for _, name := range names {
 		v.SetConfigName(name)
-		err := bootstrapdecode.ReadInConfig(v)
+		err := v.ReadInConfig()
 		if err == nil {
 			return true, nil
 		}

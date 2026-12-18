@@ -14,11 +14,13 @@
 package bootstrapdecode
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -42,12 +44,12 @@ func fileViper(t *testing.T, content string) *viper.Viper {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
-	v := viper.New()
+	v := New()
 	v.SetEnvPrefix("QUICBAAS")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 	v.SetConfigFile(path)
-	require.NoError(t, ReadInConfig(v))
+	require.NoError(t, v.ReadInConfig())
 	return v
 }
 
@@ -150,38 +152,69 @@ func TestDecode_UnsetBindingIsAbsent(t *testing.T) {
 	require.Nil(t, n.Bootstrap.SeedTrust, "an unset binding is no pin")
 }
 
-// TestReadInConfig_OneSnapshot proves the key presence and the values come
-// from the same read of the file (#3752): a file replaced after viper's own
-// read cannot leave the null of one version beside the values of the other.
-func TestReadInConfig_OneSnapshot(t *testing.T) {
-	swap := func(t *testing.T, content string) {
-		t.Helper()
-		orig := readFile
-		t.Cleanup(func() { readFile = orig })
-		readFile = func(string) ([]byte, error) { return []byte(content), nil }
+// TestReadInConfig_ReadsOnce proves the bare seed and the values come from
+// viper's one read of the configuration (#3753): a configuration piped
+// through a file that can be read only once keeps its seed, where a second
+// read would see end of file and start the node from defaults.
+func TestReadInConfig_ReadsOnce(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads a pipe through /dev/fd")
 	}
+	for content, want := range map[string]string{
+		"bootstrap:\n  seed: /etc/quicbaas/seed.json\n": "/etc/quicbaas/seed.json",
+		"bootstrap:\n  seed:\n":                         "",
+	} {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		_, err = w.WriteString(content)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		v := New()
+		v.SetConfigType("yaml")
+		v.SetConfigFile(fmt.Sprintf("/dev/fd/%d", r.Fd()))
+		require.NoError(t, v.ReadInConfig())
+		require.NoError(t, r.Close())
+		n := decodeNode(t, v)
+		require.NotNil(t, n.Bootstrap.Seed, "the piped seed is read: %q", content)
+		require.Equal(t, want, *n.Bootstrap.Seed)
+	}
+}
 
-	// Viper reads a seed path, the snapshot a bare seed: the bare seed is
-	// kept, so the node refuses to start rather than run unseeded.
-	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
-	require.NoError(t, os.WriteFile(path, []byte("bootstrap:\n  seed: /etc/quicbaas/seed.json\n"), 0o600))
-	swap(t, "bootstrap:\n  seed:\n")
-	v := viper.New()
-	v.SetConfigFile(path)
-	require.NoError(t, ReadInConfig(v))
+// TestReadInConfig_ConfigTypeWins proves the bare keys are found with the
+// format viper decodes, the one SetConfigType selects, not the file's
+// extension (#3753): a node.json holding YAML, which the Loader reads as
+// YAML, is accepted with and without a bootstrap block.
+func TestReadInConfig_ConfigTypeWins(t *testing.T) {
+	for _, content := range []string{
+		"logging:\n  level: info\n",
+		"bootstrap:\n  seed:\n",
+	} {
+		path := filepath.Join(t.TempDir(), "node.json")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		v := New()
+		v.SetConfigType("yaml")
+		v.SetConfigFile(path)
+		require.NoError(t, v.ReadInConfig(), "YAML in node.json: %q", content)
+		n := decodeNode(t, v)
+		if strings.Contains(content, "seed") {
+			require.NotNil(t, n.Bootstrap.Seed)
+			require.Empty(t, *n.Bootstrap.Seed)
+		} else {
+			require.Nil(t, n.Bootstrap.Seed)
+		}
+	}
+}
+
+// TestOption_KeepsBareKeyFromReader proves a configuration a host supplies
+// through ReadConfig keeps its bare keys too (#3753), in any letter case.
+func TestOption_KeepsBareKeyFromReader(t *testing.T) {
+	v := New()
+	v.SetConfigType("yaml")
+	require.NoError(t, v.ReadConfig(strings.NewReader("Bootstrap:\n  Seed:\n")))
+	v.SetDefault(SeedKey, "/etc/quicbaas/seed.json")
 	n := decodeNode(t, v)
 	require.NotNil(t, n.Bootstrap.Seed)
-	require.Empty(t, *n.Bootstrap.Seed, "the snapshot's bare seed is kept")
-
-	// Viper reads a bare seed, the snapshot a seed path: the path is used.
-	require.NoError(t, os.WriteFile(path, []byte("bootstrap:\n  seed:\n"), 0o600))
-	swap(t, "bootstrap:\n  seed: /etc/quicbaas/seed.json\n")
-	v = viper.New()
-	v.SetConfigFile(path)
-	require.NoError(t, ReadInConfig(v))
-	n = decodeNode(t, v)
-	require.NotNil(t, n.Bootstrap.Seed)
-	require.Equal(t, "/etc/quicbaas/seed.json", *n.Bootstrap.Seed)
+	require.Empty(t, *n.Bootstrap.Seed)
 }
 
 // TestDecode_BareDottedKeyIsPresent proves a literal top-level
