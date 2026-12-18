@@ -220,7 +220,6 @@ func TestDecode_OverrideOutranksEnvironmentAndFile(t *testing.T) {
 	require.Equal(t, "from-host", *n.Bootstrap.SeedTrust, "the override wins over a bare dotted key")
 }
 
-
 // A changed bound flag outranks the file's bare key; an unchanged one
 // does not mask it with its default.
 func TestDecode_ChangedFlagOutranksFile(t *testing.T) {
