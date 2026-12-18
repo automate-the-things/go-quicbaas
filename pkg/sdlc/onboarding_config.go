@@ -105,6 +105,15 @@ const DefaultProtectedBranch = "main"
 // DefaultReviewStatusContext rather than a second constant of the same value
 // — two would be one rename away from disagreeing, and the disagreement
 // would show up as a conformance pass on a branch nothing gates.
+//
+// A PULL REQUEST WITHOUT THE code-review LABEL SATISFIES IT TOO, without a
+// review: the factory requests reviews only for that label (SF-RV-01), so
+// the merge gate does not wait on this context for any other pull request.
+// When no run of it exists on such a head, the gate names it
+// (MergeGateResult.PublishReviewNotRequired) and the merge pass publishes it
+// green on that head with ReviewNotRequiredDescription before arming. The
+// protection keeps requiring the context; a pending or red run of it is
+// still a refusal and is never overwritten.
 var DefaultRequiredStatusContexts = []string{DefaultReviewStatusContext}
 
 // DefaultWebhookEvents are the forge events an onboarded repository delivers.
