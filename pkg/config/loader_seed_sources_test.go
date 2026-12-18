@@ -75,6 +75,41 @@ func TestLoader_EnvironmentOnlySeed(t *testing.T) {
 	}
 }
 
+// TestLoader_KeepsHostSuppliedFileLayer proves a Load that finds no file
+// keeps the configuration a host put in the file layer through GetViper
+// (#3753), its seed and storage settings included, and still drops the
+// settings of a file an earlier Load read.
+func TestLoader_KeepsHostSuppliedFileLayer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	for name, path := range map[string]string{
+		"no file":      "",
+		"missing file": filepath.Join(t.TempDir(), "missing.yaml"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := NewLoader()
+			require.NoError(t, l.GetViper().MergeConfigMap(map[string]any{
+				"bootstrap": map[string]any{"seed": "/etc/quicbaas/seed.json"},
+				"storage":   map[string]any{"data_dir": "/srv/quicbaas"},
+			}))
+			cfg, err := l.Load(path)
+			require.NoError(t, err)
+			require.Equal(t, seedPath("/etc/quicbaas/seed.json"), cfg.Bootstrap.Seed, "the host's seed is kept")
+			require.Equal(t, "/srv/quicbaas", cfg.Storage.DataDir, "the host's storage is kept")
+
+			read := filepath.Join(t.TempDir(), "quicbaas.yaml")
+			require.NoError(t, os.WriteFile(read, []byte("bootstrap:\n  seed: /from/file.json\n"), 0o600))
+			l = NewLoader()
+			cfg, err = l.Load(read)
+			require.NoError(t, err)
+			require.Equal(t, seedPath("/from/file.json"), cfg.Bootstrap.Seed)
+			cfg, err = l.Load(path)
+			require.NoError(t, err)
+			require.Nil(t, cfg.Bootstrap.Seed, "the earlier Load's file is dropped")
+		})
+	}
+}
+
 // TestLoader_YAMLInJSONNamedFile proves the Loader, which reads YAML, accepts
 // a node.json holding YAML with and without a bare seed (#3753): the bare
 // keys are found with the format the Loader decodes, not the extension.

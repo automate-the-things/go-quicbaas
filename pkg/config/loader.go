@@ -30,6 +30,27 @@ import (
 // Loader handles configuration loading from multiple sources.
 type Loader struct {
 	v *viper.Viper
+	// fileRead is set while viper's file layer holds a file this Loader's
+	// Load read, so a later Load that finds no file clears that file's
+	// settings and nothing a host put in the layer itself.
+	fileRead bool
+}
+
+// forgetFile empties viper's file layer when it holds the file a previous
+// Load read: that file's settings, its bootstrap seed included, are not the
+// configuration a Load that finds no file names. A layer a host filled
+// through GetViper (ReadConfig, MergeConfigMap) on a Loader whose Load read
+// no file is the caller's configuration and is kept. Bindings, overrides and
+// defaults are other layers and stay.
+func (l *Loader) forgetFile() error {
+	if !l.fileRead {
+		return nil
+	}
+	if err := l.v.ReadConfig(strings.NewReader("")); err != nil {
+		return err
+	}
+	l.fileRead = false
+	return nil
 }
 
 // NewLoader creates a new configuration loader.
@@ -79,14 +100,13 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			if !errors.As(err, &notFound) {
 				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
 			}
-			// Nothing found: the file layer is emptied, as on the missing
-			// explicit file below. A Loader reused after a Load that read a
-			// file still holds that file's settings, its bootstrap seed
-			// included, and a search that finds no file names none.
-			// Bindings, overrides and defaults are other layers and stay.
-			if err := l.v.ReadConfig(strings.NewReader("")); err != nil {
+			// Nothing found: the settings of a file a previous Load read
+			// are dropped, as on the missing explicit file below.
+			if err := l.forgetFile(); err != nil {
 				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
 			}
+		} else {
+			l.fileRead = true
 		}
 	} else {
 		// Check if file exists before trying to load
@@ -105,11 +125,10 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			// Measured: with QUICBAAS_SDLC_SURFACING_RETRY_INTERVAL=7m,
 			// Load("/missing") returned 2m while Load("") returned 7m.
 			//
-			// The file layer is emptied first: a Loader reused after a Load
-			// that read a file still holds that file's settings, its
-			// bootstrap seed included, and this configuration names none.
-			// Bindings, overrides and defaults are other layers and stay.
-			if err := l.v.ReadConfig(strings.NewReader("")); err != nil {
+			// The settings of a file a previous Load read are dropped
+			// first: this configuration names none. What a host supplied
+			// through GetViper stays.
+			if err := l.forgetFile(); err != nil {
 				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
 			}
 			if err := RefuseRemovedKeys(l.v); err != nil {
@@ -132,6 +151,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		if err := l.v.ReadInConfig(); err != nil {
 			return nil, api.NewConfigFileReadError("config.Loader.Load", err)
 		}
+		l.fileRead = true
 	}
 
 	// An sdlc: key the module no longer reads is refused by name before the
