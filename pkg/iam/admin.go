@@ -807,26 +807,27 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	}
 
 	// Second pass: no applicable assignment denies; grant if one grants.
+	// The answer is explained from a grant the caller may see whenever one
+	// exists, so a hidden grant never stands in for a visible one.
+	var granting *AdminAssignment
 	for _, assignment := range applicable {
-		// Get permissions for this role
-		rolePerms := GetDefaultPermissions(assignment.AdminRole)
-
-		// Add explicit permissions. Copy first: appending straight onto
-		// rolePerms would write into the shared default-permission slice.
-		allPerms := make([]AdminPermission, 0, len(rolePerms)+len(assignment.Permissions))
-		allPerms = append(allPerms, rolePerms...)
-		allPerms = append(allPerms, assignment.Permissions...)
-
-		// Check if permission is granted
-		for _, perm := range allPerms {
-			if perm == req.Permission {
-				// Update last used timestamp
-				assignment.LastUsedAt = &now
-				_ = m.adminStorage.UpdateAssignment(sources[assignment.ID], assignment)
-
-				return grantedCheckResponse(ctx, assignment, req.Permission), nil
-			}
+		if !assignmentGrants(assignment, req.Permission) {
+			continue
 		}
+		if confinedTo == "" || assignmentWithinTenant(assignment, confinedTo) {
+			granting = assignment
+			break
+		}
+		if granting == nil {
+			granting = assignment
+		}
+	}
+	if granting != nil {
+		// Update last used timestamp
+		granting.LastUsedAt = &now
+		_ = m.adminStorage.UpdateAssignment(sources[granting.ID], granting)
+
+		return grantedCheckResponse(ctx, granting, req.Permission), nil
 	}
 
 	// No assignment grants the permission - include expiration info if applicable
@@ -907,6 +908,22 @@ func (m *AdminManager) systemHoldsAssignment(sys context.Context, id string) (bo
 		return false, err
 	}
 	return true, nil
+}
+
+// assignmentGrants reports whether assignment's role or explicit
+// permissions carry permission.
+func assignmentGrants(assignment *AdminAssignment, permission AdminPermission) bool {
+	for _, perm := range GetDefaultPermissions(assignment.AdminRole) {
+		if perm == permission {
+			return true
+		}
+	}
+	for _, perm := range assignment.Permissions {
+		if perm == permission {
+			return true
+		}
+	}
+	return false
 }
 
 // grantedCheckResponse answers a check that assignment grants. A caller of

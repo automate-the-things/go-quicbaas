@@ -165,3 +165,19 @@ func TestCheckPermission_RevokedSharedGrantStaysRevoked(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resp.Allowed, "a revoked shared grant must not grant: %s", resp.Reason)
 }
+
+// A grant the caller may see is explained even when a hidden grant (one
+// shared with another tenant) also grants and is weighed first.
+func TestCheckPermission_VisibleGrantExplained(t *testing.T) {
+	m, storage := newTenantStoresManager(t)
+	putAssignment(t, storage, tenantctx.SystemTenantID, "hidden-grant", []string{"tenant-1", "tenant-2"})
+	putAssignment(t, storage, "tenant-1", "visible-grant", []string{"tenant-1"})
+
+	resp, err := m.CheckPermission(tenantCtx("tenant-1"), &AdminCheckRequest{
+		UserID: 60001, Permission: PermUserRead, TenantID: "tenant-1",
+	})
+	require.NoError(t, err)
+	require.True(t, resp.Allowed, "reason: %s", resp.Reason)
+	assert.Equal(t, "visible-grant", resp.AssignmentID, "the visible grant must be explained")
+	assert.Equal(t, AdminRoleUserAdmin, resp.AdminRole)
+}
