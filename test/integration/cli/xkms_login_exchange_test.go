@@ -32,6 +32,7 @@ import (
 	"time"
 
 	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -100,24 +101,22 @@ func TestXKMSLoginExchangePIVTenantBearer(t *testing.T) {
 	})
 }
 
-// TestXKMSLoginExchangePasskey enrolls a passkey for a system-tenant user the
-// CLI creates, logs in with it at the xkms passkey route and checks the
-// platform tokens the exchange answers: token equals access_token, the kid
+// TestXKMSLoginExchangePasskey creates a system-tenant user active through
+// REST as the system admin, enrolls a passkey for it at the system tenant's
+// passkey route, logs in with it and checks the platform tokens the exchange answers: token equals access_token, the kid
 // is in the JWKS, userinfo accepts the bearer, refresh rotates and logout
 // revokes.
 func TestXKMSLoginExchangePasskey(t *testing.T) {
 	rest := xkxRESTEndpoint(t)
 
-	RunForTransports(t, "XKMSPasskeyExchange", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
+	RunForTransports(t, "XKMSPasskeyExchange", iamTransportsToSkip, func(t *testing.T, _ *TestRunner) {
 		client := helpers.NewHTTPClient(xkxRequestTimeout)
 		email := UniqueKey("xkx-passkey") + "@example.com"
 
-		create := IAMUserCreateCommand("system", email, "XKMS Passkey")
-		if stdout, stderr, err := runner.Run(create); err != nil {
-			t.Fatalf("[%s] %s: %v\nstdout: %s\nstderr: %s", runner.transport, create.Name, err, stdout, stderr)
-		}
+		sysBearer := helpers.AuthPIV(t, rest)
+		xkxCreateTenantUserAs(t, client, rest, tenantctx.SystemTenantID, sysBearer, email)
 
-		access, refresh := xkxPasskeyLogin(t, client, rest, email)
+		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, "/api/v1/iam/"+tenantctx.SystemTenantID+"/webauthn", sysBearer)
 
 		xkxRequireKidInJWKS(t, client, rest, access)
 		xkxRequireUserinfo(t, client, rest, access, true)
@@ -161,8 +160,15 @@ func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
 // tenant's user list is a route the user's own bearer may reach.
 func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant *helpers.ProvisionedTenant, email string) {
 	t.Helper()
-	headers := map[string]string{"Authorization": "Bearer " + tenant.AdminBearer}
-	base := rest + "/api/v1/tenants/" + tenant.TenantID
+	xkxCreateTenantUserAs(t, client, rest, tenant.TenantID, tenant.AdminBearer, email)
+}
+
+// xkxCreateTenantUserAs creates the user email, enabled, in tenantID through
+// REST with bearer and binds it to a fresh role holding users:list.
+func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, bearer, email string) {
+	t.Helper()
+	headers := map[string]string{"Authorization": "Bearer " + bearer}
+	base := rest + "/api/v1/tenants/" + tenantID
 
 	status, _, raw := xkxDo(t, client, http.MethodPost, base+"/users", headers, map[string]any{
 		"email":   email,
@@ -192,14 +198,6 @@ func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant 
 	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
 		t.Fatalf("POST %s/users/%s/role-bindings: status %d: %s", base, userID, status, raw)
 	}
-}
-
-// xkxPasskeyLogin enrols a software passkey for the account email and logs
-// in with it at the passkey route, returning the exchanged access and refresh
-// tokens. The answer's token must be its access_token.
-func xkxPasskeyLogin(t *testing.T, client *http.Client, rest, email string) (access, refresh string) {
-	t.Helper()
-	return xkxPasskeyLoginAt(t, client, rest, email, "/api/v1/webauthn", "")
 }
 
 // xkxPasskeyLoginAt enrolls a software passkey for email and logs in with it
