@@ -2273,7 +2273,7 @@ func (s *Server) startService() error {
 			// it is reachable over REST + the embedded transport only. A nil
 			// servicer (ACME not configured) is benign; a construction error
 			// is logged but does not abort startup.
-			acmeSvc, acmeErr := s.buildACMEService(caAdapter)
+			acmeSvc, acmeErr := s.buildACMEService(s.clientCASnapshot().ca, caAdapter)
 			if acmeErr != nil {
 				s.logger.Warnf("Failed to compose ACME service: %v", acmeErr)
 			} else if acmeSvc != nil {
