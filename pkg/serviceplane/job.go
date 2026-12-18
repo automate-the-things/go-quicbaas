@@ -233,18 +233,56 @@ func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
 		return nil, &ManifestError{Field: "job", Reason: "trailing data after the job"}
 	}
-	// A limit decodes into a pointer, so an explicit null would read as the
-	// field omitted and take its default: refuse it instead.
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &raw); err != nil {
-		return nil, &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
-	}
-	for _, field := range []string{"completions", "parallelism", "backoff_limit", "active_deadline_seconds"} {
-		if v, ok := raw[field]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			return nil, &ManifestError{Field: field, Reason: "is null; omit it for the default"}
-		}
+	if err := checkJobLimits(payload); err != nil {
+		return nil, err
 	}
 	return &j, nil
+}
+
+// jobLimitFields are the JSON names of a job's limits.
+var jobLimitFields = []string{"completions", "parallelism", "backoff_limit", "active_deadline_seconds"}
+
+// checkJobLimits walks the payload's top-level object key by key. A limit
+// decodes into a pointer, so an explicit null would read as the field
+// omitted and take its default: it is refused naming the field. The struct
+// decoder matches a key to a field case-insensitively and keeps the last of
+// repeated keys, so a limit is matched the same way here and a limit given
+// more than once, in any spelling, is refused too.
+func checkJobLimits(payload []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return &ManifestError{Field: "job", Reason: "is not a JSON object"}
+	}
+	seen := make(map[string]bool, len(jobLimitFields))
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
+		}
+		key, _ := tok.(string)
+		var v json.RawMessage
+		if err := dec.Decode(&v); err != nil {
+			return &ManifestError{Field: "job", Reason: "does not decode: " + err.Error()}
+		}
+		field := ""
+		for _, f := range jobLimitFields {
+			if strings.EqualFold(key, f) {
+				field = f
+				break
+			}
+		}
+		if field == "" {
+			continue
+		}
+		if seen[field] {
+			return &ManifestError{Field: field, Reason: "is given more than once"}
+		}
+		seen[field] = true
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return &ManifestError{Field: field, Reason: "is null; omit it for the default"}
+		}
+	}
+	return nil
 }
 
 // Job is the stored record of a deployed job.

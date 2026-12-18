@@ -197,6 +197,45 @@ func TestDecodeJobManifest_RefusesExplicitNullLimits(t *testing.T) {
 	}
 }
 
+
+// TestDecodeJobManifest_RefusesNullAndRepeatedLimitsInAnySpelling pins
+// #3735 and #3743: the struct decoder matches keys case-insensitively and
+// keeps the last of repeated keys, so a null limit in another spelling, or
+// a limit repeated with a null after a value, would read as omitted. Each
+// is refused naming the field, and so is a limit given more than once.
+func TestDecodeJobManifest_RefusesNullAndRepeatedLimitsInAnySpelling(t *testing.T) {
+	j := validJob()
+	one, deadline := 1, int64(30)
+	j.Completions, j.Parallelism, j.ActiveDeadlineSeconds = &one, nil, &deadline
+	body, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with := func(extra string) []byte {
+		return append(append([]byte{}, body[:len(body)-1]...), []byte(","+extra+"}")...)
+	}
+	cases := []struct {
+		name, extra, field string
+	}{
+		{"upper-case null", `"Parallelism":null`, "parallelism"},
+		{"mixed-case null", `"Backoff_Limit":null`, "backoff_limit"},
+		{"unicode-folded null", `"bac\u212aoff_limit":null`, "backoff_limit"},
+		{"null after a value", `"ACTIVE_DEADLINE_SECONDS":null`, "active_deadline_seconds"},
+		{"value repeated", `"completions":2`, "completions"},
+		{"value repeated in another case", `"COMPLETIONS":2`, "completions"},
+	}
+	for _, tc := range cases {
+		got, err := decodeJobManifest(with(tc.extra))
+		var me *ManifestError
+		if !errors.As(err, &me) || me.Field != tc.field {
+			t.Errorf("%s: decodeJobManifest = %+v, %v; want a refusal naming %q", tc.name, got, err, tc.field)
+		}
+	}
+	if _, err := decodeJobManifest(with(`"Parallelism":1`)); err != nil {
+		t.Fatalf("decodeJobManifest of a limit once in another case: %v", err)
+	}
+}
+
 func TestJobManifest_PlacementRequestGroup(t *testing.T) {
 	j := validJob()
 	j.Namespace = "batch"
