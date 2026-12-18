@@ -24,9 +24,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// embeddedFleetCARef is an atomic pointer to the CA of whichever
-// embedded quicbaasd is currently running under the desktop process.
-// `installEmbeddedFleetCA` publishes the CA when the server starts;
+// embeddedFleetCARef is an atomic pointer to the CA source of whichever
+// embedded quicbaasd is currently running under the desktop process: it
+// returns the server's current CA at each call, so a deploy after UpdateCA
+// checks and issues under the CA the server issues under now.
+// `installEmbeddedFleetCA` publishes the source when the server starts;
 // `uninstallEmbeddedFleetCA` clears it on Stop.
 //
 // The agent-deploy factory consults this pointer via the
@@ -34,7 +36,7 @@ import (
 // embedded CA. Invocations that happen before the embedded server is
 // ready (or from a CLI process without an embedded server) get a typed
 // error telling the operator where to run the command from.
-var embeddedFleetCARef atomic.Pointer[xkmssdk.TrustedCA]
+var embeddedFleetCARef atomic.Pointer[func() xkmssdk.TrustedCA]
 
 // embeddedMCPEndpointRef holds the embedded server's reachable MCP endpoint
 // (https://host:port/mcp), published when the server starts and cleared on
@@ -67,11 +69,26 @@ func init() {
 	resolveDeployFleetNodeProfile = resolveEmbeddedFleetNodeProfile
 }
 
-// installEmbeddedFleetCA publishes the running server's CA into the
-// process-wide seam. Called by EmbeddedServerBinding.Start after
-// server.initializeCA has completed.
-func installEmbeddedFleetCA(ca xkmssdk.TrustedCA) {
-	embeddedFleetCARef.Store(&ca)
+// installEmbeddedFleetCA publishes the running server's CA source (its
+// current CA, read at each call) into the process-wide seam. Called by
+// EmbeddedServerBinding.Start after server.initializeCA has completed. A nil
+// source clears it.
+func installEmbeddedFleetCA(current func() xkmssdk.TrustedCA) {
+	if current == nil {
+		embeddedFleetCARef.Store(nil)
+		return
+	}
+	embeddedFleetCARef.Store(&current)
+}
+
+// currentEmbeddedFleetCA returns the embedded server's CA now, or nil when
+// no server is running or its CA is not ready.
+func currentEmbeddedFleetCA() xkmssdk.TrustedCA {
+	p := embeddedFleetCARef.Load()
+	if p == nil || *p == nil {
+		return nil
+	}
+	return (*p)()
 }
 
 // uninstallEmbeddedFleetCA clears the process-wide seam. Called by
@@ -161,11 +178,11 @@ func resolveEmbeddedNodeLinkTrust(ctx context.Context) ([]byte, error) {
 // server is running so the operator sees a clear diagnostic rather
 // than a nil-pointer panic.
 func resolveEmbeddedFleetNodeCertIssuer() (service.FleetNodeCertIssuer, error) {
-	caPtr := embeddedFleetCARef.Load()
-	if caPtr == nil || *caPtr == nil {
+	ca := currentEmbeddedFleetCA()
+	if ca == nil {
 		return nil, &deployNoCertIssuerError{}
 	}
-	return service.NewXKMSFleetNodeCertIssuer(*caPtr)
+	return service.NewXKMSFleetNodeCertIssuer(ca)
 }
 
 // resolveEmbeddedFleetNodeProfile returns the template check of the fleet-node
@@ -175,11 +192,11 @@ func resolveEmbeddedFleetNodeCertIssuer() (service.FleetNodeCertIssuer, error) {
 // check is an error: the local deploy then has no check to run, and it is
 // refused before anything is issued or written.
 func resolveEmbeddedFleetNodeProfile() (xkmssdk.TemplateValidator, error) {
-	caPtr := embeddedFleetCARef.Load()
-	if caPtr == nil || *caPtr == nil {
+	ca := currentEmbeddedFleetCA()
+	if ca == nil {
 		return nil, &deployNoCertIssuerError{}
 	}
-	provider, ok := (*caPtr).(interface {
+	provider, ok := ca.(interface {
 		Profiles() xkmssdk.ProfileRegistry
 	})
 	if !ok {

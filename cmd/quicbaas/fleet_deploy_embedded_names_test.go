@@ -21,6 +21,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -132,12 +133,66 @@ func TestEmbeddedFleetNodeProfile_LocalDeployWithoutCheckRefused(t *testing.T) {
 			if tc.ca == nil {
 				uninstallEmbeddedFleetCA()
 			} else {
-				installEmbeddedFleetCA(tc.ca)
+				installEmbeddedFleetCA(func() xkmssdk.TrustedCA { return tc.ca })
 			}
 			err := checkLocalDeployNames(spec)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("checkLocalDeployNames = %v, want an error containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// refusingProfile is a fleet-node profile whose template check refuses
+// with its own message.
+type refusingProfile struct {
+	xkmssdk.ProfileProvider
+	msg string
+}
+
+func (p refusingProfile) ValidateTemplate(*x509.Certificate) error { return errors.New(p.msg) }
+
+// rotatingCA is a CA with a fleet-node profile and a bundle of its own.
+type rotatingCA struct {
+	profileCA
+	bundle []byte
+}
+
+func (c *rotatingCA) CABundle() ([]byte, error) { return c.bundle, nil }
+
+// After UpdateCA, an embedded local deploy checks the new CA's fleet-node
+// profile and issues under the new CA: the seam reads the server's current
+// CA at each deploy, not the one published when the server started.
+func TestEmbeddedFleetCA_DeployAfterRotationUsesTheCurrentCA(t *testing.T) {
+	t.Cleanup(uninstallEmbeddedFleetCA)
+	newCA := func(name string) *rotatingCA {
+		return &rotatingCA{
+			profileCA: profileCA{reg: &oneProfileRegistry{profile: refusingProfile{msg: "checked by the " + name + " CA"}}},
+			bundle:    []byte(name + " CA bundle"),
+		}
+	}
+	var current atomic.Pointer[rotatingCA]
+	current.Store(newCA("former"))
+	installEmbeddedFleetCA(func() xkmssdk.TrustedCA { return current.Load() })
+	spec := &deploy.Spec{Local: true, Host: "node02.internal"}
+
+	current.Store(newCA("rotated"))
+	if err := checkLocalDeployNames(spec); err == nil || !strings.Contains(err.Error(), "checked by the rotated CA") {
+		t.Fatalf("after rotation the local deploy check = %v, want the rotated CA's profile", err)
+	}
+	issuer, err := resolveFleetNodeCertIssuer()
+	if err != nil {
+		t.Fatalf("resolve issuer: %v", err)
+	}
+	source, ok := issuer.(service.FleetCABundleSource)
+	if !ok {
+		t.Fatalf("the embedded issuer %T exposes no CA bundle", issuer)
+	}
+	got, err := source.FleetCABundle(context.Background(), "")
+	if err != nil {
+		t.Fatalf("FleetCABundle: %v", err)
+	}
+	if string(got) != "rotated CA bundle" {
+		t.Fatalf("after rotation the issuer issues under %q, want the rotated CA", got)
 	}
 }
