@@ -69,6 +69,73 @@ func TestRedeploy_RollsThroughTheRollerAndAnswersTheService(t *testing.T) {
 	}
 }
 
+
+// TestRedeploy_ARefusedReleaseKeepsThePreviousReleaseServing rolls
+// releases out as the ab-switch strategy does: fill the inactive slot and
+// switch to it, or, when the fill fails, drain it. After two rollouts the
+// inactive slot holds the previous release; a release the scale check
+// refuses must leave it there, with its instance up.
+func TestRedeploy_ARefusedReleaseKeepsThePreviousReleaseServing(t *testing.T) {
+	ctx := context.Background()
+	var f *fixture
+	roller := RollerFunc(func(c context.Context, tenant string, sr *SignedRelease) (string, error) {
+		var rel Release
+		if err := json.Unmarshal(sr.Payload, &rel); err != nil {
+			return "", err
+		}
+		name := rel.Manifest.Name
+		svc, err := f.plane.Get(c, tenant, name)
+		if err != nil {
+			return name, err
+		}
+		to := "a"
+		if svc.Slot == "a" {
+			to = "b"
+		}
+		if err := f.plane.FillSlot(c, 1, to, &rel); err != nil {
+			return name, errors.Join(err, f.plane.DrainSlot(c, 1, tenant, name, to))
+		}
+		return name, f.plane.SwitchSlot(c, 1, tenant, name, to)
+	})
+	f = newFixture(t, func(c *Config) { c.Rollout = roller })
+	m := validManifest()
+	f.deploy(t, m.Name)
+	release := func(version string, m *Manifest) *SignedRelease {
+		payload, err := json.Marshal(&Release{Kind: ReleaseService, Version: version, Manifest: *m})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &SignedRelease{Payload: payload}
+	}
+	for _, v := range []string{"previous", "current"} {
+		if _, err := f.plane.Redeploy(ctx, "acme", release(v, m)); err != nil {
+			t.Fatalf("redeploy %s: %v", v, err)
+		}
+	}
+	refused := validManifest()
+	refused.Scale = &Scale{Replicas: intp(2)}
+	_, err := f.plane.Redeploy(ctx, "acme", release("refused", refused))
+	wantErr(t, err, ErrInvalidManifest)
+
+	svc, err := f.plane.Get(ctx, "acme", m.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Slot != "b" || svc.Release == nil || svc.Release.Version != "current" {
+		t.Fatalf("active slot %q after the refused redeploy, want b running current", svc.Slot)
+	}
+	if prev, ok := svc.Slots["a"]; !ok || prev.Version != "previous" {
+		t.Fatalf("slot a holds version %q (held %v) after the refused redeploy, want previous", prev.Version, ok)
+	}
+	f.launcher.mu.Lock()
+	defer f.launcher.mu.Unlock()
+	for _, slot := range []string{"a", "b"} {
+		if !f.launcher.live[m.Name+"@"+slot] {
+			t.Fatalf("the instance in slot %s is not running after the refused redeploy (live %v)", slot, f.launcher.live)
+		}
+	}
+}
+
 func TestFillSlot_RefusesANilReleaseOrAnEmptySlot(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
