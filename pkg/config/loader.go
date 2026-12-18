@@ -33,8 +33,10 @@ import (
 // Loader handles configuration loading from multiple sources.
 type Loader struct {
 	v *viper.Viper
-	// decoded is the map v's decoder last decoded a configuration into.
-	decoded map[string]any
+	// observed holds the maps v's decoder decoded a configuration into since
+	// the last Load: one of them is v's file layer unless a host replaced
+	// it with a map of its own, which v never does (NewLoader installs one).
+	observed []map[string]any
 	// file is the map the last file this Loader's Load read was decoded
 	// into, which that ReadInConfig made v's file layer, and read a deep
 	// copy of its settings as read; both nil while the Loader owns no file
@@ -49,12 +51,30 @@ type Loader struct {
 // readFile reads the configured file into v's file layer and records it as
 // the file this Loader owns there.
 func (l *Loader) readFile() error {
-	l.decoded = nil
+	l.observed = nil
 	if err := l.v.ReadInConfig(); err != nil {
 		return err
 	}
-	l.file, l.read = l.decoded, copySettings(l.decoded)
+	file := l.observed[len(l.observed)-1]
+	l.file, l.read = file, copySettings(file)
 	return nil
+}
+
+// keepHostNulls gives a null bootstrap.seed or bootstrap.seed_trust a host
+// put in the file layer through GetViper().MergeConfigMap the presence a
+// bare key in a file has: an empty string, refused as blank. MergeConfigMap
+// merges an already-decoded map, so the decoder that blanks a file's bare
+// keys never sees it, and Unmarshal would read the null as no seed. The
+// layer is always a map v's decoder filled (NewLoader installs an empty one,
+// every read installs its own), so it is among the observed maps.
+func (l *Loader) keepHostNulls() {
+	for i := len(l.observed) - 1; i >= 0; i-- {
+		if layer := l.observed[i]; bootstrapdecode.IsFileLayer(l.v, layer) {
+			bootstrapdecode.BlankNulls(layer)
+			l.observed = []map[string]any{layer}
+			return
+		}
+	}
 }
 
 // forgetFile drops from viper's file layer the settings of the file a
@@ -131,7 +151,12 @@ func copySetting(value any) any {
 // NewLoader creates a new configuration loader.
 func NewLoader() *Loader {
 	l := &Loader{}
-	l.v = bootstrapdecode.NewObserved(func(m map[string]any) { l.decoded = m })
+	l.v = bootstrapdecode.NewObserved(func(m map[string]any) { l.observed = append(l.observed, m) })
+	// An empty file layer of the Loader's decoding from the start: a host's
+	// MergeConfigMap merges into it rather than into a map viper would
+	// create, so keepHostNulls can find it. Decoding no bytes cannot fail.
+	l.v.SetConfigType("yaml")
+	_ = l.v.ReadConfig(strings.NewReader(""))
 	return l
 }
 
@@ -157,6 +182,11 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 	BindStorageDirEnv(l.v)
 	BindDevClusterHost(l.v)
 	BindAddressEnv(l.v)
+
+	// A null bootstrap key a host merged into the layer since the last Load
+	// is present, as a bare key in a file is. A file this Load reads
+	// replaces the layer, and its own bare keys are blanked as it decodes.
+	l.keepHostNulls()
 
 	// Handle empty path - return defaults
 	if configFile == "" {

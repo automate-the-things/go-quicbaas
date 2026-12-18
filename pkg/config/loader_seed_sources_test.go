@@ -236,3 +236,48 @@ func TestLoader_ReusedLoaderKeepsHostSeedAfterFileLoad(t *testing.T) {
 		}
 	}
 }
+
+// TestLoader_HostMergedNullBootstrapKeyIsPresent proves a null
+// bootstrap.seed or bootstrap.seed_trust a host merges through
+// GetViper().MergeConfigMap reads as the blank a bare key in a file reads as
+// (#3758), in the nested and the dotted key form and over a default, so
+// Validate refuses it as the equivalent YAML file is refused.
+func TestLoader_HostMergedNullBootstrapKeyIsPresent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	keyPEM, _ := seedTrustPEM(t)
+	for _, key := range []string{"seed", "seed_trust"} {
+		for form, merged := range map[string]map[string]any{
+			"nested": {"bootstrap": map[string]any{key: nil}},
+			"dotted": {"bootstrap." + key: nil},
+		} {
+			for name, path := range map[string]string{
+				"no file":      "",
+				"missing file": filepath.Join(t.TempDir(), "missing.yaml"),
+			} {
+				t.Run(key+"/"+form+"/"+name, func(t *testing.T) {
+					l := NewLoader()
+					l.GetViper().SetDefault("bootstrap."+key, "/from/default")
+					require.NoError(t, l.GetViper().MergeConfigMap(merged))
+					cfg, err := l.Load(path)
+					require.NoError(t, err)
+					field := cfg.Bootstrap.Seed
+					if key == "seed_trust" {
+						field = cfg.Bootstrap.SeedTrust
+					}
+					require.NotNil(t, field, "the merged null is present")
+					require.Empty(t, *field, "the merged null outranks the default")
+
+					full := validatableConfig(t)
+					full.Bootstrap = cfg.Bootstrap
+					if key == "seed" {
+						full.Bootstrap.SeedTrust = &keyPEM
+						require.ErrorIs(t, Validate(full), errSeedBlank)
+					} else {
+						require.ErrorIs(t, Validate(full), errSeedTrustNotPublicKey)
+					}
+				})
+			}
+		}
+	}
+}
