@@ -16,7 +16,6 @@
 package server
 
 import (
-	"context"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,7 +27,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // insertGate blocks an Insert of one ID until it is released.
@@ -119,9 +117,10 @@ func newRebuildService(t *testing.T, factory interfaces.VectorIndexFactory, ns s
 	storage := newNodeVectorStorage(srv.qrdbNode.Client()).(*nodeVectorStorage)
 	svc, err := service.NewVectorService(storage, logger.NewAdapter(srv.logger),
 		service.WithVectorIndexFactory(factory),
-		service.WithVectorSDKProvider(oneClientProvider{srv.qrdbNode.Client()}))
+		service.WithVectorSDKProvider(oneClientProvider{srv.qrdbNode.Client()}),
+		service.WithVectorServiceContext(platformTaskBinder(t)))
 	require.NoError(t, err)
-	ctx := tenantctx.WithSystem(context.Background())
+	ctx := platformTaskContext(t)
 	_, err = svc.CreateNamespace(ctx, &service.CreateNamespaceRequest{Namespace: ns, Dimension: 2, DistanceMetric: "cosine", IndexType: "flat"})
 	require.NoError(t, err)
 	return svc, storage
@@ -129,7 +128,7 @@ func newRebuildService(t *testing.T, factory interfaces.VectorIndexFactory, ns s
 
 func upsertRange(t *testing.T, svc service.VectorService, ns string, from, to uint64) {
 	t.Helper()
-	ctx := tenantctx.WithSystem(context.Background())
+	ctx := platformTaskContext(t)
 	for start := from; start <= to; start += 500 {
 		var batch []*service.VectorData
 		for id := start; id < start+500 && id <= to; id++ {
@@ -151,7 +150,7 @@ func waitGate(t *testing.T, g *insertGate, what string) {
 
 func waitRebuild(t *testing.T, svc service.VectorService, jobID string) *service.GetRebuildProgressResponse {
 	t.Helper()
-	ctx := tenantctx.WithSystem(context.Background())
+	ctx := platformTaskContext(t)
 	deadline := time.Now().Add(60 * time.Second)
 	for {
 		p, err := svc.GetRebuildProgress(ctx, &service.GetRebuildProgressRequest{JobID: jobID})
@@ -166,7 +165,7 @@ func waitRebuild(t *testing.T, svc service.VectorService, jobID string) *service
 
 func indexCount(t *testing.T, svc service.VectorService, ns string) uint64 {
 	t.Helper()
-	stats, err := svc.GetIndexStats(tenantctx.WithSystem(context.Background()), &service.GetIndexStatsRequest{Namespace: ns})
+	stats, err := svc.GetIndexStats(platformTaskContext(t), &service.GetIndexStatsRequest{Namespace: ns})
 	require.NoError(t, err)
 	return stats.VectorCount
 }
@@ -177,7 +176,7 @@ func indexCount(t *testing.T, svc service.VectorService, ns string) uint64 {
 func TestVectorService_RebuildConvergesUnderSustainedWrites(t *testing.T) {
 	const ns = "rb-busy"
 	svc, storage := newRebuildService(t, NewVectorIndexFactory(), ns)
-	ctx := tenantctx.WithSystem(context.Background())
+	ctx := platformTaskContext(t)
 	upsertRange(t, svc, ns, 1, 1500)
 
 	var ops atomic.Int64
@@ -259,7 +258,7 @@ func TestVectorService_RebuildAfterNamespaceDeleteDoesNotPublish(t *testing.T) {
 	const ns = "rb-deleted"
 	factory := newGatedIndexFactory()
 	svc, _ := newRebuildService(t, factory, ns)
-	ctx := tenantctx.WithSystem(context.Background())
+	ctx := platformTaskContext(t)
 	upsertRange(t, svc, ns, 1, 50)
 
 	g := factory.armNext(t, 1)
@@ -286,7 +285,7 @@ func TestVectorService_RebuildReplayDoesNotBlockReaders(t *testing.T) {
 	const ns = "rb-replay"
 	factory := newGatedIndexFactory()
 	svc, _ := newRebuildService(t, factory, ns)
-	ctx := tenantctx.WithSystem(context.Background())
+	ctx := platformTaskContext(t)
 	upsertRange(t, svc, ns, 1, 50)
 
 	g1 := factory.armNext(t, 1)
