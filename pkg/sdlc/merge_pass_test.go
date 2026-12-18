@@ -95,7 +95,13 @@ func TestSF_MR_01_EvaluateMergeGate(t *testing.T) {
 			c.Review.Checks[1] = CheckRecord{Name: "test", HeadSHA: mergeTestHead, Status: CheckFailure, FinishedAt: success.FinishedAt}
 			c.Review.Checks = append(c.Review.Checks, success)
 		}, want: []MergeRefusalCode{MergeRefusedCheckFailed}},
-		{name: "failed and pending checks that are not required", mutate: func(c *MergeCandidate) {
+		{name: "failed and pending checks that are not required, binding requires green checks", mutate: func(c *MergeCandidate) {
+			c.Review.Checks = append(c.Review.Checks,
+				CheckRecord{Name: "lint", HeadSHA: mergeTestHead, Status: CheckFailure, FinishedAt: later},
+				CheckRecord{Name: "fuzz", HeadSHA: mergeTestHead, Status: CheckPending})
+		}, want: []MergeRefusalCode{MergeRefusedCheckPending}},
+		{name: "failed and pending checks that are not required, binding does not require green checks", mutate: func(c *MergeCandidate) {
+			c.Review.Policy.RequireGreenChecks = false
 			c.Review.Checks = append(c.Review.Checks,
 				CheckRecord{Name: "lint", HeadSHA: mergeTestHead, Status: CheckFailure, FinishedAt: later},
 				CheckRecord{Name: "fuzz", HeadSHA: mergeTestHead, Status: CheckPending})
@@ -317,6 +323,70 @@ func TestSF_MR_01_OrdinaryPullRequestUnderDefaultProtection(t *testing.T) {
 			}
 			if ok && (status.Context != tc.wantPublish || status.Status != CheckSuccess || status.Description != ReviewNotRequiredDescription) {
 				t.Fatalf("status = %+v", status)
+			}
+		})
+	}
+}
+
+// TestSF_MR_01_MergeGateKeepsRequireGreenChecks proves the merge gate keeps
+// the binding's ReviewPolicy.RequireGreenChecks: a check on the head that the
+// branch protection does not name still refuses the merge when it is red or
+// unfinished, and only a policy that does not require green checks lets it
+// pass (#3781).
+func TestSF_MR_01_MergeGateKeepsRequireGreenChecks(t *testing.T) {
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	extra := func(status CheckStatus) CheckRecord {
+		return CheckRecord{Name: "security-scan", HeadSHA: mergeTestHead, Status: status, FinishedAt: at}
+	}
+	cases := []struct {
+		name   string
+		mutate func(c *MergeCandidate)
+		want   []MergeRefusalCode
+	}{
+		{name: "unnamed check green", mutate: func(c *MergeCandidate) {
+			c.Review.Checks = append(c.Review.Checks, extra(CheckSuccess))
+		}},
+		{name: "unnamed check red", mutate: func(c *MergeCandidate) {
+			c.Review.Checks = append(c.Review.Checks, extra(CheckFailure))
+		}, want: []MergeRefusalCode{MergeRefusedCheckFailed}},
+		{name: "unnamed check pending", mutate: func(c *MergeCandidate) {
+			c.Review.Checks = append(c.Review.Checks, CheckRecord{Name: "security-scan", HeadSHA: mergeTestHead, Status: CheckPending})
+		}, want: []MergeRefusalCode{MergeRefusedCheckPending}},
+		{name: "unnamed check skipped", mutate: func(c *MergeCandidate) {
+			c.Review.Checks = append(c.Review.Checks, extra(CheckSkipped))
+		}},
+		{name: "unnamed check red on an earlier head", mutate: func(c *MergeCandidate) {
+			old := extra(CheckFailure)
+			old.HeadSHA = mergeTestOld
+			c.Review.Checks = append(c.Review.Checks, old)
+		}},
+		{name: "unnamed check red, policy does not require green checks", mutate: func(c *MergeCandidate) {
+			c.Review.Policy.RequireGreenChecks = false
+			c.Review.Checks = append(c.Review.Checks, extra(CheckFailure))
+		}},
+		{name: "required context red is refused once", mutate: func(c *MergeCandidate) {
+			c.Review.Checks[0].Status = CheckFailure
+		}, want: []MergeRefusalCode{MergeRefusedCheckFailed}},
+		{name: "no required context and no check on the head", mutate: func(c *MergeCandidate) {
+			c.Protection.RequiredContexts = nil
+			c.Review.Checks = nil
+		}, want: []MergeRefusalCode{MergeRefusedNoRequiredChecks, MergeRefusedCheckMissing}},
+		{name: "ordinary pull request with a red unnamed check publishes nothing", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.Protection.RequiredContexts = append(c.Protection.RequiredContexts, DefaultReviewStatusContext)
+			c.Review.Checks = append(c.Review.Checks, extra(CheckFailure))
+		}, want: []MergeRefusalCode{MergeRefusedCheckFailed}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := greenMergeCandidate()
+			tc.mutate(&c)
+			got := EvaluateMergeGate(c)
+			if codes := mergeCodes(got); !slices.Equal(codes, tc.want) {
+				t.Fatalf("refusals = %v, want %v (%+v)", codes, tc.want, got.Reasons)
+			}
+			if _, ok := got.ReviewNotRequiredStatus(); ok && len(tc.want) > 0 {
+				t.Fatalf("a refused pull request publishes a review-not-required status")
 			}
 		})
 	}

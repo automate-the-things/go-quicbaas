@@ -207,6 +207,9 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
 	for _, r := range checkRefusals {
 		refuse(r)
 	}
+	if r, ok := greenChecksRefusal(c.Review, c.Protection, pr.HeadSHA); ok {
+		refuse(r)
+	}
 
 	approvals, reviewRefusals := reviewRefusals(c.Review, pr)
 	result.Approvals = approvals
@@ -363,6 +366,53 @@ func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSH
 
 // sameContext compares two status contexts the way the forge does:
 // case-insensitively after trimming.
+// greenChecksRefusal keeps the binding's own verification requirement
+// (ReviewPolicy.RequireGreenChecks: every check on the head finished and
+// succeeded) in the merge gate, beside the branch protection's required
+// contexts: a project that requires green CI through its binding is never
+// mergeable on a red, unfinished or absent pipeline just because its
+// branch protection names fewer contexts. It is judged by evaluateChecks,
+// the one definition of green the review gate and the review dispatch use,
+// on the binding checks (advisory reviewers' contexts set aside). It
+// reports nothing when the policy does not require green checks or the
+// head is unknown (refused on its own by the review part). The
+// protection's required contexts are set aside, judged per context by
+// requiredCheckRefusals; with none (itself a refusal), an absent pipeline
+// is refused as missing.
+func greenChecksRefusal(in GateInput, p ForgeBranchProtection, headSHA string) (MergeRefusal, bool) {
+	if !in.Policy.RequireGreenChecks || headSHA == "" {
+		return MergeRefusal{}, false
+	}
+	// The protection's required contexts are judged per context above
+	// (requiredCheckRefusals); judging them again here would only repeat
+	// their refusal, so only the other checks on the head are read.
+	required := p.RequireStatusChecks && len(p.RequiredContexts) > 0
+	others := slices.DeleteFunc(in.Advisory.BindingChecks(in.Checks), func(check CheckRecord) bool {
+		return required && slices.ContainsFunc(p.RequiredContexts, func(context string) bool {
+			return sameContext(check.Name, context)
+		})
+	})
+	reason, detail := evaluateChecks(others, headSHA)
+	code := MergeRefusedReview
+	switch reason {
+	case GateClear:
+		return MergeRefusal{}, false
+	case GateBlockedChecksIncomplete:
+		code = MergeRefusedCheckPending
+	case GateBlockedChecksFailed:
+		code = MergeRefusedCheckFailed
+	case GateBlockedNoChecks:
+		// With required contexts, each is a check on the head that is
+		// either green or refused on its own, so the pipeline is not
+		// absent.
+		if required {
+			return MergeRefusal{}, false
+		}
+		code = MergeRefusedCheckMissing
+	}
+	return MergeRefusal{Code: code, Gate: reason, Detail: detail}, true
+}
+
 func sameContext(a, b string) bool {
 	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
