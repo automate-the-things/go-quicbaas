@@ -504,7 +504,18 @@ func (s *Server) sealedListenerTLS() (*tls.Config, error) {
 			return nil, fmt.Errorf("load the configured API certificate for the sealed listeners: %w", err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{pair}
+	case s.generatedAPICertificateExists():
+		// A restart: the API certificate this node's CA issued on an earlier
+		// boot keeps serving, so a client that verified the API before the
+		// node sealed still reaches it under the same name.
+		certFile, keyFile := s.generatedAPICertificatePaths()
+		pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load the generated API certificate for the sealed listeners: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{pair}
 	case s.clusterEnrollment != nil:
+		// First boot: the CA has issued no API certificate yet.
 		tlsConfig.Certificates = []tls.Certificate{s.clusterEnrollment.certificate}
 		s.warnEnrollmentCertificateAddress()
 	default:
@@ -525,6 +536,25 @@ func (s *Server) sealedListenerTLS() (*tls.Config, error) {
 		}
 	}
 	return tlsConfig, nil
+}
+
+// generatedAPICertificatePaths returns the paths initializeCA writes the API
+// certificate and key to when no TLS paths are configured.
+func (s *Server) generatedAPICertificatePaths() (certFile, keyFile string) {
+	certsDir := filepath.Join(s.config.Storage.DataDir, "certs")
+	return filepath.Join(certsDir, "server.crt"), filepath.Join(certsDir, "server.key")
+}
+
+// generatedAPICertificateExists reports whether an earlier boot left the
+// generated API certificate and key in the data directory.
+func (s *Server) generatedAPICertificateExists() bool {
+	certFile, keyFile := s.generatedAPICertificatePaths()
+	for _, path := range []string{certFile, keyFile} {
+		if _, err := os.Stat(path); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // warnEnrollmentCertificateAddress logs when the enrollment certificate the

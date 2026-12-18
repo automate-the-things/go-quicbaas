@@ -512,6 +512,27 @@ func TestSealedListener_UsesConfiguredAPICertificate(t *testing.T) {
 		"a configured API certificate that cannot be loaded is refused")
 }
 
+// TestSealedListener_RestartKeepsGeneratedAPICertificate: with no TLS paths
+// configured, a restarted sealed node serves the API certificate its CA
+// issued on an earlier boot, not the Raft enrollment certificate, so the
+// API keeps its name while sealed (#3740).
+func TestSealedListener_RestartKeepsGeneratedAPICertificate(t *testing.T) {
+	srv, _ := newSealedListenerTestServer(t)
+	require.NotNil(t, srv.clusterEnrollment, "the node holds an enrollment certificate")
+	srv.config.Security.TLSCertFile, srv.config.Security.TLSKeyFile = "", ""
+	apiCert, apiPair := newTestSelfSigned(t, "Generated API")
+	certFile, keyFile := srv.generatedAPICertificatePaths()
+	require.NoError(t, os.MkdirAll(filepath.Dir(certFile), 0o700))
+	writtenCert, writtenKey := writeTestPair(t, filepath.Dir(certFile), "server", apiCert, apiPair)
+	require.Equal(t, certFile, writtenCert)
+	require.Equal(t, keyFile, writtenKey)
+
+	require.NoError(t, srv.deferClusterCAUntilUnseal())
+	require.Len(t, srv.sealedTLSConfig.Certificates, 1)
+	assert.Equal(t, apiCert.Raw, srv.sealedTLSConfig.Certificates[0].Certificate[0],
+		"the sealed window keeps the generated API certificate")
+}
+
 // newSealedClusterTestServer returns a server over a passphrase-sealed qrdb
 // node with the barrier cluster CA, enrollment credentials, and the sealed
 // gRPC listener on a drawn port.
