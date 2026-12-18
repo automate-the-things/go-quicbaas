@@ -108,7 +108,6 @@ func TestValidateWithCommand_OperatorAllowlistDecidesFirst(t *testing.T) {
 	}
 }
 
-
 // TestRunPipeline_ContainerCommandGoesThroughTenantLifecyclePolicy: a command
 // run in the worker's container is decided by the tenant's signed lifecycle
 // policy as a host command is, and a refused one never reaches its validator.
