@@ -64,6 +64,7 @@ func init() {
 	resolveDeployMCPEndpoint = resolveEmbeddedDeployMCPEndpoint
 	resolveDeployControlPlaneNames = resolveEmbeddedControlPlaneNames
 	resolveDeployNodeLinkTrust = resolveEmbeddedNodeLinkTrust
+	resolveDeployFleetNodeProfile = resolveEmbeddedFleetNodeProfile
 }
 
 // installEmbeddedFleetCA publishes the running server's CA into the
@@ -164,4 +165,33 @@ func resolveEmbeddedFleetNodeCertIssuer() (service.FleetNodeCertIssuer, error) {
 		return nil, &deployNoCertIssuerError{}
 	}
 	return service.NewXKMSFleetNodeCertIssuer(*caPtr)
+}
+
+
+// resolveEmbeddedFleetNodeProfile returns the template check of the fleet-node
+// profile registered on the embedded server's CA, so a local deploy runs the
+// check the CA runs when it signs. No running CA, or a CA without a profile
+// registry, gives none; a registry without the profile is an error.
+func resolveEmbeddedFleetNodeProfile() (xkmssdk.TemplateValidator, error) {
+	caPtr := embeddedFleetCARef.Load()
+	if caPtr == nil || *caPtr == nil {
+		return nil, nil
+	}
+	provider, ok := (*caPtr).(interface{ Profiles() xkmssdk.ProfileRegistry })
+	if !ok {
+		return nil, nil
+	}
+	registry := provider.Profiles()
+	if registry == nil {
+		return nil, nil
+	}
+	profile, err := registry.Get(service.FleetNodeCertProfile)
+	if err != nil {
+		return nil, err
+	}
+	validator, ok := profile.(xkmssdk.TemplateValidator)
+	if !ok {
+		return nil, nil
+	}
+	return validator, nil
 }
