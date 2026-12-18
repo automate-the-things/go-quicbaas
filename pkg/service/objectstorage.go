@@ -895,6 +895,15 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 
 	size := entry.Size
 
+	// Delete the catalog entry first: a deadline or failure after it leaves
+	// at most an unreferenced blob, never an entry pointing at a deleted one.
+	if err := s.catalogMgr.Delete(ctx, osTenantScopedKey(req.TenantID, req.Key)); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("delete_object", "catalog_error").Inc()
+		}
+		return nil, api.NewStorageOperationError("objectstorage.DeleteObject", "delete catalog entry", err)
+	}
+
 	// Delete from all backends
 	allLocations := entry.GetAllLocations()
 	for _, loc := range allLocations {
@@ -915,14 +924,6 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 				"error": err.Error(),
 			}).Warn("failed to delete object from backend")
 		}
-	}
-
-	// Delete catalog entry
-	if err := s.catalogMgr.Delete(ctx, osTenantScopedKey(req.TenantID, req.Key)); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("delete_object", "catalog_error").Inc()
-		}
-		return nil, api.NewStorageOperationError("objectstorage.DeleteObject", "delete catalog entry", err)
 	}
 
 	// Update metrics
