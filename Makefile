@@ -1825,6 +1825,24 @@ $(addprefix interop-test-,$(INTEROP_LEGS)): interop-test-%: ## Run one interop l
 	@echo "$(BLUE)Running the $* interop leg...$(NC)"
 	INTEROP_TAGS='$(TEST_TAGS)' ./scripts/interop-legs.sh run $*
 
+# INTEGRATION_TAGGED_PKGS: the packages outside test/integration whose
+# integration-tagged tests need no cluster, container runtime or cloud service
+# (#3438). No other target builds them with the integration tag: the
+# integration shards run test/integration/... and cmd/quicbaasd only.
+# unit-pass-integration-tagged runs them, as a CI unit-pass leg (make
+# test-integration-tagged, the older target, builds every package with the
+# integration tag alone and no CI job runs it). The integration
+# tag drops each package's !integration unit files, which the race shards run.
+# docs/testing/ci-coverage.md names the job of every other suite, or why it
+# stays out of CI.
+INTEGRATION_TAGGED_PKGS := ./cmd/quicbaas/ ./pkg/api/grpc/ ./pkg/backup/ ./pkg/cache/ ./pkg/sdlc/ ./pkg/server/ ./pkg/storage/file/ ./pkg/storage/memory/ ./pkg/watch/ ./test/benchmark/
+INTEGRATION_TAGGED_TEST_TAGS := integration $(filter-out !integration,$(TEST_TAGS))
+
+.PHONY: unit-pass-integration-tagged
+unit-pass-integration-tagged: check-build-tags ## CI unit-passes leg: the integration-tagged tests beside their packages that need no cluster (#3438)
+	@echo "$(BLUE)Running the integration-tagged package tests...$(NC)"
+	$(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -tags '$(INTEGRATION_TAGGED_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) $(INTEGRATION_TAGGED_PKGS)
+
 .PHONY: test-tooling
 test-tooling: ## Run the unit tests of the repository tooling (scripts, build gates)
 	@echo "$(BLUE)Running the repository tooling unit tests...$(NC)"
@@ -5634,6 +5652,8 @@ test-sdk-go: ## Run Go SDK unit tests (excludes integration tests)
 	CGO_ENABLED=1 $(TEST_CPU_ENV) go test -v -race -count=1 $(TEST_CPU_FLAGS) $$pkgs
 	@# go-qrdb builds its RAG client only under qrdb_vector, so the re-export of it (qrdb_rag.go and the REST and MCP adapters, #1672) needs a tagged pass.
 	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) -tags qrdb_vector -run 'QRDBRAG' . ./transport/rest/ ./transport/mcp/
+	@# The mock-transport suite (#3438): no build tag and no server, so it runs here; go_packages above drops every /test/ package.
+	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) ./test/mock/...
 	@echo "$(GREEN)✓ Go SDK unit tests passed$(NC)"
 
 .PHONY: test-sdk-go-coverage
