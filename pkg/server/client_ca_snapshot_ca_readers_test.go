@@ -22,6 +22,7 @@ import (
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
@@ -87,4 +88,62 @@ func TestClientCASnapshot_CAReadersRacingUpdateCA(t *testing.T) {
 	if s.CA() != last || s.GetCertificateAuthority() != last {
 		t.Fatal("a CA getter does not return the last CA UpdateCA adopted")
 	}
+}
+
+// TestClientCASnapshot_LazyBuildersRacingUpdateCA builds the REST and MCP
+// servers, as ModuleRESTServer and ModuleMCPServer do on first use, while
+// UpdateCA replaces the CA. Run under -race it checks that each builder reads
+// the CA once, through clientCASnapshot.
+func TestClientCASnapshot_LazyBuildersRacingUpdateCA(t *testing.T) {
+	s := newClientCATestServer(t, true)
+	s.caWired.Store(true)
+	s.quicBaaSService = testutil.NewMockQuicBaaS()
+
+	cas := make([]xkmssdk.TrustedCA, 4)
+	for i := range cas {
+		cas[i] = xkmsca.New(t, fmt.Sprintf("lazy builders %d %s", i, t.Name()))
+	}
+	if err := s.UpdateCA(cas[0]); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+
+	// UpdateCA rotates through the CAs for as long as the builders run, so
+	// every read a builder makes falls inside a rotation.
+	var builders, rotator sync.WaitGroup
+	done := make(chan struct{})
+	rotator.Add(1)
+	go func() {
+		defer rotator.Done()
+		for i := 1; ; i++ {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if err := s.UpdateCA(cas[i%len(cas)]); err != nil {
+				t.Errorf("UpdateCA: %v", err)
+				return
+			}
+		}
+	}()
+	builders.Add(2)
+	go func() {
+		defer builders.Done()
+		for range cas {
+			if _, err := s.buildRESTServer(); err != nil {
+				t.Errorf("buildRESTServer: %v", err)
+			}
+		}
+	}()
+	go func() {
+		defer builders.Done()
+		for range cas {
+			if _, err := s.buildMCPServer(); err != nil {
+				t.Errorf("buildMCPServer: %v", err)
+			}
+		}
+	}()
+	builders.Wait()
+	close(done)
+	rotator.Wait()
 }
