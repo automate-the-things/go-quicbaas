@@ -490,9 +490,7 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 	// Store catalog entry
 	if err := s.catalogMgr.Put(ctx, entry); err != nil {
 		// Attempt to clean up the backend object
-		if delErr := backend.DeleteWithContext(ctx, objectRef); delErr != nil {
-			s.logger.WithError(delErr).WithField("object_ref", objectRef).Warn("failed to clean up backend object after catalog error")
-		}
+		s.discardBackendObject(ctx, backend, objectRef, "failed to clean up backend object after catalog error")
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("put_object", "catalog_error").Inc()
 		}
@@ -658,10 +656,16 @@ func (s *objectStorageService) writeStream(ctx context.Context, req *PutObjectRe
 	return w, nil
 }
 
+// discardTimeout bounds a blob discard that runs past the request's context.
+const discardTimeout = 10 * time.Second
+
 // discardBackendObject deletes objectRef from backend, logging a failure
-// with msg.
+// with msg. The delete runs on a context that outlives ctx, so a request
+// refused because its context is done still removes its blob.
 func (s *objectStorageService) discardBackendObject(ctx context.Context, backend objectstore.Store, objectRef, msg string) {
-	if err := backend.DeleteWithContext(ctx, objectRef); err != nil {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+	if err := backend.DeleteWithContext(dctx, objectRef); err != nil {
 		s.logger.WithError(err).WithField("object_ref", objectRef).Warn(msg)
 	}
 }

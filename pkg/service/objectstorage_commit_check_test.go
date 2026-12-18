@@ -57,6 +57,53 @@ func TestPutObject_CommitCheckRunsAfterTheBlobWrite(t *testing.T) {
 	require.Len(t, storage.objects, 1, "the refused put's blob was not discarded")
 }
 
+// TestPutObject_CommitCheckRefusalDiscardsBlobOnDoneContext: a commit check
+// refused because the request's context is done still discards the blob,
+// on a context that is not done (#3766).
+func TestPutObject_CommitCheckRefusalDiscardsBlobOnDoneContext(t *testing.T) {
+	svc, _, _, storage := createObjstoreTestService(t)
+	tenant := tenantctx.WithTenant(context.Background(), "tenant1")
+	_, err := svc.PutObject(tenant, &PutObjectRequest{Key: "docs:a", Value: []byte("old"), TenantID: "tenant1"})
+	require.NoError(t, err)
+	storage.mu.Lock()
+	kept := make([]string, 0, len(storage.objects))
+	for k := range storage.objects {
+		kept = append(kept, k)
+	}
+	storage.mu.Unlock()
+	require.Len(t, kept, 1)
+
+	deleteCalled := false
+	var deleteCtxErr error
+	storage.deleteWithContextFn = func(ctx context.Context, key string) error {
+		deleteCalled = true
+		deleteCtxErr = ctx.Err()
+		if deleteCtxErr != nil {
+			return deleteCtxErr
+		}
+		storage.mu.Lock()
+		defer storage.mu.Unlock()
+		delete(storage.objects, key)
+		return nil
+	}
+
+	reqCtx, cancel := context.WithCancel(tenant)
+	defer cancel()
+	ctx := objectscope.WithCommitCheck(reqCtx, func(ctx context.Context) error {
+		cancel()
+		return ctx.Err()
+	})
+	_, err = svc.PutObject(ctx, &PutObjectRequest{Key: "docs:a", Value: []byte("new"), TenantID: "tenant1"})
+	require.ErrorIs(t, err, context.Canceled)
+	require.True(t, deleteCalled, "the refused put's blob was not discarded")
+	require.NoError(t, deleteCtxErr, "the discard ran on the request's done context")
+
+	storage.mu.Lock()
+	defer storage.mu.Unlock()
+	require.Len(t, storage.objects, 1, "the refused put's blob was not discarded")
+	require.Contains(t, storage.objects, kept[0], "the earlier put's blob was removed")
+}
+
 // TestDeleteObject_CommitCheckGuardsTheCatalogRemoval: a commit check that
 // fails leaves the catalog entry and its blob in place (#3759).
 func TestDeleteObject_CommitCheckGuardsTheCatalogRemoval(t *testing.T) {
