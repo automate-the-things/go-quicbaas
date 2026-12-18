@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 )
@@ -217,6 +218,26 @@ func TestDecode_OverrideOutranksEnvironmentAndFile(t *testing.T) {
 	v.Set(SeedTrustKey, "from-host")
 	n = decodeNode(t, v)
 	require.Equal(t, "from-host", *n.Bootstrap.SeedTrust, "the override wins over a bare dotted key")
+}
+
+
+// A changed bound flag outranks the file's bare key; an unchanged one
+// does not mask it with its default.
+func TestDecode_ChangedFlagOutranksFile(t *testing.T) {
+	for _, content := range []string{"bootstrap:\n  seed:\n  seed_trust:\n", "bootstrap.seed:\nbootstrap.seed_trust:\n"} {
+		flags := pflag.NewFlagSet("node", pflag.ContinueOnError)
+		flags.String("seed", "/flag/default.json", "")
+		flags.String("seed-trust", "flag-default", "")
+		require.NoError(t, flags.Parse([]string{"--seed-trust", "from-flag"}))
+		v := fileViper(t, content)
+		require.NoError(t, v.BindPFlag(SeedKey, flags.Lookup("seed")))
+		require.NoError(t, v.BindPFlag(SeedTrustKey, flags.Lookup("seed-trust")))
+		n := decodeNode(t, v)
+		require.NotNil(t, n.Bootstrap.SeedTrust)
+		require.Equal(t, "from-flag", *n.Bootstrap.SeedTrust, "the changed flag wins over the file")
+		require.NotNil(t, n.Bootstrap.Seed)
+		require.Empty(t, *n.Bootstrap.Seed, "an unchanged flag's default does not mask the file's bare seed")
+	}
 }
 
 // TestConfigPackage_PublishesNoDecode proves the shared decode is not part of
