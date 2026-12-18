@@ -96,4 +96,3 @@ func TestFleetDeploy_CompleteMemberCAsWritten(t *testing.T) {
 		t.Fatalf("deploy built with %q, want the full bundle %q", *built, full)
 	}
 }
-
