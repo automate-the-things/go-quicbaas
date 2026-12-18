@@ -129,7 +129,6 @@ func TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable(t *testing.T
 	require.NotContains(t, w.Body.String(), "client_secret", "a refused enrolment must hand back no credentials")
 }
 
-
 // switchableRegistrar commits registrations until err is set, standing in for
 // a fleet registry that becomes unavailable between two enrolments.
 type switchableRegistrar struct {

@@ -750,7 +750,6 @@ func enrollFleetNodeCertIdentity(ctx context.Context, service interface{}, tenan
 	return err
 }
 
-
 // fleetNodePriorCredentials is the IAM state a re-enrolment replaces, read
 // before the enrolment writes anything so it can be put back when the
 // enrolment does not commit.
