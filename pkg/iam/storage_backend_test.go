@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -85,6 +86,16 @@ func (m *mockKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (
 	valueCopy := make([]byte, len(value))
 	copy(valueCopy, value)
 	m.data[key] = valueCopy
+	return true, nil
+}
+
+// CompareAndSwap replaces key's value with next only while it holds expected.
+func (m *mockKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	value, ok := m.data[key]
+	if !ok || !bytes.Equal(value, expected) {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), next...)
 	return true, nil
 }
 

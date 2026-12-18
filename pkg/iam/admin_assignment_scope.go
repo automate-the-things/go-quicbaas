@@ -177,10 +177,12 @@ func mergedAssignmentGrants(a *AdminAssignment, opts UpdateAdminAssignmentOption
 // its tenant (any other is reported as ErrAdminAssignmentNotFound), and new
 // TenantIDs, when given, must be non-empty and all name its tenant
 // (otherwise ErrForbidden); a new role or explicit permissions are checked
-// as on create. Under the same lock as the write, the assignment as it
-// will stand after the merge is checked again: its role and permissions
-// must be grantable by the caller and its user must be of the caller's
-// tenant (a stored grant is refused even when the update names no field).
+// as on create. The assignment as it will stand after the merge is checked
+// again against the stored version the write commits over: its role and
+// permissions must be grantable by the caller and its user must be of the
+// caller's tenant (a stored grant is refused even when the update names no
+// field). A version another writer replaces before the write is read and
+// checked again (updateAssignment).
 func (m *AdminManager) UpdateAssignmentForCaller(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
 	tenant, system, err := assignmentCaller(ctx)
 	if err != nil {
