@@ -1,0 +1,95 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package bootstrapdecode
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/require"
+)
+
+type block struct {
+	Seed      *string `mapstructure:"seed"`
+	SeedTrust *string `mapstructure:"seed_trust"`
+}
+
+type node struct {
+	Bootstrap block `mapstructure:"bootstrap"`
+}
+
+// fileViper returns a viper holding content as its config file layer, set up
+// as the Loader and quicbaasd set theirs up for the environment.
+func fileViper(t *testing.T, content string) *viper.Viper {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	v := viper.New()
+	v.SetEnvPrefix("QUICBAAS")
+	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+	v.AutomaticEnv()
+	v.SetConfigFile(path)
+	require.NoError(t, v.ReadInConfig())
+	return v
+}
+
+func decodeNode(t *testing.T, v *viper.Viper) node {
+	t.Helper()
+	var n node
+	require.NoError(t, Decode(v, &n, &n.Bootstrap.Seed, &n.Bootstrap.SeedTrust))
+	return n
+}
+
+func TestDecode_BareKeyIsPresent(t *testing.T) {
+	n := decodeNode(t, fileViper(t, "bootstrap:\n  seed:\n  seed_trust:\n"))
+	require.NotNil(t, n.Bootstrap.Seed)
+	require.Empty(t, *n.Bootstrap.Seed)
+	require.NotNil(t, n.Bootstrap.SeedTrust)
+	require.Empty(t, *n.Bootstrap.SeedTrust)
+
+	n = decodeNode(t, fileViper(t, "logging:\n  level: info\n"))
+	require.Nil(t, n.Bootstrap.Seed, "an omitted seed stays absent")
+	require.Nil(t, n.Bootstrap.SeedTrust, "an omitted pin stays absent")
+}
+
+// TestConfigPackage_PublishesNoDecode proves the shared decode is not part of
+// pkg/config's exported API (#3742): the seed row asks for no general
+// decoding function, so it lives in this internal package.
+func TestConfigPackage_PublishesNoDecode(t *testing.T) {
+	fset := token.NewFileSet()
+	dir := filepath.Join("..", "..", "pkg", "config")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil {
+				continue
+			}
+			require.NotEqual(t, "Decode", fn.Name.Name, "pkg/config exports no Decode (%s)", name)
+		}
+	}
+}

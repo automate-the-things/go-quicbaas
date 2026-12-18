@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/viper"
 	"gopkg.in/yaml.v3"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/bootstrapdecode"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
@@ -98,7 +99,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			if err := RefuseRemovedKeys(l.v); err != nil {
 				return nil, err
 			}
-			if err := Decode(l.v, cfg); err != nil {
+			if err := decode(l.v, cfg); err != nil {
 				return nil, api.NewConfigUnmarshalError("config.Loader.Load", err)
 			}
 			// Same defence in depth as the loaded path: no decoding route may
@@ -124,7 +125,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 	}
 
 	// Unmarshal into config struct
-	if err := Decode(l.v, cfg); err != nil {
+	if err := decode(l.v, cfg); err != nil {
 		return nil, api.NewConfigUnmarshalError("config.Loader.Load", err)
 	}
 
@@ -156,38 +157,11 @@ func BindStorageDirEnv(v *viper.Viper) {
 	_ = v.BindEnv("storage.wal_dir")
 }
 
-// keepBootstrapPresence marks a bootstrap.seed or bootstrap.seed_trust key
-// that is present but null (a bare `seed:`, as a template renders an empty
-// value) as an empty value. The decoder leaves a nil value as an absent key,
-// which would read as "no seed" or "no pin"; an empty value is refused by
-// the bootstrap guard. `seed: ""` already decodes to a non-nil empty value.
-// Decode unmarshals every source v holds into cfg and keeps the presence of
-// a bare bootstrap.seed or bootstrap.seed_trust key, which the decoder alone
-// would read as absent. Every path that decodes a node configuration uses
-// it, the Loader and quicbaasd's own viper decode alike, so a bare `seed:`
-// is refused on both.
-func Decode(v *viper.Viper, cfg *Config) error {
-	if err := v.Unmarshal(cfg); err != nil {
-		return err
-	}
-	keepBootstrapPresence(v, cfg)
-	return nil
-}
-
-func keepBootstrapPresence(v *viper.Viper, cfg *Config) {
-	block, ok := v.Get("bootstrap").(map[string]any)
-	if !ok {
-		return
-	}
-	for key, field := range map[string]**string{
-		"seed":       &cfg.Bootstrap.Seed,
-		"seed_trust": &cfg.Bootstrap.SeedTrust,
-	} {
-		if _, present := block[key]; present && *field == nil {
-			empty := ""
-			*field = &empty
-		}
-	}
+// decode unmarshals every source v holds into cfg through the decode
+// quicbaasd shares, which keeps the presence of a bare bootstrap.seed or
+// bootstrap.seed_trust key that the decoder alone would read as absent.
+func decode(v *viper.Viper, cfg *Config) error {
+	return bootstrapdecode.Decode(v, cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust)
 }
 
 // DeriveWALDir places the WAL at <storage.data_dir>/wal when storage.data_dir
