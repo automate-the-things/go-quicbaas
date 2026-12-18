@@ -573,6 +573,30 @@ func (s *IdentityStore) convergeFleetNodeCertUser(
 	return existing, nil
 }
 
+
+// ReplaceFleetNodeCertUser writes saved back as the complete record of a fleet
+// node certificate principal: its name, roles, authentication methods,
+// lifecycle and every certificate binding with its expiry. It is the
+// compensation of an enrolment that did not commit, which converged the
+// principal onto a new key and must put back the record it read before,
+// not only the one thumbprint.
+func (s *IdentityStore) ReplaceFleetNodeCertUser(ctx context.Context, tenantID string, saved *User) error {
+	if err := validateTenantID(tenantID); err != nil {
+		return err
+	}
+	if saved == nil || saved.ID == 0 || saved.TenantID != tenantID {
+		return fieldValidationError("user", "a fleet node principal is restored from the record read in its own tenant")
+	}
+	if err := validateFleetNodeCertUsername(saved.Username); err != nil {
+		return err
+	}
+	if contextTenant(ctx) == "" {
+		ctx = tenantctx.WithTenant(ctx, tenantID)
+	}
+	restored := *saved
+	return s.userStorage.UpdateUser(ctx, &restored)
+}
+
 // assertFleetNodeIdentityMayBeConverged refuses to re-activate an identity an
 // administrator (or a lockout) took out of service.
 //
