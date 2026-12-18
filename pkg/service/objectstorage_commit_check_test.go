@@ -124,7 +124,6 @@ func TestDeleteObject_CommitCheckGuardsTheCatalogRemoval(t *testing.T) {
 	require.Len(t, storage.objects, 1, "a refused delete removed the blob")
 }
 
-
 // applyHookKV runs hook once, before the next batch it applies.
 type applyHookKV struct {
 	catalog.KV
