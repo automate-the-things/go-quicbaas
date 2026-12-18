@@ -14,6 +14,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/workloadnetwork"
 )
 
 type memResolver struct {
@@ -173,6 +174,46 @@ func TestPutRefusesNonObjectSpecBeforeKeys(t *testing.T) {
 				t.Fatalf("Get after a refused Put = %v, want ErrNotFound", err)
 			}
 		})
+	}
+}
+
+
+// TestWorkloadNetworkPresenceAndTenantThroughTheService pins, through the
+// document service, that a workload-network spec whose optional fields are
+// present but null, empty or zero is refused and nothing is stored, and that
+// a stored document decides only for units of its own tenant.
+func TestWorkloadNetworkPresenceAndTenantThroughTheService(t *testing.T) {
+	ctx := context.Background()
+	svc := newService(t, &fakeKeys{})
+	for name, spec := range map[string]string{
+		"null ports":       `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":null}]}`,
+		"null matchLabels": `{"selector":{"matchLabels":null}}`,
+		"endPort zero":     `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":0}]}]}`,
+	} {
+		d := policy.Document{Kind: policy.KindWorkloadNetwork, Name: "net", Version: 1, Spec: json.RawMessage(spec)}
+		if _, err := svc.Put(ctx, "acme", d); !errors.Is(err, policy.ErrInvalidSpec) {
+			t.Fatalf("%s: Put = %v, want ErrInvalidSpec", name, err)
+		}
+		if _, err := svc.Get(ctx, "acme", policy.KindWorkloadNetwork, "net"); !errors.Is(err, policy.ErrNotFound) {
+			t.Fatalf("%s: Get after a refused Put = %v, want ErrNotFound", name, err)
+		}
+	}
+	spec := `{"selector":{"matchLabels":{"app":"api"}},"ingress":[{"peers":[{"selector":{"matchLabels":{"app":"web"}}}],"ports":[{"port":8443}]}]}`
+	d := policy.Document{Kind: policy.KindWorkloadNetwork, Name: "net", Version: 1, Spec: json.RawMessage(spec)}
+	if _, err := svc.Put(ctx, "acme", d); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	api := workloadnetwork.Unit{Tenant: "acme", Labels: map[string]string{"app": "api"}}
+	web := workloadnetwork.Unit{Tenant: "acme", Labels: map[string]string{"app": "web"}}
+	foreignWeb := web
+	foreignWeb.Tenant = "globex"
+	got, err := svc.Evaluate(ctx, "acme", policy.KindWorkloadNetwork, "net", workloadnetwork.Flow{Direction: workloadnetwork.Ingress, Unit: api, Peer: web, Port: 8443})
+	if err != nil || !got.Allow {
+		t.Fatalf("same-tenant flow = %+v, %v; want allow", got, err)
+	}
+	got, err = svc.Evaluate(ctx, "acme", policy.KindWorkloadNetwork, "net", workloadnetwork.Flow{Direction: workloadnetwork.Ingress, Unit: api, Peer: foreignWeb, Port: 8443})
+	if err != nil || got.Allow {
+		t.Fatalf("cross-tenant flow = %+v, %v; want deny", got, err)
 	}
 }
 
