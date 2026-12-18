@@ -755,6 +755,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		s.fleetRegistry = orchestration.NewFleetRegistry(
 			iamKV,
 			orchestration.WithStoreAuditor(newOrchestrationStoreAuditor(func() iam.AuditLogger { return auditLogger })),
+			orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames),
 		)
 	}
 

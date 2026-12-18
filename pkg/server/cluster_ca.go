@@ -184,10 +184,7 @@ func (s *Server) clusterCASerialStore() (xkmssdk.StorageBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The serial store is the cluster CA's own: every issue the CA makes
-	// checks and records its serial here as the service principal.
-	kv := servicePrincipalKV(shardClient.KV(), nodeServiceContext(s.getQRDBNode()))
-	return xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(kv), clusterCASerialsPrefix)
+	return xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), clusterCASerialsPrefix)
 }
 
 // ClusterSecretDeliveryService builds the post-enrollment secret-delivery

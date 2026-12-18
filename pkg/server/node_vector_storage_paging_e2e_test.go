@@ -19,12 +19,14 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 const pagingVectorCount = 250
@@ -60,7 +62,7 @@ func seedPagingNamespace(t *testing.T, ctx context.Context, vs interfaces.Vector
 func TestNodeVectorStorage_ScanNamespaceOffsetPages(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	vs := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := tenantctx.WithSystem(context.Background())
 
 	const ns = "paging"
 	seedPagingNamespace(t, ctx, vs, ns)
@@ -90,7 +92,7 @@ func TestNodeVectorStorage_ScanNamespaceOffsetPages(t *testing.T) {
 func TestVectorService_IndexLoadsEveryPage(t *testing.T) {
 	client := newEmbeddedVectorClient(t)
 	storage := newNodeVectorStorage(client)
-	ctx := platformTaskContext(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
 
 	const ns = "paging-index"
 	seedPagingNamespace(t, ctx, storage, ns)
@@ -98,8 +100,7 @@ func TestVectorService_IndexLoadsEveryPage(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
 	svc, err := service.NewVectorService(storage, logger.NewAdapter(log),
-		service.WithVectorIndexFactory(NewVectorIndexFactory()),
-		service.WithVectorServiceContext(platformTaskBinder(t)))
+		service.WithVectorIndexFactory(NewVectorIndexFactory()))
 	require.NoError(t, err)
 
 	for _, id := range []int{pagingVectorCount, 150, 1} {

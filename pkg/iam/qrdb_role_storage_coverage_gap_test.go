@@ -144,7 +144,7 @@ func TestQRDBRoleStorage_ClientNotConfigured(t *testing.T) {
 
 	// Nil resolver: every call fails closed with a configuration error.
 	s := NewQRDBRoleStorage(nil)
-	err := s.CreateRole(ctx, &Role{ID: "r1", TenantID: "t1"})
+	err := s.CreateRole(ctx, &Role{ID: "r1"})
 	var qbErr *dberrors.QBError
 	require.ErrorAs(t, err, &qbErr)
 	assert.Equal(t, dberrors.ErrConfiguration, qbErr.Code)
@@ -215,7 +215,7 @@ func TestQRDBRoleStorage_UpdateRole(t *testing.T) {
 	fc := &fakeRoleClient{}
 	s := NewQRDBRoleStorage(&fakeRoleResolver{client: fc})
 	require.NoError(t, s.UpdateRole(ctx, &Role{
-		ID: "r1", TenantID: "t1", Name: "admin2", Permissions: []string{"kv:get"},
+		ID: "r1", Name: "admin2", Permissions: []string{"kv:get"},
 	}))
 	require.NotNil(t, fc.gotUpdate)
 	assert.Equal(t, "r1", fc.gotUpdate.ID)
@@ -224,7 +224,7 @@ func TestQRDBRoleStorage_UpdateRole(t *testing.T) {
 	// Generic qrdb error is wrapped (never swallowed) as ErrInternal.
 	fc = &fakeRoleClient{updateErr: errors.New("storage write failed")}
 	s = NewQRDBRoleStorage(&fakeRoleResolver{client: fc})
-	err := s.UpdateRole(ctx, &Role{ID: "r1", TenantID: "t1"})
+	err := s.UpdateRole(ctx, &Role{ID: "r1"})
 	var qbErr *dberrors.QBError
 	require.ErrorAs(t, err, &qbErr)
 	assert.Equal(t, dberrors.ErrInternal, qbErr.Code)

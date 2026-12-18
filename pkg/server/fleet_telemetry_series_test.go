@@ -41,11 +41,11 @@ type recordingTSStorage struct {
 	retentionErr error
 }
 
-func (r *recordingTSStorage) ListMetrics(ctx context.Context, _ string, _ int) ([]string, error) {
+func (r *recordingTSStorage) ListMetrics(_ string, _ int) ([]string, error) {
 	return r.stored, r.listErr
 }
 
-func (r *recordingTSStorage) SetRetentionPolicy(ctx context.Context, metric string, policy *interfaces.RetentionPolicy) error {
+func (r *recordingTSStorage) SetRetentionPolicy(metric string, policy *interfaces.RetentionPolicy) error {
 	if r.retentionErr != nil {
 		return r.retentionErr
 	}
@@ -56,7 +56,7 @@ func (r *recordingTSStorage) SetRetentionPolicy(ctx context.Context, metric stri
 	return nil
 }
 
-func (r *recordingTSStorage) WriteBatch(ctx context.Context, points []interfaces.DataPoint) error {
+func (r *recordingTSStorage) WriteBatch(points []interfaces.DataPoint) error {
 	r.batch = points
 	return r.writeErr
 }

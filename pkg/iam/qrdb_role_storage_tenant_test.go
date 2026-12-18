@@ -94,16 +94,14 @@ func TestQRDBRoleStorage_BindsTheRoleTenant(t *testing.T) {
 	}
 }
 
-// TestQRDBRoleStorage_NoTenantIsRefused proves a call naming no tenant is
-// refused before go-qrdb is asked: an empty tenant is never read as the
-// system tenant.
-func TestQRDBRoleStorage_NoTenantIsRefused(t *testing.T) {
+// TestQRDBRoleStorage_NoTenantLeavesTheContextUnbound proves a call naming no
+// tenant binds none, so it keeps resolving to the system tenant rather than to
+// a tenant the caller did not name.
+func TestQRDBRoleStorage_NoTenantLeavesTheContextUnbound(t *testing.T) {
 	fc := &tenantRecordingRoleClient{got: map[string]string{}}
 	s := NewQRDBRoleStorage(&fakeRoleResolver{client: fc})
 
 	_, err := s.GetRole(context.Background(), "", "r1")
-	var empty *EmptyRoleTenantError
-	require.ErrorAs(t, err, &empty)
-	_, asked := fc.got["get"]
-	assert.False(t, asked, "go-qrdb was asked for a role of no tenant")
+	require.NoError(t, err)
+	assert.Equal(t, "<unbound>", fc.got["get"])
 }

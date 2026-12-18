@@ -397,7 +397,8 @@ func (s *Server) startOrchestration() error {
 		// registrations are immediately visible to dispatch. Builds one over
 		// the same durable store only if IAM init never ran.
 		if s.fleetRegistry == nil {
-			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV, orchStoreOpts...)
+			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV,
+				append(orchStoreOpts, orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames))...)
 		}
 		wirer.SetFleetRegistry(s.fleetRegistry)
 		s.logger.Info("Fleet registry attached to orchestration service")
@@ -442,17 +443,7 @@ func (s *Server) startOrchestration() error {
 			} else {
 				persistor := newKVWorkflowPersistor(kvClient, 1)
 				wl.SetPersistor(persistor)
-				// Rehydrating every tenant's definitions at boot is platform
-				// work: it runs as the service principal.
-				rehydrateCtx := context.Background()
-				if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
-					bound, bindErr := bind(rehydrateCtx)
-					if bindErr != nil {
-						return bindErr
-					}
-					rehydrateCtx = bound
-				}
-				if n, rerr := wl.RehydrateAll(rehydrateCtx); rerr != nil {
+				if n, rerr := wl.RehydrateAll(context.Background()); rerr != nil {
 					s.logger.WithFields(map[string]interface{}{
 						"error": rerr.Error(),
 					}).Warn("Failed to rehydrate workflow definitions from KV; starting empty")
