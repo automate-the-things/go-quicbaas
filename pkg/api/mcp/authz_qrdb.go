@@ -200,9 +200,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"qrdb_tenant_update_quotas":             toolPerm(qrdbsdk.PermissionTenantsSetQuotas),
 	"qrdb_tenant_update_entitlements":       toolPerm(qrdbsdk.PermissionTenantsSetEntitlements),
 
-	// Cache (admin capabilities)
+	// Cache. The flush changes the process-wide cache every tenant shares:
+	// shared_state:write, system tenant only (#3156).
 	"quicbaas_cache_stats": toolPerm(qrdbsdk.PermissionAdminStatus),
-	"quicbaas_cache_clear": {"admin", "capabilities"},
+	"quicbaas_cache_clear": toolPerm(quicbaaspermission.SharedStateWrite),
 
 	// Aggregate / time-series
 	"quicbaas_aggregate": {"timeseries", "aggregate"},
@@ -574,10 +575,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// quicbaas_ prefix because it has no qrdb mirror.
 	"quicbaas_ceremony_list_officers": {"ceremony", "status"},
 
-	// Cache configuration -> admin, matching
-	// /quicbaas.v1.QuicBaaS/GetCacheConfig and UpdateCacheConfig.
+	// Cache configuration, matching /quicbaas.v1.QuicBaaS/GetCacheConfig
+	// (admin:status) and UpdateCacheConfig (shared_state:write, #3156).
 	"quicbaas_cache_config_get":    toolPerm(qrdbsdk.PermissionAdminStatus),
-	"quicbaas_cache_config_update": {"admin", "capabilities"},
+	"quicbaas_cache_config_update": toolPerm(quicbaaspermission.SharedStateWrite),
 
 	// Fleet node lifecycle admin. Mirrors the REST rules for
 	// POST /api/v1/fleet/{nodeID}/disable and /enable: qrdb registers no
@@ -757,15 +758,15 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 
 	// Embedding -> embedding. qrdb registers embedding:embed (write) and
 	// embedding:list_models (read). The cache flush and default-provider tools
-	// change state every tenant shares, so they require admin:capabilities
-	// like their REST and gRPC siblings (#3104); the rest keep embed (generate,
+	// change state every tenant shares, so they require the cross-tenant
+	// shared_state:write like their REST and gRPC siblings (#3104, #3156); the rest keep embed (generate,
 	// batch) or list_models (provider inspection, cache stats).
 	"quicbaas_embedding_generate":       {"embedding", "embed"},
 	"quicbaas_embedding_batch":          {"embedding", "embed"},
-	"quicbaas_embedding_cache_clear":    {"admin", "capabilities"},
+	"quicbaas_embedding_cache_clear":    toolPerm(quicbaaspermission.SharedStateWrite),
 	"quicbaas_embedding_list_providers": {"embedding", "list_models"},
 	"quicbaas_embedding_get_provider":   {"embedding", "list_models"},
-	"quicbaas_embedding_set_default":    {"admin", "capabilities"},
+	"quicbaas_embedding_set_default":    toolPerm(quicbaaspermission.SharedStateWrite),
 	"quicbaas_embedding_cache_stats":    {"embedding", "list_models"},
 
 	// RAG -> rag, matching the REST rules for /api/v1/rag
