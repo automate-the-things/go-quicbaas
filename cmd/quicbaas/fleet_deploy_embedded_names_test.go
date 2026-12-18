@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"testing"
 )
@@ -43,17 +44,18 @@ func TestEmbeddedControlPlaneNames_ReservedForDeploy(t *testing.T) {
 func TestEmbeddedNodeLinkTrust_ReachesDeploy(t *testing.T) {
 	t.Cleanup(uninstallEmbeddedNodeLinkTrust)
 	bundle := []byte("member bundle")
-	installEmbeddedNodeLinkTrust(func() []byte { return bundle })
+	installEmbeddedNodeLinkTrust(func(context.Context) ([]byte, error) { return bundle, nil })
 
-	if got := resolveDeployNodeLinkTrust(); !bytes.Equal(got, bundle) {
-		t.Fatalf("resolveDeployNodeLinkTrust = %q, want %q", got, bundle)
+	ctx := context.Background()
+	if got, err := resolveDeployNodeLinkTrust(ctx); err != nil || !bytes.Equal(got, bundle) {
+		t.Fatalf("resolveDeployNodeLinkTrust = (%q, %v), want %q", got, err, bundle)
 	}
 	bundle = []byte("refreshed bundle")
-	if got := resolveDeployNodeLinkTrust(); !bytes.Equal(got, bundle) {
-		t.Fatalf("resolveDeployNodeLinkTrust after refresh = %q, want %q", got, bundle)
+	if got, err := resolveDeployNodeLinkTrust(ctx); err != nil || !bytes.Equal(got, bundle) {
+		t.Fatalf("resolveDeployNodeLinkTrust after refresh = (%q, %v), want %q", got, err, bundle)
 	}
 	uninstallEmbeddedNodeLinkTrust()
-	if got := resolveDeployNodeLinkTrust(); got != nil {
-		t.Fatalf("after Stop = %q, want none", got)
+	if got, err := resolveDeployNodeLinkTrust(ctx); err != nil || got != nil {
+		t.Fatalf("after Stop = (%q, %v), want none", got, err)
 	}
 }

@@ -60,7 +60,7 @@ func (s *stubDeployService) Undeploy(_ context.Context, spec *deploy.Spec, opts 
 func installStubService(t *testing.T, fn func(ctx context.Context, spec *deploy.Spec) (*deploy.Result, error)) {
 	t.Helper()
 	orig := fleetDeployServiceFactory
-	fleetDeployServiceFactory = func() (service.FleetDeployService, error) {
+	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) {
 		return &stubDeployService{fn: fn}, nil
 	}
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
@@ -347,7 +347,7 @@ func TestRunFleetDeploy_PreflightOnlyBindsTheSpecTenant(t *testing.T) {
 
 	var seen string
 	orig := fleetDeployServiceFactory
-	fleetDeployServiceFactory = func() (service.FleetDeployService, error) {
+	fleetDeployServiceFactory = func([]byte) (service.FleetDeployService, error) {
 		return &stubDeployService{preflight: func(ctx context.Context, spec *deploy.Spec) (*deploy.PreflightReport, error) {
 			seen = boundTenant(t, ctx)
 			return nil, nil
@@ -503,7 +503,7 @@ func TestCreateAgentDeployService_DefersToSeamError(t *testing.T) {
 	}
 	defer func() { resolveFleetNodeCertIssuer = origResolve }()
 
-	_, err := createFleetDeployService()
+	_, err := createFleetDeployService(nil)
 	if err == nil {
 		t.Fatal("expected error from seam")
 	}
@@ -525,7 +525,7 @@ func TestCreateAgentDeployService_UsesIssuerSeam(t *testing.T) {
 	}
 	defer func() { resolveFleetNodeCertIssuer = origResolve }()
 
-	svc, err := createFleetDeployService()
+	svc, err := createFleetDeployService(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
