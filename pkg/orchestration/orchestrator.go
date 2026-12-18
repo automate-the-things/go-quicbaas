@@ -1454,10 +1454,51 @@ func (s *agentServiceImpl) unwindSpawnedProcess(
 	if backend == nil || sessionID == "" {
 		return
 	}
-	if err := backend.Close(ctx, sessionID); err != nil {
+	// A remote instance retired since the spawn (its node re-enrolled or its
+	// trust changed) admits no Close; the session still runs on the node, so
+	// it is closed through the backend its host resolves to now.
+	_, _, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) { return s.resolveRetiredSessionBackend(ctx, backend, sessionID) },
+		func(b AgentBackend) (struct{}, error) { return struct{}{}, b.Close(ctx, sessionID) })
+	if err != nil {
 		s.logger.Warnf("orchestration: %s and its agent process could not be released: %s "+
 			"(session %s may still be running)", because, err.Error(), sessionID)
 	}
+}
+
+// resolveRetiredSessionBackend resolves, pinned to the node that runs
+// sessionID, the backend that replaces a retired remote instance.
+func (s *agentServiceImpl) resolveRetiredSessionBackend(
+	ctx context.Context, retired AgentBackend, sessionID string) (AgentBackend, error) {
+	remote, ok := retired.(*RemoteACPBackend)
+	if !ok || remote.registration == nil || remote.registration.Host == "" {
+		return nil, errRemoteBackendRetired
+	}
+	host := remote.registration.Host
+	routed := withRemoteSessionPin(WithHostAffinityStrict(WithHostAffinity(ctx, host)), sessionID, host)
+	return s.lookupBackendCtx(routed, remote.backend, "")
+}
+
+// resolveRetiredSpawnBackend resolves a spawn's backend again when the
+// instance it was placed on was retired before the spawn was sent. What was
+// derived from the placement (the session's host, its agent, a workspace
+// provisioned there) holds only on the same node, so the lookup keeps the
+// spawn's constraints, is pinned strictly to that host, and is refused unless
+// it lands on the same agent.
+func (s *agentServiceImpl) resolveRetiredSpawnBackend(
+	ctx context.Context, req *SpawnSessionRequest, host, agentID string) (AgentBackend, error) {
+	if host == "" {
+		return nil, errRemoteBackendRetired
+	}
+	pinned := WithHostAffinityStrict(WithHostAffinity(ctx, host))
+	backend, fromRemote, err := s.resolveBackendForSpawn(pinned, req.Backend, req.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	if !fromRemote || spawnAgentID(backend) != agentID {
+		return nil, errRemoteBackendRetired
+	}
+	return backend, nil
 }
 
 // SpawnSession creates a persistent agent session on a backend.
@@ -1795,7 +1836,11 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 		spawnReq.Workspace = req.Workspace
 	}
 
-	session, err := backend.Spawn(ctx, spawnReq)
+	session, backend, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) {
+			return s.resolveRetiredSpawnBackend(ctx, req, sessionHost, spawnedOnAgent)
+		},
+		func(b AgentBackend) (*Session, error) { return b.Spawn(ctx, spawnReq) })
 	if err != nil {
 		return nil, pinnedFleetNodeUnreachable(req, sessionHost, err)
 	}
@@ -2670,6 +2715,30 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 // again because the instance it was about to use was retired.
 const retiredBackendResolveAttempts = 2
 
+// callResolvingRetired runs call on backend and, while the remote instance it
+// holds refuses the call because it was retired before the RPC was sent,
+// resolves the backend again with resolve, which keeps the session pin and
+// the placement constraints of the first lookup, at most
+// retiredBackendResolveAttempts times. It answers the backend that served the
+// call.
+func callResolvingRetired[T any](
+	backend AgentBackend,
+	resolve func() (AgentBackend, error),
+	call func(AgentBackend) (T, error),
+) (T, AgentBackend, error) {
+	out, err := call(backend)
+	for attempt := 0; attempt < retiredBackendResolveAttempts && errors.Is(err, errRemoteBackendRetired); attempt++ {
+		next, resolveErr := resolve()
+		if resolveErr != nil {
+			var zero T
+			return zero, backend, resolveErr
+		}
+		backend = next
+		out, err = call(backend)
+	}
+	return out, backend, err
+}
+
 // refreshRetiredTurnBackend resolves the turn's backend again, pinned to the
 // session's host, when the instance it holds was retired. A live instance is
 // kept.
@@ -2907,8 +2976,17 @@ func (s *agentServiceImpl) Infer(ctx context.Context, req *InferRequest) (<-chan
 		Infer(ctx context.Context, req *InferRequest) (<-chan *InferChunk, error)
 	}
 
-	if r, ok := backend.(inferrer); ok {
-		return r.Infer(inferCtx, req)
+	if _, ok := backend.(inferrer); ok {
+		ch, _, inferErr := callResolvingRetired(backend,
+			func() (AgentBackend, error) { return s.lookupBackendCtx(inferCtx, req.Backend, "") },
+			func(b AgentBackend) (<-chan *InferChunk, error) {
+				r, ok := b.(inferrer)
+				if !ok {
+					return nil, &AgentServiceError{Sentinel: ErrBackendNotFound}
+				}
+				return r.Infer(inferCtx, req)
+			})
+		return ch, inferErr
 	}
 
 	// Local-only path: reject session-based backends that require Spawn
@@ -3019,7 +3097,9 @@ func (s *agentServiceImpl) SessionStatus(ctx context.Context, req *SessionStatus
 		return nil, err
 	}
 
-	status, err := backend.Status(ctx, req.SessionID)
+	status, _, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) { return s.lookupBackendCtx(ctx, backendName, "") },
+		func(b AgentBackend) (*SessionStatus, error) { return b.Status(ctx, req.SessionID) })
 	if err != nil {
 		return nil, err
 	}
@@ -3533,13 +3613,21 @@ func (s *agentServiceImpl) ListBackendModels(ctx context.Context, backendName st
 		return nil, err
 	}
 
-	lister, ok := backend.(ModelLister)
-	if !ok {
+	if _, ok := backend.(ModelLister); !ok {
 		// Backend exists but does not expose a model catalog.
 		return []string{}, nil
 	}
 
-	return lister.ListModels(ctx)
+	models, _, err := callResolvingRetired(backend,
+		func() (AgentBackend, error) { return s.lookupBackendCtx(ctx, backendName, "") },
+		func(b AgentBackend) ([]string, error) {
+			next, ok := b.(ModelLister)
+			if !ok {
+				return []string{}, nil
+			}
+			return next.ListModels(ctx)
+		})
+	return models, err
 }
 
 // ListBackends returns all registered agent backends.
