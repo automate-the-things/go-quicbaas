@@ -15,6 +15,8 @@ package server
 
 import (
 	"crypto/x509"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -63,5 +65,35 @@ func TestAdoptEnrolledClusterCAHierarchy_SameNameDifferentCertificatesRefused(t 
 	for _, cn := range []string{h.rootCN, h.interCN} {
 		_, getErr := local.GetCertificate(cn)
 		assert.True(t, isCertNotFound(getErr), "nothing is stored for %q: %v", cn, getErr)
+	}
+}
+
+// TestSealedListener_DamagedGeneratedAPIKeyRefused: a restarted node whose
+// generated API key cannot be loaded refuses to start with an error naming
+// the key file, and never serves its enrollment certificate instead.
+func TestSealedListener_DamagedGeneratedAPIKeyRefused(t *testing.T) {
+	for name, damage := range map[string]func(t *testing.T, keyFile string){
+		"corrupt": func(t *testing.T, keyFile string) {
+			require.NoError(t, os.WriteFile(keyFile, []byte("not a key"), 0o600))
+		},
+		"missing": func(t *testing.T, keyFile string) {
+			require.NoError(t, os.Remove(keyFile))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newSealedListenerTestServer(t)
+			require.NotNil(t, srv.clusterEnrollment, "the node holds an enrollment certificate")
+			srv.config.Security.TLSCertFile, srv.config.Security.TLSKeyFile = "", ""
+			apiCert, apiPair := newTestSelfSigned(t, "Generated API")
+			certFile, keyFile := srv.generatedAPICertificatePaths()
+			require.NoError(t, os.MkdirAll(filepath.Dir(certFile), 0o700))
+			writeTestPair(t, filepath.Dir(certFile), "server", apiCert, apiPair)
+			damage(t, keyFile)
+
+			err := srv.deferClusterCAUntilUnseal()
+			require.Error(t, err, "a damaged generated key pair refuses start-up")
+			assert.Contains(t, err.Error(), keyFile, "the error names the key file")
+			assert.Nil(t, srv.sealedTLSConfig, "nothing is served")
+		})
 	}
 }
