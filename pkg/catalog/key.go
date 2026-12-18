@@ -52,6 +52,10 @@ const (
 	// PrefixIndex is the prefix for secondary indexes.
 	PrefixIndex = "idx:"
 
+	// PrefixPendingDeletion is the prefix of the records of backend objects
+	// whose deletion is pending: no catalog entry references them.
+	PrefixPendingDeletion = "pend:"
+
 	// IndexTypeStore is the index type for objects by backend store.
 	IndexTypeStore = "store"
 

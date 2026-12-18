@@ -90,7 +90,6 @@ func TestReplicateToTarget_CurrentSourceIsPublished(t *testing.T) {
 	}
 }
 
-
 // applyHookKV runs hook once, before the first batch it applies, so a test
 // can land another writer's commit between a read and the commit built on it.
 type applyHookKV struct {

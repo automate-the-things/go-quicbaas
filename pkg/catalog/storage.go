@@ -160,6 +160,8 @@ const maxCommitAttempts = 32
 // changed one of them between the read and the commit makes Apply commit
 // nothing; the batch is then rebuilt from a fresh read and applied again, so
 // the index rows deleted are always those of the entry actually replaced.
+// The batch is also conditional on ctx's commit expectations
+// (WithCommitExpectation); one that fails ends the write.
 // The caller holds the storage gate.
 func (s *kvStorage) commitConditional(ctx context.Context, op string, build func() (*KVBatch, error)) error {
 	var lastConflict error
@@ -174,12 +176,18 @@ func (s *kvStorage) commitConditional(ctx context.Context, op string, build func
 		if batch.empty() {
 			return nil
 		}
+		addCommitExpectations(ctx, batch)
 		err = s.kv.Apply(ctx, batch)
 		if err == nil {
 			return nil
 		}
 		if !isKVConflict(err) {
 			return NewStorageError(op, err)
+		}
+		// A commit expectation that no longer holds ends the write: no
+		// rebuild can make it hold again.
+		if expErr := s.failedCommitExpectation(ctx); expErr != nil {
+			return expErr
 		}
 		lastConflict = err
 	}
@@ -258,7 +266,6 @@ func (s *kvStorage) DeleteEntry(ctx context.Context, key string) error {
 		return batch, nil
 	})
 }
-
 
 // UpdateEntry applies fn to a fresh copy of the entry stored under key and
 // stores the result with its version incremented. The write is conditional

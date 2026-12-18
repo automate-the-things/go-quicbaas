@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -74,4 +75,100 @@ func TestDeleteObject_CommitCheckGuardsTheCatalogRemoval(t *testing.T) {
 	storage.mu.Lock()
 	defer storage.mu.Unlock()
 	require.Len(t, storage.objects, 1, "a refused delete removed the blob")
+}
+
+
+// applyHookKV runs hook once, before the next batch it applies.
+type applyHookKV struct {
+	catalog.KV
+	hook func()
+}
+
+func (h *applyHookKV) Apply(ctx context.Context, batch *catalog.KVBatch) error {
+	if hook := h.hook; hook != nil {
+		h.hook = nil
+		hook()
+	}
+	return h.KV.Apply(ctx, batch)
+}
+
+// newGuardedCatalogService returns an object service over a real catalog
+// whose KV also holds a write guard record, as the state backend's
+// catalog lock store keeps it, and the hook point of the catalog's commits.
+func newGuardedCatalogService(t *testing.T) (ObjectStorageService, catalog.CatalogManager, *catalog.KVRecordStore, *applyHookKV, *objstoreMockStorage) {
+	t.Helper()
+	base := catalog.NewMemoryKV()
+	hooked := &applyHookKV{KV: base}
+	st, err := catalog.NewKVStorage(hooked)
+	require.NoError(t, err)
+	logger := newObjstoreMockLogger()
+	catalogMgr, err := catalog.NewCatalogManager(&catalog.ManagerConfig{Storage: st, Logger: logger})
+	require.NoError(t, err)
+	backendMgr := newObjstoreMockBackendManager()
+	storage := newObjstoreMockStorage()
+	backendMgr.AddBackend("local", storage, &catalog.BackendConfig{Type: "local", Enabled: true, Default: true, Tier: catalog.TierHot})
+	svc, err := NewObjectStorageService(catalogMgr, backendMgr, newObjstoreMockConfigResolver(), nil, logger)
+	require.NoError(t, err)
+	records, err := catalog.NewKVRecordStore(base)
+	require.NoError(t, err)
+	return svc, catalogMgr, records, hooked, storage
+}
+
+const testGuardKey = "statebackend/guard/tenant1/s"
+
+// TestPutObject_GuardLostDuringTheCatalogTransactionDoesNotCommit: the
+// write guard passes every check before the commit and is cleared by
+// another node while the catalog transaction is in flight. The guard's
+// record is a condition of that transaction, so nothing is committed, the
+// blob is discarded, and the put fails (#3766).
+func TestPutObject_GuardLostDuringTheCatalogTransactionDoesNotCommit(t *testing.T) {
+	svc, catalogMgr, records, hooked, storage := newGuardedCatalogService(t)
+	bg := context.Background()
+	record := []byte(`{"Token":"holder"}`)
+	ok, err := records.PutIfAbsent(bg, testGuardKey, record)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	hooked.hook = func() {
+		cleared, err := records.CompareAndDelete(bg, testGuardKey, record)
+		require.NoError(t, err)
+		require.True(t, cleared)
+	}
+	ctx := catalog.WithCommitExpectation(tenantctx.WithTenant(bg, "tenant1"), testGuardKey, record)
+	_, err = svc.PutObject(ctx, &PutObjectRequest{Key: "docs:a", Value: []byte("new"), TenantID: "tenant1"})
+	require.ErrorIs(t, err, catalog.ErrCommitExpectationFailed)
+
+	_, err = catalogMgr.Get(bg, osTenantScopedKey("tenant1", "docs:a"))
+	require.True(t, catalog.IsNotFound(err), "a put whose guard was lost committed: %v", err)
+	storage.mu.Lock()
+	defer storage.mu.Unlock()
+	require.Empty(t, storage.objects, "the uncommitted put's blob was not discarded")
+}
+
+// TestDeleteObject_GuardLostDuringTheCatalogTransactionDoesNotCommit: a
+// delete whose guard is cleared while its catalog transaction is in flight
+// removes nothing (#3766).
+func TestDeleteObject_GuardLostDuringTheCatalogTransactionDoesNotCommit(t *testing.T) {
+	svc, catalogMgr, records, hooked, storage := newGuardedCatalogService(t)
+	bg := context.Background()
+	tenant := tenantctx.WithTenant(bg, "tenant1")
+	_, err := svc.PutObject(tenant, &PutObjectRequest{Key: "docs:a", Value: []byte("blob"), TenantID: "tenant1"})
+	require.NoError(t, err)
+	record := []byte(`{"Token":"holder"}`)
+	ok, err := records.PutIfAbsent(bg, testGuardKey, record)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	hooked.hook = func() {
+		_, err := records.CompareAndDelete(bg, testGuardKey, record)
+		require.NoError(t, err)
+	}
+	_, err = svc.DeleteObject(catalog.WithCommitExpectation(tenant, testGuardKey, record), &DeleteObjectRequest{Key: "docs:a", TenantID: "tenant1"})
+	require.ErrorIs(t, err, catalog.ErrCommitExpectationFailed)
+
+	_, err = catalogMgr.Get(bg, osTenantScopedKey("tenant1", "docs:a"))
+	require.NoError(t, err, "a delete whose guard was lost removed the catalog entry")
+	storage.mu.Lock()
+	defer storage.mu.Unlock()
+	require.Len(t, storage.objects, 1, "a delete whose guard was lost removed the blob")
 }

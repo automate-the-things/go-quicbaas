@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"regexp"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -318,7 +319,7 @@ func statusOf(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, errStateTooLarge):
 		return http.StatusRequestEntityTooLarge
-	case errors.Is(err, errGuardBusy), errors.Is(err, errGuardLost):
+	case errors.Is(err, errGuardBusy), errors.Is(err, errGuardLost), errors.Is(err, catalog.ErrCommitExpectationFailed):
 		return http.StatusServiceUnavailable
 	case service.IsNotFound(err):
 		return http.StatusNotFound
