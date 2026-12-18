@@ -18,6 +18,7 @@ func greenMergeCandidate() MergeCandidate {
 	return MergeCandidate{
 		PullRequest: ForgePullRequest{
 			Number: 7, State: "open", HeadSHA: mergeTestHead, BaseRef: "main", Mergeable: true, Author: "dave",
+			Labels: []string{EpicCodeReviewLabel},
 		},
 		BaseSHA:    mergeTestMain,
 		MainTipSHA: mergeTestMain,
@@ -107,6 +108,33 @@ func TestSF_MR_01_EvaluateMergeGate(t *testing.T) {
 			}
 		}, want: []MergeRefusalCode{MergeRefusedReview, MergeRefusedChangesRequested, MergeRefusedChangesRequested,
 			MergeRefusedApprovalNotOnHead}},
+		{name: "ordinary pull request needs no approval", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = []string{"bug"}
+			c.Review.Reviews = nil
+		}, want: nil},
+		{name: "ordinary pull request with an approval on an earlier head", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.Review.Reviews[0].HeadSHA = mergeTestOld
+		}, want: nil},
+		{name: "code-review label matched case-insensitively", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = []string{" Code-Review "}
+			c.Review.Reviews = nil
+		}, want: []MergeRefusalCode{MergeRefusedApprovalNotOnHead}},
+		{name: "ordinary pull request keeps a standing request for changes and an errored review", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.Review.Reviews = []ReviewRecord{
+				{Reviewer: "bob", Verdict: VerdictError, HeadSHA: mergeTestHead, SubmittedAt: later},
+				{Reviewer: "carol", Verdict: VerdictRequestChanges, HeadSHA: mergeTestHead, SubmittedAt: later},
+			}
+		}, want: []MergeRefusalCode{MergeRefusedReview, MergeRefusedChangesRequested}},
+		{name: "ordinary pull request closed", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.PullRequest.State = "closed"
+		}, want: []MergeRefusalCode{MergeRefusedReview}},
+		{name: "ordinary pull request with no head", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.PullRequest.HeadSHA = ""
+		}, want: []MergeRefusalCode{MergeRefusedCheckMissing, MergeRefusedCheckMissing, MergeRefusedReview}},
 		{name: "opener unknown", mutate: func(c *MergeCandidate) { c.PullRequest.Author = "" },
 			want: []MergeRefusalCode{MergeRefusedReview}},
 		{name: "opener from the review input", mutate: func(c *MergeCandidate) {
