@@ -174,7 +174,14 @@ func TestHandleAgentRegister_RefusedReEnrolmentKeepsTheWorkingCredentials(t *tes
 	svc, ok := srv.service.(*agentRegisterTestService)
 	require.True(t, ok)
 
-	enrolled := agentRegisterTestPeerCert(t, "acme", "agent05")
+	// Two real certificates with two keys: a template without DER or key bytes
+	// gives both the same thumbprints, and the pin assertions would hold even
+	// if the renewed certificate stayed pinned.
+	enrolled := agentOAuthSignedPeerCert(t, "acme", "agent05")
+	renewed := agentOAuthSignedPeerCert(t, "acme", "agent05")
+	require.NotEqual(t, iam.CertThumbprintS256(enrolled), iam.CertThumbprintS256(renewed))
+	require.NotEqual(t, qrdbsdk.ComputeSPKIThumbprint(enrolled), qrdbsdk.ComputeSPKIThumbprint(renewed))
+
 	w := enrolWithCert(srv, "agent05", enrolled)
 	require.Equal(t, http.StatusCreated, w.Code, "body=%s", w.Body.String())
 	var resp fleetEnrollResponse
@@ -182,11 +189,16 @@ func TestHandleAgentRegister_RefusedReEnrolmentKeepsTheWorkingCredentials(t *tes
 	require.NotEmpty(t, resp.ClientSecret)
 	require.NotEmpty(t, resp.MTLSClientID)
 
+	tctx := tenantctx.WithTenant(ctx, "acme")
+	before, err := svc.identityStore.GetUserByUsername(tctx, "acme", "agent05")
+	require.NoError(t, err)
+	beforeJSON, err := json.Marshal(before)
+	require.NoError(t, err)
+
 	registrar.fail(&orchestration.FleetRegistryError{
 		Sentinel: orchestration.ErrFleetRegistryRequired,
 		Message:  "store is down",
 	})
-	renewed := agentRegisterTestPeerCert(t, "acme", "agent05")
 	w = enrolWithCert(srv, "agent05", renewed)
 	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
 
@@ -199,16 +211,26 @@ func TestHandleAgentRegister_RefusedReEnrolmentKeepsTheWorkingCredentials(t *tes
 	assert.Equal(t, iam.CertThumbprintS256(enrolled), mtlsApp.MTLSCertThumbprint,
 		"the mTLS application must stay pinned to the enrolled certificate")
 
-	user, err := svc.identityStore.GetUserByUsername(tenantctx.WithTenant(ctx, "acme"), "acme", "agent05")
+	// The principal is the complete record it was: the binding to the
+	// enrolled key with that certificate's expiry, its roles, methods and
+	// lifecycle.
+	after, err := svc.identityStore.GetUserByUsername(tctx, "acme", "agent05")
 	require.NoError(t, err)
-	var bound []string
-	for _, binding := range user.CertBindings {
-		if binding.Kind == qrdbsdk.CertBindingSPKIThumbprint {
-			bound = append(bound, binding.Thumbprint)
-		}
-	}
-	assert.Equal(t, []string{qrdbsdk.ComputeSPKIThumbprint(enrolled)}, bound,
-		"the certificate principal must stay bound to the enrolled key")
+	// Storage stamps every write; the restored record is otherwise the same.
+	stamped := *after
+	stamped.Updated = before.Updated
+	afterJSON, err := json.Marshal(&stamped)
+	require.NoError(t, err)
+	assert.JSONEq(t, string(beforeJSON), string(afterJSON), "the certificate principal must be restored whole")
+	require.Len(t, after.CertBindings, 1)
+	assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(enrolled), after.CertBindings[0].Thumbprint)
+	assert.True(t, enrolled.NotAfter.Equal(after.CertBindings[0].NotAfter),
+		"the binding keeps the enrolled certificate's expiry")
+
+	// And the node enrols again with the certificate it holds.
+	registrar.fail(nil)
+	w = enrolWithCert(srv, "agent05", enrolled)
+	require.Equal(t, http.StatusCreated, w.Code, "body=%s", w.Body.String())
 }
 
 // TestAgentRegistrarRefusal covers the classifier's whole vocabulary: the two
