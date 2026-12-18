@@ -35,6 +35,15 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 		if s.qrdbClient == nil {
 			return nil, errServicePlaneStore
 		}
+		// Building the plane is platform work, whoever asks first: it reads
+		// the registry's grants as the service principal.
+		if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
+			bound, err := bind(ctx)
+			if err != nil {
+				return nil, err
+			}
+			ctx = bound
+		}
 		shard, err := s.qrdbClient.ForShard(qbshards.PlatformShardID)
 		if err != nil {
 			return nil, err
@@ -109,6 +118,15 @@ func (s *Server) runServicePlaneRecovery(ctx context.Context, resolve service.Se
 // re-registering one whose lease expired, and then lets the leader take
 // over the rollouts in flight.
 func (s *Server) recoverServicePlane(ctx context.Context, resolve service.ServicePlaneResolver) {
+	// Recovery is platform work: it runs as the service principal.
+	if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
+		bound, err := bind(ctx)
+		if err != nil {
+			s.logger.WithError(err).Warn("service plane: recovery could not bind the service principal")
+			return
+		}
+		ctx = bound
+	}
 	plane, err := resolve(ctx)
 	if err != nil {
 		if !errors.Is(err, errServicePlaneStore) && !errors.Is(err, errServicePlaneGrants) {
