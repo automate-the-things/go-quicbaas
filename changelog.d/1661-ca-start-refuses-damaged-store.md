@@ -28,8 +28,9 @@
   the configured API certificate and trust the configured client CA when
   `security.tls_cert_file`, `security.tls_key_file` or
   `security.tls_ca_file` is set, refusing to start when that material cannot
-  be loaded; otherwise they serve the enrollment certificate and log when it
-  does not cover the unseal address (#1661).
+  be loaded; otherwise they serve the enrollment certificate only when a
+  client can verify it for the unseal address, and refuse to start naming
+  `server.sealed_bind_host` when it cannot (#1661).
 - A sealed cluster node defers its CA before opening the CA stores or
   resolving the root key password, so a credential-backed password no longer
   stops the unseal listeners from starting; the password is resolved through
@@ -40,3 +41,14 @@
   missing is published (#1661).
 - A cluster enrollment that fails after provisioning stops the enrollment
   advertiser it started (#1661).
+- The enrolled and staged cluster CA certificates are checked together
+  before any staged certificate is written, and two different certificates
+  with the same common name refuse start-up (#1661).
+- A damaged or half-present generated API certificate or key refuses start-up
+  with an error naming the file (#1661).
+- The unseal listeners no longer read an auto-provisioned CA file before the
+  CA has written it (#1661).
+- A joining node reads the cluster intermediate from the hierarchy the first
+  node publishes to the replicated store once that store is readable, and
+  adopts it only when it chains to the root delivered at enrollment; one that
+  does not chain fails the join with a typed error (#1661).
