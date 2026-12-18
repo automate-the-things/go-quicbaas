@@ -19,7 +19,10 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"slices"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // Token endpoint auth method constants (RFC 8705).
@@ -115,7 +118,12 @@ func (a *pkiClientAuth) AuthenticateClient(ctx context.Context, cert *x509.Certi
 
 	app, err := a.storage.GetApp(ctx, clientID)
 	if err != nil {
-		return nil, ErrMTLSClientNotFound
+		// An unknown or undecodable client is a credential failure; a store
+		// fault says nothing about the client and answers unavailable.
+		if dberrors.IsNotFound(err) || errors.As(err, new(*AppRecordCorruptError)) {
+			return nil, ErrMTLSClientNotFound
+		}
+		return nil, dberrors.Wrap(&ClientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
 	}
 
 	if app.TokenEndpointAuthMethod != AuthMethodTLSClientAuth {
@@ -166,7 +174,12 @@ func (a *selfSignedClientAuth) AuthenticateClient(ctx context.Context, cert *x50
 
 	app, err := a.storage.GetApp(ctx, clientID)
 	if err != nil {
-		return nil, ErrMTLSClientNotFound
+		// An unknown or undecodable client is a credential failure; a store
+		// fault says nothing about the client and answers unavailable.
+		if dberrors.IsNotFound(err) || errors.As(err, new(*AppRecordCorruptError)) {
+			return nil, ErrMTLSClientNotFound
+		}
+		return nil, dberrors.Wrap(&ClientStoreUnavailableError{ClientID: clientID, Cause: err}, dberrors.ErrUnavailable, "iam.mtls.authenticate_client")
 	}
 
 	if app.TokenEndpointAuthMethod != AuthMethodSelfSignedTLSClientAuth {

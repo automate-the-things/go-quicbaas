@@ -224,7 +224,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		if err == nil || dberrors.IsNotFound(err) {
 			return nil, &SessionRefreshUnknownTokenError{Rejected: rejected}
 		}
-		return nil, rejected
+		return nil, &sessionRefreshStoreError{Cause: err}
 	}
 	if stored.TokenType != TokenTypeRefresh {
 		return nil, &SessionRefreshRejectedError{Reason: "not a refresh token"}
@@ -288,7 +288,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	// the other is refused as a replay.
 	spent, err := p.tokenService.storage.RevokeTokenIfLive(withTokenTenant(ctx, stored.TenantID), stored.JTI)
 	if err != nil {
-		return nil, &SessionRefreshRejectedError{Reason: "refresh token could not be rotated"}
+		return nil, &sessionRefreshStoreError{Cause: err}
 	}
 	if !spent {
 		return nil, &SessionRefreshRejectedError{Reason: "refresh token revoked"}

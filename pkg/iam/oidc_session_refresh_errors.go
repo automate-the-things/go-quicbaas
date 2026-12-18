@@ -27,6 +27,25 @@ func (e *SessionRefreshUnavailableError) Error() string {
 	return "iam: session refresh unavailable: token service not configured"
 }
 
+// sessionRefreshStoreError reports that session refresh could not read or
+// rotate the credential because the token store failed. It says nothing
+// about the credential, so the refresh route answers unavailable rather than
+// logging the user out.
+type sessionRefreshStoreError struct {
+	Cause error
+}
+
+func (e *sessionRefreshStoreError) Error() string {
+	cause := "<nil>"
+	if e.Cause != nil {
+		cause = e.Cause.Error()
+	}
+	return "iam: session refresh store unavailable: " + cause
+}
+
+// Unwrap returns the store failure.
+func (e *sessionRefreshStoreError) Unwrap() error { return e.Cause }
+
 // SessionRefreshTokenRequiredError reports a refresh attempt with no credential.
 type SessionRefreshTokenRequiredError struct{}
 
