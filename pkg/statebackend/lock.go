@@ -19,10 +19,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -41,6 +44,37 @@ type LockStore interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
 	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// NewCatalogLockStore returns the LockStore whose records live in kv, the
+// KV that the object service's catalog runs on. It is the store a handler
+// must use: a state write's catalog transaction is conditional on the write
+// guard's record (catalog.WithCommitExpectation), which only a record in
+// the catalog's own KV can be.
+func NewCatalogLockStore(kv catalog.KV) (LockStore, error) {
+	rs, err := catalog.NewKVRecordStore(kv)
+	if err != nil {
+		return nil, err
+	}
+	return catalogLockStore{rs}, nil
+}
+
+// catalogLockStore is a LockStore over a catalog.KVRecordStore.
+type catalogLockStore struct {
+	*catalog.KVRecordStore
+}
+
+// Get returns the record under key; a missing one is a not-found error.
+func (c catalogLockStore) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := c.KVRecordStore.Get(ctx, key)
+	if err != nil {
+		var nf *catalog.KVKeyNotFoundError
+		if errors.As(err, &nf) {
+			return nil, api.NewNotFoundWithCauseError("statebackend.LockStore", "lock record", err)
+		}
+		return nil, err
+	}
+	return v, nil
 }
 
 // LockInfo is the lock info the OpenTofu http backend sends with LOCK and
@@ -143,6 +177,12 @@ func (l *locker) serialize(ctx context.Context, tenant, name string, fn func(ctx
 	workCtx, cancel := context.WithTimeout(ctx, l.ttl/2)
 	defer cancel()
 	workCtx = context.WithValue(workCtx, guardHoldKey{}, &guardHold{key: key, record: record, expires: held.Expires})
+	// The guard's record is a condition of every catalog write fn makes:
+	// the write's own transaction commits only while the store still
+	// holds this holder's record, so a guard lost after the fence and
+	// before the commit changes nothing (the store is the catalog's KV,
+	// NewCatalogLockStore).
+	workCtx = catalog.WithCommitExpectation(workCtx, key, record)
 	return fn(workCtx)
 }
 
