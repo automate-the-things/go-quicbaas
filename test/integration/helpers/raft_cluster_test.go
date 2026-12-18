@@ -189,3 +189,30 @@ func TestGetClusterMemberEndpoints_IncludesTheJoinedFourthNode(t *testing.T) {
 		[]string{"localhost:32001", "localhost:32002", "localhost:32003"},
 		GetClusterMemberEndpoints())
 }
+
+func TestCheckEndpointsAreDistinctMembers(t *testing.T) {
+	endpoints := []string{"n1:1", "n2:2", "n3:3"}
+	cases := map[string]struct {
+		endpoints []string
+		replicas  []uint64
+		members   []uint64
+		wantErr   string // substring; empty means no error
+	}{
+		"distinct members, every member reached": {endpoints, []uint64{3, 1, 2}, []uint64{1, 2, 3}, ""},
+		"the same endpoint twice":                {[]string{"n1:1", "n1:1", "n3:3"}, []uint64{1, 1, 3}, []uint64{1, 2, 3}, "both reach replica 1"},
+		"two endpoints of one node":              {endpoints, []uint64{1, 2, 2}, []uint64{1, 2, 3}, "n2:2 and n3:3 both reach replica 2"},
+		"an endpoint outside the cluster":        {endpoints, []uint64{1, 2, 9}, []uint64{1, 2, 3}, "n3:3 reaches replica 9, which is not a member"},
+		"a member no endpoint reaches":           {endpoints[:2], []uint64{1, 2}, []uint64{1, 2, 3}, "member 3 is reached by none"},
+		"replica IDs short of the endpoints":     {endpoints, []uint64{1, 2}, []uint64{1, 2, 3}, "2 replica IDs for 3 endpoints"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := CheckEndpointsAreDistinctMembers(tc.endpoints, tc.replicas, tc.members)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}

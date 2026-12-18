@@ -25,6 +25,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -63,15 +64,14 @@ func TestClusterTransactionCreateIfAbsent_TwoNodesOneWins(t *testing.T) {
 	require.NoError(t, err, "leader election")
 	require.GreaterOrEqual(t, len(tc.Clients), 2, "the race needs clients on two different nodes")
 
+	require.Len(t, tc.Clients, len(endpoints), "one client per endpoint %v", endpoints)
+
 	// Every member of the cluster serves the winner's value, so every member
-	// must have a client: a member the suite has no endpoint for fails here.
-	sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
-	status, err := tc.Clients[0].Cluster().Status(sctx)
-	scancel()
-	require.NoError(t, err, "cluster status")
-	require.Len(t, status.Members, len(tc.Clients),
-		"the cluster's members %v are not the %d nodes the test verifies (%v)",
-		status.Members, len(tc.Clients), endpoints)
+	// must have a client, and the two racers must reach two different nodes.
+	// A member count proves neither (one endpoint listed twice counts as two
+	// clients), so each endpoint's Health names the replica it reaches, and
+	// those replicas must be distinct and exactly the cluster's members.
+	requireEndpointsAreDistinctMembers(t, endpoints)
 
 	kvs := make([]quicbaas.QRDBKVClient, len(tc.Clients))
 	txns := make([]quicbaas.QRDBTransactionClient, len(tc.Clients))
@@ -166,4 +166,39 @@ func TestClusterTransactionCreateIfAbsent_TwoNodesOneWins(t *testing.T) {
 				})
 		}
 	}
+}
+
+// requireEndpointsAreDistinctMembers asks each endpoint's Health for the
+// replica ID of the node it reaches and the cluster status for the member
+// set, and fails the test unless the endpoints reach distinct replicas that
+// are exactly the cluster's members. Calls that fail are retried until
+// clusterSettleTimeout; a mismatch is reported with the last observation.
+func requireEndpointsAreDistinctMembers(t *testing.T, endpoints []string) {
+	t.Helper()
+	loginURL := helpers.GetRESTEndpoints()[0]
+	clients := make([]pb.QuicBaaSClient, len(endpoints))
+	for i, endpoint := range endpoints {
+		clients[i] = dialClusterNodeAt(t, endpoint, loginURL)
+	}
+	pollUntil(t, clusterSettleTimeout, "the endpoints reach distinct nodes that are every cluster member",
+		func(ctx context.Context) (bool, error) {
+			status, err := clients[0].ClusterStatus(ctx, &pb.ClusterStatusRequest{})
+			if err != nil {
+				return false, fmt.Errorf("cluster status through %s: %w", endpoints[0], err)
+			}
+			members := make([]uint64, 0, len(status.GetNodes()))
+			for _, node := range status.GetNodes() {
+				members = append(members, node.GetNodeId())
+			}
+			replicas := make([]uint64, len(clients))
+			for i, client := range clients {
+				health, err := client.Health(ctx, &pb.HealthRequest{})
+				if err != nil {
+					return false, fmt.Errorf("health of %s: %w", endpoints[i], err)
+				}
+				replicas[i] = health.GetNodeId()
+			}
+			err = helpers.CheckEndpointsAreDistinctMembers(endpoints, replicas, members)
+			return err == nil, err
+		})
 }

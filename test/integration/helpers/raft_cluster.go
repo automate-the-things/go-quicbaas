@@ -96,6 +96,38 @@ func GetClusterMemberEndpoints() []string {
 	return endpoints
 }
 
+// CheckEndpointsAreDistinctMembers checks that the endpoints a cluster test
+// runs against reach distinct members, and every member: replicaIDs[i] is the
+// replica ID endpoint i's Health reports for its own node, and members is the
+// cluster's member set. Two endpoints that reach one replica (the same
+// endpoint twice, or two ports of one node), an endpoint whose replica is not
+// a member, and a member no endpoint reaches are each an error.
+func CheckEndpointsAreDistinctMembers(endpoints []string, replicaIDs, members []uint64) error {
+	if len(replicaIDs) != len(endpoints) {
+		return fmt.Errorf("%d replica IDs for %d endpoints %v", len(replicaIDs), len(endpoints), endpoints)
+	}
+	isMember := make(map[uint64]bool, len(members))
+	for _, id := range members {
+		isMember[id] = true
+	}
+	reachedBy := make(map[uint64]string, len(replicaIDs))
+	for i, id := range replicaIDs {
+		if prev, dup := reachedBy[id]; dup {
+			return fmt.Errorf("endpoints %s and %s both reach replica %d: the test does not run on distinct nodes", prev, endpoints[i], id)
+		}
+		reachedBy[id] = endpoints[i]
+		if !isMember[id] {
+			return fmt.Errorf("endpoint %s reaches replica %d, which is not a member of the cluster %v", endpoints[i], id, members)
+		}
+	}
+	for id := range isMember {
+		if _, ok := reachedBy[id]; !ok {
+			return fmt.Errorf("cluster member %d is reached by none of the endpoints %v (replicas %v)", id, endpoints, replicaIDs)
+		}
+	}
+	return nil
+}
+
 // clusterModeProbe asks one endpoint for its cluster status.
 type clusterModeProbe func(ctx context.Context, endpoint string) (*cluster.ClusterStatus, error)
 
