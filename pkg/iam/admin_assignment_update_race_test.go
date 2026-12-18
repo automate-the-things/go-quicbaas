@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -36,6 +37,46 @@ func (r *hookTargetResolver) GetUser(_ context.Context, tenantID string, userID 
 		hook()
 	}
 	return &User{ID: userID, TenantID: tenantID}, nil
+}
+
+// otherUserResolver answers every lookup with user 50009 of the tenant asked
+// for, whichever user was asked for.
+type otherUserResolver struct{}
+
+func (otherUserResolver) GetUser(_ context.Context, tenantID string, _ uint64) (*User, error) {
+	return &User{ID: 50009, TenantID: tenantID}, nil
+}
+
+// A grant goes only to the user named: a lookup that answers with another
+// user of the caller's tenant is refused, on create and on update.
+func TestAssignmentForCaller_GranteeIsTheNamedUser(t *testing.T) {
+	m, err := NewAdminManager(AdminManagerOptions{
+		AdminStorage:         NewMemoryAdminStorage(),
+		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		TargetResolver:       otherUserResolver{},
+	})
+	require.NoError(t, err)
+	sys := tenantctx.WithSystem(context.Background())
+	ctx := tenantCtx("tenant-1")
+
+	_, err = m.CreateAssignmentForCaller(ctx, CreateAdminAssignmentOptions{
+		UserID: 50001, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "t1",
+	})
+	require.Error(t, err)
+	assert.Equal(t, dberrors.ErrNotFound, dberrors.Code(err), "want ErrNotFound, got %v", err)
+	stored, err := m.ListAssignments(sys, ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, stored, "a refused create must store nothing")
+
+	a := seedAssignment(t, m, 50001, []string{"tenant-1"})
+	_, err = m.UpdateAssignmentForCaller(ctx, a.ID, UpdateAdminAssignmentOptions{
+		Permissions: []AdminPermission{PermUserRead},
+	})
+	require.Error(t, err)
+	assert.Equal(t, dberrors.ErrNotFound, dberrors.Code(err), "want ErrNotFound, got %v", err)
+	after, err := m.GetAssignment(sys, a.ID)
+	require.NoError(t, err)
+	assert.Empty(t, after.Permissions, "a refused update must change nothing")
 }
 
 // An update commits only against the assignment version its authorization
