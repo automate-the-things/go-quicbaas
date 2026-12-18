@@ -10,3 +10,4 @@
 - Object storage: deleting an object removes its catalog entry before its blobs, so a delete cut short leaves no catalog entry for a missing blob (#3548).
 - `pkg/statebackend`: releasing the write guard is bounded at 5 seconds; a store that does not answer leaves the guard to expire instead of holding the request (#3759).
 - Object storage: a caller may attach a commit check that runs after a put's blob is written and just before the catalog changes; the state backend fences its write guard there, so a POST or DELETE whose guard was lost mid-write commits nothing (#3759).
+- Catalog replication: a replica is attached only when the object it was copied from is still the entry's primary; one copied from an object overwritten meanwhile is discarded, so a state overwrite cannot leave an outdated replica on its new entry (#3759).
