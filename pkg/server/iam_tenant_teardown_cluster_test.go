@@ -47,7 +47,10 @@ func newTeardownClusterFixture(t *testing.T) *teardownClusterFixture {
 	node := srv.qrdbNode
 
 	// Wait for the single-node leader before wiring anything over it.
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	// The probe is platform work: it runs as the node's service principal.
+	probeCtx, err := nodeServiceContext(node)(context.Background())
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(probeCtx, 60*time.Second)
 	defer cancel()
 	for {
 		if err := node.Client().KV().Put(ctx, "teardown-cluster-leader", []byte("1")); err == nil {
