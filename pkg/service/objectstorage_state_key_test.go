@@ -93,7 +93,6 @@ func TestObjectStorage_StateKeysWrittenOnlyByStateBackend(t *testing.T) {
 	require.NoError(t, err, "the state backend deletes a state")
 }
 
-
 // TestObjectStorage_TenantQualifiedStateKeyRefused: a system-scope caller
 // addresses a tenant's state by its tenant-qualified key; the write is
 // refused as the unqualified one is, and the state is unchanged.

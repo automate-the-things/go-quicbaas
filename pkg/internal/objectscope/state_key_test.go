@@ -25,7 +25,6 @@ func TestStateKeyspace(t *testing.T) {
 	}
 }
 
-
 // TestIsStateKey_TenantQualified: a state key is one in every form the
 // catalog accepts, the tenant-qualified tenant/{tenant}/_tfstate:{name}
 // included, which a system-scope caller passes through unscoped.
