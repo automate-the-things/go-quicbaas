@@ -221,7 +221,6 @@ func buildSchedulerEngine(
 	return scheduler.NewWithClustering(cfg, store, clustering.NodeID, clustering.Leader)
 }
 
-
 // startSchedulerEngine starts engine under the service principal bind names.
 // A nil bind starts it with no identity bound (a store that needs none).
 func startSchedulerEngine(
