@@ -2194,6 +2194,7 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 		}
 	}
 	s.adoptCA(ca)
+	s.republishClusterClientCA()
 	return nil
 }
 
