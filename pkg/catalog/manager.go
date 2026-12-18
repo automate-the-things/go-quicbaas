@@ -262,7 +262,12 @@ func (m *manager) Delete(ctx context.Context, key string) error {
 	return m.storage.DeleteEntry(ctx, key)
 }
 
-// Update performs an atomic update on a catalog entry using optimistic concurrency.
+// Update performs an atomic update on a catalog entry. The write is
+// conditional on the stored entry the updater saw, checked by the KV store
+// itself, so it holds against every manager sharing the store and not only
+// this process: when the entry changed in between, the updater runs again on
+// the entry now stored, and its checks are made again before anything is
+// written.
 func (m *manager) Update(ctx context.Context, key string, updater func(*CatalogEntry) error) error {
 	if err := m.checkClosed(); err != nil {
 		return err
@@ -276,40 +281,7 @@ func (m *manager) Update(ctx context.Context, key string, updater func(*CatalogE
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	// Get current entry
-	entry, err := m.storage.GetEntry(ctx, key)
-	if err != nil {
-		return err
-	}
-
-	// Store original version for optimistic concurrency
-	originalVersion := entry.Version
-
-	// Apply updates
-	if err := updater(entry); err != nil {
-		return err
-	}
-
-	// Validate the updated entry
-	if err := entry.Validate(); err != nil {
-		return err
-	}
-
-	// Re-read to check version hasn't changed (optimistic concurrency)
-	current, err := m.storage.GetEntry(ctx, key)
-	if err != nil {
-		return err
-	}
-	if current.Version != originalVersion {
-		return NewVersionMismatchError(key, originalVersion, current.Version)
-	}
-
-	// Increment version and update timestamp
-	entry.Version = originalVersion + 1
-	entry.ModifiedAt = time.Now().UnixNano()
-
-	return m.storage.PutEntry(ctx, entry)
+	return m.storage.UpdateEntry(ctx, key, updater)
 }
 
 // Exists checks if a catalog entry exists.

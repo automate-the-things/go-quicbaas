@@ -89,3 +89,86 @@ func TestReplicateToTarget_CurrentSourceIsPublished(t *testing.T) {
 		t.Fatalf("replicas = %+v, want one on replica", cur.Replicas)
 	}
 }
+
+
+// applyHookKV runs hook once, before the first batch it applies, so a test
+// can land another writer's commit between a read and the commit built on it.
+type applyHookKV struct {
+	KV
+	hook func()
+}
+
+func (h *applyHookKV) Apply(ctx context.Context, batch *KVBatch) error {
+	if hook := h.hook; hook != nil {
+		h.hook = nil
+		hook()
+	}
+	return h.KV.Apply(ctx, batch)
+}
+
+// TestReplicateToTarget_OverwriteOnAnotherManagerIsNotReplaced: two catalog
+// managers share one KV store, as two nodes do. The replication worker of
+// the first checks the replica's source and builds its update; the second
+// overwrites the entry just before that update commits. The update commits
+// nothing, its source check runs again on the overwrite and refuses it, and
+// the overwrite stands, with no replica of the old object (#3766).
+func TestReplicateToTarget_OverwriteOnAnotherManagerIsNotReplaced(t *testing.T) {
+	ctx := context.Background()
+	base := NewMemoryKV()
+	hooked := &applyHookKV{KV: base}
+	newManager := func(kv KV) CatalogManager {
+		st, err := NewKVStorage(kv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := NewCatalogManager(&ManagerConfig{Storage: st, Logger: &mockLogger{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	nodeA, nodeB := newManager(hooked), newManager(base)
+
+	entryFor := func(ref string, data []byte) *CatalogEntry {
+		sum := sha256.Sum256(data)
+		e := NewCatalogEntry("ns:k", int64(len(data)), sum[:])
+		e.PrimaryStore = StoreLocation{Store: "primary", ObjectRef: ref, Status: LocationStatusActive}
+		return e
+	}
+	if err := nodeA.Put(ctx, entryFor("obj1", []byte("v1"))); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := nodeA.Get(ctx, "ns:k")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backends := newMockBackendManager()
+	dst := newMockStorage()
+	backends.addBackend("replica", dst)
+	cfg := &WorkerConfig{Workers: 1, BatchSize: 1, PollInterval: time.Second, RetryDelay: time.Millisecond, RetryBackoffMultiplier: 1, TaskTimeout: 5 * time.Second}
+	w, err := NewReplicationWorker(nodeA, backends, cfg, &mockLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hooked.hook = func() {
+		if err := nodeB.Put(ctx, entryFor("obj2", []byte("v2"))); err != nil {
+			t.Errorf("overwrite on the other manager: %v", err)
+		}
+	}
+	err = w.replicateToTarget(ctx, snapshot, []byte("v1"), "replica")
+	if !errors.Is(err, ErrReplicaSourceSuperseded) {
+		t.Fatalf("replicateToTarget = %v, want ErrReplicaSourceSuperseded", err)
+	}
+	cur, err := nodeB.Get(ctx, "ns:k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.PrimaryStore.ObjectRef != "obj2" {
+		t.Fatalf("primary = %q, want the overwrite obj2: the stale update replaced it", cur.PrimaryStore.ObjectRef)
+	}
+	if len(cur.Replicas) != 0 {
+		t.Fatalf("a replica of the overwritten object was attached: %+v", cur.Replicas)
+	}
+}
