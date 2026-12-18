@@ -220,16 +220,43 @@ func (s *Server) untilShutdown() (context.Context, context.CancelFunc) {
 // CA UpdateCA adopted, retrying until it is written or the server shuts
 // down, so a member that reads this member's published bundle (a deploy's
 // node-link trust, the cluster listener's client trust) reads the CA this
-// member now issues its node-link credential under.
+// member now issues its node-link credential under. There is at most one
+// such worker per server: a request made while it runs is coalesced into it,
+// since every write reads the CA current at write time.
 func (s *Server) republishClusterClientCA() {
 	if s.config == nil || !s.isClusterMode() {
 		return
 	}
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	c.retryPending = true
+	if c.retrying {
+		// The running worker writes the current CA on its next attempt, or
+		// makes one more write for this request after its current one.
+		c.mu.Unlock()
+		return
+	}
+	c.retrying = true
+	c.mu.Unlock()
 	ctx, cancel := s.untilShutdown()
 	go func() {
 		defer cancel()
-		if err := s.publishClusterClientCA(ctx); err != nil && s.logger != nil {
-			s.logger.Warnf("Republishing platform CA bundle after a CA change stopped: %v", err)
+		for {
+			c.mu.Lock()
+			c.retryPending = false
+			c.mu.Unlock()
+			err := s.publishClusterClientCA(ctx)
+			c.mu.Lock()
+			if err != nil || !c.retryPending {
+				c.retrying = false
+				c.retryPending = false
+				c.mu.Unlock()
+				if err != nil && s.logger != nil {
+					s.logger.Warnf("Republishing platform CA bundle after a CA change stopped: %v", err)
+				}
+				return
+			}
+			c.mu.Unlock()
 		}
 	}()
 }
@@ -282,8 +309,13 @@ func (s *Server) runClusterClientCAPublisher() {
 // write of an older CA never lands after a write of a newer one.
 func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 	c := &s.clusterClientCAs
-	c.publishMu.Lock()
-	defer c.publishMu.Unlock()
+	c.publishSemOnce.Do(func() { c.publishSem = make(chan struct{}, 1) })
+	select {
+	case c.publishSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-c.publishSem }()
 	ca := s.clientCASnapshot().ca
 	if ca == nil {
 		return fmt.Errorf("the platform CA is not ready")
@@ -561,9 +593,17 @@ func writeTrustPart(h hash.Hash, b []byte) {
 // its zero value is ready to use.
 type clusterClientCACache struct {
 	mu sync.Mutex
-	// publishMu serializes writes of this member's bundle
-	// (writeClusterClientCA).
-	publishMu sync.Mutex
+	// publishSem serializes writes of this member's bundle
+	// (writeClusterClientCA). It is a one-slot channel, not a mutex, so a
+	// caller waiting behind a slow write gives up when its context ends.
+	// publishSemOnce creates it.
+	publishSem     chan struct{}
+	publishSemOnce sync.Once
+	// retrying is set while the one background retry worker of this server
+	// runs (republishClusterClientCA); retryPending asks it for one more
+	// write after its current one, for a CA adopted while it ran.
+	retrying     bool
+	retryPending bool
 	// source overrides the server's replicated store; nil reads the server's.
 	source clusterClientCASource
 	// loaded is set once a refresh has succeeded.

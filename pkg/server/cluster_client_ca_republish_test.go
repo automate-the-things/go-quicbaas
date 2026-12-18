@@ -104,3 +104,101 @@ func waitForPeerTrust(t *testing.T, peer *Server, want, gone []byte) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+
+// gatedPublishSource is the replicated store whose writes count, fail while
+// failing is set, and block, ignoring their context, while gate is set.
+type gatedPublishSource struct {
+	*fakeClusterClientCASource
+	writes  atomic.Int32
+	failing atomic.Bool
+	entered chan struct{}
+	gate    chan struct{}
+}
+
+func (g *gatedPublishSource) publish(ctx context.Context, key string, bundle []byte) error {
+	g.writes.Add(1)
+	if g.gate != nil {
+		g.entered <- struct{}{}
+		<-g.gate
+	}
+	if g.failing.Load() {
+		return errors.New("store unavailable")
+	}
+	return g.fakeClusterClientCASource.publish(ctx, key, bundle)
+}
+
+func newPublishTestMember(t *testing.T, store clusterClientCASource) *Server {
+	t.Helper()
+	member := newClientCATestServer(t, true)
+	member.config.Server.Mode = config.ServerModeCluster
+	member.config.Raft.NodeID = 1
+	member.clusterClientCAs.source = store
+	member.xkmsCA = xkmsca.New(t, "member CA "+t.Name())
+	return member
+}
+
+// A background write blocked in the store holds the publication slot; a
+// foreground publication (UpdateCA's) waiting behind it returns when its own
+// deadline passes, not when the blocked write ends.
+func TestPublishClusterClientCA_ForegroundDeadlineWhileBackgroundWriteBlocks(t *testing.T) {
+	store := &gatedPublishSource{
+		fakeClusterClientCASource: &fakeClusterClientCASource{entries: map[string][]byte{}, ids: map[uint64]bool{1: true}, leader: 1},
+		entered:                   make(chan struct{}, 1),
+		gate:                      make(chan struct{}),
+	}
+	member := newPublishTestMember(t, store)
+	background := make(chan error, 1)
+	go func() { background <- member.publishClusterClientCA(context.Background()) }()
+	<-store.entered
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := member.publishClusterClientCA(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("foreground publication = %v, want its deadline", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("foreground publication returned after %s, behind the blocked background write", took)
+	}
+	close(store.gate)
+	if err := <-background; err != nil {
+		t.Fatalf("background publication: %v", err)
+	}
+}
+
+// Repeated requests to republish during a store outage share one retry
+// worker per server, and that worker stops once the write succeeds.
+func TestRepublishClusterClientCA_CoalescesIntoOneWorker(t *testing.T) {
+	store := &gatedPublishSource{
+		fakeClusterClientCASource: &fakeClusterClientCASource{entries: map[string][]byte{}, ids: map[uint64]bool{1: true}, leader: 1},
+	}
+	store.failing.Store(true)
+	member := newPublishTestMember(t, store)
+	for range 5 {
+		member.republishClusterClientCA()
+	}
+	time.Sleep(150 * time.Millisecond)
+	if n := store.writes.Load(); n != 1 {
+		t.Fatalf("five republish requests made %d writes before the first backoff, want one worker's one", n)
+	}
+	store.failing.Store(false)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c := &member.clusterClientCAs
+		c.mu.Lock()
+		running := c.retrying
+		c.mu.Unlock()
+		store.fakeClusterClientCASource.mu.Lock()
+		written := len(store.fakeClusterClientCASource.entries) > 0
+		store.fakeClusterClientCASource.mu.Unlock()
+		if !running && written {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the retry worker never wrote the bundle and stopped")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
