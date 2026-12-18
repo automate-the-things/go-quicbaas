@@ -43,11 +43,13 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 		if err != nil {
 			return nil, err
 		}
-		writer, err := cas.NewWriter(tx, shard.KV(), nil)
+		// The service records are the platform's (__sys:serviceplane/), so they are read as the system tenant.
+		sysKV := newSystemKVClient(shard.KV())
+		writer, err := cas.NewWriter(tx, sysKV, nil)
 		if err != nil {
 			return nil, err
 		}
-		store, err := serviceplane.NewStore(writer, serviceplane.QRDBReader(shard.KV()))
+		store, err := serviceplane.NewStore(writer, serviceplane.QRDBReader(sysKV))
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +64,7 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 			return nil, err
 		}
 		leader := s.servicePlaneLeader(shard)
-		if r := s.servicePlaneRoller(rt, built, writer, serviceplane.QRDBReader(shard.KV()), leader); r != nil {
+		if r := s.servicePlaneRoller(rt, built, writer, serviceplane.QRDBReader(sysKV), leader); r != nil {
 			built.SetRoller(r)
 		}
 		plane = built

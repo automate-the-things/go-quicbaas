@@ -119,7 +119,8 @@ func (s *Server) sshSealedBackend() (xkmssdk.StorageBackend, error) {
 	if err != nil {
 		return nil, &SSHStoreBuildError{Op: "platform shard client", Err: err}
 	}
-	backend, err := xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), sshStoreKeyPrefix)
+	// The keyspace is the platform's, so its operations run as the system tenant.
+	backend, err := xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(newSystemKVClient(shardClient.KV())), sshStoreKeyPrefix)
 	if err != nil {
 		return nil, &SSHStoreBuildError{Op: "sealed storage", Err: err}
 	}

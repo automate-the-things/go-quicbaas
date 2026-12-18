@@ -1332,7 +1332,8 @@ func (s *Server) startSecrets() error {
 	if s.qrdbClient == nil {
 		return api.NewOperationFailedError("start secrets manager", ErrSecretsNeedNode)
 	}
-	backend := secrets.NewKVBackend(s.GetKVStore(qbshards.PlatformShardID))
+	// The secrets keyspace is the platform's; the service above scopes each caller to its tenant's prefix.
+	backend := secrets.NewKVBackend(newSystemSecretsKVStore(s.GetKVStore(qbshards.PlatformShardID)))
 	s.logger.Info("Secrets backend: the embedded qrdb node's platform shard")
 
 	// Create secrets manager with logger adapter.

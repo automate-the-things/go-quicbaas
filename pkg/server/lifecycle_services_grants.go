@@ -97,11 +97,12 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 	if err != nil {
 		return nil, err
 	}
-	writer, err := cas.NewWriter(tx, client.KV(), nil)
+	sysKV := newSystemKVClient(client.KV())
+	writer, err := cas.NewWriter(tx, sysKV, nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.attachServiceGrantIssuerStore(ctx, writer, serviceplane.QRDBReader(client.KV())); err != nil {
+	if err := s.attachServiceGrantIssuerStore(ctx, writer, serviceplane.QRDBReader(sysKV)); err != nil {
 		return nil, err
 	}
 	trustDomain := s.config.IAM.SPIFFETrustDomain
