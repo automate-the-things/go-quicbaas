@@ -866,7 +866,7 @@ func (m *AdminManager) checkAssignments(ctx context.Context, req *AdminCheckRequ
 
 	var out []*AdminAssignment
 	sources := make(map[string]context.Context)
-	for _, store := range stores {
+	for i, store := range stores {
 		assignments, err := m.adminStorage.GetUserAssignments(store, req.UserID)
 		if err != nil {
 			return nil, nil, err
@@ -878,11 +878,35 @@ func (m *AdminManager) checkAssignments(ctx context.Context, req *AdminCheckRequ
 			if _, dup := sources[assignment.ID]; dup {
 				continue
 			}
+			if i > 0 {
+				// The system store's record of a shared assignment is the
+				// one that counts: when it is held there but was not read
+				// as active (revoked), no other store's copy grants it.
+				held, err := m.systemHoldsAssignment(stores[0], assignment.ID)
+				if err != nil {
+					return nil, nil, err
+				}
+				if held {
+					continue
+				}
+			}
 			sources[assignment.ID] = store
 			out = append(out, assignment)
 		}
 	}
 	return out, sources, nil
+}
+
+// systemHoldsAssignment reports whether the system store, read through
+// sys, holds an assignment with id in any state.
+func (m *AdminManager) systemHoldsAssignment(sys context.Context, id string) (bool, error) {
+	if _, err := m.adminStorage.GetAssignment(sys, id); err != nil {
+		if dberrors.IsNotFound(err) || errors.Is(err, ErrAdminAssignmentNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // grantedCheckResponse answers a check that assignment grants. A caller of
