@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // refusingRegistrar answers every registration with a fixed error, standing in
@@ -125,6 +127,89 @@ func TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable(t *testing.T
 	require.Contains(t, w.Body.String(), "temporarily_unavailable")
 	require.NotEmpty(t, w.Header().Get("Retry-After"))
 	require.NotContains(t, w.Body.String(), "client_secret", "a refused enrolment must hand back no credentials")
+}
+
+
+// switchableRegistrar commits registrations until err is set, standing in for
+// a fleet registry that becomes unavailable between two enrolments.
+type switchableRegistrar struct {
+	mu  sync.Mutex
+	err error
+}
+
+// RegisterFleetNode implements iam.FleetRegistrar.
+func (r *switchableRegistrar) RegisterFleetNode(_ context.Context, _ *iam.FleetRegistrarRequest) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.err
+}
+
+func (r *switchableRegistrar) fail(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
+// enrolWithCert drives one enrolment of cn presenting peer.
+func enrolWithCert(srv *Server, cn string, peer *x509.Certificate) *httptest.ResponseRecorder {
+	body := `{"tenant_id":"acme","bind_addr":"10.0.0.5:9091","hostname":"` + cn + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/fleet/enroll", strings.NewReader(body))
+	req.Host = "central.example:18080"
+	req.Header.Set("Content-Type", "application/json")
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{peer}}
+	w := httptest.NewRecorder()
+	srv.HandleFleetEnroll(w, req)
+	return w
+}
+
+// TestHandleAgentRegister_RefusedReEnrolmentKeepsTheWorkingCredentials pins
+// that a re-enrolment whose registry refresh does not commit leaves the node
+// with the credentials it enrolled with: the client secret still validates,
+// the mTLS application is still pinned to the enrolled certificate and the
+// certificate principal is still bound to the enrolled key.
+func TestHandleAgentRegister_RefusedReEnrolmentKeepsTheWorkingCredentials(t *testing.T) {
+	ctx := context.Background()
+	srv := newFleetEnrollTestServer(t, "https://ingest.example:19090")
+	registrar := &switchableRegistrar{}
+	srv.SetFleetRegistrar(registrar)
+	svc, ok := srv.service.(*agentRegisterTestService)
+	require.True(t, ok)
+
+	enrolled := agentRegisterTestPeerCert(t, "acme", "agent05")
+	w := enrolWithCert(srv, "agent05", enrolled)
+	require.Equal(t, http.StatusCreated, w.Code, "body=%s", w.Body.String())
+	var resp fleetEnrollResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.NotEmpty(t, resp.ClientSecret)
+	require.NotEmpty(t, resp.MTLSClientID)
+
+	registrar.fail(&orchestration.FleetRegistryError{
+		Sentinel: orchestration.ErrFleetRegistryRequired,
+		Message:  "store is down",
+	})
+	renewed := agentRegisterTestPeerCert(t, "acme", "agent05")
+	w = enrolWithCert(srv, "agent05", renewed)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
+
+	valid, err := svc.appManager.ValidateClientCredentials(ctx, resp.ClientID, resp.ClientSecret)
+	require.NoError(t, err)
+	assert.True(t, valid, "the secret the node enrolled with must still obtain a token")
+
+	mtlsApp, err := svc.appStorage.GetApp(ctx, resp.MTLSClientID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.CertThumbprintS256(enrolled), mtlsApp.MTLSCertThumbprint,
+		"the mTLS application must stay pinned to the enrolled certificate")
+
+	user, err := svc.identityStore.GetUserByUsername(tenantctx.WithTenant(ctx, "acme"), "acme", "agent05")
+	require.NoError(t, err)
+	var bound []string
+	for _, binding := range user.CertBindings {
+		if binding.Kind == qrdbsdk.CertBindingSPKIThumbprint {
+			bound = append(bound, binding.Thumbprint)
+		}
+	}
+	assert.Equal(t, []string{qrdbsdk.ComputeSPKIThumbprint(enrolled)}, bound,
+		"the certificate principal must stay bound to the enrolled key")
 }
 
 // TestAgentRegistrarRefusal covers the classifier's whole vocabulary: the two
