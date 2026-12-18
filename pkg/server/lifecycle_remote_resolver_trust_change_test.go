@@ -1,0 +1,141 @@
+//go:build !integration
+
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"context"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+)
+
+// dropConns closes every connection the node accepted, so the next RPC on a
+// backend dials, and handshakes, again.
+func (n *linkNode) dropConns() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, c := range n.conns {
+		_ = c.Close()
+	}
+	n.conns = nil
+}
+
+// A backend built while only CA A was trusted, and kept in the pool when CA
+// B joined (its link verified under A, still trusted), reconnects to the same
+// registered node, with the same key, presenting a certificate B issued: the
+// handshake verifies under the roots trusted at that moment.
+func TestRemoteBackendPool_RetainedBackendReconnectsUnderANewlyTrustedCA(t *testing.T) {
+	t.Parallel()
+	caA, caB := newTestCA(t, "member CA at build"), newTestCA(t, "member CA joined later")
+	key := newNodeKey(t)
+	node := startLinkNode(t, issueNodeCert(t, caA, "agent-reissued", key))
+	reg := linkNodeReg(t, "daemon-reissued", node.addr, "agent-reissued", key)
+	pool := cachePool(reg)
+	trust := newSwitchableTrust(caA)
+	trust.install(t, pool)
+
+	b := remoteBackendOrFail(t, pool, reg, "codex")
+	t.Cleanup(func() { _ = b.CloseAll() })
+	acceptLink(t, b, "the node under the CA trusted at build")
+
+	trust.add(caB)
+	if got, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != b {
+		t.Fatal("the backend verified under a CA still trusted left the pool when another CA joined")
+	}
+	reissued := issueNodeCert(t, caB, "agent-reissued", key)
+	node.cert.Store(&reissued)
+	node.dropConns()
+	acceptLinkAfterRefusal(t, b, "the same node reconnecting under the CA that joined after the build")
+
+	pool.mu.Lock()
+	link := pool.links[b]
+	pool.mu.Unlock()
+	if link == nil || string(link.get()) != string(caB.cert.Raw) {
+		t.Fatal("the reconnect did not record the CA it verified under")
+	}
+}
+
+// When a CA is withdrawn, a connection verified only under it is closed as
+// soon as the trust change is announced, with no later lookup of its host.
+func TestRemoteBackendPool_WithdrawalClosesAnOpenLinkWithoutALookup(t *testing.T) {
+	t.Parallel()
+	caA, caB := newTestCA(t, "member CA withdrawn"), newTestCA(t, "member CA kept")
+	key := newNodeKey(t)
+	node := startLinkNode(t, issueNodeCert(t, caA, "agent-open", key))
+	reg := linkNodeReg(t, "daemon-open", node.addr, "agent-open", key)
+	pool := cachePool(reg)
+	trust := newSwitchableTrust(caA, caB)
+	trust.install(t, pool)
+	srv := &Server{}
+	srv.onNodeLinkTrustChange(pool.revalidateLinks)
+
+	b := remoteBackendOrFail(t, pool, reg, "codex")
+	t.Cleanup(func() { _ = b.CloseAll() })
+	acceptLink(t, b, "the node under the CA about to be withdrawn")
+
+	trust.remove(caA)
+	srv.notifyNodeLinkTrustChange()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := b.ListModels(ctx)
+	if err == nil || strings.Contains(err.Error(), "code = Unimplemented") {
+		t.Fatalf("the open link under the withdrawn CA still carries calls: %v", err)
+	}
+	pool.mu.Lock()
+	_, pooled := pool.entries[reg.Host].backends["codex"]
+	pool.mu.Unlock()
+	if pooled {
+		t.Fatal("the backend verified under the withdrawn CA is still pooled")
+	}
+}
+
+// An embedded agent's in-process link has no CA to revalidate: a change of
+// the trusted CAs neither evicts nor closes its backend.
+func TestRemoteBackendPool_TrustChangeLeavesEmbeddedLinks(t *testing.T) {
+	t.Parallel()
+	caA := newTestCA(t, "member CA withdrawn")
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := ggrpc.NewServer()
+	go func() { _ = plain.Serve(lis) }()
+	t.Cleanup(plain.Stop)
+
+	reg := linkNodeReg(t, "daemon-embedded", lis.Addr().String(), "agent-embedded", newNodeKey(t))
+	pool := cachePool(reg)
+	trust := newSwitchableTrust(caA)
+	trust.install(t, pool)
+	pool.embeddedDialers = NewEmbeddedDialerRegistry()
+	pool.embeddedDialers.Register(reg.Host, func(context.Context, string) (*ggrpc.ClientConn, error) {
+		return ggrpc.NewClient(lis.Addr().String(), ggrpc.WithTransportCredentials(insecure.NewCredentials()))
+	})
+
+	b := remoteBackendOrFail(t, pool, reg, "codex")
+	t.Cleanup(func() { _ = b.CloseAll() })
+	acceptLink(t, b, "the embedded agent")
+
+	trust.remove(caA)
+	pool.revalidateLinks()
+	if got, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != b {
+		t.Fatal("a trust change dropped the embedded agent's backend")
+	}
+	acceptLink(t, b, "the embedded agent after a trust change")
+}

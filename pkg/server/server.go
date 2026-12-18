@@ -2202,6 +2202,8 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 		}
 	}
 	s.adoptCA(ca)
+	// Node links verified only under the replaced CA are closed now.
+	s.notifyNodeLinkTrustChange()
 	if resyncRESTCA != nil {
 		resyncRESTCA(s)
 	}

@@ -512,6 +512,28 @@ func (s *Server) nodeLinkTrustGeneration() string {
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
+// onNodeLinkTrustChange registers f to run after the CAs node links verify
+// under change: UpdateCA adopted a CA, or a refresh changed the members'
+// bundles. f runs on the changing goroutine, with no lock of this server
+// held.
+func (s *Server) onNodeLinkTrustChange(f func()) {
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	c.trustWatchers = append(c.trustWatchers, f)
+	c.mu.Unlock()
+}
+
+// notifyNodeLinkTrustChange runs every onNodeLinkTrustChange watcher.
+func (s *Server) notifyNodeLinkTrustChange() {
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	watchers := append([]func(){}, c.trustWatchers...)
+	c.mu.Unlock()
+	for _, f := range watchers {
+		f()
+	}
+}
+
 // nodeLinkTrustsCA reports whether the CA certificate (DER) is one the node
 // link verifies fleet nodes against: a certificate of the platform CA bundle
 // or, in cluster mode, of a current member's bundle (nodeLinkRootCAs).
@@ -604,6 +626,9 @@ type clusterClientCACache struct {
 	// write after its current one, for a CA adopted while it ran.
 	retrying     bool
 	retryPending bool
+	// trustWatchers are called after the node-link trust changes
+	// (onNodeLinkTrustChange).
+	trustWatchers []func()
 	// source overrides the server's replicated store; nil reads the server's.
 	source clusterClientCASource
 	// loaded is set once a refresh has succeeded.
@@ -749,11 +774,15 @@ func (s *Server) refreshClusterClientCAs(ctx context.Context) error {
 
 	c := &s.clusterClientCAs
 	c.mu.Lock()
-	if !c.loaded || c.sum != sum {
+	changed := !c.loaded || c.sum != sum
+	if changed {
 		c.bundles, c.sum, c.base, c.cfg = trusted, sum, nil, nil
 	}
 	c.loaded = true
 	c.mu.Unlock()
+	if changed {
+		s.notifyNodeLinkTrustChange()
+	}
 
 	if len(removed) == 0 || s.config == nil || members.leader == 0 || members.leader != s.config.Raft.NodeID {
 		return nil

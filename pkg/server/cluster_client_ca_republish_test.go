@@ -201,3 +201,49 @@ func TestRepublishClusterClientCA_CoalescesIntoOneWorker(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// UpdateCA, and a refresh that changes the members' bundles, announce the
+// change of the node-link trust (the pool revalidates its links on it); a
+// refresh that reads the same set does not.
+func TestNodeLinkTrustChange_AnnouncedOnUpdateCAAndMemberChange(t *testing.T) {
+	member := newClientCATestServer(t, true)
+	member.caWired.Store(true)
+	var announced atomic.Int32
+	member.onNodeLinkTrustChange(func() { announced.Add(1) })
+	if err := member.UpdateCA(xkmsca.New(t, "rotated "+t.Name())); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+	if n := announced.Load(); n != 1 {
+		t.Fatalf("UpdateCA announced %d trust changes, want 1", n)
+	}
+
+	peerBundle, err := xkmsca.New(t, "peer "+t.Name()).CABundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeClusterClientCASource{entries: map[string][]byte{"node-2": peerBundle}, ids: map[uint64]bool{1: true, 2: true}, leader: 1}
+	cfg := &config.Config{}
+	cfg.Server.Mode = config.ServerModeCluster
+	cfg.Raft.NodeID = 1
+	peer := &Server{xkmsCA: newFakeTrustedCA(t), config: cfg}
+	peer.clusterClientCAs.source = store
+	var changes atomic.Int32
+	peer.onNodeLinkTrustChange(func() { changes.Add(1) })
+	for range 2 {
+		if err := peer.refreshClusterClientCAs(context.Background()); err != nil {
+			t.Fatalf("refresh: %v", err)
+		}
+	}
+	if n := changes.Load(); n != 1 {
+		t.Fatalf("two refreshes of one member set announced %d changes, want 1", n)
+	}
+	store.mu.Lock()
+	delete(store.entries, "node-2")
+	store.mu.Unlock()
+	if err := peer.refreshClusterClientCAs(context.Background()); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if n := changes.Load(); n != 2 {
+		t.Fatalf("a withdrawn member CA announced %d changes in all, want 2", n)
+	}
+}
