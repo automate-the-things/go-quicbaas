@@ -231,6 +231,7 @@ func newTestSelfSigned(t *testing.T, cn string) (*x509.Certificate, tls.Certific
 		BasicConstraintsValid: true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		DNSNames:              []string{"localhost"},
+		IPAddresses:           []net.IP{net.IPv6loopback, net.ParseIP(config.DefaultSealedBindHost)},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	require.NoError(t, err)
