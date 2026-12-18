@@ -433,7 +433,8 @@ func (s *prefixDraftServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges proves that on Gitea and
 // GitLab, which mark a draft by a title prefix, refreshing an unlabelled epic
-// PR leaves it draft (SF-TR-05, SF-D-25): the rewrite keeps the prefix, and a
+// PR leaves it draft (SF-TR-05, SF-D-25): the rewrite keeps the prefix (on
+// Gitea, whose prefixes are the server's, the whole title), and a
 // second call with the same body sees the prefixed title as current and
 // writes nothing.
 func TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges(t *testing.T) {
@@ -448,7 +449,7 @@ func TestSF_TR_05_EpicPRRefreshKeepsDraftOnPrefixForges(t *testing.T) {
 		want  string // the title the refresh writes
 	}{
 		{ForgeGitea, "WIP: " + spec.Title, "WIP: " + spec.Title},
-		{ForgeGitea, "[wip] old title", "[wip] " + spec.Title},
+		{ForgeGitea, "[wip] old title", "[wip] old title"},
 		{ForgeGitLab, "Draft: " + spec.Title, "Draft: " + spec.Title},
 		{ForgeGitLab, "(Draft) old title", "(Draft) " + spec.Title},
 	}
@@ -537,6 +538,52 @@ func TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixDraft(t *testing.T) {
 // refresh does not return to draft a Gitea or GitLab PR someone marked ready
 // after EpicPR listed it (SF-TR-05): a body-only edit sends no title, and a
 // title change reads the PR again and takes the title from its state then.
+// TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixThatStartsWithADefault proves
+// that on a Gitea server whose only draft prefix is a custom marker beginning
+// with a shipped default (`WIP: HOLD`), a refresh leaves the draft's title as
+// it is and so leaves it draft (SF-TR-05, SF-D-25): keeping only the default
+// `WIP: ` would write `WIP: Epic #…`, which this server holds as ready.
+func TestSF_TR_05_EpicPRRefreshKeepsACustomPrefixThatStartsWithADefault(t *testing.T) {
+	in := epicOpenInput()
+	spec, err := EpicPullRequestSpec(in)
+	if err != nil {
+		t.Fatalf("EpicPullRequestSpec: %v", err)
+	}
+	const title = "WIP: HOLD old title"
+	srv := &prefixDraftServer{
+		kind: ForgeGitea, branch: spec.HeadRef, prefixes: []string{"WIP: HOLD"},
+		title: title, body: "old body",
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	forge, err := NewGiteaBackend(GiteaConfig{BaseURL: ts.URL, Token: "t", Waiter: &immediateWaiter{}})
+	if err != nil {
+		t.Fatalf("gitea backend: %v", err)
+	}
+
+	got, err := EpicPR(context.Background(), forge, epicRepo, in)
+	if err != nil {
+		t.Fatalf("EpicPR: %v", err)
+	}
+	srv.mu.Lock()
+	sent := append([]map[string]string(nil), srv.sent...)
+	srv.mu.Unlock()
+	state := srv.state()
+	if !got.Updated || !got.PullRequest.Draft || !state.draft {
+		t.Fatalf("updated=%v draft=%v, forge draft=%v; want an update that stays draft",
+			got.Updated, got.PullRequest.Draft, state.draft)
+	}
+	if state.title != title || state.body != spec.Body {
+		t.Errorf("forge holds %q, want the title untouched (%q) and the rendered body", state.title, title)
+	}
+	if len(sent) != 1 {
+		t.Fatalf("%d edits, want 1", len(sent))
+	}
+	if _, titled := sent[0]["title"]; titled {
+		t.Errorf("edit %v sends a title, want a body-only edit", sent[0])
+	}
+}
+
 func TestSF_TR_05_EpicPRRefreshKeepsAPRMarkedReadySinceTheListing(t *testing.T) {
 	in := epicOpenInput()
 	spec, err := EpicPullRequestSpec(in)
@@ -552,7 +599,7 @@ func TestSF_TR_05_EpicPRRefreshKeepsAPRMarkedReadySinceTheListing(t *testing.T) 
 		titled bool   // whether the edit sends a title
 	}{
 		{"gitea/body-only", ForgeGitea, "WIP: " + spec.Title, spec.Title, spec.Title, false},
-		{"gitea/title", ForgeGitea, "WIP: old title", "old title", spec.Title, true},
+		{"gitea/draft-title", ForgeGitea, "WIP: old title", "old title", "old title", false},
 		{"gitlab/body-only", ForgeGitLab, "Draft: " + spec.Title, spec.Title, spec.Title, false},
 		{"gitlab/title", ForgeGitLab, "Draft: old title", "old title", spec.Title, true},
 	}
@@ -634,11 +681,11 @@ func TestKeepDraftTitle(t *testing.T) {
 	}{
 		{ForgeGitHub, ForgePullRequest{Draft: true, Title: "WIP: old"}, "new", "new"},
 		{ForgeGitea, ForgePullRequest{Draft: false, Title: "old"}, "new", "new"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: old"}, "new", "WIP: new"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP:old"}, "new", "WIP:new"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "[WIP] old"}, "new", "[WIP] new"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "Wip: old"}, "new", "Wip: new"},
-		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: old"}, "WIP: new", "WIP: new"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: old"}, "new", "WIP: old"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "WIP: HOLD old"}, "new", "WIP: HOLD old"},
+		{ForgeGitea, ForgePullRequest{Draft: true, Title: "[WIP] old"}, "new", "[WIP] old"},
+		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "draft:old"}, "new", "draft:new"},
+		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "Draft: old"}, "Draft: new", "Draft: new"},
 		{ForgeGitea, ForgePullRequest{Draft: true, Title: "custom old"}, "new", "custom old"},
 		{ForgeGitea, ForgePullRequest{Draft: true, Title: "custom old"}, "WIP: new", "custom old"},
 		{ForgeGitLab, ForgePullRequest{Draft: true, Title: "Draft: old"}, "new", "Draft: new"},

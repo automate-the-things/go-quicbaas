@@ -46,29 +46,37 @@ var (
 )
 
 // draftTitlePrefixes are the title prefixes by which a forge without a draft
-// field marks a pull request draft: Gitea's shipped default
-// PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES and GitLab's draft markers, matched
-// without regard to case, as the forges match them. A spaced form is listed
-// before its bare form so the space stays with the prefix; the first is the
-// one this package writes (giteaDraftPrefix, gitlabDraftPrefix).
+// field, whose prefixes are fixed, marks a pull request draft: GitLab's draft
+// markers, matched without regard to case, as the forge matches them. A spaced
+// form is listed before its bare form so the space stays with the prefix; the
+// first is the one this package writes (gitlabDraftPrefix). Gitea is not
+// listed: its prefixes are the server's PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES,
+// which an operator may replace, so no list here is known to be the one in
+// force.
 var draftTitlePrefixes = map[ForgeType][]string{
-	ForgeGitea:  {giteaDraftPrefix + " ", giteaDraftPrefix, "[WIP] ", "[WIP]"},
 	ForgeGitLab: {gitlabDraftPrefix, "Draft:", "[Draft] ", "[Draft]", "(Draft) ", "(Draft)"},
 }
 
 // keepDraftTitle returns the title to send when current's title is rewritten
 // to title on forge, so that the rewrite leaves a draft in draft (SF-TR-05,
-// SF-D-25). On a forge that marks a draft by a title prefix, a draft's new
-// title keeps the prefix current's title carries; a title that already has a
-// known prefix is sent as is. A draft whose title carries none of the known
-// prefixes is marked by one the server was configured with (Gitea's
-// PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES): its marker is unknown here, so its
-// title is returned untouched rather than given a default prefix the server
-// may not recognise, which would take it out of draft. A pull request that is
-// not draft, or a forge with a draft field (GitHub), gets title unchanged.
+// SF-D-25). A Gitea draft keeps its title untouched: the server's draft
+// prefixes are configurable, so the marker the title carries is unknown here;
+// even a title that starts with a shipped default may carry a longer custom
+// marker (`WIP: HOLD`) that a rewrite keeping only the default (`WIP: `) would
+// drop, taking the pull request out of draft. On GitLab, whose markers are
+// fixed, a draft's new title keeps the prefix current's title carries, and a
+// title that already has one is sent as is; a GitLab draft whose title carries
+// none of them keeps its title untouched. A pull request that is not draft, or
+// a forge with a draft field (GitHub), gets title unchanged.
 func keepDraftTitle(forge ForgeType, current ForgePullRequest, title string) string {
+	if !current.Draft {
+		return title
+	}
+	if forge == ForgeGitea {
+		return current.Title
+	}
 	prefixes := draftTitlePrefixes[forge]
-	if !current.Draft || len(prefixes) == 0 {
+	if len(prefixes) == 0 {
 		return title
 	}
 	for _, prefix := range prefixes {
