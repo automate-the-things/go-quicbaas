@@ -394,6 +394,17 @@ func (cl *ControlLoop) handleSchedule(ctx context.Context) (JobState, error) {
 	return JobStateAssigning, nil
 }
 
+// authorizeAssignment authorizes the lead's assignment of work to its
+// workers: the workflow's topology first, then the tenant's signed
+// communication policy (JobRun.authorizeCommunication).
+func (cl *ControlLoop) authorizeAssignment(ctx context.Context) error {
+	topology := TopologyHubAndSpoke
+	if cl.workflow != nil && cl.workflow.Settings.Topology != "" {
+		topology = cl.workflow.Settings.Topology
+	}
+	return cl.job.authorizeCommunication(ctx, topology, "lead", "worker", "assign")
+}
+
 // handleAssign auto-spawns worker sessions and creates tasks for each work item
 // in the current execution wave. It branches on WorkflowMode to control which
 // agents may be spawned and populates agent identities for security tracking.
@@ -404,6 +415,12 @@ func (cl *ControlLoop) handleSchedule(ctx context.Context) (JobState, error) {
 func (cl *ControlLoop) handleAssign(ctx context.Context) (JobState, error) {
 	if err := ctx.Err(); err != nil {
 		return JobStateFailed, err
+	}
+
+	// No worker is spawned, no task published and none claimed for an
+	// assignment the communication policy refuses.
+	if commErr := cl.authorizeAssignment(ctx); commErr != nil {
+		return JobStateFailed, commErr
 	}
 
 	// Get backends for capability matching.
@@ -597,6 +614,14 @@ func (cl *ControlLoop) handleExecute(ctx context.Context) (JobState, error) {
 		waveItems = cl.workItems
 	}
 
+	// The lead's assignment to its workers is authorized before any worker is
+	// prompted. A refusal, or a policy that cannot be read, fails the wave
+	// here: it is not recorded as a worker failure and the wave never
+	// advances past work that was not done.
+	if commErr := cl.authorizeAssignment(ctx); commErr != nil {
+		return JobStateFailed, commErr
+	}
+
 	// Track which items were handled by direct prompting so we know which
 	// ones to fall back to polling for.
 	directHandled := make(map[int]struct{}, len(waveItems))
@@ -627,17 +652,6 @@ func (cl *ControlLoop) handleExecute(ctx context.Context) (JobState, error) {
 		for sid, items := range sessionItems {
 			go func(sessionID string, work []*indexedWorkItem) {
 				for _, iw := range work {
-					// Validate communication policy — the workflow's topology,
-					// then the tenant's signed policy — before prompting worker.
-					topology := TopologyHubAndSpoke
-					if cl.workflow != nil && cl.workflow.Settings.Topology != "" {
-						topology = cl.workflow.Settings.Topology
-					}
-					if commErr := cl.job.authorizeCommunication(ctx, topology, "lead", "worker", "assign"); commErr != nil {
-						results <- workerResult{index: iw.index, err: commErr}
-						continue
-					}
-
 					promptRole := iw.item.RequiredRole
 					if promptRole == "" {
 						promptRole = "worker"
