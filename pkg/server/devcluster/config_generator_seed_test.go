@@ -149,3 +149,36 @@ func TestGenerateConfigFiles_RefusesPrivateKeyPin(t *testing.T) {
 	_, statErr := os.Stat(outputDir)
 	require.True(t, os.IsNotExist(statErr), "no output directory is created")
 }
+
+
+// TestGenerateConfigFiles_NodeWithoutConfig proves generation still writes
+// the file of a node whose Config a caller cleared through the manager's
+// node pointers (#3753): the pin check skips it, and the file comes from the
+// node's ports, address and data directory.
+func TestGenerateConfigFiles_NodeWithoutConfig(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	dataDir := t.TempDir()
+	mgr, err := NewManager(&ManagerConfig{
+		DevCluster: &config.DevClusterConfig{
+			NodeCount:         3,
+			DataDir:           dataDir,
+			BasePorts:         config.DefaultDevClusterPorts(),
+			UnixSocketPattern: filepath.Join(dataDir, "quicbaas-node-{n}.sock"),
+		},
+		BaseConfig: createTestBaseConfig(),
+		Logger:     log,
+	})
+	require.NoError(t, err)
+	require.NoError(t, mgr.Start(context.Background()))
+	node := mgr.Nodes()[0]
+	node.Config = nil
+
+	outputDir := filepath.Join(t.TempDir(), "nodes")
+	require.NotPanics(t, func() {
+		err = NewConfigGenerator(mgr).GenerateConfigFiles(outputDir)
+	})
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(outputDir, fmt.Sprintf("node-%d.yaml", node.NodeID)))
+	require.NoError(t, err, "the node's file is written")
+}
