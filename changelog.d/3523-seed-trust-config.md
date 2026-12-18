@@ -36,3 +36,6 @@
   refused as blank even when an embedding host sets a default for it, and a
   `bootstrap.seed` environment binding whose variable is unset no longer
   reads as an empty seed that refuses the start (#3748).
+- A config `Loader` reused for a missing file no longer carries over the
+  settings, the bootstrap seed included, of the file it read before;
+  overrides and bindings set on it stay (#3748).
