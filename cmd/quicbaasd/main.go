@@ -286,7 +286,7 @@ func initConfig() {
 	if cfgFile != "" {
 		// If config file is explicitly specified, use it.
 		viper.SetConfigFile(cfgFile)
-		if err := viper.ReadInConfig(); err != nil {
+		if err := bootstrapdecode.ReadInConfig(viper.GetViper()); err != nil {
 			fmt.Fprintf(os.Stderr, "Error reading config file: %v\n", err)
 			os.Exit(1)
 		}
@@ -400,7 +400,7 @@ func initConfig() {
 func discoverConfigFile(v *viper.Viper, names []string) (bool, error) {
 	for _, name := range names {
 		v.SetConfigName(name)
-		err := v.ReadInConfig()
+		err := bootstrapdecode.ReadInConfig(v)
 		if err == nil {
 			return true, nil
 		}

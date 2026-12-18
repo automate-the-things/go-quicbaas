@@ -496,3 +496,42 @@ func TestLoader_ReuseMissingFileDropsPreviousSeed(t *testing.T) {
 	require.NoError(t, cfg.Bootstrap.validate())
 	require.Equal(t, "debug", cfg.Logging.Level, "an override survives the cleared file layer")
 }
+
+
+// TestLoader_BareDottedBootstrapKeys proves a literal top-level
+// `bootstrap.seed` or `bootstrap.seed_trust` key with a null value is kept
+// present and refused, as the nested form is (#3752).
+func TestLoader_BareDottedBootstrapKeys(t *testing.T) {
+	cfg := loadSeedYAML(t, "bootstrap.seed:\n")
+	require.NotNil(t, cfg.Bootstrap.Seed, "a bare dotted seed is present")
+	require.Empty(t, *cfg.Bootstrap.Seed)
+	require.Error(t, cfg.Bootstrap.validate())
+
+	cfg = loadSeedYAML(t, "bootstrap.seed_trust:\n")
+	require.NotNil(t, cfg.Bootstrap.SeedTrust, "a bare dotted pin is present")
+	require.Empty(t, *cfg.Bootstrap.SeedTrust)
+	require.ErrorIs(t, cfg.Bootstrap.validate(), errSeedTrustNotPublicKey)
+}
+
+// TestLoader_HostOverrideOutranksEnvironment proves the pin an SDK host sets
+// through GetViper().Set is the one the Loader returns (#3752): neither the
+// environment nor a bare key in the file replaces it.
+func TestLoader_HostOverrideOutranksEnvironment(t *testing.T) {
+	pin, _ := seedTrustPEM(t)
+	other, _ := seedTrustPEM(t)
+	t.Setenv("QUICBAAS_BOOTSTRAP_SEED_TRUST", other)
+	configFile := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte("bootstrap:\n  seed_trust:\n"), 0o600))
+
+	loader := NewLoader()
+	loader.GetViper().Set("bootstrap.seed_trust", pin)
+	cfg, err := loader.Load(configFile)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.Bootstrap.SeedTrust)
+	require.Equal(t, pin, *cfg.Bootstrap.SeedTrust, "the host's pin wins")
+
+	require.NoError(t, os.WriteFile(configFile, []byte("bootstrap.seed_trust:\n"), 0o600))
+	cfg, err = loader.Load(configFile)
+	require.NoError(t, err)
+	require.Equal(t, pin, *cfg.Bootstrap.SeedTrust, "the host's pin wins over a bare dotted key")
+}
