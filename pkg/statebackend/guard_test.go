@@ -277,3 +277,50 @@ func TestLock_GuardWaitHasOneDeadline(t *testing.T) {
 		t.Fatal("taking the guard ran past its limit")
 	}
 }
+
+// hangingReleaseStore answers CompareAndDelete only when its context ends,
+// as a store that stops answering during a guard's release would.
+type hangingReleaseStore struct {
+	*memLockStore
+	deadline chan bool
+}
+
+func (s *hangingReleaseStore) CompareAndDelete(ctx context.Context, _ string, _ []byte) (bool, error) {
+	_, has := ctx.Deadline()
+	s.deadline <- has
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// TestLock_GuardReleaseIsBounded: when the store stops answering while a
+// guard is released, the request still ends within the release limit, its
+// mutation stands, and the unreleased guard is left to expire (#3759).
+func TestLock_GuardReleaseIsBounded(t *testing.T) {
+	locks := &hangingReleaseStore{memLockStore: newMemLockStore(), deadline: make(chan bool, 1)}
+	objects := newMemObjects()
+	h := newNodeHandler(t, objects, locks)
+	h.locks.releaseLimit = 50 * time.Millisecond
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- serve(h, http.MethodPost, "", bytes.NewReader([]byte(`{"serial":1}`))) }()
+	select {
+	case rec := <-done:
+		wantStatus(t, rec, http.StatusOK, "POST whose guard release hangs")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler stayed blocked in the guard's release")
+	}
+	if !<-locks.deadline {
+		t.Fatal("the guard's release ran without a deadline")
+	}
+	if len(objects.puts) != 1 {
+		t.Fatalf("the POST committed %d writes, want 1", len(objects.puts))
+	}
+	raw, err := locks.Get(context.Background(), guardKey("t1", "prod"))
+	if err != nil {
+		t.Fatalf("the unreleased guard is gone: %v", err)
+	}
+	var g guardRecord
+	if err := json.Unmarshal(raw, &g); err != nil || g.Expires <= time.Now().UnixNano() {
+		t.Fatalf("the unreleased guard does not expire later: %s", raw)
+	}
+}

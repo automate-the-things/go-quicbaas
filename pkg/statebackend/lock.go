@@ -81,6 +81,9 @@ const (
 	defaultGuardWait = 30 * time.Second
 	// defaultGuardPoll is the pause between attempts on a busy guard.
 	defaultGuardPoll = 25 * time.Millisecond
+	// defaultGuardRelease bounds the release of a guard; a release that
+	// does not finish in time leaves the guard to expire.
+	defaultGuardRelease = 5 * time.Second
 )
 
 // locker takes, reads and releases state locks in a LockStore, and orders a
@@ -92,11 +95,13 @@ type locker struct {
 	ttl   time.Duration
 	wait  time.Duration
 	poll  time.Duration
+	// releaseLimit bounds the store call that releases a guard.
+	releaseLimit time.Duration
 }
 
 // newLocker returns a locker over store with the default guard timings.
 func newLocker(store LockStore) *locker {
-	return &locker{store: store, now: time.Now, ttl: defaultGuardTTL, wait: defaultGuardWait, poll: defaultGuardPoll}
+	return &locker{store: store, now: time.Now, ttl: defaultGuardTTL, wait: defaultGuardWait, poll: defaultGuardPoll, releaseLimit: defaultGuardRelease}
 }
 
 // guardRecord is the value of a write guard: the holder's random token, so
@@ -117,7 +122,7 @@ func guardKey(tenant, name string) string {
 // commit are one step that no lock transition can fall between: a LOCK that
 // returns has seen every write admitted before it. fn runs under a deadline
 // of half the guard's TTL; the guard is released when fn returns, even when
-// the request is canceled.
+// the request is canceled, by a store call bounded by l.releaseLimit.
 func (l *locker) serialize(ctx context.Context, tenant, name string, fn func(ctx context.Context) error) error {
 	key := guardKey(tenant, name)
 	record, err := l.takeGuard(ctx, key)
@@ -125,8 +130,11 @@ func (l *locker) serialize(ctx context.Context, tenant, name string, fn func(ctx
 		return err
 	}
 	defer func() {
-		// A failed release leaves the guard to expire.
-		_, _ = l.store.CompareAndDelete(context.WithoutCancel(ctx), key, record)
+		// The release outlives a canceled request but not its own limit: a
+		// store that does not answer leaves the guard to expire.
+		relCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.releaseLimit)
+		defer cancel()
+		_, _ = l.store.CompareAndDelete(relCtx, key, record)
 	}()
 	var held guardRecord
 	if err := json.Unmarshal(record, &held); err != nil {
