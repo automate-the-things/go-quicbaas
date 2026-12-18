@@ -599,6 +599,13 @@ type TokenSessionContext struct {
 	// (cnf.jkt). When set, a refresh MUST present a DPoP proof over the same
 	// key, and the renewed access token stays bound to it.
 	Jkt string `json:"jkt,omitempty" yaml:"jkt,omitempty"`
+
+	// Origin names the issuer that minted the session: "session" for a login
+	// session (IssueSessionRefresh, IssueHardwareTokens), empty for an OAuth
+	// grant. Session refresh redeems only a "session" credential, so an OAuth
+	// refresh token, whose grant authenticated a client, cannot be renewed at
+	// the unauthenticated session refresh route.
+	Origin string `json:"origin,omitempty" yaml:"origin,omitempty"`
 }
 
 // Policy represents an ABAC policy document.

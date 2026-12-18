@@ -175,6 +175,9 @@ func (m *memTokenStorage) GetTokenByValue(_ context.Context, _ string) (*iam.Tok
 	return nil, iam.ErrMTLSClientNotFound
 }
 func (m *memTokenStorage) RevokeToken(_ context.Context, _ string) error { return nil }
+func (m *memTokenStorage) RevokeTokenIfLive(_ context.Context, _ string) (bool, error) {
+	return true, nil
+}
 func (m *memTokenStorage) IsTokenRevoked(_ context.Context, _ string) (bool, error) {
 	return false, nil
 }
