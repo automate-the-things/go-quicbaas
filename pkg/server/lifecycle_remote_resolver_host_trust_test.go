@@ -340,3 +340,77 @@ func TestRemoteBackendPool_TrustIsRecordedPerBackend(t *testing.T) {
 		t.Fatal("the backend verified under the still-trusted CA was retired")
 	}
 }
+
+// A handshake the node-identity check refuses leaves the CA the backend last
+// verified under recorded, even when the refused chain verified under
+// another trusted CA and its certificate matches the identity only through a
+// wildcard name.
+func TestRemoteBackendPool_RefusedIdentityKeepsTheRecordedCA(t *testing.T) {
+	t.Parallel()
+	caA, caB := newTestCA(t, "member CA verified"), newTestCA(t, "member CA of the refused handshake")
+	key := newNodeKey(t)
+	const principal = "agent-exact.fleet.test"
+	node := startLinkNode(t, issueNodeCert(t, caA, principal, key))
+	reg := linkNodeReg(t, "daemon-exact", node.addr, principal, key)
+	pool := cachePool(reg)
+	trust := newSwitchableTrust(caA, caB)
+	trust.install(t, pool)
+
+	b := remoteBackendOrFail(t, pool, reg, "codex")
+	t.Cleanup(func() { _ = b.CloseAll() })
+	acceptLink(t, b, "the node under its registered name")
+
+	wildcard := &x509.Certificate{
+		SerialNumber: big.NewInt(testSerial.Add(1)),
+		Subject:      pkix.Name{CommonName: "agent-wildcard"},
+		DNSNames:     []string{"*.fleet.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, wildcard, caB.cert, &key.PublicKey, caB.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.serve(tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key})
+	refuseLink(t, b, "a certificate naming the identity only by a wildcard", handshakeRefusedText)
+
+	pool.mu.Lock()
+	link := pool.links[b]
+	pool.mu.Unlock()
+	if link == nil {
+		t.Fatal("the backend has no node-link record")
+	}
+	if got := link.get(); string(got) != string(caA.cert.Raw) {
+		t.Fatal("a handshake the identity check refused replaced the CA the backend last verified under")
+	}
+}
+
+// A backend dropped because the CA its node link verified under left the
+// trust is closed: its open connection is torn down and a call on it fails.
+func TestRemoteBackendPool_EvictedBackendIsClosed(t *testing.T) {
+	t.Parallel()
+	caA, caB := newTestCA(t, "member CA withdrawn"), newTestCA(t, "member CA kept")
+	key := newNodeKey(t)
+	node := startLinkNode(t, issueNodeCert(t, caA, "agent-evicted", key))
+	reg := linkNodeReg(t, "daemon-evicted", node.addr, "agent-evicted", key)
+	pool := cachePool(reg)
+	trust := newSwitchableTrust(caA, caB)
+	trust.install(t, pool)
+
+	b := remoteBackendOrFail(t, pool, reg, "codex")
+	t.Cleanup(func() { _ = b.CloseAll() })
+	acceptLink(t, b, "the node under the CA about to be withdrawn")
+
+	trust.remove(caA)
+	if _, _, ok := pool.cachedBackend(reg, "codex"); ok {
+		t.Fatal("the backend verified under the withdrawn CA is still pooled")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := b.ListModels(ctx)
+	if err == nil || strings.Contains(err.Error(), "code = Unimplemented") {
+		t.Fatalf("a call on the evicted backend reached the node: %v", err)
+	}
+}
