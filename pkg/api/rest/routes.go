@@ -861,8 +861,8 @@ func rawRouteSpecs() []RouteSpec {
 		Method:  "POST",
 		Pattern: "/api/v1/cluster/secret",
 		Group:   GroupAPI,
-		Enabled: func(s *Server) bool { return s.clusterSecretHandler != nil },
-		Handler: func(s *Server) http.HandlerFunc { return s.clusterSecretHandler },
+		Enabled: func(s *Server) bool { return s.hasClusterSecretHandler() },
+		Handler: func(s *Server) http.HandlerFunc { return s.HandleClusterSecret },
 	})
 
 	// RAG surface: contributed by the rag build-tag variant.
