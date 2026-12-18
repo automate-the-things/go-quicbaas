@@ -244,7 +244,7 @@ func (s *Server) clientCASnapshot() clientCAState {
 	link.mu.Lock()
 	state.ca = s.xkmsCA
 	link.mu.Unlock()
-	if state.ca == nil || !s.isClusterMode() {
+	if s.config == nil || !s.isClusterMode() {
 		return state
 	}
 	c := &s.clusterClientCAs

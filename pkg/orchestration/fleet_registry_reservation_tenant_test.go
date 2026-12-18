@@ -19,9 +19,10 @@ import (
 	"errors"
 	"testing"
 
-	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // A stored record whose tenant field is missing, or names another tenant than

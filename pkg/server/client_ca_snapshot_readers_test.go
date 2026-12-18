@@ -1,3 +1,5 @@
+//go:build !integration && raft && local && quic && rest && mcp && vector && timeseries && rag
+
 // Copyright (c) 2026 Jeremy Hahn
 // Copyright (c) 2026 Automate The Things, LLC
 //
