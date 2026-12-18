@@ -552,6 +552,36 @@ func TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204(t *testing.T)
 	assert.Zero(t, logoutCalls, "the module's logout handler must not run")
 }
 
+// TestXKMSLoginPlatformToken_RefreshStoreOutageIs503 proves a refresh that
+// fails for a store or signing outage answers 503, so the client keeps its
+// session and retries, while a rejected credential still answers 401.
+func TestXKMSLoginPlatformToken_RefreshStoreOutageIs503(t *testing.T) {
+	srv, _, user := newActivePasskeyLoginNode(t)
+	stub := newLifecycleStub(user.ID)
+	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
+	require.NoError(t, err)
+	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
+	require.True(t, ok, "hosted module is %T", hosted)
+	router := moduleRouter(hosted)
+	login := passkeyLoginTokens(t, router)
+
+	module.refreshSession = func(context.Context, *iam.OIDCProvider, iam.SessionRefreshRequest) (*iam.SessionTokens, error) {
+		return nil, errors.New("store down")
+	}
+	rec := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	refreshCalls, _ := stub.calls()
+	assert.Zero(t, refreshCalls, "the module's refresh handler must not run")
+
+	module.refreshSession = func(context.Context, *iam.OIDCProvider, iam.SessionRefreshRequest) (*iam.SessionTokens, error) {
+		return nil, &iam.SessionRefreshRejectedError{}
+	}
+	rejected := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
+	assert.Equal(t, http.StatusUnauthorized, rejected.Code, rejected.Body.String())
+	refreshCalls, _ = stub.calls()
+	assert.Zero(t, refreshCalls, "the module's refresh handler must not run")
+}
+
 // TestXKMSLoginPlatformToken_LogoutWithPeerCertificateRevokesProviderBearer
 // proves a logout that carries a client certificate is still recognised as a
 // provider logout: the certificate must not send the provider's bearer to

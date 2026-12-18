@@ -448,7 +448,7 @@ func (p *OIDCProvider) TokenMTLS(ctx context.Context, req *MTLSTokenRequest) (*T
 
 	app, err := p.appStorage.GetApp(ctx, req.ClientID)
 	if err != nil {
-		return nil, NewOAuthError(ErrOAuthInvalidClient, "client not found")
+		return nil, clientLoadOAuthError(err)
 	}
 
 	if !contains(app.GrantTypes, GrantTypeClientCredentials) {

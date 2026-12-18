@@ -73,6 +73,9 @@ type xkmsLoginPlatformTokenModule struct {
 	// revokeToken, when set, replaces the provider's RevokeSessionToken;
 	// tests use it to fail one revocation.
 	revokeToken func(ctx context.Context, provider *iam.OIDCProvider, token string) error
+	// refreshSession, when set, replaces the provider's RefreshSession;
+	// tests use it to fail one refresh.
+	refreshSession func(ctx context.Context, provider *iam.OIDCProvider, req iam.SessionRefreshRequest) (*iam.SessionTokens, error)
 	// bearer authorizes the platform bearer a logout presents; its
 	// validator is built on first use.
 	bearer *platformBearerAuthenticator
@@ -283,19 +286,39 @@ func (m *xkmsLoginPlatformTokenModule) platformRefresh(next http.HandlerFunc) ht
 			return
 		}
 
-		tokens, err := provider.RefreshSession(r.Context(), iam.SessionRefreshRequest{
+		req := iam.SessionRefreshRequest{
 			RefreshToken: token,
 			DPoPProof:    r.Header.Get("DPoP"),
 			DPoPMethod:   r.Method,
 			DPoPURI:      lifecycleRequestURI(r),
-		})
+		}
+		var tokens *iam.SessionTokens
+		if m.refreshSession != nil {
+			tokens, err = m.refreshSession(r.Context(), provider, req)
+		} else {
+			tokens, err = provider.RefreshSession(r.Context(), req)
+		}
 		var unknown *iam.SessionRefreshUnknownTokenError
 		if errors.As(err, &unknown) {
 			next(w, r)
 			return
 		}
-		if err != nil || tokens == nil {
-			http.Error(w, "invalid refresh token", http.StatusUnauthorized)
+		if err != nil {
+			// A credential failure logs the client out; a store or signing
+			// outage says nothing about the credential and answers 503, so
+			// the client retries instead of discarding a live session.
+			if errors.As(err, new(*iam.SessionRefreshRejectedError)) ||
+				errors.As(err, new(*iam.SessionRefreshDPoPRequiredError)) ||
+				errors.As(err, new(*iam.SessionRefreshDPoPMismatchError)) ||
+				errors.As(err, new(*iam.SessionRefreshTokenRequiredError)) {
+				http.Error(w, "invalid refresh token", http.StatusUnauthorized)
+				return
+			}
+			http.Error(w, "refresh temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if tokens == nil {
+			http.Error(w, "token issuance failed", http.StatusInternalServerError)
 			return
 		}
 
