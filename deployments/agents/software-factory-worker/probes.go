@@ -201,8 +201,10 @@ git verify-commit HEAD`
 // gitURLUserinfoRefusalProbe proves the image's git refuses a remote URL that
 // carries a credential (go-quicbaas#3467): the system configuration holds
 // transfer.credentialsInUrl=die, `git ls-remote` of a credentialed URL fails
-// with git's plaintext-credentials error, does not echo the token and sends no
-// request, and the supported ways to authenticate still do (go-quicbaas#3605):
+// with git's plaintext-credentials error, does not echo the token and opens no
+// connection to the fixture (each accepted connection is recorded on its own,
+// apart from any Authorization it carries, so a connection that a 401 answers
+// fails the probe too), and the supported ways to authenticate still do (go-quicbaas#3605):
 // against a loopback HTTP fixture that answers 401 to a request with no
 // Authorization and records the one it then gets, a credential helper's answer
 // arrives as HTTP Basic and an http.extraHeader as itself, each checked on its
@@ -218,6 +220,10 @@ python3 -c '
 import http.server, os, sys
 d = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        with open(os.path.join(d, "connections"), "a") as f:
+            f.write("accepted\n")
     def do_GET(self):
         auth = self.headers.get("Authorization")
         if auth is None:
@@ -249,6 +255,7 @@ userinfo=worker:probe-secret-token
 if out=$(git ls-remote "http://$userinfo@$repo" 2>&1); then echo "git accepted a remote URL that carries a credential"; exit 1; fi
 case "$out" in *"uses plaintext credentials"*) ;; *) echo "git did not refuse the credentialed URL with its credentials-in-URL error: $out"; exit 1;; esac
 case "$out" in *probe-secret-token*) echo "git's refusal shows the credential: $out"; exit 1;; esac
+[ ! -e "$fixture/connections" ] || { echo "git connected to the remote before refusing the credentialed URL"; exit 1; }
 [ ! -e "$fixture/auth" ] || { echo "git sent the credentialed URL's request before refusing it"; exit 1; }
 want="Basic $(printf '%s' worker:probe-helper-token | base64)"
 git -c credential.helper= -c credential.helper='!f() { echo username=worker; echo password=probe-helper-token; }; f' ls-remote "http://$repo" >/dev/null 2>&1 || true
