@@ -848,8 +848,11 @@ type Server struct {
 	// serving that failure until restart.
 	moduleREST   *restapi.Server
 	moduleRESTMu sync.Mutex
-	moduleMCP    *mcpapi.Server
-	moduleMCPMu  sync.Mutex
+	// restCAMu serialises installing the CA on the REST servers
+	// (syncRESTCA).
+	restCAMu    sync.Mutex
+	moduleMCP   *mcpapi.Server
+	moduleMCPMu sync.Mutex
 
 	// Health checking
 	health *HealthChecker
@@ -2199,8 +2202,15 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 		}
 	}
 	s.adoptCA(ca)
+	if resyncRESTCA != nil {
+		resyncRESTCA(s)
+	}
 	return s.publishAdoptedCA()
 }
+
+// resyncRESTCA, set in builds with the REST server, installs the current CA
+// on the REST servers the node holds (syncRESTCA). Nil without REST.
+var resyncRESTCA func(*Server)
 
 // GetQRDBClient returns the sharded qrdb client (nil if not initialized).
 // Use ForShard(shardID) on the returned client to obtain a per-shard SDK client.

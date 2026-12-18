@@ -18,8 +18,13 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"log/slog"
 	"time"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
@@ -92,6 +97,7 @@ func (s *Server) startRESTServer() error {
 	}
 
 	s.setRESTServer(restServer)
+	s.syncRESTCA()
 
 	// Wire mTLS authenticators from operator config (rest && iam builds only;
 	// other build combinations compile a no-op stub).
@@ -272,18 +278,14 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 
 	// Wire the embedded TrustedCA into the REST server so the
 	// /api/v1/xkms/ca/* endpoints delegate to go-xkms's production
-	// CA handlers instead of returning 503. The REST server builds
-	// its own adapter around the CA; we only pass the handle.
-	if ca := s.clientCASnapshot().ca; ca != nil {
-		restServer.SetCertificateAuthority(ca)
-	}
-
-	// Mount the cluster CA secret-delivery endpoint (tpm-kek) when the active
-	// cluster CA key strategy delivers post-enrollment material. Inert for
-	// barrier/hsm and non-cluster deployments.
-	if delivery := s.ClusterSecretDeliveryService(); delivery != nil {
-		restServer.SetClusterSecretHandler(delivery.Handler())
-	}
+	// CA handlers instead of returning 503, and mount the cluster CA
+	// secret-delivery endpoint (tpm-kek) when the active cluster CA key
+	// strategy delivers post-enrollment material (inert for barrier/hsm and
+	// non-cluster deployments). Both come from one read of the CA; the
+	// caller that stores the server runs syncRESTCA, and so does UpdateCA,
+	// so a server built while the CA changed serves the current one.
+	ca := s.clientCASnapshot().ca
+	wireRESTCA(restServer, ca, s.clusterSecretDeliveryFor(ca))
 
 	// Mount the forge webhook ingress when the SDLC module is running. Nil when
 	// it is disabled, and the route stays registered either way so a delivery
@@ -392,7 +394,68 @@ func (s *Server) ModuleRESTServer() *restapi.Server {
 	s.mu.Lock()
 	s.moduleREST = srv
 	s.mu.Unlock()
+	s.syncRESTCA()
 	return srv
+}
+
+func init() {
+	resyncRESTCA = (*Server).syncRESTCA
+}
+
+// syncRESTCA sets the CA current now, and the cluster secret delivery built
+// from it, on every REST server this node holds. The CA is read under
+// restCAMu, so of two calls the later one installs the CA current at its
+// read: UpdateCA calls it after adopting a CA, and a builder after storing
+// its server, so neither leaves a REST server on the CA it replaced.
+func (s *Server) syncRESTCA() {
+	s.restCAMu.Lock()
+	defer s.restCAMu.Unlock()
+	s.mu.RLock()
+	servers := [...]*restapi.Server{s.restServer, s.moduleREST}
+	s.mu.RUnlock()
+	ca := s.clientCASnapshot().ca
+	delivery := s.clusterSecretDeliveryFor(ca)
+	for _, rs := range servers {
+		if rs != nil {
+			wireRESTCA(rs, ca, delivery)
+		}
+	}
+}
+
+// wireRESTCA hands ca to rs's /api/v1/xkms/ca/* handlers and mounts
+// delivery's handler. A nil ca or delivery leaves that part as it is.
+func wireRESTCA(rs *restapi.Server, ca xkmssdk.TrustedCA, delivery *clustercasdk.SecretDeliveryService) {
+	if ca != nil {
+		rs.SetCertificateAuthority(ca)
+	}
+	if delivery != nil {
+		rs.SetClusterSecretHandler(delivery.Handler())
+	}
+}
+
+// clusterSecretDeliveryFor is ClusterSecretDeliveryService for the CA ca, a
+// value the caller read through clientCASnapshot: the requester's
+// certificate is checked against ca's bundle. Nil when the strategy delivers
+// no enrollment material or no cluster strategy is active.
+func (s *Server) clusterSecretDeliveryFor(ca xkmssdk.TrustedCA) *clustercasdk.SecretDeliveryService {
+	if s.clusterCAKeyStrategy == nil {
+		return nil
+	}
+	es, ok := clustercasdk.EnrollmentSecretStrategyOf(s.clusterCAKeyStrategy)
+	if !ok {
+		return nil
+	}
+	var pool *x509.CertPool
+	if ca != nil {
+		if p, err := ca.CABundleCertPool(); err == nil {
+			pool = p
+		}
+	}
+	svc := clustercasdk.NewSecretDeliveryService(slog.Default(), pool, es.SecretProvider())
+	if !svc.HasProviders() {
+		return nil
+	}
+	return svc
 }
 
 // cloneTLSConfig returns a clone of cfg, or nil if cfg is nil.
