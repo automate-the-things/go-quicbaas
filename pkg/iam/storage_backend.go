@@ -974,16 +974,19 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 	if tid := TenantFromClientID(clientID); tid != "" {
 		data, err = s.get(appTenantContext(ctx, tid), appKey(tid, clientID))
 	}
-	if err != nil {
+	// Each fallback is taken on not-found only: a store fault or a sealed
+	// tenant on the scoped key fails closed instead of resolving a stale or
+	// legacy copy.
+	if err != nil && dberrors.IsNotFound(err) {
 		if tid := contextTenant(ctx); tid != "" {
 			data, err = s.get(ctx, appKey(tid, clientID))
 		}
 	}
-	if err != nil {
+	if err != nil && dberrors.IsNotFound(err) {
 		data, err = s.get(ctx, legacyAppKey(clientID))
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var app Application
@@ -1359,13 +1362,15 @@ func (s *BackendStorage) GetToken(ctx context.Context, jti string) (*Token, erro
 	tenantID := contextTenant(ctx)
 	// Always attempt the tenant-scoped key first (an empty tenant still has a
 	// distinct scoped key, e.g. "__iam:token::<jti>"), then fall back to the
-	// legacy un-scoped global key (dual-read shim).
+	// legacy un-scoped global key (dual-read shim). The fallback is for
+	// not-found only: any other error on the scoped key is returned, so a
+	// store fault never resolves the legacy copy.
 	data, err := s.get(ctx, tokenKey(tenantID, jti))
-	if err != nil {
+	if err != nil && dberrors.IsNotFound(err) {
 		data, err = s.get(ctx, legacyTokenKey(jti))
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var token Token
@@ -1398,7 +1403,12 @@ func (s *BackendStorage) GetTokenByValue(ctx context.Context, tokenValue string)
 		// a tenant-scoped caller (the OAuth2 token endpoint scopes itself from
 		// the client id) is the only one that can still reach them. Without
 		// this, upgrading would strand every non-system-tenant OAuth refresh
-		// token that worked before it.
+		// token that worked before it. The fallback is for not-found only: an
+		// outage of the shared index is returned, never answered from the
+		// tenant-scoped copy.
+		if !dberrors.IsNotFound(err) {
+			return nil, err
+		}
 		if contextTenant(ctx) == "" {
 			return nil, err
 		}
