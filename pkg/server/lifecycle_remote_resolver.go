@@ -14,10 +14,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,6 +110,7 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 	// the CAs that sign fleet node certificates.
 	pool.nodeLinkTLS = s.nodeLinkClientTLS
 	pool.trustGeneration = s.nodeLinkTrustGeneration
+	pool.trustsCA = s.nodeLinkTrustsCA
 
 	// The embedded agent heartbeats nothing, so placement samples this host
 	// for it. Without a sampler it stays unmeasured and admission refuses it.
@@ -332,9 +335,21 @@ type remoteBackendPool struct {
 	nodeLinkTLS func() *tls.Config
 
 	// trustGeneration names the CAs nodeLinkTLS verifies nodes against
-	// (Server.nodeLinkTrustGeneration). A change retires every pooled
-	// backend dialed under the old trust. Nil is a trust that never changes.
+	// (Server.nodeLinkTrustGeneration). It is the generation of a host whose
+	// verifying CA is not known yet: a change retires that host's pooled
+	// backends. Nil is a trust that never changes.
 	trustGeneration func() string
+
+	// trustsCA reports whether the CA certificate (DER) is still one
+	// nodeLinkTLS verifies nodes against (Server.nodeLinkTrustsCA). A host
+	// whose chain was verified under a CA that is still trusted keeps its
+	// own generation, whatever else the trust gains or loses. Nil leaves
+	// every host on trustGeneration.
+	trustsCA func(der []byte) bool
+
+	// verifiedCAs maps daemon host -> the CA its node-link chain was last
+	// verified under, recorded at the handshake. Guarded by mu.
+	verifiedCAs map[string]verifiedNodeCA
 
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
@@ -364,6 +379,13 @@ type remoteBackendPool struct {
 // backends at once, which a flat map keyed by host+backend could only do by
 // scanning; a lookup for a second backend on a live daemon adds an instance
 // beside the first rather than replacing it.
+// verifiedNodeCA is the CA a host's node-link chain was verified under, for
+// the node identity (nodeIdentity) that presented it.
+type verifiedNodeCA struct {
+	identity string
+	der      []byte
+}
+
 type pooledDaemon struct {
 	// binding is what the backends were dialed against (backendBinding).
 	binding string
@@ -1121,7 +1143,7 @@ func (p *remoteBackendPool) buildBackend(
 	if !isEmbedded {
 		tokenSource = p.newTokenSource()
 		if p.nodeLinkTLS != nil {
-			linkTLS = p.nodeLinkTLS()
+			linkTLS = p.recordingLinkTLS(p.nodeLinkTLS(), reg)
 		}
 	}
 
@@ -1138,22 +1160,85 @@ func (p *remoteBackendPool) buildBackend(
 	})
 }
 
-// backendBinding names what a backend for reg is dialed against: the
-// registration id, the principal and key it records (which the dial's TLS
-// check pins) and the trust generation the node's chain verifies under. A
-// re-enrolment that changes the key, or a change of trust, makes a new
-// binding, so a backend whose TLS check pins the old key or roots is never
-// reused.
-func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
+// recordingLinkTLS returns cfg with a check that records, for reg's host,
+// the CA the node's chain was verified under (noteVerifiedCA), after any
+// check cfg already runs. Nil stays nil.
+func (p *remoteBackendPool) recordingLinkTLS(cfg *tls.Config, reg *orchestration.FleetNode) *tls.Config {
+	if cfg == nil {
+		return nil
+	}
+	host, identity := reg.Host, nodeIdentity(reg)
+	out := cfg.Clone()
+	prev := out.VerifyConnection
+	out.VerifyConnection = func(cs tls.ConnectionState) error {
+		if prev != nil {
+			if err := prev(cs); err != nil {
+				return err
+			}
+		}
+		if len(cs.VerifiedChains) > 0 && len(cs.VerifiedChains[0]) > 0 {
+			chain := cs.VerifiedChains[0]
+			p.noteVerifiedCA(host, identity, chain[len(chain)-1].Raw)
+		}
+		return nil
+	}
+	return out
+}
+
+// noteVerifiedCA records the CA host's chain was verified under. The host's
+// pooled entry, when it is filed under the binding the host had before, is
+// refiled under the host's own generation, so recording does not retire it.
+func (p *remoteBackendPool) noteVerifiedCA(host, identity string, der []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	before := p.bindingFor(host, identity)
+	if p.verifiedCAs == nil {
+		p.verifiedCAs = map[string]verifiedNodeCA{}
+	}
+	p.verifiedCAs[host] = verifiedNodeCA{identity: identity, der: bytes.Clone(der)}
+	if entry, ok := p.entries[host]; ok && entry.binding == before {
+		entry.binding = p.bindingFor(host, identity)
+	}
+}
+
+// nodeIdentity names the node a backend for reg is dialed against: the
+// registration id and the principal and key it records (which the dial's
+// TLS check pins).
+func nodeIdentity(reg *orchestration.FleetNode) string {
 	key := ""
 	if reg.Metadata != nil {
 		key = reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey]
 	}
-	trust := ""
-	if p.trustGeneration != nil {
-		trust = p.trustGeneration()
+	return strings.Join([]string{reg.ID, orchestration.FleetNodePrincipal(reg), key}, "\x00")
+}
+
+// backendBinding names what a backend for reg is dialed against: the node's
+// identity (nodeIdentity) and the trust generation of its host
+// (hostTrustGeneration). A re-enrolment that changes the key, or a change of
+// the host's trust, makes a new binding, so a backend whose TLS check pins
+// the old key or roots is never reused. Called with mu held.
+func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
+	return p.bindingFor(reg.Host, nodeIdentity(reg))
+}
+
+func (p *remoteBackendPool) bindingFor(host, identity string) string {
+	return identity + "\x00" + p.hostTrustGeneration(host, identity)
+}
+
+// hostTrustGeneration is the trust generation of one host. A host whose
+// chain was verified, for this identity, under a CA that is still trusted
+// has its own generation, named by that CA, which no change to the other
+// CAs moves. Any other host has the generation of the whole trust
+// (trustGeneration). Called with mu held.
+func (p *remoteBackendPool) hostTrustGeneration(host, identity string) string {
+	if v, ok := p.verifiedCAs[host]; ok && v.identity == identity && p.trustsCA != nil && p.trustsCA(v.der) {
+		sum := sha256.Sum256(v.der)
+		return "ca:" + hex.EncodeToString(sum[:])
 	}
-	return strings.Join([]string{reg.ID, orchestration.FleetNodePrincipal(reg), key, trust}, "\x00")
+	if p.trustGeneration != nil {
+		return p.trustGeneration()
+	}
+	return ""
 }
 
 // cachedBackend returns the pooled instance for the (daemon, backend) pair.

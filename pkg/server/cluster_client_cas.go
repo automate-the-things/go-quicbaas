@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"hash"
@@ -389,6 +390,42 @@ func (s *Server) nodeLinkTrustGeneration() string {
 		writeTrustPart(h, b)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// nodeLinkTrustsCA reports whether the CA certificate (DER) is one the node
+// link verifies fleet nodes against: a certificate of the platform CA bundle
+// or, in cluster mode, of a current member's bundle (nodeLinkRootCAs).
+func (s *Server) nodeLinkTrustsCA(der []byte) bool {
+	state := s.clientCASnapshot()
+	if state.ca == nil || len(der) == 0 {
+		return false
+	}
+	bundle, err := state.ca.CABundle()
+	if err != nil {
+		return false
+	}
+	for _, b := range append([][]byte{bundle}, state.members...) {
+		if pemHoldsCertificate(b, der) {
+			return true
+		}
+	}
+	return false
+}
+
+// pemHoldsCertificate reports whether bundle has a CERTIFICATE block whose
+// bytes are der.
+func pemHoldsCertificate(bundle, der []byte) bool {
+	rest := bundle
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return false
+		}
+		if block.Type == "CERTIFICATE" && bytes.Equal(block.Bytes, der) {
+			return true
+		}
+	}
 }
 
 // writeTrustPart writes one length-prefixed bundle into a trust hash, so two
