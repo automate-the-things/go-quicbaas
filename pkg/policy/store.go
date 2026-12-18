@@ -10,6 +10,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"unicode"
 
 	qkvstore "github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -163,7 +164,20 @@ func sameContents(a, b Document) (bool, error) {
 // as (json.Number), so no two distinct integers compare equal by rounding. A
 // spec read back through a transport that re-encodes objects (MCP's maps sort
 // their keys) is the same contents as the bytes that were signed.
+// canonicalSpec decodes a spec for comparison: object member order and
+// whitespace do not count, and every number stays the literal it was written
+// as (json.Number), so no two distinct integers compare equal by rounding. A
+// spec read back through a transport that re-encodes objects (MCP's maps sort
+// their keys) is the same contents as the bytes that were signed.
+//
+// A spec whose object repeats a member name, exactly or under case folding,
+// is refused: an evaluator decodes into a Go struct, which matches names
+// case-insensitively and keeps the last match, so reordering such members
+// changes the decision while the decoded maps can still compare equal.
 func canonicalSpec(spec json.RawMessage) (any, error) {
+	if err := checkUnambiguousNames(spec); err != nil {
+		return nil, err
+	}
 	dec := json.NewDecoder(bytes.NewReader(spec))
 	dec.UseNumber()
 	var v any
@@ -174,6 +188,77 @@ func canonicalSpec(spec json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("%w: trailing data after the spec", ErrInvalidSpec)
 	}
 	return v, nil
+}
+
+// checkUnambiguousNames refuses a JSON value holding an object, at any depth,
+// whose member names repeat exactly or under case folding (ErrInvalidSpec).
+func checkUnambiguousNames(spec json.RawMessage) error {
+	dec := json.NewDecoder(bytes.NewReader(spec))
+	dec.UseNumber()
+	if err := walkNames(dec); err != nil {
+		if errors.Is(err, ErrInvalidSpec) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", ErrInvalidSpec, err)
+	}
+	return nil
+}
+
+// walkNames consumes one JSON value from dec, checking every object in it.
+func walkNames(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]string{}
+		for dec.More() {
+			nt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, _ := nt.(string)
+			folded := foldName(name)
+			if prev, dup := seen[folded]; dup {
+				return fmt.Errorf("%w: member names %q and %q are ambiguous", ErrInvalidSpec, prev, name)
+			}
+			seen[folded] = name
+			if err := walkNames(dec); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := walkNames(dec); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = dec.Token() // the closing delimiter
+	return err
+}
+
+
+// foldName maps name to a key equal for every name strings.EqualFold (and so
+// encoding/json's field matching) treats as the same: each rune becomes the
+// smallest rune of its simple case-folding orbit.
+func foldName(name string) string {
+	var b strings.Builder
+	for _, r := range name {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < least {
+				least = f
+			}
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
 }
 
 // Get reads, verifies and returns tenant's document kind/name. An absent
