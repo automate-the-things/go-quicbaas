@@ -55,8 +55,8 @@ func TestHandleAgentRegister_InvalidOU(t *testing.T) {
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "agent01", Organization: []string{"acme"}},
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
+	asFleetNodeCert(cert)
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":"acme"}`, cert))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
@@ -93,8 +93,8 @@ func TestHandleAgentRegister_CertMissingTenant(t *testing.T) {
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "agent01", OrganizationalUnit: []string{fleetRegistrarOU}},
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
+	asFleetNodeCert(cert)
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":"acme"}`, cert))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)

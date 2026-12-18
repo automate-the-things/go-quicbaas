@@ -122,7 +122,7 @@ func (f *fakeOCIBackend) PutManifest(_ context.Context, name, reference, mediaTy
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.manifests[name+":"+reference] = fakeManifest{mediaType: mediaType, content: content}
-	return manifestDigest(content), nil
+	return manifestDigest(reference, content), nil
 }
 
 func (f *fakeOCIBackend) GetManifest(_ context.Context, name, reference string) (string, []byte, error) {
@@ -209,7 +209,7 @@ func (f *fakeOCIBackend) ListReferrers(_ context.Context, name, digest, artifact
 		if at == "" {
 			at = parsed.Config.MediaType
 		}
-		d := manifestDigest(m.content)
+		d := manifestDigest("", m.content)
 		if seen[d] || (artifactType != "" && at != artifactType) {
 			continue
 		}
@@ -420,7 +420,7 @@ func TestOCIDist_ManifestRoundTrip(t *testing.T) {
 
 	rec := do(router, http.MethodPut, "/v2/apps/web/manifests/v1", manifest, nil)
 	require.Equal(t, http.StatusCreated, rec.Code)
-	assert.Equal(t, manifestDigest(manifest), rec.Header().Get("Docker-Content-Digest"))
+	assert.Equal(t, manifestDigest("", manifest), rec.Header().Get("Docker-Content-Digest"))
 	assert.Equal(t, "/v2/apps/web/manifests/v1", rec.Header().Get("Location"))
 
 	rec = do(router, http.MethodHead, "/v2/apps/web/manifests/v1", nil, nil)
