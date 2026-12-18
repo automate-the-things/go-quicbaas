@@ -298,6 +298,22 @@ func TestSF_MR_01_OrdinaryPullRequestUnderDefaultProtection(t *testing.T) {
 			c.Protection.RequiredContexts = []string{"Acme/Review ", "build", "test"}
 			c.Review.Checks = append(c.Review.Checks, CheckRecord{Name: " ACME/review", HeadSHA: mergeTestHead, Status: CheckFailure, FinishedAt: later})
 		}, want: []MergeRefusalCode{MergeRefusedCheckFailed}},
+		{name: "ordinary pull request, review status only skipped is missing, never published", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.Review.Checks = append(c.Review.Checks, reviewRun(CheckSkipped))
+		}, want: []MergeRefusalCode{MergeRefusedCheckMissing}},
+		{name: "ordinary pull request, project review context only skipped is missing", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			c.ReviewContext = "acme/review"
+			c.Protection.RequiredContexts = []string{"Acme/Review ", "build", "test"}
+			c.Review.Checks = append(c.Review.Checks, CheckRecord{Name: "acme/review", HeadSHA: mergeTestHead, Status: CheckSkipped, FinishedAt: later})
+		}, want: []MergeRefusalCode{MergeRefusedCheckMissing}},
+		{name: "ordinary pull request, review status skipped only on an earlier head", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Labels = nil
+			old := reviewRun(CheckSkipped)
+			old.HeadSHA = mergeTestOld
+			c.Review.Checks = append(c.Review.Checks, old)
+		}, wantPublish: DefaultReviewStatusContext},
 		{name: "ordinary pull request with another refusal publishes nothing", mutate: func(c *MergeCandidate) {
 			c.PullRequest.Labels = nil
 			c.PullRequest.Draft = true
