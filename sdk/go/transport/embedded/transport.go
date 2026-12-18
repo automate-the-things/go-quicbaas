@@ -57,25 +57,32 @@ func WithDefaultTenant(tenantID string) Option {
 	}
 }
 
-// callTenant resolves the tenant an embedded call acts for from the go-qrdb
-// binding, the SDK's tenant metadata and the authenticated identity. An
-// identity that carries no tenant is refused, as is any pair of named tenants
-// that differ. An identity-only call acts for the identity's tenant; a call
-// with no source at all falls back to the transport's default tenant, before
-// inProcessTenant binds it.
+// callTenant resolves the tenant an embedded call acts for from its four
+// tenant carriers: the go-qrdb identity, the go-quicbaas subject, the go-qrdb
+// tenant binding and the SDK's tenant metadata (transport.ContextWithTenant).
+// An identity that carries no tenant is refused, as is any pair of carriers
+// that name different tenants (go-quicbaas#3107): the call is never bound to
+// whichever carrier happens to be read first. An identity-only or
+// subject-only call acts for that carrier's tenant; a call with no carrier at
+// all falls back to the transport's default tenant, before inProcessTenant
+// binds it.
 func (t *Transport) callTenant(ctx context.Context, op string) (context.Context, error) {
 	bound, boundOK := tenantctx.Lookup(ctx)
 	named := transport.TenantFromContext(ctx)
 	identity := qrdbsdk.IdentityFromContext(ctx)
+	subject, subjectOK := auth.SubjectFromContext(ctx)
 
 	if identity != nil && identity.TenantID == "" {
 		return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
 			Err: &tenantctx.MissingTenantError{Operation: op}}
 	}
 
-	sources := make([]string, 0, 3)
+	sources := make([]string, 0, 4)
 	if identity != nil {
 		sources = append(sources, identity.TenantID)
+	}
+	if subjectOK && subject.TenantID != "" {
+		sources = append(sources, subject.TenantID)
 	}
 	if bound != "" {
 		sources = append(sources, bound)
@@ -95,6 +102,8 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 		return ctx, nil
 	case identity != nil:
 		return tenantctx.WithTenant(ctx, identity.TenantID), nil
+	case subjectOK && subject.TenantID != "":
+		return tenantctx.WithTenant(ctx, subject.TenantID), nil
 	case t.defaultTenant != "":
 		return transport.ContextWithTenant(ctx, t.defaultTenant), nil
 	default:
