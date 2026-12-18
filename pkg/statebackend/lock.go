@@ -178,8 +178,9 @@ func (l *locker) fence(ctx context.Context) error {
 	return nil
 }
 
-// takeGuard takes the write guard at key, waiting up to l.wait while another
-// request holds it, and returns the record it stored. A guard past its
+// takeGuard takes the write guard at key, waiting up to l.wait, counted from
+// its start, while another request holds it or the store does not answer,
+// and returns the record it stored. A guard past its
 // expiry, or one that does not decode, is cleared and taken.
 func (l *locker) takeGuard(ctx context.Context, key string) ([]byte, error) {
 	var nonce [16]byte
@@ -187,32 +188,53 @@ func (l *locker) takeGuard(ctx context.Context, key string) ([]byte, error) {
 		return nil, fmt.Errorf("statebackend: guard token: %w", err)
 	}
 	token := hex.EncodeToString(nonce[:])
+	// One deadline, from the start, bounds every store call, retry and
+	// pause below.
+	waitCtx, cancel := context.WithTimeout(ctx, l.wait)
+	defer cancel()
 	deadline := l.now().Add(l.wait)
-	for {
+	// timedOut maps an end of waitCtx to the caller's own error, when its
+	// context ended, or to errGuardBusy, when the wait limit did.
+	timedOut := func() error {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
+		}
+		return errGuardBusy
+	}
+	for {
+		if waitCtx.Err() != nil {
+			return nil, timedOut()
 		}
 		record, err := json.Marshal(guardRecord{Token: token, Expires: l.now().Add(l.ttl).UnixNano()})
 		if err != nil {
 			return nil, fmt.Errorf("statebackend: encode write guard: %w", err)
 		}
-		ok, err := l.store.PutIfAbsent(ctx, key, record)
+		ok, err := l.store.PutIfAbsent(waitCtx, key, record)
 		if err != nil {
+			if waitCtx.Err() != nil {
+				return nil, timedOut()
+			}
 			return nil, fmt.Errorf("statebackend: take write guard: %w", err)
 		}
 		if ok {
 			return record, nil
 		}
-		held, err := l.store.Get(ctx, key)
+		held, err := l.store.Get(waitCtx, key)
 		if err != nil {
 			if service.IsNotFound(err) {
 				continue // released since the insert failed: try again
+			}
+			if waitCtx.Err() != nil {
+				return nil, timedOut()
 			}
 			return nil, fmt.Errorf("statebackend: read write guard: %w", err)
 		}
 		var cur guardRecord
 		if json.Unmarshal(held, &cur) != nil || l.now().UnixNano() >= cur.Expires {
-			if _, err := l.store.CompareAndDelete(ctx, key, held); err != nil {
+			if _, err := l.store.CompareAndDelete(waitCtx, key, held); err != nil {
+				if waitCtx.Err() != nil {
+					return nil, timedOut()
+				}
 				return nil, fmt.Errorf("statebackend: clear write guard: %w", err)
 			}
 			continue
@@ -220,10 +242,12 @@ func (l *locker) takeGuard(ctx context.Context, key string) ([]byte, error) {
 		if !l.now().Before(deadline) {
 			return nil, errGuardBusy
 		}
+		timer := time.NewTimer(l.poll)
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(l.poll):
+		case <-waitCtx.Done():
+			timer.Stop()
+			return nil, timedOut()
+		case <-timer.C:
 		}
 	}
 }
