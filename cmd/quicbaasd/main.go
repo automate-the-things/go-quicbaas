@@ -30,6 +30,7 @@ import (
 
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/bootstrapdecode"
 	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -345,7 +346,7 @@ func initConfig() {
 
 	// Unmarshal config into struct, through the decode the Loader shares, so
 	// a bare bootstrap.seed or seed_trust key stays present and is refused.
-	if err := config.Decode(viper.GetViper(), cfg); err != nil {
+	if err := bootstrapdecode.Decode(viper.GetViper(), cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to unmarshal configuration: %v\n", err)
 		os.Exit(1)
 	}
