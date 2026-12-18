@@ -434,8 +434,8 @@ func agentCertificate(t *testing.T, tenantID, commonName string) *x509.Certifica
 			Organization:       []string{tenantID},
 			OrganizationalUnit: []string{fleetRegistrarOU},
 		},
-		NotBefore:   time.Now().Add(-time.Hour),
-		NotAfter:    time.Now().Add(24 * time.Hour),
+		NotBefore: time.Now().Add(-time.Hour),
+		NotAfter:  time.Now().Add(24 * time.Hour),
 		// A fleet node certificate serves the node link as well as enrolment:
 		// both key usages, and the node's name as its DNS name.
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
