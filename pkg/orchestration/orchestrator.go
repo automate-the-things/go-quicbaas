@@ -5226,8 +5226,19 @@ func (s *agentServiceImpl) lookupBackendCtx(ctx context.Context, name, projectID
 		return s.lookupBackend(name)
 	}
 	if s.remoteResolver != nil {
+		// The resolver reports a refusal through the context's holder; one
+		// is installed when the caller did not bring its own.
+		if ResolveErrorHolderFromContext(ctx) == nil {
+			ctx = WithResolveErrorHolder(ctx, NewResolveErrorHolder())
+		}
 		if backend, ok := s.remoteResolver(ctx, name, projectID); ok && backend != nil {
 			return backend, nil
+		}
+		// The node the call was routed to could not be used: the call fails
+		// rather than run on a local backend it was never routed to.
+		var unusable *RemoteNodeUnusableError
+		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &unusable) {
+			return nil, unusable
 		}
 	}
 	// A REMOTE SESSION IS ROUTED TO ITS HOST OR NOWHERE. The local backend
