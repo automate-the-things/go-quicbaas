@@ -30,6 +30,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetcertreq"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -119,11 +120,27 @@ type FleetNodeCertificateRequest struct {
 	// of these is refused with *FleetNodeCertNameTakenError.
 	ReservedNames []string
 
-	// ClientAuthOnly issues a certificate for client authentication only:
+	// clientAuthOnly issues a certificate for client authentication only:
 	// its extended key usage is clientAuth alone and it carries no DNS
 	// names, so it never serves TLS and never answers for a name. An agent
-	// session's MCP credential is issued this way.
-	ClientAuthOnly bool
+	// session's MCP credential is issued this way. Only markClientAuthOnly
+	// sets it, which the server reaches through pkg/internal/fleetcertreq.
+	clientAuthOnly bool
+}
+
+func init() {
+	fleetcertreq.SetClientAuthOnlyMarker(markClientAuthOnly)
+}
+
+// markClientAuthOnly sets clientAuthOnly on req, a
+// *FleetNodeCertificateRequest. It reports false for any other value.
+func markClientAuthOnly(req any) bool {
+	r, ok := req.(*FleetNodeCertificateRequest)
+	if !ok || r == nil {
+		return false
+	}
+	r.clientAuthOnly = true
+	return true
 }
 
 // Validate checks that the request carries the minimum required fields.
@@ -430,7 +447,7 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	if req.ClientAuthOnly {
+	if req.clientAuthOnly {
 		// The CA service signs under the fleet node profile, which also
 		// allows serving TLS; a client-only certificate is not issued here.
 		return nil, &FleetNodeCertIssueError{Op: "issue agent certificate", Cause: errors.New("a client-only certificate is not issued through the CA service")}
@@ -602,10 +619,10 @@ func FleetNodeCertExtKeyUsages() []x509.ExtKeyUsage {
 }
 
 // extKeyUsages returns the extended key usages the requested certificate
-// carries: clientAuth alone for a ClientAuthOnly request, otherwise those of
+// carries: clientAuth alone for a client-auth-only request, otherwise those of
 // a fleet node certificate (FleetNodeCertExtKeyUsages).
 func (req *FleetNodeCertificateRequest) extKeyUsages() []x509.ExtKeyUsage {
-	if req.ClientAuthOnly {
+	if req.clientAuthOnly {
 		return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	}
 	return FleetNodeCertExtKeyUsages()
@@ -620,7 +637,7 @@ func (req *FleetNodeCertificateRequest) extKeyUsages() []x509.ExtKeyUsage {
 // hostname. An extra name or cn in req.ReservedNames is refused
 // (FleetNodeCertNameTakenError): the request asked for it by name.
 func FleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, error) {
-	if req.ClientAuthOnly {
+	if req.clientAuthOnly {
 		// A client-only certificate is never dialed at a name.
 		return nil, nil
 	}
