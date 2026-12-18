@@ -55,8 +55,13 @@ From `pkg/api/rest/routes_permissions_generated.go`:
 |---|---|---|---|
 | `GET /api/v1/cache/stats` | `RouteAuthPermission` | `admin` | `status` |
 | `GET /api/v1/cache/config` | `RouteAuthPermission` | `admin` | `status` |
-| `POST /api/v1/cache/clear` | `RouteAuthPermission` | `admin` | `capabilities` |
-| `PUT /api/v1/cache/config` | `RouteAuthPermission` | `admin` | `capabilities` |
+| `POST /api/v1/cache/clear` | `RouteAuthPermission` | `shared_state` | `write` |
+| `PUT /api/v1/cache/config` | `RouteAuthPermission` | `shared_state` | `write` |
+
+The cache is process-wide, shared by every tenant, so `shared_state:write` is
+cross-tenant: only a system-tenant Admin holds it. A tenant's Admin is refused
+(#3156). gRPC `ClearCache` and `UpdateCacheConfig` and the MCP tools
+`quicbaas_cache_clear` and `quicbaas_cache_config_update` require the same.
 
 ### DEFECT — the REST/QUIC client method names do not reach the server
 
