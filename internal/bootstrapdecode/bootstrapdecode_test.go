@@ -149,7 +149,6 @@ func TestDecode_UnsetBindingIsAbsent(t *testing.T) {
 	require.Nil(t, n.Bootstrap.SeedTrust, "an unset binding is no pin")
 }
 
-
 // TestReadInConfig_OneSnapshot proves the key presence and the values come
 // from the same read of the file (#3752): a file replaced after viper's own
 // read cannot leave the null of one version beside the values of the other.
