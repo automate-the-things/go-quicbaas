@@ -99,35 +99,23 @@ func nodeServiceContext(node *qrdbnode.Node) serviceContextFunc {
 	return node.ServiceContext
 }
 
-// AnonymousCallError reports an embedded go-qrdb call that carries no
-// identity. Such a call is refused whatever tenant it binds: platform work
-// binds the service principal itself (nodeServiceContext) at its entry
-// point, and tenant work runs as its caller or under a tenant delegation.
-type AnonymousCallError struct {
-	// TenantID is the tenant the call bound, empty when it bound none.
-	TenantID string
-}
-
-// Error implements the error interface.
-func (e *AnonymousCallError) Error() string {
-	if e.TenantID == "" {
-		return "server: an embedded call with no tenant bound carries no caller identity"
-	}
-	return "server: an embedded call bound to tenant " + e.TenantID + " carries no caller identity"
-}
-
-// refuseAnonymousCall is the context binder of the node's embedded client
-// (qrdbnode.WithContextBinder). A call that carries an identity -- an end
-// user's, a delegation's, the service principal's -- keeps it unchanged. A
-// call that carries none is refused with an AnonymousCallError: no call runs
-// as the platform unless a platform task binds the service principal by
-// name.
-func refuseAnonymousCall(ctx context.Context) (context.Context, error) {
+// bindServicePrincipalWhenAnonymous is the context binder of the node's
+// embedded client (qrdbnode.WithContextBinder). A call that already carries
+// an identity -- an end user's, a delegation's, the service principal's --
+// keeps it. A call that carries none is quicbaas's own in-process work
+// (the scheduler's sweeps, the OIDC signing-key store, boot-time loads):
+// go-qrdb refuses an embedded call with no identity, so it runs as the
+// service principal, holding exactly quicbaasServicePrincipalPermissions.
+// Before the node is published (no node yet) the context passes unchanged.
+func (s *Server) bindServicePrincipalWhenAnonymous(ctx context.Context) (context.Context, error) {
 	if qrdbsdk.IdentityFromContext(ctx) != nil {
 		return ctx, nil
 	}
-	tenantID, _ := qrdbsdk.TenantFromContext(ctx)
-	return nil, &AnonymousCallError{TenantID: tenantID}
+	node := s.getQRDBNode()
+	if node == nil {
+		return ctx, nil
+	}
+	return node.ServiceContext(ctx)
 }
 
 // serviceRoleClient runs every call of the wrapped RoleClient as the
@@ -298,4 +286,123 @@ func reconcileFromService(report *role.ReconcileReport) *transport.ReconcileRole
 
 func (c *serviceRoleClient) ReconcileBuiltInRolesAllTenants(ctx context.Context) (*transport.ReconcileAllTenantsRolesResponse, error) {
 	return c.inner.ReconcileBuiltInRolesAllTenants(ctx)
+}
+
+// serviceVectorClient runs the vector calls of quicbaas's node vector
+// storage as the service principal.
+type serviceVectorClient struct {
+	transport.VectorClient
+	bind serviceContextFunc
+}
+
+func (c *serviceVectorClient) CreateNamespace(ctx context.Context, req *transport.CreateNamespaceRequest) (*transport.CreateNamespaceResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.CreateNamespace(ctx, req)
+}
+
+func (c *serviceVectorClient) UpdateNamespace(ctx context.Context, req *transport.UpdateNamespaceRequest) (*transport.UpdateNamespaceResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.UpdateNamespace(ctx, req)
+}
+
+func (c *serviceVectorClient) DeleteNamespace(ctx context.Context, req *transport.DeleteNamespaceRequest) (*transport.DeleteNamespaceResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.DeleteNamespace(ctx, req)
+}
+
+func (c *serviceVectorClient) ListNamespaces(ctx context.Context, req *transport.ListNamespacesRequest) (*transport.ListNamespacesResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.ListNamespaces(ctx, req)
+}
+
+func (c *serviceVectorClient) GetNamespaceInfo(ctx context.Context, req *transport.GetNamespaceInfoRequest) (*transport.GetNamespaceInfoResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.GetNamespaceInfo(ctx, req)
+}
+
+func (c *serviceVectorClient) UpsertVector(ctx context.Context, req *transport.UpsertVectorRequest) (*transport.UpsertVectorResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.UpsertVector(ctx, req)
+}
+
+func (c *serviceVectorClient) GetVector(ctx context.Context, req *transport.GetVectorRequest) (*transport.GetVectorResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.GetVector(ctx, req)
+}
+
+func (c *serviceVectorClient) DeleteVector(ctx context.Context, req *transport.DeleteVectorRequest) (*transport.DeleteVectorResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.DeleteVector(ctx, req)
+}
+
+func (c *serviceVectorClient) BatchUpsert(ctx context.Context, req *transport.BatchUpsertRequest) (*transport.BatchUpsertResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.BatchUpsert(ctx, req)
+}
+
+func (c *serviceVectorClient) BatchDeleteVectors(ctx context.Context, req *transport.BatchDeleteVectorsRequest) (*transport.BatchDeleteVectorsResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.BatchDeleteVectors(ctx, req)
+}
+
+func (c *serviceVectorClient) ListVectors(ctx context.Context, req *transport.ListVectorsRequest) (*transport.ListVectorsResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.ListVectors(ctx, req)
+}
+
+func (c *serviceVectorClient) GetIndexStats(ctx context.Context, req *transport.GetIndexStatsRequest) (*transport.GetIndexStatsResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.GetIndexStats(ctx, req)
+}
+
+func (c *serviceVectorClient) CompactNamespace(ctx context.Context, req *transport.CompactNamespaceRequest) (*transport.CompactNamespaceResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.CompactNamespace(ctx, req)
+}
+
+func (c *serviceVectorClient) GetCompactionProgress(ctx context.Context, req *transport.GetCompactionProgressRequest) (*transport.GetCompactionProgressResponse, error) {
+	ctx, err := c.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.VectorClient.GetCompactionProgress(ctx, req)
 }

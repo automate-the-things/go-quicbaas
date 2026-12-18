@@ -1545,17 +1545,8 @@ func (s *Server) startCatalogManager() error {
 		}
 	}
 
-	// Start all registered workers. The catalog's background workers are
-	// platform work: they run as the service principal.
-	workerCtx := context.Background()
-	if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
-		bound, bindErr := bind(workerCtx)
-		if bindErr != nil {
-			return api.NewOperationFailedError("bind the catalog workers' service principal", bindErr)
-		}
-		workerCtx = bound
-	}
-	if err := workerMgrStartAllFn(workerMgr, workerCtx); err != nil {
+	// Start all registered workers
+	if err := workerMgrStartAllFn(workerMgr, context.Background()); err != nil {
 		s.logger.WithError(err).Warn("Failed to start some background workers")
 	}
 
@@ -1584,13 +1575,7 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 	if client == nil {
 		return nil, ErrCatalogNeedsQRDB
 	}
-	// Proving the catalog's write plane at boot is platform work: it runs as
-	// the service principal.
-	ctx, err := node.ServiceContext(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	txn, err := s.catalogTransactor(ctx, client.Transaction(), client.Batch(), client.KV())
+	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch(), client.KV())
 	if err != nil {
 		return nil, err
 	}
@@ -2207,11 +2192,6 @@ func (s *Server) startService() error {
 		builder = builder.WithSchedulerClustering(clustering)
 		s.logger.Info("Clustered scheduler wiring attached to service builder",
 			"node_id", clustering.NodeID)
-	}
-	// The scheduler's start and sweeps are platform work: the engine binds
-	// the service principal itself.
-	if bind := nodeServiceContext(s.getQRDBNode()); bind != nil {
-		builder = builder.WithSchedulerServiceContext(bind)
 	}
 	if notice := s.standaloneRegistryNotice(); notice != "" {
 		s.logger.Info(notice, "mode", s.getEffectiveMode())
