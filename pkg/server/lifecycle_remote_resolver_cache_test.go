@@ -27,6 +27,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -417,5 +418,58 @@ func TestStoreBackend_StaleEntryIsReplaced(t *testing.T) {
 	}
 	if entry.backends["claude"] == stale {
 		t.Fatal("the stale instance must not survive the rebuild")
+	}
+}
+
+// TestCachedBackend_TrustChangeRetiresAndClosesDroppedBackends proves that a
+// binding change (a re-enrolment or a trust change) does not leak the conn
+// pools of the backends it drops: every dropped instance is retired, and an
+// idle one closes its pool at once.
+func TestCachedBackend_TrustChangeRetiresAndClosesDroppedBackends(t *testing.T) {
+	t.Parallel()
+
+	reg := remoteDaemonReg("daemon-trust", "10.0.0.15:9090", "claude", "codex")
+	pool := cachePool(reg)
+	var gen atomic.Value
+	gen.Store("trust-1")
+	pool.trustGeneration = func() string { return gen.Load().(string) }
+
+	claude := remoteBackendOrFail(t, pool, reg, "claude")
+	codex := remoteBackendOrFail(t, pool, reg, "codex")
+	if claude.PoolClosed() || codex.PoolClosed() {
+		t.Fatal("a cached backend's pool must stay open while its binding holds")
+	}
+
+	gen.Store("trust-2")
+	fresh := remoteBackendOrFail(t, pool, reg, "claude")
+	if fresh == claude {
+		t.Fatal("a trust change must not reuse the backend dialed under the old trust")
+	}
+	if !claude.PoolClosed() || !codex.PoolClosed() {
+		t.Fatal("every backend dropped by the trust change must have its pool closed")
+	}
+	if fresh.PoolClosed() {
+		t.Fatal("the backend built under the new trust must keep its pool open")
+	}
+}
+
+// TestStoreBackend_ReplacedEntryRetiresItsBackends covers the store path of
+// the same leak: an entry storeBackend replaces retires its instances.
+func TestStoreBackend_ReplacedEntryRetiresItsBackends(t *testing.T) {
+	t.Parallel()
+
+	const host = "10.0.0.16:9090"
+	old := remoteDaemonReg("daemon-old", host, "claude")
+	replacement := remoteDaemonReg("daemon-new", host, "claude")
+
+	pool := cachePool(old)
+	stale := remoteBackendOrFail(t, pool, old, "claude")
+
+	fresh := newPooledRemoteBackend(t, replacement, "claude")
+	if got, ok := pool.storeBackend(replacement, "claude", pool.backendBinding(replacement), fresh); !ok || got != fresh {
+		t.Fatal("storeBackend must store the replacement's instance")
+	}
+	if !stale.PoolClosed() {
+		t.Fatal("the replaced entry's idle backend must have its pool closed")
 	}
 }

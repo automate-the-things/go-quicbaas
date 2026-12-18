@@ -371,6 +371,19 @@ type pooledDaemon struct {
 	backends map[string]*orchestration.RemoteACPBackend
 }
 
+// retireBackends retires every instance of a pool entry the pool dropped;
+// each closes its conn pool once no operation uses it. A nil entry is none.
+func retireBackends(entry *pooledDaemon) {
+	if entry == nil {
+		return
+	}
+	for _, b := range entry.backends {
+		if b != nil {
+			b.Retire()
+		}
+	}
+}
+
 func newRemoteBackendPool(
 	registry orchestration.FleetRegistry,
 	cred *OrchestratorDaemonClient,
@@ -1162,25 +1175,29 @@ func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string 
 // backend cached for the host is dropped — invalidation is per daemon even
 // though lookup is per backend.
 //
-// The dropped instances are not closed here: a session spawned before the
-// replacement still holds its instance and its conn, and closing the pool
-// underneath it would fail a live turn. They are released when the holder
-// calls CloseAll.
+// The dropped instances are retired, not closed: an operation that began
+// before the replacement (a turn, an Infer stream, a signing relay) still
+// uses its instance's conn, and closing the pool underneath it would fail it.
+// A retired instance closes its pool when its last operation ends
+// (RemoteACPBackend.Retire), so no conn pool outlives its use.
 func (p *remoteBackendPool) cachedBackend(
 	reg *orchestration.FleetNode,
 	backend string,
 ) (*orchestration.RemoteACPBackend, string, bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	binding := p.backendBinding(reg)
 	entry, ok := p.entries[reg.Host]
 	if !ok {
+		p.mu.Unlock()
 		return nil, binding, false
 	}
 	if entry.binding != binding {
 		delete(p.entries, reg.Host)
+		p.mu.Unlock()
+		retireBackends(entry)
 		return nil, binding, false
 	}
+	defer p.mu.Unlock()
 	cached, ok := entry.backends[backend]
 	return cached, binding, ok
 }
@@ -1200,12 +1217,19 @@ func (p *remoteBackendPool) storeBackend(
 	built *orchestration.RemoteACPBackend,
 ) (*orchestration.RemoteACPBackend, bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	var stale *pooledDaemon
+	defer func() {
+		p.mu.Unlock()
+		retireBackends(stale)
+	}()
 	if p.backendBinding(reg) != binding {
 		return nil, false
 	}
 	entry, ok := p.entries[reg.Host]
 	if !ok || entry.binding != binding {
+		if ok {
+			stale = entry
+		}
 		entry = &pooledDaemon{
 			binding:  binding,
 			backends: map[string]*orchestration.RemoteACPBackend{},
