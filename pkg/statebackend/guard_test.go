@@ -243,3 +243,37 @@ func TestLock_ExpiredGuardHolderCannotCommit(t *testing.T) {
 		t.Fatalf("the refused POST wrote the state")
 	}
 }
+
+// stallingLockStore answers PutIfAbsent only when its context ends, as a
+// store that stops answering would.
+type stallingLockStore struct {
+	*memLockStore
+}
+
+func (s *stallingLockStore) PutIfAbsent(ctx context.Context, _ string, _ []byte) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// TestLock_GuardWaitHasOneDeadline: taking the guard ends at its wait limit,
+// counted from the start, even when the store stops answering; the request
+// answers 503 and takes no lock.
+func TestLock_GuardWaitHasOneDeadline(t *testing.T) {
+	locks := &stallingLockStore{memLockStore: newMemLockStore()}
+	h := newNodeHandler(t, newMemObjects(), locks)
+	h.locks.wait = 50 * time.Millisecond
+	h.locks.poll = time.Millisecond
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	start := time.Now()
+	go func() { done <- serve(h, methodLock, "", bytes.NewReader(lockBody(t, LockInfo{ID: "a"}))) }()
+	select {
+	case rec := <-done:
+		wantStatus(t, rec, http.StatusServiceUnavailable, "LOCK on a store that does not answer")
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("taking the guard took %v, past its limit", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("taking the guard ran past its limit")
+	}
+}
