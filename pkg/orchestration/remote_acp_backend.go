@@ -273,6 +273,62 @@ type RemoteACPBackend struct {
 	// relays maps session ID -> the cancel of that session's signing relay.
 	// Close cancels it; a relay the agent ends removes itself.
 	relays sync.Map
+
+	// opsMu guards activeOps and retired. An operation (an RPC, an Infer
+	// stream, a signing relay) holds the pool open while it runs; a retired
+	// instance closes its pool when the last one ends (Retire).
+	opsMu     sync.Mutex
+	activeOps int
+	retired   bool
+}
+
+// beginOp records an operation that uses the conn pool and returns the
+// function that ends it. Ending the last operation of a retired instance
+// closes its pool.
+func (b *RemoteACPBackend) beginOp() func() {
+	b.opsMu.Lock()
+	b.activeOps++
+	b.opsMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.opsMu.Lock()
+			b.activeOps--
+			closeNow := b.retired && b.activeOps == 0
+			b.opsMu.Unlock()
+			if closeNow {
+				_ = b.CloseAll()
+			}
+		})
+	}
+}
+
+// Retire marks an instance the pool no longer hands out (its node was
+// re-enrolled or its trust changed). Its conn pool is closed as soon as no
+// operation uses it: at once when none runs, else when the last one ends.
+// Safe to call more than once.
+func (b *RemoteACPBackend) Retire() {
+	b.opsMu.Lock()
+	b.retired = true
+	closeNow := b.activeOps == 0
+	b.opsMu.Unlock()
+	if closeNow {
+		_ = b.CloseAll()
+	}
+}
+
+// PoolClosed reports whether the instance's conn pool has been closed.
+func (b *RemoteACPBackend) PoolClosed() bool {
+	b.pool.mu.Lock()
+	defer b.pool.mu.Unlock()
+	return b.pool.closed
+}
+
+// ActiveOps reports how many operations hold the instance's pool open.
+func (b *RemoteACPBackend) ActiveOps() int {
+	b.opsMu.Lock()
+	defer b.opsMu.Unlock()
+	return b.activeOps
 }
 
 // Compile-time interface checks.
@@ -376,6 +432,7 @@ func (b *RemoteACPBackend) ResolvedAgentID() string {
 func (b *RemoteACPBackend) Close(ctx context.Context, sessionID string) error {
 	// The session's signing window closes with it, whatever the daemon says.
 	b.stopSigningRelay(sessionID)
+	defer b.beginOp()()
 	client, err := b.client(ctx)
 	if err != nil {
 		return err
@@ -405,6 +462,7 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 	if req == nil {
 		return nil, &InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
+	defer b.beginOp()()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -632,6 +690,7 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 	if req == nil {
 		return nil, &InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
+	defer b.beginOp()()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -762,6 +821,13 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 		return nil, &RemoteBackendMismatchError{Op: "Infer", Bound: b.backend, Requested: req.Backend}
 	}
 
+	release := b.beginOp()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -789,7 +855,9 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 	}
 
 	ch := make(chan *InferChunk, 32)
+	handedOff = true
 	go func() {
+		defer release()
 		defer close(ch)
 		gotChunk := false
 		for {
@@ -845,6 +913,7 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 // translated back into the package's own typed error here, at the seam that
 // knows it came off the wire.
 func (b *RemoteACPBackend) Status(ctx context.Context, sessionID string) (*SessionStatus, error) {
+	defer b.beginOp()()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -883,6 +952,7 @@ func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, 
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
+	defer b.beginOp()()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -932,6 +1002,7 @@ func (b *RemoteACPBackend) RemoveWorkspace(ctx context.Context, ws *SessionWorks
 	if ws.TenantID != b.registration.TenantID {
 		return false, &SessionWorkspaceTenantError{SpawnTenant: b.registration.TenantID, WorkspaceTenant: ws.TenantID}
 	}
+	defer b.beginOp()()
 	client, err := b.client(ctx)
 	if err != nil {
 		return false, err
@@ -983,6 +1054,7 @@ func (b *RemoteACPBackend) ToolGuidance() string { return "" }
 //
 // Implements orchestration.ModelLister.
 func (b *RemoteACPBackend) ListModels(ctx context.Context) ([]string, error) {
+	defer b.beginOp()()
 	cl, err := b.client(ctx)
 	if err != nil {
 		return nil, b.routingError("ListModels", &RemoteBackendDialError{Host: b.registration.Host, Err: err})
