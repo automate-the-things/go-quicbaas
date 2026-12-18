@@ -861,10 +861,11 @@ func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 // whichever comes last. The CA is wrapped so a CSR signed or a certificate
 // issued with no tenant is recorded for the authenticated caller's tenant.
 func (s *Server) bindCAToXKMSService() {
-	if s.xkmsCA == nil {
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
 		return
 	}
-	pc, ok := s.xkmsCA.(xkmscaprovider.CA)
+	pc, ok := ca.(xkmscaprovider.CA)
 	if !ok {
 		if s.logger != nil {
 			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs stay unconfigured")
