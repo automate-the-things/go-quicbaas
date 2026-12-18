@@ -15,89 +15,328 @@
 package server
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
 	"net"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
-// handshakeNode runs a node-link handshake for reg through the pool's
-// recording TLS: the node serves a certificate ca issued, and the control
-// plane verifies it against roots.
-func handshakeNode(t *testing.T, pool *remoteBackendPool, reg *orchestration.FleetNode, ca *testCA, roots *x509.CertPool) {
-	t.Helper()
-	const name = "node.link.test"
-	client := pool.recordingLinkTLS(&tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: name}, reg)
-	server := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.issue(t, name, x509.ExtKeyUsageServerAuth)}}
-	cc, sc := net.Pipe()
-	defer cc.Close()
-	defer sc.Close()
-	done := make(chan error, 1)
-	go func() { done <- tls.Server(sc, server).Handshake() }()
-	if err := tls.Client(cc, client).Handshake(); err != nil {
-		t.Fatalf("node-link handshake for %s: %v", reg.Host, err)
+// linkNode is a fleet node's node-link listener: a gRPC server with no
+// services, so an RPC that passes the TLS handshake is answered
+// Unimplemented. The certificate it serves can be switched, and dropConns
+// closes every open connection so the control plane's next RPC reconnects.
+type linkNode struct {
+	addr  string
+	cert  atomic.Pointer[tls.Certificate]
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (n *linkNode) Accept(l net.Listener) (net.Conn, error) {
+	c, err := l.Accept()
+	if err == nil {
+		n.mu.Lock()
+		n.conns = append(n.conns, c)
+		n.mu.Unlock()
 	}
-	if err := <-done; err != nil {
-		t.Fatalf("node handshake for %s: %v", reg.Host, err)
+	return c, err
+}
+
+type linkNodeListener struct {
+	net.Listener
+	node *linkNode
+}
+
+func (l linkNodeListener) Accept() (net.Conn, error) { return l.node.Accept(l.Listener) }
+
+func startLinkNode(t *testing.T, cert tls.Certificate) *linkNode {
+	t.Helper()
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &linkNode{addr: lis.Addr().String()}
+	n.cert.Store(&cert)
+	srv := ggrpc.NewServer(ggrpc.Creds(credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS13,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return n.cert.Load(), nil
+		},
+	})))
+	go func() { _ = srv.Serve(linkNodeListener{Listener: lis, node: n}) }()
+	t.Cleanup(srv.Stop)
+	return n
+}
+
+// serve switches the node's certificate and closes its open connections.
+func (n *linkNode) serve(cert tls.Certificate) {
+	n.cert.Store(&cert)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, c := range n.conns {
+		_ = c.Close()
+	}
+	n.conns = nil
+}
+
+// issueNodeCert issues, under ca, a node-link server certificate naming name
+// for key.
+func issueNodeCert(t *testing.T, ca *testCA, name string, key *ecdsa.PrivateKey) tls.Certificate {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(testSerial.Add(1)),
+		Subject:      pkix.Name{CommonName: name},
+		DNSNames:     []string{name},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+}
+
+func newNodeKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// linkNodeReg registers the node at addr under principal, pinned to key.
+func linkNodeReg(t *testing.T, id, addr, principal string, key *ecdsa.PrivateKey) *orchestration.FleetNode {
+	t.Helper()
+	probe := issueNodeCert(t, newTestCA(t, "thumbprint probe"), principal, key)
+	reg := remoteDaemonReg(id, addr, "claude", "codex")
+	reg.Metadata = map[string]string{
+		orchestration.FleetNodePrincipalMetadataKey:    principal,
+		orchestration.FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(probe.Leaf),
+	}
+	return reg
+}
+
+// switchableTrust is the control plane's node-link trust: the CAs it
+// verifies fleet nodes against, which the test changes.
+type switchableTrust struct {
+	mu         sync.Mutex
+	generation int
+	cas        map[string]*x509.Certificate
+}
+
+func newSwitchableTrust(cas ...*testCA) *switchableTrust {
+	tr := &switchableTrust{cas: map[string]*x509.Certificate{}}
+	for _, ca := range cas {
+		tr.cas[string(ca.cert.Raw)] = ca.cert
+	}
+	return tr
+}
+
+func (tr *switchableTrust) remove(ca *testCA) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	delete(tr.cas, string(ca.cert.Raw))
+	tr.generation++
+}
+
+func (tr *switchableTrust) install(t *testing.T, pool *remoteBackendPool) {
+	t.Helper()
+	tokenURL, certFile := operatorTokenServer(t)
+	pool.tokenURL = tokenURL
+	pool.tokenURLIsOwn = true
+	pool.caCertPath = certFile
+	pool.trustGeneration = func() string {
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		return "trust-" + string(rune('0'+tr.generation))
+	}
+	pool.trustsCA = func(der []byte) bool {
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		return tr.cas[string(der)] != nil
+	}
+	pool.nodeLinkTLS = func() *tls.Config {
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		roots := x509.NewCertPool()
+		for _, c := range tr.cas {
+			roots.AddCert(c)
+		}
+		return &tls.Config{
+			MinVersion:   tls.VersionTLS13,
+			Certificates: []tls.Certificate{{Certificate: [][]byte{{0x01}}}},
+			RootCAs:      roots,
+		}
 	}
 }
 
-// Two hosts verified under different member CAs: removing one host's CA
-// retires that host's pooled backend only; the other keeps its own
-// generation and its pooled backend.
+const handshakeRefusedText = "authentication handshake failed"
+
+// linkRPC sends one RPC through b until its connection is settled: nil when
+// the node link's handshake was accepted (the node answers Unimplemented),
+// the error when the handshake was refused.
+func linkRPC(t *testing.T, b *orchestration.RemoteACPBackend) error {
+	t.Helper()
+	var last error
+	for range 100 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, err := b.ListModels(ctx)
+		cancel()
+		switch {
+		case err == nil:
+			t.Fatal("the node answered an RPC it does not serve")
+		case strings.Contains(err.Error(), "code = Unimplemented"):
+			return nil
+		case strings.Contains(err.Error(), handshakeRefusedText):
+			return err
+		}
+		last = err
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("the node link never settled: %v", last)
+	return nil
+}
+
+func acceptLink(t *testing.T, b *orchestration.RemoteACPBackend, what string) {
+	t.Helper()
+	if err := linkRPC(t, b); err != nil {
+		t.Fatalf("%s: the node-link handshake was refused: %v", what, err)
+	}
+}
+
+// acceptLinkAfterRefusal is acceptLink for a connection whose last
+// handshake was refused: gRPC reports that refusal until its reconnect
+// backoff runs out, so refusals are retried for a bounded time.
+func acceptLinkAfterRefusal(t *testing.T, b *orchestration.RemoteACPBackend, what string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		err := linkRPC(t, b)
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: the node-link handshake was refused: %v", what, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func refuseLink(t *testing.T, b *orchestration.RemoteACPBackend, what, want string) {
+	t.Helper()
+	err := linkRPC(t, b)
+	if err == nil {
+		t.Fatalf("%s: the node-link handshake was accepted", what)
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("%s: refused with %v, want %q", what, err, want)
+	}
+}
+
+// Two hosts verified under different member CAs, through the backends the
+// pool returns: removing one host's CA retires that host's pooled backend
+// only. The other host's backend is kept, and when it reconnects its node is
+// verified against the current trust, not the roots captured when the
+// backend was built: a certificate under the removed CA is refused.
 func TestRemoteBackendPool_TrustGenerationIsPerHost(t *testing.T) {
 	t.Parallel()
 	caA, caB := newTestCA(t, "host A member CA"), newTestCA(t, "host B member CA")
-	regA := remoteDaemonReg("daemon-host-a", "10.0.0.41:9090", "codex")
-	regB := remoteDaemonReg("daemon-host-b", "10.0.0.42:9090", "codex")
+	keyA, keyB := newNodeKey(t), newNodeKey(t)
+	nodeA := startLinkNode(t, issueNodeCert(t, caA, "agent-host-a", keyA))
+	nodeB := startLinkNode(t, issueNodeCert(t, caB, "agent-host-b", keyB))
+	regA := linkNodeReg(t, "daemon-host-a", nodeA.addr, "agent-host-a", keyA)
+	regB := linkNodeReg(t, "daemon-host-b", nodeB.addr, "agent-host-b", keyB)
 	pool := cachePool(regA, regB)
-
-	var mu sync.Mutex
-	generation := "trust-1"
-	trusted := map[string]bool{string(caA.cert.Raw): true, string(caB.cert.Raw): true}
-	pool.trustGeneration = func() string {
-		mu.Lock()
-		defer mu.Unlock()
-		return generation
-	}
-	pool.trustsCA = func(der []byte) bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return trusted[string(der)]
-	}
-	roots := x509.NewCertPool()
-	roots.AddCert(caA.cert)
-	roots.AddCert(caB.cert)
+	trust := newSwitchableTrust(caA, caB)
+	trust.install(t, pool)
 
 	first := map[string]*orchestration.RemoteACPBackend{}
-	for _, tc := range []struct {
-		reg *orchestration.FleetNode
-		ca  *testCA
-	}{{regA, caA}, {regB, caB}} {
-		built := remoteBackendOrFail(t, pool, tc.reg, "codex")
+	for _, reg := range []*orchestration.FleetNode{regA, regB} {
+		built := remoteBackendOrFail(t, pool, reg, "codex")
 		t.Cleanup(func() { _ = built.CloseAll() })
-		first[tc.reg.Host] = built
-		handshakeNode(t, pool, tc.reg, tc.ca, roots)
+		first[reg.Host] = built
+		acceptLink(t, built, reg.ID)
 	}
 	for _, reg := range []*orchestration.FleetNode{regA, regB} {
-		if got, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != first[reg.Host] {
-			t.Fatalf("recording the verifying CA retired the pooled backend of %s", reg.Host)
+		if got := remoteBackendOrFail(t, pool, reg, "codex"); got != first[reg.Host] {
+			t.Fatalf("a verified handshake retired the pooled backend of %s", reg.ID)
 		}
 	}
 
 	// Host A's CA leaves the trust, which moves the whole generation.
-	mu.Lock()
-	generation = "trust-2"
-	delete(trusted, string(caA.cert.Raw))
-	mu.Unlock()
-
+	trust.remove(caA)
 	if got, _, ok := pool.cachedBackend(regB, "codex"); !ok || got != first[regB.Host] {
 		t.Fatal("a change of host A's trust retired host B's pooled backend")
 	}
 	if _, _, ok := pool.cachedBackend(regA, "codex"); ok {
 		t.Fatal("host A's pooled backend outlived the CA its chain was verified under")
+	}
+
+	// Host B's node reconnects with a certificate, for its own key, under
+	// the removed CA, which the kept backend's captured roots still hold.
+	nodeB.serve(issueNodeCert(t, caA, "agent-host-b", keyB))
+	refuseLink(t, first[regB.Host], "a reconnect under the removed CA", "does not verify under a CA the control plane trusts now")
+	nodeB.serve(issueNodeCert(t, caB, "agent-host-b", keyB))
+	acceptLinkAfterRefusal(t, first[regB.Host], "a reconnect under the still-trusted CA")
+}
+
+// Two backends of one host, each with its own connection: the CA each was
+// verified under is recorded for that backend, so removing the CA one of
+// them verified under retires only that one. A handshake the node-identity
+// check refuses records nothing.
+func TestRemoteBackendPool_TrustIsRecordedPerBackend(t *testing.T) {
+	t.Parallel()
+	caA, caB := newTestCA(t, "member CA before rotation"), newTestCA(t, "member CA after rotation")
+	key := newNodeKey(t)
+	node := startLinkNode(t, issueNodeCert(t, caA, "agent-rotating", key))
+	reg := linkNodeReg(t, "daemon-rotating", node.addr, "agent-rotating", key)
+	pool := cachePool(reg)
+	trust := newSwitchableTrust(caA, caB)
+	trust.install(t, pool)
+
+	claude := remoteBackendOrFail(t, pool, reg, "claude")
+	t.Cleanup(func() { _ = claude.CloseAll() })
+	acceptLink(t, claude, "claude under the CA before rotation")
+
+	node.serve(issueNodeCert(t, caB, "agent-rotating", key))
+	codex := remoteBackendOrFail(t, pool, reg, "codex")
+	t.Cleanup(func() { _ = codex.CloseAll() })
+	acceptLink(t, codex, "codex under the CA after rotation")
+
+	// A node presenting another key under the old CA is refused by the
+	// identity check; the CA its chain verified under is not recorded.
+	node.serve(issueNodeCert(t, caA, "agent-rotating", newNodeKey(t)))
+	refuseLink(t, codex, "a certificate for another key", handshakeRefusedText)
+
+	trust.remove(caA)
+	if _, _, ok := pool.cachedBackend(reg, "claude"); ok {
+		t.Fatal("the backend verified under the removed CA is still pooled")
+	}
+	if got, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != codex {
+		t.Fatal("the backend verified under the still-trusted CA was retired")
 	}
 }
