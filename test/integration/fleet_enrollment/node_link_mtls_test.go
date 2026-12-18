@@ -637,7 +637,11 @@ func TestNodeLinkMTLS_EnrolThroughTheIssuerAndSpawn(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(issued.PrivateKey.Destroy)
-	nodeKey := append([]byte(nil), issued.PrivateKey.Bytes()...)
+	var nodeKey []byte
+	require.NoError(t, issued.PrivateKey.WithBytes(func(key []byte) error {
+		nodeKey = append([]byte(nil), key...)
+		return nil
+	}))
 	nodeCert, err := tls.X509KeyPair(issued.CertPEM, nodeKey)
 	require.NoError(t, err)
 
