@@ -18,6 +18,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -32,34 +33,106 @@ import (
 // Loader handles configuration loading from multiple sources.
 type Loader struct {
 	v *viper.Viper
-	// fileRead is set while viper's file layer holds a file this Loader's
-	// Load read, so a later Load that finds no file clears that file's
-	// settings and nothing a host put in the layer itself.
-	fileRead bool
+	// decoded is the map v's decoder last decoded a configuration into.
+	decoded map[string]any
+	// file is the map the last file this Loader's Load read was decoded
+	// into, which that ReadInConfig made v's file layer, and read a deep
+	// copy of its settings as read; both nil while the Loader owns no file
+	// in the layer. What a host puts in the layer through GetViper is told
+	// apart from them: a ReadConfig replaces the layer, so it is no longer
+	// file, and a MergeConfigMap or MergeConfig adds keys or values read
+	// does not hold.
+	file map[string]any
+	read map[string]any
 }
 
-// forgetFile empties viper's file layer when it holds the file a previous
-// Load read: that file's settings, its bootstrap seed included, are not the
-// configuration a Load that finds no file names. A layer a host filled
-// through GetViper (ReadConfig, MergeConfigMap) on a Loader whose Load read
-// no file is the caller's configuration and is kept. Bindings, overrides and
-// defaults are other layers and stay.
-func (l *Loader) forgetFile() error {
-	if !l.fileRead {
-		return nil
-	}
-	if err := l.v.ReadConfig(strings.NewReader("")); err != nil {
+// readFile reads the configured file into v's file layer and records it as
+// the file this Loader owns there.
+func (l *Loader) readFile() error {
+	l.decoded = nil
+	if err := l.v.ReadInConfig(); err != nil {
 		return err
 	}
-	l.fileRead = false
+	l.file, l.read = l.decoded, copySettings(l.decoded)
 	return nil
+}
+
+// forgetFile drops from viper's file layer the settings of the file a
+// previous Load read: they, its bootstrap seed included, are not the
+// configuration a Load that finds no file names. What a host supplied
+// through GetViper stays: a layer a host replaced (ReadConfig) is kept
+// whole, and in the file's own layer a key a host added or changed
+// (MergeConfigMap, MergeConfig) is kept, so a seed a host supplied after
+// the file was read survives. A host value equal to the file's is not told
+// apart from it and goes with the file. Bindings, overrides and defaults
+// are other layers and stay.
+func (l *Loader) forgetFile() {
+	file, read := l.file, l.read
+	l.file, l.read = nil, nil
+	if file == nil || !bootstrapdecode.IsFileLayer(l.v, file) {
+		return
+	}
+	dropSettings(file, read)
+}
+
+// dropSettings deletes from layer every setting read holds with the value it
+// still has, and every nested block left empty; a key read does not hold, or
+// one whose value changed, stays.
+func dropSettings(layer, read map[string]any) {
+	for key, was := range read {
+		now, ok := layer[key]
+		if !ok {
+			continue
+		}
+		nowBlock, nowIsBlock := now.(map[string]any)
+		wasBlock, wasIsBlock := was.(map[string]any)
+		if nowIsBlock && wasIsBlock {
+			dropSettings(nowBlock, wasBlock)
+			if len(nowBlock) == 0 {
+				delete(layer, key)
+			}
+			continue
+		}
+		if reflect.DeepEqual(now, was) {
+			delete(layer, key)
+		}
+	}
+}
+
+// copySettings returns a deep copy of a decoded configuration: its blocks
+// and lists are copied, its scalars shared.
+func copySettings(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for key, value := range m {
+		out[key] = copySetting(value)
+	}
+	return out
+}
+
+// copySetting deep-copies one decoded value.
+func copySetting(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		return copySettings(v)
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = copySetting(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // NewLoader creates a new configuration loader.
 func NewLoader() *Loader {
-	return &Loader{
-		v: bootstrapdecode.New(),
-	}
+	l := &Loader{}
+	l.v = bootstrapdecode.NewObserved(func(m map[string]any) { l.decoded = m })
+	return l
 }
 
 // Load loads configuration from files, environment variables, and CLI flags
@@ -97,18 +170,14 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		// that was found but cannot be read or parsed is an error: skipping
 		// it would drop every setting it holds, the bootstrap block included,
 		// and start the node from defaults.
-		if err := l.v.ReadInConfig(); err != nil {
+		if err := l.readFile(); err != nil {
 			var notFound viper.ConfigFileNotFoundError
 			if !errors.As(err, &notFound) {
 				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
 			}
 			// Nothing found: the settings of a file a previous Load read
 			// are dropped, as on the missing explicit file below.
-			if err := l.forgetFile(); err != nil {
-				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
-			}
-		} else {
-			l.fileRead = true
+			l.forgetFile()
 		}
 	} else {
 		// Viper reads the explicit path through its own filesystem, the one
@@ -117,7 +186,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		// An os.Stat on the host's disk would report such a file missing and
 		// drop its settings, its bootstrap seed included.
 		l.v.SetConfigFile(configFile)
-		readErr := l.v.ReadInConfig()
+		readErr := l.readFile()
 		if errors.Is(readErr, fs.ErrNotExist) {
 			// FILE DOESN'T EXIST, SO THE FILE LAYER IS EMPTY — the ENVIRONMENT
 			// layer is not, and this path used to skip it.
@@ -136,9 +205,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			// The settings of a file a previous Load read are dropped
 			// first: this configuration names none. What a host supplied
 			// through GetViper stays.
-			if err := l.forgetFile(); err != nil {
-				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
-			}
+			l.forgetFile()
 			if err := RefuseRemovedKeys(l.v); err != nil {
 				return nil, err
 			}
@@ -157,7 +224,6 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		if readErr != nil {
 			return nil, api.NewConfigFileReadError("config.Loader.Load", readErr)
 		}
-		l.fileRead = true
 	}
 
 	// An sdlc: key the module no longer reads is refused by name before the

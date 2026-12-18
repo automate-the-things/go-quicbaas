@@ -296,3 +296,27 @@ func TestConfigPackage_PublishesNoDecode(t *testing.T) {
 		}
 	}
 }
+
+// TestNewObserved_NamesTheFileLayer proves the observer receives the map a
+// ReadConfig installs as the file layer, which IsFileLayer recognises until
+// a later read replaces it, and which MergeConfigMap merges into (#3758).
+// It fails if a viper release stops naming its file layer config.
+func TestNewObserved_NamesTheFileLayer(t *testing.T) {
+	var decoded map[string]any
+	v := NewObserved(func(m map[string]any) { decoded = m })
+	v.SetConfigType("yaml")
+	require.False(t, IsFileLayer(v, map[string]any{}), "a viper with no layer holds no map")
+
+	require.NoError(t, v.ReadConfig(strings.NewReader("bootstrap:\n  seed:\n")))
+	first := decoded
+	require.Equal(t, map[string]any{"bootstrap": map[string]any{"seed": ""}}, first, "the observer sees the blanked map")
+	require.True(t, IsFileLayer(v, first))
+
+	require.NoError(t, v.MergeConfigMap(map[string]any{"logging": map[string]any{"level": "debug"}}))
+	require.True(t, IsFileLayer(v, first), "a merge keeps the layer")
+	require.Contains(t, first, "logging")
+
+	require.NoError(t, v.ReadConfig(strings.NewReader("logging:\n  level: info\n")))
+	require.False(t, IsFileLayer(v, first), "a later read replaces the layer")
+	require.True(t, IsFileLayer(v, decoded))
+}
