@@ -142,7 +142,7 @@ func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request,
 // SignCSR request body.
 func signCSRProfile(body []byte) (profile, tenantID string, err error) {
 	var req xkmstransport.SignCSRRequest
-	if err = json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		return "", "", err
 	}
 	return req.Profile, req.TenantID, nil
@@ -152,7 +152,7 @@ func signCSRProfile(body []byte) (profile, tenantID string, err error) {
 // go-xkms IssueCertificate request body.
 func issueCertificateProfile(body []byte) (profile, tenantID string, err error) {
 	var req xkmstransport.IssueCertificateRequest
-	if err = json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		return "", "", err
 	}
 	return req.Profile, req.TenantID, nil
