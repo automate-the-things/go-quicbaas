@@ -26,6 +26,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/tenantpolicy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -106,12 +108,138 @@ func TestKmsKeyProvisioner_RealKMS(t *testing.T) {
 	require.NoError(t, p.EnsureKey(ctx, "acme"), "an existing key is kept")
 }
 
+// A re-signed policy after its key is rotated is signed with the rotated
+// generation, which its envelope records; the envelope signed before the
+// rotation still verifies with the generation it names.
+func TestPolicyKeyOps_ResignAfterRotationUsesCurrentGeneration(t *testing.T) {
+	manager := policyDocsKMSForTest(t)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	require.NoError(t, kmsKeyProvisioner{kms: manager}.EnsureKey(ctx, "acme"))
+	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(manager), kms: manager}, nil)
+	require.NoError(t, err)
+	baseID := xkmssign.DefaultKeyFor("acme")
+	payload := []byte(`{"kind":"intake"}`)
+
+	firstID, firstSig, err := adapter.Sign(ctx, "acme", payload)
+	require.NoError(t, err)
+	require.Equal(t, baseID, firstID, "generation 1 is the bare key ID")
+
+	_, err = manager.RotateKey(ctx, baseID)
+	require.NoError(t, err)
+
+	secondID, secondSig, err := adapter.Sign(ctx, "acme", payload)
+	require.NoError(t, err)
+	require.Equal(t, xkmssign.VersionedKeyID(baseID, 2), secondID, "the re-signed envelope names the rotated generation")
+
+	require.NoError(t, adapter.Verify(ctx, "acme", secondID, payload, secondSig))
+	require.NoError(t, adapter.Verify(ctx, "acme", firstID, payload, firstSig), "the older envelope verifies with its generation")
+	require.Error(t, adapter.Verify(ctx, "acme", firstID, payload, secondSig), "the rotated signature is not the original key's")
+	require.Error(t, adapter.Verify(ctx, "acme", secondID, payload, firstSig), "the original signature is not the rotated key's")
+}
+
+// Orchestration's tenant policy provider verifies a document signed after the
+// tenant's key was rotated.
+func TestTenantPolicyProvider_VerifiesAfterRotation(t *testing.T) {
+	manager := policyDocsKMSForTest(t)
+	stores := oneStoreResolver{kv: qrdbsdk.NewMemoryKVStore()}
+	svc, err := newPolicyDocumentService(manager, stores, false)
+	require.NoError(t, err)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	require.NoError(t, kmsKeyProvisioner{kms: manager}.EnsureKey(ctx, "acme"))
+	_, err = manager.RotateKey(ctx, xkmssign.DefaultKeyFor("acme"))
+	require.NoError(t, err)
+	sd, err := svc.Put(ctx, "acme", policy.Document{Kind: policy.KindSandbox, Name: tenantpolicy.DocumentName, Tenant: "acme", Version: 1,
+		Spec: json.RawMessage(`{"policy":"required"}`)})
+	require.NoError(t, err)
+	require.Equal(t, xkmssign.VersionedKeyID(xkmssign.DefaultKeyFor("acme"), 2), sd.KeyID)
+
+	provider, err := newTenantPolicyProvider(manager, stores)
+	require.NoError(t, err)
+	sp, err := provider.LookupSandboxPolicy(ctx, "acme")
+	require.NoError(t, err, "the rotated generation's signature verifies")
+	require.NotNil(t, sp)
+}
+
+// On a cluster node, the guard reads the backend the KMS routes the key to,
+// and the one it would generate the key on: either one keeping keys on the
+// node alone refuses, as does a backend that cannot be resolved, and no key is
+// read or made. A cluster-shared backend for both passes.
+func TestKmsKeyProvisioner_ClusterGuardReadsTheRoutedBackend(t *testing.T) {
+	errRoute := errors.New("test: no backend available")
+	for _, tc := range []struct {
+		name     string
+		kms      *fakePolicyKMS
+		want     error
+		wantGens int
+	}{
+		{"key routed to software", &fakePolicyKMS{keyBackend: config.BackendTypeSoftware, genBackend: "pkcs11"}, documents.ErrUnavailable, 0},
+		{"generation routed to tpm2", &fakePolicyKMS{keyBackend: "vault", genBackend: "tpm2"}, documents.ErrUnavailable, 0},
+		{"key backend unresolved", &fakePolicyKMS{keyBackendErr: errRoute, genBackend: "vault"}, documents.ErrUnavailable, 0},
+		{"generation backend unresolved", &fakePolicyKMS{keyBackend: "vault", genBackendErr: errRoute}, documents.ErrUnavailable, 0},
+		{"shared backends", &fakePolicyKMS{keyBackend: "vault", genBackend: "vault"}, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := kmsKeyProvisioner{kms: tc.kms, cluster: true}.EnsureKey(context.Background(), "acme")
+			if tc.want == nil {
+				require.NoError(t, err)
+				require.Len(t, tc.kms.gets, 1)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+			if tc.kms.keyBackendErr != nil || tc.kms.genBackendErr != nil {
+				require.ErrorIs(t, err, errRoute, "the refusal keeps the routing failure as its cause")
+			}
+			require.Empty(t, tc.kms.gets, "the KMS is not asked for the key")
+			require.Empty(t, tc.kms.gens, "no node-local key is generated")
+		})
+	}
+	// Outside a cluster the backend is not consulted.
+	fake := &fakePolicyKMS{keyBackend: config.BackendTypeSoftware, genBackend: config.BackendTypeSoftware}
+	require.NoError(t, kmsKeyProvisioner{kms: fake}.EnsureKey(context.Background(), "acme"))
+}
+
+// The cluster signing guard reads the backend the KMS actually routes the
+// policy key to (here software), not the configured kms.backend field.
+func TestPolicyDocuments_ClusterGuardReadsRoutedKMSBackend(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Server.Mode = config.ServerModeCluster
+	cfg.KMS.Backend = config.BackendType("vault")
+	cfg.Crypto.Subsystems.KMS.Backend = config.BackendType("pkcs11")
+	s := &Server{config: cfg, kmsManager: policyDocsKMSForTest(t)}
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := s.policyDocuments().Put(ctx, "acme", policy.Document{Kind: policy.KindIntake, Name: "default", Tenant: "acme", Version: 1, Spec: json.RawMessage(`{"intake":"open"}`)})
+	require.ErrorIs(t, err, documents.ErrUnavailable)
+	_, err = s.kmsManager.GetKey(ctx, xkmssign.DefaultKeyFor("acme"))
+	require.Error(t, err, "no node-local policy signing key is made")
+}
+
+func TestKMSBackendNodeLocal(t *testing.T) {
+	for _, b := range []string{"", "software", "tpm2", "quantum"} {
+		require.True(t, kmsBackendNodeLocal(config.BackendType(b)), b)
+	}
+	for _, b := range []string{"pkcs11", "awskms", "vault", "gcpkms", "azurekv"} {
+		require.False(t, kmsBackendNodeLocal(config.BackendType(b)), b)
+	}
+}
+
 // fakePolicyKMS scripts GetKey and GenerateKey answers.
 type fakePolicyKMS struct {
-	getErrs []error
-	genErr  error
-	gets    []string
-	gens    []string
+	getErrs       []error
+	genErr        error
+	gets          []string
+	gens          []string
+	keyBackend    config.BackendType
+	keyBackendErr error
+	genBackend    config.BackendType
+	genBackendErr error
+}
+
+func (f *fakePolicyKMS) KeyBackendType(context.Context, string) (config.BackendType, error) {
+	return f.keyBackend, f.keyBackendErr
+}
+
+func (f *fakePolicyKMS) GenerateBackendType(context.Context, *xkmssdk.KeyAttributes) (config.BackendType, error) {
+	return f.genBackend, f.genBackendErr
 }
 
 func (f *fakePolicyKMS) GetKey(_ context.Context, keyID string) (interface{}, error) {
@@ -154,7 +282,7 @@ func TestKmsKeyProvisioner_Paths(t *testing.T) {
 			}
 			assert.Len(t, tc.kms.gens, tc.wantGens)
 			for _, id := range append(tc.kms.gets, tc.kms.gens...) {
-				assert.Equal(t, "policy-signing-acme", id, "the key id comes from the tenant argument only")
+				assert.Equal(t, "tenant/acme/policy-signing-acme", id, "the key id comes from the tenant argument only")
 			}
 		})
 	}
@@ -190,7 +318,7 @@ func TestPolicyDocuments_ServiceIsMemoized(t *testing.T) {
 // workload-network kind (docs/SPEC.md service-policy row), and still refuses
 // a spec outside its model.
 func TestPolicyDocuments_WorkloadNetworkRoundTrip(t *testing.T) {
-	svc, err := newPolicyDocumentService(policyDocsKMSForTest(t), oneStoreResolver{kv: qrdbsdk.NewMemoryKVStore()})
+	svc, err := newPolicyDocumentService(policyDocsKMSForTest(t), oneStoreResolver{kv: qrdbsdk.NewMemoryKVStore()}, false)
 	require.NoError(t, err)
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
 	spec := `{"selector":{"matchLabels":{"app":"api"},"namespace":"default"},` +
@@ -206,6 +334,12 @@ func TestPolicyDocuments_WorkloadNetworkRoundTrip(t *testing.T) {
 	_, err = svc.Put(ctx, "acme", policy.Document{Kind: policy.KindWorkloadNetwork, Name: "bad", Tenant: "acme", Version: 1,
 		Spec: json.RawMessage(`{"selector":{},"ingress":[{"peers":[]}]}`)})
 	assert.ErrorIs(t, err, policy.ErrInvalidSpec)
+
+	_, err = svc.Put(ctx, "acme", policy.Document{Kind: policy.KindWorkloadNetwork, Name: "foreign", Tenant: "acme", Version: 1,
+		Spec: json.RawMessage(`{"selector":{},"egress":[{"peers":[{"identity":"spiffe://globex/svc/db.default"}]}]}`)})
+	require.ErrorIs(t, err, policy.ErrInvalidSpec, "a peer identity of another tenant is refused")
+	_, err = svc.Get(ctx, "acme", policy.KindWorkloadNetwork, "foreign")
+	assert.Error(t, err, "the refused document is not stored")
 }
 
 // policyDocumentsSetterFacade is a facade that accepts the documents service.
@@ -307,15 +441,16 @@ func TestPolicyEvaluator_KMSDisabledRefusesStoredDocument(t *testing.T) {
 	}
 }
 
-// TestPolicyEvaluator_RetiredAdmissionDocumentRefuses: a project's intake
-// document stored under the retired admission kind keeps refusing work after
-// intake got its own kind, instead of reading as an absent policy.
-func TestPolicyEvaluator_RetiredAdmissionDocumentRefuses(t *testing.T) {
+// TestPolicyEvaluator_LegacyAdmissionDocumentRefusesWithoutKMS: a project's
+// intake document stored under the admission kind it had before intake had
+// its own is still read by the gate; on a node that cannot verify it, it
+// refuses the work instead of reading as an absent policy.
+func TestPolicyEvaluator_LegacyAdmissionDocumentRefusesWithoutKMS(t *testing.T) {
 	s := &Server{config: &config.Config{}}
 	s.config.KMS.Enabled = false
 	kv := qrdbsdk.NewMemoryKVStore()
 	eval := policyEvaluator{s: s, stores: oneStoreResolver{kv: kv}}
-	gate := admission.Gate{Docs: eval, Stored: eval}
+	gate := admission.Gate{Docs: eval}
 	project := &orchestration.Project{ID: "proj-1", TenantID: "acme"}
 	task := &orchestration.Task{ID: "t1"}
 	if err := gate.AdmitIntake(context.Background(), "acme", "proj-1", project, nil, task); err != nil {
@@ -323,9 +458,8 @@ func TestPolicyEvaluator_RetiredAdmissionDocumentRefuses(t *testing.T) {
 	}
 	require.NoError(t, kv.Put(context.Background(), "policy/admission/proj-1", []byte(`{"document":{}}`)))
 	err := gate.AdmitIntake(context.Background(), "acme", "proj-1", project, nil, task)
-	var refused *admission.RefusedError
-	if !errors.As(err, &refused) {
-		t.Fatalf("AdmitIntake with a retired admission document = %v, want a RefusedError", err)
+	if !errors.Is(err, documents.ErrUnavailable) {
+		t.Fatalf("AdmitIntake with an unverifiable legacy admission document = %v, want documents.ErrUnavailable", err)
 	}
 }
 

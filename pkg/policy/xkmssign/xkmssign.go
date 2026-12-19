@@ -11,6 +11,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 )
@@ -30,13 +34,95 @@ type KeyOps interface {
 // ErrNilKeyOps is returned by New when ops is nil.
 var ErrNilKeyOps = errors.New("xkmssign: key operations are required")
 
-// DefaultKeyFor names the tenant's policy-signing key.
-func DefaultKeyFor(tenant string) string { return "policy-signing-" + tenant }
+// KeyName is the tenant's policy-signing key name as the tenant sees it
+// through its own KMS API.
+func KeyName(tenant string) string { return "policy-signing-" + tenant }
+
+// DefaultKeyFor is the KMS key ID of the tenant's policy-signing key: its
+// KeyName in the tenant's own KMS namespace, tenant/<tenant>/<name>, which is
+// how the KMS service scopes a non-system tenant's keys. Provisioning,
+// signing and verification all use it, so the tenant can inspect and rotate
+// the key through its KMS API and a platform key of the same bare name is
+// never adopted. The system tenant is platform-scoped: its ID is the bare
+// name.
+func DefaultKeyFor(tenant string) string {
+	if qrdbsdk.IsSystemTenant(tenant) {
+		return KeyName(tenant)
+	}
+	return "tenant/" + tenant + "/" + KeyName(tenant)
+}
+
+// VersionedKeyOps is KeyOps that also signs and verifies with a specific
+// generation of a key, as the KMS service does after rotation. An Adapter
+// over VersionedKeyOps signs with the key's current generation and records it
+// in the envelope's key ID, so a re-signed document carries the rotated
+// material and an older envelope still verifies with the generation it
+// names.
+type VersionedKeyOps interface {
+	KeyOps
+	CurrentKeyVersion(ctx context.Context, keyID string) (int, error)
+	SignVersion(ctx context.Context, keyID string, version int, input []byte, hashAlgorithm string) ([]byte, error)
+	VerifyVersion(ctx context.Context, keyID string, version int, input, signature []byte, hashAlgorithm string) (bool, error)
+}
+
+// versionSeparator separates a key ID from the generation an envelope was
+// signed with. Generation 1 is written as the bare key ID, as envelopes
+// were before generations were recorded.
+const versionSeparator = "#v"
+
+// VersionedKeyID is the envelope key ID of keyID's generation version.
+func VersionedKeyID(keyID string, version int) string {
+	if version <= 1 {
+		return keyID
+	}
+	return keyID + versionSeparator + strconv.Itoa(version)
+}
+
+// ParseVersionedKeyID splits an envelope key ID into the key ID and the
+// generation it names; a bare key ID is generation 1.
+func ParseVersionedKeyID(envelopeKeyID string) (string, int, error) {
+	i := strings.LastIndex(envelopeKeyID, versionSeparator)
+	if i < 0 {
+		return envelopeKeyID, 1, nil
+	}
+	digits := envelopeKeyID[i+len(versionSeparator):]
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 2 || strconv.Itoa(n) != digits {
+		return "", 0, fmt.Errorf("xkmssign: malformed key generation in %q", envelopeKeyID)
+	}
+	return envelopeKeyID[:i], n, nil
+}
+
+// keyGeneration reports the generation envelopeKeyID names of the known key
+// ID: 1 for the bare ID, n for ID#vn with n >= 2 in canonical form.
+func keyGeneration(envelopeKeyID, known string) (int, bool) {
+	if known == "" {
+		return 0, false
+	}
+	if envelopeKeyID == known {
+		return 1, true
+	}
+	prefix := known + versionSeparator
+	if !strings.HasPrefix(envelopeKeyID, prefix) {
+		return 0, false
+	}
+	digits := envelopeKeyID[len(prefix):]
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 2 || strconv.Itoa(n) != digits {
+		return 0, false
+	}
+	return n, true
+}
 
 // Adapter is a policy.Signer and policy.Verifier over a tenant's key.
 type Adapter struct {
 	ops    KeyOps
 	keyFor func(tenant string) string
+	// previousKeyFor maps a tenant to the key ID its documents were signed
+	// with before DefaultKeyFor scoped the key under the tenant (KeyName).
+	// Verify still accepts it, so those documents verify without a re-sign;
+	// Sign never uses it. It is nil when New is given an explicit keyFor.
+	previousKeyFor func(tenant string) string
 }
 
 var (
@@ -45,13 +131,14 @@ var (
 )
 
 // New returns an Adapter over ops. keyFor maps a tenant to its signing key
-// ID; nil means DefaultKeyFor.
+// ID; nil means DefaultKeyFor, and then Verify also accepts a document signed
+// with the tenant's previous key ID (KeyName).
 func New(ops KeyOps, keyFor func(tenant string) string) (*Adapter, error) {
 	if ops == nil {
 		return nil, ErrNilKeyOps
 	}
 	if keyFor == nil {
-		keyFor = DefaultKeyFor
+		return &Adapter{ops: ops, keyFor: DefaultKeyFor, previousKeyFor: KeyName}, nil
 	}
 	return &Adapter{ops: ops, keyFor: keyFor}, nil
 }
@@ -62,25 +149,64 @@ func (a *Adapter) Sign(ctx context.Context, tenant string, payload []byte) (stri
 		return "", nil, policy.ErrTenantRequired
 	}
 	keyID := a.keyFor(tenant)
-	sig, err := a.ops.Sign(ctx, keyID, payload, HashAlgorithm, false)
-	if err != nil {
-		return "", nil, fmt.Errorf("xkmssign: sign with %s: %w", keyID, err)
+	vops, ok := a.ops.(VersionedKeyOps)
+	if !ok {
+		sig, err := a.ops.Sign(ctx, keyID, payload, HashAlgorithm, false)
+		if err != nil {
+			return "", nil, fmt.Errorf("xkmssign: sign with %s: %w", keyID, err)
+		}
+		return keyID, sig, nil
 	}
-	return keyID, sig, nil
+	version, err := vops.CurrentKeyVersion(ctx, keyID)
+	if err != nil {
+		return "", nil, fmt.Errorf("xkmssign: current version of %s: %w", keyID, err)
+	}
+	if version < 1 {
+		version = 1
+	}
+	sig, err := vops.SignVersion(ctx, keyID, version, payload, HashAlgorithm)
+	if err != nil {
+		return "", nil, fmt.Errorf("xkmssign: sign with %s version %d: %w", keyID, version, err)
+	}
+	return VersionedKeyID(keyID, version), sig, nil
 }
 
 // Verify checks signature over payload with the tenant's key. A keyID other
 // than the tenant's own is refused: a document signed with another tenant's
-// key never verifies.
+// key never verifies. The tenant's previous key ID is accepted too (see
+// Adapter.previousKeyFor).
 func (a *Adapter) Verify(ctx context.Context, tenant, keyID string, payload, signature []byte) error {
 	if tenant == "" {
 		return policy.ErrTenantRequired
 	}
-	want := a.keyFor(tenant)
-	if keyID != want {
+	// The envelope's key ID is read relative to the tenant's known key IDs,
+	// so a key ID that itself contains the generation separator still
+	// matches its own generation-1 envelope.
+	known := []string{a.keyFor(tenant)}
+	if a.previousKeyFor != nil {
+		if prev := a.previousKeyFor(tenant); prev != "" {
+			known = append(known, prev)
+		}
+	}
+	base, version, matched := "", 0, false
+	for _, k := range known {
+		if v, ok := keyGeneration(keyID, k); ok {
+			base, version, matched = k, v, true
+			break
+		}
+	}
+	if !matched {
 		return fmt.Errorf("%w: key %q is not tenant %q's key", policy.ErrWrongTenant, keyID, tenant)
 	}
-	ok, err := a.ops.Verify(ctx, keyID, payload, signature, HashAlgorithm)
+	var ok bool
+	var err error
+	if vops, versioned := a.ops.(VersionedKeyOps); versioned {
+		ok, err = vops.VerifyVersion(ctx, base, version, payload, signature, HashAlgorithm)
+	} else if version == 1 {
+		ok, err = a.ops.Verify(ctx, base, payload, signature, HashAlgorithm)
+	} else {
+		return fmt.Errorf("%w: key %s version %d cannot be verified without versioned key operations", policy.ErrBadSignature, base, version)
+	}
 	if err != nil {
 		return fmt.Errorf("xkmssign: verify with %s: %w", keyID, err)
 	}
@@ -89,3 +215,6 @@ func (a *Adapter) Verify(ctx context.Context, tenant, keyID string, payload, sig
 	}
 	return nil
 }
+
+// isPreviousKey reports whether keyID is the key ID the tenant's documents
+// were signed with before the current one.

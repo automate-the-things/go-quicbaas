@@ -20,8 +20,8 @@ import (
 )
 
 // TestIsPolicyDenial_ClassifiesEveryPolicyAxis asserts the classifier every
-// transport keys its 403 / PermissionDenied answer off recognizes all four
-// spawn-policy axes, wrapped or bare. A miss here silently downgrades a
+// transport keys its 403 / PermissionDenied answer off recognizes all six
+// spawn-policy denials, wrapped or bare. A miss here silently downgrades a
 // transport back to an opaque 500.
 func TestIsPolicyDenial_ClassifiesEveryPolicyAxis(t *testing.T) {
 	t.Parallel()
@@ -45,6 +45,14 @@ func TestIsPolicyDenial_ClassifiesEveryPolicyAxis(t *testing.T) {
 		{
 			name: "sandbox network not allowed",
 			err:  &SandboxNetworkNotAllowedError{Requested: "host", Effective: SandboxNetworkDefault},
+		},
+		{
+			name: "tenant mount denied",
+			err:  &TenantMountDeniedError{Field: MountFieldExtraMounts, Reason: "root not kept"},
+		},
+		{
+			name: "tenant sandbox network denied",
+			err:  &TenantSandboxNetworkDeniedError{Network: SandboxNetworkBridge, Reason: "not listed"},
 		},
 	}
 	for _, tc := range cases {
