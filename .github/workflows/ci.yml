@@ -5267,8 +5267,9 @@ jobs:
   # go-quicbaas (#3518): the integration shards this run tests. A pull
   # request without the ci:full label runs only the shards its diff needs:
   # scripts/ci-integration-shards.py places each changed file against the
-  # package graph `go list` prints in the toolchain image, with the tags
-  # its `tags` verb names. Every other event, a ci:full pull request, and
+  # package graph `go list` prints in the toolchain image, once with the
+  # Makefile's INTEGRATION_BUILD_TAGS and once with them minus rag (and
+  # gpu), as the suite's phases compile. Every other event, a ci:full pull request, and
   # any doubt or failure here run every shard of IT_SHARDS. The job
   # annotates `ci-scope` (`scoped <shards>` on a partial run), which the
   # merge queue proof reads for the integration key, and a partial run's
@@ -5414,18 +5415,38 @@ jobs:
           all=$(jq -r '.[].shard' <<<"$IT_SHARDS" | tr '\n' ' ')
           files=$RUNNER_TEMP/it-files.txt graph=$RUNNER_TEMP/it-graph.txt picked=$RUNNER_TEMP/it-picked.txt
           why=
+          # One go list per tag set of `ci-integration-shards.py tags`, each
+          # cut at its marker and appended to $graph; gwhy names a failure.
+          list_graph() {
+            local n=0 t
+            : > "$graph" || { gwhy='the go list output could not be read'; return 1; }
+            while IFS= read -r t; do
+              [ -n "$t" ] || continue
+              n=$((n + 1))
+              if ! scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "echo @@graph && go list -e -test -tags '$t' -f '{{.ImportPath}}{{\"\\t\"}}{{.Incomplete}}{{\"\\t\"}}{{join .Deps \" \"}}' ./test/integration/... ./cmd/quicbaasd ./cmd/quicbaas" < /dev/null > "$graph.raw.$n"; then
+                gwhy='go list failed'
+                return 1
+              fi
+              if ! sed -n '/^@@graph$/,$p' "$graph.raw.$n" | tail -n +2 >> "$graph"; then
+                gwhy='the go list output could not be read'
+                return 1
+              fi
+            done <<<"$tags"
+            [ "$n" -gt 0 ] || { gwhy='the integration build tags could not be read'; return 1; }
+          }
+          gwhy=
           if [ "$IT_SELECT" != true ]; then
             why='not a pull request without ci:full'
           elif [ -z "${TOOLCHAIN_IMAGE:-}" ]; then
             why='no toolchain image to run go list in'
           elif ! git diff --name-only --no-renames HEAD^1 HEAD > "$files"; then
             why="the pull request's diff could not be read"
-          elif ! tags=$(python3 -I scripts/ci-integration-shards.py tags); then
+          elif ! it_tags=$(make -s --no-print-directory print-INTEGRATION_BUILD_TAGS GO_BUILD_TAGS="$GO_BUILD_TAGS") || [ -z "${it_tags// /}" ]; then
+            why='the Makefile printed no INTEGRATION_BUILD_TAGS'
+          elif ! tags=$(IT_BUILD_TAGS="$it_tags" python3 -I scripts/ci-integration-shards.py tags); then
             why='the integration build tags could not be read'
-          elif ! scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "echo @@graph && go list -e -test -tags '$tags' -f '{{.ImportPath}}{{\"\\t\"}}{{.Incomplete}}{{\"\\t\"}}{{join .Deps \" \"}}' ./test/integration/... ./cmd/quicbaasd ./cmd/quicbaas" > "$graph.raw"; then
-            why='go list failed'
-          elif ! sed -n '/^@@graph$/,$p' "$graph.raw" | tail -n +2 > "$graph"; then
-            why='the go list output could not be read'
+          elif ! list_graph; then
+            why=$gwhy
           elif ! python3 -I scripts/ci-integration-shards.py integration --files "$files" --graph "$graph" > "$picked"; then
             why='the selection failed'
           fi
