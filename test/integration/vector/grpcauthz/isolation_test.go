@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
@@ -202,34 +203,47 @@ func TestVectorGRPCAuthz_TenantCannotSeeAnotherTenantsNamespaces(t *testing.T) {
 // TestVectorGRPCAuthz_TenantHeaderCannotOverrideTokenTenant proves the tenant
 // a request acts in is the one the authenticated token names. The live gate
 // takes the tenant ONLY from the verified token (contextWithAuthorizedSubject
-// stamps AuthorizedContext.TenantID); a caller-supplied tenant header naming a
-// different tenant must not move the request into that tenant — neither to
-// read its data nor to write into it.
+// stamps AuthorizedContext.TenantID); a caller-supplied x-tenant-id header
+// naming a different tenant is refused with PermissionDenied before the call
+// runs — neither reading that tenant's data nor writing into either tenant.
 func TestVectorGRPCAuthz_TenantHeaderCannotOverrideTokenTenant(t *testing.T) {
 	p := newTenantPair(t)
 
 	spoof := []string{"x-tenant-id", p.b.tenantID, "tenant-id", p.b.tenantID}
 
-	t.Run("read with a mismatched tenant header", func(t *testing.T) {
+	t.Run("read with a mismatched tenant header is refused", func(t *testing.T) {
 		got, err := getVector(t, p.client, p.a, p.bOnly, p.bVectorID, spoof...)
-		requireNoLeak(t, got, err, "GetVector with x-tenant-id="+p.b.tenantID)
+		requireCode(t, err, codes.PermissionDenied, "GetVector with x-tenant-id=%s", p.b.tenantID)
+		assert.Nil(t, got, "a refused GetVector returned tenant B's vector")
 
-		names := listNamespaces(t, p.client, p.a, spoof...)
-		assert.False(t, containsNamespace(names, p.bOnly),
-			"a mismatched tenant header exposed tenant B's namespaces: %v", names)
+		ctx, cancel := p.a.ctx(t, spoof...)
+		defer cancel()
+		_, err = p.client.ListNamespaces(ctx, &pb.ListNamespacesRequest{})
+		requireCode(t, err, codes.PermissionDenied, "ListNamespaces with x-tenant-id=%s", p.b.tenantID)
 	})
 
-	t.Run("write with a mismatched tenant header lands in the token's tenant", func(t *testing.T) {
+	t.Run("write with a mismatched tenant header is refused", func(t *testing.T) {
 		planted := uniqueName("planted")
 		ctx, cancel := p.a.ctx(t, spoof...)
 		_, err := p.client.CreateNamespace(ctx, &pb.CreateNamespaceRequest{Config: namespaceConfig(planted)})
 		cancel()
-		require.NoError(t, err, "tenant A may create in its OWN tenant")
+		requireCode(t, err, codes.PermissionDenied, "CreateNamespace with x-tenant-id=%s", p.b.tenantID)
 
-		assert.True(t, containsNamespace(listNamespaces(t, p.client, p.a), planted),
-			"the namespace must belong to the token's tenant (A)")
+		assert.False(t, containsNamespace(listNamespaces(t, p.client, p.a), planted),
+			"a refused write planted a namespace in tenant A")
 		assert.False(t, containsNamespace(listNamespaces(t, p.client, p.b), planted),
 			"a mismatched tenant header planted a namespace in tenant B")
+	})
+
+	t.Run("the token's own tenant named in the header is served", func(t *testing.T) {
+		own := []string{"x-tenant-id", p.a.tenantID}
+		planted := uniqueName("own")
+		ctx, cancel := p.a.ctx(t, own...)
+		_, err := p.client.CreateNamespace(ctx, &pb.CreateNamespaceRequest{Config: namespaceConfig(planted)})
+		cancel()
+		require.NoError(t, err, "tenant A may create in its OWN tenant when it names itself")
+		assert.True(t, containsNamespace(listNamespaces(t, p.client, p.a, own...), planted),
+			"the namespace must belong to the token's tenant (A)")
 	})
 
 	p.requireBIntact(t)
