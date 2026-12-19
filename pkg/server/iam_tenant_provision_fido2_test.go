@@ -428,6 +428,23 @@ func TestTenantProvisioner_InvitedAdminActivatesWithPasskey(t *testing.T) {
 		"the session's Admin role grants nothing in another tenant")
 	require.Error(t, f.deleteUsers(ctx, other.TenantID, claims.Subject, other.TenantID, claims.Roles),
 		"nor does claiming the other tenant with this tenant's Admin role")
+
+	// The node itself honours the bearer: through its listener the session
+	// lists its own tenant's users, an Admin operation (users:list), and the
+	// same operation on the other tenant is refused.
+	status, body := f.n.getWithBearer(t, tenantUsersPath(provisionTenantID), session.Bearer)
+	require.Equal(t, http.StatusOK, status, "the bearer lists its own tenant's users: %s", body)
+	assert.Contains(t, string(body), admin.Email, "the listing is the session's tenant")
+	status, body = f.n.getWithBearer(t, tenantUsersPath(other.TenantID), session.Bearer)
+	require.Equal(t, http.StatusForbidden, status,
+		"the bearer lists no user of another tenant: %s", body)
+	assert.NotContains(t, string(body), admin.Email)
+}
+
+// tenantUsersPath is the users collection of tenantID on the node's REST
+// listener, GET of which takes users:list.
+func tenantUsersPath(tenantID string) string {
+	return "/api/v1/tenants/" + url.PathEscape(tenantID) + "/users/"
 }
 
 func TestTenantProvisioner_PasskeyInviteRefusesExpiredToken(t *testing.T) {
@@ -448,13 +465,13 @@ func TestTenantProvisioner_PasskeyInviteRefusesExpiredToken(t *testing.T) {
 
 	activation := f.activation()
 	_, err = activation.ActivateFIDO2Begin(ctx, provisionTenantID, expired)
-	require.ErrorIs(t, err, iam.ErrInviteExpired, "an expired invite opens no ceremony")
+	require.Equal(t, iam.InviteExpired, inviteUnusableReason(err), "an expired invite opens no ceremony: %v", err)
 
 	// A ceremony opened by the live invite cannot be closed with the expired one.
 	options, err := activation.ActivateFIDO2Begin(ctx, provisionTenantID, resp.InviteToken)
 	require.NoError(t, err)
 	_, err = activation.ActivateFIDO2Finish(ctx, provisionTenantID, expired, f.key.register(options))
-	require.ErrorIs(t, err, iam.ErrInviteExpired, "an expired invite activates nothing")
+	require.Equal(t, iam.InviteExpired, inviteUnusableReason(err), "an expired invite activates nothing: %v", err)
 	f.requirePending(ctx, t, resp)
 }
 
@@ -471,9 +488,9 @@ func TestTenantProvisioner_PasskeyInviteRefusesReplayedToken(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = activation.ActivateFIDO2Begin(ctx, provisionTenantID, resp.InviteToken)
-	require.ErrorIs(t, err, iam.ErrInviteUsed, "a redeemed invite opens no second ceremony")
+	require.Equal(t, iam.InviteRedeemed, inviteUnusableReason(err), "a redeemed invite opens no second ceremony: %v", err)
 	_, err = activation.ActivateFIDO2Finish(ctx, provisionTenantID, resp.InviteToken, f.key.register(options))
-	require.ErrorIs(t, err, iam.ErrInviteUsed, "a redeemed invite cannot be replayed to enroll again")
+	require.Equal(t, iam.InviteRedeemed, inviteUnusableReason(err), "a redeemed invite cannot be replayed to enroll again: %v", err)
 }
 
 func TestTenantProvisioner_PasskeyInviteUnfinishedLeavesAdminPending(t *testing.T) {

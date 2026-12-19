@@ -23,11 +23,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -94,8 +94,11 @@ func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents
 	components, err := srv.initializeIAMComponents()
 	require.NoError(t, err, "first boot")
 
-	// The node composes its authorization gate before it serves; an anonymous
-	// call to a permission route is refused.
+	// The node composes its authorization gate before it serves. The probe is
+	// the xkms module's key listing, a permission route every build of the
+	// node serves: anonymous, it is refused; with the bearer a provisioned
+	// tenant admin's certificate login mints on this node, it is served, so
+	// the refusal is the gate's and not a route the node lacks.
 	root := diskLeaf(t, certFile)
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
@@ -110,10 +113,41 @@ func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents
 	t.Cleanup(client.CloseIdleConnections)
 	addr := srv.RESTAddr()
 	require.NotNil(t, addr, "the node serves REST")
-	status, body := anonymousPermissionRouteStatus(t, client, "https://"+addr.String())
+	base := "https://" + addr.String()
+	status, body := keyListingStatus(t, client, base, "")
 	require.Equal(t, http.StatusUnauthorized, status, "the node enforces authorization: %s", body)
 
+	probeCert := provisionCertModeTenant(t, components, "authz-probe")
+	status, body = postPIVLoginOverTLS(t, srv, root, probeCert)
+	require.Equal(t, http.StatusOK, status, "the probe tenant's admin logs in: %s", body)
+	var login struct {
+		AccessToken string `json:"access_token"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &login), body)
+	require.NotEmpty(t, login.AccessToken, body)
+	status, body = keyListingStatus(t, client, base, login.AccessToken)
+	require.Equal(t, http.StatusOK, status, "the node serves the probe route to an authorized caller: %s", body)
+
 	return srv, components, root
+}
+
+// keyListingStatus sends GET /api/v1/keys?backend=software, the xkms
+// module's listing of the node's software keys, to
+// the node at base with bearer as its Authorization (none when empty) and
+// returns the status and the body.
+func keyListingStatus(t *testing.T, client *http.Client, base, bearer string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, base+"/api/v1/keys?backend=software", nil)
+	require.NoError(t, err)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(data)
 }
 
 // provisionCertModeTenant provisions a tenant the way the integration helper
@@ -166,23 +200,6 @@ func postPIVLoginOverTLS(t *testing.T, srv *Server, root *x509.Certificate, clie
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://"+addr.String()+xkmsPIVLoginPath, nil)
 	require.NoError(t, err)
-	resp, err := client.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	return resp.StatusCode, string(body)
-}
-
-// anonymousPermissionRouteStatus posts the body "x" (valid JSON, not an
-// object), unauthenticated, to POST /api/v1/iam/check, a permission route
-// (permissions:resolve). With authorization on the node answers 401; with it
-// off the handler answers 400 "invalid JSON body".
-func anonymousPermissionRouteStatus(t *testing.T, client *http.Client, base string) (int, string) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/api/v1/iam/check", strings.NewReader(`"x"`))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
