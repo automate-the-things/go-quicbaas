@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
@@ -96,7 +97,7 @@ func TestUnifiedModuleServerOptions_CollidingHostModulesFailConstruction(t *test
 // Compile-time proof the host-module option accepts the same interface value
 // go-qrdb's own WithModule takes, so a module written against the SDK
 // re-export needs no adaptation.
-var _ func(qrdbsdk.ServiceModule) ServerOption = WithModule
+var _ func(qrdbsdkserver.ServiceModule) ServerOption = WithModule
 
 // Validating a module's REST surface means asking it for that surface, so
 // RegisterHTTP is called once by the guard and again by go-qrdb against the

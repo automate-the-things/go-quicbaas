@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 const (
@@ -45,7 +46,7 @@ type tenantProbeModule struct {
 	recordingModule
 }
 
-func (m *tenantProbeModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *tenantProbeModule) RegisterHTTP(r *qrdbsdkserver.ModuleHTTPRegistrar) {
 	probe := func(w http.ResponseWriter, req *http.Request) {
 		tenant, ok := qrdbsdk.TenantFromContext(req.Context())
 		if !ok {
@@ -90,7 +91,7 @@ func certLoginRouterWith(t *testing.T, trustDomain string, revocation qrdbsdk.Re
 	hosted, err := NewCertLoginTenantModule(&tenantProbeModule{}, trustDomain, XKMSCertLoginRoutes, revocation)
 	require.NoError(t, err)
 	router := chi.NewRouter()
-	hosted.RegisterHTTP(qrdbsdk.NewModuleHTTPRegistrar(router,
+	hosted.RegisterHTTP(qrdbsdkserver.NewModuleHTTPRegistrar(router,
 		func(method, pattern string, _ qrdbsdk.Permission, h http.HandlerFunc) {
 			router.MethodFunc(method, pattern, h)
 		},
@@ -229,9 +230,9 @@ func TestCertLoginTenantModule_ForwardsEveryOtherHook(t *testing.T) {
 
 	hosted.RegisterHTTP(nil)
 
-	lister, ok := hosted.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	lister, ok := hosted.(qrdbsdkserver.ModuleGRPCPublicMethodLister)
 	require.True(t, ok)
 	assert.Equal(t, []string{"/pkg.Service/Method"}, lister.PublicGRPCMethods())
-	_, ok = hosted.(qrdbsdk.ModuleAuthFallback)
+	_, ok = hosted.(qrdbsdkserver.ModuleAuthFallback)
 	assert.True(t, ok)
 }
