@@ -74,7 +74,7 @@ func (s *Server) startDatabases() error {
 	// Open all previously created databases from disk.
 	// Each database directory contains a meta.json that records the
 	// database configuration including tenant ownership.
-	if openErr := dbManager.OpenAll(); openErr != nil {
+	if openErr := dbManager.OpenAll(ctx); openErr != nil {
 		s.logger.WithError(openErr).Warn("Some databases failed to open during recovery")
 		// Non-fatal: individual database failures should not prevent
 		// the server from starting. Failed databases will be in
