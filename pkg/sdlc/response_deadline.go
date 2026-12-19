@@ -67,7 +67,9 @@ type ResponseDue struct {
 // an act from outside the tests and never their verdict on the change. The
 // statuses reviewers publish (reviewerContexts, the binding's
 // ReviewerStatusContexts) are not CI: a request for changes posts a failed
-// status, and it is owed the review deadline, never the red one.
+// status, and it is owed the review deadline, never the red one. A skipped
+// check never ran, so its finish time (which a forge may omit and the poll
+// then fills in afresh) never moves when the red settled.
 //
 // A newer request for changes never resets the deadline of an older one that
 // is still unanswered: the clock starts at the oldest outstanding request on
@@ -75,13 +77,15 @@ type ResponseDue struct {
 // on the head is still a request for changes, and it dates from the first
 // submission of their unbroken run of requests for changes on the head;
 // verdicts tied on round and submission collapse to the one that blocks
-// harder, as the gate collapses them. An outstanding request with no
+// harder, as the gate collapses them. Only the verdicts the gate counts
+// are owed a response: an advisory reviewer's (advisory, the binding's
+// AdvisoryReviewers) never is. An outstanding request with no
 // submission time has an unknown age: it is still owed, it is overdue, and
 // it is never a defect on its own, since only a known age makes one. Since
 // is then the oldest dated request, or zero when none is dated.
 //
 // The evaluator is pure: it calls no forge, reads no store and no clock.
-func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, reviewerContexts []string, now time.Time, settleWindow time.Duration) []ResponseDue {
+func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, reviewerContexts []string, advisory AdvisoryReviewers, now time.Time, settleWindow time.Duration) []ResponseDue {
 	if headSHA == "" {
 		return nil
 	}
@@ -94,7 +98,7 @@ func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []R
 			Overdue: now.Sub(since) >= redOverdueAfter,
 		})
 	}
-	if request, ok := outstandingRequest(headSHA, reviews); ok {
+	if request, ok := outstandingRequest(headSHA, advisory.Binding(reviews)); ok {
 		owed := ResponseDue{Kind: responseChanges, HeadSHA: headSHA, Since: request.since, Overdue: request.undated}
 		if !request.since.IsZero() {
 			waited := now.Sub(request.since)
@@ -129,7 +133,13 @@ func checksExcludingContexts(checks []CheckRecord, contexts []string) []CheckRec
 
 // redSince reports when the settled, non-void red on headSHA settled.
 func redSince(headSHA string, checks []CheckRecord, now time.Time, settleWindow time.Duration) (time.Time, bool) {
-	failure, settled := evaluateChecksFailure(checks, headSHA, now, settleWindow)
+	ran := make([]CheckRecord, 0, len(checks))
+	for _, check := range checks {
+		if check.Status != CheckSkipped {
+			ran = append(ran, check)
+		}
+	}
+	failure, settled := evaluateChecksFailure(ran, headSHA, now, settleWindow)
 	if !settled {
 		return time.Time{}, false
 	}

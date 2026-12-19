@@ -27,11 +27,12 @@ func TestEvaluateResponseDeadlines(t *testing.T) {
 	}
 
 	cases := []struct {
-		name    string
-		headSHA string
-		checks  []CheckRecord
-		reviews []ReviewRecord
-		want    []ResponseDue
+		name     string
+		headSHA  string
+		checks   []CheckRecord
+		reviews  []ReviewRecord
+		advisory AdvisoryReviewers
+		want     []ResponseDue
 	}{
 		{
 			name:    "empty head",
@@ -197,6 +198,44 @@ func TestEvaluateResponseDeadlines(t *testing.T) {
 			want: []ResponseDue{{Kind: responseChanges, HeadSHA: head, Since: ago(5 * time.Hour), Overdue: true}},
 		},
 		{
+			name:    "a cancelled check beside a genuine failure leaves the red owed",
+			headSHA: head,
+			checks: []CheckRecord{
+				check("unit", head, CheckFailure, 2*time.Hour),
+				check("integration", head, CheckCancelled, 90*time.Minute),
+				check("lint", head, CheckSuccess, 3*time.Hour),
+			},
+			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: ago(90 * time.Minute), Overdue: true}},
+		},
+		{
+			name:    "a skipped check finished at the poll does not move when the red settled",
+			headSHA: head,
+			checks: []CheckRecord{
+				check("unit", head, CheckFailure, 2*time.Hour),
+				check("manual-deploy", head, CheckSkipped, 0),
+			},
+			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: ago(2 * time.Hour), Overdue: true}},
+		},
+		{
+			name:    "an advisory reviewer's refusal is owed nothing",
+			headSHA: head,
+			reviews: []ReviewRecord{
+				review("alice", head, VerdictApprove, 1, 25*time.Hour),
+				review("Advisor", head, VerdictRequestChanges, 1, 25*time.Hour),
+			},
+			advisory: AdvisoryReviewers{logins: map[string]bool{"advisor": true}},
+		},
+		{
+			name:    "a binding refusal is owed beside an advisory one",
+			headSHA: head,
+			reviews: []ReviewRecord{
+				review("advisor", head, VerdictRequestChanges, 1, 25*time.Hour),
+				review("alice", head, VerdictRequestChanges, 1, 3*time.Hour),
+			},
+			advisory: AdvisoryReviewers{logins: map[string]bool{"advisor": true}},
+			want:     []ResponseDue{{Kind: responseChanges, HeadSHA: head, Since: ago(3 * time.Hour), Overdue: true}},
+		},
+		{
 			name:    "red and changes both owed, red first",
 			headSHA: head,
 			checks:  []CheckRecord{check("unit", head, CheckFailure, 90*time.Minute)},
@@ -209,10 +248,30 @@ func TestEvaluateResponseDeadlines(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := EvaluateResponseDeadlines(tc.headSHA, tc.checks, tc.reviews, reviewerContexts, now, window)
+			got := EvaluateResponseDeadlines(tc.headSHA, tc.checks, tc.reviews, reviewerContexts, tc.advisory, now, window)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestEvaluateResponseDeadlines_RepeatedSnapshots polls one head again and
+// again, each snapshot stamping a skipped check that never ran with the poll's
+// own time, and holds the red's clock where the failure settled.
+func TestEvaluateResponseDeadlines_RepeatedSnapshots(t *testing.T) {
+	const head = "head-new"
+	failedAt := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	for _, poll := range []time.Duration{20 * time.Minute, 50 * time.Minute, 70 * time.Minute, 3 * time.Hour} {
+		now := failedAt.Add(poll)
+		checks := []CheckRecord{
+			{Name: "unit", HeadSHA: head, Status: CheckFailure, FinishedAt: failedAt},
+			{Name: "manual-deploy", HeadSHA: head, Status: CheckSkipped, FinishedAt: now},
+		}
+		got := EvaluateResponseDeadlines(head, checks, nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
+		want := []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: failedAt, Overdue: poll >= time.Hour}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("poll at +%v: EvaluateResponseDeadlines() = %+v, want %+v", poll, got, want)
+		}
 	}
 }
