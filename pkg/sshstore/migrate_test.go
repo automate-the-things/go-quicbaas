@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	sshscope "github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -94,6 +95,40 @@ func newSealed(t *testing.T) xkmssdk.StorageBackend {
 	return backend
 }
 
+// sealedDAOs returns a DAO factory serving the sealed stores from backend.
+func sealedDAOs(t *testing.T, backend xkmssdk.StorageBackend) *qrdbsdk.DAOFactory {
+	t.Helper()
+	daos, err := xkmssdk.NewBackendDAOFactory(backend)
+	require.NoError(t, err)
+	return daos
+}
+
+// newDAOs returns a DAO factory over a fresh in-memory sealed backend.
+func newDAOs(t *testing.T) *qrdbsdk.DAOFactory {
+	t.Helper()
+	return sealedDAOs(t, newSealed(t))
+}
+
+// sealedClient returns an embedded SSH client over the stores daos serves.
+func sealedClient(t *testing.T, daos *qrdbsdk.DAOFactory) xkmsssh.Client {
+	t.Helper()
+	client, err := openClient(daos, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	return client
+}
+
+// importLegacy imports the legacy records at keys under dir into daos, as an
+// earlier migration run would have.
+func importLegacy(t *testing.T, dir string, daos *qrdbsdk.DAOFactory, keys ...string) {
+	t.Helper()
+	records := make([]record, 0, len(keys))
+	for _, key := range keys {
+		records = append(records, record{key: key, value: recordBytes(t, dir, key)})
+	}
+	require.NoError(t, importRecords(context.Background(), records, daos))
+}
+
 // requireLegacyIntact asserts the legacy store still opens and still serves
 // every seeded key.
 func requireLegacyIntact(t *testing.T, dir string) {
@@ -110,7 +145,7 @@ func requireLegacyIntact(t *testing.T, dir string) {
 // recordBytes reads the raw legacy record for key.
 func recordBytes(t *testing.T, dir, key string) []byte {
 	t.Helper()
-	backend, err := xkmsssh.NewFileStorage(dir)
+	backend, err := xkmssdk.NewFileStorageBackend(dir)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, backend.Close()) }()
 	value, err := backend.Get(context.Background(), key)
@@ -121,9 +156,9 @@ func recordBytes(t *testing.T, dir, key string) []byte {
 func TestMigrateLegacy_MovesVerifiesAndWipes(t *testing.T) {
 	ctx := context.Background()
 	dir, pubs := seedLegacyStore(t)
-	sealed := newSealed(t)
+	daos := newDAOs(t)
 
-	report, err := MigrateLegacy(ctx, dir, sealed, nil)
+	report, err := MigrateLegacy(ctx, dir, daos, nil)
 	require.NoError(t, err)
 
 	assert.True(t, report.Found)
@@ -138,8 +173,7 @@ func TestMigrateLegacy_MovesVerifiesAndWipes(t *testing.T) {
 	assert.NoDirExists(t, dir, "the plaintext store must be gone")
 	assert.NoDirExists(t, dir+wipingSuffix, "the wipe must complete")
 
-	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: sealed})
-	require.NoError(t, err)
+	client := sealedClient(t, daos)
 	for _, k := range legacyKeys {
 		got, err := client.Keys().Get(ctx, k)
 		require.NoError(t, err)
@@ -164,7 +198,7 @@ func TestMigrateLegacy_MovesVerifiesAndWipes(t *testing.T) {
 func TestMigrateLegacy_NothingToMigrate(t *testing.T) {
 	dir := LegacyDir(t.TempDir())
 
-	report, err := MigrateLegacy(context.Background(), dir, newSealed(t), nil)
+	report, err := MigrateLegacy(context.Background(), dir, newDAOs(t), nil)
 	require.NoError(t, err)
 	assert.False(t, report.Found)
 	assert.Zero(t, report.Records())
@@ -173,13 +207,12 @@ func TestMigrateLegacy_NothingToMigrate(t *testing.T) {
 func TestMigrateLegacy_RetryAcceptsIdenticalRecords(t *testing.T) {
 	ctx := context.Background()
 	dir, _ := seedLegacyStore(t)
-	sealed := newSealed(t)
+	daos := newDAOs(t)
 
 	// A previous run copied this record and then failed.
-	key := keyRecordPath(t, "alice", "fleet-deploy")
-	require.NoError(t, sealed.Put(ctx, key, recordBytes(t, dir, key)))
+	importLegacy(t, dir, daos, keyRecordPath(t, "alice", "fleet-deploy"))
 
-	report, err := MigrateLegacy(ctx, dir, sealed, nil)
+	report, err := MigrateLegacy(ctx, dir, daos, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 4, report.Records())
 	assert.NoDirExists(t, dir)
@@ -187,20 +220,26 @@ func TestMigrateLegacy_RetryAcceptsIdenticalRecords(t *testing.T) {
 
 func TestMigrateLegacy_ConflictLeavesLegacyIntact(t *testing.T) {
 	ctx := context.Background()
-	dir, _ := seedLegacyStore(t)
-	sealed := newSealed(t)
+	dir, pubs := seedLegacyStore(t)
+	daos := newDAOs(t)
+
+	// The sealed store already holds a different key under the same name.
+	client := sealedClient(t, daos)
+	existing, err := client.Keys().Generate(ctx, xkmsssh.GenerateRequest{
+		Scope: "user", Owner: "alice", Name: "fleet-deploy", Algorithm: "ed25519",
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, pubs["fleet-deploy"], existing.PublicKey)
 
 	key := keyRecordPath(t, "alice", "fleet-deploy")
-	require.NoError(t, sealed.Put(ctx, key, []byte(`{"v":2,"name":"someone-else"}`)))
-
-	_, err := MigrateLegacy(ctx, dir, sealed, nil)
+	_, err = MigrateLegacy(ctx, dir, daos, nil)
 	var conflict *RecordConflictError
 	require.ErrorAs(t, err, &conflict)
 	assert.Equal(t, key, conflict.Key)
 
-	stored, err := sealed.Get(ctx, key)
+	stored, err := client.Keys().Get(ctx, xkmsssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "fleet-deploy"})
 	require.NoError(t, err)
-	assert.Equal(t, `{"v":2,"name":"someone-else"}`, string(stored), "a conflicting record must not be overwritten")
+	assert.Equal(t, existing.PublicKey, stored.PublicKey, "a conflicting record must not be overwritten")
 	requireLegacyIntact(t, dir)
 }
 
@@ -208,12 +247,12 @@ func TestMigrateLegacy_UnparseableKeyRecordLeavesLegacyIntact(t *testing.T) {
 	ctx := context.Background()
 	dir, _ := seedLegacyStore(t)
 
-	backend, err := xkmsssh.NewFileStorage(dir)
+	backend, err := xkmssdk.NewFileStorageBackend(dir)
 	require.NoError(t, err)
 	require.NoError(t, backend.Put(ctx, keyRecordPath(t, "alice", "corrupt"), []byte("not an envelope")))
 	require.NoError(t, backend.Close())
 
-	_, err = MigrateLegacy(ctx, dir, newSealed(t), nil)
+	_, err = MigrateLegacy(ctx, dir, newDAOs(t), nil)
 	var verifyErr *KeyVerificationError
 	var unparsed *UnparsedKeysError
 	require.True(t, errors.As(err, &verifyErr) || errors.As(err, &unparsed),
@@ -297,7 +336,7 @@ func TestMigrateLegacy_SealedStoreFailures(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir, _ := seedLegacyStore(t)
-			_, err := MigrateLegacy(context.Background(), dir, tt.backend(newSealed(t)), nil)
+			_, err := MigrateLegacy(context.Background(), dir, sealedDAOs(t, tt.backend(newSealed(t))), nil)
 			tt.check(t, err)
 			requireLegacyIntact(t, dir)
 		})
@@ -310,26 +349,27 @@ func TestMigrateLegacy_SealedStoreFailures(t *testing.T) {
 // half is not that key's.
 func TestVerifyKey_RejectsForeignPrivateKey(t *testing.T) {
 	ctx := context.Background()
-	sealed := newSealed(t)
-	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: sealed})
+	dir := LegacyDir(t.TempDir())
+	legacy, err := xkmsssh.NewEmbeddedFile(xkmsssh.EmbeddedFileOptions{RootDir: dir})
 	require.NoError(t, err)
 
-	real, err := client.Keys().Generate(ctx, xkmsssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "real", Algorithm: "ed25519"})
+	real, err := legacy.Keys().Generate(ctx, xkmsssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "real", Algorithm: "ed25519"})
 	require.NoError(t, err)
-	other, err := client.Keys().Generate(ctx, xkmsssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "other", Algorithm: "ed25519"})
+	other, err := legacy.Keys().Generate(ctx, xkmsssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "other", Algorithm: "ed25519"})
 	require.NoError(t, err)
+	require.NoError(t, legacy.Close())
 
 	// Graft "other"'s public half onto "real"'s private half.
 	key := keyRecordPath(t, "alice", "real")
-	raw, err := sealed.Get(ctx, key)
-	require.NoError(t, err)
 	var envelope map[string]any
-	require.NoError(t, json.Unmarshal(raw, &envelope))
+	require.NoError(t, json.Unmarshal(recordBytes(t, dir, key), &envelope))
 	envelope["pub"] = other.PublicKey
 	envelope["fp"] = other.Fingerprint
 	tampered, err := json.Marshal(envelope)
 	require.NoError(t, err)
-	require.NoError(t, sealed.Put(ctx, key, tampered))
+	daos := newDAOs(t)
+	require.NoError(t, importRecords(ctx, []record{{key: key, value: tampered}}, daos))
+	client := sealedClient(t, daos)
 
 	claimed := &xkmsssh.Key{Scope: "user", Owner: "alice", Name: "real", PublicKey: other.PublicKey, Fingerprint: other.Fingerprint}
 	err = verifyKey(ctx, client.Keys(), claimed)
@@ -341,9 +381,7 @@ func TestVerifyKey_RejectsForeignPrivateKey(t *testing.T) {
 
 func TestVerifyKey_Failures(t *testing.T) {
 	ctx := context.Background()
-	sealed := newSealed(t)
-	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: sealed})
-	require.NoError(t, err)
+	client := sealedClient(t, newDAOs(t))
 	key, err := client.Keys().Generate(ctx, xkmsssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "k", Algorithm: "ed25519"})
 	require.NoError(t, err)
 
@@ -378,7 +416,7 @@ func TestMigrateLegacy_ResumesInterruptedWipe(t *testing.T) {
 	dir, _ := seedLegacyStore(t)
 	require.NoError(t, os.Rename(dir, dir+wipingSuffix))
 
-	report, err := MigrateLegacy(context.Background(), dir, newSealed(t), nil)
+	report, err := MigrateLegacy(context.Background(), dir, newDAOs(t), nil)
 	require.NoError(t, err)
 	assert.True(t, report.Found)
 	assert.True(t, report.ResumedWipe)
@@ -390,11 +428,11 @@ func TestMigrateLegacy_InvalidInput(t *testing.T) {
 	tests := []struct {
 		name   string
 		dir    string
-		sealed xkmssdk.StorageBackend
+		sealed *qrdbsdk.DAOFactory
 		field  string
 	}{
-		{name: "no legacy dir", dir: "", sealed: newSealed(t), field: "legacyDir"},
-		{name: "no sealed store", dir: LegacyDir(t.TempDir()), sealed: nil, field: "sealed"},
+		{name: "no legacy dir", dir: "", sealed: newDAOs(t), field: "legacyDir"},
+		{name: "no sealed store", dir: LegacyDir(t.TempDir()), sealed: nil, field: "daos"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -410,7 +448,7 @@ func TestMigrateLegacy_LegacyPathIsNotADirectory(t *testing.T) {
 	dir := LegacyDir(t.TempDir())
 	require.NoError(t, os.WriteFile(dir, []byte("x"), 0o600))
 
-	_, err := MigrateLegacy(context.Background(), dir, newSealed(t), nil)
+	_, err := MigrateLegacy(context.Background(), dir, newDAOs(t), nil)
 	var unexpected *UnexpectedEntryError
 	require.ErrorAs(t, err, &unexpected)
 	assert.Equal(t, dir, unexpected.Path)
