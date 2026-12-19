@@ -218,3 +218,57 @@ func TestDeleteObject_GuardLostDuringTheCatalogTransactionDoesNotCommit(t *testi
 	defer storage.mu.Unlock()
 	require.Len(t, storage.objects, 1, "a delete whose guard was lost removed the blob")
 }
+
+
+// lostAnswerKV commits the next batch it applies and then answers a
+// deadline error, as a transaction whose response was lost does.
+type lostAnswerKV struct {
+	catalog.KV
+	lose bool
+}
+
+func (l *lostAnswerKV) Apply(ctx context.Context, batch *catalog.KVBatch) error {
+	if err := l.KV.Apply(ctx, batch); err != nil {
+		return err
+	}
+	if l.lose {
+		l.lose = false
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// TestPutObject_CommittedCatalogPutWithLostAnswerKeepsTheBlob: a catalog
+// transaction that commits and answers a deadline error leaves the blob
+// its committed entry references in place: the put fails, but the object
+// stays readable (#3734).
+func TestPutObject_CommittedCatalogPutWithLostAnswerKeepsTheBlob(t *testing.T) {
+	kv := &lostAnswerKV{KV: catalog.NewMemoryKV()}
+	st, err := catalog.NewKVStorage(kv)
+	require.NoError(t, err)
+	logger := newObjstoreMockLogger()
+	catalogMgr, err := catalog.NewCatalogManager(&catalog.ManagerConfig{Storage: st, Logger: logger})
+	require.NoError(t, err)
+	backendMgr := newObjstoreMockBackendManager()
+	storage := newObjstoreMockStorage()
+	backendMgr.AddBackend("local", storage, &catalog.BackendConfig{Type: "local", Enabled: true, Default: true, Tier: catalog.TierHot})
+	svc, err := NewObjectStorageService(catalogMgr, backendMgr, newObjstoreMockConfigResolver(), nil, logger)
+	require.NoError(t, err)
+
+	ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+	kv.lose = true
+	_, err = svc.PutObject(ctx, &PutObjectRequest{Key: "docs:a", Value: []byte("state"), TenantID: "tenant1"})
+	require.Error(t, err)
+	require.False(t, kv.lose, "the catalog put never reached the KV")
+
+	entry, err := catalogMgr.Get(context.Background(), osTenantScopedKey("tenant1", "docs:a"))
+	require.NoError(t, err, "the transaction did not commit")
+	storage.mu.Lock()
+	_, kept := storage.objects[entry.PrimaryStore.ObjectRef]
+	storage.mu.Unlock()
+	require.True(t, kept, "the blob of a committed catalog entry was discarded")
+
+	got, err := svc.GetObject(ctx, &GetObjectRequest{Key: "docs:a", TenantID: "tenant1"})
+	require.NoError(t, err)
+	require.Equal(t, []byte("state"), got.Value)
+}

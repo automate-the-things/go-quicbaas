@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"hash/fnv"
@@ -489,8 +490,14 @@ func (s *objectStorageService) putObject(ctx context.Context, req *PutObjectRequ
 
 	// Store catalog entry
 	if err := s.catalogMgr.Put(ctx, entry); err != nil {
-		// Attempt to clean up the backend object
-		s.discardBackendObject(ctx, backend, objectRef, "failed to clean up backend object after catalog error")
+		// The blob is discarded only when the catalog surely did not commit
+		// the entry that references it: a transaction whose answer was lost
+		// may have committed, and its blob is then the object's content.
+		if s.catalogPutRejected(ctx, catalogKey, objectRef, err) {
+			s.discardBackendObject(ctx, backend, objectRef, "failed to clean up backend object after catalog error")
+		} else {
+			s.logger.WithError(err).WithField("object_ref", objectRef).Warn("catalog put outcome unknown: backend object kept")
+		}
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("put_object", "catalog_error").Inc()
 		}
@@ -662,6 +669,26 @@ const discardTimeout = 10 * time.Second
 // discardBackendObject deletes objectRef from backend, logging a failure
 // with msg. The delete runs on a context that outlives ctx, so a request
 // refused because its context is done still removes its blob.
+// catalogPutRejected reports whether a catalog Put that returned putErr
+// surely committed nothing for catalogKey that references objectRef. A
+// failed commit expectation is a refusal; any other error leaves the
+// outcome open, so the entry is read back on a context that outlives the
+// request's: the Put was rejected only when the entry is absent or
+// references another blob. An entry that cannot be read leaves it open,
+// and the caller keeps the blob.
+func (s *objectStorageService) catalogPutRejected(ctx context.Context, catalogKey, objectRef string, putErr error) bool {
+	if errors.Is(putErr, catalog.ErrCommitExpectationFailed) {
+		return true
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+	entry, err := s.catalogMgr.Get(rctx, catalogKey)
+	if err != nil {
+		return catalog.IsNotFound(err)
+	}
+	return entry == nil || entry.PrimaryStore.ObjectRef != objectRef
+}
+
 func (s *objectStorageService) discardBackendObject(ctx context.Context, backend objectstore.Store, objectRef, msg string) {
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
 	defer cancel()
