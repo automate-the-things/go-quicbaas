@@ -215,6 +215,3 @@ func (a *Adapter) Verify(ctx context.Context, tenant, keyID string, payload, sig
 	}
 	return nil
 }
-
-// isPreviousKey reports whether keyID is the key ID the tenant's documents
-// were signed with before the current one.
