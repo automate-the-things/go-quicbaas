@@ -275,17 +275,19 @@ func TestTenantBarrierRPCs_NonUTF8CredentialReachesServiceIntactAndIsWiped(t *te
 func TestTenantBarrierEnableEncryption_NonUTF8PassphraseReachesServiceIntact(t *testing.T) {
 	var matched bool
 	barrier := &mockBarrierService{
-		enableEncryptionFn: func(_ context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
+		enableEncryptionFn: func(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
 			if tenantID != "t1" {
 				t.Errorf("tenant = %q, want t1", tenantID)
 			}
-			plain, err := opts.Credentials.Secret.Open()
+			plain, err := opts.Credentials.Secret.Open(ctx)
 			if err != nil {
 				t.Errorf("open the forwarded credential: %v", err)
 				return nil
 			}
 			defer plain.Destroy()
-			matched = plain.EqualTo(nonUTF8Credential)
+			if matched, err = plain.EqualTo(nonUTF8Credential); err != nil {
+				t.Errorf("compare the forwarded credential: %v", err)
+			}
 			return nil
 		},
 	}
