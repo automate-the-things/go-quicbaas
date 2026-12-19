@@ -159,6 +159,34 @@ func TestXKMSSign_VerifiesDocumentSignedWithPreviousKeyID(t *testing.T) {
 	}
 }
 
+// A resolver key ID that itself contains the generation separator verifies
+// its own generation-1 envelope; the envelope ID is read relative to the
+// known key ID, not parsed on its own (#3776).
+func TestXKMSSign_CustomKeyIDWithGenerationSeparator(t *testing.T) {
+	ctx := context.Background()
+	ops := newFakeOps(t, "policy#v2", "policy")
+	a, err := New(ops, func(string) string { return "policy#v2" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd, err := policy.Sign(ctx, a, sandboxDoc("acme"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sd.KeyID != "policy#v2" {
+		t.Fatalf("keyID = %q, want policy#v2", sd.KeyID)
+	}
+	if _, err := newEngine(t, a).Load(ctx, "acme", sd); err != nil {
+		t.Fatalf("load of a generation-1 envelope under a key ID containing #v: %v", err)
+	}
+	if err := a.Verify(ctx, "acme", "policy", []byte("p"), []byte("s")); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("the key ID's prefix accepted: err = %v, want ErrWrongTenant", err)
+	}
+	if err := a.Verify(ctx, "acme", "policy#v2#v02", []byte("p"), []byte("s")); !errors.Is(err, policy.ErrWrongTenant) {
+		t.Fatalf("a non-canonical generation accepted: err = %v, want ErrWrongTenant", err)
+	}
+}
+
 func TestTamperedPayloadRefused(t *testing.T) {
 	ctx := context.Background()
 	a := newAdapter(t, newFakeOps(t, DefaultKeyFor("acme")))
