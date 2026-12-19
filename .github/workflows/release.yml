@@ -9,8 +9,11 @@ on:
 env:
   GO_VERSION: '1.27.5'
   REGISTRY: ${{ vars.REGISTRY || 'ghcr.io' }}
-  IMAGE_NAME_DAEMON: jeremyhahn/quicbaasd
-  IMAGE_NAME_CLI: jeremyhahn/quicbaas
+  # Images go under this repository's own package namespace
+  # (<registry>/<owner>/<repo>/<image>, lower-cased by create-release), the
+  # one its GITHUB_TOKEN can write with packages: write.
+  IMAGE_NAME_DAEMON: quicbaasd
+  IMAGE_NAME_CLI: quicbaas
 
 permissions:
   contents: write
@@ -23,9 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.get_version.outputs.version }}
+      image_namespace: ${{ steps.image_namespace.outputs.namespace }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -33,8 +37,15 @@ jobs:
         id: get_version
         run: |
           VERSION=${GITHUB_REF#refs/tags/v}
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Version: ${VERSION}"
+
+      # The image pushes target this repository's own package namespace:
+      # <owner>/<repo>, lower-cased as a registry requires.
+      - name: Resolve image namespace
+        id: image_namespace
+        run: |
+          echo "namespace=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       # Container images are pushed only on github.com.
       - name: Generate changelog
@@ -43,14 +54,14 @@ jobs:
           PUBLISHES_IMAGES: ${{ github.server_url == 'https://github.com' }}
         run: |
           # Get previous tag
-          PREV_TAG=$(git describe --abbrev=0 --tags $(git rev-list --tags --skip=1 --max-count=1) 2>/dev/null || echo "")
+          PREV_TAG=$(git describe --abbrev=0 --tags "$(git rev-list --tags --skip=1 --max-count=1)" 2>/dev/null || echo "")
 
           if [ -z "$PREV_TAG" ]; then
             echo "First release - generating full changelog"
             CHANGELOG=$(git log --pretty=format:"* %s (%h)" --no-merges)
           else
             echo "Generating changelog from ${PREV_TAG} to ${GITHUB_REF_NAME}"
-            CHANGELOG=$(git log ${PREV_TAG}..HEAD --pretty=format:"* %s (%h)" --no-merges)
+            CHANGELOG=$(git log "${PREV_TAG}..HEAD" --pretty=format:"* %s (%h)" --no-merges)
           fi
 
           # Save changelog to file
@@ -69,6 +80,12 @@ jobs:
           - \`quicbaas-${{ steps.get_version.outputs.version }}-{linux,darwin}-{amd64,arm64}\` - Standard CLI
           - \`quicbaasd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant Daemon
           - \`quicbaas-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant CLI
+
+          ### TypeScript SDK
+          \`go-quicbaas-sdk-${{ steps.get_version.outputs.version }}.tgz\` is the npm package \`@quicbaas/sdk\`
+          (the built \`dist\` output alone), with its \`.sha256\` and its npm sha512
+          integrity string in \`.integrity\`. Install it with
+          \`npm install ./go-quicbaas-sdk-${{ steps.get_version.outputs.version }}.tgz\`.
 
           **Quick Start**:
           \`\`\`bash
@@ -90,13 +107,13 @@ jobs:
           ### Docker Images
           \`\`\`bash
           # QuicBaaS daemon (multi-arch: amd64, arm64)
-          docker pull ${{ env.REGISTRY }}/jeremyhahn/quicbaasd:${{ steps.get_version.outputs.version }}
+          docker pull ${{ env.REGISTRY }}/${{ steps.image_namespace.outputs.namespace }}/quicbaasd:${{ steps.get_version.outputs.version }}
 
           # QuicBaaS CLI tool (multi-arch: amd64, arm64)
-          docker pull ${{ env.REGISTRY }}/jeremyhahn/quicbaas:${{ steps.get_version.outputs.version }}
+          docker pull ${{ env.REGISTRY }}/${{ steps.image_namespace.outputs.namespace }}/quicbaas:${{ steps.get_version.outputs.version }}
 
           # FIPS 140-3 compliant daemon (Linux only)
-          docker pull ${{ env.REGISTRY }}/jeremyhahn/quicbaasd:${{ steps.get_version.outputs.version }}-fips
+          docker pull ${{ env.REGISTRY }}/${{ steps.image_namespace.outputs.namespace }}/quicbaasd:${{ steps.get_version.outputs.version }}-fips
           \`\`\`
           EOF
           else
@@ -123,7 +140,7 @@ jobs:
           cat CHANGELOG.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           body_path: CHANGELOG.md
           draft: false
@@ -158,15 +175,15 @@ jobs:
             fips: true
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: ${{ matrix.platform }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build binaries in native container
         run: |
@@ -294,7 +311,7 @@ jobs:
           ls -lh quicbaasd-* quicbaas-*
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             quicbaasd-${{ needs.create-release.outputs.version }}-linux-${{ matrix.arch }}${{ matrix.variant == 'fips' && '-fips' || '' }}
@@ -312,10 +329,10 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -377,7 +394,7 @@ jobs:
           ls -lh quicbaasd-* quicbaas-*
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             quicbaasd-${{ needs.create-release.outputs.version }}-darwin-${{ matrix.arch }}
@@ -392,18 +409,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
         # No push credentials off github.com, and the registry there is plain HTTP: log in only on github.com.
         if: github.server_url == 'https://github.com'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -411,9 +428,9 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_DAEMON }}
+          images: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -428,14 +445,14 @@ jobs:
 
       # No image reaches a registry unscanned.
       - name: Build daemon image for scanning
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile
           platforms: linux/amd64
           push: false
           load: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_DAEMON }}:release-scan
+          tags: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}:release-scan
           build-args: |
             VERSION=${{ needs.create-release.outputs.version }}
             COMMIT=${{ github.sha }}
@@ -457,12 +474,12 @@ jobs:
               "${REGISTRY}/${IMAGE}:release-scan"
         env:
           REGISTRY: ${{ env.REGISTRY }}
-          IMAGE: ${{ env.IMAGE_NAME_DAEMON }}
+          IMAGE: ${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}
 
       # No push credentials off github.com: skip the push there.
       - name: Build and push Docker image
         if: github.server_url == 'https://github.com'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile
@@ -486,18 +503,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
         # No push credentials off github.com, and the registry there is plain HTTP: log in only on github.com.
         if: github.server_url == 'https://github.com'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -505,9 +522,9 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_CLI }}
+          images: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_CLI }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -522,14 +539,14 @@ jobs:
 
       # No image reaches a registry unscanned.
       - name: Build CLI image for scanning
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.cli
           platforms: linux/amd64
           push: false
           load: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_CLI }}:release-scan
+          tags: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_CLI }}:release-scan
           build-args: |
             VERSION=${{ needs.create-release.outputs.version }}
             COMMIT=${{ github.sha }}
@@ -551,12 +568,12 @@ jobs:
               "${REGISTRY}/${IMAGE}:release-scan"
         env:
           REGISTRY: ${{ env.REGISTRY }}
-          IMAGE: ${{ env.IMAGE_NAME_CLI }}
+          IMAGE: ${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_CLI }}
 
       # No credentials to push with on Gitea (see the login step above).
       - name: Build and push CLI Docker image
         if: github.server_url == 'https://github.com'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.cli
@@ -580,18 +597,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
         # No push credentials off github.com, and the registry there is plain HTTP: log in only on github.com.
         if: github.server_url == 'https://github.com'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -599,9 +616,9 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_DAEMON }}
+          images: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}
           tags: |
             type=semver,pattern={{version}}-fips
             type=raw,value=latest-fips,enable={{is_default_branch}}
@@ -614,14 +631,14 @@ jobs:
 
       # No image reaches a registry unscanned.
       - name: Build FIPS image for scanning
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.fips
           platforms: linux/amd64
           push: false
           load: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_DAEMON }}:release-scan-fips
+          tags: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}:release-scan-fips
           build-args: |
             VERSION=${{ needs.create-release.outputs.version }}
             COMMIT=${{ github.sha }}
@@ -643,12 +660,12 @@ jobs:
               "${REGISTRY}/${IMAGE}:release-scan-fips"
         env:
           REGISTRY: ${{ env.REGISTRY }}
-          IMAGE: ${{ env.IMAGE_NAME_DAEMON }}
+          IMAGE: ${{ needs.create-release.outputs.image_namespace }}/${{ env.IMAGE_NAME_DAEMON }}
 
       # No credentials to push with on Gitea (see the login step above).
       - name: Build and push FIPS Docker image
         if: github.server_url == 'https://github.com'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile.fips
@@ -665,14 +682,67 @@ jobs:
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
           cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
 
-  create-checksums:
-    timeout-minutes: 120
-    name: Create Master Checksums
-    needs: [create-release, build-binaries, build-darwin-binaries]
+  # The TypeScript SDK (@quicbaas/sdk) as an npm tarball on the release, not
+  # on a registry. package.json's files field limits the pack to dist;
+  # scripts/release/sdkpack refuses a tarball carrying anything else, checks
+  # npm's sha512 integrity string against the tarball, and writes the
+  # .sha256 and .integrity files uploaded beside it.
+  build-sdk:
+    timeout-minutes: 30
+    name: Pack TypeScript SDK
+    needs: create-release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+
+      - name: Build the SDK
+        working-directory: sdk/typescript
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          npm ci
+          rm -rf dist
+          npm run build
+          npm version "${VERSION}" --no-git-tag-version
+
+      - name: Pack and check the SDK tarball
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          (cd sdk/typescript && npm pack --json --pack-destination "${GITHUB_WORKSPACE}") > sdk-pack.json
+          go run ./scripts/release/sdkpack \
+            -npm-json sdk-pack.json \
+            -dir . \
+            -out "go-quicbaas-sdk-${VERSION}.tgz"
+
+      - name: Upload SDK tarball
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            go-quicbaas-sdk-${{ needs.create-release.outputs.version }}.tgz
+            go-quicbaas-sdk-${{ needs.create-release.outputs.version }}.tgz.sha256
+            go-quicbaas-sdk-${{ needs.create-release.outputs.version }}.tgz.integrity
+
+  create-checksums:
+    timeout-minutes: 120
+    name: Create Master Checksums
+    needs: [create-release, build-binaries, build-darwin-binaries, build-sdk]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download release assets
         env:
@@ -682,13 +752,13 @@ jobs:
           TAG_NAME=${GITHUB_REF#refs/tags/}
 
           # Download all release assets
-          gh release download ${TAG_NAME} --pattern "*.sha256" --dir checksums || true
+          gh release download "${TAG_NAME}" --pattern "*.sha256" --dir checksums || true
 
       - name: Create master checksums file
         run: |
           if [ -d checksums ]; then
             cd checksums
-            cat *.sha256 > ../checksums.txt 2>/dev/null || echo "No checksums found" > ../checksums.txt
+            cat ./*.sha256 > ../checksums.txt 2>/dev/null || echo "No checksums found" > ../checksums.txt
             cd ..
           else
             echo "No checksums directory found" > checksums.txt
@@ -698,21 +768,21 @@ jobs:
           cat checksums.txt
 
       - name: Upload master checksums to release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: checksums.txt
 
   announce-release:
     timeout-minutes: 120
     name: Announce Release
-    needs: [create-release, build-binaries, build-darwin-binaries, build-docker, build-docker-cli, build-docker-fips, create-checksums]
+    needs: [create-release, build-binaries, build-darwin-binaries, build-sdk, build-docker, build-docker-cli, build-docker-fips, create-checksums]
     runs-on: ubuntu-latest
     if: success()
     steps:
       # Skipped off github.com, where no image was pushed.
       - name: Update release notes
         if: github.server_url == 'https://github.com'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -723,7 +793,7 @@ jobs:
             });
 
             const currentBody = release.data.body || '';
-            const dockerInfo = `\n\n## Docker Images\n\nQuicBaaS Daemon (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/jeremyhahn/quicbaasd:${{ needs.create-release.outputs.version }}\`\n\nQuicBaaS CLI (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/jeremyhahn/quicbaas:${{ needs.create-release.outputs.version }}\`\n\nQuicBaaS FIPS 140-3 Daemon (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/jeremyhahn/quicbaasd:${{ needs.create-release.outputs.version }}-fips\`\n\nAll images support both \`linux/amd64\` and \`linux/arm64\` platforms.\n`;
+            const dockerInfo = `\n\n## Docker Images\n\nQuicBaaS Daemon (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaasd:${{ needs.create-release.outputs.version }}\`\n\nQuicBaaS CLI (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaas:${{ needs.create-release.outputs.version }}\`\n\nQuicBaaS FIPS 140-3 Daemon (multi-arch: amd64, arm64):\n\n- \`${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}/quicbaasd:${{ needs.create-release.outputs.version }}-fips\`\n\nAll images support both \`linux/amd64\` and \`linux/arm64\` platforms.\n`;
 
             await github.rest.repos.updateRelease({
               owner: context.repo.owner,
@@ -735,42 +805,49 @@ jobs:
       - name: Release summary
         env:
           PUBLISHES_IMAGES: ${{ github.server_url == 'https://github.com' }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+          IMAGES: ${{ env.REGISTRY }}/${{ needs.create-release.outputs.image_namespace }}
         run: |
-          echo "## Release Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Version: **${{ needs.create-release.outputs.version }}**" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Artifacts Published" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "#### Linux Binaries" >> $GITHUB_STEP_SUMMARY
-          echo "- **Standard** (amd64, arm64) - quicbaasd, quicbaas" >> $GITHUB_STEP_SUMMARY
-          echo "- **FIPS 140-3** (amd64, arm64) - quicbaasd-fips, quicbaas-fips (GOFIPS140=v1.0.0)" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "#### macOS/Darwin Binaries" >> $GITHUB_STEP_SUMMARY
-          echo "- **Standard** (amd64, arm64) - quicbaasd, quicbaas" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          if [ "${PUBLISHES_IMAGES}" = "true" ]; then
-            echo "#### Docker Images" >> $GITHUB_STEP_SUMMARY
-            echo "- Multi-arch (amd64, arm64) daemon and CLI images" >> $GITHUB_STEP_SUMMARY
-            echo "- FIPS 140-3 compliant daemon image (GOFIPS140=v1.0.0)" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "#### Container Images" >> $GITHUB_STEP_SUMMARY
-            echo "- None. Images are built and scanned on every server but pushed" >> $GITHUB_STEP_SUMMARY
-            echo "  only from GitHub, which holds the registry credentials." >> $GITHUB_STEP_SUMMARY
-          fi
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "All artifacts include SHA256 checksums for verification" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          if [ "${PUBLISHES_IMAGES}" = "true" ]; then
-            echo "### Docker Images" >> $GITHUB_STEP_SUMMARY
-            echo '```bash' >> $GITHUB_STEP_SUMMARY
-            echo "# QuicBaaS daemon (multi-Raft distributed KV store)" >> $GITHUB_STEP_SUMMARY
-            echo "docker pull ${{ env.REGISTRY }}/jeremyhahn/quicbaasd:${{ needs.create-release.outputs.version }}" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "# QuicBaaS CLI tool" >> $GITHUB_STEP_SUMMARY
-            echo "docker pull ${{ env.REGISTRY }}/jeremyhahn/quicbaas:${{ needs.create-release.outputs.version }}" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "# FIPS 140-3 compliant daemon" >> $GITHUB_STEP_SUMMARY
-            echo "docker pull ${{ env.REGISTRY }}/jeremyhahn/quicbaasd:${{ needs.create-release.outputs.version }}-fips" >> $GITHUB_STEP_SUMMARY
-            echo '```' >> $GITHUB_STEP_SUMMARY
-          fi
+          {
+            echo "## Release Summary"
+            echo ""
+            echo "Version: **${VERSION}**"
+            echo ""
+            echo "### Artifacts Published"
+            echo ""
+            echo "#### Linux Binaries"
+            echo "- **Standard** (amd64, arm64) - quicbaasd, quicbaas"
+            echo "- **FIPS 140-3** (amd64, arm64) - quicbaasd-fips, quicbaas-fips (GOFIPS140=v1.0.0)"
+            echo ""
+            echo "#### macOS/Darwin Binaries"
+            echo "- **Standard** (amd64, arm64) - quicbaasd, quicbaas"
+            echo ""
+            echo "#### TypeScript SDK"
+            echo "- go-quicbaas-sdk-${VERSION}.tgz (@quicbaas/sdk), with .sha256 and its npm sha512 integrity string (.integrity)"
+            echo ""
+            if [ "${PUBLISHES_IMAGES}" = "true" ]; then
+              echo "#### Docker Images"
+              echo "- Multi-arch (amd64, arm64) daemon and CLI images"
+              echo "- FIPS 140-3 compliant daemon image (GOFIPS140=v1.0.0)"
+            else
+              echo "#### Container Images"
+              echo "- None. Images are built and scanned on every server but pushed"
+              echo "  only from GitHub, which holds the registry credentials."
+            fi
+            echo ""
+            echo "All artifacts include SHA256 checksums for verification"
+            echo ""
+            if [ "${PUBLISHES_IMAGES}" = "true" ]; then
+              echo "### Docker Images"
+              echo '```bash'
+              echo "# QuicBaaS daemon (multi-Raft distributed KV store)"
+              echo "docker pull ${IMAGES}/quicbaasd:${VERSION}"
+              echo ""
+              echo "# QuicBaaS CLI tool"
+              echo "docker pull ${IMAGES}/quicbaas:${VERSION}"
+              echo ""
+              echo "# FIPS 140-3 compliant daemon"
+              echo "docker pull ${IMAGES}/quicbaasd:${VERSION}-fips"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

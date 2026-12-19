@@ -324,6 +324,31 @@ func TestSDKAgentCertIssuer_IssueAgentCertificate_HappyPathWithChain(t *testing.
 	assert.NotNil(t, out.PrivateKey)
 }
 
+// The standalone issuer requests no wildcard name: a wildcard hostname, extra
+// name or common name is refused before any CSR reaches the CA.
+func TestSDKAgentCertIssuer_IssueAgentCertificate_RefusesWildcard(t *testing.T) {
+	var signed bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/xkms/ca/sign", func(w http.ResponseWriter, r *http.Request) {
+		signed = true
+		_ = json.NewEncoder(w).Encode(&xkmsSignCSRResponse{CertificatePEM: leafPEMForTest(t), ChainPEM: chainPEMForTest(t)})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	i := &sdkFleetNodeCertIssuer{baseURL: srv.URL, httpClient: srv.Client()}
+	for label, req := range map[string]*pkgservice.FleetNodeCertificateRequest{
+		"hostname":    {TenantID: "tenant", Hostname: "*.example.com"},
+		"extra name":  {TenantID: "tenant", Hostname: "agent01.example.com", ExtraDNSNames: []string{"*.example.com"}},
+		"common name": {TenantID: "tenant", Hostname: "agent01.example.com", Subject: pkgservice.FleetNodeCertificateSubject{CommonName: "*.agents.example.com"}},
+	} {
+		_, err := i.IssueFleetNodeCertificate(context.Background(), req)
+		var wildcard *fleetNodeWildcardNameError
+		assert.ErrorAs(t, err, &wildcard, label)
+	}
+	assert.False(t, signed, "a CSR naming a wildcard reached the CA")
+}
+
 // =============================================================================
 // helpers
 // =============================================================================

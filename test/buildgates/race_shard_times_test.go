@@ -160,18 +160,54 @@ func TestRaceShardsCoverEveryPackageOnce(t *testing.T) {
 }
 
 // TestShardPackagesWeighsUnmeasuredPackages: in a times file that measures
-// every package but one, the unmeasured package is still dealt, weighed by
-// its test bytes (#3553). The file weighs one package at an hour and the
-// rest at nothing, so over three shards the hour takes a shard alone, the
-// unmeasured package, weighing more than nothing, takes the second alone, and
-// the measured-at-nothing packages share the third.
+// some packages, the unmeasured ones are still dealt, weighed by their test
+// bytes at the measured packages' seconds per test byte (#3553). Each case
+// passes only for rates in a narrow range around its own measured rate, and
+// the cases' ranges are disjoint, so no fixed rate passes both (#3617).
 func TestShardPackagesWeighsUnmeasuredPackages(t *testing.T) {
-	// Four fixture packages with _test.go files of controlled sizes: m1 and
-	// m2 are measured at 40 s for 1000 bytes each (0.04 s per test byte), so
-	// the unmeasured big (3000 bytes) weighs 120 s and small (100 bytes) 4 s.
-	// Dealt over two shards that puts big alone and the rest together. A
-	// fixed fallback, or the bytes at any rate but the measured one (0.01 s
-	// per byte makes big 30 s), deals {m1 big} and {m2 small} instead.
+	// Each case builds fixture packages whose _test.go files have controlled
+	// sizes, measures two of them, and checks the two-shard deal. Heaviest
+	// first, each package goes to the lighter shard (ties to shard 0).
+	cases := []struct {
+		name  string
+		sizes map[string]int     // test bytes of each fixture package
+		times map[string]float64 // measured seconds; the rest are unmeasured
+		want  [2][]string
+	}{
+		{
+			// 80 s over 2000 measured bytes: 0.04 s per byte. u2 (1000 bytes)
+			// weighs 40 s and u1 (500) 20 s: m2 55, u2 40, m1 25 and u1 20
+			// deal {m2 u1} {m1 u2}. Only rates from 0.03 to 0.05 s per byte
+			// (and the tie at 0.055) give this deal; 0.075 deals {m1 u2} {m2 u1}.
+			name:  "rate 0.04",
+			sizes: map[string]int{"m1": 1000, "m2": 1000, "u1": 500, "u2": 1000},
+			times: map[string]float64{"m1": 25, "m2": 55},
+			want:  [2][]string{{"m2", "u1"}, {"m1", "u2"}},
+		},
+		{
+			// 150 s over 2000 measured bytes: 0.075 s per byte. u2 (1000 bytes)
+			// weighs 75 s and u1 (500) 37.5 s: m2 110, u2 75, m1 40 and u1 37.5
+			// deal {m2 u1} {m1 u2}. Only rates from 0.07 to 0.08 s per byte
+			// (and the tie at 0.11) give this deal; 0.04 deals {m2} {m1 u1 u2}.
+			name:  "rate 0.075",
+			sizes: map[string]int{"m1": 1000, "m2": 1000, "u1": 500, "u2": 1000},
+			times: map[string]float64{"m1": 40, "m2": 110},
+			want:  [2][]string{{"m2", "u1"}, {"m1", "u2"}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dealUnmeasuredFixture(t, tc.sizes, tc.times, tc.want)
+		})
+	}
+}
+
+// dealUnmeasuredFixture writes one fixture package per sizes entry, each with a
+// _test.go file of exactly that many bytes, lists times as their measured
+// seconds, and checks that shard-packages deals them over two shards as want
+// (package names, each shard sorted) and that the shards hold every package once.
+func dealUnmeasuredFixture(t *testing.T, sizes map[string]int, times map[string]float64, want [2][]string) {
+	t.Helper()
 	root := filepath.Join(repoRoot, "test", "buildgates", "testdata")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
@@ -189,7 +225,7 @@ func TestShardPackagesWeighsUnmeasuredPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 	importPath := func(name string) string { return modulePath + "/" + filepath.ToSlash(rel) + "/" + name }
-	for name, size := range map[string]int{"m1": 1000, "m2": 1000, "big": 3000, "small": 100} {
+	for name, size := range sizes {
 		src := "package " + name + "\n"
 		src += "//" + strings.Repeat("x", size-len(src)-3) + "\n"
 		if len(src) != size {
@@ -202,25 +238,29 @@ func TestShardPackagesWeighsUnmeasuredPackages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	times := filepath.Join(t.TempDir(), "times.txt")
-	fixture := "# fixture: big and small are not measured\n40 " + importPath("m1") + "\n40 " + importPath("m2") + "\n"
-	if err := os.WriteFile(times, []byte(fixture), 0o644); err != nil {
+	timesFile := filepath.Join(t.TempDir(), "times.txt")
+	fixture := "# fixture: the packages not listed are not measured\n"
+	for name, secs := range times {
+		fixture += strconv.FormatFloat(secs, 'f', -1, 64) + " " + importPath(name) + "\n"
+	}
+	if err := os.WriteFile(timesFile, []byte(fixture), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	pattern := "./" + filepath.ToSlash(rel) + "/..."
-	want := [][]string{
-		{importPath("big")},
-		{importPath("m1"), importPath("m2"), importPath("small")},
-	}
 	var union []string
 	for i := range 2 {
-		got, stderr, ok := shardPackages(t, "SHARD="+strconv.Itoa(i), "SHARDS=2", "SHARD_PKGS="+pattern, "RACE_SHARD_TIMES="+times)
+		got, stderr, ok := shardPackages(t, "SHARD="+strconv.Itoa(i), "SHARDS=2", "SHARD_PKGS="+pattern, "RACE_SHARD_TIMES="+timesFile)
 		if !ok {
 			t.Fatalf("shard %d of 2: %s", i, stderr)
 		}
 		slices.Sort(got)
-		if !slices.Equal(got, want[i]) {
-			t.Errorf("shard %d of 2 holds %q; want %q (the unmeasured weighed by test bytes at the measured seconds per byte)", i, got, want[i])
+		var wantPaths []string
+		for _, name := range want[i] {
+			wantPaths = append(wantPaths, importPath(name))
+		}
+		slices.Sort(wantPaths)
+		if !slices.Equal(got, wantPaths) {
+			t.Errorf("shard %d of 2 holds %q; want %q (the unmeasured weighed by test bytes at the measured seconds per byte)", i, got, wantPaths)
 		}
 		union = append(union, got...)
 	}
