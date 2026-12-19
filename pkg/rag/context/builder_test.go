@@ -698,6 +698,43 @@ func TestBuilder_RenderedContextHonoursBudget(t *testing.T) {
 	}
 }
 
+
+// TestBuilder_SmartTruncationXMLKeepsTheOpeningWords: a passage that fits the
+// budget raw but not once XML escaping expands it is cut to the longest
+// prefix whose rendered context fits, not replaced by an ellipsis (#3622).
+func TestBuilder_SmartTruncationXMLKeepsTheOpeningWords(t *testing.T) {
+	config := DefaultConfig().WithTruncationStrategy(TruncationSmart)
+	opening := "Hybrid search fuses vector and keyword scores with reciprocal rank fusion so a passage that matches both ranks first in the"
+	passage := opening + " " + strings.TrimSpace(strings.Repeat("<tag> ", 65))
+	const maxTokens = 300
+	tokenizer := NewSimpleTokenizerWithMultiplier(config.TokenMultiplier)
+	if n := tokenizer.Count(passage); n > maxTokens {
+		t.Fatalf("fixture: the raw passage counts %d tokens, want it within %d", n, maxTokens)
+	}
+	results := []Result{{Content: passage, FusionScore: 0.9, Metadata: Metadata{FilePath: "docs/rag.md"}}}
+
+	got, err := NewBuilderWithConfig(config).BuildWithTemplate(results, TemplateXML, maxTokens)
+	if err != nil {
+		t.Fatalf("BuildWithTemplate() returned error: %v", err)
+	}
+	if got.Tokens > maxTokens {
+		t.Errorf("Tokens = %d exceeds the budget of %d", got.Tokens, maxTokens)
+	}
+	if len(got.Results) != 1 {
+		t.Fatalf("got %d results, want 1", len(got.Results))
+	}
+	kept := got.Results[0].Content
+	if !strings.HasPrefix(kept, opening) || !strings.HasSuffix(kept, "...") {
+		t.Errorf("retained passage = %q, want the opening words followed by an ellipsis", kept)
+	}
+	if !got.Truncated {
+		t.Error("Truncated = false after the passage was cut")
+	}
+	if !strings.Contains(got.Content, opening) {
+		t.Error("the rendered context lacks the opening words")
+	}
+}
+
 // Benchmark tests
 func BenchmarkBuilder_Build(b *testing.B) {
 	builder := NewBuilder()
