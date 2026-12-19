@@ -69,7 +69,10 @@ type ResponseDue struct {
 // ReviewerStatusContexts) are not CI: a request for changes posts a failed
 // status, and it is owed the review deadline, never the red one. A skipped
 // check never ran, so its finish time (which a forge may omit and the poll
-// then fills in afresh) never moves when the red settled.
+// then fills in afresh) never moves when the red settled. A red with a
+// finished check that has no finish time has an unknown age: it is owed at
+// once, past the settle window, and overdue, and Since is the newest known
+// finish, or zero when none is known.
 //
 // A newer request for changes never resets the deadline of an older one that
 // is still unanswered: the clock starts at the oldest outstanding request on
@@ -90,12 +93,12 @@ func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []R
 		return nil
 	}
 	var due []ResponseDue
-	if since, ok := redSince(headSHA, checksExcludingContexts(checks, reviewerContexts), now, settleWindow); ok {
+	if red, ok := redSince(headSHA, checksExcludingContexts(checks, reviewerContexts), now, settleWindow); ok {
 		due = append(due, ResponseDue{
 			Kind:    responseRed,
 			HeadSHA: headSHA,
-			Since:   since,
-			Overdue: now.Sub(since) >= redOverdueAfter,
+			Since:   red.since,
+			Overdue: red.undated || now.Sub(red.since) >= redOverdueAfter,
 		})
 	}
 	if request, ok := outstandingRequest(headSHA, advisory.Binding(reviews)); ok {
@@ -131,30 +134,72 @@ func checksExcludingContexts(checks []CheckRecord, contexts []string) []CheckRec
 	return kept
 }
 
-// redSince reports when the settled, non-void red on headSHA settled.
-func redSince(headSHA string, checks []CheckRecord, now time.Time, settleWindow time.Duration) (time.Time, bool) {
+// redSince reports when the settled, non-void red on headSHA settled. When
+// every finished check on the head has a finish time it applies the gate's
+// settlement rules, settle window included, and since is when the red settled.
+// When a finished check has no finish time the red's age is unknown: a
+// pending check still means nothing is owed and a red whose failed checks
+// were all cancelled is still void, but no settle window applies, and the red
+// is undated, dated from the newest known finish (zero when none is known).
+func redSince(headSHA string, checks []CheckRecord, now time.Time, settleWindow time.Duration) (redAge, bool) {
 	ran := make([]CheckRecord, 0, len(checks))
 	for _, check := range checks {
 		if check.Status != CheckSkipped {
 			ran = append(ran, check)
 		}
 	}
+	var newest time.Time
+	undated := false
+	for _, check := range ran {
+		if check.HeadSHA != headSHA {
+			continue
+		}
+		if !check.Status.Finished() {
+			return redAge{}, false
+		}
+		if check.FinishedAt.IsZero() {
+			undated = true
+		} else if check.FinishedAt.After(newest) {
+			newest = check.FinishedAt
+		}
+	}
+	if undated {
+		owed := false
+		for _, check := range ran {
+			if check.HeadSHA == headSHA && checkFailed(check.Status) && check.Status != CheckCancelled {
+				owed = true
+				break
+			}
+		}
+		if !owed {
+			return redAge{}, false
+		}
+		return redAge{since: newest, undated: true}, true
+	}
 	failure, settled := evaluateChecksFailure(ran, headSHA, now, settleWindow)
 	if !settled {
-		return time.Time{}, false
+		return redAge{}, false
 	}
 	for _, check := range failure.Failed {
 		if check.Status != CheckCancelled {
-			return failure.SettledAt, true
+			return redAge{since: failure.SettledAt}, true
 		}
 	}
-	return time.Time{}, false
+	return redAge{}, false
 }
 
 // requestAge is when the outstanding requests for changes on a head began:
 // since is the oldest dated submission (zero when none is dated) and undated
 // reports that one of them has no submission time.
 type requestAge struct {
+	since   time.Time
+	undated bool
+}
+
+// redAge is when the settled red on a head settled: since is the newest known
+// finish (zero when none is known) and undated reports that a finished check
+// on the head has no finish time.
+type redAge struct {
 	since   time.Time
 	undated bool
 }

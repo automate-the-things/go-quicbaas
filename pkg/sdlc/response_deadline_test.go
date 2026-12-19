@@ -275,3 +275,89 @@ func TestEvaluateResponseDeadlines_RepeatedSnapshots(t *testing.T) {
 		}
 	}
 }
+
+// TestEvaluateResponseDeadlines_UndatedRedIsOverdue holds that a failure with
+// no finish time is owed at once and overdue, and that a pending check beside
+// it still owes nothing.
+func TestEvaluateResponseDeadlines_UndatedRedIsOverdue(t *testing.T) {
+	const head = "head-new"
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		checks []CheckRecord
+		want   []ResponseDue
+	}{
+		{
+			name:   "undated failure is owed and overdue",
+			checks: []CheckRecord{{Name: "unit", HeadSHA: head, Status: CheckFailure}},
+			want:   []ResponseDue{{Kind: responseRed, HeadSHA: head, Overdue: true}},
+		},
+		{
+			name: "undated failure beside a pending check owes nothing",
+			checks: []CheckRecord{
+				{Name: "unit", HeadSHA: head, Status: CheckFailure},
+				{Name: "lint", HeadSHA: head, Status: CheckPending},
+			},
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EvaluateResponseDeadlines(head, tc.checks, nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestEvaluateResponseDeadlines_UndatedSiblingDoesNotHideRed holds that a
+// dated failure is still owed when a finished sibling has no finish time, and
+// that it is overdue though under the hour, since the red's age is unknown.
+func TestEvaluateResponseDeadlines_UndatedSiblingDoesNotHideRed(t *testing.T) {
+	const head = "head-new"
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	checks := []CheckRecord{
+		{Name: "unit", HeadSHA: head, Status: CheckFailure, FinishedAt: now.Add(-30 * time.Minute)},
+		{Name: "lint", HeadSHA: head, Status: CheckSuccess},
+	}
+	got := EvaluateResponseDeadlines(head, checks, nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
+	want := []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: now.Add(-30 * time.Minute), Overdue: true}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, want)
+	}
+}
+
+// TestEvaluateResponseDeadlines_UndatedCancelledOnlyIsVoid holds that a red
+// whose only failure is an undated cancellation is void, as a dated one is.
+func TestEvaluateResponseDeadlines_UndatedCancelledOnlyIsVoid(t *testing.T) {
+	const head = "head-new"
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		checks []CheckRecord
+		want   []ResponseDue
+	}{
+		{
+			name:   "undated cancellation alone",
+			checks: []CheckRecord{{Name: "unit", HeadSHA: head, Status: CheckCancelled}},
+			want:   nil,
+		},
+		{
+			name: "undated cancellation beside a dated success",
+			checks: []CheckRecord{
+				{Name: "unit", HeadSHA: head, Status: CheckCancelled},
+				{Name: "lint", HeadSHA: head, Status: CheckSuccess, FinishedAt: now.Add(-2 * time.Hour)},
+			},
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EvaluateResponseDeadlines(head, tc.checks, nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
