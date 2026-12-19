@@ -24,6 +24,9 @@ var (
 	ErrTransition = errors.New("serviceplane: verb not allowed in this state")
 	// ErrGrant marks a grant or revoke that failed.
 	ErrGrant = errors.New("serviceplane: grant failed")
+	// ErrPlacement marks a deploy the placement engine placed on no node,
+	// or an undeploy whose placement could not be released.
+	ErrPlacement = errors.New("serviceplane: placement failed")
 	// ErrLaunch marks a launcher call that failed.
 	ErrLaunch = errors.New("serviceplane: launcher failed")
 	// ErrStore marks a store read or write that failed.
