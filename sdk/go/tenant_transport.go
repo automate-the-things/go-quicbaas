@@ -29,7 +29,9 @@ func withNamedTenant(t Transport, tenantID string) Transport {
 // namedTenantTransport is the client's transport wrapped to name the
 // WithTenant tenant, or the bare transport when no tenant is set.
 func (c *client) namedTenantTransport() Transport {
-	if c.opts == nil {
+	// The embedded transport resolves its own tenant: a go-qrdb binding or
+	// authenticated identity on the call first, then its WithTenant default.
+	if c.opts == nil || c.opts.transportType == TransportEmbedded {
 		return c.transport
 	}
 	return withNamedTenant(c.transport, c.opts.tenantID)

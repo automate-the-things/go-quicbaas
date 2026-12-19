@@ -7,6 +7,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	pkgservice "github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -53,6 +58,32 @@ func TestClientKV_NamedTenant(t *testing.T) {
 
 // TestWithNamedTenant_NamedTenant checks the wrapper binds the tenant on
 // streams too and leaves the transport unwrapped when no tenant is set.
+// TestClientKV_EmbeddedIdentityWinsOverWithTenant checks, through the public
+// client, that an embedded client built WithTenant(A) runs a KV call
+// authenticated as tenant B as B rather than refusing it, and still runs an
+// unauthenticated call as A.
+func TestClientKV_EmbeddedIdentityWinsOverWithTenant(t *testing.T) {
+	var tenants []string
+	probe := &mocks.MockQuicBaaS{
+		GetFunc: func(ctx context.Context, req *pkgservice.GetRequest) (*pkgservice.GetResponse, error) {
+			tenantID, _ := tenantctx.Lookup(ctx)
+			tenants = append(tenants, tenantID)
+			return &pkgservice.GetResponse{ID: req.ID, Found: true, Data: []byte(`{}`)}, nil
+		},
+	}
+	c, err := NewClient("embedded", WithEmbedded(probe), WithTenant("tenant-a"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+
+	get := &service.GetRequest{EntityType: "users", ID: 1}
+	asB := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "u", TenantID: "tenant-b"})
+	_, err = c.KV().Get(asB, get)
+	require.NoError(t, err)
+	_, err = c.KV().Get(context.Background(), get)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tenant-b", "tenant-a"}, tenants)
+}
+
 func TestWithNamedTenant_NamedTenant(t *testing.T) {
 	rec := &tenantRecordingTransport{}
 	assert.Same(t, Transport(rec), withNamedTenant(rec, ""))
