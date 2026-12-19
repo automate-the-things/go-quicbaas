@@ -7,17 +7,17 @@ replace github.com/armon/go-metrics => github.com/armon/go-metrics v0.4.1
 
 require (
 	github.com/descope/virtualwebauthn v1.0.5
-	github.com/go-chi/chi/v5 v5.5.0 // held: v5.5.0 adds the QUERY method to every route (archive/issue/1597b)
-	github.com/go-jose/go-jose/v4 v4.1.9 // held: v4.1.7 released 2026-10-30, under 7 days old (#1704)
-	github.com/go-webauthn/webauthn v0.18.2 // held: v0.18.2 is not in the lane module cache (#1597)
+	github.com/go-chi/chi/v5 v5.5.0
+	github.com/go-jose/go-jose/v4 v4.1.9
+	github.com/go-webauthn/webauthn v0.18.2
 	github.com/golang-jwt/jwt/v5 v5.4.0
-	github.com/jeremyhahn/go-qrdb v0.58.7-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
+	github.com/jeremyhahn/go-qrdb v0.58.7-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.58.7-alpha
 	github.com/jeremyhahn/go-quicbaas v0.16.1-alpha
-	github.com/jeremyhahn/go-xkms v0.66.0-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/jeremyhahn/go-xkms/sdk/go v0.66.0-alpha // held: #1389, the go-qrdb/go-xkms stack pin bump
-	github.com/mark3labs/mcp-go v1.6.0 // held: v1.10.0 answers a request without a session ID with 400, not the session-terminated 404 the MCP SDK transport maps (sdk/go/transport/mcp IsSessionTerminated)
-	github.com/quic-go/quic-go v0.65.0 // held: v0.64.0 released 2026-10-16, under 7 days old (#1704)
+	github.com/jeremyhahn/go-xkms v0.67.0-alpha
+	github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha
+	github.com/mark3labs/mcp-go v1.6.0
+	github.com/quic-go/quic-go v0.65.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.61.0
 	google.golang.org/grpc v1.86.0
@@ -142,7 +142,7 @@ require (
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
 	github.com/jeremyhahn/go-luks2 v1.0.3-rc.1 // indirect
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha // indirect
-	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect; hold lifted: go-qrdb v0.25.1-alpha declares the at-rest choice for in-process nodes (database.NewRaftWAL: barrier, or WithoutEncryption when seal is off), go-qrdb#566 — the real-node tests in pkg/scheduler/placement start a clustered in-process node on quicraft v0.15.0-alpha.
+	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha // indirect
 	github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect
@@ -213,7 +213,7 @@ require (
 	github.com/x448/float16 v0.8.4 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
-	github.com/zmap/zcrypto v0.0.0-20260906180147-3ed30b1e9340 // indirect
+	github.com/zmap/zcrypto v0.0.0-20261025225231-4cf7949d2321 // indirect
 	github.com/zmap/zlint/v3 v3.7.3 // indirect
 	gitlab.com/yawning/secp256k1-voi v0.0.0-20230925100816-f2616030848b // indirect
 	go.etcd.io/etcd/api/v3 v3.7.3 // indirect
