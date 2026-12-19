@@ -69,8 +69,9 @@ func requestsHostNetwork(name string) bool {
 // refuses a request that asked for host networking.
 //
 // The effective network comes from the backend that will run the session — an
-// ACP backend carries the operator's ACPBackendConfig.SandboxNetwork — and
-// falls back to SandboxNetworkDefault for the backends whose containers the
+// ACP backend carries the operator's ACPBackendConfig.SandboxNetwork, and a
+// fleet backend the network its launch node reports at registration
+// (FleetNodeSandboxNetworkMetadataKey) — and falls back to SandboxNetworkDefault for the backends whose containers the
 // orchestrator launches itself. A caller-supplied value never contributes: the
 // only thing the request can do with the network is fail the spawn.
 func (s *agentServiceImpl) resolveSandboxNetwork(
@@ -78,10 +79,41 @@ func (s *agentServiceImpl) resolveSandboxNetwork(
 	requested string,
 ) (SandboxNetwork, error) {
 	effective := SandboxNetworkDefault
-	if acp, ok := backend.(*ACPBackend); ok {
-		effective = acp.sandboxNetwork()
+	switch b := backend.(type) {
+	case *ACPBackend:
+		effective = b.sandboxNetwork()
+	case *RemoteACPBackend:
+		effective = b.launchNodeSandboxNetwork()
 	}
 	return ResolveSandboxNetwork(effective, requested)
+}
+
+// FleetNodeSandboxNetworkMetadataKey is the registration metadata key under
+// which a fleet node reports the container network its sandboxed sessions run
+// in: the node's own operator configuration, resolved (pkg/fleet
+// Config.EffectiveSandboxNetwork). The control plane decides a fleet spawn's
+// network against it, because that node, not the control plane, launches the
+// container.
+const FleetNodeSandboxNetworkMetadataKey = "sandbox_network"
+
+// launchNodeSandboxNetwork returns the network the fleet node this backend
+// dispatches to runs its sandboxed containers in. A node that reports none,
+// or one that is not a valid network name, is taken to run the widest
+// network, SandboxNetworkHost: a tenant policy that does not list host then
+// refuses the spawn rather than approving a network the node may not use.
+func (b *RemoteACPBackend) launchNodeSandboxNetwork() SandboxNetwork {
+	if b == nil || b.registration == nil {
+		return SandboxNetworkHost
+	}
+	raw, ok := b.registration.Metadata[FleetNodeSandboxNetworkMetadataKey]
+	if !ok || strings.TrimSpace(raw) == "" {
+		return SandboxNetworkHost
+	}
+	network, err := ParseSandboxNetwork(raw)
+	if err != nil {
+		return SandboxNetworkHost
+	}
+	return network
 }
 
 // ResolveSandboxNetwork is the sandbox-network decision over an effective

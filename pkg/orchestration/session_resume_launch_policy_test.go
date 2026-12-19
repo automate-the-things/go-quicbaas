@@ -190,3 +190,36 @@ func TestAuthorizeSandboxLaunch_NoSandboxSkipsTenantNetwork(t *testing.T) {
 		t.Fatalf("network policy asked for tenant %q, want tenant-a", policies.gotTenant)
 	}
 }
+
+// TestAuthorizeSandboxLaunch_FleetSpawnDecidesTheLaunchNodeNetwork pins that a
+// fleet spawn's network is decided on the network its launch node reports, not
+// the control plane's default: a node running host networking is decided as
+// host, and a node that reports nothing is decided as the widest network.
+func TestAuthorizeSandboxLaunch_FleetSpawnDecidesTheLaunchNodeNetwork(t *testing.T) {
+	t.Parallel()
+
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	for name, tc := range map[string]struct {
+		metadata map[string]string
+		want     SandboxNetwork
+	}{
+		"host node":       {map[string]string{FleetNodeSandboxNetworkMetadataKey: "host"}, SandboxNetworkHost},
+		"named network":   {map[string]string{FleetNodeSandboxNetworkMetadataKey: "agents"}, SandboxNetwork("agents")},
+		"unreported":      {nil, SandboxNetworkHost},
+		"invalid network": {map[string]string{FleetNodeSandboxNetworkMetadataKey: "no such/net"}, SandboxNetworkHost},
+	} {
+		policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "only bridge is kept"}}
+		svc := &agentServiceImpl{}
+		svc.tenantPolicies = policies
+		backend := &RemoteACPBackend{registration: &FleetNode{ID: "agent-01", Metadata: tc.metadata}}
+
+		_, err := svc.authorizeSandboxLaunch(ctx, backend, sandboxLaunch{mode: SandboxModeRequired})
+		var denied *TenantSandboxNetworkDeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("%s: error = %v, want *TenantSandboxNetworkDeniedError", name, err)
+		}
+		if policies.gotNet != tc.want || denied.Network != tc.want {
+			t.Fatalf("%s: decided network %s (denied %s), want %s", name, policies.gotNet, denied.Network, tc.want)
+		}
+	}
+}
