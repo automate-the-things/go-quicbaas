@@ -427,10 +427,10 @@ github.com/jeremyhahn/go-signal v0.2.3-alpha h1:9JdH9PnhJb+L05lekxLkFPKMKpT+Ex6/
 github.com/jeremyhahn/go-signal v0.2.3-alpha/go.mod h1:/ZSkdzKrPDA7l9gY1zuUdNbPcCtf2LH8HcexjOuOASM=
 github.com/jeremyhahn/go-truststrap v0.7.1-alpha h1:3yuOg1WBLwKT6HOqTxEn5OUJbGcQ68rszD7XgIyaays=
 github.com/jeremyhahn/go-truststrap v0.7.1-alpha/go.mod h1:UQAVYMRw30DA4GbRNmbgN/Lk4UpKIYfgcbOoJPwbSEE=
-github.com/jeremyhahn/go-xkms v0.66.0-alpha h1:PD/275nBPQPRUsNre2GxdCTxo+HStNkVGKShWfZeYL4=
-github.com/jeremyhahn/go-xkms v0.66.0-alpha/go.mod h1:11hH0LBZYv/pa05u1LAWUpv656BUObxE5YHD2EW4Kw0=
-github.com/jeremyhahn/go-xkms/sdk/go v0.66.0-alpha h1:OjFuh7ncD1Lv2XC4zh9t+a5nl5taVkIPbySYn8PPXE4=
-github.com/jeremyhahn/go-xkms/sdk/go v0.66.0-alpha/go.mod h1:GYaRF4do00S5FCXQsVMhStDQ5LWvkiDnHp2G8BOmPLo=
+github.com/jeremyhahn/go-xkms v0.67.0-alpha h1:orwHELjIzXP1grEFpeZ4qz366kh+rbSBdqB9qf4/knA=
+github.com/jeremyhahn/go-xkms v0.67.0-alpha/go.mod h1:OKiCexLg6LB7GAX4t/qsuiQ6+JL1iLwn9HryTSMa1bA=
+github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha h1:7HTj+l8SLZkQ2lesYWKLTPjEnwWKgm9aF/nYTKDOt1Q=
+github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha/go.mod h1:XCfwR3hAtVdcZyegWBLcchQAt0qZwInwyO7rj6gW9ik=
 github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha h1:0OzE4sWxXxjQhPRNv4DrW54TS13325CvAod3wnWUEok=
 github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha/go.mod h1:k9DYY/mxO9b5ncpu8VcyxKaykD+VmLL/TpsFBGfIqhE=
 github.com/jeroenrinzema/psql-wire v0.20.0 h1:7pW5lAaU/FaOVq+BxI3cZRTtXDsVYPrhDAiwKsXYvfQ=
@@ -733,8 +733,8 @@ github.com/yuin/gopher-lua v1.1.1 h1:kYKnWBjvbNP4XLT3+bPEwAXJx262OhaHDWDVOPjL46M
 github.com/yuin/gopher-lua v1.1.1/go.mod h1:GBR0iDaNXjAgGg9zfCvksxSRnQx76gclCIb7kdAd1Pw=
 github.com/zeebo/xxh3 v1.1.0 h1:s7DLGDK45Dyfg7++yxI0khrfwq9661w9EN78eP/UZVs=
 github.com/zeebo/xxh3 v1.1.0/go.mod h1:IisAie1LELR4xhVinxWS5+zf1lA4p0MW4T+w+W07F5s=
-github.com/zmap/zcrypto v0.0.0-20260906180147-3ed30b1e9340 h1:DzCAn4KcjdDOAyvwhB6z7BL7oRKvALWBwvQ0BApOdI0=
-github.com/zmap/zcrypto v0.0.0-20260906180147-3ed30b1e9340/go.mod h1:q7N4dwTU1frjgmnTIFxCyAC8mYz32ONxjkbch7whBzo=
+github.com/zmap/zcrypto v0.0.0-20261025225231-4cf7949d2321 h1:owrreE/pIIQk3gcLhMYB8ciJ0kxWPdeOs9CkLGvTOnA=
+github.com/zmap/zcrypto v0.0.0-20261025225231-4cf7949d2321/go.mod h1:/zGwzhikk5YiG/SKvbJDZnCmQne0J26gzSNH7724f3I=
 github.com/zmap/zlint/v3 v3.7.3 h1:k7MZOUjW0nhmvqvG/VtHExOREuXkcTAfee9zoNRe8Vo=
 github.com/zmap/zlint/v3 v3.7.3/go.mod h1:SJRJ3yZl8GEfvopKxx7atsTmsKGsh838dhMPzD0t3ss=
 gitlab.com/yawning/secp256k1-voi v0.0.0-20230925100816-f2616030848b h1:CzigHMRySiX3drau9C6Q5CAbNIApmLdat5jPMqChvDA=
@@ -763,8 +763,8 @@ go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 h1:CuXLX0J8TrokZ6C1XmB
 go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0/go.mod h1:OyW2/YjD4TPITIypYuWhLzJ7ko8A9NBPWfxUp36FPr8=
 go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0 h1:/OfvskqWS/gpFk8Uoj9uY1eUS3Ib39LR7CXOxp1RS5E=
 go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc v1.48.0/go.mod h1:Az3TuNq1sgPO6CMdWq0jyHloxQmWuou1gHr/JV8ieJU=
-go.opentelemetry.io/otel/exporters/stdout/stdoutmetric v1.45.0 h1:dm9iyzn6tioYZtwqaiBSU0TSI8Yu/8dTIbfG0+B49DY=
-go.opentelemetry.io/otel/exporters/stdout/stdoutmetric v1.45.0/go.mod h1:xAvxYjYK28qvt+yu4BYZ/zMmAjwMXINXD6JiMyeB8iI=
+go.opentelemetry.io/otel/exporters/stdout/stdoutmetric v1.47.0 h1:ww5DYBpMKcqLdxjWrhGUIh6O+ZfvZUaMk4niVyNQPEQ=
+go.opentelemetry.io/otel/exporters/stdout/stdoutmetric v1.47.0/go.mod h1:Av5t+Ezx5S/Ks2dsEfWhny+GK+wrZ1K7NZ6aHSWnX3U=
 go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.48.0 h1:xI7ftWzLxAqz2EYit4fDQZF0k9E8e276+Nkq0Sa+Z7M=
 go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.48.0/go.mod h1:U+xmcel4ieVDEQdfMrKcTWT9XNUoaNLyK4hHkiSEMvE=
 go.opentelemetry.io/otel/log v1.48.0 h1:End7kfHjTOT7m2aQxasIeXyk03VkGja8OLy/z11DzOw=
