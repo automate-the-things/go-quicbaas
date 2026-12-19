@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/spf13/viper"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
@@ -29,15 +31,27 @@ import (
 
 // embeddedServer manages the lifecycle of an embedded QuicBaaS server for CLI use.
 // embeddedDataDirEnv names a directory the CLI's embedded node keeps its
-// store in across invocations. Unset, each invocation boots a throwaway node in
+// store in across invocations (--data-dir or storage.data_dir, when set, take
+// precedence and are kept alike). Unset, each invocation boots a throwaway node in
 // a temporary directory removed at exit, so nothing one command writes is
 // there for the next. Set, the directory is created if missing and never
 // removed, so a put in one invocation is read by a get in the next.
 const embeddedDataDirEnv = "QUICBAAS_EMBEDDED_DATA_DIR"
 
 // embeddedDataDir returns the directory the embedded node stores its data in
-// and whether shutdown removes it.
+// and whether shutdown removes it. A data directory the invocation names
+// (--data-dir, or storage.data_dir in the config file or environment) comes
+// first and is kept the same way, then embeddedDataDirEnv; the flag's
+// default names nothing, so without either the store is temporary.
 func embeddedDataDir() (dir string, removeOnExit bool, err error) {
+	if viper.IsSet("storage.data_dir") {
+		if dir := viper.GetString("storage.data_dir"); dir != "" {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return "", false, err
+			}
+			return dir, false, nil
+		}
+	}
 	if dir := os.Getenv(embeddedDataDirEnv); dir != "" {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return "", false, err
