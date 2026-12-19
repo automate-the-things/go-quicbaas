@@ -146,13 +146,18 @@ func (t *Transport) buildDialOptions() ([]grpc.DialOption, error) {
 // tenantMetadataKey is the gRPC metadata key naming the tenant a call acts for.
 const tenantMetadataKey = "x-tenant-id"
 
-// withTenantMetadata appends the context's named tenant, if any, to the
-// outgoing metadata.
+// withTenantMetadata names the context's tenant, if any, as the single
+// x-tenant-id value of the outgoing metadata, replacing any value already
+// there, so the server never sees two targets.
 func withTenantMetadata(ctx context.Context) context.Context {
-	if tenantID := transport.TenantFromContext(ctx); tenantID != "" {
-		return metadata.AppendToOutgoingContext(ctx, tenantMetadataKey, tenantID)
+	tenantID := transport.TenantFromContext(ctx)
+	if tenantID == "" {
+		return ctx
 	}
-	return ctx
+	md, _ := metadata.FromOutgoingContext(ctx)
+	md = md.Copy()
+	md.Set(tenantMetadataKey, tenantID)
+	return metadata.NewOutgoingContext(ctx, md)
 }
 
 // tenantUnaryInterceptor names the context's tenant on every unary RPC.

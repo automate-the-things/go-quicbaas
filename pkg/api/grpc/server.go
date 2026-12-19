@@ -272,7 +272,15 @@ const namedTenantMetadataKey = "x-tenant-id"
 func namedTenantContext(ctx context.Context, op string) (context.Context, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	values := md.Get(namedTenantMetadataKey)
-	if len(values) == 0 || values[0] == "" {
+	if len(values) == 0 {
+		return ctx, nil
+	}
+	for _, v := range values[1:] {
+		if v != values[0] {
+			return ctx, status.Errorf(codes.PermissionDenied, "%s: x-tenant-id names both %q and %q", op, values[0], v)
+		}
+	}
+	if values[0] == "" {
 		return ctx, nil
 	}
 	ctx, _, err := tenantctx.ContextForTarget(ctx, op, values[0])
@@ -417,6 +425,10 @@ func (s *Server) Get(ctx context.Context, req *pb.GetRequest) (*pb.GetResponse, 
 
 // Delete removes a key-value pair.
 func (s *Server) Delete(ctx context.Context, req *pb.DeleteRequest) (*pb.DeleteResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.Delete")
+	if err != nil {
+		return nil, err
+	}
 	ctx, endSpan := startGRPCSpan(ctx, "grpc.Delete", map[string]interface{}{
 		"entity_type": req.EntityType,
 		"id":          req.Id,
@@ -467,6 +479,10 @@ func (s *Server) Delete(ctx context.Context, req *pb.DeleteRequest) (*pb.DeleteR
 
 // List returns all entities of a type with pagination (streaming).
 func (s *Server) List(req *pb.ListRequest, stream pb.QuicBaaS_ListServer) error {
+	listCtx, err := namedTenantContext(stream.Context(), "grpc.List")
+	if err != nil {
+		return err
+	}
 	start := time.Now()
 	s.metrics.activeStreams.Inc()
 	defer func() {
@@ -495,7 +511,7 @@ func (s *Server) List(req *pb.ListRequest, stream pb.QuicBaaS_ListServer) error 
 
 	// Call the service; its error is read once the results are drained.
 	responseChan, errChan := startServiceStream(func(out chan<- *service.ListResponse) error {
-		return s.service.List(stream.Context(), serviceReq, out)
+		return s.service.List(listCtx, serviceReq, out)
 	})
 
 	// Stream results to client

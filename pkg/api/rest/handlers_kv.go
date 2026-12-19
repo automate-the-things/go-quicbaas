@@ -38,9 +38,20 @@ import (
 // tenantctx.ContextForTarget allows: the caller's own tenant runs the request
 // in the caller's tenant; any other tenant, for every caller including the
 // system tenant, is answered 403 and returns ok=false. A request that names
-// no tenant runs on its context unchanged.
+// no tenant runs on its context unchanged. A request that repeats the
+// header with different values is answered 403: it names no single target.
 func kvNamedTenant(w http.ResponseWriter, r *http.Request) (context.Context, bool) {
-	requested := r.Header.Get("X-Tenant-ID")
+	values := r.Header.Values("X-Tenant-ID")
+	if len(values) == 0 {
+		return r.Context(), true
+	}
+	requested := values[0]
+	for _, v := range values[1:] {
+		if v != requested {
+			RespondError(w, r, http.StatusForbidden, fmt.Errorf("rest.KV: X-Tenant-ID names both %q and %q", requested, v))
+			return nil, false
+		}
+	}
 	if requested == "" {
 		return r.Context(), true
 	}
@@ -277,7 +288,10 @@ func (s *Server) HandleKVGet(w http.ResponseWriter, r *http.Request) {
 // HandleKVDelete handles DELETE requests to remove key-value pairs.
 // Endpoint: DELETE /api/v1/kv/{type}/{key}.
 func (s *Server) HandleKVDelete(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, ok := kvNamedTenant(w, r)
+	if !ok {
+		return
+	}
 
 	// Extract entity type and key from URL
 	entityType := chi.URLParam(r, "type")
@@ -339,7 +353,10 @@ func (s *Server) HandleKVDelete(w http.ResponseWriter, r *http.Request) {
 // HandleKVList handles GET requests to list key-value pairs for an entity type.
 // Endpoint: GET /api/v1/kv/{type}.
 func (s *Server) HandleKVList(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, ok := kvNamedTenant(w, r)
+	if !ok {
+		return
+	}
 
 	// Extract entity type from URL
 	entityType := chi.URLParam(r, "type")
