@@ -2,6 +2,7 @@ package sdlc
 
 import (
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -53,7 +54,8 @@ type ResponseDue struct {
 
 // EvaluateResponseDeadlines reports the responses headSHA owes at now: a
 // settled red first, then an outstanding request for changes. It returns nil
-// when nothing is owed.
+// when nothing is owed. A deadline is met at its instant: a red is overdue at
+// 1h, a request for changes overdue at 2h and a defect at 24h.
 //
 // A newer head is the response: only records bound to headSHA count, so a
 // push answers both kinds at once.
@@ -62,39 +64,67 @@ type ResponseDue struct {
 // check on the head means no red is owed yet, a red younger than
 // settleWindow is not owed, and the clock starts when the red settled. A red
 // whose failed checks were all cancelled is void, not red: a cancellation is
-// an act from outside the tests and never their verdict on the change.
+// an act from outside the tests and never their verdict on the change. The
+// statuses reviewers publish (reviewerContexts, the binding's
+// ReviewerStatusContexts) are not CI: a request for changes posts a failed
+// status, and it is owed the review deadline, never the red one.
 //
 // A newer request for changes never resets the deadline of an older one that
 // is still unanswered: the clock starts at the oldest outstanding request on
 // the head. A reviewer's request is outstanding while their operative verdict
 // on the head is still a request for changes, and it dates from the first
-// submission of their unbroken run of requests for changes on the head.
+// submission of their unbroken run of requests for changes on the head;
+// verdicts tied on round and submission collapse to the one that blocks
+// harder, as the gate collapses them. An outstanding request with no
+// submission time has an unknown age: it is still owed, it is overdue, and
+// it is never a defect on its own, since only a known age makes one. Since
+// is then the oldest dated request, or zero when none is dated.
 //
 // The evaluator is pure: it calls no forge, reads no store and no clock.
-func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, now time.Time, settleWindow time.Duration) []ResponseDue {
+func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, reviewerContexts []string, now time.Time, settleWindow time.Duration) []ResponseDue {
 	if headSHA == "" {
 		return nil
 	}
 	var due []ResponseDue
-	if since, ok := redSince(headSHA, checks, now, settleWindow); ok {
+	if since, ok := redSince(headSHA, checksExcludingContexts(checks, reviewerContexts), now, settleWindow); ok {
 		due = append(due, ResponseDue{
 			Kind:    responseRed,
 			HeadSHA: headSHA,
 			Since:   since,
-			Overdue: now.Sub(since) > redOverdueAfter,
+			Overdue: now.Sub(since) >= redOverdueAfter,
 		})
 	}
-	if since, ok := changesSince(headSHA, reviews); ok {
-		waited := now.Sub(since)
-		due = append(due, ResponseDue{
-			Kind:    responseChanges,
-			HeadSHA: headSHA,
-			Since:   since,
-			Overdue: waited > changesOverdueAfter,
-			Defect:  waited > changesDefectAfter,
-		})
+	if request, ok := outstandingRequest(headSHA, reviews); ok {
+		owed := ResponseDue{Kind: responseChanges, HeadSHA: headSHA, Since: request.since, Overdue: request.undated}
+		if !request.since.IsZero() {
+			waited := now.Sub(request.since)
+			owed.Overdue = owed.Overdue || waited >= changesOverdueAfter
+			owed.Defect = waited >= changesDefectAfter
+		}
+		due = append(due, owed)
 	}
 	return due
+}
+
+// checksExcludingContexts drops the checks published under contexts, matched
+// as runsExcludingContexts matches them: trimmed and case-insensitive.
+func checksExcludingContexts(checks []CheckRecord, contexts []string) []CheckRecord {
+	excluded := make(map[string]bool, len(contexts))
+	for _, context := range contexts {
+		if name := strings.ToLower(strings.TrimSpace(context)); name != "" {
+			excluded[name] = true
+		}
+	}
+	if len(excluded) == 0 {
+		return checks
+	}
+	kept := make([]CheckRecord, 0, len(checks))
+	for _, check := range checks {
+		if !excluded[strings.ToLower(strings.TrimSpace(check.Name))] {
+			kept = append(kept, check)
+		}
+	}
+	return kept
 }
 
 // redSince reports when the settled, non-void red on headSHA settled.
@@ -111,41 +141,67 @@ func redSince(headSHA string, checks []CheckRecord, now time.Time, settleWindow 
 	return time.Time{}, false
 }
 
-// changesSince reports when the oldest outstanding request for changes on
-// headSHA was first submitted.
-func changesSince(headSHA string, reviews []ReviewRecord) (time.Time, bool) {
-	var oldest time.Time
+// requestAge is when the outstanding requests for changes on a head began:
+// since is the oldest dated submission (zero when none is dated) and undated
+// reports that one of them has no submission time.
+type requestAge struct {
+	since   time.Time
+	undated bool
+}
+
+// outstandingRequest reports the age of the outstanding requests for
+// changes on headSHA, and whether there is any.
+func outstandingRequest(headSHA string, reviews []ReviewRecord) (requestAge, bool) {
+	var age requestAge
+	outstanding := false
 	for _, verdict := range latestVerdictsForHead(reviews, headSHA) {
 		if verdict.Verdict != VerdictRequestChanges {
 			continue
 		}
-		since := requestRunStart(headSHA, verdict.Reviewer, reviews)
-		if oldest.IsZero() || since.Before(oldest) {
-			oldest = since
+		outstanding = true
+		run := requestRunStart(headSHA, verdict.Reviewer, reviews)
+		age.undated = age.undated || run.undated
+		if !run.since.IsZero() && (age.since.IsZero() || run.since.Before(age.since)) {
+			age.since = run.since
 		}
 	}
-	return oldest, !oldest.IsZero()
+	return age, outstanding
 }
 
-// requestRunStart returns the earliest submission of reviewer's unbroken run
-// of requests for changes on headSHA, ending at their operative verdict.
-func requestRunStart(headSHA, reviewer string, reviews []ReviewRecord) time.Time {
+// requestRunStart returns when reviewer's unbroken run of requests for
+// changes on headSHA, ending at their operative verdict, began.
+func requestRunStart(headSHA, reviewer string, reviews []ReviewRecord) requestAge {
 	var own []ReviewRecord
 	for _, review := range reviews {
 		if review.Reviewer == reviewer && review.AppliesTo(headSHA) {
 			own = append(own, review)
 		}
 	}
-	// Oldest first, in the order the gate supersedes verdicts.
+	// Oldest first, in the order the gate supersedes verdicts, so within a
+	// tie on round and submission the verdict that blocks harder sorts last.
 	sort.SliceStable(own, func(i, j int) bool { return reviewSupersedes(own[j], own[i]) })
-	var start time.Time
+	var age requestAge
 	for i := len(own) - 1; i >= 0; i-- {
+		if i < len(own)-1 && reviewsTied(own[i], own[i+1]) {
+			// own[i+1] already stands for this tie.
+			continue
+		}
 		if own[i].Verdict != VerdictRequestChanges {
 			break
 		}
-		if start.IsZero() || own[i].SubmittedAt.Before(start) {
-			start = own[i].SubmittedAt
+		if own[i].SubmittedAt.IsZero() {
+			age.undated = true
+			continue
+		}
+		if age.since.IsZero() || own[i].SubmittedAt.Before(age.since) {
+			age.since = own[i].SubmittedAt
 		}
 	}
-	return start
+	return age
+}
+
+// reviewsTied reports whether neither verdict supersedes the other on round
+// or submission time, so the gate decides between them on severity alone.
+func reviewsTied(a, b ReviewRecord) bool {
+	return a.Round == b.Round && a.SubmittedAt.Equal(b.SubmittedAt)
 }

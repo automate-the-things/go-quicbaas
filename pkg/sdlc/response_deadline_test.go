@@ -12,6 +12,7 @@ func TestEvaluateResponseDeadlines(t *testing.T) {
 		older  = "head-old"
 		window = 10 * time.Minute
 	)
+	reviewerContexts := []string{DefaultReviewStatusContext, "advisory-review"}
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
 	check := func(name, sha string, status CheckStatus, finished time.Duration) CheckRecord {
@@ -138,6 +139,64 @@ func TestEvaluateResponseDeadlines(t *testing.T) {
 			reviews: []ReviewRecord{review("alice", older, VerdictRequestChanges, 1, 30*time.Hour)},
 		},
 		{
+			name:    "a reviewer's failed status is not a red",
+			headSHA: head,
+			checks: []CheckRecord{
+				check("unit", head, CheckSuccess, 2*time.Hour),
+				check(DefaultReviewStatusContext, head, CheckFailure, 90*time.Minute),
+				check(" Advisory-Review ", head, CheckFailure, 90*time.Minute),
+			},
+			reviews: []ReviewRecord{review("alice", head, VerdictRequestChanges, 1, 90*time.Minute)},
+			want:    []ResponseDue{{Kind: responseChanges, HeadSHA: head, Since: ago(90 * time.Minute)}},
+		},
+		{
+			name:    "settled red at exactly 1h is overdue",
+			headSHA: head,
+			checks:  []CheckRecord{check("unit", head, CheckFailure, time.Hour)},
+			want:    []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: ago(time.Hour), Overdue: true}},
+		},
+		{
+			name:    "request for changes at exactly 2h is overdue",
+			headSHA: head,
+			reviews: []ReviewRecord{review("alice", head, VerdictRequestChanges, 1, 2*time.Hour)},
+			want:    []ResponseDue{{Kind: responseChanges, HeadSHA: head, Since: ago(2 * time.Hour), Overdue: true}},
+		},
+		{
+			name:    "request for changes at exactly 24h is a defect",
+			headSHA: head,
+			reviews: []ReviewRecord{review("alice", head, VerdictRequestChanges, 1, 24*time.Hour)},
+			want: []ResponseDue{{
+				Kind: responseChanges, HeadSHA: head, Since: ago(24 * time.Hour), Overdue: true, Defect: true,
+			}},
+		},
+		{
+			name:    "an undated request does not erase a dated overdue one",
+			headSHA: head,
+			reviews: []ReviewRecord{
+				review("alice", head, VerdictRequestChanges, 1, 25*time.Hour),
+				{Reviewer: "bob", HeadSHA: head, Verdict: VerdictRequestChanges, Round: 1},
+			},
+			want: []ResponseDue{{
+				Kind: responseChanges, HeadSHA: head, Since: ago(25 * time.Hour), Overdue: true, Defect: true,
+			}},
+		},
+		{
+			name:    "an undated request alone is owed and overdue",
+			headSHA: head,
+			reviews: []ReviewRecord{{Reviewer: "bob", HeadSHA: head, Verdict: VerdictRequestChanges, Round: 1}},
+			want:    []ResponseDue{{Kind: responseChanges, HeadSHA: head, Overdue: true}},
+		},
+		{
+			name:    "a tied approval does not reset a standing request",
+			headSHA: head,
+			reviews: []ReviewRecord{
+				review("alice", head, VerdictRequestChanges, 1, 5*time.Hour),
+				review("alice", head, VerdictRequestChanges, 2, 30*time.Minute),
+				review("alice", head, VerdictApprove, 2, 30*time.Minute),
+			},
+			want: []ResponseDue{{Kind: responseChanges, HeadSHA: head, Since: ago(5 * time.Hour), Overdue: true}},
+		},
+		{
 			name:    "red and changes both owed, red first",
 			headSHA: head,
 			checks:  []CheckRecord{check("unit", head, CheckFailure, 90*time.Minute)},
@@ -150,7 +209,7 @@ func TestEvaluateResponseDeadlines(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := EvaluateResponseDeadlines(tc.headSHA, tc.checks, tc.reviews, now, window)
+			got := EvaluateResponseDeadlines(tc.headSHA, tc.checks, tc.reviews, reviewerContexts, now, window)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, tc.want)
 			}
