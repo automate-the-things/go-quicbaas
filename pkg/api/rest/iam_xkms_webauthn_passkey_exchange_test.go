@@ -3,10 +3,12 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -72,21 +74,88 @@ func passkeyCeremonyAnswer(user *iam.User) http.HandlerFunc {
 	}
 }
 
+// passkeyExchangeCredential is the credential id the test assertions name.
+var passkeyExchangeCredential = []byte("passkey-exchange-credential")
+
+// passkeyFactorCheck is a login factor check that records what it was asked
+// and answers err.
+type passkeyFactorCheck struct {
+	err          error
+	tenantID     string
+	userID       uint64
+	credentialID []byte
+}
+
+func (c *passkeyFactorCheck) CheckActiveLoginFactor(_ context.Context, tenantID string, userID uint64, credentialID []byte) error {
+	c.tenantID, c.userID, c.credentialID = tenantID, userID, append([]byte(nil), credentialID...)
+	return c.err
+}
+
 // postTenantPasskeyFinish posts the tenant-scoped finish for tenantID through
-// the exchange wrapped around next.
+// the exchange wrapped around next, with every login factor active.
 func postTenantPasskeyFinish(f *introspectFixture, tenantID string, next http.HandlerFunc) *httptest.ResponseRecorder {
+	return postTenantPasskeyFinishWith(f, tenantID, &passkeyFactorCheck{}, next)
+}
+
+// postTenantPasskeyFinishWith posts an assertion naming
+// passkeyExchangeCredential through the exchange, checking factors.
+func postTenantPasskeyFinishWith(f *introspectFixture, tenantID string, factors tenantPasskeyLoginFactors, next http.HandlerFunc) *httptest.ResponseRecorder {
 	router := chi.NewRouter()
 	router.Post(passkeyExchangeRoute, func(w http.ResponseWriter, r *http.Request) {
 		if !isTenantPasskeyLoginFinish(r) {
 			next(w, r)
 			return
 		}
-		f.handler.tenantPasskeyLoginExchange(next)(w, r)
+		f.handler.tenantPasskeyLoginExchange(factors, next)(w, r)
 	})
+	encoded := base64.RawURLEncoding.EncodeToString(passkeyExchangeCredential)
+	body, _ := json.Marshal(map[string]string{"id": encoded, "rawId": encoded, "type": "public-key"})
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/iam/"+tenantID+"/webauthn/login/finish", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/iam/"+tenantID+"/webauthn/login/finish", bytes.NewReader(body))
 	router.ServeHTTP(rec, req)
 	return rec
+}
+
+// TestTenantPasskeyLoginExchange_RevokedFactorRefused proves a passkey whose
+// fido2 login factor was revoked gets 401 and no token, though the ceremony
+// verified it (the credential is still readable) and the account is active,
+// and that the check is asked about the asserted credential of the
+// authenticated account in the URL's tenant.
+func TestTenantPasskeyLoginExchange_RevokedFactorRefused(t *testing.T) {
+	f, userA, _ := newPasskeyExchangeFixture(t)
+	check := &passkeyFactorCheck{err: &iam.WebAuthnLoginFactorInactiveError{TenantID: passkeyExchangeTenantA, UserID: userA.ID}}
+
+	rec := postTenantPasskeyFinishWith(f, passkeyExchangeTenantA, check, passkeyCeremonyAnswer(userA))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "token")
+	assert.Equal(t, passkeyExchangeTenantA, check.tenantID)
+	assert.Equal(t, userA.ID, check.userID)
+	assert.Equal(t, passkeyExchangeCredential, check.credentialID)
+}
+
+// TestTenantPasskeyLoginExchange_UnreadableFactorStoreIsUnavailable proves an
+// unreadable factor store answers 503 with no token, never a login.
+func TestTenantPasskeyLoginExchange_UnreadableFactorStoreIsUnavailable(t *testing.T) {
+	f, userA, _ := newPasskeyExchangeFixture(t)
+	check := &passkeyFactorCheck{err: &iam.WebAuthnLoginFactorCheckError{TenantID: passkeyExchangeTenantA, Cause: errors.New("qrdb down")}}
+
+	rec := postTenantPasskeyFinishWith(f, passkeyExchangeTenantA, check, passkeyCeremonyAnswer(userA))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "token")
+
+	rec = postTenantPasskeyFinishWith(f, passkeyExchangeTenantA, nil, passkeyCeremonyAnswer(userA))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "no factor check configured")
+}
+
+// TestTenantPasskeyAssertedCredential reads the assertion's rawId and refuses
+// a body whose id and rawId disagree.
+func TestTenantPasskeyAssertedCredential(t *testing.T) {
+	a := base64.RawURLEncoding.EncodeToString([]byte("cred-a"))
+	b := base64.RawURLEncoding.EncodeToString([]byte("cred-b"))
+	assert.Equal(t, []byte("cred-a"), tenantPasskeyAssertedCredential([]byte(`{"id":"`+a+`","rawId":"`+a+`"}`)))
+	assert.Nil(t, tenantPasskeyAssertedCredential([]byte(`{"id":"`+b+`","rawId":"`+a+`"}`)))
+	assert.Nil(t, tenantPasskeyAssertedCredential([]byte(`{"id":"`+a+`"}`)))
+	assert.Nil(t, tenantPasskeyAssertedCredential([]byte(`not json`)))
 }
 
 // TestTenantPasskeyLoginExchange_IssuesTenantBoundTokens proves a successful

@@ -264,7 +264,7 @@ func (s *Server) moduleWebAuthnHandler() http.HandlerFunc {
 		s.tenantWebAuthnWarned.Store(false)
 		dispatch := buildXKMSWebAuthnDispatcher(factory)
 		if isTenantPasskeyLoginFinish(r) {
-			dispatch = h.tenantPasskeyLoginExchange(dispatch)
+			dispatch = h.tenantPasskeyLoginExchange(factory, dispatch)
 		}
 		dispatch(w, r)
 	}
@@ -305,8 +305,23 @@ func isTenantPasskeyLoginFinish(r *http.Request) bool {
 // none of it reaches the client unless the account is a user of that tenant.
 // Every other outcome is passed through, or fails closed with 401 and no
 // token.
-func (h *IAMHandler) tenantPasskeyLoginExchange(next http.HandlerFunc) http.HandlerFunc {
+//
+// The relying party reads credentials from go-xkms, where a credential whose
+// qrdb fido2 factor was revoked stays readable (the deletion path revokes the
+// factor first, and a failed credential deletion leaves it there). The
+// exchange therefore checks the credential the assertion named against the
+// account's active login factors in the tenant before it issues anything: a
+// revoked factor is refused with 401, an unreadable factor store with 503.
+func (h *IAMHandler) tenantPasskeyLoginExchange(factors tenantPasskeyLoginFactors, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		assertion, err := io.ReadAll(io.LimitReader(r.Body, tenantPasskeyAssertionLimit+1))
+		if err != nil || len(assertion) > tenantPasskeyAssertionLimit {
+			RespondIAMError(w, r, http.StatusBadRequest,
+				NewIAMAPIError(ErrBadRequest, "invalid assertion response"))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(assertion))
+
 		rec := newTenantPasskeyAnswer()
 		next(rec, r)
 		if rec.status != http.StatusOK {
@@ -322,6 +337,27 @@ func (h *IAMHandler) tenantPasskeyLoginExchange(next http.HandlerFunc) http.Hand
 				"tenant_id", tenantID)
 			RespondIAMError(w, r, http.StatusUnauthorized,
 				NewIAMAPIError(ErrUnauthorized, "authentication failed"))
+			return
+		}
+		credentialID := tenantPasskeyAssertedCredential(assertion)
+		if factors == nil {
+			RespondIAMError(w, r, http.StatusServiceUnavailable,
+				NewIAMAPIError(ErrInternalError, "login factor store not available"))
+			return
+		}
+		if err := factors.CheckActiveLoginFactor(ctx, tenantID, user.ID, credentialID); err != nil {
+			var inactive *iam.WebAuthnLoginFactorInactiveError
+			if errors.As(err, &inactive) {
+				slog.Default().Warn("webauthn login: the asserted credential is not an active login factor",
+					"tenant_id", tenantID, "user_id", user.ID, "error", err)
+				RespondIAMError(w, r, http.StatusUnauthorized,
+					NewIAMAPIError(ErrUnauthorized, "authentication failed"))
+				return
+			}
+			slog.Default().Error("webauthn login: the login factor store could not be read",
+				"tenant_id", tenantID, "user_id", user.ID, "error", err)
+			RespondIAMError(w, r, http.StatusServiceUnavailable,
+				NewIAMAPIError(ErrInternalError, "login factor store not available"))
 			return
 		}
 
@@ -431,6 +467,39 @@ func (h *IAMHandler) tenantPasskeyOIDCProvider(ctx context.Context) *iam.OIDCPro
 		return nil
 	}
 	return provider
+}
+
+// tenantPasskeyAssertionLimit bounds the assertion body the exchange buffers
+// before the ceremony reads it.
+const tenantPasskeyAssertionLimit = 64 << 10
+
+// tenantPasskeyLoginFactors checks that the credential a passkey login
+// asserted is still an active login factor of the account in the tenant.
+// *iam.WebAuthnServiceFactory implements it.
+type tenantPasskeyLoginFactors interface {
+	CheckActiveLoginFactor(ctx context.Context, tenantID string, userID uint64, credentialID []byte) error
+}
+
+// tenantPasskeyAssertedCredential returns the credential id (rawId) of the
+// WebAuthn assertion body, or nil when it names none or its id disagrees
+// with its rawId. The ceremony has already verified the assertion against
+// that credential when the exchange reads it.
+func tenantPasskeyAssertedCredential(assertion []byte) []byte {
+	var body struct {
+		ID    string `json:"id"`
+		RawID string `json:"rawId"`
+	}
+	if err := json.Unmarshal(assertion, &body); err != nil || body.RawID == "" {
+		return nil
+	}
+	raw := decodeTenantPasskeyHandle(body.RawID)
+	if len(raw) == 0 {
+		return nil
+	}
+	if body.ID != "" && !bytes.Equal(decodeTenantPasskeyHandle(body.ID), raw) {
+		return nil
+	}
+	return raw
 }
 
 // decodeTenantPasskeyHandle decodes the user_id a go-xkms ceremony answers
