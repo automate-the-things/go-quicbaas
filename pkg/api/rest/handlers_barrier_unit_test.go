@@ -549,4 +549,3 @@ func TestHandleBarrierRecoveryStatus_ServiceError(t *testing.T) {
 		t.Fatalf("expected 5xx, got %d", w.Code)
 	}
 }
-
