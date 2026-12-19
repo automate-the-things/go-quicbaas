@@ -23,6 +23,7 @@ import (
 	"net/http"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -104,10 +105,12 @@ const xkmsCARequestMaxBody = 1 << 20
 // are gated by certs:generate, which is no grant to mint a workload identity.
 // The servicer refuses the same request (xkmsca.RefuseServiceKind), but
 // go-xkms's CA error mapping has no forbidden status, so the refusal is made
-// here, before the request is handed on. profileOf decodes the request's
-// profile; a body it cannot decode is passed on for go-xkms to answer 400.
+// here, before the request is handed on. A request whose tenant the caller
+// may not act for is handed on unrefused, so the servicer's tenant refusal
+// (404) comes first. profileOf decodes the request's profile and requested
+// tenant; a body it cannot decode is passed on for go-xkms to answer 400.
 // r.Body is restored for the handler that follows.
-func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request, op string, profileOf func([]byte) (string, error)) bool {
+func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request, op string, profileOf func([]byte) (string, string, error)) bool {
 	body, err := io.ReadAll(io.LimitReader(r.Body, xkmsCARequestMaxBody+1))
 	_ = r.Body.Close()
 	if err != nil {
@@ -121,8 +124,13 @@ func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request,
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 
-	profile, err := profileOf(body)
+	profile, tenantID, err := profileOf(body)
 	if err != nil {
+		return false
+	}
+	// A foreign or unbound tenant is passed on, so the servicer answers its
+	// tenant refusal (404) first, as it does for every profile.
+	if _, err := tenantctx.Target(r.Context(), op, tenantID); err != nil {
 		return false
 	}
 	if refusal := xkmsca.ServiceKindRefusal(op, s.config.SPIFFETrustDomain, profile); refusal != nil {
@@ -132,21 +140,22 @@ func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request,
 	return false
 }
 
-// signCSRProfile decodes the profile of a go-xkms SignCSR request body.
-func signCSRProfile(body []byte) (string, error) {
+// signCSRProfile decodes the profile and the requested tenant of a go-xkms
+// SignCSR request body.
+func signCSRProfile(body []byte) (profile, tenantID string, err error) {
 	var req xkmstransport.SignCSRRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		return "", err
+	if err = json.Unmarshal(body, &req); err != nil {
+		return "", "", err
 	}
-	return req.Profile, nil
+	return req.Profile, req.TenantID, nil
 }
 
-// issueCertificateProfile decodes the profile of a go-xkms IssueCertificate
-// request body.
-func issueCertificateProfile(body []byte) (string, error) {
+// issueCertificateProfile decodes the profile and the requested tenant of a
+// go-xkms IssueCertificate request body.
+func issueCertificateProfile(body []byte) (profile, tenantID string, err error) {
 	var req xkmstransport.IssueCertificateRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		return "", err
+	if err = json.Unmarshal(body, &req); err != nil {
+		return "", "", err
 	}
-	return req.Profile, nil
+	return req.Profile, req.TenantID, nil
 }
