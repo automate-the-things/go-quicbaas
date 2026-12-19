@@ -49,7 +49,7 @@ func TestSecretsService_CreatedAtIsTheStoredWriteTime(t *testing.T) {
 	}
 	for name, newBackend := range backends {
 		t.Run(name, func(t *testing.T) {
-			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: newBackend()})
+			mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: newBackend()})
 			require.NoError(t, err)
 			svc := newSecretsService(mgr, newMockLogger())
 			ctx := tenantctx.WithSystem(context.Background())
@@ -180,7 +180,7 @@ func TestSecretsService_GetReportsTheVersionItReturned(t *testing.T) {
 	}
 	for name, newBackend := range backends {
 		t.Run(name, func(t *testing.T) {
-			base, err := secrets.NewManager(&secrets.ManagerOptions{Backend: newBackend()})
+			base, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: newBackend()})
 			require.NoError(t, err)
 			mgr := &writeAfterGetManager{Manager: base}
 			svc := newSecretsService(mgr, newMockLogger())

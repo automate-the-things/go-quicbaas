@@ -26,7 +26,7 @@ import (
 // holds tenant-a's default provider accounts, as a default install leaves it.
 func newSeededAccountService(t *testing.T) AccountService {
 	t.Helper()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}

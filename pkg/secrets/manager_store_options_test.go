@@ -131,7 +131,8 @@ func TestManagerStoreWithOptions_BackendSupportsOptions(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -158,7 +159,8 @@ func TestManagerStoreWithOptions_BackendDoesNotSupportOptions(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -187,7 +189,8 @@ func TestManagerStoreWithOptions_NilOptions(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -212,7 +215,8 @@ func TestManagerStoreWithOptions_InvalidPath(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -236,7 +240,8 @@ func TestManagerStoreWithOptions_EmptyData(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -260,7 +265,8 @@ func TestManagerStoreWithOptions_ContextCancellation(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -286,7 +292,8 @@ func TestManagerStoreWithOptions_AllOptionsSet(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -317,7 +324,8 @@ func TestManagerStoreWithOptions_MetadataPreserved(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -352,8 +360,9 @@ func TestManager_StoreWithOptions_WithTenantID(t *testing.T) {
 
 	logger := newTestMockLogger()
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
-		Logger:  logger,
+		AtRestEncrypted: true,
+		Backend:         backend,
+		Logger:          logger,
 	})
 	require.NoError(t, err)
 
@@ -383,8 +392,9 @@ func TestManager_StoreWithOptions_WithKeyIdentifier(t *testing.T) {
 
 	logger := newTestMockLogger()
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
-		Logger:  logger,
+		AtRestEncrypted: true,
+		Backend:         backend,
+		Logger:          logger,
 	})
 	require.NoError(t, err)
 
@@ -414,8 +424,9 @@ func TestManager_StoreWithOptions_WithAlgorithm(t *testing.T) {
 
 	logger := newTestMockLogger()
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
-		Logger:  logger,
+		AtRestEncrypted: true,
+		Backend:         backend,
+		Logger:          logger,
 	})
 	require.NoError(t, err)
 
@@ -445,8 +456,9 @@ func TestManager_StoreWithOptions_FallbackToStore(t *testing.T) {
 
 	logger := newTestMockLogger()
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
-		Logger:  logger,
+		AtRestEncrypted: true,
+		Backend:         backend,
+		Logger:          logger,
 	})
 	require.NoError(t, err)
 
@@ -488,7 +500,8 @@ func TestManager_StoreWithOptions_EmptyPath(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -513,7 +526,8 @@ func TestManager_StoreWithOptions_EmptyData(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -538,7 +552,8 @@ func TestManager_StoreWithOptions_ContextCancelled(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -566,8 +581,9 @@ func TestManager_StoreWithOptions_AllLoggingFields(t *testing.T) {
 
 	logger := newTestMockLogger()
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
-		Logger:  logger,
+		AtRestEncrypted: true,
+		Backend:         backend,
+		Logger:          logger,
 	})
 	require.NoError(t, err)
 
@@ -604,8 +620,9 @@ func TestManager_StoreWithOptions_FallbackLogging(t *testing.T) {
 
 	logger := newTestMockLogger()
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
-		Logger:  logger,
+		AtRestEncrypted: true,
+		Backend:         backend,
+		Logger:          logger,
 	})
 	require.NoError(t, err)
 
@@ -648,7 +665,8 @@ func TestManager_StoreWithOptions_BackendError(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -674,7 +692,8 @@ func TestManager_StoreWithOptions_FallbackError(t *testing.T) {
 	}
 
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -699,7 +718,8 @@ func TestManager_StoreWithOptions_NoLogger(t *testing.T) {
 
 	// Create manager without logger
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 
@@ -726,8 +746,9 @@ func TestManager_StoreWithOptions_EmptyOptionsFields(t *testing.T) {
 
 	logger := newTestMockLogger()
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
-		Logger:  logger,
+		AtRestEncrypted: true,
+		Backend:         backend,
+		Logger:          logger,
 	})
 	require.NoError(t, err)
 
@@ -760,7 +781,8 @@ func TestManager_StoreWithOptions_FallbackNoLogger(t *testing.T) {
 
 	// Create manager without logger
 	mgr, err := NewManager(&ManagerOptions{
-		Backend: backend,
+		AtRestEncrypted: true,
+		Backend:         backend,
 	})
 	require.NoError(t, err)
 

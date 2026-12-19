@@ -244,9 +244,13 @@ func TestIntegrationComposeNodeDataOnTmpfs(t *testing.T) {
 	if len(nodes) == 0 {
 		t.Fatalf("%s: no service sets %s", integration, storageDataDirVar)
 	}
+	tmpfsVolumes, err := composeTmpfsVolumes([]byte(readFile(t, integration)))
+	if err != nil {
+		t.Fatalf("parse %s: %v", integration, err)
+	}
 	for node, mounts := range nodes {
-		if len(mounts) != 1 || mounts[0].Type != "tmpfs" {
-			t.Errorf("%s: service %s mounts its data directory as %+v, want one mount of type tmpfs", integration, node, mounts)
+		if !dataMountOnTmpfs(mounts, tmpfsVolumes) {
+			t.Errorf("%s: service %s mounts its data directory as %+v, want one mount of type tmpfs or of a volume whose driver_opts type is tmpfs", integration, node, mounts)
 		}
 	}
 
@@ -258,6 +262,89 @@ func TestIntegrationComposeNodeDataOnTmpfs(t *testing.T) {
 	for node, mounts := range nodes {
 		if len(mounts) != 1 || (mounts[0].Type != "volume" && mounts[0].Type != "bind") {
 			t.Errorf("%s: service %s mounts its data directory as %+v, want one volume or bind mount that survives a restart", cluster, node, mounts)
+		}
+	}
+}
+
+// composeTmpfsVolumes returns the top-level named volumes of a compose file
+// that the local driver backs with tmpfs (driver_opts type: tmpfs), so a
+// service may share one with another container and still keep its data off disk.
+func composeTmpfsVolumes(compose []byte) (map[string]bool, error) {
+	var doc struct {
+		Volumes map[string]*struct {
+			Driver     string            `yaml:"driver"`
+			DriverOpts map[string]string `yaml:"driver_opts"`
+		} `yaml:"volumes"`
+	}
+	if err := yaml.Unmarshal(compose, &doc); err != nil {
+		return nil, fmt.Errorf("parse compose volumes: %w", err)
+	}
+	vols := make(map[string]bool)
+	for name, v := range doc.Volumes {
+		if v == nil || (v.Driver != "" && v.Driver != "local") {
+			continue
+		}
+		if v.DriverOpts["type"] == "tmpfs" {
+			vols[name] = true
+		}
+	}
+	return vols, nil
+}
+
+// dataMountOnTmpfs reports whether a node's data directory is exactly one
+// mount held in memory: a tmpfs mount, or a named volume in tmpfsVolumes.
+func dataMountOnTmpfs(mounts []composeMount, tmpfsVolumes map[string]bool) bool {
+	if len(mounts) != 1 {
+		return false
+	}
+	switch mounts[0].Type {
+	case "tmpfs":
+		return true
+	case "volume":
+		return tmpfsVolumes[mounts[0].Source]
+	default:
+		return false
+	}
+}
+
+func TestDataMountOnTmpfsRefusesDiskVolumes(t *testing.T) {
+	compose := []byte(`
+volumes:
+  mem:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+  disk:
+    driver: local
+  plain:
+  other-driver:
+    driver: nfs
+    driver_opts:
+      type: tmpfs
+`)
+	vols, err := composeTmpfsVolumes(compose)
+	if err != nil {
+		t.Fatalf("composeTmpfsVolumes: %v", err)
+	}
+	cases := []struct {
+		name   string
+		mounts []composeMount
+		want   bool
+	}{
+		{"tmpfs mount", []composeMount{{Type: "tmpfs", Target: "/data"}}, true},
+		{"tmpfs-backed volume", []composeMount{{Type: "volume", Source: "mem", Target: "/data"}}, true},
+		{"disk volume", []composeMount{{Type: "volume", Source: "disk", Target: "/data"}}, false},
+		{"volume without options", []composeMount{{Type: "volume", Source: "plain", Target: "/data"}}, false},
+		{"non-local driver", []composeMount{{Type: "volume", Source: "other-driver", Target: "/data"}}, false},
+		{"undeclared volume", []composeMount{{Type: "volume", Source: "missing", Target: "/data"}}, false},
+		{"bind mount", []composeMount{{Type: "bind", Source: "/srv", Target: "/data"}}, false},
+		{"no mount", nil, false},
+		{"two mounts", []composeMount{{Type: "tmpfs", Target: "/data"}, {Type: "volume", Source: "mem", Target: "/data"}}, false},
+	}
+	for _, c := range cases {
+		if got := dataMountOnTmpfs(c.mounts, vols); got != c.want {
+			t.Errorf("%s: dataMountOnTmpfs = %v, want %v", c.name, got, c.want)
 		}
 	}
 }

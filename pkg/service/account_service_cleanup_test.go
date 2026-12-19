@@ -73,7 +73,7 @@ func newCleanupFixture(t *testing.T, kvDeleteErr error) *cleanupFixture {
 	if kvDeleteErr != nil {
 		backend = secrets.NewKVBackend(&deleteRefusingKV{tenantNamespacedKV: base, err: kvDeleteErr})
 	}
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: backend})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: backend})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}

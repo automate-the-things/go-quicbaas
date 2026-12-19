@@ -38,6 +38,10 @@ services:
       - QUICBAAS_KMS_ENABLED=true
       - QUICBAAS_KMS_BACKEND=software
       - QUICBAAS_SECRETS_ENABLED=true
+      # At-rest encryption: secrets require a seal; passphrase strategy, auto-unsealed on startup.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=sdk-integration-test-passphrase
       # TLS is mandatory: the REST listener serves HTTPS with the shared integration certificate fixtures.
       - QUICBAAS_SECURITY_REQUIRE_AUTHZ=true
       - QUICBAAS_SERVER_MCP_ENABLED=false

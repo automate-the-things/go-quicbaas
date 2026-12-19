@@ -68,7 +68,7 @@ func (f *fakeLocker) List(context.Context, string) ([]*qrdbsdk.Lock, error) {
 
 func newManagerWithLocker(t *testing.T, l qrdbsdk.Locker) *Manager {
 	t.Helper()
-	m, err := NewManager(&ManagerOptions{Backend: NewMemoryBackend(), Locker: l})
+	m, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: NewMemoryBackend(), Locker: l})
 	require.NoError(t, err)
 	return m
 }
@@ -145,7 +145,7 @@ func (s *stubBackend) Store(_ context.Context, _ string, _ map[string][]byte, _ 
 
 func newStubManager(t *testing.T, b Backend) *Manager {
 	t.Helper()
-	m, err := NewManager(&ManagerOptions{Backend: b})
+	m, err := NewManager(&ManagerOptions{AtRestEncrypted: true, Backend: b})
 	require.NoError(t, err)
 	return m
 }
