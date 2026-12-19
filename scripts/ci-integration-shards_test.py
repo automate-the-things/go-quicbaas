@@ -90,9 +90,10 @@ class Selection(unittest.TestCase):
         for s in ("cli-3", "core", "rest1"):
             self.assertIn(s, got)
 
-    # The cli shards split one package by file.
-    def test_a_cli_test_file_selects_the_shard_that_lists_it(self):
-        self.assertPick(["test/integration/cli/cluster_ops_test.go"], ["cli-3"])
+    # The cli shards split one package by file, but share its TestMain and helpers.
+    def test_a_cli_test_file_selects_every_cli_shard(self):
+        self.assertPick(["test/integration/cli/cluster_ops_test.go"], ["cli-1", "cli-2", "cli-3"])
+        self.assertPick(["test/integration/cli/main_test.go"], ["cli-1", "cli-2", "cli-3"])
 
     def test_a_cli_non_test_file_selects_every_cli_shard(self):
         self.assertPick(["test/integration/cli/runner.go"], ["cli-1", "cli-2", "cli-3"])
