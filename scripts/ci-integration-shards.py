@@ -35,8 +35,10 @@ The rule, in order, for each changed file:
   - A file under test/integration/<dir>/ selects the shard that runs its
     package (`shard_packages.sh --select`: every file of test/integration/cli
     selects every cli shard, which share one package and its TestMain).
-  - A file of a package cmd/quicbaasd imports selects every shard: every
-    shard's compose stack runs quicbaasd nodes.
+  - A file of a package cmd/quicbaasd or test/integration/certfixture/cmd
+    (the certificate generator every stack's certs-init runs) imports
+    selects every shard: every shard's compose stack runs quicbaasd nodes
+    and that generator.
   - A file of a package an integration package imports, directly or
     transitively (its test files included), selects that package's shard.
   - A file of a package cmd/quicbaas imports selects every shard whose
@@ -48,7 +50,7 @@ The rule, in order, for each changed file:
 
 Any doubt selects every shard: a CHANGED or GRAPH file that cannot be read,
 an empty diff, a graph that is empty, names an incomplete package or lacks a
-binary, a shard script that fails, a shard that runs no package of the graph,
+binary or the certificate generator, a shard script that fails, a shard that runs no package of the graph,
 an integration package whose files cannot be read, or no package that
 drives the CLI.
 """
@@ -194,7 +196,8 @@ def select(root, files, graph_text, log):
         mod = module_path(root)
         deps = read_graph(graph_text)
         daemon, cli = mod + "/cmd/quicbaasd", mod + "/cmd/quicbaas"
-        for b in (daemon, cli):
+        certs = mod + "/test/integration/certfixture/cmd"
+        for b in (daemon, cli, certs):
             if b not in deps:
                 raise Doubt("the graph lacks %s" % b)
         roots = sorted(p for p in deps if p == daemon or p.startswith(mod + "/test/integration/"))
@@ -244,6 +247,8 @@ def select(root, files, graph_text, log):
                 continue
             if pkg in deps[daemon]:
                 raise Doubt("%s is in %s, which every shard's quicbaasd nodes run" % (f, pkg))
+            if pkg in deps[certs]:
+                raise Doubt("%s is in %s, which every stack's certs-init runs (%s)" % (f, pkg, certs))
             for r in roots:
                 if pkg in deps[r]:
                     add(owners.get(r, []), "%s imports %s" % (r, pkg))
