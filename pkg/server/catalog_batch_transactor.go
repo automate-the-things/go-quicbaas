@@ -33,24 +33,54 @@ type catalogKeyReader interface {
 
 // catalogBatchMu serializes every commit of the batch fallback in the
 // process, so a request's compares and its batch are one step for every
-// other catalog writer.
+// other catalog writer. It is taken through lockCatalogBatch, never with a
+// bare Lock, so that a stalled holder cannot hold a waiting request past
+// its deadline.
 var catalogBatchMu sync.Mutex
+
+// lockCatalogBatch takes catalogBatchMu, waiting no longer than ctx allows,
+// and returns its release; it returns ctx's error when ctx ends first. A
+// wait that ends with ctx leaves its Lock call to finish in the background
+// and release the mutex at once, so the mutex is never left held.
+func lockCatalogBatch(ctx context.Context) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if catalogBatchMu.TryLock() {
+		return catalogBatchMu.Unlock, nil
+	}
+	acquired := make(chan struct{})
+	go func() {
+		catalogBatchMu.Lock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		return catalogBatchMu.Unlock, nil
+	case <-ctx.Done():
+		go func() {
+			<-acquired
+			catalogBatchMu.Unlock()
+		}()
+		return nil, ctx.Err()
+	}
+}
 
 // catalogKeyPrefix is the object catalog's keyspace on the platform shard.
 var catalogKeyPrefix = []byte(catalog.DefaultQRDBNamespace)
 
 // lockCatalogKeys holds catalogBatchMu when any of keys is in the object
-// catalog's keyspace and returns its release. Every raw write to catalog
-// keys outside catalogBatchTransactor (live restore) takes it, so no such
-// write lands between the fallback's compares and its batch.
-func lockCatalogKeys(keys ...[]byte) (unlock func()) {
+// catalog's keyspace and returns its release, or ctx's error when ctx ends
+// before it is free. Every raw write to catalog keys outside
+// catalogBatchTransactor (live restore) takes it, so no such write lands
+// between the fallback's compares and its batch.
+func lockCatalogKeys(ctx context.Context, keys ...[]byte) (unlock func(), err error) {
 	for _, key := range keys {
 		if bytes.HasPrefix(key, catalogKeyPrefix) {
-			catalogBatchMu.Lock()
-			return catalogBatchMu.Unlock
+			return lockCatalogBatch(ctx)
 		}
 	}
-	return func() {}
+	return func() {}, nil
 }
 
 // catalogBatchTransactor commits the object catalog's batches through the
@@ -100,8 +130,11 @@ func (c *catalogBatchTransactor) ExecuteTransaction(ctx context.Context, req *tr
 		return &transport.TransactionResponse{Succeeded: true}, nil
 	}
 
-	catalogBatchMu.Lock()
-	defer catalogBatchMu.Unlock()
+	unlock, err := lockCatalogBatch(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("object catalog: batch: wait for the catalog lock: %w", err)
+	}
+	defer unlock()
 	for _, cmp := range req.Compares {
 		holds, err := c.compareHolds(ctx, cmp)
 		if err != nil {

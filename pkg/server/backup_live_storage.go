@@ -16,6 +16,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"sort"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -96,8 +97,13 @@ func (a *backupLiveStorage) Delete(key []byte) error {
 	if err != nil {
 		return err
 	}
-	defer lockCatalogKeys(key)()
-	return kv.Delete(context.Background(), string(key))
+	ctx := context.Background()
+	unlock, err := lockCatalogKeys(ctx, key)
+	if err != nil {
+		return fmt.Errorf("backup restore: delete %q: %w", key, err)
+	}
+	defer unlock()
+	return kv.Delete(ctx, string(key))
 }
 
 // GetWithContext implements interfaces.Storage.
@@ -115,7 +121,11 @@ func (a *backupLiveStorage) SetWithContext(ctx context.Context, key, value []byt
 	if err != nil {
 		return err
 	}
-	defer lockCatalogKeys(key)()
+	unlock, err := lockCatalogKeys(ctx, key)
+	if err != nil {
+		return fmt.Errorf("backup restore: set %q: %w", key, err)
+	}
+	defer unlock()
 	return kv.Put(ctx, string(key), value)
 }
 
@@ -152,7 +162,11 @@ func (a *backupLiveStorage) WriteBatch(ctx context.Context, kvs []backup.KeyValu
 	for i, k := range kvs {
 		keys[i] = k.Key
 	}
-	defer lockCatalogKeys(keys...)()
+	unlock, err := lockCatalogKeys(ctx, keys...)
+	if err != nil {
+		return fmt.Errorf("backup restore: write batch: %w", err)
+	}
+	defer unlock()
 
 	exec, ok := kv.(backupBatchExecutor)
 	if !ok {
