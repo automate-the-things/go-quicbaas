@@ -15,9 +15,11 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	"github.com/jeremyhahn/go-qrdb/pkg/service"
 )
 
@@ -76,12 +78,12 @@ func (p *qrdbCredentialServicerProxy) CredentialStore(ctx context.Context, name 
 	return cs.CredentialStore(ctx, name, value)
 }
 
-func (p *qrdbCredentialServicerProxy) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
+func (p *qrdbCredentialServicerProxy) CredentialRetrieveBuffer(ctx context.Context, name string) (*qrdbsecure.Buffer, error) {
 	cs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return cs.CredentialRetrieve(ctx, name)
+	return cs.CredentialRetrieveBuffer(ctx, name)
 }
 
 func (p *qrdbCredentialServicerProxy) CredentialSubmit(ctx context.Context, name string, value []byte) error {
@@ -101,12 +103,15 @@ func (p *qrdbCredentialServicerProxy) CredentialDelete(ctx context.Context, name
 }
 
 // CredentialStrategy returns "" while no credential servicer is published.
-func (p *qrdbCredentialServicerProxy) CredentialStrategy() string {
+func (p *qrdbCredentialServicerProxy) CredentialStrategy(ctx context.Context) (string, error) {
 	cs, err := p.servicer()
-	if err != nil {
-		return ""
+	if errors.Is(err, errQRDBCredentialNotConfigured) {
+		return "", nil
 	}
-	return cs.CredentialStrategy()
+	if err != nil {
+		return "", err
+	}
+	return cs.CredentialStrategy(ctx)
 }
 
 func (p *qrdbCredentialServicerProxy) CredentialList(ctx context.Context) ([]string, error) {
@@ -125,12 +130,12 @@ func (p *qrdbCredentialServicerProxy) CredentialRotate(ctx context.Context, name
 	return cs.CredentialRotate(ctx, name, opts)
 }
 
-func (p *qrdbCredentialServicerProxy) CredentialRetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+func (p *qrdbCredentialServicerProxy) CredentialRetrieveVersionBuffer(ctx context.Context, name string, version uint64) (*qrdbsecure.Buffer, error) {
 	cs, err := p.servicer()
 	if err != nil {
 		return nil, err
 	}
-	return cs.CredentialRetrieveVersion(ctx, name, version)
+	return cs.CredentialRetrieveVersionBuffer(ctx, name, version)
 }
 
 func (p *qrdbCredentialServicerProxy) CredentialListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
@@ -147,4 +152,36 @@ func (p *qrdbCredentialServicerProxy) CredentialGCExpired(ctx context.Context, n
 		return 0, err
 	}
 	return cs.CredentialGCExpired(ctx, name)
+}
+
+func (p *qrdbCredentialServicerProxy) CredentialSetRotationPolicy(ctx context.Context, name string, policy qrdbsdk.RotationPolicy) error {
+	cs, err := p.servicer()
+	if err != nil {
+		return err
+	}
+	return cs.CredentialSetRotationPolicy(ctx, name, policy)
+}
+
+func (p *qrdbCredentialServicerProxy) CredentialRotationPolicy(ctx context.Context, name string) (*qrdbsdk.CredentialRotationPolicyStatus, error) {
+	cs, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return cs.CredentialRotationPolicy(ctx, name)
+}
+
+func (p *qrdbCredentialServicerProxy) CredentialMigrationConflicts(ctx context.Context) ([]qrdbsdk.CredentialMigrationConflictError, error) {
+	cs, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return cs.CredentialMigrationConflicts(ctx)
+}
+
+func (p *qrdbCredentialServicerProxy) CredentialResolveMigrationConflict(ctx context.Context, name string, how qrdbsdk.MigrationResolution) error {
+	cs, err := p.servicer()
+	if err != nil {
+		return err
+	}
+	return cs.CredentialResolveMigrationConflict(ctx, name, how)
 }
