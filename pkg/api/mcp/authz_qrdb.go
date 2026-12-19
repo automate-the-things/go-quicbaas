@@ -187,14 +187,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"qrdb_barrier_unseal":                   {"tenant_barrier", "unseal"},
 	"qrdb_barrier_seal":                     {"tenant_barrier", "seal"},
 	"qrdb_barrier_shamir_initialize":        toolPerm(qrdbsdk.PermissionSealInitializeShamir),
-	"qrdb_barrier_shamir_unseal_share":      toolPerm(qrdbsdk.PermissionBarrierUnsealShare),
-	"qrdb_barrier_shamir_unseal_shares":     toolPerm(qrdbsdk.PermissionBarrierUnsealShare),
-	"qrdb_barrier_rekey":                    toolPerm(qrdbsdk.PermissionSealRekey),
 	"qrdb_barrier_recovery_generate":        toolPerm(qrdbsdk.PermissionSealGenerateRecovery),
-	"qrdb_barrier_recovery_recover":         toolPerm(qrdbsdk.PermissionSealRecoverWithKeys),
 	"qrdb_barrier_recovery_delete":          toolPerm(qrdbsdk.PermissionSealGenerateRecovery),
 	"qrdb_barrier_recovery_status":          {"seal", "status"},
-	"qrdb_barrier_root_token":               toolPerm(qrdbsdk.PermissionSealBootstrap),
 	"qrdb_barrier_enable_encryption":        toolPerm(qrdbsdk.PermissionSealEnableEncryption),
 	"qrdb_tenant_barrier_enable_encryption": {"tenant_barrier", "enable_encryption"},
 	"qrdb_tenant_update_quotas":             toolPerm(qrdbsdk.PermissionTenantsSetQuotas),
@@ -561,14 +556,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// exclusive. A reader could therefore mint the CA, sign arbitrary certs and
 	// subvert the Shamir quorum. A future ceremony tool must fail closed here,
 	// not inherit a read.
-	"qrdb_ceremony_initialize":              toolPerm(qrdbsdk.PermissionCeremonyInitialize),
-	"qrdb_ceremony_status":                  {"ceremony", "status"},
-	"qrdb_ceremony_claim_cert_begin":        {"ceremony", "claim_cert"},
-	"qrdb_ceremony_claim_cert_complete":     {"ceremony", "claim_cert"},
-	"qrdb_ceremony_begin_claim_share":       {"ceremony", "claim_share_begin"},
-	"qrdb_ceremony_complete_claim_share":    {"ceremony", "claim_share_complete"},
-	"qrdb_ceremony_sign_csr":                toolPerm(qrdbsdk.PermissionCeremonySignCSR),
-	"qrdb_ceremony_enroll_external_officer": toolPerm(qrdbsdk.PermissionCeremonyEnrollCustodian),
+	"qrdb_ceremony_initialize": toolPerm(qrdbsdk.PermissionCeremonyInitialize),
+	"qrdb_ceremony_status":     {"ceremony", "status"},
+	"qrdb_ceremony_sign_csr":   toolPerm(qrdbsdk.PermissionCeremonySignCSR),
 	// Officer listing is a read (quicbaas.ceremony.v1.Ceremony/
 	// CeremonyListOfficers, and the GET /officers REST rule). It keeps the
 	// quicbaas_ prefix because it has no qrdb mirror.
