@@ -19,6 +19,8 @@ import (
 	"crypto/tls"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -339,7 +341,7 @@ func createGRPCClient() (*grpc.Client, error) {
 // its platform bearer as "authorization" metadata so calls pass the server's
 // default-deny authentication gate. With no session it adds no bearer and the
 // server's error tells the user to log in. A non-empty --tenant travels as
-// "x-tenant-id" metadata.
+// "x-tenant-id" metadata (namedTenantID).
 func grpcClientOptions() []grpc.ClientOption {
 	opts := []grpc.ClientOption{grpc.WithTimeout(globalTimeout)}
 	opts = append(opts, grpcTLSOption()...)
@@ -348,10 +350,25 @@ func grpcClientOptions() []grpc.ClientOption {
 	}
 	// --tenant names the tenant the call acts for; the server accepts only
 	// the caller's own tenant and refuses any other.
-	if globalTenantID != "" {
-		opts = append(opts, grpc.WithMetadata("x-tenant-id", globalTenantID))
+	if tenantID := namedTenantID(); tenantID != "" {
+		opts = append(opts, grpc.WithMetadata("x-tenant-id", tenantID))
 	}
 	return opts
+}
+
+// namedTenantID returns the tenant the CLI names on the wire (x-tenant-id
+// metadata, the SDK's WithTenant, the MCP tenant_id argument): --tenant when
+// the user set it. --tenant left at its system default names no tenant, so a
+// tenant user's call runs in the caller's own tenant instead of naming the
+// system tenant, which the server refuses. An explicit --tenant system is
+// still named.
+func namedTenantID() string {
+	if globalTenantID == qrdbsdk.SystemTenantID {
+		if flag := rootCmd.PersistentFlags().Lookup("tenant"); flag == nil || !flag.Changed {
+			return ""
+		}
+	}
+	return globalTenantID
 }
 
 // grpcTLSOption returns the appropriate TLS client option based on global TLS flags.

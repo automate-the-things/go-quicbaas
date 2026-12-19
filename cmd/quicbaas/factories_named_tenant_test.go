@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
 
@@ -64,4 +65,42 @@ func TestMCPSecretsClient_NamedTenant(t *testing.T) {
 			}, seen)
 		}
 	}
+}
+
+// TestNamedTenant_DefaultSystemNamesNoTenant checks that --tenant left at its
+// system default names no tenant on the wire (no x-tenant-id metadata, no SDK
+// tenant), so a tenant user's call is not refused for naming the system
+// tenant, while an explicit --tenant, system included, is still named.
+func TestNamedTenant_DefaultSystemNamesNoTenant(t *testing.T) {
+	origTokenFile, origTimeout, origDataDir, origTenant := authTokenFile, globalTimeout, dataDir, globalTenantID
+	flag := rootCmd.PersistentFlags().Lookup("tenant")
+	require.NotNil(t, flag)
+	origChanged := flag.Changed
+	defer func() {
+		authTokenFile, globalTimeout, dataDir, globalTenantID = origTokenFile, origTimeout, origDataDir, origTenant
+		flag.Changed = origChanged
+	}()
+	globalTimeout = 5 * time.Second
+	dataDir = t.TempDir()
+	authTokenFile = filepath.Join(t.TempDir(), "missing.json")
+
+	globalTenantID = ""
+	flag.Changed = false
+	without := grpcClientOptions()
+	sdkWithout, err := buildSDKClientOptionsWithToken("")
+	require.NoError(t, err)
+
+	globalTenantID = qrdbsdk.SystemTenantID
+	assert.Len(t, grpcClientOptions(), len(without), "the default --tenant names no tenant over gRPC")
+	sdkDefault, err := buildSDKClientOptionsWithToken("")
+	require.NoError(t, err)
+	assert.Len(t, sdkDefault, len(sdkWithout), "the default --tenant names no tenant through the SDK")
+	assert.Empty(t, namedTenantID())
+
+	flag.Changed = true
+	assert.Len(t, grpcClientOptions(), len(without)+1, "an explicit --tenant system is named over gRPC")
+	sdkExplicit, err := buildSDKClientOptionsWithToken("")
+	require.NoError(t, err)
+	assert.Len(t, sdkExplicit, len(sdkWithout)+1, "an explicit --tenant system is named through the SDK")
+	assert.Equal(t, qrdbsdk.SystemTenantID, namedTenantID())
 }
