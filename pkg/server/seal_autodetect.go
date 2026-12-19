@@ -117,7 +117,7 @@ func buildTPM2AutoSealStrategy(cfg *config.Config, logger *slog.Logger) (qrdbsdk
 	probe.PlatformPCRs = tpm2PlatformPCRs(tpmCfg)
 	probe.PlatformPCRBank = tpmCfg.PCRBank
 	res := xkmssdk.BuildBestSealStrategy(xkmssdk.SealAutodetectOptions{
-		TPM2: probe,
+		TPM2:         probe,
 		ProbeTimeout: sealAutoProbeTimeout,
 		Logger:       logger,
 	})
