@@ -157,6 +157,10 @@ class Selection(unittest.TestCase):
         self.assertPick(["pkg/labstrings/allowlist.go"], [])
         self.assertPick(["pkg/labstrings/allowlist.go"], ["cli-1", "cli-2", "cli-3"], g=graph() + second)
 
+    def test_an_unreadable_integration_package_selects_every_shard(self):
+        g = graph(entry(M + "/test/integration/nosuchpackage.test", "testing"))
+        self.assertPick(["pkg/labstrings/allowlist.go"], EVERY, g=g)
+
     def test_no_cli_driver_selects_every_shard(self):
         drivers = ("/test/integration/cli", "/test/integration/iam", "/test/integration/kms")
         g = "\n".join(l for l in graph().splitlines() if not any(d in l.split("\t")[0] for d in drivers))
