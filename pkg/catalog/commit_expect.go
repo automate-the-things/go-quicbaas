@@ -67,8 +67,13 @@ func addCommitExpectations(ctx context.Context, batch *KVBatch) {
 // conflict it caused ends the write instead of being retried; nil when they
 // all hold.
 func (s *kvStorage) failedCommitExpectation(ctx context.Context) error {
+	return failedCommitExpectation(ctx, s.kv)
+}
+
+// failedCommitExpectation checks ctx's expectations against kv.
+func failedCommitExpectation(ctx context.Context, kv KV) error {
 	for _, e := range commitExpectations(ctx) {
-		cur, err := s.kv.Get(ctx, e.key)
+		cur, err := kv.Get(ctx, e.key)
 		if err != nil {
 			if isKVKeyNotFound(err) {
 				return fmt.Errorf("%w: %s removed", ErrCommitExpectationFailed, e.key)
@@ -123,7 +128,9 @@ func (r *KVRecordStore) Get(ctx context.Context, key string) ([]byte, error) {
 }
 
 // PutIfAbsent stores value under key when no record is stored there, and
-// reports whether it did.
+// reports whether it did. Like a catalog write, it is conditional on ctx's
+// commit expectations (WithCommitExpectation): when one no longer holds it
+// stores nothing and returns ErrCommitExpectationFailed.
 func (r *KVRecordStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	k, err := recordKey(key)
 	if err != nil {
@@ -136,7 +143,9 @@ func (r *KVRecordStore) PutIfAbsent(ctx context.Context, key string, value []byt
 }
 
 // CompareAndDelete removes the record under key when it holds expected, and
-// reports whether it did.
+// reports whether it did. Like a catalog write, it is conditional on ctx's
+// commit expectations (WithCommitExpectation): when one no longer holds it
+// removes nothing and returns ErrCommitExpectationFailed.
 func (r *KVRecordStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	k, err := recordKey(key)
 	if err != nil {
@@ -148,11 +157,16 @@ func (r *KVRecordStore) CompareAndDelete(ctx context.Context, key string, expect
 	return applyRecord(ctx, r.kv, batch)
 }
 
-// applyRecord applies a conditional record batch: a failed condition is
-// false, not an error.
+// applyRecord applies a conditional record batch, made conditional on ctx's
+// commit expectations too. A failed condition on the record is false, not
+// an error; a failed commit expectation is ErrCommitExpectationFailed.
 func applyRecord(ctx context.Context, kv KV, batch *KVBatch) (bool, error) {
+	addCommitExpectations(ctx, batch)
 	if err := kv.Apply(ctx, batch); err != nil {
 		if isKVConflict(err) {
+			if expErr := failedCommitExpectation(ctx, kv); expErr != nil {
+				return false, expErr
+			}
 			return false, nil
 		}
 		return false, err
