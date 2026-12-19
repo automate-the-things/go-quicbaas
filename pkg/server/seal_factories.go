@@ -332,9 +332,8 @@ func provisionTPM2Backend(cfg *xkmssdk.TPM2BackendConfig, keyDir string) (*xkmss
 	}
 
 	params := &xkmssdk.TPMParams{
-		Config:    tpmConfig,
-		BlobStore: storageFactory.BlobStore(),
-		Backend:   storageFactory.KeyBackend(),
+		Config:  tpmConfig,
+		Backend: storageFactory.KeyBackend(),
 	}
 
 	tpm, newErr := xkmssdk.NewTPM2(params)
@@ -375,20 +374,27 @@ func tpm2KeyDir(c config.TPM2SealConfig) string {
 // without key storage. go-xkms always binds the Platform SRK to the platform
 // PCR policy (go-xkms#681), so there is no per-deployment switch for it.
 func tpm2BackendFields(c config.TPM2SealConfig) *xkmssdk.TPM2BackendConfig {
-	return &xkmssdk.TPM2BackendConfig{
-		Device:          c.Device,
-		UseSimulator:    c.UseSimulator,
-		SimulatorHost:   c.SimulatorHost,
-		SimulatorPort:   c.SimulatorPort,
-		SRKHandle:       c.SRKHandle,
-		PlatformPCR:     c.PCR,
-		PlatformPCRBank: c.PCRBank,
+	cfg := &xkmssdk.TPM2BackendConfig{
+		Device:        c.Device,
+		UseSimulator:  c.UseSimulator,
+		SimulatorHost: c.SimulatorHost,
+		SimulatorPort: c.SimulatorPort,
+		SRKHandle:     c.SRKHandle,
 	}
+	cfg.PlatformPCRs = tpm2PlatformPCRs(c)
+	cfg.PlatformPCRBank = c.PCRBank
+	return cfg
+}
+
+// tpm2PlatformPCRs maps seal.tpm2.pcr, the one platform PCR the
+// configuration names, onto go-xkms's platform PCR set.
+func tpm2PlatformPCRs(c config.TPM2SealConfig) xkmssdk.TPMPCRSet {
+	return xkmssdk.TPMPCRSet{c.PCR}
 }
 
 // newTPM2BackendConfig builds the go-xkms TPM2 backend config from seal.tpm2,
-// resolving key_dir to a file-based storage backend: go-xkms takes TPM key
-// storage only as a storage.Backend (go-xkms#1345). The directory stays a
+// resolving key_dir to a TPM key-blob store over a file-based storage
+// backend. The directory stays a
 // real file engine rather than a view of the datastore because it is
 // pre-datastore material: the barrier seal key must exist before -- and seals
 // -- the datastore it protects. go-xkms's own seal autodetect resolves it the
@@ -398,8 +404,12 @@ func newTPM2BackendConfig(c config.TPM2SealConfig) (*xkmssdk.TPM2BackendConfig, 
 	if err != nil {
 		return nil, err
 	}
+	keys, err := xkmssdk.NewTPMBackendBlobStore(nil, keyStorage)
+	if err != nil {
+		return nil, err
+	}
 	backendCfg := tpm2BackendFields(c)
-	backendCfg.KeyStorage = keyStorage
+	backendCfg.Keys = keys
 	return backendCfg, nil
 }
 
