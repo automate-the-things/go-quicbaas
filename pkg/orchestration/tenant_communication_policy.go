@@ -97,3 +97,43 @@ func (r *JobRun) authorizeCommunication(ctx context.Context, topology Communicat
 	}
 	return &TenantCommunicationDeniedError{From: from, To: to, Action: action, Reason: decision.Reason}
 }
+
+// peerCommunicationRole is the communication role of a peer-messaging
+// endpoint of the run, from its agent ID ("agent-<role>-<jobID>"): the run's
+// lead and validator by name, every other agent a worker. An ID that is not
+// one of the run's is a worker too, the role the topology restricts most, so a
+// sender that names an unknown identity gains nothing by it.
+func (r *JobRun) peerCommunicationRole(agentID string) string {
+	switch agentID {
+	case "agent-lead-" + r.JobID:
+		return "lead"
+	case "agent-validator-" + r.JobID:
+		return "validator"
+	default:
+		return "worker"
+	}
+}
+
+// authorizedPeerDeliverFn wraps deliver so that each peer message reaches its
+// recipient only when the workflow's topology and the tenant's signed
+// communication policy permit it, decided on the message's real sender, its
+// recipient (the subscribed agent) and its action. A refused message, or one
+// whose policy cannot be read, is dropped and logged, never delivered.
+func (r *JobRun) authorizedPeerDeliverFn(
+	topology CommunicationTopology,
+	deliver func(context.Context, string, *PeerMessage),
+) func(context.Context, string, *PeerMessage) {
+	return func(ctx context.Context, agentID string, msg *PeerMessage) {
+		if msg == nil {
+			return
+		}
+		from, to := r.peerCommunicationRole(msg.From), r.peerCommunicationRole(agentID)
+		if err := r.authorizeCommunication(ctx, topology, from, to, msg.Action); err != nil {
+			if r.Logger != nil {
+				r.Logger.Warnf("peer delivery: message %s from %s to %s dropped: %v", msg.ID, msg.From, agentID, err)
+			}
+			return
+		}
+		deliver(ctx, agentID, msg)
+	}
+}
