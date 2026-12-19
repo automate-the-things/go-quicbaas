@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	xkmsresolver "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver"
 )
 
@@ -496,6 +497,11 @@ type Config struct {
 	Databases     DatabasesConfig     `mapstructure:"databases"`
 	XKMS          XKMSConfig          `mapstructure:"xkms"`
 	Crypto        CryptoConfig        `mapstructure:"crypto"`
+	// Bootstrap names the signed seed a new cluster starts from and the
+	// public key its signature is checked against. It is the top-level
+	// `bootstrap` block, distinct from the join-side bootstrap block
+	// (RaftBootstrapConfig), which a joining node uses to fetch its bundle.
+	Bootstrap BootstrapConfig `mapstructure:"bootstrap"`
 	// Trust configures quicbaasd's outbound trust resolver used when dialing
 	// upstream TLS endpoints during bootstrap and inter-node communication.
 	// When non-nil, the config is validated at startup via Trust.Validate().
@@ -2521,6 +2527,56 @@ type RaftBootstrapConfig struct {
 	DirectURL string `mapstructure:"direct_url"`
 }
 
+// Typed errors of the bootstrap block. They are seedguard's, so a caller
+// matches them with errors.Is whichever path refused the block.
+var (
+	errSeedWithoutTrust      = seedguard.ErrSeedWithoutTrust
+	errSeedTrustNotPublicKey = seedguard.ErrSeedTrustNotPublicKey
+	errSeedBlank             = seedguard.ErrSeedBlank
+	errSeedNotApplied        = seedguard.ErrSeedNotApplied
+)
+
+// BootstrapConfig is the top-level `bootstrap` block of a node's
+// configuration: the signed seed a new cluster starts from and the public
+// key pinned to verify it.
+type BootstrapConfig struct {
+	// Seed is the path of the signed seed applied at first boot. Nil means
+	// the key is absent and the node starts without a seed. A pointer keeps
+	// the key's presence through decoding: `seed: ""` (or a bare `seed:`)
+	// decodes to a non-nil empty path, which validate refuses as blank
+	// rather than reading it as "no seed".
+	Seed *string `mapstructure:"seed" json:"seed,omitempty" yaml:"seed,omitempty"`
+
+	// SeedTrust is the PEM-encoded public key ("PUBLIC KEY" block) the
+	// seed's signature is checked against. It is required when Seed is set.
+	// Nil means the key is absent; a supplied value, a blank one included,
+	// must hold exactly one public key, so a pointer keeps a blank pin
+	// distinct from no pin.
+	SeedTrust *string `mapstructure:"seed_trust" json:"seed_trust,omitempty" yaml:"seed_trust,omitempty"`
+}
+
+// validate checks the bootstrap block (seedguard.Validate). A block without
+// a seed key is valid: the node starts without a seed.
+func (b BootstrapConfig) validate() error {
+	return seedguard.Validate(b.Seed, b.SeedTrust)
+}
+
+// checkStartup is the start-up guard on the block (seedguard.CheckStartup):
+// validate's errors, and errSeedNotApplied for any configured seed.
+func (b BootstrapConfig) checkStartup() error {
+	return seedguard.CheckStartup(b.Seed, b.SeedTrust)
+}
+
+// seedTrustKey returns the DER bytes of the pinned public key, or
+// errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
+// "PUBLIC KEY" block (seedguard.TrustKey).
+func (b BootstrapConfig) seedTrustKey() ([]byte, error) {
+	if b.SeedTrust == nil {
+		return nil, errSeedTrustNotPublicKey
+	}
+	return seedguard.TrustKey(*b.SeedTrust)
+}
+
 // StorageConfig contains storage engine configuration.
 type StorageConfig struct {
 	// Backend specifies the storage backend type.
@@ -2978,6 +3034,7 @@ func (c *Config) Clone() *Config {
 		CA:         c.CA,
 		Crypto:     c.Crypto,
 		Databases:  c.Databases,
+		Bootstrap:  c.Bootstrap,
 	}
 
 	// Deep copy DatabasesConfig slices
@@ -2994,6 +3051,17 @@ func (c *Config) Clone() *Config {
 	if c.Seal.PreferenceOrder != nil {
 		clone.Seal.PreferenceOrder = make([]string, len(c.Seal.PreferenceOrder))
 		copy(clone.Seal.PreferenceOrder, c.Seal.PreferenceOrder)
+	}
+
+	// Deep copy the seed path and pinned key, so the clone does not share
+	// them.
+	if c.Bootstrap.Seed != nil {
+		seed := *c.Bootstrap.Seed
+		clone.Bootstrap.Seed = &seed
+	}
+	if c.Bootstrap.SeedTrust != nil {
+		trust := *c.Bootstrap.SeedTrust
+		clone.Bootstrap.SeedTrust = &trust
 	}
 
 	return clone
