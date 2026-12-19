@@ -1166,9 +1166,9 @@ func TestPlane_SignedRedeployRunsScaleGuard(t *testing.T) {
 	}{
 		{name: "replicas 2", scale: &Scale{Replicas: intp(2)}, field: "scale.replicas"},
 		{name: "replicas 0", scale: &Scale{Replicas: intp(0)}, field: "scale.replicas"},
-		{name: "perNode", scale: &Scale{PerNode: zone}, field: "scale.perNode"},
-		{name: "empty perNode", scale: &Scale{PerNode: []placement.Constraint{}}, field: "scale.perNode"},
-		{name: "perNode minAvailable", scale: &Scale{PerNode: zone, MinAvailable: 1}, field: "scale.minAvailable"},
+		{name: "perNode", scale: &Scale{PerNode: &zone}, field: "scale.perNode"},
+		{name: "empty perNode", scale: &Scale{PerNode: &[]placement.Constraint{}}, field: "scale.perNode"},
+		{name: "perNode minAvailable", scale: &Scale{PerNode: &zone, MinAvailable: 1}, field: "scale.minAvailable"},
 		{name: "stableIdentity", scale: &Scale{StableIdentity: true}, field: "scale.stableIdentity"},
 		{name: "minAvailable", scale: &Scale{Replicas: intp(1), MinAvailable: 1}, field: "scale.minAvailable"},
 		{name: "rolling", ro: &RolloutSpec{Strategy: "rolling"}, field: "rollout.strategy"},

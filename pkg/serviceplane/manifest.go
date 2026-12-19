@@ -130,8 +130,9 @@ type Scale struct {
 	// exclusive with PerNode.
 	Replicas *int `json:"replicas,omitempty"`
 	// PerNode runs one instance on every node these label constraints
-	// match.
-	PerNode []placement.Constraint `json:"perNode,omitempty"`
+	// match; an empty list matches every node. Nil is no perNode: a
+	// pointer, so an empty list survives signing as "perNode": [].
+	PerNode *[]placement.Constraint `json:"perNode,omitempty"`
 	// StableIdentity keeps each ordinal's name and volumes, and rolls the
 	// instances out in ordinal order.
 	StableIdentity bool `json:"stableIdentity,omitempty"`
@@ -166,14 +167,14 @@ func (m *Manifest) replicas() int {
 		return 1
 	case m.Scale.Replicas != nil:
 		return *m.Scale.Replicas
-	case len(m.Scale.PerNode) > 0:
+	case m.Scale.PerNode != nil:
 		return 0
 	}
 	return 1
 }
 
 // perNode reports whether the manifest runs one instance per matching node.
-func (m *Manifest) perNode() bool { return m.Scale != nil && len(m.Scale.PerNode) > 0 }
+func (m *Manifest) perNode() bool { return m.Scale != nil && m.Scale.PerNode != nil }
 
 // minAvailable is the manifest's minimum available instance count, 0 when
 // it declares none.
@@ -213,11 +214,8 @@ func (m *Manifest) maxUnavailable() int {
 func (m *Manifest) validateScale() error {
 	if sc := m.Scale; sc != nil {
 		switch {
-		case sc.Replicas != nil && len(sc.PerNode) > 0:
+		case sc.Replicas != nil && sc.PerNode != nil:
 			return &ManifestError{Field: "scale", Reason: "replicas and perNode are mutually exclusive"}
-		case sc.PerNode != nil && len(sc.PerNode) == 0:
-			// Given but empty is not "no perNode": it would run one replica.
-			return &ManifestError{Field: "scale.perNode", Reason: "is empty: omit it, or give the node constraints"}
 		case sc.Replicas != nil && *sc.Replicas < 0:
 			return &ManifestError{Field: "scale.replicas", Reason: "must be 0 or more"}
 		case sc.MinAvailable < 0:
@@ -227,12 +225,12 @@ func (m *Manifest) validateScale() error {
 			// 0), so its minAvailable is bounded at 0 as the plan reads.
 			return &ManifestError{Field: "scale.minAvailable", Reason: "exceeds replicas"}
 		}
-		if len(sc.PerNode) > 0 {
+		if sc.PerNode != nil {
 			req, err := m.PlacementRequest(m.InstanceName(0))
 			if err != nil {
 				return err
 			}
-			req.Constraints = append(req.Constraints, sc.PerNode...)
+			req.Constraints = append(req.Constraints, *sc.PerNode...)
 			if err := placement.ValidatePlacementRequest(req); err != nil {
 				return &ManifestError{Field: "scale.perNode", Reason: err.Error()}
 			}

@@ -183,21 +183,54 @@ func TestKeyring_RefusesTrailingData(t *testing.T) {
 	}
 }
 
-func TestManifestValidate_RefusesEmptyPerNode(t *testing.T) {
+func TestManifest_EmptyPerNodeIsEveryNode(t *testing.T) {
 	m := validManifest()
-	m.Scale = &Scale{PerNode: []placement.Constraint{}}
-	var me *ManifestError
-	if err := m.Validate(); !errors.As(err, &me) || me.Field != "scale.perNode" {
-		t.Fatalf("Validate = %v, want a ManifestError on scale.perNode", err)
+	m.Scale = &Scale{PerNode: &[]placement.Constraint{}}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate = %v, want nil: an empty perNode matches every node", err)
+	}
+	if !m.perNode() {
+		t.Fatal("perNode() = false, want true for an empty perNode")
+	}
+	if got := m.replicas(); got != 0 {
+		t.Fatalf("replicas() = %d, want 0 for a perNode scale", got)
 	}
 
-	// A manifest that writes "perNode": [] decodes to the same refusal.
+	// The empty list survives signing: it is read back as perNode, never
+	// as one replica.
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	sm, err := Sign(m, "k1", key)
+	if err != nil {
+		t.Fatalf("Sign = %v", err)
+	}
+	if !bytes.Contains(sm.Payload, []byte(`"perNode":[]`)) {
+		t.Fatalf("signed payload %s does not keep \"perNode\":[]", sm.Payload)
+	}
+	got, err := Keyring{"k1": pub}.Verify(sm)
+	if err != nil {
+		t.Fatalf("Verify = %v", err)
+	}
+	if got.Scale == nil || got.Scale.PerNode == nil || len(*got.Scale.PerNode) != 0 || !got.perNode() {
+		t.Fatalf("verified scale = %+v, want an empty perNode", got.Scale)
+	}
+
+	// A manifest that writes "perNode": [] decodes to the same scale.
 	decoded := validManifest()
 	if err := json.Unmarshal([]byte(`{"scale":{"perNode":[]}}`), decoded); err != nil {
 		t.Fatal(err)
 	}
-	if err := decoded.Validate(); !errors.As(err, &me) || me.Field != "scale.perNode" {
-		t.Fatalf("Validate of a decoded empty perNode = %v, want a ManifestError on scale.perNode", err)
+	if !decoded.perNode() {
+		t.Fatal("decoded perNode() = false, want true")
+	}
+	if err := decoded.Validate(); err != nil {
+		t.Fatalf("Validate of a decoded empty perNode = %v, want nil", err)
+	}
+
+	// A perNode scale has no count of its own: minAvailable stays bounded at 0.
+	m.Scale.MinAvailable = 1
+	var me *ManifestError
+	if err := m.Validate(); !errors.As(err, &me) || me.Field != "scale.minAvailable" {
+		t.Fatalf("Validate = %v, want a ManifestError on scale.minAvailable", err)
 	}
 }
 
@@ -364,7 +397,7 @@ func TestVerifyJob_RefusesAServiceOnlyKeyEvenWhenNull(t *testing.T) {
 func TestManifestValidate_PerNodeBoundsMinAvailable(t *testing.T) {
 	zone := []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}
 	m := validManifest()
-	m.Scale = &Scale{PerNode: zone}
+	m.Scale = &Scale{PerNode: &zone}
 	if err := m.Validate(); err != nil {
 		t.Fatalf("Validate of a perNode manifest: %v", err)
 	}
