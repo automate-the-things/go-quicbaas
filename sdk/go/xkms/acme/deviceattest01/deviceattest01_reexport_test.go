@@ -1,6 +1,7 @@
 package deviceattest01_test
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"reflect"
@@ -131,7 +132,7 @@ func TestVerifiedAttestation_ZeroValueBindsNothing(t *testing.T) {
 	if err := v.BindCSRKey(nil); err == nil {
 		t.Error("BindCSRKey on no verified attestation succeeded")
 	}
-	if _, err := deviceattest01.VerifyAttestation(nil, nil, "device.example", "80", "token", "keyauth"); err == nil {
-		t.Error("VerifyAttestation with no challenge client succeeded")
+	if _, err := deviceattest01.VerifyAttestation(context.Background(), nil, []byte("{}"), "keyauth"); err == nil {
+		t.Error("VerifyAttestation with no attestation verifier succeeded")
 	}
 }
