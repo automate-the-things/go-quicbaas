@@ -3,6 +3,8 @@ package serviceplane
 import (
 	"context"
 	"crypto"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -100,11 +102,7 @@ func TestRedeploy_ARefusedReleaseKeepsThePreviousReleaseServing(t *testing.T) {
 	m := validManifest()
 	f.deploy(t, m.Name)
 	release := func(version string, m *Manifest) *SignedRelease {
-		payload, err := json.Marshal(&Release{Kind: ReleaseService, Version: version, Manifest: *m})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &SignedRelease{Payload: payload}
+		return f.signRelease(t, version, m)
 	}
 	for _, v := range []string{"previous", "current"} {
 		if _, err := f.plane.Redeploy(ctx, "acme", release(v, m)); err != nil {
@@ -132,6 +130,81 @@ func TestRedeploy_ARefusedReleaseKeepsThePreviousReleaseServing(t *testing.T) {
 		if !f.launcher.live[m.Name+"@"+slot] {
 			t.Fatalf("the instance in slot %s is not running after the refused redeploy (live %v)", slot, f.launcher.live)
 		}
+	}
+}
+
+// signRelease signs a service release of m at version with the fixture's
+// key, which the plane's keyring trusts.
+func (f *fixture) signRelease(t *testing.T, version string, m *Manifest) *SignedRelease {
+	t.Helper()
+	r := validRelease()
+	r.Version = version
+	r.Manifest = *m
+	sr, err := SignRelease(r, "k1", f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sr
+}
+
+// TestRedeploy_AdmitsOnlyAVerifiedReleaseOfTheTenant: the redeploy
+// admission consults no policy for a release that does not verify or that
+// names another tenant. Such a release reaches the roller, whose
+// verification refuses it with its own error, and never draws the
+// admission's ErrInvalidManifest; the same release, signed for the tenant,
+// is refused by admission before the roller is called.
+func TestRedeploy_AdmitsOnlyAVerifiedReleaseOfTheTenant(t *testing.T) {
+	ctx := context.Background()
+	refusedByVerify := errors.New("the roller's verification refused the release")
+	rolled := 0
+	var f *fixture
+	roller := RollerFunc(func(_ context.Context, _ string, sr *SignedRelease) (string, error) {
+		rolled++
+		return "", refusedByVerify
+	})
+	f = newFixture(t, func(c *Config) { c.Rollout = roller })
+	m := validManifest()
+	f.deploy(t, m.Name)
+	scaled := validManifest()
+	scaled.Scale = &Scale{Replicas: intp(2)}
+
+	signed := f.signRelease(t, "2", scaled)
+	tampered := *signed
+	tampered.Payload = []byte(strings.Replace(string(signed.Payload), `"version":"2"`, `"version":"3"`, 1))
+	if string(tampered.Payload) == string(signed.Payload) {
+		t.Fatal("the tamper did not change the payload")
+	}
+	_, otherKey, _ := ed25519.GenerateKey(rand.Reader)
+	unknown, err := SignRelease(&Release{Kind: ReleaseService, Version: "2", Manifest: *scaled,
+		PolicyDigest: validRelease().PolicyDigest, Provenance: validRelease().Provenance}, "k1", otherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTenant := validManifest()
+	otherTenant.Tenant = "globex"
+	otherTenant.Scale = &Scale{Replicas: intp(2)}
+
+	for name, sr := range map[string]*SignedRelease{
+		"tampered":       &tampered,
+		"wrong key":      unknown,
+		"unsigned":       {Payload: signed.Payload},
+		"another tenant": f.signRelease(t, "2", otherTenant),
+	} {
+		before := rolled
+		_, err := f.plane.Redeploy(ctx, "acme", sr)
+		if errors.Is(err, ErrInvalidManifest) {
+			t.Errorf("%s: admission judged the release: %v", name, err)
+		}
+		if !errors.Is(err, refusedByVerify) || rolled != before+1 {
+			t.Errorf("%s: Redeploy = %v (roller calls %d), want the roller's refusal", name, err, rolled-before)
+		}
+	}
+
+	before := rolled
+	_, err = f.plane.Redeploy(ctx, "acme", signed)
+	wantErr(t, err, ErrInvalidManifest)
+	if rolled != before {
+		t.Fatal("a release admission refuses reached the roller")
 	}
 }
 

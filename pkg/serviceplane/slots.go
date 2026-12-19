@@ -15,7 +15,6 @@ package serviceplane
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -69,12 +68,19 @@ func (p *Plane) Redeploy(ctx context.Context, tenant string, sr *SignedRelease) 
 // class, scale and rollout) before the roller touches a slot. A fill the
 // checks refuse is rolled back by draining the target slot, and that slot
 // holds the previous release: refused here, the redeploy leaves it
-// serving. The payload is not verified here, so it can only refuse: one
-// that does not decode, or is not a service release, is left to the
-// roller, which verifies it and refuses it there.
+// serving. Admission only ever sees a release that verified against the
+// plane's keyring and names tenant, so no policy is consulted for an
+// unauthenticated release or another tenant's. A release that does not
+// verify, names another tenant or is not a service release is left to the
+// roller, which verifies it and refuses it with its own error, so this
+// check only ever adds a refusal.
 func (p *Plane) admitRelease(tenant string, sr *SignedRelease) error {
-	var rel Release
-	if err := json.Unmarshal(sr.Payload, &rel); err != nil || rel.Kind != ReleaseService {
+	rv, ok := p.verifier.(ReleaseVerifier)
+	if !ok {
+		return nil
+	}
+	rel, err := rv.VerifyRelease(sr)
+	if err != nil || tenant == "" || rel.Manifest.Tenant != tenant || rel.Kind != ReleaseService {
 		return nil
 	}
 	m := &rel.Manifest
