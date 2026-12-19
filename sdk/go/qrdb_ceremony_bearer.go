@@ -40,4 +40,3 @@ func (b *qrdbBearerCeremonyClient) CeremonyStatus(ctx context.Context) (*qrdbtra
 func (b *qrdbBearerCeremonyClient) CeremonySignCSR(ctx context.Context, req *qrdbtransport.SignCSRInitRequest) (*qrdbtransport.SignCSRInitResponse, error) {
 	return b.inner.CeremonySignCSR(b.ctx(ctx), req)
 }
-
