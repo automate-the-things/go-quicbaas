@@ -457,6 +457,9 @@ func captureModuleRoutes(m qrdbsdkserver.ServiceModule, routesAlreadyMounted boo
 		func(method, pattern string, _ http.HandlerFunc) {
 			record(method, pattern)
 		},
+		func(method, pattern string, _ http.HandlerFunc) {
+			record(method, pattern)
+		},
 	)
 
 	// RegisterHTTP itself can panic: chi rejects an unsupported method, a
