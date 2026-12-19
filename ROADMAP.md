@@ -102,24 +102,34 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **fleet-node-enrolment** — a fleet node enrolled from a declared object and a join credential — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — PDC: [docs/SPEC.md](docs/SPEC.md) — open
 - **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — PDC: [docs/SPEC.md](docs/SPEC.md) — open
-- **plugin-namespace** — the plugin namespaces reserved on every surface and guarded in both directions — DC: [docs/plugin-namespace/](docs/plugin-namespace/) — open
-- **plugin-manifest** — the signed package and its manifest; a managed service and a plugin are one mechanism — DC: [docs/plugin-manifest/](docs/plugin-manifest/) — open
-- **plugin-capabilities** — a default-deny capability grant bound as a role, a delegation and signed policy — DC: [docs/plugin-capabilities/](docs/plugin-capabilities/) — open
-- **plugin-host** — the extension host: a plugin's surface served on every transport behind the one front door — DC: [docs/plugin-host/](docs/plugin-host/) — open
-- **plugin-call-context** — a plugin acting for a user is held to the intersection of its grant and that user's permissions — DC: [docs/plugin-call-context/](docs/plugin-call-context/) — open
-- **plugin-kinds** — registered kinds served by the host, reconciled by the plugin — DC: [docs/plugin-kinds/](docs/plugin-kinds/) — open
-- **plugin-events** — change feeds per kind with resume, compaction recovery and a bounded window — DC: [docs/plugin-events/](docs/plugin-events/) — open
-- **plugin-data** — a plugin's own storage namespaces and key ring in the enabling tenant — DC: [docs/plugin-data/](docs/plugin-data/) — open
-- **plugin-lifecycle** — install, enable, configure, upgrade with automatic return, disable, export and uninstall — DC: [docs/plugin-lifecycle/](docs/plugin-lifecycle/) — open
-- **plugin-admission** — publisher signature, transparency-log entry, provenance and isolation floor checked at install and launch — DC: [docs/plugin-admission/](docs/plugin-admission/) — open
-- **plugin-revocation** — a signed deny list enforced on every node, and one fleet-wide disable verb — DC: [docs/plugin-revocation/](docs/plugin-revocation/) — open
-- **plugin-observability** — plugin logs, metrics, traces and audit records labelled; health reported per plugin — DC: [docs/plugin-observability/](docs/plugin-observability/) — open
-- **plugin-kit** — `sdk/go/plugin`, the test harness, scaffolding and a reference plugin — DC: [docs/plugin-kit/](docs/plugin-kit/) — open
-- **plugin-conformance** — one command checks a built package; the result is signed and bound to its digest — DC: [docs/plugin-conformance/](docs/plugin-conformance/) — open
-- **plugin-catalog** — the list of installed and available packages with publisher, capabilities and conformance — DC: [docs/plugin-catalog/](docs/plugin-catalog/) — open
-- **plugin-commands** — plugin command tables rendered in the CLI, with no plugin code on the caller's machine — DC: [docs/plugin-commands/](docs/plugin-commands/) — open
-- **plugin-metering** — declared usage dimensions recorded per tenant and handed to the usage-record seam — DC: [docs/plugin-metering/](docs/plugin-metering/) — open
-- **plugin-providers** — DNS-01 and notification providers supplied by a plugin, passing the built-in suite — DC: [docs/plugin-providers/](docs/plugin-providers/) — open
+- **plugin-namespace** — the plugin namespaces reserved on every surface and guarded in both directions — DC: [#3555](../../issues/3555), [docs/plugin-namespace/](docs/plugin-namespace/) — open
+- **plugin-manifest** — `plugin.yaml` and the signed package; a plugin is in process or sandboxed; a managed service and a plugin are one mechanism — DC: [#3556](../../issues/3556), [docs/plugin-manifest/](docs/plugin-manifest/) — blocked: waits on `services`, `native-descriptor`, `oci-registry`
+- **plugin-capabilities** — installed by an operator, enabled per tenant; a default-deny grant bound as a role, a delegation and signed policy — PDC: [#3559](../../issues/3559), [docs/plugin-capabilities/](docs/plugin-capabilities/) — blocked: waits on `plugin-manifest`, `service-policy`
+- **plugin-host** — the extension host: a plugin's surface served on every transport behind the one front door, over one channel inside its sandbox — PDC: [#3557](../../issues/3557), [docs/plugin-host/](docs/plugin-host/) — blocked: waits on `plugin-manifest`, `plugin-namespace`, `container-runtime`, `unit-isolation`, `unit-identity`, `unit-supervision`, `system-units`
+- **plugin-call-context** — a plugin acting for a user is held to the intersection of its grant and that user's permissions, in the tenant the host names — PDC: [#3561](../../issues/3561), [docs/plugin-call-context/](docs/plugin-call-context/) — blocked: waits on `plugin-host`, `plugin-capabilities`
+- **plugin-kinds** — registered kinds served by the host, reconciled by the plugin — PDC: [#3562](../../issues/3562), [docs/plugin-kinds/](docs/plugin-kinds/) — blocked: waits on `native-descriptor`, `writer-class`, `iac-contract`, `plugin-host`
+- **plugin-events** — change feeds per kind with resume, compaction recovery and a bounded window — PDC: [#3563](../../issues/3563), [docs/plugin-events/](docs/plugin-events/) — blocked: waits on `plugin-kinds`, `plugin-capabilities`
+- **plugin-data** — a plugin's own storage namespaces and key ring in the enabling tenant — PDC: [#3565](../../issues/3565), [docs/plugin-data/](docs/plugin-data/) — blocked: waits on `plugin-capabilities`
+- **plugin-lifecycle** — install, enable, configure, upgrade with automatic return, disable, export and uninstall — PDC: [#3566](../../issues/3566), [docs/plugin-lifecycle/](docs/plugin-lifecycle/) — blocked: waits on `services`, `plugin-host`, `plugin-capabilities`, `plugin-data`
+- **plugin-admission** — publisher signature, transparency-log entry, provenance and isolation floor checked at install and launch — PDC: [#3567](../../issues/3567), [docs/plugin-admission/](docs/plugin-admission/) — blocked: waits on `plugin-manifest`, `service-policy`, `oci-registry`, `measured-launch`, `unit-isolation`
+- **plugin-revocation** — a signed deny list enforced on every node, and one fleet-wide disable verb — PDC: [#3569](../../issues/3569), [docs/plugin-revocation/](docs/plugin-revocation/) — blocked: waits on `plugin-admission`, `plugin-lifecycle`
+- **plugin-observability** — plugin logs, metrics, traces and audit records labelled; health reported per plugin — PDC: [#3570](../../issues/3570), [docs/plugin-observability/](docs/plugin-observability/) — blocked: waits on `plugin-host`
+- **plugin-kit** — `sdk/go/plugin` re-exporting go-qrdb's contract, the test harness, scaffolding and a reference plugin — DC: [#3571](../../issues/3571), [docs/plugin-kit/](docs/plugin-kit/) — blocked: waits on `plugin-manifest`, `plugin-namespace`
+- **plugin-conformance** — one command checks a built package; the result is signed and bound to its digest — PDC: [#3572](../../issues/3572), [docs/plugin-conformance/](docs/plugin-conformance/) — blocked: waits on `plugin-kit`, `plugin-lifecycle`
+- **plugin-catalog** — the list of installed and available packages with publisher, capabilities and conformance — PDC: [#3573](../../issues/3573), [docs/plugin-catalog/](docs/plugin-catalog/) — blocked: waits on `plugin-admission`, `plugin-conformance`
+- **plugin-commands** — plugin command tables rendered in the CLI, with no plugin code on the caller's machine — PDC: [#3574](../../issues/3574), [docs/plugin-commands/](docs/plugin-commands/) — blocked: waits on `plugin-manifest`, `plugin-host`
+- **plugin-metering** — declared usage dimensions recorded per tenant and handed to the usage-record seam — PDC: [#3576](../../issues/3576), [docs/plugin-metering/](docs/plugin-metering/) — blocked: waits on `plugin-manifest`, `plugin-host`
+- **plugin-providers** — DNS-01 and notification providers supplied by a plugin, passing the built-in suite — PDC: [#3577](../../issues/3577), [docs/plugin-providers/](docs/plugin-providers/) — blocked: waits on `plugin-host`, `plugin-capabilities`
+- **plugin-secrets** — a plugin holds a handle to a secret; the host puts the value into the outbound call — PDC: [#3814](../../issues/3814), [docs/plugin-secrets/](docs/plugin-secrets/) — blocked: waits on `plugin-host`, `plugin-capabilities` and `plugin-egress`
+- **plugin-egress** — no network by default; outbound calls only to the hosts the manifest lists and the operator approved — PDC: [#3813](../../issues/3813), [docs/plugin-egress/](docs/plugin-egress/) — blocked: waits on `plugin-host` and `plugin-capabilities`
+- **plugin-ui** — a plugin's own web app on its own origin, shown in a sandboxed frame over a fixed bridge — PDC: [#3815](../../issues/3815), [docs/plugin-ui/](docs/plugin-ui/) — blocked: waits on `plugin-host` and `plugin-call-context`
+- **distribution-plugins** — a distribution's in-process plugins from one lock file; the binary reports the set — DC: [#3810](../../issues/3810) — blocked: waits on go-qrdb `plugin-lock`, `plugin-contract` and `feature-data-manifest`
+- **extract-agents** — the agent base leaves core for `plugin-quicbaas-agents` — DC: [#3811](../../issues/3811) — blocked: waits on `distribution-plugins`
+- **extract-software-factory** — the software factory leaves core for `plugin-quicbaas-software-factory` — DC: [#3812](../../issues/3812) — blocked: waits on `extract-agents`
+- **extract-okta** — Okta leaves core as the first installed package, `plugin-quicbaas-okta` — PDC: [#3816](../../issues/3816) — blocked: waits on `identity-provider`, `plugin-host`, `plugin-admission` and `plugin-lifecycle`
+- **extract-signal** — the Signal bridge leaves core for `plugin-quicbaas-signal` — PDC: [#3817](../../issues/3817) — blocked: waits on `distribution-plugins`
+- **extract-websocket** — the WebSocket bridges leave core for `plugin-quicbaas-websocket` — PDC: [#3818](../../issues/3818) — blocked: waits on `distribution-plugins`
+- **extract-inference-backends** — the Ollama and OpenVINO backends leave core for their own plugin repositories — PDC: [#3819](../../issues/3819) — blocked: waits on `distribution-plugins`
 - **transparency-log** — go-quicbaas's records appended to go-xkms's transparency log through `sdk/go` — DC: [#1341](../../issues/1341) — blocked: waits on go-xkms's transparency log
 - **release-signing-key** — the tenant release signing key as the default signer of images and CoRIM, with a key named per repository, re-exported through `sdk/go` — DC: [#1834](../../issues/1834) — blocked: waits on go-xkms#1697
 - **devices** — the go-xkms device permission family and the tenant-scoped paired-device registry re-exported through the mounted xkms module; no device permission or registry of go-quicbaas's own — [docs/SPEC.md](docs/SPEC.md) — blocked: code lands after the release candidate
@@ -130,6 +140,8 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **ca-issuing-hierarchy** — the root signs intermediates only; a platform intermediate issues leaves and a sibling EK issuer issues EK certificates — [#3410](../../issues/3410) — blocked: waits on row `composition`
 - **vtpm-reexport** — the go-xkms vTPM verbs on the six transports; results carry the anchor class and policy can refuse the weaker ones — [#3417](../../issues/3417) — blocked: waits on the go-xkms vTPM rows
 - **failover-fencing** — after a promotion every store and unit start refuses the previous fencing epoch — [#3373](../../issues/3373) — blocked: after dev complete; waits on go-qrdb `async-replica`
+- **identity-provider** — the identity provider contract; Okta behind it, still in core — DC: [#3808](../../issues/3808), [docs/identity-provider/](docs/identity-provider/) — blocked: waits on go-qrdb `idp-role-mapping`
+- **reproducible-builds** — two builds of one commit are byte-identical; CI builds twice and compares — DC: [#3809](../../issues/3809) — open
 
 ## Future
 - **identity-refactor** — the identity surface layered over go-qrdb's primitives; authentication on UI routes — [docs/SPEC.md](docs/SPEC.md) — open
