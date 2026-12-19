@@ -59,7 +59,7 @@ From `pkg/api/rest/routes_permissions_generated.go`:
 | `PUT /api/v1/cache/config` | `RouteAuthPermission` | `shared_state` | `write` |
 
 The cache is process-wide, shared by every tenant, so `shared_state:write` is
-cross-tenant: only a system-tenant Admin holds it. A tenant's Admin is refused
+cross-tenant: only a system-tenant Security Officer holds it. A tenant's Admin is refused
 (#3156). gRPC `ClearCache` and `UpdateCacheConfig` and the MCP tools
 `quicbaas_cache_clear` and `quicbaas_cache_config_update` require the same.
 

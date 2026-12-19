@@ -364,7 +364,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// ---- quicbaas.v1.QuicBaaS: cache ----
 	// Reads are admin:status. The flush and the config update change the
 	// process-wide cache every tenant shares, so they require the cross-tenant
-	// shared_state:write a system-tenant Admin alone holds (#3156).
+	// shared_state:write a system-tenant Security Officer alone holds (#3156).
 	"/quicbaas.v1.QuicBaaS/GetCacheStats":     {"admin", "status"},
 	"/quicbaas.v1.QuicBaaS/GetCacheConfig":    {"admin", "status"},
 	"/quicbaas.v1.QuicBaaS/ClearCache":        {"shared_state", "write"},
