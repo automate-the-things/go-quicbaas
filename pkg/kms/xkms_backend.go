@@ -2244,8 +2244,19 @@ func (kb *XKMSBackend) VerifyVersion(ctx context.Context, keyID string, version 
 	if err != nil {
 		return false, api.NewKeyMetadataRetrievalError("XKMSBackend.VerifyVersion", err)
 	}
-	if version < 1 || version > meta.Version {
+	if version < 1 {
 		return false, ErrKeyNotFound
+	}
+	if version > meta.Version {
+		// The cached version may predate a rotation another node recorded:
+		// the durable version (which refreshes the cache) decides.
+		current, err := kb.CurrentVersion(ctx, keyID)
+		if err != nil {
+			return false, fmt.Errorf("XKMSBackend.VerifyVersion: read current version of %q: %w", keyID, err)
+		}
+		if version > current {
+			return false, ErrKeyNotFound
+		}
 	}
 
 	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
