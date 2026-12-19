@@ -341,9 +341,9 @@ services:
           echo \"Shard: $${QUICBAAS_TEST_SHARD:-all}\" &&
           sh test/integration/run_packages.sh /test-results/integration-test.log \"$$BASE_TAGS\" '' $$BASE_PKGS;
           OVERALL_EXIT=$$?;
-          if [ -n \"$${QUICBAAS_TEST_SHARD:-}\" ] && [ \"$${QUICBAAS_TEST_SHARD:-}\" != 'rest1' ]; then
+          if [ -n \"$${QUICBAAS_TEST_SHARD:-}\" ] && [ \"$${QUICBAAS_TEST_SHARD:-}\" != 'rest1-2' ]; then
             echo '' &&
-            echo 'Ollama phases run in the rest1 shard only.';
+            echo 'Ollama phases run in the rest1-2 shard only.';
           elif [ \"$$QUICBAAS_TEST_OLLAMA\" = '1' ] || [ \"$$QUICBAAS_TEST_OLLAMA\" = 'true' ]; then
             echo '' &&
             echo 'Phase 2: ollama-dependent packages (serialized, one inference at a time)...' &&
