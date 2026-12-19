@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsauth "github.com/jeremyhahn/go-xkms/pkg/auth"
 	xkmscaprovider "github.com/jeremyhahn/go-xkms/pkg/ca/provider"
@@ -53,7 +53,7 @@ func authenticatedTenant(tenant string) context.Context {
 
 // newXKMSCATenantModule builds the xkms service module the way the node
 // hosts it, without the PIV login option.
-func newXKMSCATenantModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule {
+func newXKMSCATenantModule(t *testing.T, srv *Server) qrdbsdkserver.ServiceModule {
 	t.Helper()
 	module, err := xkmssdk.NewServiceModule(
 		func() *xkmslib.XKMSService {

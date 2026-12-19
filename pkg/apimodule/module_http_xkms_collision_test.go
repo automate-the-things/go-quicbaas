@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -48,7 +49,7 @@ var declaredModuleRouteOverlaps []string
 // TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision is the
 // P3.3/host-wiring acceptance test: it proves quicbaas's own ServiceModule
 // and go-xkms's ServiceModule register their REST surfaces onto ONE shared
-// qrdbsdk.ModuleHTTPRegistrar without either module claiming the same
+// qrdbsdkserver.ModuleHTTPRegistrar without either module claiming the same
 // (method, pattern) pair the other already owns, AND that the xkms module
 // actually registers its own routes now that go-xkms v0.7.1-alpha's Host
 // self-build options are wired (xkmssdk.WithServiceModuleQRDBClient /
@@ -133,9 +134,9 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 	// through record with the given module name attributed, mirroring
 	// go-qrdb's own HTTPRegistrar wiring (pkg/apimodule/module.go
 	// NewHTTPRegistrar) without needing a live server's permission registry.
-	registerFor := func(mod string, register func(*qrdbsdk.ModuleHTTPRegistrar)) {
+	registerFor := func(mod string, register func(*qrdbsdkserver.ModuleHTTPRegistrar)) {
 		router := chi.NewRouter()
-		reg := qrdbsdk.NewModuleHTTPRegistrar(router,
+		reg := qrdbsdkserver.NewModuleHTTPRegistrar(router,
 			func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
 				record(mod, method, pattern)
 			},
@@ -399,15 +400,15 @@ func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 	require.NoError(t, hosted.Stop(context.Background()))
 	require.True(t, inner.stopped)
 
-	permissioner, ok := hosted.(qrdbsdk.ModuleMCPToolPermissioner)
+	permissioner, ok := hosted.(qrdbsdkserver.ModuleMCPToolPermissioner)
 	require.True(t, ok)
 	require.Equal(t, inner.permissions, permissioner.MCPToolPermissions())
 
-	lister, ok := hosted.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	lister, ok := hosted.(qrdbsdkserver.ModuleGRPCPublicMethodLister)
 	require.True(t, ok)
 	require.Equal(t, inner.publicGRPC, lister.PublicGRPCMethods())
 
-	fallback, ok := hosted.(qrdbsdk.ModuleAuthFallback)
+	fallback, ok := hosted.(qrdbsdkserver.ModuleAuthFallback)
 	require.True(t, ok)
 	identity, err := fallback.AuthenticateHTTP(nil)
 	require.Nil(t, identity)
@@ -422,10 +423,10 @@ func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 
 // collectModuleRoutes registers a module's HTTP surface into a recording
 // registrar and returns the "METHOD /pattern" keys it claimed.
-func collectModuleRoutes(t *testing.T, register func(*qrdbsdk.ModuleHTTPRegistrar)) map[string]struct{} {
+func collectModuleRoutes(t *testing.T, register func(*qrdbsdkserver.ModuleHTTPRegistrar)) map[string]struct{} {
 	t.Helper()
 	claimed := map[string]struct{}{}
-	reg := qrdbsdk.NewModuleHTTPRegistrar(chi.NewRouter(),
+	reg := qrdbsdkserver.NewModuleHTTPRegistrar(chi.NewRouter(),
 		func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
 			claimed[method+" "+pattern] = struct{}{}
 		},
@@ -440,7 +441,7 @@ func collectModuleRoutes(t *testing.T, register func(*qrdbsdk.ModuleHTTPRegistra
 // bareModule is a ServiceModule with none of the optional qrdb SDK
 // extensions, used to prove the wrapper refuses to answer for declarations a
 // module never made.
-type bareModule struct{ qrdbsdk.BaseModule }
+type bareModule struct{ qrdbsdkserver.BaseModule }
 
 // Name identifies the bare module.
 func (bareModule) Name() string { return "bare" }
@@ -454,7 +455,7 @@ type routeTableModule struct {
 }
 
 // RegisterHTTP registers every pattern, alternating Handle and HandlePublic.
-func (m *routeTableModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *routeTableModule) RegisterHTTP(r *qrdbsdkserver.ModuleHTTPRegistrar) {
 	noop := func(http.ResponseWriter, *http.Request) {}
 	for i, pattern := range m.patterns {
 		if i%2 == 0 {
@@ -493,7 +494,7 @@ func (m *recordingModule) RegisterGRPC(grpc.ServiceRegistrar) { m.grpcRegistered
 func (m *recordingModule) RegisterQUIC(grpc.ServiceRegistrar) { m.quicRegistered = true }
 
 // RegisterHTTP records the forwarded HTTP hook.
-func (m *recordingModule) RegisterHTTP(*qrdbsdk.ModuleHTTPRegistrar) { m.httpRegistered = true }
+func (m *recordingModule) RegisterHTTP(*qrdbsdkserver.ModuleHTTPRegistrar) { m.httpRegistered = true }
 
 // RegisterMCP records the forwarded MCP hook.
 func (m *recordingModule) RegisterMCP(*mcpserver.MCPServer) { m.mcpRegistered = true }

@@ -28,6 +28,7 @@ import (
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
@@ -775,7 +776,7 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 	// skipped entirely when no host module is registered, leaving the default
 	// composition byte-for-byte as it was.
 	if len(s.opts.hostModules) > 0 {
-		mounted := []qrdbsdk.ServiceModule{module, xkmsModule}
+		mounted := []qrdbsdkserver.ServiceModule{module, xkmsModule}
 		if err := assertNoHostModuleRouteConflicts(mounted, s.opts.hostModules); err != nil {
 			return nil, &QRDBNodeError{Stage: "mount host modules", Cause: err}
 		}
@@ -1566,7 +1567,7 @@ func (s *Server) pivLoginModuleOptions() *xkmssdk.ServiceModulePIVLoginOptions {
 // xkms's certificate login (apimodule.XKMSCertLoginRoutes), so a tenant
 // admin's certificate is looked up in the tenant its SPIFFE SAN names rather
 // than in the system tenant.
-func (s *Server) hostXKMSModule(xkmsModule qrdbsdk.ServiceModule) (qrdbsdk.ServiceModule, error) {
+func (s *Server) hostXKMSModule(xkmsModule qrdbsdkserver.ServiceModule) (qrdbsdkserver.ServiceModule, error) {
 	hosted, err := apimodule.NewRouteExcludingModule(xkmsModule, apimodule.XKMSRouteExclusions)
 	if err != nil {
 		return nil, &QRDBNodeError{Stage: "compose xkms module route precedence", Cause: err}
