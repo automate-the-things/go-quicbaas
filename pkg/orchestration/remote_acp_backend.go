@@ -225,6 +225,13 @@ type RemoteACPBackendDeps struct {
 	// *RemoteBackendTLSRequiredError.
 	ClientTLSConfig *tls.Config
 
+	// ClientRootCAs, when non-nil, returns the CAs a node's certificate must
+	// verify under, read at each handshake in place of ClientTLSConfig's
+	// RootCAs, so a backend built before a CA joined the trust verifies a
+	// node that reconnects with a certificate that CA issued. A nil answer
+	// refuses the handshake.
+	ClientRootCAs func() *x509.CertPool
+
 	// ConnDialer, when non-nil, replaces the default grpc.NewClient path. It
 	// is the in-process path (the embedded fleet node's listener, and tests);
 	// the backend does not configure credentials itself (the dialer does).
@@ -312,7 +319,7 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 	// checks the node's identity before anything is sent.
 	var linkTLS *tls.Config
 	if deps.ConnDialer == nil {
-		cfg, err := nodeLinkClientTLS(deps.Registration, deps.ClientTLSConfig)
+		cfg, err := nodeLinkClientTLS(deps.Registration, deps.ClientTLSConfig, deps.ClientRootCAs)
 		if err != nil {
 			return nil, err
 		}
@@ -321,6 +328,7 @@ func NewRemoteACPBackend(deps RemoteACPBackendDeps) (*RemoteACPBackend, error) {
 
 	pool := newGRPCConnPool(grpcConnPoolConfig{
 		TLSConfig: linkTLS,
+		RootCAs:   deps.ClientRootCAs,
 		Dialer:    deps.ConnDialer,
 		Logger:    deps.Logger,
 	})
@@ -1059,8 +1067,11 @@ func (b *RemoteACPBackend) authMetadata(ctx context.Context) (metadata.MD, error
 
 type grpcConnPoolConfig struct {
 	TLSConfig *tls.Config
-	Dialer    func(ctx context.Context, target string) (*grpc.ClientConn, error)
-	Logger    interfaces.Logger
+	// RootCAs, when non-nil, replaces TLSConfig's RootCAs at each handshake
+	// (RemoteACPBackendDeps.ClientRootCAs).
+	RootCAs func() *x509.CertPool
+	Dialer  func(ctx context.Context, target string) (*grpc.ClientConn, error)
+	Logger  interfaces.Logger
 }
 
 // grpcConnPool maintains one *grpc.ClientConn per host:port target. Cold
@@ -1137,7 +1148,11 @@ func (p *grpcConnPool) dial(ctx context.Context, target string) (*grpc.ClientCon
 	if p.cfg.TLSConfig == nil {
 		return nil, &RemoteBackendTLSRequiredError{Host: target, Missing: "a client TLS configuration"}
 	}
-	opts := []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(p.cfg.TLSConfig))}
+	creds := credentials.NewTLS(p.cfg.TLSConfig)
+	if p.cfg.RootCAs != nil {
+		creds = &currentRootsCreds{TransportCredentials: creds, cfg: p.cfg.TLSConfig, roots: p.cfg.RootCAs}
+	}
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 	// A WORKER'S REPLY IS NOT A SMALL MESSAGE. gRPC's default receive limit is
 	// 4 MiB; one Prompt reply carrying a 35-minute delivery turn -- the
 	// worker's text, its tool calls and the verification output it quoted --
@@ -1235,7 +1250,7 @@ func (e *RemoteBackendNodeKeyError) Error() string {
 // (FleetNodePrincipalKeyMetadataKey); a registration that records an identity
 // but no key is refused. A registration that records no identity (one an
 // operator created) is checked by the address it records.
-func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
+func nodeLinkClientTLS(reg *FleetNode, base *tls.Config, current func() *x509.CertPool) (*tls.Config, error) {
 	host := reg.Host
 	if base == nil {
 		return nil, &RemoteBackendTLSRequiredError{Host: host, Missing: "a client TLS configuration"}
@@ -1270,7 +1285,13 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 	}
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
 		if want != "" {
-			chains, err := verifyNodeLinkChain(cfg, cs.PeerCertificates)
+			roots := cfg.RootCAs
+			if current != nil {
+				if roots = current(); roots == nil {
+					return &RemoteBackendTLSRequiredError{Host: host, Missing: "the cluster CA (root CAs)"}
+				}
+			}
+			chains, err := verifyNodeLinkChain(cfg, roots, cs.PeerCertificates)
 			if err != nil {
 				return err
 			}
@@ -1312,7 +1333,7 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config) (*tls.Config, error) {
 // verifyNodeLinkChain verifies a fleet node's certificate chain as the TLS
 // handshake would, against cfg's root CAs for server authentication at cfg's
 // time, without checking a name: the caller checks the registered identity.
-func verifyNodeLinkChain(cfg *tls.Config, certs []*x509.Certificate) ([][]*x509.Certificate, error) {
+func verifyNodeLinkChain(cfg *tls.Config, roots *x509.CertPool, certs []*x509.Certificate) ([][]*x509.Certificate, error) {
 	if len(certs) == 0 {
 		return nil, nil
 	}
@@ -1325,7 +1346,7 @@ func verifyNodeLinkChain(cfg *tls.Config, certs []*x509.Certificate) ([][]*x509.
 		now = cfg.Time()
 	}
 	chains, err := certs[0].Verify(x509.VerifyOptions{
-		Roots:         cfg.RootCAs,
+		Roots:         roots,
 		Intermediates: intermediates,
 		CurrentTime:   now,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -1334,6 +1355,33 @@ func verifyNodeLinkChain(cfg *tls.Config, certs []*x509.Certificate) ([][]*x509.
 		return nil, &tls.CertificateVerificationError{UnverifiedCertificates: certs, Err: err}
 	}
 	return chains, nil
+}
+
+// currentRootsCreds is the node link's TLS transport credentials with the
+// RootCAs read at each handshake (grpcConnPoolConfig.RootCAs), so a
+// reconnect verifies the node under the CAs trusted at that moment, not
+// those of the backend's construction.
+type currentRootsCreds struct {
+	credentials.TransportCredentials
+	cfg   *tls.Config
+	roots func() *x509.CertPool
+}
+
+// ClientHandshake runs the TLS client handshake with cfg's RootCAs replaced
+// by the current roots; a nil answer refuses the handshake.
+func (c *currentRootsCreds) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	roots := c.roots()
+	if roots == nil {
+		return nil, nil, &RemoteBackendTLSRequiredError{Host: authority, Missing: "the cluster CA (root CAs)"}
+	}
+	cfg := c.cfg.Clone()
+	cfg.RootCAs = roots
+	return credentials.NewTLS(cfg).ClientHandshake(ctx, authority, raw)
+}
+
+// Clone returns a copy that reads the same current roots.
+func (c *currentRootsCreds) Clone() credentials.TransportCredentials {
+	return &currentRootsCreds{TransportCredentials: c.TransportCredentials.Clone(), cfg: c.cfg, roots: c.roots}
 }
 
 // fleetNodeCertNamesIdentity reports whether cert names identity the way the

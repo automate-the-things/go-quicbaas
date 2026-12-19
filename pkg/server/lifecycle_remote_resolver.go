@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -33,6 +34,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 
@@ -107,7 +109,13 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 	// credential, read at each handshake so a renewed one is presented, and
 	// the CAs that sign fleet node certificates.
 	pool.nodeLinkTLS = s.nodeLinkClientTLS
+	pool.nodeLinkRoots = s.nodeLinkRootCAs
 	pool.trustGeneration = s.nodeLinkTrustGeneration
+	pool.trustsCA = s.nodeLinkTrustsCA
+	// A change of the trusted CAs (UpdateCA, a member CA refresh) revalidates
+	// the pool's node links at once, so a connection under a withdrawn CA is
+	// closed without waiting for the next lookup of its host.
+	s.onNodeLinkTrustChange(pool.revalidateLinks)
 
 	// The embedded agent heartbeats nothing, so placement samples this host
 	// for it. Without a sampler it stays unmeasured and admission refuses it.
@@ -331,10 +339,30 @@ type remoteBackendPool struct {
 	// orchestration.NewRemoteACPBackend refuses a dial without TLS.
 	nodeLinkTLS func() *tls.Config
 
+	// nodeLinkRoots returns the CAs a node's certificate must verify under,
+	// read at each node-link handshake (Server.nodeLinkRootCAs), so a
+	// backend built before a CA joined the trust verifies a node that
+	// reconnects under it. Nil verifies against nodeLinkTLS's RootCAs as built.
+	nodeLinkRoots func() *x509.CertPool
+
 	// trustGeneration names the CAs nodeLinkTLS verifies nodes against
-	// (Server.nodeLinkTrustGeneration). A change retires every pooled
-	// backend dialed under the old trust. Nil is a trust that never changes.
+	// (Server.nodeLinkTrustGeneration). A change retires every pooled backend
+	// whose node link was not verified under a CA that is still trusted
+	// (trustsCA). Nil is a trust that never changes.
 	trustGeneration func() string
+
+	// trustsCA reports whether the CA certificate (DER) is still one
+	// nodeLinkTLS verifies nodes against (Server.nodeLinkTrustsCA). Every
+	// node-link handshake must verify under a CA it reports, so a backend
+	// built under an older trust never connects under a CA that has left it;
+	// and a backend whose last handshake verified under a CA it still
+	// reports survives a change of the other CAs. Nil is a trust that never
+	// changes.
+	trustsCA func(der []byte) bool
+
+	// links maps each backend this pool built with node-link TLS -> the
+	// record of the CA its handshakes verified under. Guarded by mu.
+	links map[*orchestration.RemoteACPBackend]*nodeLinkRecord
 
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
@@ -360,15 +388,39 @@ type remoteBackendPool struct {
 //
 // THE HOST IS THE INVALIDATION UNIT, THE BACKEND NAME IS THE CACHE AXIS. A
 // daemon replaced at the same address, re-enrolled under another principal or
-// key, or verified under another trust (a new binding) invalidates all of its
-// backends at once, which a flat map keyed by host+backend could only do by
-// scanning; a lookup for a second backend on a live daemon adds an instance
-// beside the first rather than replacing it.
+// key invalidates all of its backends at once, which a flat map keyed by
+// host+backend could only do by scanning; a lookup for a second backend on a
+// live daemon adds an instance beside the first rather than replacing it. A
+// change of trust is judged per backend, by the CA its own connection
+// verified under (nodeLinkRecord).
 type pooledDaemon struct {
 	// binding is what the backends were dialed against (backendBinding).
 	binding string
+	// identity is the node the backends were dialed against (nodeIdentity).
+	identity string
 	// backends maps the REQUESTED backend name -> the instance that serves it.
 	backends map[string]*orchestration.RemoteACPBackend
+}
+
+// nodeLinkRecord is the CA one backend's node link was last verified under.
+// The backend's handshakes write it, after the node's chain verified under a
+// CA the pool still trusts and the node's certificate names the identity and
+// key its registration records; the pool reads it when the trust changes.
+type nodeLinkRecord struct {
+	mu sync.Mutex
+	ca []byte
+}
+
+func (r *nodeLinkRecord) set(der []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ca = bytes.Clone(der)
+}
+
+func (r *nodeLinkRecord) get() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ca
 }
 
 func newRemoteBackendPool(
@@ -1118,49 +1170,280 @@ func (p *remoteBackendPool) buildBackend(
 	// agents; only remote daemon backends need OAuth2 bearer tokens.
 	var tokenSource orchestration.RemoteTokenSource
 	var linkTLS *tls.Config
+	var link *nodeLinkRecord
 	if !isEmbedded {
 		tokenSource = p.newTokenSource()
 		if p.nodeLinkTLS != nil {
-			linkTLS = p.nodeLinkTLS()
+			link = &nodeLinkRecord{}
+			linkTLS = p.recordingLinkTLS(p.nodeLinkTLS(), reg, link)
 		}
 	}
+	// Only a TLS node link reads the roots at each handshake.
+	var rootsNow func() *x509.CertPool
+	if linkTLS != nil {
+		rootsNow = p.nodeLinkRoots
+	}
 
-	return orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
+	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
 		Registration:    reg,
 		Backend:         backend,
 		TokenSource:     tokenSource,
 		ClientTLSConfig: linkTLS,
+		ClientRootCAs:   rootsNow,
 		ConnDialer:      connDialer,
 		Logger:          p.logger,
 		Auditor:         p.auditor,
 		SigningTrait:    p.localSigningTrait,
 		SigningAudit:    p.signingAudit,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if link != nil && linkTLS != nil {
+		p.mu.Lock()
+		if p.links == nil {
+			p.links = map[*orchestration.RemoteACPBackend]*nodeLinkRecord{}
+		}
+		p.links[built] = link
+		p.mu.Unlock()
+	}
+	return built, nil
 }
 
-// backendBinding names what a backend for reg is dialed against: the
-// registration id, the principal and key it records (which the dial's TLS
-// check pins) and the trust generation the node's chain verifies under. A
-// re-enrolment that changes the key, or a change of trust, makes a new
-// binding, so a backend whose TLS check pins the old key or roots is never
-// reused.
-func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
+// recordingLinkTLS returns cfg with a check, after any check cfg already
+// runs, that the node's chain verified under a CA the pool trusts now
+// (trustsCA), not only under the roots cfg captured when the backend was
+// built: a handshake verified only under a CA that has since left the trust
+// is refused. When the node's certificate also names the identity and key
+// reg records, the CA is written to link. Nil stays nil.
+func (p *remoteBackendPool) recordingLinkTLS(cfg *tls.Config, reg *orchestration.FleetNode, link *nodeLinkRecord) *tls.Config {
+	if cfg == nil {
+		return nil
+	}
+	host := reg.Host
+	principal := strings.TrimSpace(orchestration.FleetNodePrincipal(reg))
+	key := ""
+	if reg.Metadata != nil {
+		key = strings.TrimSpace(reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey])
+	}
+	out := cfg.Clone()
+	prev := out.VerifyConnection
+	out.VerifyConnection = func(cs tls.ConnectionState) error {
+		if prev != nil {
+			if err := prev(cs); err != nil {
+				return err
+			}
+		}
+		chain, err := p.currentlyTrustedChain(host, cs.VerifiedChains)
+		if err != nil {
+			return err
+		}
+		if link != nil && nodeLinkLeafIsRegistered(chain[0], principal, key) {
+			link.set(chain[len(chain)-1].Raw)
+		}
+		return nil
+	}
+	return out
+}
+
+// nodeLinkRootWithdrawnError refuses a node-link handshake whose chain
+// verified only under CAs the control plane no longer trusts.
+type nodeLinkRootWithdrawnError struct {
+	host string
+}
+
+func (e *nodeLinkRootWithdrawnError) Error() string {
+	return fmt.Sprintf("node link to %s: the node's certificate does not verify under a CA the control plane trusts now", e.host)
+}
+
+// currentlyTrustedChain returns the first verified chain whose root the pool
+// trusts now (trustsCA). No verified chain, or none under a trusted root, is
+// a *nodeLinkRootWithdrawnError. With no trustsCA the trust never changes,
+// and the first chain is returned.
+func (p *remoteBackendPool) currentlyTrustedChain(host string, chains [][]*x509.Certificate) ([]*x509.Certificate, error) {
+	for _, chain := range chains {
+		if len(chain) == 0 {
+			continue
+		}
+		if p.trustsCA == nil || p.trustsCA(chain[len(chain)-1].Raw) {
+			return chain, nil
+		}
+	}
+	return nil, &nodeLinkRootWithdrawnError{host: host}
+}
+
+// nodeLinkLeafIsRegistered reports whether leaf names principal and holds
+// the key key (an SPKI thumbprint), the identity and key the registration
+// records and orchestration's own check pins. A registration that records
+// no principal pins neither.
+func nodeLinkLeafIsRegistered(leaf *x509.Certificate, principal, key string) bool {
+	if principal == "" {
+		return true
+	}
+	if leaf == nil || key == "" || leaf.VerifyHostname(principal) != nil || !nodeLinkLeafNamesIdentity(leaf, principal) {
+		return false
+	}
+	return qrdbsdk.ComputeSPKIThumbprint(leaf) == key
+}
+
+// nodeLinkLeafNamesIdentity reports whether leaf names identity exactly, as
+// orchestration's node-identity check requires on top of VerifyHostname: as
+// its common name, a DNS name (case-insensitively), an IP address or a URI.
+// A name VerifyHostname accepts only through a wildcard does not count, so
+// the CA of a handshake that check refuses is never recorded.
+func nodeLinkLeafNamesIdentity(leaf *x509.Certificate, identity string) bool {
+	if leaf.Subject.CommonName == identity {
+		return true
+	}
+	for _, name := range leaf.DNSNames {
+		if strings.EqualFold(name, identity) {
+			return true
+		}
+	}
+	if ip := net.ParseIP(identity); ip != nil {
+		for _, addr := range leaf.IPAddresses {
+			if addr.Equal(ip) {
+				return true
+			}
+		}
+	}
+	for _, uri := range leaf.URIs {
+		if uri != nil && uri.String() == identity {
+			return true
+		}
+	}
+	return false
+}
+
+// nodeIdentity names the node a backend for reg is dialed against: the
+// registration id and the principal and key it records (which the dial's
+// TLS check pins).
+func nodeIdentity(reg *orchestration.FleetNode) string {
 	key := ""
 	if reg.Metadata != nil {
 		key = reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey]
 	}
+	return strings.Join([]string{reg.ID, orchestration.FleetNodePrincipal(reg), key}, "\x00")
+}
+
+// backendBinding names what a backend for reg is dialed against: the node's
+// identity (nodeIdentity) and the trust generation the node's chain
+// verifies under. A re-enrolment that changes the key makes a new binding
+// for every backend of the host; a change of trust makes a new binding too,
+// and cachedBackend keeps only the backends whose own node link verified
+// under a CA that is still trusted (retainVerifiedBackends). An embedded
+// agent's binding carries no trust generation: only its registration binds
+// it.
+func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
 	trust := ""
-	if p.trustGeneration != nil {
+	if p.embeddedHost(reg.Host) {
+		// An embedded agent's in-process link has no TLS chain to
+		// revalidate: a change of trust leaves its binding, and its live
+		// connections, as they are. Its registration still binds it.
+		trust = embeddedLinkTrust
+	} else if p.trustGeneration != nil {
 		trust = p.trustGeneration()
 	}
-	return strings.Join([]string{reg.ID, orchestration.FleetNodePrincipal(reg), key, trust}, "\x00")
+	return nodeIdentity(reg) + "\x00" + trust
+}
+
+// embeddedLinkTrust is the trust part of an embedded agent's binding
+// (backendBinding): constant, since its link is not verified under a CA.
+const embeddedLinkTrust = "embedded"
+
+// embeddedHost reports whether the pool dials host through an embedded
+// (in-process) dialer, as buildBackend does.
+func (p *remoteBackendPool) embeddedHost(host string) bool {
+	if p.embeddedDialers == nil {
+		return false
+	}
+	_, ok := p.embeddedDialers.Lookup(host)
+	return ok
+}
+
+// revalidateLinks retires, at once, every pooled node-link backend whose
+// link did not verify under a CA that is still trusted, and closes it: a
+// change of the trusted CAs (Server.onNodeLinkTrustChange) calls it, so a
+// long-running stream under a withdrawn CA is torn down without waiting for
+// a later lookup of its host (cachedBackend). Embedded agents' backends are
+// not CA-bound and are left alone.
+func (p *remoteBackendPool) revalidateLinks() {
+	if p.trustGeneration == nil {
+		return
+	}
+	trust := p.trustGeneration()
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for host, entry := range p.entries {
+		if p.embeddedHost(host) {
+			continue
+		}
+		binding := entry.identity + "\x00" + trust
+		if entry.binding == binding {
+			continue
+		}
+		evicted = append(evicted, p.retainVerifiedBackends(entry)...)
+		entry.binding = binding
+	}
+}
+
+// stillVerified reports whether b's node link last verified under a CA the
+// pool still trusts. A backend with no record, or whose handshake has not
+// verified a CA yet, is not. Called with mu held.
+func (p *remoteBackendPool) stillVerified(b *orchestration.RemoteACPBackend) bool {
+	link := p.links[b]
+	if link == nil || p.trustsCA == nil {
+		return false
+	}
+	ca := link.get()
+	return ca != nil && p.trustsCA(ca)
+}
+
+// retainVerifiedBackends drops, from entry, every backend whose node link
+// did not verify under a CA that is still trusted (stillVerified), and
+// returns them for the caller to close (closeEvicted) once mu is released,
+// so no session keeps a connection whose CA has left the trust. Called with
+// mu held.
+func (p *remoteBackendPool) retainVerifiedBackends(entry *pooledDaemon) []*orchestration.RemoteACPBackend {
+	var evicted []*orchestration.RemoteACPBackend
+	for name, b := range entry.backends {
+		if !p.stillVerified(b) {
+			delete(entry.backends, name)
+			delete(p.links, b)
+			evicted = append(evicted, b)
+		}
+	}
+	return evicted
+}
+
+// closeEvicted closes the backends retainVerifiedBackends dropped: their
+// connections are torn down and every later call on them fails. Called
+// without mu held.
+func (p *remoteBackendPool) closeEvicted(evicted []*orchestration.RemoteACPBackend) {
+	for _, b := range evicted {
+		if err := b.CloseAll(); err != nil && p.logger != nil {
+			p.logger.Warnf("Closing a node-link backend whose CA left the trust: %v", err)
+		}
+	}
+}
+
+// forgetBackends drops the node-link records of backends the pool no longer
+// holds. Called with mu held.
+func (p *remoteBackendPool) forgetBackends(entry *pooledDaemon) {
+	for _, b := range entry.backends {
+		delete(p.links, b)
+	}
 }
 
 // cachedBackend returns the pooled instance for the (daemon, backend) pair.
-// A binding that no longer matches (backendBinding) means the daemon at this
-// host was replaced, re-enrolled or is verified under other trust, so EVERY
-// backend cached for the host is dropped — invalidation is per daemon even
-// though lookup is per backend.
+// A binding that no longer matches (backendBinding) because the daemon at
+// this host was replaced or re-enrolled drops EVERY backend cached for the
+// host — invalidation is per daemon even though lookup is per backend. A
+// binding that no longer matches because the trust changed keeps only the
+// backends whose own node link verified under a CA that is still trusted
+// (retainVerifiedBackends).
 //
 // The dropped instances are not closed here: a session spawned before the
 // replacement still holds its instance and its conn, and closing the pool
@@ -1170,6 +1453,8 @@ func (p *remoteBackendPool) cachedBackend(
 	reg *orchestration.FleetNode,
 	backend string,
 ) (*orchestration.RemoteACPBackend, string, bool) {
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	binding := p.backendBinding(reg)
@@ -1178,8 +1463,13 @@ func (p *remoteBackendPool) cachedBackend(
 		return nil, binding, false
 	}
 	if entry.binding != binding {
-		delete(p.entries, reg.Host)
-		return nil, binding, false
+		if entry.identity != nodeIdentity(reg) {
+			p.forgetBackends(entry)
+			delete(p.entries, reg.Host)
+			return nil, binding, false
+		}
+		evicted = p.retainVerifiedBackends(entry)
+		entry.binding = binding
 	}
 	cached, ok := entry.backends[backend]
 	return cached, binding, ok
@@ -1199,20 +1489,32 @@ func (p *remoteBackendPool) storeBackend(
 	binding string,
 	built *orchestration.RemoteACPBackend,
 ) (*orchestration.RemoteACPBackend, bool) {
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.backendBinding(reg) != binding {
+		delete(p.links, built)
 		return nil, false
 	}
 	entry, ok := p.entries[reg.Host]
+	if ok && entry.binding != binding && entry.identity == nodeIdentity(reg) {
+		evicted = p.retainVerifiedBackends(entry)
+		entry.binding = binding
+	}
 	if !ok || entry.binding != binding {
+		if ok {
+			p.forgetBackends(entry)
+		}
 		entry = &pooledDaemon{
 			binding:  binding,
+			identity: nodeIdentity(reg),
 			backends: map[string]*orchestration.RemoteACPBackend{},
 		}
 		p.entries[reg.Host] = entry
 	}
 	if existing, ok := entry.backends[backend]; ok {
+		delete(p.links, built)
 		return existing, true
 	}
 	entry.backends[backend] = built
