@@ -32,6 +32,10 @@ import (
 type MemoryStorage struct {
 	mu sync.RWMutex
 
+	// revocationGenerations holds each account's revocation generation,
+	// keyed by tenant and uid.
+	revocationGenerations map[string]uint64
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
 
@@ -125,8 +129,9 @@ func (m *MemoryStorage) CreateTenant(ctx context.Context, tenant *Tenant) error 
 	}
 
 	// Create a copy to avoid external modifications
-	t := *tenant
-	m.tenants[tenant.ID] = &t
+	// Store a copy that shares no pointer with the caller's tenant, so the
+	// caller cannot change the stored registration claim outside the lock.
+	m.tenants[tenant.ID] = copySelfRegTenant(tenant)
 
 	// Initialize BaaS-layer IAM quotas (0 means unlimited).
 	// Engine-level quotas (users, roles, storage) are owned by qrdb TenantServicer.
@@ -148,21 +153,24 @@ func (m *MemoryStorage) GetTenant(ctx context.Context, id string) (*Tenant, erro
 		return nil, NewTenantNotFoundError(id)
 	}
 
-	// Return a copy
-	t := *tenant
-	return &t, nil
+	// Return a copy that shares no pointer with the stored record.
+	return copySelfRegTenant(tenant), nil
 }
 
 func (m *MemoryStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, exists := m.tenants[tenant.ID]; !exists {
+	cur, exists := m.tenants[tenant.ID]
+	if !exists {
 		return NewTenantNotFoundError(tenant.ID)
 	}
 
-	// Create a copy
+	// Store a copy that keeps the stored SelfRegistration: only the fenced
+	// Claim/Finish/DiscardSelfRegistration writers change it, so a caller's
+	// stale read copy can never undo a committed finish or discard.
 	t := *tenant
+	t.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
 	t.Updated = time.Now()
 	m.tenants[tenant.ID] = &t
 
@@ -221,11 +229,13 @@ func (m *MemoryStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*T
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	// Each listed tenant is a copy that shares no pointer with the stored
+	// record, and the list is in ID order so offset pages are stable.
 	var result []*Tenant
 	for _, tenant := range m.tenants {
-		t := *tenant
-		result = append(result, &t)
+		result = append(result, copySelfRegTenant(tenant))
 	}
+	slices.SortFunc(result, func(a, b *Tenant) int { return cmp.Compare(a.ID, b.ID) })
 
 	// Apply pagination
 	start := opts.Offset
@@ -908,6 +918,10 @@ func (m *MemoryStorage) ListRoles(ctx context.Context, tenantID string, opts Lis
 		}
 	}
 
+	// Map iteration order is random; sort by ID so offset pages list every
+	// role exactly once, as ListUsers does.
+	slices.SortFunc(result, func(a, b *Role) int { return cmp.Compare(a.ID, b.ID) })
+
 	// Apply pagination
 	start := opts.Offset
 	if start >= len(result) {
@@ -998,6 +1012,10 @@ func (m *MemoryStorage) ListPolicies(ctx context.Context, tenantID string, opts 
 			result = append(result, &p)
 		}
 	}
+
+	// Map iteration order is random; sort by name, unique within the
+	// tenant, so offset pages list every policy exactly once.
+	slices.SortFunc(result, func(a, b *Policy) int { return cmp.Compare(a.Metadata.Name, b.Metadata.Name) })
 
 	// Apply pagination
 	start := opts.Offset
@@ -1097,6 +1115,10 @@ func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts List
 	}
 	// Map iteration order is random: pages come from one stable order, so
 	// consecutive pages neither repeat nor skip an app.
+	slices.SortFunc(result, func(a, b *Application) int { return cmp.Compare(a.ClientID, b.ClientID) })
+
+	// Map iteration order is random; sort by client ID so offset pages list
+	// every application exactly once.
 	slices.SortFunc(result, func(a, b *Application) int { return cmp.Compare(a.ClientID, b.ClientID) })
 
 	// Apply pagination
@@ -1270,6 +1292,22 @@ func (m *MemoryStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
+// ConsumeRefreshToken revokes the credential jti only if it is still live,
+// as one check-and-set under m.mu, and reports whether this call revoked it:
+// of concurrent redemptions of one refresh credential exactly one wins.
+func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	token, ok := m.tokens[jti]
+	if !ok || m.revokedTokens[jti] || token.Revoked {
+		return false, nil
+	}
+	m.revokedTokens[jti] = true
+	token.Revoked = true
+	return true, nil
+}
+
 func (m *MemoryStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1307,6 +1345,45 @@ func (m *MemoryStorage) ListTokensByUser(ctx context.Context, userID string) ([]
 		}
 	}
 
+	return result, nil
+}
+
+// AccountRevocationGeneration returns the account's revocation generation.
+func (m *MemoryStorage) AccountRevocationGeneration(_ context.Context, tenantID string, uid uint64) (uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.revocationGenerations[revocationGenerationKey(tenantID, uid)], nil
+}
+
+// BumpAccountRevocationGeneration moves the account's revocation generation on.
+func (m *MemoryStorage) BumpAccountRevocationGeneration(_ context.Context, tenantID string, uid uint64) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.revocationGenerations == nil {
+		m.revocationGenerations = make(map[string]uint64)
+	}
+	key := revocationGenerationKey(tenantID, uid)
+	m.revocationGenerations[key]++
+	return m.revocationGenerations[key], nil
+}
+
+// ListTokensByOwner lists the tokens issued to account uid in tenantID,
+// matched on the recorded owner (see tokenOwner). A token with no owner,
+// such as a service-account token, is never listed for any account.
+func (m *MemoryStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
+	if uid == 0 {
+		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.MemoryStorage.ListTokensByOwner", "uid is required")
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var result []*Token
+	for _, token := range m.tokens {
+		if tokenOwnedBy(token, tenantID, uid) {
+			t := *token
+			result = append(result, &t)
+		}
+	}
 	return result, nil
 }
 

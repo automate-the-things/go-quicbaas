@@ -194,6 +194,24 @@ arguments are in its `inputSchema` from `tools/list`.
 - `quicbaas_parameter_*` — parameter store
 - `quicbaas_msg_*` — messaging channels, publish and subscribe
 
+The KV tools (`quicbaas_kv_put`, `quicbaas_kv_get`, `quicbaas_kv_delete`)
+call the same KV service as REST and gRPC, so the service builds the
+canonical key from the caller's tenant. Their arguments:
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `entity_type` | string | yes | Entity type |
+| `id` | decimal string | yes | Entity ID (uint64) |
+| `shard_id` | decimal string | no | Target shard; `0` (default) lets the service route |
+| `consistency` | decimal string | no | `0` default, `1` eventual, `2` linearizable, `3` strong |
+| `timeout_ms` | decimal string | get only | Read timeout in milliseconds; `0` (default) uses the service default |
+| `data` | base64 string | put only | Entity bytes, standard base64 |
+
+Every uint64 in arguments and answers (`id`, `shard_id`, `version`,
+`leader_id`) is a decimal string: a JSON number loses precision above 2^53.
+A missing entity answers `"found": false` with no `data`; any other service
+failure is a tool error, never a miss.
+
 The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicbaas_kv_delete`) take an optional `expectedVersion`. When it is given, the write is applied only if the key's current version equals it; a key that does not exist has version 0, so `expectedVersion` 0 means create-only. On a mismatch the call fails with a resource-conflict tool error and nothing changes. When it is omitted, the write is unconditional. The get tool (`qrdb_get` / `quicbaas_kv_get`) returns the key's current version, read together with the value, so a caller can read a key and pass that version back as `expectedVersion`. A successful conditional put returns the new version, `expectedVersion` + 1.
 
 ### Cluster and operations
