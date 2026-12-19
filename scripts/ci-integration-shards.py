@@ -40,7 +40,8 @@ The rule, in order, for each changed file:
 
 Any doubt selects every shard: a CHANGED or GRAPH file that cannot be read,
 an empty diff, a graph that is empty, names an incomplete package or lacks a
-binary, a shard script that fails, or no package that drives the CLI.
+binary, a shard script that fails, a shard that runs no package of the graph,
+or no package that drives the CLI.
 """
 
 import os
@@ -188,8 +189,8 @@ def select(root, files, graph_text, log):
                 ["sh", os.path.join(root, SHARD_SCRIPT), s], input="\n".join(roots) + "\n",
                 capture_output=True, text=True, cwd=root, check=False,
             )
-            if p.returncode not in (0, 1):
-                raise Doubt("shard_packages.sh %s exited %d" % (s, p.returncode))
+            if p.returncode != 0:
+                raise Doubt("shard_packages.sh %s exited %d: shard %s runs no package of the graph" % (s, p.returncode, s))
             for pkg in p.stdout.split():
                 owners.setdefault(pkg, []).append(s)
         cli_shards = sorted({s for r in roots if r != daemon and drives_cli(root, mod, r) for s in owners.get(r, [])})

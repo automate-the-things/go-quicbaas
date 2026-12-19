@@ -10,6 +10,10 @@ no Go toolchain:
   cmd/quicbaas            imports sdk/go and pkg/cli-like packages (pkg/cli)
   test/integration/cli    drives the CLI binary (its own files say so)
   test/integration/cluster, test/integration/raft  import sdk/go
+  test/integration/iam, test/integration/secrets, test/integration/kms
+                          import nothing of the module; one package for each
+                          shard that has no other (iam's and kms's own files
+                          drive the CLI binary)
 """
 
 import importlib.util
@@ -45,6 +49,9 @@ def graph(*extra):
         entry(M + "/test/integration/cluster_test [" + M + "/test/integration/cluster.test]", M + "/sdk/go"),
         entry(M + "/test/integration/cluster.test", M + "/sdk/go", "testing"),
         entry(M + "/test/integration/raft.test", M + "/sdk/go", "testing"),
+        entry(M + "/test/integration/iam.test", "testing"),
+        entry(M + "/test/integration/secrets.test", "testing"),
+        entry(M + "/test/integration/kms.test", "testing"),
     ]
     return "\n".join(lines + list(extra)) + "\n"
 
@@ -62,7 +69,7 @@ class Selection(unittest.TestCase):
 
     # The issue's acceptance diffs.
     def test_cli_source_selects_the_cli_shards(self):
-        self.assertPick(["cmd/quicbaas/rebalance.go"], ["cli-1", "cli-2", "cli-3"])
+        self.assertPick(["cmd/quicbaas/rebalance.go"], ["cli-1", "cli-2", "cli-3", "iam", "rest2"])
 
     def test_cluster_tests_select_core(self):
         self.assertPick(["test/integration/cluster/rebalance_test.go"], ["core"])
@@ -92,10 +99,10 @@ class Selection(unittest.TestCase):
 
     # A package an integration package imports selects its shards.
     def test_a_transitive_import_selects_its_importers(self):
-        self.assertPick(["sdk/go/qrdb.go"], ["cli-1", "cli-2", "cli-3", "core", "rest1"])
+        self.assertPick(["sdk/go/qrdb.go"], ["cli-1", "cli-2", "cli-3", "iam", "core", "rest1", "rest2"])
 
     def test_testdata_belongs_to_its_package(self):
-        self.assertPick(["sdk/go/testdata/x.json"], ["cli-1", "cli-2", "cli-3", "core", "rest1"])
+        self.assertPick(["sdk/go/testdata/x.json"], ["cli-1", "cli-2", "cli-3", "iam", "core", "rest1", "rest2"])
 
     def test_a_test_file_of_a_package_no_shard_runs_selects_none(self):
         self.assertPick(["sdk/go/qrdb_test.go"], [])
@@ -136,8 +143,13 @@ class Selection(unittest.TestCase):
         g = "\n".join(l for l in graph().splitlines() if not l.startswith(M + "/cmd/quicbaas\t"))
         self.assertPick(["pkg/labstrings/allowlist.go"], EVERY, g=g)
 
+    def test_a_shard_without_a_graph_package_selects_every_shard(self):
+        g = "\n".join(l for l in graph().splitlines() if not l.startswith(M + "/test/integration/iam.test\t"))
+        self.assertPick(["pkg/labstrings/allowlist.go"], EVERY, g=g)
+
     def test_no_cli_driver_selects_every_shard(self):
-        g = "\n".join(l for l in graph().splitlines() if "/test/integration/cli" not in l.split("\t")[0])
+        drivers = ("/test/integration/cli", "/test/integration/iam", "/test/integration/kms")
+        g = "\n".join(l for l in graph().splitlines() if not any(d in l.split("\t")[0] for d in drivers))
         self.assertPick(["pkg/labstrings/allowlist.go"], EVERY, g=g)
 
 
