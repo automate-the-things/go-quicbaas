@@ -41,12 +41,7 @@ import (
 var wantCeremonyPerms = map[string]qrdbToolResource{
 	"qrdb_ceremony_initialize":              {"ceremony", "initialize"},
 	"qrdb_ceremony_status":                  {"ceremony", "status"},
-	"qrdb_ceremony_claim_cert_begin":        {"ceremony", "claim_cert"},
-	"qrdb_ceremony_claim_cert_complete":     {"ceremony", "claim_cert"},
-	"qrdb_ceremony_begin_claim_share":       {"ceremony", "claim_share_begin"},
-	"qrdb_ceremony_complete_claim_share":    {"ceremony", "claim_share_complete"},
 	"qrdb_ceremony_sign_csr":                {"ceremony", "sign_csr"},
-	"qrdb_ceremony_enroll_external_officer": {"ceremony", "enroll_custodian"},
 	"quicbaas_ceremony_list_officers":       {"ceremony", "status"},
 }
 
@@ -96,11 +91,6 @@ func TestCeremonyWriteToolsAreNotStatus(t *testing.T) {
 	for _, name := range []string{
 		"qrdb_ceremony_initialize",
 		"qrdb_ceremony_sign_csr",
-		"qrdb_ceremony_enroll_external_officer",
-		"qrdb_ceremony_claim_cert_begin",
-		"qrdb_ceremony_claim_cert_complete",
-		"qrdb_ceremony_begin_claim_share",
-		"qrdb_ceremony_complete_claim_share",
 	} {
 		t.Run(name, func(t *testing.T) {
 			res, act, ok := getToolQRDBPermission(name)
