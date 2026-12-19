@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
@@ -86,5 +87,68 @@ func TestCatalogLockStore_RefusesCatalogKeys(t *testing.T) {
 		if _, err := store.PutIfAbsent(context.Background(), key, []byte("v")); err == nil {
 			t.Fatalf("PutIfAbsent(%q) succeeded on a catalog key", key)
 		}
+	}
+}
+
+// loseGuard clears the write guard of tenant1/s, as another node does once
+// it is past its expiry.
+func loseGuard(t *testing.T, store LockStore) {
+	t.Helper()
+	bg := context.Background()
+	key := guardKey("tenant1", "s")
+	record, err := store.Get(bg, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.CompareAndDelete(bg, key, record); err != nil || !ok {
+		t.Fatalf("clear the guard: %v, %v", ok, err)
+	}
+}
+
+// TestLock_AcquireAfterGuardLossChangesNothing: a LOCK whose write guard is
+// lost before its lock record is stored stores nothing: the guard's record
+// is a condition of the lock transition's own transaction (#3734).
+func TestLock_AcquireAfterGuardLossChangesNothing(t *testing.T) {
+	store, err := NewCatalogLockStore(catalog.NewMemoryKV())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLocker(store)
+	err = l.serialize(context.Background(), "tenant1", "s", func(ctx context.Context) error {
+		loseGuard(t, store)
+		return l.acquire(ctx, "tenant1", "s", &LockInfo{ID: "late"})
+	})
+	if !errors.Is(err, catalog.ErrCommitExpectationFailed) {
+		t.Fatalf("LOCK after the guard was lost = %v, want ErrCommitExpectationFailed", err)
+	}
+	if held, _, err := l.holder(context.Background(), "tenant1", "s"); err != nil || held != nil {
+		t.Fatalf("holder after a LOCK whose guard was lost = %+v, %v; want none", held, err)
+	}
+}
+
+// TestLock_ReleaseAfterGuardLossChangesNothing: an UNLOCK whose write guard
+// is lost before its lock record is removed removes nothing (#3734).
+func TestLock_ReleaseAfterGuardLossChangesNothing(t *testing.T) {
+	store, err := NewCatalogLockStore(catalog.NewMemoryKV())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLocker(store)
+	if err := l.acquire(context.Background(), "tenant1", "s", &LockInfo{ID: "holder"}); err != nil {
+		t.Fatal(err)
+	}
+	relErr := l.serialize(context.Background(), "tenant1", "s", func(ctx context.Context) error {
+		loseGuard(t, store)
+		return l.release(ctx, "tenant1", "s", "holder")
+	})
+	if !errors.Is(relErr, catalog.ErrCommitExpectationFailed) {
+		t.Fatalf("UNLOCK after the guard was lost = %v, want ErrCommitExpectationFailed", relErr)
+	}
+	if got := statusOf(relErr); got != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", got)
+	}
+	held, _, err := l.holder(context.Background(), "tenant1", "s")
+	if err != nil || held == nil || held.ID != "holder" {
+		t.Fatalf("holder after an UNLOCK whose guard was lost = %+v, %v; want holder", held, err)
 	}
 }
