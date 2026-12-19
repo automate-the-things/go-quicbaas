@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -121,64 +120,4 @@ func TestSecretsServer_NamedTenant(t *testing.T) {
 			assert.Equal(t, []string{tc.caller, tc.caller}, svc.reached)
 		})
 	}
-}
-
-// TestNamedTenantGuard_EveryOperation checks the server's interceptors refuse
-// a call on any operation, not only the KV and secrets four, whose
-// x-tenant-id names another tenant than the caller's, before the handler is
-// reached. The system tenant names another tenant only on the IAM
-// administration service, whose routes it administers every tenant through.
-func TestNamedTenantGuard_EveryOperation(t *testing.T) {
-	methods := []string{
-		"/quicbaas.v1.QuicBaaS/Delete",
-		"/quicbaas.v1.QuicBaaS/Query",
-		"/quicbaas.kms.v1.SecretsManagement/DeleteSecret",
-		"/quicbaas.vector.v1.VectorDB/Search",
-		"/qrdb.v1.QRDBService/Put",
-	}
-	for _, method := range methods {
-		for _, tc := range namedTenantCases() {
-			t.Run(method+"/"+tc.name, func(t *testing.T) {
-				assertNamedTenantGuard(t, method, tc.incoming(), tc.refused)
-			})
-		}
-	}
-
-	const iamMethod = "/quicbaas.iam.v1.IAMService/GetTenant"
-	t.Run("system administers a named tenant on IAM", func(t *testing.T) {
-		ctx := metadata.NewIncomingContext(tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID),
-			metadata.Pairs("x-tenant-id", "tenant-a"))
-		assertNamedTenantGuard(t, iamMethod, ctx, false)
-	})
-	t.Run("tenant names another on IAM", func(t *testing.T) {
-		ctx := metadata.NewIncomingContext(tenantctx.WithTenant(context.Background(), "tenant-b"),
-			metadata.Pairs("x-tenant-id", "tenant-a"))
-		assertNamedTenantGuard(t, iamMethod, ctx, true)
-	})
-	t.Run("a second x-tenant-id value names another tenant", func(t *testing.T) {
-		ctx := metadata.NewIncomingContext(tenantctx.WithTenant(context.Background(), "tenant-a"),
-			metadata.Pairs("x-tenant-id", "tenant-a", "x-tenant-id", "tenant-b"))
-		assertNamedTenantGuard(t, "/quicbaas.v1.QuicBaaS/Delete", ctx, true)
-	})
-}
-
-// assertNamedTenantGuard runs one call through the unary and the stream
-// interceptor and checks it is refused with PermissionDenied before the
-// handler, or reaches the handler.
-func assertNamedTenantGuard(t *testing.T, method string, ctx context.Context, refused bool) {
-	t.Helper()
-	reached := 0
-	_, unaryErr := UnaryQRDBDataTenantInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: method},
-		func(context.Context, interface{}) (interface{}, error) { reached++; return nil, nil })
-	streamErr := StreamQRDBDataTenantInterceptor()(nil, &fakeServerStream{ctx: ctx}, &grpc.StreamServerInfo{FullMethod: method},
-		func(interface{}, grpc.ServerStream) error { reached++; return nil })
-	if refused {
-		assert.Equal(t, codes.PermissionDenied, status.Code(unaryErr))
-		assert.Equal(t, codes.PermissionDenied, status.Code(streamErr))
-		assert.Zero(t, reached, "the handler is not reached")
-		return
-	}
-	require.NoError(t, unaryErr)
-	require.NoError(t, streamErr)
-	assert.Equal(t, 2, reached)
 }

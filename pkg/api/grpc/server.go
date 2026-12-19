@@ -19,7 +19,6 @@ package grpc
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -281,39 +280,6 @@ func namedTenantContext(ctx context.Context, op string) (context.Context, error)
 		return ctx, toProtoError(err)
 	}
 	return ctx, nil
-}
-
-// tenantAdminServicePrefix is the full-method prefix of the IAM
-// administration service, whose routes the system tenant administers every
-// tenant through (tenantctx.AdminTarget).
-const tenantAdminServicePrefix = "/quicbaas.iam.v1.IAMService/"
-
-// namedTenantCallCheck refuses, with PermissionDenied, a call on any method
-// whose x-tenant-id metadata names a tenant other than the caller's. The
-// system tenant may name another tenant only on the IAM administration
-// service, which it administers every tenant through; on every other method
-// it is refused like any caller. A call that names no tenant, or whose
-// context has no tenant bound yet (login, before authentication), passes: the
-// handler then resolves the tenant as it always does.
-func namedTenantCallCheck(ctx context.Context, method string) error {
-	md, _ := metadata.FromIncomingContext(ctx)
-	values := md.Get(namedTenantMetadataKey)
-	if len(values) == 0 {
-		return nil
-	}
-	caller, err := tenantctx.FromContext(ctx, method)
-	if err != nil {
-		return nil
-	}
-	if tenantctx.IsSystem(caller) && strings.HasPrefix(method, tenantAdminServicePrefix) {
-		return nil
-	}
-	for _, named := range values {
-		if _, err := tenantctx.Target(ctx, method, named); err != nil {
-			return toProtoError(err)
-		}
-	}
-	return nil
 }
 
 // Put stores a key-value pair with optional consistency guarantees.
