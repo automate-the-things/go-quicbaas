@@ -209,7 +209,58 @@ func TestEvaluateResponseDeadlines(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := EvaluateResponseDeadlines(tc.headSHA, tc.checks, tc.reviews, reviewerContexts, now, window)
+			got := EvaluateResponseDeadlines(tc.headSHA, tc.checks, tc.reviews, reviewerContexts, AdvisoryReviewers{}, now, window)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEvaluateResponseDeadlines_AdvisoryRequestIsNotOwed(t *testing.T) {
+	const head = "head-new"
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	advisory := AdvisoryReviewers{logins: map[string]bool{"qwen-review": true}}
+	review := func(reviewer string, verdict ReviewVerdict, submitted time.Duration) ReviewRecord {
+		return ReviewRecord{Reviewer: reviewer, HeadSHA: head, Verdict: verdict, Round: 1, SubmittedAt: now.Add(-submitted)}
+	}
+	cases := []struct {
+		name     string
+		advisory AdvisoryReviewers
+		reviews  []ReviewRecord
+		want     []ResponseDue
+	}{
+		{
+			name:     "advisory request alone is owed nothing",
+			advisory: advisory,
+			reviews:  []ReviewRecord{review("qwen-review", VerdictRequestChanges, 25*time.Hour)},
+			want:     nil,
+		},
+		{
+			name:     "advisory login matched trimmed and case-insensitive",
+			advisory: advisory,
+			reviews:  []ReviewRecord{review(" Qwen-Review ", VerdictRequestChanges, 25*time.Hour)},
+			want:     nil,
+		},
+		{
+			name:     "binding request beside an advisory one keeps its own age",
+			advisory: advisory,
+			reviews: []ReviewRecord{
+				review("qwen-review", VerdictRequestChanges, 25*time.Hour),
+				review("alice", VerdictRequestChanges, 30*time.Minute),
+			},
+			want: []ResponseDue{{Kind: responseChanges, HeadSHA: head, Since: now.Add(-30 * time.Minute)}},
+		},
+		{
+			name:     "zero value makes nothing advisory",
+			advisory: AdvisoryReviewers{},
+			reviews:  []ReviewRecord{review("qwen-review", VerdictRequestChanges, 25*time.Hour)},
+			want:     []ResponseDue{{Kind: responseChanges, HeadSHA: head, Since: now.Add(-25 * time.Hour), Overdue: true, Defect: true}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EvaluateResponseDeadlines(head, nil, tc.reviews, nil, tc.advisory, now, 10*time.Minute)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, tc.want)
 			}

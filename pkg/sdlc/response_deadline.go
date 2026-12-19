@@ -67,7 +67,10 @@ type ResponseDue struct {
 // an act from outside the tests and never their verdict on the change. The
 // statuses reviewers publish (reviewerContexts, the binding's
 // ReviewerStatusContexts) are not CI: a request for changes posts a failed
-// status, and it is owed the review deadline, never the red one.
+// status, and it is owed the review deadline, never the red one. An advisory
+// reviewer's request for changes (advisory, the binding's AdvisoryReviewers)
+// is owed nothing: the gate reads past it and its findings are never sent to
+// the worker. The zero value makes nothing advisory.
 //
 // A newer request for changes never resets the deadline of an older one that
 // is still unanswered: the clock starts at the oldest outstanding request on
@@ -81,7 +84,7 @@ type ResponseDue struct {
 // is then the oldest dated request, or zero when none is dated.
 //
 // The evaluator is pure: it calls no forge, reads no store and no clock.
-func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, reviewerContexts []string, now time.Time, settleWindow time.Duration) []ResponseDue {
+func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, reviewerContexts []string, advisory AdvisoryReviewers, now time.Time, settleWindow time.Duration) []ResponseDue {
 	if headSHA == "" {
 		return nil
 	}
@@ -94,7 +97,7 @@ func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []R
 			Overdue: now.Sub(since) >= redOverdueAfter,
 		})
 	}
-	if request, ok := outstandingRequest(headSHA, reviews); ok {
+	if request, ok := outstandingRequest(headSHA, advisory.Binding(reviews)); ok {
 		owed := ResponseDue{Kind: responseChanges, HeadSHA: headSHA, Since: request.since, Overdue: request.undated}
 		if !request.since.IsZero() {
 			waited := now.Sub(request.since)
