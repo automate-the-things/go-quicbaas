@@ -61,8 +61,9 @@ func TestQRDBCredentialClient_VerbsCallGoQRDBTools(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.CredentialRotate(ctx, &qrdbtransport.CredentialRotateRequest{Name: "n", NewValue: []byte{0x00, 0xff}, GracePeriodSeconds: 30})
 	require.NoError(t, err)
-	_, err = c.CredentialRetrieveVersion(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{Name: "n", Version: 3})
+	buf, err := c.CredentialRetrieveVersionBuffer(ctx, &qrdbtransport.CredentialRetrieveVersionRequest{Name: "n", Version: 3})
 	require.NoError(t, err)
+	buf.Destroy()
 	_, err = c.CredentialListVersions(ctx, &qrdbtransport.CredentialListVersionsRequest{Name: "n"})
 	require.NoError(t, err)
 	_, err = c.CredentialGCExpired(ctx, &qrdbtransport.CredentialGCRequest{Name: "n"})
@@ -83,8 +84,8 @@ func TestQRDBCredentialClient_VerbsCallGoQRDBTools(t *testing.T) {
 	assert.Equal(t, map[string]interface{}{"name": "n", "value": v}, args["qrdb_credential_store"])
 }
 
-// TestQRDBCredentialClient_RetrieveDecodesBase64 pins that CredentialRetrieve
-// decodes the tool's base64 text back to the raw bytes.
+// TestQRDBCredentialClient_RetrieveDecodesBase64 pins that
+// CredentialRetrieveBuffer decodes the tool's base64 text back to the raw bytes.
 func TestQRDBCredentialClient_RetrieveDecodesBase64(t *testing.T) {
 	value := []byte{0x00, 0xff, 0x80, 0xfe}
 	var gotName interface{}
@@ -99,9 +100,13 @@ func TestQRDBCredentialClient_RetrieveDecodesBase64(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = tr.Close() }()
 
-	got, err := tr.QRDBCredentials().CredentialRetrieve(context.Background(), "bin")
+	buf, err := tr.QRDBCredentials().CredentialRetrieveBuffer(context.Background(), "bin")
 	require.NoError(t, err)
-	assert.Equal(t, value, got)
+	defer buf.Destroy()
+	require.NoError(t, buf.WithBytes(func(got []byte) error {
+		assert.Equal(t, value, got)
+		return nil
+	}))
 	assert.Equal(t, "bin", gotName)
 }
 
@@ -115,7 +120,7 @@ func TestQRDBCredentialClient_RefusesNilRequest(t *testing.T) {
 	assert.Error(t, c.CredentialSubmit(ctx, nil))
 	_, err := c.CredentialRotate(ctx, nil)
 	assert.Error(t, err)
-	_, err = c.CredentialRetrieveVersion(ctx, nil)
+	_, err = c.CredentialRetrieveVersionBuffer(ctx, nil)
 	assert.Error(t, err)
 	_, err = c.CredentialListVersions(ctx, nil)
 	assert.Error(t, err)
