@@ -274,6 +274,11 @@ func (a *xkmsCAServicer) SignCSR(ctx context.Context, req *xkmstransport.SignCSR
 	if len(req.CSRPEM) == 0 {
 		return nil, ErrXKMSCAMissingCSR
 	}
+	// The go-xkms trusted CA has no CSR attestation verification, so an
+	// attested request is refused rather than signed unverified.
+	if SignCSRCarriesAttestation(req) {
+		return nil, ErrXKMSCAAttestationUnsupported
+	}
 
 	tenantID, err := a.resolveTenant(ctx, "sign csr", req.TenantID)
 	if err != nil {
@@ -282,7 +287,7 @@ func (a *xkmsCAServicer) SignCSR(ctx context.Context, req *xkmstransport.SignCSR
 	if err := a.checkServiceKind("sign csr", req.Profile, tenantID); err != nil {
 		return nil, err
 	}
-	opts := a.signOptionsWithSPIFFE(req.Profile, req.ValidityDays, tenantID)
+	opts := a.signOptionsWithSPIFFE(req.Profile, req.ValidityDays, tenantID, service.CSRCommonName(req.CSRPEM))
 
 	cert, err := ca.SignCSR(ctx, req.CSRPEM, opts)
 	if err != nil {
@@ -311,19 +316,39 @@ func (a *xkmsCAServicer) SignCSR(ctx context.Context, req *xkmstransport.SignCSR
 	}, nil
 }
 
-// applyKeypairSPIFFE folds the operator-configured SPIFFE trust domain, the
+// stampKeypairSPIFFE folds the operator-configured SPIFFE trust domain, the
 // request tenant, and the profile-derived SPIFFE workload kind onto a keypair-
 // issuance CertificateRequest. It is the generate-and-distribute counterpart of
 // signOptionsWithSPIFFE: the CA forwards these request fields into the same
 // spiffe.BuildURI synthesis site SignCSR uses. When the trust domain or tenant
 // is empty no SPIFFE SAN is requested (single-domain / pre-broker mode).
-func (a *xkmsCAServicer) applyKeypairSPIFFE(certReq *xkmssdk.TrustedCACertificateRequest, profile, tenantID string) {
+func stampKeypairSPIFFE(certReq *xkmssdk.TrustedCACertificateRequest, profile, tenantID, spiffeTrustDomain string) {
 	certReq.TenantID = tenantID
-	if a.spiffeTrustDomain == "" || tenantID == "" {
+	if spiffeTrustDomain == "" || tenantID == "" {
 		return
 	}
-	certReq.SPIFFETrustDomain = a.spiffeTrustDomain
+	certReq.SPIFFETrustDomain = spiffeTrustDomain
 	certReq.SPIFFEKind = service.SPIFFEKindForProfile(profile)
+	// SPIFFEName stays empty: go-xkms owns the SPIFFE name policy and
+	// derives the workload name from the subject CN.
+}
+
+// KeypairCertificateRequest builds the go-xkms certificate request of the
+// generate-and-distribute (keypair) path: the subject, the parsed SANs, the
+// validity and the tenant-scoped SPIFFE fields. The servicer's
+// IssueCertificate and the server's tenant binding share it, so both issue
+// the same request for the same input.
+func KeypairCertificateRequest(commonName, organization string, sans []string, validityDays int, profile, tenantID, spiffeTrustDomain string) *xkmssdk.TrustedCACertificateRequest {
+	certReq := &xkmssdk.TrustedCACertificateRequest{
+		Subject: xkmssdk.TrustedCASubject{
+			CommonName:   commonName,
+			Organization: organization,
+		},
+		SANS:  parseSANs(sans),
+		Valid: validityDays,
+	}
+	stampKeypairSPIFFE(certReq, profile, tenantID, spiffeTrustDomain)
+	return certReq
 }
 
 // signOptionsWithSPIFFE builds the TrustedCASignOptions for a CSR signing
@@ -331,7 +356,7 @@ func (a *xkmsCAServicer) applyKeypairSPIFFE(certReq *xkmssdk.TrustedCACertificat
 // request tenant, and the SPIFFE workload kind derived from the certificate
 // profile. When the trust domain or tenant is empty the CA omits the SPIFFE
 // SAN (single-domain / pre-broker mode).
-func (a *xkmsCAServicer) signOptionsWithSPIFFE(profile string, validityDays int, tenantID string) *xkmssdk.TrustedCASignOptions {
+func (a *xkmsCAServicer) signOptionsWithSPIFFE(profile string, validityDays int, tenantID, commonName string) *xkmssdk.TrustedCASignOptions {
 	opts := &xkmssdk.TrustedCASignOptions{
 		Profile:      profile,
 		ValidityDays: validityDays,
@@ -340,6 +365,8 @@ func (a *xkmsCAServicer) signOptionsWithSPIFFE(profile string, validityDays int,
 	if a.spiffeTrustDomain != "" && tenantID != "" {
 		opts.SPIFFETrustDomain = a.spiffeTrustDomain
 		opts.SPIFFEKind = service.SPIFFEKindForProfile(profile)
+		// SPIFFEName stays empty: go-xkms owns the SPIFFE name policy and
+		// derives the workload name from the subject CN (commonName).
 	}
 	return opts
 }
@@ -399,15 +426,11 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 		return nil, err
 	}
 
-	sans := parseSANs(req.SANs)
-	certReq := &xkmssdk.TrustedCACertificateRequest{
-		Subject: xkmssdk.TrustedCASubject{
-			CommonName:   req.CommonName,
-			Organization: req.Organization,
-		},
-		SANS:  sans,
-		Valid: req.ValidityDays,
-	}
+	// The keypair request carries the tenant-scoped SPIFFE fields, symmetric
+	// with signOptionsWithSPIFFE on the CSR-sign path; the CA forwards them
+	// into the same spiffe.BuildURI synthesis site SignCSR uses, so both
+	// paths emit the identical canonical SAN.
+	certReq := KeypairCertificateRequest(req.CommonName, req.Organization, req.SANs, req.ValidityDays, req.Profile, tenantID, a.spiffeTrustDomain)
 
 	// Honour the requested key algorithm. An empty algorithm keeps
 	// KeyAttributes nil so the CA's own default (ECDSA P-256) applies; an
@@ -420,13 +443,6 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 		}
 		certReq.KeyAttributes = keyAttributesFor(canonical, req.CommonName)
 	}
-
-	// Stamp the tenant-scoped SPIFFE URI SAN on the generate-and-distribute
-	// (keypair) path, symmetric with signOptionsWithSPIFFE on the CSR-sign
-	// path. The CertificateRequest SPIFFE fields are forwarded by the CA into
-	// the same spiffe.BuildURI synthesis site SignCSR uses, so both paths emit
-	// the identical canonical SAN.
-	a.applyKeypairSPIFFE(certReq, req.Profile, tenantID)
 
 	// Route through IssueCertificateWithProfile when a profile is named so
 	// the CA picks up the profile's KeyUsage/ExtKeyUsage/validity defaults.
@@ -446,9 +462,15 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 		return nil, &XKMSCAOperationError{Op: "issue certificate", Err: errors.New("ca returned nil certificate")}
 	}
 
+	// The chain is the issuing CA certificate; ChainPEM is the fallback for
+	// a CA that leaves CACertificatePEM empty.
+	chain := issued.CACertificatePEM
+	if len(chain) == 0 {
+		chain = issued.ChainPEM
+	}
 	return &xkmstransport.IssueCertificateResponse{
 		CertificatePEM: append([]byte(nil), issued.CertificatePEM...),
-		ChainPEM:       append([]byte(nil), issued.ChainPEM...),
+		ChainPEM:       append([]byte(nil), chain...),
 		PrivateKeyPEM:  append([]byte(nil), issued.PrivateKeyPEM...),
 		SerialNumber:   issued.SerialNumber.Text(16),
 	}, nil
@@ -458,7 +480,7 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 // xkms.CanonicalKeyAlgorithm) to the key attributes the CA generates the
 // certificate's key pair with. It mirrors the CA's own nil-attributes default
 // (software store, TLS key type, CN = common name) and changes only the
-// algorithm, its parameters and the matching hash. applyKeypairSPIFFE sets
+// algorithm, its parameters and the matching hash. stampKeypairSPIFFE sets
 // request-level fields only, so these attributes reach the CA unchanged.
 func keyAttributesFor(canonical, commonName string) *xkmssdk.KeyAttributes {
 	attrs := &xkmssdk.KeyAttributes{
@@ -647,6 +669,16 @@ var ErrXKMSCAMissingCommonName = errors.New("xkms ca: common name is required")
 // ErrXKMSCAMissingSerial is returned when a revocation operation is called
 // without a serial number.
 var ErrXKMSCAMissingSerial = errors.New("xkms ca: serial number is required")
+
+// ErrXKMSCAAttestationUnsupported is returned when a CSR signing request
+// carries key attestation: the go-xkms trusted CA cannot verify it.
+var ErrXKMSCAAttestationUnsupported = errors.New("xkms ca: csr attestation is not supported by this CA")
+
+// SignCSRCarriesAttestation reports whether req carries any CSR key
+// attestation field.
+func SignCSRCarriesAttestation(req *xkmstransport.SignCSRRequest) bool {
+	return req != nil && (req.AttestationFormat != "" || len(req.AttestationChain) > 0 || len(req.AttestationData) > 0 || len(req.AttestationSig) > 0 || len(req.AttestationNonce) > 0)
+}
 
 // XKMSCAOperationError wraps an underlying CA failure with the operation
 // name for operator diagnostics.

@@ -208,7 +208,10 @@ func ModuleTools() []ToolSpec {
 		// they serve quicbaas's embedded CA through the shared xkmsca adapter
 		// (the REST CA routes' adapter), and go-xkms serves no tool of the
 		// same name.
-		if strings.HasPrefix(def.Name, "xkms.") && !strings.HasPrefix(def.Name, "xkms.ca.") {
+		// The one exception is xkms.ca.tcg.enroll (#1330): go-xkms's module
+		// registers xkms_ca_tcg_enroll natively, so the compatibility twin
+		// stays on the bespoke registry only.
+		if def.Name == "xkms.ca.tcg.enroll" || (strings.HasPrefix(def.Name, "xkms.") && !strings.HasPrefix(def.Name, "xkms.ca.")) {
 			continue
 		}
 		spec := ToolSpec{

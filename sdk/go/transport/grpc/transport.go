@@ -413,7 +413,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	// handler. The SDK trust surface uses plain Go structs that don't
 	// implement proto.Message, so they must be converted to the generated
 	// TrustService proto types before calling gRPC.
-	if isTrustService(service) {
+	// quicbaas.TrustedCA shares the quicbaas.Trust prefix; it is dispatched
+	// by the CA branch below.
+	if isTrustService(service) && !isTrustedCAService(service) {
 		handler := newTrustHandler(conn)
 		return handler.handleRequest(ctx, service, method, req)
 	}
@@ -479,6 +481,15 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	// This branch also serves the Unix transport.
 	if isTPMPolicyService(service) {
 		return newTPMPolicyHandler(conn).handleRequest(ctx, method, req)
+	}
+
+	// The re-exported go-xkms CAService and TCGCAService
+	// (Security().TrustedCA(), Security().TCGCA()). The node serves both
+	// the CA verbs and the TCG verbs on TrustedCAService to every gRPC
+	// peer, Unix and TCP alike; it carries tenant_id, so the node enforces
+	// the caller's tenant binding on every request.
+	if isTrustedCAService(service) || isTCGCAService(service) {
+		return newTrustedCAHandler(conn).handleRequest(ctx, service, method, req)
 	}
 
 	// Check if this is an Operations service request and route through the

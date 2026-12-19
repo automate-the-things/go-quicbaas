@@ -179,9 +179,10 @@ import (
 // under users:read, roles:assign and roles:unassign.
 // PLUS 2 for signed policy documents put and get
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
+// PLUS 4 for the go-xkms TCG CA routes (/api/v1/xkms/ca/tcg/{ak,ek,enroll,sign-csr}) under certs:generate.
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
-const baseRouteTableSize = 705
+const baseRouteTableSize = 709
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

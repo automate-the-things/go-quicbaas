@@ -600,6 +600,9 @@ func (m *MockQuicBaaS) Services() service.ServicesService {
 }
 
 // PIV returns PIVSvc when set, otherwise nil.
+// TrustedCA reports no go-xkms CA wired.
+func (m *MockQuicBaaS) TrustedCA() service.TrustedCAService { return nil }
+
 func (m *MockQuicBaaS) PIV() service.PIVService {
 	return m.PIVSvc
 }
