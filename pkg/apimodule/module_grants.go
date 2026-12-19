@@ -23,6 +23,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
+
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
 // roleGrantOnce guards the one-time contribution of the module's permission
@@ -105,6 +107,15 @@ var builtInRoleNames = []string{
 // agent_accounts:* family (pkg/permission, go-quicbaas#734 and #1355).
 func registerRoleGrants() {
 	roleGrantOnce.Do(func() {
+		// The declared vocabulary first: its scopes, duties and role grants
+		// (pkg/permission.Register). A host that mounts the module without
+		// server.NewServer (sdk/go.NewServiceModule) never ran it, so a
+		// declared permission such as shared_state:write, the system
+		// Security Officer's alone (#3156), would otherwise reach the
+		// fallback below as novel: self scope and an Admin grant.
+		// Register is idempotent; NewServer calling it again is harmless.
+		quicbaaspermission.Register()
+
 		perms := derivedPermissions()
 
 		// Which of these this module is the FIRST to name has to be
