@@ -339,6 +339,26 @@ func (c *tenantRoutedWebAuthnFactorClient) RotateAttested(ctx context.Context, o
 	return recorder.RotateAttested(ctx, oldID, factor, attestation)
 }
 
+
+func (c *tenantRoutedWebAuthnFactorClient) ListAuthFactors(ctx context.Context, req *qrdbtransport.AuthFactorListRequest) (*qrdbtransport.AuthFactorListResponse, error) {
+	factors, err := c.svc.List(ctx, req.UserID)
+	if err != nil {
+		return nil, err
+	}
+	resp := &qrdbtransport.AuthFactorListResponse{}
+	for _, factor := range factors {
+		resp.Factors = append(resp.Factors, authFactorRecordFromSDK(factor))
+	}
+	return resp, nil
+}
+
+func (c *tenantRoutedWebAuthnFactorClient) RemoveAuthFactor(ctx context.Context, req *qrdbtransport.AuthFactorRemoveRequest) (*qrdbtransport.AuthFactorRemoveResponse, error) {
+	if err := c.svc.Remove(ctx, req.FactorID, req.Force); err != nil {
+		return nil, err
+	}
+	return &qrdbtransport.AuthFactorRemoveResponse{}, nil
+}
+
 func authFactorRecordFromSDK(factor *qrdbsdk.AuthFactor) qrdbtransport.AuthFactorRecord {
 	return qrdbtransport.AuthFactorRecord{
 		ID:             factor.ID,
@@ -465,6 +485,52 @@ func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing
 		LookupKey: lookupKey,
 	}); err == nil {
 		t.Fatal("tenant B login lookup resolved tenant A WebAuthn factor")
+	}
+}
+
+
+// TestWriteThroughDelete_RevokesFactorInTheStoresTenant is the tenant
+// deletion path: a system administrator deletes another tenant, so the
+// credential sweep runs with the administrator's tenant on the context. The
+// write-through belongs to one relying party's tenant, and the factor it
+// revokes lives in that tenant's keyspace, so the revocation must resolve
+// there and not in the caller's tenant. Before the fix the revocation
+// resolved in the caller's tenant and left the factor active.
+func TestWriteThroughDelete_RevokesFactorInTheStoresTenant(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant(testWriteThroughTenant)
+	kv.barrierTenant("system")
+
+	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: kv})
+	if err != nil {
+		t.Fatalf("NewUserAuthFactorService: %v", err)
+	}
+	factors := &tenantRoutedWebAuthnFactorClient{svc: svc}
+	wt, users, creds := newTestWriteThrough(t, factors)
+	seedUser(t, users, 42, "alice@example.com", "alice's acme key")
+
+	tenantCtx := qrdbsdk.ContextWithTenant(context.Background(), testWriteThroughTenant)
+	adminCtx := qrdbsdk.ContextWithTenant(context.Background(), "system")
+	credID := []byte("acme-webauthn-credential")
+	if err := wt.Save(tenantCtx, testCredential(42, credID)); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	if err := wt.Delete(adminCtx, credID); err != nil {
+		t.Fatalf("Delete from the administrator's tenant: %v", err)
+	}
+	if _, err := creds.GetByCredentialID(context.Background(), credID); !errors.Is(err, xkmswebauthn.ErrCredentialNotFound) {
+		t.Errorf("credential lookup after Delete err = %v, want not found", err)
+	}
+	listed, err := svc.List(tenantCtx, 42)
+	if err != nil {
+		t.Fatalf("List in the store's tenant: %v", err)
+	}
+	if len(listed) != 1 {
+		t.Fatalf("factors in the store's tenant = %d, want 1", len(listed))
+	}
+	if listed[0].RevokedAt == nil {
+		t.Error("the fido2 factor in the store's tenant is still active after Delete")
 	}
 }
 

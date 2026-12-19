@@ -949,7 +949,14 @@ func (s *webAuthnFactorWriteThrough) DeleteByUserID(ctx context.Context, userID 
 // credential that factor points at is being deleted regardless. Leaving the
 // factor behind would not keep the user logged in; it would only leave a factor
 // resolving at login to a passkey that no longer exists.
+//
+// The factor lives in this store's tenant, so the listing and the removal are
+// bound to s.tenantID and not to whatever tenant the caller's context carries:
+// a system administrator deleting a tenant sweeps its users' credentials with
+// the administrator's tenant on the context, and a removal resolved there
+// answers "factor not found" for a factor the listing just returned.
 func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkmswebauthn.Credential) error {
+	ctx = qrdbsdk.ContextWithTenant(ctx, s.tenantID)
 	lookupKey := webAuthnCredentialLookupKey(cred.ID)
 	userID, err := xkmswebauthn.UserIDFromHandle(cred.UserID)
 	if err != nil {
