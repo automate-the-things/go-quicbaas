@@ -19,11 +19,13 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -110,8 +112,9 @@ func NewIAMHeartbeatRecoverer(deps IAMHeartbeatRecovererDeps) (*IAMHeartbeatReco
 
 // Recover walks the recovery decision tree:
 //
-//  1. Extract & validate the mTLS peer certificate (ClientAuth EKU).
-//     Missing/invalid → return false.
+//  1. Extract & validate the mTLS peer certificate (fleetnodecert.Check:
+//     the CN as its name, clientAuth and serverAuth). Missing/invalid →
+//     return false.
 //  2. Read the certificate tenant from the subject OU (#1388). Missing,
 //     not matching the supplied tenantID, or disagreeing with the SPIFFE
 //     SAN (tenant, or a kind other than svc) → return false.
@@ -174,11 +177,11 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 		Backends:     backends,
 		NodeType:     "agent-runtime",
 		Kind:         "daemon",
-		Metadata: map[string]string{
-			"cert_cn":     peer.Subject.CommonName,
-			"cert_serial": peer.SerialNumber.Text(16),
-			"recovered":   "true",
-		},
+		// The certificate's identity, key thumbprint and names are recorded
+		// by the function enrolment records them with, so the runtime link
+		// to a recovered node pins the same identity and key as to an
+		// enrolled one.
+		Metadata: recoveredNodeMetadata(payload, peer),
 	}
 	if err := h.registrar.RegisterFleetNode(ctx, regReq); err != nil {
 		// AlreadyExists from a concurrent recovery is benign — another
@@ -199,8 +202,23 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 	return true
 }
 
-// validateRecoveryPeerCert mirrors the OU + ClientAuth EKU stamps the
-// mTLS register handler enforces, so a cert that was minted for any
+// recoveredNodeMetadata returns the metadata a node re-published from a
+// heartbeat is registered with: what enrolment records for the peer
+// certificate (mergeRegisterMetadata: principal, key thumbprint, serial and
+// names), the sandbox policy the heartbeat reports, the hostname the
+// certificate was issued for, and the recovered marker.
+func recoveredNodeMetadata(payload *heartbeatBody, peer *x509.Certificate) map[string]string {
+	req := &fleetEnrollRequest{
+		Hostname: strings.TrimPrefix(strings.TrimSpace(peer.Subject.CommonName), "agent-"),
+		Metadata: map[string]string{"recovered": "true"},
+	}
+	if payload != nil {
+		req.SandboxPolicy = payload.SandboxPolicy
+	}
+	return mergeRegisterMetadata(req, peer)
+}
+
+// validateRecoveryPeerCert applies the fleet node certificate check (fleetnodecert.Check) the mTLS register handler applies, so a cert that was minted for any
 // other purpose cannot drive a recovery. Returns the cert verbatim on
 // success.
 func validateRecoveryPeerCert(peer *x509.Certificate) (*x509.Certificate, error) {
@@ -209,15 +227,8 @@ func validateRecoveryPeerCert(peer *x509.Certificate) (*x509.Certificate, error)
 	}
 	// The subject OU carries the tenant (#1388), not a role stamp: Recover
 	// reads it, and checks the SPIFFE SAN's tenant and kind against it.
-	hasClientAuth := false
-	for _, usage := range peer.ExtKeyUsage {
-		if usage == x509.ExtKeyUsageClientAuth {
-			hasClientAuth = true
-			break
-		}
-	}
-	if !hasClientAuth {
-		return nil, ErrHeartbeatRecoverInvalidPeerEKU
+	if err := fleetnodecert.Check(peer, peer.Subject.CommonName); err != nil {
+		return nil, fmt.Errorf("agent heartbeat recover: %w", err)
 	}
 	return peer, nil
 }
@@ -367,10 +378,6 @@ var ErrHeartbeatRecoverNoLogger = errors.New("agent heartbeat recover: logger re
 // ErrHeartbeatRecoverNoPeerCert indicates the request did not present
 // any mTLS peer certificate; recovery cannot authenticate the fleet node.
 var ErrHeartbeatRecoverNoPeerCert = errors.New("agent heartbeat recover: missing mTLS peer certificate")
-
-// ErrHeartbeatRecoverInvalidPeerEKU indicates the peer cert is missing
-// the ClientAuth Extended Key Usage.
-var ErrHeartbeatRecoverInvalidPeerEKU = errors.New("agent heartbeat recover: peer certificate missing ClientAuth EKU")
 
 // ErrHeartbeatRecoverIdentityMismatch indicates the cert's
 // (tenant, CN) pair does not derive the supplied nodeID via
