@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -531,4 +532,325 @@ func (c *MultiBackendRESTClient) BackendTest(ctx context.Context) (*service.Back
 	}
 
 	return result, nil
+}
+
+// =============================================================================
+// DEK Integration Tests
+// =============================================================================
+
+// TestRESTDEKOperations tests DEK operations via REST API.
+func TestRESTDEKOperations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	endpoints := helpers.GetRESTEndpoints()
+	client := NewDEKRESTClient(endpoints[0])
+
+	t.Run("create and get DEK", func(t *testing.T) {
+		// DEK paths are normalized without leading/trailing slashes
+		dekPath := generateUniqueKeyName("dek-test")
+
+		// Create DEK
+		createReq := &service.CreateDEKRequest{
+			Path:      dekPath,
+			Algorithm: "AES-256-GCM",
+		}
+
+		createResp, err := client.CreateDEK(ctx, createReq)
+		require.NoError(t, err, "DEK creation must succeed in integration tests")
+		require.NotNil(t, createResp)
+		require.NotNil(t, createResp.DEK)
+		assert.NotEmpty(t, createResp.DEK.Path)
+		t.Logf("Created DEK: %s", createResp.DEK.Path)
+
+		// Get DEK
+		getReq := &service.GetDEKRequest{
+			Path: dekPath,
+		}
+
+		getResp, err := client.GetDEK(ctx, getReq)
+		require.NoError(t, err)
+		require.NotNil(t, getResp)
+		require.NotNil(t, getResp.DEK)
+		assert.Equal(t, dekPath, getResp.DEK.Path)
+
+		// Clean up
+		deleteReq := &service.DeleteDEKRequest{
+			Path:  dekPath,
+			Force: true,
+		}
+		_, _ = client.DeleteDEK(ctx, deleteReq)
+	})
+
+	t.Run("list DEKs", func(t *testing.T) {
+		// Create a few DEKs for listing
+		prefix := generateUniqueKeyName("dek-list")
+		paths := []string{
+			prefix + "/dek1",
+			prefix + "/dek2",
+			prefix + "/dek3",
+		}
+
+		createdPaths := []string{}
+		for _, path := range paths {
+			createReq := &service.CreateDEKRequest{
+				Path:      path,
+				Algorithm: "AES-256-GCM",
+			}
+
+			_, err := client.CreateDEK(ctx, createReq)
+			require.NoError(t, err, "DEK creation must succeed for path %s", path)
+			createdPaths = append(createdPaths, path)
+		}
+
+		// Cleanup
+		defer func() {
+			for _, path := range createdPaths {
+				deleteReq := &service.DeleteDEKRequest{Path: path, Force: true}
+				_, _ = client.DeleteDEK(ctx, deleteReq)
+			}
+		}()
+
+		// List DEKs
+		listReq := &service.ListDEKsRequest{
+			Prefix: prefix,
+			Limit:  100,
+		}
+
+		listResp, err := client.ListDEKs(ctx, listReq)
+		require.NoError(t, err, "DEK listing must succeed")
+		require.NotNil(t, listResp)
+		t.Logf("Found %d DEKs with prefix %s", len(listResp.DEKs), prefix)
+	})
+
+	t.Run("rotate DEK", func(t *testing.T) {
+		dekPath := generateUniqueKeyName("dek-rotate")
+
+		// Create DEK
+		createReq := &service.CreateDEKRequest{
+			Path:      dekPath,
+			Algorithm: "AES-256-GCM",
+		}
+
+		createResp, err := client.CreateDEK(ctx, createReq)
+		require.NoError(t, err, "DEK creation must succeed")
+
+		defer func() {
+			deleteReq := &service.DeleteDEKRequest{Path: dekPath, Force: true}
+			_, _ = client.DeleteDEK(ctx, deleteReq)
+		}()
+
+		require.NotNil(t, createResp.DEK)
+		initialVersion := createResp.DEK.Version
+
+		// Rotate DEK
+		rotateReq := &service.RotateDEKRequest{
+			Path: dekPath,
+		}
+
+		rotateResp, err := client.RotateDEK(ctx, rotateReq)
+		require.NoError(t, err, "DEK rotation must succeed")
+
+		require.NotNil(t, rotateResp)
+		assert.Greater(t, rotateResp.NewVersion, initialVersion, "New version should be greater than initial")
+		t.Logf("Rotated DEK from version %d to %d", initialVersion, rotateResp.NewVersion)
+	})
+}
+
+// =============================================================================
+// DEK REST Client Helper
+// =============================================================================
+
+// DEKRESTClient wraps HTTP client for DEK testing.
+type DEKRESTClient struct {
+	baseURL    string
+	httpClient *http.Client
+}
+
+// NewDEKRESTClient creates a new DEK REST client.
+func NewDEKRESTClient(baseURL string) *DEKRESTClient {
+	return &DEKRESTClient{
+		baseURL:    baseURL,
+		httpClient: newKMSHTTPClient(30 * time.Second),
+	}
+}
+
+// CreateDEK creates a new DEK.
+func (c *DEKRESTClient) CreateDEK(ctx context.Context, req *service.CreateDEKRequest) (*service.CreateDEKResponse, error) {
+	bodyBytes, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+
+	url := fmt.Sprintf("%s/api/v1/kms/deks", c.baseURL)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var result service.CreateDEKResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, err
+	}
+
+	return &result, nil
+}
+
+// GetDEK retrieves a DEK.
+func (c *DEKRESTClient) GetDEK(ctx context.Context, req *service.GetDEKRequest) (*service.GetDEKResponse, error) {
+	url := fmt.Sprintf("%s/api/v1/kms/deks/%s", c.baseURL, strings.TrimSuffix(req.Path, "/"))
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var result service.GetDEKResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, err
+	}
+
+	return &result, nil
+}
+
+// ListDEKs lists DEKs.
+func (c *DEKRESTClient) ListDEKs(ctx context.Context, req *service.ListDEKsRequest) (*service.ListDEKsResponse, error) {
+	url := fmt.Sprintf("%s/api/v1/kms/deks", c.baseURL)
+
+	params := []string{}
+	if req.Prefix != "" {
+		params = append(params, fmt.Sprintf("prefix=%s", req.Prefix))
+	}
+	if req.Limit > 0 {
+		params = append(params, fmt.Sprintf("limit=%d", req.Limit))
+	}
+	if len(params) > 0 {
+		url += "?" + strings.Join(params, "&")
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var result service.ListDEKsResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, err
+	}
+
+	return &result, nil
+}
+
+// RotateDEK rotates a DEK.
+func (c *DEKRESTClient) RotateDEK(ctx context.Context, req *service.RotateDEKRequest) (*service.RotateDEKResponse, error) {
+	url := fmt.Sprintf("%s/api/v1/kms/deks/%s/rotate", c.baseURL, strings.TrimSuffix(req.Path, "/"))
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var result service.RotateDEKResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, err
+	}
+
+	return &result, nil
+}
+
+// DeleteDEK deletes a DEK.
+func (c *DEKRESTClient) DeleteDEK(ctx context.Context, req *service.DeleteDEKRequest) (*service.DeleteDEKResponse, error) {
+	url := fmt.Sprintf("%s/api/v1/kms/deks/%s", c.baseURL, strings.TrimSuffix(req.Path, "/"))
+
+	if req.Force {
+		url += "?force=true"
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, url, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var result service.DeleteDEKResponse
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return nil, err
+	}
+
+	return &result, nil
 }

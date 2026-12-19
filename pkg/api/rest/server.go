@@ -710,6 +710,84 @@ func (s *Server) registerRoutes(r chi.Router) {
 	}
 }
 
+// handleDEKGetAction routes GET requests for DEKs based on path suffix.
+// Routes to status handler if path ends with /status, otherwise to get DEK.
+func (s *Server) handleDEKGetAction(w http.ResponseWriter, r *http.Request) {
+	path := chi.URLParam(r, "*")
+
+	// Check for /status suffix
+	if len(path) > 7 && path[len(path)-7:] == "/status" {
+		s.HandleGetDEKStatus(w, r)
+		return
+	}
+
+	// Check for /reencrypt suffix (get re-encryption progress)
+	if len(path) > 10 && path[len(path)-10:] == "/reencrypt" {
+		s.HandleGetReencryptionProgress(w, r)
+		return
+	}
+
+	// Default to get DEK
+	s.HandleGetDEK(w, r)
+}
+
+// handleDEKPostAction routes POST requests for DEKs based on path suffix.
+// Routes to rotate, set-default, or reencrypt handlers based on path suffix.
+func (s *Server) handleDEKPostAction(w http.ResponseWriter, r *http.Request) {
+	path := chi.URLParam(r, "*")
+
+	// Check for /rotate suffix
+	if len(path) > 7 && path[len(path)-7:] == "/rotate" {
+		s.HandleRotateDEK(w, r)
+		return
+	}
+
+	// Check for /set-default suffix
+	if len(path) > 12 && path[len(path)-12:] == "/set-default" {
+		s.HandleSetDefaultDEK(w, r)
+		return
+	}
+
+	// Check for /reencrypt suffix
+	if len(path) > 10 && path[len(path)-10:] == "/reencrypt" {
+		s.HandleStartReencryption(w, r)
+		return
+	}
+
+	// Unknown action
+	RespondBadRequest(w, r, "unknown DEK action: expected /rotate, /set-default, or /reencrypt suffix")
+}
+
+// handleDEKPutAction routes PUT requests for DEKs based on path suffix.
+// Routes to set safety handler if path ends with /safety.
+func (s *Server) handleDEKPutAction(w http.ResponseWriter, r *http.Request) {
+	path := chi.URLParam(r, "*")
+
+	// Check for /safety suffix
+	if len(path) > 7 && path[len(path)-7:] == "/safety" {
+		s.HandleSetDEKSafety(w, r)
+		return
+	}
+
+	// Unknown action
+	RespondBadRequest(w, r, "unknown DEK action: expected /safety suffix")
+}
+
+// handleDEKDeleteAction routes DELETE requests for DEKs based on path suffix.
+// Routes to clear safety handler if path ends with /safety, otherwise to delete DEK.
+func (s *Server) handleDEKDeleteAction(w http.ResponseWriter, r *http.Request) {
+	path := chi.URLParam(r, "*")
+
+	// Check for /safety suffix
+	if len(path) > 7 && path[len(path)-7:] == "/safety" {
+		s.HandleClearDEKSafety(w, r)
+		return
+	}
+
+	// Default to delete DEK
+	s.HandleDeleteDEK(w, r)
+}
+
 // handleSecretsPostAction dispatches wildcard POST requests under /api/v1/secrets/*
 // to the appropriate handler based on the path suffix or query parameter.
 //

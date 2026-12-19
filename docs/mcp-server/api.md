@@ -241,6 +241,7 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 ### Keys, secrets and certificates
 
 - `quicbaas_kms_*` — KMS keys, policies, rotation, safety and backends
+- `quicbaas_dek_*` — data encryption keys and re-encryption
 - `quicbaas_crypto_*` — encrypt, decrypt, sign, verify, hash, HMAC, random and
   data keys
 - `quicbaas_secrets_*` — secrets store, versions, rotation and watch

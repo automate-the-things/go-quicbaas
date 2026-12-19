@@ -324,6 +324,71 @@ func TestRESTClient_KMS(t *testing.T) {
 	})
 }
 
+// TestRESTClient_DEK tests DEK operations.
+func TestRESTClient_DEK(t *testing.T) {
+	log := testLogger(t)
+	ctx := context.Background()
+
+	// Test CreateDEK
+	t.Run("CreateDEK", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodPost, r.Method)
+			assert.Equal(t, "/api/v1/kms/deks", r.URL.Path)
+
+			resp := service.CreateDEKResponse{
+				DEK: &service.DEKMetadata{
+					Path:      "/app/data",
+					Algorithm: service.KeyAlgAES256GCM,
+					Version:   1,
+				},
+				Timestamp: time.Now(),
+			}
+			json.NewEncoder(w).Encode(resp)
+		}))
+		defer server.Close()
+
+		client, err := NewRESTClient(server.URL, log)
+		require.NoError(t, err)
+
+		resp, err := client.KMSCreateDEK(ctx, &service.CreateDEKRequest{
+			Path:      "/app/data",
+			Algorithm: service.KeyAlgAES256GCM,
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, "/app/data", resp.DEK.Path)
+	})
+
+	// Test GetDEK
+	t.Run("GetDEK", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Contains(t, r.URL.Path, "/api/v1/kms/deks/")
+
+			resp := service.GetDEKResponse{
+				DEK: &service.DEKMetadata{
+					Path:      "/app/data",
+					Algorithm: service.KeyAlgAES256GCM,
+					Version:   1,
+				},
+				Timestamp: time.Now(),
+			}
+			json.NewEncoder(w).Encode(resp)
+		}))
+		defer server.Close()
+
+		client, err := NewRESTClient(server.URL, log)
+		require.NoError(t, err)
+
+		resp, err := client.KMSGetDEK(ctx, &service.GetDEKRequest{
+			Path: "/app/data",
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, "/app/data", resp.DEK.Path)
+	})
+}
+
 // TestRESTClient_DataKey tests data key generation.
 func TestRESTClient_DataKey(t *testing.T) {
 	log := testLogger(t)
