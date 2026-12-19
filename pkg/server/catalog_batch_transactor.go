@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // catalogKeyReader reads one key; transport.KVClient satisfies it.
@@ -127,6 +128,14 @@ func lockCatalogKeys(ctx context.Context, keys ...[]byte) (unlock func(), err er
 // must be absent, and version greater than 0 for a key that must exist (the
 // guard of an expected empty value). Any other compare, and any failure
 // branch, is refused rather than applied without its guard.
+//
+// A transaction that compares or writes a record kept beside the catalog's
+// own keys (catalog.KVRecordStore: the state backend's write guards and
+// locks, and the commit expectations that make a state write conditional on
+// its guard) is refused (errRecordOnBatchFallback). The fallback checks its
+// compares before the batch, and the batch it submits carries no condition
+// the store enforces, so a guarded state write could not be one transaction
+// with its guard check; state operations need the qrdb transaction plane.
 type catalogBatchTransactor struct {
 	batch transport.BatchClient
 	kv    catalogKeyReader
@@ -146,6 +155,16 @@ func (c *catalogBatchTransactor) ExecuteTransaction(ctx context.Context, req *tr
 	for _, cmp := range req.Compares {
 		if !catalogBatchCompareSupported(cmp) {
 			return nil, fmt.Errorf("object catalog: batch: compare on %q is not supported without the qrdb transaction plane", cmp.Key)
+		}
+	}
+	for _, cmp := range req.Compares {
+		if isCatalogRecordKey(cmp.Key) {
+			return nil, fmt.Errorf("object catalog: batch: compare on %q: %w", cmp.Key, errRecordOnBatchFallback)
+		}
+	}
+	for _, op := range req.SuccessOps {
+		if isCatalogRecordKey(op.Key) {
+			return nil, fmt.Errorf("object catalog: batch: write of %q: %w", op.Key, errRecordOnBatchFallback)
 		}
 	}
 	if len(req.Compares) > 0 && c.kv == nil {
@@ -176,6 +195,30 @@ func (c *catalogBatchTransactor) ExecuteTransaction(ctx context.Context, req *tr
 		return nil, fmt.Errorf("object catalog: batch: %w", err)
 	}
 	return &transport.TransactionResponse{Succeeded: true}, nil
+}
+
+// errRecordOnBatchFallback refuses a transaction on a record kept beside
+// the catalog's own keys when only the batch fallback is available.
+// It is an unavailable error: the operation needs a node with the plane.
+var errRecordOnBatchFallback = &dberrors.QBError{
+	Code: dberrors.ErrUnavailable,
+	Op:   "object catalog: batch",
+	Err:  errors.New("records beside the catalog, such as state guards and locks, need the qrdb transaction plane"),
+}
+
+// isCatalogRecordKey reports whether key is in the catalog's namespace but
+// outside the catalog's own keys: a record of a catalog.KVRecordStore.
+func isCatalogRecordKey(key []byte) bool {
+	rest, ok := bytes.CutPrefix(key, catalogKeyPrefix)
+	if !ok {
+		return false
+	}
+	for _, p := range []string{catalog.PrefixCatalog, catalog.PrefixIndex, catalog.PrefixPendingDeletion} {
+		if bytes.HasPrefix(rest, []byte(p)) {
+			return false
+		}
+	}
+	return true
 }
 
 // catalogBatchCompareSupported reports whether the fallback can check cmp:

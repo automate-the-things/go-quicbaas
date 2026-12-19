@@ -13,4 +13,5 @@
 - Catalog replication: a replica is attached only when the object it was copied from is still the entry's primary; one copied from an object overwritten meanwhile is discarded, so a state overwrite cannot leave an outdated replica on its new entry (#3759).
 - `pkg/statebackend`: `NewHandler` takes the object service's catalog KV (`Config.CatalogKV`) in place of a lock store and keeps the locks and write guards there; a LOCK or UNLOCK whose write guard was lost changes no lock record and answers 503 (#3548).
 - Object storage: a put whose catalog commit fails with an unknown outcome keeps its blob; only a failed commit expectation discards it, since a transaction whose answer was lost can still commit (#3548).
-- Standalone catalog: a write waiting for the catalog batch lock returns when its context ends instead of waiting for a stalled holder (#3548).
+- Standalone catalog: a write waiting for the catalog batch lock returns when its context ends instead of waiting for a stalled holder, and a cancelled wait leaves no goroutine behind (#3548).
+- Standalone catalog: without the qrdb transaction plane, the batch fallback refuses a transaction on a record kept beside the catalog (the state backend's write guards and locks, and catalog writes conditional on them), since its batch cannot carry their condition; the state backend then answers 503 (#3548).

@@ -17,6 +17,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"runtime"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/statebackend"
 )
 
@@ -136,13 +138,13 @@ func TestBackupLiveStorage_CatalogLockWaitEndsWithTheContext(t *testing.T) {
 	}
 }
 
-// TestCatalogLockStore_GuardTakeHonorsDeadlineThroughStandaloneCatalog: on
-// a real standalone node with no transaction plane, the state backend's
-// write guard insert goes through the catalog adapter and the batch
-// fallback. While a stalled catalog writer holds the fallback's lock, the
-// insert returns when its deadline passes instead of waiting for the
-// holder, and it succeeds once the lock is free (#3734).
-func TestCatalogLockStore_GuardTakeHonorsDeadlineThroughStandaloneCatalog(t *testing.T) {
+// TestCatalogLockStore_StandaloneFallbackRefusesStateRecords: on a real
+// standalone node with no transaction plane, the state backend's guard
+// insert and a catalog write conditional on a guard go through the catalog
+// adapter and the batch fallback, which cannot make them one transaction
+// with their condition: both are refused and store nothing, while plain
+// catalog writes still commit (#3734).
+func TestCatalogLockStore_StandaloneFallbackRefusesStateRecords(t *testing.T) {
 	node := buildMemoryStandaloneNode(t)
 	t.Cleanup(func() { closeBindingTestNode(t, node) })
 	s := standaloneServer(t, node, config.ServerModeStandalone)
@@ -162,28 +164,70 @@ func TestCatalogLockStore_GuardTakeHonorsDeadlineThroughStandaloneCatalog(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	const key = "statebackend/guard/tenant1/s"
+	ctx := context.Background()
+	const guardKey = "statebackend/guard/tenant1/s"
 
-	unlock, err := lockCatalogBatch(context.Background())
+	ok, err := locks.PutIfAbsent(ctx, guardKey, []byte("guard"))
+	if !errors.Is(err, errRecordOnBatchFallback) || ok {
+		t.Fatalf("PutIfAbsent() on the fallback = %v, %v; want refused", ok, err)
+	}
+	if !service.IsUnavailable(err) {
+		t.Fatalf("PutIfAbsent() on the fallback error = %v, want unavailable (503)", err)
+	}
+	if _, err := locks.Get(ctx, guardKey); err == nil {
+		t.Fatal("a refused guard insert stored the guard")
+	}
+
+	store, err := catalog.NewKVStorage(kv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = within(t, func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		_, err := locks.PutIfAbsent(ctx, key, []byte("guard"))
-		return err
-	})
-	unlock()
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("PutIfAbsent() under a held catalog lock error = %v, want the deadline", err)
+	t.Cleanup(func() { _ = store.Close() })
+	key := "tenant/tenant1/_tfstate:s"
+	sum := sha256.Sum256([]byte(key))
+	entry := catalog.NewCatalogEntry(key, 1, sum[:])
+	entry.PrimaryStore = catalog.StoreLocation{Store: "local", ObjectRef: "/data/" + key}
+	entry.TenantID = "tenant1"
+	guarded := catalog.WithCommitExpectation(ctx, guardKey, []byte("guard"))
+	if err := store.PutEntry(guarded, entry); !errors.Is(err, errRecordOnBatchFallback) {
+		t.Fatalf("guarded PutEntry() on the fallback error = %v, want refused", err)
 	}
-	if _, err := locks.Get(context.Background(), key); err == nil {
-		t.Fatal("the guard was stored after its deadline")
+	if _, err := store.GetEntry(ctx, key); err == nil {
+		t.Fatal("a refused guarded catalog write stored its entry")
 	}
 
-	ok, err := locks.PutIfAbsent(context.Background(), key, []byte("guard"))
-	if err != nil || !ok {
-		t.Fatalf("PutIfAbsent() with the lock free = %v, %v; want stored", ok, err)
+	catalogRoundTrip(t, kv)
+}
+
+// TestCatalogBatchTransactor_RefusesRecordsBesideTheCatalog: a compare on,
+// or a write of, a record in the catalog's namespace but outside its own
+// keys is refused before the lock and the batch; catalog keys pass (#3734).
+func TestCatalogBatchTransactor_RefusesRecordsBesideTheCatalog(t *testing.T) {
+	record := catalog.DefaultQRDBNamespace + "statebackend/guard/tenant1/s"
+	own := catalog.DefaultQRDBNamespace + catalog.PrefixCatalog + "tenant/tenant1/docs:a"
+	for name, req := range map[string]*transport.TransactionRequest{
+		"compare": {Compares: []transport.Compare{valueCompare(record, "guard")}, SuccessOps: []transport.Op{{Type: transport.OpPut, Key: []byte(own), Value: []byte("v")}}},
+		"write":   {SuccessOps: []transport.Op{{Type: transport.OpPut, Key: []byte(record), Value: []byte("guard")}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			batch := &recordingBatch{}
+			txn := &catalogBatchTransactor{batch: batch, kv: &mapReader{values: map[string][]byte{record: []byte("guard")}}}
+			if _, err := txn.ExecuteTransaction(context.Background(), req); !errors.Is(err, errRecordOnBatchFallback) {
+				t.Fatalf("ExecuteTransaction() error = %v, want refused", err)
+			}
+			if len(batch.calls) != 0 {
+				t.Fatalf("batches written = %d, want 0", len(batch.calls))
+			}
+		})
+	}
+
+	batch := &recordingBatch{}
+	txn := &catalogBatchTransactor{batch: batch, kv: &mapReader{values: map[string][]byte{own: []byte("v")}}}
+	resp, err := txn.ExecuteTransaction(context.Background(), &transport.TransactionRequest{
+		Compares:   []transport.Compare{valueCompare(own, "v")},
+		SuccessOps: []transport.Op{{Type: transport.OpPut, Key: []byte(own), Value: []byte("w")}},
+	})
+	if err != nil || !resp.Succeeded || len(batch.calls) != 1 {
+		t.Fatalf("catalog-key transaction = %v, %v, %d batches; want one applied", resp, err, len(batch.calls))
 	}
 }
