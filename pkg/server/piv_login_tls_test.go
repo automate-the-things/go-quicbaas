@@ -77,10 +77,18 @@ func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
 	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode(), "stopping the qrdb node") })
 	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
-	// startService publishes the data-plane barrier once the listeners are up;
-	// until then the node's sealed-window gate answers every route "barrier
-	// sealed". The seal is disabled here, so the published barrier is open.
-	srv.dataPlaneBarrierPending.Store(false)
+	// startService publishes the persistent data-plane barrier once the
+	// listeners are up; until then the node's sealed-window gate answers every
+	// route "barrier sealed". This fixture does not run startService, so it
+	// publishes the same barrier through publishDataPlaneBarrier. A fresh
+	// barrier is uninitialized and gates nothing, and with the seal disabled
+	// the node never opens the seal sub-store, so there is no double open.
+	_, barrier, _, closer, err := buildDataPlaneBarrierService(srv.config, nil)
+	require.NoError(t, err, "build the data-plane barrier")
+	require.NotNil(t, barrier)
+	t.Cleanup(func() { assert.NoError(t, closer.Close(), "closing the data-plane barrier") })
+	srv.publishDataPlaneBarrier(barrier)
+	require.False(t, srv.SealedWindowProbe().IsSealed(), "a fresh, uninitialized published barrier leaves the gate open")
 
 	components, err := srv.initializeIAMComponents()
 	require.NoError(t, err, "first boot")
