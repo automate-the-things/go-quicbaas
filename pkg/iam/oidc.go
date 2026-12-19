@@ -945,7 +945,10 @@ func (p *OIDCProvider) checkAccessTokenGeneration(ctx context.Context, claims *C
 	if current == nil || *current == 0 {
 		return nil
 	}
-	record, err := p.tokenService.storage.GetToken(ctx, claims.JTI)
+	// The token record is keyed by its tenant, so it is read in the tenant
+	// the signed claims name, as the generation is: the validating request's
+	// own context may carry no tenant, or another one.
+	record, err := p.tokenService.storage.GetToken(withTokenTenant(ctx, claims.TenantID), claims.JTI)
 	if err != nil && !dberrors.IsNotFound(err) {
 		return &TokenRevocationCheckError{Cause: err}
 	}
