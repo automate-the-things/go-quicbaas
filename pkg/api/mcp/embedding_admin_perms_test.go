@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"testing"
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -94,15 +95,15 @@ func TestEmbeddingAdminTools_RealAuthorizer(t *testing.T) {
 				if err := authorizeEmbeddingAdminTool(t, svc, tool, "tenant-a", "tenant-a"); err == nil {
 					t.Errorf("%s admits a %s-only caller in its own tenant", tool, grant)
 				}
-				if err := authorizeEmbeddingAdminTool(t, svc, tool, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
+				if err := authorizeEmbeddingAdminTool(t, svc, tool, tenantctx.SystemTenantID, tenantctx.SystemTenantID); err == nil {
 					t.Errorf("%s admits a %s-only caller in the system tenant", tool, grant)
 				}
 			}
 			admin := &secretsVaultRoleServicer{granted: "admin:capabilities"}
-			if err := authorizeEmbeddingAdminTool(t, admin, tool, tenant.SystemTenantID, tenant.SystemTenantID); err != nil {
+			if err := authorizeEmbeddingAdminTool(t, admin, tool, tenantctx.SystemTenantID, tenantctx.SystemTenantID); err != nil {
 				t.Errorf("%s refuses an admin:capabilities caller in the system tenant: %v", tool, err)
 			}
-			if err := authorizeEmbeddingAdminTool(t, embeddingFailingRoleServicer{}, tool, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
+			if err := authorizeEmbeddingAdminTool(t, embeddingFailingRoleServicer{}, tool, tenantctx.SystemTenantID, tenantctx.SystemTenantID); err == nil {
 				t.Errorf("%s admits a caller whose roles failed to resolve", tool)
 			}
 		})

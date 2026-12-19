@@ -42,10 +42,10 @@ var errTenantBarrierBoom = stderrors.New("tenant barrier boom")
 // service.TenantBarrierServicer. Methods delegate to optional function fields so
 // a test can shape each path.
 type fakeTenantBarrierService struct {
-	initFn        func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
-	unsealFn      func(ctx context.Context, tenantID string, key []byte) error
-	sealFn        func(ctx context.Context, tenantID string) error
-	statusFn      func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
+	initFn   func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
+	unsealFn func(ctx context.Context, tenantID string, key []byte) error
+	sealFn   func(ctx context.Context, tenantID string) error
+	statusFn func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
 }
 
 func (f *fakeTenantBarrierService) TenantBarrierInit(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error) {
@@ -118,7 +118,6 @@ func TestTenantBarrier_ServiceUnavailable(t *testing.T) {
 	}{
 		{"init", http.MethodPost, `{}`, s.HandleTenantBarrierInit},
 		{"unseal", http.MethodPost, `{}`, s.HandleTenantBarrierUnseal},
-		{"unseal-share", http.MethodPost, `{"share":"x"}`, s.HandleTenantBarrierUnsealShare},
 		{"seal", http.MethodPost, "", s.HandleTenantBarrierSeal},
 		{"status", http.MethodGet, "", s.HandleTenantBarrierStatus},
 	}
@@ -148,7 +147,6 @@ func TestTenantBarrier_MissingTenantID(t *testing.T) {
 	}{
 		{"init", http.MethodPost, `{}`, s.HandleTenantBarrierInit},
 		{"unseal", http.MethodPost, `{}`, s.HandleTenantBarrierUnseal},
-		{"unseal-share", http.MethodPost, `{"share":"x"}`, s.HandleTenantBarrierUnsealShare},
 		{"seal", http.MethodPost, "", s.HandleTenantBarrierSeal},
 		{"status", http.MethodGet, "", s.HandleTenantBarrierStatus},
 	}

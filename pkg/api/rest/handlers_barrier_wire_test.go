@@ -142,13 +142,11 @@ func TestBarrierWire_InitializeCarriesExactSecretBytes(t *testing.T) {
 // the credential survive the same round trip.
 func TestBarrierWire_ShamirInitializeCarriesExactSecretBytes(t *testing.T) {
 	var (
-		got                []byte
 		gotThr, gotTotal   int
 		wantThr, wantTotal = 2, 3
 	)
 	svc := &fakeBarrierService{
-		initShamirFn: func(_ context.Context, secret []byte, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-			got = append([]byte(nil), secret...)
+		initShamirFn: func(_ context.Context, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
 			gotThr, gotTotal = threshold, total
 			return &qrdbtransport.BarrierInitializeShamirResponse{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
 		},
@@ -156,15 +154,11 @@ func TestBarrierWire_ShamirInitializeCarriesExactSecretBytes(t *testing.T) {
 	client := newQRDBRESTClient(t, barrierServer(t, svc))
 
 	resp, err := client.BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
-		Secret:      append([]byte(nil), wirePassphrase...),
 		Threshold:   wantThr,
 		TotalShares: wantTotal,
 	})
 	if err != nil {
 		t.Fatalf("BarrierInitializeShamir over the qrdb REST transport: %v", err)
-	}
-	if !bytes.Equal(got, wirePassphrase) {
-		t.Fatalf("secret reached the service as %q, want %q", got, wirePassphrase)
 	}
 	if gotThr != wantThr || gotTotal != wantTotal {
 		t.Fatalf("quorum reached the service as %d-of-%d, want %d-of-%d", gotThr, gotTotal, wantThr, wantTotal)
@@ -440,10 +434,10 @@ func TestBarrierRequestShapesMatchQRDBTransport(t *testing.T) {
 // The request is refused, the service is never called, and without this
 // cleanup the plaintext stays on the heap.
 func TestWipeCredential_ZeroesWhatTheDecodeProduced(t *testing.T) {
-	var req barrierShamirInitializeRequest
+	var req barrierInitializeRequest
 	cleanup := wipeCredential(&req.Secret)
 
-	if err := json.Unmarshal([]byte(`{"secret":"aHVudGVyMg==","threshold":"not-a-number"}`), &req); err == nil {
+	if err := json.Unmarshal([]byte(`{"secret":"aHVudGVyMg==","barrier_strategy":7}`), &req); err == nil {
 		t.Fatal("precondition: this body must fail to decode")
 	}
 	if !bytes.Equal(req.Secret, []byte("hunter2")) {
@@ -555,7 +549,7 @@ func TestBarrierWire_RejectedRequestsNeverReachTheService(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			svc := &fakeBarrierService{
-				initShamirFn: func(context.Context, []byte, int, int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+				initShamirFn: func(context.Context, int, int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
 					called = true
 					return &qrdbtransport.BarrierInitializeShamirResponse{}, nil
 				},
@@ -609,7 +603,7 @@ func TestBarrierWire_RawCredentialThatIsValidBase64DecodesToOtherBytes(t *testin
 func TestBarrierWire_QuorumVerbsCarryCounts(t *testing.T) {
 	var gotGenThr int
 	svc := &fakeBarrierService{
-		genRecoveryFn: func(_ context.Context, threshold, _ int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
+		genRecoveryFn: func(_ context.Context, threshold int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
 			gotGenThr = threshold
 			return &qrdbtransport.BarrierRecoveryKeysResponse{Threshold: threshold}, nil
 		},

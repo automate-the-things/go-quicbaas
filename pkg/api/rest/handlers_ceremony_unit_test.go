@@ -33,9 +33,9 @@ var errCeremonyBoom = stderrors.New("ceremony boom")
 
 // fakeCeremonyService is a hand-written test double for service.CeremonyServicer.
 type fakeCeremonyService struct {
-	initFn           func(ctx context.Context, req *service.CeremonyInitRequest) (*service.CeremonyInitInfo, error)
-	statusFn         func(ctx context.Context) (*service.CeremonyStatusInfo, error)
-	signCSRFn        func(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error)
+	initFn    func(ctx context.Context, req *service.CeremonyInitRequest) (*service.CeremonyInitInfo, error)
+	statusFn  func(ctx context.Context) (*service.CeremonyStatusInfo, error)
+	signCSRFn func(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error)
 }
 
 func (f *fakeCeremonyService) CeremonyInitialize(ctx context.Context, req *service.CeremonyInitRequest) (*service.CeremonyInitInfo, error) {

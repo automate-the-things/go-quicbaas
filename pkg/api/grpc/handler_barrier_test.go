@@ -428,7 +428,7 @@ func TestBarrierServer_InitializeForwardsPINs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if mock.gotInit == nil || mock.gotInit.SOPin != "so-1" || mock.gotInit.UserPin != "user-1" {
+	if mock.gotInit == nil || string(mock.gotInit.SOPin) != "so-1" || string(mock.gotInit.UserPin) != "user-1" {
 		t.Fatalf("facade did not get the forwarded SO and user PINs (request seen: %v)", mock.gotInit != nil)
 	}
 	if !allZero(req.GetSoPin()) || !allZero(req.GetUserPin()) {
@@ -452,7 +452,7 @@ func TestBarrierServer_ShamirInitializeForwardsPINs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if mock.gotInitShamir == nil || mock.gotInitShamir.SOPin != "so-2" || mock.gotInitShamir.UserPin != "user-2" {
+	if mock.gotInitShamir == nil || string(mock.gotInitShamir.SOPin) != "so-2" || string(mock.gotInitShamir.UserPin) != "user-2" {
 		t.Fatalf("facade did not get the forwarded SO and user PINs (request seen: %v)", mock.gotInitShamir != nil)
 	}
 	if !allZero(req.GetSoPin()) || !allZero(req.GetUserPin()) {
@@ -574,7 +574,7 @@ func TestBarrierServer_RecoveryGenerateForwardsSOPIN(t *testing.T) {
 	if _, err := srv.BarrierRecoveryGenerate(context.Background(), req); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if mock.gotRecovery == nil || mock.gotRecovery.SOPin != "so-3" {
+	if mock.gotRecovery == nil || string(mock.gotRecovery.SOPin) != "so-3" {
 		t.Fatalf("facade did not get the SO PIN (request seen: %v, SOPin length %d)",
 			mock.gotRecovery != nil, func() int {
 				if mock.gotRecovery == nil {
