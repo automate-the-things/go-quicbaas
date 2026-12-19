@@ -532,7 +532,7 @@ func TestExecuteIAMImpersonationStart_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	result, err := reg.executeIAMImpersonationStart(mcpCtxWithActor(50100), map[string]interface{}{
+	result, err := reg.executeIAMImpersonationStart(tenantctx.WithSystem(mcpCtxWithActor(50100)), map[string]interface{}{
 		"target_user_id":   "10001",
 		"tenant_id":        "t1",
 		"reason":           "support investigation",
@@ -563,7 +563,7 @@ func TestExecuteIAMImpersonationStart_DefaultDuration(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start without specifying duration (should default to 60 minutes)
-	result, err := reg.executeIAMImpersonationStart(mcpCtxWithActor(50100), map[string]interface{}{
+	result, err := reg.executeIAMImpersonationStart(tenantctx.WithSystem(mcpCtxWithActor(50100)), map[string]interface{}{
 		"target_user_id": "10001",
 		"tenant_id":      "t1",
 		"reason":         "testing",
@@ -596,7 +596,7 @@ func TestExecuteIAMImpersonationEnd_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	startResult, err := reg.executeIAMImpersonationStart(mcpCtxWithActor(50100), map[string]interface{}{
+	startResult, err := reg.executeIAMImpersonationStart(tenantctx.WithSystem(mcpCtxWithActor(50100)), map[string]interface{}{
 		"target_user_id": "10001",
 		"tenant_id":      "t1",
 		"reason":         "testing",

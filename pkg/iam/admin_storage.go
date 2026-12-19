@@ -14,7 +14,9 @@
 package iam
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -93,6 +95,53 @@ func (m *MemoryAdminStorage) GetAssignment(ctx context.Context, id string) (*Adm
 	// Return a copy
 	a := *assignment
 	return &a, nil
+}
+
+// getAssignmentVersion reads a detached copy of an assignment with its
+// encoded form, the version swapAssignment commits against.
+func (m *MemoryAdminStorage) getAssignmentVersion(ctx context.Context, id string) (*AdminAssignment, []byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if id == "" {
+		return nil, nil, &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: "iam.admin_storage.get_assignment"}
+	}
+	stored, exists := m.assignments[id]
+	if !exists {
+		return nil, nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.admin_storage.get_assignment"}
+	}
+	version, err := json.Marshal(stored)
+	if err != nil {
+		return nil, nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.admin_storage.get_assignment", Err: err}
+	}
+	var a AdminAssignment
+	if err := json.Unmarshal(version, &a); err != nil {
+		return nil, nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.admin_storage.get_assignment", Err: err}
+	}
+	return &a, version, nil
+}
+
+// swapAssignment stores assignment only while the stored record still
+// encodes to version; it reports false when the record changed or is gone.
+func (m *MemoryAdminStorage) swapAssignment(ctx context.Context, assignment *AdminAssignment, version []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if assignment == nil || assignment.ID == "" {
+		return false, &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: "iam.admin_storage.update_assignment", Err: ErrAdminAssignmentInvalid}
+	}
+	stored, exists := m.assignments[assignment.ID]
+	if !exists {
+		return false, nil
+	}
+	current, err := json.Marshal(stored)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.admin_storage.update_assignment", Err: err}
+	}
+	if !bytes.Equal(current, version) {
+		return false, nil
+	}
+	a := *assignment
+	m.assignments[assignment.ID] = &a
+	return true, nil
 }
 
 // UpdateAssignment updates an existing admin assignment.

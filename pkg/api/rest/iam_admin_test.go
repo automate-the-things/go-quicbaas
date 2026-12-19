@@ -403,7 +403,7 @@ func TestCheckAdminPermission(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.CheckAdminPermission(rr, req)
+	handler.CheckAdminPermission(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -413,6 +413,47 @@ func TestCheckAdminPermission(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.True(t, resp.Allowed)
+}
+
+// A tenant caller's permission check answers only with its own tenant's
+// data: an assignment shared with another tenant grants the check but its
+// id, role and the reason naming it are not returned (a system caller still
+// sees them).
+func TestCheckAdminPermission_TenantCallerSeesNoForeignAssignment(t *testing.T) {
+	handler, mockSvc := newTestIAMHandler(t)
+	sys := tenantctx.WithSystem(context.Background())
+	shared, err := mockSvc.adminManager.CreateAssignment(sys, iam.CreateAdminAssignmentOptions{
+		UserID: 50100, AdminRole: iam.AdminRoleTenantAdmin,
+		TenantIDs:   []string{"tenant_1", "tenant_2"},
+		Permissions: []iam.AdminPermission{iam.PermUserCreate}, GrantedBy: "admin",
+	})
+	require.NoError(t, err)
+
+	body, err := json.Marshal(iam.AdminCheckRequest{UserID: 50100, Permission: iam.PermUserCreate, TenantID: "tenant_1"})
+	require.NoError(t, err)
+	check := func(req *http.Request) iam.AdminCheckResponse {
+		rr := httptest.NewRecorder()
+		handler.CheckAdminPermission(rr, req)
+		require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+		var resp iam.AdminCheckResponse
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &resp))
+		return resp
+	}
+
+	req := httptest.NewRequest("POST", "/api/v1/admin/check", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req = req.WithContext(tenantctx.WithTenant(ctxWithTestUser(req.Context(), 50101, "tenant_1"), "tenant_1"))
+	resp := check(req)
+	assert.True(t, resp.Allowed)
+	assert.Empty(t, resp.AssignmentID, "a shared assignment's id must not reach a tenant caller")
+	assert.Empty(t, resp.AdminRole, "a shared assignment's role must not reach a tenant caller")
+	assert.NotContains(t, resp.Reason, shared.ID)
+
+	sysReq := newSystemRequest("POST", "/api/v1/admin/check", bytes.NewReader(body))
+	sysReq.Header.Set("Content-Type", "application/json")
+	resp = check(asSystemCaller(sysReq))
+	assert.True(t, resp.Allowed)
+	assert.Equal(t, shared.ID, resp.AssignmentID)
 }
 
 // TestStartImpersonation tests the StartImpersonation handler.
@@ -451,7 +492,7 @@ func TestStartImpersonation(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.StartImpersonation(rr, req)
+	handler.StartImpersonation(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -492,7 +533,7 @@ func TestStartImpersonation_ActorIsAuthenticatedCaller(t *testing.T) {
 	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50666, "tenant_1"))
 	rr := httptest.NewRecorder()
 
-	handler.StartImpersonation(rr, req)
+	handler.StartImpersonation(rr, asSystemCaller(req))
 
 	assert.Equal(t, http.StatusForbidden, rr.Code,
 		"a non-privileged caller must be refused even when naming a privileged admin_user_id; body: %s", rr.Body.String())
@@ -504,7 +545,7 @@ func TestStartImpersonation_ActorIsAuthenticatedCaller(t *testing.T) {
 	req = req.WithContext(ctxWithTestUser(tenantctx.WithTenant(req.Context(), "tenant_1"), 50100, "tenant_1"))
 	rr = httptest.NewRecorder()
 
-	handler.StartImpersonation(rr, req)
+	handler.StartImpersonation(rr, asSystemCaller(req))
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 
 	var session iam.ImpersonationSession
@@ -534,7 +575,7 @@ func TestStartImpersonation_ResponseCarriesStartedAt(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	before := time.Now().UTC().Truncate(time.Second)
-	handler.StartImpersonation(rr, req)
+	handler.StartImpersonation(rr, asSystemCaller(req))
 	after := time.Now().UTC()
 	require.Equal(t, http.StatusOK, rr.Code, "body: %s", rr.Body.String())
 
@@ -565,7 +606,7 @@ func TestStartImpersonation_MissingReasonHasNoStartedAt(t *testing.T) {
 	req = req.WithContext(ctxWithTestUser(req.Context(), 50100, "tenant_1"))
 	rr := httptest.NewRecorder()
 
-	handler.StartImpersonation(rr, req)
+	handler.StartImpersonation(rr, asSystemCaller(req))
 
 	assert.Equal(t, http.StatusBadRequest, rr.Code, "body: %s", rr.Body.String())
 	assert.NotContains(t, rr.Body.String(), "started_at")
@@ -609,7 +650,7 @@ func TestEndImpersonation(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.EndImpersonation(rr, req)
+	handler.EndImpersonation(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -662,7 +703,7 @@ func TestListActiveImpersonations(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.ListActiveImpersonations(rr, req)
+	handler.ListActiveImpersonations(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -709,7 +750,7 @@ func TestListImpersonations(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.ListImpersonations(rr, req)
+	handler.ListImpersonations(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -755,7 +796,7 @@ func TestListImpersonations_WithFilters(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.ListImpersonations(rr, req)
+	handler.ListImpersonations(rr, asSystemCaller(req))
 
 	// Verify response
 	assert.Equal(t, http.StatusOK, rr.Code)
@@ -902,7 +943,7 @@ func TestCreateAdminAssignment_InvalidJSON(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.CreateAdminAssignment(rr, req)
+	handler.CreateAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -967,7 +1008,7 @@ func TestGetAdminAssignment_MissingID(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetAdminAssignment(rr, req)
+	handler.GetAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -987,7 +1028,7 @@ func TestUpdateAdminAssignment_InvalidJSON(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.UpdateAdminAssignment(rr, req)
+	handler.UpdateAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -1006,7 +1047,7 @@ func TestDeleteAdminAssignment_MissingID(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.DeleteAdminAssignment(rr, req)
+	handler.DeleteAdminAssignment(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -1025,7 +1066,7 @@ func TestGetUserAssignments_MissingUserID(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.GetUserAssignments(rr, req)
+	handler.GetUserAssignments(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -1042,7 +1083,7 @@ func TestCheckAdminPermission_InvalidJSON(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.CheckAdminPermission(rr, req)
+	handler.CheckAdminPermission(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -1059,7 +1100,7 @@ func TestStartImpersonation_InvalidJSON(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.StartImpersonation(rr, req)
+	handler.StartImpersonation(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
@@ -1078,7 +1119,7 @@ func TestEndImpersonation_MissingSessionID(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	// Call handler
-	handler.EndImpersonation(rr, req)
+	handler.EndImpersonation(rr, asSystemCaller(req))
 
 	// Verify response - should be 400 Bad Request
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
