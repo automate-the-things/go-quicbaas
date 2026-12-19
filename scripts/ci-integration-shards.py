@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 """ci-integration-shards.py: the integration shards a pull request's diff needs (#3518).
 
-    ci-integration-shards.py tags
-        print the build tags the integration suite compiles with, comma
-        separated: `integration` and the integration-test service's default
-        BUILD_TAGS in test/integration/docker-compose.integration.yml.
+    IT_BUILD_TAGS="$(make -s print-INTEGRATION_BUILD_TAGS)" ci-integration-shards.py tags
+        print the two build tag sets the integration suite compiles with,
+        comma separated, one per line: `integration` and every tag of
+        IT_BUILD_TAGS (the Makefile's INTEGRATION_BUILD_TAGS, which builds
+        the quicbaasd nodes and the Ollama phases), then the same without
+        rag and gpu (the phase-1 test binaries). An empty IT_BUILD_TAGS
+        exits 1.
 
     ci-integration-shards.py integration --files CHANGED --graph GRAPH
         print, one per line in `shard_packages.sh --list` order, the
         integration shards the changed files (CHANGED: one repository-relative
         path per line, `git diff --name-only --no-renames BASE...HEAD`) need.
-        GRAPH is the output, in the toolchain image, of
+        GRAPH is the output, in the toolchain image, of one run of
 
-          go list -e -test -tags "$(ci-integration-shards.py tags)" \\
+          go list -e -test -tags "$TAGS" \\
             -f '{{.ImportPath}}{{"\\t"}}{{.Incomplete}}{{"\\t"}}{{join .Deps " "}}' \\
             ./test/integration/... ./cmd/quicbaasd ./cmd/quicbaas
+
+        for each line TAGS of `ci-integration-shards.py tags`, concatenated: a
+        package listed twice imports what either run lists.
 
         Why each shard was chosen goes to stderr.
 
@@ -52,7 +58,6 @@ import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARD_SCRIPT = os.path.join("test", "integration", "shard_packages.sh")
-COMPOSE = os.path.join("test", "integration", "docker-compose.integration.yml")
 
 DOCS_RE = re.compile(r"^(docs/|changelog\.d/|[^/]+\.md$)|(^|/)README\.md$")
 ALL_RE = re.compile(
@@ -131,12 +136,19 @@ def read_graph(text):
     return deps
 
 
-def compose_tags(root):
-    with open(os.path.join(root, COMPOSE), encoding="utf-8") as f:
-        m = re.search(r'BUILD_TAGS: "\$\{BUILD_TAGS:-([^}"]+)\}"', f.read())
-    if not m or not m.group(1).split():
-        raise Doubt("%s has no default BUILD_TAGS" % COMPOSE)
-    return ",".join(["integration"] + m.group(1).split())
+def suite_tags(value):
+    """The two tag sets the integration suite compiles with, from the
+    Makefile's INTEGRATION_BUILD_TAGS (space separated): every tag, for the
+    quicbaasd nodes and the Ollama phases, then every tag but rag and gpu,
+    for the phase-1 test binaries (docker-compose.integration.yml
+    BASE_TAGS)."""
+    tags = []
+    for t in ["integration"] + value.split():
+        if t not in tags:
+            tags.append(t)
+    if len(tags) == 1:
+        raise Doubt("IT_BUILD_TAGS is empty")
+    return [",".join(tags), ",".join(t for t in tags if t not in ("rag", "gpu"))]
 
 
 def package_dir(path):
@@ -243,8 +255,9 @@ def main(argv):
     root = os.environ.get("CI_AFFECTED_ROOT", REPO)
     if argv[1:2] == ["tags"] and len(argv) == 2:
         try:
-            print(compose_tags(root))
-        except (Doubt, OSError) as e:
+            for line in suite_tags(os.environ.get("IT_BUILD_TAGS", "")):
+                print(line)
+        except Doubt as e:
             print("ci-integration-shards.py: %s" % e, file=sys.stderr)
             return 1
         return 0

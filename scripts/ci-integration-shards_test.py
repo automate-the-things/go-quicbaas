@@ -148,6 +148,15 @@ class Selection(unittest.TestCase):
         g = "\n".join(l for l in graph().splitlines() if not l.startswith(M + "/test/integration/iam.test\t"))
         self.assertPick(["pkg/labstrings/allowlist.go"], EVERY, g=g)
 
+    def test_two_graphs_union(self):
+        second = graph().replace(
+            entry(M + "/test/integration/cli.test", M + "/test/integration/cli [" + M + "/test/integration/cli.test]", M + "/sdk/go", "testing"),
+            entry(M + "/test/integration/cli.test", M + "/test/integration/cli [" + M + "/test/integration/cli.test]", M + "/sdk/go", "testing", M + "/pkg/labstrings"),
+        )
+        self.assertNotEqual(second, graph())
+        self.assertPick(["pkg/labstrings/allowlist.go"], [])
+        self.assertPick(["pkg/labstrings/allowlist.go"], ["cli-1", "cli-2", "cli-3"], g=graph() + second)
+
     def test_no_cli_driver_selects_every_shard(self):
         drivers = ("/test/integration/cli", "/test/integration/iam", "/test/integration/kms")
         g = "\n".join(l for l in graph().splitlines() if not any(d in l.split("\t")[0] for d in drivers))
@@ -155,15 +164,15 @@ class Selection(unittest.TestCase):
 
 
 class CommandLine(unittest.TestCase):
-    def run_script(self, *args):
-        return subprocess.run([sys.executable, "-I", SCRIPT] + list(args), capture_output=True, text=True, check=False)
+    def run_script(self, *args, env=None):
+        e = {k: v for k, v in os.environ.items() if k != "IT_BUILD_TAGS"}
+        e.update(env or {})
+        return subprocess.run([sys.executable, "-I", SCRIPT] + list(args), capture_output=True, text=True, check=False, env=e)
 
-    def test_tags_reads_the_compose_default(self):
-        p = self.run_script("tags")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        tags = p.stdout.strip().split(",")
-        self.assertEqual(tags[0], "integration")
-        self.assertIn("raft", tags)
+    def test_tags_prints_the_suites_two_tag_sets(self):
+        p = self.run_script("tags", env={"IT_BUILD_TAGS": "local raft rag vector gpu"})
+        self.assertEqual((p.returncode, p.stdout), (0, "integration,local,raft,rag,vector,gpu\nintegration,local,raft,vector\n"), p.stderr)
+        self.assertEqual(self.run_script("tags").returncode, 1)
 
     def test_integration_prints_one_shard_per_line(self):
         with tempfile.TemporaryDirectory() as d:
