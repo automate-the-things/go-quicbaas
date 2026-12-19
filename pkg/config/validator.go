@@ -1056,7 +1056,8 @@ func (v *Validator) validateSDLCWorkerImage(cfg *SDLCWorkerImage) {
 		v.addError("sdlc.worker_image.registry", "must be host[:port]/owner/name, with no tag or digest")
 	}
 	v.validateSDLCWorkerImageCredential(cfg)
-	if u, err := url.Parse(strings.TrimSpace(cfg.NPMRegistryURL)); err != nil || u.Scheme != "https" || u.Host == "" {
+	// Hostname, not Host: "https://:443" has a Host of ":443" and no host.
+	if u, err := url.Parse(strings.TrimSpace(cfg.NPMRegistryURL)); err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		v.addError("sdlc.worker_image.npm_registry_url",
 			"must be an absolute https URL: the versions read become image tags and build arguments")
 	}
