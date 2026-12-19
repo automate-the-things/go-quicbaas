@@ -219,7 +219,6 @@ func TestDeleteObject_GuardLostDuringTheCatalogTransactionDoesNotCommit(t *testi
 	require.Len(t, storage.objects, 1, "a delete whose guard was lost removed the blob")
 }
 
-
 // lostAnswerKV commits the next batch it applies and then answers a
 // deadline error, as a transaction whose response was lost does.
 type lostAnswerKV struct {
