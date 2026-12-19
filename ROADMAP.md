@@ -94,7 +94,9 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **kubernetes-cri** — the CRI runtime and image services, stats and the streaming server over the node agent's runtime; `critest` passes — DC: [docs/kubernetes-cri/](docs/kubernetes-cri/) — open
 - **system-units** — every service outside the core as a system-tenant unit with a plugin manifest and its own principal; all-in-one, split and units modes from one manifest — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **agent-handover** — the agent restarts and upgrades without stopping any unit — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **openapi-generated** — the OpenAPI document generated from the route table and checked in CI — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **openapi-generated** — the OpenAPI document generated from the service descriptors and checked against them in CI — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **single-descriptor-services** — every service this project owns is served from its descriptor through the go-qrdb module seam, with no per-transport handler, route table, tool table or permission table here — DC: [#3802](../../issues/3802) — blocked: waits on go-qrdb `module-single-descriptor`, `module-shared-request-policy` and `module-transport-coverage-assert`, and on row `composition`
+- **single-descriptor-clients** — the SDK and the CLI call every service through its generated client over go-qrdb's connections, with no per-transport client here — DC: [#3803](../../issues/3803) — blocked: waits on go-qrdb `module-client-connections` and `module-embedded-derivation`, and on row `composition`
 - **iac-contract-extended** — the infrastructure-as-code contract for keys, CA definitions, object-storage backends, quotas, parameters and secret references — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **state-backend** — an endpoint that speaks the OpenTofu `http` state backend protocol, stored through object storage with a lock in go-qrdb — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **fleet-node-enrolment** — a fleet node enrolled from a declared object and a join credential — DC: [docs/SPEC.md](docs/SPEC.md) — open
