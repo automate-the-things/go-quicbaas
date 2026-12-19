@@ -27,7 +27,7 @@ import (
 
 // go-quicbaas's qrdb ServiceModule surface, re-exported so downstream hosts
 // (go-trusted-platform) that embed a qrdb node can register the quicbaas
-// broker capability plane via qrdbsdk.WithModule without importing
+// broker capability plane via qrdbsdkserver.WithModule without importing
 // go-quicbaas/pkg. The stack-wide convention is one module per provider
 // project, named after the project; quicbaas's registers as
 // ServiceModuleName ("quicbaas").

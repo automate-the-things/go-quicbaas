@@ -17,7 +17,7 @@
 // convention is one module per provider project, named after the project:
 // go-quicbaas exports this Module ("quicbaas"); go-xkms and
 // go-trusted-platform export their own, and any daemon hosting an embedded
-// qrdb node composes the modules it needs via qrdbsdk.WithModule.
+// qrdb node composes the modules it needs via qrdbsdkserver.WithModule.
 //
 // Module carries two families of generated gRPC services, all composed
 // around the service.QuicBaaS facade:

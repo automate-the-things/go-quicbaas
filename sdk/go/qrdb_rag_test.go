@@ -17,6 +17,7 @@ import (
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,7 +104,7 @@ func serveQRDBRAGGRPC(t *testing.T, lis net.Listener, fake *fakeRAGServicer) *ra
 	t.Helper()
 	rec := &ragBearerRecorder{}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(rec.intercept))
-	qrdbsdk.RegisterGRPCService(srv, nil, nil, qrdbapigrpc.WithRegisterRAGService(fake))
+	qrdbsdkserver.RegisterGRPCService(srv, nil, nil, qrdbapigrpc.WithRegisterRAGService(fake))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {

@@ -158,7 +158,7 @@ var (
 
 // NewRouteExcludingModule wraps mod so its RegisterHTTP registrations whose
 // pattern matches any of exclusions are dropped, and returns the wrapper as a
-// ServiceModule ready for qrdbsdk.WithModule.
+// ServiceModule ready for qrdbsdkserver.WithModule.
 //
 // An exclusion ending in "/" is a subtree: it matches every pattern it is a
 // literal prefix of, and also the collection path formed by trimming the

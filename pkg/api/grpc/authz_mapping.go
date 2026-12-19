@@ -31,7 +31,7 @@ import (
 //
 // The qrdb.v1 composition services (qrdb.v1.QRDBService and
 // qrdb.v1.UserAuthFactorService) that quicbaasd registers through
-// qrdbsdk.RegisterGRPCService (pkg/server/grpc_qrdb_service.go) do NOT appear
+// qrdbsdkserver.RegisterGRPCService (pkg/server/grpc_qrdb_service.go) do NOT appear
 // here: their grpc.ServiceDesc values live in qrdb's generated pb package,
 // which quicbaas must not import directly (SDK boundary). Their exhaustive
 // guard is TestQRDBGRPCPermissions_EveryRegisteredMethodMapped, which
@@ -1441,7 +1441,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/RAGListDocuments":  {"rag", "list_documents"},
 
 	// ---- qrdb.v1.UserAuthFactorService (user-login factor surface) ----
-	// Registered as a separate proto service by qrdbsdk.RegisterGRPCService
+	// Registered as a separate proto service by qrdbsdkserver.RegisterGRPCService
 	// alongside QRDBService. 1:1 with qrdb's UserAuthFactorService entries
 	// and the MCP qrdb_user_authfactor_* tool mappings.
 	"/qrdb.v1.UserAuthFactorService/Add":     {"user_authfactors", "add"},

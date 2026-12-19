@@ -22,7 +22,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/embedding"
@@ -452,7 +452,7 @@ func (s *Server) registerEmbeddingProviders(mgr *embedding.Manager, cfg *embeddi
 // provider as its default; providers are registered into it later, when the
 // embedding manager registers them. It returns nil when no embedding
 // configuration resolves.
-func (s *Server) qrdbEmbeddingServerOptions() []qrdbsdk.ServerOption {
+func (s *Server) qrdbEmbeddingServerOptions() []qrdbsdkserver.ServerOption {
 	if s.qrdbEmbeddingSvc == nil {
 		cfg, err := s.buildEmbeddingConfig()
 		if err != nil {
@@ -463,7 +463,7 @@ func (s *Server) qrdbEmbeddingServerOptions() []qrdbsdk.ServerOption {
 		}
 		s.qrdbEmbeddingSvc = qrdbservice.NewEmbeddingService(qrdbservice.WithDefaultProvider(cfg.Provider))
 	}
-	return []qrdbsdk.ServerOption{qrdbserver.WithEmbedding(s.qrdbEmbeddingSvc)}
+	return []qrdbsdkserver.ServerOption{qrdbserver.WithEmbedding(s.qrdbEmbeddingSvc)}
 }
 
 // qrdbModelNotServedError refuses a go-qrdb embedding request for a model the

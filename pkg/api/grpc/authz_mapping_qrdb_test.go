@@ -40,7 +40,7 @@ import (
 )
 
 // qrdbServiceNames are the qrdb.v1 proto services quicbaasd registers on its
-// gRPC (and Unix-over-gRPC) server via qrdbsdk.RegisterGRPCService
+// gRPC (and Unix-over-gRPC) server via qrdbsdkserver.RegisterGRPCService
 // (pkg/server/grpc_qrdb_service.go registerQRDBService).
 var qrdbServiceNames = []string{
 	"qrdb.v1.QRDBService",
