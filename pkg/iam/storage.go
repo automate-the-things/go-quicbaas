@@ -223,6 +223,17 @@ func (e *guardedDeleteUnsupportedError) Error() string {
 	return e.op + ": the store has no guarded delete"
 }
 
+// ConditionalTokenRevoker is the optional TokenStorage capability session
+// refresh rotation needs. RevokeTokenIfLive marks the token revoked only if
+// it is not already, and reports whether this call did it: of two concurrent
+// calls for one token exactly one returns true. A TokenStorage without it
+// still serves every other flow; OIDCProvider.RefreshSession refuses with
+// SessionRefreshRotationUnsupportedError rather than rotate unguarded.
+// MemoryStorage and BackendStorage implement it.
+type ConditionalTokenRevoker interface {
+	RevokeTokenIfLive(ctx context.Context, jti string) (revoked bool, err error)
+}
+
 // TokenStorage defines the interface for OAuth2 token persistence.
 type TokenStorage interface {
 	// StoreAuthCode stores an authorization code.
@@ -250,11 +261,6 @@ type TokenStorage interface {
 
 	// RevokeToken marks a token as revoked.
 	RevokeToken(ctx context.Context, jti string) error
-
-	// RevokeTokenIfLive marks the token revoked only if it is not already,
-	// and reports whether this call did it: of two concurrent calls for one
-	// token exactly one returns true.
-	RevokeTokenIfLive(ctx context.Context, jti string) (revoked bool, err error)
 
 	// IsTokenRevoked checks if a token is revoked.
 	IsTokenRevoked(ctx context.Context, jti string) (bool, error)

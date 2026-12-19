@@ -486,6 +486,12 @@ func (b *barrierTokenStorage) IsTokenRevoked(ctx context.Context, jti string) (b
 	return b.TokenStorage.IsTokenRevoked(ctx, jti)
 }
 
+// RevokeTokenIfLive passes the conditional revocation through to the wrapped
+// storage, which must implement ConditionalTokenRevoker.
+func (b *barrierTokenStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	return b.TokenStorage.(ConditionalTokenRevoker).RevokeTokenIfLive(ctx, jti)
+}
+
 // TestRefreshSession_ConcurrentRedeemSpendsTheCredentialOnce proves two
 // concurrent redemptions of one refresh credential cannot both renew: both
 // pass the revocation check, and the conditional rotation lets one through.
