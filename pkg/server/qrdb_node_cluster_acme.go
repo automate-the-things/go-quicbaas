@@ -91,14 +91,43 @@ func (s *Server) provisionRaftClusterACME(ctx context.Context, members map[uint6
 	if err != nil {
 		return nil, nil, err
 	}
+	return s.acceptClusterACMEResult(ctx, result)
+}
+
+// stopClusterAdvertiser stops the Noise advertiser Provision started. It is a
+// package variable so a test can observe the stop without a running
+// advertiser.
+var stopClusterAdvertiser = func(adv *clusterenroll.Advertiser) { adv.Stop() }
+
+// acceptClusterACMEResult takes the provisioning result: it keeps the
+// enrollment material and, on a joining node, fetches the strategy's
+// enrollment secret. It returns the qrdb WithRaftMTLS material and the running
+// advertiser, which the caller then owns. On an error it stops the
+// advertiser, which nothing else owns yet.
+func (s *Server) acceptClusterACMEResult(ctx context.Context, result *clustercasdk.Result) (*qrdbnode.RaftMTLSConfig, *clusterenroll.Advertiser, error) {
+	fail := func(err error) (*qrdbnode.RaftMTLSConfig, *clusterenroll.Advertiser, error) {
+		if result.Advertiser != nil {
+			stopClusterAdvertiser(result.Advertiser)
+		}
+		return nil, nil, err
+	}
+	// Keep the enrollment material: the sealed-phase listeners serve its
+	// credentials until unseal opens the cluster CA, and its trust anchors
+	// authenticate the cluster CA hierarchy a joining node imports.
+	enrollment, err := newClusterEnrollmentMaterial(
+		result.MTLS.CACert, result.MTLS.Cert, result.MTLS.Key, result.MTLS.Certificate)
+	if err != nil {
+		return fail(err)
+	}
+	s.clusterEnrollment = enrollment
 
 	// Joining node: after enrollment, fetch any wrapped provisioning material the
 	// cluster CA key strategy delivers (the tpm-kek cluster seed) and hand it to
 	// the strategy so RuntimeBackend can derive the KEK. A no-op for barrier/hsm.
-	if es, ok := clustercasdk.EnrollmentSecretStrategyOf(strategy); ok &&
+	if es, ok := clustercasdk.EnrollmentSecretStrategyOf(s.clusterCAKeyStrategy); ok &&
 		s.config.Raft.RaftEnrollment.ACME.DirectoryURL != "" {
 		if err := s.fetchClusterEnrollmentSecret(ctx, es, result.MTLS); err != nil {
-			return nil, nil, err
+			return fail(err)
 		}
 	}
 	return result.MTLS, result.Advertiser, nil

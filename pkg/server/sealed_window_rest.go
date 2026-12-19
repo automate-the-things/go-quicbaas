@@ -40,7 +40,7 @@ func (s *Server) startSealedRESTServer() error {
 		return nil
 	}
 
-	clonedTLSConfig := cloneTLSConfig(s.tlsConfig)
+	clonedTLSConfig := cloneTLSConfig(s.sealedWindowTLSConfig())
 
 	// One address for both the server config and Start: the sealed-phase
 	// bind host (loopback by default). Server.Host and REST.BindAddress do
