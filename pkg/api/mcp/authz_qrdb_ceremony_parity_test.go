@@ -39,10 +39,10 @@ import (
 // (pkg/api/rest/authz_pep_mapping.go) and ceremonySubOpPermissions on QUIC
 // (pkg/api/quic/handler_authz_qrdb.go).
 var wantCeremonyPerms = map[string]qrdbToolResource{
-	"qrdb_ceremony_initialize":              {"ceremony", "initialize"},
-	"qrdb_ceremony_status":                  {"ceremony", "status"},
-	"qrdb_ceremony_sign_csr":                {"ceremony", "sign_csr"},
-	"quicbaas_ceremony_list_officers":       {"ceremony", "status"},
+	"qrdb_ceremony_initialize":        {"ceremony", "initialize"},
+	"qrdb_ceremony_status":            {"ceremony", "status"},
+	"qrdb_ceremony_sign_csr":          {"ceremony", "sign_csr"},
+	"quicbaas_ceremony_list_officers": {"ceremony", "status"},
 }
 
 // TestCeremonyToolsGranularAuthzMapping is the per-tool exhaustive guard for the

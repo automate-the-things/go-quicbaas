@@ -34,19 +34,19 @@ import (
 // fakeCeremonyService implements service.CeremonyServicer with scripted
 // responses. Production-grade enough for unit tests.
 type fakeCeremonyService struct {
-	initInfo          *service.CeremonyInitInfo
-	initErr           error
-	statusInfo        *service.CeremonyStatusInfo
-	statusErr         error
-	signResult        *service.CeremonySignCSRResult
-	signErr           error
+	initInfo   *service.CeremonyInitInfo
+	initErr    error
+	statusInfo *service.CeremonyStatusInfo
+	statusErr  error
+	signResult *service.CeremonySignCSRResult
+	signErr    error
 
 	// observed args
-	gotInitReq       *service.CeremonyInitRequest
-	gotSignUser      string
-	gotSignPin       string
-	gotSignCSR       string
-	gotSignRole      string
+	gotInitReq  *service.CeremonyInitRequest
+	gotSignUser string
+	gotSignPin  string
+	gotSignCSR  string
+	gotSignRole string
 }
 
 func (f *fakeCeremonyService) CeremonyInitialize(_ context.Context, req *service.CeremonyInitRequest) (*service.CeremonyInitInfo, error) {
@@ -106,8 +106,8 @@ func TestCeremonyToolsExecuteSuccess(t *testing.T) {
 			State:      "READY",
 			ShareCount: 3,
 		},
-		statusInfo:     &service.CeremonyStatusInfo{State: "READY", SPKIPin: "pin1"},
-		signResult:     &service.CeremonySignCSRResult{CertPEM: []byte("signed-cert")},
+		statusInfo: &service.CeremonyStatusInfo{State: "READY", SPKIPin: "pin1"},
+		signResult: &service.CeremonySignCSRResult{CertPEM: []byte("signed-cert")},
 	}
 	r := newCeremonyTestRegistry(t, fake)
 	ctx := context.Background()
@@ -253,12 +253,12 @@ func TestCeremonyToolsUnavailable(t *testing.T) {
 func TestCeremonyToolsPropagatesServiceError(t *testing.T) {
 	sentinel := stderrors.New("scripted-failure")
 	fake := &fakeCeremonyService{
-		initInfo:          &service.CeremonyInitInfo{},
-		initErr:           sentinel,
-		statusInfo:        &service.CeremonyStatusInfo{},
-		statusErr:         sentinel,
-		signResult:        &service.CeremonySignCSRResult{},
-		signErr:           sentinel,
+		initInfo:   &service.CeremonyInitInfo{},
+		initErr:    sentinel,
+		statusInfo: &service.CeremonyStatusInfo{},
+		statusErr:  sentinel,
+		signResult: &service.CeremonySignCSRResult{},
+		signErr:    sentinel,
 	}
 	r := newCeremonyTestRegistry(t, fake)
 
