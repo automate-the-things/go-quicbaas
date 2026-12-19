@@ -18,6 +18,7 @@ package context
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Validation errors for context building.
@@ -177,13 +178,10 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 				if len(results) == 0 || results[0].Content == "..." {
 					return nil, &ContextBudgetError{MaxTokens: maxTokens, Tokens: actualTokens}
 				}
-				last := results[0].Content
-				n := b.tokenizer.Count(last)
-				target := min(n-(actualTokens-maxTokens), n-1)
-				cut := TruncateContent(last, target, b.tokenizer)
-				if cut == "" || cut == last {
-					cut = "..."
-				}
+				// The rendered size is what must fit, and rendering can
+				// expand the passage (XML escaping), so the prefix is
+				// fitted against the rendered output, not a token target.
+				cut := b.fitRendered(renderer, results[0], maxTokens)
 				results = append([]Result(nil), results[0])
 				results[0].Content = cut
 			}
@@ -204,6 +202,39 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 		Truncated: truncated,
 		Citations: citations,
 	}, nil
+}
+
+
+// fitRendered returns the longest word-boundary prefix of r's passage, with
+// an ellipsis, whose rendered context fits maxTokens; "..." when no prefix
+// does. The prefix is always shorter than the passage, so each call shrinks
+// it.
+func (b *builder) fitRendered(renderer TemplateRenderer, r Result, maxTokens int) string {
+	words := strings.Fields(r.Content)
+	fits := func(content string) bool {
+		c := r
+		c.Content = content
+		rs := []Result{c}
+		var citations []Citation
+		if b.config.IncludeCitations {
+			citations = buildCitations(rs)
+		}
+		return b.tokenizer.Count(renderer.Render(rs, citations, true)) <= maxTokens
+	}
+	left, right, best := 1, len(words)-1, 0
+	for left <= right {
+		mid := (left + right) / 2
+		if fits(strings.Join(words[:mid], " ") + "...") {
+			best = mid
+			left = mid + 1
+		} else {
+			right = mid - 1
+		}
+	}
+	if best == 0 {
+		return "..."
+	}
+	return strings.Join(words[:best], " ") + "..."
 }
 
 // EstimateTokens estimates token count for results.
