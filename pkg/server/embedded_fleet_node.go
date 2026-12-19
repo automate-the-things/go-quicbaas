@@ -30,6 +30,7 @@ package server
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -209,16 +210,24 @@ func (s *Server) startEmbeddedFleetNode() error {
 	if s.xkmsCA != nil {
 		issuer, issueErr := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
 		if issueErr == nil {
-			req := &service.FleetNodeCertificateRequest{
-				TenantID: embeddedFleetNodeTenantID,
-				Hostname: hostname,
-				Subject: service.FleetNodeCertificateSubject{
-					CommonName: "agent-" + nodeID,
-				},
-				ExtraDNSNames: []string{"localhost"},
-				ValidityDays:  service.DefaultFleetNodeCertValidityDays,
+			// The embedded node is reached in-process, never at an address,
+			// so its certificate names only its identity: this host's names
+			// are the control plane's. Its OU is the tenant (#1388).
+			cn := "agent-" + nodeID
+			reserved, reservedErr := s.nodeCertReservedNames(context.Background(), embeddedFleetNodeTenantID, cn)
+			var issued *service.IssuedFleetNodeCertificate
+			certErr := reservedErr
+			if reservedErr == nil {
+				issued, certErr = issuer.IssueFleetNodeCertificate(context.Background(), &service.FleetNodeCertificateRequest{
+					TenantID: embeddedFleetNodeTenantID,
+					Hostname: cn,
+					Subject: service.FleetNodeCertificateSubject{
+						CommonName: cn,
+					},
+					ValidityDays:  service.DefaultFleetNodeCertValidityDays,
+					ReservedNames: reserved,
+				})
 			}
-			issued, certErr := issuer.IssueFleetNodeCertificate(context.Background(), req)
 			if certErr != nil {
 				log.Warnf("Embedded agent: mTLS cert issuance failed (running without mTLS identity): %v", certErr)
 			} else {
@@ -385,14 +394,13 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// the conn dialer registered below dials it without going through the OS.
 	bufListener := bufconn.Listen(embeddedFleetNodeBufConnSize)
 
-	// Construct the GRPCSpawnServer backed by the bufconn listener. No TLS
-	// is needed — the bufconn itself is in-process and not reachable from
-	// outside the process. The registered mTLS identity is recorded in the
-	// fleet entry metadata for auditability, not for transport-layer auth.
+	// Construct the GRPCSpawnServer backed by the bufconn listener: the one
+	// node link without TLS, because the in-process listener is not
+	// reachable from outside the process.
 	spawnServer, ssErr := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:          runtime,
-		ListenerOverride: bufListener,
-		Logger:           log,
+		Runtime:           runtime,
+		InProcessListener: bufListener,
+		Logger:            log,
 		// No TLS config on the server side: bufconn is in-process only.
 		// The embedded fleet node's mTLS identity is carried in registration
 		// metadata for auditability; transport security is provided by
@@ -551,6 +559,61 @@ func (s *Server) removeStaleEmbeddedRegistration(ctx context.Context, nodeID str
 		return err
 	}
 	return nil
+}
+
+// nodeCertReservedNames returns the names a node certificate issued in tenant
+// for the identity self must not carry: the names on the control plane's
+// server certificate and the host and identity of every other node
+// registered in tenant.
+func (s *Server) nodeCertReservedNames(ctx context.Context, tenant, self string) ([]string, error) {
+	controlPlane, err := s.controlPlaneCertNames()
+	if err != nil {
+		return nil, err
+	}
+	var nodes []service.RegisteredFleetNodeName
+	if s.fleetRegistry != nil {
+		registered, listErr := s.fleetRegistry.ListFleetNodes(ctx, tenant, nil)
+		if listErr != nil {
+			return nil, &service.FleetNodeReservedNamesError{Tenant: tenant, Cause: listErr}
+		}
+		for _, node := range registered {
+			if node == nil {
+				continue
+			}
+			nodes = append(nodes, service.RegisteredFleetNodeName{
+				Host:     node.Host,
+				Identity: orchestration.FleetNodePrincipal(node),
+			})
+		}
+	}
+	return service.FleetNodeReservedNames(controlPlane, self, nodes), nil
+}
+
+// ControlPlaneCertNames returns the names on the certificate the control
+// plane serves (its subject common name and DNS names), or none when it
+// serves no TLS. No node certificate may carry one of them.
+func (s *Server) ControlPlaneCertNames() ([]string, error) {
+	return s.controlPlaneCertNames()
+}
+
+// controlPlaneCertNames returns the names on the certificate the control
+// plane serves, or none when it serves no TLS.
+func (s *Server) controlPlaneCertNames() ([]string, error) {
+	if s.tlsConfig == nil || len(s.tlsConfig.Certificates) == 0 {
+		return nil, nil
+	}
+	cert := s.tlsConfig.Certificates[0]
+	if cert.Leaf != nil {
+		return service.CertificateNames(cert.Leaf), nil
+	}
+	if len(cert.Certificate) == 0 {
+		return nil, nil
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, &ServerCauseError{Message: "parse the control plane's server certificate", Cause: err}
+	}
+	return service.CertificateNames(leaf), nil
 }
 
 // installEmbeddedBackendDialer registers the embedded fleet node's bufconn dialer

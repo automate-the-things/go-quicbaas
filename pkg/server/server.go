@@ -876,6 +876,10 @@ type Server struct {
 	// bundles the listeners trust as client CAs (cluster_client_cas.go).
 	clusterClientCAs clusterClientCACache
 
+	// nodeLinkCredential caches the client credential this server dials a
+	// fleet node's runtime link with (node_link_credential.go).
+	nodeLinkCredential nodeLinkCredentialCache
+
 	// Embedded agent state — non-nil when the in-process agent runtime is
 	// running. Initialized by startEmbeddedFleetNode; cleaned up by
 	// stopEmbeddedFleetNode during graceful shutdown.

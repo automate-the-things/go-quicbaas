@@ -79,12 +79,20 @@ Three connections, deliberately separate:
 
 A node's identity is its certificate, and nothing else bootstraps it. The
 deploy generates a key pair on the operator's host, has the server CA sign
-the CSR (the CA never sees the private key), and so obtains an X.509 client
+the CSR (the CA never sees the private key), and so obtains an X.509
 certificate with
 `OU=<tenant>`, `CN=agent-<hostname>`, a tenant-scoped SPIFFE SAN and the
-`ClientAuth` EKU (365-day default validity). The enrollment handler:
+`ClientAuth` and `ServerAuth` EKUs (365-day default validity): the node
+presents it when it enrols and when the control plane dials its node link.
+The control plane's in-server issuer signs it under the fleet-node profile,
+and does so until the key service offers a TLS peer profile that signs for
+both ends. The deploy checks the issued certificate before it installs
+anything, and refuses one missing `ClientAuth`, `ServerAuth` or the node
+identity (`CN=agent-<hostname>`) with `FleetNodeCertCheckError`. The
+enrollment handler:
 
-1. requires the `ClientAuth` EKU and a tenant in the `OU` (401
+1. requires the `ClientAuth` and `ServerAuth` EKUs, the node identity as a
+   name the certificate verifies for, and a tenant in the `OU` (401
    `invalid_client` otherwise);
 2. takes the tenant from the certificate `OU` and refuses a body `tenant_id`
    that disagrees (403 `tenant_mismatch`), and refuses a certificate whose
@@ -94,6 +102,16 @@ certificate with
    grant, plus a `self_signed_tls_client_auth` client pinned to the
    certificate, and grants the same authority to the certificate's identity;
 4. publishes the node into the registry so the dispatcher can use it at once.
+   The registry refuses a node whose certificate names the control plane or
+   a name another registered node of the tenant holds (409
+   `agent_name_conflict`, `orchestration.ErrFleetNodeNameTaken`), since the
+   node link verifies a dialed node by name; the same node enrolling again
+   keeps its own names.
+
+A node enrolled before the node link used mutual TLS holds a certificate
+without `ServerAuth` and is refused on the node link. Deploy it again with
+`quicbaas fleet deploy`, or enrol it again with a certificate from the
+fleet-node profile.
 
 Step 3 grants twice because a node holds two credentials for one identity.
 go-qrdb's authenticator chain is first-success-wins with mTLS first, so a
