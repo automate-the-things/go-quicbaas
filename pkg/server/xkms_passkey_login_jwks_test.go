@@ -25,6 +25,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -91,6 +92,78 @@ func TestXKMSPasskeyLogin_TokenVerifiesAgainstJWKS(t *testing.T) {
 	require.NoError(t, err, "the handle names an IAM user")
 	assert.Equal(t, email, user.Email)
 	assert.Equal(t, strconv.FormatUint(user.ID, 10), claims["sub"], "the token is for that user")
+}
+
+// TestXKMSPasskeyLogin_RevokedFactorRefused drives a real FIDO2 login through
+// the hosted go-xkms module after the passkey's qrdb fido2 login factor was
+// revoked while its credential stayed readable (the state a failed credential
+// deletion leaves). The module's ceremony still verifies the assertion; the
+// exchange refuses it with 401 and no token, though the account is active.
+func TestXKMSPasskeyLogin_RevokedFactorRefused(t *testing.T) {
+	key, _ := newPasskeyAuthenticator(t)
+	srv, _ := newPasskeyJWKSNode(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
+	const email = "passkey-revoked-test@example.com"
+
+	hosted, err := srv.hostXKMSModule(newXKMSPasskeyLoginModule(t, srv))
+	require.NoError(t, err)
+	router := moduleRouter(hosted)
+
+	options, session := postPasskeyCeremony(t, router, "/api/v1/webauthn/registration/begin", "",
+		map[string]any{"email": email})
+	_, _ = postPasskeyCeremony(t, router, "/api/v1/webauthn/registration/finish", session,
+		key.register(options))
+
+	login := func() *httptest.ResponseRecorder {
+		options, session := postPasskeyCeremony(t, router, "/api/v1/webauthn/login/begin", "",
+			map[string]any{"email": email})
+		encoded, err := json.Marshal(options)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/webauthn/login/finish",
+			bytes.NewReader([]byte(key.assert(string(encoded)))))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", passkeyOrigin)
+		req.Header.Set("X-Session-Id", session)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Before the revocation the passkey logs in and names its account.
+	rec := login()
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var answer map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+	userID, ok := answer["user_id"].(string)
+	require.True(t, ok, "the login answers the user handle: %v", answer)
+	handle := decodeXKMSBase64(userID)
+	require.Len(t, handle, 8)
+	uid := binary.BigEndian.Uint64(handle)
+
+	// Revoke the fido2 factor, keeping the account active with another
+	// factor, and leave the credential in place.
+	factors := srv.GetQRDBNodeClient().UserAuthFactors()
+	_, err = factors.AddAuthFactor(ctx, &qrdbtransport.AuthFactorAddRequest{
+		UserID: uid, Type: string(qrdbtransport.FactorTypeMTLS), Label: "spare",
+		Credential: []byte("spare-mtls-factor-test-0123456789"),
+	})
+	require.NoError(t, err)
+	list, err := factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: uid})
+	require.NoError(t, err)
+	revoked := 0
+	for _, factor := range list.Factors {
+		if factor.Type != string(qrdbtransport.FactorTypeFIDO2) || factor.RevokedAt != nil {
+			continue
+		}
+		_, err := factors.RemoveAuthFactor(ctx, &qrdbtransport.AuthFactorRemoveRequest{FactorID: factor.ID})
+		require.NoError(t, err)
+		revoked++
+	}
+	require.Equal(t, 1, revoked, "the passkey enrolled one fido2 factor")
+
+	rec = login()
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "token")
 }
 
 // newPasskeyJWKSNode builds the node newOperatorTLSIntegrationNode builds,

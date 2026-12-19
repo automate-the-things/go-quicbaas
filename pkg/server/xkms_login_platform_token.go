@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -81,6 +82,17 @@ type xkmsLoginPlatformTokenModule struct {
 	// bearer authorizes the platform bearer a logout presents; its
 	// validator is built on first use.
 	bearer *platformBearerAuthenticator
+	// loginFactors, when set, replaces the node's WebAuthn relying-party
+	// factory as the passkey login factor check; tests use it to revoke a
+	// factor or fail the factor store.
+	loginFactors func() xkmsPasskeyLoginFactors
+}
+
+// xkmsPasskeyLoginFactors checks that a passkey's credential is still an
+// active fido2 login factor of the account; *iam.WebAuthnServiceFactory
+// implements it.
+type xkmsPasskeyLoginFactors interface {
+	CheckActiveLoginFactor(ctx context.Context, tenantID string, userID uint64, credentialID []byte) error
 }
 
 // xkmsLoginPlatformTokenNilServerError is returned when the exchange is built
@@ -108,6 +120,12 @@ type xkmsLoginExchange struct {
 	// replaceToken also replaces the body's token field, which go-xkms's
 	// passkey clients read the session token from.
 	replaceToken bool
+	// loginFactor, when set, buffers the request's WebAuthn assertion and
+	// refuses the login unless the credential it names (its rawId) is an
+	// active fido2 login factor of the resolved user: go-xkms reads
+	// credentials whose qrdb factor was revoked, and a failed credential
+	// deletion leaves one readable after its factor is revoked.
+	loginFactor bool
 }
 
 // newXKMSLoginPlatformTokenModule wraps mod so that a successful login on one
@@ -185,6 +203,7 @@ func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistr
 					resolve:      m.resolvePasskeyUser,
 					amr:          []string{"webauthn"},
 					replaceToken: true,
+					loginFactor:  true,
 				})
 			}
 			r.HandlePublic(method, pattern, h)
@@ -388,7 +407,11 @@ func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) htt
 		}
 
 		ctx := tenantctx.WithTenant(r.Context(), identity.TenantID)
-		bearer := strings.Fields(r.Header.Get("Authorization"))[1]
+		bearer, ok := logoutBearerToken(r)
+		if !ok {
+			http.Error(w, "invalid token", http.StatusUnauthorized)
+			return
+		}
 		// The refresh credential is revoked first: while it fails, the
 		// bearer stays live, so the client can retry the same logout. Once
 		// it is revoked, a retry succeeds without revoking it again.
@@ -516,12 +539,86 @@ func (m *xkmsLoginPlatformTokenModule) resolvePasskeyUser(r *http.Request, buffe
 // passkeyHandleMatches reports whether encoded, the user_id a go-xkms
 // ceremony answers (base64, padded or not), decodes to handle.
 func passkeyHandleMatches(encoded string, handle []byte) bool {
+	decoded := decodeXKMSBase64(encoded)
+	return decoded != nil && bytes.Equal(decoded, handle)
+}
+
+// decodeXKMSBase64 decodes a value a go-xkms ceremony carries in base64
+// (URL or standard alphabet, padded or not), or returns nil.
+func decodeXKMSBase64(encoded string) []byte {
 	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
 		if decoded, err := enc.DecodeString(encoded); err == nil {
-			return bytes.Equal(decoded, handle)
+			return decoded
 		}
 	}
-	return false
+	return nil
+}
+
+// xkmsAssertedCredential returns the credential id (rawId) of a WebAuthn
+// assertion body, or nil when it names none or its id disagrees with its
+// rawId. The ceremony has already verified the assertion against that
+// credential when the exchange reads it.
+func xkmsAssertedCredential(assertion []byte) []byte {
+	var body struct {
+		ID    string `json:"id"`
+		RawID string `json:"rawId"`
+	}
+	if len(assertion) == 0 || json.Unmarshal(assertion, &body) != nil || body.RawID == "" {
+		return nil
+	}
+	raw := decodeXKMSBase64(body.RawID)
+	if len(raw) == 0 {
+		return nil
+	}
+	if body.ID != "" && !bytes.Equal(decodeXKMSBase64(body.ID), raw) {
+		return nil
+	}
+	return raw
+}
+
+// passkeyLoginFactors returns the passkey login factor check: the test
+// override when set, else the node's WebAuthn relying-party factory, or nil
+// when IAM has bound none.
+func (m *xkmsLoginPlatformTokenModule) passkeyLoginFactors() xkmsPasskeyLoginFactors {
+	if m.loginFactors != nil {
+		return m.loginFactors()
+	}
+	if factory := m.server.webAuthnServiceFactory(); factory != nil {
+		return factory
+	}
+	return nil
+}
+
+// checkPasskeyLoginFactor checks the credential assertion names against
+// user's active fido2 login factors in the user's tenant (the system tenant
+// the module's ceremony enrolls into when the user carries none). It returns
+// 0 when the factor is active; otherwise the status and message the login is
+// refused with: 401 for a revoked, missing or unnamed factor, 503 when the
+// factor store is absent or cannot be read.
+func (m *xkmsLoginPlatformTokenModule) checkPasskeyLoginFactor(ctx context.Context, user *iam.User, assertion []byte) (int, string) {
+	factors := m.passkeyLoginFactors()
+	if factors == nil {
+		slog.Default().Error("xkms passkey login: no login factor store is bound; the login is refused",
+			"user_id", user.ID)
+		return http.StatusServiceUnavailable, "login factor store not available"
+	}
+	tenantID := user.TenantID
+	if tenantID == "" {
+		tenantID = xkmsModuleWebAuthnTenantID
+	}
+	err := factors.CheckActiveLoginFactor(ctx, tenantID, user.ID, xkmsAssertedCredential(assertion))
+	if err == nil {
+		return 0, ""
+	}
+	var inactive *iam.WebAuthnLoginFactorInactiveError
+	if errors.As(err, &inactive) {
+		slog.Default().Warn("xkms passkey login: the asserted credential is not an active login factor",
+			"tenant_id", tenantID, "user_id", user.ID, "error", err)
+		return http.StatusUnauthorized, "authentication failed"
+	}
+	slog.Default().Error("xkms passkey login: the login factor store could not be read",
+		"tenant_id", tenantID, "user_id", user.ID, "error", err)
+	return http.StatusServiceUnavailable, "login factor store not available"
 }
 
 // exchangeLoginTokens runs next and, when it answered 200, replaces the
@@ -530,6 +627,15 @@ func passkeyHandleMatches(encoded string, handle []byte) bool {
 // resolved becomes 401 and none of the module's tokens reach the client.
 func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc, ex xkmsLoginExchange) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var assertion []byte
+		if ex.loginFactor {
+			raw, err := readLifecycleBody(w, r)
+			if err != nil {
+				http.Error(w, "invalid assertion response", http.StatusBadRequest)
+				return
+			}
+			assertion = raw
+		}
 		rec := newBufferedResponseWriter()
 		next(rec, r)
 		if rec.status != http.StatusOK {
@@ -557,6 +663,12 @@ func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc
 		if user == nil {
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
+		}
+		if ex.loginFactor {
+			if status, message := m.checkPasskeyLoginFactor(r.Context(), user, assertion); status != 0 {
+				http.Error(w, message, status)
+				return
+			}
 		}
 
 		opts := iam.HardwareTokenOptions{User: user, AMR: ex.amr}
@@ -602,6 +714,9 @@ func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc
 			w.Header()[key] = append([]string(nil), values...)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		// The answer carries access, ID and refresh tokens (RFC 6749 5.1).
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(out)
 	}
@@ -615,6 +730,16 @@ func loginTenantMatches(r *http.Request, userTenant string) bool {
 		return userTenant == "" || tenantctx.IsSystem(userTenant)
 	}
 	return userTenant == bound
+}
+
+// logoutBearerToken returns the bearer token of the request's Authorization
+// header, or false when the header is not exactly a scheme and a token.
+func logoutBearerToken(r *http.Request) (string, bool) {
+	fields := strings.Fields(r.Header.Get("Authorization"))
+	if len(fields) != 2 {
+		return "", false
+	}
+	return fields[1], true
 }
 
 // bufferedResponseWriter records a handler's status, headers and body so the
