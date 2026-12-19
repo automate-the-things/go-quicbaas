@@ -24,7 +24,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -238,4 +241,73 @@ func TestProvisionTenantLogged_LogsEveryRetry(t *testing.T) {
 	} {
 		require.Len(t, log.matching(want...), 1, "lines matching %q in %q", want, log.lines)
 	}
+}
+
+// TestLeaderRetryTransport_LogsOnlyDispatchedResends pins that the transport
+// reports a resend only when it makes one: a setup deadline that expires
+// during the backoff, or a body that cannot be rebuilt, returns the 503
+// without a second request and without a "leader retry" line.
+func TestLeaderRetryTransport_LogsOnlyDispatchedResends(t *testing.T) {
+	const (
+		url         = "http://cluster.test/api/v1/tenants/t1/provision"
+		created     = `{"created":true}`
+		requestBody = `{"admin_csr_pem":"x"}`
+	)
+	newReq := func(t *testing.T, ctx context.Context, log *lineLog) *http.Request {
+		t.Helper()
+		req, err := http.NewRequestWithContext(withRetryLog(ctx, log.logf), http.MethodPost, url, strings.NewReader(requestBody))
+		require.NoError(t, err)
+		return req
+	}
+
+	t.Run("deadline_expires_during_backoff", func(t *testing.T) {
+		var log lineLog
+		base := &leaderRetryTransport{responses: []leaderRetryResponse{
+			{http.StatusServiceUnavailable, authLeaderUnknown},
+			{http.StatusOK, created},
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		rt := &LeaderRetryTransport{Base: base, Retries: 3, Wait: time.Minute}
+		resp, err := rt.RoundTrip(newReq(t, ctx, &log))
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		assert.Len(t, base.requests, 1, "requests sent")
+		assert.Empty(t, log.matching("leader retry"), "resend lines in %q", log.lines)
+	})
+
+	t.Run("body_rebuild_fails", func(t *testing.T) {
+		var log lineLog
+		base := &leaderRetryTransport{responses: []leaderRetryResponse{
+			{http.StatusServiceUnavailable, authLeaderUnknown},
+			{http.StatusOK, created},
+		}}
+		req := newReq(t, context.Background(), &log)
+		req.GetBody = func() (io.ReadCloser, error) { return nil, errors.New("body gone") }
+		rt := &LeaderRetryTransport{Base: base, Retries: 3, Wait: 0}
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		assert.Len(t, base.requests, 1, "requests sent")
+		assert.Empty(t, log.matching("leader retry"), "resend lines in %q", log.lines)
+	})
+
+	t.Run("resend_is_logged_once_per_request", func(t *testing.T) {
+		var log lineLog
+		base := &leaderRetryTransport{responses: []leaderRetryResponse{
+			{http.StatusServiceUnavailable, authLeaderUnknown},
+			{http.StatusOK, created},
+		}}
+		rt := &LeaderRetryTransport{Base: base, Retries: 3, Wait: 0}
+		resp, err := rt.RoundTrip(newReq(t, context.Background(), &log))
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Len(t, base.requests, 2, "requests sent")
+		assert.Len(t, log.matching("POST /api/v1/tenants/t1/provision: leader retry 1 got 503", "leader unknown"), 1,
+			"resend lines in %q", log.lines)
+		assert.Len(t, log.lines, len(base.requests)-1, "one line per resend: %q", log.lines)
+	})
 }
