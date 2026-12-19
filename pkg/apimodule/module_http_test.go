@@ -54,6 +54,8 @@ func newCaptureRegistrar() (*qrdbsdkserver.ModuleHTTPRegistrar, *[]captured) {
 		},
 		func(method, pattern string, h http.HandlerFunc) {
 			recs = append(recs, captured{method: method, pattern: pattern, public: true, handler: h})
+		}, func(method, pattern string, h http.HandlerFunc) {
+			recs = append(recs, captured{method: method, pattern: pattern, public: true, handler: h})
 		})
 	return r, &recs
 }

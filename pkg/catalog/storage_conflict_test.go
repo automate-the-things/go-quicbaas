@@ -72,7 +72,7 @@ func standaloneQRDBClient(t *testing.T) *qrdbsdk.Client {
 	cfg := &qrdbsdk.DaemonConfig{}
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	cfg.Protocols.REST = false
 	cfg.Protocols.GRPC = false
