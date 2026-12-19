@@ -216,6 +216,10 @@ func (m *Manifest) validateScale() error {
 		switch {
 		case sc.Replicas != nil && sc.PerNode != nil:
 			return &ManifestError{Field: "scale", Reason: "replicas and perNode are mutually exclusive"}
+		case sc.PerNode != nil && *sc.PerNode == nil:
+			// A pointer to a nil list signs as "perNode": null, which
+			// verification refuses: an empty list is written [].
+			return &ManifestError{Field: "scale.perNode", Reason: "is null: give a list, empty for every node"}
 		case sc.Replicas != nil && *sc.Replicas < 0:
 			return &ManifestError{Field: "scale.replicas", Reason: "must be 0 or more"}
 		case sc.MinAvailable < 0:

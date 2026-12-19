@@ -1172,6 +1172,8 @@ func TestPlane_SignedRedeployRunsScaleGuard(t *testing.T) {
 		{name: "stableIdentity", scale: &Scale{StableIdentity: true}, field: "scale.stableIdentity"},
 		{name: "minAvailable", scale: &Scale{Replicas: intp(1), MinAvailable: 1}, field: "scale.minAvailable"},
 		{name: "rolling", ro: &RolloutSpec{Strategy: "rolling"}, field: "rollout.strategy"},
+		{name: "maxSurge 2", ro: &RolloutSpec{MaxSurge: intp(2)}, field: "rollout.maxSurge"},
+		{name: "maxUnavailable 1", ro: &RolloutSpec{MaxUnavailable: intp(1)}, field: "rollout.maxUnavailable"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

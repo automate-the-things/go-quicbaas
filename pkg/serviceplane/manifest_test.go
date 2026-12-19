@@ -234,6 +234,49 @@ func TestManifest_EmptyPerNodeIsEveryNode(t *testing.T) {
 	}
 }
 
+// TestSign_RefusesANilPerNodeList signs a manifest and a release whose
+// perNode points at a nil list, which would marshal as "perNode": null and
+// fail verification, and expects both signers to refuse it; the same scale
+// with an empty list signs and verifies.
+func TestSign_RefusesANilPerNodeList(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	var nilList []placement.Constraint
+	var me *ManifestError
+
+	m := validManifest()
+	m.Scale = &Scale{PerNode: &nilList}
+	if err := m.Validate(); !errors.As(err, &me) || me.Field != "scale.perNode" {
+		t.Fatalf("Validate = %v, want a ManifestError on scale.perNode", err)
+	}
+	if sm, err := Sign(m, "k1", key); !errors.As(err, &me) || me.Field != "scale.perNode" {
+		t.Fatalf("Sign = %v, %v, want a ManifestError on scale.perNode", sm, err)
+	}
+	r := validRelease()
+	r.Manifest.Scale = &Scale{PerNode: &nilList}
+	if sr, err := SignRelease(r, "k1", key); !errors.As(err, &me) || me.Field != "scale.perNode" {
+		t.Fatalf("SignRelease = %v, %v, want a ManifestError on scale.perNode", sr, err)
+	}
+
+	empty := []placement.Constraint{}
+	m.Scale = &Scale{PerNode: &empty}
+	sm, err := Sign(m, "k1", key)
+	if err != nil {
+		t.Fatalf("Sign of an empty perNode: %v", err)
+	}
+	if _, err := ring.Verify(sm); err != nil {
+		t.Fatalf("Verify of an empty perNode: %v", err)
+	}
+	r.Manifest.Scale = &Scale{PerNode: &empty}
+	sr, err := SignRelease(r, "k1", key)
+	if err != nil {
+		t.Fatalf("SignRelease of an empty perNode: %v", err)
+	}
+	if _, err := ring.VerifyRelease(sr); err != nil {
+		t.Fatalf("VerifyRelease of an empty perNode: %v", err)
+	}
+}
+
 // withScale is v's JSON with the scale (and, in a release, the manifest's
 // scale) replaced by the raw scale given.
 func withScale(t *testing.T, v any, inRelease bool, scale string) []byte {

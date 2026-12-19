@@ -83,6 +83,20 @@ func (p *Plane) admitRelease(tenant string, sr *SignedRelease) error {
 	if err != nil || tenant == "" || rel.Manifest.Tenant != tenant || rel.Kind != ReleaseService {
 		return nil
 	}
+	return p.AdmitRelease(tenant, rel)
+}
+
+// AdmitRelease runs the admission FillSlot runs (the manifest's class,
+// scale and rollout) on rel, a release of tenant's that verified against
+// the caller's keyring. The rollout controller calls it as it plans a
+// rollout, before any slot is filled: a release refused here never reaches
+// a slot, so no rollback drains what the inactive slot holds. A nil
+// release or one of another tenant is refused.
+func (p *Plane) AdmitRelease(tenant string, rel *Release) error {
+	if rel == nil || tenant == "" || rel.Manifest.Tenant != tenant {
+		return &ServiceError{Op: string(VerbRedeploy), Tenant: tenant, Sentinel: ErrInvalidManifest,
+			Cause: errors.New("admission needs a release of the tenant")}
+	}
 	m := &rel.Manifest
 	if err := p.classAllowed(string(VerbRedeploy), m); err != nil {
 		return err

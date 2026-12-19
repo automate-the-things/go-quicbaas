@@ -882,6 +882,11 @@ func scaleServed(m *Manifest) error {
 		return &ManifestError{Field: "scale.minAvailable", Reason: "is not served yet: a service runs one instance"}
 	case m.strategy() == strategyRolling:
 		return &ManifestError{Field: "rollout.strategy", Reason: "rolling is not served yet: a release rolls out by ab-switch"}
+	case m.maxSurge() != 1:
+		// The bounds are rolling's: ab-switch honours only the defaults.
+		return &ManifestError{Field: "rollout.maxSurge", Reason: "is not served yet: only the default 1 is, as a release rolls out by ab-switch"}
+	case m.maxUnavailable() != 0:
+		return &ManifestError{Field: "rollout.maxUnavailable", Reason: "is not served yet: only the default 0 is, as a release rolls out by ab-switch"}
 	}
 	return nil
 }
