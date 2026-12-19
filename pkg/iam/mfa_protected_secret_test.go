@@ -455,7 +455,7 @@ func TestDestroyedSharedSecretFailsClosed(t *testing.T) {
 		Period:    30,
 		Algorithm: wantDefaultMFAAlgorithm(),
 	})
-	submitted, err := enclave.NewMemoryEnclaveFromString(code)
+	submitted, err := enclave.NewMemory([]byte(code))
 	require.NoError(t, err)
 	defer submitted.Destroy()
 
