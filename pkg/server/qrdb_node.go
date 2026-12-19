@@ -24,6 +24,7 @@ import (
 	"sync"
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
+	qrdbcluster "github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbrest "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -1399,7 +1400,7 @@ func buildClusterMembers(cfg *config.Config) (map[uint64]string, error) {
 	}
 
 	if len(peerStrings) > 0 {
-		return qrdbsdk.ParsePeers(peerStrings)
+		return qrdbcluster.ParsePeers(peerStrings)
 	}
 
 	// No id-prefixed peers: single-node clustered mode advertises the
