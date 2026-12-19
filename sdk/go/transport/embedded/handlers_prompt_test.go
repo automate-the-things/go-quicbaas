@@ -19,6 +19,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	pt "github.com/jeremyhahn/go-quicbaas/pkg/testutil/prompttest"
@@ -49,13 +51,21 @@ func tenantCharter() prompt.Address {
 	return prompt.Address{TenantID: pt.Tenant, Scope: "tenant", Set: pt.Set, Name: pt.Charter}
 }
 
+// promptTenantContext is a context authenticated as pt.Author acting for pt.Tenant,
+// the tenant these tests address. The embedded transport refuses an
+// authenticated subject that names no tenant when nothing else names one, so
+// pt.Context alone no longer reaches the service.
+func promptTenantContext() context.Context {
+	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: pt.Author, TenantID: pt.Tenant, Authenticated: true})
+}
+
 // TestPromptEmbedded_RoundTripsEveryVerb drives each verb through the SDK
 // client against a real prompt service, so the converters are proven on the
 // answers the service gives rather than on hand-built values.
 func TestPromptEmbedded_RoundTripsEveryVerb(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
-	ctx := pt.Context()
+	ctx := promptTenantContext()
 	addr := tenantCharter()
 
 	first, err := client.Put(ctx, &prompt.PutRequest{Address: addr, Content: "First.\nSTOP:\n", Note: "one"})
@@ -119,7 +129,7 @@ func TestPromptEmbedded_RoundTripsEveryVerb(t *testing.T) {
 func TestPromptEmbedded_KeepsTheRefusalClass(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
-	ctx := pt.Context()
+	ctx := promptTenantContext()
 	addr := tenantCharter()
 
 	if _, err := client.Put(ctx, &prompt.PutRequest{Address: addr, Content: "No marker.\n", Note: "n"}); !errors.IsInvalidInput(err) {
@@ -244,7 +254,7 @@ func TestPromptEmbedded_OmittedTenantIsTheBoundOne(t *testing.T) {
 
 	// The writes landed in the bound tenant: naming it explicitly reads them.
 	named := tenantCharter()
-	history, err := client.History(pt.Context(), &named)
+	history, err := client.History(promptTenantContext(), &named)
 	if err != nil || len(history.Revisions) != 4 {
 		t.Fatalf("History of the named tenant = %+v, %v", history, err)
 	}
