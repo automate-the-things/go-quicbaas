@@ -32,6 +32,7 @@ import (
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	sshkeys "github.com/jeremyhahn/go-xkms/pkg/ssh/keys"
 	sshscope "github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -213,10 +214,73 @@ func migrate(ctx context.Context, legacyDir string, daos *qrdbsdk.DAOFactory, pr
 		return &UnparsedKeysError{Records: report.Keys, Parsed: len(legacyKeys)}
 	}
 
-	if _, err := xkmsssh.MigrateLegacyStores(ctx, legacy, daos); err != nil {
-		return &SealedStoreError{Op: "import", Key: recordPrefix, Err: err}
+	// The import upserts, so a key the sealed stores already hold with a
+	// different key pair is refused here, before anything is written.
+	if err := checkConflicts(ctx, legacyKeys, daos); err != nil {
+		return err
+	}
+	if err := importRecords(ctx, records, daos); err != nil {
+		return err
 	}
 	return verifyKeys(ctx, legacyKeys, daos, provider)
+}
+
+// checkConflicts returns a *RecordConflictError for the first legacy key the
+// sealed stores already hold with a different public key. A key they hold
+// with the same public key was moved by an earlier run and is accepted.
+func checkConflicts(ctx context.Context, legacyKeys []*xkmsssh.Key, daos *qrdbsdk.DAOFactory) (err error) {
+	sealed, err := openClient(daos, nil)
+	if err != nil {
+		return &SealedStoreError{Op: "open", Key: recordPrefix, Err: err}
+	}
+	defer func() {
+		err = errors.Join(err, sealed.Close())
+	}()
+	for _, k := range legacyKeys {
+		got, err := sealed.Keys().Get(ctx, xkmsssh.GetKeyRequest{Scope: k.Scope, Owner: k.Owner, Name: k.Name})
+		var missing *sshkeys.KeyNotFoundError
+		switch {
+		case errors.As(err, &missing):
+			continue
+		case err != nil:
+			return &SealedStoreError{Op: "get", Key: k.Scope + "/" + k.Owner + "/" + k.Name, Err: err}
+		case got.PublicKey != k.PublicKey || got.Fingerprint != k.Fingerprint:
+			return &RecordConflictError{Key: keyRecordKey(k)}
+		}
+	}
+	return nil
+}
+
+// keyRecordKey returns the legacy record key of k, or its scope/owner/name id
+// when the scope layout cannot place it.
+func keyRecordKey(k *xkmsssh.Key) string {
+	owner := k.Owner
+	if sshscope.Scope(k.Scope) == sshscope.Tenant {
+		owner = ""
+	}
+	if path, err := sshscope.KindKeys.RecordPath(sshscope.Scope(k.Scope), owner, k.Name); err == nil {
+		return path
+	}
+	return k.Scope + "/" + k.Owner + "/" + k.Name
+}
+
+// importRecords imports a staged copy of records into the stores daos serves.
+// The import deletes each record from its source once it has moved, so it
+// runs over the copy: the legacy files stay whole until every key is verified.
+func importRecords(ctx context.Context, records []record, daos *qrdbsdk.DAOFactory) (err error) {
+	staged := xkmssdk.NewStorageMemory()
+	defer func() {
+		err = errors.Join(err, staged.Close())
+	}()
+	for _, r := range records {
+		if err := staged.Put(ctx, r.key, r.value); err != nil {
+			return &SealedStoreError{Op: "stage", Key: r.key, Err: err}
+		}
+	}
+	if _, err := xkmsssh.MigrateLegacyStores(ctx, staged, daos); err != nil {
+		return &SealedStoreError{Op: "import", Key: recordPrefix, Err: err}
+	}
+	return nil
 }
 
 // readRecords returns every record under the SSH namespace, sorted by key.
