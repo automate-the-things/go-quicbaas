@@ -1724,6 +1724,32 @@ func (s *KMSService) GetBackendType() config.BackendType {
 	return config.BackendTypeSoftware
 }
 
+// KeyBackendType reports the type of the backend that handles keyID's sign
+// and verify operations: the one key-ID routing selects.
+func (s *KMSService) KeyBackendType(ctx context.Context, keyID string) (config.BackendType, error) {
+	if keyID == "" {
+		return "", &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.KeyBackendType", Err: ErrKeyIDEmpty}
+	}
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return "", api.NewBackendRoutingError("KMSService.KeyBackendType", err)
+	}
+	return backend.Type(), nil
+}
+
+// GenerateBackendType reports the type of the backend GenerateKey would make
+// a key with attrs on: the one algorithm routing selects.
+func (s *KMSService) GenerateBackendType(ctx context.Context, attrs *kctypes.KeyAttributes) (config.BackendType, error) {
+	if attrs == nil {
+		return "", &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.GenerateBackendType", Err: ErrKeyAttributesNil}
+	}
+	backend, err := s.getBackendByAlgorithm(ctx, attrsToAlgorithmString(attrs))
+	if err != nil {
+		return "", api.NewBackendRoutingError("KMSService.GenerateBackendType", err)
+	}
+	return backend.Type(), nil
+}
+
 // IsAvailable checks if the KMS service is accessible.
 // Returns true if at least one backend in the registry is available.
 func (s *KMSService) IsAvailable(ctx context.Context) bool {

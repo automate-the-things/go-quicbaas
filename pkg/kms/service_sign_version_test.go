@@ -86,3 +86,24 @@ func TestKMSService_SignVersion_StatusLookupFailureFailsClosed(t *testing.T) {
 	_, err = svc.SignVersion(context.Background(), keyID, 1, sum[:], "SHA256")
 	require.NoError(t, err)
 }
+
+func TestKMSService_KeyAndGenerateBackendType(t *testing.T) {
+	svc, keyID := newSignVersionService(t)
+	ctx := context.Background()
+	bt, err := svc.KeyBackendType(ctx, keyID)
+	require.NoError(t, err)
+	assert.Equal(t, config.BackendTypeSoftware, bt)
+	bt, err = svc.GenerateBackendType(ctx, &xkmssdk.KeyAttributes{
+		CN:            "other",
+		KeyType:       xkmssdk.KeyTypeSigning,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, config.BackendTypeSoftware, bt)
+
+	_, err = svc.KeyBackendType(ctx, "")
+	assert.ErrorIs(t, err, ErrKeyIDEmpty)
+	_, err = svc.GenerateBackendType(ctx, nil)
+	assert.ErrorIs(t, err, ErrKeyAttributesNil)
+}

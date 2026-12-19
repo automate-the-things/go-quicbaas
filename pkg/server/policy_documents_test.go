@@ -160,49 +160,54 @@ func TestTenantPolicyProvider_VerifiesAfterRotation(t *testing.T) {
 	require.NotNil(t, sp)
 }
 
-// On a cluster node whose KMS keeps keys on the node alone, no policy signing
-// key is made: a peer could not verify the replicated documents with it.
-func TestKmsKeyProvisioner_NodeLocalBackendInClusterRefuses(t *testing.T) {
-	fake := &fakePolicyKMS{}
-	err := kmsKeyProvisioner{kms: fake, nodeLocalInCluster: true}.EnsureKey(context.Background(), "acme")
-	require.ErrorIs(t, err, documents.ErrUnavailable)
-	require.Empty(t, fake.gets, "the KMS is not asked for the key")
-	require.Empty(t, fake.gens, "no node-local key is generated")
+// On a cluster node, the guard reads the backend the KMS routes the key to,
+// and the one it would generate the key on: either one keeping keys on the
+// node alone refuses, as does a backend that cannot be resolved, and no key is
+// read or made. A cluster-shared backend for both passes.
+func TestKmsKeyProvisioner_ClusterGuardReadsTheRoutedBackend(t *testing.T) {
+	errRoute := errors.New("test: no backend available")
+	for _, tc := range []struct {
+		name     string
+		kms      *fakePolicyKMS
+		want     error
+		wantGens int
+	}{
+		{"key routed to software", &fakePolicyKMS{keyBackend: config.BackendTypeSoftware, genBackend: "pkcs11"}, documents.ErrUnavailable, 0},
+		{"generation routed to tpm2", &fakePolicyKMS{keyBackend: "vault", genBackend: "tpm2"}, documents.ErrUnavailable, 0},
+		{"key backend unresolved", &fakePolicyKMS{keyBackendErr: errRoute, genBackend: "vault"}, documents.ErrUnavailable, 0},
+		{"generation backend unresolved", &fakePolicyKMS{keyBackend: "vault", genBackendErr: errRoute}, documents.ErrUnavailable, 0},
+		{"shared backends", &fakePolicyKMS{keyBackend: "vault", genBackend: "vault"}, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := kmsKeyProvisioner{kms: tc.kms, cluster: true}.EnsureKey(context.Background(), "acme")
+			if tc.want == nil {
+				require.NoError(t, err)
+				require.Len(t, tc.kms.gets, 1)
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+			require.Empty(t, tc.kms.gets, "the KMS is not asked for the key")
+			require.Empty(t, tc.kms.gens, "no node-local key is generated")
+		})
+	}
+	// Outside a cluster the backend is not consulted.
+	fake := &fakePolicyKMS{keyBackend: config.BackendTypeSoftware, genBackend: config.BackendTypeSoftware}
+	require.NoError(t, kmsKeyProvisioner{kms: fake}.EnsureKey(context.Background(), "acme"))
 }
 
-// The cluster signing guard reads the KMS backend the node selects, not the
-// legacy kms.backend field the selection overrides.
-func TestPolicyDocuments_ClusterGuardReadsSelectedKMSBackend(t *testing.T) {
+// The cluster signing guard reads the backend the KMS actually routes the
+// policy key to (here software), not the configured kms.backend field.
+func TestPolicyDocuments_ClusterGuardReadsRoutedKMSBackend(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Server.Mode = config.ServerModeCluster
 	cfg.KMS.Backend = config.BackendType("vault")
-	cfg.Crypto.Subsystems.KMS.Backend = config.BackendTypeSoftware
+	cfg.Crypto.Subsystems.KMS.Backend = config.BackendType("pkcs11")
 	s := &Server{config: cfg, kmsManager: policyDocsKMSForTest(t)}
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
 	_, err := s.policyDocuments().Put(ctx, "acme", policy.Document{Kind: policy.KindIntake, Name: "default", Tenant: "acme", Version: 1, Spec: json.RawMessage(`{"intake":"open"}`)})
 	require.ErrorIs(t, err, documents.ErrUnavailable)
 	_, err = s.kmsManager.GetKey(ctx, xkmssign.DefaultKeyFor("acme"))
 	require.Error(t, err, "no node-local policy signing key is made")
-
-	for _, tc := range []struct {
-		name      string
-		subsystem config.BackendType
-		top       config.BackendType
-		legacy    config.BackendType
-		nodeLocal bool
-	}{
-		{"subsystem software over legacy shared", config.BackendTypeSoftware, "", "vault", true},
-		{"crypto default software over legacy shared", "", config.BackendTypeSoftware, "vault", true},
-		{"subsystem shared over legacy software", config.BackendType("pkcs11"), "", config.BackendTypeSoftware, false},
-		{"legacy shared with no crypto backend", "", "", "vault", false},
-		{"nothing selected is auto", "", "", "", true},
-	} {
-		c := &config.Config{}
-		c.Crypto.Subsystems.KMS.Backend = tc.subsystem
-		c.Crypto.Backend = tc.top
-		c.KMS.Backend = tc.legacy
-		assert.Equal(t, tc.nodeLocal, selectedKMSBackendNodeLocal(c), tc.name)
-	}
 }
 
 func TestKMSBackendNodeLocal(t *testing.T) {
@@ -216,10 +221,22 @@ func TestKMSBackendNodeLocal(t *testing.T) {
 
 // fakePolicyKMS scripts GetKey and GenerateKey answers.
 type fakePolicyKMS struct {
-	getErrs []error
-	genErr  error
-	gets    []string
-	gens    []string
+	getErrs       []error
+	genErr        error
+	gets          []string
+	gens          []string
+	keyBackend    config.BackendType
+	keyBackendErr error
+	genBackend    config.BackendType
+	genBackendErr error
+}
+
+func (f *fakePolicyKMS) KeyBackendType(context.Context, string) (config.BackendType, error) {
+	return f.keyBackend, f.keyBackendErr
+}
+
+func (f *fakePolicyKMS) GenerateBackendType(context.Context, *xkmssdk.KeyAttributes) (config.BackendType, error) {
+	return f.genBackend, f.genBackendErr
 }
 
 func (f *fakePolicyKMS) GetKey(_ context.Context, keyID string) (interface{}, error) {
