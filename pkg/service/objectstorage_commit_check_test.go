@@ -271,3 +271,58 @@ func TestPutObject_CommittedCatalogPutWithLostAnswerKeepsTheBlob(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []byte("state"), got.Value)
 }
+
+// lateCommitKV holds the next batch it is given, answers a deadline error
+// without committing it, and commits it when land is called: a transaction
+// whose answer was lost and which commits after the caller gave up on it.
+type lateCommitKV struct {
+	catalog.KV
+	hold    bool
+	pending *catalog.KVBatch
+}
+
+func (l *lateCommitKV) Apply(ctx context.Context, batch *catalog.KVBatch) error {
+	if l.hold {
+		l.hold = false
+		l.pending = batch
+		return context.DeadlineExceeded
+	}
+	return l.KV.Apply(ctx, batch)
+}
+
+func (l *lateCommitKV) land(t *testing.T) {
+	t.Helper()
+	require.NotNil(t, l.pending, "no batch is in flight")
+	require.NoError(t, l.KV.Apply(context.Background(), l.pending))
+	l.pending = nil
+}
+
+// TestPutObject_CatalogPutCommittingAfterItsErrorKeepsTheBlob: a catalog
+// transaction that answers a deadline error and commits only after the put
+// has returned, when a read-back would still see no entry, finds its blob
+// in place: the object is readable once the commit lands (#3734).
+func TestPutObject_CatalogPutCommittingAfterItsErrorKeepsTheBlob(t *testing.T) {
+	kv := &lateCommitKV{KV: catalog.NewMemoryKV()}
+	st, err := catalog.NewKVStorage(kv)
+	require.NoError(t, err)
+	logger := newObjstoreMockLogger()
+	catalogMgr, err := catalog.NewCatalogManager(&catalog.ManagerConfig{Storage: st, Logger: logger})
+	require.NoError(t, err)
+	backendMgr := newObjstoreMockBackendManager()
+	storage := newObjstoreMockStorage()
+	backendMgr.AddBackend("local", storage, &catalog.BackendConfig{Type: "local", Enabled: true, Default: true, Tier: catalog.TierHot})
+	svc, err := NewObjectStorageService(catalogMgr, backendMgr, newObjstoreMockConfigResolver(), nil, logger)
+	require.NoError(t, err)
+
+	ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+	kv.hold = true
+	_, err = svc.PutObject(ctx, &PutObjectRequest{Key: "docs:a", Value: []byte("state"), TenantID: "tenant1"})
+	require.Error(t, err)
+	_, err = catalogMgr.Get(context.Background(), osTenantScopedKey("tenant1", "docs:a"))
+	require.True(t, catalog.IsNotFound(err), "the entry is visible before its transaction landed: %v", err)
+
+	kv.land(t)
+	got, err := svc.GetObject(ctx, &GetObjectRequest{Key: "docs:a", TenantID: "tenant1"})
+	require.NoError(t, err, "the committed entry's blob was discarded")
+	require.Equal(t, []byte("state"), got.Value)
+}
