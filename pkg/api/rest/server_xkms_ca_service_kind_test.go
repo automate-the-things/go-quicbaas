@@ -17,14 +17,18 @@ package rest
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -192,5 +196,103 @@ func TestXKMSCA_ServiceKindTenantRefusedFirst(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// xkmsCALeafSPIFFEURIs decodes the leaf a go-xkms CA issue or sign response
+// carries and returns it with the String() of each of its URI SANs.
+func xkmsCALeafSPIFFEURIs(t *testing.T, body []byte) (*x509.Certificate, []string) {
+	t.Helper()
+	var resp struct {
+		CertificatePEM []byte `json:"certificate_pem"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("decode response: %v; body=%s", err, body)
+	}
+	if len(resp.CertificatePEM) == 0 {
+		t.Fatalf("response carries no certificate_pem; body=%s", body)
+	}
+	block, _ := pem.Decode(resp.CertificatePEM)
+	if block == nil {
+		t.Fatal("certificate PEM did not decode")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	uris := make([]string, 0, len(cert.URIs))
+	for _, u := range cert.URIs {
+		uris = append(uris, u.String())
+	}
+	return cert, uris
+}
+
+// TestXKMSCA_CertsGenerateClientLeafIsUserKind pins #3108: a certs:generate
+// client issuance on either route carries exactly one SPIFFE ID, user-kind,
+// in the caller's tenant.
+func TestXKMSCA_CertsGenerateClientLeafIsUserKind(t *testing.T) {
+	routes := []struct {
+		name    string
+		path    string
+		handler func(*Server, http.ResponseWriter, *http.Request)
+		body    func(profile string) any
+		okCode  int
+	}{
+		{
+			name:    "SignCSR",
+			path:    "/api/v1/xkms/ca/sign",
+			handler: (*Server).HandleXKMSSignCSR,
+			body: func(profile string) any {
+				return &xkmstransport.SignCSRRequest{CSRPEM: newXKMSCATenantTestCSR(t), Profile: profile, TenantID: "tenant-a"}
+			},
+			okCode: http.StatusOK,
+		},
+		{
+			name:    "IssueCertificate",
+			path:    "/api/v1/xkms/ca/issue",
+			handler: (*Server).HandleXKMSIssueCertificate,
+			body: func(profile string) any {
+				return &xkmstransport.IssueCertificateRequest{CommonName: profile + ".example.test", Profile: profile, ValidityDays: 1, TenantID: "tenant-a"}
+			},
+			okCode: http.StatusCreated,
+		},
+	}
+
+	s := &Server{config: &Config{SPIFFETrustDomain: "example.test"}}
+	s.SetCertificateAuthority(testca.New(t, "rest-service-kind-leaf-ca"))
+
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+			payload, err := json.Marshal(route.body("client"))
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			r := httptest.NewRequest(http.MethodPost, route.path, bytes.NewReader(payload))
+			r = r.WithContext(tenantctx.WithTenant(r.Context(), "tenant-a"))
+			w := httptest.NewRecorder()
+
+			route.handler(s, w, r)
+
+			if w.Code != route.okCode {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, route.okCode, w.Body.String())
+			}
+			cert, uris := xkmsCALeafSPIFFEURIs(t, w.Body.Bytes())
+			if len(uris) != 1 {
+				t.Fatalf("leaf URI SANs = %q, want exactly one SPIFFE ID", uris)
+			}
+			if want := "spiffe://example.test/tenant/tenant-a/user/"; !strings.HasPrefix(uris[0], want) {
+				t.Fatalf("leaf SPIFFE ID = %q, want prefix %q", uris[0], want)
+			}
+			id, err := qrdbsdk.TenantFromCert(cert, "example.test")
+			if err != nil {
+				t.Fatalf("read SPIFFE tenant: %v", err)
+			}
+			if id.Kind != qrdbsdk.SpiffeKindUser {
+				t.Fatalf("leaf SPIFFE kind = %q, want %q", id.Kind, qrdbsdk.SpiffeKindUser)
+			}
+			if id.TenantID != "tenant-a" {
+				t.Fatalf("leaf SPIFFE tenant = %q, want %q", id.TenantID, "tenant-a")
+			}
+		})
 	}
 }
