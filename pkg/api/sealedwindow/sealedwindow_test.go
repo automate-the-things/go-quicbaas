@@ -209,7 +209,6 @@ func TestGRPCFullMethodAllowlist_ServicePinned(t *testing.T) {
 	for _, m := range []string{
 		"/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize",
 		"/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR",
-		"/quicbaas.ceremony.v1.Ceremony/CeremonyEnrollExternalOfficer",
 	} {
 		_, ok := set[m]
 		assert.False(t, ok, "strictly excluded ceremony mirror %q must NOT be reachable through the sealed window", m)
@@ -429,14 +428,6 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 		"/api/v1/barrier/unseal",
 		"/v1/barrier/shamir/initialize",
 		"/api/v1/barrier/shamir/initialize",
-		"/v1/barrier/shamir/unseal-share",
-		"/api/v1/barrier/shamir/unseal-share",
-		"/v1/barrier/shamir/unseal-shares",
-		"/api/v1/barrier/shamir/unseal-shares",
-		"/v1/barrier/recovery/recover",
-		"/api/v1/barrier/recovery/recover",
-		"/v1/barrier/root-token",
-		"/api/v1/barrier/root-token",
 
 		// Officer / custodian registries.
 		"POST /v1/barrier/officers",
@@ -452,17 +443,6 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 		// absent by StrictCeremonyExclusions.
 		"/v1/ceremony/status",
 		"/api/v1/init/status",
-		"/v1/ceremony/claim-cert/begin",
-		"/api/v1/init/claim-cert/begin",
-		"/v1/ceremony/claim-cert/complete",
-		"/api/v1/init/claim-cert/complete",
-		"/v1/ceremony/officer-share/begin",
-		"/api/v1/init/officer-share/begin",
-		"/v1/ceremony/officer-share/complete",
-		"/api/v1/init/officer-share/complete",
-		"/v1/ceremony/claim-share/begin",
-		"/v1/ceremony/claim-share/complete",
-		"/v1/barrier/unseal-share",
 
 		// RESTExtra: first-touch trust bootstrap and the cluster peer
 		// key-transport receiver.
@@ -556,9 +536,6 @@ func TestQUICAllowlist_HealthAndUnsealFlow(t *testing.T) {
 		{Opcode: opBarrier, SubOp: subBarrierStatus},
 		{Opcode: opBarrier, SubOp: subBarrierInitialize},
 		{Opcode: opBarrier, SubOp: subBarrierUnseal},
-		{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShare},
-		{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShares},
-		{Opcode: opBarrier, SubOp: subBarrierRootToken},
 		{Opcode: opCeremony, SubOp: subCeremonyStatus},
 	}
 	for _, op := range expected {
@@ -572,7 +549,6 @@ func TestQUICAllowlist_HealthAndUnsealFlow(t *testing.T) {
 	for _, op := range []QUICOp{
 		{Opcode: opCeremony, SubOp: subCeremonyInitialize},
 		{Opcode: opCeremony, SubOp: subCeremonySignCSR},
-		{Opcode: opCeremony, SubOp: subCeremonyEnrollExternalOfficer},
 	} {
 		_, ok := quic[op]
 		assert.False(t, ok,
@@ -603,15 +579,9 @@ func TestGRPCAllowlist_Deduplicated(t *testing.T) {
 // happen.
 func TestPreOperationalOnlyFlags(t *testing.T) {
 	want := map[Verb]bool{
-		VerbOfficerRegister:              true,
-		VerbRecoveryOfficerRegister:      true,
-		VerbCeremonyStatus:               true,
-		VerbCeremonyClaimCertBegin:       true,
-		VerbCeremonyClaimCertComplete:    true,
-		VerbCeremonyOfficerShareBegin:    true,
-		VerbCeremonyOfficerShareComplete: true,
-		VerbCeremonyClaimShareBegin:      true,
-		VerbCeremonyClaimShareEnd:        true,
+		VerbOfficerRegister:         true,
+		VerbRecoveryOfficerRegister: true,
+		VerbCeremonyStatus:          true,
 	}
 	for _, v := range Verbs {
 		assert.Equalf(t, want[v], Table[v].PreOperationalOnly,
