@@ -275,7 +275,10 @@ FROM debian:trixie-slim
 # `https://user:token@host/...` fails before any network call instead of
 # storing the token in .git/config or showing it in output and process
 # listings. Credential helpers and header-based authentication
-# (http.extraHeader) are untouched.
+# (http.extraHeader) are untouched. A git that drops the system config
+# (GIT_CONFIG_NOSYSTEM, as the merge-result base lookup in pkg/sdlc does) does
+# not see this setting, so that lookup refuses a credentialed URL itself
+# before any git runs (go-quicbaas#3605).
 ARG OPENJDK_MAJOR
 RUN set -eux; \
     if [ -z "${OPENJDK_MAJOR}" ]; then \
@@ -307,6 +310,7 @@ RUN set -eux; \
         unzip \
         python3 \
         python3-pip \
+        python3-yaml \
         ruby \
         ruby-dev \
         ruby-bundler \
@@ -319,7 +323,8 @@ RUN set -eux; \
         jq; \
     rm -rf /var/lib/apt/lists/*; \
     git config --system transfer.credentialsInUrl die; \
-    java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."
+    java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."; \
+    python3 -c 'import yaml'
 
 # DEVCACHE-ENV, the dev caches' client (../handbook/software/conventions/
 # devops.md section 2a). Embedded byte-for-byte via a BuildKit heredoc so it

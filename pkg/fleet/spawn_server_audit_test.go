@@ -78,11 +78,11 @@ func buildAuditServer(t *testing.T, backend orchestration.AgentBackend, identity
 	audit := &recordingAudit{}
 	lis := bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:          rt,
-		BindAddr:         "bufnet",
-		Logger:           &testLogger{t: t},
-		ListenerOverride: lis,
-		Audit:            audit,
+		Runtime:           rt,
+		BindAddr:          "bufnet",
+		Logger:            &testLogger{t: t},
+		InProcessListener: lis,
+		Audit:             audit,
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -246,10 +246,10 @@ func TestGRPCSpawnServer_NilAuditSinkIsNoOp(t *testing.T) {
 	}
 	lis := bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:          rt,
-		BindAddr:         "bufnet",
-		Logger:           &testLogger{t: t},
-		ListenerOverride: lis,
+		Runtime:           rt,
+		BindAddr:          "bufnet",
+		Logger:            &testLogger{t: t},
+		InProcessListener: lis,
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
