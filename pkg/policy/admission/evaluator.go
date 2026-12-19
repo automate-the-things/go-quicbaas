@@ -58,6 +58,13 @@ var _ policy.Evaluator = LegacyEvaluator{}
 // Kind is policy.KindAdmission.
 func (LegacyEvaluator) Kind() policy.Kind { return policy.KindAdmission }
 
+var _ policy.ReadOnlyEvaluator = LegacyEvaluator{}
+
+// ReadOnly is true: a stored intake document under the admission kind keeps
+// verifying and deciding, but a new one is refused (policy.ErrReadOnlyKind);
+// admission is reserved for image launch.
+func (LegacyEvaluator) ReadOnly() bool { return true }
+
 func parseSpec(raw json.RawMessage) (Spec, error) {
 	// The key is required: a signed document says what it means.
 	var s struct {

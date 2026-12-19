@@ -71,6 +71,14 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	if err := checkName(d.Kind, d.Name); err != nil {
 		return err
 	}
+	// A read-only kind (the admission kind intake documents were stored
+	// under before intake had its own) keeps verifying what is stored, but
+	// a new write under it is refused: it goes in as its own kind.
+	if ev, err := s.engine.evaluator(d.Kind); err != nil {
+		return err
+	} else if ro, ok := ev.(ReadOnlyEvaluator); ok && ro.ReadOnly() {
+		return fmt.Errorf("%w: %s/%s", ErrReadOnlyKind, d.Kind, d.Name)
+	}
 	kv, err := s.resolver.Resolve(ctx, tenant)
 	if err != nil {
 		return fmt.Errorf("policy: resolve store for %q: %w", tenant, err)
@@ -103,7 +111,10 @@ func (s *Store) Put(ctx context.Context, tenant string, sd SignedDocument) error
 	// or verify is left intact and the write refused: replacing it would
 	// drop its version protection (a peer with another key, or a transient
 	// verifier failure, could otherwise overwrite a newer policy).
-	cur, lerr := s.decode(ctx, tenant, d.Kind, d.Name, raw)
+	// Only the envelope is verified here (signature, tenant, identity and
+	// revision): a stored spec that a tightened validator now refuses for
+	// serving can still be replaced by its correctly signed next revision.
+	cur, lerr := s.decodeEnvelope(ctx, tenant, d.Kind, d.Name, raw)
 	if lerr != nil {
 		return fmt.Errorf("policy: stored %s/%s does not verify, so it is kept: %w", d.Kind, d.Name, lerr)
 	}
@@ -254,11 +265,23 @@ func (s *Store) checkRead(tenant string, kind Kind) error {
 // is the one the key names, so a valid document copied under another key is
 // refused.
 func (s *Store) decode(ctx context.Context, tenant string, kind Kind, name string, raw []byte) (*Loaded, error) {
+	return s.decodeWith(ctx, tenant, kind, name, raw, s.engine.Load)
+}
+
+// decodeEnvelope is decode without the spec checks (Engine.loadEnvelope):
+// it establishes the stored revision a put replaces, and its result is never
+// served.
+func (s *Store) decodeEnvelope(ctx context.Context, tenant string, kind Kind, name string, raw []byte) (*Loaded, error) {
+	return s.decodeWith(ctx, tenant, kind, name, raw, s.engine.loadEnvelope)
+}
+
+func (s *Store) decodeWith(ctx context.Context, tenant string, kind Kind, name string, raw []byte,
+	load func(context.Context, string, SignedDocument) (*Loaded, error)) (*Loaded, error) {
 	var sd SignedDocument
 	if err := json.Unmarshal(raw, &sd); err != nil {
 		return nil, fmt.Errorf("%w: stored %s/%s: %w", ErrInvalidDoc, kind, name, err)
 	}
-	l, err := s.engine.Load(ctx, tenant, sd)
+	l, err := load(ctx, tenant, sd)
 	if err != nil {
 		return nil, err
 	}
