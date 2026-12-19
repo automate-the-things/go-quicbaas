@@ -38,10 +38,10 @@ var errTenantBarrierMCPBoom = stderrors.New("tenant barrier mcp boom")
 // fakeTenantBarrierMCPService is a hand-written test double for
 // service.TenantBarrierServicer scoped to the MCP tool tests.
 type fakeTenantBarrierMCPService struct {
-	initFn        func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
-	unsealFn      func(ctx context.Context, tenantID string, key []byte) error
-	sealFn        func(ctx context.Context, tenantID string) error
-	statusFn      func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
+	initFn   func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
+	unsealFn func(ctx context.Context, tenantID string, key []byte) error
+	sealFn   func(ctx context.Context, tenantID string) error
+	statusFn func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
 }
 
 func (f *fakeTenantBarrierMCPService) TenantBarrierInit(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error) {
@@ -134,7 +134,7 @@ func TestTenantBarrierTools_BarrierNotEnabled_PreconditionFailed(t *testing.T) {
 			return nil, sentinel
 		},
 		unsealFn: func(context.Context, string, []byte) error { return sentinel },
-		sealFn: func(context.Context, string) error { return sentinel },
+		sealFn:   func(context.Context, string) error { return sentinel },
 		statusFn: func(context.Context, string) (*qrdbtransport.TenantBarrierStatusResponse, error) {
 			return nil, sentinel
 		},
