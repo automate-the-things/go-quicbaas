@@ -93,6 +93,27 @@ func ParseVersionedKeyID(envelopeKeyID string) (string, int, error) {
 	return envelopeKeyID[:i], n, nil
 }
 
+// keyGeneration reports the generation envelopeKeyID names of the known key
+// ID: 1 for the bare ID, n for ID#vn with n >= 2 in canonical form.
+func keyGeneration(envelopeKeyID, known string) (int, bool) {
+	if known == "" {
+		return 0, false
+	}
+	if envelopeKeyID == known {
+		return 1, true
+	}
+	prefix := known + versionSeparator
+	if !strings.HasPrefix(envelopeKeyID, prefix) {
+		return 0, false
+	}
+	digits := envelopeKeyID[len(prefix):]
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 2 || strconv.Itoa(n) != digits {
+		return 0, false
+	}
+	return n, true
+}
+
 // Adapter is a policy.Signer and policy.Verifier over a tenant's key.
 type Adapter struct {
 	ops    KeyOps
@@ -158,12 +179,27 @@ func (a *Adapter) Verify(ctx context.Context, tenant, keyID string, payload, sig
 	if tenant == "" {
 		return policy.ErrTenantRequired
 	}
-	want := a.keyFor(tenant)
-	base, version, err := ParseVersionedKeyID(keyID)
-	if err != nil || (base != want && !a.isPreviousKey(tenant, base)) {
+	// The envelope's key ID is read relative to the tenant's known key IDs,
+	// so a key ID that itself contains the generation separator still
+	// matches its own generation-1 envelope.
+	known := []string{a.keyFor(tenant)}
+	if a.previousKeyFor != nil {
+		if prev := a.previousKeyFor(tenant); prev != "" {
+			known = append(known, prev)
+		}
+	}
+	base, version, matched := "", 0, false
+	for _, k := range known {
+		if v, ok := keyGeneration(keyID, k); ok {
+			base, version, matched = k, v, true
+			break
+		}
+	}
+	if !matched {
 		return fmt.Errorf("%w: key %q is not tenant %q's key", policy.ErrWrongTenant, keyID, tenant)
 	}
 	var ok bool
+	var err error
 	if vops, versioned := a.ops.(VersionedKeyOps); versioned {
 		ok, err = vops.VerifyVersion(ctx, base, version, payload, signature, HashAlgorithm)
 	} else if version == 1 {
