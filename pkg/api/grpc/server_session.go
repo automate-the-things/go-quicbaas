@@ -270,8 +270,11 @@ func (s *SessionServer) RevokeSession(ctx context.Context, req *iampb.RevokeSess
 // alone would leave its bearer and refresh credential usable. Without a
 // credential revoker it refuses, rather than report a logout that left
 // credentials usable, and a revocation failure leaves the records in place.
-// The credential revoker's sweep is the one subject-wide pass: the reported
-// count is the credentials it ended plus the session records deleted.
+// The credential revoker ends the tokens owned by the caller's account
+// (Token.UserID). A token issued before tokens recorded their owner names the
+// caller only by subject, so when a bearer revoker is configured the caller's
+// subject-wide bearer pass runs as well, keeping none. The reported count is
+// the credentials both passes ended plus the session records deleted.
 func (s *SessionServer) RevokeAllSessions(ctx context.Context, req *iampb.RevokeAllSessionsRequest) (*iampb.RevokeAllSessionsResponse, error) {
 	tenantID, userID, err := s.callerSessionScope(ctx, req.TenantId, req.UserId)
 	if err != nil {
@@ -290,6 +293,13 @@ func (s *SessionServer) RevokeAllSessions(ctx context.Context, req *iampb.Revoke
 	if err != nil {
 		s.logger.WithError(err).Error("Failed to revoke login credentials")
 		return nil, status.Error(codes.Internal, "failed to revoke login credentials")
+	}
+	if s.bearers != nil {
+		bearers, err := s.revokeCallerBearers(ctx, tenantID, "")
+		if err != nil {
+			return nil, err
+		}
+		count += bearers
 	}
 
 	revoked, err := s.sessionService.RevokeAllSessions(ctx, tenantID, userID)
