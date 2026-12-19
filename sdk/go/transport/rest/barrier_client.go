@@ -26,10 +26,14 @@ import (
 // The verbs that carry a secret mark their request context with
 // withSecretHop, so the transport refuses any redirect hop and any non-https
 // hop before the secret is sent: BarrierInitialize, BarrierUnseal,
-// BarrierUnsealWithShare, BarrierUnsealWithShares, BarrierSeal,
-// BarrierInitializeShamir, BarrierRekey, BarrierGenerateRecoveryKeys,
-// BarrierRecoverWithKeys, BarrierGenerateRootToken, ShareClaimComplete and
-// RecoveryShareClaimComplete (whose responses carry a Shamir share).
+// BarrierSeal, BarrierInitializeShamir, BarrierGenerateRecoveryKeys,
+// ShareClaimComplete and RecoveryShareClaimComplete (whose responses carry a
+// Shamir share).
+//
+// The quorum-round verbs (BarrierQuorumBegin, BarrierQuorumSubmit,
+// BarrierClusterUnseal, BarrierRekeyStart, BarrierOfficerRevoke) and
+// BarrierChangePassphrase have no QuicBaaS route: they refuse with
+// go-qrdb's *qrdbtransport.NotImplementedError and send nothing.
 type BarrierClient struct {
 	t *Transport
 }
@@ -46,28 +50,35 @@ func (t *Transport) Barrier() *BarrierClient {
 // request field alone, binds it to the returned context with WithSOPIN. The
 // transport's SOPINRoundTripper then guards every hop of the call, so a
 // request-field PIN is refused over http:// and across a redirect to a plain
-// or foreign host exactly as a bound one is. The caller defers release.
-func bindRequestSOPIN(ctx context.Context, method, requestPIN string) (context.Context, string, func(), error) {
+// or foreign host exactly as a bound one is. The caller defers release, which
+// also wipes the resolved PIN.
+func bindRequestSOPIN(ctx context.Context, method string, requestPIN qrdbtransport.Secret) (context.Context, qrdbtransport.Secret, func(), error) {
 	noop := func() {}
 	pin, err := qrdbtransport.ResolveSOPIN(ctx, method, requestPIN)
-	if err != nil || pin == "" {
-		return ctx, pin, noop, err
+	if err != nil {
+		return ctx, nil, noop, err
+	}
+	if len(pin) == 0 {
+		return ctx, nil, noop, nil
 	}
 	boundPIN, bound, err := qrdbtransport.SOPINFromContext(ctx)
 	clear(boundPIN)
 	if err != nil {
-		return ctx, "", noop, err
+		pin.Wipe()
+		return ctx, nil, noop, err
 	}
 	if bound {
-		return ctx, pin, noop, nil
+		return ctx, pin, pin.Wipe, nil
 	}
-	pinBytes := []byte(pin)
-	boundCtx, release, err := qrdbtransport.WithSOPIN(ctx, pinBytes)
-	clear(pinBytes)
+	boundCtx, release, err := qrdbtransport.WithSOPIN(ctx, pin)
 	if err != nil {
-		return ctx, "", noop, err
+		pin.Wipe()
+		return ctx, nil, noop, err
 	}
-	return boundCtx, pin, release, nil
+	return boundCtx, pin, func() {
+		release()
+		pin.Wipe()
+	}, nil
 }
 
 // doJSONResult sends the barrier request of verb (go-qrdb's method name)
@@ -169,32 +180,6 @@ func doJSONResult(ctx context.Context, t *Transport, component, method, path str
 	return nil
 }
 
-// officerRegisterWireRequest is the REST wire shape of an officer
-// registration: csr_pem travels as plain PEM text, not the base64 that
-// encoding/json would make of the transport-level []byte.
-type officerRegisterWireRequest struct {
-	Username          string `json:"username"`
-	CSRPEM            string `json:"csr_pem"`
-	AuthenticatorType string `json:"authenticator_type,omitempty"`
-	AuthenticatorRef  string `json:"authenticator_ref,omitempty"`
-}
-
-// officerRegisterWireResponse is the REST wire shape of an officer
-// registration response; cert_pem is plain PEM text.
-type officerRegisterWireResponse struct {
-	CertPEM    string `json:"cert_pem"`
-	ShareIndex int    `json:"share_index"`
-}
-
-func officerRegisterRequestToWire(req *qrdbtransport.OfficerRegisterRequest) *officerRegisterWireRequest {
-	return &officerRegisterWireRequest{
-		Username:          req.Username,
-		CSRPEM:            string(req.CSRPEM),
-		AuthenticatorType: req.AuthenticatorType,
-		AuthenticatorRef:  req.AuthenticatorRef,
-	}
-}
-
 // officersWireResponse is the REST wire shape of the officer listings.
 type officersWireResponse struct {
 	Officers []*qrdbtransport.OfficerStatus `json:"officers"`
@@ -219,17 +204,24 @@ func (b *BarrierClient) BarrierUnseal(ctx context.Context, req *qrdbtransport.Ba
 	return b.doJSONResult(ctx, "BarrierUnseal", http.MethodPost, "/v1/barrier/unseal", req, nil)
 }
 
+// BarrierChangePassphrase has no QuicBaaS route; it refuses and sends
+// nothing.
+func (b *BarrierClient) BarrierChangePassphrase(_ context.Context, _ *qrdbtransport.BarrierChangePassphraseRequest) error {
+	return &qrdbtransport.NotImplementedError{Method: "BarrierChangePassphrase"}
+}
+
 // BarrierSeal maps to POST /v1/barrier/seal. The SO PIN, when one is
 // configured, comes from the PIN bound by qrdbtransport.WithSOPIN.
 func (b *BarrierClient) BarrierSeal(ctx context.Context) error {
 	ctx = withSecretHop(ctx, "BarrierSeal")
-	soPIN, err := qrdbtransport.ResolveSOPIN(ctx, "BarrierSeal", "")
+	soPIN, err := qrdbtransport.ResolveSOPIN(ctx, "BarrierSeal", nil)
 	if err != nil {
 		return err
 	}
+	defer soPIN.Wipe()
 	var body any
-	if soPIN != "" {
-		body = map[string]string{"so_pin": soPIN}
+	if len(soPIN) != 0 {
+		body = map[string]qrdbtransport.Secret{"so_pin": soPIN}
 	}
 	return b.doJSONResult(ctx, "BarrierSeal", http.MethodPost, "/v1/barrier/seal", body, nil)
 }
@@ -241,6 +233,11 @@ func (b *BarrierClient) BarrierStatus(ctx context.Context) (*qrdbtransport.Barri
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// BarrierClusterUnseal has no QuicBaaS route; it refuses and sends nothing.
+func (b *BarrierClient) BarrierClusterUnseal(_ context.Context) (*qrdbtransport.ClusterSeal, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierClusterUnseal"}
 }
 
 // BarrierInitializeShamir maps to POST /v1/barrier/shamir/initialize.
@@ -256,40 +253,6 @@ func (b *BarrierClient) BarrierInitializeShamir(ctx context.Context, req *qrdbtr
 
 	var resp qrdbtransport.BarrierInitializeShamirResponse
 	if err := b.doJSONResult(ctx, "BarrierInitializeShamir", http.MethodPost, "/v1/barrier/shamir/initialize", &body, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// BarrierUnsealWithShare maps to POST /v1/barrier/shamir/unseal-share.
-func (b *BarrierClient) BarrierUnsealWithShare(ctx context.Context, req *qrdbtransport.BarrierUnsealShareRequest) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-	ctx = withSecretHop(ctx, "BarrierUnsealWithShare")
-	var resp qrdbtransport.BarrierUnsealShareResponse
-	if err := b.doJSONResult(ctx, "BarrierUnsealWithShare", http.MethodPost, "/v1/barrier/shamir/unseal-share", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// BarrierUnsealWithShares maps to POST /v1/barrier/shamir/unseal-shares.
-func (b *BarrierClient) BarrierUnsealWithShares(ctx context.Context, req *qrdbtransport.BarrierUnsealSharesRequest) error {
-	ctx = withSecretHop(ctx, "BarrierUnsealWithShares")
-	return b.doJSONResult(ctx, "BarrierUnsealWithShares", http.MethodPost, "/v1/barrier/shamir/unseal-shares", req, nil)
-}
-
-// BarrierRekey maps to POST /v1/barrier/rekey.
-func (b *BarrierClient) BarrierRekey(ctx context.Context, req *qrdbtransport.BarrierRekeyRequest) (*qrdbtransport.BarrierRekeyResponse, error) {
-	ctx = withSecretHop(ctx, "BarrierRekey")
-	ctx, soPIN, release, err := bindRequestSOPIN(ctx, "BarrierRekey", req.SOPin)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	body := *req
-	body.SOPin = soPIN
-
-	var resp qrdbtransport.BarrierRekeyResponse
-	if err := b.doJSONResult(ctx, "BarrierRekey", http.MethodPost, "/v1/barrier/rekey", &body, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -322,12 +285,6 @@ func (b *BarrierClient) BarrierGenerateRecoveryKeys(ctx context.Context, req *qr
 	return &resp, nil
 }
 
-// BarrierRecoverWithKeys maps to POST /v1/barrier/recovery/recover.
-func (b *BarrierClient) BarrierRecoverWithKeys(ctx context.Context, req *qrdbtransport.BarrierRecoverWithKeysRequest) error {
-	ctx = withSecretHop(ctx, "BarrierRecoverWithKeys")
-	return b.doJSONResult(ctx, "BarrierRecoverWithKeys", http.MethodPost, "/v1/barrier/recovery/recover", req, nil)
-}
-
 // BarrierDeleteRecoveryKeys maps to DELETE /v1/barrier/recovery.
 func (b *BarrierClient) BarrierDeleteRecoveryKeys(ctx context.Context) error {
 	return b.doJSONResult(ctx, "BarrierDeleteRecoveryKeys", http.MethodDelete, "/v1/barrier/recovery", nil, nil)
@@ -337,16 +294,6 @@ func (b *BarrierClient) BarrierDeleteRecoveryKeys(ctx context.Context) error {
 func (b *BarrierClient) BarrierHasRecoveryKeys(ctx context.Context) (*qrdbtransport.BarrierHasRecoveryKeysResponse, error) {
 	var resp qrdbtransport.BarrierHasRecoveryKeysResponse
 	if err := b.doJSONResult(ctx, "BarrierHasRecoveryKeys", http.MethodGet, "/v1/barrier/recovery/status", nil, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
-// BarrierGenerateRootToken maps to POST /v1/barrier/root-token.
-func (b *BarrierClient) BarrierGenerateRootToken(ctx context.Context, req *qrdbtransport.BarrierGenerateRootTokenRequest) (*qrdbtransport.BarrierRootTokenResponse, error) {
-	ctx = withSecretHop(ctx, "BarrierGenerateRootToken")
-	var resp qrdbtransport.BarrierRootTokenResponse
-	if err := b.doJSONResult(ctx, "BarrierGenerateRootToken", http.MethodPost, "/v1/barrier/root-token", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -378,15 +325,6 @@ func (b *BarrierClient) ShareClaimComplete(ctx context.Context, req *qrdbtranspo
 	return b.claimComplete(ctx, "ShareClaimComplete", "/v1/barrier/officers/"+req.Username+"/claim/complete", req)
 }
 
-// ShamirSealVote maps to POST /v1/barrier/shamir/seal-vote.
-func (b *BarrierClient) ShamirSealVote(ctx context.Context, req *qrdbtransport.ShamirSealVoteRequest) (*qrdbtransport.ShamirSealVoteResponse, error) {
-	var resp qrdbtransport.ShamirSealVoteResponse
-	if err := b.doJSONResult(ctx, "ShamirSealVote", http.MethodPost, "/v1/barrier/shamir/seal-vote", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
 // RecoveryOfficerRegister maps to POST /v1/barrier/recovery/officers.
 func (b *BarrierClient) RecoveryOfficerRegister(ctx context.Context, req *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error) {
 	return b.registerOfficer(ctx, "RecoveryOfficerRegister", "/v1/barrier/recovery/officers", req)
@@ -405,15 +343,32 @@ func (b *BarrierClient) RecoveryShareClaimComplete(ctx context.Context, req *qrd
 	return b.claimComplete(ctx, "RecoveryShareClaimComplete", "/v1/barrier/recovery/officers/"+req.Username+"/claim/complete", req)
 }
 
+// BarrierQuorumBegin has no QuicBaaS route; it refuses and sends nothing.
+func (b *BarrierClient) BarrierQuorumBegin(_ context.Context, _ *qrdbtransport.QuorumBeginRequest) (*qrdbtransport.QuorumChallenge, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierQuorumBegin"}
+}
+
+// BarrierQuorumSubmit has no QuicBaaS route; it refuses and sends nothing.
+func (b *BarrierClient) BarrierQuorumSubmit(_ context.Context, _ *qrdbtransport.QuorumSubmitRequest) (*qrdbtransport.QuorumOutcome, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierQuorumSubmit"}
+}
+
+// BarrierRekeyStart has no QuicBaaS route; it refuses and sends nothing.
+func (b *BarrierClient) BarrierRekeyStart(_ context.Context, _ *qrdbtransport.RekeyStartRequest) (*qrdbtransport.QuorumRound, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierRekeyStart"}
+}
+
+// BarrierOfficerRevoke has no QuicBaaS route; it refuses and sends nothing.
+func (b *BarrierClient) BarrierOfficerRevoke(_ context.Context, _ *qrdbtransport.OfficerRevokeRequest) (*qrdbtransport.QuorumRound, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierOfficerRevoke"}
+}
+
 func (b *BarrierClient) registerOfficer(ctx context.Context, verb, path string, req *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error) {
-	var wire officerRegisterWireResponse
-	if err := b.doJSONResult(ctx, verb, http.MethodPost, path, officerRegisterRequestToWire(req), &wire); err != nil {
+	var resp qrdbtransport.OfficerRegisterResponse
+	if err := b.doJSONResult(ctx, verb, http.MethodPost, path, req, &resp); err != nil {
 		return nil, err
 	}
-	return &qrdbtransport.OfficerRegisterResponse{
-		CertPEM:    []byte(wire.CertPEM),
-		ShareIndex: wire.ShareIndex,
-	}, nil
+	return &resp, nil
 }
 
 func (b *BarrierClient) listOfficers(ctx context.Context, verb, path string) ([]*qrdbtransport.OfficerStatus, error) {
