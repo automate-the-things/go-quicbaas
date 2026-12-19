@@ -1016,11 +1016,10 @@ var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	"qrdb_vector_batch_delete": {"vector", "batch_delete"},
 
 	// Per-tenant barrier -> tenant_barrier
-	"qrdb_tenant_barrier_init":         {"tenant_barrier", "init"},
-	"qrdb_tenant_barrier_unseal":       {"tenant_barrier", "unseal"},
-	"qrdb_tenant_barrier_unseal_share": {"tenant_barrier", "unseal"},
-	"qrdb_tenant_barrier_seal":         {"tenant_barrier", "seal"},
-	"qrdb_tenant_barrier_status":       {"tenant_barrier", "status"},
+	"qrdb_tenant_barrier_init":   {"tenant_barrier", "init"},
+	"qrdb_tenant_barrier_unseal": {"tenant_barrier", "unseal"},
+	"qrdb_tenant_barrier_seal":   {"tenant_barrier", "seal"},
+	"qrdb_tenant_barrier_status": {"tenant_barrier", "status"},
 }
 
 // getToolQRDBPermission returns the qrdb-canonical (resource, action) for the

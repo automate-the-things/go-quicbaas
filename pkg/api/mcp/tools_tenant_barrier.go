@@ -36,15 +36,13 @@ import (
 //
 //   qrdb_tenant_barrier_init
 //   qrdb_tenant_barrier_unseal
-//   qrdb_tenant_barrier_unseal_share
 //   qrdb_tenant_barrier_seal
 //   qrdb_tenant_barrier_status
 //
 // All tools delegate to a TenantBarrierServicer installed via
 // ToolRegistry.SetTenantBarrierService. When the service is unwired, every tool
 // returns TenantBarrierServiceUnavailableError so MCP clients see a typed
-// "service unavailable" condition rather than a nil-pointer panic. Share
-// material is proxied straight through and never logged.
+// "service unavailable" condition rather than a nil-pointer panic.
 // =============================================================================
 
 // errTenantBarrierServiceUnavailableQB is the canonical QBError returned when
@@ -73,15 +71,6 @@ type TenantBarrierTenantIDRequiredError struct{}
 // Error implements the error interface.
 func (e *TenantBarrierTenantIDRequiredError) Error() string {
 	return "tenant_id is required"
-}
-
-// TenantBarrierShareRequiredError is returned when the unseal_share tool is
-// called without the required share argument.
-type TenantBarrierShareRequiredError struct{}
-
-// Error implements the error interface.
-func (e *TenantBarrierShareRequiredError) Error() string {
-	return "share is required"
 }
 
 // registerTenantBarrierTools adds every qrdb_tenant_barrier_* tool definition
@@ -141,25 +130,6 @@ func (r *ToolRegistry) registerTenantBarrierTools() {
 	})
 
 	r.addTool(ToolDefinition{
-		Name:        "qrdb_tenant_barrier_unseal_share",
-		Description: "Submit a single Shamir share toward the per-tenant barrier quorum threshold. Returns quorum progress including whether the barrier was unsealed.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"tenant_id": map[string]interface{}{
-					"type":        "string",
-					"description": "The tenant whose barrier to unseal.",
-				},
-				"share": map[string]interface{}{
-					"type":        "string",
-					"description": "A single Shamir share value.",
-				},
-			},
-			"required": []string{"tenant_id", "share"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
 		Name:        "qrdb_tenant_barrier_seal",
 		Description: "Seal the per-tenant barrier, transitioning it back to the sealed state.",
 		InputSchema: map[string]interface{}{
@@ -193,11 +163,10 @@ func (r *ToolRegistry) registerTenantBarrierTools() {
 // tenantBarrierToolNames enumerates every tool name owned by the per-tenant
 // barrier surface. Membership is used by isTenantBarrierTool to route dispatch.
 var tenantBarrierToolNames = map[string]struct{}{
-	"qrdb_tenant_barrier_init":         {},
-	"qrdb_tenant_barrier_unseal":       {},
-	"qrdb_tenant_barrier_unseal_share": {},
-	"qrdb_tenant_barrier_seal":         {},
-	"qrdb_tenant_barrier_status":       {},
+	"qrdb_tenant_barrier_init":   {},
+	"qrdb_tenant_barrier_unseal": {},
+	"qrdb_tenant_barrier_seal":   {},
+	"qrdb_tenant_barrier_status": {},
 }
 
 // isTenantBarrierTool reports whether the given tool name belongs to the
@@ -215,11 +184,10 @@ type tenantBarrierExecutor func(context.Context, service.TenantBarrierServicer, 
 // tools. Lookup is O(1) and keeps executeTenantBarrierTool free of a multi-arm
 // switch.
 var tenantBarrierExecutors = map[string]tenantBarrierExecutor{
-	"qrdb_tenant_barrier_init":         executeTenantBarrierInit,
-	"qrdb_tenant_barrier_unseal":       executeTenantBarrierUnseal,
-	"qrdb_tenant_barrier_unseal_share": executeTenantBarrierUnsealShare,
-	"qrdb_tenant_barrier_seal":         executeTenantBarrierSeal,
-	"qrdb_tenant_barrier_status":       executeTenantBarrierStatus,
+	"qrdb_tenant_barrier_init":   executeTenantBarrierInit,
+	"qrdb_tenant_barrier_unseal": executeTenantBarrierUnseal,
+	"qrdb_tenant_barrier_seal":   executeTenantBarrierSeal,
+	"qrdb_tenant_barrier_status": executeTenantBarrierStatus,
 }
 
 // executeTenantBarrierTool dispatches a per-tenant barrier call to the
@@ -329,39 +297,6 @@ func executeTenantBarrierUnseal(ctx context.Context, svc service.TenantBarrierSe
 	return map[string]interface{}{
 		"status":    "unsealed",
 		"tenant_id": tenantID,
-	}, nil
-}
-
-// executeTenantBarrierUnsealShare implements qrdb_tenant_barrier_unseal_share.
-func executeTenantBarrierUnsealShare(ctx context.Context, svc service.TenantBarrierServicer, args map[string]interface{}) (interface{}, error) {
-	tenantID := getString(args, "tenant_id")
-	if tenantID == "" {
-		return nil, &TenantBarrierTenantIDRequiredError{}
-	}
-	share := getString(args, "share")
-	if share == "" {
-		return nil, &TenantBarrierShareRequiredError{}
-	}
-
-	progress, err := svc.TenantBarrierUnsealShare(ctx, tenantID, share)
-	if err != nil {
-		return nil, err
-	}
-	if progress == nil {
-		return map[string]interface{}{
-			"tenant_id": tenantID,
-			"required":  0,
-			"submitted": 0,
-			"complete":  false,
-			"sealed":    true,
-		}, nil
-	}
-	return map[string]interface{}{
-		"tenant_id": progress.TenantID,
-		"required":  progress.Required,
-		"submitted": progress.Submitted,
-		"complete":  progress.Complete,
-		"sealed":    progress.Sealed,
 	}, nil
 }
 
