@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -32,6 +33,7 @@ import (
 	"time"
 
 	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -53,6 +55,15 @@ const (
 	xkxLogoutRoute    = "/api/v1/auth/logout"
 	xkxJWKSRoute      = "/.well-known/jwks.json"
 	xkxUserinfoRoute  = "/oauth2/userinfo"
+
+	// xkxRevocationWindow bounds how long a revoked bearer may still be
+	// accepted. The stack runs the default hybrid authz mode
+	// (security.authz_mode), whose validators cache a positive liveness
+	// result for security.liveness_cache_ttl (config.DefaultLivenessCacheTTL):
+	// a bearer used within that time, the logout's own authorization
+	// included, is accepted until its entry expires. The margin covers the
+	// requests' own latency.
+	xkxRevocationWindow = config.DefaultLivenessCacheTTL + 15*time.Second
 )
 
 // TestXKMSLoginExchangePIVTenantBearer logs a tenant admin in at the xkms
@@ -94,9 +105,15 @@ func TestXKMSLoginExchangePIVTenantBearer(t *testing.T) {
 		xkxRequireTenantREST(t, client, rest, renewedAccess, tenantA.TenantID, true)
 
 		// e. Logout revokes the renewed pair.
+		// Under the stack's hybrid authz mode a bearer is refused once its
+		// cached liveness result expires (xkxRevocationWindow).
 		xkxRequireLogout(t, client, rest, renewedAccess, renewedRefresh)
-		xkxRequireUserListRefused(t, runner, home, tenantA.TenantID)
-		xkxRequireTenantREST(t, client, rest, renewedAccess, tenantA.TenantID, false)
+		xkxAwaitRevoked(t, "the CLI with a logged-out bearer", func() error {
+			return xkxUserListRefusal(runner, home, tenantA.TenantID)
+		})
+		xkxAwaitRevoked(t, "REST with a logged-out bearer", func() error {
+			return xkxTenantRESTRefusal(t, client, rest, renewedAccess, tenantA.TenantID)
+		})
 		xkxRequireRefreshRefused(t, client, rest, renewedRefresh, "a refresh token revoked by logout")
 	})
 }
@@ -150,13 +167,15 @@ func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
 		xkxRequireTenantREST(t, client, rest, access, tenantB.TenantID, false)
 
 		xkxRequireLogout(t, client, rest, access, refresh)
-		xkxRequireTenantREST(t, client, rest, access, tenantA.TenantID, false)
+		xkxAwaitRevoked(t, "REST with a logged-out bearer", func() error {
+			return xkxTenantRESTRefusal(t, client, rest, access, tenantA.TenantID)
+		})
 		xkxRequireRefreshRefused(t, client, rest, refresh, "a refresh token revoked by logout")
 	})
 }
 
 // xkxCreateTenantUser creates the user email in tenant through REST as the
-// tenant's admin and binds it to a fresh role holding users:list, so the
+// tenant's admin and has the system admin bind it to a fresh role holding users:list, so the
 // tenant's user list is a route the user's own bearer may reach.
 func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant *helpers.ProvisionedTenant, email string) {
 	t.Helper()
@@ -164,16 +183,21 @@ func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant 
 }
 
 // xkxCreateTenantUserAs creates the user email, enabled, in tenantID through
-// REST with bearer and binds it to a fresh role holding users:list.
+// REST with bearer and, as the system admin, binds it to a fresh role holding
+// users:list.
 func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, bearer, email string) {
 	t.Helper()
 	headers := map[string]string{"Authorization": "Bearer " + bearer}
 	base := rest + "/api/v1/tenants/" + tenantID
 
+	// A user is created with a username (3-64 letters, digits, dashes or
+	// underscores): the email's unique local part.
+	username, _, _ := strings.Cut(email, "@")
 	status, _, raw := xkxDo(t, client, http.MethodPost, base+"/users", headers, map[string]any{
-		"email":   email,
-		"name":    "XKMS Tenant Passkey",
-		"enabled": true,
+		"username": username,
+		"email":    email,
+		"name":     "XKMS Tenant Passkey",
+		"enabled":  true,
 	})
 	if status != http.StatusOK && status != http.StatusCreated {
 		t.Fatalf("POST %s/users: status %d: %s", base, status, raw)
@@ -184,8 +208,11 @@ func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, be
 	}
 	userID := xkxStringField(t, user, "id")
 
+	// Roles and their bindings are the system admin's to write: a tenant
+	// admin is refused them as a system-tenant permission.
+	sysHeaders := map[string]string{"Authorization": "Bearer " + helpers.AuthPIV(t, rest)}
 	roleID := UniqueKey("xkx-users-list")
-	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/roles", headers, map[string]any{
+	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/roles", sysHeaders, map[string]any{
 		"id":          roleID,
 		"name":        roleID,
 		"permissions": []string{"users:list"},
@@ -194,9 +221,9 @@ func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, be
 		t.Fatalf("POST %s/roles: status %d: %s", base, status, raw)
 	}
 
-	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/users/"+userID+"/role-bindings", headers, map[string]any{"role_id": roleID})
+	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/users/"+userID+"/roles", sysHeaders, map[string]any{"role_id": roleID})
 	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
-		t.Fatalf("POST %s/users/%s/role-bindings: status %d: %s", base, userID, status, raw)
+		t.Fatalf("POST %s/users/%s/roles: status %d: %s", base, userID, status, raw)
 	}
 }
 
@@ -439,21 +466,29 @@ func xkxRequireUserList(t *testing.T, runner *TestRunner, home, tenantID string)
 
 func xkxRequireUserListRefused(t *testing.T, runner *TestRunner, home, tenantID string) {
 	t.Helper()
+	if err := xkxUserListRefusal(runner, home, tenantID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// xkxUserListRefusal runs the CLI's user list in tenantID and reports nil
+// when it is refused for authorization, or why it was not.
+func xkxUserListRefusal(runner *TestRunner, home, tenantID string) error {
 	cmd := xkxUserListCommand(home, tenantID)
 	stdout, stderr, err := runner.Run(cmd)
 	if err == nil {
-		t.Fatalf("[%s] %s succeeded; want a refusal\nstdout: %s", runner.transport, cmd.Name, stdout)
+		return fmt.Errorf("[%s] %s succeeded; want a refusal\nstdout: %s", runner.transport, cmd.Name, stdout)
 	}
 	output := stdout + stderr
-	if strings.Contains(output, "FORBIDDEN") {
-		return
+	if strings.Contains(output, "FORBIDDEN") || strings.Contains(output, "UNAUTHORIZED") {
+		return nil
 	}
 	for _, indicator := range authRefusalIndicators {
 		if strings.Contains(output, indicator) {
-			return
+			return nil
 		}
 	}
-	t.Fatalf("[%s] %s failed without an authorization refusal: %v\nstdout: %s\nstderr: %s", runner.transport, cmd.Name, err, stdout, stderr)
+	return fmt.Errorf("[%s] %s failed without an authorization refusal: %v\nstdout: %s\nstderr: %s", runner.transport, cmd.Name, err, stdout, stderr)
 }
 
 // xkxRequireTenantREST calls the tenant's REST user list,
@@ -461,17 +496,48 @@ func xkxRequireUserListRefused(t *testing.T, runner *TestRunner, home, tenantID 
 // is true it requires 200; otherwise it requires a refusal, 401 or 403.
 func xkxRequireTenantREST(t *testing.T, client *http.Client, rest, access, tenantID string, accept bool) {
 	t.Helper()
-	url := rest + "/api/v1/tenants/" + tenantID + "/users/"
-	headers := map[string]string{"Authorization": "Bearer " + access}
-	status, _, raw := xkxDo(t, client, http.MethodGet, url, headers, nil)
-	if accept {
-		if status != http.StatusOK {
-			t.Fatalf("GET %s: status %d, want 200: %s", url, status, raw)
+	if !accept {
+		if err := xkxTenantRESTRefusal(t, client, rest, access, tenantID); err != nil {
+			t.Fatal(err)
 		}
 		return
 	}
+	url := rest + "/api/v1/tenants/" + tenantID + "/users/"
+	headers := map[string]string{"Authorization": "Bearer " + access}
+	status, _, raw := xkxDo(t, client, http.MethodGet, url, headers, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET %s: status %d, want 200: %s", url, status, raw)
+	}
+}
+
+// xkxTenantRESTRefusal lists tenantID's users over REST with access and
+// reports nil when the answer is 401 or 403, or the answer it got.
+func xkxTenantRESTRefusal(t *testing.T, client *http.Client, rest, access, tenantID string) error {
+	t.Helper()
+	url := rest + "/api/v1/tenants/" + tenantID + "/users/"
+	headers := map[string]string{"Authorization": "Bearer " + access}
+	status, _, raw := xkxDo(t, client, http.MethodGet, url, headers, nil)
 	if status != http.StatusUnauthorized && status != http.StatusForbidden {
-		t.Fatalf("GET %s: status %d, want 401 or 403: %s", url, status, raw)
+		return fmt.Errorf("GET %s: status %d, want 401 or 403: %s", url, status, raw)
+	}
+	return nil
+}
+
+// xkxAwaitRevoked retries check, a refusal of a revoked bearer, until it
+// passes, and fails the test when the bearer is still accepted once
+// xkxRevocationWindow has passed since the revocation.
+func xkxAwaitRevoked(t *testing.T, what string, check func() error) {
+	t.Helper()
+	deadline := time.Now().Add(xkxRevocationWindow)
+	for {
+		err := check()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not refused %s after its revocation: %v", what, xkxRevocationWindow, err)
+		}
+		time.Sleep(time.Second)
 	}
 }
 
