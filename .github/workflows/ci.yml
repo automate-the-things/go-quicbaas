@@ -5288,9 +5288,10 @@ jobs:
       CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}
       # the go list stage's cap: 8g on self-hosted runners; no cap only on a GitHub-hosted runner (the preflight runner_docker output is "ubuntu-latest").
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}
-      # Only a pull request without ci:full selects; every other run tests
-      # every shard.
-      IT_SELECT: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+      # Only a pull request without ci:full, under the merge queue
+      # (vars.CI_MERGE_QUEUE true), with vars.CI_AFFECTED_SELECTION not off,
+      # selects; every other run tests every shard.
+      IT_SELECT: ${{ github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && vars.CI_AFFECTED_SELECTION != 'off' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
       # CUSTOMIZE: the Integration shards in `shard_packages.sh --list`
       # order, each with its timeout: setup takes about 17 minutes, plus
       # the shard's per-package limits in test/integration/run_packages.sh.
@@ -5384,6 +5385,17 @@ jobs:
             echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
           fi
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # A failed build is no failure of the job: without the toolchain
       # image the selection below runs every shard.
       - name: Build the toolchain image
@@ -5409,6 +5421,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           IN_IMAGE_NETWORK: bridge
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -uo pipefail
           rm -f "$RUNNER_TEMP/gomodauth.env"
@@ -5436,9 +5449,11 @@ jobs:
           }
           gwhy=
           if [ "$IT_SELECT" != true ]; then
-            why='not a pull request without ci:full'
+            why='not a pull request without ci:full under the merge queue with selection on'
           elif [ -z "${TOOLCHAIN_IMAGE:-}" ]; then
             why='no toolchain image to run go list in'
+          elif [ "$(git rev-parse -q --verify 'HEAD^2' 2>/dev/null)" != "$PR_HEAD" ]; then
+            why='the checkout is not the pull request merge commit'
           elif ! git diff --name-only --no-renames HEAD^1 HEAD > "$files"; then
             why="the pull request's diff could not be read"
           elif ! it_tags=$(make -s --no-print-directory print-INTEGRATION_BUILD_TAGS GO_BUILD_TAGS="$GO_BUILD_TAGS") || [ -z "${it_tags// /}" ]; then
@@ -5475,6 +5490,10 @@ jobs:
           fi
           { echo "matrix=$matrix"; echo "count=$count"; echo "full=$full"; } >> "$GITHUB_OUTPUT"
           echo "integration shards: ${sel:-none} ($count of $total)"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   integration:
     name: Integration [${{ needs.integration-shards.outputs.full == 'true' && 'integration image' || 'selected shards' }}] (${{ matrix.shard }})
