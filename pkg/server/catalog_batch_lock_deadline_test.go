@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 
@@ -53,6 +54,46 @@ func within(t *testing.T, fn func() error) error {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the wait for the catalog lock outlived its context")
 		return nil
+	}
+}
+
+// TestCatalogBatchLock_CancelledWaitsLeaveNoGoroutines: waits for the
+// fallback's lock that end with their context while a stalled writer holds
+// it leave no goroutine behind, however many there are, and the lock is
+// free once the writer releases it (#3734).
+func TestCatalogBatchLock_CancelledWaitsLeaveNoGoroutines(t *testing.T) {
+	unlock, err := lockCatalogBatch(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	before := runtime.NumGoroutine()
+	for i := 0; i < 200; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		_, err := lockCatalogBatch(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("wait %d: lockCatalogBatch() error = %v, want the deadline", i, err)
+		}
+	}
+	if after := runtime.NumGoroutine(); after > before+20 {
+		t.Fatalf("goroutines after 200 cancelled waits = %d, before = %d", after, before)
+	}
+
+	unlock()
+	unlock() // a second call does not release a later holder's lock
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	again, err := lockCatalogBatch(ctx)
+	if err != nil {
+		t.Fatalf("lockCatalogBatch() after the release: %v", err)
+	}
+	defer again()
+	short, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	if held, err := lockCatalogBatch(short); err == nil {
+		held()
+		t.Fatal("lockCatalogBatch() took a held lock")
 	}
 }
 

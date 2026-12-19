@@ -152,7 +152,7 @@ var _ backup.BatchWriter = (*backupLiveStorage)(nil)
 // qrdb batches it sends them in size-bounded chunks, one proposal each;
 // otherwise it puts them one by one. It stops at the first error or when
 // ctx is done. A write that touches the object catalog's keyspace holds
-// catalogBatchMu throughout, so no live catalog mutation interleaves with it.
+// catalogBatchLock throughout, so no live catalog mutation interleaves with it.
 func (a *backupLiveStorage) WriteBatch(ctx context.Context, kvs []backup.KeyValue) error {
 	kv, err := a.resolve()
 	if err != nil {
