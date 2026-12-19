@@ -34,7 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )

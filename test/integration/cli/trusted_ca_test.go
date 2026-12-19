@@ -36,7 +36,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // uniqueTrustedCAName returns a common name no other run or transport uses.

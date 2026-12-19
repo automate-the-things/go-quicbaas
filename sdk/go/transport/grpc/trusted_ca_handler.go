@@ -36,6 +36,16 @@ func isTrustedCAService(svc string) bool {
 	return strings.HasPrefix(svc, trustedCAServicePrefix) || svc == "TrustedCA"
 }
 
+// tcgCAServicePrefix is the service identifier the re-exported go-xkms
+// TCGCAService (Security().TCGCA()) routes through on every transport.
+const tcgCAServicePrefix = "quicbaas.TCGCA"
+
+// isTCGCAService reports whether svc names the re-exported go-xkms
+// TCGCAService (Security().TCGCA()).
+func isTCGCAService(svc string) bool {
+	return strings.HasPrefix(svc, tcgCAServicePrefix) || svc == "TCGCA"
+}
+
 // trustedCAHandler converts between the go-xkms CA and TCG CA wire structs
 // and the generated TrustedCAService proto types, then calls the server's
 // TrustedCAService, which serves both the CA verbs and the TCG verbs. The
@@ -182,7 +192,8 @@ func trustedCAIsRevoked(ctx context.Context, c pb.TrustedCAServiceClient, req in
 }
 
 // trustedTCGCAMethods maps each TCGCAService verb to the TrustedCAService RPC
-// that serves it. Unlike the KeystoreService route, TenantID is carried.
+// that serves it. TenantID is carried, so the node enforces the caller's
+// tenant binding.
 var trustedTCGCAMethods = map[string]trustedCAMethodHandler{
 	"IssueEKCertificate": trustedCAIssueEKCertificate,
 	"IssueAKCertificate": trustedCAIssueAKCertificate,
