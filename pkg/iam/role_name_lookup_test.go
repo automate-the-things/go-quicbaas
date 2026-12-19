@@ -305,7 +305,7 @@ func (f *failingRoleIndexKV) Get(ctx context.Context, key string) ([]byte, error
 }
 
 // TestBackendStorage_GetRoleByName_StoreFailure keeps a store outage distinct
-// from an absent role. qrdb's ResolveSystemRoleID falls back to a DERIVED
+// from an absent role. qrdb's first-boot role resolver falls back to a DERIVED
 // identifier on not-found, so reporting an outage as "no such role" would bind
 // a grant to an identifier the tenant may not use.
 func TestBackendStorage_GetRoleByName_StoreFailure(t *testing.T) {
