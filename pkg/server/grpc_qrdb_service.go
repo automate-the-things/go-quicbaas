@@ -73,7 +73,9 @@ func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
 	// QRDBCluster clients call come online once the node is up; while it is
 	// absent the proxy answers as an unconfigured admin service did.
 	qrdbsdkserver.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
-	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
+	// No replicated audit trail is served here: GetReplicated and
+	// VerifyReplicatedChain answer Unimplemented.
+	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s), nil)
 	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
