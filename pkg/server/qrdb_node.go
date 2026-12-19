@@ -24,8 +24,8 @@ import (
 	"sync"
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
-	qrdbcluster "github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbrest "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
+	qrdbcluster "github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -106,11 +106,14 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	// legible at the embedding site.
 	qcfg.Auth.Enabled = qrdbsdk.BoolPtr(cfg.Security.RequireAuthz)
 
-	// The node's mTLS authenticator pins the same SPIFFE trust domain the
-	// first-boot admin certificate is issued under (iam.spiffe_trust_domain),
-	// and the node's built-in CA stamps it on the client certificates it
-	// mints. Left empty, the node keeps qrdb's default: no SPIFFE pin.
-	qcfg.Auth.SPIFFETrustDomain = cfg.IAM.SPIFFETrustDomain
+	// The node's cluster trust domain is the SPIFFE trust domain the
+	// first-boot admin certificate is issued under (iam.spiffe_trust_domain):
+	// the mTLS authenticator reads a certificate naming no tenant as under
+	// it, and the node's built-in CA stamps it on the client certificates it
+	// mints. Left empty, the node keeps qrdb's default.
+	if cfg.IAM.SPIFFETrustDomain != "" {
+		qcfg.Auth.ClusterTrustDomain = cfg.IAM.SPIFFETrustDomain
+	}
 
 	// ------------------------------------------------------------------ //
 	// Data directory: quicbaas uses Storage.DataDir; qrdb uses Raft.DataDir
@@ -144,7 +147,7 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 		qrdbBackend = "memory"
 	}
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: qrdbBackend},
+		{Name: "default", Backend: qrdbBackend},
 	}
 
 	// ------------------------------------------------------------------ //
@@ -199,7 +202,7 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	if dataDir != "" && len(qcfg.Storage.VolumePools) == 0 {
 		poolPath := filepath.Join(dataDir, defaultVolumePoolDirName)
 		qcfg.Storage.VolumePools = []qrdbsdk.DaemonVolumePoolConfig{
-			{Name: "default", Paths: []string{poolPath}, Strategy: "round_robin"},
+			{Name: "default", Path: poolPath},
 		}
 	}
 
@@ -1065,7 +1068,7 @@ func (s *Server) initStandaloneQRDBNode() error {
 		// Record the node's composed authorizer (returned unchanged) for the
 		// REST barrier scope authorizer (go-quicbaas#990).
 		s.nodeAuthorizerCapture(),
-		qrdbnode.WithAuthenticators(newPlatformBearerAuthenticator(s)),
+		qrdbnode.WithAuthenticators(qrdbsdk.ChainAfterMTLS, newPlatformBearerAuthenticator(s)),
 	}
 
 	// Inject the late-bound OIDC session issuer so a successful unified login
@@ -1291,7 +1294,7 @@ func (s *Server) initClusteredQRDBNode() error {
 		// Record the node's composed authorizer (returned unchanged) for the
 		// REST barrier scope authorizer (go-quicbaas#990).
 		s.nodeAuthorizerCapture(),
-		qrdbnode.WithAuthenticators(newPlatformBearerAuthenticator(s)),
+		qrdbnode.WithAuthenticators(qrdbsdk.ChainAfterMTLS, newPlatformBearerAuthenticator(s)),
 	}
 
 	// Inject the late-bound OIDC session issuer (see initStandaloneQRDBNode).
