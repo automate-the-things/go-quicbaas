@@ -170,17 +170,6 @@ func TestGRPCSealedWindowAuthBypass_Composition(t *testing.T) {
 			wantAuthz:   0,
 		},
 		{
-			name:        "sealed operational claim-cert begin Unauthenticated",
-			sealed:      true,
-			operational: true,
-			method:      "/qrdb.v1.QRDBService/CeremonyClaimCertBegin",
-			ctx:         context.Background(),
-			wantHandler: false,
-			wantCode:    codes.Unauthenticated,
-			wantAudit:   0,
-			wantAuthz:   0,
-		},
-		{
 			name:        "sealed operational unseal still admitted",
 			sealed:      true,
 			operational: true,

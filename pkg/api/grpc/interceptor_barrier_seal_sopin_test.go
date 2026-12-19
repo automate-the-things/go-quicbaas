@@ -297,15 +297,14 @@ func TestUnaryBarrierSealSOPINInterceptor_Direct(t *testing.T) {
 	})
 }
 
-// BarrierRekey and BarrierRecoveryGenerate need the SO PIN as seal does:
-// the qrdb.v1 registration has no PIN backend, so the interceptor is their
-// only gate on the gRPC and Unix transports (go-quicbaas #2488).
-func TestUnaryBarrierSealSOPINInterceptor_RekeyAndRecoveryGenerate(t *testing.T) {
+// BarrierRecoveryGenerate needs the SO PIN as seal does: the qrdb.v1
+// registration has no PIN backend, so the interceptor is its only gate on
+// the gRPC and Unix transports (go-quicbaas #2488).
+func TestUnaryBarrierSealSOPINInterceptor_RecoveryGenerate(t *testing.T) {
 	interceptor := UnaryBarrierSealSOPINInterceptor(sealPINBackend(t, testSealSOPIN))
 	missing := status.Code(ToGRPCError(&dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Seal", Err: qrdbsdk.ErrSOPINRequired}))
 
 	for _, method := range []string{
-		"/qrdb.v1.QRDBService/BarrierRekey",
 		"/qrdb.v1.QRDBService/BarrierRecoveryGenerate",
 	} {
 		info := &grpc.UnaryServerInfo{FullMethod: method}

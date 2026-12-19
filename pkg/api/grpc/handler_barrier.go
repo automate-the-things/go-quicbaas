@@ -120,26 +120,6 @@ const barrierTimeFormat = time.RFC3339Nano
 
 // formatTime renders a time as RFC3339Nano (UTC) or returns the empty string
 // when the value is zero. The REST handler uses the same encoding.
-// wipeShares zeroes every Shamir share or recovery key a barrier request
-// carried, once the handler is done with them.
-func wipeShares(in [][]byte) {
-	for _, b := range in {
-		secure.Wipe(b)
-	}
-}
-
-// shareStrings is the one bytes-to-string conversion of the Shamir shares
-// and recovery keys a barrier request carries, for the facade that takes
-// them as strings. The request bytes stay wipeable (wipeShares).
-func shareStrings(in [][]byte) []string {
-	out := make([]string, len(in))
-	for i, b := range in {
-		//secure:unwiped injected-interface the BarrierServicer facade and the go-qrdb sdk/go transport take shares and recovery keys as strings, so the copy passed on is unwipeable.
-		out[i] = string(b)
-	}
-	return out
-}
-
 func formatTime(t time.Time) string {
 	if t.IsZero() {
 		return ""
