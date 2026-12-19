@@ -97,7 +97,9 @@ func TestSecretsService_GetSecretVersion_CreatedAtIsStored(t *testing.T) {
 }
 
 // SetRotationPolicy persists every policy field and GetRotationPolicy
-// restores them, RetainVersions and RotationLambda included (go-quicbaas#3439).
+// restores them, RetainVersions included (go-quicbaas#3439). A custom
+// rotation function is refused, since scheduled rotation runs none, and
+// leaves no lambda behind.
 func TestSecretsService_RotationPolicy_RoundTripsEveryField(t *testing.T) {
 	t.Parallel()
 	svc, _ := newSecretsService3439(t)
@@ -107,7 +109,12 @@ func TestSecretsService_RotationPolicy_RoundTripsEveryField(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc.SetRotationPolicy(ctx, &SetRotationPolicyRequest{
 		SecretID: "db",
-		Policy:   &SecretRotationPolicy{Interval: 2 * time.Hour, RetainVersions: 5, RotationLambda: "fn"},
+		Policy:   &SecretRotationPolicy{Interval: time.Hour, RetainVersions: 3, RotationLambda: "fn"},
+	})
+	require.Error(t, err)
+	_, err = svc.SetRotationPolicy(ctx, &SetRotationPolicyRequest{
+		SecretID: "db",
+		Policy:   &SecretRotationPolicy{Interval: 2 * time.Hour, RetainVersions: 5},
 	})
 	require.NoError(t, err)
 
@@ -116,7 +123,7 @@ func TestSecretsService_RotationPolicy_RoundTripsEveryField(t *testing.T) {
 	require.False(t, got.Policy.Enabled)
 	require.Equal(t, 2*time.Hour, got.Policy.Interval)
 	require.Equal(t, 5, got.Policy.RetainVersions)
-	require.Equal(t, "fn", got.Policy.RotationLambda)
+	require.Empty(t, got.Policy.RotationLambda)
 }
 
 // rotatingManager commits a rotation between SetRotationPolicy's read and its
@@ -127,7 +134,7 @@ type rotatingManager struct {
 	done   bool
 }
 
-func (m *rotatingManager) StoreVersionIfCurrent(ctx context.Context, path string, expected int, data map[string][]byte, metadata map[string]string) (int, error) {
+func (m *rotatingManager) StoreVersionIfCurrent(ctx context.Context, path string, expected secrets.ReadVersion, data map[string][]byte, metadata map[string]string) (int, error) {
 	if !m.done {
 		m.done = true
 		m.rotate()
@@ -178,13 +185,19 @@ func TestManager_StoreVersionIfCurrent_Conflict(t *testing.T) {
 
 	v1, err := mgr.StoreVersion(ctx, "p", map[string][]byte{"data": []byte("a")}, nil)
 	require.NoError(t, err)
+	data, md, err := mgr.Get(ctx, "p")
+	require.NoError(t, err)
+	stale := secrets.ReadVersion{Version: v1, Data: data, Metadata: md}
 	_, err = mgr.StoreVersion(ctx, "p", map[string][]byte{"data": []byte("b")}, nil)
 	require.NoError(t, err)
 
-	_, err = mgr.StoreVersionIfCurrent(ctx, "p", v1, map[string][]byte{"data": []byte("stale")}, nil)
+	_, err = mgr.StoreVersionIfCurrent(ctx, "p", stale, map[string][]byte{"data": []byte("stale")}, nil)
 	require.ErrorIs(t, err, secrets.ErrVersionConflict)
 
-	v3, err := mgr.StoreVersionIfCurrent(ctx, "p", v1+1, map[string][]byte{"data": []byte("c")}, nil)
+	data, md, err = mgr.Get(ctx, "p")
+	require.NoError(t, err)
+	current := secrets.ReadVersion{Version: v1 + 1, Data: data, Metadata: md}
+	v3, err := mgr.StoreVersionIfCurrent(ctx, "p", current, map[string][]byte{"data": []byte("c")}, nil)
 	require.NoError(t, err)
 	require.Equal(t, v1+2, v3)
 }

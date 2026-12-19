@@ -17,11 +17,11 @@ import (
 	"context"
 	"log/slog"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ErrKMSUnavailableError is returned by the lazy kms:// resolver when the
@@ -129,20 +129,36 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 				// Tenant-scoped: routes to the per-tenant barrier-backed
 				// CredentialService when the request context carries a tenant ID,
 				// falls back to the system-scoped Credential service otherwise.
-				// The tenant is go-qrdb's central binding (tenantctx.Lookup).
+				// The tenant is the caller's authenticated tenant, read through
+				// credentialTenant: the system tenant is system scope and
+				// resolves from the system Credential service, the same store
+				// dynamic credentials are minted into.
+				// A call whose tenant does not resolve is refused before
+				// it is routed (refuseUnresolvedCredentialTenant), and a
+				// generated credential is read only while its lease is
+				// active (enforceDynamicCredentialLease).
+				// The barrier registry and system credential service are
+				// read from the node on every call, as the generator reads
+				// them, so a graph replacement never leaves reads on the
+				// store it replaced.
 				reg.Register(qrdbsecret.NewCredentialResolver(
-					qrdbsecret.NewTenantScopedCredentialRetrieve(
-						br,
-						svcs.Credential,
-						tenantctx.Lookup,
-						slog.Default(),
-					),
+					refuseUnresolvedCredentialTenant(enforceDynamicCredentialLease(
+						s.dynamicCredentialLeaseValidator,
+						s.currentCredentialRetrieve,
+					)),
 				))
 			} else {
 				// System-scoped fallback: seal disabled or barrier registry not
-				// yet built (sealed state). Uses the system credential service
-				// directly, matching the pre-tenant-routing behaviour.
-				reg.Register(qrdbsecret.CredentialResolverFromServicer(svcs.Credential))
+				// yet built (sealed state). Reads from the system credential
+				// service, matching the pre-tenant-routing behaviour; the
+				// service is read from the node on every call
+				// (currentSystemCredentialRetrieve), so a graph replacement
+				// never leaves reads on the store it replaced.
+				// A generated credential is read only while its lease is
+				// active.
+				reg.Register(qrdbsecret.NewCredentialResolver(
+					enforceDynamicCredentialLease(s.dynamicCredentialLeaseValidator, s.currentSystemCredentialRetrieve),
+				))
 			}
 		}
 	}
@@ -166,4 +182,62 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 // returned to obtain a fully-populated registry.
 func (s *Server) GetSecretRegistry() *qrdbsecret.ResolverRegistry {
 	return s.secretRegistry
+}
+
+// currentCredentialRetrieve reads name through the node's barrier registry
+// and system credential service as they are at the time of the call.
+func (s *Server) currentCredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
+	return credentialRetrieveFrom(s.currentBarrierRegistry, s.currentSystemCredentialRetriever)(ctx, name)
+}
+
+// currentSystemCredentialRetrieve reads name from the node's system
+// credential service as it is at the time of the call, whatever tenant the
+// caller carries.
+func (s *Server) currentSystemCredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
+	system := s.currentSystemCredentialRetriever()
+	if system == nil {
+		return nil, qrdbsecret.ErrNilSystemCredentialService
+	}
+	return system.CredentialRetrieve(ctx, name)
+}
+
+// currentSystemCredentialRetriever is the node's system credential service as
+// it is now, or nil when the node has none.
+func (s *Server) currentSystemCredentialRetriever() qrdbsecret.CredentialRetriever {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
+// credentialRetrieveFrom is the tenant-scoped credential:// read over
+// resolvers that are asked on every call for the node's current barrier
+// registry and system credential service, as dynamicCredentialStoresFrom
+// asks them for minting: a re-unseal or an encryption migration replaces the
+// node's service graph and closes the old storage, so neither is captured.
+// A call made while there is no system credential service answers
+// qrdbsecret.ErrNilSystemCredentialService.
+func credentialRetrieveFrom(
+	registry func() *qrdbsdk.BarrierRegistry,
+	system func() qrdbsecret.CredentialRetriever,
+) func(context.Context, string) ([]byte, error) {
+	return func(ctx context.Context, name string) ([]byte, error) {
+		var br *qrdbsdk.BarrierRegistry
+		if registry != nil {
+			br = registry()
+		}
+		var svc qrdbsecret.CredentialRetriever
+		if system != nil {
+			svc = system()
+		}
+		if svc == nil {
+			return nil, qrdbsecret.ErrNilSystemCredentialService
+		}
+		return qrdbsecret.NewTenantScopedCredentialRetrieve(br, svc, credentialTenant, slog.Default())(ctx, name)
+	}
 }

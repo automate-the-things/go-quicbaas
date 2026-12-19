@@ -17,7 +17,7 @@ package secrets
 import (
 	"context"
 	stderrors "errors"
-	"strconv"
+	"fmt"
 	"sync"
 	"time"
 
@@ -54,6 +54,9 @@ type Manager struct {
 	// ensureMu protects the process-local fallback path inside
 	// EnsureSecret. Keyed by secret path. Only used when locker == nil.
 	ensureMu sync.Map
+
+	// maxVersions is ManagerOptions.MaxVersions; 0 keeps every version.
+	maxVersions int
 }
 
 // ManagerOptions configures the secrets Manager.
@@ -70,6 +73,13 @@ type ManagerOptions struct {
 	// in single-process embedded deployments (e.g. unit tests); see the
 	// Manager.locker field docs for the consequences.
 	Locker qrdbsdk.Locker
+
+	// MaxVersions bounds how many versions of one secret the Manager
+	// keeps (secrets.versioning.max_versions). After every successful
+	// write through the Manager, versions older than the newest
+	// MaxVersions are pruned when the backend implements VersionPruner.
+	// 0 keeps every version.
+	MaxVersions int
 }
 
 // NewManager creates a new secrets Manager with the specified options.
@@ -94,6 +104,9 @@ func NewManager(opts *ManagerOptions) (*Manager, error) {
 		backend: opts.Backend,
 		logger:  opts.Logger,
 		locker:  opts.Locker,
+	}
+	if opts.MaxVersions > 0 {
+		m.maxVersions = opts.MaxVersions
 	}
 
 	if m.logger != nil {
@@ -122,6 +135,8 @@ func (m *Manager) Store(ctx context.Context, path string, data map[string][]byte
 			Err:  err,
 		}
 	}
+
+	m.enforceRetention(ctx, path)
 
 	if m.logger != nil {
 		m.logger.WithField("path", path).Info("Secret stored")
@@ -155,6 +170,8 @@ func (m *Manager) StoreWithOptions(ctx context.Context, path string, data map[st
 				Err:  err,
 			}
 		}
+
+		m.enforceRetention(ctx, path)
 
 		// Log with options if logger exists
 		if m.logger != nil {
@@ -191,6 +208,8 @@ func (m *Manager) StoreWithOptions(ctx context.Context, path string, data map[st
 		}
 	}
 
+	m.enforceRetention(ctx, path)
+
 	if m.logger != nil {
 		m.logger.WithField("path", path).Info("Secret stored (options not supported by backend)")
 	}
@@ -214,34 +233,6 @@ func (m *Manager) StoreVersion(ctx context.Context, path string, data map[string
 	return m.storeVersionLocked(ctx, path, data, metadata)
 }
 
-// StoreVersionIfCurrent stores a new version of path only while the
-// secret's current version is still expected, the version the caller read
-// its payload and metadata from. A versioned write that committed after
-// that read fails the call with ErrVersionConflict (code Conflict) instead
-// of being overwritten by the caller's stale payload. The check and the
-// store run under the per-path write lock every StoreVersion takes, so no
-// versioned write through a Manager sharing the lock can land between them.
-func (m *Manager) StoreVersionIfCurrent(ctx context.Context, path string, expected int, data map[string][]byte, metadata map[string]string) (int, error) {
-	const op = "Manager.StoreVersionIfCurrent"
-	if err := validateStoreArgs(ctx, op, path, data); err != nil {
-		return 0, err
-	}
-	release, err := m.acquireWriteLock(ctx, path)
-	if err != nil {
-		return 0, &errors.QBError{Code: errors.ErrUnavailable, Op: op, Err: err}
-	}
-	defer release()
-
-	_, current, err := m.Get(ctx, path)
-	if err != nil {
-		return 0, err
-	}
-	if current["version"] != strconv.Itoa(expected) {
-		return 0, &errors.QBError{Code: errors.ErrConflict, Op: op, Err: ErrVersionConflict}
-	}
-	return m.storeVersionLocked(ctx, path, data, metadata)
-}
-
 // storeVersionLocked is StoreVersion's write, run with the path's write
 // lock held.
 func (m *Manager) storeVersionLocked(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error) {
@@ -261,11 +252,65 @@ func (m *Manager) storeVersionLocked(ctx context.Context, path string, data map[
 			Err:  err,
 		}
 	}
+	m.enforceRetention(ctx, path)
 
 	if m.logger != nil {
 		m.logger.WithFields(map[string]interface{}{
 			"path":    path,
 			"version": version,
+		}).Info("Secret stored")
+	}
+
+	return version, nil
+}
+
+// StoreVersionIfCurrent stores a new version only while expected is the
+// secret's current, undeleted record (ConditionalVersionedBackend). A stale
+// expectation is ErrWriteConflict; a backend that cannot condition its write
+// refuses with ErrConditionalWriteUnsupported rather than writing blind.
+// A conflict also matches ErrVersionConflict. The write runs under the
+// per-path write lock every StoreVersion takes, so no versioned write
+// through a Manager sharing the lock lands between the check and the store.
+func (m *Manager) StoreVersionIfCurrent(ctx context.Context, path string, expected ReadVersion, data map[string][]byte, metadata map[string]string) (int, error) {
+	if err := validateStoreArgs(ctx, "Manager.StoreVersionIfCurrent", path, data); err != nil {
+		return 0, err
+	}
+	release, err := m.acquireWriteLock(ctx, path)
+	if err != nil {
+		return 0, &errors.QBError{Code: errors.ErrUnavailable, Op: "Manager.StoreVersionIfCurrent", Err: err}
+	}
+	defer release()
+
+	backend, ok := m.backend.(ConditionalVersionedBackend)
+	if !ok {
+		return 0, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "Manager.StoreVersionIfCurrent",
+			Err:  ErrConditionalWriteUnsupported,
+		}
+	}
+	version, err := backend.StoreVersionIfCurrent(ctx, path, expected, data, metadata)
+	if err != nil {
+		// A stale expectation is a conflict the caller lost, not an
+		// internal fault; the chain keeps errors.Is(err, ErrWriteConflict).
+		code := errors.ErrInternal
+		if stderrors.Is(err, ErrWriteConflict) {
+			code = errors.ErrConflict
+			err = fmt.Errorf("%w: %w", ErrVersionConflict, err)
+		}
+		return 0, &errors.QBError{
+			Code: code,
+			Op:   "Manager.StoreVersionIfCurrent",
+			Err:  err,
+		}
+	}
+	m.enforceRetention(ctx, path)
+
+	if m.logger != nil {
+		m.logger.WithFields(map[string]interface{}{
+			"path":     path,
+			"version":  version,
+			"replaced": expected.Version,
 		}).Info("Secret stored")
 	}
 
@@ -440,7 +485,7 @@ func (m *Manager) GetVersion(ctx context.Context, path string, version int) (map
 
 	data, metadata, err := m.backend.GetVersion(ctx, path, version)
 	if err != nil {
-		if stderrors.Is(err, ErrSecretNotFound) || stderrors.Is(err, ErrVersionNotFound) {
+		if stderrors.Is(err, ErrSecretNotFound) || stderrors.Is(err, ErrVersionNotFound) || stderrors.Is(err, ErrVersionDestroyed) {
 			return nil, nil, &errors.QBError{
 				Code: errors.ErrNotFound,
 				Op:   "Manager.GetVersion",
@@ -602,6 +647,7 @@ func (m *Manager) ListVersions(ctx context.Context, path string) ([]*interfaces.
 			CreatedBy: v.CreatedBy,
 			Deleted:   v.Deleted,
 			DeletedAt: v.DeletedAt,
+			Pruned:    v.Pruned,
 		}
 	}
 
@@ -635,7 +681,7 @@ func (m *Manager) Rollback(ctx context.Context, path string, version int) error 
 	}
 
 	if err := m.backend.Rollback(ctx, path, version); err != nil {
-		if stderrors.Is(err, ErrSecretNotFound) || stderrors.Is(err, ErrVersionNotFound) {
+		if stderrors.Is(err, ErrSecretNotFound) || stderrors.Is(err, ErrVersionNotFound) || stderrors.Is(err, ErrVersionDestroyed) {
 			return &errors.QBError{
 				Code: errors.ErrNotFound,
 				Op:   "Manager.Rollback",
@@ -655,8 +701,98 @@ func (m *Manager) Rollback(ctx context.Context, path string, version int) error 
 			"version": version,
 		}).Info("Secret rolled back")
 	}
+	m.enforceRetention(ctx, path)
 
 	return nil
+}
+
+// PruneVersions removes every version of path older than the newest keep
+// versions and reports how many it removed. It fails with
+// ErrPruneUnsupported when the backend does not implement VersionPruner.
+func (m *Manager) PruneVersions(ctx context.Context, path string, keep int) (int, error) {
+	pruner, ok := m.backend.(VersionPruner)
+	if !ok {
+		return 0, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "Manager.PruneVersions",
+			Err:  ErrPruneUnsupported,
+		}
+	}
+	removed, err := pruner.PruneVersions(ctx, path, keep)
+	if err != nil {
+		code := errors.ErrInternal
+		switch {
+		case stderrors.Is(err, ErrSecretNotFound):
+			code = errors.ErrNotFound
+		case stderrors.Is(err, ErrInvalidPath), stderrors.Is(err, ErrVersionMustBePositive):
+			code = errors.ErrInvalidInput
+		}
+		return 0, &errors.QBError{Code: code, Op: "Manager.PruneVersions", Err: err}
+	}
+	if removed > 0 && m.logger != nil {
+		m.logger.WithFields(map[string]interface{}{
+			"path":    path,
+			"removed": removed,
+			"kept":    keep,
+		}).Info("Secret versions pruned")
+	}
+	return removed, nil
+}
+
+// PruneVersionsIfCurrent prunes as PruneVersions does only while path's
+// current record is expected (see ConditionalVersionPruner). A backend that
+// cannot check that within its prune fails with ErrPruneUnsupported, so
+// retention is never applied over a write it did not read.
+func (m *Manager) PruneVersionsIfCurrent(ctx context.Context, path string, expected ReadVersion, keep int) (int, error) {
+	pruner, ok := m.backend.(ConditionalVersionPruner)
+	if !ok {
+		return 0, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "Manager.PruneVersionsIfCurrent",
+			Err:  ErrPruneUnsupported,
+		}
+	}
+	removed, err := pruner.PruneVersionsIfCurrent(ctx, path, expected, keep)
+	if err != nil {
+		code := errors.ErrInternal
+		switch {
+		case stderrors.Is(err, ErrWriteConflict):
+			code = errors.ErrConflict
+		case stderrors.Is(err, ErrSecretNotFound):
+			code = errors.ErrNotFound
+		case stderrors.Is(err, ErrInvalidPath), stderrors.Is(err, ErrVersionMustBePositive):
+			code = errors.ErrInvalidInput
+		}
+		return 0, &errors.QBError{Code: code, Op: "Manager.PruneVersionsIfCurrent", Err: err}
+	}
+	if removed > 0 && m.logger != nil {
+		m.logger.WithFields(map[string]interface{}{
+			"path":    path,
+			"removed": removed,
+			"kept":    keep,
+		}).Info("Secret versions pruned")
+	}
+	return removed, nil
+}
+
+// enforceRetention prunes path to the configured MaxVersions after a
+// successful write. The write already succeeded, so a failed prune is
+// logged and retried by the next write rather than reported.
+func (m *Manager) enforceRetention(ctx context.Context, path string) {
+	if m.maxVersions <= 0 {
+		return
+	}
+	if _, ok := m.backend.(VersionPruner); !ok {
+		return
+	}
+	// A backing store that cannot arbitrate a prune (ErrPruneUnsupported)
+	// keeps its history: retention is not enforceable there, not failing.
+	if _, err := m.PruneVersions(ctx, path, m.maxVersions); err != nil && m.logger != nil && !stderrors.Is(err, ErrPruneUnsupported) {
+		m.logger.WithFields(map[string]interface{}{
+			"path":  path,
+			"error": err.Error(),
+		}).Warn("Secret version retention not enforced")
+	}
 }
 
 // GetBackendType returns the backend type.
@@ -892,6 +1028,9 @@ func (m *Manager) EnsureSecret(ctx context.Context, path string, spec *SecretSpe
 			Err:  storeErr,
 		}
 	}
+	// A regeneration after a soft delete appends a version: max_versions
+	// covers this write like every other Manager write.
+	m.enforceRetention(ctx, path)
 
 	if m.logger != nil {
 		m.logger.WithField("path", path).

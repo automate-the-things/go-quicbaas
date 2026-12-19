@@ -19,6 +19,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ type faultDSStore struct {
 
 // newFaultDSStore returns an injector over a fresh qrdb memory engine.
 func newFaultDSStore() *faultDSStore {
-	return &faultDSStore{inner: kvstore.NewMemory()}
+	return &faultDSStore{inner: newDSStore()}
 }
 
 // failAllWrites arms every write with err.
@@ -72,6 +73,41 @@ func (f *faultDSStore) failWritesUnder(prefix string, err error) *faultDSStore {
 }
 
 var _ interfaces.KVStore = (*faultDSStore)(nil)
+
+// CompareAndSwap fails as Put does when putErr decides key fails, and
+// otherwise delegates to the inner store's compare-and-swap: the lease
+// manager writes renewals and revocations only through a swap.
+func (f *faultDSStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if f.putErr != nil {
+		if err := f.putErr(key); err != nil {
+			return false, err
+		}
+	}
+	cas, ok := f.inner.(interface {
+		CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("faultDSStore: inner store offers no compare-and-swap")
+	}
+	return cas.CompareAndSwap(ctx, key, expected, next)
+}
+
+// PutIfAbsent fails as Put does when putErr decides key fails, and
+// otherwise delegates to the inner store's guarded create.
+func (f *faultDSStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if f.putErr != nil {
+		if err := f.putErr(key); err != nil {
+			return false, err
+		}
+	}
+	creator, ok := f.inner.(interface {
+		PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("faultDSStore: inner store offers no guarded create")
+	}
+	return creator.PutIfAbsent(ctx, key, value)
+}
 
 func (f *faultDSStore) Put(ctx context.Context, key string, value []byte) error {
 	if f.putErr != nil {
@@ -117,7 +153,26 @@ func (f *faultDSStore) Exists(ctx context.Context, key string) (bool, error) {
 // exercises real scan ordering and real not-found semantics instead of a
 // hand-written map that has to be kept in sync with the contract.
 func newDSStore() interfaces.KVStore {
-	return kvstore.NewMemory()
+	return &dsGuardedStore{Store: kvstore.NewMemory()}
+}
+
+// dsGuardedStore adds the guarded create (PutIfAbsent) a role is written
+// with to the memory engine, decided under one mutex as the node's store
+// decides it in its state machine.
+type dsGuardedStore struct {
+	*kvstore.Store
+	mu sync.Mutex
+}
+
+func (g *dsGuardedStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, err := g.Store.Get(ctx, key); err == nil {
+		return false, nil
+	} else if !dberrors.IsNotFound(err) {
+		return false, err
+	}
+	return true, g.Store.Put(ctx, key, value)
 }
 
 type mockDSLeaseManager struct {
@@ -1529,15 +1584,14 @@ func TestDynamicSecretsService_GenerateCredential_GetGeneratorError(t *testing.T
 	})
 	require.NoError(t, err)
 
-	// Manually add a role with a generator type that doesn't exist
-	svc.mu.Lock()
-	svc.credentialRoles["test-role"] = &credentials.Role{
+	// Store a role with a generator type that doesn't exist: the store, not
+	// the cache, is what a generate reads the role from.
+	require.NoError(t, svc.storeRole(context.Background(), &credentials.Role{
 		Name:          "test-role",
 		GeneratorType: "nonexistent",
 		DefaultTTL:    time.Hour,
 		MaxTTL:        2 * time.Hour,
-	}
-	svc.mu.Unlock()
+	}))
 
 	_, err = svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{
 		RoleName: "test-role",
