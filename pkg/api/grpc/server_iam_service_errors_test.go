@@ -175,6 +175,9 @@ func TestIAMServer_ServiceError(t *testing.T) {
 		{
 			name: "AssignRole",
 			setup: func(svc *mockIAMService) {
+				// The role ceiling looks the role up first; one granting nothing
+				// asks nothing, so the write's own error is what answers.
+				svc.On("GetRole", mock.Anything, "t-1", "r-1").Return(&iam.Role{ID: "r-1", TenantID: "t-1"}, nil)
 				svc.On("AssignRole", mock.Anything, "t-1", uint64(1), "r-1").Return(notFound)
 			},
 			call: func(srv *IAMServer) error {

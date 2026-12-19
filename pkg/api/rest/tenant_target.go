@@ -208,3 +208,56 @@ func (s *Server) respondGrantDecisionError(w http.ResponseWriter, r *http.Reques
 	}
 	s.handleServiceError(w, r, err)
 }
+
+// authorizeRoleCeiling refuses a role write whose permission set exceeds what
+// the caller holds in tenantID (#2866). It maps iam.AuthorizeRoleCeiling, the
+// one decision every transport shares, onto REST's statuses: the caller's own
+// identity is bound to tenantID, so a system administrator acting for a
+// tenant is bounded by its own grants there. An empty set asks nothing. No
+// authorizer answers 503, no identity 401, a refusal 403 that names no
+// permission. It returns false once it has answered.
+func (s *Server) authorizeRoleCeiling(w http.ResponseWriter, r *http.Request, tenantID string, permissions []string) bool {
+	var authz qrdbsdk.Authorizer
+	if s != nil {
+		authz = s.barrierScopeAuthorizer()
+	}
+	err := iam.AuthorizeRoleCeiling(r.Context(), authz, qrdbsdk.IdentityFromContext(r.Context()), tenantID, permissions)
+	if err == nil {
+		return true
+	}
+	var noAuthz *iam.RoleCeilingUnavailableError
+	if errors.As(err, &noAuthz) {
+		RespondError(w, r, http.StatusServiceUnavailable,
+			&BarrierScopeAuthorizerUnavailableError{Reason: "not configured"})
+		return false
+	}
+	var noIdentity *iam.RoleCeilingUnauthenticatedError
+	if errors.As(err, &noIdentity) {
+		RespondError(w, r, http.StatusUnauthorized, &UnauthorizedError{Message: "authentication required"})
+		return false
+	}
+	var unavailable *BarrierScopeAuthorizerUnavailableError
+	if errors.As(err, &unavailable) {
+		RespondError(w, r, http.StatusServiceUnavailable, unavailable)
+		return false
+	}
+	RespondError(w, r, http.StatusForbidden, &ForbiddenError{
+		Reason: "the role grants permissions the caller does not hold in the requested tenant",
+	})
+	return false
+}
+
+// authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the
+// caller's grants in tenantID: iam.RolePermissions gathers every named role's
+// permissions and authorizeRoleCeiling decides them once. A role that does not
+// exist is refused as not found before any decision is asked, and nothing is
+// written. Every lookup error, not found included, is answered through
+// handleServiceError.
+func (s *Server) authorizeRoleIDsCeiling(ctx context.Context, w http.ResponseWriter, r *http.Request, store *iam.IdentityStore, tenantID string, roleIDs []string) bool {
+	permissions, err := iam.RolePermissions(ctx, store.GetRole, tenantID, roleIDs)
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return false
+	}
+	return s.authorizeRoleCeiling(w, r, tenantID, permissions)
+}

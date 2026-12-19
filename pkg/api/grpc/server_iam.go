@@ -351,11 +351,10 @@ func (s *IAMServer) authorizeStoredPermissions(ctx context.Context, identity *qr
 		}
 	}
 	if identity == nil {
-		subj, ok := auth.SubjectFromContext(ctx)
-		if !ok || !subj.Authenticated {
+		identity = subjectIdentity(ctx)
+		if identity == nil {
 			return status.Error(codes.Unauthenticated, "authentication required")
 		}
-		identity = &qrdbsdk.Identity{Subject: subj.ID, TenantID: subj.TenantID, Roles: subj.Roles}
 	}
 	var authz qrdbsdk.Authorizer
 	if s.argumentAuthz != nil {
@@ -375,6 +374,74 @@ func (s *IAMServer) authorizeStoredPermissions(ctx context.Context, identity *qr
 		}
 	}
 	return nil
+}
+
+// subjectIdentity projects the authenticated subject the legacy path bound
+// into a go-qrdb identity. It returns nil when no authenticated subject is
+// bound.
+func subjectIdentity(ctx context.Context) *qrdbsdk.Identity {
+	subj, ok := auth.SubjectFromContext(ctx)
+	if !ok || !subj.Authenticated {
+		return nil
+	}
+	return &qrdbsdk.Identity{Subject: subj.ID, TenantID: subj.TenantID, Roles: subj.Roles}
+}
+
+// callerIdentity resolves the caller as authorizeArguments does: go-qrdb's
+// identity, or on the legacy path the projected authenticated subject. It
+// returns nil when the caller is not authenticated.
+func callerIdentity(ctx context.Context) *qrdbsdk.Identity {
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil {
+		return identity
+	}
+	return subjectIdentity(ctx)
+}
+
+// authorizeRoleCeiling refuses a role write whose permission set exceeds what
+// the caller holds in tenantID (#2866). iam.AuthorizeRoleCeiling decides it
+// with the caller's own identity bound to tenantID; this maps its typed
+// result onto gRPC codes. An empty set asks nothing.
+func (s *IAMServer) authorizeRoleCeiling(ctx context.Context, tenantID string, permissions []string) error {
+	var authz qrdbsdk.Authorizer
+	if s.argumentAuthz != nil {
+		authz = s.argumentAuthz()
+	}
+	return roleCeilingStatus(iam.AuthorizeRoleCeiling(ctx, authz, callerIdentity(ctx), tenantID, permissions))
+}
+
+// authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the
+// caller's grants in tenantID. A role that does not exist is refused through
+// convertIAMError before any ceiling is decided.
+func (s *IAMServer) authorizeRoleIDsCeiling(ctx context.Context, tenantID string, roleIDs []string) error {
+	if len(roleIDs) == 0 {
+		return nil
+	}
+	permissions, err := iam.RolePermissions(ctx, s.iamService.GetRole, tenantID, roleIDs)
+	if err != nil {
+		return convertIAMError(err)
+	}
+	return s.authorizeRoleCeiling(ctx, tenantID, permissions)
+}
+
+// roleCeilingStatus maps a role-ceiling result onto a gRPC status. Every
+// refusal text is fixed and names no permission.
+func roleCeilingStatus(err error) error {
+	if err == nil {
+		return nil
+	}
+	var unavailable *iam.RoleCeilingUnavailableError
+	if stderrors.As(err, &unavailable) {
+		return status.Error(codes.Unavailable, unavailable.Error())
+	}
+	var unauthenticated *iam.RoleCeilingUnauthenticatedError
+	if stderrors.As(err, &unauthenticated) {
+		return status.Error(codes.Unauthenticated, unauthenticated.Error())
+	}
+	var refused *iam.RoleCeilingError
+	if stderrors.As(err, &refused) {
+		return status.Error(codes.PermissionDenied, refused.Error())
+	}
+	return status.Error(codes.PermissionDenied, "permission denied")
 }
 
 // =============================================================================
@@ -598,6 +665,11 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 		}
 	}
 
+	// The caller must hold every permission the named roles grant (#2866).
+	if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, req.Roles); err != nil {
+		return nil, err
+	}
+
 	inviteTTL := time.Duration(req.InviteExpiryHours) * time.Hour
 	created, inviteToken, invite, err := s.iamService.CreateUser(ctx, user, inviteTTL)
 	if err != nil {
@@ -732,6 +804,11 @@ func (s *IAMServer) UpdateUser(ctx context.Context, req *iampb.UpdateUserRequest
 		for k, v := range req.Attributes {
 			user.Attributes[k] = v
 		}
+	}
+
+	// The caller must hold every permission the new roles grant (#2866).
+	if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, req.Roles); err != nil {
+		return nil, err
 	}
 
 	updated, err := s.iamService.UpdateUser(ctx, user)
@@ -875,6 +952,11 @@ func (s *IAMServer) CreateRole(ctx context.Context, req *iampb.CreateRoleRequest
 		Permissions: req.Permissions,
 	}
 
+	// The caller must hold every permission the role grants (#2866).
+	if err := s.authorizeRoleCeiling(ctx, req.TenantId, req.Permissions); err != nil {
+		return nil, err
+	}
+
 	created, err := s.iamService.CreateRole(ctx, role)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -931,6 +1013,11 @@ func (s *IAMServer) UpdateRole(ctx context.Context, req *iampb.UpdateRoleRequest
 		Name:        req.Name,
 		Description: req.Description,
 		Permissions: req.Permissions,
+	}
+
+	// The caller must hold every permission the role grants (#2866).
+	if err := s.authorizeRoleCeiling(ctx, req.TenantId, req.Permissions); err != nil {
+		return nil, err
 	}
 
 	updated, err := s.iamService.UpdateRole(ctx, role)
@@ -1027,6 +1114,10 @@ func (s *IAMServer) AssignRole(ctx context.Context, req *iampb.AssignRoleRequest
 
 	userID, err := parseUserID("user_id", req.UserId)
 	if err != nil {
+		return nil, err
+	}
+	// The caller must hold every permission the role grants (#2866).
+	if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, []string{req.Role}); err != nil {
 		return nil, err
 	}
 	err = s.iamService.AssignRole(ctx, req.TenantId, userID, req.Role)
