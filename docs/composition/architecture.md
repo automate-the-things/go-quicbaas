@@ -706,10 +706,10 @@ same operation, on gRPC, unix and QUIC alike:
 |---|---|---|---|
 | `EmbeddingGenerate` | `POST /api/v1/embedding/generate` | `quicbaas_embedding_generate` | `embedding:embed` |
 | `EmbeddingBatchGenerate` | `POST /api/v1/embedding/batch` | `quicbaas_embedding_batch` | `embedding:embed` |
-| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_cache_clear` | `embedding:embed` |
+| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_cache_clear` | `shared_state:write` |
 | `EmbeddingListProviders` | `GET /api/v1/embedding/providers` | `quicbaas_embedding_list_providers` | `embedding:list_models` |
 | `EmbeddingGetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `quicbaas_embedding_get_provider` | `embedding:list_models` |
-| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_set_default` | `embedding:list_models` |
+| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_set_default` | `shared_state:write` |
 | `EmbeddingGetCacheStats` | `GET /api/v1/embedding/cache/stats` | `quicbaas_embedding_cache_stats` | `embedding:list_models` |
 
 Per service:

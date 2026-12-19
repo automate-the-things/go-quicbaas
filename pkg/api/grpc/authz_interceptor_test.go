@@ -117,11 +117,17 @@ func TestGRPCResourceAndAction_Mapped(t *testing.T) {
 		// Embedding mirrors REST /api/v1/embedding and the MCP embedding tools.
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate", "embedding", "embed"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate", "embedding", "embed"},
-		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache", "admin", "capabilities"},
+		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache", "shared_state", "write"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingListProviders", "embedding", "list_models"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetProviderInfo", "embedding", "list_models"},
-		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider", "admin", "capabilities"},
+		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider", "shared_state", "write"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetCacheStats", "embedding", "list_models"},
+		// The process-wide cache: reads are admin:status, changes the
+		// cross-tenant shared_state:write (#3156).
+		{"/quicbaas.v1.QuicBaaS/GetCacheStats", "admin", "status"},
+		{"/quicbaas.v1.QuicBaaS/GetCacheConfig", "admin", "status"},
+		{"/quicbaas.v1.QuicBaaS/ClearCache", "shared_state", "write"},
+		{"/quicbaas.v1.QuicBaaS/UpdateCacheConfig", "shared_state", "write"},
 		// Per-tenant barrier (quicbaas.tenant.v1.TenantBarrier).
 		{"/quicbaas.tenant.v1.TenantBarrier/Init", "tenant_barrier", "init"},
 		{"/quicbaas.tenant.v1.TenantBarrier/Unseal", "tenant_barrier", "unseal"},
