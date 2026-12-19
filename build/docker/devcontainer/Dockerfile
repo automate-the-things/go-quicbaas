@@ -114,8 +114,32 @@ RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     apt-get install -y --no-install-recommends jq xz-utils libnss-wrapper \
-        nodejs npm rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev; \
+        rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev; \
     rm -rf /var/lib/apt/lists/*
+
+# Node.js and npm from the nodejs.org release tarball at the pkg/version/toolchain.mk
+# pin, checked against the SHA-256 pinned beside it, not Debian's older nodejs.
+COPY pkg/version/toolchain.mk /tmp/toolchain.mk
+RUN set -eu; \
+    pin() { v="$(sed -n "s/^$1 := //p" /tmp/toolchain.mk)"; \
+        [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
+        printf '%s' "$v"; }; \
+    case "$(uname -m)" in \
+        x86_64) arch=X86_64; platform=linux-x64 ;; \
+        aarch64) arch=AARCH64; platform=linux-arm64 ;; \
+        *) echo "no pinned node release for $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    node_version="$(pin NODE_VERSION)"; \
+    tarball="node-${node_version}-${platform}.tar.xz"; \
+    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${tarball}" "https://nodejs.org/dist/${node_version}/${tarball}"; \
+    echo "$(pin NODE_SHA256_${arch})  /tmp/${tarball}" | sha256sum -c -; \
+    tar -xJf "/tmp/${tarball}" -C /usr/local --strip-components=1 --no-same-owner; \
+    rm -f "/tmp/${tarball}" /tmp/toolchain.mk /usr/local/CHANGELOG.md /usr/local/README.md /usr/local/LICENSE; \
+    test "$(node --version)" = "${node_version}"; \
+    npm --version
+
+# Node 26's global localStorage shadows jsdom's window.localStorage in the web tests.
+ENV NODE_OPTIONS=--no-experimental-webstorage
 
 COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 
