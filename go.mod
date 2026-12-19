@@ -39,7 +39,6 @@ require (
 	github.com/jeremyhahn/go-signal v0.2.3-alpha
 	github.com/jeremyhahn/go-xkms v0.67.0-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha
-	github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha
 	github.com/klauspost/compress v1.21.0
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/mark3labs/mcp-go v1.6.0
@@ -315,7 +314,6 @@ require (
 	github.com/zmap/zcrypto v0.0.0-20261025225231-4cf7949d2321 // indirect
 	github.com/zmap/zlint/v3 v3.7.3 // indirect
 	gitlab.com/yawning/secp256k1-voi v0.0.0-20230925100816-f2616030848b // indirect
-	go.bug.st/serial v1.8.0 // indirect
 	go.etcd.io/etcd/api/v3 v3.7.3 // indirect
 	go.mongodb.org/mongo-driver v1.17.10 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
