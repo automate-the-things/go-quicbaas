@@ -25,9 +25,9 @@ import (
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbrest "github.com/jeremyhahn/go-qrdb/pkg/api/rest"
-	qrdbcluster "github.com/jeremyhahn/go-qrdb/sdk/go/cluster"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbcluster "github.com/jeremyhahn/go-qrdb/sdk/go/cluster"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"

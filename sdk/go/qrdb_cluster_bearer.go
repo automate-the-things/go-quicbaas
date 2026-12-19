@@ -133,6 +133,26 @@ func (b *qrdbBearerTransport) GetTopology(ctx context.Context) (*qrdbtransport.T
 	return b.admin().GetTopology(b.ctx(ctx))
 }
 
+func (b *qrdbBearerTransport) PromoteMember(ctx context.Context, shardID, replicaID uint64) error {
+	return b.admin().PromoteMember(b.ctx(ctx), shardID, replicaID)
+}
+
+func (b *qrdbBearerTransport) ReplicaStates(ctx context.Context, shardID uint64) (*qrdbtransport.ReplicaStatesResponse, error) {
+	return b.admin().ReplicaStates(b.ctx(ctx), shardID)
+}
+
+func (b *qrdbBearerTransport) NodeCompaction(ctx context.Context) (*qrdbtransport.DatabaseCompactionConfig, error) {
+	return b.admin().NodeCompaction(b.ctx(ctx))
+}
+
+func (b *qrdbBearerTransport) SetNodeCompaction(ctx context.Context, policy *qrdbtransport.DatabaseCompactionConfig) (*qrdbtransport.DatabaseCompactionConfig, error) {
+	return b.admin().SetNodeCompaction(b.ctx(ctx), policy)
+}
+
+func (b *qrdbBearerTransport) RetireJoinIdentity(ctx context.Context, nodeID, reason string) error {
+	return b.admin().RetireJoinIdentity(b.ctx(ctx), nodeID, reason)
+}
+
 // KVClient.
 
 func (b *qrdbBearerTransport) Put(ctx context.Context, key string, value []byte, opts ...qrdbtransport.WriteOption) error {
