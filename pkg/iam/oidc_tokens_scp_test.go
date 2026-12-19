@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
@@ -41,6 +42,19 @@ type fakeRBACClient struct {
 
 func (f *fakeRBACClient) Authorize(ctx context.Context, identity *qrdbtransport.Identity, resource, action string) error {
 	return nil
+}
+
+// ListOwnPermissions lists the permissions of the identity ctx carries.
+func (f *fakeRBACClient) ListOwnPermissions(ctx context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil, errors.New("ListOwnPermissions: no identity on the context")
+	}
+	return f.ListPermissions(ctx, &qrdbtransport.Identity{
+		Subject:  identity.Subject,
+		TenantID: identity.TenantID,
+		Roles:    identity.Roles,
+	})
 }
 
 func (f *fakeRBACClient) ListPermissions(ctx context.Context, identity *qrdbtransport.Identity) ([]qrdbtransport.PermissionInfo, error) {

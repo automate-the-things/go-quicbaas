@@ -116,10 +116,10 @@ func (f *reapableFactorClient) RemoveAuthFactor(_ context.Context, req *qrdbtran
 func newRevokingWriteThrough(
 	t *testing.T,
 	factors qrdbtransport.UserAuthFactorClient,
-) (*webAuthnFactorWriteThrough, *xkmswebauthn.MemoryUserStore, xkmswebauthn.CredentialStore) {
+) (*webAuthnFactorWriteThrough, *memoryUserStore, xkmswebauthn.CredentialStore) {
 	t.Helper()
-	users := xkmswebauthn.NewMemoryUserStore()
-	creds := xkmswebauthn.NewMemoryCredentialStore()
+	users := newMemoryUserStore()
+	creds := newMemoryCredentialStore(t)
 	wt, err := newWebAuthnFactorWriteThrough(creds, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
 		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)
@@ -466,7 +466,7 @@ func TestManagerCredentialVerbs_RejectEmptyEmail(t *testing.T) {
 func TestWriteThroughDelete_FailsClosedOnUnreadableStore(t *testing.T) {
 	readErr := errors.New("kv unavailable")
 	factors := &reapableFactorClient{}
-	users := xkmswebauthn.NewMemoryUserStore()
+	users := newMemoryUserStore()
 	inner := &unreadableCredentialStore{err: readErr}
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
@@ -505,6 +505,10 @@ func (s *unreadableCredentialStore) GetByCredentialID(context.Context, []byte) (
 }
 
 func (s *unreadableCredentialStore) Update(context.Context, *xkmswebauthn.Credential) error {
+	return s.err
+}
+
+func (s *unreadableCredentialStore) UpdateSignCount(context.Context, *xkmswebauthn.Credential, uint32) error {
 	return s.err
 }
 
@@ -1228,6 +1232,10 @@ func (s *flakyReadCredentialStore) Update(context.Context, *xkmswebauthn.Credent
 	return errors.New("Update not expected")
 }
 
+func (s *flakyReadCredentialStore) UpdateSignCount(context.Context, *xkmswebauthn.Credential, uint32) error {
+	return errors.New("UpdateSignCount not expected")
+}
+
 func (s *flakyReadCredentialStore) Delete(_ context.Context, credID []byte) error {
 	s.deletes++
 	delete(s.creds, s.key(credID))
@@ -1250,7 +1258,7 @@ func (s *flakyReadCredentialStore) DeleteByUserID(context.Context, []byte) error
 func TestWriteThroughSave_UnreadableStoreDoesNotDestroyExistingCredential(t *testing.T) {
 	ctx := context.Background()
 	inner := newFlakyReadCredentialStore()
-	users := xkmswebauthn.NewMemoryUserStore()
+	users := newMemoryUserStore()
 
 	// The factor enrollment fails, so a Save that got past the snapshot would
 	// reach the compensation path.
@@ -1358,7 +1366,7 @@ func TestFlakyReadCredentialStore_DistinguishesAbsenceFromFailure(t *testing.T) 
 func TestWriteThroughSave_GenuineNotFoundStillCompensates(t *testing.T) {
 	ctx := context.Background()
 	inner := newFlakyReadCredentialStore()
-	users := xkmswebauthn.NewMemoryUserStore()
+	users := newMemoryUserStore()
 
 	factors := &fakeUserAuthFactorClient{addErr: errors.New("qrdb unavailable")}
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
@@ -1436,7 +1444,7 @@ func TestWriteThroughSave_SnapshotClassifiesBySentinelNotText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			inner := newFlakyReadCredentialStore()
-			users := xkmswebauthn.NewMemoryUserStore()
+			users := newMemoryUserStore()
 			// Enrollment fails, so a Save that got past the snapshot reaches
 			// the compensation path.
 			factors := &fakeUserAuthFactorClient{addErr: errors.New("qrdb unavailable")}

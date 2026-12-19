@@ -14,9 +14,9 @@
 package iam
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"slices"
 	"sort"
 	"strings"
@@ -32,8 +32,8 @@ import (
 // go-quicbaas#582 — a rename carries the user's WebAuthn credentials
 //
 // These tests run against the SAME store pair the server wires:
-// xkms's qrdb-backed WebAuthn adapter over a qrdb user client and a qrdb KV
-// client. That choice is the point of the file. xkms also ships an
+// xkms's qrdb-backed WebAuthn adapter over a qrdb user client and a go-qrdb
+// DAO factory. That choice is the point of the file. xkms also ships an
 // email-KEYED backend store, and reading this product's behaviour off THAT
 // one is what produced the bug: the identity store deleted a renamed user's
 // passkeys to prevent an orphan the adapter it actually uses cannot produce.
@@ -186,6 +186,22 @@ func (c *renameTestUserClient) DisableUser(_ context.Context, id uint64) error {
 	return c.setLifecycle(id, LifecycleDisabled)
 }
 
+func (c *renameTestUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("ActivateWithCertBinding not expected")
+}
+
+func (c *renameTestUserClient) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("ActivatePending not expected")
+}
+
+func (c *renameTestUserClient) SuspendUser(context.Context, uint64) error {
+	return errors.New("SuspendUser not expected")
+}
+
+func (c *renameTestUserClient) UnsuspendUser(context.Context, uint64) error {
+	return errors.New("UnsuspendUser not expected")
+}
+
 func (c *renameTestUserClient) setLifecycle(id uint64, state Lifecycle) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -220,114 +236,6 @@ func cloneRenameTestUser(u *qrdbtransport.User) *qrdbtransport.User {
 
 var _ qrdbtransport.UserClient = (*renameTestUserClient)(nil)
 
-// renameTestKV is an in-memory qrdbtransport.KVClient. A missing key reports
-// *qrdbtransport.KeyNotFoundError, which is the typed signal xkms's adapter
-// classifies as "absent" — anything else it treats as a store failure.
-type renameTestKV struct {
-	mu   sync.Mutex
-	data map[string][]byte
-}
-
-func newRenameTestKV() *renameTestKV { return &renameTestKV{data: map[string][]byte{}} }
-
-func (k *renameTestKV) Put(_ context.Context, key string, value []byte, _ ...qrdbtransport.WriteOption) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.data[key] = append([]byte(nil), value...)
-	return nil
-}
-
-func (k *renameTestKV) Get(_ context.Context, key string, _ ...qrdbtransport.ReadOption) ([]byte, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	value, ok := k.data[key]
-	if !ok {
-		return nil, &qrdbtransport.KeyNotFoundError{Key: key}
-	}
-	return append([]byte(nil), value...), nil
-}
-
-func (k *renameTestKV) Delete(_ context.Context, key string, _ ...qrdbtransport.WriteOption) error {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	delete(k.data, key)
-	return nil
-}
-
-func (k *renameTestKV) List(_ context.Context, prefix string, _ ...qrdbtransport.ReadOption) ([]string, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	keys := make([]string, 0, len(k.data))
-	for key := range k.data {
-		if strings.HasPrefix(key, prefix) {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	return keys, nil
-}
-
-func (k *renameTestKV) Scan(_ context.Context, prefix string, _ ...qrdbtransport.ReadOption) (map[string][]byte, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	out := map[string][]byte{}
-	for key, value := range k.data {
-		if strings.HasPrefix(key, prefix) {
-			out[key] = append([]byte(nil), value...)
-		}
-	}
-	return out, nil
-}
-
-func (k *renameTestKV) Exists(_ context.Context, key string, _ ...qrdbtransport.ReadOption) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	_, ok := k.data[key]
-	return ok, nil
-}
-
-// PutIfAbsent stores value only when key is unset: the guarded create the
-// go-xkms WebAuthn adapter claims a credential ID with.
-func (k *renameTestKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if _, ok := k.data[key]; ok {
-		return false, nil
-	}
-	k.data[key] = append([]byte(nil), value...)
-	return true, nil
-}
-
-// CompareAndSwap replaces key's value only when it still equals expected:
-// the guarded update the adapter writes credential counters with.
-func (k *renameTestKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	current, ok := k.data[key]
-	if !ok || !bytes.Equal(current, expected) {
-		return false, nil
-	}
-	k.data[key] = append([]byte(nil), next...)
-	return true, nil
-}
-
-// CompareAndDelete removes key only when it still equals expected.
-func (k *renameTestKV) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	current, ok := k.data[key]
-	if !ok || !bytes.Equal(current, expected) {
-		return false, nil
-	}
-	delete(k.data, key)
-	return true, nil
-}
-
-var (
-	_ qrdbtransport.KVClient        = (*renameTestKV)(nil)
-	_ qrdbtransport.GuardedKVClient = (*renameTestKV)(nil)
-)
-
 // =============================================================================
 // Fixture
 // =============================================================================
@@ -350,11 +258,14 @@ func newRenameFixture(t *testing.T, email, displayName string) *renameFixture {
 	t.Helper()
 
 	userClient := newRenameTestUserClient()
-	kv := newRenameTestKV()
+	daos, err := xkmssdk.NewBackendDAOFactory(xkmssdk.NewStorageMemory())
+	if err != nil {
+		t.Fatalf("DAO factory: %v", err)
+	}
 	users, creds, err := xkmssdk.NewWebAuthnQRDBUserStoreAdapter(xkmssdk.WebAuthnQRDBUserStoreOptions{
-		Users:    userClient,
-		KV:       kv,
-		TenantID: testWriteThroughTenant,
+		Users:      userClient,
+		DAOFactory: daos,
+		TenantID:   testWriteThroughTenant,
 	})
 	if err != nil {
 		t.Fatalf("NewWebAuthnQRDBUserStoreAdapter: %v", err)
