@@ -17,14 +17,12 @@ package rest
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	stderrors "errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
