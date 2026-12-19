@@ -192,7 +192,6 @@ func TestTransport_FIDO2_NoTenantInContext(t *testing.T) {
 	assert.Equal(t, "", fake.lastTenant)
 }
 
-
 // TestTransport_FIDO2_SubjectOnlyCallReachesTheService pins review finding 2
 // on go-quicbaas#3107: a call whose only tenant carrier is the authenticated
 // subject resolves to the subject's tenant, and the FIDO2 handlers, which read
