@@ -131,9 +131,9 @@ func TestXKMSLoginExchangePasskey(t *testing.T) {
 		email := UniqueKey("xkx-passkey") + "@example.com"
 
 		sysBearer := helpers.AuthPIV(t, rest)
-		xkxCreateTenantUserAs(t, client, rest, tenantctx.SystemTenantID, sysBearer, email)
+		invite := xkxCreateTenantUserAs(t, client, rest, tenantctx.SystemTenantID, sysBearer, email)
 
-		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, "/api/v1/iam/"+tenantctx.SystemTenantID+"/webauthn", sysBearer)
+		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, tenantctx.SystemTenantID, invite)
 
 		xkxRequireKidInJWKS(t, client, rest, access)
 		xkxRequireUserinfo(t, client, rest, access, true)
@@ -158,9 +158,9 @@ func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
 	RunForTransports(t, "XKMSPasskeyTenantExchange", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		client := helpers.NewHTTPClient(xkxRequestTimeout)
 		email := UniqueKey("xkx-tenant-passkey") + "@example.com"
-		xkxCreateTenantUser(t, client, rest, tenantA, email)
+		invite := xkxCreateTenantUser(t, client, rest, tenantA, email)
 
-		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, "/api/v1/iam/"+tenantA.TenantID+"/webauthn", tenantA.AdminBearer)
+		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, tenantA.TenantID, invite)
 
 		xkxRequireKidInJWKS(t, client, rest, access)
 		xkxRequireTenantREST(t, client, rest, access, tenantA.TenantID, true)
@@ -176,16 +176,18 @@ func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
 
 // xkxCreateTenantUser creates the user email in tenant through REST as the
 // tenant's admin and has the system admin bind it to a fresh role holding users:list, so the
-// tenant's user list is a route the user's own bearer may reach.
-func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant *helpers.ProvisionedTenant, email string) {
+// tenant's user list is a route the user's own bearer may reach. It returns
+// the user's one-time invite token.
+func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant *helpers.ProvisionedTenant, email string) string {
 	t.Helper()
-	xkxCreateTenantUserAs(t, client, rest, tenant.TenantID, tenant.AdminBearer, email)
+	return xkxCreateTenantUserAs(t, client, rest, tenant.TenantID, tenant.AdminBearer, email)
 }
 
 // xkxCreateTenantUserAs creates the user email, enabled, in tenantID through
 // REST with bearer and, as the system admin, binds it to a fresh role holding
-// users:list.
-func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, bearer, email string) {
+// users:list. It returns the invite token the create answer carries: the
+// account is pending until its holder activates it with a first credential.
+func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, bearer, email string) string {
 	t.Helper()
 	headers := map[string]string{"Authorization": "Bearer " + bearer}
 	base := rest + "/api/v1/tenants/" + tenantID
@@ -207,6 +209,7 @@ func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, be
 		t.Fatalf("decode user create answer: %v: %s", err, raw)
 	}
 	userID := xkxStringField(t, user, "id")
+	invite := xkxStringField(t, user, "invite_token")
 
 	// Roles and their bindings are the system admin's to write: a tenant
 	// admin is refused them as a system-tenant permission.
@@ -225,20 +228,24 @@ func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, be
 	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
 		t.Fatalf("POST %s/users/%s/roles: status %d: %s", base, userID, status, raw)
 	}
+	return invite
 }
 
-// xkxPasskeyLoginAt enrolls a software passkey for email and logs in with it
-// on the ceremony routes under base. bearer, when set, authorizes the
-// enrollment: the tenant-scoped registration routes are not public.
-func xkxPasskeyLoginAt(t *testing.T, client *http.Client, rest, email, base, bearer string) (access, refresh string) {
+// xkxPasskeyLoginAt activates the pending account email of tenantID with a
+// software passkey through its invite and logs in with that passkey on the
+// tenant's WebAuthn ceremony routes. The account exists before its first
+// credential, so the public registration ceremony refuses it (go-xkms#1294):
+// its holder enrolls the first passkey by redeeming the invite.
+func xkxPasskeyLoginAt(t *testing.T, client *http.Client, rest, email, tenantID, invite string) (access, refresh string) {
 	t.Helper()
 	passkey, err := helpers.NewSoftwarePasskey(xkxPasskeyRPID, xkxPasskeyOrigin)
 	if err != nil {
 		t.Fatalf("software passkey: %v", err)
 	}
 
-	// Enroll the account's first passkey.
-	options, session := xkxCeremonyAs(t, client, rest, base+"/registration/begin", "", bearer, map[string]any{"email": email})
+	// Enroll the account's first passkey through its invite.
+	activate := "/api/v1/iam/" + tenantID + "/invites/" + invite + "/activate/fido2"
+	options, _ := xkxCeremony(t, client, rest, activate+"/begin", "", map[string]any{})
 	encoded, err := json.Marshal(options)
 	if err != nil {
 		t.Fatalf("encode creation options: %v", err)
@@ -247,10 +254,11 @@ func xkxPasskeyLoginAt(t *testing.T, client *http.Client, rest, email, base, bea
 	if err != nil {
 		t.Fatalf("passkey register: %v", err)
 	}
-	_, _ = xkxCeremonyAs(t, client, rest, base+"/registration/finish", session, bearer, attestation)
+	_, _ = xkxCeremony(t, client, rest, activate+"/finish", "", map[string]any{"credential": attestation})
 
 	// Log in with it.
-	options, session = xkxCeremony(t, client, rest, base+"/login/begin", "", map[string]any{"email": email})
+	base := "/api/v1/iam/" + tenantID + "/webauthn"
+	options, session := xkxCeremony(t, client, rest, base+"/login/begin", "", map[string]any{"email": email})
 	encoded, err = json.Marshal(options)
 	if err != nil {
 		t.Fatalf("encode request options: %v", err)
@@ -363,16 +371,7 @@ func xkxDo(t *testing.T, client *http.Client, method, url string, headers map[st
 // the session the server names for the next step.
 func xkxCeremony(t *testing.T, client *http.Client, rest, route, session string, body any) (map[string]any, string) {
 	t.Helper()
-	return xkxCeremonyAs(t, client, rest, route, session, "", body)
-}
-
-// xkxCeremonyAs is xkxCeremony with bearer, when set, as the Authorization.
-func xkxCeremonyAs(t *testing.T, client *http.Client, rest, route, session, bearer string, body any) (map[string]any, string) {
-	t.Helper()
 	headers := map[string]string{"Origin": xkxPasskeyOrigin}
-	if bearer != "" {
-		headers["Authorization"] = "Bearer " + bearer
-	}
 	if session != "" {
 		headers["X-Session-Id"] = session
 	}
@@ -481,6 +480,11 @@ func xkxUserListRefusal(runner *TestRunner, home, tenantID string) error {
 	}
 	output := stdout + stderr
 	if strings.Contains(output, "FORBIDDEN") || strings.Contains(output, "UNAUTHORIZED") {
+		return nil
+	}
+	// MCP refuses a revoked bearer at session initialize, before any tool
+	// runs: the server answers 401 and the client reports it as this.
+	if runner.transport == "mcp" && strings.Contains(output, "authorization required") {
 		return nil
 	}
 	for _, indicator := range authRefusalIndicators {
