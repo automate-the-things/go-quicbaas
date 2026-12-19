@@ -20,7 +20,7 @@ import (
 	"testing"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // listingAuthFactorClient is fakeUserAuthFactorClient with a factor listing:
@@ -52,9 +52,9 @@ func fido2FactorRecord(userID uint64, credID []byte) qrdbtransport.AuthFactorRec
 	}
 }
 
-func newHeldTestWriteThrough(t *testing.T, inner xkmswebauthn.CredentialStore, factors *listingAuthFactorClient) *webAuthnFactorWriteThrough {
+func newHeldTestWriteThrough(t *testing.T, inner xkmssdk.WebAuthnCredentialStore, factors *listingAuthFactorClient) *webAuthnFactorWriteThrough {
 	t.Helper()
-	users := xkmswebauthn.NewMemoryUserStore()
+	_, users, _ := newTestWriteThrough(t, factors)
 	seedUser(t, users, 7, "bob@example.com", "bob's key")
 	seedUser(t, users, 42, "alice@example.com", "alice's key")
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)

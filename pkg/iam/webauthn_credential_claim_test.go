@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // racingCredentialStore is an upsert credential store safe for concurrent
@@ -31,14 +31,14 @@ import (
 // credential ID as absent before either writes.
 type racingCredentialStore struct {
 	mu      sync.Mutex
-	creds   map[string]*xkmswebauthn.Credential
+	creds   map[string]*xkmssdk.WebAuthnCredential
 	absent  int
 	arrived chan struct{}
 }
 
 func newRacingCredentialStore() *racingCredentialStore {
 	return &racingCredentialStore{
-		creds:   make(map[string]*xkmswebauthn.Credential),
+		creds:   make(map[string]*xkmssdk.WebAuthnCredential),
 		arrived: make(chan struct{}),
 	}
 }
@@ -47,14 +47,14 @@ func (s *racingCredentialStore) key(credID []byte) string {
 	return base64.RawURLEncoding.EncodeToString(credID)
 }
 
-func (s *racingCredentialStore) Save(_ context.Context, cred *xkmswebauthn.Credential) error {
+func (s *racingCredentialStore) Save(_ context.Context, cred *xkmssdk.WebAuthnCredential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.creds[s.key(cred.ID)] = cred
 	return nil
 }
 
-func (s *racingCredentialStore) GetByCredentialID(_ context.Context, credID []byte) (*xkmswebauthn.Credential, error) {
+func (s *racingCredentialStore) GetByCredentialID(_ context.Context, credID []byte) (*xkmssdk.WebAuthnCredential, error) {
 	s.mu.Lock()
 	cred, ok := s.creds[s.key(credID)]
 	if ok {
@@ -73,7 +73,7 @@ func (s *racingCredentialStore) GetByCredentialID(_ context.Context, credID []by
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
-	return nil, xkmswebauthn.ErrCredentialNotFound
+	return nil, errTestCredentialNotFound
 }
 
 func (s *racingCredentialStore) Delete(_ context.Context, credID []byte) error {
@@ -83,11 +83,11 @@ func (s *racingCredentialStore) Delete(_ context.Context, credID []byte) error {
 	return nil
 }
 
-func (s *racingCredentialStore) GetByUserID(context.Context, []byte) ([]*xkmswebauthn.Credential, error) {
+func (s *racingCredentialStore) GetByUserID(context.Context, []byte) ([]*xkmssdk.WebAuthnCredential, error) {
 	return nil, errors.New("GetByUserID not expected")
 }
 
-func (s *racingCredentialStore) Update(context.Context, *xkmswebauthn.Credential) error {
+func (s *racingCredentialStore) Update(context.Context, *xkmssdk.WebAuthnCredential) error {
 	return errors.New("Update not expected")
 }
 
@@ -106,7 +106,7 @@ func TestPasskeyRegistration_ConcurrentSameCredentialID(t *testing.T) {
 	factors := &listingAuthFactorClient{}
 	wt := newHeldTestWriteThrough(t, inner, factors)
 
-	creds := map[uint64]*xkmswebauthn.Credential{
+	creds := map[uint64]*xkmssdk.WebAuthnCredential{
 		7:  testCredential(7, credID),
 		42: testCredential(42, credID),
 	}
@@ -118,7 +118,7 @@ func TestPasskeyRegistration_ConcurrentSameCredentialID(t *testing.T) {
 	var mu sync.Mutex
 	for uid, cred := range creds {
 		wg.Add(1)
-		go func(uid uint64, cred *xkmswebauthn.Credential) {
+		go func(uid uint64, cred *xkmssdk.WebAuthnCredential) {
 			defer wg.Done()
 			err := wt.Save(context.Background(), cred)
 			mu.Lock()
@@ -162,12 +162,12 @@ func TestPasskeyRegistration_ConcurrentSameCredentialID(t *testing.T) {
 // that ID on another node lands between this one's write and its rollback.
 type replacingCredentialStore struct {
 	*stubCredentialStore
-	other          *xkmswebauthn.Credential
+	other          *xkmssdk.WebAuthnCredential
 	saved          bool
 	readsAfterSave int
 }
 
-func (s *replacingCredentialStore) Save(ctx context.Context, cred *xkmswebauthn.Credential) error {
+func (s *replacingCredentialStore) Save(ctx context.Context, cred *xkmssdk.WebAuthnCredential) error {
 	if err := s.stubCredentialStore.Save(ctx, cred); err != nil {
 		return err
 	}
@@ -175,7 +175,7 @@ func (s *replacingCredentialStore) Save(ctx context.Context, cred *xkmswebauthn.
 	return nil
 }
 
-func (s *replacingCredentialStore) GetByCredentialID(ctx context.Context, credID []byte) (*xkmswebauthn.Credential, error) {
+func (s *replacingCredentialStore) GetByCredentialID(ctx context.Context, credID []byte) (*xkmssdk.WebAuthnCredential, error) {
 	if s.saved && s.other != nil {
 		if s.readsAfterSave == 1 {
 			other := s.other
