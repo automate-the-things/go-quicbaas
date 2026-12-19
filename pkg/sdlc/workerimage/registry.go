@@ -16,6 +16,7 @@ package workerimage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -36,6 +37,13 @@ const maxRegistryResponse = 1 << 20
 // context carries no deadline of its own.
 const defaultRegistryTimeout = 30 * time.Second
 
+// maxRegistryRedirects is net/http's default redirect limit, kept when the
+// caller's client has no CheckRedirect of its own.
+const maxRegistryRedirects = 10
+
+// errTooManyRedirects stops a redirect chain at maxRegistryRedirects hops.
+var errTooManyRedirects = errors.New("stopped after 10 redirects")
+
 // VersionSource answers what the latest published version of a package is.
 type VersionSource interface {
 	Latest(ctx context.Context, pkg string) (string, error)
@@ -48,16 +56,63 @@ type NPMRegistry struct {
 }
 
 // NewNPMRegistry returns a registry client for baseURL, which must be an
-// absolute http(s) URL. A nil client takes one with a bounded timeout.
+// absolute https URL: the versions it reads become image tags and build
+// arguments, so they are never read over plaintext. A nil client takes one
+// with a bounded timeout. The registry uses a shallow copy of client whose
+// CheckRedirect refuses, with an error wrapping errInsecureRedirect, any redirect to a URL
+// that is not https before it is sent, then defers to client's own
+// CheckRedirect (nil is net/http's default of 10 hops) and checks the URL
+// again after it, since that callback may change it. client itself is never
+// modified.
 func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		return nil, &InvalidConfigError{Field: "registry_url", Message: "must be an absolute http(s) URL"}
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return nil, &InvalidConfigError{Field: "npm_registry_url", Message: "must be an absolute https URL"}
 	}
 	if client == nil {
 		client = &http.Client{Timeout: defaultRegistryTimeout}
 	}
-	return &NPMRegistry{baseURL: strings.TrimRight(parsed.String(), "/"), client: client}, nil
+	c := *client
+	previous := client.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := checkHTTPS(req.URL); err != nil {
+			return err
+		}
+		if previous != nil {
+			if err := previous(req, via); err != nil {
+				return err
+			}
+			// The caller's callback may change req.URL: check the URL that is sent.
+			return checkHTTPS(req.URL)
+		}
+		if len(via) >= maxRegistryRedirects {
+			return errTooManyRedirects
+		}
+		return nil
+	}
+	return &NPMRegistry{baseURL: strings.TrimRight(parsed.String(), "/"), client: &c}, nil
+}
+
+// checkHTTPS refuses a redirect URL that is not https. The error keeps only
+// the scheme, never the URL.
+func checkHTTPS(u *url.URL) error {
+	if u == nil {
+		return &insecureRedirectError{}
+	}
+	if u.Scheme != "https" {
+		return &insecureRedirectError{Scheme: u.Scheme}
+	}
+	return nil
+}
+
+// withoutURL drops the *url.Error net/http wraps around a request error,
+// whose text carries the request or redirect URL, and keeps its cause.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
 }
 
 // npmLatestDocument is the part of GET /<package>/latest this reads.
@@ -76,12 +131,12 @@ func (r *NPMRegistry) Latest(ctx context.Context, pkg string) (string, error) {
 	endpoint := r.baseURL + "/" + escapePackage(pkg) + "/latest"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", &RegistryError{Package: pkg, Cause: err}
+		return "", &RegistryError{Package: pkg, Cause: withoutURL(err)}
 	}
 	req.Header.Set("Accept", "application/json")
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return "", &RegistryError{Package: pkg, Cause: err}
+		return "", &RegistryError{Package: pkg, Cause: withoutURL(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {

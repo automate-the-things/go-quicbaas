@@ -594,6 +594,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_fleet_placement_drift":          toolPerm(quicbaaspermission.PlacementRead),
 	"quicbaas_fleet_placement_consent_list":   toolPerm(quicbaaspermission.PlacementRead),
 	"quicbaas_fleet_placement_consent_answer": toolPerm(quicbaaspermission.PlacementConsent),
+	"quicbaas_fleet_placement_actuation_list": toolPerm(quicbaaspermission.PlacementRead),
 
 	// PEP access checks -> permissions:resolve, matching the REST rules for
 	// POST /api/v1/iam/check and /check/batch.
@@ -804,6 +805,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_user_delete":      {"users", "delete"},
 	"quicbaas_iam_user_assign_role": {"roles", "assign"},
 	"quicbaas_iam_user_revoke_role": {"roles", "unassign"},
+	// A user's role bindings: listing reads the user, as user_get; adding and
+	// removing a binding is assigning and unassigning a role.
+	"quicbaas_iam_user_list_role_bindings":  {"users", "read"},
+	"quicbaas_iam_user_add_role_binding":    {"roles", "assign"},
+	"quicbaas_iam_user_remove_role_binding": {"roles", "unassign"},
 	// Approve and reject mirror REST's /iam/users/{id}/approve and /reject routes.
 	"quicbaas_iam_user_approve": {"users", "enable"},
 	"quicbaas_iam_user_reject":  {"users", "disable"},

@@ -36,9 +36,10 @@ func TestGRPCSpawnServer_Start_BindsTCPWhenNoListenerOverride(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -66,9 +67,10 @@ func TestGRPCSpawnServer_Start_FailsOnInvalidAddr(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "256.256.256.256:9999",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "256.256.256.256:9999",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -94,9 +96,10 @@ func TestGRPCSpawnServer_AddrAfterTCPStart(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -123,9 +126,10 @@ func TestGRPCSpawnServer_Start_CalledTwiceIsIdempotent(t *testing.T) {
 	t.Parallel()
 	rt := newTestRuntime(t)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
