@@ -515,6 +515,12 @@ func (a *qrdbEmbeddingProvider) Models(_ context.Context) ([]qrdbservice.ModelIn
 	return []qrdbservice.ModelInfo{{Name: a.model, Dimensions: a.p.Dimensions(), MaxTokens: a.p.MaxTokens()}}, nil
 }
 
+// DefaultModel reports the one model the wrapped provider is configured
+// with, the model Embed serves for an empty model.
+func (a *qrdbEmbeddingProvider) DefaultModel() string {
+	return a.model
+}
+
 // Close returns nil: the quicbaas embedding manager owns the provider's
 // lifetime and closes it in stopEmbedding.
 func (a *qrdbEmbeddingProvider) Close() error {

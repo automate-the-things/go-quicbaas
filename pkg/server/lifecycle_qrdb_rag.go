@@ -1194,6 +1194,46 @@ type qrdbRAGIngestor struct {
 
 var _ qrdbservice.RAGIngestor = (*qrdbRAGIngestor)(nil)
 
+// RemoveChunks removes every chunk vector and KV key the document's write
+// journal records (or, for a document go-qrdb's own ingestor wrote, what is
+// stored under its key prefix), under the same lock and cluster-wide lease
+// as the wrapper's DeleteDocument. A document with nothing stored is a
+// no-op, so a retry after a failed removal finishes it.
+func (a *qrdbRAGIngestor) RemoveChunks(ctx context.Context, namespace, documentID string) error {
+	if err := qrdbRAGCheckIDs(namespace, documentID); err != nil {
+		return err
+	}
+	unlock, err := a.locks.lock(ctx, namespace, documentID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	opCtx, release, err := a.leases.acquire(ctx, namespace, documentID)
+	if err != nil {
+		return err
+	}
+	defer release()
+	entries, err := qrdbRAGLoadJournal(opCtx, a.kv, namespace, documentID)
+	if err != nil {
+		return err
+	}
+	stored, err := qrdbRAGStoredEntries(opCtx, a.kv, namespace, documentID)
+	if err != nil {
+		return err
+	}
+	for e, seq := range stored {
+		if _, ok := entries[e]; !ok {
+			entries[e] = seq
+		}
+	}
+	if len(entries) > 0 {
+		if _, err := qrdbRAGRemoveJournaled(opCtx, a.kv, a.vectors, namespace, documentID, entries); err != nil {
+			return err
+		}
+	}
+	return qrdbRAGLeaseErr(opCtx, nil)
+}
+
 // Ingest maps the service request onto the pipeline's, chunk configuration
 // included, and the pipeline's response back, and removes what a shrinking
 // re-ingest leaves behind.
