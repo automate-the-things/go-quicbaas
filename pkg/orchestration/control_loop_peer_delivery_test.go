@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// roleCommunicationLookup decides each message as the signed hub_and_spoke
+// roleCommunicationLookup decides each message as the signed hybrid
 // communication kind does, and records what it was asked.
 type roleCommunicationLookup struct {
 	mu    sync.Mutex
@@ -30,52 +30,78 @@ func (l *roleCommunicationLookup) DecideCommunication(_ context.Context, _, from
 	l.mu.Lock()
 	l.asked = append(l.asked, from+"/"+to+"/"+action)
 	l.mu.Unlock()
-	if err := ValidateCommunication(TopologyHubAndSpoke, from, to, action); err != nil {
+	if err := ValidateCommunication(TopologyHybrid, from, to, action); err != nil {
 		return &CommunicationDecision{Reason: err.Error()}, nil
 	}
 	return &CommunicationDecision{Allow: true}, nil
 }
 
 // TestStartPeerDelivery_DecidesEachMessageOnItsSenderAndAction: a peer
-// message the tenant's signed communication policy refuses for its real
-// sender, recipient and action is never delivered, while one it permits is,
-// though the workflow's own topology (peer_to_peer) permits both.
+// message the tenant's signed communication policy (hybrid) refuses is never
+// delivered, though the workflow's own topology (peer_to_peer) permits it;
+// one it permits is. A message that names the lead as its sender is decided
+// as a worker's, since the sender writes From itself.
 func TestStartPeerDelivery_DecidesEachMessageOnItsSenderAndAction(t *testing.T) {
 	t.Parallel()
 	lookup := &roleCommunicationLookup{}
 	cl, _ := communicationLoop(lookup)
 	cl.workflow = &WorkflowDefinition{Settings: WorkflowSettings{Topology: TopologyPeerToPeer}}
 
-	ch := make(chan *PeerMessage, 2)
+	ch := make(chan *PeerMessage, 3)
 	cl.SetPeerMessaging(&hookMockPeerMessaging{
 		subscribeFn: func(context.Context, string, string) (<-chan *PeerMessage, error) { return ch, nil },
 	})
-	delivered := make(chan string, 2)
+	delivered := make(chan string, 3)
 	cl.SetPeerDeliverFn(func(_ context.Context, _ string, msg *PeerMessage) { delivered <- msg.ID })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cl.startPeerDelivery(ctx, cl.workItems)
 
-	ch <- &PeerMessage{ID: "m-worker", From: "agent-worker-test-job", Action: "delegate"}
-	ch <- &PeerMessage{ID: "m-lead", From: "agent-lead-test-job", Action: "assign"}
+	ch <- &PeerMessage{ID: "m-delegate", From: "agent-worker-test-job", Action: "delegate"}
+	ch <- &PeerMessage{ID: "m-forged-lead", From: "agent-lead-test-job", Action: "assign"}
+	ch <- &PeerMessage{ID: "m-advisory", From: "agent-worker-test-job", Action: "advisory"}
 
 	select {
 	case id := <-delivered:
-		if id != "m-lead" {
-			t.Fatalf("delivered %q first; the worker's delegate must be dropped", id)
+		if id != "m-advisory" {
+			t.Fatalf("delivered %q first; only the worker's advisory may be", id)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the lead's assignment was never delivered")
+		t.Fatal("the worker's advisory was never delivered")
 	}
 	select {
 	case id := <-delivered:
-		t.Fatalf("delivered %q; only the lead's assignment may be", id)
+		t.Fatalf("delivered %q; only the worker's advisory may be", id)
 	case <-time.After(100 * time.Millisecond):
 	}
 	lookup.mu.Lock()
 	defer lookup.mu.Unlock()
-	if len(lookup.asked) != 2 || lookup.asked[0] != "worker/worker/delegate" || lookup.asked[1] != "lead/worker/assign" {
-		t.Fatalf("lookup asked %v, want each message decided on its sender, recipient and action", lookup.asked)
+	want := []string{"worker/worker/delegate", "worker/worker/assign", "worker/worker/advisory"}
+	if len(lookup.asked) != len(want) {
+		t.Fatalf("lookup asked %v, want %v", lookup.asked, want)
+	}
+	for i := range want {
+		if lookup.asked[i] != want[i] {
+			t.Fatalf("lookup asked %v, want %v", lookup.asked, want)
+		}
+	}
+}
+
+// The run's communication topology is the workflow's, or hub_and_spoke when
+// there is no workflow or it names none; never an empty topology.
+func TestControlLoop_CommunicationTopologyDefaults(t *testing.T) {
+	t.Parallel()
+	cl, _ := communicationLoop(&roleCommunicationLookup{})
+	if got := cl.communicationTopology(); got != TopologyHubAndSpoke {
+		t.Fatalf("no workflow: %q, want hub_and_spoke", got)
+	}
+	cl.workflow = &WorkflowDefinition{}
+	if got := cl.communicationTopology(); got != TopologyHubAndSpoke {
+		t.Fatalf("no topology: %q, want hub_and_spoke", got)
+	}
+	cl.workflow.Settings.Topology = TopologyHybrid
+	if got := cl.communicationTopology(); got != TopologyHybrid {
+		t.Fatalf("hybrid workflow: %q", got)
 	}
 }

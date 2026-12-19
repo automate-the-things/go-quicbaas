@@ -398,11 +398,17 @@ func (cl *ControlLoop) handleSchedule(ctx context.Context) (JobState, error) {
 // workers: the workflow's topology first, then the tenant's signed
 // communication policy (JobRun.authorizeCommunication).
 func (cl *ControlLoop) authorizeAssignment(ctx context.Context) error {
-	topology := TopologyHubAndSpoke
+	return cl.job.authorizeCommunication(ctx, cl.communicationTopology(), "lead", "worker", "assign")
+}
+
+// communicationTopology is the topology every communication of the run is
+// authorized under: the workflow's, or hub_and_spoke, the most restrictive,
+// when there is no workflow or it names none.
+func (cl *ControlLoop) communicationTopology() CommunicationTopology {
 	if cl.workflow != nil && cl.workflow.Settings.Topology != "" {
-		topology = cl.workflow.Settings.Topology
+		return cl.workflow.Settings.Topology
 	}
-	return cl.job.authorizeCommunication(ctx, topology, "lead", "worker", "assign")
+	return TopologyHubAndSpoke
 }
 
 // handleAssign auto-spawns worker sessions and creates tasks for each work item
