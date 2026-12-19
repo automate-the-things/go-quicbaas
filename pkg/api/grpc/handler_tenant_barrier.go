@@ -228,42 +228,6 @@ func (s *TenantBarrierGRPCServer) Unseal(ctx context.Context, req *pb.TenantBarr
 	return &emptypb.Empty{}, nil
 }
 
-// UnsealShare submits a single Shamir share toward the per-tenant quorum.
-func (s *TenantBarrierGRPCServer) UnsealShare(ctx context.Context, req *pb.TenantBarrierUnsealShareRequest) (*pb.TenantBarrierUnsealProgress, error) {
-	if err := s.requireTenantBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if err := requireTenantID(req.GetTenantId()); err != nil {
-		return nil, err
-	}
-	if req.GetShare() == "" {
-		return nil, status.Error(codes.InvalidArgument, "share is required")
-	}
-
-	progress, err := s.tenantBarrierSvc.TenantBarrierUnsealShare(ctx, req.GetTenantId(), req.GetShare())
-	if err != nil {
-		return nil, mapTenantBarrierError(err)
-	}
-	if progress == nil {
-		return &pb.TenantBarrierUnsealProgress{TenantId: req.GetTenantId()}, nil
-	}
-	n := &responseNarrower{}
-	resp := &pb.TenantBarrierUnsealProgress{
-		TenantId:  progress.TenantID,
-		Required:  n.int32("required", progress.Required),
-		Submitted: n.int32("submitted", progress.Submitted),
-		Complete:  progress.Complete,
-		Sealed:    progress.Sealed,
-	}
-	if err := n.err(); err != nil {
-		return nil, err
-	}
-	return resp, nil
-}
-
 // Seal seals the per-tenant barrier.
 func (s *TenantBarrierGRPCServer) Seal(ctx context.Context, req *pb.TenantBarrierSealRequest) (*emptypb.Empty, error) {
 	if err := s.requireTenantBarrierService(); err != nil {
@@ -353,7 +317,7 @@ func (s *TenantBarrierGRPCServer) EnableEncryption(ctx context.Context, req *pb.
 	}
 	if passphrase := req.GetPassphrase(); len(passphrase) > 0 {
 		defer secure.Wipe(passphrase)
-		creds, credErr := qrdbsdk.CredentialsFor(passphrase)
+		creds, credErr := qrdbsdk.CredentialsFor(ctx, passphrase)
 		if credErr != nil {
 			return nil, status.Error(codes.Internal, credErr.Error())
 		}
