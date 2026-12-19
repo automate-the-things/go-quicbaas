@@ -2378,12 +2378,11 @@ func (s *Server) startService() error {
 		if client := s.GetQRDBNodeClient(); client != nil {
 			xkmsService.SetUserClients(client.Users(), client.Roles())
 			// UserAuthFactors returns nil when the transport predates the
-			// user-side surface, so the servicer stays unconfigured rather
+			// user-side surface, so the issuer stays unconfigured rather
 			// than holding a typed-nil client that would panic on first
-			// call (mirrors xkmsd's own nil-check at server.go:672-677).
+			// call.
 			if factors := client.UserAuthFactors(); factors != nil {
-				xkmsService.SetUserAuthFactorClient(factors)
-				// The same client lets a WebAuthn login REPLAY the attestation
+				// The factor client lets a WebAuthn login REPLAY the attestation
 				// its factor recorded at enrollment onto the session it issues
 				// (#394). Before this the evidence was written at enrollment and
 				// read nowhere, so only the registering session carried it.
@@ -2394,7 +2393,7 @@ func (s *Server) startService() error {
 					issuer.SetAuthFactorClient(factors)
 				}
 			}
-			s.logger.Info("embedded qrdb node's user/role/user-auth-factor clients wired into xkms service")
+			s.logger.Info("embedded qrdb node's user/role clients wired into xkms service")
 		}
 	}
 
@@ -3045,7 +3044,11 @@ func (s *Server) keyVersionStore() (*xkmssdk.KeyVersionStore, error) {
 		return nil, err
 	}
 	router := newKeyVersionRouter(backend)
-	store, err := xkmssdk.NewKeyVersionStore(router)
+	daos, err := xkmssdk.NewBackendDAOFactory(router)
+	if err != nil {
+		return nil, err
+	}
+	store, err := xkmssdk.NewKeyVersionStore(daos)
 	if err != nil {
 		return nil, err
 	}

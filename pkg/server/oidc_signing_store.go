@@ -17,13 +17,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -334,15 +337,39 @@ func (s *Server) useReplicatedOIDCSigningStore(kv xkmssdk.StorageBackend, tx tra
 // key-version records on the replicated shard KV.
 const oidcSigningVersionsPrefix = "oidc-signing-versions/"
 
-// oidcSigningVersionSegment is the path segment of every key-version record
-// of the "oidc-replicated" backend: xkms keys a record as
-// {tenant}/key-versions/<backend>/<keyID>.
-const oidcSigningVersionSegment = "/key-versions/" + oidcSigningBackendName + "/"
+// keyVersionRecordPrefix is the storage prefix of go-xkms's key-version
+// records: its record DAO stores each one under key_versions/<id>, the id
+// derived from the record's "{tenant}/{backend}/{keyID}" name by a SHA-256
+// field hash (oidcVersionRecordKey).
+const keyVersionRecordPrefix = "key_versions/"
+
+// keyVersionRecordIDs derives a key-version record's id from its name, as the
+// go-xkms record DAO does.
+var keyVersionRecordIDs = qrdbsdk.NewCryptoFieldHashGenerator("Name")
+
+// oidcVersionRecordKey returns the storage key of the key-version record of
+// the "oidc-replicated" backend's key cn for tenant ("system" for the system
+// key).
+func oidcVersionRecordKey(tenant, cn string) string {
+	name := xkmssdk.KeyVersionTenantSegment(tenant) + "/" + oidcSigningBackendName + "/" + cn
+	return keyVersionRecordPrefix + strconv.FormatUint(keyVersionRecordIDs.IDForValue(name), 10)
+}
+
+// oidcVersionRecordValue reports whether value is a key-version record of the
+// "oidc-replicated" backend.
+func oidcVersionRecordValue(value []byte) bool {
+	var record struct {
+		Backend string `json:"backend"`
+	}
+	return json.Unmarshal(value, &record) == nil && record.Backend == oidcSigningBackendName
+}
 
 // keyVersionRouter is the storage of the node's key-version records. Every
 // record stays on the node-local store, except the "oidc-replicated"
 // backend's: once the replicated store is set, those go to it, so every node
-// of the cluster reads one record for the one replicated key.
+// of the cluster reads one record for the one replicated key. A record's
+// storage key is a hash of its name, so a write is routed by the backend its
+// value names, and a read finds a record on the replicated store first.
 type keyVersionRouter struct {
 	local xkmssdk.StorageBackend
 
@@ -381,53 +408,96 @@ func (r *keyVersionRouter) replicatedTransactions() transport.TransactionClient 
 	return r.replicatedTx
 }
 
-// route returns the store the record at key lives on.
-func (r *keyVersionRouter) route(key string) xkmssdk.StorageBackend {
-	if strings.Contains(key, oidcSigningVersionSegment) {
+// replicatedHolds reports whether the record at key is on the replicated
+// store; false while there is none.
+func (r *keyVersionRouter) replicatedHolds(ctx context.Context, key string) (bool, error) {
+	replicated := r.replicatedStore()
+	if replicated == nil {
+		return false, nil
+	}
+	return replicated.Exists(ctx, key)
+}
+
+// route returns the store the record at key lives on: the replicated store
+// when it holds the record, the node-local store otherwise.
+func (r *keyVersionRouter) route(ctx context.Context, key string) (xkmssdk.StorageBackend, error) {
+	held, err := r.replicatedHolds(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if held {
+		return r.replicatedStore(), nil
+	}
+	return r.local, nil
+}
+
+// routeWrite returns the store a write of value at key goes to: an
+// "oidc-replicated" record goes to the replicated store once it is set, and
+// reports true so the caller applies the rotation fence.
+func (r *keyVersionRouter) routeWrite(value []byte) (xkmssdk.StorageBackend, bool) {
+	if oidcVersionRecordValue(value) {
 		if replicated := r.replicatedStore(); replicated != nil {
-			return replicated
+			return replicated, true
 		}
 	}
-	return r.local
+	return r.local, false
 }
 
 func (r *keyVersionRouter) Get(ctx context.Context, key string) ([]byte, error) {
-	return r.route(key).Get(ctx, key)
+	store, err := r.route(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return store.Get(ctx, key)
 }
 
 func (r *keyVersionRouter) Put(ctx context.Context, key string, value []byte) error {
 	if fence, ok := oidcFenceFrom(ctx); ok && fence.key == key {
 		return fence.commit(ctx, r.replicatedTransactions(), value)
 	}
-	if r.replicatedRecord(key) {
+	store, replicated := r.routeWrite(value)
+	if replicated {
 		return &OIDCRotationUnfencedError{Key: key, Op: "put"}
 	}
-	return r.route(key).Put(ctx, key, value)
-}
-
-// replicatedRecord reports whether key is an oidc-replicated version record
-// kept in the replicated store, which only the rotation fence may change.
-func (r *keyVersionRouter) replicatedRecord(key string) bool {
-	return strings.Contains(key, oidcSigningVersionSegment) && r.replicatedStore() != nil
+	held, err := r.replicatedHolds(ctx, key)
+	if err != nil {
+		return err
+	}
+	if held {
+		return &OIDCRotationUnfencedError{Key: key, Op: "put"}
+	}
+	return store.Put(ctx, key, value)
 }
 
 func (r *keyVersionRouter) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	return r.route(key).PutIfAbsent(ctx, key, value)
+	store, _ := r.routeWrite(value)
+	return store.PutIfAbsent(ctx, key, value)
 }
 
 func (r *keyVersionRouter) Delete(ctx context.Context, key string) error {
-	if fence, ok := oidcFenceFrom(ctx); r.replicatedRecord(key) && (!ok || fence.key != key) {
+	held, err := r.replicatedHolds(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return r.local.Delete(ctx, key)
+	}
+	if fence, ok := oidcFenceFrom(ctx); !ok || fence.key != key {
 		return &OIDCRotationUnfencedError{Key: key, Op: "delete"}
 	}
-	return r.route(key).Delete(ctx, key)
+	return r.replicatedStore().Delete(ctx, key)
 }
 
 func (r *keyVersionRouter) Exists(ctx context.Context, key string) (bool, error) {
-	return r.route(key).Exists(ctx, key)
+	store, err := r.route(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return store.Exists(ctx, key)
 }
 
-// List lists the keys under prefix on both stores: the node-local records,
-// then the replicated ones.
+// List lists the keys under prefix on both stores: the node-local records
+// the replicated store does not hold, then the replicated ones.
 func (r *keyVersionRouter) List(ctx context.Context, prefix string) ([]string, error) {
 	keys, err := r.local.List(ctx, prefix)
 	if err != nil {
@@ -437,22 +507,22 @@ func (r *keyVersionRouter) List(ctx context.Context, prefix string) ([]string, e
 	if replicated == nil {
 		return keys, nil
 	}
-	keys = slices.DeleteFunc(keys, func(k string) bool {
-		return strings.Contains(k, oidcSigningVersionSegment)
-	})
 	more, err := replicated.List(ctx, prefix)
 	if err != nil {
 		return nil, err
 	}
+	keys = slices.DeleteFunc(keys, func(k string) bool {
+		return slices.Contains(more, k)
+	})
 	return append(keys, more...), nil
 }
 
 // Scan visits the records under prefix on both stores: the node-local
-// records, then the replicated ones.
+// records other than "oidc-replicated" ones, then the replicated ones.
 func (r *keyVersionRouter) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	replicated := r.replicatedStore()
 	if err := r.local.Scan(ctx, prefix, func(key string, value []byte) error {
-		if replicated != nil && strings.Contains(key, oidcSigningVersionSegment) {
+		if replicated != nil && oidcVersionRecordValue(value) {
 			return nil
 		}
 		return fn(key, value)
@@ -734,7 +804,7 @@ var oidcRotationLeaseRenewHook = func(context.Context) {}
 // holder's own lease value only. The fence owns the key material of tenant
 // ("system" for the system key) and cn only.
 func holdOIDCRotationLease(ctx context.Context, kv, versions oidcGuardedKV, key, tenant, cn, owner string, value []byte, ttl time.Duration) (context.Context, func(), error) {
-	record := tenant + oidcSigningVersionSegment + cn
+	record := oidcVersionRecordKey(tenant, cn)
 	fence := &oidcVersionFence{
 		key:       record,
 		recordKey: oidcSigningVersionsPrefix + record,
