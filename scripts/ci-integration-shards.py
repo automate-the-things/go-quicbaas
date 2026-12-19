@@ -48,7 +48,8 @@ The rule, in order, for each changed file:
 Any doubt selects every shard: a CHANGED or GRAPH file that cannot be read,
 an empty diff, a graph that is empty, names an incomplete package or lacks a
 binary, a shard script that fails, a shard that runs no package of the graph,
-or no package that drives the CLI.
+an integration package whose files cannot be read, or no package that
+drives the CLI.
 """
 
 import os
@@ -174,8 +175,8 @@ def drives_cli(root, mod, pkg):
     d = os.path.join(root, pkg[len(mod) + 1:])
     try:
         names = sorted(n for n in os.listdir(d) if n.endswith(".go"))
-    except OSError:
-        return False
+    except OSError as e:
+        raise Doubt("the files of %s cannot be read: %s" % (pkg, e))
     for n in names:
         with open(os.path.join(d, n), encoding="utf-8", errors="replace") as f:
             if CLI_DRIVER_RE.search(f.read()):
