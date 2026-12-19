@@ -68,8 +68,9 @@ func WithDefaultTenant(tenantID string) Option {
 // whichever carrier happens to be read first. An identity-only or
 // subject-only call acts for that carrier's tenant; a call with no carrier at
 // all falls back to the transport's default tenant, before inProcessTenant
-// binds it. The resolved tenant is also bound under the orchestrator's key
-// (bindOrchestrationTenant).
+// binds it. The resolved tenant is also bound as the SDK's tenant metadata,
+// which the FIDO2 handlers read, and under the orchestrator's key
+// (bindResolvedTenant).
 func (t *Transport) callTenant(ctx context.Context, op string) (context.Context, error) {
 	bound, boundOK := tenantctx.Lookup(ctx)
 	named := transport.TenantFromContext(ctx)
@@ -107,13 +108,13 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 		if boundOK {
 			tenant = bound
 		}
-		return bindOrchestrationTenant(ctx, op, tenant)
+		return bindResolvedTenant(ctx, op, tenant)
 	case identity != nil:
-		return bindOrchestrationTenant(tenantctx.WithTenant(ctx, identity.TenantID), op, identity.TenantID)
+		return bindResolvedTenant(tenantctx.WithTenant(ctx, identity.TenantID), op, identity.TenantID)
 	case subjectOK && subject.TenantID != "":
-		return bindOrchestrationTenant(tenantctx.WithTenant(ctx, subject.TenantID), op, subject.TenantID)
+		return bindResolvedTenant(tenantctx.WithTenant(ctx, subject.TenantID), op, subject.TenantID)
 	case t.defaultTenant != "":
-		return bindOrchestrationTenant(transport.ContextWithTenant(ctx, t.defaultTenant), op, t.defaultTenant)
+		return bindResolvedTenant(transport.ContextWithTenant(ctx, t.defaultTenant), op, t.defaultTenant)
 	default:
 		if subjectOK && subject.Authenticated && subject.TenantID == "" {
 			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
@@ -128,6 +129,22 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 // its tenant guard and record scoping read, as the gRPC transport does. A
 // context already carrying a different orchestration tenant is refused like
 // any other pair of disagreeing carriers.
+// bindResolvedTenant binds tenantID, the tenant callTenant resolved, as the
+// SDK's tenant metadata (transport.ContextWithTenant) when the call carried
+// none, so a handler that reads only that metadata (the FIDO2 handlers) acts
+// for the same tenant as every other service, and under the orchestrator's
+// key (bindOrchestrationTenant). An empty tenantID (a system binding) binds
+// nothing new.
+func bindResolvedTenant(ctx context.Context, op, tenantID string) (context.Context, error) {
+	if tenantID == "" {
+		return ctx, nil
+	}
+	if transport.TenantFromContext(ctx) == "" {
+		ctx = transport.ContextWithTenant(ctx, tenantID)
+	}
+	return bindOrchestrationTenant(ctx, op, tenantID)
+}
+
 func bindOrchestrationTenant(ctx context.Context, op, tenantID string) (context.Context, error) {
 	if stamped := orchestration.TenantFromContext(ctx); stamped != "" {
 		if stamped != tenantID {
@@ -741,6 +758,10 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 	if keyAuthorizedServices[svcName] {
 		ctx = inProcessPrincipal(ctx)
 	}
+	req, err = orchestratorRequestTenant(ctx, svcName, key, req)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	resp, err := handler(ctx, t.service, req)
 	return resp, classifyServiceError(svcName, method, err)
 }
@@ -809,6 +830,10 @@ func (t *Transport) RequestStream(ctx context.Context, svcName, method string, r
 		return nil, classifyServiceError(svcName, method, err)
 	}
 	ctx = inProcessTenant(ctx)
+	req, err = orchestratorRequestTenant(ctx, svcName, key, req)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	s := newStream(ctx, 100)
 
 	go runStreamHandler(ctx, svcName, method, handler, t.service, req, s)
