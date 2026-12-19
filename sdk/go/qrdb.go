@@ -1441,6 +1441,38 @@ func (b preparedBatch) ImportFile(ctx context.Context, filename string, data io.
 	return b.inner.ImportFile(ctx, filename, data, opts)
 }
 
+func (b preparedBatch) ImportBegin(ctx context.Context, opts qrdbtransport.ImportOptions) (string, error) {
+	ctx, err := b.prepare(ctx)
+	if err != nil {
+		return "", err
+	}
+	return b.inner.ImportBegin(ctx, opts)
+}
+
+func (b preparedBatch) ImportAppend(ctx context.Context, sessionID string, seq uint64, chunk []byte) error {
+	ctx, err := b.prepare(ctx)
+	if err != nil {
+		return err
+	}
+	return b.inner.ImportAppend(ctx, sessionID, seq, chunk)
+}
+
+func (b preparedBatch) ImportCommit(ctx context.Context, sessionID string) (*qrdbtransport.ImportResult, error) {
+	ctx, err := b.prepare(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.ImportCommit(ctx, sessionID)
+}
+
+func (b preparedBatch) ImportAbort(ctx context.Context, sessionID string) error {
+	ctx, err := b.prepare(ctx)
+	if err != nil {
+		return err
+	}
+	return b.inner.ImportAbort(ctx, sessionID)
+}
+
 type preparedTransaction struct {
 	inner   QRDBTransactionClient
 	prepare func(context.Context) (context.Context, error)

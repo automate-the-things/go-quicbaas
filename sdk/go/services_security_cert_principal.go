@@ -45,7 +45,7 @@ func (s *authServiceImpl) PrincipalByCertificate(ctx context.Context, cert *x509
 	if trustDomain == "" {
 		return nil, sdkerrors.NewInvalidInput(op, "a trust domain is required")
 	}
-	tenantID, _, err := qrdbsdk.TenantFromClientCert(cert, trustDomain)
+	tenantID, err := qrdbsdk.TenantFromClientCert(cert, trustDomain)
 	if err != nil {
 		return nil, err
 	}
