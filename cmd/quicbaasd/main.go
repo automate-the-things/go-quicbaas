@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -1047,7 +1048,10 @@ func run() int {
 	// No-op in production builds.
 	setupCoverageSignalHook()
 	defer func() {
-		if remaining, err := secure.WipeAll(); err != nil || remaining != 0 {
+		// The sweep is bounded by a deadline taken at shutdown.
+		wipeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if remaining, err := secure.WipeAll(wipeCtx); err != nil || remaining != 0 {
 			fmt.Fprintf(os.Stderr, "quicbaasd: secure.WipeAll: %d enclaves still held: %v\n", remaining, err)
 		}
 	}()
