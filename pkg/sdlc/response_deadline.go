@@ -70,9 +70,12 @@ type ResponseDue struct {
 // status, and it is owed the review deadline, never the red one. A skipped
 // check never ran, so its finish time (which a forge may omit and the poll
 // then fills in afresh) never moves when the red settled. A red with a
-// finished check that has no finish time has an unknown age: it is owed at
-// once, past the settle window, and overdue, and Since is the newest known
-// finish, or zero when none is known.
+// finished check that has no finish time settled no earlier than the newest
+// known finish: Since is that finish, and the settle window and the deadline
+// run from it, so a red a known finish shows to be recent is neither owed
+// before the window nor overdue before the hour. A red with no known finish
+// at all has an unknown age: it is owed at once and overdue, and Since is
+// zero.
 //
 // A newer request for changes never resets the deadline of an older one that
 // is still unanswered: the clock starts at the oldest outstanding request on
@@ -142,10 +145,11 @@ func checksExcludingContexts(checks []CheckRecord, contexts []string) []CheckRec
 // redSince reports when the settled, non-void red on headSHA settled. When
 // every finished check on the head has a finish time it applies the gate's
 // settlement rules, settle window included, and since is when the red settled.
-// When a finished check has no finish time the red's age is unknown: a
-// pending check still means nothing is owed and a red whose failed checks
-// were all cancelled is still void, but no settle window applies, and the red
-// is undated, dated from the newest known finish (zero when none is known).
+// When a finished check has no finish time a pending check still means
+// nothing is owed and a red whose failed checks were all cancelled is still
+// void; the red settled no earlier than the newest known finish, so since is
+// that finish and the settle window runs from it. With no known finish at all
+// the red is undated: owed at once, with a zero since.
 func redSince(headSHA string, checks []CheckRecord, now time.Time, settleWindow time.Duration) (redAge, bool) {
 	ran := make([]CheckRecord, 0, len(checks))
 	for _, check := range checks {
@@ -179,7 +183,13 @@ func redSince(headSHA string, checks []CheckRecord, now time.Time, settleWindow 
 		if !owed {
 			return redAge{}, false
 		}
-		return redAge{since: newest, undated: true}, true
+		if newest.IsZero() {
+			return redAge{undated: true}, true
+		}
+		if now.Sub(newest) < settleWindow {
+			return redAge{}, false
+		}
+		return redAge{since: newest}, true
 	}
 	failure, settled := evaluateChecksFailure(ran, headSHA, now, settleWindow)
 	if !settled {
@@ -201,9 +211,9 @@ type requestAge struct {
 	undated bool
 }
 
-// redAge is when the settled red on a head settled: since is the newest known
-// finish (zero when none is known) and undated reports that a finished check
-// on the head has no finish time.
+// redAge is when the settled red on a head settled, or no earlier than: since
+// is the newest known finish, and undated reports that no finished check on
+// the head has a finish time, so since is zero and the age unknown.
 type redAge struct {
 	since   time.Time
 	undated bool

@@ -313,18 +313,43 @@ func TestEvaluateResponseDeadlines_UndatedRedIsOverdue(t *testing.T) {
 
 // TestEvaluateResponseDeadlines_UndatedSiblingDoesNotHideRed holds that a
 // dated failure is still owed when a finished sibling has no finish time, and
-// that it is overdue though under the hour, since the red's age is unknown.
+// that the known finish bounds the red's age: the settle window and the hour
+// run from it, so a provably recent red is neither owed early nor overdue.
 func TestEvaluateResponseDeadlines_UndatedSiblingDoesNotHideRed(t *testing.T) {
 	const head = "head-new"
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	checks := []CheckRecord{
-		{Name: "unit", HeadSHA: head, Status: CheckFailure, FinishedAt: now.Add(-30 * time.Minute)},
-		{Name: "lint", HeadSHA: head, Status: CheckSuccess},
+	cases := []struct {
+		name     string
+		failedAt time.Time
+		want     []ResponseDue
+	}{
+		{
+			name:     "inside the settle window owes nothing yet",
+			failedAt: now.Add(-5 * time.Minute),
+			want:     nil,
+		},
+		{
+			name:     "past the window and under the hour is owed, not overdue",
+			failedAt: now.Add(-30 * time.Minute),
+			want:     []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: now.Add(-30 * time.Minute)}},
+		},
+		{
+			name:     "at the hour is overdue",
+			failedAt: now.Add(-time.Hour),
+			want:     []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: now.Add(-time.Hour), Overdue: true}},
+		},
 	}
-	got := EvaluateResponseDeadlines(head, checks, nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
-	want := []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: now.Add(-30 * time.Minute), Overdue: true}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, want)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checks := []CheckRecord{
+				{Name: "unit", HeadSHA: head, Status: CheckFailure, FinishedAt: tc.failedAt},
+				{Name: "lint", HeadSHA: head, Status: CheckSuccess},
+			}
+			got := EvaluateResponseDeadlines(head, checks, nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -364,9 +389,10 @@ func TestEvaluateResponseDeadlines_UndatedCancelledOnlyIsVoid(t *testing.T) {
 
 // TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed polls one head
 // again and again through the forge-record conversion, the forge reporting no
-// completion time on a finished run, and holds that the red is owed and
-// overdue on every poll, settle window or not: the gate's checkRecordsFor
-// would restamp the missing time with each poll's own and never let it settle.
+// completion time on a finished run, and holds that the red is owed on every
+// poll: the gate's checkRecordsFor would restamp the missing time with each
+// poll's own and never let it settle. A known finish dates the red, so it is
+// overdue an hour after that finish; with none known it is overdue at once.
 func TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed(t *testing.T) {
 	const head = "head-new"
 	start := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
@@ -374,7 +400,7 @@ func TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed(t *testing.T) {
 	cases := []struct {
 		name string
 		runs []ForgeCheckRun
-		want []ResponseDue
+		want func(now time.Time) []ResponseDue
 	}{
 		{
 			name: "undated failure",
@@ -382,7 +408,9 @@ func TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed(t *testing.T) {
 				{ID: "1", Name: "unit", HeadSHA: head, Status: "completed", Conclusion: "failure"},
 				{ID: "2", Name: "lint", HeadSHA: head, Status: "completed", Conclusion: "success", Completed: failedAt},
 			},
-			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: failedAt, Overdue: true}},
+			want: func(now time.Time) []ResponseDue {
+				return []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: failedAt, Overdue: now.Sub(failedAt) >= time.Hour}}
+			},
 		},
 		{
 			name: "dated failure beside an undated success",
@@ -390,7 +418,9 @@ func TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed(t *testing.T) {
 				{ID: "1", Name: "unit", HeadSHA: head, Status: "completed", Conclusion: "failure", Completed: failedAt},
 				{ID: "2", Name: "lint", HeadSHA: head, Status: "completed", Conclusion: "success"},
 			},
-			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: failedAt, Overdue: true}},
+			want: func(now time.Time) []ResponseDue {
+				return []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: failedAt, Overdue: now.Sub(failedAt) >= time.Hour}}
+			},
 		},
 		{
 			name: "every run undated",
@@ -398,7 +428,7 @@ func TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed(t *testing.T) {
 				{ID: "1", Name: "unit", HeadSHA: head, Status: "completed", Conclusion: "failure"},
 				{ID: "2", Name: "lint", HeadSHA: head, Status: "completed", Conclusion: "success"},
 			},
-			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Overdue: true}},
+			want: func(time.Time) []ResponseDue { return []ResponseDue{{Kind: responseRed, HeadSHA: head, Overdue: true}} },
 		},
 		{
 			name: "undated failure beside a running check",
@@ -406,7 +436,7 @@ func TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed(t *testing.T) {
 				{ID: "1", Name: "unit", HeadSHA: head, Status: "completed", Conclusion: "failure"},
 				{ID: "2", Name: "lint", HeadSHA: head, Status: "in_progress"},
 			},
-			want: nil,
+			want: func(time.Time) []ResponseDue { return nil },
 		},
 	}
 	for _, tc := range cases {
@@ -414,8 +444,8 @@ func TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed(t *testing.T) {
 			for _, poll := range []time.Duration{0, 5 * time.Minute, 20 * time.Minute, 2 * time.Hour} {
 				now := start.Add(poll)
 				got := EvaluateResponseDeadlines(head, reportedCheckRecordsFor(tc.runs, head), nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
-				if !reflect.DeepEqual(got, tc.want) {
-					t.Fatalf("poll at +%v: EvaluateResponseDeadlines() = %+v, want %+v", poll, got, tc.want)
+				if want := tc.want(now); !reflect.DeepEqual(got, want) {
+					t.Fatalf("poll at +%v: EvaluateResponseDeadlines() = %+v, want %+v", poll, got, want)
 				}
 			}
 		})
