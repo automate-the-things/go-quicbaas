@@ -159,6 +159,18 @@ type Evaluator interface {
 	Evaluate(ctx context.Context, spec json.RawMessage, input any) (Decision, error)
 }
 
+// ReadOnlyEvaluator is an Evaluator whose kind keeps deciding the documents
+// already stored under it but accepts no new ones: Store.Put refuses its kind.
+type ReadOnlyEvaluator interface {
+	Evaluator
+	ReadOnly() bool
+}
+
+// ErrReadOnlyKind means a kind accepts no new documents: it only reads the
+// ones already stored. It is an ErrInvalidDoc, so every transport refuses it
+// as invalid input.
+var ErrReadOnlyKind = fmt.Errorf("%w: kind accepts no new documents", ErrInvalidDoc)
+
 // Loaded is a document the engine verified and validated. Only Load makes one.
 type Loaded struct {
 	doc    Document
@@ -240,6 +252,19 @@ func (e *Engine) evaluator(k Kind) (Evaluator, error) {
 // is used before both pass: an unsigned, tampered, other tenant's,
 // unknown-kind, IAM-kind or invalid-spec document is refused.
 func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
+	return e.load(ctx, tenant, sd, true)
+}
+
+// loadEnvelope verifies sd's signature, tenant and kind as Load does, but not
+// its spec: the stored revision a put replaces holds the version floor even
+// when its spec no longer passes a validator that has since been tightened,
+// so a correctly signed next revision can still replace it. The result is
+// never served or evaluated.
+func (e *Engine) loadEnvelope(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
+	return e.load(ctx, tenant, sd, false)
+}
+
+func (e *Engine) load(ctx context.Context, tenant string, sd SignedDocument, checkSpec bool) (*Loaded, error) {
 	if tenant == "" {
 		return nil, ErrTenantRequired
 	}
@@ -266,6 +291,9 @@ func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*L
 	ev, err := e.evaluator(doc.Kind)
 	if err != nil {
 		return nil, err
+	}
+	if !checkSpec {
+		return &Loaded{doc: doc, engine: e}, nil
 	}
 	// Every load path -- a put, a get, an evaluation -- refuses a spec that is
 	// not a JSON object, so a signed null or scalar spec already in storage

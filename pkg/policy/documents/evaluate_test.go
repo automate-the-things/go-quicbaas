@@ -19,9 +19,12 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
 	admissionpolicy "github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/kinds"
 )
 
 // TestEvaluate_AdmissionGateDecidesFromSignedDocument proves the intake gate
@@ -60,19 +63,54 @@ func TestEvaluate_AdmissionGateDecidesFromSignedDocument(t *testing.T) {
 // document, once put, takes precedence.
 func TestEvaluate_LegacyAdmissionDocumentKeepsDeciding(t *testing.T) {
 	ctx := context.Background()
-	svc := newService(t, &fakeKeys{})
+	resolver := &memResolver{stores: map[string]qrdbsdk.KVStore{}}
+	e, err := kinds.New(testKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := policy.NewStore(resolver, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := New(st, testKeys, &fakeKeys{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A legacy document is one stored before intake had its own kind: it is
+	// written straight to the store, since a put under admission is refused.
+	storeLegacy := func(d policy.Document) {
+		t.Helper()
+		d.Tenant = "acme"
+		sd, err := policy.Sign(ctx, testKeys, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(sd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kv, err := resolver.Resolve(ctx, "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := kv.Put(ctx, "policy/admission/"+d.Name, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
 	gate := admissionpolicy.Gate{Docs: svc}
 	project := &orchestration.Project{ID: "proj-1", TenantID: "acme"}
 	task := &orchestration.Task{ID: "task-1", TenantID: "acme", ProjectID: "proj-1"}
 
 	legacy := policy.Document{Kind: policy.KindAdmission, Name: "proj-1", Version: 1, Spec: json.RawMessage(`{"intake":"closed"}`)}
-	if _, err := svc.Put(ctx, "acme", legacy); err != nil {
-		t.Fatalf("put legacy: %v", err)
+	// A new intake-shaped admission write is refused (#3776).
+	if _, err := svc.Put(ctx, "acme", legacy); !errors.Is(err, policy.ErrReadOnlyKind) {
+		t.Fatalf("put of a new admission intake document: err = %v, want ErrReadOnlyKind", err)
 	}
+	storeLegacy(legacy)
 	if got, err := svc.Get(ctx, "acme", policy.KindAdmission, "proj-1"); err != nil || string(got.Spec) != `{"intake":"closed"}` {
 		t.Fatalf("get legacy = %+v, %v", got, err)
 	}
-	err := gate.AdmitIntake(ctx, "acme", "proj-1", project, nil, task)
+	err = gate.AdmitIntake(ctx, "acme", "proj-1", project, nil, task)
 	var refused *admissionpolicy.RefusedError
 	if !errors.As(err, &refused) {
 		t.Fatalf("closed legacy document: %v, want a RefusedError", err)
@@ -87,9 +125,7 @@ func TestEvaluate_LegacyAdmissionDocumentKeepsDeciding(t *testing.T) {
 	}
 
 	openLegacy := policy.Document{Kind: policy.KindAdmission, Name: "proj-2", Version: 1, Spec: json.RawMessage(`{"intake":"open"}`)}
-	if _, err := svc.Put(ctx, "acme", openLegacy); err != nil {
-		t.Fatalf("put open legacy: %v", err)
-	}
+	storeLegacy(openLegacy)
 	p2 := &orchestration.Project{ID: "proj-2", TenantID: "acme"}
 	if err := gate.AdmitIntake(ctx, "acme", "proj-2", p2, nil, task); err != nil {
 		t.Fatalf("open legacy document: %v, want admitted", err)
