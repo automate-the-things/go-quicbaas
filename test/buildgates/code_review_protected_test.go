@@ -29,7 +29,7 @@ import (
 // protectedStems are the workflows that merge, gate a merge or publish the
 // images CI runs on: the review guard must always send a change to them to
 // a review round.
-var protectedStems = []string{"code-review", "automerge", "ci", "release", "nightly", "worker-image", "worker-image-variants"}
+var protectedStems = []string{"code-review", "automerge", "ci", "release", "nightly", "worker-image", "worker-image-variants", "toolchain-image", "agent-images"}
 
 var (
 	protectedListRe  = regexp.MustCompile(`(?m)^\s*PROTECTED = \[([^\]]*)\]`)
@@ -199,6 +199,7 @@ func TestCodeReviewProtectedWorkflows(t *testing.T) {
 		line := protectedListRe.FindString(review)
 		for name, c := range map[string]struct{ drop, want string }{
 			"worker-image dropped": {`"worker-image", `, "worker-image.yml"},
+			"agent-images dropped": {`"agent-images"`, "agent-images.yml"},
 			"ci dropped":           {`"ci", `, "ci.yml"},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -224,5 +225,102 @@ func TestCodeReviewProtectedWorkflows(t *testing.T) {
 				t.Errorf("problems %q do not report the differing copies", p)
 			}
 		})
+	})
+}
+
+var configOnlyExcludeRe = regexp.MustCompile(`(?m)^\s*CONFIG_ONLY_EXCLUDE: '([^']*)'\s*$`)
+
+// grantsPackagesWrite reports a permissions node that grants packages: write.
+func grantsPackagesWrite(perm *yaml.Node) bool {
+	if perm == nil {
+		return false
+	}
+	if perm.Kind == yaml.ScalarNode {
+		return perm.Value == "write-all"
+	}
+	v := mapValue(perm, "packages")
+	return v != nil && v.Value == "write"
+}
+
+// publishesPackages reports a workflow whose top-level or job permissions
+// grant packages: write.
+func publishesPackages(body []byte) (bool, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		return false, err
+	}
+	if len(doc.Content) == 0 {
+		return false, nil
+	}
+	if grantsPackagesWrite(mapValue(doc.Content[0], "permissions")) {
+		return true, nil
+	}
+	jobs := mapValue(doc.Content[0], "jobs")
+	if jobs == nil {
+		return false, nil
+	}
+	for i := 0; i+1 < len(jobs.Content); i += 2 {
+		if grantsPackagesWrite(mapValue(jobs.Content[i+1], "permissions")) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// configOnlyExcludeProblems lists every image publisher the config-only
+// exemption would cover: CONFIG_ONLY_EXCLUDE must match each workflow that
+// grants packages: write, or a config-only change to it skips the review round.
+func configOnlyExcludeProblems(review string, workflows map[string][]byte) []string {
+	m := configOnlyExcludeRe.FindAllStringSubmatch(review, -1)
+	if len(m) != 1 {
+		return []string{fmt.Sprintf("code-review.yml holds CONFIG_ONLY_EXCLUDE %d times, want once", len(m))}
+	}
+	re, err := regexp.Compile("(?i)" + m[0][1])
+	if err != nil {
+		return []string{fmt.Sprintf("CONFIG_ONLY_EXCLUDE does not compile: %v", err)}
+	}
+	names := make([]string, 0, len(workflows))
+	for n := range workflows {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var problems []string
+	for _, n := range names {
+		pub, err := publishesPackages(workflows[n])
+		if err != nil {
+			problems = append(problems, fmt.Sprintf(".github/workflows/%s: parse: %v", n, err))
+			continue
+		}
+		if pub && !re.MatchString(".github/workflows/"+n) {
+			problems = append(problems, fmt.Sprintf(".github/workflows/%s: grants packages: write, but CONFIG_ONLY_EXCLUDE does not exclude it", n))
+		}
+	}
+	return problems
+}
+
+func TestCodeReviewConfigOnlyExcludesPublishers(t *testing.T) {
+	review := readFile(t, codeReviewWorkflowPath)
+	workflows := repoWorkflows(t)
+	if p := configOnlyExcludeProblems(review, workflows); len(p) > 0 {
+		t.Errorf("the config-only exemption covers image publishers:\n%s", strings.Join(p, "\n"))
+	}
+
+	t.Run("mutations", func(t *testing.T) {
+		line := configOnlyExcludeRe.FindString(review)
+		for name, c := range map[string]struct{ drop, want string }{
+			"agent-images dropped":    {"|agent-images", "agent-images.yml"},
+			"toolchain-image dropped": {"|toolchain-image", "toolchain-image.yml"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				if strings.Count(line, c.drop) != 1 {
+					t.Fatalf("CONFIG_ONLY_EXCLUDE %q holds %q %d times, want once", line, c.drop, strings.Count(line, c.drop))
+				}
+				mutated := strings.Replace(review, line, strings.Replace(line, c.drop, "", 1), 1)
+				p := strings.Join(configOnlyExcludeProblems(mutated, workflows), "\n")
+				if !strings.Contains(p, ".github/workflows/"+c.want) {
+					t.Errorf("problems %q do not name %s", p, c.want)
+				}
+			})
+		}
 	})
 }

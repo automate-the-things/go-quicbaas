@@ -1,10 +1,51 @@
 # Claude Code agent container: Alpine, Node.js, the claude-code CLI, gopls and Serena; non-root, workspace at /workspace.
 
 # Build gopls binary in an isolated Go stage
+# The pins: every version this image installs, never "latest", so the published
+# tag names one build. Each default is the pin in
+# deployments/agents/software-factory-worker/versions.lock (CLAUDE_CODE_VERSION)
+# or pkg/version/toolchain.mk (GOPLS_VERSION, SERENA_VERSION); a build with no
+# build arguments (docker-compose.yml) installs them, and the buildgate
+# TestAgentImageDockerfilesPinned holds the defaults to the pins.
+ARG CLAUDE_CODE_VERSION=2.1.336
+ARG GOPLS_VERSION=v0.24.0
+ARG SERENA_VERSION=v2.1.0
+ARG UV_VERSION=0.13.13
+ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.61.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0"
+ARG SERENA_DEPENDENCY_FLOORS="filelock>=4.2.1"
+
 FROM golang:1.27.5-alpine AS gopls-builder
-RUN go install golang.org/x/tools/gopls@latest
+ARG GOPLS_VERSION
+ARG GO_TOOL_DEPENDENCY_FLOORS
+# gopls is built in a throwaway module: each GO_TOOL_DEPENDENCY_FLOORS module
+# already in its graph is raised to its floor, and golang.org/x/tools is held
+# at the version the gopls pin requires.
+RUN set -eu; \
+    if [ -z "${GOPLS_VERSION:-}" ] || [ -z "${GO_TOOL_DEPENDENCY_FLOORS:-}" ]; then \
+        echo "GOPLS_VERSION and GO_TOOL_DEPENDENCY_FLOORS are required build arguments." >&2; \
+        exit 1; \
+    fi; \
+    mkdir -p /tmp/build-gopls; \
+    cd /tmp/build-gopls; \
+    go mod init build.local/gopls; \
+    go get "golang.org/x/tools/gopls@${GOPLS_VERSION}"; \
+    held="$(go list -m -f '{{.Version}}' golang.org/x/tools)"; \
+    floors=""; \
+    for floor in ${GO_TOOL_DEPENDENCY_FLOORS}; do \
+        if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
+    done; \
+    if [ -n "$floors" ]; then go get $floors; fi; \
+    go mod edit -replace "golang.org/x/tools=golang.org/x/tools@${held}"; \
+    CGO_ENABLED=0 go build -trimpath -o /go/bin/gopls golang.org/x/tools/gopls; \
+    cd /; \
+    rm -rf /tmp/build-gopls
 
 FROM alpine:3.25 AS base
+ARG CLAUDE_CODE_VERSION
+ARG GOPLS_VERSION
+ARG SERENA_VERSION
+ARG UV_VERSION
+ARG SERENA_DEPENDENCY_FLOORS
 
 # Install Node.js 20 LTS, Python 3, and runtime dependencies
 RUN apk add --no-cache \
@@ -20,15 +61,35 @@ RUN apk add --no-cache \
     && node --version \
     && npm --version
 
-# Install Claude Code CLI globally
-RUN npm install -g @anthropic-ai/claude-code@latest \
-    && claude --version
+# Install Claude Code CLI globally at its pin; the build fails unless the
+# installed CLI reports that version.
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && installed="$(claude --version | sed -n 's/^\([0-9][0-9.]*\).*/\1/p')" \
+    && if [ "$installed" != "${CLAUDE_CODE_VERSION}" ]; then \
+        echo "claude reports version '$installed', not the pin ${CLAUDE_CODE_VERSION}." >&2; \
+        exit 1; \
+    fi
 
-# Install Serena MCP server for semantic code navigation via LSP
-RUN pip3 install --break-system-packages serena
+# Install Serena MCP server for semantic code navigation via LSP, at its pinned
+# tag. uv resolves it with each SERENA_DEPENDENCY_FLOORS requirement overriding
+# Serena's own pin of that dependency.
+RUN set -eu; \
+    if [ -z "${SERENA_VERSION:-}" ] || [ -z "${UV_VERSION:-}" ] || [ -z "${SERENA_DEPENDENCY_FLOORS:-}" ]; then \
+        echo "SERENA_VERSION, UV_VERSION and SERENA_DEPENDENCY_FLOORS are required build arguments." >&2; \
+        exit 1; \
+    fi; \
+    pip3 install --break-system-packages "uv==${UV_VERSION}"; \
+    printf '%s\n' ${SERENA_DEPENDENCY_FLOORS} > /tmp/serena-overrides.txt; \
+    uv pip install --system --break-system-packages --overrides /tmp/serena-overrides.txt \
+        "serena-agent @ git+https://github.com/oraios/serena@${SERENA_VERSION}"; \
+    rm -f /tmp/serena-overrides.txt; \
+    command -v serena
 
-# Copy gopls binary from builder stage
+# Copy gopls binary from builder stage, with the Go toolchain it loads
+# workspace packages through.
 COPY --from=gopls-builder /go/bin/gopls /usr/local/bin/gopls
+COPY --from=gopls-builder /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
 
 # Create non-root agent user
 RUN addgroup -g 1001 agent \
@@ -38,14 +99,30 @@ RUN addgroup -g 1001 agent \
 RUN mkdir -p /workspace /home/agent/.claude \
     && chown -R agent:agent /workspace /home/agent
 
-# Copy entrypoint script
+# Copy the entrypoint and the configuration script it sources
 COPY --chown=agent:agent entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+COPY --chown=agent:agent configure.sh /usr/local/bin/agent-configure.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/agent-configure.sh
 
 # Switch to non-root user
 USER agent
 
 WORKDIR /workspace
+
+# Image validation, as the agent user. gopls loads a small Go module through
+# the image's go toolchain and finds its symbol, and Serena answers an MCP
+# initialize request started the way the entrypoint registers it, on that module.
+RUN set -eu; \
+    fixture="$(mktemp -d)"; \
+    printf 'module example.com/fixture\n\ngo 1.21\n' > "$fixture/go.mod"; \
+    printf 'package fixture\n\nfunc Answer() int { return 42 }\n' > "$fixture/fixture.go"; \
+    cd "$fixture"; \
+    gopls workspace_symbol Answer | grep -q 'Answer Function'; \
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"image-validation","version":"0"}}}' \
+        | timeout 120 serena start-mcp-server --transport stdio --project "$fixture" 2>/dev/null \
+        | head -c 2000 | grep -q '"name":"Serena"'; \
+    cd /; \
+    rm -rf "$fixture" /home/agent/.serena /home/agent/.cache
 
 # Environment variables - secrets injected at runtime, never baked in
 ENV ANTHROPIC_BASE_URL="" \
@@ -62,4 +139,8 @@ ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 LABEL org.opencontainers.image.title="QuicBaaS Claude Code Agent" \
       org.opencontainers.image.description="Claude Code AI agent container for QuicBaaS integration testing" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${CLAUDE_CODE_VERSION}" \
+      io.quicbaas.agent.claude-code.version="${CLAUDE_CODE_VERSION}" \
+      io.quicbaas.agent.gopls.version="${GOPLS_VERSION}" \
+      io.quicbaas.agent.serena.version="${SERENA_VERSION}"
