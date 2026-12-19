@@ -44,11 +44,11 @@ func (o *pausingObjects) PutObject(ctx context.Context, req *service.PutObjectRe
 // cluster serve the same object store and go-qrdb.
 func newNodeHandler(t *testing.T, objects service.ObjectStorageService, locks LockStore) *handler {
 	t.Helper()
-	h, err := NewHandler(Config{Objects: objects, Locks: locks, Tenant: headerTenant, Name: headerName})
+	h, err := newHandler(Config{Objects: objects, Tenant: headerTenant, Name: headerName}, locks)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h.(*handler)
+	return h
 }
 
 func serve(h http.Handler, method, query string, body io.Reader) *httptest.ResponseRecorder {

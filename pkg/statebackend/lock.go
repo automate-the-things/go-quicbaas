@@ -37,8 +37,8 @@ const lockKeyPrefix = "statebackend/lock/"
 const acquireAttempts = 3
 
 // LockStore is the compare-and-swap KV store that arbitrates state locks.
-// The server's guarded go-qrdb store satisfies it; the arbitration happens
-// in the store, not in this process. Get returns an error for which
+// A handler's is always NewCatalogLockStore's, over the catalog's KV; the
+// arbitration happens in the store, not in this process. Get returns an error for which
 // service.IsNotFound reports true when the key does not exist.
 type LockStore interface {
 	Get(ctx context.Context, key string) ([]byte, error)
