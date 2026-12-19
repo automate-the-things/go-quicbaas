@@ -98,8 +98,8 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **iac-contract-extended** — the infrastructure-as-code contract for keys, CA definitions, object-storage backends, quotas, parameters and secret references — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **state-backend** — an endpoint that speaks the OpenTofu `http` state backend protocol, stored through object storage with a lock in go-qrdb — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **fleet-node-enrolment** — a fleet node enrolled from a declared object and a join credential — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — PDC: [#3547](../../issues/3547) — blocked: after dev complete
+- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — PDC: [#3546](../../issues/3546) — blocked: after dev complete
 - **plugin-namespace** — the plugin namespaces reserved on every surface and guarded in both directions — DC: [docs/plugin-namespace/](docs/plugin-namespace/) — open
 - **plugin-manifest** — the signed package and its manifest; a managed service and a plugin are one mechanism — DC: [docs/plugin-manifest/](docs/plugin-manifest/) — open
 - **plugin-capabilities** — a default-deny capability grant bound as a role, a delegation and signed policy — DC: [docs/plugin-capabilities/](docs/plugin-capabilities/) — open
