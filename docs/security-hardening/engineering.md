@@ -1314,14 +1314,23 @@ regression automatically.
 make test-fips-gate
 ```
 
-runs every package of the root module (`FIPS_PKGS`, untagged) under
-`GOFIPS140=latest GODEBUG=fips140=only`, minus `FIPS_EXCLUDE`. Run it before a
-push that touches cryptography: a package that reaches an unapproved algorithm
-fails it. It is not yet one of the Makefile's `UNIT_PASSES` or a leg of
-ci.yml's required `unit-pass` matrix: it becomes a required check in a CI
-change of its own once the FIPS test shards are green (#2846), not in the
-security-hardening row's PR. The nightly run (`test-fips-shard`, nightly.yml)
-is the full, unexcluded one.
+runs every package of the root module (`FIPS_PKGS`, untagged, `api/proto`
+included) under `GOFIPS140=latest GODEBUG=fips140=only`, minus `FIPS_EXCLUDE`.
+Run it before a push that touches cryptography. A green run shows that the
+selected tests passed with Go's FIPS-only enforcement on: a test that reaches
+an operation the Go Cryptographic Module refuses fails it. It does not show
+that every primitive those tests exercise is approved: an algorithm outside
+the module is not checked, and BLAKE2b in `pkg/util/hash` (Placement Hashing
+Under FIPS, above) runs under `fips140=only` unrefused.
+
+No push runs the target yet: a ci.yml `fips-gate` job that runs it, in two
+shards, on every push to main waits on a CI change of its own (#2846, ci.yml
+is a protected path), and test/buildgates skips its check until the job
+exists. That job will not be in CI Gate's needs, one of the Makefile's
+`UNIT_PASSES` or a leg of ci.yml's required `unit-pass` matrix: it becomes a
+required check in a CI change of its own once the FIPS test shards are green,
+not in the security-hardening row's PR. The nightly run (`test-fips-shard`,
+nightly.yml) is the other full, unexcluded one.
 
 `FIPS_EXCLUDE` is empty, and the gate passes over the whole module. The 11
 packages #3229 listed had been remediated on main before it landed:
@@ -1351,10 +1360,14 @@ two distinct nonces and opens both; in the gate it runs under `fips140=only`.
 The list is not the evidence; a full-module run is. `pkg/policy` was never
 excluded, yet its test fixtures signed with HMAC keys under the 112-bit floor
 and failed the gate until the security-hardening row gave them 32-byte keys.
-The gate passed over all 194 packages, none excluded, on 2026-12-15.
+The gate passed over all 194 packages it then selected, none excluded, on
+2026-12-15; it skipped `api/proto` until the security-hardening row removed
+that filter, and `api/proto` passes on its own under the gate.
 
 The list may only shrink. An entry is one package with the remediation issue
-in its comment (test/buildgates checks that it cites one), and the target fails
+in its comment. test/buildgates checks that Make evaluates the list empty and
+that every assignment to it, `FIPS_EXCLUDE+=` and the other spellings
+included, cites one; the target fails
 on an entry that names no package or that leaves nothing to test
 (`TestFIPSGateRefusesABadExclusion`). Adding an entry means a change made a
 compliant package refuse: fix the change instead.
