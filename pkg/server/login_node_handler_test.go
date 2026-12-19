@@ -97,7 +97,12 @@ func startLoginNode(t *testing.T, configure ...func(*config.Config)) *startedLog
 		}},
 	}
 	t.Cleanup(client.CloseIdleConnections)
-	return &startedLoginNode{srv: srv, root: root, client: client, base: "https://" + srv.RESTAddr().String()}
+	base := "https://" + srv.RESTAddr().String()
+	if cfg.Security.RequireAuthz {
+		status, body := anonymousPermissionRouteStatus(t, client, base)
+		require.Equal(t, http.StatusUnauthorized, status, "the node enforces authorization: %s", body)
+	}
+	return &startedLoginNode{srv: srv, root: root, client: client, base: base}
 }
 
 // postJSON posts body (nil for none) to path on the node's REST listener
@@ -126,4 +131,23 @@ func (n *startedLoginNode) postJSON(t *testing.T, path string, body any, header 
 	data, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, data
+}
+
+// TestStartLoginNode_AnonymousPermissionRouteRefused checks that the
+// fixture's authorization probe tells the two postures apart: with
+// authorization required an anonymous call to a permission route is refused
+// 401; with it off the same call reaches the handler, which answers 400.
+func TestStartLoginNode_AnonymousPermissionRouteRefused(t *testing.T) {
+	t.Run("authorization required", func(t *testing.T) {
+		n := startLoginNode(t)
+		status, body := anonymousPermissionRouteStatus(t, n.client, n.base)
+		require.Equal(t, http.StatusUnauthorized, status, body)
+	})
+
+	t.Run("authorization off (control)", func(t *testing.T) {
+		n := startLoginNode(t, func(cfg *config.Config) { cfg.Security.RequireAuthz = false })
+		status, body := anonymousPermissionRouteStatus(t, n.client, n.base)
+		require.Equal(t, http.StatusBadRequest, status, body)
+		require.Contains(t, body, "invalid JSON body")
+	})
 }

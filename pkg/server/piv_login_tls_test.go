@@ -27,6 +27,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,7 +94,26 @@ func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents
 	components, err := srv.initializeIAMComponents()
 	require.NoError(t, err, "first boot")
 
-	return srv, components, diskLeaf(t, certFile)
+	// The node composes its authorization gate before it serves; an anonymous
+	// call to a permission route is refused.
+	root := diskLeaf(t, certFile)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs:    roots,
+			ServerName: "localhost",
+			MinVersion: tls.VersionTLS13,
+		}},
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	addr := srv.RESTAddr()
+	require.NotNil(t, addr, "the node serves REST")
+	status, body := anonymousPermissionRouteStatus(t, client, "https://"+addr.String())
+	require.Equal(t, http.StatusUnauthorized, status, "the node enforces authorization: %s", body)
+
+	return srv, components, root
 }
 
 // provisionCertModeTenant provisions a tenant the way the integration helper
@@ -146,6 +166,23 @@ func postPIVLoginOverTLS(t *testing.T, srv *Server, root *x509.Certificate, clie
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://"+addr.String()+xkmsPIVLoginPath, nil)
 	require.NoError(t, err)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(body)
+}
+
+// anonymousPermissionRouteStatus posts the body "x" (valid JSON, not an
+// object), unauthenticated, to POST /api/v1/iam/check, a permission route
+// (permissions:resolve). With authorization on the node answers 401; with it
+// off the handler answers 400 "invalid JSON body".
+func anonymousPermissionRouteStatus(t *testing.T, client *http.Client, base string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/api/v1/iam/check", strings.NewReader(`"x"`))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
