@@ -97,9 +97,10 @@ func (m *MemoryAdminStorage) GetAssignment(ctx context.Context, id string) (*Adm
 	return &a, nil
 }
 
-// getAssignmentVersion reads a detached copy of an assignment with its
-// encoded form, the version swapAssignment commits against.
-func (m *MemoryAdminStorage) getAssignmentVersion(ctx context.Context, id string) (*AdminAssignment, []byte, error) {
+// GetAssignmentVersion reads a detached copy of an assignment with its
+// encoded form, the version SwapAssignment and DeleteAssignmentVersion
+// commit against.
+func (m *MemoryAdminStorage) GetAssignmentVersion(ctx context.Context, id string) (*AdminAssignment, []byte, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if id == "" {
@@ -120,28 +121,53 @@ func (m *MemoryAdminStorage) getAssignmentVersion(ctx context.Context, id string
 	return &a, version, nil
 }
 
-// swapAssignment stores assignment only while the stored record still
-// encodes to version; it reports false when the record changed or is gone.
-func (m *MemoryAdminStorage) swapAssignment(ctx context.Context, assignment *AdminAssignment, version []byte) (bool, error) {
+// SwapAssignment stores assignment only while the stored record still
+// encodes to version, and returns the version it wrote; it reports false
+// when the record changed or is gone.
+func (m *MemoryAdminStorage) SwapAssignment(ctx context.Context, assignment *AdminAssignment, version []byte) ([]byte, bool, error) {
+	const op = "iam.admin_storage.update_assignment"
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if assignment == nil || assignment.ID == "" {
-		return false, &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: "iam.admin_storage.update_assignment", Err: ErrAdminAssignmentInvalid}
+		return nil, false, &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: op, Err: ErrAdminAssignmentInvalid}
 	}
-	stored, exists := m.assignments[assignment.ID]
+	if ok, err := m.holdsVersion(assignment.ID, version, op); err != nil || !ok {
+		return nil, false, err
+	}
+	a := *assignment
+	written, err := json.Marshal(&a)
+	if err != nil {
+		return nil, false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	m.assignments[assignment.ID] = &a
+	return written, true, nil
+}
+
+// DeleteAssignmentVersion removes an assignment only while the stored record
+// still encodes to version; it reports false when the record changed or is
+// gone.
+func (m *MemoryAdminStorage) DeleteAssignmentVersion(ctx context.Context, id string, version []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ok, err := m.holdsVersion(id, version, "iam.admin_storage.delete_assignment")
+	if ok {
+		delete(m.assignments, id)
+	}
+	return ok, err
+}
+
+// holdsVersion reports whether the stored record id still encodes to
+// version. The caller holds m.mu.
+func (m *MemoryAdminStorage) holdsVersion(id string, version []byte, op string) (bool, error) {
+	stored, exists := m.assignments[id]
 	if !exists {
 		return false, nil
 	}
 	current, err := json.Marshal(stored)
 	if err != nil {
-		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.admin_storage.update_assignment", Err: err}
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-	if !bytes.Equal(current, version) {
-		return false, nil
-	}
-	a := *assignment
-	m.assignments[assignment.ID] = &a
-	return true, nil
+	return bytes.Equal(current, version), nil
 }
 
 // UpdateAssignment updates an existing admin assignment.
