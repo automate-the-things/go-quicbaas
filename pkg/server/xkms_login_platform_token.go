@@ -238,7 +238,6 @@ func (m *xkmsLoginPlatformTokenModule) revokeSessionToken(ctx context.Context, p
 	return provider.RevokeSessionToken(ctx, token)
 }
 
-
 // revokeSessionRefresh revokes the logout's refresh credential at provider,
 // only when it belongs to the session of the bearer whose claims are given.
 func (m *xkmsLoginPlatformTokenModule) revokeSessionRefresh(ctx context.Context, provider *iam.OIDCProvider, refresh string, bearer *iam.Claims) error {
