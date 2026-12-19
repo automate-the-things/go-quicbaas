@@ -1076,10 +1076,9 @@ func (m *SigningKeyManager) Rotate() error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{
-		Backend:  m.storeType,
-		KeyID:    m.cn,
-		TenantID: m.tenantID,
+	if _, err := svc.RotateKey(kmsCallerContext(ctx, m.tenantID), &transport.RotateKeyRequest{
+		Backend: m.storeType,
+		KeyID:   m.cn,
 	}); err != nil {
 		return err
 	}
@@ -1126,6 +1125,17 @@ func (m *SigningKeyManager) Rotate() error {
 // spelled.
 func isSystemTenant(tenantID string) bool {
 	return tenantID == "" || qrdbsdk.IsSystemTenant(tenantID)
+}
+
+// kmsCallerContext binds the key manager's tenant as the caller identity a
+// KMS call takes its tenant from: go-xkms resolves the tenant of a key call
+// from the ctx identity alone. The manager acts on its own key, so its tenant
+// replaces any identity ctx carries; "" names the system tenant.
+func kmsCallerContext(ctx context.Context, tenantID string) context.Context {
+	if isSystemTenant(tenantID) {
+		tenantID = qrdbsdk.SystemTenantID
+	}
+	return xkmssdk.WithIdentity(ctx, &qrdbsdk.Identity{TenantID: tenantID})
 }
 
 // requireExactSystemKey refuses a system rotation the xkms common-name lookup
