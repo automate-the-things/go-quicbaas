@@ -17,6 +17,7 @@ import (
 	"context"
 	"strings"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -107,11 +108,27 @@ type HomeRealmDirectory struct {
 	// not a tenant-barrier-routed store, so HRD reads succeed pre-unseal.
 	shared interfaces.KVStore
 
-	// creator is shared's guarded create. Registration binds a domain or host
-	// to its first tenant with one PutIfAbsent, so of two concurrent
-	// registrations of one name exactly one is stored.
-	creator tenantCreator
+	// binder is shared's guarded create and guarded swap. Registration binds
+	// a domain or host to its first tenant with one PutIfAbsent, so of two
+	// concurrent registrations of one name exactly one is stored; a tenant
+	// whose create found the name bound learns it is the owner only from a
+	// CompareAndSwap of the binding onto itself, arbitrated in the store.
+	binder ownerBinder
 }
+
+// ownerBinder is the store capability registration needs: the guarded
+// create that binds a name, and the guarded swap that confirms who holds it.
+// Both are decided inside the store, never by a read that may come from a
+// lagging replica.
+type ownerBinder interface {
+	tenantCreator
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (swapped bool, err error)
+}
+
+// hrdRegisterAttempts bounds the create-then-confirm rounds of one
+// registration. A round repeats only when the binding changed between the
+// guarded create and the guarded swap (the owner unregistered meanwhile).
+const hrdRegisterAttempts = 8
 
 var _ HomeRealmResolver = (*HomeRealmDirectory)(nil)
 
@@ -120,13 +137,14 @@ func NewHomeRealmDirectory(shared interfaces.KVStore) (*HomeRealmDirectory, erro
 	if shared == nil {
 		return nil, &HRDInvalidError{Reason: "shared store must not be nil"}
 	}
-	// The guarded create is a capability of the store, asserted once here
-	// and never emulated: a read followed by a write cannot decide a create.
-	creator, ok := shared.(tenantCreator)
+	// The guarded create and swap are capabilities of the store, asserted
+	// once here and never emulated: a read followed by a write cannot decide
+	// a create, and a read cannot decide who holds a binding.
+	binder, ok := shared.(ownerBinder)
 	if !ok {
-		return nil, &HRDInvalidError{Reason: "shared store must support PutIfAbsent"}
+		return nil, &HRDInvalidError{Reason: "shared store must support PutIfAbsent and CompareAndSwap"}
 	}
-	return &HomeRealmDirectory{shared: shared, creator: creator}, nil
+	return &HomeRealmDirectory{shared: shared, binder: binder}, nil
 }
 
 // RegisterDomain binds an email/SNI domain to a tenant. This is the tenant
@@ -399,24 +417,80 @@ func (d *HomeRealmDirectory) lookup(ctx context.Context, key string) (string, bo
 }
 
 // registerOwner binds key to tenantID with one guarded create. When the key
-// is already bound, the call succeeds only if tenantID is the owner; any other
-// tenant gets an *HRDConflictError naming the owner.
+// is already bound, the call succeeds only if a guarded swap confirms tenantID
+// is the owner. Any other tenant gets an *HRDConflictError: it names the
+// owner once a read names a tenant whose binding a guarded swap confirms,
+// and names none when the name stayed bound to another tenant through every
+// round but no read named the holder. A read failure other than not-found is
+// returned as is. Only when the binding keeps changing under it (a round
+// finds the name unbound after its create was refused) does the registration
+// give up with an *HRDRegistrationContendedError.
 func (d *HomeRealmDirectory) registerOwner(ctx context.Context, key, tenantID string) error {
-	stored, err := d.creator.PutIfAbsent(ctx, key, []byte(tenantID))
-	if err != nil {
-		return err
+	value := []byte(tenantID)
+	// moved records a round that found the name unbound after its create
+	// was refused: the binding changed under the registration. Without one,
+	// every round found the name held by a tenant other than tenantID.
+	moved := false
+	for attempt := 0; attempt < hrdRegisterAttempts; attempt++ {
+		stored, err := d.binder.PutIfAbsent(ctx, key, value)
+		if err != nil {
+			return err
+		}
+		if stored {
+			return nil
+		}
+		// The name was bound when the create ran. Whether tenantID holds it
+		// is decided by a guarded swap of the binding onto itself, so a read
+		// from a lagging replica can never report a former owner as the
+		// current one.
+		owned, err := d.binder.CompareAndSwap(ctx, key, value, value)
+		if err != nil {
+			return err
+		}
+		if owned {
+			return nil
+		}
+		// Another tenant holds the name, or it was unbound since the create.
+		// The read only names the owner for the conflict; a confirmed miss
+		// means the binding moved, so the guarded create runs again. Any
+		// other read failure is the store's, and is returned as is.
+		data, err := d.shared.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				moved = true
+				continue
+			}
+			return err
+		}
+		owner := string(data)
+		if owner == "" {
+			moved = true
+			continue
+		}
+		if owner == tenantID {
+			// The swap just refuted this read: it is stale. Read again.
+			continue
+		}
+		// A read may come from a lagging replica and name a former owner, so
+		// the conflict names owner only once a guarded swap of the binding
+		// onto itself confirms the store holds it for owner. A refused swap
+		// means the read was stale or the binding moved: another round.
+		held, err := d.binder.CompareAndSwap(ctx, key, data, data)
+		if err != nil {
+			return err
+		}
+		if held {
+			return &HRDConflictError{Owner: owner}
+		}
 	}
-	if stored {
-		return nil
+	if !moved {
+		// Every round's create and self-swap were refused: the name stayed
+		// bound to another tenant throughout, a conflict however stale the
+		// reads were. No read named an owner the store confirmed, so the
+		// conflict names none.
+		return &HRDConflictError{}
 	}
-	existing, err := d.shared.Get(ctx, key)
-	if err != nil {
-		return err
-	}
-	if string(existing) != tenantID {
-		return &HRDConflictError{Owner: string(existing)}
-	}
-	return nil
+	return &HRDRegistrationContendedError{Attempts: hrdRegisterAttempts}
 }
 
 // requireOwner rejects an unregister by a tenant that does not own the entry.

@@ -166,7 +166,7 @@ func (s *kvStorage) commitConditional(ctx context.Context, op string, build func
 		if err != nil {
 			return err
 		}
-		if batch == nil || batch.Len() == 0 {
+		if batch.empty() {
 			return nil
 		}
 		err = s.kv.Apply(ctx, batch)
@@ -186,10 +186,10 @@ func (s *kvStorage) commitConditional(ctx context.Context, op string, build func
 // raw is nil.
 func expectStored(batch *KVBatch, objKey *ObjectKey, raw []byte) {
 	if raw == nil {
-		batch.ExpectAbsent(objKey.CatalogKey())
+		batch.expectAbsent(objKey.CatalogKey())
 		return
 	}
-	batch.ExpectValue(objKey.CatalogKey(), raw)
+	batch.expectValue(objKey.CatalogKey(), raw)
 }
 
 // storedEntry returns the entry stored under objKey, or nil when there is
@@ -376,10 +376,12 @@ func (s *kvStorage) DeleteEntries(ctx context.Context, keys []string) error {
 			if err != nil {
 				return nil, err
 			}
+			// A key read as absent still guards the batch: a writer that
+			// creates it before the commit makes the whole delete re-read.
+			expectStored(batch, objKey, raw)
 			if existing == nil {
 				continue
 			}
-			expectStored(batch, objKey, raw)
 			batch.Delete(objKey.CatalogKey())
 			if err := s.indexManager.DeleteIndexes(batch, existing); err != nil {
 				return nil, err
