@@ -59,18 +59,23 @@ type enableEncryptionCapture struct {
 func (c *enableEncryptionCapture) service(t *testing.T) *fakeBarrierService {
 	t.Helper()
 	return &fakeBarrierService{
-		enableEncryptionFn: func(_ context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
+		enableEncryptionFn: func(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
 			c.called = true
 			c.tenantID = tenantID
 			c.opts = opts
 			if opts.Credentials.Secret != nil {
-				plain, err := opts.Credentials.Secret.Open()
+				plain, err := opts.Credentials.Secret.Open(ctx)
 				if err != nil {
 					t.Errorf("open the forwarded credential: %v", err)
 					return nil
 				}
 				defer plain.Destroy()
-				c.passphraseIsWire = plain.EqualTo(wirePassphrase)
+				matched, eqErr := plain.EqualTo(wirePassphrase)
+				if eqErr != nil {
+					t.Errorf("compare the forwarded credential: %v", eqErr)
+					return nil
+				}
+				c.passphraseIsWire = matched
 			}
 			return nil
 		},

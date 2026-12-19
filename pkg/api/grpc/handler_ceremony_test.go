@@ -155,7 +155,7 @@ func TestCeremonyInitialize_Success(t *testing.T) {
 	if seen == nil {
 		t.Fatal("expected initFn invocation")
 	}
-	if seen.SOPin != "sopin" || seen.UserPin != "userpin" || seen.CredentialSealStrategy != "auto" {
+	if string(seen.SOPin) != "sopin" || string(seen.UserPin) != "userpin" || seen.CredentialSealStrategy != "auto" {
 		t.Fatalf("unexpected request: %#v", seen)
 	}
 	if seen.Threshold != 2 || len(seen.Officers) != 2 || seen.Officers[1].Username != "bob" {

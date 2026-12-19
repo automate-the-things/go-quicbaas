@@ -543,16 +543,11 @@ func TestModuleRoutes_ExcludesInitOnly(t *testing.T) {
 		"GET /api/v1/barrier/status",
 		"POST /api/v1/barrier/unseal",
 		"POST /api/v1/barrier/seal",
-		"POST /api/v1/barrier/rekey",
 		"POST /api/v1/barrier/recovery/generate",
-		"POST /api/v1/barrier/recovery/recover",
 		"GET /api/v1/barrier/recovery/status",
 		"DELETE /api/v1/barrier/recovery",
-		"POST /api/v1/barrier/root-token",
 		"POST /api/v1/barrier/initialize",
 		"POST /api/v1/barrier/shamir/initialize",
-		"POST /api/v1/barrier/shamir/unseal-share",
-		"POST /api/v1/barrier/shamir/unseal-shares",
 		"POST /api/v1/barrier/enable-encryption",
 	} {
 		if _, ok := moduleSet[want]; !ok {

@@ -15,7 +15,6 @@
 
 package server
 
-
 // initTimeSeriesStorage is a no-op. The qrdb node always owns time-series
 // storage; startTimeSeries wires the node's SDK transport directly.
 func (s *Server) initTimeSeriesStorage() error {

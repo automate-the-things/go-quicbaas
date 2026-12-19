@@ -117,7 +117,7 @@ func TestBarrierInit_EmptyPINFilePathIsRefused(t *testing.T) {
 	assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code)
 	assert.Contains(t, err.Error(), "--so-pin-file is empty")
 	if fc != nil && fc.lastInitReq != nil {
-		assert.True(t, fc.lastInitReq.SOPin != "envso", "the env SO PIN was used")
+		assert.True(t, string(fc.lastInitReq.SOPin) != "envso", "the env SO PIN was used")
 		t.Fatal("initialize was sent despite the empty --so-pin-file")
 	}
 }
