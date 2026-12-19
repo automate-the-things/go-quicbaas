@@ -97,16 +97,69 @@ func TestEmbeddedCLI_DataDirFlagAcrossProcesses(t *testing.T) {
 	require.Error(t, err, "without --data-dir the document is not in the second process's store: %s", out)
 }
 
-// embeddedDataDir takes storage.data_dir when the invocation sets it, ahead
-// of embeddedDataDirEnv, and keeps it at exit.
-func TestEmbeddedDataDir_StorageDataDirFirst(t *testing.T) {
-	want := filepath.Join(t.TempDir(), "configured")
-	t.Setenv(embeddedDataDirEnv, filepath.Join(t.TempDir(), "env"))
-	viper.Set("storage.data_dir", want)
-	t.Cleanup(func() { viper.Set("storage.data_dir", nil) })
-	dir, removeOnExit, err := embeddedDataDir()
+// embeddedDataDir takes an explicit --data-dir ahead of embeddedDataDirEnv
+// and keeps it at exit; storage.data_dir, which a config file or the
+// environment sets for a server, is never the CLI's store.
+func TestEmbeddedDataDir_ExplicitOnly(t *testing.T) {
+	t.Cleanup(releaseEmbeddedDataDir)
+	server := filepath.Join(t.TempDir(), "server-store")
+	prev, wasSet := viper.Get("storage.data_dir"), viper.IsSet("storage.data_dir")
+	viper.Set("storage.data_dir", server)
+	t.Cleanup(func() {
+		if wasSet {
+			viper.Set("storage.data_dir", prev)
+		} else {
+			viper.Set("storage.data_dir", nil)
+		}
+	})
+
+	dir, removeOnExit, err := embeddedDataDirFrom("")
 	require.NoError(t, err)
-	assert.Equal(t, want, dir)
+	assert.True(t, removeOnExit, "storage.data_dir alone names no CLI store")
+	assert.NotEqual(t, server, dir)
+	require.NoError(t, os.RemoveAll(dir))
+	assert.NoDirExists(t, server)
+
+	flag := filepath.Join(t.TempDir(), "flag")
+	t.Setenv(embeddedDataDirEnv, filepath.Join(t.TempDir(), "env"))
+	dir, removeOnExit, err = embeddedDataDirFrom(flag)
+	require.NoError(t, err)
+	assert.Equal(t, flag, dir)
 	assert.False(t, removeOnExit)
-	assert.DirExists(t, want)
+}
+
+// A named directory is narrowed to 0700, and one that holds another store,
+// one issued under another trust domain, or one another invocation is using
+// is refused.
+func TestEmbeddedDataDir_Refusals(t *testing.T) {
+	t.Cleanup(releaseEmbeddedDataDir)
+	var refused *EmbeddedDataDirRefusedError
+
+	loose := filepath.Join(t.TempDir(), "loose")
+	require.NoError(t, os.Mkdir(loose, 0o755))
+	_, _, err := embeddedDataDirFrom(loose)
+	require.NoError(t, err)
+	info, err := os.Stat(loose)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "an existing directory is narrowed")
+
+	_, _, err = embeddedDataDirFrom(loose)
+	require.ErrorAs(t, err, &refused, "a store another invocation holds is refused")
+	assert.Contains(t, refused.Reason, "another invocation")
+	releaseEmbeddedDataDir()
+	_, _, err = embeddedDataDirFrom(loose)
+	require.NoError(t, err, "released, the store is the CLI's again")
+	releaseEmbeddedDataDir()
+
+	foreign := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(foreign, "data"), 0o700))
+	_, _, err = embeddedDataDirFrom(foreign)
+	require.ErrorAs(t, err, &refused, "a server's store is refused")
+	assert.NoFileExists(t, filepath.Join(foreign, embeddedDataDirMarker))
+
+	other := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(other, embeddedDataDirMarker), []byte("example.org"), 0o600))
+	_, _, err = embeddedDataDirFrom(other)
+	require.ErrorAs(t, err, &refused, "a store of another trust domain is refused")
+	assert.Contains(t, refused.Reason, "example.org")
 }
