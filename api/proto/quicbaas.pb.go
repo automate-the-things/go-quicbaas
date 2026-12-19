@@ -10312,7 +10312,7 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\x0eEncryptionType\x12\x1f\n" +
 	"\x1bENCRYPTION_TYPE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14ENCRYPTION_TYPE_NONE\x10\x01\x12\x1a\n" +
-	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x92,\n" +
+	"\x16ENCRYPTION_TYPE_AES256\x10\x022\x93,\n" +
 	"\bQuicBaaS\x12D\n" +
 	"\x03Put\x12\x17.quicbaas.v1.PutRequest\x1a\x18.quicbaas.v1.PutResponse\"\n" +
 	"\xc2\xf3\x18\x06kv:put\x12D\n" +
@@ -10374,9 +10374,9 @@ const file_api_proto_quicbaas_proto_rawDesc = "" +
 	"\vReplaceNode\x12\x1f.quicbaas.v1.ReplaceNodeRequest\x1a .quicbaas.v1.ReplaceNodeResponse\"\x14\xc2\xf3\x18\x10admin:add_member\x12a\n" +
 	"\vUpgradeNode\x12\x1f.quicbaas.v1.UpgradeNodeRequest\x1a .quicbaas.v1.UpgradeNodeResponse\"\x0f\xc2\xf3\x18\vadmin:drain\x12q\n" +
 	"\x10GetUpgradeStatus\x12$.quicbaas.v1.GetUpgradeStatusRequest\x1a%.quicbaas.v1.GetUpgradeStatusResponse\"\x10\xc2\xf3\x18\fadmin:status\x12h\n" +
-	"\rGetCacheStats\x12!.quicbaas.v1.GetCacheStatsRequest\x1a\".quicbaas.v1.GetCacheStatsResponse\"\x10\xc2\xf3\x18\fadmin:status\x12e\n" +
+	"\rGetCacheStats\x12!.quicbaas.v1.GetCacheStatsRequest\x1a\".quicbaas.v1.GetCacheStatsResponse\"\x10\xc2\xf3\x18\fadmin:status\x12f\n" +
 	"\n" +
-	"ClearCache\x12\x1e.quicbaas.v1.ClearCacheRequest\x1a\x1f.quicbaas.v1.ClearCacheResponse\"\x16\xc2\xf3\x18\x12admin:capabilities\x12k\n" +
+	"ClearCache\x12\x1e.quicbaas.v1.ClearCacheRequest\x1a\x1f.quicbaas.v1.ClearCacheResponse\"\x17\xc2\xf3\x18\x13shared_state:manage\x12k\n" +
 	"\x0eGetCacheConfig\x12\".quicbaas.v1.GetCacheConfigRequest\x1a#.quicbaas.v1.GetCacheConfigResponse\"\x10\xc2\xf3\x18\fadmin:status\x12z\n" +
 	"\x11UpdateCacheConfig\x12%.quicbaas.v1.UpdateCacheConfigRequest\x1a&.quicbaas.v1.UpdateCacheConfigResponse\"\x16\xc2\xf3\x18\x12admin:capabilitiesB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
