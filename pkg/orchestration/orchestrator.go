@@ -2139,6 +2139,13 @@ func (s *agentServiceImpl) authorizeSandboxLaunch(ctx context.Context, backend A
 	if err != nil {
 		return SandboxNetworkDefault, err
 	}
+	// The sandbox-network kind governs a container's network mode: a launch
+	// in SandboxModeNone starts no container, so the tenant's network list has
+	// nothing to decide. A request for host networking was refused above for
+	// every mode.
+	if launch.mode == SandboxModeNone {
+		return network, nil
+	}
 	if err := s.authorizeTenantSandboxNetwork(ctx, network, launch.requestedNetwork); err != nil {
 		return SandboxNetworkDefault, err
 	}

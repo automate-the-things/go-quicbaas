@@ -104,7 +104,7 @@ func TestSpawnSession_TenantSandboxNetworkPolicyDeniesRefuses(t *testing.T) {
 	impl.SetTenantPolicyProvider(policies)
 
 	ctx := context.WithValue(context.Background(), tenantContextKey{}, "acme")
-	_, err := svc.SpawnSession(ctx, &SpawnSessionRequest{Backend: "mock"})
+	_, err := svc.SpawnSession(ctx, &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
 	var denied *TenantSandboxNetworkDeniedError
 	if !errors.As(err, &denied) {
 		t.Fatalf("SpawnSession error = %v, want *TenantSandboxNetworkDeniedError", err)
@@ -131,7 +131,7 @@ func TestSpawnSession_TenantSandboxNetworkPolicyErrorRefuses(t *testing.T) {
 	sentinel := errors.New("store unavailable")
 	impl.SetTenantPolicyProvider(&networkLookupPolicies{err: sentinel})
 
-	_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock"})
+	_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("SpawnSession error = %v, want the lookup error", err)
 	}

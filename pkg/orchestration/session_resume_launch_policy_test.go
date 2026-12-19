@@ -22,13 +22,35 @@ import (
 // TestPromptSession_ResumeAppliesTenantNetworkPolicy pins that a resumed
 // session's replacement agent is launched only on a network the tenant's
 // signed sandbox-network policy admits, as a spawn's is.
+// recordContainerSandbox marks a session's durable record as launched in a
+// container, working in a host directory the daemon's mount policy admits:
+// the sandbox-network decision governs only a launch that starts one, and the
+// harnesses' backends run without a container runtime.
+func recordContainerSandbox(t *testing.T, svc *agentServiceImpl, tenantID, sessionID string) {
+	t.Helper()
+	root := t.TempDir()
+	svc.SetMountPolicy(&MountPolicy{AllowedRoots: []string{root}})
+	ctx := context.Background()
+	record, err := svc.store.GetSession(ctx, tenantID, sessionID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	record.SandboxMode = SandboxModeRequired
+	record.WorkDir = root
+	if err := svc.store.PutSession(ctx, record); err != nil {
+		t.Fatalf("PutSession: %v", err)
+	}
+}
+
 func TestPromptSession_ResumeAppliesTenantNetworkPolicy(t *testing.T) {
 	t.Parallel()
 
 	first := newResumeHarness(t, nil)
 	sessionID := first.spawnAndConverse(t, "tenant-a", "/work/repo", true)
+	recordContainerSandbox(t, first.service, "tenant-a", sessionID)
 
 	second := first.restart(t)
+	second.service.SetMountPolicy(first.service.mountPolicy)
 	policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "the default network is not kept"}}
 	second.service.SetTenantPolicyProvider(policies)
 
@@ -104,6 +126,7 @@ func TestRotateSessionAccount_ResumeAppliesTenantNetworkPolicy(t *testing.T) {
 	if _, err := h.service.PromptSession(ctx, &PromptSessionRequest{SessionID: sessionID, Prompt: "hi"}); err != nil {
 		t.Fatalf("PromptSession: %v", err)
 	}
+	recordContainerSandbox(t, h.service, "tenant-a", sessionID)
 	backend.setAutoPick("acct-b")
 	policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "the default network is not kept"}}
 	h.service.SetTenantPolicyProvider(policies)
@@ -125,5 +148,45 @@ func TestRotateSessionAccount_ResumeAppliesTenantNetworkPolicy(t *testing.T) {
 	}
 	if live != 1 {
 		t.Fatalf("live sessions = %d, want 1: a refused rotation must not close the session", live)
+	}
+}
+
+// TestAuthorizeSandboxLaunch_NoSandboxSkipsTenantNetwork pins that the
+// tenant's sandbox-network decision applies only to a launch that starts a
+// container, while a request for host networking is refused in every mode.
+func TestAuthorizeSandboxLaunch_NoSandboxSkipsTenantNetwork(t *testing.T) {
+	t.Parallel()
+
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	deny := func() (*agentServiceImpl, *networkLookupPolicies) {
+		policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "the bridge is not kept"}}
+		svc := &agentServiceImpl{}
+		svc.tenantPolicies = policies
+		return svc, policies
+	}
+
+	svc, policies := deny()
+	if _, err := svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: SandboxModeNone}); err != nil {
+		t.Fatalf("SandboxModeNone launch: %v, want no network decision", err)
+	}
+	if policies.gotTenant != "" {
+		t.Fatalf("network policy asked for tenant %q on a launch with no container", policies.gotTenant)
+	}
+
+	svc, _ = deny()
+	_, err := svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: SandboxModeNone, requestedNetwork: "host"})
+	var hostRefused *SandboxNetworkNotAllowedError
+	if !errors.As(err, &hostRefused) {
+		t.Fatalf("SandboxModeNone host request error = %v, want *SandboxNetworkNotAllowedError", err)
+	}
+
+	svc, policies = deny()
+	_, err = svc.authorizeSandboxLaunch(ctx, nil, sandboxLaunch{mode: SandboxModeRequired})
+	var denied *TenantSandboxNetworkDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("SandboxModeRequired launch error = %v, want *TenantSandboxNetworkDeniedError", err)
+	}
+	if policies.gotTenant != "tenant-a" {
+		t.Fatalf("network policy asked for tenant %q, want tenant-a", policies.gotTenant)
 	}
 }
