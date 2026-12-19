@@ -20,7 +20,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
-	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -76,6 +75,9 @@ type xkmsLoginPlatformTokenModule struct {
 	// refreshSession, when set, replaces the provider's RefreshSession;
 	// tests use it to fail one refresh.
 	refreshSession func(ctx context.Context, provider *iam.OIDCProvider, req iam.SessionRefreshRequest) (*iam.SessionTokens, error)
+	// revokeRefresh, when set, replaces the provider's
+	// RevokeSessionRefreshForBearer; tests use it to fail one revocation.
+	revokeRefresh func(ctx context.Context, provider *iam.OIDCProvider, refresh string, bearer *iam.Claims) error
 	// bearer authorizes the platform bearer a logout presents; its
 	// validator is built on first use.
 	bearer *platformBearerAuthenticator
@@ -236,6 +238,16 @@ func (m *xkmsLoginPlatformTokenModule) revokeSessionToken(ctx context.Context, p
 	return provider.RevokeSessionToken(ctx, token)
 }
 
+
+// revokeSessionRefresh revokes the logout's refresh credential at provider,
+// only when it belongs to the session of the bearer whose claims are given.
+func (m *xkmsLoginPlatformTokenModule) revokeSessionRefresh(ctx context.Context, provider *iam.OIDCProvider, refresh string, bearer *iam.Claims) error {
+	if m.revokeRefresh != nil {
+		return m.revokeRefresh(ctx, provider, refresh, bearer)
+	}
+	return provider.RevokeSessionRefreshForBearer(ctx, refresh, bearer)
+}
+
 // readLifecycleBody reads the request body up to xkmsLifecycleBodyLimit and
 // restores it, so next sees the body unchanged.
 func readLifecycleBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
@@ -377,19 +389,34 @@ func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) htt
 		}
 
 		ctx := tenantctx.WithTenant(r.Context(), identity.TenantID)
+		bearer := strings.Fields(r.Header.Get("Authorization"))[1]
 		// The refresh credential is revoked first: while it fails, the
 		// bearer stays live, so the client can retry the same logout. Once
-		// it is revoked, a retry revokes it again harmlessly.
+		// it is revoked, a retry succeeds without revoking it again.
 		if refresh := lifecycleRefreshToken(raw); refresh != "" {
-			// A refresh credential the provider never issued is not its to
-			// revoke; RevokeSessionToken reports that as not found, and a
-			// lookup that failed as that failure.
-			if err := m.revokeSessionToken(ctx, provider, refresh); err != nil && !dberrors.IsNotFound(err) {
+			// Only the authenticated session's own refresh credential is
+			// revocable here: the provider refuses an access token, another
+			// grant's refresh token, and a credential of another tenant,
+			// subject or session, and revokes nothing.
+			claims, err := provider.ValidateAccessToken(ctx, bearer)
+			if err != nil {
+				if platformBearerStoreUnavailable(err) {
+					http.Error(w, "identity service unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				http.Error(w, "invalid token", http.StatusUnauthorized)
+				return
+			}
+			if err := m.revokeSessionRefresh(ctx, provider, refresh, claims); err != nil {
+				var refused *iam.SessionLogoutRefusedError
+				if errors.As(err, &refused) {
+					http.Error(w, "invalid refresh token", http.StatusUnauthorized)
+					return
+				}
 				http.Error(w, "logout failed", http.StatusInternalServerError)
 				return
 			}
 		}
-		bearer := strings.Fields(r.Header.Get("Authorization"))[1]
 		if err := m.revokeSessionToken(ctx, provider, bearer); err != nil {
 			http.Error(w, "logout failed", http.StatusInternalServerError)
 			return
