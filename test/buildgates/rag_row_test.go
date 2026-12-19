@@ -14,6 +14,7 @@
 package buildgates
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,6 +23,57 @@ import (
 // oneLine collapses the line breaks and indentation of wrapped markdown.
 func oneLine(text string) string {
 	return strings.Join(strings.Fields(text), " ")
+}
+
+// ragEntryHeading opens the rag row's changelog entry (go-quicbaas#1672).
+const ragEntryHeading = "**The rag row of the SPEC"
+
+// ragChangelogEntry returns the rag row's changelog entry on one line: from
+// its changelog.d fragment while unreleased, or from CHANGELOG.md once
+// `make changelog` has folded the fragment into a release (#3622).
+func ragChangelogEntry(t *testing.T, root string) string {
+	t.Helper()
+	fragment, err := os.ReadFile(filepath.Join(root, "changelog.d", "1672-rag-shipped.md"))
+	if err == nil {
+		return oneLine(string(fragment))
+	}
+	if !os.IsNotExist(err) {
+		t.Fatalf("read changelog.d/1672-rag-shipped.md: %v", err)
+	}
+	changelog := oneLine(readFile(t, filepath.Join(root, "CHANGELOG.md")))
+	start := strings.Index(changelog, ragEntryHeading)
+	if start < 0 {
+		t.Fatal("neither changelog.d/1672-rag-shipped.md nor CHANGELOG.md carries the rag row entry")
+	}
+	entry := changelog[start:]
+	// The entry ends where the next bullet or heading starts.
+	for _, next := range []string{" - ", " #"} {
+		if end := strings.Index(entry, next); end >= 0 {
+			entry = entry[:end]
+		}
+	}
+	return entry
+}
+
+
+// TestRAGChangelogEntryAfterRelease: once a release folds the fragment into
+// CHANGELOG.md, the entry is read from there, up to the next entry (#3622).
+func TestRAGChangelogEntryAfterRelease(t *testing.T) {
+	root := t.TempDir()
+	changelog := "# Changelog\n\n## v1.0.0\n\n### Changed\n\n" +
+		"- **The rag row of the SPEC stays in progress (go-quicbaas#1672).** On a\n" +
+		"  clustered node document ingest and delete are refused.\n" +
+		"- **Another entry.** The row of the SPEC is shipped.\n\n### Fixed\n"
+	if err := os.WriteFile(filepath.Join(root, "CHANGELOG.md"), []byte(changelog), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entry := ragChangelogEntry(t, root)
+	if !strings.Contains(entry, "clustered node document ingest and delete are refused") {
+		t.Errorf("entry = %q, want the folded rag entry", entry)
+	}
+	if strings.Contains(entry, "Another entry") || strings.Contains(entry, "is shipped") {
+		t.Errorf("entry = %q runs into the next entry", entry)
+	}
 }
 
 // TestRAGDocsStateTheClusteredWriteRefusal: the shared go-qrdb RAG service
@@ -37,12 +89,12 @@ func TestRAGDocsStateTheClusteredWriteRefusal(t *testing.T) {
 	if !strings.Contains(api, "On a clustered node `RAGIngestDocument` and `RAGDeleteDocument` are refused") {
 		t.Error("docs/rag/api.md does not state that a clustered node refuses RAG ingest and delete")
 	}
-	fragment := oneLine(readFile(t, filepath.Join(repoRoot, "changelog.d", "1672-rag-shipped.md")))
-	if strings.Contains(fragment, "row of the SPEC is shipped") {
-		t.Error("changelog.d/1672-rag-shipped.md calls the rag row shipped while a clustered node refuses RAG ingest and delete")
+	entry := ragChangelogEntry(t, repoRoot)
+	if strings.Contains(entry, "row of the SPEC is shipped") {
+		t.Error("the rag changelog entry calls the rag row shipped while a clustered node refuses RAG ingest and delete")
 	}
-	if !strings.Contains(fragment, "clustered node document ingest and delete are refused") {
-		t.Error("changelog.d/1672-rag-shipped.md does not name the clustered ingest and delete refusal")
+	if !strings.Contains(entry, "clustered node document ingest and delete are refused") {
+		t.Error("the rag changelog entry does not name the clustered ingest and delete refusal")
 	}
 }
 
@@ -59,8 +111,8 @@ func TestRAGDocsStateTheMCPChunkMinSizeRefusal(t *testing.T) {
 	if !strings.Contains(api, "Over MCP an ingest with a nonzero `ChunkMinSize` is refused") {
 		t.Error("docs/rag/api.md does not state that MCP refuses a nonzero ChunkMinSize")
 	}
-	fragment := oneLine(readFile(t, filepath.Join(repoRoot, "changelog.d", "1672-rag-shipped.md")))
-	if !strings.Contains(fragment, "short of full parity") || !strings.Contains(fragment, "`ChunkMinSize` is refused") {
-		t.Error("changelog.d/1672-rag-shipped.md claims transport parity while MCP refuses a nonzero ChunkMinSize")
+	entry := ragChangelogEntry(t, repoRoot)
+	if !strings.Contains(entry, "short of full parity") || !strings.Contains(entry, "`ChunkMinSize` is refused") {
+		t.Error("the rag changelog entry claims transport parity while MCP refuses a nonzero ChunkMinSize")
 	}
 }
