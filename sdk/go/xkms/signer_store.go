@@ -24,6 +24,6 @@ import (
 // xkmssdk.SignerOpts.
 type SignerStorer = xkmssignstore.SignerStorer
 
-// NewSignerStore persists crypto.Signers and per-blob signatures on a
-// StorageBackend; a Backend's SignerStore method returns one.
+// NewSignerStore persists crypto.Signers and per-blob signatures through a
+// go-qrdb DAO factory; a Backend's SignerStore method returns one.
 var NewSignerStore = xkmssignstore.NewSignerStore

@@ -110,7 +110,9 @@ func routeTPMPolicy(ctx context.Context, svc xkmstransport.TPMPolicyService, met
 		case "TPMPolicyGet":
 			return tpmPolicyResult(svc.TPMPolicyGet(ctx, r))
 		case "TPMPolicyUpdate":
-			return tpmPolicyResult(svc.TPMPolicyUpdate(ctx, r))
+			// The SDK's update names a policy and re-captures every branch;
+			// the branch update from signed reference values is not offered.
+			return tpmPolicyResult(svc.TPMPolicyUpdate(ctx, &xkmstransport.TPMPolicyUpdateRequest{TenantID: r.TenantID, Name: r.Name}))
 		default:
 			return tpmPolicyResult(svc.TPMPolicyRevoke(ctx, r))
 		}
