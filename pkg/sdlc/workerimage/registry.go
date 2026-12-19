@@ -66,13 +66,19 @@ type NPMRegistry struct {
 // modified.
 func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+	// Hostname, not Host: "https://:443" has a Host of ":443" and no host.
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
 		return nil, &InvalidConfigError{Field: "npm_registry_url", Message: "must be an absolute https URL"}
 	}
 	if client == nil {
 		client = &http.Client{Timeout: defaultRegistryTimeout}
 	}
 	c := *client
+	base := client.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	c.Transport = redirectLocationGuard{base: base}
 	previous := client.CheckRedirect
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if err := checkHTTPS(req.URL); err != nil {
@@ -91,6 +97,34 @@ func NewNPMRegistry(baseURL string, client *http.Client) (*NPMRegistry, error) {
 		return nil
 	}
 	return &NPMRegistry{baseURL: strings.TrimRight(parsed.String(), "/"), client: &c}, nil
+}
+
+// redirectLocationGuard refuses a redirect whose Location header does not
+// parse, before net/http reads it: net/http's own error quotes the header,
+// which may carry a user, a password or a token, and that error would reach
+// the caller's logs. A Location that parses goes on to CheckRedirect.
+type redirectLocationGuard struct {
+	base http.RoundTripper
+}
+
+// RoundTrip implements http.RoundTripper.
+func (g redirectLocationGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := g.base.RoundTrip(req)
+	if err != nil {
+		return resp, err
+	}
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		if loc := resp.Header.Get("Location"); loc != "" {
+			// The same resolution net/http's client makes of the header.
+			if _, perr := req.URL.Parse(loc); perr != nil {
+				_ = resp.Body.Close()
+				return nil, errMalformedRedirect
+			}
+		}
+	}
+	return resp, nil
 }
 
 // checkHTTPS refuses a redirect URL that is not https. The error keeps only
