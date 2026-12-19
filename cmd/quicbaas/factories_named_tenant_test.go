@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // TestGRPCClientOptions_NamedTenant checks that a non-empty --tenant adds
@@ -103,4 +104,40 @@ func TestNamedTenant_DefaultSystemNamesNoTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, sdkExplicit, len(sdkWithout)+1, "an explicit --tenant system is named through the SDK")
 	assert.Equal(t, qrdbsdk.SystemTenantID, namedTenantID())
+}
+
+// TestAuthFactorAdd_FIDO2CeremonyKeepsRouteTenant checks that the FIDO2
+// ceremony's per-tenant routes get a tenant on the call's context whether or
+// not --tenant was typed, and that the command's own --tenant, system
+// included, counts as named on data calls.
+func TestAuthFactorAdd_FIDO2CeremonyKeepsRouteTenant(t *testing.T) {
+	flag := rootCmd.PersistentFlags().Lookup("tenant")
+	require.NotNil(t, flag)
+	for _, tc := range []struct {
+		name      string
+		local     string
+		wantRoute string
+		wantNamed string
+	}{
+		{name: "no --tenant", local: "", wantRoute: qrdbsdk.SystemTenantID, wantNamed: ""},
+		{name: "command --tenant system", local: qrdbsdk.SystemTenantID, wantRoute: qrdbsdk.SystemTenantID, wantNamed: qrdbsdk.SystemTenantID},
+		{name: "command --tenant acme", local: "acme", wantRoute: "acme", wantNamed: "acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origTenant, origChanged := globalTenantID, flag.Changed
+			t.Cleanup(func() { globalTenantID, flag.Changed = origTenant, origChanged })
+			globalTenantID, flag.Changed = qrdbsdk.SystemTenantID, false
+
+			var route, named string
+			withCanonicalFIDO2EnrollFunc(t, func(ctx context.Context, _ *canonicalAuthFactorAddFlags) (string, error) {
+				route, named = sdktransport.TenantFromContext(ctx), namedTenantID()
+				return "AQIDBAUGBwgJCgsMDQ4PEA", nil
+			})
+			require.NoError(t, runCanonicalAuthFactorAdd(context.Background(), &canonicalAuthFactorAddFlags{
+				factorType: "fido2", label: "yubikey-5", user: "alice", tenant: tc.local,
+			}))
+			assert.Equal(t, tc.wantRoute, route, "the ceremony's route tenant")
+			assert.Equal(t, tc.wantNamed, named, "the tenant data calls name")
+		})
+	}
 }

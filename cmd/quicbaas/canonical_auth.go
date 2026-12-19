@@ -40,6 +40,7 @@ import (
 	xkmsfido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // canonicalFactorTypeFIDO2 is the factor type whose enrollment is performed by
@@ -408,11 +409,21 @@ func runCanonicalAuthFactorAdd(ctx context.Context, f *canonicalAuthFactorAddFla
 	// "registration_disabled" — an error that means "unknown email", which sent
 	// the reader looking for a policy switch rather than a wrong tenant.
 	//
-	// The flag the operator actually typed wins for both.
+	// The flag the operator actually typed wins for both. It is set through
+	// the root flag so the CLI treats it as named (namedTenantID), even when
+	// it names the system tenant.
 	if f.tenant != "" {
-		globalTenantID = f.tenant
+		if err := rootCmd.PersistentFlags().Set("tenant", f.tenant); err != nil {
+			return fmt.Errorf("auth factor add: set --tenant %q: %w", f.tenant, err)
+		}
 	}
 	if f.factorType == canonicalFactorTypeFIDO2 {
+		// The ceremony's per-tenant routes need a tenant even when --tenant
+		// is left at its system default, which names no tenant on data
+		// calls: the route tenant rides this call's context.
+		if globalTenantID != "" {
+			ctx = sdktransport.ContextWithTenant(ctx, globalTenantID)
+		}
 		credentialID, err := canonicalFIDO2EnrollFunc(ctx, f)
 		if err != nil {
 			return err
