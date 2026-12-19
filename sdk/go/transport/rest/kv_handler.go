@@ -254,6 +254,7 @@ func (h *kvHandler) handleDelete(ctx context.Context, req interface{}) (interfac
 	for k, v := range h.transport.headers {
 		httpReq.Header.Set(k, v)
 	}
+	setNamedTenant(httpReq)
 
 	// Execute request
 	resp, err := h.transport.client.Do(httpReq)
@@ -328,6 +329,7 @@ func (h *kvHandler) handleList(ctx context.Context, req interface{}) (interface{
 	for k, v := range h.transport.headers {
 		httpReq.Header.Set(k, v)
 	}
+	setNamedTenant(httpReq)
 
 	// Execute request
 	resp, err := h.transport.client.Do(httpReq)

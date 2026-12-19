@@ -13,12 +13,14 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
-// TestKVHandler_NamedTenant checks that KV put and get name the context's
+// TestKVHandler_NamedTenant checks that KV put, get, delete and list name the context's
 // tenant in X-Tenant-ID, and send no header when no tenant is bound.
 func TestKVHandler_NamedTenant(t *testing.T) {
 	requests := map[string]interface{}{
-		"Put": &service.PutRequest{EntityType: "users", ID: 7, Data: []byte(`{}`)},
-		"Get": &service.GetRequest{EntityType: "users", ID: 7},
+		"Put":    &service.PutRequest{EntityType: "users", ID: 7, Data: []byte(`{}`)},
+		"Get":    &service.GetRequest{EntityType: "users", ID: 7},
+		"Delete": &service.DeleteRequest{EntityType: "users", ID: 7},
+		"List":   &service.ListRequest{EntityType: "users"},
 	}
 	for method, req := range requests {
 		for _, tenantID := range []string{"tenant-a", ""} {
