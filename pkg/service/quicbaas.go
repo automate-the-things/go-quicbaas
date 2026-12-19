@@ -49,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
@@ -176,6 +177,7 @@ type quicBaaS struct {
 	attestationService        AttestationService
 	measuredLaunchRuntime     *orchestration.TPMAttestingRuntime
 	registryService           RegistryService
+	servicesService           ServicesService
 	pivService                PIVService
 	fido2Service              FIDO2Service
 	webauthnCredentialService WebAuthnCredentialService
@@ -195,6 +197,7 @@ type quicBaaS struct {
 	agentService              orchestration.AgentService
 	sdlcService               *SDLCService
 	promptService             atomic.Pointer[PromptService]
+	policyDocumentService     atomic.Pointer[policyDocumentsHolder]
 	messagingService          messaging.Service
 	databaseService           DatabaseService
 	schedulerEngine           interfaces.SchedulerEngine
@@ -665,6 +668,10 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		}
 		return registry.NewFromClient(ctx, client)
 	})
+
+	// The service plane is always wired; its resolver comes from the node,
+	// and without one every verb answers ErrServicePlaneNotConfigured.
+	svc.servicesService = NewServicesService(b.servicePlane)
 
 	// The PIV and FIDO2 services are always wired. PIV is a stateless
 	// delegate to the composed go-xkms service singleton (typed
@@ -5278,6 +5285,11 @@ func (s *quicBaaS) Registry() RegistryService {
 	return s.registryService
 }
 
+// Services returns the service plane. It is always non-nil.
+func (s *quicBaaS) Services() ServicesService {
+	return s.servicesService
+}
+
 // PIV returns the backend-scoped PIV composition service surfaced under
 // Security().Auth().PIV(). It is always non-nil: every verb delegates to
 // the composed go-xkms service, whose typed errors report the
@@ -5453,6 +5465,27 @@ func (s *quicBaaS) Prompts() *PromptService {
 // SetPromptService attaches the prompt service.
 func (s *quicBaaS) SetPromptService(svc *PromptService) {
 	s.promptService.Store(svc)
+}
+
+// policyDocumentsHolder boxes the documents Servicer so an interface value
+// can sit behind an atomic.Pointer.
+type policyDocumentsHolder struct {
+	servicer documents.Servicer
+}
+
+// PolicyDocuments returns the signed policy documents service, or nil when
+// none is mounted. It is not on the QuicBaaS interface: the embedded SDK
+// transport reaches it through an optional interface on the facade.
+func (s *quicBaaS) PolicyDocuments() documents.Servicer {
+	if holder := s.policyDocumentService.Load(); holder != nil {
+		return holder.servicer
+	}
+	return nil
+}
+
+// SetPolicyDocumentService mounts the signed policy documents service.
+func (s *quicBaaS) SetPolicyDocumentService(svc documents.Servicer) {
+	s.policyDocumentService.Store(&policyDocumentsHolder{servicer: svc})
 }
 
 // SetProjectBindingReader wires the SDLC binding store project deletes are
