@@ -359,8 +359,6 @@ github.com/jeremyhahn/go-xkms v0.67.0-alpha h1:orwHELjIzXP1grEFpeZ4qz366kh+rbSBd
 github.com/jeremyhahn/go-xkms v0.67.0-alpha/go.mod h1:OKiCexLg6LB7GAX4t/qsuiQ6+JL1iLwn9HryTSMa1bA=
 github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha h1:7HTj+l8SLZkQ2lesYWKLTPjEnwWKgm9aF/nYTKDOt1Q=
 github.com/jeremyhahn/go-xkms/sdk/go v0.67.0-alpha/go.mod h1:XCfwR3hAtVdcZyegWBLcchQAt0qZwInwyO7rj6gW9ik=
-github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha h1:0OzE4sWxXxjQhPRNv4DrW54TS13325CvAod3wnWUEok=
-github.com/jeremyhahn/trusted-firmware/sdk/go v0.5.2-alpha/go.mod h1:k9DYY/mxO9b5ncpu8VcyxKaykD+VmLL/TpsFBGfIqhE=
 github.com/jeroenrinzema/psql-wire v0.20.0 h1:7pW5lAaU/FaOVq+BxI3cZRTtXDsVYPrhDAiwKsXYvfQ=
 github.com/jeroenrinzema/psql-wire v0.20.0/go.mod h1:i7+aXJyIrgcXmbTkij68LdFs03w2f9kt18HIUo+eXmY=
 github.com/jmespath/go-jmespath v0.4.0 h1:BEgLn5cpjn8UN1mAw4NjwDrS35OdebyEtFe+9YPoQUg=
@@ -556,8 +554,6 @@ github.com/zmap/zlint/v3 v3.7.3 h1:k7MZOUjW0nhmvqvG/VtHExOREuXkcTAfee9zoNRe8Vo=
 github.com/zmap/zlint/v3 v3.7.3/go.mod h1:SJRJ3yZl8GEfvopKxx7atsTmsKGsh838dhMPzD0t3ss=
 gitlab.com/yawning/secp256k1-voi v0.0.0-20230925100816-f2616030848b h1:CzigHMRySiX3drau9C6Q5CAbNIApmLdat5jPMqChvDA=
 gitlab.com/yawning/secp256k1-voi v0.0.0-20230925100816-f2616030848b/go.mod h1:/y/V339mxv2sZmYYR64O07VuCpdNZqCTwO8ZcouTMI8=
-go.bug.st/serial v1.8.0 h1:ZtnmN8aYXtPlTghwSvDWPHKBHL9TM6oFDa+KpSn4SQE=
-go.bug.st/serial v1.8.0/go.mod h1:d0MmS16Qt9b1m06yoYRNUXhRRTJV5Qg2S5EKqQtnayQ=
 go.etcd.io/etcd/api/v3 v3.7.3 h1:2tumepXe+wi7Wab64uUO71K7ISQyUWLGC1DJbbc59sY=
 go.etcd.io/etcd/api/v3 v3.7.3/go.mod h1:HOR9Qn4gb/1/hVAmYprmlLpvTe6ZgfgNS9Z/+Ty65po=
 go.etcd.io/etcd/client/pkg/v3 v3.7.3 h1:5zMwNu3ycrzCeA5NwOfQbxFRhqq974chq1DrYMua4QI=
