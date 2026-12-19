@@ -26,10 +26,6 @@ type Storage interface {
 	GetEntry(ctx context.Context, key string) (*CatalogEntry, error)
 	PutEntry(ctx context.Context, entry *CatalogEntry) error
 	DeleteEntry(ctx context.Context, key string) error
-	// UpdateEntry applies fn to the entry stored under key and stores the
-	// result, conditional on the stored entry being the one fn saw; on a
-	// conflict fn runs again on the entry that is now stored.
-	UpdateEntry(ctx context.Context, key string, fn func(*CatalogEntry) error) error
 
 	// Batch operations
 	GetEntries(ctx context.Context, keys []string) ([]*CatalogEntry, error)
@@ -266,6 +262,19 @@ func (s *kvStorage) DeleteEntry(ctx context.Context, key string) error {
 		return batch, nil
 	})
 }
+
+// entryUpdater is the conditional update a Storage may offer beyond the
+// interface; the KV storage does. The manager's Update uses it when the
+// storage has it, so Storage implementations without it still satisfy the
+// interface.
+type entryUpdater interface {
+	// UpdateEntry applies fn to the entry stored under key and stores the
+	// result, conditional on the stored entry being the one fn saw; on a
+	// conflict fn runs again on the entry that is now stored.
+	UpdateEntry(ctx context.Context, key string, fn func(*CatalogEntry) error) error
+}
+
+var _ entryUpdater = (*kvStorage)(nil)
 
 // UpdateEntry applies fn to a fresh copy of the entry stored under key and
 // stores the result with its version incremented. The write is conditional

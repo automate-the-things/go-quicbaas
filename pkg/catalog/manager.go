@@ -262,12 +262,15 @@ func (m *manager) Delete(ctx context.Context, key string) error {
 	return m.storage.DeleteEntry(ctx, key)
 }
 
-// Update performs an atomic update on a catalog entry. The write is
+// Update performs an atomic update on a catalog entry. On a storage that
+// offers a conditional update (the KV storage does), the write is
 // conditional on the stored entry the updater saw, checked by the KV store
 // itself, so it holds against every manager sharing the store and not only
 // this process: when the entry changed in between, the updater runs again on
 // the entry now stored, and its checks are made again before anything is
-// written.
+// written. Any other storage gets an optimistic update in this process: the
+// entry is read again before the write and a changed version is a
+// version-mismatch error.
 func (m *manager) Update(ctx context.Context, key string, updater func(*CatalogEntry) error) error {
 	if err := m.checkClosed(); err != nil {
 		return err
@@ -281,7 +284,37 @@ func (m *manager) Update(ctx context.Context, key string, updater func(*CatalogE
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.storage.UpdateEntry(ctx, key, updater)
+	if u, ok := m.storage.(entryUpdater); ok {
+		return u.UpdateEntry(ctx, key, updater)
+	}
+	return m.updateByReread(ctx, key, updater)
+}
+
+// updateByReread is Update on a storage without a conditional update: it
+// applies updater, reads the entry again and writes only when its version
+// has not changed. The caller holds m.mu.
+func (m *manager) updateByReread(ctx context.Context, key string, updater func(*CatalogEntry) error) error {
+	entry, err := m.storage.GetEntry(ctx, key)
+	if err != nil {
+		return err
+	}
+	originalVersion := entry.Version
+	if err := updater(entry); err != nil {
+		return err
+	}
+	if err := entry.Validate(); err != nil {
+		return err
+	}
+	current, err := m.storage.GetEntry(ctx, key)
+	if err != nil {
+		return err
+	}
+	if current.Version != originalVersion {
+		return NewVersionMismatchError(key, originalVersion, current.Version)
+	}
+	entry.Version = originalVersion + 1
+	entry.ModifiedAt = time.Now().UnixNano()
+	return m.storage.PutEntry(ctx, entry)
 }
 
 // Exists checks if a catalog entry exists.
