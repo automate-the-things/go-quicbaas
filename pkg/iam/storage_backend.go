@@ -1673,20 +1673,61 @@ func (s *BackendStorage) AccountRevocationGeneration(ctx context.Context, tenant
 	return gen, nil
 }
 
+// maxRevocationGenerationBumpAttempts bounds the retries of one generation
+// bump that keeps losing its conditional write to concurrent bumps.
+const maxRevocationGenerationBumpAttempts = 32
+
+// errRevocationGenerationUnsupported refuses a kv that cannot write the
+// generation conditionally.
+var errRevocationGenerationUnsupported = errors.New("iam: token storage cannot move a revocation generation atomically")
+
+// errRevocationGenerationContended is returned when every attempt of a bump
+// lost its conditional write.
+var errRevocationGenerationContended = errors.New("iam: revocation generation bump lost every conditional write")
+
 // BumpAccountRevocationGeneration moves the account's revocation generation
-// on. Two concurrent bumps may land on the same value; either way the stored
-// generation is above every generation read before the bump, which is all
-// the fence needs.
+// on by one with a conditional write: the first bump creates the generation
+// with PutIfAbsent, every later one swaps the value it read for the next one
+// with CompareAndSwap, and a bump that loses to a concurrent one reads again
+// and retries. So every bump lands on its own value, and a token minted from
+// a generation between two concurrent bumps is older than the second one. A
+// kv without both conditional writes is refused, never written blindly.
 func (s *BackendStorage) BumpAccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error) {
-	cur, err := s.AccountRevocationGeneration(ctx, tenantID, uid)
-	if err != nil {
-		return 0, err
+	const op = "iam.revocationGeneration.bump"
+	cas, ok := s.kv.(compareAndSwapKV)
+	if !ok || s.creator == nil {
+		return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: errRevocationGenerationUnsupported}
 	}
-	next := cur + 1
-	if err := s.put(ctx, revocationGenerationKey(tenantID, uid), []byte(strconv.FormatUint(next, 10))); err != nil {
-		return 0, err
+	key := revocationGenerationKey(tenantID, uid)
+	for range maxRevocationGenerationBumpAttempts {
+		raw, err := s.get(ctx, key)
+		if dberrors.IsNotFound(err) {
+			stored, err := s.creator.PutIfAbsent(ctx, key, []byte("1"))
+			if err != nil {
+				return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+			}
+			if stored {
+				return 1, nil
+			}
+			continue
+		}
+		if err != nil {
+			return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		cur, err := strconv.ParseUint(string(raw), 10, 64)
+		if err != nil {
+			return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		next := cur + 1
+		swapped, err := cas.CompareAndSwap(ctx, key, raw, []byte(strconv.FormatUint(next, 10)))
+		if err != nil {
+			return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		if swapped {
+			return next, nil
+		}
 	}
-	return next, nil
+	return 0, &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: errRevocationGenerationContended}
 }
 
 // ListTokensByOwner lists the tokens issued to account uid in tenantID,
