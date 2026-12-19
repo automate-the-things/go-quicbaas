@@ -48,6 +48,8 @@ func sessionSelfIn(t *testing.T, tc *testCluster, tenantID, label string) (strin
 	t.Helper()
 	// One login, one session: every self-call reuses this bearer so the
 	// test's own calls add no sessions of their own.
-	user := enrollPIVUser(t, tc, tenantID, label)
+	// The tenant's owner creates the user: the system tenant has no reach
+	// into a tenant's users.
+	user := enrollPIVUser(t, tc.asResolver(t, tenantID), tenantID, label)
 	return tenantID, user.id, pivUserView(t, tc, user)
 }

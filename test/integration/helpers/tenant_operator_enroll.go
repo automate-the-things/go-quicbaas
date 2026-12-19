@@ -26,23 +26,16 @@ import (
 // credential as a ProvisionedTenant, so NewTenantAdminSession logs the
 // operator in by its certificate. A test uses it when one tenant needs both
 // the admin, who manages the tenant, and an operator, who holds the
-// data-plane grants go-qrdb keeps away from the admin role.
-func EnrollTenantOperatorIn(ctx context.Context, baseURL, tenantID string) (*ProvisionedTenant, error) {
-	systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
-	if err != nil {
-		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "system admin login", TenantID: tenantID, Cause: err}
-	}
-
-	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantOperatorPrincipal, systemBearer)
+// data-plane grants go-qrdb keeps away from the admin role. adminBearer is
+// the tenant's own admin's: the system tenant has no reach into a tenant's
+// users or roles beyond its first owner invite.
+func EnrollTenantOperatorIn(ctx context.Context, baseURL, tenantID, adminBearer string) (*ProvisionedTenant, error) {
+	// The Operator role is named in the create request. The tenant is fresh,
+	// so its Operator role carries the identifier go-qrdb seeds it under.
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantOperatorPrincipal, adminBearer,
+		qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator))
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
-	}
-
-	// The tenant is fresh, so its Operator role carries the identifier go-qrdb
-	// seeds it under.
-	binding := map[string]interface{}{"role_id": qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator)}
-	if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles", systemBearer, binding); err != nil {
-		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "bind Operator role to user " + userID, TenantID: tenantID, Cause: err}
 	}
 
 	return &ProvisionedTenant{TenantID: tenantID, AdminCertPEM: certPEM, AdminKeyPEM: keyPEM}, nil

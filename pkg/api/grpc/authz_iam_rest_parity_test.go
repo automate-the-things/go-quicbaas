@@ -31,34 +31,25 @@ import (
 // owner ruling gRPC takes exactly that grant, nothing wider. Paths under
 // .../ are /api/v1/tenants/{tenant_id}/.
 var iamRESTParityGrants = map[string]methodPermission{
-	// POST .../apps/
-	"/quicbaas.iam.v1.IAMService/RegisterApp": {"tenants", "create"},
-	// GET .../apps/{client_id}
-	"/quicbaas.iam.v1.IAMService/GetApp": {"tenants", "read"},
-	// GET .../apps/
-	"/quicbaas.iam.v1.IAMService/ListApps": {"tenants", "read"},
-	// PUT .../apps/{client_id}
-	"/quicbaas.iam.v1.IAMService/UpdateApp": {"tenants", "create"},
-	// DELETE .../apps/{client_id}
-	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
-	// POST .../apps/{client_id}/rotate-secret
-	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
-	// POST .../policies/
-	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
-	// GET .../policies/{policy_name}
-	"/quicbaas.iam.v1.IAMService/GetPolicy": {"tenants", "read"},
-	// GET .../policies/
-	"/quicbaas.iam.v1.IAMService/ListPolicies": {"tenants", "read"},
-	// PUT .../policies/{policy_name}
-	"/quicbaas.iam.v1.IAMService/UpdatePolicy": {"tenants", "create"},
-	// DELETE .../policies/{policy_name}
-	"/quicbaas.iam.v1.IAMService/DeletePolicy": {"tenants", "delete"},
-	// POST .../policies/test
-	"/quicbaas.iam.v1.IAMService/TestPolicy": {"tenants", "create"},
-	// POST .../policies/validate
-	"/quicbaas.iam.v1.IAMService/ValidatePolicy": {"tenants", "create"},
-	// POST /api/v1/admin/impersonation/start
-	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
+	// App, policy and GDPR consent/deletion RPCs mirror in-tenant REST
+	// routes and take their permission from pkg/authzmap.
+	"/quicbaas.iam.v1.IAMService/RegisterApp":      sharedGrant("/quicbaas.iam.v1.IAMService/RegisterApp"),
+	"/quicbaas.iam.v1.IAMService/GetApp":           sharedGrant("/quicbaas.iam.v1.IAMService/GetApp"),
+	"/quicbaas.iam.v1.IAMService/ListApps":         sharedGrant("/quicbaas.iam.v1.IAMService/ListApps"),
+	"/quicbaas.iam.v1.IAMService/UpdateApp":        sharedGrant("/quicbaas.iam.v1.IAMService/UpdateApp"),
+	"/quicbaas.iam.v1.IAMService/DeleteApp":        sharedGrant("/quicbaas.iam.v1.IAMService/DeleteApp"),
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret":  sharedGrant("/quicbaas.iam.v1.IAMService/RotateAppSecret"),
+	"/quicbaas.iam.v1.IAMService/CreatePolicy":     sharedGrant("/quicbaas.iam.v1.IAMService/CreatePolicy"),
+	"/quicbaas.iam.v1.IAMService/GetPolicy":        sharedGrant("/quicbaas.iam.v1.IAMService/GetPolicy"),
+	"/quicbaas.iam.v1.IAMService/ListPolicies":     sharedGrant("/quicbaas.iam.v1.IAMService/ListPolicies"),
+	"/quicbaas.iam.v1.IAMService/UpdatePolicy":     sharedGrant("/quicbaas.iam.v1.IAMService/UpdatePolicy"),
+	"/quicbaas.iam.v1.IAMService/DeletePolicy":     sharedGrant("/quicbaas.iam.v1.IAMService/DeletePolicy"),
+	"/quicbaas.iam.v1.IAMService/TestPolicy":       sharedGrant("/quicbaas.iam.v1.IAMService/TestPolicy"),
+	"/quicbaas.iam.v1.IAMService/ValidatePolicy":   sharedGrant("/quicbaas.iam.v1.IAMService/ValidatePolicy"),
+	"/quicbaas.iam.v1.IAMService/GrantConsent":     sharedGrant("/quicbaas.iam.v1.IAMService/GrantConsent"),
+	"/quicbaas.iam.v1.IAMService/WithdrawConsent":  sharedGrant("/quicbaas.iam.v1.IAMService/WithdrawConsent"),
+	"/quicbaas.iam.v1.IAMService/GetConsent":       sharedGrant("/quicbaas.iam.v1.IAMService/GetConsent"),
+	"/quicbaas.iam.v1.IAMService/ListUserConsents": sharedGrant("/quicbaas.iam.v1.IAMService/ListUserConsents"),
 	// POST /api/v1/admin/assignments/
 	"/quicbaas.iam.v1.IAMService/CreateAdminAssignment": {"roles", "assign"},
 	// GET /api/v1/admin/assignments/{assignment_id}
@@ -69,20 +60,13 @@ var iamRESTParityGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/DeleteAdminAssignment": {"roles", "unassign"},
 	// GET /api/v1/admin/assignments/
 	"/quicbaas.iam.v1.IAMService/ListAdminAssignments": {"roles", "list"},
-	// POST .../users/{user_id}/gdpr/consent
-	"/quicbaas.iam.v1.IAMService/GrantConsent": {"users", "update"},
-	// PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw
-	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"users", "update"},
-	// GET .../users/{user_id}/gdpr/consent/{purpose}
-	"/quicbaas.iam.v1.IAMService/GetConsent": {"users", "read"},
-	// GET .../users/{user_id}/gdpr/consents
-	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"users", "read"},
-	// POST .../users/{user_id}/gdpr/export takes tenants:create on REST, but
+	// POST .../users/{user_id}/gdpr/export has a REST route, but
 	// RequestExport is a deliberate exception: it stays unmapped on gRPC
 	// because the request starts export generation in the background with
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
-	// POST .../users/{user_id}/gdpr/deletion
-	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
+	"/quicbaas.iam.v1.IAMService/RequestDeletion": sharedGrant("/quicbaas.iam.v1.IAMService/RequestDeletion"),
+	// POST /api/v1/admin/impersonation/start
+	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
 	// PUT .../users/{user_id}; a request naming roles also takes roles:assign
 	// and roles:unassign, attributes roles:assign, a lifecycle write
 	// users:enable or users:disable.

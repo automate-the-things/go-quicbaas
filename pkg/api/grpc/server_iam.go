@@ -429,7 +429,7 @@ func (s *IAMServer) GetTenant(ctx context.Context, req *iampb.GetTenantRequest) 
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
 	}
-	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id, tenantctx.TenantRecord, nil); err != nil {
 		return nil, convertIAMError(err)
 	}
 
@@ -448,7 +448,7 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
 	}
-	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id, tenantctx.TenantRecord, nil); err != nil {
 		return nil, convertIAMError(err)
 	}
 
@@ -510,7 +510,7 @@ func (s *IAMServer) DeleteTenant(ctx context.Context, req *iampb.DeleteTenantReq
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
 	}
-	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id, tenantctx.Delete, nil); err != nil {
 		return nil, convertIAMError(err)
 	}
 

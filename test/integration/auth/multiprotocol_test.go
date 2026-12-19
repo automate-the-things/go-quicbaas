@@ -240,15 +240,10 @@ func getOrCreateTestCredentials(t *testing.T, ctx context.Context, httpEndpoint 
 		}, nil
 	}
 
-	// Registering an OAuth app for a tenant is a system-tenant operation
-	// (tenants:create), so the fixture system admin registers it into the
-	// provisioned tenant.
+	// Registering an OAuth app needs apps:create in the tenant, which its
+	// own admin holds; the system tenant has no reach into a tenant's apps.
 	tenant := provisionAuthTestTenant(t, httpEndpoint)
-	systemBearer, err := helpers.AuthSystemAdminContext(ctx, httpEndpoint)
-	if err != nil {
-		return nil, fmt.Errorf("system admin bearer for app registration: %w", err)
-	}
-	creds, err := createTestOAuthApp(ctx, httpEndpoint, tenant.TenantID, systemBearer, "auth-integration-test-app")
+	creds, err := createTestOAuthApp(ctx, httpEndpoint, tenant.TenantID, tenant.AdminBearer, "auth-integration-test-app")
 	if err != nil {
 		return nil, fmt.Errorf("test credentials not configured and auto-creation failed: %w (set QUICBAAS_TEST_CLIENT_ID and QUICBAAS_TEST_CLIENT_SECRET)", err)
 	}
@@ -302,9 +297,9 @@ func TestAuthMultiProtocol(t *testing.T) {
 }
 
 // TestRegisterAppRequiresBoundTenant pins who may register an OAuth app for
-// a tenant: it is a system-tenant operation (tenants:create). A request with
-// no credential is unauthenticated, the tenant's own admin is refused, and the
-// system admin registers the app into the tenant the path names.
+// a tenant: it needs apps:create in that tenant. A request with no credential
+// is unauthenticated, the tenant's own admin registers the app, and the system
+// admin, whose tenant has no reach into another tenant's apps, is refused.
 func TestRegisterAppRequiresBoundTenant(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -324,8 +319,8 @@ func TestRegisterAppRequiresBoundTenant(t *testing.T) {
 		want    int
 	}{
 		{name: "no credential", bearer: "", appName: "anon-app", want: http.StatusUnauthorized},
-		{name: "tenant admin", bearer: tenant.AdminBearer, appName: "tenant-admin-app", want: http.StatusForbidden},
-		{name: "system admin", bearer: systemBearer, appName: "system-admin-app", want: http.StatusCreated},
+		{name: "tenant admin", bearer: tenant.AdminBearer, appName: "tenant-admin-app", want: http.StatusCreated},
+		{name: "system admin", bearer: systemBearer, appName: "system-admin-app", want: http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

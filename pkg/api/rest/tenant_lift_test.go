@@ -60,13 +60,24 @@ func systemAdminLiftRequest(t testing.TB, r *http.Request, resource, action stri
 	return r.WithContext(withRoutePermission(ctx, resource, action))
 }
 
-// urlTenantRequest is a request for a tenant-scoped IAM route that names
-// tenantID in its URL, made by the caller ctx carries.
+// urlTenantRequest is an administering (write) request for a tenant-scoped
+// IAM route that names tenantID in its URL, made by the caller ctx carries.
+// A read is refused to a system caller before any decision
+// (TestURLTenant_SystemCallerIsRefusedTenantDataReads).
 func urlTenantRequest(ctx context.Context, tenantID string) *http.Request {
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", tenantID)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles", nil)
+	rctx.RoutePatterns = []string{"/api/v1/tenants/{tenant_id}/users/"}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/"+tenantID+"/users", nil)
 	return req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
+}
+
+// ownerlessServer is a server whose identity store holds no user in any
+// tenant, so every tenant it is asked about has no active owner yet: the one
+// state in which a system caller's first owner invite reaches the lift.
+func ownerlessServer() *Server {
+	mock, _ := newMockQuicBaaSWithIAM()
+	return &Server{service: mock}
 }
 
 // identityRecordingAuthorizer allows every decision and records the identity
@@ -123,44 +134,20 @@ func mountAppDeleteRoute(t *testing.T) (http.Handler, *Server, RouteSpec, string
 	return r, server, mounted, app.ClientID, stored
 }
 
-// TestTenantLift_AppDeleteIsAuthorizedInTheNamedTenant drives the review's
-// case end to end at the HTTP level: a system admin deletes an OAuth
-// application of another tenant. go-qrdb authorized the route against the
-// caller's own tenant; the URL's tenant decides once more before the handler
-// reaches storage, so its deny policies apply (go-quicbaas#2212).
-func TestTenantLift_AppDeleteIsAuthorizedInTheNamedTenant(t *testing.T) {
-	const denyText = "denied by policy acme-no-app-delete"
-
+// TestTenantLift_SystemCallerCannotDeleteAnotherTenantsApp: a system admin's
+// delete of another tenant's OAuth application is refused before any
+// decision in that tenant, and the application stays stored.
+func TestTenantLift_SystemCallerCannotDeleteAnotherTenantsApp(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// authz is the wired authorizer; nil leaves none wired.
-		authz         *scopeAuthorizerStub
-		wantStatus    int
-		wantStored    bool
-		wantDecisions int
+		authz *scopeAuthorizerStub
 	}{
-		{
-			name:          "the named tenant denies",
-			authz:         &scopeAuthorizerStub{err: errors.New(denyText)},
-			wantStatus:    http.StatusForbidden,
-			wantStored:    true,
-			wantDecisions: 1,
-		},
-		{
-			name:          "the named tenant allows",
-			authz:         &scopeAuthorizerStub{},
-			wantStatus:    http.StatusNoContent,
-			wantStored:    false,
-			wantDecisions: 1,
-		},
-		{
-			name:       "no authorizer is wired",
-			wantStatus: http.StatusServiceUnavailable,
-			wantStored: true,
-		},
+		{name: "the named tenant would allow", authz: &scopeAuthorizerStub{}},
+		{name: "no authorizer is wired"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			router, server, spec, clientID, stored := mountAppDeleteRoute(t)
+			router, server, _, clientID, stored := mountAppDeleteRoute(t)
 			if tc.authz != nil {
 				server.SetBarrierScopeAuthorizer(tc.authz)
 			}
@@ -171,23 +158,17 @@ func TestTenantLift_AppDeleteIsAuthorizedInTheNamedTenant(t *testing.T) {
 
 			router.ServeHTTP(rec, req)
 
-			require.Equal(t, tc.wantStatus, rec.Code, "body: %s", rec.Body.String())
-			assert.Equal(t, tc.wantStored, stored(), "the stored application")
-			assert.NotContains(t, rec.Body.String(), denyText,
-				"the authorizer's error text must not reach the caller")
-			if tc.authz == nil {
-				return
+			require.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+			assert.True(t, stored(), "the application must survive a refused delete")
+			if tc.authz != nil {
+				assert.Empty(t, tc.authz.made(), "a refused system caller gets no authorization decision")
 			}
-			decisions := tc.authz.made()
-			require.Len(t, decisions, tc.wantDecisions)
-			assert.Equal(t, scopeDecision{tenant: liftTenant, resource: spec.Resource, action: spec.Action}, decisions[0],
-				"the route's own permission, with the URL's tenant as the target")
 		})
 	}
 }
 
 // TestURLTenant_SystemCallerIsAuthorizedInTheNamedTenant proves the second
-// decision is rendered for the request's own identity and the route's own
+// decision on a first owner invite is rendered for the request's own identity and the route's own
 // permission, with only the target tenant changed.
 func TestURLTenant_SystemCallerIsAuthorizedInTheNamedTenant(t *testing.T) {
 	identity := systemAdminIdentity(t)
@@ -195,7 +176,7 @@ func TestURLTenant_SystemCallerIsAuthorizedInTheNamedTenant(t *testing.T) {
 	req = req.WithContext(withRoutePermission(qrdbsdk.WithIdentity(req.Context(), identity), "tenants", "read"))
 
 	t.Run("the decision names the URL's tenant and the route's permission", func(t *testing.T) {
-		var s Server
+		s := ownerlessServer()
 		authz := &scopeAuthorizerStub{}
 		s.SetBarrierScopeAuthorizer(authz)
 		r := req.Clone(req.Context())
@@ -212,7 +193,7 @@ func TestURLTenant_SystemCallerIsAuthorizedInTheNamedTenant(t *testing.T) {
 	})
 
 	t.Run("the decision is for the request's own identity", func(t *testing.T) {
-		var s Server
+		s := ownerlessServer()
 		authz := &identityRecordingAuthorizer{}
 		s.SetBarrierScopeAuthorizer(authz)
 		r := req.Clone(req.Context())
@@ -271,7 +252,7 @@ func TestURLTenant_CrossTenantLiftFailsClosed(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var s Server
+			s := ownerlessServer()
 			if tc.authz != nil {
 				s.SetBarrierScopeAuthorizer(tc.authz)
 			}

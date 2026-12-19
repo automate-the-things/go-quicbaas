@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -40,15 +41,27 @@ func authTestClient() *http.Client {
 }
 
 // appRegistrarClient returns the client that registers the OAuth2 application.
-// POST /api/v1/tenants/{tenant_id}/apps/ needs tenants:create, a
-// platform-operator permission that only the system tenant's admin can
-// exercise, so the registration is sent as the fixture system admin. Every
-// other request of this file keeps authTestClient: the token grant is the
-// login ceremony, and the orchestrator calls present the minted bearer or, on
-// the negative path, none.
+// POST /api/v1/tenants/{tenant_id}/apps/ needs apps:create in that tenant,
+// which the tenant's own admin holds; the system tenant has no reach into
+// another tenant's apps. So the registration is sent as the suite's tenant
+// principal, the admin of the tenant appTenantID names. Every other request of
+// this file keeps authTestClient: the token grant is the login ceremony, and
+// the orchestrator calls present the minted bearer or, on the negative path,
+// none.
 func appRegistrarClient(t *testing.T) *http.Client {
 	t.Helper()
-	return helpers.NewSystemAdminHTTPClient(t, 15*time.Second)
+	return helpers.NewTenantHTTPClient(t, 15*time.Second)
+}
+
+// appTenantID returns the tenant the OAuth2 application is registered in:
+// QUICBAAS_TEST_TENANT_ID when set, otherwise the suite's tenant principal's
+// own tenant, the one appRegistrarClient administers.
+func appTenantID(t *testing.T) string {
+	t.Helper()
+	if id := os.Getenv("QUICBAAS_TEST_TENANT_ID"); id != "" {
+		return id
+	}
+	return helpers.TenantPrincipalID(t, env.quicbaasURL)
 }
 
 // oauth2Credentials holds the client credentials minted for an OAuth2
@@ -174,7 +187,7 @@ func TestE2E_AgentAuth_OAuth2(t *testing.T) {
 	defer cancel()
 
 	client := authTestClient()
-	tenantID := getEnvOrDefault("QUICBAAS_TEST_TENANT_ID", "default")
+	tenantID := appTenantID(t)
 
 	creds := registerOAuth2App(ctx, t, appRegistrarClient(t), tenantID)
 	accessToken := mintClientCredentialsToken(ctx, t, client, creds)
@@ -268,7 +281,7 @@ func TestE2E_AgentAuth_ForbiddenDenied(t *testing.T) {
 	defer cancel()
 
 	client := authTestClient()
-	tenantID := getEnvOrDefault("QUICBAAS_TEST_TENANT_ID", "default")
+	tenantID := appTenantID(t)
 
 	// Obtain a valid-but-unprivileged credential: a client_credentials token
 	// for an app with no RBAC roles.

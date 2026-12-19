@@ -155,6 +155,77 @@ func TestTenantProvision_SystemPrincipalDeniedTenantData(t *testing.T) {
 		"system principal reading tenant %s users must be refused: %s", tenantID, body)
 }
 
+// TestTenantProvision_SystemPrincipalLifecycleOnly checks the system
+// tenant's reach once a tenant has an active owner: it may still update the
+// tenant record and its quotas, but it may not create the tenant's users,
+// bind their roles or revoke their sessions.
+func TestTenantProvision_SystemPrincipalLifecycleOnly(t *testing.T) {
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+	systemBearer := helpers.AuthPIV(t, cluster.httpEndpoint)
+
+	tenantID := generateUniqueTenantID()
+	csrPEM, _ := newAdminCSR(t)
+	resp := provisionTenant(t, cluster, systemBearer, tenantID, map[string]interface{}{
+		"isolation_type":   "prefix",
+		"admin_enrollment": "cert",
+		"admin_csr_pem":    string(csrPEM),
+	})
+	require.False(t, resp.AdminPending, "a cert-enrolled owner is active at once")
+	require.NotEmpty(t, resp.AdminUserID, "owner user id")
+	defer doBearerRequest(t, cluster, http.MethodDelete, "/api/v1/tenants/"+tenantID, systemBearer, nil)
+
+	ownerPath := tenantUsersPath(tenantID) + url.PathEscape(resp.AdminUserID)
+	refused := []struct {
+		name   string
+		method string
+		path   string
+		body   interface{}
+	}{
+		{
+			name:   "user create",
+			method: http.MethodPost,
+			path:   tenantUsersPath(tenantID),
+			body: map[string]interface{}{
+				"email":    generateUniqueEmail(),
+				"username": generateUniqueUsername(),
+				"name":     "System Reach User",
+			},
+		},
+		{
+			name:   "role bind",
+			method: http.MethodPost,
+			path:   ownerPath + "/roles",
+			body:   map[string]interface{}{"role_id": resp.AdminRoleID},
+		},
+		{
+			name:   "session revoke",
+			method: http.MethodDelete,
+			path:   ownerPath + "/sessions/",
+		},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name+" refused", func(t *testing.T) {
+			status, body := doBearerRequest(t, cluster, tc.method, tc.path, systemBearer, tc.body)
+			assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, status,
+				"system principal %s in owned tenant %s must be refused: %s", tc.name, tenantID, body)
+		})
+	}
+
+	t.Run("tenant update allowed", func(t *testing.T) {
+		// No status field: a PUT that sets status answers 400 (#1518).
+		status, body := doBearerRequest(t, cluster, http.MethodPut, "/api/v1/tenants/"+tenantID, systemBearer,
+			map[string]interface{}{"name": "System Reach Tenant"})
+		assert.Equal(t, http.StatusOK, status, "system principal updates tenant %s: %s", tenantID, body)
+	})
+
+	t.Run("quotas update allowed", func(t *testing.T) {
+		status, body := doBearerRequest(t, cluster, http.MethodPatch, "/api/v1/tenants/"+tenantID+"/quotas", systemBearer,
+			map[string]interface{}{"max_databases": 4})
+		assert.Equal(t, http.StatusNoContent, status, "system principal sets tenant %s quotas: %s", tenantID, body)
+	})
+}
+
 // TestTenantProvision_SystemTenantInviteRefused asserts invite enrollment of
 // the system tenant is refused as invalid input rather than failing inside.
 func TestTenantProvision_SystemTenantInviteRefused(t *testing.T) {

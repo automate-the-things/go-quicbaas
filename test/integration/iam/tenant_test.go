@@ -475,8 +475,10 @@ func TestTenantDeletionCascade(t *testing.T) {
 	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 	assert.NoError(t, err, "Deleted tenant should not be found")
 
-	// Verify the deleted tenant's user is gone: its admin's request is
-	// refused, 401 (the token's tenant was deleted) or 404, never served.
+	// Verify the deleted tenant's user is gone: the tenant's own admin, the
+	// credential provisioned above (no second owner is enrolled: the tenant
+	// already has an active owner), is refused, 401 (the token's tenant was
+	// deleted) or 404, never served.
 	resp, err := admin.doHTTPRequest(http.MethodGet, fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID), nil)
 	require.NoError(t, err)
 	defer resp.Body.Close()

@@ -107,6 +107,105 @@ func TestCreateInvitedUser_PendingUserGetsRedeemableInvite(t *testing.T) {
 	assert.Equal(t, user.ID, redeemed.UserID)
 }
 
+// activatingInviteStore mints the invite and then activates a second owner in
+// the same tenant, as if an owner activated between the probe and the write.
+type activatingInviteStore struct {
+	iam.InviteStore
+	store   *iam.IdentityStore
+	ownerID string
+	last    string
+}
+
+func (a *activatingInviteStore) Create(ctx context.Context, tenantID string, userID uint64, ttl time.Duration) (string, *iam.InviteRecord, error) {
+	token, rec, err := a.InviteStore.Create(ctx, tenantID, userID, ttl)
+	a.last = token
+	if err != nil {
+		return token, rec, err
+	}
+	if _, err := a.store.CreateUser(ctx, tenantID, iam.CreateUserOptions{
+		Email: "racer@acme.com", Username: "racer", Roles: []string{a.ownerID}, Lifecycle: iam.LifecycleActive,
+	}); err != nil {
+		return "", nil, err
+	}
+	return token, rec, nil
+}
+
+func TestCreateFirstOwnerInvite(t *testing.T) {
+	ctx := context.Background()
+	const tenant = "acme"
+
+	setup := func(t *testing.T) (*iam.IdentityStore, string) {
+		t.Helper()
+		store, _ := newInviteTestStore(t, nil)
+		owner, err := store.CreateRole(ctx, tenant, iam.CreateRoleOptions{Name: string(iam.AdminRoleTenantAdmin)})
+		require.NoError(t, err)
+		return store, owner.ID
+	}
+	ownerOpts := func(roleID string) iam.CreateUserOptions {
+		return iam.CreateUserOptions{Email: "first@acme.com", Username: "first", Roles: []string{roleID}}
+	}
+	countUsers := func(t *testing.T, store *iam.IdentityStore) int {
+		t.Helper()
+		users, err := store.ListUsers(ctx, tenant, iam.ListOptions{Limit: 100})
+		require.NoError(t, err)
+		return len(users)
+	}
+
+	t.Run("success", func(t *testing.T) {
+		store, ownerID := setup(t)
+		invites := iamtest.NewMemoryInviteStore()
+
+		user, token, record, err := store.CreateFirstOwnerInvite(ctx, tenant, ownerOpts(ownerID), invites, time.Hour)
+		require.NoError(t, err)
+		require.NotEmpty(t, token)
+		require.NotNil(t, record)
+		assert.Equal(t, iam.LifecyclePending, user.Lifecycle)
+
+		got, err := store.GetUser(ctx, tenant, user.ID)
+		require.NoError(t, err)
+		assert.Equal(t, iam.LifecyclePending, got.Lifecycle)
+		assert.Contains(t, got.Roles, ownerID)
+	})
+
+	t.Run("already owned", func(t *testing.T) {
+		store, ownerID := setup(t)
+		_, err := store.CreateUser(ctx, tenant, iam.CreateUserOptions{
+			Email: "owner@acme.com", Username: "owner", Roles: []string{ownerID}, Lifecycle: iam.LifecycleActive,
+		})
+		require.NoError(t, err)
+		before := countUsers(t, store)
+
+		_, token, _, err := store.CreateFirstOwnerInvite(ctx, tenant, ownerOpts(ownerID),
+			iamtest.NewMemoryInviteStore(), time.Hour)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, iam.ErrTenantHasActiveOwner), "got %v", err)
+		assert.Empty(t, token)
+		assert.Equal(t, before, countUsers(t, store), "a refused invite writes no user")
+	})
+
+	t.Run("owner activates between probe and write", func(t *testing.T) {
+		store, ownerID := setup(t)
+		inner := iamtest.NewMemoryInviteStore()
+		invites := &activatingInviteStore{InviteStore: inner, store: store, ownerID: ownerID}
+
+		user, token, record, err := store.CreateFirstOwnerInvite(ctx, tenant, ownerOpts(ownerID), invites, time.Hour)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, iam.ErrTenantHasActiveOwner), "got %v", err)
+		assert.Nil(t, user)
+		assert.Empty(t, token)
+		assert.Nil(t, record)
+
+		users, err := store.ListUsers(ctx, tenant, iam.ListOptions{Limit: 100})
+		require.NoError(t, err)
+		require.Len(t, users, 1, "only the activated owner remains")
+		assert.Equal(t, "racer", users[0].Username)
+
+		require.NotEmpty(t, invites.last)
+		_, err = inner.Redeem(ctx, tenant, invites.last)
+		assert.Error(t, err, "the minted token was spent")
+	})
+}
+
 func TestCreateInvitedUser_NonPendingUserGetsNoInvite(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newInviteTestStore(t, nil)

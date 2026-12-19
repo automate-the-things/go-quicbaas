@@ -530,10 +530,13 @@ func TestTenantBarrier_CrossTenantDenied(t *testing.T) {
 // =============================================================================
 
 // TestTenantBarrier_SystemTenantPosture asserts the system-admin posture
-// against the integration cluster's default tenant ("test-tenant"): barrier
-// MUTATIONS are denied (system-tenant callers hold no per-tenant key —
-// ScopeTenantOnly), while the STATUS read returns 200 per the owner decision
-// (control-plane observability).
+// against the integration cluster's default tenant ("test-tenant"): a
+// key-bearing barrier MUTATION is denied (system-tenant callers hold no
+// per-tenant key — ScopeTenantOnly), while the STATUS read returns 200 per the
+// owner decision (control-plane observability). Seal is a lifecycle
+// operation the system tenant keeps (system-tenant-reach); it is pinned on a
+// dedicated tenant in TestTenantBarrier_SystemAdminWritePosture_*, never on
+// the shared default tenant.
 //
 // The "test-tenant" ID comes from iam.tenants.default in quicbaas.yaml.
 func TestTenantBarrier_SystemTenantPosture(t *testing.T) {
@@ -563,13 +566,6 @@ func TestTenantBarrier_SystemTenantPosture(t *testing.T) {
 		require.NoErrorf(t, err, "init default tenant: network error")
 		assert.Truef(t, isForbidden(status),
 			"init on the default tenant by the system admin must be denied (403/401); got status=%d body=%s", status, body)
-	})
-
-	t.Run("seal_default_tenant_denied_for_system_admin", func(t *testing.T) {
-		status, body, err := sealTenantBarrier(ctx, defaultTenantID, bearer)
-		require.NoErrorf(t, err, "seal default tenant: network error")
-		assert.Truef(t, isForbidden(status),
-			"seal on the default tenant by the system admin must be denied (403/401); got status=%d body=%s", status, body)
 	})
 
 	t.Run("status_default_tenant_readable_by_system_admin", func(t *testing.T) {
@@ -703,10 +699,13 @@ func TestTenantBarrier_SystemAdminWritePosture_REST(t *testing.T) {
 		requireTypedDenial(t, "unseal-share", status, body)
 	})
 
-	t.Run("seal_denied_403_typed", func(t *testing.T) {
+	// Sealing is a tenant lifecycle operation (system-tenant-reach): the
+	// system admin seals the tenant's barrier without the owner's consent.
+	t.Run("seal_allowed_204", func(t *testing.T) {
 		status, body, err := sealTenantBarrier(ctx, tenantID, adminToken)
 		require.NoErrorf(t, err, "system-admin seal: network error")
-		requireTypedDenial(t, "seal", status, body)
+		require.Equalf(t, http.StatusNoContent, status,
+			"seal by the system admin must return 204; body=%s", body)
 	})
 
 	t.Run("status_read_allowed_200", func(t *testing.T) {
@@ -732,8 +731,17 @@ func TestTenantBarrier_SystemAdminWritePosture_REST(t *testing.T) {
 func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 	adminToken := adminBearer(t)
 	tenantID := fmt.Sprintf("tb-sysneg-grpc-%d", time.Now().UnixNano())
-	// The system admin provisions the tenant; its admin does not act here.
-	tenantAdminBearer(t, tenantID)
+	// The system admin provisions the tenant; its admin initializes the
+	// barrier (none) so the seal below runs against a real barrier.
+	tenantBearer := tenantAdminBearer(t, tenantID)
+	initCtx, initCancel := context.WithTimeout(context.Background(), restTimeout)
+	defer initCancel()
+	initStatus, _, initBody, initErr := initTenantBarrier(initCtx, tenantID, tenantBearer, tenantBarrierInitReq{
+		Strategy: "none",
+	})
+	require.NoErrorf(t, initErr, "tenant-admin init: network error")
+	require.Equalf(t, http.StatusNoContent, initStatus,
+		"tenant-admin init(none) must return 204; body=%s", initBody)
 
 	dialCtx, dialCancel := context.WithTimeout(context.Background(), restTimeout)
 	defer dialCancel()
@@ -784,10 +792,12 @@ func TestTenantBarrier_SystemAdminWritePosture_GRPC(t *testing.T) {
 		requirePermissionDenied(t, "UnsealShare", err)
 	})
 
-	t.Run("seal_permission_denied", func(t *testing.T) {
+	// Sealing is a tenant lifecycle operation (system-tenant-reach): the
+	// system admin seals the tenant's barrier over gRPC as well.
+	t.Run("seal_allowed", func(t *testing.T) {
 		_, err := client.Seal(rpcCtx, &pb.TenantBarrierSealRequest{
 			TenantId: tenantID,
 		})
-		requirePermissionDenied(t, "Seal", err)
+		require.NoErrorf(t, err, "Seal by the system admin over gRPC must succeed")
 	})
 }

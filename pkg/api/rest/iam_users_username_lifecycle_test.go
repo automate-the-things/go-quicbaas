@@ -60,7 +60,7 @@ func putUser(t *testing.T, handler *IAMHandler, tenantID, userID, body string) *
 	rctx.URLParams.Add("user_id", userID)
 	req := httptest.NewRequest(http.MethodPut,
 		"/api/v1/tenants/"+tenantID+"/users/"+userID, strings.NewReader(body))
-	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req = asUpdater(req.WithContext(callerRouteContext(req.Context(), rctx)), tenantID)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.UpdateUser(w, req)
@@ -185,6 +185,8 @@ func TestREST_UpdateUserRefusesTheDeletingLifecycle(t *testing.T) {
 func TestREST_UpdateUserStillAcceptsALegitimateLifecycle(t *testing.T) {
 	handler, mem, cleanup := setupUserReadHandler(t)
 	defer cleanup()
+	// Setting the lifecycle asks users:enable or users:disable.
+	handler.server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
 
 	w := postUser(t, handler, "acme",
 		`{"email":"finn@acme.com","username":"finn","name":"Finn","lifecycle":"active"}`)

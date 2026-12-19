@@ -37,6 +37,14 @@ const roleTestTenant = "itest-dp-42"
 // roleTestBearer is the bearer every ensureDataPlaneRole test sends.
 const roleTestBearer = "role-test-bearer"
 
+// roleTestTenantBearer returns the bearer of an identity inside the tenant,
+// which reads the existing role on a 409.
+func roleTestTenantBearer(context.Context) (string, error) { return roleTestTenantAdminBearer, nil }
+
+// roleTestTenantAdminBearer is the bearer of the tenant's own admin. It
+// differs from roleTestBearer so a test can tell which identity sent a request.
+const roleTestTenantAdminBearer = "role-test-tenant-admin-bearer"
+
 // fakeRoleServer answers the two role routes ensureDataPlaneRole calls: the
 // create POST with createStatus, and the lookup GET with lookupStatus and
 // lookupBody. It records every request so a test can assert what was asked.
@@ -124,9 +132,16 @@ func TestEnsureDataPlaneRoleCreates(t *testing.T) {
 	f := &fakeRoleServer{createStatus: http.StatusCreated}
 	baseURL := startFakeRoleServer(t, f)
 
-	roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer)
+	tenantBearerCalls := 0
+	tenantBearer := func(ctx context.Context) (string, error) {
+		tenantBearerCalls++
+		return roleTestTenantBearer(ctx)
+	}
+
+	roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer, tenantBearer)
 
 	require.NoError(t, err)
+	require.Zero(t, tenantBearerCalls, "a created role needs no lookup, so no tenant bearer")
 	require.Equal(t, dataplane.TenantRoleID(roleTestTenant), roleID)
 	require.Len(t, f.creates, 1)
 	require.Equal(t, dataplane.TenantRoleID(roleTestTenant), f.creates[0]["id"])
@@ -159,14 +174,15 @@ func TestEnsureDataPlaneRoleConflictReusesMatchingRole(t *testing.T) {
 			}
 			baseURL := startFakeRoleServer(t, f)
 
-			roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer)
+			roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer, roleTestTenantBearer)
 
 			require.NoError(t, err)
 			require.Equal(t, dataplane.TenantRoleID(roleTestTenant), roleID)
 			require.Len(t, f.creates, 1)
 			require.Equal(t, []string{roleTestTenant + "/" + dataplane.TenantRoleID(roleTestTenant)}, f.lookups)
 			require.Empty(t, f.stranger)
-			require.Equal(t, []string{"Bearer " + roleTestBearer, "Bearer " + roleTestBearer}, f.bearers)
+			require.Equal(t, []string{"Bearer " + roleTestBearer, "Bearer " + roleTestTenantAdminBearer}, f.bearers,
+				"the create goes as the system admin and the lookup as the tenant's admin")
 		})
 	}
 }
@@ -199,7 +215,7 @@ func TestEnsureDataPlaneRoleConflictRefusesMismatchedRole(t *testing.T) {
 			}
 			baseURL := startFakeRoleServer(t, f)
 
-			roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer)
+			roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer, roleTestTenantBearer)
 
 			require.Empty(t, roleID, "a refused role must not return a usable role id")
 			var mismatch *DataPlaneRoleMismatchError
@@ -235,7 +251,7 @@ func TestEnsureDataPlaneRoleConflictLookupFails(t *testing.T) {
 			}
 			baseURL := startFakeRoleServer(t, f)
 
-			roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer)
+			roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer, roleTestTenantBearer)
 
 			require.Empty(t, roleID, "a failed lookup must not return a usable role id")
 			require.Error(t, err)
@@ -271,7 +287,7 @@ func TestEnsureDataPlaneRoleConflictMalformedLookup(t *testing.T) {
 			}
 			baseURL := startFakeRoleServer(t, f)
 
-			roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer)
+			roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer, roleTestTenantBearer)
 
 			require.Empty(t, roleID, "a malformed lookup must not return a usable role id")
 			var authErr *AuthError
@@ -287,6 +303,29 @@ func TestEnsureDataPlaneRoleConflictMalformedLookup(t *testing.T) {
 			require.Empty(t, f.stranger)
 		})
 	}
+}
+
+// TestEnsureDataPlaneRoleConflictTenantBearerFails covers a 409 when no
+// bearer for the tenant's admin can be had: the helper must not fall back
+// to the system bearer for the lookup, and it reports both failures.
+func TestEnsureDataPlaneRoleConflictTenantBearerFails(t *testing.T) {
+	f := &fakeRoleServer{
+		createStatus: http.StatusConflict,
+		lookupStatus: http.StatusOK,
+		lookupBody:   roleJSON(t, roleTestTenant, dataplane.Permissions),
+	}
+	baseURL := startFakeRoleServer(t, f)
+	bearerErr := errors.New("tenant admin login failed")
+
+	roleID, err := ensureDataPlaneRole(context.Background(), baseURL, roleTestTenant, roleTestBearer,
+		func(context.Context) (string, error) { return "", bearerErr })
+
+	require.Empty(t, roleID, "without a tenant bearer the role cannot be checked, so it must not be reused")
+	require.ErrorIs(t, err, bearerErr)
+	require.Equal(t, []int{http.StatusConflict}, badStatuses(err))
+	require.Empty(t, f.lookups, "the lookup must not fall back to the system bearer")
+	require.Empty(t, f.stranger)
+	require.Equal(t, []string{"Bearer " + roleTestBearer}, f.bearers)
 }
 
 // badStatuses returns, in order, the status of every AuthBadStatusError

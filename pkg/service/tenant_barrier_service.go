@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -193,6 +194,29 @@ func enforceTenantReadBinding(ctx context.Context, op, targetTenantID string) er
 	return nil
 }
 
+// enforceTenantSealBinding is the gate for sealing a tenant barrier. Sealing
+// is a tenant lifecycle operation (system-tenant-reach): it drops the
+// tenant's unsealed key from memory, returns no tenant data and needs no
+// tenant key, so the system tenant may seal any tenant's barrier without the
+// owner's consent, as tenantctx.SystemReach decides for tenantctx.Seal.
+// Tenant principals stay bound to their own tenant.
+func enforceTenantSealBinding(ctx context.Context, op, targetTenantID string) error {
+	subject, err := barrierCaller(ctx, op)
+	if err != nil {
+		return err
+	}
+	if auth.IsSystemSubject(subject) {
+		if tenantctx.SystemReach(tenantctx.Seal, true) {
+			return nil
+		}
+		return NewError(errors.ErrForbidden, op, "system-tenant callers may not seal this tenant's barrier")
+	}
+	if subject.TenantID != targetTenantID {
+		return NewError(errors.ErrForbidden, op, "caller tenant does not match target tenant")
+	}
+	return nil
+}
+
 // TenantBarrierInit delegates to qrdb, building the canonical init request.
 // It validates Shamir parameters before delegating when strategy == "shamir".
 func (s *tenantBarrierService) TenantBarrierInit(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error) {
@@ -267,7 +291,7 @@ func (s *tenantBarrierService) TenantBarrierUnsealShare(ctx context.Context, ten
 
 // TenantBarrierSeal delegates a seal to qrdb.
 func (s *tenantBarrierService) TenantBarrierSeal(ctx context.Context, tenantID string) error {
-	if err := enforceTenantBinding(ctx, "tenant_barrier.seal", tenantID); err != nil {
+	if err := enforceTenantSealBinding(ctx, "tenant_barrier.seal", tenantID); err != nil {
 		return err
 	}
 	qrdb, err := s.client("tenant_barrier.seal")

@@ -214,7 +214,50 @@ func (w *iamServiceWrapper) ProvisionTenant(ctx context.Context, req *IAMProvisi
 	if provisioner == nil {
 		return nil, errors.New(errors.ErrUnavailable, "iam.ProvisionTenant", "tenant provisioner not available")
 	}
+	if err := w.refuseOwnedTenant(ctx, req.TenantID); err != nil {
+		return nil, err
+	}
 	return provisioner.Provision(ctx, req)
+}
+
+// refuseOwnedTenant refuses provisioning of a tenant that already has an
+// active owner, before the provisioner reads or changes its IAM. Provisioning
+// names the tenant's administrator, so once an owner exists it would be a
+// system-issued owner invite, which SystemReach allows only while the tenant
+// has no owner. The refusal is the forbidden *tenantctx.CrossTenantError the
+// other owner-gated system writes answer. A tenant that does not exist yet
+// has no owner. It fails closed: a tenant or identity store that cannot be
+// asked counts as an owner existing.
+func (w *iamServiceWrapper) refuseOwnedTenant(ctx context.Context, tenantID string) error {
+	const op = "iam.ProvisionTenant"
+	if !tenantctx.SystemReach(tenantctx.FirstOwnerInvite, w.tenantHasOwner(ctx, tenantID)) {
+		caller, _ := tenantctx.FromContext(ctx, op)
+		return &errors.QBError{
+			Code: errors.ErrForbidden,
+			Op:   op,
+			Err:  &tenantctx.CrossTenantError{Operation: op, CallerTenant: caller, TargetTenant: tenantID},
+		}
+	}
+	return nil
+}
+
+// tenantHasOwner reports whether tenantID has an active owner, counting
+// any failure to find out as one.
+func (w *iamServiceWrapper) tenantHasOwner(ctx context.Context, tenantID string) bool {
+	tm, err := w.provider.GetTenantManager(ctx)
+	if err != nil || tm == nil {
+		return true
+	}
+	if _, err := tm.GetTenant(ctx, tenantID); err != nil {
+		var notFound *iam.TenantNotFoundError
+		return !stderrors.As(err, &notFound)
+	}
+	store, err := w.provider.GetIdentityStore(ctx)
+	if err != nil || store == nil {
+		return true
+	}
+	owned, err := store.HasActiveOwner(ctx, tenantID)
+	return err != nil || owned
 }
 
 // =============================================================================
