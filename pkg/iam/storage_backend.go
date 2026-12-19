@@ -1540,6 +1540,13 @@ func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (b
 	key := tokenKey(contextTenant(ctx), jti)
 	raw, err := s.get(ctx, key)
 	if err != nil {
+		// A credential with no record under its tenant's key (one written
+		// only under the retired global key, or none at all) cannot be
+		// consumed atomically, so it is not live: the refresh is refused as
+		// an invalid grant, not answered with a server error.
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
 		return false, err
 	}
 	var token Token

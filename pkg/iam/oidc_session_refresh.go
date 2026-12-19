@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/dpop"
@@ -347,7 +348,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	minted := []string{claims.JTI}
 	abandon := func() {
 		for _, jti := range minted {
-			_ = p.tokenService.storage.RevokeToken(tenantCtx, jti)
+			revokeAbandoned(tenantCtx, p.tokenService.storage, stored.TenantID, jti, "session_refresh")
 		}
 	}
 
@@ -510,4 +511,15 @@ func withTokenTenant(ctx context.Context, tenantID string) context.Context {
 		return ctx
 	}
 	return tenantctx.WithTenant(ctx, tenantID)
+}
+
+// revokeAbandoned revokes a token that a failed or losing refresh minted and
+// never returned to a client. The refresh reports its own error either way;
+// a revoke that fails is logged with the operation, tenant and token ID, so
+// an unrevoked orphan can be found and revoked.
+func revokeAbandoned(ctx context.Context, storage TokenStorage, tenantID, jti, op string) {
+	if err := storage.RevokeToken(ctx, jti); err != nil {
+		slog.WarnContext(ctx, "iam: failed to revoke a token an abandoned refresh minted",
+			"op", op, "tenant", tenantID, "jti", jti, "error", err)
+	}
 }

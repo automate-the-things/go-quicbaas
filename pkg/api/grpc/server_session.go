@@ -132,8 +132,6 @@ func (s *SessionServer) sessionCaller(ctx context.Context) (string, uint64, erro
 	return subject.TenantID, userID, nil
 }
 
-// callerUserID checks an optional user_id against the caller: it may name
-// only the caller, and an empty one means the caller.
 // callerSessionScope resolves the tenant and user a caller-scoped session verb
 // (ListSessions, RevokeAllSessions) acts on. An omitted tenant_id is the
 // caller's own tenant, so a client that knows only its credential can name its
@@ -175,6 +173,8 @@ func requireSessionScope(tenantID string, userID uint64) error {
 	return nil
 }
 
+// callerUserID checks an optional user_id against the caller: it may name
+// only the caller, and an empty one means the caller.
 func callerUserID(requested string, callerID uint64) (uint64, error) {
 	userID, err := parseOptionalUserID("user_id", requested)
 	if err != nil {

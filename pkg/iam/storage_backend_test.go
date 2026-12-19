@@ -3365,6 +3365,21 @@ func TestBackendStorage_StoreToken_WritesNoGlobalCopy(t *testing.T) {
 		require.ErrorIs(t, err, errPut)
 		assert.False(t, consumed)
 	})
+
+	// A refresh token stored only under the retired global key has no record
+	// under its tenant's key to swap, so it is not consumed and no error is
+	// returned: the refresh is refused as an invalid grant, not a server error.
+	t.Run("legacy-only credential is not consumed and is no error", func(t *testing.T) {
+		inner := newMockKVStore().(*mockKVStore)
+		storage := NewBackendStorage(&failPutKV{mockKVStore: inner})
+		data, err := json.Marshal(newToken("jti-legacy", TokenTypeRefresh))
+		require.NoError(t, err)
+		inner.data[legacyTokenKey("jti-legacy")] = data
+		consumed, err := storage.ConsumeRefreshToken(withTokenTenant(ctx, "acme"), "jti-legacy")
+		require.NoError(t, err)
+		assert.False(t, consumed)
+		assert.Equal(t, data, inner.data[legacyTokenKey("jti-legacy")], "the legacy record must be left as it was")
+	})
 }
 
 // Test GetToken not found

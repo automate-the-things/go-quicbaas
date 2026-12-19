@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -1391,18 +1392,22 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 		grantSession{ID: refreshedSessionID(token), Renewal: true, RefreshScopes: token.Scopes, mintedAccessJTI: &accessJTI})
 	if err != nil {
 		if accessJTI != "" {
-			_ = p.tokenService.storage.RevokeToken(tenantCtx, accessJTI)
+			revokeAbandoned(tenantCtx, p.tokenService.storage, token.TenantID, accessJTI, "refresh_token_grant")
 		}
 		return nil, err
 	}
 	// abandon revokes, best effort, what this call minted.
 	abandon := func() {
 		if accessJTI != "" {
-			_ = p.tokenService.storage.RevokeToken(tenantCtx, accessJTI)
+			revokeAbandoned(tenantCtx, p.tokenService.storage, token.TenantID, accessJTI, "refresh_token_grant")
 		}
-		if minted, err := p.tokenService.storage.GetTokenByValue(ctx, resp.RefreshToken); err == nil {
-			_ = p.tokenService.storage.RevokeToken(tenantCtx, minted.JTI)
+		minted, err := p.tokenService.storage.GetTokenByValue(ctx, resp.RefreshToken)
+		if err != nil {
+			slog.WarnContext(ctx, "iam: could not find the refresh token an abandoned refresh minted, so it was not revoked",
+				"op", "refresh_token_grant", "tenant", token.TenantID, "error", err)
+			return
 		}
+		revokeAbandoned(tenantCtx, p.tokenService.storage, token.TenantID, minted.JTI, "refresh_token_grant")
 	}
 
 	// Rotate last: the presented credential is consumed, so a captured refresh
