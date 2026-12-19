@@ -186,6 +186,9 @@ func TestKmsKeyProvisioner_ClusterGuardReadsTheRoutedBackend(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, tc.want)
+			if tc.kms.keyBackendErr != nil || tc.kms.genBackendErr != nil {
+				require.ErrorIs(t, err, errRoute, "the refusal keeps the routing failure as its cause")
+			}
 			require.Empty(t, tc.kms.gets, "the KMS is not asked for the key")
 			require.Empty(t, tc.kms.gens, "no node-local key is generated")
 		})

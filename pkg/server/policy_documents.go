@@ -113,11 +113,11 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 func (p kmsKeyProvisioner) refuseNodeLocal(ctx context.Context, keyID string, attrs *xkmssdk.KeyAttributes) error {
 	handling, err := p.kms.KeyBackendType(ctx, keyID)
 	if err != nil {
-		return fmt.Errorf("%w: resolve the KMS backend of policy signing key %s: %v", documents.ErrUnavailable, keyID, err)
+		return fmt.Errorf("%w: resolve the KMS backend of policy signing key %s: %w", documents.ErrUnavailable, keyID, err)
 	}
 	generating, err := p.kms.GenerateBackendType(ctx, attrs)
 	if err != nil {
-		return fmt.Errorf("%w: resolve the KMS backend that would generate policy signing key %s: %v", documents.ErrUnavailable, keyID, err)
+		return fmt.Errorf("%w: resolve the KMS backend that would generate policy signing key %s: %w", documents.ErrUnavailable, keyID, err)
 	}
 	for _, backend := range []config.BackendType{handling, generating} {
 		if kmsBackendNodeLocal(backend) {
