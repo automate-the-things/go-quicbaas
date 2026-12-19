@@ -60,7 +60,6 @@ var (
 	initHostname    string
 	initSANs        []string
 	initCredSeal    string
-	initAuthRef     string
 )
 
 // =============================================================================
@@ -235,11 +234,10 @@ func newInitOfficerCommand() *cobra.Command {
 Registration is step 1 of the Shamir flow: the admin submits each officer's
 CSR, the ceremony CA signs it, and the officer is bound to the SHA-256
 thumbprint of the issued certificate. The response carries the signed
-certificate and the officer's share index — never share bytes.`,
+certificate and the officer's role — never share bytes.`,
 	}
 	cmd.AddCommand(newInitOfficerRegisterCommand())
 	cmd.AddCommand(newInitOfficerListCommand())
-	cmd.AddCommand(newInitOfficerStatusCommand())
 	return cmd
 }
 
@@ -271,9 +269,7 @@ Example:
 	cmd.Flags().StringVar(&initOutputPath, "output", "",
 		"Path where the issued officer certificate should be written (optional)")
 	cmd.Flags().StringVar(&initAuthFactor, "auth-factor", "",
-		"Authenticator type binding the officer (mtls | webauthn | piv)")
-	cmd.Flags().StringVar(&initAuthRef, "auth-ref", "",
-		"Authenticator reference (e.g. the security key or PIV slot identifier)")
+		"Factor fixed at enrolment for the officer (mtls | webauthn | piv; mtls when empty)")
 	return cmd
 }
 
@@ -305,17 +301,16 @@ func runInitOfficerRegisterCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	resp, err := client.OfficerRegister(ctx, &qrdbtransport.OfficerRegisterRequest{
-		Username:          initUsername,
-		CSRPEM:            csrPEM,
-		AuthenticatorType: initAuthFactor,
-		AuthenticatorRef:  initAuthRef,
+		Username:   initUsername,
+		CSRPEM:     string(csrPEM),
+		Designated: initAuthFactor,
 	})
 	if err != nil {
 		return formatError(err)
 	}
 
 	if initOutputPath != "" && len(resp.CertPEM) > 0 {
-		if werr := writeFileSecure(initOutputPath, resp.CertPEM); werr != nil {
+		if werr := writeFileSecure(initOutputPath, []byte(resp.CertPEM)); werr != nil {
 			return formatError(&InitWriteFileError{Path: initOutputPath, Err: werr})
 		}
 	}
@@ -350,39 +345,6 @@ func runInitOfficerListCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	officers, err := client.OfficerList(ctx)
-	if err != nil {
-		return formatError(err)
-	}
-	return formatOfficerStatusList(officers, initOutputFmt, cmd.OutOrStdout())
-}
-
-// newInitOfficerStatusCommand builds 'quicbaas init officer status'.
-func newInitOfficerStatusCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "status",
-		Short: "Show per-officer claim status",
-		Long: `Show per-officer enrolment and claim status.
-
-Use this to see which officers have claimed their certificate and share
-during the enrolling window. Share bytes are never reported.`,
-		RunE: runInitOfficerStatusCommand,
-	}
-	cmd.Flags().StringVar(&initServer, "server", "",
-		"Override the global --address for this call (optional)")
-	return cmd
-}
-
-// runInitOfficerStatusCommand executes 'init officer status'.
-func runInitOfficerStatusCommand(cmd *cobra.Command, _ []string) error {
-	client, err := barrierClientFactory()
-	if err != nil {
-		return formatError(err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
-	defer cancel()
-
-	officers, err := client.OfficerClaimStatus(ctx)
 	if err != nil {
 		return formatError(err)
 	}
@@ -479,15 +441,15 @@ func formatOfficerRegisterResponse(
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(map[string]interface{}{
-			"username":    username,
-			"share_index": resp.ShareIndex,
-			"cert_pem":    string(resp.CertPEM),
+			"username": username,
+			"role":     resp.Role,
+			"cert_pem": resp.CertPEM,
 		})
 	}
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(tw, "Officer:\t%s\n", username)
-	fmt.Fprintf(tw, "Share Index:\t%d\n", resp.ShareIndex)
+	fmt.Fprintf(tw, "Role:\t%s\n", resp.Role)
 	if outputPath != "" {
 		fmt.Fprintf(tw, "Certificate:\t%s\n", outputPath)
 	}
@@ -496,7 +458,7 @@ func formatOfficerRegisterResponse(
 	}
 	if outputPath == "" && len(resp.CertPEM) > 0 {
 		fmt.Fprintln(w)
-		fmt.Fprint(w, string(resp.CertPEM))
+		fmt.Fprint(w, resp.CertPEM)
 	}
 	return nil
 }
@@ -521,13 +483,13 @@ func formatOfficerStatusList(
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(tw, "USERNAME\tINDEX\tFACTOR\tTHUMBPRINT\n")
+	fmt.Fprintf(tw, "USERNAME\tINDEX\tFACTORS\tTHUMBPRINT\n")
 	for _, o := range officers {
 		if o == nil {
 			continue
 		}
 		fmt.Fprintf(tw, "%s\t%d\t%s\t%s\n",
-			o.Username, o.ShareIndex, o.AuthFactor, o.CertThumbprint)
+			o.Username, o.ShareIndex, strings.Join(o.Factors, ","), o.CertThumbprint)
 	}
 	return tw.Flush()
 }

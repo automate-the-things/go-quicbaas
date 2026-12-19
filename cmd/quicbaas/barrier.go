@@ -89,29 +89,17 @@ var barrierStrategyInit = map[string]struct{}{
 // =============================================================================
 
 var (
-	barrierSecret string
-	// barrierShares and barrierRecoveryShares hold the --share argv values
-	// only until a share verb reads them: resolveShares moves each share into
-	// protected memory and clears the variable, so no package global keeps a
-	// share or recovery key for the life of the process.
-	barrierShares         []string
-	barrierSharesFile     string
-	barrierThreshold      int
-	barrierTotalShares    int
-	barrierOutputFmt      string
-	barrierAssumeYes      bool
-	barrierStrategy       string
-	barrierSOPin          string
-	barrierUserPin        string
-	barrierRecoveryShares []string
-	// barrierRecoverySharesFile is separate from barrierSharesFile on purpose:
-	// `barrier recovery recover` collects a different quorum from
-	// `unseal-shares` / `root-token`, and one shared variable would let a
-	// future verb read a path another verb parsed.
-	barrierRecoverySharesFile string
-	barrierTenantID           string
-	barrierMechanism          string
-	barrierAvailability       string
+	barrierSecret       string
+	barrierThreshold    int
+	barrierTotalShares  int
+	barrierOutputFmt    string
+	barrierAssumeYes    bool
+	barrierStrategy     string
+	barrierSOPin        string
+	barrierUserPin      string
+	barrierTenantID     string
+	barrierMechanism    string
+	barrierAvailability string
 )
 
 // =============================================================================
@@ -168,48 +156,6 @@ func createSDKBarrierClient() (BarrierClient, error) {
 // Errors
 // =============================================================================
 
-// BarrierSharesFileError is returned when --shares-file cannot be read.
-type BarrierSharesFileError struct {
-	Path string
-	// Op names the verb the operator invoked, for the same reason
-	// BarrierShareInputError carries one: three verbs now read a share file
-	// through readSharesFile, and a hard-coded name sends an operator who ran
-	// `barrier root-token` or `barrier recovery recover` off to debug
-	// `barrier unseal-shares`.
-	Op  string
-	Err error
-}
-
-// Error returns a human-readable description.
-func (e *BarrierSharesFileError) Error() string {
-	return sharesFileOp(e.Op) + ": failed to read --shares-file " + e.Path + ": " + e.Err.Error()
-}
-
-// Unwrap returns the wrapped error.
-func (e *BarrierSharesFileError) Unwrap() error { return e.Err }
-
-// BarrierSharesFileEmptyError is returned when --shares-file contained
-// no non-empty lines.
-type BarrierSharesFileEmptyError struct {
-	Path string
-	// Op names the invoking verb; see BarrierSharesFileError.Op.
-	Op string
-}
-
-// Error returns a human-readable description.
-func (e *BarrierSharesFileEmptyError) Error() string {
-	return sharesFileOp(e.Op) + ": --shares-file " + e.Path + " contains no shares"
-}
-
-// sharesFileOp supplies the historical verb name when a caller left Op unset,
-// so an error value built without it still reads as a sentence.
-func sharesFileOp(op string) string {
-	if op == "" {
-		return "barrier unseal-shares"
-	}
-	return op
-}
-
 // BarrierScopeMismatchError is returned by `barrier enable-encryption
 // --tenant` when the server reports it migrated a barrier other than that
 // tenant's. It is the client half of go-quicbaas#990: a server that drops the
@@ -241,25 +187,6 @@ type PINsNotAllowedError struct {
 // Error returns a human-readable description.
 func (e *PINsNotAllowedError) Error() string {
 	return "barrier " + e.Op + ": --so-pin/--user-pin are not allowed when --barrier-strategy=" + e.Strategy
-}
-
-// BarrierShareInputError is returned when the --share / --shares-file
-// invariants of `barrier unseal-shares` are violated.
-type BarrierShareInputError struct {
-	// Op names the verb the operator invoked. Several verbs collect a share
-	// quorum, so a hard-coded name here would send an operator who ran
-	// `barrier root-token` off to debug `barrier unseal-shares`.
-	Op     string
-	Reason string
-}
-
-// Error returns a human-readable description.
-func (e *BarrierShareInputError) Error() string {
-	op := e.Op
-	if op == "" {
-		op = "barrier unseal-shares"
-	}
-	return op + ": " + e.Reason
 }
 
 // =============================================================================

@@ -63,29 +63,22 @@ func newCanonicalCACmd() *cobra.Command {
 func newCanonicalCeremonyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ceremony",
-		Short: "Ceremony state-machine ops (status, claim-cert, claim-share, sign-csr, enroll-external-officer)",
+		Short: "Ceremony state-machine ops (status, sign-csr)",
 		Long: `Ceremony state-machine commands.
 
-Drives the initialisation ceremony state machine — issues officer
-certificates, distributes Shamir shares, signs operator CSRs, and
-enrols external officers. The verb set matches 'quicbaas init' (each
-verb routes to the same Security().Ceremony() SDK methods).
+Drives the initialisation ceremony state machine — reports its state
+and signs operator CSRs. The verbs match 'quicbaas init' (each verb
+routes to the same Security().Ceremony() SDK methods).
 
 Verbs:
   status                   Show the current ceremony state
-  claim-cert               Two-step certificate claim (begin then complete)
-  claim-share              Retrieve the officer's Shamir share
-  sign-csr                 SO-authorised CSR signing
-  enroll-external-officer  Enrol an officer whose key material is external`,
+  sign-csr                 SO-authorised CSR signing`,
 	}
 	cmd.PersistentFlags().StringVar(&initOutputFmt, "output", "table",
 		"Output format (json, yaml, table)")
 
 	cmd.AddCommand(newInitStatusCommand())
-	cmd.AddCommand(newInitClaimCertCommand())
-	cmd.AddCommand(newInitClaimShareCommand())
 	cmd.AddCommand(newInitSignCSRCommand())
-	cmd.AddCommand(newInitEnrollExternalOfficerCommand())
 	return cmd
 }
 
