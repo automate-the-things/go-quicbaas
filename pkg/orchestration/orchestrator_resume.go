@@ -402,19 +402,7 @@ func (s *agentServiceImpl) resumeSession(
 	}
 	spawn.TrustLevel = trustLevel
 
-	// The replacement container is authorized as a spawn's is, on the mounts
-	// and network it is launched with: a mount or network the tenant's policy
-	// has stopped admitting since the session started is refused here rather
-	// than bound again. An untenanted caller resumes under the record's tenant.
-	launchCtx := ctx
-	if TenantFromContext(ctx) == "" && record.TenantID != SystemTenantID {
-		launchCtx = ContextWithTenant(ctx, record.TenantID)
-	}
-	if _, launchErr := s.authorizeSandboxLaunch(launchCtx, backend, sandboxLaunch{
-		extraMounts: spawn.ExtraMounts,
-		workDir:     spawn.WorkDir,
-		mode:        spawn.SandboxMode,
-	}); launchErr != nil {
+	if launchErr := s.authorizeRelaunch(ctx, backend, record, spawn); launchErr != nil {
 		return launchErr
 	}
 
@@ -430,6 +418,25 @@ func (s *agentServiceImpl) resumeSession(
 	mem.resumable.Store(false)
 	s.markSessionResumed(ctx, record, result)
 	return nil
+}
+
+// authorizeRelaunch authorizes a replacement container as a spawn's is, on the
+// mounts and network it is launched with: a mount or network the tenant's
+// policy has stopped admitting since the session started is refused here
+// rather than bound again. Every path that relaunches a recorded session —
+// resumeSession and account rotation's rotateByResume — runs it before any
+// side effect. An untenanted caller relaunches under the record's tenant.
+func (s *agentServiceImpl) authorizeRelaunch(ctx context.Context, backend AgentBackend, record *SessionRecord, spawn *SpawnRequest) error {
+	launchCtx := ctx
+	if TenantFromContext(ctx) == "" && record.TenantID != SystemTenantID {
+		launchCtx = ContextWithTenant(ctx, record.TenantID)
+	}
+	_, err := s.authorizeSandboxLaunch(launchCtx, backend, sandboxLaunch{
+		extraMounts: spawn.ExtraMounts,
+		workDir:     spawn.WorkDir,
+		mode:        spawn.SandboxMode,
+	})
+	return err
 }
 
 // markSessionResumed records a successful resume on both the durable record

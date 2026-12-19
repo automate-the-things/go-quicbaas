@@ -90,3 +90,40 @@ func TestPromptSession_ResumeAppliesTenantMountPolicy(t *testing.T) {
 		t.Fatalf("Resume called %d times, want none after the refusal", len(second.backend.resumeCalls))
 	}
 }
+
+// TestRotateSessionAccount_ResumeAppliesTenantNetworkPolicy pins that account
+// rotation's relaunch is authorized against the tenant's current signed
+// policies before the old session is closed: a network the tenant has stopped
+// admitting refuses the rotation and the session keeps serving.
+func TestRotateSessionAccount_ResumeAppliesTenantNetworkPolicy(t *testing.T) {
+	backend := &poolResumeBackend{autoPick: "acct-a"}
+	h := newRotationHarness(t, backend)
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+
+	sessionID := spawnRotatableSession(t, h, ctx, nil)
+	if _, err := h.service.PromptSession(ctx, &PromptSessionRequest{SessionID: sessionID, Prompt: "hi"}); err != nil {
+		t.Fatalf("PromptSession: %v", err)
+	}
+	backend.setAutoPick("acct-b")
+	policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "the default network is not kept"}}
+	h.service.SetTenantPolicyProvider(policies)
+
+	_, err := h.service.RotateSessionAccount(ctx, &RotateSessionAccountRequest{SessionID: sessionID, Reason: "usage limit reached"})
+	var denied *TenantSandboxNetworkDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("RotateSessionAccount error = %v, want *TenantSandboxNetworkDeniedError", err)
+	}
+	if policies.gotTenant != "tenant-a" {
+		t.Fatalf("network policy asked for tenant %q, want tenant-a", policies.gotTenant)
+	}
+	backend.mu.Lock()
+	resumes := len(backend.resumeCalls)
+	live := len(backend.live)
+	backend.mu.Unlock()
+	if resumes != 0 {
+		t.Fatalf("Resume called %d times, want none after the refusal", resumes)
+	}
+	if live != 1 {
+		t.Fatalf("live sessions = %d, want 1: a refused rotation must not close the session", live)
+	}
+}
