@@ -135,3 +135,64 @@ func TestCallTenant_AgreeingCarriersBindTheirTenant(t *testing.T) {
 		})
 	}
 }
+
+// TestCallTenant_TenantlessSubjectRefusedOnEveryOrchestratorMethod asserts an
+// authenticated subject with no tenant, on a call that names no tenant
+// otherwise and a transport with no default tenant, is refused with a
+// permission error on every embedded orchestrator method, unary and
+// streaming, instead of acting for the system tenant.
+func TestCallTenant_TenantlessSubjectRefusedOnEveryOrchestratorMethod(t *testing.T) {
+	tr, err := New(&mockQuicBaaS{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	unary := orchestratorKeys(unaryHandlers)
+	stream := orchestratorKeys(streamHandlers)
+	require.NotEmpty(t, unary)
+	require.NotEmpty(t, stream)
+
+	ctx := auth.SubjectIntoContext(context.Background(),
+		interfaces.Subject{ID: "agent", Username: "agent", Authenticated: true})
+	for _, key := range unary {
+		method := strings.TrimPrefix(key, orchestratorServiceName+"/")
+		resp, err := tr.Request(ctx, orchestratorServiceName, method, struct{}{})
+		assert.Nil(t, resp, key)
+		assert.True(t, sdkerrors.IsForbidden(err), "%s: got %v", key, err)
+	}
+	for _, key := range stream {
+		method := strings.TrimPrefix(key, orchestratorServiceName+"/")
+		s, err := tr.RequestStream(ctx, orchestratorServiceName, method, struct{}{})
+		assert.Nil(t, s, key)
+		assert.True(t, sdkerrors.IsForbidden(err), "%s: got %v", key, err)
+	}
+}
+
+// TestCallTenant_TenantlessSubjectWithANamedTenantIsAccepted asserts a
+// tenantless authenticated subject is still accepted when another carrier or
+// the transport's default tenant names the call, and that an unauthenticated
+// tenantless subject is not refused.
+func TestCallTenant_TenantlessSubjectWithANamedTenantIsAccepted(t *testing.T) {
+	subject := interfaces.Subject{ID: "agent", Username: "agent", Authenticated: true}
+
+	t.Run("sdk-tenant", func(t *testing.T) {
+		ctx := auth.SubjectIntoContext(transport.ContextWithTenant(context.Background(), "tenant-a"), subject)
+		_, err := (&Transport{}).callTenant(ctx, "op")
+		require.NoError(t, err)
+	})
+	t.Run("qrdb-tenant", func(t *testing.T) {
+		ctx := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "tenant-a"), subject)
+		_, err := (&Transport{}).callTenant(ctx, "op")
+		require.NoError(t, err)
+	})
+	t.Run("default-tenant", func(t *testing.T) {
+		ctx := auth.SubjectIntoContext(context.Background(), subject)
+		got, err := (&Transport{defaultTenant: "tenant-default"}).callTenant(ctx, "op")
+		require.NoError(t, err)
+		assert.Equal(t, "tenant-default", transport.TenantFromContext(got))
+	})
+	t.Run("unauthenticated", func(t *testing.T) {
+		ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: "agent"})
+		_, err := (&Transport{}).callTenant(ctx, "op")
+		require.NoError(t, err)
+	})
+}
