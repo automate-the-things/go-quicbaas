@@ -238,7 +238,7 @@ func (m *Manifest) Validate() error {
 	// The placement is checked as the engine will receive it, for a
 	// stand-in instance: the instance's own name is the only part of the
 	// request the manifest does not give.
-	_, err := m.PlacementRequest(m.FullName() + "-0")
+	_, err := m.PlacementRequest(m.InstanceID(0))
 	return err
 }
 

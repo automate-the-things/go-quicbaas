@@ -56,7 +56,7 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 			return nil, err
 		}
 		built, err := serviceplane.NewPlane(serviceplane.Config{
-			Store: store, Verifier: rt.Verifier, Launcher: rt.Launcher, Grants: gs,
+			Store: store, Verifier: rt.Verifier, Launcher: rt.Launcher, Grants: gs, Placer: rt.Placer,
 		})
 		if err != nil {
 			return nil, err

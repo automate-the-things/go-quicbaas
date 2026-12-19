@@ -90,6 +90,12 @@ type Config struct {
 	// anything is granted or launched.
 	// Nil takes them from a Launcher that implements BrokerLauncher.
 	BrokerTenants []string
+	// Placer is the placement engine the plane asks for the node of each
+	// service's instance before its first launch, with the manifest's
+	// PlacementRequest; the launcher then launches on the node the record
+	// names. Nil leaves the choice to the launcher, which records its own
+	// node.
+	Placer Placer
 }
 
 // BrokerLauncher is a Launcher that enforces the broker privilege class's
@@ -115,6 +121,7 @@ type Plane struct {
 	renewClaim time.Duration
 	roller     Roller
 	brokers    map[string]bool
+	placer     Placer
 }
 
 // NewPlane checks cfg and returns the Plane.
@@ -163,7 +170,7 @@ func NewPlane(cfg Config) (*Plane, error) {
 		}
 		brokers[t] = true
 	}
-	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers}, nil
+	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers, placer: cfg.Placer}, nil
 }
 
 // classAllowed refuses a broker-class manifest of a tenant that is not one
@@ -217,6 +224,11 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 	if err != nil {
 		return nil, err
 	}
+	// The instance is placed before anything is granted, so a placement
+	// the engine refuses leaves nothing to roll back.
+	if cur, err = p.place(ctx, cur, svc, m); err != nil {
+		return nil, err
+	}
 	cur, grants, _, err := p.grant(ctx, VerbDeploy, "", cur, svc, m, nil)
 	if lostClaim(err) {
 		return nil, err
@@ -229,12 +241,7 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 			next.Grants, next.Cleanup = grants, true
 			return nil, p.settleNext(ctx, VerbDeploy, cur, &next, ErrGrant, err)
 		}
-		sctx, cancel := settleCtx(ctx)
-		defer cancel()
-		if rmErr := p.store.remove(sctx, string(VerbDeploy), cur); rmErr != nil {
-			err = errors.Join(err, rmErr)
-		}
-		return nil, p.fail(string(VerbDeploy), svc, ErrGrant, err)
+		return nil, p.abandonDeploy(ctx, cur, svc, ErrGrant, err, cur.svc.Placement)
 	}
 	next := *cur.svc
 	next.Grants = grants
@@ -375,6 +382,15 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 		// Keep the grants still in force for a retried undeploy, and the
 		// record out of start, resume and restart.
 		return p.settleNext(ctx, VerbUndeploy, cur, &next, ErrGrant, errors.Join(errs...))
+	}
+	// The placement is released before the record is removed, so a
+	// deploy of the name again never races this release; a failed one
+	// keeps the record for a retried undeploy.
+	if err := p.held(ctx, string(VerbUndeploy), &cur, func(c context.Context) error { return p.unplace(c, &next) }); err != nil {
+		if lostClaim(err) {
+			return err
+		}
+		return p.settleNext(ctx, VerbUndeploy, cur, &next, ErrPlacement, err)
 	}
 	sctx, cancel = settleCtx(ctx)
 	defer cancel()

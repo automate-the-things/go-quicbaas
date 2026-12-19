@@ -250,7 +250,16 @@ them: a `ServicePlaneRuntime` with no grants gets `grants.All` over the node's
 go-xkms CA, secrets manager, platform registry and `iam.WorkloadRoleBinder`,
 its names under `ServicePlaneRuntime.Domain` (default: the trust domain).
 
-**Placement** reuses `pkg/scheduler/placement`. `FleetDeployService`, the SSH
+**Placement** reuses `pkg/scheduler/placement`. A plane composed with a
+placer (`ServicePlaneRuntime.Placer`) asks the engine, under the service's
+tenant, for the node of each instance (`<name>.<namespace>-<ordinal>`) before
+its first launch, before anything is granted: a placement no node satisfies
+refuses the deploy with `ErrPlacement` and leaves nothing behind. The record
+keeps the node and the placed workload; the node's launcher runs only an
+instance placed on its own node and answers any other with
+`ServiceNodeUnreachableError`. Undeploy releases the placement before it
+removes the record. A plane without a placer leaves the node to its launcher.
+`FleetDeployService`, the SSH
 install of the daemon itself, stays as node bootstrap. Its verbs are not
 service verbs.
 
