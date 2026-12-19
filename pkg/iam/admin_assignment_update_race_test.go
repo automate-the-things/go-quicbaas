@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -45,6 +46,19 @@ type otherUserResolver struct{}
 
 func (otherUserResolver) GetUser(_ context.Context, tenantID string, _ uint64) (*User, error) {
 	return &User{ID: 50009, TenantID: tenantID}, nil
+}
+
+// swapMockKVStore is the test mockKVStore with the store's guarded swap, so a BackendAdminStorage over it commits an assignment update conditionally.
+type swapMockKVStore struct{ *mockKVStore }
+
+// CompareAndSwap replaces key's value with next only while it holds expected.
+func (s swapMockKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	value, ok := s.data[key]
+	if !ok || !bytes.Equal(value, expected) {
+		return false, nil
+	}
+	s.data[key] = append([]byte(nil), next...)
+	return true, nil
 }
 
 // A grant goes only to the user named: a lookup that answers with another
@@ -85,7 +99,7 @@ func TestAssignmentForCaller_GranteeIsTheNamedUser(t *testing.T) {
 func TestUpdateAssignmentForCaller_CommitsOnlyTheCheckedVersion(t *testing.T) {
 	storages := map[string]func() AdminStorage{
 		"memory":  func() AdminStorage { return NewMemoryAdminStorage() },
-		"backend": func() AdminStorage { return NewBackendAdminStorage(newMockKVStore()) },
+		"backend": func() AdminStorage { return NewBackendAdminStorage(swapMockKVStore{newMockKVStore().(*mockKVStore)}) },
 	}
 	for name, newStorage := range storages {
 		t.Run(name, func(t *testing.T) {
