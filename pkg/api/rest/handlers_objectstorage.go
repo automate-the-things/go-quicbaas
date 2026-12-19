@@ -16,6 +16,7 @@
 package rest
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -300,10 +301,37 @@ func (s *Server) HandleGetObject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", fmt.Sprintf("\"%x\"", resp.Checksum))
 	w.Header().Set("X-Object-Version", strconv.FormatUint(resp.Version, 10))
 	w.Header().Set("Last-Modified", time.Unix(0, resp.ModifiedAt).UTC().Format(http.TimeFormat))
+	if err := setObjectTagsHeader(w.Header(), resp.Tags); err != nil {
+		RespondInternalError(w, r, err)
+		return
+	}
+	if resp.TenantID != "" {
+		w.Header().Set("X-Tenant-ID", resp.TenantID)
+	}
 
 	// Write body directly (not JSON)
 	w.WriteHeader(http.StatusOK)
 	writeResponseBody(w, r, resp.Value)
+}
+
+// objectTagsHeader carries an object's tags on get and head: the JSON object
+// the upload takes in its tags query parameter, base64-encoded (standard
+// alphabet, padded).
+const objectTagsHeader = "X-Object-Tags"
+
+// setObjectTagsHeader sets objectTagsHeader when the object has tags. JSON
+// leaves bytes such as DEL that a header value may not carry, so the JSON is
+// base64-encoded.
+func setObjectTagsHeader(h http.Header, tags map[string]string) error {
+	if len(tags) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(tags)
+	if err != nil {
+		return err
+	}
+	h.Set(objectTagsHeader, base64.StdEncoding.EncodeToString(encoded))
+	return nil
 }
 
 // HandleDeleteObject removes an object.
@@ -361,7 +389,7 @@ func (s *Server) HandleHeadObject(w http.ResponseWriter, r *http.Request) {
 
 	resp, err := objService.HeadObject(ctx, req)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+		s.handleObjectStorageError(w, r, err)
 		return
 	}
 
@@ -382,6 +410,10 @@ func (s *Server) HandleHeadObject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Object-Status", resp.Status)
 	w.Header().Set("X-Replica-Count", strconv.Itoa(resp.ReplicaCount))
 	w.Header().Set("Last-Modified", time.Unix(0, resp.ModifiedAt).UTC().Format(http.TimeFormat))
+	if err := setObjectTagsHeader(w.Header(), resp.Tags); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 
 	if resp.TenantID != "" {
 		w.Header().Set("X-Tenant-ID", resp.TenantID)

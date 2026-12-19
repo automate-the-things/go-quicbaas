@@ -252,6 +252,12 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	if isSecretsGetData(service, method) {
 		return nil, newSecretsGetDataUnsupportedError()
 	}
+	// An object put or delete is sent once: a retry after a lost reply
+	// could repeat a mutation the server already committed, overwriting
+	// or deleting a replacement written under the same key since.
+	if isMCPObjectStorageMutation(service, method) {
+		return t.doRequest(ctx, service, method, req)
+	}
 	return t.requestWithRetry(ctx, service, method, req)
 }
 

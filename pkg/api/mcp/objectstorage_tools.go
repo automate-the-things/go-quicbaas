@@ -102,6 +102,10 @@ func (r *ToolRegistry) registerObjectStorageTools() {
 					"type":        "string",
 					"description": "Tenant ID for access control",
 				},
+				"permanent": map[string]interface{}{
+					"type":        "boolean",
+					"description": "Delete permanently; the server keeps no soft-deleted copy, and the result's permanent field reports whether every copy was removed",
+				},
 			},
 			"required": []string{"key"},
 		},
@@ -803,6 +807,7 @@ func (r *ToolRegistry) executeObjectDelete(ctx context.Context, args map[string]
 		"success":   resp.Success,
 		"size":      resp.Size,
 		"timestamp": resp.Timestamp,
+		"permanent": resp.Permanent,
 	})
 }
 

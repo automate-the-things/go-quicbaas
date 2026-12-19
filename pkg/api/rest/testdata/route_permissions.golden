@@ -166,7 +166,7 @@ GET /api/v1/object-backends/{name}/health permission objstore:read_backend
 GET /api/v1/objects/ permission objstore:list
 GET /api/v1/objects/* permission objstore:get
 GET /api/v1/objects/by-tag permission objstore:get
-GET /api/v1/objects/by-tenant/{tenant} permission objstore:get
+GET /api/v1/objects/by-tenant/{tenant} permission objstore:list
 GET /api/v1/ollama/health permission ollama:health
 GET /api/v1/ollama/models permission ollama:model_list
 GET /api/v1/ollama/models/{model} permission ollama:model_info

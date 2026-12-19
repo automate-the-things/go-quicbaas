@@ -184,6 +184,13 @@ func (t *Transport) returnConn(conn *grpc.ClientConn) {
 
 // Request sends a unary request and returns the response.
 func (t *Transport) Request(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	if isObjectStorageService(service) && objectStorageMutations[method] {
+		resp, err := t.doRequest(ctx, service, method, req)
+		if err != nil {
+			return nil, typedError(err)
+		}
+		return resp, nil
+	}
 	return t.requestWithRetry(ctx, service, method, req)
 }
 
@@ -544,6 +551,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	// decodes the reply back into the client/objectstorageadmin types.
 	if isObjectStorageAdminService(service) {
 		return newObjectStorageAdminHandler(conn).handleRequest(ctx, service, method, req)
+	}
+
+	// ObjectStorage: the objectstorage SDK client's plain Go structs go
+	// through the generated ObjectStorage proto service.
+	if isObjectStorageService(service) {
+		return newObjectStorageHandler(conn).handleRequest(ctx, method, req)
 	}
 
 	// Async().Scheduler(): jobs and workload placement.

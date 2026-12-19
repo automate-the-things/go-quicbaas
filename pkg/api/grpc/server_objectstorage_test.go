@@ -573,6 +573,50 @@ func TestHeadObject_Success(t *testing.T) {
 	assert.True(t, resp.Exists)
 }
 
+// The gRPC responses carry the service's owner, times, backend, replica
+// count and delete outcome instead of dropping them.
+func TestObjectStorageServer_ResponsesCarryServiceMetadata(t *testing.T) {
+	created := time.Date(2026, 2, 3, 4, 5, 6, 7, time.UTC)
+	modified := created.Add(time.Minute)
+	mockSvc := &mockObjectStorageService{
+		getObjectFunc: func(_ context.Context, req *service.GetObjectRequest) (*service.GetObjectResponse, error) {
+			return &service.GetObjectResponse{
+				Key: req.Key, Value: []byte("v"), TenantID: "owner",
+				CreatedAt: created.UnixNano(), ModifiedAt: modified.UnixNano(), Backend: "s3-east",
+			}, nil
+		},
+		headObjectFunc: func(_ context.Context, req *service.HeadObjectRequest) (*service.HeadObjectResponse, error) {
+			return &service.HeadObjectResponse{Key: req.Key, Exists: true, TenantID: "owner", Backend: "s3-east", ReplicaCount: 3}, nil
+		},
+		deleteObjectFunc: func(_ context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
+			return &service.DeleteObjectResponse{Key: req.Key, Success: true, Permanent: req.Key == "ns:all"}, nil
+		},
+	}
+	server := NewObjectStorageServer(mockSvc).(*objectStorageServer)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	get, err := server.GetObject(ctx, &pb.GetObjectRequest{Key: "ns:a", TenantId: "owner"})
+	require.NoError(t, err)
+	assert.Equal(t, "owner", get.TenantId)
+	assert.Equal(t, "s3-east", get.Backend)
+	assert.Equal(t, created, get.CreatedAt.AsTime())
+	assert.Equal(t, modified, get.ModifiedAt.AsTime())
+
+	head, err := server.HeadObject(ctx, &pb.HeadObjectRequest{Key: "ns:a", TenantId: "owner"})
+	require.NoError(t, err)
+	assert.Equal(t, "owner", head.TenantId)
+	assert.Equal(t, "s3-east", head.Backend)
+	assert.Equal(t, int32(3), head.ReplicaCount)
+
+	del, err := server.DeleteObject(ctx, &pb.DeleteObjectRequest{Key: "ns:all", TenantId: "owner"})
+	require.NoError(t, err)
+	assert.True(t, del.Permanent)
+	del, err = server.DeleteObject(ctx, &pb.DeleteObjectRequest{Key: "ns:partial", TenantId: "owner"})
+	require.NoError(t, err)
+	assert.True(t, del.Deleted)
+	assert.False(t, del.Permanent)
+}
+
 // =============================================================================
 // Test Cases - ListObjects
 // =============================================================================

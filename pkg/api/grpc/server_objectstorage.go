@@ -26,6 +26,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/common/safeconv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -108,8 +109,9 @@ func (s *objectStorageServer) GetObject(ctx context.Context, req *pb.GetObjectRe
 	}
 
 	svcReq := &service.GetObjectRequest{
-		Key:      req.Key,
-		TenantID: req.TenantId,
+		Key:             req.Key,
+		TenantID:        req.TenantId,
+		IncludeMetadata: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.GetObject(ctx, svcReq)
@@ -126,6 +128,10 @@ func (s *objectStorageServer) GetObject(ctx context.Context, req *pb.GetObjectRe
 		Version:     resp.Version,
 		Tags:        resp.Tags,
 		Found:       true,
+		TenantId:    resp.TenantID,
+		CreatedAt:   unixNanoTimestamp(resp.CreatedAt),
+		ModifiedAt:  unixNanoTimestamp(resp.ModifiedAt),
+		Backend:     resp.Backend,
 	}, nil
 }
 
@@ -157,6 +163,7 @@ func (s *objectStorageServer) DeleteObject(ctx context.Context, req *pb.DeleteOb
 		Key:       resp.Key,
 		Deleted:   resp.Success,
 		DeletedAt: timestamppb.New(time.Unix(0, resp.Timestamp)),
+		Permanent: resp.Permanent,
 	}, nil
 }
 
@@ -185,15 +192,18 @@ func (s *objectStorageServer) HeadObject(ctx context.Context, req *pb.HeadObject
 	}
 
 	return &pb.HeadObjectResponse{
-		Key:         resp.Key,
-		Exists:      resp.Exists,
-		Size:        resp.Size,
-		Checksum:    resp.Checksum,
-		ContentType: resp.ContentType,
-		Version:     resp.Version,
-		ModifiedAt:  timestamppb.New(time.Unix(0, resp.ModifiedAt)),
-		Tags:        resp.Tags,
-		Status:      stringToObjectStatus(resp.Status),
+		Key:          resp.Key,
+		Exists:       resp.Exists,
+		Size:         resp.Size,
+		Checksum:     resp.Checksum,
+		ContentType:  resp.ContentType,
+		Version:      resp.Version,
+		ModifiedAt:   timestamppb.New(time.Unix(0, resp.ModifiedAt)),
+		Tags:         resp.Tags,
+		Status:       stringToObjectStatus(resp.Status),
+		TenantId:     resp.TenantID,
+		Backend:      resp.Backend,
+		ReplicaCount: safeconv.IntToInt32(resp.ReplicaCount),
 	}, nil
 }
 
@@ -212,10 +222,11 @@ func (s *objectStorageServer) ListObjects(ctx context.Context, req *pb.ListObjec
 	}
 
 	svcReq := &service.ListObjectsRequest{
-		Prefix:   req.Prefix,
-		TenantID: req.TenantId,
-		Limit:    int(req.Limit),
-		Cursor:   req.Cursor,
+		Prefix:      req.Prefix,
+		TenantID:    req.TenantId,
+		Limit:       int(req.Limit),
+		Cursor:      req.Cursor,
+		IncludeTags: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.ListObjects(ctx, svcReq)
@@ -291,9 +302,10 @@ func (s *objectStorageServer) ListByTenant(ctx context.Context, req *pb.ListByTe
 	}
 
 	svcReq := &service.ListByTenantRequest{
-		TenantID: req.TenantId,
-		Limit:    int(req.Limit),
-		Cursor:   req.Cursor,
+		TenantID:    req.TenantId,
+		Limit:       int(req.Limit),
+		Cursor:      req.Cursor,
+		IncludeTags: req.IncludeMetadata,
 	}
 
 	resp, err := s.service.ListByTenant(ctx, svcReq)
@@ -306,12 +318,21 @@ func (s *objectStorageServer) ListByTenant(ctx context.Context, req *pb.ListByTe
 		keys[i] = obj.Key
 	}
 
-	return &pb.ListByTenantResponse{
+	out := &pb.ListByTenantResponse{
 		Keys:       keys,
 		NextCursor: resp.NextCursor,
 		HasMore:    resp.HasMore,
 		Total:      resp.TotalCount,
-	}, nil
+	}
+	// With include_metadata each object's summary, tags included, goes
+	// with its key.
+	if req.IncludeMetadata {
+		out.Objects = make([]*pb.ObjectInfo, len(resp.Objects))
+		for i, obj := range resp.Objects {
+			out.Objects[i] = objectSummaryToProto(obj)
+		}
+	}
+	return out, nil
 }
 
 // =============================================================================
