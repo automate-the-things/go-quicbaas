@@ -100,9 +100,9 @@ func (r *JobRun) authorizeCommunication(ctx context.Context, topology Communicat
 
 // peerCommunicationRole is the communication role of a peer-messaging
 // endpoint of the run, from its agent ID ("agent-<role>-<jobID>"): the run's
-// lead and validator by name, every other agent a worker. An ID that is not
-// one of the run's is a worker too, the role the topology restricts most, so a
-// sender that names an unknown identity gains nothing by it.
+// lead and validator by name, every other agent a worker. It names the
+// recipient of a delivery, an agent the run subscribed itself; never the
+// sender, whose From the sender writes (authorizedPeerDeliverFn).
 func (r *JobRun) peerCommunicationRole(agentID string) string {
 	switch agentID {
 	case "agent-lead-" + r.JobID:
@@ -116,9 +116,16 @@ func (r *JobRun) peerCommunicationRole(agentID string) string {
 
 // authorizedPeerDeliverFn wraps deliver so that each peer message reaches its
 // recipient only when the workflow's topology and the tenant's signed
-// communication policy permit it, decided on the message's real sender, its
+// communication policy permit it, decided on the message's sender, its
 // recipient (the subscribed agent) and its action. A refused message, or one
 // whose policy cannot be read, is dropped and logged, never delivered.
+//
+// The recipient's role is the run's own: it is the agent this run subscribed.
+// The sender's is not: PeerMessage.From is whatever the sender wrote, and the
+// peer messaging service neither stamps nor authenticates it, so a worker
+// could name the lead. Every peer message is therefore decided as a worker's,
+// the role the topology restricts most; the lead's own instructions reach its
+// workers through the assignment path (authorizeAssignment), not this one.
 func (r *JobRun) authorizedPeerDeliverFn(
 	topology CommunicationTopology,
 	deliver func(context.Context, string, *PeerMessage),
@@ -127,7 +134,7 @@ func (r *JobRun) authorizedPeerDeliverFn(
 		if msg == nil {
 			return
 		}
-		from, to := r.peerCommunicationRole(msg.From), r.peerCommunicationRole(agentID)
+		from, to := "worker", r.peerCommunicationRole(agentID)
 		if err := r.authorizeCommunication(ctx, topology, from, to, msg.Action); err != nil {
 			if r.Logger != nil {
 				r.Logger.Warnf("peer delivery: message %s from %s to %s dropped: %v", msg.ID, msg.From, agentID, err)

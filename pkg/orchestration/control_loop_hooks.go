@@ -431,7 +431,7 @@ func (cl *ControlLoop) startPeerDelivery(ctx context.Context, waveItems []*WorkI
 	// Each message is authorized on its own sender, recipient and action
 	// against the topology and the tenant's signed communication policy
 	// before it is delivered: the workflow's topology alone does not decide.
-	deliver := cl.job.authorizedPeerDeliverFn(cl.workflow.Settings.Topology, cl.peerDeliverFn)
+	deliver := cl.job.authorizedPeerDeliverFn(cl.communicationTopology(), cl.peerDeliverFn)
 	cancels, err := HookStartPeerDelivery(ctx, cl.peerMessaging, cl.job.Config.TenantID, agentIDs, deliver)
 	if err != nil {
 		cl.job.Logger.Warnf("control loop: failed to start peer delivery: %s", err.Error())
