@@ -16,6 +16,7 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,9 +29,39 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
 )
+
+// kvNamedTenant resolves the tenant a KV request names in X-Tenant-ID as
+// tenantctx.ContextForTarget allows: the caller's own tenant runs the request
+// in the caller's tenant; any other tenant, for every caller including the
+// system tenant, is answered 403 and returns ok=false. A request that names
+// no tenant runs on its context unchanged. A request that repeats the
+// header with different values is answered 403: it names no single target.
+func kvNamedTenant(w http.ResponseWriter, r *http.Request) (context.Context, bool) {
+	values := r.Header.Values("X-Tenant-ID")
+	if len(values) == 0 {
+		return r.Context(), true
+	}
+	requested := values[0]
+	for _, v := range values[1:] {
+		if v != requested {
+			RespondError(w, r, http.StatusForbidden, fmt.Errorf("rest.KV: X-Tenant-ID names both %q and %q", requested, v))
+			return nil, false
+		}
+	}
+	if requested == "" {
+		return r.Context(), true
+	}
+	ctx, _, err := tenantctx.ContextForTarget(r.Context(), "rest.KV", requested)
+	if err != nil {
+		RespondError(w, r, http.StatusForbidden, err)
+		return nil, false
+	}
+	return ctx, true
+}
 
 // HandleKVPut handles PUT/POST requests to store key-value pairs with string keys.
 // Endpoint: PUT/POST /api/v1/kv/{type}/{key}
@@ -38,7 +69,10 @@ import (
 // The string key is hashed to a uint64 for internal storage, but the original
 // string key is preserved in the data payload for retrieval.
 func (s *Server) HandleKVPut(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, ok := kvNamedTenant(w, r)
+	if !ok {
+		return
+	}
 
 	// Extract entity type and key from URL
 	entityType := chi.URLParam(r, "type")
@@ -156,7 +190,10 @@ func (s *Server) HandleKVPut(w http.ResponseWriter, r *http.Request) {
 // HandleKVGet handles GET requests to retrieve values by string key.
 // Endpoint: GET /api/v1/kv/{type}/{key}.
 func (s *Server) HandleKVGet(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, ok := kvNamedTenant(w, r)
+	if !ok {
+		return
+	}
 
 	// Extract entity type and key from URL
 	entityType := chi.URLParam(r, "type")
@@ -251,7 +288,10 @@ func (s *Server) HandleKVGet(w http.ResponseWriter, r *http.Request) {
 // HandleKVDelete handles DELETE requests to remove key-value pairs.
 // Endpoint: DELETE /api/v1/kv/{type}/{key}.
 func (s *Server) HandleKVDelete(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, ok := kvNamedTenant(w, r)
+	if !ok {
+		return
+	}
 
 	// Extract entity type and key from URL
 	entityType := chi.URLParam(r, "type")
@@ -313,7 +353,10 @@ func (s *Server) HandleKVDelete(w http.ResponseWriter, r *http.Request) {
 // HandleKVList handles GET requests to list key-value pairs for an entity type.
 // Endpoint: GET /api/v1/kv/{type}.
 func (s *Server) HandleKVList(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, ok := kvNamedTenant(w, r)
+	if !ok {
+		return
+	}
 
 	// Extract entity type from URL
 	entityType := chi.URLParam(r, "type")

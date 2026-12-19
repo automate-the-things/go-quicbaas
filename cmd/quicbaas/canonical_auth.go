@@ -40,6 +40,7 @@ import (
 	xkmsfido2 "github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // canonicalFactorTypeFIDO2 is the factor type whose enrollment is performed by
@@ -408,12 +409,16 @@ func runCanonicalAuthFactorAdd(ctx context.Context, f *canonicalAuthFactorAddFla
 	// "registration_disabled" — an error that means "unknown email", which sent
 	// the reader looking for a policy switch rather than a wrong tenant.
 	//
-	// The flag the operator actually typed wins for both.
+	// The flag the operator actually typed wins for both. It is set through
+	// the root flag so the CLI treats it as named (namedTenantID), even when
+	// it names the system tenant.
 	if f.tenant != "" {
-		globalTenantID = f.tenant
+		if err := rootCmd.PersistentFlags().Set("tenant", f.tenant); err != nil {
+			return fmt.Errorf("auth factor add: set --tenant %q: %w", f.tenant, err)
+		}
 	}
 	if f.factorType == canonicalFactorTypeFIDO2 {
-		credentialID, err := canonicalFIDO2EnrollFunc(ctx, f)
+		credentialID, err := canonicalFIDO2EnrollFunc(fido2RouteTenantContext(ctx), f)
 		if err != nil {
 			return err
 		}
@@ -486,7 +491,7 @@ func runCanonicalAuthFactorRotate(ctx context.Context, oldID string, f *canonica
 	out := os.Stdout
 
 	if f.factorType == canonicalFactorTypeFIDO2 {
-		credentialID, cerr := canonicalFIDO2EnrollFunc(ctx, f)
+		credentialID, cerr := canonicalFIDO2EnrollFunc(fido2RouteTenantContext(ctx), f)
 		if cerr != nil {
 			return cerr
 		}
@@ -760,6 +765,17 @@ type canonicalFIDO2Registerer func(ctx context.Context, optionsJSON []byte, devi
 // without faking the entire SDK Security() surface; production callers use the
 // default (canonicalFIDO2Enroll), which resolves live transport-backed clients.
 var canonicalFIDO2EnrollFunc = canonicalFIDO2Enroll
+
+// fido2RouteTenantContext binds --tenant as the route tenant of the FIDO2
+// ceremony on ctx. The ceremony's per-tenant routes need a tenant even when
+// --tenant is left at its system default, which names no tenant on data calls
+// (namedTenantID), so every enrollment caller, add and rotate, binds it here.
+func fido2RouteTenantContext(ctx context.Context) context.Context {
+	if globalTenantID == "" {
+		return ctx
+	}
+	return sdktransport.ContextWithTenant(ctx, globalTenantID)
+}
 
 // canonicalFIDO2Enroll is the production implementation behind
 // canonicalFIDO2EnrollFunc. It resolves the FIDO2 ceremony client (the
