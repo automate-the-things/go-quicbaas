@@ -67,8 +67,11 @@ type tenantFunc func(r *http.Request) (string, error)
 type Config struct {
 	// Objects stores the state blobs.
 	Objects service.ObjectStorageService
-	// Locks arbitrates the state locks.
-	Locks LockStore
+	// CatalogKV is the KV that Objects' catalog runs on. The state locks
+	// and write guards are records in it (NewCatalogLockStore), so that a
+	// state write's catalog transaction can be conditional on its write
+	// guard; a lock store kept anywhere else cannot be.
+	CatalogKV catalog.KV
 	// Tenant returns the authenticated tenant of a request.
 	Tenant tenantFunc
 	// Name returns the state name a request addresses, such as the {name}
@@ -88,12 +91,25 @@ type handler struct {
 }
 
 // NewHandler returns the http.Handler of the OpenTofu http state backend
-// protocol over cfg's object store and lock store.
+// protocol over cfg's object store, with its locks kept in the KV of that
+// store's catalog.
 func NewHandler(cfg Config) (http.Handler, error) {
+	if cfg.CatalogKV == nil {
+		return nil, errors.New("statebackend: no catalog KV")
+	}
+	locks, err := NewCatalogLockStore(cfg.CatalogKV)
+	if err != nil {
+		return nil, fmt.Errorf("statebackend: lock store: %w", err)
+	}
+	return newHandler(cfg, locks)
+}
+
+// newHandler returns the handler over cfg with its locks in locks.
+func newHandler(cfg Config, locks LockStore) (*handler, error) {
 	if cfg.Objects == nil {
 		return nil, errors.New("statebackend: no object storage service")
 	}
-	if cfg.Locks == nil {
+	if locks == nil {
 		return nil, errors.New("statebackend: no lock store")
 	}
 	if cfg.Tenant == nil {
@@ -108,7 +124,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}
 	return &handler{
 		objects:  cfg.Objects,
-		locks:    newLocker(cfg.Locks),
+		locks:    newLocker(locks),
 		tenant:   cfg.Tenant,
 		name:     cfg.Name,
 		maxState: maxState,
