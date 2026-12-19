@@ -67,7 +67,7 @@ var declaredModuleRouteOverlaps []string
 // key public routes are actually PRESENT in the shared registrar.
 //
 // This reproduces pkg/server/qrdb_node.go's exact registration path
-// (qrdbsdk.WithModule(quicbaasModule), qrdbsdk.WithModule(xkmsModule)) at
+// (qrdbsdkserver.WithModule(quicbaasModule), qrdbsdkserver.WithModule(xkmsModule)) at
 // construction speed, without booting gRPC/MCP/a live listener, so the guard
 // runs fast and deterministically as a unit test rather than a live-server
 // integration test.

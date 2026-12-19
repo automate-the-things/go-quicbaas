@@ -11,7 +11,7 @@ import (
 	ggrpc "google.golang.org/grpc"
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -153,8 +153,8 @@ func TestNodeGRPC_MountsEveryUnixSocketService(t *testing.T) {
 	require.NoError(t, err)
 	node := ggrpc.NewServer()
 	module.RegisterGRPC(node)
-	qrdbsdk.RegisterGRPCService(node, nil, nil, srv.buildQRDBRegisterOptions()...)
-	// The real node passes qrdbsdk.WithAuditLogger(s.qrdbAuditSink)
+	qrdbsdkserver.RegisterGRPCService(node, nil, nil, srv.buildQRDBRegisterOptions()...)
+	// The real node passes qrdbsdkserver.WithAuditLogger(s.qrdbAuditSink)
 	// (qrdb_node.go), and go-qrdb's gRPC server registers qrdb.v1.AuditService
 	// natively whenever its audit logger is set. The stand-in node above does
 	// not run go-qrdb's server, so model that native registration here.

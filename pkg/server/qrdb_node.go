@@ -354,7 +354,7 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 
 // buildXKMSCryptoOptions collects hardware strategy factories registered via
 // the quicbaas seal_factory_*.go files and constructs the canonical
-// []qrdbsdk.ServerOption via XKMSCryptoOptions. When no hardware strategy is
+// []qrdbsdkserver.ServerOption via XKMSCryptoOptions. When no hardware strategy is
 // selected (software/none/shamir), the returned slice still carries the
 // default StrategyRegistry + PINBackend + FactorRegistry so the qrdb server
 // always starts with a complete composition.
@@ -364,7 +364,7 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 // backend so a tpm2 PIN verifies over the SAME single TPM open as the seal
 // strategy — never a second open. Nil means no TPM2 seal is active; a tpm2 PIN
 // then fails closed (PINRequiresTPMSealError).
-func buildXKMSCryptoOptions(cfg *config.Config, logger *slog.Logger, sharedTPM *xkmssdk.TPM2Backend, ceremonyCA qrdbsdk.CeremonyCA) ([]qrdbsdk.ServerOption, qrdbsdk.PINBackend, error) {
+func buildXKMSCryptoOptions(cfg *config.Config, logger *slog.Logger, sharedTPM *xkmssdk.TPM2Backend, ceremonyCA qrdbsdk.CeremonyCA) ([]qrdbsdkserver.ServerOption, qrdbsdk.PINBackend, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -630,7 +630,7 @@ const qrdbAuditLogFile = "node-audit.log"
 
 // newQRDBAuditSink builds the ONE audit plane every module and quicbaas's
 // own audit emit sites (pkg/server/node_audit_logger.go's NodeAuditLogger)
-// write onto (P5.2 of the login-plane plan, qrdbsdk.WithAuditLogger below):
+// write onto (P5.2 of the login-plane plan, qrdbsdkserver.WithAuditLogger below):
 // a durable, tamper-evident HMAC-chained file log under
 // Storage.DataDir/audit/, mirroring go-xkms's own newQRDBAuditSink. An
 // in-memory ring buffer is used ONLY as a defensive fallback when
@@ -664,7 +664,7 @@ func (s *Server) newQRDBAuditSink() qrdbsdk.NodeAuditLogger {
 	return qrdbsdk.NewAuditRingBuffer(defaultQRDBAuditRingCapacity)
 }
 
-func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, sealEnabled bool) ([]qrdbsdk.ServerOption, error) {
+func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdkserver.ServerOption, sealEnabled bool) ([]qrdbsdkserver.ServerOption, error) {
 	// The ONE audit plane (P5.2): every capability module (quicbaas's own
 	// and go-xkms's) and, over the site-by-site migration, quicbaas's own
 	// IAM/OIDC/federation/orchestration/PIV-login/introspection auditing
@@ -672,7 +672,7 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 	// Client().Audit(), instead of a parallel per-tenant KV logger or an
 	// in-memory gRPC fallback.
 	sink := s.ensureQRDBAuditSink()
-	serverOpts = append(serverOpts, qrdbsdk.WithAuditLogger(sink))
+	serverOpts = append(serverOpts, qrdbsdkserver.WithAuditLogger(sink))
 
 	// The caller's options come after the node's own, so this replaces the
 	// node's tenant servicer for REST, gRPC, QUIC, Unix and MCP, and
@@ -693,7 +693,7 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 	if err != nil {
 		return nil, err
 	}
-	serverOpts = append(serverOpts, qrdbsdk.WithModule(module))
+	serverOpts = append(serverOpts, qrdbsdkserver.WithModule(module))
 
 	// Compose go-xkms's own ServiceModule ("xkms") alongside quicbaas's on
 	// the SAME unified server (Phase 3 of the login-plane plan): the
@@ -760,7 +760,7 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 	if err != nil {
 		return nil, err
 	}
-	serverOpts = append(serverOpts, qrdbsdk.WithModule(hostedXKMSModule))
+	serverOpts = append(serverOpts, qrdbsdkserver.WithModule(hostedXKMSModule))
 
 	// Host-supplied capability modules (WithModule, module_host.go) mount
 	// LAST, on the SAME node, so a downstream host such as go-trusted-platform
@@ -782,7 +782,7 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 		}
 		for _, hostModule := range s.opts.hostModules {
 			s.logger.Info("qrdb node: mounting host capability module", "module", hostModule.Name())
-			serverOpts = append(serverOpts, qrdbsdk.WithModule(hostModule))
+			serverOpts = append(serverOpts, qrdbsdkserver.WithModule(hostModule))
 		}
 	}
 
@@ -794,13 +794,13 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 		if err := prepareNodeUnixSocketDir(s.config.Server.Unix.Socket); err != nil {
 			return nil, &QRDBNodeError{Stage: "prepare unix socket directory", Cause: err}
 		}
-		serverOpts = append(serverOpts, qrdbsdk.WithModule(&unixSocketModeModule{socket: s.config.Server.Unix.Socket}))
+		serverOpts = append(serverOpts, qrdbsdkserver.WithModule(&unixSocketModeModule{socket: s.config.Server.Unix.Socket}))
 	}
 
 	// Unified API server TLS: qrdb's transports are TLS-only and take their
 	// material from the WithServerTLS option, not from the daemon config.
 	if s.config.NetworkServing() {
-		serverOpts = append(serverOpts, qrdbsdk.WithServerTLS(s.unifiedServerTLSConfig()))
+		serverOpts = append(serverOpts, qrdbsdkserver.WithServerTLS(s.unifiedServerTLSConfig()))
 	}
 	return serverOpts, nil
 }
@@ -821,7 +821,7 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 // With the seal disabled the node also has no credential servicer, so the
 // credential proxy serves the bootstrap credential service startService
 // publishes.
-func (s *Server) nodeBarrierServerOptions(sealEnabled bool) []qrdbsdk.ServerOption {
+func (s *Server) nodeBarrierServerOptions(sealEnabled bool) []qrdbsdkserver.ServerOption {
 	if sealEnabled {
 		return nil
 	}
@@ -834,7 +834,7 @@ func (s *Server) nodeBarrierServerOptions(sealEnabled bool) []qrdbsdk.ServerOpti
 	if s.config != nil && s.config.Storage.DataDir != "" {
 		s.dataPlaneBarrierPending.Store(true)
 	}
-	return []qrdbsdk.ServerOption{
+	return []qrdbsdkserver.ServerOption{
 		qrdbserver.WithBarrierService(newQRDBBarrierServicerProxy(s)),
 		qrdbserver.WithSealedWindowProbe(s.SealedWindowProbe()),
 		qrdbserver.WithCredentialService(newQRDBCredentialServicerProxy(s)),

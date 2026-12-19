@@ -654,13 +654,13 @@ type Server struct {
 	ceremonyServices *CeremonyServices
 
 	// ceremonyCA is the late-bound qrdbsdk.CeremonyCA supplied to the embedded
-	// qrdb node (via qrdbsdk.WithCeremonyCA) at construction time and resolved
+	// qrdb node (via qrdbsdkserver.WithCeremonyCA) at construction time and resolved
 	// to the platform xkms CA once initializeCA has run. See ceremony_ca.go for
 	// why the binding must be late.
 	ceremonyCA *lateBoundCeremonyCA
 
 	// pinBackend is the SO/user PIN backend injected into the embedded qrdb
-	// node (qrdbsdk.WithPINBackend). Held here so the init ceremony can enroll
+	// node (qrdbsdkserver.WithPINBackend). Held here so the init ceremony can enroll
 	// the operator-supplied PINs into the very backend the node verifies
 	// against — see EnrollInitPINs.
 	pinBackend qrdbsdk.PINBackend
@@ -746,7 +746,7 @@ type Server struct {
 
 	// qrdbAuditSink is the compliance-grade audit sink injected into the
 	// embedded qrdb node (qrdb_node.go newQRDBAuditSink,
-	// qrdbsdk.WithAuditLogger) — the ONE audit plane every module/emit site
+	// qrdbsdkserver.WithAuditLogger) — the ONE audit plane every module/emit site
 	// (quicbaas's own IAM/OIDC/federation/orchestration/PIV-login/
 	// introspection auditing, and go-xkms's module) is migrating onto
 	// (P5.2 of the login-plane plan). Retained here so Shutdown can close it

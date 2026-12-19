@@ -2091,7 +2091,7 @@ func (s *Server) startService() error {
 			}
 
 			// Issue from the platform xkms CA. Unlike the node-owned ceremony
-			// service (which receives the CA through qrdbsdk.WithCeremonyCA at
+			// service (which receives the CA through qrdbsdkserver.WithCeremonyCA at
 			// node construction), this stack is built here, after initializeCA,
 			// so the CA is attached directly to its core. Without it every
 			// CA-dependent ceremony verb fails closed.

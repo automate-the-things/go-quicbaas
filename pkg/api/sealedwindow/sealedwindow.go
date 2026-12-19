@@ -657,7 +657,7 @@ func methodTail(fullMethod string) string {
 //
 //  1. The qrdb.v1.QRDBService composition surface, taken verbatim from qrdb's
 //     own canonical derivation (qrdbsdkserver.GRPCSealedWindowAllowlist). quicbaas
-//     registers that service through qrdbsdk.RegisterGRPCService, so consuming
+//     registers that service through qrdbsdkserver.RegisterGRPCService, so consuming
 //     qrdb's list directly makes drift on the qrdb.v1 surface impossible.
 //  2. The quicbaas mirror services in grpcMirrorServices, qualified with the
 //     canonical tails from Table that each service actually declares.

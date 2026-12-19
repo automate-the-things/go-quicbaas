@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,7 +69,7 @@ func serveQRDBAdminGRPC(t *testing.T, lis net.Listener) *adminBearerRecorder {
 	t.Helper()
 	rec := &adminBearerRecorder{got: map[string][][]string{}}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(rec.intercept))
-	qrdbsdk.RegisterGRPCService(srv, stubKVService{}, &recordingAdminService{})
+	qrdbsdkserver.RegisterGRPCService(srv, stubKVService{}, &recordingAdminService{})
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {

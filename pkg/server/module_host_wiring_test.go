@@ -19,7 +19,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -56,7 +55,7 @@ func TestUnifiedModuleServerOptions_ThreadsHostModules(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, len(baseOpts)+2, len(hostedOpts),
-		"each host module must contribute exactly one qrdbsdk.WithModule option")
+		"each host module must contribute exactly one qrdbsdkserver.WithModule option")
 }
 
 // With no host module registered the composition is byte-for-byte the one

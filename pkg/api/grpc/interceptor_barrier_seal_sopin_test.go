@@ -39,6 +39,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc"
 	qrdbunix "github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix"
@@ -118,7 +119,7 @@ func startSealServer(t *testing.T, backend qrdbsdk.PINBackend) (*sealRecorder, m
 		grpc.Creds(credentials.NewTLS(serverTLS)),
 		grpc.ChainUnaryInterceptor(UnaryBarrierSealSOPINInterceptor(backend)),
 	)
-	qrdbsdk.RegisterGRPCService(gs, nil, nil, qrdbsdk.WithRegisterBarrierService(recorder))
+	qrdbsdkserver.RegisterGRPCService(gs, nil, nil, qrdbsdkserver.WithRegisterBarrierService(recorder))
 
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

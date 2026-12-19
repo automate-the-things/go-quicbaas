@@ -38,7 +38,7 @@ import (
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -54,21 +54,21 @@ const qrdbRAGMaxDocSize = 0
 // caller ingests or queries is in the caller's own database. The service is
 // created once. It returns nil when no go-qrdb embedding service is composed,
 // so it must run after qrdbEmbeddingServerOptions.
-func (s *Server) qrdbRAGServerOptions() []qrdbsdk.ServerOption {
+func (s *Server) qrdbRAGServerOptions() []qrdbsdkserver.ServerOption {
 	if s.qrdbEmbeddingSvc == nil {
 		return nil
 	}
 	if s.qrdbRAGSvc == nil {
 		s.qrdbRAGSvc = newQRDBRAGService(qrdbservice.NewEmbedProviderAdapter(s.qrdbEmbeddingSvc), qrdbservice.NewRAGBinding(), s.isClusterMode())
 	}
-	return []qrdbsdk.ServerOption{qrdbserver.WithRAG(s.qrdbRAGSvc)}
+	return []qrdbsdkserver.ServerOption{qrdbserver.WithRAG(s.qrdbRAGSvc)}
 }
 
 // qrdbRAGRegisterOptions registers go-qrdb's RAG service on the broker's
 // gRPC servers (the Unix socket among them). Those servers register before
 // the node builds its RAG servicer, so the proxy resolves it per call.
-func (s *Server) qrdbRAGRegisterOptions() []qrdbsdk.GRPCRegisterOption {
-	return []qrdbsdk.GRPCRegisterOption{qrdbgrpc.WithRegisterRAGService(&qrdbRAGServicerProxy{resolve: s.GetQRDBRAGServicer})}
+func (s *Server) qrdbRAGRegisterOptions() []qrdbsdkserver.GRPCRegisterOption {
+	return []qrdbsdkserver.GRPCRegisterOption{qrdbgrpc.WithRegisterRAGService(&qrdbRAGServicerProxy{resolve: s.GetQRDBRAGServicer})}
 }
 
 // qrdbRAGServicerProxy forwards each RAG call to the node's servicer as it

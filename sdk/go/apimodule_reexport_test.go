@@ -16,7 +16,6 @@ package quicbaas
 import (
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -24,7 +23,7 @@ import (
 )
 
 // The ServiceModule alias must satisfy the qrdb ServiceModule contract so a
-// downstream host can pass it straight to qrdbsdk.WithModule.
+// downstream host can pass it straight to qrdbsdkserver.WithModule.
 var _ qrdbsdkserver.ServiceModule = (*ServiceModule)(nil)
 
 // TestNewServiceModuleReExport_ConstructsNamedModule proves the SDK re-export
