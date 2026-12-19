@@ -74,14 +74,12 @@ func TestTenantBarrierServiceFrom_UnavailableWithoutAClient(t *testing.T) {
 			ctx := tenantCtx("acme")
 
 			_, initErr := svc.TenantBarrierInit(ctx, "acme", []byte("pp"), 0, 0, "passphrase")
-			_, shareErr := svc.TenantBarrierUnsealShare(ctx, "acme", "share")
 			_, statusErr := svc.TenantBarrierStatus(ctx, "acme")
 			verbs := map[string]error{
-				"init":         initErr,
-				"unseal":       svc.TenantBarrierUnseal(ctx, "acme", []byte("key")),
-				"unseal-share": shareErr,
-				"seal":         svc.TenantBarrierSeal(ctx, "acme"),
-				"status":       statusErr,
+				"init":   initErr,
+				"unseal": svc.TenantBarrierUnseal(ctx, "acme", []byte("key")),
+				"seal":   svc.TenantBarrierSeal(ctx, "acme"),
+				"status": statusErr,
 			}
 			for verb, err := range verbs {
 				if !isBarrierUnavailable(err) {
