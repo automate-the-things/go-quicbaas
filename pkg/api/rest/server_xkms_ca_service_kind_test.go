@@ -110,10 +110,10 @@ func TestXKMSCA_CertsGenerateRefusedServiceKind(t *testing.T) {
 }
 
 // TestXKMSCA_ServiceKindPrecheckBody pins the pre-check's body handling: a
-// body over the cap is refused with 413 before the CA is reached, and a body
-// that is not JSON is handed on for go-xkms to answer 400.
+// body over the configured limit is refused with 413 before the CA is
+// reached, and a body that is not JSON is handed on for go-xkms to answer 400.
 func TestXKMSCA_ServiceKindPrecheckBody(t *testing.T) {
-	s := &Server{config: &Config{SPIFFETrustDomain: "example.test"}}
+	s := &Server{config: &Config{SPIFFETrustDomain: "example.test", MaxBodySize: 1024}}
 	s.SetCertificateAuthority(testca.New(t, "rest-service-kind-body-ca"))
 
 	for _, tc := range []struct {
@@ -121,7 +121,7 @@ func TestXKMSCA_ServiceKindPrecheckBody(t *testing.T) {
 		body []byte
 		want int
 	}{
-		{"oversized", bytes.Repeat([]byte("a"), xkmsCARequestMaxBody+1), http.StatusRequestEntityTooLarge},
+		{"over the configured limit", bytes.Repeat([]byte("a"), 2048), http.StatusRequestEntityTooLarge},
 		{"malformed", []byte("{not json"), http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,7 +129,7 @@ func TestXKMSCA_ServiceKindPrecheckBody(t *testing.T) {
 			r = r.WithContext(tenantctx.WithTenant(r.Context(), "tenant-a"))
 			w := httptest.NewRecorder()
 
-			s.HandleXKMSIssueCertificate(w, r)
+			BodyLimitMiddleware(s.config.MaxBodySize)(http.HandlerFunc(s.HandleXKMSIssueCertificate)).ServeHTTP(w, r)
 
 			if w.Code != tc.want {
 				t.Fatalf("status = %d, want %d; body=%s", w.Code, tc.want, w.Body.String())
@@ -294,5 +294,27 @@ func TestXKMSCA_CertsGenerateClientLeafIsUserKind(t *testing.T) {
 				t.Fatalf("leaf SPIFFE tenant = %q, want %q", id.TenantID, "tenant-a")
 			}
 		})
+	}
+}
+
+// TestXKMSCA_ServiceKindPrecheckHonoursBodyLimit pins #3108: a body over 1 MiB
+// but under the configured limit reaches the CA.
+func TestXKMSCA_ServiceKindPrecheckHonoursBodyLimit(t *testing.T) {
+	s := &Server{config: &Config{SPIFFETrustDomain: "example.test", MaxBodySize: 4 << 20}}
+	s.SetCertificateAuthority(testca.New(t, "rest-service-kind-limit-ca"))
+
+	payload, err := json.Marshal(&xkmstransport.IssueCertificateRequest{CommonName: "big.example.test", Profile: "client", ValidityDays: 1, TenantID: "tenant-a"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	body := append(payload, bytes.Repeat([]byte(" "), (1<<20)+1)...)
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/xkms/ca/issue", bytes.NewReader(body))
+	r = r.WithContext(tenantctx.WithTenant(r.Context(), "tenant-a"))
+	w := httptest.NewRecorder()
+
+	BodyLimitMiddleware(s.config.MaxBodySize)(http.HandlerFunc(s.HandleXKMSIssueCertificate)).ServeHTTP(w, r)
+
+	if want := http.StatusCreated; w.Code != want {
+		t.Fatalf("status = %d, want %d; body=%s", w.Code, want, w.Body.String())
 	}
 }

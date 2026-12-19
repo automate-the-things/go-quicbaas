@@ -96,10 +96,6 @@ func (s *Server) caHandlers() caHandlerSet {
 	return s.xkmsCAHandlers
 }
 
-// xkmsCARequestMaxBody caps the issue and sign request bodies the
-// service-kind pre-check buffers. A CSR or an issue request is a few KiB.
-const xkmsCARequestMaxBody = 1 << 20
-
 // refuseXKMSCAServiceKind answers 403 and reports true when the issue or sign
 // request in r would mint a service-kind SPIFFE identity (#3108). Those routes
 // are gated by certs:generate, which is no grant to mint a workload identity.
@@ -109,17 +105,19 @@ const xkmsCARequestMaxBody = 1 << 20
 // may not act for is handed on unrefused, so the servicer's tenant refusal
 // (404) comes first. profileOf decodes the request's profile and requested
 // tenant; a body it cannot decode is passed on for go-xkms to answer 400.
-// r.Body is restored for the handler that follows.
+// The body is bounded by the route group's configured limit
+// (Config.MaxBodySize); a body over it is answered 413. r.Body is restored
+// for the handler that follows.
 func (s *Server) refuseXKMSCAServiceKind(w http.ResponseWriter, r *http.Request, op string, profileOf func([]byte) (string, string, error)) bool {
-	body, err := io.ReadAll(io.LimitReader(r.Body, xkmsCARequestMaxBody+1))
+	body, err := io.ReadAll(r.Body)
 	_ = r.Body.Close()
 	if err != nil {
+		if IsMaxBytesError(err) {
+			respondXKMSError(w, http.StatusRequestEntityTooLarge,
+				fmt.Errorf("xkms ca %s: request body exceeds the configured limit: %w", op, err))
+			return true
+		}
 		respondXKMSError(w, http.StatusBadRequest, fmt.Errorf("xkms ca %s: read request body: %w", op, err))
-		return true
-	}
-	if len(body) > xkmsCARequestMaxBody {
-		respondXKMSError(w, http.StatusRequestEntityTooLarge,
-			fmt.Errorf("xkms ca %s: request body exceeds %d bytes", op, xkmsCARequestMaxBody))
 		return true
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
