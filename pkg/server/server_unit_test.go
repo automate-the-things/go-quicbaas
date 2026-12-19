@@ -590,7 +590,7 @@ func TestServer_StartKMS_Disabled(t *testing.T) {
 
 func TestServer_StartSecrets_Disabled(t *testing.T) {
 	t.Run("returns nil when Secrets disabled", func(t *testing.T) {
-		srv := withTempServer(t)
+		srv := withSecretsTestNode(t, withTempServer(t))
 		srv.config.Secrets.Enabled = false
 		assert.NoError(t, srv.startSecrets())
 	})

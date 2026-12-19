@@ -29,6 +29,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/page"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -39,6 +40,19 @@ type recordingFleetPlacementServer struct {
 	listed   *pb.ListFleetPlacementSpecsRequest
 	consents *pb.ListFleetPlacementConsentsRequest
 	answered *pb.AnswerFleetPlacementConsentRequest
+	actuated *pb.ListFleetPlacementActuationsRequest
+}
+
+func (f *recordingFleetPlacementServer) ListFleetPlacementActuations(_ context.Context, req *pb.ListFleetPlacementActuationsRequest) (*pb.ListFleetPlacementActuationsResponse, error) {
+	f.actuated = req
+	return &pb.ListFleetPlacementActuationsResponse{
+		Actuations: []*pb.FleetPlacementActuation{{
+			Id: "a1", TenantId: "acme", SpecName: "reviews", SpecGeneration: 3, Role: "review", WorkId: "s1",
+			FromHost: "h2", ToHost: "h1", FindingKind: "host_not_admitted", Outcome: "failed", Detail: "spawn refused",
+			OrderedAt: timestamppb.New(time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)),
+		}, {Id: "a2", TenantId: "acme"}},
+		Count: 2, Total: 7, Limit: 2, Offset: 4, NextOffset: 6,
+	}, nil
 }
 
 func (s *recordingFleetPlacementServer) ListFleetPlacementConsents(_ context.Context, req *pb.ListFleetPlacementConsentsRequest) (*pb.ListFleetPlacementConsentsResponse, error) {
@@ -171,6 +185,40 @@ func TestOrchestratorFleetPlacement_OverGRPC(t *testing.T) {
 	_, err = call("AnswerFleetPlacementConsent", &orchestrator.AnswerFleetPlacementConsentRequest{ID: "answered", State: "granted"})
 	assert.True(t, sdkerrors.IsAlreadyExists(err), "second answer = %v, want already exists", err)
 	_, err = call("AnswerFleetPlacementConsent", &orchestrator.ListFleetPlacementConsentsRequest{})
+	assert.True(t, sdkerrors.IsInvalidInput(err), "wrong request type = %v, want invalid input", err)
+}
+
+// TestOrchestratorFleetPlacementActuations_OverGRPC lists actuation records
+// with the tenant and spec on the request, and maps every field, leaving an
+// unset time zero.
+func TestOrchestratorFleetPlacementActuations_OverGRPC(t *testing.T) {
+	fake := &recordingFleetPlacementServer{}
+	srv := newHandlerServer(t, func(s *grpc.Server) { pb.RegisterOrchestratorServiceServer(s, fake) })
+	h := newOrchestratorHandler(srv.dial(t))
+	ctx := context.Background()
+
+	resp, err := h.handleRequest(ctx, "quicbaas.Orchestrator", "ListFleetPlacementActuations",
+		&orchestrator.ListFleetPlacementActuationsRequest{
+			TenantID: "acme", Spec: "reviews", Params: page.Params{Limit: 2, Offset: 4, Sort: "ordered_at", Query: "s1"},
+		})
+	require.NoError(t, err)
+	assert.Equal(t, "acme", fake.actuated.GetTenantId())
+	assert.Equal(t, "reviews", fake.actuated.GetSpec())
+	assert.Equal(t, []any{int32(2), int32(4), "ordered_at", "s1"},
+		[]any{fake.actuated.GetLimit(), fake.actuated.GetOffset(), fake.actuated.GetSort(), fake.actuated.GetQ()})
+	listed := resp.(*orchestrator.ListFleetPlacementActuationsResponse)
+	assert.Equal(t, 2, listed.Count)
+	assert.Equal(t, page.Envelope{Total: 7, Limit: 2, Offset: 4, NextOffset: 6}, listed.Envelope)
+	require.Len(t, listed.Actuations, 2)
+	assert.Equal(t, orchestrator.FleetPlacementActuation{
+		ID: "a1", TenantID: "acme", SpecName: "reviews", SpecGeneration: 3, Role: "review", WorkID: "s1",
+		FromHost: "h2", ToHost: "h1", FindingKind: "host_not_admitted", Outcome: "failed", Detail: "spawn refused",
+		OrderedAt: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC),
+	}, *listed.Actuations[0])
+	assert.True(t, listed.Actuations[1].OrderedAt.IsZero(), "an unset time stays zero")
+	assert.Nil(t, fleetPlacementActuationFromProto(nil))
+
+	_, err = h.handleRequest(ctx, "quicbaas.Orchestrator", "ListFleetPlacementActuations", &orchestrator.ListFleetPlacementConsentsRequest{})
 	assert.True(t, sdkerrors.IsInvalidInput(err), "wrong request type = %v, want invalid input", err)
 }
 
