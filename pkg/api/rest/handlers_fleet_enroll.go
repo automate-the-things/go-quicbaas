@@ -675,11 +675,11 @@ func registerMTLSApp(ctx context.Context, log interface {
 //
 // A malformed SAN fails closed, exactly as qrdb's authenticator does with it.
 func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID string) error {
-	id, err := qrdbsdk.TenantFromCert(peer, "")
+	certTenant, err := qrdbsdk.TenantFromCert(peer, "")
 	switch {
 	case err == nil:
-		if id.TenantID != tenantID {
-			return &FleetNodeCertTenantMismatchError{Certificate: id.TenantID, Registering: tenantID}
+		if certTenant != tenantID {
+			return &FleetNodeCertTenantMismatchError{Certificate: certTenant, Registering: tenantID}
 		}
 		return nil
 	case errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID):

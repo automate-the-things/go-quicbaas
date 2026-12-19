@@ -610,9 +610,9 @@ func (s *Server) setupRouter() {
 
 // registerRoutes registers the full table-driven route surface onto r: the
 // /api/v1 group with the shared protected-API authorization chain and its
-// two body-limit sub-groups, plus the three qrdb-wire root mounts that
+// two body-limit sub-groups, plus the two qrdb-wire root mounts that
 // remain load-bearing for the standalone sealed-window REST listener
-// (GroupBarrierWire, GroupCeremonyWire, GroupInitWire — see the RouteGroup
+// (GroupBarrierWire, GroupCeremonyWire — see the RouteGroup
 // doc comment in routes.go). The /v1/credentials, /users, and
 // /v1/users/factors wire mounts were removed once go-qrdb's unified REST
 // server started serving those paths natively on the same listener —
@@ -696,7 +696,7 @@ func (s *Server) registerRoutes(r chi.Router) {
 	// requires both the /v1/barrier|ceremony/* wire paths and their
 	// /api/v1/barrier|init/* mirrors to be routable.
 	for _, group := range []RouteGroup{
-		GroupBarrierWire, GroupCeremonyWire, GroupInitWire,
+		GroupBarrierWire, GroupCeremonyWire,
 	} {
 		specs := byGroup[group]
 		if len(specs) == 0 {
