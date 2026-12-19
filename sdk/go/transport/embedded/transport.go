@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/capabilities"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	sdkcapabilities "github.com/jeremyhahn/go-quicbaas/sdk/go/client/capabilities"
@@ -67,7 +68,8 @@ func WithDefaultTenant(tenantID string) Option {
 // whichever carrier happens to be read first. An identity-only or
 // subject-only call acts for that carrier's tenant; a call with no carrier at
 // all falls back to the transport's default tenant, before inProcessTenant
-// binds it.
+// binds it. The resolved tenant is also bound under the orchestrator's key
+// (bindOrchestrationTenant).
 func (t *Transport) callTenant(ctx context.Context, op string) (context.Context, error) {
 	bound, boundOK := tenantctx.Lookup(ctx)
 	named := transport.TenantFromContext(ctx)
@@ -101,13 +103,17 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 
 	switch {
 	case boundOK || named != "":
-		return ctx, nil
+		tenant := named
+		if boundOK {
+			tenant = bound
+		}
+		return bindOrchestrationTenant(ctx, op, tenant)
 	case identity != nil:
-		return tenantctx.WithTenant(ctx, identity.TenantID), nil
+		return bindOrchestrationTenant(tenantctx.WithTenant(ctx, identity.TenantID), op, identity.TenantID)
 	case subjectOK && subject.TenantID != "":
-		return tenantctx.WithTenant(ctx, subject.TenantID), nil
+		return bindOrchestrationTenant(tenantctx.WithTenant(ctx, subject.TenantID), op, subject.TenantID)
 	case t.defaultTenant != "":
-		return transport.ContextWithTenant(ctx, t.defaultTenant), nil
+		return bindOrchestrationTenant(transport.ContextWithTenant(ctx, t.defaultTenant), op, t.defaultTenant)
 	default:
 		if subjectOK && subject.Authenticated && subject.TenantID == "" {
 			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
@@ -115,6 +121,22 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 		}
 		return ctx, nil
 	}
+}
+
+// bindOrchestrationTenant binds tenantID, the tenant callTenant resolved,
+// under the orchestrator's own key (orchestration.ContextWithTenant), which
+// its tenant guard and record scoping read, as the gRPC transport does. A
+// context already carrying a different orchestration tenant is refused like
+// any other pair of disagreeing carriers.
+func bindOrchestrationTenant(ctx context.Context, op, tenantID string) (context.Context, error) {
+	if stamped := orchestration.TenantFromContext(ctx); stamped != "" {
+		if stamped != tenantID {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+				Err: &tenantctx.CrossTenantError{Operation: op, CallerTenant: tenantID, TargetTenant: stamped}}
+		}
+		return ctx, nil
+	}
+	return orchestration.ContextWithTenant(ctx, tenantID), nil
 }
 
 // unaryHandlers maps service/method to handler functions for O(1) dispatch.

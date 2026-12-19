@@ -25,7 +25,10 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -195,4 +198,110 @@ func TestCallTenant_TenantlessSubjectWithANamedTenantIsAccepted(t *testing.T) {
 		_, err := (&Transport{}).callTenant(ctx, "op")
 		require.NoError(t, err)
 	})
+}
+
+// TestCallTenant_ResolvedTenantReachesOrchestrationKey asserts the tenant a
+// call resolves, from any single carrier or the transport's default tenant,
+// is bound under the orchestrator's own key, and that a call with no carrier
+// and no default tenant binds none.
+func TestCallTenant_ResolvedTenantReachesOrchestrationKey(t *testing.T) {
+	for _, carrier := range tenantCarriers {
+		t.Run(carrier.name, func(t *testing.T) {
+			got, err := (&Transport{}).callTenant(carrier.bind(context.Background(), "tenant-a"), "op")
+			require.NoError(t, err)
+			assert.Equal(t, "tenant-a", orchestration.TenantFromContext(got))
+		})
+	}
+	t.Run("default-tenant", func(t *testing.T) {
+		got, err := (&Transport{defaultTenant: "tenant-default"}).callTenant(context.Background(), "op")
+		require.NoError(t, err)
+		assert.Equal(t, "tenant-default", orchestration.TenantFromContext(got))
+	})
+	t.Run("no-carrier", func(t *testing.T) {
+		got, err := (&Transport{}).callTenant(context.Background(), "op")
+		require.NoError(t, err)
+		assert.Equal(t, "", orchestration.TenantFromContext(got))
+	})
+}
+
+// TestCallTenant_DisagreeingOrchestrationKeyRefusedOnEveryOrchestratorMethod
+// asserts a call whose orchestrator tenant binding names another tenant than
+// its carriers is refused with a permission error, for every carrier and
+// every embedded orchestrator method, unary and streaming.
+func TestCallTenant_DisagreeingOrchestrationKeyRefusedOnEveryOrchestratorMethod(t *testing.T) {
+	tr, err := New(&mockQuicBaaS{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	unary := orchestratorKeys(unaryHandlers)
+	stream := orchestratorKeys(streamHandlers)
+	require.NotEmpty(t, unary)
+	require.NotEmpty(t, stream)
+
+	for _, carrier := range tenantCarriers {
+		t.Run(carrier.name, func(t *testing.T) {
+			ctx := carrier.bind(orchestration.ContextWithTenant(context.Background(), "tenant-b"), "tenant-a")
+			for _, key := range unary {
+				method := strings.TrimPrefix(key, orchestratorServiceName+"/")
+				resp, err := tr.Request(ctx, orchestratorServiceName, method, struct{}{})
+				assert.Nil(t, resp, key)
+				assert.True(t, sdkerrors.IsForbidden(err), "%s: got %v", key, err)
+			}
+			for _, key := range stream {
+				method := strings.TrimPrefix(key, orchestratorServiceName+"/")
+				s, err := tr.RequestStream(ctx, orchestratorServiceName, method, struct{}{})
+				assert.Nil(t, s, key)
+				assert.True(t, sdkerrors.IsForbidden(err), "%s: got %v", key, err)
+			}
+		})
+	}
+}
+
+// TestCallTenant_SubjectOnlySpawnSessionPassesTheTenantGuard asserts a
+// SpawnSession call whose only carrier is the authenticated subject passes a
+// wired tenant guard and files its session under the subject's tenant, not
+// the system tenant.
+func TestCallTenant_SubjectOnlySpawnSessionPassesTheTenantGuard(t *testing.T) {
+	backend := newPooledTestBackend("acct-a")
+	store := orchestration.NewAgentStore(kvstore.NewMemory())
+	agentSvc, err := orchestration.NewAgentService(
+		store,
+		map[string]orchestration.AgentBackend{"pool": backend},
+		&embeddedTestLogger{},
+	)
+	require.NoError(t, err)
+	guarded, ok := agentSvc.(interface {
+		SetTenantGuard(*orchestration.TenantGuard)
+	})
+	require.True(t, ok)
+	guarded.SetTenantGuard(orchestration.NewTenantGuard(&embeddedTestLogger{}))
+
+	tr, err := New(&orchMock{
+		mockQuicBaaS: &mockQuicBaaS{},
+		agent:        agentSvc,
+		proj:         &fakeProjectService{},
+		admin:        &fakeFleetAdminService{},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+		ID: "alice", Username: "alice", TenantID: "tenant-a", Authenticated: true,
+	})
+	resp, err := tr.Request(ctx, "quicbaas.Orchestrator", "SpawnSession",
+		&orchestratorSDK.SpawnSessionRequest{
+			Backend:      "pool",
+			WorkDir:      "/e2e",
+			AccountAuto:  true,
+			AccountAllow: []string{"acct-a"},
+		})
+	require.NoError(t, err)
+	spawn, ok := resp.(*orchestratorSDK.SpawnSessionResponse)
+	require.True(t, ok)
+	require.NotEmpty(t, spawn.SessionID)
+
+	_, err = store.GetSession(orchestration.ContextWithTenant(context.Background(), "tenant-a"), "tenant-a", spawn.SessionID)
+	require.NoError(t, err)
+	_, err = store.GetSession(orchestration.ContextWithTenant(context.Background(), "system"), "system", spawn.SessionID)
+	assert.Error(t, err)
 }
