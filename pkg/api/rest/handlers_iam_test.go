@@ -1317,3 +1317,22 @@ func TestKmsMetadataToResponseWithoutLastUsedAtBoost(t *testing.T) {
 	assert.Equal(t, "test-key", resp.KeyID)
 	assert.Zero(t, resp.LastUsedAt)
 }
+
+func TestHandleListDEKsSuccessBoost(t *testing.T) {
+	server, mockService, cleanup := setupMockServer(t)
+	defer cleanup()
+
+	mockService.On("ListDEKs", mock.Anything, mock.Anything).Return(&service.ListDEKsResponse{
+		DEKs: []*service.DEKMetadata{
+			{Path: "/dek/1", Algorithm: "AES-256-GCM"},
+		},
+		TotalCount: 1,
+	}, nil).Once()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/kms/deks", nil)
+	w := httptest.NewRecorder()
+
+	server.HandleListDEKs(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+}

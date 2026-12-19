@@ -500,6 +500,274 @@ func TestRESTClientMock_KMSUpdateKeyStatus_NilRequest(t *testing.T) {
 // DEK Client Method Tests
 // =============================================================================
 
+func TestRESTClientMock_KMSCreateDEK_Success(t *testing.T) {
+	expectedResp := &service.CreateDEKResponse{
+		DEK: &service.DEKMetadata{
+			Path:    "/app/db",
+			Version: 1,
+		},
+		Timestamp: time.Now(),
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSCreateDEK(context.Background(), &service.CreateDEKRequest{
+		Path: "/app/db",
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, resp.DEK)
+	assert.Equal(t, "/app/db", resp.DEK.Path)
+}
+
+func TestRESTClientMock_KMSCreateDEK_NilRequest(t *testing.T) {
+	mock := newMockRoundTripper(http.StatusOK, nil)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSCreateDEK(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestRESTClientMock_KMSGetDEK_Success(t *testing.T) {
+	expectedResp := &service.GetDEKResponse{
+		DEK: &service.DEKMetadata{
+			Path:    "/app/db",
+			Version: 1,
+		},
+		Timestamp: time.Now(),
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSGetDEK(context.Background(), &service.GetDEKRequest{
+		Path: "/app/db",
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, resp.DEK)
+	assert.Equal(t, "/app/db", resp.DEK.Path)
+}
+
+func TestRESTClientMock_KMSGetDEK_NilRequest(t *testing.T) {
+	mock := newMockRoundTripper(http.StatusOK, nil)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSGetDEK(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestRESTClientMock_KMSListDEKs_Success(t *testing.T) {
+	expectedResp := &service.ListDEKsResponse{
+		DEKs: []*service.DEKMetadata{
+			{Path: "/app/db1"},
+			{Path: "/app/db2"},
+		},
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSListDEKs(context.Background(), &service.ListDEKsRequest{
+		Prefix: "/app",
+	})
+
+	require.NoError(t, err)
+	assert.Len(t, resp.DEKs, 2)
+}
+
+func TestRESTClientMock_KMSListDEKs_NilRequest(t *testing.T) {
+	expectedResp := &service.ListDEKsResponse{
+		DEKs: []*service.DEKMetadata{},
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSListDEKs(context.Background(), nil)
+
+	require.NoError(t, err)
+	assert.NotNil(t, resp)
+}
+
+func TestRESTClientMock_KMSRotateDEK_Success(t *testing.T) {
+	expectedResp := &service.RotateDEKResponse{
+		Path:       "/app/db",
+		NewVersion: 2,
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSRotateDEK(context.Background(), &service.RotateDEKRequest{
+		Path: "/app/db",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), resp.NewVersion)
+}
+
+func TestRESTClientMock_KMSRotateDEK_NilRequest(t *testing.T) {
+	mock := newMockRoundTripper(http.StatusOK, nil)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSRotateDEK(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestRESTClientMock_KMSDeleteDEK_Success(t *testing.T) {
+	expectedResp := &service.DeleteDEKResponse{
+		Deleted: true,
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSDeleteDEK(context.Background(), &service.DeleteDEKRequest{
+		Path: "/app/db",
+	})
+
+	require.NoError(t, err)
+	assert.True(t, resp.Deleted)
+}
+
+func TestRESTClientMock_KMSDeleteDEK_NilRequest(t *testing.T) {
+	mock := newMockRoundTripper(http.StatusOK, nil)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSDeleteDEK(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestRESTClientMock_KMSGetDEKStatus_Success(t *testing.T) {
+	expectedResp := &service.GetDEKStatusResponse{
+		DEK: &service.DEKMetadata{
+			Path:    "/app/db",
+			Version: 1,
+		},
+		Timestamp: time.Now(),
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSGetDEKStatus(context.Background(), &service.GetDEKStatusRequest{
+		Path: "/app/db",
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, resp.DEK)
+	assert.Equal(t, "/app/db", resp.DEK.Path)
+}
+
+func TestRESTClientMock_KMSGetDEKStatus_NilRequest(t *testing.T) {
+	mock := newMockRoundTripper(http.StatusOK, nil)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSGetDEKStatus(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestRESTClientMock_KMSSetDefaultDEK_Success(t *testing.T) {
+	expectedResp := &service.SetDefaultDEKResponse{
+		Path:            "/app/db",
+		PreviousDefault: "/app/old",
+		Timestamp:       time.Now(),
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSSetDefaultDEK(context.Background(), &service.SetDefaultDEKRequest{
+		Path: "/app/db",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "/app/db", resp.Path)
+}
+
+func TestRESTClientMock_KMSSetDefaultDEK_NilRequest(t *testing.T) {
+	mock := newMockRoundTripper(http.StatusOK, nil)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSSetDefaultDEK(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestRESTClientMock_KMSSetDEKSafety_Success(t *testing.T) {
+	expectedResp := &service.SetDEKSafetyResponse{
+		Path: "/app/db",
+		Config: &service.DEKSafetyConfig{
+			MaxOperations:  1000000,
+			MaxBytes:       1073741824,
+			WarningPercent: 80,
+		},
+		Timestamp: time.Now(),
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSSetDEKSafety(context.Background(), &service.SetDEKSafetyRequest{
+		Path: "/app/db",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "/app/db", resp.Path)
+	require.NotNil(t, resp.Config)
+}
+
+func TestRESTClientMock_KMSSetDEKSafety_NilRequest(t *testing.T) {
+	mock := newMockRoundTripper(http.StatusOK, nil)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSSetDEKSafety(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestRESTClientMock_KMSClearDEKSafety_Success(t *testing.T) {
+	expectedResp := &service.ClearDEKSafetyResponse{
+		Path:      "/app/db",
+		Cleared:   true,
+		Timestamp: time.Now(),
+	}
+
+	mock := newMockRoundTripper(http.StatusOK, expectedResp)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSClearDEKSafety(context.Background(), &service.ClearDEKSafetyRequest{
+		Path: "/app/db",
+	})
+
+	require.NoError(t, err)
+	assert.True(t, resp.Cleared)
+}
+
+func TestRESTClientMock_KMSClearDEKSafety_NilRequest(t *testing.T) {
+	mock := newMockRoundTripper(http.StatusOK, nil)
+	client := createTestClientWithMock(t, mock)
+
+	resp, err := client.KMSClearDEKSafety(context.Background(), nil)
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+}
+
 // =============================================================================
 // Seal Client Method Tests
 // =============================================================================

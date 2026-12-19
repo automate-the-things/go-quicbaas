@@ -29,7 +29,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/kmstenant"
 )
 
-// kmsTenantRequest is one KMS verb sent to REST with a key name.
+// kmsTenantRequest is one KMS verb sent to REST with a key name or DEK path.
 type kmsTenantRequest struct {
 	name   string
 	method string
@@ -42,7 +42,10 @@ func kmsTenantRequests() []kmsTenantRequest {
 	key := func(suffix string) func(string) string {
 		return func(id string) string { return "/api/v1/kms/keys/" + id + suffix }
 	}
-	k, signing := kmstenant.KeyName, kmstenant.SigningKeyName
+	dek := func(suffix string) func(string) string {
+		return func(id string) string { return "/api/v1/kms/deks/" + id + suffix }
+	}
+	k, signing, d := kmstenant.KeyName, kmstenant.SigningKeyName, kmstenant.DEKPath
 	return []kmsTenantRequest{
 		{"GetKey", http.MethodGet, k, key(""), ""},
 		{"GetPublicKey", http.MethodGet, signing, key("/public"), ""},
@@ -61,6 +64,13 @@ func kmsTenantRequests() []kmsTenantRequest {
 		{"DeleteKeyRotationPolicy", http.MethodDelete, k, key("/rotation-policy"), ""},
 		{"SetKeySafety", http.MethodPut, k, key("/safety"), `{"max_operations":1000}`},
 		{"ClearKeySafety", http.MethodDelete, k, key("/safety"), ""},
+		{"GetDEK", http.MethodGet, d, dek(""), ""},
+		{"RotateDEK", http.MethodPost, d, dek("/rotate"), ""},
+		{"DeleteDEK", http.MethodDelete, d, dek(""), `{"force":true}`},
+		{"GetDEKStatus", http.MethodGet, d, dek("/status"), ""},
+		{"SetDefaultDEK", http.MethodPost, d, dek("/set-default"), ""},
+		{"SetDEKSafety", http.MethodPut, d, dek("/safety"), `{"max_operations":1000}`},
+		{"ClearDEKSafety", http.MethodDelete, d, dek("/safety"), ""},
 	}
 }
 
@@ -84,7 +94,7 @@ func kmsTenantRouter(s *Server, tenant string) http.Handler {
 
 // TestKMSHandlers_TenantBGetsNotFoundForTenantAKey pins #1476 on REST: the
 // tenant the auth middleware stamps from the caller's subject reaches the
-// KMS service, so tenant B naming tenant A's key gets the same 404 a
+// KMS service, so tenant B naming tenant A's key or DEK gets the same 404 a
 // missing id gets and leaves tenant A's state unchanged, while tenant A
 // still reaches its own.
 func TestKMSHandlers_TenantBGetsNotFoundForTenantAKey(t *testing.T) {

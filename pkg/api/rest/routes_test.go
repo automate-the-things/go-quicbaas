@@ -181,9 +181,7 @@ import (
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
-// MINUS 7 for the retired path-addressed DEK routes (/api/v1/kms/deks,
-// owner decision 2026-12-09, go-quicbaas#1653).
-const baseRouteTableSize = 698
+const baseRouteTableSize = 705
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
