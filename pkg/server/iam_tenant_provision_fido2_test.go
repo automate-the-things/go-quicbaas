@@ -443,7 +443,7 @@ func TestTenantProvisioner_PasskeyInviteRefusesExpiredToken(t *testing.T) {
 	require.NoError(t, err)
 	awaitCond(t, "the short-lived invite to expire", func() bool {
 		_, lookupErr := f.c.inviteStore.Lookup(ctx, provisionTenantID, expired)
-		return errors.Is(lookupErr, iam.ErrInviteExpired)
+		return inviteUnusableReason(lookupErr) == iam.InviteExpired
 	})
 
 	activation := f.activation()
@@ -527,4 +527,13 @@ func (f *passkeyFixture) requirePending(ctx context.Context, t *testing.T, resp 
 	assert.Equal(t, iam.LifecyclePending, admin.Lifecycle, "the admin stays pending")
 	_, err = f.c.inviteStore.Lookup(ctx, provisionTenantID, resp.InviteToken)
 	require.NoError(t, err, "the invite stays redeemable")
+}
+
+// inviteUnusableReason returns the reason an invite error names, or "" when err is not an unusable-invite error.
+func inviteUnusableReason(err error) iam.InviteUnusableReason {
+	var target *iam.InviteUnusableError
+	if errors.As(err, &target) {
+		return target.Reason
+	}
+	return ""
 }
