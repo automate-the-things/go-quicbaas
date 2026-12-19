@@ -351,6 +351,20 @@ func secretsNamedTenant(ctx context.Context, args map[string]interface{}) (conte
 	return tenantctx.ContextForTarget(ctx, "mcp.secrets", requested)
 }
 
+// kvNamedTenant resolves the KV tool's tenant_id argument as
+// tenantctx.ContextForTarget allows: the caller's own tenant runs the call in
+// the caller's tenant; any other tenant, for every caller including the
+// system tenant, is refused with an ErrForbidden error before the store is
+// reached. A call that names no tenant runs on ctx unchanged.
+func kvNamedTenant(ctx context.Context, args map[string]interface{}) (context.Context, error) {
+	requested := getString(args, "tenant_id")
+	if requested == "" {
+		return ctx, nil
+	}
+	ctx, _, err := tenantctx.ContextForTarget(ctx, "mcp.kv", requested)
+	return ctx, err
+}
+
 func (r *ToolRegistry) executeSecretsStore(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	ctx, tenantID, err := secretsNamedTenant(ctx, args)
 	if err != nil {

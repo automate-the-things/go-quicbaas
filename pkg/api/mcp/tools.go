@@ -1896,6 +1896,10 @@ func parseJSONObject(src map[string]interface{}, dst interface{}) error {
 // Tool execution handlers (implementation stubs - see tools_impl.go for full implementations)
 
 func (r *ToolRegistry) executePut(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1945,6 +1949,10 @@ func decodePutData(encoded string) ([]byte, error) {
 }
 
 func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1984,6 +1992,10 @@ func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface
 }
 
 func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -2015,6 +2027,10 @@ func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interf
 }
 
 func (r *ToolRegistry) executeList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
