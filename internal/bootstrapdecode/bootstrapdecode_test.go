@@ -297,26 +297,46 @@ func TestConfigPackage_PublishesNoDecode(t *testing.T) {
 	}
 }
 
-// TestNewObserved_NamesTheFileLayer proves the observer receives the map a
-// ReadConfig installs as the file layer, which IsFileLayer recognises until
-// a later read replaces it, and which MergeConfigMap merges into (#3758).
-// It fails if a viper release stops naming its file layer config.
-func TestNewObserved_NamesTheFileLayer(t *testing.T) {
-	var decoded map[string]any
-	v := NewObserved(func(m map[string]any) { decoded = m })
+// TestConfigLayer_NamesTheFileLayer proves ConfigLayer returns the map a
+// ReadConfig installs, which MergeConfigMap merges into and a later read
+// replaces, and that SetConfigLayer installs a map viper then reads from
+// (#3758). It fails if a viper release renames or retypes its config field.
+func TestConfigLayer_NamesTheFileLayer(t *testing.T) {
+	v := New()
 	v.SetConfigType("yaml")
-	require.False(t, IsFileLayer(v, map[string]any{}), "a viper with no layer holds no map")
+	require.Empty(t, ConfigLayer(v), "a new viper holds an empty layer")
 
 	require.NoError(t, v.ReadConfig(strings.NewReader("bootstrap:\n  seed:\n")))
-	first := decoded
-	require.Equal(t, map[string]any{"bootstrap": map[string]any{"seed": ""}}, first, "the observer sees the blanked map")
-	require.True(t, IsFileLayer(v, first))
+	first := ConfigLayer(v)
+	require.Equal(t, map[string]any{"bootstrap": map[string]any{"seed": ""}}, first, "the layer holds the blanked map")
 
 	require.NoError(t, v.MergeConfigMap(map[string]any{"logging": map[string]any{"level": "debug"}}))
-	require.True(t, IsFileLayer(v, first), "a merge keeps the layer")
-	require.Contains(t, first, "logging")
+	require.Contains(t, first, "logging", "a merge writes into the layer")
 
 	require.NoError(t, v.ReadConfig(strings.NewReader("logging:\n  level: info\n")))
-	require.False(t, IsFileLayer(v, first), "a later read replaces the layer")
-	require.True(t, IsFileLayer(v, decoded))
+	require.NotContains(t, ConfigLayer(v), "bootstrap", "a later read replaces the layer")
+
+	SetConfigLayer(v, first)
+	require.Equal(t, "debug", v.GetString("logging.level"), "viper reads the installed layer")
+	require.True(t, v.IsSet("bootstrap.seed"))
+
+	SetConfigLayer(v, nil)
+	require.Nil(t, ConfigLayer(v))
+	require.False(t, v.IsSet("logging.level"), "nil leaves viper with no layer")
+}
+
+// TestOverrideLayer_NamesTheSetLayer proves OverrideLayer returns the nested
+// map Set writes into, a null included, and that a change to it is what
+// viper reads (#3758). It fails if a viper release renames or retypes its
+// override field.
+func TestOverrideLayer_NamesTheSetLayer(t *testing.T) {
+	v := New()
+	require.Empty(t, OverrideLayer(v))
+	v.Set(SeedKey, nil)
+	layer := OverrideLayer(v)
+	require.Equal(t, map[string]any{"bootstrap": map[string]any{"seed": nil}}, layer)
+
+	BlankNulls(layer)
+	require.True(t, v.IsSet(SeedKey), "a blanked override is a value")
+	require.Equal(t, "", v.GetString(SeedKey))
 }

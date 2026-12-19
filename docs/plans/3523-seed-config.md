@@ -120,7 +120,7 @@ Existing tests whose expectation the design changes: none. These run the changed
 - `TestLoader_YAMLInJSONNamedFile`: `Load` still sets YAML.
 
 ## Slices
-Each slice is a commit on the branch of PR #3721.
+The three slices land as one commit on the branch of PR #3721: they change the same Load path and are listed apart for review.
 
 ### Slice 1: seed-config-layer-read
 After: none

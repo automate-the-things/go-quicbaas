@@ -18,7 +18,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -31,92 +30,46 @@ import (
 )
 
 // Loader handles configuration loading from multiple sources.
+//
+// Between Loads a Loader holds its viper and nothing else: no decoded map
+// and no copy of a file it read. Viper's config-file layer then holds only
+// what a host supplied through GetViper (MergeConfigMap, MergeConfig,
+// ReadConfig), or nothing: Load reads a file for its own decode and puts the
+// host's layer back on return, so a file's settings reach a caller through
+// the returned Config only. A copy of a Loader shares its viper, and either
+// can Load.
 type Loader struct {
 	v *viper.Viper
-	// observed holds the maps v's decoder decoded a configuration into since
-	// the last Load: one of them is v's file layer unless a host replaced
-	// it with a map of its own, which v never does (NewLoader installs one).
-	observed []map[string]any
-	// file is the map the last file this Loader's Load read was decoded
-	// into, which that ReadInConfig made v's file layer, and read a deep
-	// copy of its settings as read; both nil while the Loader owns no file
-	// in the layer. What a host puts in the layer through GetViper is told
-	// apart from them: a ReadConfig replaces the layer, so it is no longer
-	// file, and a MergeConfigMap or MergeConfig adds keys or values read
-	// does not hold.
-	file map[string]any
-	read map[string]any
 }
 
-// readFile reads the configured file into v's file layer and records it as
-// the file this Loader owns there.
-func (l *Loader) readFile() error {
-	l.observed = nil
+// readFile reads the configured file and installs, as v's config-file layer
+// for this Load's decode, the file's map with host, the layer a host
+// supplied, merged over it: a host value outranks the file's, as a merge
+// after a read does in viper. host is merged as a copy, so the host's layer
+// is left as it was. A read that fails leaves the layer untouched.
+func (l *Loader) readFile(host map[string]any) error {
 	if err := l.v.ReadInConfig(); err != nil {
 		return err
 	}
-	file := l.observed[len(l.observed)-1]
-	l.file, l.read = file, copySettings(file)
-	return nil
+	if len(host) == 0 {
+		return nil
+	}
+	return l.v.MergeConfigMap(copySettings(host))
 }
 
-// keepHostNulls gives a null bootstrap.seed or bootstrap.seed_trust a host
-// put in the file layer through GetViper().MergeConfigMap the presence a
-// bare key in a file has: an empty string, refused as blank. MergeConfigMap
-// merges an already-decoded map, so the decoder that blanks a file's bare
-// keys never sees it, and Unmarshal would read the null as no seed. The
-// layer is always a map v's decoder filled (NewLoader installs an empty one,
-// every read installs its own), so it is among the observed maps.
-func (l *Loader) keepHostNulls() {
-	for i := len(l.observed) - 1; i >= 0; i-- {
-		if layer := l.observed[i]; bootstrapdecode.IsFileLayer(l.v, layer) {
-			bootstrapdecode.BlankNulls(layer)
-			l.observed = []map[string]any{layer}
-			return
-		}
-	}
-}
-
-// forgetFile drops from viper's file layer the settings of the file a
-// previous Load read: they, its bootstrap seed included, are not the
-// configuration a Load that finds no file names. What a host supplied
-// through GetViper stays: a layer a host replaced (ReadConfig) is kept
-// whole, and in the file's own layer a key a host added or changed
-// (MergeConfigMap, MergeConfig) is kept, so a seed a host supplied after
-// the file was read survives. A host value equal to the file's is not told
-// apart from it and goes with the file. Bindings, overrides and defaults
-// are other layers and stay.
-func (l *Loader) forgetFile() {
-	file, read := l.file, l.read
-	l.file, l.read = nil, nil
-	if file == nil || !bootstrapdecode.IsFileLayer(l.v, file) {
-		return
-	}
-	dropSettings(file, read)
-}
-
-// dropSettings deletes from layer every setting read holds with the value it
-// still has, and every nested block left empty; a key read does not hold, or
-// one whose value changed, stays.
-func dropSettings(layer, read map[string]any) {
-	for key, was := range read {
-		now, ok := layer[key]
-		if !ok {
-			continue
-		}
-		nowBlock, nowIsBlock := now.(map[string]any)
-		wasBlock, wasIsBlock := was.(map[string]any)
-		if nowIsBlock && wasIsBlock {
-			dropSettings(nowBlock, wasBlock)
-			if len(nowBlock) == 0 {
-				delete(layer, key)
-			}
-			continue
-		}
-		if reflect.DeepEqual(now, was) {
-			delete(layer, key)
-		}
-	}
+// takeHostLayers returns the host's config-file layer after giving a null
+// bootstrap.seed or bootstrap.seed_trust in it, and in the override layer,
+// the presence a bare key in a file has: an empty string, refused as blank.
+// A host's MergeConfigMap merges a map no decoder sees, and a host's
+// Set(key, nil) writes a null viper's lookup passes over, so either would
+// otherwise read as no seed, or let a lower source's pin through. The
+// override layer is blanked in place: a null and a blank there mean the
+// same, a present key.
+func (l *Loader) takeHostLayers() map[string]any {
+	host := bootstrapdecode.ConfigLayer(l.v)
+	bootstrapdecode.BlankNulls(host)
+	bootstrapdecode.BlankNulls(bootstrapdecode.OverrideLayer(l.v))
+	return host
 }
 
 // copySettings returns a deep copy of a decoded configuration: its blocks
@@ -148,16 +101,11 @@ func copySetting(value any) any {
 	}
 }
 
-// NewLoader creates a new configuration loader.
+// NewLoader creates a new configuration loader. It sets no config type and
+// installs no layer: a host may read a configuration of its own format
+// through GetViper before the first Load.
 func NewLoader() *Loader {
-	l := &Loader{}
-	l.v = bootstrapdecode.NewObserved(func(m map[string]any) { l.observed = append(l.observed, m) })
-	// An empty file layer of the Loader's decoding from the start: a host's
-	// MergeConfigMap merges into it rather than into a map viper would
-	// create, so keepHostNulls can find it. Decoding no bytes cannot fail.
-	l.v.SetConfigType("yaml")
-	_ = l.v.ReadConfig(strings.NewReader(""))
-	return l
+	return &Loader{v: bootstrapdecode.New()}
 }
 
 // Load loads configuration from files, environment variables, and CLI flags
@@ -183,10 +131,12 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 	BindDevClusterHost(l.v)
 	BindAddressEnv(l.v)
 
-	// A null bootstrap key a host merged into the layer since the last Load
-	// is present, as a bare key in a file is. A file this Load reads
-	// replaces the layer, and its own bare keys are blanked as it decodes.
-	l.keepHostNulls()
+	// The host's layer is taken as it is, its null bootstrap keys and those
+	// of the override layer blanked, and put back on every return: a file
+	// this Load reads is decoded with it merged over the file's settings,
+	// and the file's own bare keys are blanked as it decodes.
+	host := l.takeHostLayers()
+	defer bootstrapdecode.SetConfigLayer(l.v, host)
 
 	// Handle empty path - return defaults
 	if configFile == "" {
@@ -200,14 +150,13 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		// that was found but cannot be read or parsed is an error: skipping
 		// it would drop every setting it holds, the bootstrap block included,
 		// and start the node from defaults.
-		if err := l.readFile(); err != nil {
+		// Nothing found leaves the host's layer as the only one: the settings
+		// of a file a previous Load read were never left in it.
+		if err := l.readFile(host); err != nil {
 			var notFound viper.ConfigFileNotFoundError
 			if !errors.As(err, &notFound) {
 				return nil, api.NewConfigFileReadError("config.Loader.Load", err)
 			}
-			// Nothing found: the settings of a file a previous Load read
-			// are dropped, as on the missing explicit file below.
-			l.forgetFile()
 		}
 	} else {
 		// Viper reads the explicit path through its own filesystem, the one
@@ -216,7 +165,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 		// An os.Stat on the host's disk would report such a file missing and
 		// drop its settings, its bootstrap seed included.
 		l.v.SetConfigFile(configFile)
-		readErr := l.readFile()
+		readErr := l.readFile(host)
 		if errors.Is(readErr, fs.ErrNotExist) {
 			// FILE DOESN'T EXIST, SO THE FILE LAYER IS EMPTY — the ENVIRONMENT
 			// layer is not, and this path used to skip it.
@@ -232,10 +181,8 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 			// Measured: with QUICBAAS_SDLC_SURFACING_RETRY_INTERVAL=7m,
 			// Load("/missing") returned 2m while Load("") returned 7m.
 			//
-			// The settings of a file a previous Load read are dropped
-			// first: this configuration names none. What a host supplied
-			// through GetViper stays.
-			l.forgetFile()
+			// The layer is the host's alone: the settings of a file a
+			// previous Load read were never left in it.
 			if err := RefuseRemovedKeys(l.v); err != nil {
 				return nil, err
 			}
@@ -524,8 +471,12 @@ func (l *Loader) bindLoggingFlags(cmd *cobra.Command) error {
 // marshals the pin verbatim, and os.WriteFile keeps the permissions of a file
 // it overwrites, so a signing private key supplied as the pin by mistake
 // would reach a group-readable node config before any startup guard refused
-// it. A refused pin leaves the destination untouched.
+// it. A refused pin leaves the destination untouched, as does a nil cfg,
+// refused with a NilConfigError.
 func (l *Loader) SaveToFile(cfg *Config, path string) error {
+	if cfg == nil {
+		return api.NewNilConfigError("config.Loader.SaveToFile")
+	}
 	if trust := cfg.Bootstrap.SeedTrust; trust != nil {
 		if _, err := seedguard.TrustKey(*trust); err != nil {
 			return api.NewConfigSectionValidationError("config.Loader.SaveToFile", "bootstrap", err)

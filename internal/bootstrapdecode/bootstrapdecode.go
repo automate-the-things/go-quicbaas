@@ -25,6 +25,7 @@ package bootstrapdecode
 import (
 	"reflect"
 	"strings"
+	"unsafe"
 
 	"github.com/spf13/viper"
 )
@@ -58,7 +59,7 @@ const (
 // The option replaces the viper's decoder registry with viper's default
 // codecs, each wrapped.
 func Option() viper.Option {
-	return observedOption(nil)
+	return viper.WithDecoderRegistry(registry{codecs: viper.NewCodecRegistry()})
 }
 
 // New returns a viper built with Option.
@@ -66,27 +67,10 @@ func New() *viper.Viper {
 	return viper.NewWithOptions(Option())
 }
 
-// NewObserved returns a viper built like New whose decoder hands observe
-// every map it decodes a configuration into, once the bare keys are blanked.
-// A ReadInConfig or ReadConfig installs that very map as the viper's file
-// layer, so a caller that reads a file learns the map holding its settings
-// (pkg/config's Loader keeps the file it read apart from what a host puts in
-// the layer). MergeConfig decodes into a map it then merges; MergeConfigMap
-// decodes nothing.
-func NewObserved(observe func(map[string]any)) *viper.Viper {
-	return viper.NewWithOptions(observedOption(observe))
-}
-
-// observedOption is Option with an observer of the decoded maps, nil for none.
-func observedOption(observe func(map[string]any)) viper.Option {
-	return viper.WithDecoderRegistry(registry{codecs: viper.NewCodecRegistry(), observe: observe})
-}
-
 // registry returns viper's default decoder for a format, wrapped so that a
 // bare bootstrap key decodes to an empty string.
 type registry struct {
-	codecs  *viper.DefaultCodecRegistry
-	observe func(map[string]any)
+	codecs *viper.DefaultCodecRegistry
 }
 
 // Decoder implements viper.DecoderRegistry.
@@ -95,14 +79,13 @@ func (r registry) Decoder(format string) (viper.Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return keepBare{Decoder: d, observe: r.observe}, nil
+	return keepBare{Decoder: d}, nil
 }
 
 // keepBare decodes with the format's decoder, then blanks the bare bootstrap
 // keys of the result.
 type keepBare struct {
 	viper.Decoder
-	observe func(map[string]any)
 }
 
 // Decode implements viper.Decoder.
@@ -111,32 +94,54 @@ func (d keepBare) Decode(b []byte, m map[string]any) error {
 		return err
 	}
 	BlankNulls(m)
-	if d.observe != nil {
-		d.observe(m)
-	}
 	return nil
 }
 
-// IsFileLayer reports whether m is v's file layer, the map v's last
-// ReadInConfig or ReadConfig installed (and MergeConfig and MergeConfigMap
-// merge into): false once a later read replaced it.
+// ConfigLayer returns v's config-file layer: the map v's last ReadInConfig or
+// ReadConfig installed, or a MergeConfigMap into a viper with none created,
+// and into which MergeConfig and MergeConfigMap merge. It is nil when v holds
+// none. The map is v's own, not a copy: a change to it is a change to v.
 //
-// Viper publishes no accessor for the layer, so its unexported config field
-// is compared by address through reflect, read only; the package's tests
-// fail if a viper release renames it.
-func IsFileLayer(v *viper.Viper, m map[string]any) bool {
-	layer := fileLayer(v)
-	return m != nil && layer.IsValid() && layer.Pointer() == reflect.ValueOf(m).Pointer()
+// Viper publishes no accessor for its layers, so ConfigLayer, OverrideLayer
+// and SetConfigLayer reach the unexported fields config and override by name;
+// the package's tests fail if a viper release renames or retypes them, and
+// until then ConfigLayer and OverrideLayer return nil and SetConfigLayer does
+// nothing.
+func ConfigLayer(v *viper.Viper) map[string]any {
+	return layerOf(v, "config")
 }
 
-// fileLayer returns v's file layer, a read-only reflect value of map kind,
-// or the zero Value when viper holds none or no longer names it config.
-func fileLayer(v *viper.Viper) reflect.Value {
-	layer := reflect.ValueOf(v).Elem().FieldByName("config")
-	if !layer.IsValid() || layer.Kind() != reflect.Map || layer.IsNil() {
+// OverrideLayer returns v's override layer, the nested map Set writes into,
+// or nil when v holds none. The map is v's own, not a copy.
+func OverrideLayer(v *viper.Viper) map[string]any {
+	return layerOf(v, "override")
+}
+
+// SetConfigLayer installs m as v's config-file layer, as a ReadConfig of m's
+// settings would; nil leaves v with none.
+func SetConfigLayer(v *viper.Viper, m map[string]any) {
+	if field := layerField(v, "config"); field.IsValid() {
+		field.Set(reflect.ValueOf(m))
+	}
+}
+
+// layerOf returns the map in v's layer field name, or nil.
+func layerOf(v *viper.Viper, name string) map[string]any {
+	field := layerField(v, name)
+	if !field.IsValid() {
+		return nil
+	}
+	return field.Interface().(map[string]any)
+}
+
+// layerField returns v's unexported field name as a settable value of type
+// map[string]any, or the zero Value when viper has no such field.
+func layerField(v *viper.Viper, name string) reflect.Value {
+	field := reflect.ValueOf(v).Elem().FieldByName(name)
+	if !field.IsValid() || field.Type() != reflect.TypeOf(map[string]any(nil)) {
 		return reflect.Value{}
 	}
-	return layer
+	return reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem()
 }
 
 // BlankNulls sets every bootstrap.seed or bootstrap.seed_trust key of the
