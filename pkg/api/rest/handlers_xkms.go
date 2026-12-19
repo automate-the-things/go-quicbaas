@@ -1429,6 +1429,9 @@ func (s *Server) HandleXKMSSignCSR(w http.ResponseWriter, r *http.Request) {
 		respondXKMSError(w, http.StatusServiceUnavailable, &XKMSCANotConfiguredError{})
 		return
 	}
+	if s.refuseXKMSCAServiceKind(w, r, "sign csr", signCSRProfile) {
+		return
+	}
 	h.HandleSignCSR(w, r)
 }
 
@@ -1437,6 +1440,9 @@ func (s *Server) HandleXKMSIssueCertificate(w http.ResponseWriter, r *http.Reque
 	h := s.caHandlers()
 	if h == nil {
 		respondXKMSError(w, http.StatusServiceUnavailable, &XKMSCANotConfiguredError{})
+		return
+	}
+	if s.refuseXKMSCAServiceKind(w, r, "issue certificate", issueCertificateProfile) {
 		return
 	}
 	h.HandleIssueCertificate(w, r)

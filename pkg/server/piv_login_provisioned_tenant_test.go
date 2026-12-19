@@ -20,7 +20,7 @@ func TestPIVLogin_CertProvisionedTenantAdminLogsIn(t *testing.T) {
 	srv, components, root := newOperatorTLSIntegrationNode(t)
 	adminCert := provisionCertModeTenant(t, components, "acme")
 
-	status, body := postPIVLoginOverTLS(t, srv, xkmsPIVLoginRouter(t, srv), root, adminCert)
+	status, body := postPIVLoginOverTLS(t, srv, root, adminCert)
 
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Contains(t, body, "access_token")
