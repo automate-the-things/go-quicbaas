@@ -694,3 +694,32 @@ func TestPolicyDocumentsGrants(t *testing.T) {
 		assert.Equalf(t, dutyOutsideSecurityOfficer, c.duty, "%s duty", tc.perm)
 	}
 }
+
+// TestSharedStateWrite_IsTheSecurityOfficersAlone pins the SPEC multi-tenancy
+// row (go-quicbaas#3156): shared_state:write, the cross-tenant permission over
+// the shared cache and embedding-provider state, is a governance duty held by
+// the Security Officer only. Admin, Operator, User and Auditor do not hold it.
+func TestSharedStateWrite_IsTheSecurityOfficersAlone(t *testing.T) {
+	contributed := make(map[qrdbsdk.Permission]contribution)
+	for _, c := range contributions {
+		contributed[c.permission] = c
+	}
+	c, ok := contributed[SharedStateWrite]
+	require.Truef(t, ok, "%s is not contributed", SharedStateWrite)
+	assert.Equal(t, []string{qrdbsdk.PermissionRoleSO}, c.roles, "shared_state:write must be the Security Officer's alone")
+	assert.Equal(t, dutyGovernance, c.duty, "shared_state:write must be a governance duty")
+	assert.Equal(t, scopeCross, c.scope, "shared_state:write must be cross-tenant")
+
+	Register()
+	assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleSO, SharedStateWrite),
+		"the Security Officer must hold shared_state:write")
+	for _, role := range []string{
+		qrdbsdk.PermissionRoleAdmin,
+		qrdbsdk.PermissionRoleOperator,
+		qrdbsdk.PermissionRoleUser,
+		qrdbsdk.PermissionRoleAuditor,
+	} {
+		assert.Falsef(t, qrdbsdk.HasPermissionRoleGrant(role, SharedStateWrite), "%s must not hold shared_state:write", role)
+	}
+	assert.Equal(t, qrdbsdk.PermissionDutyGovernance, qrdbsdk.LookupPermissionDuty(SharedStateWrite))
+}
