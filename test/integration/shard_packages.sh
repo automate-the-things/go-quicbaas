@@ -19,10 +19,10 @@
 #                                  per line
 #   shard_packages.sh --select     read repository-relative file paths on
 #                                  stdin and print, in --list order, the
-#                                  shards that run them: a file under
-#                                  test/integration/cli selects the cli shard
-#                                  whose list names it (every cli shard for any
-#                                  other file of that package); a file in any
+#                                  shards that run them: every file of
+#                                  test/integration/cli selects every cli
+#                                  shard, because the three share one package
+#                                  and its TestMain; a file in any
 #                                  other test/integration/ package directory
 #                                  selects that package's shard. A path outside
 #                                  test/integration/<dir>/ selects nothing
@@ -223,15 +223,8 @@ if [ "$shard" = --select ]; then
 		case "$dir" in
 		*/testdata/* | */testdata) dir=${dir%%/testdata*} ;;
 		esac
-		base=${f##*/}
 		if [ "$dir" = test/integration/cli ]; then
-			owners=''
-			for c in cli-1 cli-2 cli-3; do
-				for listed in $(cli_files "$c"); do
-					[ "$listed" = "$base" ] && owners=$c
-				done
-			done
-			[ -n "$owners" ] || owners='cli-1 cli-2 cli-3'
+			owners='cli-1 cli-2 cli-3'
 		else
 			owners=''
 			for c in $SHARDS; do

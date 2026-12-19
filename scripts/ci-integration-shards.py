@@ -26,8 +26,8 @@ The rule, in order, for each changed file:
     .github/, scripts/, a file directly in test/integration/, and any file
     outside a Go package directory select every shard.
   - A file under test/integration/<dir>/ selects the shard that runs its
-    package (`shard_packages.sh --select`: for test/integration/cli, the cli
-    shard whose list names the file).
+    package (`shard_packages.sh --select`: every file of test/integration/cli
+    selects every cli shard, which share one package and its TestMain).
   - A file of a package cmd/quicbaasd imports selects every shard: every
     shard's compose stack runs quicbaasd nodes.
   - A file of a package an integration package imports, directly or
@@ -35,7 +35,8 @@ The rule, in order, for each changed file:
   - A file of a package cmd/quicbaas imports selects every shard whose
     packages drive the quicbaas CLI binary (CLI_DRIVER_RE in their own files).
   - A _test.go file reaches only its own package's test binary: one under
-    test/integration/ selects what `--select` says; cmd/quicbaasd's select
+    test/integration/ selects what `--select` says (a cli one every cli
+    shard); cmd/quicbaasd's select
     its shard; any other selects nothing.
 
 Any doubt selects every shard: a CHANGED or GRAPH file that cannot be read,
@@ -219,8 +220,8 @@ def select(root, files, graph_text, log):
             pkg = mod + "/" + d if d else mod
             if f.endswith("_test.go"):
                 # Test files reach only their own package's test binary:
-                # --select placed a test/integration one (a cli file in its
-                # own cli shard); elsewhere only a shard's own package
+                # --select placed a test/integration one (a cli file in
+                # every cli shard); elsewhere only a shard's own package
                 # (cmd/quicbaasd) runs them.
                 if not f.startswith("test/integration/"):
                     add(owners.get(pkg, []), "it runs the tests of %s" % pkg)
