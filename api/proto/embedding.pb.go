@@ -13,7 +13,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
@@ -1622,7 +1622,7 @@ var File_api_proto_embedding_proto protoreflect.FileDescriptor
 
 const file_api_proto_embedding_proto_rawDesc = "" +
 	"\n" +
-	"\x19api/proto/embedding.proto\x12\x15quicbaas.embedding.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/duration.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\x87\x04\n" +
+	"\x19api/proto/embedding.proto\x12\x15quicbaas.embedding.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x18qrdb/v1/permission.proto\"\x87\x04\n" +
 	"\x11EmbeddingMetadata\x12\x14\n" +
 	"\x05model\x18\x01 \x01(\tR\x05model\x12D\n" +
 	"\bprovider\x18\x02 \x01(\x0e2(.quicbaas.embedding.v1.EmbeddingProviderR\bprovider\x12\x1e\n" +
