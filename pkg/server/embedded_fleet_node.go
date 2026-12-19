@@ -462,7 +462,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		Kind:         orchestration.FleetNodeKindEmbedded,
 		Status:       orchestration.FleetNodeStatusIdle,
 		Capabilities: caps,
-		Metadata:     buildEmbeddedFleetNodeMetadata(hostname, issuedCertPEM),
+		Metadata:     buildEmbeddedFleetNodeMetadata(hostname, issuedCertPEM, sandboxNetwork),
 	}
 
 	// Register in the fleet registry using the same path remote fleet nodes use.
@@ -913,10 +913,13 @@ func buildEmbeddedFleetNodeCapabilities(kinds []string, gpuAvailable bool) []str
 // buildEmbeddedFleetNodeMetadata assembles the registration metadata map. We
 // include the cert PEM fingerprint for auditability and mark the fleet node as
 // embedded so operators can identify it in fleet listings.
-func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte) map[string]string {
+func buildEmbeddedFleetNodeMetadata(hostname string, certPEM []byte, network orchestration.SandboxNetwork) map[string]string {
 	m := map[string]string{
 		"embedded": "true",
 		"hostname": hostname,
+		// The network this node's sandboxed containers join, which the control
+		// plane decides a spawn's network against.
+		orchestration.FleetNodeSandboxNetworkMetadataKey: string(network),
 	}
 	if len(certPEM) > 0 {
 		// Store a truncated fingerprint, not the full PEM — metadata values
