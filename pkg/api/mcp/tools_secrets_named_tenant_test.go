@@ -98,3 +98,69 @@ func TestSecretsTools_NamedTenant(t *testing.T) {
 		})
 	}
 }
+
+// TestKVTools_NamedTenant checks the KV tools put, get, delete and list run
+// in the caller's tenant when tenant_id names it, and refuse any other tenant
+// with an ErrForbidden error before the store is reached, so a foreign
+// target never writes, reads or deletes in the caller's namespace.
+func TestKVTools_NamedTenant(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		named   string
+		refused bool
+	}{{named: "tenant-a"}, {named: "tenant-b", refused: true}} {
+		t.Run(tc.named, func(t *testing.T) {
+			var reached []string
+			record := func(ctx context.Context) {
+				tenantID, _ := tenantctx.Lookup(ctx)
+				reached = append(reached, tenantID)
+			}
+			svc := &mockService{
+				putFunc: func(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error) {
+					record(ctx)
+					return &service.PutResponse{ID: req.ID, Version: 1}, nil
+				},
+				getFunc: func(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error) {
+					record(ctx)
+					return &service.GetResponse{ID: req.ID, Found: true, Data: []byte(`{}`)}, nil
+				},
+				deleteFunc: func(ctx context.Context, _ *service.DeleteRequest) (*service.DeleteResponse, error) {
+					record(ctx)
+					return &service.DeleteResponse{Deleted: true}, nil
+				},
+				listFunc: func(ctx context.Context, _ *service.ListRequest, out chan<- *service.ListResponse) error {
+					record(ctx)
+					close(out)
+					return nil
+				},
+			}
+			registry := NewToolRegistry(svc, log)
+			ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+			calls := map[string]map[string]interface{}{
+				"qrdb_put":    {"entity_type": "users", "id": 1, "data": map[string]interface{}{"v": 1}},
+				"qrdb_get":    {"entity_type": "users", "id": 1},
+				"qrdb_delete": {"entity_type": "users", "id": 1},
+				"qrdb_list":   {"entity_type": "users"},
+			}
+			for tool, args := range calls {
+				args["tenant_id"] = tc.named
+				_, err := registry.ExecuteTool(ctx, tool, args)
+				if tc.refused {
+					var qbErr *errors.QBError
+					require.True(t, stderrors.As(err, &qbErr), "%s: err = %v", tool, err)
+					assert.Equal(t, errors.ErrForbidden, qbErr.Code, tool)
+					continue
+				}
+				require.NoError(t, err, tool)
+			}
+			if tc.refused {
+				assert.Empty(t, reached, "the store is not reached")
+				return
+			}
+			assert.Equal(t, []string{"tenant-a", "tenant-a", "tenant-a", "tenant-a"}, reached)
+		})
+	}
+}

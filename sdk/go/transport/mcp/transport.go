@@ -676,7 +676,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 			return nil, err
 		}
 	} else if isMCPKVService(service) {
-		arguments = t.kvArguments(method, reqBody)
+		// The named tenant travels as tenant_id; the server refuses any
+		// tenant but the caller's own.
+		arguments = applyTenantFromContext(ctx, t.kvArguments(method, reqBody))
 	} else {
 		// Convert request to tool arguments using generic conversion
 		arguments = t.convertToArguments(reqBody)
