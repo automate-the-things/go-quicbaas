@@ -119,9 +119,10 @@ func buildSDKClientOptionsWithToken(authToken string) ([]quicbaas.Option, error)
 	// WebAuthn ceremony is mounted per tenant and its handler reads the tenant
 	// from the transport. Until this was wired, `auth factor add --tenant X`
 	// failed with "tenant is required; configure rest.WithDefaultTenant" — the
-	// flag was parsed and then had nowhere to go.
-	if globalTenantID != "" {
-		opts = append(opts, quicbaas.WithTenant(globalTenantID))
+	// flag was parsed and then had nowhere to go. --tenant left at its system
+	// default names no tenant (namedTenantID).
+	if tenantID := namedTenantID(); tenantID != "" {
+		opts = append(opts, quicbaas.WithTenant(tenantID))
 	}
 
 	// Settle the transport from --transport and --address (selectTransport),
