@@ -141,8 +141,8 @@ func (e *BarrierInitializePINRefusedError) Error() string {
 // refuseInitializePINs refuses an initialize that carries a PIN unless the
 // barrier was never initialized and no SO PIN is set. It fails closed: a nil
 // status response is a refusal, and a status error is returned.
-func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPIN string) error {
-	if soPIN == "" && userPIN == "" {
+func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPIN transport.Secret) error {
+	if len(soPIN) == 0 && len(userPIN) == 0 {
 		return nil
 	}
 	refused := &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Initialize", Err: &BarrierInitializePINRefusedError{}}
@@ -284,7 +284,7 @@ func (s *BarrierService) BarrierInitialize(ctx context.Context, req *transport.B
 		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
 			return err
 		}
-		carriesPIN = req.SOPin != "" || req.UserPin != ""
+		carriesPIN = len(req.SOPin) != 0 || len(req.UserPin) != 0
 		if err := s.refuseStrategyMismatch(ctx, req.BarrierStrategy); err != nil {
 			return err
 		}

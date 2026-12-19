@@ -449,13 +449,11 @@ func sshPassphraseProviderFromB64(encoded string) (secure.PassphraseProvider, er
 	if err != nil {
 		return nil, &SSHPassphraseDecodeError{Err: err}
 	}
-	defer secure.Wipe(raw)
-	buf, err := secure.NewBuffer(len(raw))
+	// NewBufferFromBytes wipes raw on every return path.
+	buf, err := secure.NewBufferFromBytes(raw)
 	if err != nil {
 		return nil, err
 	}
-	//secure:unborrowed allocates-protected copy moves caller bytes into a new protected passphrase buffer.
-	copy(buf.Bytes(), raw)
 	return &sshStaticPassphraseProvider{buf: buf}, nil
 }
 
@@ -468,11 +466,22 @@ type sshStaticPassphraseProvider struct {
 
 // Passphrase implements secure.PassphraseProvider.
 func (p *sshStaticPassphraseProvider) Passphrase(_ context.Context, _ string) (*secure.Buffer, error) {
-	clone, err := secure.NewBuffer(p.buf.Size())
-	if err != nil {
+	var clone *secure.Buffer
+	if err := p.buf.WithBytes(func(b []byte) error {
+		var err error
+		clone, err = secure.NewBuffer(len(b))
+		if err != nil {
+			return err
+		}
+		return clone.WithBytes(func(dst []byte) error {
+			copy(dst, b)
+			return nil
+		})
+	}); err != nil {
+		if clone != nil {
+			clone.Destroy()
+		}
 		return nil, err
 	}
-	//secure:unborrowed allocates-protected copy moves bytes between protected buffers for caller-owned cloning.
-	copy(clone.Bytes(), p.buf.Bytes())
 	return clone, nil
 }
