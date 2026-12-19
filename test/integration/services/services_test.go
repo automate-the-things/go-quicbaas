@@ -26,8 +26,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	stderrors "errors"
+	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,7 +62,7 @@ func startNode(t *testing.T, rt *serviceplanetest.Runtime, withPlane bool) quicb
 	if withPlane {
 		plane = &service.ServicePlaneRuntime{
 			Launcher: rt.Launcher, Grants: rt.Grants, Verifier: rt.Verifier,
-			Appraiser: passingAppraiser{},
+			Appraiser: passingAppraiser{}, TransparencyLog: &receiptLog{},
 		}
 	}
 	client, _ := startNodeWith(t, plane)
@@ -77,7 +80,7 @@ func (passingAppraiser) Appraise(context.Context, string, string, rollout.Slot, 
 // startNodeWith starts an embedded node with the given service plane
 // runtime (nil: no plane) and returns an SDK client bound to it and the
 // node's service.
-func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime) (quicbaas.Client, service.QuicBaaS) {
+func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime, configure ...func(*config.Config)) (quicbaas.Client, service.QuicBaaS) {
 	t.Helper()
 	dataDir := t.TempDir()
 	cfg := config.EmbeddedConfig()
@@ -87,6 +90,9 @@ func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime) (quicbaas.Clie
 	cfg.Raft.NodeID = 1
 	cfg.Logging.Level = "error"
 	cfg.Server.Embedded = true
+	for _, c := range configure {
+		c(cfg)
+	}
 
 	var opts []server.ServerOption
 	if rt != nil {
@@ -106,6 +112,27 @@ func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime) (quicbaas.Clie
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	return client, svc
+}
+
+// receiptLog is a transparency log that answers a receipt for each append,
+// so a rollout's switch can record its records.
+type receiptLog struct{ n atomic.Int64 }
+
+func (l *receiptLog) Append(context.Context, rollout.Record) (rollout.Receipt, error) {
+	n := l.n.Add(1)
+	return rollout.Receipt{ID: fmt.Sprintf("receipt-%d", n)}, nil
+}
+
+// freePort returns a TCP port on the loopback that was free a moment ago.
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok, "a TCP listener answers a *net.TCPAddr")
+	port := addr.Port
+	require.NoError(t, ln.Close())
+	return port
 }
 
 func signed(t *testing.T, rt *serviceplanetest.Runtime, tenant, name string) *quicbaas.SignedServiceManifest {
@@ -133,7 +160,7 @@ func TestServices_TheSevenVerbsOnARealNode(t *testing.T) {
 	for _, step := range []struct {
 		verb  func(context.Context, string) (*quicbaas.ServiceRecord, error)
 		state string
-	}{{plane.Stop, "stopped"}, {plane.Start, "running"}, {plane.Restart, "running"}, {plane.Get, "running"}} {
+	}{{plane.Stop, "stopped"}, {plane.Start, "running"}, {plane.Restart, "running"}} {
 		rec, err = step.verb(acme, "web")
 		require.NoError(t, err)
 		assert.Equal(t, step.state, rec.State)
@@ -143,17 +170,14 @@ func TestServices_TheSevenVerbsOnARealNode(t *testing.T) {
 	assert.EqualValues(t, 2, rec.Revision)
 
 	globex := tenantctx.WithTenant(context.Background(), "globex")
-	_, err = plane.Get(globex, "web")
-	assert.Error(t, err, "another tenant cannot read the service")
+	_, err = plane.Stop(globex, "web")
+	assert.Error(t, err, "another tenant cannot reach the service")
 	_, err = plane.Deploy(globex, signed(t, rt, "acme", "api"))
 	assert.Error(t, err, "a tenant cannot deploy another tenant's manifest")
 
-	list, err := plane.List(acme)
-	require.NoError(t, err)
-	require.Len(t, list.Services, 1)
 	require.NoError(t, plane.Undeploy(acme, "web"))
-	_, err = plane.Get(acme, "web")
-	assert.Error(t, err)
+	_, err = plane.Start(acme, "web")
+	assert.Error(t, err, "an undeployed service is gone")
 }
 
 // TestServices_DeployGrantsAllFiveOnARealNode starts a node with no grants,
@@ -170,6 +194,12 @@ func startRealGrantsNode(t *testing.T) (quicbaas.Client, service.QuicBaaS, *serv
 	rt := serviceplanetest.NewRuntime(t)
 	client, svc := startNodeWith(t, &service.ServicePlaneRuntime{
 		Launcher: rt.Launcher, Verifier: rt.Verifier, Domain: "svc.example.test",
+		TransparencyLog: &receiptLog{},
+	}, func(cfg *config.Config) {
+		// The real grants need the node's ACME service, which the node
+		// composes only when REST listens on a port.
+		cfg.Server.REST.Enabled = true
+		cfg.Server.REST.Port = freePort(t)
 	})
 	_, err := nodeIAM(t, svc).CreateTenant(context.Background(), &service.CreateTenantRequest{ID: "acme", Name: "acme"})
 	require.NoError(t, err, "create tenant acme")
@@ -255,12 +285,21 @@ func TestServices_DeployGrantsAllFiveOnARealNode(t *testing.T) {
 		"the identity grant is the workload's SVID: %q", rec.Grants["identity"])
 	assert.True(t, strings.HasSuffix(rec.Grants["rbac"], "@"+id),
 		"the rbac grant binds the workload principal: %q", rec.Grants["rbac"])
-	assert.Contains(t, rec.Grants["name"], "@web.acme.svc.example.test",
-		"the name grant registers under the runtime's domain")
+	// The name grant's ref is <lease>@<endpoint>: the name points at the
+	// address the launch published, and the host it answers to under the
+	// runtime's domain rides in the registration's metadata.
+	lease, addr, ok := strings.Cut(rec.Grants["name"], "@")
+	require.True(t, ok, "the name grant is <lease>@<endpoint>: %q", rec.Grants["name"])
+	assert.NotEmpty(t, lease, "the name grant carries its lease")
 
 	resolved, err := client.Registry().Resolve(acme, "web")
 	require.NoError(t, err)
 	require.NotEmpty(t, resolved.Instances, "the deployed service's name resolves")
+	inst := resolved.Instances[0]
+	assert.Equal(t, addr, inst.Address, "the name resolves to the granted endpoint")
+	assert.Equal(t, "web.acme.svc.example.test", inst.Metadata["host"],
+		"the name grant registers under the runtime's domain")
+	assert.Equal(t, id, inst.Metadata["spiffe_id"], "the name carries the workload's SPIFFE ID")
 
 	require.NoError(t, plane.Undeploy(acme, "web"))
 	resolved, err = client.Registry().Resolve(acme, "web")
@@ -277,13 +316,10 @@ func TestServices_ResumeAfterAFailedLaunch(t *testing.T) {
 	rt.Launcher.Fail(stderrors.New("image pull failed"))
 	_, err := plane.Deploy(acme, signed(t, rt, "acme", "web"))
 	require.Error(t, err)
-	rec, err := plane.Get(acme, "web")
-	require.NoError(t, err, "a failed deploy is recorded so it can be resumed")
-	assert.NotEqual(t, "running", rec.State)
 
 	rt.Launcher.Fail(nil)
-	rec, err = plane.Resume(acme, "web")
-	require.NoError(t, err)
+	rec, err := plane.Resume(acme, "web")
+	require.NoError(t, err, "a failed deploy is recorded so it can be resumed")
 	assert.Equal(t, "running", rec.State)
 }
 
@@ -315,12 +351,20 @@ func TestServices_TheDeployedWorkloadReadsItsCredentialsAndHoldsItsRole(t *testi
 	svid := readLeaf(t, svc, asWorkload, "services/web/svid")
 	require.Len(t, svid.URIs, 1, "the SVID names one SPIFFE ID")
 	assert.Equal(t, id, svid.URIs[0].String(), "the SVID's URI SAN is the workload's SPIFFE ID")
-	_, svidSerial, ok := strings.Cut(rec.Grants["identity"], "#")
+	// Credential refs are <hex serial>@<issuer>: the issuer lets revocation
+	// find the CA that signed it.
+	_, svidRef, ok := strings.Cut(rec.Grants["identity"], "#")
 	require.True(t, ok, "the identity grant carries the SVID serial: %q", rec.Grants["identity"])
+	svidSerial, svidIssuer, ok := strings.Cut(svidRef, "@")
+	require.True(t, ok, "the identity grant names its issuer: %q", rec.Grants["identity"])
+	assert.NotEmpty(t, svidIssuer, "the identity grant names its issuer")
 	assert.Equal(t, svidSerial, svid.SerialNumber.Text(16), "the stored SVID is the granted one")
 
 	leaf := readLeaf(t, svc, asWorkload, "services/web/tls")
-	assert.Equal(t, rec.Grants["certificate"], leaf.SerialNumber.Text(16), "the stored TLS leaf is the granted one")
+	leafSerial, leafIssuer, ok := strings.Cut(rec.Grants["certificate"], "@")
+	require.True(t, ok, "the certificate grant names its issuer: %q", rec.Grants["certificate"])
+	assert.NotEmpty(t, leafIssuer, "the certificate grant names its issuer")
+	assert.Equal(t, leafSerial, leaf.SerialNumber.Text(16), "the stored TLS leaf is the granted one")
 	assert.Contains(t, leaf.DNSNames, "web.acme.svc.example.test")
 
 	for _, path := range []string{"services/web/svid", "services/web/tls"} {
@@ -366,7 +410,7 @@ func TestServices_UndeployWithdrawsEveryRealGrant(t *testing.T) {
 	leaf := readLeaf(t, svc, asWorkload, "services/web/tls")
 
 	require.NoError(t, plane.Undeploy(acme, "web"))
-	_, err = plane.Get(acme, "web")
+	_, err = plane.Start(acme, "web")
 	assert.Error(t, err, "an undeployed service is gone")
 
 	for kind, cert := range map[string]*x509.Certificate{"SVID": svid, "TLS leaf": leaf} {

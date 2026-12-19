@@ -1957,3 +1957,131 @@ func TestConvertTSQueryResponseEmptyPoints(t *testing.T) {
 	assert.Nil(t, restResp.Points)
 	assert.Nil(t, restResp.GroupedResults)
 }
+
+// TestTimeSeries_TSSDKWireBodies sends the exact JSON bodies the TypeScript
+// SDK's RestTimeSeriesClient produces to the shipped handlers. The literals
+// must match sdk/typescript/test/rest_timeseries.test.ts byte for byte; when
+// one changes, change the other.
+func TestTimeSeries_TSSDKWireBodies(t *testing.T) {
+	const (
+		sdkQueryBody     = `{"metric":"cpu.usage","start_time":"2026-01-01T00:00:00.000Z","end_time":"2026-01-01T01:00:00.000Z","tags":{"host":"a"},"aggregation":"avg","interval_seconds":60,"limit":100}`
+		sdkDeleteBody    = `{"metric":"cpu.usage"}`
+		sdkRetentionBody = `{"policy":{"duration_seconds":86400}}`
+		oldSDKQueryBody  = `{"metric":"cpu.usage","start":"2026-01-01T00:00:00.000Z","end":"2026-01-01T01:00:00.000Z"}`
+		// sdkPercentileQueryBody is byte for byte the body the TypeScript SDK
+		// test in sdk/typescript/test/rest_timeseries.test.ts asserts.
+		sdkPercentileQueryBody = `{"metric":"cpu.usage","start_time":"2026-01-01T00:00:00.000Z","end_time":"2026-01-01T01:00:00.000Z","aggregation":"percentile","percentile":95}`
+	)
+
+	t.Run("query", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServerWithFuncMock(t)
+		defer cleanup()
+
+		var got *service.TSQueryRequest
+		mockService.TSQueryFunc = func(ctx context.Context, req *service.TSQueryRequest) (*service.TSQueryResponse, error) {
+			got = req
+			return &service.TSQueryResponse{Metric: req.Metric}, nil
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/timeseries/query", strings.NewReader(sdkQueryBody))
+		w := httptest.NewRecorder()
+		server.HandleTSQuery(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, got)
+		wantStart, err := time.Parse(time.RFC3339, "2026-01-01T00:00:00.000Z")
+		require.NoError(t, err)
+		wantEnd, err := time.Parse(time.RFC3339, "2026-01-01T01:00:00.000Z")
+		require.NoError(t, err)
+		assert.True(t, got.StartTime.Equal(wantStart), "StartTime = %v", got.StartTime)
+		assert.True(t, got.EndTime.Equal(wantEnd), "EndTime = %v", got.EndTime)
+		assert.Equal(t, "cpu.usage", got.Metric)
+		assert.Equal(t, map[string]string{"host": "a"}, got.Tags)
+		assert.EqualValues(t, "avg", got.Aggregation)
+		assert.EqualValues(t, 60, got.IntervalSec)
+		assert.EqualValues(t, 100, got.Limit)
+	})
+
+	t.Run("query_percentile", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServerWithFuncMock(t)
+		defer cleanup()
+
+		var got *service.TSQueryRequest
+		mockService.TSQueryFunc = func(ctx context.Context, req *service.TSQueryRequest) (*service.TSQueryResponse, error) {
+			got = req
+			return &service.TSQueryResponse{Metric: req.Metric}, nil
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/timeseries/query", strings.NewReader(sdkPercentileQueryBody))
+		w := httptest.NewRecorder()
+		server.HandleTSQuery(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, got)
+		assert.Equal(t, "cpu.usage", got.Metric)
+		assert.EqualValues(t, "percentile", got.Aggregation)
+		assert.Equal(t, float64(95), got.Percentile)
+	})
+
+	t.Run("old_sdk_query_body_is_rejected", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServerWithFuncMock(t)
+		defer cleanup()
+
+		called := false
+		mockService.TSQueryFunc = func(ctx context.Context, req *service.TSQueryRequest) (*service.TSQueryResponse, error) {
+			called = true
+			return &service.TSQueryResponse{Metric: req.Metric}, nil
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/timeseries/query", strings.NewReader(oldSDKQueryBody))
+		w := httptest.NewRecorder()
+		server.HandleTSQuery(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "start_time is required")
+		assert.False(t, called)
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServerWithFuncMock(t)
+		defer cleanup()
+
+		var got *service.TSDeleteRequest
+		mockService.DeleteSeriesFunc = func(ctx context.Context, req *service.TSDeleteRequest) (*service.TSDeleteResponse, error) {
+			got = req
+			return &service.TSDeleteResponse{Success: true}, nil
+		}
+
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/timeseries/series", strings.NewReader(sdkDeleteBody))
+		w := httptest.NewRecorder()
+		server.HandleDeleteSeries(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, got)
+		assert.Equal(t, "cpu.usage", got.Metric)
+	})
+
+	t.Run("set_retention", func(t *testing.T) {
+		server, mockService, cleanup := setupMockServerWithFuncMock(t)
+		defer cleanup()
+
+		var got *service.TSSetRetentionPolicyRequest
+		mockService.SetRetentionPolicyFunc = func(ctx context.Context, req *service.TSSetRetentionPolicyRequest) (*service.TSSetRetentionPolicyResponse, error) {
+			got = req
+			return &service.TSSetRetentionPolicyResponse{Success: true}, nil
+		}
+
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/timeseries/retention/cpu.usage", strings.NewReader(sdkRetentionBody))
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("metric", "cpu.usage")
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+		server.HandleSetRetentionPolicy(w, req)
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.NotNil(t, got)
+		require.NotNil(t, got.Policy)
+		assert.Equal(t, "cpu.usage", got.Metric)
+		assert.Equal(t, 24*time.Hour, got.Policy.Duration)
+	})
+}

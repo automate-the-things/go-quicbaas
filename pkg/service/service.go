@@ -403,6 +403,16 @@ type BatchService interface {
 	//   - BatchDeleteResponse: Contains responses for each operation
 	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
 	BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*BatchDeleteResponse, error)
+
+	// BatchExecute commits a mixed batch of puts and deletes atomically, as
+	// one Raft proposal at a single revision.
+	// Parameters:
+	//   - ctx: Request context with timeout and metadata
+	//   - req: Batch of put and delete operations
+	// Returns:
+	//   - BatchExecuteResponse: One result per operation
+	//   - error: ErrInvalidInput, ErrForbidden, ErrRaft
+	BatchExecute(ctx context.Context, req *BatchExecuteRequest) (*BatchExecuteResponse, error)
 }
 
 // =============================================================================
@@ -1044,6 +1054,41 @@ type (
 		Responses []*DeleteResponse
 		Timestamp int64
 	}
+	// BatchExecuteRequest is a mixed batch of puts and deletes committed
+	// together as one atomic Raft proposal on ShardID (shard 1 when zero).
+	BatchExecuteRequest struct {
+		Operations []*BatchExecuteOperation
+		ShardID    uint64
+	}
+	// BatchExecuteOperation is one put or delete in a BatchExecuteRequest.
+	// Key names the entry within the keyspace of EntityType.
+	BatchExecuteOperation struct {
+		Type       BatchExecuteOpType
+		EntityType string
+		Key        string
+		Value      []byte
+	}
+	// BatchExecuteResponse carries one result per operation, in request
+	// order.
+	BatchExecuteResponse struct {
+		Results []*BatchExecuteResult
+	}
+	// BatchExecuteResult is the outcome of one BatchExecuteOperation.
+	BatchExecuteResult struct {
+		Succeeded bool
+	}
+)
+
+// BatchExecuteOpType names the kind of a BatchExecuteOperation. The zero
+// value is not a valid operation, so an unset type is refused rather than
+// read as a put.
+type BatchExecuteOpType int
+
+const (
+	// BatchExecutePut writes Value at Key.
+	BatchExecutePut BatchExecuteOpType = iota + 1
+	// BatchExecuteDelete removes Key.
+	BatchExecuteDelete
 )
 
 // =============================================================================
@@ -1737,10 +1782,20 @@ type ServiceBuilder interface {
 	// unset, every Services() verb answers ErrServicePlaneNotConfigured.
 	WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder
 
+	// WithMeasuredLaunch fills the container attestor seam with the
+	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
+	// Verifier's own store, extending through the host's HostTPM. It and
+	// WithContainerAttestor are exclusive.
+	WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBuilder
+
 	// WithAttestationTrustAnchors sets the root certificates every
 	// attestation verification is anchored against. When unset, only the
 	// per-request anchors supplied in the verify options apply.
 	WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder
+
+	// WithAttestationVerifier sets the Verifier the attestation service's
+	// Verifier verbs delegate to. When nil, the in-tree appraisal answers.
+	WithAttestationVerifier(v AttestationVerifier) ServiceBuilder
 
 	// WithACMEService sets the composed ACME (RFC 8555) servicer that backs
 	// Security().ACME(). The servicer is built in pkg/server where the CA,
@@ -1821,7 +1876,9 @@ type serviceBuilder struct {
 	danePublisher             DANEPublisher
 	containerAttestor         ContainerAttestor
 	servicePlane              ServicePlaneResolver
+	measuredLaunch            *MeasuredLaunchConfig
 	attestationTrustAnchors   []*x509.Certificate
+	attestationVerifier       AttestationVerifier
 	acmeService               ACMEServicer
 	catalogManager            catalog.CatalogManager
 	backendManager            catalog.BackendManager
@@ -1935,8 +1992,18 @@ func (b *serviceBuilder) WithContainerAttestor(attestor ContainerAttestor) Servi
 	return b
 }
 
+func (b *serviceBuilder) WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBuilder {
+	b.measuredLaunch = &cfg
+	return b
+}
+
 func (b *serviceBuilder) WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder {
 	b.attestationTrustAnchors = anchors
+	return b
+}
+
+func (b *serviceBuilder) WithAttestationVerifier(v AttestationVerifier) ServiceBuilder {
+	b.attestationVerifier = v
 	return b
 }
 

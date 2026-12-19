@@ -7,7 +7,7 @@
 // by the store through a Guard (go-qrdb's cas.Writer in the server), so two
 // nodes racing one verb produce one winner. What a service is granted on
 // deploy (a workload identity, a certificate, a registered name, RBAC from a
-// built-in role and secrets) and how its containers run come in through the
+// stored role of the tenant and secrets) and how its containers run come in through the
 // Grant and Launcher interfaces; pkg/service serves the verbs on every
 // transport. Design: docs/service-plane/architecture.md.
 package serviceplane

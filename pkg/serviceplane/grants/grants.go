@@ -15,12 +15,13 @@
 // serviceplane.Grant per kind, each over the subsystem that owns it:
 //
 //   - identity: an X.509-SVID from the go-xkms CA under the x509-svid
-//     profile, spiffe://<trust domain>/tenant/<tenant>/svc/<name>, recorded
-//     as the tenant's;
+//     profile, spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>,
+//     recorded as the tenant's;
 //   - certificate: a TLS leaf for the registered name from the same CA under
 //     the ACME leaf profile, the profile go-xkms ACME issues under;
 //   - name: a registration in pkg/registry;
-//   - rbac: the manifest's built-in role bound to the workload identity;
+//   - rbac: the stored role of the tenant the manifest's role names, bound
+//     to the workload identity;
 //   - secrets: the service's secret namespace, bound to the workload
 //     identity.
 //
@@ -67,6 +68,69 @@ type CA interface {
 	Revoke(ctx context.Context, serial *big.Int, reason int) error
 }
 
+// IssuerCA is a CA that keeps every CA it has signed with, by issuer ID,
+// so a credential is revoked at the CA that issued it even after the node's
+// CA was replaced. A grant made with an IssuerCA records the issuer in its
+// reference (<hex serial>@<issuer>). A reference without one (the normal
+// reference of a CA that is not an IssuerCA, or one made before references
+// carried the issuer) revokes with Revoke at the current CA.
+type IssuerCA interface {
+	CA
+	// IssuerOf answers the issuer ID of the CA that signed cert.
+	IssuerOf(cert *x509.Certificate) (string, error)
+	// RevokeAt revokes serial at the CA issuer names. An issuer it does not
+	// keep is refused with UnknownIssuerError, never revoked elsewhere.
+	RevokeAt(ctx context.Context, issuer string, serial *big.Int, reason int) error
+}
+
+// UnknownIssuerError refuses a revoke at an issuer the CA does not keep:
+// a credential issued by a CA this node neither holds nor has a record of
+// (or a CA that is not an IssuerCA asked to revoke at a named issuer). The
+// credential is left to expire rather than revoked at the wrong CA: the
+// error matches serviceplane.ErrLeftToExpire, which Undeploy and a renewal
+// treat as settled.
+type UnknownIssuerError struct {
+	Issuer string
+}
+
+// Error returns a human-readable description.
+func (e *UnknownIssuerError) Error() string {
+	return "grants: issuer " + e.Issuer + " is not a CA this node keeps; the credential is not revoked at another CA and is left to expire"
+}
+
+// Is matches serviceplane.ErrLeftToExpire.
+func (e *UnknownIssuerError) Is(target error) bool { return target == serviceplane.ErrLeftToExpire }
+
+// serialRef is a credential reference's serial part: the hex serial and,
+// when the grant recorded it, the issuer ID.
+type serialRef struct {
+	serial *big.Int
+	hex    string
+	issuer string
+}
+
+// parseSerialRef parses <hex serial>[@<issuer>].
+func parseSerialRef(kind serviceplane.GrantKind, ref string) (serialRef, error) {
+	hexSerial, issuer, hasIssuer := strings.Cut(ref, "@")
+	serial, ok := new(big.Int).SetString(hexSerial, 16)
+	if !ok || (hasIssuer && issuer == "") {
+		return serialRef{}, &RefError{Kind: kind, Ref: ref}
+	}
+	return serialRef{serial: serial, hex: hexSerial, issuer: issuer}, nil
+}
+
+// revokeAt revokes serial at issuer when it is set, and at ca otherwise.
+func revokeAt(ctx context.Context, ca CA, issuer string, serial *big.Int) error {
+	if issuer == "" {
+		return ca.Revoke(ctx, serial, reasonCessation)
+	}
+	ica, ok := ca.(IssuerCA)
+	if !ok {
+		return &UnknownIssuerError{Issuer: issuer}
+	}
+	return ica.RevokeAt(ctx, issuer, serial, reasonCessation)
+}
+
 // ACME is go-xkms's re-exported ACME order flow, the issuance step of
 // xkmsacme.WorkflowInterface: create the order for the domains, authorize
 // them, finalize with the CSR and download the chain. The certificate grant
@@ -90,6 +154,42 @@ type SecretStore interface {
 // binding it would hand them to the new workload.
 var ErrSecretsInUse = errors.New("the secret namespace is in use")
 
+// ReservedSecretError refuses a deploy whose secret namespace,
+// services/<name>/, already holds a secret the plane did not write for this
+// service: one at a name the plane reserves for the service's credentials
+// (svid, tls, binding), or any other. The plane never overwrites or binds
+// it. Cleanup: the tenant deletes the secret at Path through the secrets
+// API (its own namespace, so its own secrets:delete), or deploys under
+// another name, and deploys again. It matches ErrSecretsInUse.
+type ReservedSecretError struct {
+	// Namespace is the service's secret namespace, services/<name>/.
+	Namespace string
+	// Path is the conflicting secret, relative to the tenant.
+	Path string
+	// Reserved is set when Path is a name the plane writes: svid, tls or
+	// binding.
+	Reserved bool
+	// BoundTo is the identity a binding already at Path names.
+	BoundTo string
+}
+
+// Error names the conflict and the cleanup.
+func (e *ReservedSecretError) Error() string {
+	what := "a secret the service does not own"
+	if e.Reserved {
+		what = "a secret at a name reserved for the service's credentials"
+	}
+	if e.BoundTo != "" {
+		what = "a binding to " + e.BoundTo
+	}
+	return "grants: secret namespace " + e.Namespace + " already holds " + e.Path + ", " + what +
+		"; the plane will not overwrite it: unless it belongs to a running service, delete " + e.Path +
+		" with the secrets API and deploy again, or deploy under another name"
+}
+
+// Unwrap answers ErrSecretsInUse.
+func (e *ReservedSecretError) Unwrap() error { return ErrSecretsInUse }
+
 // NameRegistry is the slice of pkg/registry the name grant uses.
 // *registry.Registry satisfies it.
 type NameRegistry interface {
@@ -98,7 +198,7 @@ type NameRegistry interface {
 	Renew(ctx context.Context, leaseID int64) (int64, error)
 }
 
-// RoleBinder binds a built-in role to a principal within a tenant. svid is
+// RoleBinder binds a stored role of the tenant, by name, to a principal within a tenant. svid is
 // the principal's current SVID, the certificate it logs in with.
 // iam.WorkloadRoleBinder satisfies it.
 type RoleBinder interface {
@@ -107,12 +207,15 @@ type RoleBinder interface {
 }
 
 // SPIFFEID is the workload identity of a service, in the platform's
-// tenant-scoped form spiffe://<trust domain>/tenant/<tenant>/svc/<name>: the
-// form the go-xkms CA stamps and go-qrdb's mTLS login derives the tenant from,
-// so the service authenticates with its SVID as itself, in its own tenant.
-// The trust domain is the operator's (iam.spiffe_trust_domain).
+// tenant-scoped form
+// spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>: the form
+// the go-xkms CA stamps and go-qrdb's mTLS login derives the tenant from, so
+// the service authenticates with its SVID as itself, in its own tenant. Its
+// workload path is svc/<name>.<namespace>, one segment, the namespace
+// serviceplane.DefaultNamespace when the manifest names none. The trust
+// domain is the operator's (iam.spiffe_trust_domain).
 func SPIFFEID(trustDomain string, m *serviceplane.Manifest) string {
-	return "spiffe://" + trustDomain + "/tenant/" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name
+	return "spiffe://" + trustDomain + "/tenant/" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name + "." + m.NamespaceOrDefault()
 }
 
 // workloadID answers the service's SPIFFE ID, refusing a grant built without
@@ -122,6 +225,15 @@ func workloadID(kind serviceplane.GrantKind, trustDomain string, m *serviceplane
 		return "", &ConfigError{Kind: kind, Reason: "no SPIFFE trust domain"}
 	}
 	return SPIFFEID(trustDomain, m), nil
+}
+
+// sameServiceOtherNamespace reports whether id is m's workload identity under
+// the same trust domain, tenant and name in some namespace: the identity a
+// redeploy that moves the service to another namespace replaces.
+func sameServiceOtherNamespace(trustDomain string, m *serviceplane.Manifest, id string) bool {
+	base := "spiffe://" + trustDomain + "/tenant/" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name + "."
+	ns, ok := strings.CutPrefix(id, base)
+	return ok && ns != "" && !strings.Contains(ns, "/")
 }
 
 // SecretPrefix is the service's secret namespace, relative to its tenant:
@@ -173,7 +285,7 @@ type Identity struct {
 func (*Identity) Kind() serviceplane.GrantKind { return serviceplane.GrantIdentity }
 
 // Grant issues the SVID, recorded as the tenant's, and keeps it with its
-// key. Its reference is <spiffe id>#<hex serial>; a prior reference for
+// key. Its reference is <spiffe id>#<hex serial>[@<issuer>]; a prior reference for
 // another identity, as one made under another trust domain, is replaced.
 func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior string) (string, error) {
 	id, err := workloadID(serviceplane.GrantIdentity, g.TrustDomain, m)
@@ -212,8 +324,10 @@ func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior st
 		return "", fmt.Errorf("identity %s: %w", id, err)
 	}
 	// The new SVID took the prior one's place in the store; revoke the prior.
+	// A prior whose issuer this node cannot reach is left to expire (never
+	// revoked at another CA) and the renewal stands.
 	if _, old, ok := strings.Cut(prior, "#"); ok {
-		if err := revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, old); err != nil {
+		if err := revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, old); err != nil && !errors.Is(err, serviceplane.ErrLeftToExpire) {
 			return "", errors.Join(fmt.Errorf("identity %s: revoke the prior SVID: %w", id, err),
 				revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, serial),
 				wrapNonNil("restore the prior SVID", restore(tenantCtx(ctx, m))))
@@ -258,7 +372,7 @@ func (g *Certificate) DNSName(m *serviceplane.Manifest) string {
 }
 
 // Grant issues the leaf and keeps it with its key. Its reference is the hex
-// serial.
+// serial, with @<issuer> when the CA is an IssuerCA.
 func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior string) (string, error) {
 	if g.Domain == "" {
 		return "", &ConfigError{Kind: serviceplane.GrantCertificate, Reason: "no domain"}
@@ -297,8 +411,10 @@ func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior
 	if err != nil {
 		return "", fmt.Errorf("certificate %s: %w", dns, err)
 	}
+	// A prior leaf whose issuer this node cannot reach is left to expire
+	// (never revoked at another CA) and the renewal stands.
 	if prior != "" && prior != serial {
-		if err := revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, prior); err != nil {
+		if err := revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, prior); err != nil && !errors.Is(err, serviceplane.ErrLeftToExpire) {
 			return "", errors.Join(fmt.Errorf("certificate %s: revoke the prior leaf: %w", dns, err),
 				revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, serial),
 				wrapNonNil("restore the prior leaf", restore(tctx)))
@@ -315,7 +431,8 @@ func (g *Certificate) Revoke(ctx context.Context, m *serviceplane.Manifest, ref 
 // issue makes a P-256 key with the audited requester-key generator (the
 // launcher holds the key, so it cannot stay in a go-xkms keystore), has
 // go-xkms build the CSR and the CA sign it, and keeps the certificate and
-// key at path. It answers the hex serial. The CSR names cn and, when
+// key at path. It answers the serial reference: the hex serial, with
+// @<issuer> when ca is an IssuerCA. The CSR names cn and, when
 // given, carries dns as its DNS SANs, so an ACME issuer that copies the
 // request's names issues a leaf valid for them.
 func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, dns []string, sign signer) (string, error) {
@@ -336,9 +453,16 @@ func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, dns [
 		return "", err
 	}
 	serial := cert.SerialNumber.Text(16)
+	ref, issuer := serial, ""
+	if ica, ok := ca.(IssuerCA); ok {
+		if issuer, err = ica.IssuerOf(cert); err != nil {
+			return "", errors.Join(err, ca.Revoke(ctx, cert.SerialNumber, reasonCessation))
+		}
+		ref = serial + "@" + issuer
+	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return "", errors.Join(err, ca.Revoke(ctx, cert.SerialNumber, reasonCessation))
+		return "", errors.Join(err, revokeAt(ctx, ca, issuer, cert.SerialNumber))
 	}
 	// One PEM bundle, the certificate then the key: the secrets API serves
 	// the "data" field, and tls.X509KeyPair loads the bundle as both.
@@ -346,9 +470,9 @@ func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, dns [
 	bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})...)
 	data := map[string][]byte{"data": bundle}
 	if err := store.Store(ctx, path, data, map[string]string{"serial": serial}); err != nil {
-		return "", errors.Join(err, ca.Revoke(ctx, cert.SerialNumber, reasonCessation))
+		return "", errors.Join(err, revokeAt(ctx, ca, issuer, cert.SerialNumber))
 	}
-	return serial, nil
+	return ref, nil
 }
 
 // signer turns a PEM CSR into its issued certificate.
@@ -426,21 +550,22 @@ func (e *ACMEOrderError) Unwrap() error { return e.Err }
 // withdraw revokes a serial and destroys the kept credential. A serial
 // already revoked and a credential already gone are done, so a partial
 // undeploy can be retried.
-func withdraw(ctx context.Context, ca CA, store SecretStore, path string, kind serviceplane.GrantKind, hexSerial string) error {
-	if _, ok := new(big.Int).SetString(hexSerial, 16); !ok {
-		return &RefError{Kind: kind, Ref: hexSerial}
+func withdraw(ctx context.Context, ca CA, store SecretStore, path string, kind serviceplane.GrantKind, ref string) error {
+	if _, err := parseSerialRef(kind, ref); err != nil {
+		return err
 	}
-	return errors.Join(revokeSerial(ctx, ca, kind, hexSerial), destroyAbsent(ctx, store, path))
+	return errors.Join(revokeSerial(ctx, ca, kind, ref), destroyAbsent(ctx, store, path))
 }
 
-// revokeSerial revokes the certificate with the hex serial. One the CA has
-// already revoked is revoked.
-func revokeSerial(ctx context.Context, ca CA, kind serviceplane.GrantKind, hexSerial string) error {
-	serial, ok := new(big.Int).SetString(hexSerial, 16)
-	if !ok {
-		return &RefError{Kind: kind, Ref: hexSerial}
+// revokeSerial revokes the certificate a serial reference names, at the
+// issuer it records (or the current CA when it records none). One the CA
+// has already revoked is revoked.
+func revokeSerial(ctx context.Context, ca CA, kind serviceplane.GrantKind, ref string) error {
+	sr, err := parseSerialRef(kind, ref)
+	if err != nil {
+		return err
 	}
-	if err := ca.Revoke(ctx, serial, reasonCessation); err != nil && !errors.Is(err, xkmsacme.CAErrAlreadyRevoked) {
+	if err := revokeAt(ctx, ca, sr.issuer, sr.serial); err != nil && !errors.Is(err, xkmsacme.CAErrAlreadyRevoked) {
 		return err
 	}
 	return nil
@@ -609,7 +734,8 @@ func (g *Name) Revoke(ctx context.Context, m *serviceplane.Manifest, ref string)
 // ---------------------------------------------------------------------------
 // rbac
 
-// RBAC binds the manifest's built-in role to the workload identity.
+// RBAC binds the stored role of the tenant the manifest's role names to the
+// workload identity; a role the tenant has not stored refuses the grant.
 type RBAC struct {
 	Roles RoleBinder
 	// Secrets is where the identity grant keeps the SVID the role's
@@ -737,10 +863,11 @@ func bundleCert(data map[string][]byte, path string) (*x509.Certificate, error) 
 	return x509.ParseCertificate(certDER)
 }
 
-// svidFresh reports whether the stored SVID is the one serial names and
+// svidFresh reports whether the stored SVID is the one ref names and
 // has more than a third of its lifetime left: past that, the identity grant
 // renews it, so a long-running service never holds an expired credential.
-func svidFresh(cert *x509.Certificate, serial string, now time.Time) bool {
+func svidFresh(cert *x509.Certificate, ref string, now time.Time) bool {
+	serial, _, _ := strings.Cut(ref, "@")
 	if cert == nil || cert.SerialNumber == nil || cert.SerialNumber.Text(16) != serial {
 		return false
 	}
@@ -788,12 +915,14 @@ func (g *Secrets) Grant(ctx context.Context, m *serviceplane.Manifest, prior str
 	}
 	if err == nil {
 		bound := string(data["spiffe_id"])
-		if bound != id {
-			return "", fmt.Errorf("secrets %s: bound to %s: %w", SecretPrefix(m), bound, ErrSecretsInUse)
-		}
-		if prior == SecretPrefix(m) {
+		switch {
+		case bound == id && prior == SecretPrefix(m):
 			return prior, nil
+		case bound != id && (prior != SecretPrefix(m) || !sameServiceOtherNamespace(g.TrustDomain, m, bound)):
+			return "", &ReservedSecretError{Namespace: SecretPrefix(m), Path: SecretPrefix(m) + "binding", Reserved: true, BoundTo: bound}
 		}
+		// A namespace this service held, bound to its identity in another
+		// namespace (a redeploy that moves it): rebind it to the new one.
 	}
 	if prior != SecretPrefix(m) {
 		// A namespace this service did not hold: binding it would hand
@@ -826,13 +955,18 @@ func (g *Secrets) vacant(ctx context.Context, m *serviceplane.Manifest) error {
 		return fmt.Errorf("secrets %s: %w", SecretPrefix(m), err)
 	}
 	own := map[string]bool{bindingPath(m): true}
+	reserved := map[string]bool{}
+	for _, n := range []string{"svid", "tls", "binding"} {
+		reserved[SecretPrefix(m)+n] = true
+	}
 	for _, p := range paths {
 		full := p
 		if !strings.HasPrefix(full, prefix) {
 			full = prefix + strings.TrimPrefix(p, "/")
 		}
 		if !own[full] {
-			return fmt.Errorf("secrets %s: holds %s: %w", SecretPrefix(m), p, ErrSecretsInUse)
+			rel := strings.TrimPrefix(full, secretPath(m, ""))
+			return &ReservedSecretError{Namespace: SecretPrefix(m), Path: rel, Reserved: reserved[rel]}
 		}
 	}
 	return nil

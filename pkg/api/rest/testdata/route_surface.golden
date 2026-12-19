@@ -75,6 +75,7 @@ DELETE /api/v1/xkms/v1/ssh/known-hosts/{host}
 DELETE /oauth2/register/{client_id}
 DELETE /ui/*
 DELETE /v1/barrier/recovery
+DELETE /v2/*
 GET /
 GET /.well-known/jwks.json
 GET /.well-known/oauth-authorization-server
@@ -200,6 +201,7 @@ GET /api/v1/orchestrator/workflows
 GET /api/v1/orchestrator/workflows/{name}
 GET /api/v1/parameters/
 GET /api/v1/parameters/*
+GET /api/v1/policy-documents/{kind}/{name}
 GET /api/v1/projects/
 GET /api/v1/projects/by-name/{name}
 GET /api/v1/projects/{id}
@@ -270,6 +272,7 @@ GET /api/v1/vector/admin/compact/progress
 GET /api/v1/vector/admin/stats/global
 GET /api/v1/vector/cluster/stats
 GET /api/v1/vector/health
+GET /api/v1/vector/index/progress
 GET /api/v1/vector/namespaces/
 GET /api/v1/vector/namespaces/{namespace}
 GET /api/v1/vector/namespaces/{namespace}/index/progress
@@ -310,18 +313,23 @@ GET /v1/barrier/recovery/status
 GET /v1/barrier/status
 GET /v1/ceremony/officers
 GET /v1/ceremony/status
+GET /v2
+GET /v2/*
 HEAD /acme/directory
 HEAD /acme/new-nonce
 HEAD /api/v1/metrics/
 HEAD /api/v1/objects/*
 HEAD /api/v1/xkms/certs/{id}
 HEAD /ui/*
+HEAD /v2
+HEAD /v2/*
 OPTIONS /api/v1/metrics/
 OPTIONS /ui/*
 PATCH /api/v1/metrics/
 PATCH /api/v1/tenants/{tenant_id}/entitlements
 PATCH /api/v1/tenants/{tenant_id}/quotas
 PATCH /ui/*
+PATCH /v2/*
 POST /acme/account/{id}
 POST /acme/authz/{id}
 POST /acme/cert/{id}
@@ -381,6 +389,7 @@ POST /api/v1/barrier/shamir/unseal-share
 POST /api/v1/barrier/shamir/unseal-shares
 POST /api/v1/barrier/unseal
 POST /api/v1/batch/delete
+POST /api/v1/batch/execute
 POST /api/v1/batch/get
 POST /api/v1/batch/put
 POST /api/v1/bootstrap/auto
@@ -632,6 +641,7 @@ POST /v1/ceremony/officer-share/begin
 POST /v1/ceremony/officer-share/complete
 POST /v1/ceremony/sign-csr
 POST /v1/init/enroll-external-officer
+POST /v2/*
 PUT /api/v1/admin/assignments/{assignment_id}
 PUT /api/v1/admin/object-backends/{name}
 PUT /api/v1/admin/object-backends/{name}/status
@@ -661,6 +671,7 @@ PUT /api/v1/orchestrator/cost-settings
 PUT /api/v1/orchestrator/spend-policy
 PUT /api/v1/orchestrator/workflows/{name}
 PUT /api/v1/parameters/*
+PUT /api/v1/policy-documents/{kind}/{name}
 PUT /api/v1/projects/{id}
 PUT /api/v1/projects/{id}/permissions/{node_id}
 PUT /api/v1/prompts/{set}/{name}
@@ -684,6 +695,7 @@ PUT /api/v1/vector/namespaces/{namespace}/vectors/{id}/metadata
 PUT /api/v1/xkms/piv/slots/{slot}/cert
 PUT /oauth2/register/{client_id}
 PUT /ui/*
+PUT /v2/*
 TRACE /api/v1/metrics/
 TRACE /ui/*
 POST /api/v1/scheduler/nodes
@@ -698,3 +710,5 @@ POST /api/v1/scheduler/placements
 GET /api/v1/scheduler/placements
 GET /api/v1/scheduler/placements/{id}
 DELETE /api/v1/scheduler/placements/{id}
+GET /api/v1/scheduler/remote-runs
+POST /api/v1/scheduler/remote-runs/complete
