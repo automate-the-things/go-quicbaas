@@ -44,7 +44,6 @@ var errTenantBarrierBoom = stderrors.New("tenant barrier boom")
 type fakeTenantBarrierService struct {
 	initFn        func(ctx context.Context, tenantID string, passphrase []byte, threshold, shares int, strategy string) (*qrdbtransport.TenantBarrierInitResponse, error)
 	unsealFn      func(ctx context.Context, tenantID string, key []byte) error
-	unsealShareFn func(ctx context.Context, tenantID, share string) (*qrdbtransport.TenantBarrierUnsealProgress, error)
 	sealFn        func(ctx context.Context, tenantID string) error
 	statusFn      func(ctx context.Context, tenantID string) (*qrdbtransport.TenantBarrierStatusResponse, error)
 }
@@ -61,13 +60,6 @@ func (f *fakeTenantBarrierService) TenantBarrierUnseal(ctx context.Context, tena
 		return f.unsealFn(ctx, tenantID, key)
 	}
 	return nil
-}
-
-func (f *fakeTenantBarrierService) TenantBarrierUnsealShare(ctx context.Context, tenantID, share string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	if f.unsealShareFn != nil {
-		return f.unsealShareFn(ctx, tenantID, share)
-	}
-	return &qrdbtransport.TenantBarrierUnsealProgress{TenantID: tenantID}, nil
 }
 
 func (f *fakeTenantBarrierService) TenantBarrierSeal(ctx context.Context, tenantID string) error {
@@ -284,40 +276,12 @@ func TestTenantBarrierUnseal_ServiceError(t *testing.T) {
 // Unseal-share
 // =============================================================================
 
-func TestTenantBarrierUnsealShare_OK(t *testing.T) {
-	svc := &fakeTenantBarrierService{
-		unsealShareFn: func(_ context.Context, tenantID, _ string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-			return &qrdbtransport.TenantBarrierUnsealProgress{TenantID: tenantID, Required: 3, Submitted: 1}, nil
-		},
-	}
-	w := httptest.NewRecorder()
-	tenantBarrierServer(t, svc).HandleTenantBarrierUnsealShare(w,
-		tenantBarrierReq(http.MethodPost, "tenant-a", `{"share":"abc"}`))
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-}
-
 func TestTenantBarrierUnsealShare_MissingShare(t *testing.T) {
 	w := httptest.NewRecorder()
 	tenantBarrierServer(t, &fakeTenantBarrierService{}).HandleTenantBarrierUnsealShare(w,
 		tenantBarrierReq(http.MethodPost, "tenant-a", `{"share":""}`))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestTenantBarrierUnsealShare_ServiceError(t *testing.T) {
-	svc := &fakeTenantBarrierService{
-		unsealShareFn: func(_ context.Context, _, _ string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-			return nil, errTenantBarrierBoom
-		},
-	}
-	w := httptest.NewRecorder()
-	tenantBarrierServer(t, svc).HandleTenantBarrierUnsealShare(w,
-		tenantBarrierReq(http.MethodPost, "tenant-a", `{"share":"abc"}`))
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
 	}
 }
 

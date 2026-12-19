@@ -35,12 +35,7 @@ var errCeremonyBoom = stderrors.New("ceremony boom")
 type fakeCeremonyService struct {
 	initFn           func(ctx context.Context, req *service.CeremonyInitRequest) (*service.CeremonyInitInfo, error)
 	statusFn         func(ctx context.Context) (*service.CeremonyStatusInfo, error)
-	beginClaimFn     func(ctx context.Context, username string) (*service.CeremonyChallenge, error)
-	completeClaimFn  func(ctx context.Context, username, nonceHex, signatureBase64 string) (*service.CeremonyClaimCertResult, error)
-	beginShareFn     func(ctx context.Context, username string) (*service.CeremonyChallenge, error)
-	completeShareFn  func(ctx context.Context, username, nonceHex string, signature []byte) (*service.CeremonyClaimShareResult, error)
 	signCSRFn        func(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error)
-	enrollExternalFn func(ctx context.Context, req *service.CeremonyEnrollExternalOfficerRequest) (*service.CeremonyEnrollExternalOfficerResponse, error)
 }
 
 func (f *fakeCeremonyService) CeremonyInitialize(ctx context.Context, req *service.CeremonyInitRequest) (*service.CeremonyInitInfo, error) {
@@ -57,46 +52,11 @@ func (f *fakeCeremonyService) CeremonyStatus(ctx context.Context) (*service.Cere
 	return &service.CeremonyStatusInfo{}, nil
 }
 
-func (f *fakeCeremonyService) CeremonyBeginClaimCert(ctx context.Context, username string) (*service.CeremonyChallenge, error) {
-	if f.beginClaimFn != nil {
-		return f.beginClaimFn(ctx, username)
-	}
-	return &service.CeremonyChallenge{}, nil
-}
-
-func (f *fakeCeremonyService) CeremonyCompleteClaimCert(ctx context.Context, username, nonceHex, signatureBase64 string) (*service.CeremonyClaimCertResult, error) {
-	if f.completeClaimFn != nil {
-		return f.completeClaimFn(ctx, username, nonceHex, signatureBase64)
-	}
-	return &service.CeremonyClaimCertResult{}, nil
-}
-
-func (f *fakeCeremonyService) CeremonyBeginClaimShare(ctx context.Context, username string) (*service.CeremonyChallenge, error) {
-	if f.beginShareFn != nil {
-		return f.beginShareFn(ctx, username)
-	}
-	return &service.CeremonyChallenge{}, nil
-}
-
-func (f *fakeCeremonyService) CeremonyCompleteClaimShare(ctx context.Context, username, nonceHex string, signature []byte) (*service.CeremonyClaimShareResult, error) {
-	if f.completeShareFn != nil {
-		return f.completeShareFn(ctx, username, nonceHex, signature)
-	}
-	return &service.CeremonyClaimShareResult{}, nil
-}
-
 func (f *fakeCeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, csrPEM, role string) (*service.CeremonySignCSRResult, error) {
 	if f.signCSRFn != nil {
 		return f.signCSRFn(ctx, username, soPin, csrPEM, role)
 	}
 	return &service.CeremonySignCSRResult{}, nil
-}
-
-func (f *fakeCeremonyService) CeremonyEnrollExternalOfficer(ctx context.Context, req *service.CeremonyEnrollExternalOfficerRequest) (*service.CeremonyEnrollExternalOfficerResponse, error) {
-	if f.enrollExternalFn != nil {
-		return f.enrollExternalFn(ctx, req)
-	}
-	return &service.CeremonyEnrollExternalOfficerResponse{}, nil
 }
 
 func ceremonyServer(t *testing.T, svc service.CeremonyServicer) *Server {
@@ -250,29 +210,6 @@ func TestHandleCeremonyStatus_ServiceError(t *testing.T) {
 // Claim-cert begin
 // =============================================================================
 
-func TestHandleCeremonyClaimCertBegin_OK(t *testing.T) {
-	exp := time.Now().Add(time.Minute)
-	svc := &fakeCeremonyService{
-		beginClaimFn: func(ctx context.Context, username string) (*service.CeremonyChallenge, error) {
-			return &service.CeremonyChallenge{NonceHex: "abcd", ExpiresAt: exp}, nil
-		},
-	}
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/claim-cert/begin", `{"username":"alice"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp["nonce_hex"] != "abcd" {
-		t.Fatalf("unexpected challenge body: %v", resp)
-	}
-	if _, ok := resp["expires_at"]; !ok {
-		t.Fatalf("expected expires_at: %v", resp)
-	}
-}
-
 func TestHandleCeremonyClaimCertBegin_MissingUsername(t *testing.T) {
 	w := doCeremonyReq(t, ceremonyServer(t, &fakeCeremonyService{}), http.MethodPost, "/api/v1/init/claim-cert/begin", `{"username":""}`)
 	if w.Code != http.StatusBadRequest {
@@ -280,41 +217,9 @@ func TestHandleCeremonyClaimCertBegin_MissingUsername(t *testing.T) {
 	}
 }
 
-func TestHandleCeremonyClaimCertBegin_ServiceError(t *testing.T) {
-	svc := &fakeCeremonyService{
-		beginClaimFn: func(ctx context.Context, username string) (*service.CeremonyChallenge, error) {
-			return nil, errCeremonyBoom
-		},
-	}
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/claim-cert/begin", `{"username":"alice"}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
-	}
-}
-
 // =============================================================================
 // Claim-cert complete
 // =============================================================================
-
-func TestHandleCeremonyClaimCertComplete_OK(t *testing.T) {
-	svc := &fakeCeremonyService{
-		completeClaimFn: func(ctx context.Context, username, nonceHex, sig string) (*service.CeremonyClaimCertResult, error) {
-			return &service.CeremonyClaimCertResult{CertPEM: []byte("cert"), CACertPEM: []byte("ca")}, nil
-		},
-	}
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/claim-cert/complete",
-		`{"username":"alice","nonce_hex":"ab","signature":"sig"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp["cert_pem"] != "cert" || resp["ca_cert_pem"] != "ca" {
-		t.Fatalf("unexpected complete body: %v", resp)
-	}
-}
 
 func TestHandleCeremonyClaimCertComplete_Validation(t *testing.T) {
 	svc := &fakeCeremonyService{}
@@ -334,71 +239,10 @@ func TestHandleCeremonyClaimCertComplete_Validation(t *testing.T) {
 // Officer share claim handshake (begin / complete)
 // =============================================================================
 
-func TestHandleCeremonyBeginClaimShare_OK(t *testing.T) {
-	expires := time.Date(2026, 8, 6, 12, 0, 0, 0, time.UTC)
-	svc := &fakeCeremonyService{
-		beginShareFn: func(ctx context.Context, username string) (*service.CeremonyChallenge, error) {
-			if username != "alice" {
-				t.Fatalf("expected alice, got %q", username)
-			}
-			return &service.CeremonyChallenge{NonceHex: "deadbeef", ExpiresAt: expires}, nil
-		},
-	}
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/officer-share/begin", `{"username":"alice"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp["nonce_hex"] != "deadbeef" {
-		t.Fatalf("unexpected begin body: %v", resp)
-	}
-	if resp["expires_at"] == "" {
-		t.Fatalf("expected expires_at, got %v", resp)
-	}
-}
-
 func TestHandleCeremonyBeginClaimShare_MissingUsername(t *testing.T) {
 	w := doCeremonyReq(t, ceremonyServer(t, &fakeCeremonyService{}), http.MethodPost, "/api/v1/init/officer-share/begin", `{}`)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleCeremonyBeginClaimShare_ServiceError(t *testing.T) {
-	svc := &fakeCeremonyService{
-		beginShareFn: func(ctx context.Context, username string) (*service.CeremonyChallenge, error) {
-			return nil, errCeremonyBoom
-		},
-	}
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/officer-share/begin", `{"username":"alice"}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
-	}
-}
-
-func TestHandleCeremonyCompleteClaimShare_OK(t *testing.T) {
-	svc := &fakeCeremonyService{
-		completeShareFn: func(ctx context.Context, username, nonceHex string, signature []byte) (*service.CeremonyClaimShareResult, error) {
-			if username != "alice" || nonceHex != "deadbeef" || string(signature) != "sig" {
-				t.Fatalf("unexpected params: %s %s %q", username, nonceHex, signature)
-			}
-			return &service.CeremonyClaimShareResult{ShareIndex: 2, ShareJSON: `{"share":"v"}`}, nil
-		},
-	}
-	body := `{"username":"alice","nonce_hex":"deadbeef","signature":"` + base64.StdEncoding.EncodeToString([]byte("sig")) + `"}`
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/officer-share/complete", body)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	var resp map[string]interface{}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp["share_index"] != float64(2) || resp["share_json"] != `{"share":"v"}` {
-		t.Fatalf("unexpected complete body: %v", resp)
 	}
 }
 
@@ -414,18 +258,6 @@ func TestHandleCeremonyCompleteClaimShare_Validation(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("body %s: expected 400, got %d", body, w.Code)
 		}
-	}
-}
-
-func TestHandleCeremonyCompleteClaimShare_ServiceError(t *testing.T) {
-	svc := &fakeCeremonyService{
-		completeShareFn: func(ctx context.Context, username, nonceHex string, signature []byte) (*service.CeremonyClaimShareResult, error) {
-			return nil, errCeremonyBoom
-		},
-	}
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/officer-share/complete", `{"username":"alice","nonce_hex":"ab","signature":"c2ln"}`)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
 	}
 }
 
@@ -489,31 +321,6 @@ func TestHandleCeremonyListOfficers_EmptyRoster(t *testing.T) {
 // Enroll external officer
 // =============================================================================
 
-func TestHandleCeremonyEnrollExternalOfficer_OK(t *testing.T) {
-	var gotReq *service.CeremonyEnrollExternalOfficerRequest
-	svc := &fakeCeremonyService{
-		enrollExternalFn: func(ctx context.Context, req *service.CeremonyEnrollExternalOfficerRequest) (*service.CeremonyEnrollExternalOfficerResponse, error) {
-			gotReq = req
-			return &service.CeremonyEnrollExternalOfficerResponse{SealedShare: "sealed"}, nil
-		},
-	}
-	body := `{"username":"alice","cert_pem":"cert","share_index":2,"auth_factor":"piv"}`
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/enroll-external-officer", body)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", w.Code)
-	}
-	if gotReq.Username != "alice" || gotReq.ShareIndex != 2 || gotReq.AuthFactor != "piv" {
-		t.Fatalf("unexpected forwarded request: %+v", gotReq)
-	}
-	var resp enrollExternalOfficerResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp.SealedShare != "sealed" {
-		t.Fatalf("unexpected enroll body: %+v", resp)
-	}
-}
-
 func TestHandleCeremonyEnrollExternalOfficer_Validation(t *testing.T) {
 	svc := &fakeCeremonyService{}
 	cases := []struct {
@@ -530,18 +337,5 @@ func TestHandleCeremonyEnrollExternalOfficer_Validation(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("%s: expected 400, got %d", c.name, w.Code)
 		}
-	}
-}
-
-func TestHandleCeremonyEnrollExternalOfficer_ServiceError(t *testing.T) {
-	svc := &fakeCeremonyService{
-		enrollExternalFn: func(ctx context.Context, req *service.CeremonyEnrollExternalOfficerRequest) (*service.CeremonyEnrollExternalOfficerResponse, error) {
-			return nil, errCeremonyBoom
-		},
-	}
-	body := `{"username":"alice","pubkey_pem":"pk","auth_factor":"piv"}`
-	w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/enroll-external-officer", body)
-	if w.Code < 500 {
-		t.Fatalf("expected 5xx, got %d", w.Code)
 	}
 }

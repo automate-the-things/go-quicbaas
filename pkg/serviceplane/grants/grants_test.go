@@ -208,9 +208,11 @@ func TestIdentity_IssuesAnX509SVIDAndRevokesIt(t *testing.T) {
 	assert.Equal(t, cert.SerialNumber.Text(16), strings.SplitN(ref, "#", 2)[1])
 
 	// The SVID logs in the way every platform workload does.
-	id, err := qrdbsdk.TenantFromCert(cert, trustDomain)
+	tenant, err := qrdbsdk.TenantFromCert(cert, trustDomain)
 	require.NoError(t, err, "the SVID passes the platform login rule")
-	assert.Equal(t, "acme", id.TenantID)
+	assert.Equal(t, "acme", tenant)
+	id, err := qrdbsdk.WorkloadFromCert(cert)
+	require.NoError(t, err)
 	assert.Equal(t, qrdbsdk.SpiffeKindService, id.Kind)
 	assert.Equal(t, "web.default", id.Name, "the workload path is <name>.<namespace>, one segment")
 
@@ -906,7 +908,7 @@ func TestIdentity_NamespaceIsPartOfTheWorkloadPath(t *testing.T) {
 	assert.Equal(t, want, cert.URIs[0].String())
 	tenant, err := qrdbsdk.TenantFromCert(cert, "quicbaas.test")
 	require.NoError(t, err)
-	assert.Equal(t, "acme", tenant.TenantID, "go-qrdb derives the service's tenant from its SVID")
+	assert.Equal(t, "acme", tenant, "go-qrdb derives the service's tenant from its SVID")
 
 	moved := serviceplanetest.Manifest("acme", "web")
 	moved.Namespace = "team-b"

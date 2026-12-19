@@ -98,6 +98,9 @@ func certLoginRouterWith(t *testing.T, trustDomain string, revocation qrdbsdk.Re
 		func(method, pattern string, h http.HandlerFunc) {
 			router.MethodFunc(method, pattern, h)
 		},
+		func(method, pattern string, h http.HandlerFunc) {
+			router.MethodFunc(method, pattern, h)
+		},
 	))
 	return router
 }

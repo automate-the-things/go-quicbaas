@@ -88,6 +88,8 @@ func registryFromModule(m *Module) *middleware.RESTRouteRegistry {
 		},
 		func(method, pattern string, _ http.HandlerFunc) {
 			routes.RegisterPublic(method, pattern)
+		}, func(method, pattern string, _ http.HandlerFunc) {
+			routes.RegisterPublic(method, pattern)
 		})
 	m.RegisterHTTP(reg)
 	return routes

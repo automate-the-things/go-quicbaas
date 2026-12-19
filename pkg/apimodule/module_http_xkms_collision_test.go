@@ -143,6 +143,9 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 			func(method, pattern string, _ http.HandlerFunc) {
 				record(mod, method, pattern)
 			},
+			func(method, pattern string, _ http.HandlerFunc) {
+				record(mod, method, pattern)
+			},
 		)
 		register(reg)
 	}
@@ -428,6 +431,9 @@ func collectModuleRoutes(t *testing.T, register func(*qrdbsdkserver.ModuleHTTPRe
 	claimed := map[string]struct{}{}
 	reg := qrdbsdkserver.NewModuleHTTPRegistrar(chi.NewRouter(),
 		func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
+			claimed[method+" "+pattern] = struct{}{}
+		},
+		func(method, pattern string, _ http.HandlerFunc) {
 			claimed[method+" "+pattern] = struct{}{}
 		},
 		func(method, pattern string, _ http.HandlerFunc) {
