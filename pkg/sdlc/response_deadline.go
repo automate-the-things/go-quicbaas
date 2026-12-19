@@ -87,6 +87,11 @@ type ResponseDue struct {
 // it is never a defect on its own, since only a known age makes one. Since
 // is then the oldest dated request, or zero when none is dated.
 //
+// A finished check with no finish time must reach the evaluator with a zero
+// FinishedAt, as reportedCheckRecordsFor converts the forge's runs: the
+// gate's checkRecordsFor stamps it with the poll's time, which moves on every
+// poll and would keep such a red inside the settle window for good.
+//
 // The evaluator is pure: it calls no forge, reads no store and no clock.
 func EvaluateResponseDeadlines(headSHA string, checks []CheckRecord, reviews []ReviewRecord, reviewerContexts []string, advisory AdvisoryReviewers, now time.Time, settleWindow time.Duration) []ResponseDue {
 	if headSHA == "" {

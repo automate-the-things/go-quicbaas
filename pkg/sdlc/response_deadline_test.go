@@ -361,3 +361,63 @@ func TestEvaluateResponseDeadlines_UndatedCancelledOnlyIsVoid(t *testing.T) {
 		})
 	}
 }
+
+// TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed polls one head
+// again and again through the forge-record conversion, the forge reporting no
+// completion time on a finished run, and holds that the red is owed and
+// overdue on every poll, settle window or not: the gate's checkRecordsFor
+// would restamp the missing time with each poll's own and never let it settle.
+func TestEvaluateResponseDeadlines_ForgeSnapshotsKeepUndatedRed(t *testing.T) {
+	const head = "head-new"
+	start := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	failedAt := start.Add(-30 * time.Minute)
+	cases := []struct {
+		name string
+		runs []ForgeCheckRun
+		want []ResponseDue
+	}{
+		{
+			name: "undated failure",
+			runs: []ForgeCheckRun{
+				{ID: "1", Name: "unit", HeadSHA: head, Status: "completed", Conclusion: "failure"},
+				{ID: "2", Name: "lint", HeadSHA: head, Status: "completed", Conclusion: "success", Completed: failedAt},
+			},
+			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: failedAt, Overdue: true}},
+		},
+		{
+			name: "dated failure beside an undated success",
+			runs: []ForgeCheckRun{
+				{ID: "1", Name: "unit", HeadSHA: head, Status: "completed", Conclusion: "failure", Completed: failedAt},
+				{ID: "2", Name: "lint", HeadSHA: head, Status: "completed", Conclusion: "success"},
+			},
+			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: failedAt, Overdue: true}},
+		},
+		{
+			name: "every run undated",
+			runs: []ForgeCheckRun{
+				{ID: "1", Name: "unit", HeadSHA: head, Status: "completed", Conclusion: "failure"},
+				{ID: "2", Name: "lint", HeadSHA: head, Status: "completed", Conclusion: "success"},
+			},
+			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Overdue: true}},
+		},
+		{
+			name: "undated failure beside a running check",
+			runs: []ForgeCheckRun{
+				{ID: "1", Name: "unit", HeadSHA: head, Status: "completed", Conclusion: "failure"},
+				{ID: "2", Name: "lint", HeadSHA: head, Status: "in_progress"},
+			},
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, poll := range []time.Duration{0, 5 * time.Minute, 20 * time.Minute, 2 * time.Hour} {
+				now := start.Add(poll)
+				got := EvaluateResponseDeadlines(head, reportedCheckRecordsFor(tc.runs, head), nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("poll at +%v: EvaluateResponseDeadlines() = %+v, want %+v", poll, got, tc.want)
+				}
+			}
+		})
+	}
+}
