@@ -31,45 +31,70 @@ type catalogKeyReader interface {
 	Get(ctx context.Context, key string, opts ...transport.ReadOption) ([]byte, error)
 }
 
-// catalogBatchMu serializes every commit of the batch fallback in the
+// catalogBatchLock serializes every commit of the batch fallback in the
 // process, so a request's compares and its batch are one step for every
-// other catalog writer. It is taken through lockCatalogBatch, never with a
-// bare Lock, so that a stalled holder cannot hold a waiting request past
-// its deadline.
-var catalogBatchMu sync.Mutex
+// other catalog writer. It is taken through lockCatalogBatch, so that a
+// stalled holder cannot hold a waiting request past its deadline.
+var catalogBatchLock waitLock
 
-// lockCatalogBatch takes catalogBatchMu, waiting no longer than ctx allows,
-// and returns its release; it returns ctx's error when ctx ends first. A
-// wait that ends with ctx leaves its Lock call to finish in the background
-// and release the mutex at once, so the mutex is never left held.
+// waitLock is a mutex whose waiters give up when their context ends. A
+// waiter blocks on a channel that the holder's release closes, selecting
+// on its context at the same time, so a waiter that gives up leaves
+// nothing behind. Released waiters race for the lock, as sync.Mutex's do.
+type waitLock struct {
+	mu    sync.Mutex
+	held  bool
+	freed chan struct{} // closed and dropped by the next release
+}
+
+// lock takes l, or returns ctx's error when ctx ends first. The release it
+// returns may be called more than once; only its first call releases.
+func (l *waitLock) lock(ctx context.Context) (unlock func(), err error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		l.mu.Lock()
+		if !l.held {
+			l.held = true
+			l.mu.Unlock()
+			var once sync.Once
+			return func() { once.Do(l.release) }, nil
+		}
+		if l.freed == nil {
+			l.freed = make(chan struct{})
+		}
+		freed := l.freed
+		l.mu.Unlock()
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (l *waitLock) release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = false
+	if l.freed != nil {
+		close(l.freed)
+		l.freed = nil
+	}
+}
+
+// lockCatalogBatch takes catalogBatchLock, waiting no longer than ctx
+// allows, and returns its release; it returns ctx's error when ctx ends
+// first.
 func lockCatalogBatch(ctx context.Context) (unlock func(), err error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if catalogBatchMu.TryLock() {
-		return catalogBatchMu.Unlock, nil
-	}
-	acquired := make(chan struct{})
-	go func() {
-		catalogBatchMu.Lock()
-		close(acquired)
-	}()
-	select {
-	case <-acquired:
-		return catalogBatchMu.Unlock, nil
-	case <-ctx.Done():
-		go func() {
-			<-acquired
-			catalogBatchMu.Unlock()
-		}()
-		return nil, ctx.Err()
-	}
+	return catalogBatchLock.lock(ctx)
 }
 
 // catalogKeyPrefix is the object catalog's keyspace on the platform shard.
 var catalogKeyPrefix = []byte(catalog.DefaultQRDBNamespace)
 
-// lockCatalogKeys holds catalogBatchMu when any of keys is in the object
+// lockCatalogKeys holds catalogBatchLock when any of keys is in the object
 // catalog's keyspace and returns its release, or ctx's error when ctx ends
 // before it is free. Every raw write to catalog keys outside
 // catalogBatchTransactor (live restore) takes it, so no such write lands
@@ -92,7 +117,7 @@ func lockCatalogKeys(ctx context.Context, keys ...[]byte) (unlock func(), err er
 // committed without its index keys.
 //
 // The batch plane checks no compares, so this single-node fallback checks
-// them itself: under catalogBatchMu it reads each compared key, and applies
+// them itself: under catalogBatchLock it reads each compared key, and applies
 // the batch only if every compare holds, else it reports the transaction
 // not succeeded and writes nothing. Every other raw write to the catalog
 // keyspace of a standalone node, live restore through backupLiveStorage,
