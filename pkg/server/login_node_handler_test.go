@@ -1,4 +1,4 @@
-//go:build !integration
+//go:build rest && !integration
 
 // Copyright (c) 2026 Jeremy Hahn
 // Copyright (c) 2026 Automate The Things, LLC

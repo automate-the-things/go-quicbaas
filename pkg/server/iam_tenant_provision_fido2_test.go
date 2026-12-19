@@ -1,4 +1,4 @@
-//go:build !integration
+//go:build rest && !integration
 
 package server
 
@@ -50,27 +50,6 @@ const (
 var passkeyAAGUID = []byte{
 	0x51, 0x7a, 0x0c, 0x36, 0x2d, 0x4e, 0x46, 0x9b,
 	0x8f, 0x13, 0x77, 0xa1, 0x06, 0xc2, 0xd4, 0x58,
-}
-
-// nodeUserServicer resolves the embedded node's user service, so invited
-// admins are qrdb users exactly as in production and the WebAuthn relying
-// party (which reads qrdb's user store) sees them.
-type nodeUserServicer struct {
-	svc qrdbsdk.UserServicer
-}
-
-func (r nodeUserServicer) UserServicer(context.Context) (qrdbsdk.UserServicer, error) {
-	return r.svc, nil
-}
-
-// nodeRoleClient resolves the embedded node's role client, so tenant roles
-// live where the node's RBAC reads their grants, as in production.
-type nodeRoleClient struct {
-	rc qrdbtransport.RoleClient
-}
-
-func (r nodeRoleClient) RoleClient(context.Context) (qrdbtransport.RoleClient, error) {
-	return r.rc, nil
 }
 
 // passkeyFixture composes the invite-mode provisioner, the WebAuthn invite
