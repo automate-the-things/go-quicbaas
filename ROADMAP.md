@@ -121,6 +121,13 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **transparency-log** — go-quicbaas's records appended to go-xkms's transparency log through `sdk/go` — DC: [#1341](../../issues/1341) — blocked: waits on go-xkms's transparency log
 - **release-signing-key** — the tenant release signing key as the default signer of images and CoRIM, with a key named per repository, re-exported through `sdk/go` — DC: [#1834](../../issues/1834) — blocked: waits on go-xkms#1697
 - **devices** — the go-xkms device permission family and the tenant-scoped paired-device registry re-exported through the mounted xkms module; no device permission or registry of go-quicbaas's own — [docs/SPEC.md](docs/SPEC.md) — blocked: code lands after the release candidate
+- **unified-login** — one implementation per sign-in method and one session authority per node; the pins move to the go-qrdb and go-xkms releases with the ceremony — [#3768](../../issues/3768) — blocked: waits on #3027 and the go-qrdb and go-xkms releases
+- **sdlc-entity-stores** — the SDLC module's records behind go-qrdb's `GenericDAO`, with guarded writes that hold across nodes — [#2783](../../issues/2783) — blocked: waits on the pin move and go-qrdb `tenant-dao-opener`
+- **orchestration-entity-stores** — the orchestration records behind go-qrdb's `GenericDAO`, each in its tenant's store — [#2762](../../issues/2762) — blocked: waits on the pin move and go-qrdb `tenant-dao-opener`
+- **engine-profiles** — the engine carries profiles and the SDLC is the first; a server without it serves no SDLC surface — [#2694](../../issues/2694) — blocked: after the factory milestone
+- **ca-issuing-hierarchy** — the root signs intermediates only; a platform intermediate issues leaves and a sibling EK issuer issues EK certificates — [#3410](../../issues/3410) — open
+- **vtpm-reexport** — the go-xkms vTPM verbs on the six transports; results carry the anchor class and policy can refuse the weaker ones — [#3417](../../issues/3417) — blocked: waits on the go-xkms vTPM rows
+- **failover-fencing** — after a promotion every store and unit start refuses the previous fencing epoch — [#3373](../../issues/3373) — blocked: after dev complete; waits on go-qrdb `async-replica`
 
 ## Future
 - **identity-refactor** — the identity surface layered over go-qrdb's primitives; authentication on UI routes — [docs/SPEC.md](docs/SPEC.md) — open

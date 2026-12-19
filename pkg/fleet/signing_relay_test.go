@@ -155,7 +155,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 
 	h.listener = bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime: h.runtime, BindAddr: "bufnet", Logger: &testLogger{t: t}, ListenerOverride: h.listener,
+		Runtime: h.runtime, BindAddr: "bufnet", Logger: &testLogger{t: t}, InProcessListener: h.listener,
 	})
 	if err != nil {
 		t.Fatal(err)

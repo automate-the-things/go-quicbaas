@@ -44,9 +44,9 @@ OPENCODE_VERSION := v2.4.4
 OPENCODE_SHA256_X86_64 := c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
 OPENCODE_SHA256_AARCH64 := dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b527430a2e9a
 # gh, the GitHub CLI the worker image carries.
-GH_VERSION := v2.106.1
-GH_SHA256_X86_64 := 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
-GH_SHA256_AARCH64 := b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
+GH_VERSION := v2.108.0
+GH_SHA256_X86_64 := 09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+GH_SHA256_AARCH64 := 46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
 # gitleaks, the credential scanner the worker image carries for the ai-native diff guard; the version CI runs.
 # The image builds it from source with GO_TOOL_DEPENDENCY_FLOORS: the release binaries link vulnerable modules.
 GITLEAKS_VERSION := v8.30.1
