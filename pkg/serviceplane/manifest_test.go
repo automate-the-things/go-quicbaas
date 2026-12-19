@@ -1,6 +1,7 @@
 package serviceplane
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -303,6 +304,59 @@ func TestVerifyJob_RefusesServiceScaleAndRollout(t *testing.T) {
 		var me *ManifestError
 		if !errors.As(err, &me) || me.Field != tc.field {
 			t.Errorf("%s: VerifyJob = %v, want a ManifestError on %s", tc.name, err, tc.field)
+		}
+	}
+}
+
+// TestSignJob_RefusesServiceScaleAndRollout: SignJob validates before it
+// signs, so a job carrying a service-only field is refused there, naming
+// the field, and never signed into a job VerifyJob would refuse.
+func TestSignJob_RefusesServiceScaleAndRollout(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := SignJob(validJob(), "k1", key); err != nil {
+		t.Fatalf("SignJob of a job without scale or rollout: %v", err)
+	}
+	for field, edit := range map[string]func(*JobManifest){
+		"scale":   func(j *JobManifest) { j.Scale = &Scale{Replicas: intp(1)} },
+		"rollout": func(j *JobManifest) { j.Rollout = &RolloutSpec{Strategy: strategyABSwitch} },
+	} {
+		j := validJob()
+		edit(j)
+		sj, err := SignJob(j, "k1", key)
+		var me *ManifestError
+		if sj != nil || !errors.As(err, &me) || me.Field != field {
+			t.Errorf("SignJob with %s = (signed %t, %v), want a ManifestError on %s", field, sj != nil, err, field)
+		}
+		if err := j.Validate(); !errors.As(err, &me) || me.Field != field {
+			t.Errorf("Validate with %s = %v, want a ManifestError on %s", field, err, field)
+		}
+	}
+}
+
+// TestVerifyJob_RefusesAServiceOnlyKeyEvenWhenNull signs raw job payloads
+// whose scale or rollout key is null, under the key spellings
+// encoding/json matches: null decodes as the field omitted, and the key is
+// refused all the same.
+func TestVerifyJob_RefusesAServiceOnlyKeyEvenWhenNull(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	body, err := json.Marshal(validJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ key, value, field string }{
+		{"scale", "null", "scale"},
+		{"SCALE", "null", "scale"},
+		{"rollout", "null", "rollout"},
+		{"Rollout", "null", "rollout"},
+		{"rollout", "{}", "rollout"},
+	} {
+		payload := append(bytes.TrimSuffix(bytes.Clone(body), []byte("}")), []byte(`,"`+c.key+`":`+c.value+`}`)...)
+		sig := ed25519.Sign(key, append([]byte(jobDomain), payload...))
+		_, err := ring.VerifyJob(&SignedJob{Payload: payload, KeyID: "k1", Signature: sig})
+		var me *ManifestError
+		if !errors.As(err, &me) || me.Field != c.field {
+			t.Errorf("VerifyJob with %q: %s = %v, want a ManifestError on %s", c.key, c.value, err, c.field)
 		}
 	}
 }
