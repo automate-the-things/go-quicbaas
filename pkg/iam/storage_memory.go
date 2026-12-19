@@ -1195,6 +1195,22 @@ func (m *MemoryStorage) DeleteAuthCode(ctx context.Context, code string) error {
 	return nil
 }
 
+// TakeAuthCode removes an authorization code and returns it under the store's
+// lock, so of concurrent takes of one code exactly one gets it.
+func (m *MemoryStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	authCode, exists := m.authCodes[code]
+	if !exists {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.authcode.take"}
+	}
+	delete(m.authCodes, code)
+
+	c := *authCode
+	return &c, nil
+}
+
 func (m *MemoryStorage) StoreToken(ctx context.Context, token *Token) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
