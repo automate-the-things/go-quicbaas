@@ -133,3 +133,64 @@ func TestXKMSCA_ServiceKindPrecheckBody(t *testing.T) {
 		})
 	}
 }
+
+// TestXKMSCA_ServiceKindTenantRefusedFirst pins #3108: a service-kind request
+// naming a foreign tenant, or made with no tenant bound, gets the tenant
+// refusal (404), not the service-kind 403.
+func TestXKMSCA_ServiceKindTenantRefusedFirst(t *testing.T) {
+	routes := []struct {
+		name    string
+		path    string
+		handler func(*Server, http.ResponseWriter, *http.Request)
+		body    func(profile, tenantID string) any
+	}{
+		{
+			name:    "SignCSR",
+			path:    "/api/v1/xkms/ca/sign",
+			handler: (*Server).HandleXKMSSignCSR,
+			body: func(profile, tenantID string) any {
+				return &xkmstransport.SignCSRRequest{CSRPEM: newXKMSCATenantTestCSR(t), Profile: profile, TenantID: tenantID}
+			},
+		},
+		{
+			name:    "IssueCertificate",
+			path:    "/api/v1/xkms/ca/issue",
+			handler: (*Server).HandleXKMSIssueCertificate,
+			body: func(profile, tenantID string) any {
+				return &xkmstransport.IssueCertificateRequest{CommonName: profile + ".example.test", Profile: profile, ValidityDays: 1, TenantID: tenantID}
+			},
+		},
+	}
+
+	s := &Server{config: &Config{SPIFFETrustDomain: "example.test"}}
+	s.SetCertificateAuthority(testca.New(t, "rest-service-kind-tenant-ca"))
+
+	for _, route := range routes {
+		for _, tc := range []struct {
+			name     string
+			tenantID string
+			bound    string
+		}{
+			{"foreign tenant", "tenant-b", "tenant-a"},
+			{"unbound", "", ""},
+		} {
+			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
+				payload, err := json.Marshal(route.body("server", tc.tenantID))
+				if err != nil {
+					t.Fatalf("marshal: %v", err)
+				}
+				r := httptest.NewRequest(http.MethodPost, route.path, bytes.NewReader(payload))
+				if tc.bound != "" {
+					r = r.WithContext(tenantctx.WithTenant(r.Context(), tc.bound))
+				}
+				w := httptest.NewRecorder()
+
+				route.handler(s, w, r)
+
+				if want := http.StatusNotFound; w.Code != want {
+					t.Fatalf("status = %d, want %d; body=%s", w.Code, want, w.Body.String())
+				}
+			})
+		}
+	}
+}
