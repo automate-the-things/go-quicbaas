@@ -339,7 +339,6 @@ func (c *tenantRoutedWebAuthnFactorClient) RotateAttested(ctx context.Context, o
 	return recorder.RotateAttested(ctx, oldID, factor, attestation)
 }
 
-
 func (c *tenantRoutedWebAuthnFactorClient) ListAuthFactors(ctx context.Context, req *qrdbtransport.AuthFactorListRequest) (*qrdbtransport.AuthFactorListResponse, error) {
 	factors, err := c.svc.List(ctx, req.UserID)
 	if err != nil {
@@ -487,7 +486,6 @@ func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing
 		t.Fatal("tenant B login lookup resolved tenant A WebAuthn factor")
 	}
 }
-
 
 // TestWriteThroughDelete_RevokesFactorInTheStoresTenant is the tenant
 // deletion path: a system administrator deletes another tenant, so the
