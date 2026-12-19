@@ -34,6 +34,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -685,6 +686,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		// erased them: a stored credential is personal data, and it would go on
 		// to block the next account issued that address (go-quicbaas#273).
 		WebAuthnCredentials: webauthnReaper,
+		// Each consent change, export and erasure is audited on the node's
+		// audit chain, so an erasure the sweep runs leaves a record.
+		AuditLogger: gdprAuditAdapter{logger: auditLogger},
 	}, iam.WithDefaultDeletionGracePeriodDays(s.config.IAM.GDPR.DeletionGracePeriodDays))
 	if err != nil {
 		return nil, &IAMComponentInitError{Component: "GDPR manager", Cause: err}
@@ -748,6 +752,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		s.fleetRegistry = orchestration.NewFleetRegistry(
 			iamKV,
 			orchestration.WithStoreAuditor(newOrchestrationStoreAuditor(func() iam.AuditLogger { return auditLogger })),
+			orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames),
 		)
 	}
 
@@ -2136,6 +2141,10 @@ func (s *Server) registerIAMService(grpcServer *ggrpc.Server) {
 	if host.PEP != nil {
 		iampb.RegisterPEPServiceServer(grpcServer, host.PEP)
 		s.logger.Info("Registered PEP gRPC service")
+	}
+	if host.PolicyDocuments != nil {
+		pb.RegisterPolicyDocumentServiceServer(grpcServer, host.PolicyDocuments)
+		s.logger.Info("Registered policy documents gRPC service")
 	}
 
 	// Register Session service (in-memory storage fallback: see

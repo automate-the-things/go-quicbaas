@@ -17,6 +17,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cluster"
@@ -48,14 +49,18 @@ type clusterMethodHandler func(ctx context.Context, req interface{}) (interface{
 // handleRequest routes cluster requests to appropriate handlers using map-based dispatch.
 func (h *clusterHandler) handleRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
 	handlers := map[string]clusterMethodHandler{
+		"Status":             h.handleStatus,
+		"Nodes":              h.handleNodes,
+		"AddNode":            h.handleAddNode,
+		"RemoveNode":         h.handleRemoveNode,
 		"Rebalance":          h.handleRebalance,
 		"GetRebalanceStatus": h.handleGetRebalanceStatus,
 	}
 
 	handler, ok := handlers[method]
 	if !ok {
-		// Fall through to generic REST request for methods that don't need
-		// response type conversion (Status, Nodes, AddNode, RemoveNode).
+		// Fall through to the generic REST request for methods the SDK
+		// cluster client does not call (GetLeader, Shards, CreateShard).
 		return h.transport.requestWithRetry(ctx, "quicbaas.Cluster", method, req)
 	}
 
@@ -63,6 +68,163 @@ func (h *clusterHandler) handleRequest(ctx context.Context, method string, req i
 }
 
 // handleRebalance handles the Rebalance cluster request.
+// restClusterStatus is the body of GET /api/v1/cluster/status
+// (pkg/api/rest ClusterStatusResponse).
+type restClusterStatus struct {
+	NodeID   uint64   `json:"node_id"`
+	LeaderID string   `json:"leader_id"`
+	Members  []uint64 `json:"members"`
+	Healthy  bool     `json:"healthy"`
+	Shards   []struct {
+		ShardID  uint64   `json:"shard_id"`
+		LeaderID uint64   `json:"leader_id"`
+		Members  []uint64 `json:"members"`
+	} `json:"shards"`
+}
+
+// restNodeList is the body of GET /api/v1/cluster/nodes/
+// (pkg/api/rest ListNodesResponse).
+type restNodeList struct {
+	Nodes []struct {
+		NodeID       uint64 `json:"node_id"`
+		Address      string `json:"address"`
+		HealthStatus string `json:"health_status"`
+	} `json:"nodes"`
+}
+
+// restMembershipResult is the body the daemon answers a node add or removal
+// with (pkg/api/rest AddNodeResponse and RemoveNodeResponse).
+type restMembershipResult struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+}
+
+// handleStatus serves the cluster client's Status: it decodes the daemon's
+// status body into *cluster.ClusterStatus, as the gRPC transport returns it.
+// The REST body names members by ID only, so a member's address is empty
+// and its health is the node's reported health.
+func (h *clusterHandler) handleStatus(ctx context.Context, _ interface{}) (interface{}, error) {
+	var body restClusterStatus
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, "/api/v1/cluster/status", nil, &body); err != nil {
+		return nil, err
+	}
+	return convertRESTClusterStatus(&body), nil
+}
+
+// convertRESTClusterStatus converts the daemon's REST status body to the SDK
+// cluster client's ClusterStatus.
+func convertRESTClusterStatus(body *restClusterStatus) *cluster.ClusterStatus {
+	status := &cluster.ClusterStatus{
+		LeaderID: body.LeaderID,
+		Members:  make([]cluster.ClusterMember, 0, len(body.Members)),
+		Healthy:  body.Healthy,
+		Shards:   make([]cluster.ClusterShard, 0, len(body.Shards)),
+	}
+	for _, id := range body.Members {
+		memberID := strconv.FormatUint(id, 10)
+		status.Members = append(status.Members, cluster.ClusterMember{
+			ID:       memberID,
+			IsLeader: memberID == body.LeaderID,
+			Healthy:  body.Healthy,
+		})
+	}
+	for _, shard := range body.Shards {
+		status.Shards = append(status.Shards, cluster.ClusterShard{
+			ShardID:  shard.ShardID,
+			LeaderID: shard.LeaderID,
+			Replicas: shard.Members,
+		})
+	}
+	return status
+}
+
+// handleNodes serves the cluster client's Nodes: it decodes the daemon's
+// node list into *cluster.NodesResponse, as the gRPC transport returns it.
+func (h *clusterHandler) handleNodes(ctx context.Context, _ interface{}) (interface{}, error) {
+	var body restNodeList
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, "/api/v1/cluster/nodes/", nil, &body); err != nil {
+		return nil, err
+	}
+	resp := &cluster.NodesResponse{Nodes: make([]cluster.NodeInfo, 0, len(body.Nodes))}
+	for _, node := range body.Nodes {
+		resp.Nodes = append(resp.Nodes, cluster.NodeInfo{
+			ID:      strconv.FormatUint(node.NodeID, 10),
+			Name:    node.Address,
+			Address: node.Address,
+			State:   restNodeState(node.HealthStatus),
+		})
+	}
+	return resp, nil
+}
+
+// restNodeState maps the daemon's REST health string to a node state.
+func restNodeState(health string) cluster.NodeState {
+	switch health {
+	case "healthy":
+		return cluster.NodeStateHealthy
+	case "degraded", "unhealthy":
+		return cluster.NodeStateUnhealthy
+	default:
+		return cluster.NodeStateUnknown
+	}
+}
+
+// handleAddNode serves the cluster client's AddNode. Success is a nil
+// response, as the gRPC transport returns it; a reply that does not report
+// success is an error carrying the daemon's message. A request that is not
+// the cluster client's takes the generic REST request, as before.
+func (h *clusterHandler) handleAddNode(ctx context.Context, req interface{}) (interface{}, error) {
+	sdkReq, ok := req.(*cluster.AddNodeRequest)
+	if !ok {
+		return h.transport.requestWithRetry(ctx, "quicbaas.Cluster", "AddNode", req)
+	}
+	if sdkReq == nil {
+		return nil, errors.NewInvalidInput("rest.cluster.handleAddNode", "add node request is required")
+	}
+	var body restMembershipResult
+	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/cluster/nodes/", sdkReq, &body); err != nil {
+		return nil, err
+	}
+	return nil, membershipResultError("rest.cluster.handleAddNode", "add node", &body)
+}
+
+// handleRemoveNode serves the cluster client's RemoveNode. The SDK request
+// names no shard, so shard_id is zero, as the gRPC transport sends it. A
+// request that is not the cluster client's takes the generic REST request.
+func (h *clusterHandler) handleRemoveNode(ctx context.Context, req interface{}) (interface{}, error) {
+	sdkReq, ok := req.(*cluster.RemoveNodeRequest)
+	if !ok {
+		return h.transport.requestWithRetry(ctx, "quicbaas.Cluster", "RemoveNode", req)
+	}
+	if sdkReq == nil {
+		return nil, errors.NewInvalidInput("rest.cluster.handleRemoveNode", "remove node request is required")
+	}
+	nodeID, err := strconv.ParseUint(sdkReq.NodeID, 10, 64)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, "rest.cluster.handleRemoveNode",
+			"invalid node ID format: "+sdkReq.NodeID)
+	}
+	endpoint := "/api/v1/cluster/nodes/" + strconv.FormatUint(nodeID, 10) + "?shard_id=0"
+	var body restMembershipResult
+	if err := h.transport.doJSONRequest(ctx, http.MethodDelete, endpoint, nil, &body); err != nil {
+		return nil, err
+	}
+	return nil, membershipResultError("rest.cluster.handleRemoveNode", "remove node", &body)
+}
+
+// membershipResultError returns nil when the daemon reports success and an
+// internal error carrying its message otherwise.
+func membershipResultError(op, verb string, body *restMembershipResult) error {
+	if body.Success {
+		return nil
+	}
+	message := body.Message
+	if message == "" {
+		message = verb + " failed"
+	}
+	return errors.NewInternal(op, message)
+}
+
 func (h *clusterHandler) handleRebalance(ctx context.Context, req interface{}) (interface{}, error) {
 	sdkReq, ok := req.(*cluster.RebalanceClusterRequest)
 	if !ok {

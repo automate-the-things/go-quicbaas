@@ -28,23 +28,17 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 )
 
-// newSigningTestRegistry builds a registry that encrypts through the SDK KMS
-// client and signs through the SDK signer.
+// newSigningTestRegistry builds a registry that signs through the SDK signer.
 func newSigningTestRegistry(t *testing.T) (*Registry, *fakeSDKKMS) {
 	t.Helper()
 	storage, err := NewQuicBaaSStorage(newMockStorageClient())
 	if err != nil {
 		t.Fatalf("NewQuicBaaSStorage: %v", err)
 	}
-	encKMS, _ := newTestSDKKMSClient(t)
-	enc, err := NewImageEncryptor(encKMS)
-	if err != nil {
-		t.Fatalf("NewImageEncryptor: %v", err)
-	}
 	sdkKMS := newFakeSDKKMS()
 	sdkKMS.addECDSAKey(t, defaultSigningKeyID, elliptic.P256(), kms.AlgorithmECDSAP256)
 	sdkKMS.addECDSAKey(t, "web-sign", elliptic.P256(), kms.AlgorithmECDSAP256)
-	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage), WithEncryptor(enc), WithSigner(newTestSDKSigner(t, sdkKMS)))
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage), WithSigner(newTestSDKSigner(t, sdkKMS)))
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
@@ -86,12 +80,13 @@ func manifestSignatureVerifies(t *testing.T, sdkKMS *fakeSDKKMS, ref string, m *
 	return ecdsa.VerifyASN1(sdkKMS.publicKey(t, m.Annotations[ManifestAnnotationSigningKeyID]), digest[:], sig)
 }
 
-func TestRegistryPush_SignsAfterEncryption(t *testing.T) {
+func TestRegistryPush_SignatureCoversAnnotations(t *testing.T) {
 	reg, sdkKMS := newSigningTestRegistry(t)
 	ctx := context.Background()
 	const ref = "apps/web:v1"
+	const title = "org.opencontainers.image.title"
 
-	err := reg.Push(ctx, ref, signTestImage(nil, []byte("layer-one")), PushOptions{Encrypt: true, SignImage: true})
+	err := reg.Push(ctx, ref, signTestImage(map[string]string{title: "web"}, []byte("layer-one")), PushOptions{SignImage: true})
 	if err != nil {
 		t.Fatalf("Push: %v", err)
 	}
@@ -103,7 +98,7 @@ func TestRegistryPush_SignsAfterEncryption(t *testing.T) {
 		ManifestAnnotationSigned:             "true",
 		ManifestAnnotationSigningKeyID:       defaultSigningKeyID,
 		ManifestAnnotationSignatureAlgorithm: SignatureAlgorithmECDSAP256SHA256,
-		ManifestAnnotationEncrypted:          "true",
+		title:                                "web",
 	}
 	for k, v := range want {
 		if got := stored.Annotations[k]; got != v {
@@ -114,11 +109,10 @@ func TestRegistryPush_SignsAfterEncryption(t *testing.T) {
 		t.Fatal("the stored manifest's signature does not verify")
 	}
 
-	// The signature covers the encryption annotations: rewriting the
-	// recorded encryption key breaks it.
-	stored.Annotations[ManifestAnnotationKeyID] = "attacker-key"
+	// The signature covers the pushed annotations: rewriting one breaks it.
+	stored.Annotations[title] = "attacker"
 	if manifestSignatureVerifies(t, sdkKMS, ref, stored) {
-		t.Fatal("the signature does not cover the encryption key annotation")
+		t.Fatal("the signature does not cover the manifest annotations")
 	}
 }
 
@@ -330,10 +324,11 @@ func TestWithoutSignatureAnnotations(t *testing.T) {
 	if got := withoutSignatureAnnotations(onlySignature); got != nil {
 		t.Errorf("only signature annotations: got %v, want nil", got)
 	}
-	in := map[string]string{ManifestAnnotationSigningKeyID: "k", ManifestAnnotationEncrypted: "true"}
+	const title = "org.opencontainers.image.title"
+	in := map[string]string{ManifestAnnotationSigningKeyID: "k", title: "web"}
 	got := withoutSignatureAnnotations(in)
-	if len(got) != 1 || got[ManifestAnnotationEncrypted] != "true" {
-		t.Errorf("mixed annotations: got %v, want only the encrypted annotation", got)
+	if len(got) != 1 || got[title] != "web" {
+		t.Errorf("mixed annotations: got %v, want only the title annotation", got)
 	}
 	if _, ok := in[ManifestAnnotationSigningKeyID]; !ok {
 		t.Error("withoutSignatureAnnotations modified its input")

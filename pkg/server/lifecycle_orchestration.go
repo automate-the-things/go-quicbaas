@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/ollama"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/admission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
@@ -396,7 +397,8 @@ func (s *Server) startOrchestration() error {
 		// registrations are immediately visible to dispatch. Builds one over
 		// the same durable store only if IAM init never ran.
 		if s.fleetRegistry == nil {
-			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV, orchStoreOpts...)
+			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV,
+				append(orchStoreOpts, orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames))...)
 		}
 		wirer.SetFleetRegistry(s.fleetRegistry)
 		s.logger.Info("Fleet registry attached to orchestration service")
@@ -460,6 +462,16 @@ func (s *Server) startOrchestration() error {
 			return err
 		}
 		wirer.SetPromptResolver(resolver)
+
+		// Intake is decided through the policy engine: a project's signed
+		// intake document when it has one, the Go default otherwise; one still
+		// stored under the retired admission kind refuses the work.
+		if setter, ok := agentSvc.(interface {
+			SetIntakePolicy(policy orchestration.IntakePolicy)
+		}); ok {
+			evaluator := policyEvaluator{s: s}
+			setter.SetIntakePolicy(admission.Gate{Docs: evaluator, Stored: evaluator})
+		}
 
 		// The project service verifies a Project.DefaultWorkflow against the
 		// same tenant-scoped registry, so a project can never name a workflow

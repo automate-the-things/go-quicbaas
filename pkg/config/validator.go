@@ -1056,8 +1056,9 @@ func (v *Validator) validateSDLCWorkerImage(cfg *SDLCWorkerImage) {
 		v.addError("sdlc.worker_image.registry", "must be host[:port]/owner/name, with no tag or digest")
 	}
 	v.validateSDLCWorkerImageCredential(cfg)
-	if u, err := url.Parse(cfg.NPMRegistryURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		v.addError("sdlc.worker_image.npm_registry_url", "must be an absolute http(s) URL")
+	if u, err := url.Parse(strings.TrimSpace(cfg.NPMRegistryURL)); err != nil || u.Scheme != "https" || u.Host == "" {
+		v.addError("sdlc.worker_image.npm_registry_url",
+			"must be an absolute https URL: the versions read become image tags and build arguments")
 	}
 	if strings.TrimSpace(cfg.SmokeModel) == "" {
 		v.addError("sdlc.worker_image.smoke_model", "must name the Claude model every refresh proves the new image runs")
