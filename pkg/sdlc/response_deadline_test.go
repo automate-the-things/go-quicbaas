@@ -267,3 +267,60 @@ func TestEvaluateResponseDeadlines_AdvisoryRequestIsNotOwed(t *testing.T) {
 		})
 	}
 }
+
+func TestEvaluateResponseDeadlines_CancelledBesideAGenuineFailureIsRed(t *testing.T) {
+	const head = "head-new"
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	check := func(name string, status CheckStatus, finished time.Duration) CheckRecord {
+		return CheckRecord{Name: name, HeadSHA: head, Status: status, FinishedAt: now.Add(-finished)}
+	}
+	cases := []struct {
+		name   string
+		checks []CheckRecord
+		want   []ResponseDue
+	}{
+		{
+			// The clock runs from the newest finish, the cancellation's.
+			name: "cancelled sorted first, failure later",
+			checks: []CheckRecord{
+				check("a-cancelled", CheckCancelled, 40*time.Minute),
+				check("unit", CheckFailure, 70*time.Minute),
+				check("lint", CheckSuccess, 90*time.Minute),
+			},
+			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: now.Add(-40 * time.Minute)}},
+		},
+		{
+			name: "failure sorted first, cancelled later",
+			checks: []CheckRecord{
+				check("integration", CheckFailure, 90*time.Minute),
+				check("zz-cancelled", CheckCancelled, 65*time.Minute),
+			},
+			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: now.Add(-65 * time.Minute), Overdue: true}},
+		},
+		{
+			name: "two cancelled beside one failure",
+			checks: []CheckRecord{
+				check("a-cancelled", CheckCancelled, 2*time.Hour),
+				check("b-failed", CheckFailure, 2*time.Hour),
+				check("c-cancelled", CheckCancelled, 2*time.Hour),
+			},
+			want: []ResponseDue{{Kind: responseRed, HeadSHA: head, Since: now.Add(-2 * time.Hour), Overdue: true}},
+		},
+		{
+			name: "cancelled beside a success stays void",
+			checks: []CheckRecord{
+				check("a-cancelled", CheckCancelled, 2*time.Hour),
+				check("unit", CheckSuccess, 2*time.Hour),
+			},
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EvaluateResponseDeadlines(head, tc.checks, nil, nil, AdvisoryReviewers{}, now, 10*time.Minute)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("EvaluateResponseDeadlines() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
