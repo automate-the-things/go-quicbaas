@@ -29,8 +29,9 @@ The rule, in order, for each changed file:
   - Documentation (docs/, changelog.d/, a top-level *.md file, any README.md)
     selects nothing.
   - go.mod, go.sum, go.work, Makefiles, *.mk, compose files, Dockerfiles,
-    .github/, scripts/, a file directly in test/integration/, and any file
-    outside a Go package directory select every shard.
+    .github/, scripts/, a file directly in test/integration/, a file
+    directly in the repository root (or its testdata/) that is not a .go
+    file, and any file outside a Go package directory select every shard.
   - A file under test/integration/<dir>/ selects the shard that runs its
     package (`shard_packages.sh --select`: every file of test/integration/cli
     selects every cli shard, which share one package and its TestMain).
@@ -228,6 +229,8 @@ def select(root, files, graph_text, log):
             if ALL_RE.search(f):
                 raise Doubt("%s selects every shard" % f)
             d = package_dir(f)
+            if d == "" and not f.endswith(".go"):
+                raise Doubt("%s is a repository-root input" % f)
             if d is None or not is_go_package(root, d):
                 raise Doubt("%s is in no Go package directory" % f)
             pkg = mod + "/" + d if d else mod
