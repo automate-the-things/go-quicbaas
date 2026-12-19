@@ -136,7 +136,7 @@ var (
 // a listing.
 //
 // The absence of a role is reported as qrdb's own *RoleNotFoundError, and that
-// exact type is load-bearing: ResolveSystemRoleID matches it with errors.As to
+// exact type is load-bearing: first-boot's resolver matches it with errors.As to
 // decide "the cluster holds no role of this name yet, use the derived
 // identifier", and treats every OTHER error as a failure to resolve. A
 // broker-shaped not-found would therefore be read as an outage, and any error

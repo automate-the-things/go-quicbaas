@@ -256,6 +256,10 @@ func (m *mockVectorClient) GetIndexStats(_ context.Context, req *qrdbtransport.G
 	}, nil
 }
 
+func (m *mockVectorClient) UpdateNamespace(_ context.Context, _ *qrdbtransport.UpdateNamespaceRequest) (*qrdbtransport.UpdateNamespaceResponse, error) {
+	return nil, errors.New("UpdateNamespace not expected")
+}
+
 func (m *mockVectorClient) CompactNamespace(_ context.Context, _ *qrdbtransport.CompactNamespaceRequest) (*qrdbtransport.CompactNamespaceResponse, error) {
 	return &qrdbtransport.CompactNamespaceResponse{Success: true}, nil
 }
