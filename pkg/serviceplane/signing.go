@@ -83,6 +83,9 @@ func (k Keyring) Verify(sm *SignedManifest) (*Manifest, error) {
 	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
 		return nil, &ManifestError{Field: "manifest", Reason: "trailing data after the manifest"}
 	}
+	if err := refuseNullPerNode(sm.Payload); err != nil {
+		return nil, err
+	}
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}
