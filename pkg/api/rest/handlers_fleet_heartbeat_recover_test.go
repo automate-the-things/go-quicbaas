@@ -108,7 +108,8 @@ type recoveryServer struct {
 func (m *recoveryServer) Agent() orchestration.AgentService { return m.agentService }
 
 // recoverPeerCert mints a self-signed certificate carrying the OU=agents
-// stamp + ClientAuth EKU + Organization=tenant the recoverer validates.
+// stamp + clientAuth and serverAuth EKUs, the CN as a name, and
+// Organization=tenant the recoverer validates.
 func recoverPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
 	t.Helper()
 	tmpl := &x509.Certificate{
@@ -120,7 +121,7 @@ func recoverPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
 		},
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
-	return tmpl
+	return asFleetNodeCert(tmpl)
 }
 
 // newRecoveryTestServer wires a Server with a heartbeat-mock agent
@@ -365,8 +366,8 @@ func TestHeartbeat_RejectsUnknownIDWithMissingOU(t *testing.T) {
 			Organization: []string{tenantID},
 			// No OU stamp.
 		},
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
+	asFleetNodeCert(cert)
 	agentID := iam.FleetNodeAppName(tenantID, cn)
 
 	srv, _, registrar := newRecoveryTestServer(t, 100)
