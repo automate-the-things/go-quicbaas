@@ -1689,8 +1689,7 @@ func (s *Server) HandleXKMSResetLockout(w http.ResponseWriter, r *http.Request) 
 // buildKeyAttributes constructs xkms KeyAttributes from a transport GenerateKeyRequest.
 func buildKeyAttributes(req *transportTypes.GenerateKeyRequest) *xkmssdk.KeyAttributes {
 	attrs := &xkmssdk.KeyAttributes{
-		CN:       req.KeyID,
-		TenantID: req.TenantID,
+		CN: req.KeyID,
 	}
 
 	if req.Backend != "" {

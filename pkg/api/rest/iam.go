@@ -208,7 +208,6 @@ func (h *IAMHandler) RegisterRoutes(router chi.Router) {
 			r.Use(BodyLimitMiddleware(h.server.config.MaxBodySize))
 			r.Post("/init", h.server.HandleTenantBarrierInit)
 			r.Post("/unseal", h.server.HandleTenantBarrierUnseal)
-			r.Post("/unseal-share", h.server.HandleTenantBarrierUnsealShare)
 			r.Post("/seal", h.server.HandleTenantBarrierSeal)
 			r.Get("/status", h.server.HandleTenantBarrierStatus)
 			r.Post("/enable-encryption", h.server.HandleTenantBarrierEnableEncryption)
