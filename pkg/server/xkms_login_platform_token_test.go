@@ -511,6 +511,38 @@ func TestXKMSLoginPlatformToken_PasskeyLoginLogoutRevokesThePlatformSession(t *t
 	assert.Error(t, err, "logout revokes the platform access token")
 }
 
+// TestXKMSLoginPlatformToken_LogoutRefusesAnotherSessionsToken proves a
+// logout revokes nothing when its body names a token outside the bearer's
+// session: another session's access token, another session's refresh
+// credential, or the bearer's own access token in place of a refresh
+// credential. Each is refused with 401 and every token stays live.
+func TestXKMSLoginPlatformToken_LogoutRefusesAnotherSessionsToken(t *testing.T) {
+	srv, components, user := newActivePasskeyLoginNode(t)
+	stub := newLifecycleStub(user.ID)
+	router := lifecycleRouter(t, srv, stub)
+	mine := passkeyLoginTokens(t, router)
+	victim := passkeyLoginTokens(t, router)
+	provider := components.GetOIDCProvider()
+
+	for name, body := range map[string]string{
+		"another session's access token":      victim.AccessToken,
+		"another session's refresh token":     victim.RefreshToken,
+		"own access token as a refresh token": mine.AccessToken,
+	} {
+		rec := postLifecycleRoute(router, "/api/v1/auth/logout", mine.AccessToken, refreshBody(body))
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, "%s: %s", name, rec.Body.String())
+	}
+	_, logoutCalls := stub.calls()
+	assert.Zero(t, logoutCalls, "the module's logout handler must not run")
+
+	_, err := provider.ValidateAccessToken(context.Background(), victim.AccessToken)
+	require.NoError(t, err, "the other session's access token stays live")
+	_, err = provider.ValidateAccessToken(context.Background(), mine.AccessToken)
+	require.NoError(t, err, "a refused logout leaves the caller's bearer live")
+	renewed := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(victim.RefreshToken))
+	assert.Equal(t, http.StatusOK, renewed.Code, "the other session's refresh credential stays live: %s", renewed.Body.String())
+}
+
 // TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204 proves a
 // logout whose refresh revocation fails for any reason other than not found
 // is refused: answering 204 would leave the refresh token live.
@@ -525,11 +557,8 @@ func TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204(t *testing.T)
 	login := passkeyLoginTokens(t, router)
 
 	outage := errors.New("token store unavailable")
-	module.revokeToken = func(ctx context.Context, provider *iam.OIDCProvider, token string) error {
-		if token == login.RefreshToken {
-			return fmt.Errorf("iam.TokenService.RevokeToken: look up token: %w", outage)
-		}
-		return provider.RevokeSessionToken(ctx, token)
+	module.revokeRefresh = func(_ context.Context, _ *iam.OIDCProvider, refresh string, _ *iam.Claims) error {
+		return fmt.Errorf("iam.OIDCProvider.RevokeSessionRefreshForBearer: look up refresh credential: %w", outage)
 	}
 
 	rec := postLifecycleRoute(router, "/api/v1/auth/logout", login.AccessToken, refreshBody(login.RefreshToken))
@@ -541,7 +570,7 @@ func TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204(t *testing.T)
 	require.NoError(t, err, "the bearer stays live while its refresh credential could not be revoked")
 
 	// The same logout, retried once the store answers, revokes both.
-	module.revokeToken = nil
+	module.revokeRefresh = nil
 	retry := postLifecycleRoute(router, "/api/v1/auth/logout", login.AccessToken, refreshBody(login.RefreshToken))
 	require.Equal(t, http.StatusNoContent, retry.Code, retry.Body.String())
 	_, err = components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
