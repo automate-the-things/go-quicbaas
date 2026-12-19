@@ -271,19 +271,6 @@ func TestTenantBarrierUnseal_ServiceError(t *testing.T) {
 }
 
 // =============================================================================
-// Unseal-share
-// =============================================================================
-
-func TestTenantBarrierUnsealShare_MissingShare(t *testing.T) {
-	w := httptest.NewRecorder()
-	tenantBarrierServer(t, &fakeTenantBarrierService{}).HandleTenantBarrierUnsealShare(w,
-		tenantBarrierReq(http.MethodPost, "tenant-a", `{"share":""}`))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-// =============================================================================
 // Seal
 // =============================================================================
 
@@ -369,10 +356,6 @@ func barrierNotEnabledCases(s *Server, failErr error) []struct {
 			}}},
 		{"unseal", http.MethodPost, `{"key":"YWJj"}`, s.HandleTenantBarrierUnseal,
 			&fakeTenantBarrierService{unsealFn: func(context.Context, string, []byte) error { return failErr }}},
-		{"unseal-share", http.MethodPost, `{"share":"x"}`, s.HandleTenantBarrierUnsealShare,
-			&fakeTenantBarrierService{unsealShareFn: func(context.Context, string, string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-				return nil, failErr
-			}}},
 		{"seal", http.MethodPost, "", s.HandleTenantBarrierSeal,
 			&fakeTenantBarrierService{sealFn: func(context.Context, string) error { return failErr }}},
 		{"status", http.MethodGet, "", s.HandleTenantBarrierStatus,
