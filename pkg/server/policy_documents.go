@@ -38,17 +38,19 @@ import (
 type policyKeyManager interface {
 	GetKey(ctx context.Context, keyID string) (interface{}, error)
 	GenerateKey(ctx context.Context, attrs *xkmssdk.KeyAttributes) (interface{}, error)
+	KeyBackendType(ctx context.Context, keyID string) (config.BackendType, error)
+	GenerateBackendType(ctx context.Context, attrs *xkmssdk.KeyAttributes) (config.BackendType, error)
 }
 
 // kmsKeyProvisioner creates a tenant's policy signing key on first use.
 type kmsKeyProvisioner struct {
 	kms policyKeyManager
-	// nodeLocalInCluster is set on a cluster node whose KMS backend keeps key
-	// material on the node alone (kmsBackendNodeLocal). The documents are
-	// replicated, so a key made here could not verify them on a peer, and a
-	// put on the peer would make different material under the same ID:
-	// EnsureKey refuses instead.
-	nodeLocalInCluster bool
+	// cluster is set on a cluster node. The documents are replicated, so a
+	// key on a backend that keeps its material on the node alone
+	// (kmsBackendNodeLocal) could not verify them on a peer, and a put on the
+	// peer would make different material under the same ID: EnsureKey refuses
+	// when the backend that handles the key, or would generate it, is one.
+	cluster bool
 }
 
 // kmsBackendNodeLocal reports whether a KMS backend keeps its key material on
@@ -60,17 +62,6 @@ func kmsBackendNodeLocal(backend config.BackendType) bool {
 		return true
 	}
 	return false
-}
-
-// selectedKMSBackendNodeLocal reports whether the KMS backend cfg selects
-// (kmsBackendSpec) keeps its key material on the node alone. An auto backend
-// resolves to a TPM or software, both node-local.
-func selectedKMSBackendNodeLocal(cfg *config.Config) bool {
-	backend := kmsBackendSpec(cfg).Backend
-	if config.IsAutoBackend(backend) {
-		return true
-	}
-	return kmsBackendNodeLocal(backend)
 }
 
 var _ documents.KeyProvisioner = kmsKeyProvisioner{}
@@ -87,21 +78,24 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 	if tenant == "" {
 		return policy.ErrTenantRequired
 	}
-	if p.nodeLocalInCluster {
-		return fmt.Errorf("%w: this cluster's KMS backend keeps keys on each node, so a policy signing key made here could not verify the replicated documents on a peer; select a cluster-shared KMS backend for policy documents", documents.ErrUnavailable)
-	}
 	keyID := xkmssign.DefaultKeyFor(tenant)
+	attrs := &xkmssdk.KeyAttributes{
+		CN:            keyID,
+		KeyType:       xkmssdk.KeyTypeSigning,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if p.cluster {
+		if err := p.refuseNodeLocal(ctx, keyID, attrs); err != nil {
+			return err
+		}
+	}
 	if _, err := p.kms.GetKey(ctx, keyID); err == nil {
 		return nil
 	} else if !qberrors.IsNotFound(err) && !errors.Is(err, kms.ErrKeyNotFound) {
 		return fmt.Errorf("policy signing key %s: %w", keyID, err)
 	}
-	_, genErr := p.kms.GenerateKey(ctx, &xkmssdk.KeyAttributes{
-		CN:            keyID,
-		KeyType:       xkmssdk.KeyTypeSigning,
-		KeyAlgorithm:  x509.ECDSA,
-		ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
-	})
+	_, genErr := p.kms.GenerateKey(ctx, attrs)
 	if genErr == nil {
 		return nil
 	}
@@ -110,6 +104,27 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 		return nil
 	}
 	return genErr
+}
+
+// refuseNodeLocal refuses a cluster's policy signing key when the KMS backend
+// that signs and verifies with it, or the one that would generate it, keeps
+// its material on the node alone. A backend that cannot be resolved refuses
+// too.
+func (p kmsKeyProvisioner) refuseNodeLocal(ctx context.Context, keyID string, attrs *xkmssdk.KeyAttributes) error {
+	handling, err := p.kms.KeyBackendType(ctx, keyID)
+	if err != nil {
+		return fmt.Errorf("%w: resolve the KMS backend of policy signing key %s: %v", documents.ErrUnavailable, keyID, err)
+	}
+	generating, err := p.kms.GenerateBackendType(ctx, attrs)
+	if err != nil {
+		return fmt.Errorf("%w: resolve the KMS backend that would generate policy signing key %s: %v", documents.ErrUnavailable, keyID, err)
+	}
+	for _, backend := range []config.BackendType{handling, generating} {
+		if kmsBackendNodeLocal(backend) {
+			return fmt.Errorf("%w: this cluster's KMS backend %q keeps keys on each node, so policy signing key %s could not verify the replicated documents on a peer; select a cluster-shared KMS backend for policy documents", documents.ErrUnavailable, backend, keyID)
+		}
+	}
+	return nil
 }
 
 // versionedKMS is the part of the KMS service that signs and verifies with a
@@ -234,8 +249,7 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if s.kmsManager == nil {
 		return nil, documents.ErrUnavailable
 	}
-	nodeLocalInCluster := s.config != nil && selectedKMSBackendNodeLocal(s.config) && s.isClusterMode()
-	svc, err := newPolicyDocumentService(s.kmsManager, s.liveTenantStoreResolver(), nodeLocalInCluster)
+	svc, err := newPolicyDocumentService(s.kmsManager, s.liveTenantStoreResolver(), s.config != nil && s.isClusterMode())
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +261,7 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 
 // newPolicyDocumentService builds the documents service over the KMS manager
 // and the tenant stores: the engine holds every kind kinds.Evaluators names.
-func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreResolver, nodeLocalInCluster bool) (*documents.Service, error) {
+func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreResolver, cluster bool) (*documents.Service, error) {
 	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(km), kms: km}, nil)
 	if err != nil {
 		return nil, documents.ErrUnavailable
@@ -260,7 +274,7 @@ func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreReso
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
-	svc, err := documents.New(store, adapter, kmsKeyProvisioner{kms: km, nodeLocalInCluster: nodeLocalInCluster})
+	svc, err := documents.New(store, adapter, kmsKeyProvisioner{kms: km, cluster: cluster})
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
