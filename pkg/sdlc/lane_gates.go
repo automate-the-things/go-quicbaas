@@ -14,6 +14,7 @@
 package sdlc
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -22,7 +23,8 @@ import (
 // every lane launch. Each gate reuses a rule the package already has: the
 // epic's issue number in a head branch (issueBranchNumber), the base
 // branch's health (BaseState, admitOnBase) and the open-PR cap
-// (HoldDraftAtOpenPRCap). None counts or classifies anything of its own. The
+// (HoldDraftAtOpenPRCap). They run in Hooks.Prepare, the lane launch. None
+// counts or classifies anything of its own. The
 // epic's pull request is found by the epic's issue number, never its title,
 // so a renamed epic keeps its pull request.
 
@@ -37,6 +39,24 @@ import (
 // same branch name, launches on rowBranch. An epic whose branch cannot be
 // named (EpicBranch refuses it) is refused with that *InvalidInputError, and
 // so are two or more open pull requests from the epic's branches.
+// ErrLaneRefused is the sentinel every *LaneRefusedError matches: the lane
+// launch gate refused the lane, so it did not launch.
+var ErrLaneRefused = errors.New("sdlc: the lane launch gate refused the lane")
+
+// LaneRefusedError is the lane launch gate's refusal of the lane for Issue;
+// Reason says why (for example a red base and no main-fix label).
+type LaneRefusedError struct {
+	Issue  int
+	Reason string
+}
+
+func (e *LaneRefusedError) Error() string {
+	return fmt.Sprintf("sdlc: lane for issue #%d refused: %s", e.Issue, e.Reason)
+}
+
+// Is makes errors.Is(err, ErrLaneRefused) true for every refusal.
+func (e *LaneRefusedError) Is(target error) bool { return target == ErrLaneRefused }
+
 func laneLaunchBranch(repo RepoRef, epic *IssueRef, rowBranch string, pulls []ForgePullRequest) (string, error) {
 	if epic == nil {
 		return rowBranch, nil
