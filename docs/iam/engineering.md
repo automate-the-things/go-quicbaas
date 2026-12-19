@@ -296,10 +296,20 @@ gets when the registrant does not choose one. It must be one of
 `allowed_isolation_modes` (which defaults to `[keyspace]`); an explicit empty
 value fails validation.
 
+`allowed_isolation_modes` accepts `keyspace` and `barrier` only. `volume` and
+`raft` fail validation: registration begin is anonymous and provisions the
+tenant before the ceremony, and those modes provision dedicated storage or a
+dedicated raft group.
+
 `tenant_barrier_volume_pool` defaults to `default`: the volume pool used for
-tenants created with `barrier` or `volume` isolation. Allowing either mode
-without naming a pool therefore validates; an explicit empty pool with either
-mode allowed fails validation.
+tenants created with `barrier` isolation. Allowing `barrier` without naming a
+pool therefore validates; an explicit empty pool with `barrier` allowed fails
+validation.
+
+At most 256 registrations are pending on a node at once, across every source.
+A begin over that cap answers `429` with a `Retry-After` of the registration
+lifetime (300 seconds), before anything is provisioned; a slot frees when a
+registration finishes or expires.
 
 These checks run in the boot-time config validator, and only when `enabled`
 is `true`: `quicbaasd` refuses to start on an invalid enabled section, naming

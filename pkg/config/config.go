@@ -233,6 +233,9 @@ type IAMSelfServiceRegistrationConfig struct {
 
 	// AllowedIsolationModes lists the tenant isolation modes the operator
 	// permits registrants to choose from. Accepted values: "keyspace", "barrier".
+	// "volume" and "raft" are refused: registration begin is anonymous and
+	// provisions the tenant before the ceremony, and those modes provision
+	// dedicated storage or a dedicated raft group.
 	// When empty, defaults to ["keyspace"].
 	AllowedIsolationModes []string `mapstructure:"allowed_isolation_modes"`
 
@@ -324,9 +327,14 @@ func (c *IAMSelfServiceRegistrationConfig) Validate() error {
 	}
 	modeSet := make(map[string]struct{}, len(modes))
 	for _, m := range modes {
-		switch m {
-		case TenantIsolationKeyspace, TenantIsolationBarrier, TenantIsolationVolume, TenantIsolationRaft:
+		switch {
+		case SelfRegistrationIsolationModeOffered(m):
 			// valid
+		case m == TenantIsolationVolume || m == TenantIsolationRaft:
+			return &ConfigValidationError{
+				Field:   "iam.self_service_registration.allowed_isolation_modes",
+				Message: "isolation mode " + m + " provisions dedicated storage and is not offered to an anonymous registrant; allow keyspace or barrier",
+			}
 		default:
 			return &ConfigValidationError{
 				Field:   "iam.self_service_registration.allowed_isolation_modes",
@@ -341,15 +349,22 @@ func (c *IAMSelfServiceRegistrationConfig) Validate() error {
 			Message: "default_isolation_mode must be one of allowed_isolation_modes",
 		}
 	}
-	_, barrierAllowed := modeSet[TenantIsolationBarrier]
-	_, volumeAllowed := modeSet[TenantIsolationVolume]
-	if (barrierAllowed || volumeAllowed) && c.TenantBarrierVolumePool == "" {
+	if _, barrierAllowed := modeSet[TenantIsolationBarrier]; barrierAllowed && c.TenantBarrierVolumePool == "" {
 		return &ConfigValidationError{
 			Field:   "iam.self_service_registration.tenant_barrier_volume_pool",
-			Message: "must be non-empty when barrier or volume isolation mode is allowed",
+			Message: "must be non-empty when barrier isolation mode is allowed",
 		}
 	}
 	return nil
+}
+
+// SelfRegistrationIsolationModeOffered reports whether self-service
+// registration may provision a tenant with the isolation mode: keyspace and
+// barrier only. Begin is anonymous and provisions the tenant before the
+// ceremony, so the modes that provision dedicated storage or a dedicated raft
+// group (volume, raft) are never offered, whatever the configuration says.
+func SelfRegistrationIsolationModeOffered(mode string) bool {
+	return mode == TenantIsolationKeyspace || mode == TenantIsolationBarrier
 }
 
 // IAMSelfServiceRegistrationKeys are the self-service registration keys,

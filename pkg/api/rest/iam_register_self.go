@@ -23,8 +23,10 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -219,6 +221,44 @@ type registrationSession struct {
 // Concurrent-safe via sync.Map.
 type registrationSessionStore struct {
 	sessions sync.Map // key: string → *registrationSession
+
+	// pending counts the registrations this process holds open: begin
+	// reserves one slot before it provisions anything, and the slot is
+	// released when the registration leaves the store (taken by a finish or
+	// the reaper, or deleted) or when its begin fails before storing it.
+	pending atomic.Int64
+}
+
+// selfRegistrationPendingCap bounds the registrations this process holds
+// open at once, across every source. Begin is anonymous and provisions a
+// tenant, a pending account and its role grants before the ceremony, so the
+// per-peer limit alone lets a caller with many addresses provision tenants
+// faster than the reaper removes them. A var, not a const, so a test can
+// lower it.
+var selfRegistrationPendingCap int64 = 256
+
+// selfRegistrationCapRetryAfter is the Retry-After, in whole seconds, of a
+// begin refused at the pending cap: a slot frees at the latest when the
+// oldest pending registration expires.
+var selfRegistrationCapRetryAfter = strconv.Itoa(int(selfRegistrationSessionTTL / time.Second))
+
+// reserve takes one pending-registration slot, or reports false when the
+// store already holds limit registrations.
+func (s *registrationSessionStore) reserve(limit int64) bool {
+	for {
+		n := s.pending.Load()
+		if n >= limit {
+			return false
+		}
+		if s.pending.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+// release returns one pending-registration slot.
+func (s *registrationSessionStore) release() {
+	s.pending.Add(-1)
 }
 
 var globalRegSessionStore = &registrationSessionStore{}
@@ -237,7 +277,8 @@ func (s *registrationSessionStore) get(sessionID string) (*registrationSession, 
 		return nil, false
 	}
 	if time.Now().After(sess.expiresAt) {
-		s.sessions.Delete(sessionID)
+		// Left in place: its reaper takes it, discards its tenant and
+		// releases its slot.
 		return nil, false
 	}
 	return sess, true
@@ -251,6 +292,7 @@ func (s *registrationSessionStore) take(sessionID string) (*registrationSession,
 	if !ok {
 		return nil, false
 	}
+	s.release()
 	sess, ok := v.(*registrationSession)
 	if !ok {
 		return nil, false
@@ -262,7 +304,9 @@ func (s *registrationSessionStore) take(sessionID string) (*registrationSession,
 }
 
 func (s *registrationSessionStore) delete(sessionID string) {
-	s.sessions.Delete(sessionID)
+	if _, ok := s.sessions.LoadAndDelete(sessionID); ok {
+		s.release()
+	}
 }
 
 // holdsTenant reports whether a session begun by this process registers the
@@ -470,7 +514,7 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 			isolationMode = config.TenantIsolationKeyspace
 		}
 	}
-	if !stringInSlice(isolationMode, allowedModes) {
+	if !stringInSlice(isolationMode, allowedModes) || !config.SelfRegistrationIsolationModeOffered(isolationMode) {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrIsolationModeNotAllowed,
 				"isolation_mode not permitted by server configuration"))
@@ -551,6 +595,22 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 		expiresAt:     time.Now().Add(selfRegistrationSessionTTL),
 	}
 
+	// A slot is reserved before anything is provisioned and is held until the
+	// registration leaves the store, so the registrations open at once are
+	// bounded across every source, not only per peer.
+	if !globalRegSessionStore.reserve(selfRegistrationPendingCap) {
+		w.Header().Set("Retry-After", selfRegistrationCapRetryAfter)
+		RespondIAMError(w, r, http.StatusTooManyRequests,
+			NewIAMAPIError(ErrRateLimited, "too many registrations are pending; try again later"))
+		return
+	}
+	stored := false
+	defer func() {
+		if !stored {
+			globalRegSessionStore.release()
+		}
+	}()
+
 	// The BROKER creates the account; the ceremony only binds a credential to
 	// it (ruling 189, #482). The ceremony used to be asked to create the
 	// account itself — go-xkms's public-registration path, which files the
@@ -585,6 +645,7 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 		h.reapRegistration(context.WithoutCancel(ctx), sessionID)
 	})
 	globalRegSessionStore.put(sessionID, sess)
+	stored = true
 
 	RespondJSON(w, r, http.StatusOK, &SelfRegisterBeginResponse{
 		PublicKeyCredentialCreationOptions: options,
