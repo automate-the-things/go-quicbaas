@@ -509,11 +509,13 @@ func TestTenantProvisioner_PasskeyInviteUnfinishedLeavesAdminPending(t *testing.
 		// Attested by a vendor root the deployment does not trust, so it is
 		// not proven hardware and cannot become an administrative credential.
 		untrusted, _ := newPasskeyAuthenticator(t)
-		activation := f.activation()
+		activation := f.restActivation(t)
 		options, err := activation.ActivateFIDO2Begin(ctx, provisionTenantID, resp.InviteToken)
 		require.NoError(t, err)
 		_, err = activation.ActivateFIDO2Finish(ctx, provisionTenantID, resp.InviteToken, untrusted.register(options))
-		require.Error(t, err)
+		var refused *restCallError
+		require.ErrorAs(t, err, &refused, "the node answers the refusal")
+		require.Equal(t, http.StatusForbidden, refused.Status, refused.Body)
 		f.requirePending(ctx, t, resp)
 	})
 }
