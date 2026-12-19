@@ -1117,10 +1117,6 @@ func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts List
 	// consecutive pages neither repeat nor skip an app.
 	slices.SortFunc(result, func(a, b *Application) int { return cmp.Compare(a.ClientID, b.ClientID) })
 
-	// Map iteration order is random; sort by client ID so offset pages list
-	// every application exactly once.
-	slices.SortFunc(result, func(a, b *Application) int { return cmp.Compare(a.ClientID, b.ClientID) })
-
 	// Apply pagination
 	start := opts.Offset
 	if start >= len(result) {
