@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	stderrors "errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -63,6 +64,10 @@ type KMSService struct {
 	// Options
 	cacheKeyMaterial bool
 	defaultAlgorithm string
+
+	// versionGuard, when set, gates SignVersion on the requested key
+	// generation's status (SetVersionStatusGuard).
+	versionGuard atomic.Pointer[VersionStatusGuard]
 }
 
 // KMSServiceOptions configures the KMSService behavior.
@@ -1552,8 +1557,28 @@ type VersionSignBackend interface {
 // specific key version.
 var ErrVersionSignNotSupported = stderrors.New("signing with a specific key version is not supported")
 
+// VersionStatusGuard returns nil when keyID's version may sign, an error
+// wrapping ErrKeyVersionDisabled when its status is not enabled, and any
+// other error when the status cannot be read.
+type VersionStatusGuard func(ctx context.Context, keyID string, version int) error
+
+// ErrKeyVersionDisabled means the requested key version's status is not
+// enabled, although the key as a whole may be.
+var ErrKeyVersionDisabled = stderrors.New("key version is not enabled")
+
+// SetVersionStatusGuard installs the per-version status check SignVersion
+// applies before it signs. A nil guard removes it.
+func (s *KMSService) SetVersionStatusGuard(guard VersionStatusGuard) {
+	if guard == nil {
+		s.versionGuard.Store(nil)
+		return
+	}
+	s.versionGuard.Store(&guard)
+}
+
 // SignVersion signs a pre-hashed digest with the given key version. It never
-// falls back to Sign: a backend without VersionSignBackend is refused.
+// falls back to Sign: a backend without VersionSignBackend is refused, and a
+// version the installed VersionStatusGuard refuses is not signed with.
 func (s *KMSService) SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error) {
 	if keyID == "" {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: ErrKeyIDEmpty}
@@ -1566,6 +1591,18 @@ func (s *KMSService) SignVersion(ctx context.Context, keyID string, version int,
 	}
 	if err := s.validateKeyForOperation(keyID, OpSign); err != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "KMSService.SignVersion", Err: err}
+	}
+	// The whole key being enabled is not enough: the requested generation
+	// may have been disabled on its own. A status that cannot be read fails
+	// closed.
+	if guard := s.versionGuard.Load(); guard != nil && *guard != nil {
+		if err := (*guard)(ctx, keyID, version); err != nil {
+			code := errors.ErrInternal
+			if stderrors.Is(err, ErrKeyVersionDisabled) {
+				code = errors.ErrInvalidInput
+			}
+			return nil, &errors.QBError{Code: code, Op: "KMSService.SignVersion", Err: err}
+		}
 	}
 	backend, err := s.getBackendByKeyID(ctx, keyID)
 	if err != nil {
@@ -1583,6 +1620,16 @@ func (s *KMSService) SignVersion(ctx context.Context, keyID string, version int,
 		}
 		return nil, &errors.QBError{Code: code, Op: "KMSService.SignVersion", Err: err}
 	}
+
+	if err := s.store.IncrementUsage(keyID); err != nil {
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"key_id": keyID,
+				"error":  err.Error(),
+			}).Warn("Failed to increment usage counter")
+		}
+	}
+
 	return sig, nil
 }
 
