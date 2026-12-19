@@ -264,20 +264,40 @@ func TestPromptEmbedded_OmittedTenantIsTheBoundOne(t *testing.T) {
 }
 
 // TestPromptEmbedded_ExplicitTenantIsHonoured proves a named tenant is
-// passed on unchanged: a call bound to no tenant (the system fallback) that
-// names one writes in it, not in the system tenant.
+// passed on unchanged: a subject bound to pt.Tenant that names pt.Tenant
+// explicitly in the request writes in it, and the write is read back by a call
+// bound to that tenant that omits it.
 func TestPromptEmbedded_ExplicitTenantIsHonoured(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
 	addr := tenantCharter()
 
-	view, err := client.Put(pt.Context(), &prompt.PutRequest{Address: addr, Content: "Named.\nSTOP:\n", Note: "named"})
+	view, err := client.Put(promptTenantContext(), &prompt.PutRequest{Address: addr, Content: "Named.\nSTOP:\n", Note: "named"})
 	if err != nil || view.TenantID != pt.Tenant {
 		t.Fatalf("Put = %+v, %v", view, err)
 	}
 	bound := transport.ContextWithTenant(pt.Context(), pt.Tenant)
 	if got, err := client.Get(bound, &prompt.GetRequest{Address: prompt.Address{Scope: "tenant", Set: pt.Set, Name: pt.Charter}}); err != nil || got.Content != "Named.\nSTOP:\n" {
 		t.Fatalf("Get in the bound tenant = %+v, %v", got, err)
+	}
+}
+
+// TestPromptEmbedded_UnboundSubjectNamingATenantIsRefused proves an
+// authenticated subject bound to no tenant is refused as forbidden even when
+// the request names a tenant: the request's own tenant field is not a tenant
+// carrier, so nothing names the call and the transport refuses it rather than
+// run it for the named tenant or the system tenant. Nothing is written.
+func TestPromptEmbedded_UnboundSubjectNamingATenantIsRefused(t *testing.T) {
+	f := pt.New(t)
+	client := newPromptClient(t, f.Service)
+	addr := tenantCharter()
+
+	view, err := client.Put(pt.Context(), &prompt.PutRequest{Address: addr, Content: "Named.\nSTOP:\n", Note: "named"})
+	if !errors.IsForbidden(err) || view != nil {
+		t.Fatalf("Put by an unbound subject = %+v, %v; want a forbidden refusal", view, err)
+	}
+	if got, err := client.Get(promptTenantContext(), &prompt.GetRequest{Address: addr}); !errors.IsNotFound(err) {
+		t.Fatalf("Get after the refused Put = %+v, %v; want not found", got, err)
 	}
 }
 
