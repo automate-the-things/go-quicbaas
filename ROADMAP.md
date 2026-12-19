@@ -58,7 +58,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **kms** — re-export go-xkms KMS; the own key store and backend router are removed — [#1321](../../pulls/1321) — blocked: held for approval
 - **multi-tenancy** — `tenant barrier unseal-share` takes its share off argv — DC: [#488](../../issues/488) — blocked: see issue
 - **multiprotocol-api** — go-qrdb's tenant and auth chain inherited on every transport — DC: [#1150](../../issues/1150), [#1141](../../issues/1141) — blocked: see issue
-- **object-storage** — an object storage provider per go-objstore backend and its SDK re-export; the Object storage navigation item after Dev complete — DC: [#1945](../../issues/1945); PDC: [#2043](../../issues/2043) — blocked: gates behind the landing change that succeeds [#1841](../../pulls/1841)
+- **object-storage** — objects, buckets and multipart served through go-qrdb `tenant-object-storage` over go-objstore `object-catalog`; `pkg/catalog` removed; the Object storage navigation item after Dev complete — DC: [#1673](../../issues/1673) — blocked: go-qrdb `tenant-object-storage` (go-qrdb#2745) and go-objstore `object-catalog` (go-objstore#342) in the pinned tags
 - **projects** — the project record serves the Software Factory on QuicBaaS — [milestone 33](../../milestone/33) — done
 - **rag** — re-export go-qrdb's RAG service; the own pipeline is removed — [#1321](../../pulls/1321) — blocked: held for approval
 - **ssh** — re-export the go-xkms SSH service; the own facade and key store are removed — [#1321](../../pulls/1321) — blocked: held for approval
@@ -98,8 +98,8 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **iac-contract-extended** — the infrastructure-as-code contract for keys, CA definitions, object-storage backends, quotas, parameters and secret references — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **state-backend** — an endpoint that speaks the OpenTofu `http` state backend protocol, stored through object storage with a lock in go-qrdb — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **fleet-node-enrolment** — a fleet node enrolled from a declared object and a join credential — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — PDC: [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — PDC: [docs/SPEC.md](docs/SPEC.md) — open
 - **plugin-namespace** — the plugin namespaces reserved on every surface and guarded in both directions — DC: [docs/plugin-namespace/](docs/plugin-namespace/) — open
 - **plugin-manifest** — the signed package and its manifest; a managed service and a plugin are one mechanism — DC: [docs/plugin-manifest/](docs/plugin-manifest/) — open
 - **plugin-capabilities** — a default-deny capability grant bound as a role, a delegation and signed policy — DC: [docs/plugin-capabilities/](docs/plugin-capabilities/) — open
