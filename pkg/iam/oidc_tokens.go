@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -468,6 +469,12 @@ func (s *TokenService) RevokeToken(ctx context.Context, tokenValue string) error
 
 	// Try as refresh token (look up by value)
 	storedToken, err := s.storage.GetTokenByValue(ctx, tokenValue)
+	if err != nil && !dberrors.IsNotFound(err) {
+		// A lookup that failed is not a token that does not exist: a
+		// storage outage must not let a caller treat a live refresh token
+		// as never issued.
+		return fmt.Errorf("iam.TokenService.RevokeToken: look up token: %w", err)
+	}
 	if err == nil && storedToken != nil {
 		return s.storage.RevokeToken(ctx, storedToken.JTI)
 	}
@@ -630,6 +637,19 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 	if opts.User == nil {
 		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.TokenService.IssueHardwareTokens", "user is required")
 	}
+	// Every login is issued here, so the account lifecycle is checked here:
+	// an account suspended, locked, disabled or still pending between its
+	// ceremony and issuance gets no tokens.
+	if !opts.User.CanAuthenticate() {
+		return nil, &SessionPrincipalDisabledError{
+			Subject:  strconv.FormatUint(opts.User.ID, 10),
+			TenantID: opts.User.TenantID,
+		}
+	}
+	acr, err := hardwareLoginACR(opts)
+	if err != nil {
+		return nil, err
+	}
 
 	// A token may claim hardware only when a verifier in this package
 	// established it. Refusing here — rather than trusting the handler that set
@@ -708,8 +728,6 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 		Name:      opts.User.Name,
 		Scope:     scope,
 		ClientID:  opts.ClientID,
-		AMR:       opts.AMR,
-		ACR:       opts.ACR,
 		// Carried on the bearer and not only on the ID token: renewal replays
 		// it from the frozen session, so a bearer that omitted it would gain
 		// the claim at the first refresh and read as an UPGRADE in assurance
@@ -742,7 +760,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 		Groups:        opts.groups,
 		MFAVerified:   mfaVerified,
 		AMR:           opts.AMR,
-		ACR:           opts.ACR,
+		ACR:           acr,
 		AttestAAGUID:  opts.Attestation.AAGUID(),
 		AttestLevel:   string(opts.Attestation.Level()),
 	}
@@ -779,6 +797,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 			// it is what makes a renewal of THIS hardware login carry the same
 			// session identifier the login handed out.
 			SessionID: accessClaims.SessionID,
+			Origin:    sessionRefreshOrigin,
 			UserID:    opts.User.ID,
 			Roles:     EffectiveRoleIDs(opts.User),
 			Groups:    opts.groups,
@@ -790,7 +809,7 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 			// never earned for the whole refresh lifetime.
 			MFAVerified: mfaVerified,
 			AMR:         opts.AMR,
-			ACR:         opts.ACR,
+			ACR:         acr,
 			// Frozen from the same verified evidence the bearer above carries,
 			// so a renewal of this login asserts the provenance the login
 			// proved instead of dropping to an unattested session.
@@ -901,7 +920,9 @@ func (s *TokenService) IssueServiceAccountTokens(ctx context.Context, opts Servi
 		"auth_method":   "mtls",
 		"ptyp":          PrincipalTypeService,
 		"attest_method": opts.AttestMethod,
-		"amr":           opts.AMR,
+		// The acr/amr contract's one access-token exception: this grant
+		// issues no ID token (see IDTokenClaims.AMR).
+		"amr": opts.AMR,
 		"cnf": map[string]interface{}{
 			"x5t#S256": opts.CertThumbprintS256,
 		},
@@ -970,6 +991,32 @@ var hardwareAMRValues = map[string]struct{}{
 // requireProvenHardware refuses a token that would assert hardware without
 // verified evidence, whether the assertion is made through the ACR or through
 // an AMR value.
+// hardwareLoginACR enforces the ID token's acr and amr contract for a login
+// IssueHardwareTokens issues: amr names at least one method, and acr is
+// ACRHardwareAttested exactly when the attestation proves hardware, and is
+// absent otherwise. A caller-supplied ACR other than that one is refused;
+// ACRHardwareAttested without hardware evidence is refused by
+// requireProvenHardware.
+func hardwareLoginACR(opts HardwareTokenOptions) (string, error) {
+	named := false
+	for _, method := range opts.AMR {
+		if strings.TrimSpace(method) == "" {
+			return "", &HardwareLoginAMRError{}
+		}
+		named = true
+	}
+	if !named {
+		return "", &HardwareLoginAMRError{}
+	}
+	if opts.ACR != "" && opts.ACR != ACRHardwareAttested {
+		return "", &HardwareLoginACRError{ACR: opts.ACR}
+	}
+	if opts.Attestation.IsHardware() {
+		return ACRHardwareAttested, nil
+	}
+	return "", nil
+}
+
 func requireProvenHardware(opts HardwareTokenOptions) error {
 	if opts.Attestation.IsHardware() {
 		return nil

@@ -621,16 +621,14 @@ func TestTokenLiveness_ServiceMarkerSurvivesWithNoUserRecord(t *testing.T) {
 	}
 }
 
-// TestOAuthRefreshTokenRedeemedAtTheSessionEndpointKeepsTheImmutableHandle
-// proves every newly issued token carries the immutable handle.
+// TestOAuthRefreshTokenIsRefusedAtTheSessionEndpoint proves an OAuth-minted
+// refresh credential cannot be renewed at the session refresh endpoint.
 //
 // Refresh credentials from both issuance paths live in ONE store, so an
-// OAuth-minted one can be presented to the session-refresh endpoint. If its
-// frozen session carried no uid, that renewal would mint a brand-new access
-// token with no immutable handle — and principalLive DENIES a token carrying
-// neither uid nor a service marker, so the session would be dead at its next
-// liveness check.
-func TestOAuthRefreshTokenRedeemedAtTheSessionEndpointKeepsTheImmutableHandle(t *testing.T) {
+// OAuth-minted one can be presented to the session-refresh endpoint. Its grant
+// authenticated a client, and that endpoint authenticates none, so it is
+// refused as unknown; the record itself still carries the immutable handle.
+func TestOAuthRefreshTokenIsRefusedAtTheSessionEndpoint(t *testing.T) {
 	provider, storage := newCeremonyProvider(t, nil)
 	ctx := context.Background()
 
@@ -652,15 +650,20 @@ func TestOAuthRefreshTokenRedeemedAtTheSessionEndpointKeepsTheImmutableHandle(t 
 	}
 
 	renewed, err := provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: resp.RefreshToken})
-	if err != nil {
-		t.Fatalf("RefreshSession on an OAuth-minted credential: %v", err)
+	if err == nil {
+		t.Fatalf("RefreshSession redeemed an OAuth-minted credential without client authentication: %+v", renewed)
 	}
-	claims, err := provider.ValidateAccessToken(ctx, renewed.AccessToken)
-	if err != nil {
-		t.Fatalf("ValidateAccessToken: %v", err)
+	if !errors.As(err, new(*SessionRefreshUnknownTokenError)) {
+		t.Fatalf("RefreshSession error = %v, want *SessionRefreshUnknownTokenError", err)
 	}
-	if claims.UserID != user.ID {
-		t.Fatalf("renewed token uid = %d, want %d — a token minted today carries no immutable handle, so principalLive will deny it and the session is dead on its next liveness check", claims.UserID, user.ID)
+
+	// The OAuth-minted record still carries the immutable handle.
+	stored, err := storage.GetTokenByValue(ctx, resp.RefreshToken)
+	if err != nil {
+		t.Fatalf("GetTokenByValue: %v", err)
+	}
+	if stored.Session == nil || stored.Session.UserID != user.ID {
+		t.Fatalf("OAuth refresh record session = %+v, want uid %d", stored.Session, user.ID)
 	}
 }
 

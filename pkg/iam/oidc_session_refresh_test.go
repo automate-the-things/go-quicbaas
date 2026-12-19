@@ -471,3 +471,78 @@ func TestRefreshSession_RenewsAfterTheAccessTokenExpired(t *testing.T) {
 		t.Fatal("renewal across the expiry boundary did not rotate the credential")
 	}
 }
+
+// barrierTokenStorage holds every IsTokenRevoked call until release closes,
+// so two redemptions of one credential pass the revocation check together.
+type barrierTokenStorage struct {
+	TokenStorage
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (b *barrierTokenStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
+	b.arrived <- struct{}{}
+	<-b.release
+	return b.TokenStorage.IsTokenRevoked(ctx, jti)
+}
+
+// RevokeTokenIfLive passes the conditional revocation through to the wrapped
+// storage, which must implement ConditionalTokenRevoker.
+func (b *barrierTokenStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	return b.TokenStorage.(ConditionalTokenRevoker).RevokeTokenIfLive(ctx, jti)
+}
+
+// TestRefreshSession_ConcurrentRedeemSpendsTheCredentialOnce proves two
+// concurrent redemptions of one refresh credential cannot both renew: both
+// pass the revocation check, and the conditional rotation lets one through.
+func TestRefreshSession_ConcurrentRedeemSpendsTheCredentialOnce(t *testing.T) {
+	provider, _ := newSessionRefreshProvider(t, 15*time.Minute, time.Hour)
+	ctx := context.Background()
+	value, _, err := provider.IssueSessionRefresh(ctx, loginSession())
+	if err != nil {
+		t.Fatalf("IssueSessionRefresh: %v", err)
+	}
+
+	wrapper := &barrierTokenStorage{
+		TokenStorage: provider.tokenService.storage,
+		arrived:      make(chan struct{}, 2),
+		release:      make(chan struct{}),
+	}
+	provider.tokenService.storage = wrapper
+
+	type result struct {
+		tokens *SessionTokens
+		err    error
+	}
+	results := make(chan result, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			tokens, err := provider.RefreshSession(ctx, SessionRefreshRequest{RefreshToken: value})
+			results <- result{tokens, err}
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-wrapper.arrived:
+		case <-time.After(10 * time.Second):
+			t.Fatal("both redemptions did not reach the revocation check")
+		}
+	}
+	close(wrapper.release)
+
+	var renewed, refused int
+	for i := 0; i < 2; i++ {
+		r := <-results
+		switch {
+		case r.err == nil && r.tokens != nil:
+			renewed++
+		case errors.As(r.err, new(*SessionRefreshRejectedError)):
+			refused++
+		default:
+			t.Fatalf("unexpected RefreshSession result: tokens=%v err=%v", r.tokens, r.err)
+		}
+	}
+	if renewed != 1 || refused != 1 {
+		t.Fatalf("renewed=%d refused=%d; want exactly one of each", renewed, refused)
+	}
+}

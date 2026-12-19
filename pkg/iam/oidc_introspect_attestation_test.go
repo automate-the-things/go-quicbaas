@@ -18,10 +18,11 @@ const introspectionAttestationAAGUID = "cb69481e8ff7403993ec0a2729a154a8"
 func issueIntrospectionTestToken(t *testing.T, provider *OIDCProvider, opts HardwareTokenOptions) string {
 	t.Helper()
 	opts.User = &User{
-		ID:       liveUserID,
-		TenantID: "tenant-a",
-		Email:    fmt.Sprintf("%d@tenant-a.example.com", liveUserID),
-		Name:     fmt.Sprintf("Liveness %d", liveUserID),
+		Lifecycle: LifecycleActive,
+		ID:        liveUserID,
+		TenantID:  "tenant-a",
+		Email:     fmt.Sprintf("%d@tenant-a.example.com", liveUserID),
+		Name:      fmt.Sprintf("Liveness %d", liveUserID),
 	}
 	set, err := provider.IssueHardwareTokens(context.Background(), opts)
 	if err != nil {

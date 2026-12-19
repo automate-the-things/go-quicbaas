@@ -21,10 +21,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -405,6 +407,47 @@ func TestVerifyMTLSBoundToken_NilCert(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // memAppStorage is a minimal in-memory AppStorage implementation for unit tests.
+// outageAppStorage is an AppStorage whose client reads fail with a store
+// fault, as an unreachable client store does.
+type outageAppStorage struct {
+	iam.AppStorage
+}
+
+func (outageAppStorage) GetApp(context.Context, string) (*iam.Application, error) {
+	return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "test"}
+}
+
+// TestSelfSignedClientAuth_StoreOutageIsUnavailable proves a client-store
+// fault is reported as unavailable, not as an unknown client.
+func TestSelfSignedClientAuth_StoreOutageIsUnavailable(t *testing.T) {
+	cert, _ := makeSelfSigned(t, pkix.Name{CommonName: "agent"}, nil)
+	auth := iam.NewSelfSignedClientAuth(outageAppStorage{AppStorage: newMemAppStorage()})
+
+	_, err := auth.AuthenticateClient(context.Background(), cert, "app_tenant1_agent")
+	if !dberrors.Is(err, dberrors.ErrUnavailable) {
+		t.Fatalf("store outage error = %v, want ErrUnavailable", err)
+	}
+	if errors.Is(err, iam.ErrMTLSClientNotFound) {
+		t.Fatalf("store outage read as an unknown client: %v", err)
+	}
+}
+
+// TestPKIClientAuth_StoreOutageIsUnavailable proves the PKI authenticator
+// reports a client-store fault as unavailable once the chain verifies.
+func TestPKIClientAuth_StoreOutageIsUnavailable(t *testing.T) {
+	caCert, caKey, pool := makeCA(t)
+	cert := makeIssuedCert(t, caCert, caKey, pkix.Name{CommonName: "fleet-agent-1"}, nil)
+	auth := iam.NewPKIClientAuth(pool, outageAppStorage{AppStorage: newMemAppStorage()})
+
+	_, err := auth.AuthenticateClient(context.Background(), cert, "app_fleet_001")
+	if !dberrors.Is(err, dberrors.ErrUnavailable) {
+		t.Fatalf("store outage error = %v, want ErrUnavailable", err)
+	}
+	if errors.Is(err, iam.ErrMTLSClientNotFound) {
+		t.Fatalf("store outage read as an unknown client: %v", err)
+	}
+}
+
 type memAppStorage struct {
 	apps map[string]*iam.Application
 }

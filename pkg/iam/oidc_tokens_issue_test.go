@@ -32,14 +32,15 @@ func TestTokenService_IssueHardwareTokens(t *testing.T) {
 
 	set, err := service.IssueHardwareTokens(ctx, HardwareTokenOptions{
 		User: &User{
-			ID:       10001,
-			TenantID: "tenant-1",
-			Email:    "u@example.com",
-			Name:     "U",
-			Roles:    []string{"admin"},
+			Lifecycle: LifecycleActive,
+			ID:        10001,
+			TenantID:  "tenant-1",
+			Email:     "u@example.com",
+			Name:      "U",
+			Roles:     []string{"admin"},
 		},
 		AMR:         []string{"webauthn", "hwk"},
-		ACR:         "phr",
+		ACR:         ACRHardwareAttested,
 		Attestation: testHardwareAttestation("aaguid-1"),
 		ClientID:    "client-1",
 	})

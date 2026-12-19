@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -270,6 +271,62 @@ func isPrincipalLookupMiss(err error) bool {
 // ceremony-issued session token: it revokes by token value directly.
 func (p *OIDCProvider) RevokeSessionToken(ctx context.Context, token string) error {
 	return p.tokenService.RevokeToken(ctx, token)
+}
+
+// SessionLogoutRefusedError reports that a logout presented a refresh
+// credential it may not revoke: not an opaque session refresh credential this
+// provider issued, or one minted for another tenant, subject or session than
+// the authenticated bearer's. Nothing is revoked.
+type SessionLogoutRefusedError struct {
+	// Reason says which check refused the credential.
+	Reason string
+}
+
+func (e *SessionLogoutRefusedError) Error() string {
+	return "iam.OIDCProvider.RevokeSessionRefreshForBearer: refresh credential refused: " + e.Reason
+}
+
+// RevokeSessionRefreshForBearer revokes refresh, the session refresh
+// credential a logout presents, only when it belongs to the session of the
+// authenticated bearer: it must be a refresh credential a session login minted
+// (never an access token or an OAuth grant's refresh token), and its tenant,
+// subject and session id must equal the bearer's. Anything else answers
+// *SessionLogoutRefusedError and revokes nothing; a token store failure is
+// returned wrapped. A credential already revoked answers nil, so a retried
+// logout succeeds.
+func (p *OIDCProvider) RevokeSessionRefreshForBearer(ctx context.Context, refresh string, bearer *Claims) error {
+	if p.tokenService == nil {
+		return &SessionRefreshUnavailableError{}
+	}
+	if refresh == "" || bearer == nil || bearer.TenantID == "" || bearer.Subject == "" || bearer.SessionID == "" {
+		return &SessionLogoutRefusedError{Reason: "no refresh credential or no bearer session"}
+	}
+	stored, err := p.tokenService.storage.GetTokenByValue(withTokenTenant(ctx, bearer.TenantID), refresh)
+	switch {
+	case err != nil && dberrors.IsNotFound(err):
+		return &SessionLogoutRefusedError{Reason: "unknown refresh credential"}
+	case err != nil:
+		return fmt.Errorf("iam.OIDCProvider.RevokeSessionRefreshForBearer: look up refresh credential: %w", err)
+	case stored == nil:
+		return &SessionLogoutRefusedError{Reason: "unknown refresh credential"}
+	}
+	if stored.TokenType != TokenTypeRefresh || stored.Session == nil || stored.Session.Origin != sessionRefreshOrigin {
+		return &SessionLogoutRefusedError{Reason: "not a session refresh credential"}
+	}
+	sid := stored.SessionID
+	if sid == "" {
+		sid = stored.Session.SessionID
+	}
+	if stored.TenantID != bearer.TenantID || stored.Subject != bearer.Subject || sid != bearer.SessionID {
+		return &SessionLogoutRefusedError{Reason: "refresh credential belongs to another session"}
+	}
+	if stored.Revoked {
+		return nil
+	}
+	if err := p.tokenService.storage.RevokeToken(withTokenTenant(ctx, stored.TenantID), stored.JTI); err != nil {
+		return fmt.Errorf("iam.OIDCProvider.RevokeSessionRefreshForBearer: revoke refresh credential %s: %w", stored.JTI, err)
+	}
+	return nil
 }
 
 // RevokeSubjectBearers revokes the subject's unrevoked access and refresh

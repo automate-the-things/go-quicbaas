@@ -309,6 +309,11 @@ func (h *IAMHandler) Token(w http.ResponseWriter, r *http.Request) {
 		oauthErr := &iam.OAuthError{}
 		if errors.As(err, &oauthErr) {
 			statusCode := http.StatusBadRequest
+			if oauthErr.ErrorCode == ErrServerError {
+				// A client-store outage (clientAuthOAuthError): the server, not
+				// the request, failed, so answer 503 and let the client retry.
+				statusCode = http.StatusServiceUnavailable
+			}
 			if oauthErr.ErrorCode == ErrInvalidClient {
 				statusCode = http.StatusUnauthorized
 				challengeBasicClient(w, r)
@@ -474,6 +479,11 @@ func (h *IAMHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		oauthErr := &iam.OAuthError{}
 		if errors.As(err, &oauthErr) {
 			statusCode := http.StatusBadRequest
+			if oauthErr.ErrorCode == ErrServerError {
+				// A client-store outage (clientAuthOAuthError): the server, not
+				// the request, failed, so answer 503 and let the client retry.
+				statusCode = http.StatusServiceUnavailable
+			}
 			if oauthErr.ErrorCode == iam.ErrOAuthInvalidClient {
 				statusCode = http.StatusUnauthorized
 				challengeBasicClient(w, r)

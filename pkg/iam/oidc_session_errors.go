@@ -55,3 +55,22 @@ type SessionPrincipalDisabledError struct {
 func (e *SessionPrincipalDisabledError) Error() string {
 	return fmt.Sprintf("iam: session subject %q in tenant %q is not enabled", e.Subject, e.TenantID)
 }
+
+// HardwareLoginAMRError reports a hardware login issued without an
+// authentication method: every ID token IssueHardwareTokens issues names at
+// least one amr value, and none of them may be empty.
+type HardwareLoginAMRError struct{}
+
+func (e *HardwareLoginAMRError) Error() string {
+	return "iam: a hardware login must name at least one non-empty amr value"
+}
+
+// HardwareLoginACRError reports a hardware login asked to claim an acr other
+// than ACRHardwareAttested, the only acr the provider issues.
+type HardwareLoginACRError struct {
+	ACR string
+}
+
+func (e *HardwareLoginACRError) Error() string {
+	return fmt.Sprintf("iam: acr %q is not one the provider issues; only %q, for a hardware-attested login", e.ACR, ACRHardwareAttested)
+}

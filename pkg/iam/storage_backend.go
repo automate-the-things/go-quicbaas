@@ -92,6 +92,10 @@ type BackendStorage struct {
 	// one-time record needs it and refuses without it.
 	deleter linkIndexConditionalDeleter
 
+	// swapper is kv's compare-and-swap, or nil when kv has none. Spending a
+	// refresh credential once needs it and refuses without it.
+	swapper deletionSwapper
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
 }
@@ -113,10 +117,14 @@ func NewBackendStorage(kv interfaces.KVStore, opts ...StorageOption) *BackendSto
 	// The guarded delete is asserted the same way: a read followed by a
 	// plain delete cannot decide which caller took a one-time record.
 	deleter, _ := kv.(linkIndexConditionalDeleter)
+	// The compare-and-swap likewise: a read followed by a plain write cannot
+	// decide which of two concurrent revocations spent a credential.
+	swapper, _ := kv.(deletionSwapper)
 	return &BackendStorage{
 		kv:      kv,
 		creator: creator,
 		deleter: deleter,
+		swapper: swapper,
 		logger:  o.logger,
 	}
 }
@@ -974,21 +982,24 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 	if tid := TenantFromClientID(clientID); tid != "" {
 		data, err = s.get(appTenantContext(ctx, tid), appKey(tid, clientID))
 	}
-	if err != nil {
+	// Each fallback is taken on not-found only: a store fault or a sealed
+	// tenant on the scoped key fails closed instead of resolving a stale or
+	// legacy copy.
+	if err != nil && dberrors.IsNotFound(err) {
 		if tid := contextTenant(ctx); tid != "" {
 			data, err = s.get(ctx, appKey(tid, clientID))
 		}
 	}
-	if err != nil {
+	if err != nil && dberrors.IsNotFound(err) {
 		data, err = s.get(ctx, legacyAppKey(clientID))
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var app Application
 	if err := json.Unmarshal(data, &app); err != nil {
-		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: err}
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
 	}
 
 	return &app, nil
@@ -1126,11 +1137,25 @@ func (s *BackendStorage) ValidateClientSecret(ctx context.Context, clientID, cli
 		// reacting to. Nor is there anything to hide: a backend failure is not
 		// a per-client signal, so answering fast reveals nothing about which
 		// client IDs exist (Codex review of #118).
-		if dberrors.IsNotFound(err) {
+		//
+		// A record that does not decode IS a per-client signal (the id exists),
+		// so it is equalized like a missing one. A store outage is returned as
+		// clientStoreUnavailableError, so the token endpoint can answer
+		// server_error instead of telling the client its credentials are wrong.
+		switch {
+		case dberrors.IsNotFound(err):
 			_ = verifySecret(timingEqualizerDigest, clientSecret)
 			s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonUnknownClient)
+			return false, err
+		case errors.As(err, new(*appRecordCorruptError)):
+			_ = verifySecret(timingEqualizerDigest, clientSecret)
+			s.warnClientAuthFailed(clientID, contextTenant(ctx), clientAuthReasonRecordCorrupt)
+			return false, err
+		case errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
+			return false, err
+		default:
+			return false, &clientStoreUnavailableError{ClientID: clientID, Cause: err}
 		}
-		return false, err
 	}
 
 	// A record resolved out of a different tenant than the request was scoped
@@ -1172,6 +1197,7 @@ const (
 	clientAuthReasonSecretMismatch = "client_secret mismatch"
 	clientAuthReasonSecretUnusable = "stored client_secret unusable"
 	clientAuthReasonTenantMismatch = "tenant mismatch"
+	clientAuthReasonRecordCorrupt  = "client record does not decode"
 )
 
 // warnClientAuthFailed records which check refused a client authentication.
@@ -1344,13 +1370,15 @@ func (s *BackendStorage) GetToken(ctx context.Context, jti string) (*Token, erro
 	tenantID := contextTenant(ctx)
 	// Always attempt the tenant-scoped key first (an empty tenant still has a
 	// distinct scoped key, e.g. "__iam:token::<jti>"), then fall back to the
-	// legacy un-scoped global key (dual-read shim).
+	// legacy un-scoped global key (dual-read shim). The fallback is for
+	// not-found only: any other error on the scoped key is returned, so a
+	// store fault never resolves the legacy copy.
 	data, err := s.get(ctx, tokenKey(tenantID, jti))
-	if err != nil {
+	if err != nil && dberrors.IsNotFound(err) {
 		data, err = s.get(ctx, legacyTokenKey(jti))
-		if err != nil {
-			return nil, err
-		}
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	var token Token
@@ -1383,7 +1411,12 @@ func (s *BackendStorage) GetTokenByValue(ctx context.Context, tokenValue string)
 		// a tenant-scoped caller (the OAuth2 token endpoint scopes itself from
 		// the client id) is the only one that can still reach them. Without
 		// this, upgrading would strand every non-system-tenant OAuth refresh
-		// token that worked before it.
+		// token that worked before it. The fallback is for not-found only: an
+		// outage of the shared index is returned, never answered from the
+		// tenant-scoped copy.
+		if !dberrors.IsNotFound(err) {
+			return nil, err
+		}
 		if contextTenant(ctx) == "" {
 			return nil, err
 		}
@@ -1435,6 +1468,52 @@ func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 	// legacy-path read observes the revocation too.
 	_ = s.put(ctx, legacyTokenKey(jti), data)
 	return nil
+}
+
+// RevokeTokenIfLive marks a token revoked only if it is not already, and
+// reports whether this call did it. The write is a compare-and-swap against
+// the bytes read, so of two concurrent calls exactly one returns true.
+func (s *BackendStorage) RevokeTokenIfLive(ctx context.Context, jti string) (bool, error) {
+	const op = "iam.token.revoke_if_live"
+	if s.swapper == nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op}
+	}
+	scopedKey := tokenKey(contextTenant(ctx), jti)
+	readKey := scopedKey
+	raw, err := s.get(ctx, readKey)
+	if err != nil && dberrors.IsNotFound(err) {
+		// The legacy global key is read on not-found only, as GetToken does.
+		readKey = legacyTokenKey(jti)
+		raw, err = s.get(ctx, readKey)
+	}
+	if err != nil {
+		return false, err
+	}
+	var token Token
+	if err := json.Unmarshal(raw, &token); err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	if token.Revoked {
+		return false, nil
+	}
+	token.Revoked = true
+	next, err := json.Marshal(&token)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	ok, err := s.swapper.CompareAndSwap(ctx, readKey, raw, next)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !ok {
+		return false, nil
+	}
+	if readKey == scopedKey {
+		// Keep the legacy global record in sync during the migration window,
+		// best effort, as RevokeToken does.
+		_ = s.put(ctx, legacyTokenKey(jti), next)
+	}
+	return true, nil
 }
 
 // IsTokenRevoked checks if a token is revoked.

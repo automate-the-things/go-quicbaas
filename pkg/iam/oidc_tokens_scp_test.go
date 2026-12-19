@@ -347,11 +347,12 @@ func TestIssueHardwareTokens_AdminCarriesRolesAndCanonicalSubject(t *testing.T) 
 
 	set, err := svc.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
 		User: &User{
-			ID:       adminUserID,
-			TenantID: "system",
-			Email:    "admin@example.com",
-			Name:     "Admin",
-			Roles:    []string{"admin"},
+			Lifecycle: LifecycleActive,
+			ID:        adminUserID,
+			TenantID:  "system",
+			Email:     "admin@example.com",
+			Name:      "Admin",
+			Roles:     []string{"admin"},
 		},
 		AMR: []string{"webauthn", "hwk"},
 		ACR: ACRHardwareAttested,
@@ -402,12 +403,14 @@ func TestIssueHardwareTokens_NoRolesFallsBackToScope(t *testing.T) {
 
 	set, err := svc.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
 		User: &User{
-			ID:       987654321,
-			TenantID: "system",
-			Email:    "nobody@example.com",
-			Name:     "Nobody",
+			Lifecycle: LifecycleActive,
+			ID:        987654321,
+			TenantID:  "system",
+			Email:     "nobody@example.com",
+			Name:      "Nobody",
 			// no roles
 		},
+		AMR: []string{"webauthn"},
 	})
 	if err != nil {
 		t.Fatalf("IssueHardwareTokens: %v", err)
