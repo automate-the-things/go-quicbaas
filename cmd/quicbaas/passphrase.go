@@ -348,8 +348,68 @@ func readPassphraseLimited(r io.Reader, op string) (*secure.Buffer, error) {
 	}
 	defer scratch.Destroy()
 
-	//secure:unborrowed allocates-protected the terminal reader fills the scratch protected buffer one byte at a time.
-	dst := scratch.Bytes()
+	var out *secure.Buffer
+	if err := scratch.WithBytes(func(dst []byte) error {
+		var readErr error
+		out, readErr = readPassphraseInto(r, op, dst)
+		return readErr
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// protectExposedPassphrase moves a passphrase that already exists as an
+// immutable Go string into protected memory. The environment block and
+// argv both deliver one that way and neither can be wiped, so the residual
+// string outlives this call — that exposure is inherent to those two
+// sources and is exactly why --passphrase-stdin is documented first.
+func protectExposedPassphrase(exposed, op string) (*secure.Buffer, error) {
+	scratch := []byte(exposed)
+	buf, err := secure.NewBufferFromBytes(scratch)
+	if err != nil {
+		secure.Wipe(scratch)
+		return nil, errors.Wrapf(err, errors.ErrInternal, op,
+			"failed to move the passphrase into protected memory")
+	}
+	return buf, nil
+}
+
+// passphraseForStrategy drops a passphrase that no source on this
+// invocation actually asked to send, destroying it rather than returning
+// it. Verbs that select a strategy accept a passphrase only for the
+// passphrase strategy, so an exported QUICBAAS_BARRIER_PASSPHRASE left over
+// from an unseal must not ride along with a Shamir or hardware operation
+// that has nothing to do with it. A passphrase the operator typed here is
+// still forwarded — the server stays the authority on which strategies
+// accept one.
+func passphraseForStrategy(cmd *cobra.Command, strategy string, secret *secure.Buffer) *secure.Buffer {
+	if isPassphraseStrategyName(strategy) || passphraseRequested(cmd) {
+		return secret
+	}
+	secret.Destroy()
+	return nil
+}
+
+// trimOneTrailingNewline removes exactly one trailing line terminator,
+// "\n" or "\r\n", returning a window into b. Trimming one and only one is
+// what lets `printf '%s'` and `echo` deliver the same passphrase while a
+// passphrase that genuinely ends in a blank line keeps it.
+func trimOneTrailingNewline(b []byte) []byte {
+	if len(b) == 0 || b[len(b)-1] != '\n' {
+		return b
+	}
+	b = b[:len(b)-1]
+	if len(b) > 0 && b[len(b)-1] == '\r' {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+// readPassphraseInto reads one passphrase line from r into dst, the
+// scratch protected buffer's bytes, and returns it in its own protected
+// buffer.
+func readPassphraseInto(r io.Reader, op string, dst []byte) (*secure.Buffer, error) {
 	n := 0
 	for n < len(dst) {
 		m, rerr := r.Read(dst[n : n+1])
@@ -404,51 +464,4 @@ func readPassphraseLimited(r io.Reader, op string) (*secure.Buffer, error) {
 			"failed to move the passphrase into protected memory")
 	}
 	return buf, nil
-}
-
-// protectExposedPassphrase moves a passphrase that already exists as an
-// immutable Go string into protected memory. The environment block and
-// argv both deliver one that way and neither can be wiped, so the residual
-// string outlives this call — that exposure is inherent to those two
-// sources and is exactly why --passphrase-stdin is documented first.
-func protectExposedPassphrase(exposed, op string) (*secure.Buffer, error) {
-	scratch := []byte(exposed)
-	buf, err := secure.NewBufferFromBytes(scratch)
-	if err != nil {
-		secure.Wipe(scratch)
-		return nil, errors.Wrapf(err, errors.ErrInternal, op,
-			"failed to move the passphrase into protected memory")
-	}
-	return buf, nil
-}
-
-// passphraseForStrategy drops a passphrase that no source on this
-// invocation actually asked to send, destroying it rather than returning
-// it. Verbs that select a strategy accept a passphrase only for the
-// passphrase strategy, so an exported QUICBAAS_BARRIER_PASSPHRASE left over
-// from an unseal must not ride along with a Shamir or hardware operation
-// that has nothing to do with it. A passphrase the operator typed here is
-// still forwarded — the server stays the authority on which strategies
-// accept one.
-func passphraseForStrategy(cmd *cobra.Command, strategy string, secret *secure.Buffer) *secure.Buffer {
-	if isPassphraseStrategyName(strategy) || passphraseRequested(cmd) {
-		return secret
-	}
-	secret.Destroy()
-	return nil
-}
-
-// trimOneTrailingNewline removes exactly one trailing line terminator,
-// "\n" or "\r\n", returning a window into b. Trimming one and only one is
-// what lets `printf '%s'` and `echo` deliver the same passphrase while a
-// passphrase that genuinely ends in a blank line keeps it.
-func trimOneTrailingNewline(b []byte) []byte {
-	if len(b) == 0 || b[len(b)-1] != '\n' {
-		return b
-	}
-	b = b[:len(b)-1]
-	if len(b) > 0 && b[len(b)-1] == '\r' {
-		b = b[:len(b)-1]
-	}
-	return b
 }
