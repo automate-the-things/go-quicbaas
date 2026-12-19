@@ -352,7 +352,6 @@ func buildDataPlaneBarrierService(
 	ceremonyCore, err := qrdbsdk.NewCeremonyService(
 		&qrdbsdk.CeremonyConfig{DataDir: sealDir},
 		barrier,
-		credCore,
 		logger,
 	)
 	if err != nil {
