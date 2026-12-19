@@ -14,6 +14,10 @@ no Go toolchain:
                           import nothing of the module; one package for each
                           shard that has no other (iam's and kms's own files
                           drive the CLI binary)
+  test/integration/certfixture/cmd
+                          the certificate fixture generator every stack's
+                          certs-init runs; imports test/integration/certfixture
+                          and pkg/testutil/xkmsca
 """
 
 import importlib.util
@@ -52,6 +56,7 @@ def graph(*extra):
         entry(M + "/test/integration/iam.test", "testing"),
         entry(M + "/test/integration/secrets.test", "testing"),
         entry(M + "/test/integration/kms.test", "testing"),
+        entry(M + "/test/integration/certfixture/cmd", M + "/test/integration/certfixture", M + "/pkg/testutil/xkmsca", "fmt"),
     ]
     return "\n".join(lines + list(extra)) + "\n"
 
@@ -111,6 +116,14 @@ class Selection(unittest.TestCase):
     # The daemon runs in every shard's stack.
     def test_a_daemon_import_selects_every_shard(self):
         self.assertPick(["pkg/config/config.go"], EVERY)
+
+    # Every stack's certs-init runs the certificate fixture generator.
+    def test_the_certificate_fixture_generator_selects_every_shard(self):
+        for f in ["test/integration/certfixture/authority.go", "test/integration/certfixture/topology.json",
+                  "test/integration/certfixture/cmd/main.go", "pkg/testutil/xkmsca/builder.go"]:
+            self.assertPick([f], EVERY)
+        g = "\n".join(l for l in graph().splitlines() if not l.startswith(M + "/test/integration/certfixture/cmd\t"))
+        self.assertPick(["pkg/labstrings/allowlist.go"], EVERY, g=g)
 
     # What selects everything today still does.
     def test_build_and_ci_inputs_select_every_shard(self):
