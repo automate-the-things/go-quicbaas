@@ -69,6 +69,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
 
 // =============================================================================
@@ -363,12 +364,15 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	soPin, userPin := pins.field(0), pins.field(1)
+	defer secure.Wipe(soPin)
+	defer secure.Wipe(userPin)
 	if err := secret.WithBytes(func(raw []byte) error {
 		return client.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
 			Secret:          raw,
 			BarrierStrategy: barrierStrategy,
-			SOPin:           pins.field(0),
-			UserPin:         pins.field(1),
+			SOPin:           soPin,
+			UserPin:         userPin,
 		})
 	}); err != nil {
 		return formatError(err)
@@ -440,11 +444,14 @@ func runBarrierInitShamirCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	soPin, userPin := pins.field(0), pins.field(1)
+	defer secure.Wipe(soPin)
+	defer secure.Wipe(userPin)
 	resp, err := client.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
 		Threshold:   barrierThreshold,
 		TotalShares: barrierTotalShares,
-		SOPin:       pins.field(0),
-		UserPin:     pins.field(1),
+		SOPin:       soPin,
+		UserPin:     userPin,
 	})
 	if err != nil {
 		return formatError(err)
@@ -671,9 +678,11 @@ func runBarrierRecoveryGenerateCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	soPin := pins.field(0)
+	defer secure.Wipe(soPin)
 	resp, err := client.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: barrierThreshold,
-		SOPin:     pins.field(0),
+		SOPin:     soPin,
 	})
 	if err != nil {
 		return formatError(err)

@@ -25,9 +25,11 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // CredentialServiceUnavailableError is returned by every credential MCP
@@ -320,11 +322,14 @@ func executeCredentialRetrieveVersion(ctx context.Context, svc qrdbsdk.ServiceCr
 	}
 	defer buf.Destroy()
 	// The tool result is the wire DTO: the one boundary where the value
-	// leaves protected memory.
-	var value string
+	// leaves protected memory. It leaves as wipeable bytes whose JSON form is
+	// the plain JSON string the field has always carried, encoded straight
+	// from the protected view.
+	var value json.RawMessage
 	if err := buf.WithBytes(func(b []byte) error {
-		value = string(b)
-		return nil
+		encoded, err := json.Marshal(qrdbtransport.Secret(b))
+		value = encoded
+		return err
 	}); err != nil {
 		return nil, err
 	}
