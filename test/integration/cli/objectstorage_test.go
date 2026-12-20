@@ -57,6 +57,42 @@ func skipUnlessObjectCommandsRun(t *testing.T, runner *TestRunner, cmds ...Comma
 	}
 }
 
+// runObjectDataPlane runs fn on every transport as the provisioned admin of a
+// tenant of this test. objstore:put and the other object data-plane scopes are
+// tenant-only, so the system admin that RunForAllTransports presents is
+// refused them.
+func runObjectDataPlane(t *testing.T, name string, fn func(t *testing.T, runner *TestRunner)) {
+	RunForAllTransportsAsTenantAdmin(t, name, "objdata", fn)
+}
+
+// objectListKeys returns every complete key that `object list --output json`
+// printed; the table output shortens long keys.
+func objectListKeys(t *testing.T, stdout string) []string {
+	t.Helper()
+	var resp struct {
+		Objects []struct {
+			Key string `json:"key"`
+		} `json:"objects"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &resp), "object list JSON: %s", stdout)
+	keys := make([]string, 0, len(resp.Objects))
+	for _, o := range resp.Objects {
+		keys = append(keys, o.Key)
+	}
+	return keys
+}
+
+// objectListByTenantKeys returns every key that `object list-by-tenant
+// --output json` printed.
+func objectListByTenantKeys(t *testing.T, stdout string) []string {
+	t.Helper()
+	var resp struct {
+		Keys []string `json:"keys"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &resp), "object list-by-tenant JSON: %s", stdout)
+	return resp.Keys
+}
+
 // =============================================================================
 // Object Put Command Definitions
 // =============================================================================
@@ -1135,7 +1171,7 @@ func TestObjectStorageErrors(t *testing.T) {
 
 // TestObjectStoragePutGet tests object put and get operations.
 func TestObjectStoragePutGet(t *testing.T) {
-	RunForAllTransports(t, "PutGetLifecycle", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "PutGetLifecycle", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-object", namespace)
 
@@ -1181,7 +1217,7 @@ func TestObjectStoragePutGet(t *testing.T) {
 
 // TestObjectStoragePutWithOptions tests put with various options.
 func TestObjectStoragePutWithOptions(t *testing.T) {
-	RunForAllTransports(t, "PutWithMetadata", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "PutWithMetadata", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-meta-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-object-meta", namespace)
 
@@ -1203,7 +1239,7 @@ func TestObjectStoragePutWithOptions(t *testing.T) {
 		runner.Run(deleteCmd)
 	})
 
-	RunForAllTransports(t, "PutWithContentType", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "PutWithContentType", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-ct-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-object-ct", namespace)
 
@@ -1224,7 +1260,7 @@ func TestObjectStoragePutWithOptions(t *testing.T) {
 		runner.Run(deleteCmd)
 	})
 
-	RunForAllTransports(t, "PutWithTags", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "PutWithTags", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-tags-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-object-tags", namespace)
 
@@ -1252,7 +1288,7 @@ func TestObjectStoragePutWithOptions(t *testing.T) {
 
 // TestObjectStorageGetToFile tests getting objects to file.
 func TestObjectStorageGetToFile(t *testing.T) {
-	RunForAllTransports(t, "GetToFile", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "GetToFile", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-tofile-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-object-tofile", namespace)
 
@@ -1289,7 +1325,7 @@ func TestObjectStorageGetToFile(t *testing.T) {
 
 // TestObjectStorageList tests object listing operations.
 func TestObjectStorageList(t *testing.T) {
-	RunForAllTransports(t, "ListObjects", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "ListObjects", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-list-%d", time.Now().UnixNano())
 		keys := []string{
 			fmt.Sprintf("%s/obj1", namespace),
@@ -1347,7 +1383,7 @@ func TestObjectStorageList(t *testing.T) {
 
 // TestObjectStorageCopy tests object copy operations.
 func TestObjectStorageCopy(t *testing.T) {
-	RunForAllTransports(t, "CopyObject", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "CopyObject", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-copy-%d", time.Now().UnixNano())
 		sourceKey := fmt.Sprintf("%s/source-obj", namespace)
 		destKey := fmt.Sprintf("%s/dest-obj", namespace)
@@ -1388,7 +1424,7 @@ func TestObjectStorageCopy(t *testing.T) {
 		runner.Run(deleteCmd)
 	})
 
-	RunForAllTransports(t, "CopyWithoutTags", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "CopyWithoutTags", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-copy-notags-%d", time.Now().UnixNano())
 		sourceKey := fmt.Sprintf("%s/source-notags", namespace)
 		destKey := fmt.Sprintf("%s/dest-notags", namespace)
@@ -1425,7 +1461,7 @@ func TestObjectStorageCopy(t *testing.T) {
 
 // TestObjectStorageDelete tests object deletion.
 func TestObjectStorageDelete(t *testing.T) {
-	RunForAllTransports(t, "PermanentDelete", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "PermanentDelete", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-del-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-delete", namespace)
 
@@ -1458,7 +1494,7 @@ func TestObjectStorageDelete(t *testing.T) {
 		runner.RunAndAssert(ObjectDeleteNeedsPermanentCommand(key))
 	})
 
-	RunForAllTransports(t, "DeleteJSON", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "DeleteJSON", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-del-json-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-delete-json", namespace)
 
@@ -1489,9 +1525,12 @@ func TestObjectStorageDelete(t *testing.T) {
 
 // TestObjectStorageMetadata tests object metadata operations.
 func TestObjectStorageMetadata(t *testing.T) {
-	RunForAllTransports(t, "MetadataGetUpdate", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "MetadataGetUpdate", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-meta-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-metadata", namespace)
+		skipUnlessObjectCommandsRun(t, runner,
+			ObjectPutCommand(key, ""), ObjectMetadataGetCommand(key), ObjectMetadataGetJSONCommand(key),
+			ObjectMetadataUpdateCommand(key, ""), ObjectDeleteCommand(key))
 
 		tempDir := t.TempDir()
 		testFile := filepath.Join(tempDir, "test-metadata.txt")
@@ -1560,7 +1599,7 @@ func TestObjectStorageStats(t *testing.T) {
 
 // TestObjectStorageHead tests head (metadata without data) operations.
 func TestObjectStorageHead(t *testing.T) {
-	RunForAllTransports(t, "Head", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "Head", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-head-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-head", namespace)
 
@@ -1599,7 +1638,7 @@ func TestObjectStorageHead(t *testing.T) {
 
 // TestObjectStorageLifecycle tests lifecycle policy commands.
 func TestObjectStorageLifecycle(t *testing.T) {
-	RunForAllTransports(t, "LifecycleGetSet", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "LifecycleGetSet", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-lifecycle-%d", time.Now().UnixNano())
 
 		// Create an object first to establish the namespace
@@ -1637,7 +1676,7 @@ func TestObjectStorageLifecycle(t *testing.T) {
 
 // TestObjectStorageVerify tests object verification commands.
 func TestObjectStorageVerify(t *testing.T) {
-	RunForAllTransports(t, "Verify", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "Verify", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-verify-%d", time.Now().UnixNano())
 		key := fmt.Sprintf("%s/test-verify", namespace)
 		skipUnlessObjectCommandsRun(t, runner,
@@ -1727,25 +1766,42 @@ func TestObjectStorageMultiTenant(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, stdout, "tenant data")
 
-		stdout, _, err = runner.Run(ObjectListCommand(namespace))
+		stdout, _, err = runner.Run(ObjectListJSONCommand(namespace))
 		require.NoError(t, err)
-		assert.Contains(t, stdout, "tenant-obj")
+		assert.Contains(t, objectListKeys(t, stdout), key)
 
-		stdout, _, err = runner.Run(ObjectListByTenantCommand(runner.TenantAdminID()))
+		stdout, _, err = runner.Run(ObjectListByTenantJSONCommand(runner.TenantAdminID()))
 		require.NoError(t, err)
-		assert.Contains(t, stdout, "tenant-obj")
+		assert.Contains(t, objectListByTenantKeys(t, stdout), key)
 
-		// A second tenant's admin can neither read, list nor delete it.
+		// A second tenant's admin can put, read, list and delete an object of
+		// its own, so its refusals below are about the owner's object. It
+		// finds no object at the owner's key: get and delete answer not
+		// found, and its listing of the namespace has only its own key.
 		other := startTenantAdminSession(t, UniqueKey("objother"))
+		otherKey := fmt.Sprintf("%s/other-obj", namespace)
+		otherFile := filepath.Join(tempDir, "other-test.txt")
+		require.NoError(t, os.WriteFile(otherFile, []byte("other tenant data"), 0600))
 		runner.AsTenantOperator(other, func() {
-			runner.RunAndAssert(ObjectGetNotFoundCommand(key))
-
-			stdout, _, err := runner.Run(ObjectListCommand(namespace))
+			_, _, err := runner.Run(ObjectPutCommand(otherKey, otherFile))
 			require.NoError(t, err)
-			assert.NotContains(t, stdout, "tenant-obj")
+			stdout, _, err := runner.Run(ObjectGetCommand(otherKey))
+			require.NoError(t, err)
+			assert.Contains(t, stdout, "other tenant data")
 
-			_, _, err = runner.Run(ObjectDeleteCommand(key))
-			require.Error(t, err, "a second tenant deleted the owner's object")
+			stdout, stderr, err := runner.Run(ObjectGetNotFoundCommand(key))
+			requireNotFound(t, err, stdout+stderr)
+
+			stdout, _, err = runner.Run(ObjectListJSONCommand(namespace))
+			require.NoError(t, err)
+			assert.Equal(t, []string{otherKey}, objectListKeys(t, stdout))
+
+			stdout, stderr, err = runner.Run(ObjectDeleteCommand(key))
+			requireNotFound(t, err, stdout+stderr)
+
+			stdout, _, err = runner.Run(ObjectDeleteCommand(otherKey))
+			require.NoError(t, err)
+			assert.Contains(t, stdout, "deleted")
 		})
 
 		// The owner's object survived and the owner deletes it.
@@ -1761,7 +1817,7 @@ func TestObjectStorageMultiTenant(t *testing.T) {
 
 // TestObjectStorageListByTag tests list by tag operations.
 func TestObjectStorageListByTag(t *testing.T) {
-	RunForAllTransports(t, "ListByTag", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "ListByTag", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-ns-tag-%d", time.Now().UnixNano())
 		tagKey := "env"
 		tagValue := fmt.Sprintf("test-%d", time.Now().UnixNano())
@@ -1913,7 +1969,7 @@ func ObjectStorageFullSuite(namespace, testFilePath string) []CommandDef {
 
 // TestObjectStorageCompleteSuite runs a complete test suite.
 func TestObjectStorageCompleteSuite(t *testing.T) {
-	RunForAllTransports(t, "CompleteSuite", func(t *testing.T, runner *TestRunner) {
+	runObjectDataPlane(t, "CompleteSuite", func(t *testing.T, runner *TestRunner) {
 		namespace := fmt.Sprintf("test-complete-%d", time.Now().UnixNano())
 
 		tempDir := t.TempDir()
