@@ -99,6 +99,24 @@ type materialStores struct {
 	data      map[string]map[string][]byte
 	failNextD int
 	deletes   map[string]int
+	// putGate, when set, holds the next material write in flight.
+	putGate *materialPutGate
+}
+
+// materialPutGate holds one material write: the write stalls before it
+// lands (stalled), lands when land is closed (landed), and its caller then
+// stalls until resume is closed, as an issuer that stops after its mint.
+type materialPutGate struct {
+	stalled, land, landed, resume chan struct{}
+}
+
+func newMaterialPutGate() *materialPutGate {
+	return &materialPutGate{
+		stalled: make(chan struct{}),
+		land:    make(chan struct{}),
+		landed:  make(chan struct{}),
+		resume:  make(chan struct{}),
+	}
 }
 
 func newMaterialStores() *materialStores {
@@ -128,6 +146,18 @@ type materialStore struct {
 }
 
 func (s *materialStore) Put(_ context.Context, name string, value []byte) error {
+	s.f.mu.Lock()
+	gate := s.f.putGate
+	s.f.putGate = nil
+	s.f.mu.Unlock()
+	if gate != nil {
+		close(gate.stalled)
+		<-gate.land
+		defer func() {
+			close(gate.landed)
+			<-gate.resume
+		}()
+	}
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
 	if s.f.data[s.tenant] == nil {

@@ -83,8 +83,17 @@ type dynamicSecretsHandler struct {
 
 	// pendingMintGrace is how long the mint-cleanup retry leaves an issuance
 	// record alone after its reservation, so it never revokes material an
-	// issuance still in flight is about to lease.
+	// issuance still in flight is about to lease. It also bounds the
+	// generator's mint: an issuer's Generate runs under this deadline, so no
+	// material write of a reservation outlives its grace for long.
 	pendingMintGrace time.Duration
+
+	// cancelledMintRetention is how long a cancelled issuance record (one the
+	// cleanup claimed from pending, with no credential record) is kept after
+	// its cancellation. While it is kept, reads of the name are refused and
+	// every cleanup pass revokes the name again, so a material write still in
+	// flight when the cleanup claimed it is revoked when it lands.
+	cancelledMintRetention time.Duration
 }
 
 // dynamicSecretsMetrics tracks dynamic secrets operations.
@@ -160,12 +169,13 @@ func NewDynamicSecretsHandler(ctx context.Context, config *DynamicSecretsConfig)
 	}
 
 	svc := &dynamicSecretsHandler{
-		store:            config.Store,
-		leaseManager:     config.LeaseManager,
-		generatorReg:     config.GeneratorRegistry,
-		logger:           config.Logger.WithField("component", "dynamic_secrets_service"),
-		credentialRoles:  make(map[string]*credentials.Role),
-		pendingMintGrace: defaultPendingMintGrace,
+		store:                  config.Store,
+		leaseManager:           config.LeaseManager,
+		generatorReg:           config.GeneratorRegistry,
+		logger:                 config.Logger.WithField("component", "dynamic_secrets_service"),
+		credentialRoles:        make(map[string]*credentials.Role),
+		pendingMintGrace:       defaultPendingMintGrace,
+		cancelledMintRetention: defaultCancelledMintRetention,
 	}
 
 	svc.initMetrics()
@@ -629,7 +639,16 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
 		return nil, err
 	}
-	credential, err := generator.Generate(credentials.WithReservedCredentialID(ctx, reservedID), &grant)
+	// The mint runs under the reservation's grace: a cleanup claims the
+	// reservation only after it, so the material write it may race is one
+	// whose deadline has passed, and the cancelled record it keeps revokes
+	// such a write when it lands.
+	mintCtx, cancelMint := credentials.WithReservedCredentialID(ctx, reservedID), context.CancelFunc(func() {})
+	if s.pendingMintGrace > 0 {
+		mintCtx, cancelMint = context.WithTimeout(mintCtx, s.pendingMintGrace)
+	}
+	credential, err := generator.Generate(mintCtx, &grant)
+	cancelMint()
 	if err != nil {
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
 		s.abandonReservedMint(ctx, generator, reservedID, pendingKey)
@@ -1101,6 +1120,14 @@ type mintCleanup struct {
 	// false instead, and only then revokes the material, so an issuer and
 	// the cleanup never both act on one mint.
 	Completed bool `json:"completed,omitempty"`
+
+	// Cancelled marks an issuance the cleanup won from pending before any
+	// credential record was written. The record is kept for
+	// cancelledMintRetention after CancelledAt: a material write still in
+	// flight may land after the claim, and while the record is kept the
+	// name reads as not found and each cleanup pass revokes it again.
+	Cancelled   bool      `json:"cancelled,omitempty"`
+	CancelledAt time.Time `json:"cancelled_at,omitempty"`
 }
 
 // errIssuanceClaimed is returned by GenerateCredential when the mint-cleanup
@@ -1169,6 +1196,11 @@ func (s *dynamicSecretsHandler) completeIssuance(ctx context.Context, key string
 // defaultPendingMintGrace is the pendingMintGrace of a handler: far longer
 // than an issuance takes.
 const defaultPendingMintGrace = 5 * time.Minute
+
+// defaultCancelledMintRetention is the cancelledMintRetention of a handler:
+// several times the grace that bounds an issuer's mint, so a write the
+// cleanup raced lands while the cancelled record still drives its revoke.
+const defaultCancelledMintRetention = 4 * defaultPendingMintGrace
 
 // mintScopeTenant is the tenant a mint-cleanup record is scoped to: the
 // context's bound tenant, with the system tenant and no tenant alike "".
@@ -1374,6 +1406,8 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 	cctx, cancel := context.WithTimeout(ctx, mintCleanupTimeout)
 	defer cancel()
 
+	// claimed is set when this pass cancels a pending issuance.
+	claimed := false
 	if task.Completed {
 		// The issuance won its record: only the record is left over. The
 		// issuer deletes it itself; one it left is dropped once well past
@@ -1400,9 +1434,17 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 		// recorded its credential is completed for it, and any other is
 		// claimed, so the issuer fails rather than return material the
 		// cleanup revokes.
+		// A claim with no credential record cancels the issuance: the
+		// record is kept, so a material write still in flight is revoked
+		// by a later pass when it lands and the name never reads as one
+		// stored by hand.
 		next := *task
 		next.Pending = false
 		next.Completed = record != nil
+		next.Cancelled = record == nil
+		if next.Cancelled {
+			next.CancelledAt = time.Now().UTC()
+		}
 		swapped, err := s.swapIssuance(cctx, key, raw, &next)
 		if err != nil {
 			return false, err
@@ -1418,6 +1460,8 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 			// the issuer, or a later pass, to drop.
 			return true, nil
 		}
+		task = &next
+		claimed = true
 	}
 
 	generator, err := s.generatorReg.Get(task.GeneratorType)
@@ -1432,6 +1476,12 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 	}
 	if err := generator.Revoke(rctx, task.Credential); err != nil {
 		return false, api.NewOperationFailedError("revoke minted credential", err)
+	}
+	if task.Cancelled && (claimed || time.Since(task.CancelledAt) < s.cancelledMintRetention) {
+		// A cancelled issuance keeps its record past the pass that claims
+		// it, and until its retention ends: a late material write is
+		// revoked by the next pass, and reads of the name stay refused.
+		return claimed, nil
 	}
 	if err := s.store.Delete(cctx, key); err != nil {
 		return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete cleanup record", err)

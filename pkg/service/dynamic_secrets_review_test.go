@@ -429,6 +429,81 @@ func TestDynamicSecrets_SlowIssuerLosesToTheCleanupClaim(t *testing.T) {
 	require.Empty(t, leases.Leases, "the losing issuer left an active lease")
 }
 
+// A material write still in flight when the cleanup claims its issuance
+// lands after the claim. The cancelled record is kept, so the name reads as
+// not found and not as a credential stored by hand, and the next pass
+// revokes the late material. The record goes once its retention ends.
+func TestDynamicSecrets_CancelledIssuanceRevokesALateMaterialWrite(t *testing.T) {
+	f := newMaterialFixture(t)
+	bg := tenantctx.WithSystem(context.Background())
+	gate := newMaterialPutGate()
+	f.stores.mu.Lock()
+	f.stores.putGate = gate
+	f.stores.mu.Unlock()
+	resumed := false
+	t.Cleanup(func() {
+		if !resumed {
+			close(gate.resume)
+		}
+	})
+
+	errs := make(chan error, 1)
+	go func() {
+		_, err := f.svc.GenerateCredential(bg, &GenerateCredentialRequest{RoleName: "app-token"})
+		errs <- err
+	}()
+	select {
+	case <-gate.stalled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the mint never wrote its material")
+	}
+	var credentialID string
+	require.NoError(t, f.kv.Scan(bg, MintCleanupPrefix, func(key string, _ []byte) error {
+		credentialID = strings.TrimPrefix(key, MintCleanupPrefix)
+		return nil
+	}))
+	require.NotEmpty(t, credentialID)
+
+	cleaner := f.secondNode(t)
+	cleaner.pendingMintGrace = 0
+	settled, err := cleaner.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	raw, err := f.kv.Get(bg, MintCleanupPrefix+credentialID)
+	require.NoError(t, err, "the cleanup dropped the record of the issuance it cancelled")
+	task := &mintCleanup{}
+	require.NoError(t, json.Unmarshal(raw, task))
+	require.True(t, task.Cancelled)
+	require.False(t, task.CancelledAt.IsZero())
+
+	close(gate.land)
+	<-gate.landed
+	name := credstore.ReferenceName(credentialID)
+	require.True(t, f.stores.has("", name), "the late write did not land")
+	err = f.svc.ValidateCredentialLease(bg, credentialID)
+	require.Error(t, err, "late material passed the lease check")
+	require.NotErrorIs(t, err, ErrNotGeneratedCredential, "late material read as a credential stored by hand")
+	require.True(t, quicbaasErrors.IsNotFound(err), "%v", err)
+
+	settled, err = cleaner.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Zero(t, settled, "a pass inside the retention dropped the cancelled record")
+	require.False(t, f.stores.has("", name), "the next pass left the late material")
+	_, err = f.kv.Get(bg, MintCleanupPrefix+credentialID)
+	require.NoError(t, err, "the cancelled record went before its retention ended")
+
+	cleaner.cancelledMintRetention = 0
+	settled, err = cleaner.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	_, err = f.kv.Get(bg, MintCleanupPrefix+credentialID)
+	require.True(t, quicbaasErrors.IsNotFound(err), "the cancelled record outlived its retention: %v", err)
+
+	resumed = true
+	close(gate.resume)
+	require.ErrorIs(t, <-errs, errIssuanceClaimed)
+}
+
 // An issuer that recorded its credential before the cleanup reached its
 // record wins: the cleanup marks the issuance completed and revokes nothing,
 // and the issuer returns material that is still there.
