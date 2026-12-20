@@ -69,7 +69,9 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 	require.True(t, ok, "the service facade exposes the identity store")
 	identities, err := stores.GetIdentityStore(ctx)
 	require.NoError(t, err)
-	admin, err := identities.GetUserByEmail(ctx, qrdbsdk.SystemTenantID, "admin@system.qrdb.local")
+	// go-qrdb's first boot creates the admin with no email login key; it is
+	// found by its username.
+	admin, err := identities.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, bootstrapAdminUsername)
 	require.NoError(t, err, "first boot creates the bootstrap admin in the system tenant")
 	require.NotEmpty(t, admin.Username)
 	token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
