@@ -17,6 +17,8 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,4 +61,29 @@ func TestExecuteObjectDelete_PermanentArgument(t *testing.T) {
 		require.NoError(t, err, "args=%v", args)
 		mockSvc.AssertExpectations(t)
 	}
+}
+
+// Object IDs are seeded from UnixNano, above 2^53: two adjacent IDs keep
+// distinct, exact tokens in the put tool's result.
+func TestExecuteObjectPut_ObjectIDAbove2To53KeepsItsToken(t *testing.T) {
+	const base = uint64(1)<<53 + 1
+	tokens := make([]string, 0, 2)
+	for _, id := range []uint64{base, base + 1} {
+		mockSvc := &mockObjectStorageService{}
+		registry := newTestObjectStorageRegistry(mockSvc)
+		mockSvc.On("PutObject", mock.Anything, mock.AnythingOfType("*service.PutObjectRequest")).
+			Return(&service.PutObjectResponse{Key: "test:object.txt", ObjectID: id}, nil)
+
+		result, err := registry.executeObjectPut(context.Background(), map[string]interface{}{
+			"key":   "test:object.txt",
+			"value": "aGVsbG8=",
+		})
+		require.NoError(t, err)
+		text, err := json.Marshal(result)
+		require.NoError(t, err)
+		token := `"object_id":` + strconv.FormatUint(id, 10)
+		assert.Contains(t, string(text), token)
+		tokens = append(tokens, token)
+	}
+	assert.NotEqual(t, tokens[0], tokens[1])
 }

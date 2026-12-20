@@ -5,6 +5,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -492,8 +493,8 @@ func TestExecuteObjectBatchPut_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(1), resultMap["success_count"])
-	assert.Equal(t, float64(0), resultMap["fail_count"])
+	assert.Equal(t, json.Number("1"), resultMap["success_count"])
+	assert.Equal(t, json.Number("0"), resultMap["fail_count"])
 	mockSvc.AssertExpectations(t)
 }
 
@@ -528,8 +529,8 @@ func TestExecuteObjectBatchPut_InvalidObjectFormat(t *testing.T) {
 	result, err := registry.executeObjectBatchPut(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(0), resultMap["success_count"])
-	assert.Equal(t, float64(1), resultMap["fail_count"])
+	assert.Equal(t, json.Number("0"), resultMap["success_count"])
+	assert.Equal(t, json.Number("1"), resultMap["fail_count"])
 }
 
 func TestExecuteObjectBatchPut_MissingKeyOrValue(t *testing.T) {
@@ -546,8 +547,8 @@ func TestExecuteObjectBatchPut_MissingKeyOrValue(t *testing.T) {
 	result, err := registry.executeObjectBatchPut(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(0), resultMap["success_count"])
-	assert.Equal(t, float64(2), resultMap["fail_count"])
+	assert.Equal(t, json.Number("0"), resultMap["success_count"])
+	assert.Equal(t, json.Number("2"), resultMap["fail_count"])
 }
 
 func TestExecuteObjectBatchPut_ServiceError(t *testing.T) {
@@ -566,8 +567,8 @@ func TestExecuteObjectBatchPut_ServiceError(t *testing.T) {
 	result, err := registry.executeObjectBatchPut(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(0), resultMap["success_count"])
-	assert.Equal(t, float64(1), resultMap["fail_count"])
+	assert.Equal(t, json.Number("0"), resultMap["success_count"])
+	assert.Equal(t, json.Number("1"), resultMap["fail_count"])
 }
 
 func TestExecuteObjectBatchPut_Base64Value(t *testing.T) {
@@ -594,7 +595,7 @@ func TestExecuteObjectBatchPut_Base64Value(t *testing.T) {
 	result, err := registry.executeObjectBatchPut(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(1), resultMap["success_count"])
+	assert.Equal(t, json.Number("1"), resultMap["success_count"])
 }
 
 func TestExecuteObjectBatchGet_Success(t *testing.T) {
@@ -623,8 +624,8 @@ func TestExecuteObjectBatchGet_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(1), resultMap["success_count"])
-	assert.Equal(t, float64(0), resultMap["fail_count"])
+	assert.Equal(t, json.Number("1"), resultMap["success_count"])
+	assert.Equal(t, json.Number("0"), resultMap["fail_count"])
 	mockSvc.AssertExpectations(t)
 }
 
@@ -648,8 +649,8 @@ func TestExecuteObjectBatchGet_InvalidKeyFormat(t *testing.T) {
 	result, err := registry.executeObjectBatchGet(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(0), resultMap["success_count"])
-	assert.Equal(t, float64(2), resultMap["fail_count"])
+	assert.Equal(t, json.Number("0"), resultMap["success_count"])
+	assert.Equal(t, json.Number("2"), resultMap["fail_count"])
 }
 
 func TestExecuteObjectBatchGet_ServiceError(t *testing.T) {
@@ -663,8 +664,8 @@ func TestExecuteObjectBatchGet_ServiceError(t *testing.T) {
 	result, err := registry.executeObjectBatchGet(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(0), resultMap["success_count"])
-	assert.Equal(t, float64(1), resultMap["fail_count"])
+	assert.Equal(t, json.Number("0"), resultMap["success_count"])
+	assert.Equal(t, json.Number("1"), resultMap["fail_count"])
 }
 
 func TestExecuteObjectBatchGet_MetadataExcluded(t *testing.T) {
@@ -685,7 +686,7 @@ func TestExecuteObjectBatchGet_MetadataExcluded(t *testing.T) {
 	result, err := registry.executeObjectBatchGet(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(1), resultMap["success_count"])
+	assert.Equal(t, json.Number("1"), resultMap["success_count"])
 }
 
 func TestExecuteObjectBatchDelete_Success(t *testing.T) {
@@ -708,8 +709,8 @@ func TestExecuteObjectBatchDelete_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(1), resultMap["success_count"])
-	assert.Equal(t, float64(0), resultMap["fail_count"])
+	assert.Equal(t, json.Number("1"), resultMap["success_count"])
+	assert.Equal(t, json.Number("0"), resultMap["fail_count"])
 	mockSvc.AssertExpectations(t)
 }
 
@@ -730,8 +731,8 @@ func TestExecuteObjectBatchDelete_InvalidKeyFormat(t *testing.T) {
 	result, err := registry.executeObjectBatchDelete(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(0), resultMap["success_count"])
-	assert.Equal(t, float64(2), resultMap["fail_count"])
+	assert.Equal(t, json.Number("0"), resultMap["success_count"])
+	assert.Equal(t, json.Number("2"), resultMap["fail_count"])
 }
 
 func TestExecuteObjectBatchDelete_ServiceError(t *testing.T) {
@@ -745,8 +746,8 @@ func TestExecuteObjectBatchDelete_ServiceError(t *testing.T) {
 	result, err := registry.executeObjectBatchDelete(context.Background(), args)
 	require.NoError(t, err)
 	resultMap := result.(map[string]interface{})
-	assert.Equal(t, float64(0), resultMap["success_count"])
-	assert.Equal(t, float64(1), resultMap["fail_count"])
+	assert.Equal(t, json.Number("0"), resultMap["success_count"])
+	assert.Equal(t, json.Number("1"), resultMap["fail_count"])
 }
 
 // =============================================================================
