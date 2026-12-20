@@ -287,7 +287,10 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 	if err != nil {
 		return nil, err
 	}
-	versioned, _ := m.adminStorage.(versionedAdminStorage)
+	versioned, err := m.versionedStorage("iam.admin.assignment.update")
+	if err != nil {
+		return nil, err
+	}
 	auditID, err := generateAuditLogID()
 	if err != nil {
 		return nil, err
@@ -295,19 +298,13 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 
 	var assignment *AdminAssignment
 	var prev AdminAssignment
+	var written []byte
 	for attempt := 1; ; attempt++ {
 		// Read the assignment with the version it is decided on.
 		var version []byte
-		if versioned != nil {
-			assignment, version, err = versioned.getAssignmentVersion(ctx, id)
-		} else {
-			assignment, err = m.adminStorage.GetAssignment(ctx, id)
-		}
+		assignment, version, err = m.readAssignmentVersion(ctx, versioned, id)
 		if err != nil {
-			if dberrors.IsNotFound(err) {
-				return nil, ErrAdminAssignmentNotFound
-			}
-			return nil, api.NewOperationFailedError("get assignment", err)
+			return nil, err
 		}
 		if err := checkAssignmentUpdate(assignment, opts, callerTenant, system, check); err != nil {
 			return nil, err
@@ -322,15 +319,10 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 			return nil, err
 		}
 
-		if versioned == nil {
-			if err := m.adminStorage.UpdateAssignment(ctx, assignment); err != nil {
-				return nil, api.NewOperationFailedError("update assignment", err)
-			}
-			break
-		}
 		// Commit only over the version that was checked: a record another
 		// writer changed meanwhile is read and checked again.
-		swapped, err := versioned.swapAssignment(ctx, assignment, version)
+		var swapped bool
+		written, swapped, err = versioned.SwapAssignment(ctx, assignment, version)
 		if err != nil {
 			return nil, api.NewOperationFailedError("update assignment", err)
 		}
@@ -338,8 +330,7 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 			break
 		}
 		if attempt >= assignmentUpdateAttempts {
-			return nil, &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.admin.assignment.update",
-				Err: &IAMMessageError{Message: "the assignment kept changing while the update was written"}}
+			return nil, assignmentConflict("iam.admin.assignment.update")
 		}
 	}
 
@@ -361,9 +352,11 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 			"user_id": assignment.UserID,
 		},
 	}); err != nil {
+		// Restore only over the version this update wrote: a later change
+		// by another writer (a revocation, say) stands.
 		auditErr := api.NewOperationFailedError("audit admin.assignment.update", err)
-		if rbErr := m.adminStorage.UpdateAssignment(ctx, &prev); rbErr != nil {
-			return nil, errors.Join(auditErr, rbErr)
+		if _, _, rbErr := versioned.SwapAssignment(ctx, &prev, written); rbErr != nil {
+			return nil, errors.Join(auditErr, api.NewOperationFailedError("restore assignment "+id, rbErr))
 		}
 		return nil, auditErr
 	}
@@ -375,13 +368,55 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 // conditional write keeps losing to concurrent assignment writes.
 const assignmentUpdateAttempts = 5
 
-// versionedAdminStorage is the conditional-write surface of an AdminStorage:
-// getAssignmentVersion reads an assignment with an opaque version of the
-// stored record, and swapAssignment writes only while the record is still
-// that version (false when it changed or is gone).
-type versionedAdminStorage interface {
-	getAssignmentVersion(ctx context.Context, id string) (*AdminAssignment, []byte, error)
-	swapAssignment(ctx context.Context, assignment *AdminAssignment, version []byte) (bool, error)
+// VersionedAdminStorage is the conditional-write capability of an
+// AdminStorage. An assignment update or delete is decided on the record it
+// read, so the AdminManager commits it only over that record: a store
+// without this capability is refused an update or a delete.
+type VersionedAdminStorage interface {
+	// GetAssignmentVersion reads an assignment with an opaque version of
+	// the stored record. A missing one is a not-found error.
+	GetAssignmentVersion(ctx context.Context, id string) (*AdminAssignment, []byte, error)
+
+	// SwapAssignment writes assignment only while the stored record is
+	// still version and returns the version it wrote; ok is false when the
+	// record changed or is gone.
+	SwapAssignment(ctx context.Context, assignment *AdminAssignment, version []byte) (written []byte, ok bool, err error)
+
+	// DeleteAssignmentVersion removes the assignment only while the stored
+	// record is still version; it reports false when the record changed or
+	// is gone.
+	DeleteAssignmentVersion(ctx context.Context, id string, version []byte) (bool, error)
+}
+
+// versionedStorage returns the store's conditional-write capability, or
+// refuses op when the store has none.
+func (m *AdminManager) versionedStorage(op string) (VersionedAdminStorage, error) {
+	versioned, ok := m.adminStorage.(VersionedAdminStorage)
+	if !ok {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op,
+			Err: &IAMMessageError{Message: "the admin assignment store has no conditional write"}}
+	}
+	return versioned, nil
+}
+
+// readAssignmentVersion reads assignment id with the version it is decided
+// on.
+func (m *AdminManager) readAssignmentVersion(ctx context.Context, versioned VersionedAdminStorage, id string) (*AdminAssignment, []byte, error) {
+	assignment, version, err := versioned.GetAssignmentVersion(ctx, id)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, nil, ErrAdminAssignmentNotFound
+		}
+		return nil, nil, api.NewOperationFailedError("get assignment "+id, err)
+	}
+	return assignment, version, nil
+}
+
+// assignmentConflict reports a write that kept losing to concurrent writes
+// of the same assignment.
+func assignmentConflict(op string) error {
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: op,
+		Err: &IAMMessageError{Message: "the assignment kept changing while the change was written"}}
 }
 
 // checkAssignmentUpdate refuses an update of assignment the caller may not
@@ -463,34 +498,43 @@ func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check fu
 		return err
 	}
 
-	// Get assignment for audit logging
-	assignment, err := m.adminStorage.GetAssignment(ctx, id)
+	versioned, err := m.versionedStorage("iam.admin.assignment.delete")
 	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return ErrAdminAssignmentNotFound
-		}
-		return api.NewOperationFailedError("get assignment", err)
+		return err
 	}
-	if !system && !assignmentWithinTenant(assignment, callerTenant) {
-		return ErrAdminAssignmentNotFound
-	}
-	if check != nil {
-		if err := check(assignment); err != nil {
-			return err
-		}
-	}
-
 	auditID, err := generateAuditLogID()
 	if err != nil {
 		return err
 	}
 
-	// Delete assignment
-	if err := m.adminStorage.DeleteAssignment(ctx, id); err != nil {
-		if dberrors.IsNotFound(err) {
+	var assignment *AdminAssignment
+	for attempt := 1; ; attempt++ {
+		var version []byte
+		assignment, version, err = m.readAssignmentVersion(ctx, versioned, id)
+		if err != nil {
+			return err
+		}
+		if !system && !assignmentWithinTenant(assignment, callerTenant) {
 			return ErrAdminAssignmentNotFound
 		}
-		return api.NewOperationFailedError("delete assignment", err)
+		if check != nil {
+			if err := check(assignment); err != nil {
+				return err
+			}
+		}
+		// Delete only the version that was checked: a record another
+		// writer changed meanwhile (moved to another tenant, say) is read
+		// and checked again.
+		deleted, err := versioned.DeleteAssignmentVersion(ctx, id, version)
+		if err != nil {
+			return api.NewOperationFailedError("delete assignment", err)
+		}
+		if deleted {
+			break
+		}
+		if attempt >= assignmentUpdateAttempts {
+			return assignmentConflict("iam.admin.assignment.delete")
+		}
 	}
 
 	// Audit log. A revocation with no record must not stand: put the
@@ -514,7 +558,7 @@ func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check fu
 	}); err != nil {
 		auditErr := api.NewOperationFailedError("audit admin.assignment.delete", err)
 		if rbErr := m.adminStorage.CreateAssignment(ctx, assignment); rbErr != nil {
-			return errors.Join(auditErr, rbErr)
+			return errors.Join(auditErr, api.NewOperationFailedError("restore assignment "+id, rbErr))
 		}
 		return auditErr
 	}
@@ -823,9 +867,8 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 		}
 	}
 	if granting != nil {
-		// Update last used timestamp
 		granting.LastUsedAt = &now
-		_ = m.adminStorage.UpdateAssignment(sources[granting.ID], granting)
+		m.recordAssignmentUse(sources[granting.ID], granting.ID, now)
 
 		return grantedCheckResponse(ctx, granting, req.Permission), nil
 	}
@@ -839,6 +882,25 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 		Allowed: false,
 		Reason:  reason,
 	}, nil
+}
+
+// recordAssignmentUse sets an assignment's LastUsedAt in store, as a
+// conditional write over the record as it stands now: only the timestamp
+// changes, so a revocation or denial written since the check read the
+// record is never undone, and a write that loses to another is skipped. The
+// timestamp is advisory: a store without conditional writes is not written,
+// and a failed write does not fail the check it records.
+func (m *AdminManager) recordAssignmentUse(store context.Context, id string, at time.Time) {
+	versioned, ok := m.adminStorage.(VersionedAdminStorage)
+	if !ok {
+		return
+	}
+	current, version, err := versioned.GetAssignmentVersion(store, id)
+	if err != nil {
+		return
+	}
+	current.LastUsedAt = &at
+	_, _, _ = versioned.SwapAssignment(store, current, version)
 }
 
 // checkAssignments returns the user's assignments a permission check

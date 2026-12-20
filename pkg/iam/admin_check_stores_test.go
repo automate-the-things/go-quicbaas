@@ -95,6 +95,18 @@ func (s *tenantStoresAdminStorage) GetUserAssignments(ctx context.Context, userI
 	return s.read(ctx).GetUserAssignments(ctx, userID)
 }
 
+func (s *tenantStoresAdminStorage) GetAssignmentVersion(ctx context.Context, id string) (*AdminAssignment, []byte, error) {
+	return s.read(ctx).GetAssignmentVersion(ctx, id)
+}
+
+func (s *tenantStoresAdminStorage) SwapAssignment(ctx context.Context, a *AdminAssignment, version []byte) ([]byte, bool, error) {
+	return s.of(ctx).SwapAssignment(ctx, a, version)
+}
+
+func (s *tenantStoresAdminStorage) DeleteAssignmentVersion(ctx context.Context, id string, version []byte) (bool, error) {
+	return s.of(ctx).DeleteAssignmentVersion(ctx, id, version)
+}
+
 func newTenantStoresManager(t *testing.T) (*AdminManager, *tenantStoresAdminStorage) {
 	t.Helper()
 	storage := newTenantStoresAdminStorage()
