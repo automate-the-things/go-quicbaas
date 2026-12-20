@@ -5614,6 +5614,11 @@ integration-test-kubernetes-build-tag: ## Run the kubernetes build tag integrati
 	@echo "$(BLUE)Running kubernetes build tag integration tests...$(NC)"
 	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/kubernetes_build_tag/...
 
+.PHONY: integration-test-plugin-namespace
+integration-test-plugin-namespace: ## Run the plugin namespace guard suite (guards pass on the shipped tags; a planted reserved name fails the build). No Docker.
+	@echo "$(BLUE)Running plugin namespace guard integration tests...$(NC)"
+	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_namespace/...
+
 # =============================================================================
 # KV Store Adapter Tests
 # =============================================================================
