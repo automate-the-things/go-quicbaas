@@ -651,7 +651,7 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 	cancelMint()
 	if err != nil {
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
-		s.abandonReservedMint(ctx, generator, reservedID, pendingKey)
+		s.abandonReservedMint(ctx, generator, reservedID, pendingKey, pendingRaw)
 		return nil, api.NewOperationFailedError("generate credential", err)
 	}
 	if credential.CredentialID != reservedID {
@@ -1366,20 +1366,43 @@ func (s *dynamicSecretsHandler) moveReservedMint(ctx context.Context, generatorT
 	return key, raw, nil
 }
 
-// abandonReservedMint revokes whatever a failed Generate may have minted
-// under the reserved ID, and drops the issuance record once that is done. A
-// failed revoke leaves the record for the retry.
-func (s *dynamicSecretsHandler) abandonReservedMint(ctx context.Context, generator credentials.CredentialGenerator, id, key string) {
+// abandonReservedMint cancels the issuance record of a failed Generate and
+// revokes whatever it may have minted under the reserved ID. The cancelled
+// record is kept for its retention, so a late write is revoked by the mint
+// cleanup.
+func (s *dynamicSecretsHandler) abandonReservedMint(
+	ctx context.Context, generator credentials.CredentialGenerator, id, key string, raw []byte) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintCleanupTimeout)
 	defer cancel()
-	if err := generator.Revoke(cctx, &credentials.Credential{CredentialID: id}); err != nil {
-		s.logger.WithFields(map[string]interface{}{"credential_id": id}).WithError(err).
-			Warn("A failed mint could not be revoked; its issuance record is kept for retry")
+	fields := map[string]interface{}{"credential_id": id}
+	// The issuance record is cancelled, never deleted: a material write
+	// whose outcome the failed mint could not see may still land, and the
+	// cancelled record keeps the name refused and has each cleanup pass
+	// revoke it until the record's retention ends. The issuer cancels only
+	// the record it reserved; a cleanup that already claimed it owns the
+	// revocation, and a record left pending is claimed by the next pass.
+	task := &mintCleanup{}
+	if err := json.Unmarshal(raw, task); err != nil {
+		s.logger.WithFields(fields).WithError(err).
+			Warn("Issuance record of a failed mint could not be decoded; it is left for the mint cleanup")
 		return
 	}
-	if err := s.store.Delete(cctx, key); err != nil {
-		s.logger.WithFields(map[string]interface{}{"credential_id": id}).WithError(err).
-			Warn("Issuance record of a failed mint could not be deleted")
+	next := *task
+	next.Pending = false
+	next.Cancelled = true
+	next.CancelledAt = time.Now().UTC()
+	swapped, err := s.swapIssuance(cctx, key, raw, &next)
+	if err != nil {
+		s.logger.WithFields(fields).WithError(err).
+			Warn("Issuance record of a failed mint could not be cancelled; it is left for the mint cleanup")
+		return
+	}
+	if !swapped {
+		return
+	}
+	if err := generator.Revoke(cctx, &credentials.Credential{CredentialID: id}); err != nil {
+		s.logger.WithFields(fields).WithError(err).
+			Warn("A failed mint could not be revoked; its cancelled issuance record is kept for retry")
 	}
 }
 

@@ -504,6 +504,47 @@ func TestDynamicSecrets_CancelledIssuanceRevokesALateMaterialWrite(t *testing.T)
 	require.ErrorIs(t, <-errs, errIssuanceClaimed)
 }
 
+// A mint whose material write fails with an outcome the issuer cannot see
+// cancels its issuance record and keeps it: a write that commits after the
+// failed mint's revoke reads as not found, never as a credential stored by
+// hand, and the next cleanup pass revokes it.
+func TestDynamicSecrets_FailedMintKeepsItsCancelledRecordForALateWrite(t *testing.T) {
+	f := newMaterialFixture(t)
+	bg := tenantctx.WithSystem(context.Background())
+	f.stores.mu.Lock()
+	f.stores.putErr = context.DeadlineExceeded
+	f.stores.mu.Unlock()
+
+	_, err := f.svc.GenerateCredential(bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.Error(t, err)
+	var credentialID string
+	require.NoError(t, f.kv.Scan(bg, MintCleanupPrefix, func(key string, _ []byte) error {
+		credentialID = strings.TrimPrefix(key, MintCleanupPrefix)
+		return nil
+	}))
+	require.NotEmpty(t, credentialID, "the failed mint dropped its issuance record")
+	raw, err := f.kv.Get(bg, MintCleanupPrefix+credentialID)
+	require.NoError(t, err)
+	task := &mintCleanup{}
+	require.NoError(t, json.Unmarshal(raw, task))
+	require.True(t, task.Cancelled, "the failed mint left its record pending")
+	require.False(t, task.Pending)
+	require.False(t, task.CancelledAt.IsZero())
+
+	name := credstore.ReferenceName(credentialID)
+	store, err := f.stores.storeFor(bg)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(bg, name, []byte("late")))
+	err = f.svc.ValidateCredentialLease(bg, credentialID)
+	require.Error(t, err, "late material passed the lease check")
+	require.NotErrorIs(t, err, ErrNotGeneratedCredential, "late material read as a credential stored by hand")
+
+	settled, err := f.svc.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Zero(t, settled, "a pass inside the retention dropped the cancelled record")
+	require.False(t, f.stores.has("", name), "the cleanup pass left the late material")
+}
+
 // An issuer that recorded its credential before the cleanup reached its
 // record wins: the cleanup marks the issuance completed and revokes nothing,
 // and the issuer returns material that is still there.

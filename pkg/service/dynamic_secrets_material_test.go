@@ -101,6 +101,9 @@ type materialStores struct {
 	deletes   map[string]int
 	// putGate, when set, holds the next material write in flight.
 	putGate *materialPutGate
+	// putErr, when set, fails the next material write without storing it,
+	// as a write whose outcome the writer could not see.
+	putErr error
 }
 
 // materialPutGate holds one material write: the write stalls before it
@@ -149,7 +152,12 @@ func (s *materialStore) Put(_ context.Context, name string, value []byte) error 
 	s.f.mu.Lock()
 	gate := s.f.putGate
 	s.f.putGate = nil
+	putErr := s.f.putErr
+	s.f.putErr = nil
 	s.f.mu.Unlock()
+	if putErr != nil {
+		return putErr
+	}
 	if gate != nil {
 		close(gate.stalled)
 		<-gate.land
