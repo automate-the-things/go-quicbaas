@@ -177,7 +177,6 @@ func TestIAMService_ListUsers_PagesWhenTotalIsRowCount(t *testing.T) {
 	}
 }
 
-
 // boundaryIAMServer serves a 101-user tenant and reports the whole listing's
 // total, as the production IAMServiceAdapter does.
 type boundaryIAMServer struct {

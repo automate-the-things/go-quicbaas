@@ -2311,7 +2311,6 @@ func mapServerPolicyListToSDK(resp interface{}) interface{} {
 	return result
 }
 
-
 // defaultPolicyPageSize is the page a policy listing asks for when the
 // request names no limit, the server's own default.
 const defaultPolicyPageSize = 100
