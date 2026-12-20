@@ -271,6 +271,18 @@ func (b *KVBackend) StoreVersionIfCurrent(ctx context.Context, path string, expe
 	return b.storeVersion(ctx, path, &expected, data, metadata)
 }
 
+// StoreVersionIfAbsent stores a new version only while path has no current,
+// undeleted record. The absence check and the pointer publication are one
+// compare-and-swap, so of two writers that both observed the path absent
+// only one publishes; the other gets ErrWriteConflict. A store without
+// compare-and-swap is refused.
+func (b *KVBackend) StoreVersionIfAbsent(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error) {
+	if _, guarded := b.store.(guardedKVStore); !guarded {
+		return 0, errUnguardedConditionalWrite()
+	}
+	return b.storeVersion(ctx, path, absentRead(), data, metadata)
+}
+
 // storeVersion is StoreVersion, conditional on the current version when
 // expected is positive.
 func (b *KVBackend) storeVersion(ctx context.Context, path string, expected *ReadVersion, data map[string][]byte, metadata map[string]string) (int, error) {
@@ -289,7 +301,13 @@ func (b *KVBackend) storeVersion(ctx context.Context, path string, expected *Rea
 	if err != nil {
 		return 0, err
 	}
-	if expected != nil {
+	if expected != nil && expected.absent {
+		// The pointer CAS below publishes only over the observed raw
+		// pointer, so a writer that published after this check loses.
+		if observedRaw != nil && !cur.Deleted {
+			return 0, staleReadError(*expected, cur.Version, false, true)
+		}
+	} else if expected != nil {
 		if cur.Version != expected.Version || cur.Deleted {
 			return 0, staleReadError(*expected, cur.Version, cur.Deleted, false)
 		}

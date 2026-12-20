@@ -303,6 +303,17 @@ func (eb *EncryptedBackend) StoreVersionIfCurrent(ctx context.Context, path stri
 	return eb.storeVersion(ctx, path, &expected, data, metadata, nil)
 }
 
+// StoreVersionIfAbsent stores a new version only while path has no current,
+// undeleted record; the check is part of the guarded publication, so of two
+// writers that both observed the path absent only one publishes and the
+// other gets ErrWriteConflict. A store without compare-and-swap is refused.
+func (eb *EncryptedBackend) StoreVersionIfAbsent(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error) {
+	if _, guarded := eb.store.(historyGuardedKVStore); !guarded {
+		return 0, errUnguardedConditionalWrite()
+	}
+	return eb.storeVersion(ctx, path, absentRead(), data, metadata, nil)
+}
+
 // storeVersion encrypts and saves a secret under opts and returns the
 // version it assigned.
 func (eb *EncryptedBackend) storeVersion(ctx context.Context, path string, expected *ReadVersion, data map[string][]byte, metadata map[string]string, opts *StoreOptions) (int, error) {
@@ -358,7 +369,7 @@ func (eb *EncryptedBackend) storeVersion(ctx context.Context, path string, expec
 			// rotation): without explicit options it keeps that record's key and
 			// algorithm, so a secret stored under a tenant DEK or an HSM key is
 			// not re-encrypted under the backend's default key.
-			if opts == nil {
+			if opts == nil && !expected.absent {
 				last := versions.Versions[len(versions.Versions)-1]
 				// The read path's key: KeyIdentifier, or a legacy record's KeyID.
 				if last.KeyIdentifier != "" {
@@ -949,6 +960,12 @@ func (eb *EncryptedBackend) loadVersions(ctx context.Context, path string) (*sec
 // record is the one read: the number, undeleted, and (because Destroy lets
 // the numbering restart) the same data and metadata.
 func (eb *EncryptedBackend) checkReadVersion(ctx context.Context, versions *secretVersions, expected ReadVersion) error {
+	if expected.absent {
+		if versions == nil || len(versions.Versions) == 0 || versions.Deleted || versions.Versions[len(versions.Versions)-1].Deleted {
+			return nil
+		}
+		return staleReadError(expected, versions.latest(), false, true)
+	}
 	if versions == nil || len(versions.Versions) == 0 {
 		return staleReadError(expected, 0, false, false)
 	}
@@ -980,15 +997,28 @@ func (eb *EncryptedBackend) saveVersionsIfUnchanged(ctx context.Context, path st
 	if !guarded {
 		return errUnguardedConditionalWrite()
 	}
-	if observedRaw == nil {
-		// checkReadVersion refuses an absent record; nothing to publish over.
-		return staleReadError(expected, 0, false, false)
-	}
 	raw, err := json.Marshal(versions)
 	if err != nil {
 		return ErrSerializationFailed
 	}
-	stored, err := g.CompareAndSwap(ctx, secretKey(path), observedRaw, raw)
+	var stored bool
+	switch {
+	case observedRaw == nil && expected.absent:
+		// A first write publishes only while no record exists: of two
+		// writers that both observed the path absent, one publishes.
+		creator, ok := eb.store.(interface {
+			PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+		})
+		if !ok {
+			return errUnguardedConditionalWrite()
+		}
+		stored, err = creator.PutIfAbsent(ctx, secretKey(path), raw)
+	case observedRaw == nil:
+		// checkReadVersion refuses an absent record; nothing to publish over.
+		return staleReadError(expected, 0, false, false)
+	default:
+		stored, err = g.CompareAndSwap(ctx, secretKey(path), observedRaw, raw)
+	}
 	if err != nil {
 		return &SecretsCauseError{Message: "failed to save secret", Cause: err}
 	}

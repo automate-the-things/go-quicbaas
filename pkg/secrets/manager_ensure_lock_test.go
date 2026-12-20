@@ -150,6 +150,13 @@ func (s *stubBackend) StoreVersion(_ context.Context, _ string, _ map[string][]b
 	return 1, nil
 }
 
+func (s *stubBackend) StoreVersionIfAbsent(_ context.Context, _ string, _ map[string][]byte, _ map[string]string) (int, error) {
+	if s.storeErr != nil {
+		return 0, s.storeErr
+	}
+	return 1, nil
+}
+
 func newStubManager(t *testing.T, b Backend) *Manager {
 	t.Helper()
 	m, err := NewManager(&ManagerOptions{Backend: b})

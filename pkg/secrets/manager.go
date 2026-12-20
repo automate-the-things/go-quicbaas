@@ -925,6 +925,10 @@ func (m *Manager) EnsureSecretVersion(ctx context.Context, path string, spec *Se
 
 // ensureSecret is EnsureSecret, recording in *version the version of the
 // value it returns.
+// ensureSecretAttempts bounds how often EnsureSecret re-reads after losing
+// its first write to a concurrent ensure (or any writer) on the same path.
+const ensureSecretAttempts = 3
+
 func (m *Manager) ensureSecret(ctx context.Context, path string, spec *SecretSpec, version *int) (data []byte, generated bool, err error) {
 	if path == "" {
 		return nil, false, &errors.QBError{
@@ -960,128 +964,142 @@ func (m *Manager) ensureSecret(ctx context.Context, path string, spec *SecretSpe
 	}
 	defer release()
 
-	// Critical section (locked): try to read an existing value. A
-	// stored secret with a matching spec is returned immediately
-	// with generated=false. A stored secret with a DIFFERENT spec
-	// is a hard error. A not-found error triggers the generate
-	// path which returns generated=true.
-	storedData, metadata, getErr := m.backend.Get(ctx, path)
-	if getErr == nil {
-		storedSpec, metaErr := specFromMetadata(metadata)
-		if metaErr != nil {
+	absent, ok := m.backend.(AbsentConditionalBackend)
+	if !ok {
+		return nil, false, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "Manager.EnsureSecret",
+			Err:  fmt.Errorf("secrets: ensure %s: backend cannot condition its first write on the path's absence: %w", path, ErrConditionalWriteUnsupported),
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		// Critical section (locked): try to read an existing value. A
+		// stored secret with a matching spec is returned immediately
+		// with generated=false. A stored secret with a DIFFERENT spec
+		// is a hard error. A not-found error triggers the generate
+		// path which returns generated=true.
+		storedData, metadata, getErr := m.backend.Get(ctx, path)
+		if getErr == nil {
+			storedSpec, metaErr := specFromMetadata(metadata)
+			if metaErr != nil {
+				return nil, false, &errors.QBError{
+					Code: errors.ErrInternal,
+					Op:   "Manager.EnsureSecret",
+					Err:  metaErr,
+				}
+			}
+			if storedSpec == nil {
+				return nil, false, &errors.QBError{
+					Code: errors.ErrInvalidInput,
+					Op:   "Manager.EnsureSecret",
+					Err: stderrors.New(
+						"secrets: path is populated by a non-auto-generated secret; " +
+							"EnsureSecret will not adopt operator-managed values — " +
+							"use Get() directly or choose a different path"),
+				}
+			}
+			if !storedSpec.Equal(spec) {
+				return nil, false, &errors.QBError{
+					Code: errors.ErrInvalidInput,
+					Op:   "Manager.EnsureSecret",
+					Err: stderrors.Join(
+						ErrSecretSpecMismatch,
+						stderrors.New("stored spec length/encoding does not match caller's requested spec"),
+					),
+				}
+			}
+			value, ok := storedData[EnsureSecretDataKey]
+			if !ok {
+				return nil, false, &errors.QBError{
+					Code: errors.ErrInternal,
+					Op:   "Manager.EnsureSecret",
+					Err: stderrors.New(
+						"secrets: auto-generated secret is missing the canonical value key; " +
+							"storage is corrupt for this path"),
+				}
+			}
+			read, verErr := strconv.Atoi(metadata["version"])
+			if verErr != nil || read < 1 {
+				return nil, false, &errors.QBError{
+					Code: errors.ErrInternal,
+					Op:   "Manager.EnsureSecret",
+					Err:  fmt.Errorf("secrets: ensured secret at %s reports no valid version %q: %w", path, metadata["version"], ErrVersionNotReported),
+				}
+			}
+			*version = read
+			if m.logger != nil {
+				m.logger.WithField("path", path).Debug("Secret ensured (cache hit)")
+			}
+			return value, false, nil
+		}
+
+		// Any error other than NotFound / Deleted is fatal.
+		if !stderrors.Is(getErr, ErrSecretNotFound) && !stderrors.Is(getErr, ErrSecretDeleted) {
 			return nil, false, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   "Manager.EnsureSecret",
-				Err:  metaErr,
+				Err:  getErr,
 			}
 		}
-		if storedSpec == nil {
+
+		// Generate a fresh value per spec and persist. Only a generation is
+		// bound by MaxSpecLength: an existing value of a longer spec, stored
+		// before the bound, is still returned above.
+		if capErr := spec.ValidateForGeneration(); capErr != nil {
 			return nil, false, &errors.QBError{
 				Code: errors.ErrInvalidInput,
 				Op:   "Manager.EnsureSecret",
-				Err: stderrors.New(
-					"secrets: path is populated by a non-auto-generated secret; " +
-						"EnsureSecret will not adopt operator-managed values — " +
-						"use Get() directly or choose a different path"),
+				Err:  capErr,
 			}
 		}
-		if !storedSpec.Equal(spec) {
-			return nil, false, &errors.QBError{
-				Code: errors.ErrInvalidInput,
-				Op:   "Manager.EnsureSecret",
-				Err: stderrors.Join(
-					ErrSecretSpecMismatch,
-					stderrors.New("stored spec length/encoding does not match caller's requested spec"),
-				),
-			}
-		}
-		value, ok := storedData[EnsureSecretDataKey]
-		if !ok {
+		freshBytes, genErr := spec.Generate()
+		if genErr != nil {
 			return nil, false, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   "Manager.EnsureSecret",
-				Err: stderrors.New(
-					"secrets: auto-generated secret is missing the canonical value key; " +
-						"storage is corrupt for this path"),
+				Err:  genErr,
 			}
 		}
-		read, verErr := strconv.Atoi(metadata["version"])
-		if verErr != nil || read < 1 {
+
+		newData := map[string][]byte{EnsureSecretDataKey: freshBytes}
+		newMeta := specToMetadata(spec, nil)
+
+		// The first value is published only while the path is still absent:
+		// the lock above does not span nodes, and a concurrent ensure on
+		// another node that published first must win, not be overwritten by
+		// a second value. The loser reads and validates the winner's value.
+		var storeErr error
+		*version, storeErr = absent.StoreVersionIfAbsent(ctx, path, newData, newMeta)
+		if storeErr != nil && stderrors.Is(storeErr, ErrWriteConflict) && attempt+1 < ensureSecretAttempts {
+			clear(freshBytes)
+			continue
+		}
+		if storeErr != nil {
+			// Best-effort: zero the generated bytes on store failure so
+			// we do not leak entropy up the stack as a misleading
+			// success.
+			for i := range freshBytes {
+				freshBytes[i] = 0
+			}
 			return nil, false, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   "Manager.EnsureSecret",
-				Err:  fmt.Errorf("secrets: ensured secret at %s reports no valid version %q: %w", path, metadata["version"], ErrVersionNotReported),
+				Err:  storeErr,
 			}
 		}
-		*version = read
+		// A regeneration after a soft delete appends a version: max_versions
+		// covers this write like every other Manager write.
+		m.enforceRetention(ctx, path)
+
 		if m.logger != nil {
-			m.logger.WithField("path", path).Debug("Secret ensured (cache hit)")
+			m.logger.WithField("path", path).
+				WithField("encoding", spec.Encoding).
+				WithField("length", spec.Length).
+				Info("Secret ensured (generated + stored)")
 		}
-		return value, false, nil
-	}
 
-	// Any error other than NotFound / Deleted is fatal.
-	if !stderrors.Is(getErr, ErrSecretNotFound) && !stderrors.Is(getErr, ErrSecretDeleted) {
-		return nil, false, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "Manager.EnsureSecret",
-			Err:  getErr,
-		}
+		return freshBytes, true, nil
 	}
-
-	// Generate a fresh value per spec and persist. Only a generation is
-	// bound by MaxSpecLength: an existing value of a longer spec, stored
-	// before the bound, is still returned above.
-	if capErr := spec.ValidateForGeneration(); capErr != nil {
-		return nil, false, &errors.QBError{
-			Code: errors.ErrInvalidInput,
-			Op:   "Manager.EnsureSecret",
-			Err:  capErr,
-		}
-	}
-	freshBytes, genErr := spec.Generate()
-	if genErr != nil {
-		return nil, false, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "Manager.EnsureSecret",
-			Err:  genErr,
-		}
-	}
-
-	newData := map[string][]byte{EnsureSecretDataKey: freshBytes}
-	newMeta := specToMetadata(spec, nil)
-
-	var storeErr error
-	if vb, ok := m.backend.(VersionedBackend); ok {
-		*version, storeErr = vb.StoreVersion(ctx, path, newData, newMeta)
-	} else {
-		storeErr = m.backend.Store(ctx, path, newData, newMeta)
-	}
-	if storeErr != nil {
-		// Best-effort: zero the generated bytes on store failure so
-		// we do not leak entropy up the stack as a misleading
-		// success.
-		for i := range freshBytes {
-			freshBytes[i] = 0
-		}
-		return nil, false, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "Manager.EnsureSecret",
-			Err:  storeErr,
-		}
-	}
-	// A regeneration after a soft delete appends a version: max_versions
-	// covers this write like every other Manager write.
-	m.enforceRetention(ctx, path)
-
-	if m.logger != nil {
-		m.logger.WithField("path", path).
-			WithField("encoding", spec.Encoding).
-			WithField("length", spec.Length).
-			Info("Secret ensured (generated + stored)")
-	}
-
-	return freshBytes, true, nil
 }
 
 // acquireEnsureLock obtains the per-path serialization lock used by

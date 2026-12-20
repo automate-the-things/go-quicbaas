@@ -87,6 +87,12 @@ func (mb *MemoryBackend) StoreVersionIfCurrent(ctx context.Context, path string,
 	return mb.storeVersion(ctx, path, &expected, data, metadata)
 }
 
+// StoreVersionIfAbsent stores a new version only while path has no current,
+// undeleted record; otherwise it stores nothing and returns ErrWriteConflict.
+func (mb *MemoryBackend) StoreVersionIfAbsent(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error) {
+	return mb.storeVersion(ctx, path, absentRead(), data, metadata)
+}
+
 // storeVersion is StoreVersion, conditional on the current version when
 // expected is positive.
 func (mb *MemoryBackend) storeVersion(ctx context.Context, path string, expected *ReadVersion, data map[string][]byte, metadata map[string]string) (int, error) {
@@ -104,7 +110,11 @@ func (mb *MemoryBackend) storeVersion(ctx context.Context, path string, expected
 	mb.mu.Lock()
 	defer mb.mu.Unlock()
 
-	if expected != nil {
+	if expected != nil && expected.absent {
+		if s, ok := mb.secrets[path]; ok && !s.deleted {
+			return 0, staleReadError(*expected, s.latest, false, true)
+		}
+	} else if expected != nil {
 		current, deleted := 0, false
 		s, ok := mb.secrets[path]
 		if ok {

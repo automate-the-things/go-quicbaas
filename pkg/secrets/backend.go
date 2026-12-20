@@ -124,7 +124,25 @@ type ReadVersion struct {
 	Version  int
 	Data     map[string][]byte
 	Metadata map[string]string
+
+	// absent marks the observation that the path holds no current record
+	// (never written, destroyed or soft-deleted): StoreVersionIfAbsent.
+	absent bool
 }
+
+// AbsentConditionalBackend is a backend whose first write can be made
+// conditional on the path's absence, so two writers that both observed an
+// absent path (concurrent first-time ensures on different nodes) cannot
+// both publish: the check is part of the write's guarded mutation.
+type AbsentConditionalBackend interface {
+	// StoreVersionIfAbsent stores a new version only while the path has no
+	// current, undeleted record. Otherwise it stores nothing and returns
+	// ErrWriteConflict wrapping a *StaleVersionError.
+	StoreVersionIfAbsent(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error)
+}
+
+// absentRead is the expectation StoreVersionIfAbsent writes under.
+func absentRead() *ReadVersion { return &ReadVersion{absent: true} }
 
 // holds reports whether a stored record has the data and metadata read.
 func (r ReadVersion) holds(data map[string][]byte, metadata map[string]string) bool {
