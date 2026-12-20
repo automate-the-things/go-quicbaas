@@ -409,13 +409,10 @@ func runCanonicalAuthFactorAdd(ctx context.Context, f *canonicalAuthFactorAddFla
 	// "registration_disabled" — an error that means "unknown email", which sent
 	// the reader looking for a policy switch rather than a wrong tenant.
 	//
-	// The flag the operator actually typed wins for both. It is set through
-	// the root flag so the CLI treats it as named (namedTenantID), even when
-	// it names the system tenant.
-	if f.tenant != "" {
-		if err := rootCmd.PersistentFlags().Set("tenant", f.tenant); err != nil {
-			return fmt.Errorf("auth factor add: set --tenant %q: %w", f.tenant, err)
-		}
+	// The flag the operator actually typed wins for both
+	// (applyCommandTenant).
+	if err := applyCommandTenant("auth factor add", f); err != nil {
+		return err
 	}
 	if f.factorType == canonicalFactorTypeFIDO2 {
 		credentialID, err := canonicalFIDO2EnrollFunc(fido2RouteTenantContext(ctx), f)
@@ -452,6 +449,21 @@ func printCanonicalFIDO2Enrollment(out io.Writer, credentialID string) {
 	fmt.Fprintf(out, "Type:          %s\n", canonicalFactorTypeFIDO2)
 }
 
+// applyCommandTenant makes the factor command's own --tenant, when typed,
+// the CLI's tenant for the whole command: the client, the FIDO2 ceremony's
+// route tenant (fido2RouteTenantContext) and the request. It is set through
+// the root flag so the CLI treats it as named (namedTenantID), even when it
+// names the system tenant. An untyped --tenant leaves the global flag alone.
+func applyCommandTenant(op string, f *canonicalAuthFactorAddFlags) error {
+	if f.tenant == "" {
+		return nil
+	}
+	if err := rootCmd.PersistentFlags().Set("tenant", f.tenant); err != nil {
+		return fmt.Errorf("%s: set --tenant %q: %w", op, f.tenant, err)
+	}
+	return nil
+}
+
 // runCanonicalAuthFactorRemove removes an enrolled factor.
 func runCanonicalAuthFactorRemove(ctx context.Context, factorID string, force bool) error {
 	if factorID == "" {
@@ -482,6 +494,11 @@ func runCanonicalAuthFactorRotate(ctx context.Context, oldID string, f *canonica
 		return &MissingFactorIDError{Op: "auth factor rotate"}
 	}
 	if err := validateCanonicalEnrollFlags(f); err != nil {
+		return err
+	}
+	// Rotate's --tenant shadows the global one as add's does; it must reach
+	// the client and the FIDO2 ceremony, built next, not only the request.
+	if err := applyCommandTenant("auth factor rotate", f); err != nil {
 		return err
 	}
 	factors, err := canonicalAuthFactors("auth factor rotate")

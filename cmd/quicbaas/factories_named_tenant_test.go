@@ -146,36 +146,51 @@ func TestAuthFactorAdd_FIDO2CeremonyKeepsRouteTenant(t *testing.T) {
 }
 
 // TestAuthFactorRotate_FIDO2CeremonyKeepsRouteTenant checks that rotating a
-// FIDO2 factor with --tenant left at its system default still runs the
-// ceremony on the system tenant's routes while naming no tenant on data
-// calls. The stubbed ceremony fails after recording, so no revoke follows.
+// FIDO2 factor runs the ceremony on the route tenant of the command's own
+// --tenant when one is typed, system included, and names it on data calls;
+// with --tenant left at its system default the ceremony still runs on the
+// system tenant's routes while data calls name no tenant. The stubbed
+// ceremony fails after recording, so no revoke follows.
 func TestAuthFactorRotate_FIDO2CeremonyKeepsRouteTenant(t *testing.T) {
 	flag := rootCmd.PersistentFlags().Lookup("tenant")
 	require.NotNil(t, flag)
-	origTenant, origChanged := globalTenantID, flag.Changed
-	t.Cleanup(func() { globalTenantID, flag.Changed = origTenant, origChanged })
-	globalTenantID, flag.Changed = qrdbsdk.SystemTenantID, false
+	for _, tc := range []struct {
+		name      string
+		local     string
+		wantRoute string
+		wantNamed string
+	}{
+		{name: "no --tenant", local: "", wantRoute: qrdbsdk.SystemTenantID, wantNamed: ""},
+		{name: "command --tenant system", local: qrdbsdk.SystemTenantID, wantRoute: qrdbsdk.SystemTenantID, wantNamed: qrdbsdk.SystemTenantID},
+		{name: "command --tenant acme", local: "acme", wantRoute: "acme", wantNamed: "acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origTenant, origChanged := globalTenantID, flag.Changed
+			t.Cleanup(func() { globalTenantID, flag.Changed = origTenant, origChanged })
+			globalTenantID, flag.Changed = qrdbsdk.SystemTenantID, false
 
-	cl, err := quicbaas.NewClient("embedded", quicbaas.WithEmbedded(&mocks.MockQuicBaaS{}))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = cl.Close() })
-	withFakeSDKClientForCanonicalAuth(t, cl, nil)
+			cl, err := quicbaas.NewClient("embedded", quicbaas.WithEmbedded(&mocks.MockQuicBaaS{}))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cl.Close() })
+			withFakeSDKClientForCanonicalAuth(t, cl, nil)
 
-	stop := errors.New("ceremony stopped by the test")
-	var route, named string
-	ran := false
-	withCanonicalFIDO2EnrollFunc(t, func(ctx context.Context, _ *canonicalAuthFactorAddFlags) (string, error) {
-		ran = true
-		route, named = sdktransport.TenantFromContext(ctx), namedTenantID()
-		return "", stop
-	})
-	err = runCanonicalAuthFactorRotate(context.Background(), "old-factor", &canonicalAuthFactorAddFlags{
-		factorType: "fido2", label: "yubikey-5", user: "alice",
-	})
-	require.ErrorIs(t, err, stop)
-	require.True(t, ran, "the ceremony ran")
-	assert.Equal(t, qrdbsdk.SystemTenantID, route, "the ceremony's route tenant")
-	assert.Empty(t, named, "the tenant data calls name")
+			stop := errors.New("ceremony stopped by the test")
+			var route, named string
+			ran := false
+			withCanonicalFIDO2EnrollFunc(t, func(ctx context.Context, _ *canonicalAuthFactorAddFlags) (string, error) {
+				ran = true
+				route, named = sdktransport.TenantFromContext(ctx), namedTenantID()
+				return "", stop
+			})
+			err = runCanonicalAuthFactorRotate(context.Background(), "old-factor", &canonicalAuthFactorAddFlags{
+				factorType: "fido2", label: "yubikey-5", user: "alice", tenant: tc.local,
+			})
+			require.ErrorIs(t, err, stop)
+			require.True(t, ran, "the ceremony ran")
+			assert.Equal(t, tc.wantRoute, route, "the ceremony's route tenant")
+			assert.Equal(t, tc.wantNamed, named, "the tenant data calls name")
+		})
+	}
 }
 
 // TestSDKClientTenantID checks the tenant the CLI gives the SDK's WithTenant:
