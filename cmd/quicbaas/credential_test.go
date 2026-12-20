@@ -1071,8 +1071,15 @@ func (f *fakeCredentialClient) CredentialResolveMigrationConflict(context.Contex
 	return errors.New("CredentialResolveMigrationConflict not expected")
 }
 
-func (f *fakeCredentialClient) CredentialRetrieveVersionBuffer(context.Context, *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
-	return nil, errors.New("CredentialRetrieveVersionBuffer not expected")
+// CredentialRetrieveVersionBuffer serves the retrieve the CLI makes through
+// the fake's CredentialRetrieveVersion, handing the value back in a buffer as
+// the pinned client does.
+func (f *fakeCredentialClient) CredentialRetrieveVersionBuffer(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
+	resp, err := f.CredentialRetrieveVersion(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return secure.NewBufferFromBytes(append([]byte(nil), resp.Value...))
 }
 
 func (f *fakeCredentialClient) CredentialRetrieveBuffer(context.Context, string) (*secure.Buffer, error) {
