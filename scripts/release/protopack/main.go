@@ -112,12 +112,12 @@ func run(root, qrdb, protoc, version, out string) error {
 	if err := Check(data); err != nil {
 		return fmt.Errorf("check the built artifact: %w", err)
 	}
-	if err := os.WriteFile(out, data, 0o644); err != nil {
+	if err := os.WriteFile(out, data, 0o600); err != nil {
 		return fmt.Errorf("write artifact %s: %w", out, err)
 	}
 	sum := sha256.Sum256(data)
 	line := hex.EncodeToString(sum[:]) + "  " + filepath.Base(out) + "\n"
-	if err := os.WriteFile(out+".sha256", []byte(line), 0o644); err != nil {
+	if err := os.WriteFile(out+".sha256", []byte(line), 0o600); err != nil {
 		return fmt.Errorf("write %s.sha256: %w", out, err)
 	}
 	return nil
