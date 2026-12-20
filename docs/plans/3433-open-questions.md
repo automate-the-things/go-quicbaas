@@ -673,3 +673,34 @@ Options:
 - (c) No change (provisional): the three tests fail.
 
 **Provisional: (c).**
+
+## 17. `init officer status` is gone from the CLI while `BarrierOfficerClaimStatus` stays
+
+`quicbaas init officer status` called `CeremonyClient.OfficerClaimStatus`,
+which the pinned go-qrdb removed, and left the CLI with it. The sealed-window
+rule keeps `BarrierOfficerClaimStatus` on the gRPC allowlist as a kept probe
+(`pkg/api/sealedwindow/sealedwindow.go:336`). Two tests fail:
+`TestCanonicalSurface_InitOfficer` and
+`TestInitCommandTree_ExposesTheFullCeremonyFlow` (both want the `status`
+verb under `init officer`).
+
+What the lower layers offer at the pinned versions:
+
+- go-qrdb `BarrierClient.OfficerList` "lists the unseal domain's holders and
+  their claim state": each `OfficerStatus` carries `ClaimedAt` and
+  `SharePending`. The go-qrdb CLI's officer group has `register`, `list`,
+  `claim`, `claim-begin`, `claim-complete` and `revoke`; it has no `status`
+  verb, and its `list` is where claim state is read.
+- go-xkms `xkmsctl` has no officer verbs.
+- This CLI's `init officer list` already calls `BarrierClient.OfficerList`
+  and prints that claim state.
+
+Options:
+
+- (a) Restore `init officer status` as a second name for the claim state,
+  over `BarrierClient.OfficerList`. Changes: two verbs print the same data.
+- (b) Follow the lower layers: `init officer list` is the claim-state read;
+  the two tests drop `status`. Changes: the verb stays removed.
+- (c) No change (provisional): the two tests fail.
+
+**Provisional: (c).**
