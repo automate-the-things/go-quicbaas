@@ -620,14 +620,13 @@ type githubArmPull struct {
 	HeadRefOid       string `json:"headRefOid"`
 	BaseRefName      string `json:"baseRefName"`
 	AutoMergeRequest *struct {
-		EnabledAt   string `json:"enabledAt"`
-		MergeMethod string `json:"mergeMethod"`
-		EnabledBy   *struct {
-			Login string `json:"login"`
-		} `json:"enabledBy"`
+		EnabledAt   string       `json:"enabledAt"`
+		MergeMethod string       `json:"mergeMethod"`
+		EnabledBy   *githubActor `json:"enabledBy"`
 	} `json:"autoMergeRequest"`
 	MergeQueueEntry *struct {
-		ID string `json:"id"`
+		ID       string       `json:"id"`
+		Enqueuer *githubActor `json:"enqueuer"`
 	} `json:"mergeQueueEntry"`
 
 	// viewer is the login of the identity the token acts as, read beside
@@ -703,17 +702,36 @@ func (p *githubArmPull) withdrawsStaleApproval() bool {
 	return false
 }
 
-// armedBy reports whether the pull request's auto-merge was enabled by the
-// given login with the given GraphQL merge method. GraphQL names a GitHub
-// App's bot user without the "[bot]" suffix in one place and with it in
-// another, so the suffix is not compared.
-func (p *githubArmPull) armedBy(login, method string) bool {
-	a := p.AutoMergeRequest
-	if a == nil || a.EnabledBy == nil || login == "" || a.MergeMethod != method {
+// githubActor is a GraphQL Actor: its concrete type and its login.
+type githubActor struct {
+	Typename string `json:"__typename"`
+	Login    string `json:"login"`
+}
+
+// isViewer reports whether actor is the identity the token acts as. GraphQL
+// names a GitHub App's bot user without the "[bot]" suffix as an actor and
+// with it as the viewer, so the suffix is not compared; the actor's type is,
+// so a person whose login is the App's slug is never the App. A viewer
+// whose login ends in "[bot]" is matched only by a Bot actor, and any other
+// viewer only by a User actor.
+func (p *githubArmPull) isViewer(actor *githubActor) bool {
+	if actor == nil || actor.Login == "" || p.viewer == "" {
 		return false
 	}
-	trim := func(s string) string { return strings.TrimSuffix(strings.ToLower(s), "[bot]") }
-	return trim(a.EnabledBy.Login) == trim(login)
+	viewer := strings.ToLower(p.viewer)
+	wantType := "User"
+	if strings.HasSuffix(viewer, "[bot]") {
+		wantType = "Bot"
+	}
+	return actor.Typename == wantType &&
+		strings.TrimSuffix(strings.ToLower(actor.Login), "[bot]") == strings.TrimSuffix(viewer, "[bot]")
+}
+
+// armedBy reports whether the pull request's auto-merge was enabled by the
+// token's own identity with the given GraphQL merge method.
+func (p *githubArmPull) armedBy(method string) bool {
+	a := p.AutoMergeRequest
+	return a != nil && a.MergeMethod == method && p.isViewer(a.EnabledBy)
 }
 
 const githubArmPullQuery = `query($owner: String!, $name: String!, $number: Int!) {
@@ -721,8 +739,8 @@ const githubArmPullQuery = `query($owner: String!, $name: String!, $number: Int!
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id state headRefOid baseRefName
-      autoMergeRequest { enabledAt mergeMethod enabledBy { login } }
-      mergeQueueEntry { id }
+      autoMergeRequest { enabledAt mergeMethod enabledBy { __typename login } }
+      mergeQueueEntry { id enqueuer { __typename login } }
       baseRef {
         branchProtectionRule { requiresApprovingReviews requiredApprovingReviewCount dismissesStaleReviews requireLastPushApproval isAdminEnforced bypassPullRequestAllowances(first: 1) { totalCount } }
         rules(first: 100) { nodes { type parameters { ... on PullRequestParameters { requiredApprovingReviewCount dismissStaleReviewsOnPush requireLastPushApproval } } repositoryRuleset { enforcement bypassActors(first: 1) { totalCount } } } }
@@ -842,7 +860,17 @@ func (g *GitHubBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 			}
 		}
 		if pull.MergeQueueEntry != nil {
-			return nil
+			// An entry this identity queued is this arming: the head is
+			// still the reviewed one, and GitHub drops an entry whose head
+			// moves. One someone else queued is theirs: it is not counted as
+			// armed, so it is never later dequeued as the factory's.
+			if pull.isViewer(pull.MergeQueueEntry.Enqueuer) {
+				return nil
+			}
+			return &ForgeUnsupportedError{
+				Type:       ForgeGitHub,
+				Capability: "arming " + subject + ", whose merge queue entry another actor holds",
+			}
 		}
 		mutation = githubEnqueueMutation
 		input = map[string]any{"pullRequestId": pull.ID, "expectedHeadOid": expectedHead}
@@ -854,7 +882,7 @@ func (g *GitHubBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 			// stale approval, so it is this arming. One someone else
 			// enabled, or by another method, is theirs: it is not taken
 			// over, disabled or counted as armed.
-			if pull.armedBy(pull.viewer, graphMethod) {
+			if pull.armedBy(graphMethod) {
 				return nil
 			}
 			return &ForgeUnsupportedError{

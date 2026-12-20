@@ -677,6 +677,13 @@ type githubGraphQLFake struct {
 	// which method; empty is the factory's identity and SQUASH.
 	autoMergeBy     string
 	autoMergeMethod string
+	// autoMergeByType is the enabling actor's GraphQL type; empty is Bot
+	// for the factory's login and User for any other.
+	autoMergeByType string
+	// queuedBy and queuedByType are who queued the pull request; empty is
+	// the factory's identity as a Bot.
+	queuedBy     string
+	queuedByType string
 
 	// failMutations answers every mutation with a GraphQL error.
 	failMutations bool
@@ -777,10 +784,16 @@ func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFun
 			if f.autoMergeMethod != "" {
 				method = f.autoMergeMethod
 			}
-			pull["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-09T00:00:00Z", "mergeMethod": method, "enabledBy": map[string]any{"login": by}}
+			pull["autoMergeRequest"] = map[string]any{"enabledAt": "2026-12-09T00:00:00Z", "mergeMethod": method,
+				"enabledBy": map[string]any{"__typename": githubActorType(by, f.autoMergeByType), "login": by}}
 		}
 		if f.queued {
-			pull["mergeQueueEntry"] = map[string]any{"id": "MQE_1"}
+			by := githubFactoryLogin
+			if f.queuedBy != "" {
+				by = f.queuedBy
+			}
+			pull["mergeQueueEntry"] = map[string]any{"id": "MQE_1",
+				"enqueuer": map[string]any{"__typename": githubActorType(by, f.queuedByType), "login": by}}
 		}
 		forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{
 			"viewer":     map[string]any{"login": githubFactoryLogin + "[bot]"},
@@ -792,6 +805,19 @@ func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFun
 // githubFactoryLogin is the bot login the fake's token acts as; GraphQL
 // reports it with "[bot]" as the viewer and without it as an actor.
 const githubFactoryLogin = "factory-app"
+
+// githubActorType is the GraphQL type the fake reports for an actor: typ
+// when set, else Bot for the factory's login and User for any other.
+func githubActorType(login, typ string) string {
+	switch {
+	case typ != "":
+		return typ
+	case login == githubFactoryLogin:
+		return "Bot"
+	default:
+		return "User"
+	}
+}
 
 // githubMutations returns the GraphQL requests that were mutations naming
 // the given field.
@@ -1128,12 +1154,46 @@ func TestGitHubArmMerge_AnotherActorsAutoMergeIsNotArmed(t *testing.T) {
 	for name, fake := range map[string]*githubGraphQLFake{
 		"enabled by a person":       {state: "OPEN", head: githubHeadSHA, autoMerge: true, autoMergeBy: "octocat"},
 		"enabled by another method": {state: "OPEN", head: githubHeadSHA, autoMerge: true, autoMergeMethod: "MERGE"},
+		"enabled by a person whose login is the App's slug": {state: "OPEN", head: githubHeadSHA, autoMerge: true,
+			autoMergeBy: githubFactoryLogin, autoMergeByType: "User"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			backend, stub := newGitHubArmStub(t, fake)
 			err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
 			if !errors.Is(err, ErrForgeUnsupported) {
 				t.Fatalf("ArmMerge: %v, want ErrForgeUnsupported", err)
+			}
+			if n := len(githubMutations(t, stub, "")); n != 0 {
+				t.Errorf("mutations = %d, want none", n)
+			}
+		})
+	}
+}
+
+// TestGitHubArmMerge_QueueEntry proves a pull request already in the merge
+// queue is this arming only when the factory's own identity queued it: an
+// entry a person queued, or a person whose login is the App's slug, is
+// refused with no mutation, so the caller never records it as its own.
+func TestGitHubArmMerge_QueueEntry(t *testing.T) {
+	t.Run("queued by the factory", func(t *testing.T) {
+		backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, queueMethod: "SQUASH", queued: true})
+		if err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA); err != nil {
+			t.Fatalf("ArmMerge: %v, want nil", err)
+		}
+		if n := len(githubMutations(t, stub, "")); n != 0 {
+			t.Errorf("mutations = %d, want none", n)
+		}
+	})
+	for name, fake := range map[string]*githubGraphQLFake{
+		"queued by a person": {state: "OPEN", head: githubHeadSHA, queueMethod: "SQUASH", queued: true, queuedBy: "octocat"},
+		"queued by a person whose login is the App's slug": {state: "OPEN", head: githubHeadSHA, queueMethod: "SQUASH", queued: true,
+			queuedBy: githubFactoryLogin, queuedByType: "User"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend, stub := newGitHubArmStub(t, fake)
+			err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+			if !errors.Is(err, ErrForgeUnsupported) || !strings.Contains(err.Error(), "merge queue entry") {
+				t.Fatalf("ArmMerge: %v, want ErrForgeUnsupported naming the queue entry", err)
 			}
 			if n := len(githubMutations(t, stub, "")); n != 0 {
 				t.Errorf("mutations = %d, want none", n)
