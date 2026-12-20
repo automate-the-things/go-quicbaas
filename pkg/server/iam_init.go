@@ -1369,6 +1369,41 @@ func reportUnusableAdministrators(ctx context.Context, c *iamComponents, assignm
 // external CA supplied) the cert seams stay nil and qrdb's first-boot creates
 // the tenant/roles/admin without issuing a certificate — the admin then
 // enrolls through the PIV path or a later ceremony.
+// firstBootNodeServices returns the embedded node's service graph when it
+// carries the Tenant, User and Role services first boot runs on, else nil.
+func (s *Server) firstBootNodeServices() *qrdbFirstBootServices {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil || svcs.Tenant == nil || svcs.User == nil || svcs.Role == nil {
+		return nil
+	}
+	return &qrdbFirstBootServices{Tenant: svcs.Tenant, User: svcs.User, Role: svcs.Role}
+}
+
+// qrdbFirstBootServices are the node services first boot runs on.
+type qrdbFirstBootServices struct {
+	Tenant qrdbsdk.ServiceTenantServicer
+	User   qrdbsdk.UserServicer
+	Role   qrdbsdk.RoleServicer
+}
+
+// nodeAdminCertBinder pins the bootstrap admin certificate's SPKI thumbprint
+// to the admin through the node's user service, the service first boot
+// created the admin with. The binding does not expire: the bootstrap
+// certificate rotates like any other admin certificate.
+type nodeAdminCertBinder struct {
+	users qrdbsdk.UserServicer
+}
+
+// BindAdminCert implements qrdbsdk.CertBinder.
+func (b nodeAdminCertBinder) BindAdminCert(ctx context.Context, _ string, userID uint64, thumbprint string) error {
+	_, err := b.users.AddCertBinding(ctx, userID, thumbprint, 0)
+	return err
+}
+
 func (s *Server) firstBootDependencies(c *iamComponents) (*qrdbsdk.FirstBootDependencies, *qrdbadapter.UserAdapter, error) {
 	users := qrdbadapter.WrapUser(c.identityStore)
 	roles := qrdbadapter.WrapRole(c.identityStore)
@@ -1402,6 +1437,26 @@ func (s *Server) firstBootDependencies(c *iamComponents) (*qrdbsdk.FirstBootDepe
 		// The trust domain the node's mTLS authenticator pins: a presented
 		// admin certificate is read under it exactly as a login reads it.
 		TrustDomain: s.config.IAM.SPIFFETrustDomain,
+	}
+
+	// First boot runs on the node's own Tenant, User and Role services, as
+	// go-xkms runs it. They sit below the embedded client's per-call
+	// authorization, so the authority for this one step is the embedding
+	// host's hold on the node, and go-qrdb's grantor rule (a role's creator
+	// must hold every permission it grants) has no grantor to apply to: the
+	// built-in roles could not be registered through the client by any
+	// narrowly granted principal. Everything after first boot (the admin's
+	// assignments and login factors, every later tenant) stays on the
+	// embedded client. A server composed without a node keeps the IAM
+	// adapters.
+	if svcs := s.firstBootNodeServices(); svcs != nil {
+		deps.Tenants = svcs.Tenant
+		deps.Users = svcs.User
+		deps.Roles = svcs.Role
+		// qrdb's role servicer resolves role names itself.
+		deps.RoleResolver = nil
+		deps.Binder = nodeAdminCertBinder{users: svcs.User}
+		users = nil
 	}
 
 	ca := s.ceremonyCAAdapter()

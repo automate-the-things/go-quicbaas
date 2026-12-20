@@ -286,7 +286,9 @@ func (s *Server) oidcSigningStoreType() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := s.useReplicatedOIDCSigningStore(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), shardClient.Transaction()); err != nil {
+	if err := s.useReplicatedOIDCSigningStore(
+		xkmssdk.NewQRDBStorageBackend(newBoundKVClient(shardClient.KV(), s.qrdbServiceContext)),
+		newBoundTransactionClient(shardClient.Transaction(), s.qrdbServiceContext)); err != nil {
 		return "", err
 	}
 	return oidcSigningBackendName, nil
