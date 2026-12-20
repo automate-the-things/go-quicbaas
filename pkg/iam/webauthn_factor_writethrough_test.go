@@ -27,6 +27,8 @@ import (
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // =============================================================================
@@ -433,12 +435,26 @@ func TestWriteThroughSave_EnrollsLoginResolvableFactor(t *testing.T) {
 	}
 }
 
+// factorServiceKV is the routing test KV as qrdb's auth-factor service reads a
+// store: a missing key is qrdb's *KeyNotFoundError, the form its factor-set
+// reads take as absence. The routing KV itself reports this repository's
+// not-found error, the form a Backend* store expects.
+type factorServiceKV struct{ *routingTestKV }
+
+func (k factorServiceKV) Get(ctx context.Context, key string) ([]byte, error) {
+	v, err := k.routingTestKV.Get(ctx, key)
+	if dberrors.IsNotFound(err) {
+		return nil, &qrdbsdk.KeyNotFoundError{Key: key}
+	}
+	return v, err
+}
+
 func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing.T) {
 	kv := newRoutingTestKV()
 	kv.barrierTenant("tenant-a")
 	kv.barrierTenant("tenant-b")
 
-	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: kv})
+	svc, err := qrdbsdk.NewUserAuthFactorService(qrdbsdk.UserAuthFactorServiceConfig{KV: factorServiceKV{kv}})
 	if err != nil {
 		t.Fatalf("NewUserAuthFactorService: %v", err)
 	}
