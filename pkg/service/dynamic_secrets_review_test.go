@@ -102,6 +102,14 @@ func TestDynamicSecrets_UnboundCallerIsRefused(t *testing.T) {
 	require.ErrorAs(t, err, &missing, "GetRole accepted a call with no tenant")
 	require.ErrorAs(t, f.svc.ValidateCredentialLease(unbound, "0123456789abcdef0123456789abcdef"), &missing,
 		"ValidateCredentialLease accepted a call with no tenant")
+	_, err = f.svc.DeleteRole(unbound, &DeleteCredentialRoleRequest{Name: "unbound"})
+	require.ErrorAs(t, err, &missing, "DeleteRole accepted a call with no tenant")
+	_, err = f.svc.GenerateCredential(unbound, &GenerateCredentialRequest{RoleName: "unbound", TTL: time.Minute})
+	require.ErrorAs(t, err, &missing, "GenerateCredential accepted a call with no tenant")
+	_, err = f.svc.RenewLease(unbound, &RenewLeaseRequest{LeaseID: "lease_unbound", Increment: time.Minute})
+	require.ErrorAs(t, err, &missing, "RenewLease accepted a call with no tenant")
+	_, err = f.svc.RevokeLease(unbound, &RevokeLeaseRequest{LeaseID: "lease_unbound"})
+	require.ErrorAs(t, err, &missing, "RevokeLease accepted a call with no tenant")
 
 	system := tenantctx.WithSystem(context.Background())
 	_, err = f.svc.CreateRole(system, &CreateCredentialRoleRequest{
