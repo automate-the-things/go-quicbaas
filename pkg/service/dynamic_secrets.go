@@ -871,7 +871,7 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 		return nil
 	}
 
-	credential, err := s.loadCredential(ctx, credentialID)
+	credential, credentialRaw, err := s.loadCredentialRaw(ctx, credentialID)
 	if err != nil {
 		return err
 	}
@@ -911,6 +911,23 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 		return nil
 	}
 
+	// Only the teardown that claims the record it read revokes the material.
+	// Two revokers, or a revoker and the expiry hook, can both have read the
+	// record; once one has revoked and deleted it, a caller may store a
+	// replacement under the released name, and the slower teardown's delete
+	// by name would destroy that replacement. The claim is a compare-and-swap
+	// against the exact bytes read, so the slower teardown finds the record
+	// gone (or claimed again) and leaves the material alone.
+	if recorded {
+		claimed, err := s.claimCredentialTeardown(ctx, credentialID, credentialRaw)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			return nil
+		}
+	}
+
 	if err := generator.Revoke(ctx, credential); err != nil {
 		return api.NewOperationFailedError("revoke generated credential", err)
 	}
@@ -937,6 +954,51 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 // issuanceOpen reports whether the issuance record of credentialID is still
 // one the issuance owns: present, and neither completed nor settled by a
 // mint cleanup.
+// claimCredentialTeardown claims the credential record of credentialID for
+// one teardown: it rewrites raw, the exact record the teardown loaded, with
+// a fresh claim token, by compare-and-swap. It reports false when the record
+// no longer holds raw: it is gone, or another teardown claimed it after
+// this one read it, and that teardown owns the revocation.
+func (s *dynamicSecretsHandler) claimCredentialTeardown(ctx context.Context, credentialID string, raw []byte) (bool, error) {
+	key := CredentialPrefix + credentialID
+	cas, ok := s.store.(issuanceSwapper)
+	if !ok {
+		return false, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "dynamicSecretsHandler.claimCredentialTeardown",
+			Err:  stderrors.New("dynamic secrets store offers no compare-and-swap"),
+		}
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return false, api.NewStorageOperationError(
+			"dynamicSecretsHandler.claimCredentialTeardown", "decode credential "+credentialID, err)
+	}
+	token := make([]byte, 16)
+	if _, err := rand.Read(token); err != nil {
+		return false, fmt.Errorf("claim teardown of credential %s: draw claim token: %w", credentialID, err)
+	}
+	tokenJSON, err := json.Marshal(hex.EncodeToString(token))
+	if err != nil {
+		return false, api.NewMarshalError(err)
+	}
+	fields[credentialTeardownClaimField] = tokenJSON
+	next, err := json.Marshal(fields)
+	if err != nil {
+		return false, api.NewMarshalError(err)
+	}
+	swapped, err := cas.CompareAndSwap(ctx, key, raw, next)
+	if err != nil {
+		return false, api.NewStorageOperationError(
+			"dynamicSecretsHandler.claimCredentialTeardown", "claim credential "+credentialID, err)
+	}
+	return swapped, nil
+}
+
+// credentialTeardownClaimField is the field a teardown's claim adds to a
+// credential record; a credential decoder ignores it.
+const credentialTeardownClaimField = "teardown_claim"
+
 func (s *dynamicSecretsHandler) issuanceOpen(ctx context.Context, credentialID string) (bool, error) {
 	raw, err := s.store.Get(ctx, MintCleanupPrefix+credentialID)
 	if err != nil {
@@ -1451,24 +1513,32 @@ func RetryTenantMintCleanups(ctx context.Context, r MintCleanupRetrier, tenants 
 // credential for one that is not there.
 func (s *dynamicSecretsHandler) loadCredential(
 	ctx context.Context, credentialID string) (*credentials.Credential, error) {
+	credential, _, err := s.loadCredentialRaw(ctx, credentialID)
+	return credential, err
+}
+
+// loadCredentialRaw is loadCredential that also returns the record's stored
+// bytes, which a teardown claims the record against.
+func (s *dynamicSecretsHandler) loadCredentialRaw(
+	ctx context.Context, credentialID string) (*credentials.Credential, []byte, error) {
 	data, err := s.store.Get(ctx, CredentialPrefix+credentialID)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, api.NewStorageOperationError(
+		return nil, nil, api.NewStorageOperationError(
 			"dynamicSecretsHandler.loadCredential", "read credential", err)
 	}
 	if len(data) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	credential := &credentials.Credential{}
 	if err := json.Unmarshal(data, credential); err != nil {
-		return nil, api.NewStorageOperationError(
+		return nil, nil, api.NewStorageOperationError(
 			"dynamicSecretsHandler.loadCredential", "decode credential", err)
 	}
-	return credential, nil
+	return credential, data, nil
 }
 
 // ListLeases returns all active leases.
