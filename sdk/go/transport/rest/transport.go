@@ -334,6 +334,10 @@ func hasCredentialHeader(h http.Header) bool {
 
 // RoundTrip implements http.RoundTripper.
 func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := refusePlaintextObjectHop(req); err != nil {
+		closeRequestBody(req)
+		return nil, err
+	}
 	verb, secret := req.Context().Value(secretHopKey{}).(string)
 	bearerMarked, _ := req.Context().Value(tenantBearerHopKey{}).(bool)
 	credentialed := hasCredentialHeader(req.Header) && req.URL.Scheme != "https"
@@ -369,6 +373,36 @@ func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 
 // closeRequestBody honours the RoundTripper contract that RoundTrip
 // closes the request body, even on error.
+// objectHopKey marks the context of an object storage request; its value
+// names the method for the refusal error.
+type objectHopKey struct{}
+
+// withObjectHop marks ctx so secretHopRoundTripper checks every hop of an
+// object storage request, redirects included, with refusePlaintextObjectHop.
+func withObjectHop(ctx context.Context, method string) context.Context {
+	return context.WithValue(ctx, objectHopKey{}, method)
+}
+
+// refusePlaintextObjectHop refuses a hop of an object storage request that
+// is not https, unless it goes to a loopback host the base URL could name
+// too, and any redirect that leaves https. The base URL check
+// (refusePlaintextObjectRequest) covers only the first hop; without this a
+// server, or anyone answering for it, could redirect an upload's data and
+// tenant header to plaintext http whether or not a credential rides along.
+func refusePlaintextObjectHop(req *http.Request) error {
+	method, ok := req.Context().Value(objectHopKey{}).(string)
+	if !ok || req.URL.Scheme == "https" {
+		return nil
+	}
+	downgrade := req.Response != nil && req.Response.Request != nil &&
+		req.Response.Request.URL.Scheme == "https"
+	if !downgrade && isLoopbackHost(req.URL.Hostname()) {
+		return nil
+	}
+	return errors.New(errors.CodeForbidden, "rest.objectstorage."+method,
+		"refusing to send an object request over "+req.URL.Scheme+" to "+req.URL.Host+": object operations need https")
+}
+
 func closeRequestBody(req *http.Request) {
 	if req.Body != nil {
 		_ = req.Body.Close()
