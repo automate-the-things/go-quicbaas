@@ -436,7 +436,9 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// about, and a seeding failure fails the whole creation rather than
 	// leaving behind a tenant nothing can be provisioned into.
 	if m.roleSeeder != nil {
-		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		// The roles are written inside the tenant: go-qrdb refuses a
+		// system-tenant caller writing into another tenant.
+		if err := m.seedWithLeaderRetry(qrdbsdk.ContextWithTenant(ctx, tenantID), func(ctx context.Context) error {
 			return m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
 		}); err != nil {
 			rbCtx, cancel := rollbackContext(ctx)
@@ -736,16 +738,20 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 	// tenant delete on any per-user deprovision error (fail-closed, consistent
 	// with the DEK / database / engine steps below).
 	if m.userStorage != nil {
+		// The users are read and removed inside the tenant: go-qrdb refuses a
+		// system-tenant caller acting on another tenant's users. The audit
+		// records the actor as this tenant-bound context gives it.
+		tctx := qrdbsdk.ContextWithTenant(ctx, id)
 		const userPage = 1000
 		for {
-			users, listErr := m.userStorage.ListUsers(ctx, id, ListOptions{Limit: userPage})
+			users, listErr := m.userStorage.ListUsers(tctx, id, ListOptions{Limit: userPage})
 			if listErr != nil {
 				return dberrors.Wrapf(listErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to list tenant users for deprovision")
 			}
 			if len(users) == 0 {
 				break
 			}
-			if err := m.deprovisionTenantUsers(ctx, id, users); err != nil {
+			if err := m.deprovisionTenantUsers(tctx, id, users); err != nil {
 				return err
 			}
 			// DeleteUser removes the listed records, so the next page reads

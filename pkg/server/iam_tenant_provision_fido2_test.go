@@ -173,6 +173,9 @@ func (f *passkeyFixture) deleteUsers(ctx context.Context, target, subject, tenan
 // passkey asserts, and qrdb verifies it and mints the session bearer.
 func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*service.FinishLoginResult, error) {
 	login := service.NewLoginService(f.node.Client().Login())
+	// The login runs inside the tenant it signs in to: go-qrdb refuses a
+	// caller outside the tenant reading its user.
+	ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	begin, err := login.BeginLogin(ctx, &qrdbtransport.BeginLoginRequest{
 		Type:     qrdbtransport.FactorTypeFIDO2,
 		Hint:     email,
