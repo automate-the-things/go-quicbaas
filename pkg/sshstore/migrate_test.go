@@ -18,10 +18,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	sshscope "github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
@@ -40,24 +43,52 @@ var legacyKeys = []xkmsssh.GetKeyRequest{
 
 const pinnedHost = "node01.example.internal"
 
-// seedLegacyStore writes a legacy file store under a fresh data dir: two keys,
-// one host pin and one authorized-keys entry. It returns the store directory
-// and each key's authorized_keys line as generated.
+// seedLegacyStore writes a legacy file store under a fresh data dir in the
+// pre-DAO record layout go-xkms's SSH migrator reads (pkg/ssh/migrate): two
+// keys, one host pin and one authorized-keys entry. It returns the store
+// directory and each key's authorized_keys line as generated.
 func seedLegacyStore(t *testing.T) (string, map[string]string) {
 	t.Helper()
 	ctx := context.Background()
 	dir := LegacyDir(t.TempDir())
 
-	client, err := xkmsssh.NewEmbeddedFile(xkmsssh.EmbeddedFileOptions{RootDir: dir})
+	backend, err := xkmssdk.NewFileStorageBackend(dir)
 	require.NoError(t, err)
+	defer func() { require.NoError(t, backend.Close()) }()
+
+	// put writes one record the way the pre-DAO stores did: its JSON, holding
+	// the record's identity beside its body fields, at the record's
+	// Kind.RecordPath.
+	put := func(kind sshscope.Kind, scope sshscope.Scope, owner, name string, record map[string]any) {
+		t.Helper()
+		path, err := kind.RecordPath(scope, owner, name)
+		require.NoError(t, err)
+		value, err := json.Marshal(record)
+		require.NoError(t, err)
+		require.NoError(t, backend.Put(ctx, path, value))
+	}
+	created := time.Now().UTC().Truncate(time.Second)
 
 	pubs := make(map[string]string, len(legacyKeys))
 	for _, k := range legacyKeys {
-		key, err := client.Keys().Generate(ctx, xkmsssh.GenerateRequest{
-			Scope: k.Scope, Owner: k.Owner, Name: k.Name, Algorithm: "ed25519",
-		})
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
 		require.NoError(t, err)
-		pubs[k.Name] = key.PublicKey
+		signer, err := gossh.NewSignerFromKey(priv)
+		require.NoError(t, err)
+		block, err := gossh.MarshalPrivateKey(priv, "")
+		require.NoError(t, err)
+		line := strings.TrimSpace(string(gossh.MarshalAuthorizedKey(signer.PublicKey())))
+		put(sshscope.KindKeys, sshscope.Scope(k.Scope), k.Owner, k.Name, map[string]any{
+			"scope":   k.Scope,
+			"owner":   k.Owner,
+			"name":    k.Name,
+			"algo":    "ed25519",
+			"fp":      gossh.FingerprintSHA256(signer.PublicKey()),
+			"created": created,
+			"pub":     line,
+			"pem_b64": string(pem.EncodeToMemory(block)),
+		})
+		pubs[k.Name] = line
 	}
 
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
@@ -65,17 +96,24 @@ func seedLegacyStore(t *testing.T) (string, map[string]string) {
 	hostSigner, err := gossh.NewSignerFromKey(hostPriv)
 	require.NoError(t, err)
 	hostPub := hostSigner.PublicKey()
-	require.NoError(t, client.KnownHosts().Add(ctx, xkmsssh.AddKnownHostRequest{
-		Scope: "user", Owner: "alice", Host: pinnedHost,
-		Fingerprint: gossh.FingerprintSHA256(hostPub),
-		PublicKey:   string(gossh.MarshalAuthorizedKey(hostPub)),
-	}))
+	put(sshscope.KindKnownHosts, sshscope.User, "alice", pinnedHost, map[string]any{
+		"scope": "user",
+		"owner": "alice",
+		"host":  pinnedHost,
+		"fp":    gossh.FingerprintSHA256(hostPub),
+		"algo":  hostPub.Type(),
+		"added": created,
+		"pub":   hostPub.Marshal(),
+	})
 
-	require.NoError(t, client.AuthorizedKeys().Add(ctx, xkmsssh.AddAuthorizedKeyRequest{
-		Scope: "user", Owner: "alice", Name: "laptop", Line: pubs["fleet-deploy"],
-	}))
+	put(sshscope.KindAuthorizedKeys, sshscope.User, "alice", "laptop", map[string]any{
+		"scope": "user",
+		"owner": "alice",
+		"name":  "laptop",
+		"added": created,
+		"line":  pubs["fleet-deploy"],
+	})
 
-	require.NoError(t, client.Close())
 	return dir, pubs
 }
 
@@ -133,12 +171,10 @@ func importLegacy(t *testing.T, dir string, daos *qrdbsdk.DAOFactory, keys ...st
 // every seeded key.
 func requireLegacyIntact(t *testing.T, dir string) {
 	t.Helper()
-	client, err := xkmsssh.NewEmbeddedFile(xkmsssh.EmbeddedFileOptions{RootDir: dir})
-	require.NoError(t, err)
-	defer func() { require.NoError(t, client.Close()) }()
 	for _, k := range legacyKeys {
-		_, err := client.Keys().Get(context.Background(), k)
-		require.NoError(t, err, "legacy key %s must survive a failed migration", k.Name)
+		path, err := sshscope.KindKeys.RecordPath(sshscope.Scope(k.Scope), k.Owner, k.Name)
+		require.NoError(t, err)
+		require.NotEmpty(t, recordBytes(t, dir, path), "legacy key %s must survive a failed migration", k.Name)
 	}
 }
 
@@ -260,22 +296,26 @@ func TestMigrateLegacy_UnparseableKeyRecordLeavesLegacyIntact(t *testing.T) {
 	requireLegacyIntact(t, dir)
 }
 
-// failingBackend fails the configured operation and delegates the rest.
+// failingBackend fails the configured operation and delegates the rest. It
+// forwards the inner backend's guarded writes, which the DAO stores require.
 type failingBackend struct {
 	xkmssdk.StorageBackend
-	failPut    bool
-	failExists bool
-	corrupt    bool
+	failPut bool
+	failGet bool
+	corrupt bool
 }
 
-func (b *failingBackend) Exists(ctx context.Context, key string) (bool, error) {
-	if b.failExists {
-		return false, errInjected
-	}
-	return b.StorageBackend.Exists(ctx, key)
+// guardedWriter is the guarded edit and release a backend offers beside
+// storage.Backend's PutIfAbsent.
+type guardedWriter interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error)
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
 }
 
-var errInjected = errors.New("injected storage failure")
+var (
+	errInjected       = errors.New("injected storage failure")
+	errNoGuardedWrite = errors.New("inner backend offers no guarded writes")
+)
 
 func (b *failingBackend) Put(ctx context.Context, key string, value []byte) error {
 	if b.failPut {
@@ -284,7 +324,36 @@ func (b *failingBackend) Put(ctx context.Context, key string, value []byte) erro
 	return b.StorageBackend.Put(ctx, key, value)
 }
 
+func (b *failingBackend) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if b.failPut {
+		return false, errInjected
+	}
+	return b.StorageBackend.PutIfAbsent(ctx, key, value)
+}
+
+func (b *failingBackend) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error) {
+	if b.failPut {
+		return false, nil, errInjected
+	}
+	inner, ok := b.StorageBackend.(guardedWriter)
+	if !ok {
+		return false, nil, errNoGuardedWrite
+	}
+	return inner.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (b *failingBackend) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	inner, ok := b.StorageBackend.(guardedWriter)
+	if !ok {
+		return false, errNoGuardedWrite
+	}
+	return inner.CompareAndDelete(ctx, key, expected)
+}
+
 func (b *failingBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	if b.failGet {
+		return nil, errInjected
+	}
 	value, err := b.StorageBackend.Get(ctx, key)
 	if err != nil || !b.corrupt {
 		return value, err
@@ -306,19 +375,21 @@ func TestMigrateLegacy_SealedStoreFailures(t *testing.T) {
 			check: func(t *testing.T, err error) {
 				var sealedErr *SealedStoreError
 				require.ErrorAs(t, err, &sealedErr)
-				assert.Equal(t, "put", sealedErr.Op)
+				assert.Equal(t, "import", sealedErr.Op)
 				assert.ErrorIs(t, err, errInjected)
 			},
 		},
 		{
-			name: "existence check fails",
+			// The conflict check reads every legacy key from the sealed
+			// stores before anything is written.
+			name: "read fails",
 			backend: func(inner xkmssdk.StorageBackend) xkmssdk.StorageBackend {
-				return &failingBackend{StorageBackend: inner, failExists: true}
+				return &failingBackend{StorageBackend: inner, failGet: true}
 			},
 			check: func(t *testing.T, err error) {
 				var sealedErr *SealedStoreError
 				require.ErrorAs(t, err, &sealedErr)
-				assert.Equal(t, "exists", sealedErr.Op)
+				assert.Equal(t, "get", sealedErr.Op)
 				assert.ErrorIs(t, err, errInjected)
 			},
 		},
@@ -328,8 +399,8 @@ func TestMigrateLegacy_SealedStoreFailures(t *testing.T) {
 				return &failingBackend{StorageBackend: inner, corrupt: true}
 			},
 			check: func(t *testing.T, err error) {
-				var mismatch *RecordMismatchError
-				require.ErrorAs(t, err, &mismatch)
+				var verifyErr *KeyVerificationError
+				require.ErrorAs(t, err, &verifyErr)
 			},
 		},
 	}
@@ -349,34 +420,32 @@ func TestMigrateLegacy_SealedStoreFailures(t *testing.T) {
 // half is not that key's.
 func TestVerifyKey_RejectsForeignPrivateKey(t *testing.T) {
 	ctx := context.Background()
-	dir := LegacyDir(t.TempDir())
-	legacy, err := xkmsssh.NewEmbeddedFile(xkmsssh.EmbeddedFileOptions{RootDir: dir})
-	require.NoError(t, err)
+	dir, pubs := seedLegacyStore(t)
 
-	real, err := legacy.Keys().Generate(ctx, xkmsssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "real", Algorithm: "ed25519"})
+	// Graft the service key's public half onto fleet-deploy's private half.
+	otherPath, err := sshscope.KindKeys.RecordPath(sshscope.Service, "agent-quicbaas", "agent-quicbaas-signing")
 	require.NoError(t, err)
-	other, err := legacy.Keys().Generate(ctx, xkmsssh.GenerateRequest{Scope: "user", Owner: "alice", Name: "other", Algorithm: "ed25519"})
-	require.NoError(t, err)
-	require.NoError(t, legacy.Close())
-
-	// Graft "other"'s public half onto "real"'s private half.
-	key := keyRecordPath(t, "alice", "real")
+	var other map[string]any
+	require.NoError(t, json.Unmarshal(recordBytes(t, dir, otherPath), &other))
+	key := keyRecordPath(t, "alice", "fleet-deploy")
 	var envelope map[string]any
 	require.NoError(t, json.Unmarshal(recordBytes(t, dir, key), &envelope))
-	envelope["pub"] = other.PublicKey
-	envelope["fp"] = other.Fingerprint
+	envelope["pub"] = other["pub"]
+	envelope["fp"] = other["fp"]
 	tampered, err := json.Marshal(envelope)
 	require.NoError(t, err)
 	daos := newDAOs(t)
 	require.NoError(t, importRecords(ctx, []record{{key: key, value: tampered}}, daos))
 	client := sealedClient(t, daos)
 
-	claimed := &xkmsssh.Key{Scope: "user", Owner: "alice", Name: "real", PublicKey: other.PublicKey, Fingerprint: other.Fingerprint}
+	otherPub, _ := other["pub"].(string)
+	otherFP, _ := other["fp"].(string)
+	claimed := &xkmsssh.Key{Scope: "user", Owner: "alice", Name: "fleet-deploy", PublicKey: otherPub, Fingerprint: otherFP}
 	err = verifyKey(ctx, client.Keys(), claimed)
 	var verifyErr *KeyVerificationError
 	require.ErrorAs(t, err, &verifyErr)
 	assert.Contains(t, verifyErr.Reason, "does not verify")
-	assert.NotEqual(t, real.PublicKey, other.PublicKey)
+	assert.NotEqual(t, pubs["fleet-deploy"], otherPub)
 }
 
 func TestVerifyKey_Failures(t *testing.T) {
