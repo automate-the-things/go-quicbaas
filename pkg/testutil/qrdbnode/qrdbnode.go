@@ -125,6 +125,22 @@ func CloseShared() {
 	}
 }
 
+// servicePrincipal is the service principal the test node's embedded client
+// runs as.
+const servicePrincipal = "quicbaas-qrdbnode"
+
+// servicePermissions are the permissions granted to servicePrincipal: the
+// guarded writes of the transaction plane and the KV reads and writes.
+var servicePermissions = []qrdbsdk.Permission{
+	"transaction:execute",
+	"kv:put",
+	"kv:get",
+	"kv:delete",
+	"kv:list",
+	"kv:exists",
+	"kv:range",
+}
+
 // boot starts a one-member cluster in dir.
 func boot(dir string) (*Node, error) {
 	addr, err := reservedAddr()
@@ -154,8 +170,20 @@ func boot(dir string) (*Node, error) {
 	// caller's whole per-operation deadline (go-quicbaas#1340). Without
 	// fsync the order Raft commits proposals in — the only thing an
 	// arbitration test asserts — is unchanged.
-	node, err := sdknode.NewClusteredNode(context.Background(), cfg, map[uint64]string{1: addr}, nil,
-		sdknode.WithNoSyncWrites())
+	//
+	// The embedded client authorizes every call like any caller's, so the
+	// tests' calls run as a test-only service principal holding exactly the
+	// transaction and KV permissions these tests use. Each call made through
+	// Node.Client() is bound to that principal by the context binder.
+	qrdbsdk.RegisterPermissionRoleGrant(servicePrincipal, servicePermissions...)
+	var node *sdknode.Node
+	binder := func(ctx context.Context) (context.Context, error) {
+		return node.ServiceContext(ctx)
+	}
+	node, err = sdknode.NewClusteredNode(context.Background(), cfg, map[uint64]string{1: addr}, nil,
+		sdknode.WithNoSyncWrites(),
+		sdknode.WithServicePrincipal(servicePrincipal),
+		sdknode.WithContextBinder(binder))
 	if err != nil {
 		return nil, err
 	}
