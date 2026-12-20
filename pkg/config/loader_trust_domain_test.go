@@ -45,7 +45,6 @@ func TestLoaderLoad_SPIFFETrustDomainFromEnv(t *testing.T) {
 	}
 }
 
-
 // TestLoaderLoad_LoginRatePerMinFromEnv pins review finding 20: an
 // environment-only deployment sets iam.login_rate_per_min through
 // QUICBAAS_IAM_LOGIN_RATE_PER_MIN, and a negative value from the environment

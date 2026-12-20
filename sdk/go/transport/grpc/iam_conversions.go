@@ -311,13 +311,10 @@ func (h *iamHandler) handleListUsers(ctx context.Context, client iampb.IAMServic
 		}
 	}
 
-	// A server that reports only the rows it returned (the production
-	// adapter) gets the page's own count, without the lookahead row; a
-	// server that reports a real total keeps it.
+	// The server's total counts the whole matching listing (the production
+	// adapter counts every page), so it is authoritative: a total equal to
+	// the lookahead result's length is a real count, not the page's rows.
 	total := int(resp.Total)
-	if total <= len(resp.Users) {
-		total = len(page)
-	}
 	pagination := iam.PaginationInfo{
 		TotalCount: total,
 		PageSize:   pageSize,
