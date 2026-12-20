@@ -16,20 +16,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// remoteNodeLinkTrust points the CLI's control-plane read at a server that
-// answers GET /api/v1/xkms/ca/node-link-trust with answer, read by read. It
-// returns the number of reads served.
+// remoteNodeLinkTrust points the CLI's control-plane read at an HTTPS server
+// that answers GET /api/v1/xkms/ca/node-link-trust with answer, read by read.
+// It returns the number of reads served.
 func remoteNodeLinkTrust(t *testing.T, answer func(read int, w http.ResponseWriter)) *int {
 	t.Helper()
 	reads := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/xkms/ca/node-link-trust" {
 			http.NotFound(w, r)
 			return
@@ -38,21 +41,36 @@ func remoteNodeLinkTrust(t *testing.T, answer func(read int, w http.ResponseWrit
 		answer(reads, w)
 	}))
 	t.Cleanup(srv.Close)
-	pointCLIAt(t, srv.URL)
+	pointCLIAt(t, srv.URL, serverCAFile(t, srv))
 	return &reads
 }
 
-// pointCLIAt sets the CLI's control-plane address, with no TLS flags, and
-// makes the default control-plane read the node-link trust source.
-func pointCLIAt(t *testing.T, addr string) {
+// serverCAFile writes srv's certificate to a file the CLI's --tls-ca can
+// name.
+func serverCAFile(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// pointCLIAt sets the CLI's control-plane address and --tls-ca, with no
+// stored session token, and makes the default control-plane read the
+// node-link trust source.
+func pointCLIAt(t *testing.T, addr, caFile string) {
 	t.Helper()
 	origAddr, origCA, origCert, origKey, origTLS, origData := address, tlsCA, tlsCert, tlsKey, tlsEnabled, dataDir
 	origTrust, origAttempts, origDelay := resolveDeployNodeLinkTrust, deployNodeLinkTrustAttempts, deployNodeLinkTrustRetryDelay
-	address, tlsCA, tlsCert, tlsKey, tlsEnabled, dataDir = addr, "", "", "", false, ""
+	origToken := issuerAuthToken
+	address, tlsCA, tlsCert, tlsKey, tlsEnabled, dataDir = addr, caFile, "", "", caFile != "", ""
 	resolveDeployNodeLinkTrust, deployNodeLinkTrustAttempts, deployNodeLinkTrustRetryDelay = readControlPlaneNodeLinkTrust, 3, 0
+	issuerAuthToken = func() string { return "" }
 	t.Cleanup(func() {
 		address, tlsCA, tlsCert, tlsKey, tlsEnabled, dataDir = origAddr, origCA, origCert, origKey, origTLS, origData
 		resolveDeployNodeLinkTrust, deployNodeLinkTrustAttempts, deployNodeLinkTrustRetryDelay = origTrust, origAttempts, origDelay
+		issuerAuthToken = origToken
 	})
 }
 
@@ -104,13 +122,14 @@ func TestNodeLinkTrust_CLIRefusesAnIncompleteSet(t *testing.T) {
 func TestNodeLinkTrust_CLIRefusesWhenTheReadFails(t *testing.T) {
 	cases := map[string]func(t *testing.T) *int{
 		"no address": func(t *testing.T) *int {
-			pointCLIAt(t, "")
+			pointCLIAt(t, "", "")
 			return new(int)
 		},
 		"unreachable": func(t *testing.T) *int {
-			srv := httptest.NewServer(http.NotFoundHandler())
+			srv := httptest.NewTLSServer(http.NotFoundHandler())
+			caFile := serverCAFile(t, srv)
 			srv.Close()
-			pointCLIAt(t, srv.URL)
+			pointCLIAt(t, srv.URL, caFile)
 			return new(int)
 		},
 		"refused caller": func(t *testing.T) *int {
@@ -134,5 +153,108 @@ func TestNodeLinkTrust_CLIRefusesWhenTheReadFails(t *testing.T) {
 				t.Fatalf("control plane read %d times, want at most 1", *reads)
 			}
 		})
+	}
+}
+
+
+// memberCAsPEM returns n self-signed CA certificates, PEM-encoded, as a
+// control plane's member-CA set.
+func memberCAsPEM(t *testing.T, n int) []byte {
+	t.Helper()
+	var out []byte
+	for i := 0; i < n; i++ {
+		out = append(out, writeSelfSignedCertPEM(t, filepath.Join(t.TempDir(), "member.crt"))...)
+	}
+	return out
+}
+
+// The member CAs are read only over verified HTTPS: an http:// address is
+// refused before any request, with or without --tls-ca, so no intermediary
+// can substitute the trust a deploy installs.
+func TestNodeLinkTrust_CLIRefusesPlainHTTP(t *testing.T) {
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads++
+		serveBundle(w, memberCAsPEM(t, 1))
+	}))
+	t.Cleanup(srv.Close)
+	tlsSrv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(tlsSrv.Close)
+	for name, caFile := range map[string]string{"no --tls-ca": "", "--tls-ca": serverCAFile(t, tlsSrv)} {
+		t.Run(name, func(t *testing.T) {
+			pointCLIAt(t, srv.URL, caFile)
+			got, err := readCompleteNodeLinkTrust(context.Background())
+			var unavailable *deployNodeLinkTrustUnavailableError
+			var refused *issuerAddressError
+			if !errors.As(err, &unavailable) || !errors.As(err, &refused) || got != nil {
+				t.Fatalf("readCompleteNodeLinkTrust = (%q, %v), want the http:// address refused", got, err)
+			}
+		})
+	}
+	if reads != 0 {
+		t.Fatalf("the plaintext server was read %d times, want 0", reads)
+	}
+}
+
+// A redirect that leaves the CA's https origin is not followed: the trust a
+// deploy installs and the session token stay with the authenticated origin.
+func TestNodeLinkTrust_CLIRefusesAnOffOriginRedirect(t *testing.T) {
+	reads := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads++
+		serveBundle(w, memberCAsPEM(t, 1))
+	}))
+	t.Cleanup(other.Close)
+	remoteNodeLinkTrust(t, func(_ int, w http.ResponseWriter) {
+		w.Header().Set("Location", other.URL+"/api/v1/xkms/ca/node-link-trust")
+		w.WriteHeader(http.StatusFound)
+	})
+
+	got, err := readCompleteNodeLinkTrust(context.Background())
+	var redirect *issuerRedirectError
+	if !errors.As(err, &redirect) || got != nil {
+		t.Fatalf("readCompleteNodeLinkTrust = (%q, %v), want the redirect refused", got, err)
+	}
+	if reads != 0 {
+		t.Fatalf("the redirect target was read %d times, want 0", reads)
+	}
+}
+
+// Every CA call carries the CLI's stored session token as its bearer: a
+// control plane that requires it serves the member CAs, the CA bundle and
+// the signing route.
+func TestNodeLinkTrust_CLISendsTheSessionBearer(t *testing.T) {
+	full := memberCAsPEM(t, 2)
+	var unauthorized []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer session-token" {
+			unauthorized = append(unauthorized, r.URL.Path)
+			http.Error(w, `{"error":"unauthenticated"}`, http.StatusUnauthorized)
+			return
+		}
+		serveBundle(w, full)
+	}))
+	t.Cleanup(srv.Close)
+	pointCLIAt(t, srv.URL, serverCAFile(t, srv))
+	issuerAuthToken = func() string { return "session-token" }
+
+	got, err := readCompleteNodeLinkTrust(context.Background())
+	if err != nil || !bytes.Equal(got, full) {
+		t.Fatalf("readCompleteNodeLinkTrust = (%q, %v), want the full set", got, err)
+	}
+	issuer, err := newSDKFleetNodeCertIssuer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := issuer.FleetCABundle(context.Background(), "acme"); err != nil {
+		t.Fatalf("FleetCABundle: %v", err)
+	}
+	// The stand-in answers the signing route with a bundle, which decodes
+	// to an empty response: only a missing bearer fails the call.
+	if _, _, err := issuer.signCSR(context.Background(), &xkmsSignCSRRequest{}); err != nil {
+		t.Fatalf("signCSR: %v", err)
+	}
+	if len(unauthorized) != 0 {
+		t.Fatalf("calls without the session bearer: %v", unauthorized)
 	}
 }
