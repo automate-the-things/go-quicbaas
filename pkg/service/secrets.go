@@ -1225,50 +1225,14 @@ func (s *secretsService) RotateSecret(ctx context.Context, req *RotateSecretRequ
 		}).Debug("Rotating secret")
 	}
 
-	// Get current version first using tenant-scoped ID
-	_, metadata, err := s.secretsManager.Get(ctx, scopedID)
+	// The new value is written conditionally on the read it replaces, so a
+	// write committed in between (a scheduled rotation advancing the
+	// deadline, a policy change) is never overwritten with the stale
+	// metadata: the rotation re-reads and merges again, a bounded number of
+	// times, and the old version it reports is the one it replaced.
+	oldVersion, newVersion, err := s.rotateSecretIfCurrent(ctx, req, scopedID)
 	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("rotate", "not_found").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: secretLookupCode(err),
-			Op:   "secrets.RotateSecret",
-			Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
-		}
-	}
-
-	// The version being replaced is the one the read reported.
-	oldVersion, err := reportedSecretVersion(req.SecretID, metadata)
-	if err != nil {
-		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "secrets.RotateSecret", Err: err}
-	}
-
-	// Store new version
-	secretData := map[string][]byte{
-		"data": req.NewData,
-	}
-
-	// Merge metadata
-	newMetadata := make(map[string]string)
-	for k, v := range metadata {
-		newMetadata[k] = v
-	}
-	for k, v := range req.Metadata {
-		newMetadata[k] = v
-	}
-
-	// The backend assigns the new version.
-	newVersion, err := s.storeSecretVersion(ctx, req.SecretID, scopedID, secretData, newMetadata, nil)
-	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("rotate", "store_failed").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "secrets.RotateSecret",
-			Err:  &api.OperationFailedError{Operation: "rotate secret", Cause: err},
-		}
+		return nil, err
 	}
 
 	// Increment metrics
@@ -1292,6 +1256,77 @@ func (s *secretsService) RotateSecret(ctx context.Context, req *RotateSecretRequ
 		NewVersion: newVersion,
 		Timestamp:  time.Now(),
 	}, nil
+}
+
+// rotateSecretIfCurrent stores req.NewData as the secret's next version,
+// merged over the metadata of the read it replaces, and conditional on that
+// read still being current. On a write conflict it re-reads and merges again
+// up to rotationPolicyWriteAttempts times; a manager that cannot condition
+// its write is refused rather than writing blind.
+func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateSecretRequest, scopedID string) (uint64, uint64, error) {
+	const op = "secrets.RotateSecret"
+	storer, ok := s.secretsManager.(secretsConditionalStorer)
+	if !ok {
+		return 0, 0, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   op,
+			Err:  &SecretVersionNotReportedError{Operation: "rotate write", SecretID: req.SecretID},
+		}
+	}
+	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
+		data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+		if err != nil {
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("rotate", "not_found").Inc()
+			}
+			return 0, 0, &errors.QBError{
+				Code: secretLookupCode(err),
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
+			}
+		}
+		// The version being replaced is the one the read reported.
+		oldVersion, err := reportedSecretVersion(req.SecretID, metadata)
+		if err != nil {
+			return 0, 0, &errors.QBError{Code: errors.ErrInternal, Op: op, Err: err}
+		}
+		newMetadata := make(map[string]string, len(metadata)+len(req.Metadata))
+		for k, v := range metadata {
+			newMetadata[k] = v
+		}
+		for k, v := range req.Metadata {
+			newMetadata[k] = v
+		}
+		delete(newMetadata, secretVersionKey)
+
+		expected := secrets.ReadVersion{Version: int(oldVersion), Data: data, Metadata: metadata}
+		version, err := storer.StoreVersionIfCurrent(ctx, scopedID, expected, map[string][]byte{"data": req.NewData}, newMetadata)
+		if err != nil && stderrors.Is(err, secrets.ErrWriteConflict) {
+			continue
+		}
+		if err == nil && version <= 0 {
+			err = &SecretVersionNotReportedError{Operation: "write", SecretID: req.SecretID}
+		}
+		if err != nil {
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("rotate", "store_failed").Inc()
+			}
+			return 0, 0, &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "rotate secret", Cause: err},
+			}
+		}
+		return oldVersion, uint64(version), nil
+	}
+	if s.metrics != nil {
+		s.metrics.operationErrors.With("rotate", "conflict").Inc()
+	}
+	return 0, 0, &errors.QBError{
+		Code: errors.ErrConflict,
+		Op:   op,
+		Err:  &api.OperationFailedError{Operation: "rotate secret", Cause: secrets.ErrWriteConflict},
+	}
 }
 
 // SetRotationPolicy sets or updates the automatic rotation policy.

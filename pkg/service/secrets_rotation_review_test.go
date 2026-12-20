@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	stderrors "errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -234,4 +236,68 @@ func TestSecretsService_RotationPruneSkippedAfterAnInterleavedWrite(t *testing.T
 			assert.Equal(t, tc.wantLive, live)
 		})
 	}
+}
+
+
+// TestSecretsService_RotateSecretKeepsAnInterleavedScheduledRotation: the
+// scheduler rotates between a manual rotation's read and its write. The
+// manual write must not restore the deadline the scheduler advanced, and it
+// reports the scheduled version as the one it replaced.
+func TestSecretsService_RotateSecretKeepsAnInterleavedScheduledRotation(t *testing.T) {
+	t.Parallel()
+	const path = "tenant/acme/db/manual"
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	require.NoError(t, err)
+	wrapped := &interleavingSecretsManager{Manager: mgr}
+	svc := newSecretsService(wrapped, newMockLogger())
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	now := time.Now().UTC().Truncate(time.Second)
+	storeWithPolicy(t, svc, acme, "db/manual", &SecretRotationPolicy{Enabled: true, Interval: time.Hour, NextRotation: now.Add(-time.Minute)})
+
+	sys := tenantctx.WithSystem(context.Background())
+	var rotatedNext, rotatedVersion string
+	wrapped.before = func() {
+		result, rerr := svc.RotateDueSecrets(context.Background())
+		require.NoError(t, rerr)
+		require.Equal(t, 1, result.Rotated)
+		_, meta, gerr := mgr.Get(sys, path)
+		require.NoError(t, gerr)
+		rotatedNext, rotatedVersion = meta[secretRotationNextKey], meta[secretVersionKey]
+	}
+	resp, err := svc.RotateSecret(acme, &RotateSecretRequest{SecretID: "db/manual", NewData: []byte("operator-value")})
+	require.NoError(t, err)
+	assert.Equal(t, rotatedVersion, strconv.FormatUint(resp.OldVersion, 10), "the replaced version is the scheduled one")
+
+	data, meta, err := mgr.Get(sys, path)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("operator-value"), data["data"], "the manual value is stored")
+	assert.Equal(t, rotatedNext, meta[secretRotationNextKey], "the advanced deadline is not restored")
+	assert.Equal(t, strconv.FormatUint(resp.NewVersion, 10), meta[secretVersionKey])
+
+	result, err := svc.RotateDueSecrets(context.Background())
+	require.NoError(t, err)
+	assert.Zero(t, result.Rotated, "the operator's value is not replaced by the next scan")
+}
+
+// TestSecretsService_RotateSecretRefusesAnUnconditionalManager: a manager
+// that cannot condition its write is refused rather than written blind.
+func TestSecretsService_RotateSecretRefusesAnUnconditionalManager(t *testing.T) {
+	t.Parallel()
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	require.NoError(t, err)
+	sys := tenantctx.WithSystem(context.Background())
+	require.NoError(t, mgr.Store(sys, "tenant/acme/db/blind", map[string][]byte{"data": []byte("v1")}, nil))
+	svc := newSecretsService(unconditionalSecretsManager{SecretsManager: mgr}, newMockLogger())
+	_, err = svc.RotateSecret(tenantctx.WithTenant(context.Background(), "acme"), &RotateSecretRequest{SecretID: "db/blind", NewData: []byte("v2")})
+	require.Error(t, err)
+	var notReported *SecretVersionNotReportedError
+	assert.ErrorAs(t, err, &notReported)
+	data, _, err := mgr.Get(sys, "tenant/acme/db/blind")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("v1"), data["data"], "nothing is written")
+}
+
+// unconditionalSecretsManager hides the manager's conditional write.
+type unconditionalSecretsManager struct {
+	interfaces.SecretsManager
 }
