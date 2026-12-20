@@ -45,7 +45,21 @@ import (
 // that only implement Store/Get will receive ErrEnsureSecretUnsupported
 // from secretsService.EnsureSecret.
 type secretsEnsurer interface {
-	EnsureSecret(ctx context.Context, path string, spec *secrets.SecretSpec) (data []byte, generated bool, err error)
+	// EnsureSecretVersion returns the value with the version of the same
+	// read or write that supplied it.
+	EnsureSecretVersion(ctx context.Context, path string, spec *secrets.SecretSpec) (data []byte, version int, generated bool, err error)
+}
+
+// secretValue returns a stored secret's value: the "data" field StoreSecret
+// writes, or the field EnsureSecret writes (secretValueFields), so the read
+// APIs return an ensured secret and the versions its rotations write.
+func secretValue(data map[string][]byte) ([]byte, bool) {
+	for _, f := range secretValueFields {
+		if v, ok := data[f]; ok {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 // ErrEnsureSecretUnsupported is returned by secretsService.EnsureSecret
@@ -470,7 +484,7 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 	}
 
 	// Extract secret data
-	secretData, ok := data["data"]
+	secretData, ok := secretValue(data)
 	if !ok {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get", "invalid_data").Inc()
@@ -809,7 +823,7 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	}
 
 	// Extract secret data
-	secretData, ok := data["data"]
+	secretData, ok := secretValue(data)
 	if !ok {
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
@@ -2360,7 +2374,7 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 	// on the same path sees generated=true and the rest see false.
 	// No pre-check outside the lock — that introduces a race where
 	// multiple callers report Generated=true based on stale reads.
-	data, generated, ensureErr := ensurer.EnsureSecret(ctx, scopedPath, spec)
+	data, version, generated, ensureErr := ensurer.EnsureSecretVersion(ctx, scopedPath, spec)
 	if ensureErr != nil {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("ensure", "backend_error").Inc()
@@ -2374,6 +2388,15 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 		return nil, ensureErr
 	}
 
+	reported, convErr := conv.SafeIntToUint64(version)
+	if convErr != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "secrets.EnsureSecret",
+			Err:  fmt.Errorf("ensured secret %s reports version %d: %w", req.SecretID, version, convErr),
+		}
+	}
+
 	if generated && s.metrics != nil {
 		s.metrics.secretsStoredTotal.Inc()
 	}
@@ -2385,7 +2408,7 @@ func (s *secretsService) EnsureSecret(ctx context.Context, req *EnsureSecretRequ
 		SecretID:  req.SecretID,
 		Data:      data,
 		Generated: generated,
-		Version:   1,
+		Version:   reported,
 		Timestamp: time.Now(),
 	}, nil
 }

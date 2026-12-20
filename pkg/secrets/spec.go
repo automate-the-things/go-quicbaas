@@ -54,7 +54,8 @@ import (
 //     (hex doubles, base64 ~= ceil(n*4/3), raw is exact).
 //   - For numeric: Length is the number of output digits directly.
 //
-// A zero or negative Length, or one above MaxSpecLength, is invalid.
+// A zero or negative Length is invalid; a Length above MaxSpecLength is
+// valid for reading an existing value but is never generated.
 type SecretSpec struct {
 	// Length is the entropy length (bytes for base64/hex/raw, digits for
 	// numeric).
@@ -117,9 +118,6 @@ func (s *SecretSpec) Validate() error {
 	if s.Length <= 0 {
 		return &SpecInvalidError{Reason: fmt.Sprintf("length must be positive, got %d", s.Length)}
 	}
-	if s.Length > MaxSpecLength {
-		return &SpecInvalidError{Reason: fmt.Sprintf("length %d exceeds the maximum of %d", s.Length, MaxSpecLength)}
-	}
 	switch s.Encoding {
 	case EncodingBase64, EncodingHex, EncodingNumeric, EncodingRaw:
 		return nil
@@ -129,6 +127,20 @@ func (s *SecretSpec) Validate() error {
 		return &SpecInvalidError{Reason: fmt.Sprintf("unsupported encoding %q (supported: %s, %s, %s, %s)",
 			s.Encoding, EncodingBase64, EncodingHex, EncodingNumeric, EncodingRaw)}
 	}
+}
+
+// ValidateForGeneration checks the spec as Validate does and also bounds its
+// Length by MaxSpecLength. It is the check before anything is generated from
+// a spec (Generate, a first EnsureSecret, a rotation policy), so a spec
+// stored before the bound still names its existing value.
+func (s *SecretSpec) ValidateForGeneration() error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	if s.Length > MaxSpecLength {
+		return &SpecInvalidError{Reason: fmt.Sprintf("length %d exceeds the maximum of %d", s.Length, MaxSpecLength)}
+	}
+	return nil
 }
 
 // Equal returns true when two specs have identical length and encoding.
@@ -148,7 +160,7 @@ func (s *SecretSpec) Equal(other *SecretSpec) bool {
 //
 // Uses crypto/rand exclusively.
 func (s *SecretSpec) Generate() ([]byte, error) {
-	if err := s.Validate(); err != nil {
+	if err := s.ValidateForGeneration(); err != nil {
 		return nil, err
 	}
 
