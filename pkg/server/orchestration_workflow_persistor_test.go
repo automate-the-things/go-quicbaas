@@ -123,7 +123,7 @@ func TestKVWorkflowPersistor_Load_RejectsUnaddressableTenant(t *testing.T) {
 }
 
 func TestNewKVWorkflowPersistor_StoresArgs(t *testing.T) {
-	p := newKVWorkflowPersistor(nil, 7)
+	p := newKVWorkflowPersistor(nil, 7, nil)
 	require.NotNil(t, p)
 	assert.Equal(t, uint64(7), p.shardID)
 }
@@ -139,13 +139,13 @@ func newPersistorNode(t *testing.T) (*kvWorkflowPersistor, *qrdbsdk.Client) {
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: "memory"},
 	}
-	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
+	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil, qrdbServicePrincipalOption())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Close() })
 
 	client := node.Client()
 	require.NotNil(t, client)
-	return newKVWorkflowPersistor(client, 1), client
+	return newKVWorkflowPersistor(client, 1, node.ServiceContext), client
 }
 
 func workflowNames(defs []*orchestration.WorkflowDefinition) []string {
@@ -204,14 +204,14 @@ func TestKVWorkflowPersistor_RoundTrip(t *testing.T) {
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: "memory"},
 	}
-	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
+	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil, qrdbServicePrincipalOption())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Close() })
 
 	client := node.Client()
 	require.NotNil(t, client)
 
-	p := newKVWorkflowPersistor(client, 1)
+	p := newKVWorkflowPersistor(client, 1, node.ServiceContext)
 
 	t.Run("Save then LoadAll returns the definition", func(t *testing.T) {
 		def := &orchestration.WorkflowDefinition{TenantID: "acme", Name: "wf-A", Description: "alpha workflow"}
@@ -252,22 +252,25 @@ func TestKVWorkflowPersistor_LoadAll_SkipsMalformedEntries(t *testing.T) {
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: "memory"},
 	}
-	node, nodeErr := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
+	node, nodeErr := qrdbnode.NewStandaloneNode(ctx, qcfg, nil, qrdbServicePrincipalOption())
 	require.NoError(t, nodeErr)
 	t.Cleanup(func() { _ = node.Close() })
 	client := node.Client()
-	p := newKVWorkflowPersistor(client, 1)
+	p := newKVWorkflowPersistor(client, 1, node.ServiceContext)
+	// The direct seed writes run as the server's own writes do.
+	seedCtx, err := node.ServiceContext(ctx)
+	require.NoError(t, err)
 
 	// Write a malformed entry directly under the workflow prefix to
 	// exercise the json.Unmarshal failure branch in LoadAll. The
 	// persistor must silently skip it rather than aborting the entire
 	// boot.
-	require.NoError(t, client.KV().Put(ctx, workflowKeyPrefix+"acme/broken", []byte("not-json")))
+	require.NoError(t, client.KV().Put(seedCtx, workflowKeyPrefix+"acme/broken", []byte("not-json")))
 	// A body whose name disagrees with its key is not the record its key
 	// claims; it is skipped rather than surfaced under the wrong name.
-	require.NoError(t, client.KV().Put(ctx, workflowKeyPrefix+"acme/misfiled", []byte(`{"name":"other"}`)))
+	require.NoError(t, client.KV().Put(seedCtx, workflowKeyPrefix+"acme/misfiled", []byte(`{"name":"other"}`)))
 	// A key with no tenant segment cannot be filed.
-	require.NoError(t, client.KV().Put(ctx, workflowKeyPrefix+"untenanted", []byte(`{"name":"untenanted"}`)))
+	require.NoError(t, client.KV().Put(seedCtx, workflowKeyPrefix+"untenanted", []byte(`{"name":"untenanted"}`)))
 
 	// Save a valid one alongside.
 	require.NoError(t, p.Save(ctx, &orchestration.WorkflowDefinition{TenantID: "acme", Name: "good"}))
@@ -289,13 +292,13 @@ func newClosedPersistorClient(t *testing.T) *kvWorkflowPersistor {
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: "memory"},
 	}
-	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
+	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil, qrdbServicePrincipalOption())
 	require.NoError(t, err)
 	client := node.Client()
 	require.NotNil(t, client)
 	// Close the node so all subsequent KV operations on its client fail.
 	require.NoError(t, node.Close())
-	return newKVWorkflowPersistor(client, 1)
+	return newKVWorkflowPersistor(client, 1, node.ServiceContext)
 }
 
 // TestKVWorkflowPersistor_Save_PutError covers the Put-error branch of Save:
@@ -342,14 +345,16 @@ func TestKVWorkflowPersistor_LoadAll_SkipsEmptyName(t *testing.T) {
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: "memory"},
 	}
-	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil)
+	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, nil, qrdbServicePrincipalOption())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = node.Close() })
 	client := node.Client()
-	p := newKVWorkflowPersistor(client, 1)
+	p := newKVWorkflowPersistor(client, 1, node.ServiceContext)
+	seedCtx, err := node.ServiceContext(ctx)
+	require.NoError(t, err)
 
 	// Store a valid JSON workflow with an empty Name directly under the prefix.
-	require.NoError(t, client.KV().Put(ctx, workflowKeyPrefix+"acme/nameless", []byte(`{"Name":""}`)))
+	require.NoError(t, client.KV().Put(seedCtx, workflowKeyPrefix+"acme/nameless", []byte(`{"Name":""}`)))
 	// Plus a valid one.
 	require.NoError(t, p.Save(ctx, &orchestration.WorkflowDefinition{TenantID: "acme", Name: "named"}))
 

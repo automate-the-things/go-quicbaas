@@ -45,7 +45,7 @@ func createTestSDKKVStore(t *testing.T) interfaces.KVStore {
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: "memory"},
 	}
-	node, err := qrdbnode.NewStandaloneNode(ctx, cfg, nil)
+	node, err := qrdbnode.NewStandaloneNode(ctx, cfg, nil, qrdbServicePrincipalOption())
 	require.NoError(t, err, "standalone node construction must succeed for sdkKVStore unit tests")
 	t.Cleanup(func() { _ = node.Close() })
 
@@ -60,7 +60,7 @@ func createTestSDKKVStore(t *testing.T) interfaces.KVStore {
 	// These tests are about the KVStore contract, so the contract is what they
 	// hold. A test that needs a specific concrete type should assert it itself
 	// and say why.
-	return newSDKKVStore(client, 1)
+	return newSDKKVStore(client, 1, node.ServiceContext)
 }
 
 // ---------------------------------------------------------------------------

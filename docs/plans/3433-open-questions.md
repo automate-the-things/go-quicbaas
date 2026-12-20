@@ -478,7 +478,6 @@ start: `first-boot created no administrator`.
   start under the pinned qrdb; the `pkg/server` tests that boot without a CA
   fail.
 
-\1
 ## 14. In-process calls through the embedded qrdb client carry no identity
 
 Cause (one cause for the three groups). The pinned go-qrdb authorizes every
@@ -525,7 +524,30 @@ Options:
 - (c) Keep the wiring (provisional): no behaviour or public name changes; the
   server refuses first boot under the pinned qrdb, and the tests above fail.
 
-**Provisional: (c).** The choice of principal name and grants is the owner's.
+**Decided: (a), the lower layer's own mechanism.** The pinned go-xkms does
+exactly this for its own persistence: it configures the node with its service
+principal (`go-xkms@v0.67.0-alpha/pkg/embeddednode/node_standalone.go:42`,
+`node_cluster.go:44`, the grant at
+`pkg/embeddednode/serviceprincipal/serviceprincipal.go:57`-`91`) and binds
+`Node.ServiceContext` per call on its storage backend
+(`pkg/storage/qrdb/backend.go:57`-`75`, wired at `pkg/server/qrdb_storage.go:109`).
+This server now does the same (`pkg/server/qrdb_service_principal.go`): the
+unexported principal `quicbaas`, granted only `kv:get`, `kv:put`,
+`kv:delete`, `kv:list`, `kv:range`, `kv:exists`, `batch:execute` and
+`transaction:execute` (the verbs the call sites below make, per
+`go-qrdb/sdk/go@v0.58.7-alpha/transport/embedded/transport_authz_registry.go:49`-`73`),
+configured on both node constructors (`pkg/server/qrdb_node.go`). Call sites
+bound to it, each through `Server.qrdbServiceContext`:
+
+- the KV store `GetKVStore` returns (`pkg/server/kv_store.go`), every verb;
+- the backup's live platform store (`backupLiveStore`);
+- the home-realm directory's platform store (`buildHomeRealmDirectory`);
+- the workflow persistor (`pkg/server/orchestration_workflow_persistor.go`).
+
+No other call path is bound (no `WithContextBinder`): a request's call keeps
+its caller's identity. First boot's role registration no longer fails on
+identity at this base; the IAM boot tests now stop at the mTLS binding
+policy (open question 13's class), not here. No public name added.
 
 ## 15. A system-tenant caller acting inside a tenant
 

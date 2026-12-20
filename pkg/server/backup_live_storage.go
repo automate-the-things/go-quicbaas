@@ -76,7 +76,7 @@ func (s *Server) backupLiveStore() (interfaces.KVStore, error) {
 	if err != nil {
 		return nil, &BackupStoreUnavailableError{Cause: err}
 	}
-	return newSDKKVStore(client, qbshards.PlatformShardID), nil
+	return newSDKKVStore(client, qbshards.PlatformShardID, s.qrdbServiceContext), nil
 }
 
 // Get implements interfaces.Storage. A missing key returns the store's
