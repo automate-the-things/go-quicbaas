@@ -147,7 +147,6 @@ func TestRenewRefusedWhileExpiryClaimed(t *testing.T) {
 	assert.True(t, IsLeaseRevoked(err), "got %v", err)
 }
 
-
 // TestValidateRefusesPersistedExpiryClaim: another node, whose clock ran
 // ahead, persisted an expiry claim on a lease whose ExpiresAt is still in
 // this node's future. Validation here must refuse it as expired, not

@@ -71,7 +71,6 @@ func TestSecretsService_SetRotationPolicyKeepsAnInterleavedUpdate(t *testing.T) 
 	assert.Equal(t, "true", meta[secretRotationEnabledKey], "the policy is applied over the update")
 }
 
-
 // TestSecretsService_SetRotationPolicyRefusesNegativeRetention: a negative
 // retention count is refused before anything is written; readback would
 // otherwise report zero while pruning applied the default.

@@ -47,7 +47,6 @@ func storeWithPolicy(t *testing.T, svc *secretsService, ctx context.Context, id 
 	}
 }
 
-
 // rotationSpecMetadata is the metadata of a secret that records the
 // SecretSpec a scheduled rotation makes its replacement value with.
 func rotationSpecMetadata() map[string]string {

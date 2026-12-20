@@ -116,7 +116,6 @@ func TestKVBackend_GuardedPruneLosesToAWriteBetweenCheckAndClaim(t *testing.T) {
 	}
 }
 
-
 // TestEncryptedBackend_GuardedPruneLosesToAWriteBeforeItsSwap: another
 // instance on the same store writes after this prune checked the record but
 // before its compare-and-swap. The swap fails, and the conditional prune
