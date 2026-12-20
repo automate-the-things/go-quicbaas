@@ -67,9 +67,11 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 		if req.Profile == pkgservice.FleetNodeCertProfile {
 			usages = pkgservice.FleetNodeCertExtKeyUsages()
 		}
+		// The pinned CA signs only for the tenant the request names.
 		cert, signErr := ca.SignCSR(r.Context(), req.CSRPEM, &xkmssdk.TrustedCASignOptions{
 			ValidityDays: req.ValidityDays,
 			ExtKeyUsage:  usages,
+			TenantID:     req.TenantID,
 		})
 		if signErr != nil {
 			http.Error(w, signErr.Error(), http.StatusUnprocessableEntity)
