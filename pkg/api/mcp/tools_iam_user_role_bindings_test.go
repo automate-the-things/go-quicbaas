@@ -22,12 +22,14 @@ import (
 	"fmt"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // roleBindingTestService is the IAM test wrapper plus the identity-store
@@ -119,6 +121,56 @@ func TestMCPRoleBinding_AddListRemove(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, iam.ErrRoleBindingNotBound), "got %v", err)
+}
+
+// outageGrantAuthorizer is grantAuthorizer except that it cannot decide the
+// permissions in fail: it answers them with an error that is not a denial.
+type outageGrantAuthorizer struct {
+	*grantAuthorizer
+	fail map[string]bool
+}
+
+func (a *outageGrantAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	if a.fail[resource+":"+action] {
+		return errors.New("stored-user lookup failed")
+	}
+	return a.grantAuthorizer.Authorize(ctx, identity, resource, action)
+}
+
+// Findings 1 and 8 (#2963 review): binding a role is bounded by the role
+// ceiling like assigning it; a refusal is permission denied, an authorizer
+// that cannot decide is unavailable, and neither writes a binding.
+func TestMCPRoleBinding_AddBoundedByRoleCeiling(t *testing.T) {
+	reg, store, ctx, userID := newRoleBindingToolFixture(t)
+	_, err := store.CreateRole(context.Background(), "acme", iam.CreateRoleOptions{Name: "deleter", Permissions: []string{"users:delete"}})
+	require.NoError(t, err)
+	deleter, err := store.GetRoleByName(context.Background(), "acme", "deleter")
+	require.NoError(t, err)
+	add := map[string]interface{}{"tenant_id": "acme", "user_id": userID, "role_id": deleter.ID}
+
+	authz := ceilingGrants("kv:get")
+	reg.SetRoleAssignmentAuthorizer(resolveTo(authz))
+	_, err = reg.ExecuteTool(ctx, rbToolAdd, add)
+	var refused *iam.RoleCeilingError
+	require.ErrorAs(t, err, &refused)
+	var denied *RoleCeilingDeniedError
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
+	assert.NotContains(t, err.Error(), "delete", "the refusal must name no permission")
+	assert.Contains(t, authz.asked, "users:delete", "the ceiling must be asked")
+	assert.JSONEq(t, `{"role_bindings":[]}`, rbListJSON(t, reg, ctx, userID))
+
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&outageGrantAuthorizer{
+		grantAuthorizer: ceilingGrants("users:delete"), fail: map[string]bool{"users:delete": true},
+	}))
+	_, err = reg.ExecuteTool(ctx, rbToolAdd, add)
+	require.ErrorAs(t, err, &denied)
+	assert.Equal(t, mcptransport.MCPServiceUnavailable, toolErrorCode(err))
+	assert.JSONEq(t, `{"role_bindings":[]}`, rbListJSON(t, reg, ctx, userID))
+
+	reg.SetRoleAssignmentAuthorizer(resolveTo(ceilingGrants("users:delete")))
+	_, err = reg.ExecuteTool(ctx, rbToolAdd, add)
+	require.NoError(t, err)
 }
 
 func TestMCPRoleBinding_AddUnknownRoleRefused(t *testing.T) {

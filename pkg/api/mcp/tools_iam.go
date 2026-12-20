@@ -1854,8 +1854,9 @@ func (e *RoleCeilingDeniedError) Error() string {
 func (e *RoleCeilingDeniedError) Unwrap() error { return e.Cause }
 
 // ErrorCode classifies the refusal for toolErrorCode (ClassifiedError): a
-// refusal is forbidden, no identity unauthorized, and no authorizer
-// unavailable. Anything else is forbidden, so the check never fails open.
+// refusal is forbidden, no identity unauthorized, and no authorizer or one
+// that could not decide unavailable. Anything else is forbidden, so the check
+// never fails open.
 func (e *RoleCeilingDeniedError) ErrorCode() qberrors.ErrorCode {
 	var unauthenticated *iam.RoleCeilingUnauthenticatedError
 	var unavailable *iam.RoleCeilingUnavailableError
@@ -1863,6 +1864,10 @@ func (e *RoleCeilingDeniedError) ErrorCode() qberrors.ErrorCode {
 	case stderrors.As(e.Cause, &unauthenticated):
 		return qberrors.ErrUnauthorized
 	case stderrors.As(e.Cause, &unavailable):
+		return qberrors.ErrUnavailable
+	case iam.RoleCeilingUndecided(e.Cause):
+		// The authorizer could not decide (RoleAssignmentDeniedError
+		// classifies its cause alike): unavailable, never forbidden.
 		return qberrors.ErrUnavailable
 	default:
 		return qberrors.ErrForbidden
@@ -1882,6 +1887,25 @@ func (r *ToolRegistry) authorizeRoleCeiling(ctx context.Context, tenantID string
 		return &RoleCeilingDeniedError{Cause: err}
 	}
 	return nil
+}
+
+// roleGrantCheck is the role ceiling a bounded grant write decides: the
+// caller's identity bound to tenantID, through the roles:assign authorizer.
+func (r *ToolRegistry) roleGrantCheck(ctx context.Context, tenantID string) iam.RoleGrantCheck {
+	var authz qrdbsdk.Authorizer
+	if r.roleAssignAuthz != nil {
+		authz = r.roleAssignAuthz()
+	}
+	return iam.RoleCeilingCheck(ctx, authz, qrdbsdk.IdentityFromContext(ctx), tenantID)
+}
+
+// isRoleCeilingResult reports whether err is one of iam's role-ceiling
+// results.
+func isRoleCeilingResult(err error) bool {
+	var refused *iam.RoleCeilingError
+	var unavailable *iam.RoleCeilingUnavailableError
+	var unauthenticated *iam.RoleCeilingUnauthenticatedError
+	return stderrors.As(err, &refused) || stderrors.As(err, &unavailable) || stderrors.As(err, &unauthenticated)
 }
 
 // authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the

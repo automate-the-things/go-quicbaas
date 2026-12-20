@@ -679,7 +679,7 @@ func (m *mockIAMService) GetRole(ctx context.Context, req *service.IAMGetRoleReq
 	if m.getRoleFunc != nil {
 		return m.getRoleFunc(ctx, req)
 	}
-	return &service.IAMGetRoleResponse{Role: &iam.Role{ID: req.RoleID, Name: "test-role"}, Timestamp: time.Now()}, nil
+	return &service.IAMGetRoleResponse{Role: &iam.Role{ID: req.RoleID, TenantID: req.TenantID, Name: "test-role"}, Timestamp: time.Now()}, nil
 }
 
 func (m *mockIAMService) UpdateRole(ctx context.Context, req *service.IAMUpdateRoleRequest) (*service.IAMUpdateRoleResponse, error) {

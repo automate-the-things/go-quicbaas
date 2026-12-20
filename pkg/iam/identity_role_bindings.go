@@ -254,6 +254,39 @@ func (s *IdentityStore) AddUserRoleBinding(ctx context.Context, tenantID string,
 	})
 }
 
+// AddUserRoleBindingBounded binds the user to b, as AddUserRoleBinding does,
+// only when check allows granting the bound role (the role ceiling, #2866).
+// A binding contributes to EffectiveRoleIDs exactly as an assignment does, so
+// both representations are bounded alike: the role is read and decided inside
+// the write, on every attempt, before the swap (AssignRoleBounded). A nil
+// check fails closed with *RoleCeilingUnavailableError.
+func (s *IdentityStore) AddUserRoleBindingBounded(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding, check RoleGrantCheck) error {
+	if err := validateTenantID(tenantID); err != nil {
+		return err
+	}
+	if err := validateUserID(userID); err != nil {
+		return err
+	}
+	if check == nil {
+		return &RoleCeilingUnavailableError{}
+	}
+	resolved, err := s.resolveRoleBinding(ctx, tenantID, b)
+	if err != nil {
+		return err
+	}
+	return s.updateUserRoleBindings(ctx, tenantID, userID, func(bindings []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error) {
+		if err := s.checkGrantedRole(ctx, resolved.TenantID, resolved.RoleID, check); err != nil {
+			return nil, err
+		}
+		for _, have := range bindings {
+			if sameStoredRoleBinding(have, resolved, tenantID) {
+				return nil, ErrRoleBindingAlreadyBound
+			}
+		}
+		return append(bindings, resolved), nil
+	})
+}
+
 // RemoveUserRoleBinding removes the user's binding to b.RoleID in b.TenantID
 // (the user's tenant when blank). A binding tenant other than the user's is
 // refused with ErrRoleBindingCrossTenant, as AddUserRoleBinding refuses it.
