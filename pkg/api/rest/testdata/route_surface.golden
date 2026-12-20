@@ -679,6 +679,8 @@ PUT /api/v1/xkms/piv/slots/{slot}/cert
 PUT /oauth2/register/{client_id}
 PUT /ui/*
 PUT /v2/*
+QUERY /api/v1/metrics/
+QUERY /ui/*
 TRACE /api/v1/metrics/
 TRACE /ui/*
 POST /api/v1/scheduler/nodes
