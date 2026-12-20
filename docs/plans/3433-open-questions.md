@@ -847,3 +847,41 @@ Options:
 - (c) No change (provisional): the two tests fail.
 
 **Provisional: (c).**
+
+## 18. go-qrdb refuses `barrier init` on the system barrier
+
+The pinned go-qrdb refuses `BarrierService.BarrierInitialize` and
+`BarrierInitializeShamir` on a barrier service built with a ceremony
+(`NewBarrierServiceWithCeremony`, the system barrier's shape) with the typed
+`*service.SystemBarrierInitRefusedError`: "`qrdb init` is the only system
+bootstrap now, bringing the system barrier up itself as part of the ceremony,
+in the sealed window, before anything is unsealed" (go-qrdb `pkg/service`,
+`BarrierService.BarrierInitialize` doc, go-qrdb#548, #560 item 8). Tenant and
+database barriers are unaffected. This server's data-plane barrier is built
+that way (`buildDataPlaneBarrierService`), so `barrier init` and `barrier
+init-shamir` against the system barrier, on every transport, now answer that
+refusal (REST maps it to 500).
+
+Tests that fail on it (6): `TestBuildDataPlaneBarrierService_PersistenceAcrossOpen`,
+`TestBuildDataPlaneBarrierService_MarkerNoneRoundTrip`,
+`TestServerSealedProbe_InitializedSealedDataPlaneBarrierReportsSealed`,
+`TestSealedBoot_PinnedPortUnsealCompletesFullBoot`,
+`TestSealedBoot_TeardownFailureAbortsBoot`,
+`TestSealedBoot_SDKDrivesBarrierAgainstSealedDaemon` (each initializes the
+system barrier with `barrier init` first).
+
+Options:
+
+- (a) Follow the lower layer: the system barrier is brought up only by the
+  init ceremony (`quicbaasd init` / the sealed window's ceremony initialize);
+  `barrier init` and `barrier init-shamir` for the system barrier leave every
+  surface (CLI, REST, gRPC, MCP, SDK transports) like the other removed
+  operations, and the tests bring the barrier up through the ceremony.
+  Changes: public verbs and routes removed.
+- (b) Keep the verbs and routes; they return the lower layer's typed refusal,
+  mapped to a client error instead of 500; the tests bring the barrier up
+  through the ceremony. Changes: an error mapping.
+- (c) No change (provisional): the verbs answer 500 with the refusal, and the
+  tests above fail.
+
+**Provisional: (c).**
