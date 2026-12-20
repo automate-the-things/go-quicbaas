@@ -54,10 +54,6 @@ type CredentialGenerator interface {
 	Rotate(ctx context.Context, old *Credential, role *Role) (*Credential, error)
 }
 
-// MaterialKeeper is implemented by a generator that keeps the secret material
-// it generates in its own store. For such a generator the dynamic secrets
-// service hands Credential.Data to the caller once, in the generate response,
-// and never persists it: its stored record carries the IDs and times only.
 // reservedCredentialIDKey is the context key of a reserved credential ID.
 type reservedCredentialIDKey struct{}
 
@@ -77,6 +73,10 @@ func ReservedCredentialID(ctx context.Context) (string, bool) {
 	return id, ok && id != ""
 }
 
+// MaterialKeeper is implemented by a generator that keeps the secret material
+// it generates in its own store. For such a generator the dynamic secrets
+// service hands Credential.Data to the caller once, in the generate response,
+// and never persists it: its stored record carries the IDs and times only.
 type MaterialKeeper interface {
 	// KeepsMaterial reports whether the generator keeps the material itself.
 	KeepsMaterial() bool
