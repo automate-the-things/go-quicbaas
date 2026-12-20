@@ -112,3 +112,19 @@ Options:
 `XKMSRouteExclusions`). The composed node serves the attestation surface it
 served before the bump, and no client lists through one module and writes
 through the other.
+
+## 9. Local backups written by go-objstore
+
+The pinned go-qrdb object store keeps a versioned on-disk layout
+(a `qrdb-objstore-format` marker, encoded object names) and refuses a
+non-empty local store that carries no marker: objects written by
+go-objstore's local backend cannot be opened in place, and go-qrdb has no
+migration. A backup directory written before the bump is therefore refused
+when the backup manager opens it; nothing in it is changed.
+
+- (a) Accept the refusal; an operator restores old backups with a build
+  before the bump. **Taken (provisional)**:
+  `pkg/backup/object_store_test.go`
+  `TestQRDBObjectStore_RefusesObjectsWrittenByGoObjstore` pins that the
+  refusal leaves the legacy objects untouched.
+- (b) Add a one-time import from the go-objstore layout into a fresh store.
