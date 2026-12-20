@@ -463,9 +463,8 @@ func TestHandleBarrier_ForwardsPINs(t *testing.T) {
 func TestHandleBarrierRecoveryGenerate_Validation(t *testing.T) {
 	svc := &fakeBarrierService{}
 	for _, body := range []string{
-		`{"threshold":0,"total":3}`,
-		`{"threshold":2,"total":0}`,
-		`{"threshold":5,"total":3}`,
+		`{"threshold":0}`,
+		`{"threshold":-1}`,
 	} {
 		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/generate", body)
 		if w.Code != http.StatusBadRequest {

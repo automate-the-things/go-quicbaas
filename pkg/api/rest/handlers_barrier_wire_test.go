@@ -18,6 +18,8 @@ package rest
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -60,8 +62,9 @@ import (
 // bug this file exists to catch.
 var wirePassphrase = []byte{'c', 'o', 'r', 'r', 'e', 'c', 't', 0x00, 0xff, 0xfe, ' ', 'h', 'o', 'r', 's', 'e'}
 
-// newQRDBRESTClient starts an httptest server over the supplied router and
-// returns a connected go-qrdb REST transport pointed at it.
+// newQRDBRESTClient starts an httptest TLS server over the supplied router and
+// returns a connected go-qrdb REST transport pointed at it. The server is TLS
+// because the transport sends a barrier secret only to an https address.
 //
 // Connect's reachability probe (GET /health) is allowed to fail exactly as it
 // is in production: sdk/go/qrdb.go's buildQRDBClient swallows the health-check
@@ -71,10 +74,15 @@ var wirePassphrase = []byte{'c', 'o', 'r', 'r', 'e', 'c', 't', 0x00, 0xff, 0xfe,
 func newQRDBRESTClient(t *testing.T, s *Server) *qrdbrest.Transport {
 	t.Helper()
 
-	srv := httptest.NewServer(s.router)
+	srv := httptest.NewTLSServer(s.router)
 	t.Cleanup(srv.Close)
 
-	tr, err := qrdbrest.New(qrdbtransport.WithAddress(srv.URL))
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	tr, err := qrdbrest.New(
+		qrdbtransport.WithAddress(srv.URL),
+		qrdbtransport.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
+	)
 	if err != nil {
 		t.Fatalf("qrdbrest.New: %v", err)
 	}
@@ -350,13 +358,13 @@ func TestTenantBarrierWire_UnsealCarriesExactKeyBytes(t *testing.T) {
 
 // TestTenantBarrierWire_UnsealWipesKeyOnAPartialDecode is the error-handling
 // half, and the reason the cleanup is registered before the decode here too:
-// `key` decodes, `share` then fails to, the request is refused, and the tenant
-// root key would otherwise be left on the heap.
+// `key` decodes, `tenant_id` then fails to, the request is refused, and the
+// tenant root key would otherwise be left on the heap.
 func TestTenantBarrierWire_UnsealWipesKeyOnAPartialDecode(t *testing.T) {
 	var body tenantBarrierUnsealBody
 	cleanup := wipeCredential(&body.Key)
 
-	if err := json.Unmarshal([]byte(`{"key":"aHVudGVyMg==","share":42}`), &body); err == nil {
+	if err := json.Unmarshal([]byte(`{"key":"aHVudGVyMg==","tenant_id":42}`), &body); err == nil {
 		t.Fatal("precondition: this body must fail to decode")
 	}
 	if !bytes.Equal(body.Key, []byte("hunter2")) {
@@ -397,7 +405,6 @@ func TestBarrierRequestShapesMatchQRDBTransport(t *testing.T) {
 	}{
 		{"barrier initialize", barrierInitializeRequest{}, "Secret", "secret"},
 		{"barrier unseal", barrierUnsealRequest{}, "Secret", "secret"},
-		{"barrier shamir initialize", barrierShamirInitializeRequest{}, "Secret", "secret"},
 		{"barrier enable encryption", barrierEnableEncryptionRequest{}, "Passphrase", "passphrase,omitempty"},
 		{"tenant barrier init", tenantBarrierInitBody{}, "Passphrase", "passphrase,omitempty"},
 		{"tenant barrier unseal", tenantBarrierUnsealBody{}, "Key", "key,omitempty"},

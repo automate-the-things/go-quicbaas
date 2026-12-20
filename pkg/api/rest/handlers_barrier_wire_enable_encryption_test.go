@@ -17,6 +17,8 @@ package rest
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -152,10 +154,15 @@ func doWireReq(t *testing.T, h http.Handler, body string) *httptest.ResponseReco
 func newQRDBRESTClientOver(t *testing.T, h http.Handler) *qrdbrest.Transport {
 	t.Helper()
 
-	srv := httptest.NewServer(h)
+	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
 
-	tr, err := qrdbrest.New(qrdbtransport.WithAddress(srv.URL))
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	tr, err := qrdbrest.New(
+		qrdbtransport.WithAddress(srv.URL),
+		qrdbtransport.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
+	)
 	if err != nil {
 		t.Fatalf("qrdbrest.New: %v", err)
 	}
