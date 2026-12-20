@@ -210,3 +210,25 @@ Options:
 
 **Provisional: (b).** No behaviour changed. The revocation test issues as a
 tenant (`pkg/service/certificate_verify_revoked_test.go`).
+
+## 11. The WebAuthn login factor's credential form
+
+The pinned go-xkms verifier binds a session login to the factor by the raw
+credential id go-webauthn verified and by the factor's owner:
+`go-xkms@v0.67.0-alpha/pkg/auth_factors/webauthn.go:146`-`153` compares
+`credential.ID` (`pkg/webauthn/service.go:752`) with `factor.Credential` and
+requires `factor.UserID` to be the owner. It also requires the challenge
+nonce (`webauthn.go:154`). This repository writes the factor's credential as
+the base64url string of the id (`pkg/iam/webauthn_factor_writethrough.go`
+`webAuthnFactorCredential`), so a session login of an enrolled key is
+refused with `challenge credential does not match persisted factor`
+(`pkg/iam/webauthn_login_key_provenance_test.go`).
+
+Options:
+
+- (a) Write the raw credential id as the factor credential and migrate the
+  factors already written. Changes the stored factor format.
+- (b) Keep the base64url form (current): session WebAuthn login of an
+  enrolled key is refused under the pinned go-xkms.
+
+**Provisional: (b).** No behaviour changed; the two provenance tests fail.

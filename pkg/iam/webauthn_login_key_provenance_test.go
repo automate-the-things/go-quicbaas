@@ -190,6 +190,7 @@ func TestWebAuthnLogin_EnrolledKeyAuthenticates(t *testing.T) {
 
 	err := h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 		Type:      qrdbtransport.FactorTypeFIDO2,
+		Nonce:     challenge,
 		Signature: assertionJSON(t, h.enrolled, challenge, h.user.WebAuthnID()),
 		MethodMetadata: map[string]string{
 			"session_id":    sessionID,
@@ -224,6 +225,7 @@ func TestWebAuthnLogin_ClientSuppliedCOSEKeyCannotAuthenticate(t *testing.T) {
 	challenge, sessionID := h.challenge(t)
 	err = h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 		Type:      qrdbtransport.FactorTypeFIDO2,
+		Nonce:     challenge,
 		Signature: assertionJSON(t, attacker, challenge, h.user.WebAuthnID()),
 		MethodMetadata: map[string]string{
 			"session_id":      sessionID,
@@ -255,6 +257,7 @@ func TestWebAuthnLogin_COSEKeyMetadataChangesNothing(t *testing.T) {
 		challenge, sessionID := h.challenge(t)
 		if err := h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 			Type:      qrdbtransport.FactorTypeFIDO2,
+			Nonce:     challenge,
 			Signature: assertionJSON(t, attacker, challenge, h.user.WebAuthnID()),
 			MethodMetadata: map[string]string{
 				"session_id":    sessionID,
@@ -270,6 +273,7 @@ func TestWebAuthnLogin_COSEKeyMetadataChangesNothing(t *testing.T) {
 		challenge, sessionID := h.challenge(t)
 		if err := h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 			Type:      qrdbtransport.FactorTypeFIDO2,
+			Nonce:     challenge,
 			Signature: assertionJSON(t, h.enrolled, challenge, h.user.WebAuthnID()),
 			MethodMetadata: map[string]string{
 				"session_id":      sessionID,
@@ -300,6 +304,7 @@ func TestWebAuthnLogin_CredentialIDMustMatchTheEnrolledFactor(t *testing.T) {
 
 	if err := h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 		Type:      qrdbtransport.FactorTypeFIDO2,
+		Nonce:     challenge,
 		Signature: assertionJSON(t, other, challenge, h.user.WebAuthnID()),
 		MethodMetadata: map[string]string{
 			"session_id":    sessionID,
