@@ -130,9 +130,17 @@ func CloseShared() {
 const servicePrincipal = "quicbaas-qrdbnode"
 
 // servicePermissions are the permissions granted to servicePrincipal: the
-// guarded writes of the transaction plane and the KV reads and writes.
+// guarded writes of the transaction plane, the KV reads and writes, the
+// revision read a versioned KV read makes, and the leases the placement
+// registry holds its members under.
 var servicePermissions = []qrdbsdk.Permission{
 	"transaction:execute",
+	"mvcc:get_revision",
+	"mvcc:put_with_lease",
+	"lease:grant",
+	"lease:revoke",
+	"lease:keepalive",
+	"lease:ttl",
 	"kv:put",
 	"kv:get",
 	"kv:delete",
@@ -175,10 +183,16 @@ func boot(dir string) (*Node, error) {
 	// tests' calls run as a test-only service principal holding exactly the
 	// transaction and KV permissions these tests use. Each call made through
 	// Node.Client() is bound to that principal by the context binder.
+	//
+	// The principal lives in the system tenant and these permissions are
+	// self-scoped, so the binder runs every call in the system tenant even
+	// when the code under test bound another one. The node runs without
+	// tenant isolation, so the keyspace a call reaches is the same either
+	// way; what these tests assert is the store's arbitration, not tenancy.
 	qrdbsdk.RegisterPermissionRoleGrant(servicePrincipal, servicePermissions...)
 	var node *sdknode.Node
 	binder := func(ctx context.Context) (context.Context, error) {
-		return node.ServiceContext(ctx)
+		return node.ServiceContext(qrdbsdk.ContextWithTenant(ctx, qrdbsdk.SystemTenantID))
 	}
 	node, err = sdknode.NewClusteredNode(context.Background(), cfg, map[uint64]string{1: addr}, nil,
 		sdknode.WithNoSyncWrites(),
