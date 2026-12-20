@@ -51,14 +51,21 @@ const workflowKeySeparator = "/"
 // kvWorkflowPersistor stores workflow definitions in the QuicBaaS internal
 // KV store via the qrdb SDK. All workflows for the cluster live on the
 // configured shard (default 1) under workflowKeyPrefix.
+//
+// The definitions are the server's own records, filed by tenant in its own
+// keyspace, so every call runs on the context bind derives from the caller's:
+// the server passes the hosted node's service principal
+// (qrdb_service_principal.go).
 type kvWorkflowPersistor struct {
 	client  *qrdbsdk.Client
 	shardID uint64
+	bind    qrdbCallContext
 }
 
-// newKVWorkflowPersistor returns a persistor backed by the given qrdb client.
-func newKVWorkflowPersistor(client *qrdbsdk.Client, shardID uint64) *kvWorkflowPersistor {
-	return &kvWorkflowPersistor{client: client, shardID: shardID}
+// newKVWorkflowPersistor returns a persistor backed by the given qrdb client,
+// whose calls run on the context bind derives.
+func newKVWorkflowPersistor(client *qrdbsdk.Client, shardID uint64, bind qrdbCallContext) *kvWorkflowPersistor {
+	return &kvWorkflowPersistor{client: client, shardID: shardID, bind: bind}
 }
 
 // workflowSegment refuses an identifier that cannot be a key segment.
@@ -107,6 +114,10 @@ func (p *kvWorkflowPersistor) Save(ctx context.Context, def *orchestration.Workf
 	if err != nil {
 		return &ServerCauseError{Message: fmt.Sprintf("kvWorkflowPersistor: marshal %q", def.Name), Cause: err}
 	}
+	ctx, err = bindCallContext(ctx, p.bind)
+	if err != nil {
+		return &ServerCauseError{Message: fmt.Sprintf("kvWorkflowPersistor: put %q", def.Name), Cause: err}
+	}
 	if err := p.client.KV().Put(ctx, key, data); err != nil {
 		return &ServerCauseError{Message: fmt.Sprintf("kvWorkflowPersistor: put %q", def.Name), Cause: err}
 	}
@@ -120,6 +131,10 @@ func (p *kvWorkflowPersistor) Remove(ctx context.Context, tenantID, name string)
 	key, err := p.keyFor(tenantID, name)
 	if err != nil {
 		return err
+	}
+	ctx, err = bindCallContext(ctx, p.bind)
+	if err != nil {
+		return &ServerCauseError{Message: fmt.Sprintf("kvWorkflowPersistor: delete %q", name), Cause: err}
 	}
 	if err := p.client.KV().Delete(ctx, key); err != nil {
 		return &ServerCauseError{Message: fmt.Sprintf("kvWorkflowPersistor: delete %q", name), Cause: err}
@@ -148,6 +163,10 @@ func (p *kvWorkflowPersistor) LoadAll(ctx context.Context) ([]*orchestration.Wor
 // where it is filed would otherwise let one tenant's record surface under
 // another tenant's cache.
 func (p *kvWorkflowPersistor) scan(ctx context.Context, prefix string) ([]*orchestration.WorkflowDefinition, error) {
+	ctx, err := bindCallContext(ctx, p.bind)
+	if err != nil {
+		return nil, &ServerCauseError{Message: "kvWorkflowPersistor: scan", Cause: err}
+	}
 	results, err := p.client.KV().Scan(ctx, prefix)
 	if err != nil {
 		return nil, &ServerCauseError{Message: "kvWorkflowPersistor: scan", Cause: err}

@@ -42,7 +42,7 @@ func (s *Server) GetKVStore(shardID uint64) interfaces.KVStore {
 	if err != nil {
 		panic(&ShardClientError{ShardID: shardID, Cause: err})
 	}
-	return newSDKKVStore(client, shardID)
+	return newSDKKVStore(client, shardID, s.qrdbServiceContext)
 }
 
 // sdkKVStore implements interfaces.KVStore by delegating through the qrdb SDK.
@@ -54,15 +54,22 @@ func (s *Server) GetKVStore(shardID uint64) interfaces.KVStore {
 // owns storage engines and re-exports them through its SDK, so pkg/kvstore
 // adapts qrdbsdk.NewMemoryStorage() into the same interfaces.KVStore contract.
 // Use kvstore.NewMemory() rather than adding a second implementation.
+//
+// The store is the server's own persistence, so every call runs on the
+// context bind derives from the caller's: the server passes the hosted node's
+// service principal (qrdb_service_principal.go). A bind error fails the call
+// before it reaches the client.
 type sdkKVStore struct {
 	client  *qrdbsdk.Client
 	shardID uint64
+	bind    qrdbCallContext
 }
 
-func newSDKKVStore(client *qrdbsdk.Client, shardID uint64) interfaces.KVStore {
+func newSDKKVStore(client *qrdbsdk.Client, shardID uint64, bind qrdbCallContext) interfaces.KVStore {
 	base := sdkKVStore{
 		client:  client,
 		shardID: shardID,
+		bind:    bind,
 	}
 	if g, ok := client.KV().(transport.GuardedKVClient); ok {
 		return &guardedSDKKVStore{sdkKVStore: base, guarded: g, tx: client.Transaction()}
@@ -72,12 +79,20 @@ func newSDKKVStore(client *qrdbsdk.Client, shardID uint64) interfaces.KVStore {
 
 // Put stores a key-value pair through the SDK client.
 func (s *sdkKVStore) Put(ctx context.Context, key string, value []byte) error {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return err
+	}
 	return s.client.KV().Put(ctx, key, value)
 }
 
 // ExecuteBatch applies ops as one atomic qrdb batch on this store's shard.
 func (s *sdkKVStore) ExecuteBatch(ctx context.Context, ops []transport.Op) error {
-	_, err := s.client.Batch().ExecuteBatch(ctx, ops)
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.Batch().ExecuteBatch(ctx, ops)
 	return err
 }
 
@@ -103,6 +118,10 @@ type guardedSDKKVStore struct {
 // CompareAndSwap replaces key's value with next only while it still holds
 // expected, arbitrated in the store. An absent key is left absent.
 func (s *guardedSDKKVStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return false, err
+	}
 	return s.guarded.CompareAndSwap(ctx, key, expected, next)
 }
 
@@ -110,17 +129,29 @@ func (s *guardedSDKKVStore) CompareAndSwap(ctx context.Context, key string, expe
 // while every guard key still holds its value. committed=false means a guard
 // no longer matched and nothing was written.
 func (s *guardedSDKKVStore) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return false, err
+	}
 	return orchestration.CommitIfCurrent(ctx, s.tx, guards, puts)
 }
 
 // PutIfAbsent stores value only when key is absent, arbitrated in the store.
 func (s *guardedSDKKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return false, err
+	}
 	return s.guarded.PutIfAbsent(ctx, key, value)
 }
 
 // CompareAndDelete removes key only while it still holds expected,
 // arbitrated in the store.
 func (s *guardedSDKKVStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return false, err
+	}
 	return s.guarded.CompareAndDelete(ctx, key, expected)
 }
 
@@ -128,6 +159,10 @@ func (s *guardedSDKKVStore) CompareAndDelete(ctx context.Context, key string, ex
 // KeyNotFoundError when the key does not exist, which is translated to
 // the quicbaas QBError with ErrNotFound code.
 func (s *sdkKVStore) Get(ctx context.Context, key string) ([]byte, error) {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return nil, err
+	}
 	data, err := s.client.KV().Get(ctx, key)
 	if err != nil {
 		var knf *transport.KeyNotFoundError
@@ -141,6 +176,10 @@ func (s *sdkKVStore) Get(ctx context.Context, key string) ([]byte, error) {
 
 // Delete removes a key through the SDK client.
 func (s *sdkKVStore) Delete(ctx context.Context, key string) error {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return err
+	}
 	return s.client.KV().Delete(ctx, key)
 }
 
@@ -148,6 +187,10 @@ func (s *sdkKVStore) Delete(ctx context.Context, key string) error {
 // SDK client. The SDK returns pairs as a map, which is sorted by key for
 // deterministic iteration order before invoking the callback.
 func (s *sdkKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return err
+	}
 	pairs, err := s.client.KV().Scan(ctx, prefix)
 	if err != nil {
 		return err
@@ -173,11 +216,19 @@ func (s *sdkKVStore) Scan(ctx context.Context, prefix string, fn func(key string
 
 // List returns all keys matching the given prefix through the SDK client.
 func (s *sdkKVStore) List(ctx context.Context, prefix string) ([]string, error) {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return nil, err
+	}
 	return s.client.KV().List(ctx, prefix)
 }
 
 // Exists checks whether a key exists through the SDK client.
 func (s *sdkKVStore) Exists(ctx context.Context, key string) (bool, error) {
+	ctx, err := bindCallContext(ctx, s.bind)
+	if err != nil {
+		return false, err
+	}
 	return s.client.KV().Exists(ctx, key)
 }
 

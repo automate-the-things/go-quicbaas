@@ -441,7 +441,7 @@ func (s *Server) startOrchestration() error {
 					"error": kvErr.Error(),
 				}).Warn("Failed to obtain qrdb shard client for workflow persistor; workflows will be in-memory only")
 			} else {
-				persistor := newKVWorkflowPersistor(kvClient, 1)
+				persistor := newKVWorkflowPersistor(kvClient, 1, s.qrdbServiceContext)
 				wl.SetPersistor(persistor)
 				if n, rerr := wl.RehydrateAll(context.Background()); rerr != nil {
 					s.logger.WithFields(map[string]interface{}{

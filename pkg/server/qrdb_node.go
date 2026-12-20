@@ -1122,6 +1122,9 @@ func (s *Server) initStandaloneQRDBNode() error {
 			"strategy", s.sealStrategy.ID())
 	}
 
+	// The server's own storage runs as the node's service principal
+	// (qrdb_service_principal.go).
+	nodeOpts = append(nodeOpts, qrdbServicePrincipalOption())
 	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, serverOpts, nodeOpts...)
 	// Zero the seal passphrase now that the node builder has consumed it.
 	for i := range s.opts.sealPassphrase {
@@ -1364,6 +1367,9 @@ func (s *Server) initClusteredQRDBNode() error {
 		}
 	}
 
+	// The server's own storage runs as the node's service principal
+	// (qrdb_service_principal.go).
+	nodeOpts = append(nodeOpts, qrdbServicePrincipalOption())
 	node, err := qrdbnode.NewClusteredNode(ctx, qcfg, members, serverOpts, nodeOpts...)
 	// Zero the seal passphrase now that the node builder has consumed it.
 	// NewClusteredNode copies the passphrase into a string before returning;
