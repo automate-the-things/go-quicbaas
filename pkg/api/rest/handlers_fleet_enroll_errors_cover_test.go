@@ -26,11 +26,11 @@ import (
 	"strings"
 	"testing"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 func agentRegisterReq(t *testing.T, body string, cert *x509.Certificate) *http.Request {

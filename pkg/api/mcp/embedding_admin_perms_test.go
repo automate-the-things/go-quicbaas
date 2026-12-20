@@ -16,7 +16,6 @@ package mcp
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"testing"
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -26,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // go-quicbaas#3104 — the MCP tools that flush the shared embedding cache and
