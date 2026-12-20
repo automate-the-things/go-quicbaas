@@ -26,13 +26,13 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	sshkeys "github.com/jeremyhahn/go-xkms/pkg/ssh/keys"
 	sshscope "github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -238,9 +238,10 @@ func checkConflicts(ctx context.Context, legacyKeys []*xkmsssh.Key, daos *qrdbsd
 	}()
 	for _, k := range legacyKeys {
 		got, err := sealed.Keys().Get(ctx, xkmsssh.GetKeyRequest{Scope: k.Scope, Owner: k.Owner, Name: k.Name})
-		var missing *sshkeys.KeyNotFoundError
 		switch {
-		case errors.As(err, &missing):
+		case err != nil && xkmsssh.HTTPStatusForError(err) == http.StatusNotFound:
+			// A key store's Get reports a missing key as its typed
+			// key-not-found error, which the SDK classifies as not found.
 			continue
 		case err != nil:
 			return &SealedStoreError{Op: "get", Key: k.Scope + "/" + k.Owner + "/" + k.Name, Err: err}
