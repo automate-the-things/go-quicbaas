@@ -209,10 +209,11 @@ type ForgeCapabilities struct {
 	// GitHub's flag turned true with ArmMerge's GraphQL path (#2364 S3).
 	// ArmMerge still refuses, with ErrForgeUnsupported, a base whose
 	// protection does not withdraw a stale approval from a rule nobody may
-	// bypass. So a consumer that defers to the forge's queue when this flag
-	// is set must also treat that refusal as "merge by the factory's own
-	// gate" for that base, never as a stop: a project whose base lacks the
-	// guard keeps merging as it did before the flag changed.
+	// bypass. A consumer that defers to the forge's queue when this flag is
+	// set HOLDS the pull request on that refusal and reports the missing
+	// protection the error names; it never merges the pull request through
+	// the factory's own gate instead, because the merge is the forge's
+	// (SF-MR-02, SF-D-33) and the base lacks what makes arming safe.
 	NativeMergeQueue bool `json:"native_merge_queue"`
 }
 
@@ -811,13 +812,13 @@ type ForgeBackend interface {
 	// refuse an unreviewed head, so ArmMerge first verifies that the base
 	// branch requires an approval and withdraws it when a commit is pushed
 	// (stale approvals dismissed, or approval of the latest push required);
-	// a base without that guard is ForgeUnsupportedError and nothing is
-	// armed. A lost webhook or a poll-only project then leaves a pushed head
-	// waiting for review instead of merging it. On top of that guard the
-	// webhook ingestor calls DisarmMerge on every pull-request update
-	// delivery, and ReconcileMergeArming disarms, on each poll, any armed
-	// pull request whose head is no longer the one armed; only a head
-	// reviewed again is re-armed. ArmMerge never merges itself and never asks the forge to delete
+	// a base without that guard is ForgeUnsupportedError naming the base,
+	// nothing is armed, and the caller holds the pull request and reports
+	// the missing protection rather than merging it another way. A pushed
+	// head then waits for review instead of merging. On top of that guard
+	// the webhook disarm and ReconcileMergeArming undo an arming whose head
+	// moved; both are library steps the arm pass (#2364 S4) wires in, and no
+	// production path calls them yet. ArmMerge never merges itself and never asks the forge to delete
 	// the source branch, whatever spec.ExpectSourceDeleted says: the branch
 	// goes only after the lost-work check. A pull request already merged is
 	// nil; a closed one is InvalidInputError. A forge that cannot pin the
@@ -826,7 +827,9 @@ type ForgeBackend interface {
 
 	// DisarmMerge undoes ArmMerge: it dequeues the pull request or disables
 	// its auto-merge (plan #2364 S3, SF-D-26). It is idempotent: a pull
-	// request with nothing armed is left alone and the call is nil.
+	// request with nothing armed is left alone and the call is nil. On
+	// GitHub, which names who armed, an arming another actor holds is left
+	// alone too.
 	DisarmMerge(ctx context.Context, repo RepoRef, number int) error
 
 	// ListReviews returns EVERY review on one pull request, oldest first.

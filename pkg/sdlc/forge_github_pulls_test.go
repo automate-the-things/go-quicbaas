@@ -687,6 +687,13 @@ type githubGraphQLFake struct {
 
 	// failMutations answers every mutation with a GraphQL error.
 	failMutations bool
+	// mutationAnswer, when set, is the raw body every mutation is answered
+	// with instead of its confirming field; mutationNoEffect makes every
+	// mutation change nothing.
+	mutationAnswer   *string
+	mutationNoEffect bool
+	// queueAnswer, when set, is the raw body the merge queue read gets.
+	queueAnswer *string
 	// failReads answers every read with a GraphQL error.
 	failReads bool
 	// notFound answers every read with GitHub's NOT_FOUND GraphQL error.
@@ -737,19 +744,34 @@ func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFun
 				forgeJSON(http.StatusOK, failed)(w, r)
 				return
 			}
+			var field string
+			effect := func(apply func()) {
+				if !f.mutationNoEffect {
+					apply()
+				}
+			}
 			switch {
 			case strings.Contains(req.Query, "enqueuePullRequest("):
-				f.queued = true
+				field = "enqueuePullRequest"
+				effect(func() { f.queued, f.queuedBy, f.queuedByType = true, "", "" })
 			case strings.Contains(req.Query, "enablePullRequestAutoMerge("):
-				f.autoMerge = true
+				field = "enablePullRequestAutoMerge"
+				effect(func() { f.autoMerge, f.autoMergeBy, f.autoMergeByType = true, "", "" })
 			case strings.Contains(req.Query, "dequeuePullRequest("):
-				f.queued = false
+				field = "dequeuePullRequest"
+				effect(func() { f.queued = false })
 			case strings.Contains(req.Query, "disablePullRequestAutoMerge("):
-				f.autoMerge = false
+				field = "disablePullRequestAutoMerge"
+				effect(func() { f.autoMerge = false })
 			default:
 				t.Errorf("unexpected mutation %q", req.Query)
 			}
-			forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{}})(w, r)
+			if f.mutationAnswer != nil {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(*f.mutationAnswer))
+				return
+			}
+			forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{field: map[string]any{"clientMutationId": nil}}})(w, r)
 			return
 		}
 		if f.failReads {
@@ -759,6 +781,11 @@ func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFun
 		if f.notFound {
 			forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}},
 				"errors": []map[string]string{{"type": "NOT_FOUND", "message": "Could not resolve to a PullRequest with the number of 12."}}})(w, r)
+			return
+		}
+		if strings.Contains(req.Query, "mergeQueue(") && f.queueAnswer != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(*f.queueAnswer))
 			return
 		}
 		if strings.Contains(req.Query, "mergeQueue(") {
@@ -1207,13 +1234,163 @@ func TestGitHubArmMerge_QueueEntry(t *testing.T) {
 // never sent under the replayable read policy.
 func TestGitHubGraphQL_UnknownOperationIsRefused(t *testing.T) {
 	backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA})
-	err := backend.githubGraphQL(context.Background(), "MergeBranch", githubDequeueMutation, map[string]any{}, nil)
+	err := backend.githubGraphQL(context.Background(), "MergeBranch", githubDequeueMutation, map[string]any{}, "dequeuePullRequest", nil)
 	var invalid *InvalidInputError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("err = %v, want InvalidInputError", err)
 	}
 	if n := len(stub.requests(githubGraphQLKey)); n != 0 {
 		t.Errorf("requests = %d, want none sent", n)
+	}
+}
+
+// TestGitHubGraphQL_IncompleteAnswerIsNotConfirmation proves an empty body,
+// an empty object, null data or data without the mutation's own field never
+// counts as an arm or disarm GitHub confirmed: the write is reconciled by
+// reading the pull request again, so one that did not take effect is an
+// IncompleteResponseError and one that did is nil.
+func TestGitHubGraphQL_IncompleteAnswerIsNotConfirmation(t *testing.T) {
+	ctx := context.Background()
+	for _, answer := range []string{"", "{}", `{"data":null}`, `{"data":{}}`, `{"data":{"enqueuePullRequest":null,"disablePullRequestAutoMerge":null}}`} {
+		for _, noEffect := range []bool{true, false} {
+			name := "answer " + strconv.Quote(answer) + ", took effect " + strconv.FormatBool(!noEffect)
+			t.Run("arm on a queue: "+name, func(t *testing.T) {
+				a := answer
+				backend, _ := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, queueMethod: "SQUASH",
+					mutationAnswer: &a, mutationNoEffect: noEffect})
+				err := backend.ArmMerge(ctx, githubRepo, 12, squash, githubHeadSHA)
+				if noEffect && !errors.Is(err, ErrIncompleteResponse) {
+					t.Fatalf("ArmMerge = %v, want ErrIncompleteResponse", err)
+				}
+				if !noEffect && err != nil {
+					t.Fatalf("ArmMerge = %v, want nil once the re-read shows the factory's entry", err)
+				}
+			})
+			t.Run("disarm an auto-merge: "+name, func(t *testing.T) {
+				a := answer
+				backend, _ := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, autoMerge: true,
+					mutationAnswer: &a, mutationNoEffect: noEffect})
+				err := backend.DisarmMerge(ctx, githubRepo, 12)
+				if noEffect && !errors.Is(err, ErrIncompleteResponse) {
+					t.Fatalf("DisarmMerge = %v, want ErrIncompleteResponse", err)
+				}
+				if !noEffect && err != nil {
+					t.Fatalf("DisarmMerge = %v, want nil once the re-read shows no auto-merge", err)
+				}
+			})
+		}
+	}
+	for _, answer := range []string{"", "{}", `{"data":null}`, `{"data":{"repository":null}}`} {
+		t.Run("a queue lookup answered "+strconv.Quote(answer)+" is not no queue", func(t *testing.T) {
+			a := answer
+			backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, queueAnswer: &a})
+			err := backend.ArmMerge(ctx, githubRepo, 12, squash, githubHeadSHA)
+			if !errors.Is(err, ErrIncompleteResponse) {
+				t.Fatalf("ArmMerge = %v, want ErrIncompleteResponse", err)
+			}
+			if n := len(githubMutations(t, stub, "")); n != 0 {
+				t.Errorf("mutations = %d, want none", n)
+			}
+		})
+	}
+}
+
+// TestGitHubGraphQL_ErrorEnvelopeIsScrubbed proves a GraphQL error GitHub
+// answers with HTTP 200 never carries the credential the request sent into
+// the error, for the adapter's token and for one a TokenFunc resolved.
+func TestGitHubGraphQL_ErrorEnvelopeIsScrubbed(t *testing.T) {
+	const resolved = "ghs_resolvedTestCredential0123456789"
+	echo := func(token string) http.HandlerFunc {
+		return forgeJSON(http.StatusOK, map[string]any{"data": nil,
+			"errors": []map[string]string{{"message": "bad credentials: Bearer " + token}}})
+	}
+	t.Run("adapter token", func(t *testing.T) {
+		backend, stub := newGitHubStub(t)
+		stub.handle(githubGraphQLKey, echo(githubTestToken))
+		err := backend.DisarmMerge(context.Background(), githubRepo, 12)
+		if err == nil || strings.Contains(err.Error(), githubTestToken) || !strings.Contains(err.Error(), "[redacted]") {
+			t.Fatalf("DisarmMerge = %v, want a GraphQL error with the token redacted", err)
+		}
+	})
+	t.Run("resolved token", func(t *testing.T) {
+		stub := newForgeStub(t, githubAPIRoot, "github")
+		backend, err := NewGitHubBackend(GitHubConfig{
+			BaseURL:   stub.api(),
+			TokenFunc: func(context.Context) (string, error) { return resolved, nil },
+			Waiter:    &immediateWaiter{},
+		})
+		if err != nil {
+			t.Fatalf("NewGitHubBackend: %v", err)
+		}
+		stub.handle(githubGraphQLKey, echo(resolved))
+		err = backend.DisarmMerge(context.Background(), githubRepo, 12)
+		if err == nil || strings.Contains(err.Error(), resolved) || !strings.Contains(err.Error(), "[redacted]") {
+			t.Fatalf("DisarmMerge = %v, want a GraphQL error with the resolved token redacted", err)
+		}
+	})
+}
+
+// TestGitHubDisarmMerge_LeavesAnotherActorsArming proves DisarmMerge
+// cancels only what the factory's own identity armed: a queue entry or an
+// auto-merge a person set, or a person whose login is the App's slug, is
+// left in place with no mutation, while the factory's own is cancelled.
+func TestGitHubDisarmMerge_LeavesAnotherActorsArming(t *testing.T) {
+	ctx := context.Background()
+	for name, fake := range map[string]*githubGraphQLFake{
+		"queued by a person":          {state: "OPEN", head: githubHeadSHA, queued: true, queuedBy: "octocat"},
+		"queued by a slug-named user": {state: "OPEN", head: githubHeadSHA, queued: true, queuedBy: githubFactoryLogin, queuedByType: "User"},
+		"auto-merge by a person":      {state: "OPEN", head: githubHeadSHA, autoMerge: true, autoMergeBy: "octocat"},
+		"auto-merge by a slug-named user": {state: "OPEN", head: githubHeadSHA, autoMerge: true,
+			autoMergeBy: githubFactoryLogin, autoMergeByType: "User"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			queued, autoMerge := fake.queued, fake.autoMerge
+			backend, stub := newGitHubArmStub(t, fake)
+			if err := backend.DisarmMerge(ctx, githubRepo, 12); err != nil {
+				t.Fatalf("DisarmMerge = %v, want nil", err)
+			}
+			if n := len(githubMutations(t, stub, "")); n != 0 {
+				t.Errorf("mutations = %d, want none", n)
+			}
+			if fake.queued != queued || fake.autoMerge != autoMerge {
+				t.Errorf("arming changed: queued %v auto-merge %v", fake.queued, fake.autoMerge)
+			}
+		})
+	}
+	for name, fake := range map[string]*githubGraphQLFake{
+		"the factory's queue entry": {state: "OPEN", head: githubHeadSHA, queued: true},
+		"the factory's auto-merge":  {state: "OPEN", head: githubHeadSHA, autoMerge: true},
+	} {
+		t.Run(name+" is cancelled", func(t *testing.T) {
+			backend, stub := newGitHubArmStub(t, fake)
+			if err := backend.DisarmMerge(ctx, githubRepo, 12); err != nil {
+				t.Fatalf("DisarmMerge = %v, want nil", err)
+			}
+			if n := len(githubMutations(t, stub, "")); n != 1 || fake.queued || fake.autoMerge {
+				t.Errorf("mutations = %d, queued %v, auto-merge %v; want one cancel", n, fake.queued, fake.autoMerge)
+			}
+		})
+	}
+}
+
+// TestGitHubArmMerge_UnguardedBaseIsHeld pins the refusal a consumer of
+// NativeMergeQueue holds on: an unguarded base is ErrForgeUnsupported that
+// names the base and the missing protection, and the adapter neither arms
+// nor merges the pull request another way.
+func TestGitHubArmMerge_UnguardedBaseIsHeld(t *testing.T) {
+	unguarded := githubClassicGuard()
+	unguarded["branchProtectionRule"].(map[string]any)["dismissesStaleReviews"] = false
+	backend, stub := newGitHubArmStub(t, &githubGraphQLFake{state: "OPEN", head: githubHeadSHA, baseRef: unguarded})
+	err := backend.ArmMerge(context.Background(), githubRepo, 12, squash, githubHeadSHA)
+	if !errors.Is(err, ErrForgeUnsupported) || !strings.Contains(err.Error(), "main") ||
+		!strings.Contains(err.Error(), "approval that a push withdraws") {
+		t.Fatalf("ArmMerge = %v, want ErrForgeUnsupported naming the base and the missing protection", err)
+	}
+	if n := len(githubMutations(t, stub, "")); n != 0 {
+		t.Errorf("mutations = %d, want none", n)
+	}
+	if n := len(stub.requests(githubMergePath)); n != 0 {
+		t.Errorf("REST merges = %d, want none", n)
 	}
 }
 
