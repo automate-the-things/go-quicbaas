@@ -24,13 +24,17 @@ import (
 )
 
 // TestMain releases the tenant the multiprotocol suite's tenant principal is
-// provisioned in. The tenant outlives every test, so no t.Cleanup can delete
-// it. It carries the build constraint of multiprotocol_test.go, the only file
-// of this package that enrols a principal.
+// provisioned in, and forgets the system-tenant role principals. The tenant outlives every test, so no t.Cleanup can delete
+// it. It carries the build constraint of multiprotocol_test.go and
+// shared_state_refusal_test.go, the files of this package that enrol a
+// principal.
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if err := helpers.ReleaseDataPlaneTenants(); err != nil {
 		fmt.Fprintf(os.Stderr, "release data-plane tenants: %v\n", err)
+	}
+	if err := helpers.ReleaseSystemRolePrincipals(); err != nil {
+		fmt.Fprintf(os.Stderr, "release system role principals: %v\n", err)
 	}
 	os.Exit(code)
 }

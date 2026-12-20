@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -47,8 +48,25 @@ var sharedStateRoutes = []struct{ method, path, body string }{
 // TestSharedState_TenantAdminRefused drives each shared-state REST route as
 // a tenant's Admin, which holds admin:capabilities, and asserts 403: a tenant
 // administrator cannot change state another tenant sees (#3156).
+// TestSharedState_TenantAdminRefused drives each shared-state REST route as
+// a tenant's Admin, which holds admin:capabilities, and asserts 403: a tenant
+// administrator cannot change state another tenant sees (#3156).
 func TestSharedState_TenantAdminRefused(t *testing.T) {
-	client := helpers.NewTenantHTTPClient(t, 30*time.Second)
+	assertSharedStateRoutesRefused(t, helpers.NewTenantHTTPClient(t, 30*time.Second), "tenant Admin")
+}
+
+// TestSharedState_SystemAdminOnlyRefused drives each shared-state REST route
+// as a system-tenant user bound to the Admin role alone and asserts 403: the
+// cross-tenant scope of the system tenant is not enough, shared_state:write
+// is the Security Officer's (#3156, SPEC multi-tenancy row).
+func TestSharedState_SystemAdminOnlyRefused(t *testing.T) {
+	assertSharedStateRoutesRefused(t, helpers.NewSystemAdminOnlyHTTPClient(t, 30*time.Second), "system Admin-only")
+}
+
+// assertSharedStateRoutesRefused drives every sharedStateRoutes entry with
+// client and asserts each answers 403.
+func assertSharedStateRoutesRefused(t *testing.T, client *http.Client, who string) {
+	t.Helper()
 	endpoint := getRESTEndpoint()
 	for _, r := range sharedStateRoutes {
 		t.Run(r.method+" "+r.path, func(t *testing.T) {
@@ -68,27 +86,42 @@ func TestSharedState_TenantAdminRefused(t *testing.T) {
 			defer resp.Body.Close()
 			msg, _ := io.ReadAll(resp.Body)
 			assert.Equal(t, http.StatusForbidden, resp.StatusCode,
-				"tenant Admin on %s %s: %s", r.method, r.path, msg)
+				"%s on %s %s: %s", who, r.method, r.path, msg)
 		})
 	}
 }
 
 // TestSharedState_TenantAdminRefusedGRPC drives the cache-changing RPCs as a
 // tenant's Admin and asserts PermissionDenied (#3156).
+// TestSharedState_TenantAdminRefusedGRPC drives the cache-changing RPCs as a
+// tenant's Admin and asserts PermissionDenied (#3156).
 func TestSharedState_TenantAdminRefusedGRPC(t *testing.T) {
+	assertSharedStateRPCsRefused(t, helpers.TenantGRPCCredentials(t), "tenant Admin")
+}
+
+// TestSharedState_SystemAdminOnlyRefusedGRPC drives the cache-changing RPCs
+// as a system-tenant user bound to the Admin role alone and asserts
+// PermissionDenied (#3156).
+func TestSharedState_SystemAdminOnlyRefusedGRPC(t *testing.T) {
+	assertSharedStateRPCsRefused(t, helpers.SystemAdminOnlyGRPCCredentials(t), "system Admin-only")
+}
+
+// assertSharedStateRPCsRefused calls ClearCache and UpdateCacheConfig with
+// creds and asserts each is PermissionDenied.
+func assertSharedStateRPCsRefused(t *testing.T, creds credentials.PerRPCCredentials, who string) {
+	t.Helper()
 	endpoints := helpers.GetClusterEndpoints()
 	require.NotEmpty(t, endpoints, "no gRPC endpoints available")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	conn, err := helpers.SetupGRPCConnectionToEndpoint(t, ctx, endpoints[0],
-		grpc.WithPerRPCCredentials(helpers.TenantGRPCCredentials(t)))
+	conn, err := helpers.SetupGRPCConnectionToEndpoint(t, ctx, endpoints[0], grpc.WithPerRPCCredentials(creds))
 	require.NoError(t, err)
 	defer conn.Close()
 	client := proto.NewQuicBaaSClient(conn)
 
 	_, err = client.ClearCache(ctx, &proto.ClearCacheRequest{})
-	assert.Equal(t, codes.PermissionDenied, status.Code(err), "ClearCache as tenant Admin: %v", err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "ClearCache as %s: %v", who, err)
 
 	_, err = client.UpdateCacheConfig(ctx, &proto.UpdateCacheConfigRequest{})
-	assert.Equal(t, codes.PermissionDenied, status.Code(err), "UpdateCacheConfig as tenant Admin: %v", err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "UpdateCacheConfig as %s: %v", who, err)
 }
