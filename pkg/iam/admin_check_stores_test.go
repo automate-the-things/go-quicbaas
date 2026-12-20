@@ -193,3 +193,111 @@ func TestCheckPermission_VisibleGrantExplained(t *testing.T) {
 	assert.Equal(t, "visible-grant", resp.AssignmentID, "the visible grant must be explained")
 	assert.Equal(t, AdminRoleUserAdmin, resp.AdminRole)
 }
+
+// An unbound caller is refused before any store is read, and a tenant
+// caller that names no tenant checks in its own: a grant for another tenant
+// does not answer it (finding 2 of the #3484 review).
+func TestCheckPermission_CallerAndTargetSettled(t *testing.T) {
+	m, storage := newTenantStoresManager(t)
+	putAssignment(t, storage, tenantctx.SystemTenantID, "t2-grant", []string{"tenant-2"})
+
+	_, err := m.CheckPermission(context.Background(), &AdminCheckRequest{
+		UserID: 60001, Permission: PermUserRead, TenantID: "tenant-2",
+	})
+	require.Error(t, err, "an unbound check must be refused")
+	assert.Empty(t, storage.readTenants(), "an unbound check must read no store")
+
+	resp, err := m.CheckPermission(tenantCtx("tenant-1"), &AdminCheckRequest{
+		UserID: 60001, Permission: PermUserRead,
+	})
+	require.NoError(t, err)
+	assert.False(t, resp.Allowed, "a tenant-2 grant must not answer tenant-1's check: %s", resp.Reason)
+	assert.Empty(t, resp.AssignmentID)
+
+	resp, err = m.CheckPermission(tenantCtx("tenant-2"), &AdminCheckRequest{
+		UserID: 60001, Permission: PermUserRead,
+	})
+	require.NoError(t, err)
+	assert.True(t, resp.Allowed, "an omitted tenant is the caller's own: %s", resp.Reason)
+}
+
+// A grant the system makes for a tenant lives in the system store; the
+// tenant the check names it to finds, lists, updates and revokes it there
+// (finding 4 of the #3484 review).
+func TestAssignment_SystemGrantManagedByItsTenant(t *testing.T) {
+	m, _ := newTenantStoresManager(t)
+	sys := tenantctx.WithSystem(context.Background())
+	grant, err := m.CreateAssignment(sys, CreateAdminAssignmentOptions{
+		UserID: 60001, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"},
+		Permissions: []AdminPermission{PermUserRead}, GrantedBy: "test",
+	})
+	require.NoError(t, err)
+	t1 := tenantCtx("tenant-1")
+	req := &AdminCheckRequest{UserID: 60001, Permission: PermUserRead, TenantID: "tenant-1"}
+
+	resp, err := m.CheckPermission(t1, req)
+	require.NoError(t, err)
+	require.True(t, resp.Allowed, "reason: %s", resp.Reason)
+	require.Equal(t, grant.ID, resp.AssignmentID)
+
+	got, err := m.GetAssignmentForCaller(t1, grant.ID)
+	require.NoError(t, err)
+	assert.Equal(t, grant.ID, got.ID)
+
+	listed, err := m.ListAssignmentsForCaller(t1, ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, grant.ID, listed[0].ID)
+
+	inactive := false
+	_, err = m.UpdateAssignment(t1, grant.ID, UpdateAdminAssignmentOptions{Active: &inactive})
+	require.NoError(t, err)
+	resp, err = m.CheckPermission(t1, req)
+	require.NoError(t, err)
+	assert.False(t, resp.Allowed, "the tenant's revocation must hold: %s", resp.Reason)
+
+	require.NoError(t, m.DeleteAssignmentForCaller(t1, grant.ID))
+	_, err = m.GetAssignment(sys, grant.ID)
+	assert.ErrorIs(t, err, ErrAdminAssignmentNotFound, "the tenant's delete must remove the system record")
+
+	// Another tenant still cannot reach it.
+	other, err := m.CreateAssignment(sys, CreateAdminAssignmentOptions{
+		UserID: 60001, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"},
+		Permissions: []AdminPermission{PermUserRead}, GrantedBy: "test",
+	})
+	require.NoError(t, err)
+	_, err = m.GetAssignmentForCaller(tenantCtx("tenant-2"), other.ID)
+	assert.ErrorIs(t, err, ErrAdminAssignmentNotFound)
+	assert.ErrorIs(t, m.DeleteAssignmentForCaller(tenantCtx("tenant-2"), other.ID), ErrAdminAssignmentNotFound)
+	listed, err = m.ListAssignmentsForCaller(tenantCtx("tenant-2"), ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, listed)
+}
+
+// Deleting the system record of a shared grant removes its tenant copy too,
+// so the copy does not grant once the system record is gone (finding 5 of
+// the #3484 review).
+func TestCheckPermission_DeletedSharedGrantStaysRevoked(t *testing.T) {
+	for _, by := range []string{"system", "tenant"} {
+		t.Run(by, func(t *testing.T) {
+			m, storage := newTenantStoresManager(t)
+			putAssignment(t, storage, tenantctx.SystemTenantID, "shared-grant", []string{"tenant-1"})
+			putAssignment(t, storage, "tenant-1", "shared-grant", []string{"tenant-1"})
+			req := &AdminCheckRequest{UserID: 60001, Permission: PermUserRead, TenantID: "tenant-1"}
+
+			resp, err := m.CheckPermission(tenantCtx("tenant-1"), req)
+			require.NoError(t, err)
+			require.True(t, resp.Allowed, "reason: %s", resp.Reason)
+
+			ctx := tenantctx.WithSystem(context.Background())
+			if by == "tenant" {
+				ctx = tenantCtx("tenant-1")
+			}
+			require.NoError(t, m.DeleteAssignment(ctx, "shared-grant"))
+
+			resp, err = m.CheckPermission(tenantCtx("tenant-1"), req)
+			require.NoError(t, err)
+			assert.False(t, resp.Allowed, "a deleted shared grant must not grant: %s", resp.Reason)
+		})
+	}
+}

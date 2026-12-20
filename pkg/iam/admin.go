@@ -253,18 +253,23 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 		return nil, err
 	}
 
-	assignment, err := m.adminStorage.GetAssignment(ctx, id)
-	if err != nil {
-		if dberrors.IsNotFound(err) {
+	// The first store holding it decides (assignmentStores): a system
+	// record outside the caller's tenant hides a tenant copy of its ID, as
+	// it does in CheckPermission.
+	for _, store := range assignmentStores(ctx, system) {
+		assignment, err := m.adminStorage.GetAssignment(store, id)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				continue
+			}
+			return nil, api.NewOperationFailedError("get assignment", err)
+		}
+		if !system && !assignmentWithinTenant(assignment, callerTenant) {
 			return nil, ErrAdminAssignmentNotFound
 		}
-		return nil, api.NewOperationFailedError("get assignment", err)
+		return assignment, nil
 	}
-	if !system && !assignmentWithinTenant(assignment, callerTenant) {
-		return nil, ErrAdminAssignmentNotFound
-	}
-
-	return assignment, nil
+	return nil, ErrAdminAssignmentNotFound
 }
 
 // UpdateAssignment updates an existing admin assignment. A non-system
@@ -299,10 +304,11 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 	var assignment *AdminAssignment
 	var prev AdminAssignment
 	var written []byte
+	var store context.Context
 	for attempt := 1; ; attempt++ {
 		// Read the assignment with the version it is decided on.
 		var version []byte
-		assignment, version, err = m.readAssignmentVersion(ctx, versioned, id)
+		assignment, version, store, _, err = m.readAssignmentVersion(ctx, versioned, id, system)
 		if err != nil {
 			return nil, err
 		}
@@ -322,7 +328,7 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 		// Commit only over the version that was checked: a record another
 		// writer changed meanwhile is read and checked again.
 		var swapped bool
-		written, swapped, err = versioned.SwapAssignment(ctx, assignment, version)
+		written, swapped, err = versioned.SwapAssignment(store, assignment, version)
 		if err != nil {
 			return nil, api.NewOperationFailedError("update assignment", err)
 		}
@@ -355,7 +361,7 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 		// Restore only over the version this update wrote: a later change
 		// by another writer (a revocation, say) stands.
 		auditErr := api.NewOperationFailedError("audit admin.assignment.update", err)
-		if _, _, rbErr := versioned.SwapAssignment(ctx, &prev, written); rbErr != nil {
+		if _, _, rbErr := versioned.SwapAssignment(store, &prev, written); rbErr != nil {
 			return nil, errors.Join(auditErr, api.NewOperationFailedError("restore assignment "+id, rbErr))
 		}
 		return nil, auditErr
@@ -400,16 +406,59 @@ func (m *AdminManager) versionedStorage(op string) (VersionedAdminStorage, error
 }
 
 // readAssignmentVersion reads assignment id with the version it is decided
-// on.
-func (m *AdminManager) readAssignmentVersion(ctx context.Context, versioned VersionedAdminStorage, id string) (*AdminAssignment, []byte, error) {
-	assignment, version, err := versioned.GetAssignmentVersion(ctx, id)
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return nil, nil, ErrAdminAssignmentNotFound
+// on, from the first of the caller's stores that holds it
+// (assignmentStores). It returns the store it was read from, where it is
+// written, and whether that is the system store.
+func (m *AdminManager) readAssignmentVersion(ctx context.Context, versioned VersionedAdminStorage, id string, system bool) (*AdminAssignment, []byte, context.Context, bool, error) {
+	for i, store := range assignmentStores(ctx, system) {
+		assignment, version, err := versioned.GetAssignmentVersion(store, id)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				continue
+			}
+			return nil, nil, nil, false, api.NewOperationFailedError("get assignment "+id, err)
 		}
-		return nil, nil, api.NewOperationFailedError("get assignment "+id, err)
+		return assignment, version, store, system || i == 0, nil
 	}
-	return assignment, version, nil
+	return nil, nil, nil, false, ErrAdminAssignmentNotFound
+}
+
+// assignmentStores lists the stores an assignment a caller manages is read
+// from, the authoritative one first, as CheckPermission weighs them
+// (checkAssignments): the system store, then a tenant caller's own. A grant
+// the system made for a tenant lives in the system store, so the tenant
+// finds, lists, updates and revokes it there; a tenant-store copy of an
+// assignment the system store holds never stands for it.
+func assignmentStores(ctx context.Context, system bool) []context.Context {
+	if system {
+		return []context.Context{ctx}
+	}
+	return []context.Context{tenantctx.WithSystem(ctx), ctx}
+}
+
+// removeAssignmentCopies deletes the tenant-store copies of a system-store
+// assignment just deleted, in every tenant the record named and in the
+// caller's own: a copy counts only while no system record of its ID exists
+// (checkAssignments), so one left behind would grant again. A store that
+// does not route by tenant holds no copy (the record is already gone), and
+// a copy already gone is no error. A copy that cannot be removed fails the
+// delete, so the caller learns the revocation is incomplete.
+func (m *AdminManager) removeAssignmentCopies(ctx context.Context, a *AdminAssignment, callerTenant string, system bool) error {
+	tenants := append([]string(nil), a.TenantIDs...)
+	if !system {
+		tenants = append(tenants, callerTenant)
+	}
+	seen := map[string]bool{}
+	for _, tenant := range tenants {
+		if tenant == "" || tenantctx.IsSystem(tenant) || seen[tenant] {
+			continue
+		}
+		seen[tenant] = true
+		if err := m.adminStorage.DeleteAssignment(tenantctx.WithTenant(ctx, tenant), a.ID); err != nil && !dberrors.IsNotFound(err) {
+			return api.NewOperationFailedError("delete assignment copy in tenant "+tenant, err)
+		}
+	}
+	return nil
 }
 
 // assignmentConflict reports a write that kept losing to concurrent writes
@@ -508,9 +557,11 @@ func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check fu
 	}
 
 	var assignment *AdminAssignment
+	var store context.Context
 	for attempt := 1; ; attempt++ {
 		var version []byte
-		assignment, version, err = m.readAssignmentVersion(ctx, versioned, id)
+		var inSystem bool
+		assignment, version, store, inSystem, err = m.readAssignmentVersion(ctx, versioned, id, system)
 		if err != nil {
 			return err
 		}
@@ -525,11 +576,16 @@ func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check fu
 		// Delete only the version that was checked: a record another
 		// writer changed meanwhile (moved to another tenant, say) is read
 		// and checked again.
-		deleted, err := versioned.DeleteAssignmentVersion(ctx, id, version)
+		deleted, err := versioned.DeleteAssignmentVersion(store, id, version)
 		if err != nil {
 			return api.NewOperationFailedError("delete assignment", err)
 		}
 		if deleted {
+			if inSystem {
+				if err := m.removeAssignmentCopies(ctx, assignment, callerTenant, system); err != nil {
+					return err
+				}
+			}
 			break
 		}
 		if attempt >= assignmentUpdateAttempts {
@@ -557,7 +613,7 @@ func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check fu
 		},
 	}); err != nil {
 		auditErr := api.NewOperationFailedError("audit admin.assignment.delete", err)
-		if rbErr := m.adminStorage.CreateAssignment(ctx, assignment); rbErr != nil {
+		if rbErr := m.adminStorage.CreateAssignment(store, assignment); rbErr != nil {
 			return errors.Join(auditErr, api.NewOperationFailedError("restore assignment "+id, rbErr))
 		}
 		return auditErr
@@ -584,23 +640,57 @@ func (m *AdminManager) ListAssignments(ctx context.Context, opts ListAdminAssign
 		opts.TenantID = caller
 	}
 
-	assignments, err := m.adminStorage.ListAssignments(ctx, opts)
-	if err != nil {
-		return nil, api.NewOperationFailedError("list assignments", err)
-	}
 	if unconfined {
+		assignments, err := m.adminStorage.ListAssignments(ctx, opts)
+		if err != nil {
+			return nil, api.NewOperationFailedError("list assignments", err)
+		}
 		return assignments, nil
 	}
 
-	// The storage filter matches an assignment that names the caller's
-	// tenant among others; only those wholly inside it are the caller's.
-	visible := assignments[:0]
-	for _, a := range assignments {
-		if assignmentWithinTenant(a, caller) {
-			visible = append(visible, a)
+	// A tenant caller's assignments live in the system store (a grant the
+	// system made for it) and in its own (assignmentStores); a system
+	// record hides a tenant copy of its ID. The storage filter matches an
+	// assignment that names the caller's tenant among others; only those
+	// wholly inside it are the caller's. The merged list is paged here.
+	all := opts
+	all.Limit = 0
+	all.Offset = 0
+	seen := map[string]bool{}
+	var visible []*AdminAssignment
+	for _, store := range assignmentStores(ctx, false) {
+		assignments, err := m.adminStorage.ListAssignments(store, all)
+		if err != nil {
+			return nil, api.NewOperationFailedError("list assignments", err)
+		}
+		for _, a := range assignments {
+			if a == nil || seen[a.ID] {
+				continue
+			}
+			seen[a.ID] = true
+			if assignmentWithinTenant(a, caller) {
+				visible = append(visible, a)
+			}
 		}
 	}
-	return visible, nil
+	return pageAssignments(visible, opts.Offset, opts.Limit), nil
+}
+
+// pageAssignments pages a list with the admin storages' semantics: a
+// negative offset counts as 0, an offset at or past the end gives an empty
+// list, and a limit of 0 or less means no limit.
+func pageAssignments(list []*AdminAssignment, offset, limit int) []*AdminAssignment {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(list) {
+		return []*AdminAssignment{}
+	}
+	end := len(list)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return list[offset:end]
 }
 
 // ListAssignmentsForCaller lists admin assignments bound to the caller's
@@ -638,21 +728,7 @@ func (m *AdminManager) ListAssignmentsForCaller(ctx context.Context, opts ListAd
 			within = append(within, a)
 		}
 	}
-	// Page with the admin storages' semantics: a negative offset counts as
-	// 0, an offset at or past the end gives an empty list, and a limit of 0
-	// or less means no limit.
-	offset := opts.Offset
-	if offset < 0 {
-		offset = 0
-	}
-	if offset >= len(within) {
-		return []*AdminAssignment{}, nil
-	}
-	end := len(within)
-	if opts.Limit > 0 && offset+opts.Limit < end {
-		end = offset + opts.Limit
-	}
-	return within[offset:end], nil
+	return pageAssignments(within, opts.Offset, opts.Limit), nil
 }
 
 // callerAssignmentTenant resolves the caller's tenant from the request
@@ -721,12 +797,23 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 		return nil, api.NewRequiredFieldError("permission")
 	}
 
-	// A tenant caller checks only in its own tenant: the scope is settled
-	// before any store is read, so another tenant's store is never read
-	// for it.
-	if caller, err := tenantctx.FromContext(ctx, assignmentScopeOp); err == nil &&
-		!tenantctx.IsSystem(caller) && req.TenantID != "" && req.TenantID != caller {
-		return nil, crossTenantAssignmentError("iam.admin.check", caller, req.TenantID)
+	// The caller and the tenant the check is for are settled once, before
+	// any store is read: an unbound caller is refused (a trusted system
+	// caller binds tenantctx.WithSystem), and a tenant caller checks only
+	// in its own tenant, which an omitted TenantID names. So another
+	// tenant's store is never read for it, and an empty target never
+	// matches every assignment for it.
+	caller, system, err := callerAssignmentTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !system {
+		if req.TenantID != "" && req.TenantID != caller {
+			return nil, crossTenantAssignmentError("iam.admin.check", caller, req.TenantID)
+		}
+		scoped := *req
+		scoped.TenantID = caller
+		req = &scoped
 	}
 
 	// Get user's active assignments, from every store one may live in
@@ -747,7 +834,7 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	// that also reaches another tenant still decides the check, but the
 	// answer neither notes it as expired nor names it as the denial.
 	confinedTo := ""
-	if caller, err := tenantctx.FromContext(ctx, assignmentScopeOp); err == nil && !tenantctx.IsSystem(caller) {
+	if !system {
 		confinedTo = caller
 	}
 
@@ -923,9 +1010,6 @@ func (m *AdminManager) checkAssignments(ctx context.Context, req *AdminCheckRequ
 		stores = append(stores, tenantctx.WithTenant(ctx, tenant))
 	}
 	addTenant(req.TenantID)
-	if bound, err := tenantctx.FromContext(ctx, assignmentScopeOp); err == nil {
-		addTenant(bound)
-	}
 
 	var out []*AdminAssignment
 	sources := make(map[string]context.Context)
