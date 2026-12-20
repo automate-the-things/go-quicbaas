@@ -101,7 +101,6 @@ func TestSecretsRotation_RefusedWithoutRecordedSpec(t *testing.T) {
 	require.ErrorAs(t, err, &noSpec)
 }
 
-
 // TestSecretsRotation_RefusesOversizedRecordedSpec: a spec_length above
 // secrets.MaxSpecLength in a stored secret's metadata is refused before any
 // value is generated, both when a policy is set and on a stored policy the

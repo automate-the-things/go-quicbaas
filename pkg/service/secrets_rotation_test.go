@@ -491,7 +491,6 @@ func TestSecretsService_RotationPolicyWithLambdaIsRefused(t *testing.T) {
 	assert.Empty(t, meta[secretRotationEnabledKey], "no policy is stored")
 }
 
-
 // TestSecretsService_StoredLambdaPolicyIsNotRotated: an enabled policy stored
 // with rotation_lambda before the setter refused it, on a secret that records
 // a spec, is refused by the scan: no new value, no advanced deadline, and the

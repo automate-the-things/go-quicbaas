@@ -348,7 +348,6 @@ func TestQRDBCredentialServicerProxy_ExpiredLeaseRefusesDirectReads(t *testing.T
 	requireDirectReadsFollowTheLease(t, newQRDBCredentialServicerProxy(srv), fake, leases, name)
 }
 
-
 // On a seal-enabled node the native listeners carry the credential proxy in
 // place of the node's own credential servicer, and the node's servicer is
 // published to it: a native read of a generated credential whose lease has

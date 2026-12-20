@@ -76,7 +76,6 @@ func TestSecretSpecGenerateInvalid(t *testing.T) {
 	assert.Nil(t, got)
 }
 
-
 // A length above MaxSpecLength is refused by Validate and Generate, and a
 // stored spec_length above it is refused by RecordedSpec, before anything is
 // allocated from it. MaxSpecLength itself is accepted.
