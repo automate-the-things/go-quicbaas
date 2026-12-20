@@ -469,8 +469,17 @@ func (b *KVBackend) pruneVersions(ctx context.Context, path string, keep int, ex
 	// It is pruned to a tombstone instead (payload dropped, timestamps
 	// kept), as the memory and encrypted backends prune; every later
 	// record below the retained set is deleted outright, so the history
-	// stays bounded at keep live records plus one tombstone.
-	earliest := records[0].version
+	// stays bounded at keep live records plus one tombstone. The creation
+	// record is the earliest COMMITTED one: a reservation below it was made
+	// by a writer that lost the first publication (or died before it), was
+	// never the secret's, and is deleted with the rest.
+	earliest := 0
+	for _, r := range records {
+		if committed[r.version] {
+			earliest = r.version
+			break
+		}
+	}
 	var doomed []kvVersionRecord
 	for _, r := range records {
 		if r.version >= oldestRetained {
@@ -779,14 +788,18 @@ func (b *KVBackend) GetVersion(ctx context.Context, path string, version int) (m
 	if err != nil {
 		return nil, nil, err
 	}
-	if cur.Version != 0 {
-		visible, err := b.versionVisible(ctx, path, cur, version)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !visible {
-			return nil, nil, ErrVersionNotFound
-		}
+	// With no pointer nothing is published: a first writer persists its
+	// record before it publishes the pointer, and a writer that dies in
+	// between leaves a record that never commits.
+	if cur.Version == 0 {
+		return nil, nil, ErrVersionNotFound
+	}
+	visible, err := b.versionVisible(ctx, path, cur, version)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !visible {
+		return nil, nil, ErrVersionNotFound
 	}
 	return b.getVersion(ctx, path, version)
 }
@@ -969,12 +982,15 @@ func (b *KVBackend) ListVersions(ctx context.Context, path string) ([]*VersionMe
 	// earliest record, which the prune keeps as the creation tombstone.
 	committed := committedVersions(records, cur.Version)
 	var versions []*VersionMetadata
-	for i, r := range records {
+	creation := true
+	for _, r := range records {
 		if !committed[r.version] {
 			continue
 		}
+		earliest := creation
+		creation = false
 		claimed := r.version < cur.PruneFloor
-		if claimed && i != 0 {
+		if claimed && !earliest {
 			continue
 		}
 		entry := r.entry

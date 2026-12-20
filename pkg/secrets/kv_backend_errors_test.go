@@ -202,9 +202,10 @@ func TestKVBackend_WriteCurrentPutError(t *testing.T) {
 // branch via the explicit GetVersion verb.
 func TestKVBackend_GetVersionStoreError(t *testing.T) {
 	kv := newErrKV()
+	b := NewKVBackend(kv)
+	require.NoError(t, b.Store(context.Background(), "app/secret", map[string][]byte{"k": []byte("v")}, nil))
 	kv.getErr = errInjected
 	kv.getErrOn = "/v/"
-	b := NewKVBackend(kv)
 
 	_, _, err := b.GetVersion(context.Background(), "app/secret", 1)
 	require.Error(t, err)
@@ -225,8 +226,9 @@ func TestKVBackend_GetVersionNotFound(t *testing.T) {
 // error branch via a corrupt version entry.
 func TestKVBackend_GetVersionUnmarshalError(t *testing.T) {
 	kv := newInMemKV()
-	require.NoError(t, kv.Put(context.Background(), versionKey("app/secret", 1), []byte("{bad")))
 	b := NewKVBackend(kv)
+	require.NoError(t, b.Store(context.Background(), "app/secret", map[string][]byte{"k": []byte("v")}, nil))
+	require.NoError(t, kv.Put(context.Background(), versionKey("app/secret", 1), []byte("{bad")))
 
 	_, _, err := b.GetVersion(context.Background(), "app/secret", 1)
 	assert.ErrorIs(t, err, ErrDeserializationFailed)

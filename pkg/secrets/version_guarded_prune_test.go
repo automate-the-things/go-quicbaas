@@ -220,3 +220,87 @@ func TestKVBackend_ListingOmitsAPendingReservation(t *testing.T) {
 	require.ErrorIs(t, err, ErrWriteConflict)
 	assert.Equal(t, []int{1, 3}, listedVersions(t, nodeA, path))
 }
+
+// TestKVBackend_GetVersionHidesAFirstReservation: a first writer persists
+// version 1 before it publishes the pointer. A numbered read in between
+// finds no pointer and reports the version absent, never the record that
+// may not commit.
+func TestKVBackend_GetVersionHidesAFirstReservation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := &pruneHookKV{inMemKV: newInMemKV()}
+	nodeA, nodeB := NewKVBackend(store), NewKVBackend(store)
+	nodeA.writeLocks = new([32]sync.Mutex)
+	nodeB.writeLocks = new([32]sync.Mutex)
+	const path = "nodes/first-reservation"
+
+	reached := false
+	store.onPutIfAbsentKey = currentKey(path)
+	store.onPutIfAbsent = func() {
+		reached = true
+		raw, err := store.inMemKV.Get(ctx, versionKey(path, 1))
+		require.NoError(t, err)
+		require.NotNil(t, raw, "the first writer has persisted its record")
+		_, _, err = nodeB.GetVersion(ctx, path, 1)
+		require.ErrorIs(t, err, ErrVersionNotFound, "an unpublished first version was readable")
+	}
+	require.NoError(t, nodeA.Store(ctx, path, map[string][]byte{"k": []byte("a")}, nil))
+	require.True(t, reached, "the first publication never reached the pointer swap")
+	data, _, err := nodeB.GetVersion(ctx, path, 1)
+	require.NoError(t, err, "the published version is readable")
+	assert.Equal(t, "a", string(data["k"]))
+}
+
+// TestKVBackend_PruneTombstonesTheFirstCommittedVersion: node A reserves
+// version 1 and dies before it unwinds; node B wins the first publication
+// at version 2. A prune after version 3 keeps version 2, the earliest
+// committed record, as the creation tombstone with its own time, and
+// deletes A's reservation.
+func TestKVBackend_PruneTombstonesTheFirstCommittedVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := &pruneHookKV{inMemKV: newInMemKV()}
+	nodeA, nodeB := NewKVBackend(store), NewKVBackend(store)
+	nodeA.writeLocks = new([32]sync.Mutex)
+	nodeB.writeLocks = new([32]sync.Mutex)
+	const path = "nodes/dead-first-writer"
+
+	var reservation []byte
+	store.onPutIfAbsentKey = currentKey(path)
+	store.onPutIfAbsent = func() {
+		raw, err := store.inMemKV.Get(ctx, versionKey(path, 1))
+		require.NoError(t, err)
+		require.NotNil(t, raw)
+		reservation = append([]byte(nil), raw...)
+		v, err := nodeB.StoreVersion(ctx, path, map[string][]byte{"k": []byte("b")}, nil)
+		require.NoError(t, err)
+		require.Equal(t, 2, v)
+	}
+	_, err := nodeA.StoreVersion(ctx, path, map[string][]byte{"k": []byte("a")}, nil)
+	require.ErrorIs(t, err, ErrWriteConflict)
+	// A died before its unwind: its reservation stays stored.
+	require.NoError(t, store.inMemKV.Put(ctx, versionKey(path, 1), reservation))
+
+	before, err := nodeB.ListVersions(ctx, path)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+	require.Equal(t, 2, before[0].Version)
+	created := before[0].CreatedAt
+
+	_, err = nodeB.StoreVersion(ctx, path, map[string][]byte{"k": []byte("c")}, nil)
+	require.NoError(t, err)
+	_, err = nodeB.PruneVersions(ctx, path, 1)
+	require.NoError(t, err)
+
+	versions, err := nodeB.ListVersions(ctx, path)
+	require.NoError(t, err)
+	require.Len(t, versions, 2, "the creation tombstone and the retained version")
+	assert.Equal(t, 2, versions[0].Version, "the creation record is the first committed version")
+	assert.True(t, versions[0].Deleted)
+	assert.True(t, created.Equal(versions[0].CreatedAt), "the creation time was lost")
+	assert.Equal(t, 3, versions[1].Version)
+	raw, err := store.inMemKV.Get(ctx, versionKey(path, 1))
+	if err == nil {
+		assert.Nil(t, raw, "the dead writer's reservation survived the prune")
+	}
+}

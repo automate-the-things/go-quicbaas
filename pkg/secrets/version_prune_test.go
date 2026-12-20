@@ -46,6 +46,18 @@ type pruneHookKV struct {
 	// onCompareAndSwapKey.
 	onCompareAndSwapKey string
 	onCompareAndSwap    func()
+	// onPutIfAbsent runs once, before the first PutIfAbsent of
+	// onPutIfAbsentKey.
+	onPutIfAbsentKey string
+	onPutIfAbsent    func()
+}
+
+func (k *pruneHookKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if hook := k.onPutIfAbsent; hook != nil && key == k.onPutIfAbsentKey {
+		k.onPutIfAbsent, k.onPutIfAbsentKey = nil, ""
+		hook()
+	}
+	return k.inMemKV.PutIfAbsent(ctx, key, value)
 }
 
 func (k *pruneHookKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
