@@ -31,6 +31,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
+// dscCredID is a credential ID in the format the dynamic-secrets service
+// mints: 16 bytes of lower-case hex.
+const dscCredID = "0123456789abcdef0123456789abcdef"
+
 // dscLeases is a lease validator that accepts only the credentials it holds
 // as active, and records the tenant each check ran in.
 type dscLeases struct {
@@ -93,7 +97,7 @@ func attachDSCLeases(srv *Server, leases *dscLeases) {
 // dynamic read.
 func TestEnforceDynamicCredentialLease(t *testing.T) {
 	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
-	name := credstore.ReferenceName("cred-1")
+	name := credstore.ReferenceName(dscCredID)
 	leases := newDSCLeases()
 	calls := 0
 	retrieve := enforceDynamicCredentialLease(
@@ -105,14 +109,14 @@ func TestEnforceDynamicCredentialLease(t *testing.T) {
 	require.Error(t, err, "a credential with no active lease was readable")
 	require.Zero(t, calls)
 
-	leases.activate("cred-1")
+	leases.activate(dscCredID)
 	v, err := retrieve(ctx, name)
 	require.NoError(t, err)
 	require.Equal(t, []byte("v"), v)
 	require.Equal(t, 1, calls)
 	require.Equal(t, "tenant-a", leases.tenants[len(leases.tenants)-1], "the lease was checked outside the caller's tenant")
 
-	leases.expire("cred-1")
+	leases.expire(dscCredID)
 	_, err = retrieve(ctx, name)
 	require.Error(t, err, "a credential was readable after its lease expired and before it was reaped")
 	require.Equal(t, 1, calls)
@@ -279,7 +283,7 @@ func dscDirectReadFixture(t *testing.T) (*dscMapCredentials, string) {
 	t.Helper()
 	ctx := context.Background()
 	fake := newDSCMapCredentials()
-	name := credstore.ReferenceName("cred-1")
+	name := credstore.ReferenceName(dscCredID)
 	require.NoError(t, fake.CredentialStore(ctx, name, []byte("first")))
 	require.NoError(t, fake.CredentialStore(ctx, name, []byte("second")))
 	require.NoError(t, fake.CredentialStore(ctx, "static-secret", []byte("static")))
@@ -294,7 +298,7 @@ func requireDirectReadsFollowTheLease(t *testing.T, cs qrdbsdk.ServiceCredential
 	t.Helper()
 	ctx := tenantctx.WithSystem(context.Background())
 
-	leases.activate("cred-1")
+	leases.activate(dscCredID)
 	v, err := cs.CredentialRetrieve(ctx, name)
 	require.NoError(t, err)
 	require.Equal(t, []byte("second"), v)
@@ -302,7 +306,7 @@ func requireDirectReadsFollowTheLease(t *testing.T, cs qrdbsdk.ServiceCredential
 	require.NoError(t, err)
 	require.Equal(t, []byte("first"), v)
 
-	leases.expire("cred-1")
+	leases.expire(dscCredID)
 	before := fake.callCount()
 	_, err = cs.CredentialRetrieve(ctx, name)
 	require.Error(t, err, "a direct read answered after the lease expired")
@@ -360,7 +364,7 @@ func TestDynamicSecretCredentials_PreUpgradeStaticDynamicNameResolves(t *testing
 	static := credstore.ReferenceName("config")
 	require.Equal(t, "dynamic-config", static)
 	require.NoError(t, fake.CredentialStore(ctx, static, []byte("stored")))
-	minted := credstore.ReferenceName("cred-1")
+	minted := credstore.ReferenceName(dscCredID)
 	require.NoError(t, fake.CredentialStore(ctx, minted, []byte("minted")))
 
 	retrieve := enforceDynamicCredentialLease(srv.dynamicCredentialLeaseValidator, fake.CredentialRetrieve)

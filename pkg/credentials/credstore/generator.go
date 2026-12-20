@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -65,6 +66,25 @@ type StoreFor func(ctx context.Context) (Store, error)
 // "dynamic-" + credentialID. A caller resolves it as credential://<name>.
 func ReferenceName(credentialID string) string {
 	return referencePrefix + credentialID
+}
+
+// ParseReferenceName returns the credential ID of a name ReferenceName could
+// have produced for an ID this generator or the dynamic-secrets service
+// mints: "dynamic-" followed by idBytes of lower-case hex. Any other name,
+// such as a static credential stored as "dynamic-config", is not a generated
+// credential's name and reports false.
+func ParseReferenceName(name string) (string, bool) {
+	id, ok := strings.CutPrefix(name, referencePrefix)
+	if !ok || len(id) != 2*idBytes {
+		return "", false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return "", false
+		}
+	}
+	return id, true
 }
 
 // Generator mints random secrets into the credential store. It holds no

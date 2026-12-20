@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -274,7 +273,7 @@ func checkDynamicCredentialLease(
 	readScope, strictScope func(context.Context) (string, error),
 	name string,
 ) error {
-	credentialID, dynamic := strings.CutPrefix(name, credstore.ReferenceName(""))
+	credentialID, dynamic := credstore.ParseReferenceName(name)
 	if !dynamic {
 		return nil
 	}
