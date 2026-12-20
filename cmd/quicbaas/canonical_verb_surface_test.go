@@ -43,12 +43,14 @@ import (
 var canonicalInitVerbs = []string{
 	"initialize", // run the ceremony (split, seal one share per officer)
 	"status",     // ceremony state
-	"officer",    // register / list / status
+	"officer",    // register / list
 	"sign-csr",   // SO-authorised CSR signing
 }
 
-// canonicalInitOfficerVerbs is the locked `init officer` sub-surface.
-var canonicalInitOfficerVerbs = []string{"register", "list", "status"}
+// canonicalInitOfficerVerbs is the locked `init officer` sub-surface. It
+// follows go-qrdb's officer group, which has no `status` verb: `list` reads
+// each holder's claim state.
+var canonicalInitOfficerVerbs = []string{"register", "list"}
 
 // canonicalBarrierVerbs is the locked `barrier` surface: the full lifecycle
 // plus enable-encryption. unseal-shares, rekey and root-token served
