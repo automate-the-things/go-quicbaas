@@ -639,8 +639,8 @@ Examples:
 
 // runObjectCopyCommand executes the copy command.
 func runObjectCopyCommand(cmd *cobra.Command, args []string) error {
-	sourceKey := args[0]
-	destKey := args[1]
+	sourceKey := objectKeyArg(args[0])
+	destKey := objectKeyArg(args[1])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -690,7 +690,7 @@ Examples:
 
 // runObjectArchiveCommand executes the archive command.
 func runObjectArchiveCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -740,7 +740,7 @@ Examples:
 
 // runObjectRestoreCommand executes the restore command.
 func runObjectRestoreCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -800,7 +800,7 @@ Examples:
 
 // runObjectVerifyCommand executes the verify command.
 func runObjectVerifyCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -851,7 +851,7 @@ Examples:
 
 // runObjectReplicateCommand executes the replicate command.
 func runObjectReplicateCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	// Support multiple destinations separated by comma.
 	targets := strings.Split(objectDestBackend, ",")
@@ -910,7 +910,7 @@ Examples:
 
 // runObjectMigrateCommand executes the migrate command.
 func runObjectMigrateCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -960,7 +960,7 @@ Examples:
 
 // runObjectMetadataGetCommand executes the metadata get command.
 func runObjectMetadataGetCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	client, err := objectStorageClientFactory()
 	if err != nil {
@@ -1008,7 +1008,7 @@ Examples:
 
 // runObjectMetadataUpdateCommand executes the metadata update command.
 func runObjectMetadataUpdateCommand(cmd *cobra.Command, args []string) error {
-	key := args[0]
+	key := objectKeyArg(args[0])
 
 	// Parse policy from JSON.
 	var policyUpdate struct {
