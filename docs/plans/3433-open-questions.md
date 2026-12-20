@@ -232,3 +232,90 @@ Options:
   enrolled key is refused under the pinned go-xkms.
 
 **Provisional: (b).** No behaviour changed; the two provenance tests fail.
+Both are marked `3433 open question 11`.
+
+### 7, a further option from the pinned source
+
+go-xkms v0.67.0-alpha does carry a fleet agent marker after all: the private
+extension tp-fleetAgent (`OIDFleetAgent`, 1.3.6.1.4.1.29377.101.25). The CA
+stamps it only when the sign options ask for it (`SignOptions.FleetAgent`,
+exported to this repository as `TrustedCASignOptions.FleetAgent`), refuses a
+CSR or request that carries it itself (`ErrFleetAgentClaimRequested`,
+`ErrFleetAgentClaimReserved`), and `VerifyFleetAgentClaim(cert, opts)` accepts
+it only from a certificate that chains to the roots the caller passes
+(`ErrFleetAgentClaimUntrusted` otherwise). The xkms SDK exports all of these.
+
+- (e) The fleet node issuer asks for `FleetAgent` on the node certificate, and
+  the enrol and heartbeat-recover handlers replace the OU test with
+  `VerifyFleetAgentClaim` against the platform CA bundle. Changes: the node
+  certificate gains the extension; a certificate the platform CA issued
+  without it (any tenant user or service certificate) is refused as an OU-less
+  one was; no public name is added in this repository.
+
+## 12. Email addresses and `@` names in certificate names
+
+Evidence only; the sweep is partial (what was read is listed).
+
+What the pinned CA does: the tenant SPIFFE URI SAN is
+`spiffe://<tenant>/<kind>/<name>`, and when the sign options name no
+`SPIFFEName` the name is the subject CN (`go-xkms@v0.67.0-alpha`, `CertificateRequest.SPIFFEName` and
+`SignOptions.SPIFFEName` docs). The name must be one SPIFFE path segment,
+letters, digits, `.`, `-` and `_` only (`pkg/spiffe` `ValidateName`), so a CN
+holding `@` fails issuance with `ca: signing failed: tenant SPIFFE ID: spiffe:
+path segments may hold only letters, digits, '.', '-' and '_'`. This happens
+only when a trust domain and a tenant are both set (a SPIFFE SAN is asked for).
+A CN with `@` and no SPIFFE request is issued as before.
+
+Call sites read:
+
+- `pkg/server/ca_service_adapter.go:224` (`IssueCertificate`) and the SignCSR
+  path through `signOptionsWithSPIFFE` (`:280`): CN from the caller, no
+  `SPIFFEName`, so the SPIFFE name is the CN. The tenant is on the request
+  (`req.TenantID`); the account id is not.
+- `pkg/service/certificate_service.go:236`-`249` (`IssueCertificate`): CN from
+  the REST/gRPC/MCP caller (`pkg/api/rest/handlers_certificate.go:166`,
+  `pkg/api/grpc/server_certificate.go:62`, `pkg/api/mcp/certificate_mcp.go:81`).
+  A client-usage request maps to SPIFFE kind `user`
+  (`certificate_service.go:613`-`622`). Caller email SANs are accepted on the
+  wire (`handlers_certificate.go:46`, `server_certificate.go:69`,
+  `certificate_mcp.go:110`) but `buildSANs` passes only DNS names and IPs to
+  the CA, so no email SAN reaches a certificate on this path. No account id
+  at this call site; the tenant comes from `prepareTenantContext`.
+- `pkg/service/fleet_cert_issuer.go:325`: sets `SPIFFEName` to the node CN
+  (kind `svc`), not an email.
+- `pkg/iam/qrdbadapter/qrdbadapter.go` `CreateUser`: the first-boot and
+  tenant admin's email is synthesized from the username and tenant
+  (`syntheticEmail`); it is an account field, not a certificate name. The
+  admin certificate's CN is chosen by qrdb's first boot.
+- Test evidence: `pkg/server/ca_service_test.go:93`
+  (`TestNewCAService_StampsTheTenantSPIFFESAN`) issues CN
+  `admin@fixtures.test` and fails with the error above.
+
+Not read in this pass: the agent, PIV and invite certificate paths in
+`pkg/iam` and `pkg/server`.
+
+## 13. A first boot that binds no admin certificate under the default posture
+
+The pinned qrdb runs certificate login under `auth.MTLSBindingRequired` by
+default (the zero value), and first boot checks, before it returns, that the
+bootstrap admin could log in by certificate under it
+(`go-qrdb@v0.58.7-alpha/pkg/firstboot` `verifyRequiredOutcome`,
+`user.AdminLoginBlocker`). The check reads the account's method policy
+before its bindings, so an admin whose policy excludes mtls is refused even
+when no certificate path is configured. This repository creates the admin
+with the webauthn default and adds mtls only when it binds a certificate
+(`pkg/iam/qrdbadapter/qrdbadapter.go` `BindAdminCert`, and after first boot
+in `pkg/server/iam_init.go` `enrollFirstBootAdminCert`). A first boot with no
+CA (TLS disabled and no external CA) binds nothing, so the server refuses to
+start: `first-boot created no administrator`.
+
+- (a) Permit mtls on the bootstrap admin when first boot creates it, whatever
+  the credential path. Changes: a CA-less admin's policy gains mtls; it can
+  later log in by a PIV or ceremony certificate without a policy write.
+- (b) Configure the node's posture as `enrolled`. Changes the security
+  posture of every certificate login.
+- (c) Keep the current wiring (provisional): a CA-less first boot refuses to
+  start under the pinned qrdb; the `pkg/server` tests that boot without a CA
+  fail.
+
+**Provisional: (c).** No behaviour changed.
