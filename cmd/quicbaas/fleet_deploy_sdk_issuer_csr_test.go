@@ -114,9 +114,9 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 	assert.Equal(t, "agent-agent01.example.com", csr.Subject.CommonName)
 	require.NotEmpty(t, csr.Subject.Organization)
 	assert.Equal(t, "automatethethings", csr.Subject.Organization[0])
-	require.NotEmpty(t, csr.Subject.OrganizationalUnit)
-	assert.Equal(t, "agents", csr.Subject.OrganizationalUnit[0],
-		"the control plane's register handler rejects any other OU")
+	// No OU is requested: the CA stamps the tenant as the only one, and the
+	// control plane recognises a fleet node by the CA's record of it.
+	assert.Empty(t, csr.Subject.OrganizationalUnit)
 	// The identity is a DNS name too: the control plane verifies the node
 	// under it when it dials the node link.
 	assert.ElementsMatch(t, []string{"agent01.example.com", "alt.example.com", "agent-agent01.example.com"}, csr.DNSNames)

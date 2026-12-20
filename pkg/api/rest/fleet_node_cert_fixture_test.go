@@ -72,6 +72,8 @@ func issueFleetNodePeerCertIn(t *testing.T, trustDomain, tenantID, org, cn strin
 	})
 	require.NoError(t, err)
 	issued.PrivateKey.Destroy()
+	// The control plane's CA records every fleet node certificate it signs.
+	recordTestFleetNodeCert(tenantID, issued.ParsedCert)
 	return issued.ParsedCert
 }
 
@@ -80,6 +82,24 @@ func issueFleetNodePeerCertIn(t *testing.T, trustDomain, tenantID, org, cn strin
 // key usages and SPIFFE kind, for a subject the issuer itself never requests
 // (no Organization).
 func caSignedFleetNodeCert(t *testing.T, tenantID string, subject xkmssdk.TrustedCASubject) *x509.Certificate {
+	t.Helper()
+	cert := caSignedFleetNodeCertOfKind(t, tenantID, subject, qrdbsdk.SpiffeKindService)
+	// The control plane's CA records every fleet node certificate it signs.
+	recordTestFleetNodeCert(tenantID, cert)
+	return cert
+}
+
+// caSignedFleetNodeCertOfKind is caSignedFleetNodeCert with the SPIFFE kind
+// given, and records nothing.
+func caSignedFleetNodeCertOfKind(t *testing.T, tenantID string, subject xkmssdk.TrustedCASubject, kind string) *x509.Certificate {
+	t.Helper()
+	return caSignedFleetNodeCertNamed(t, tenantID, subject, kind, subject.CommonName)
+}
+
+// caSignedFleetNodeCertNamed is caSignedFleetNodeCertOfKind with the SPIFFE
+// name given apart from the common name, for a common name the CA would not
+// accept as a SPIFFE path segment.
+func caSignedFleetNodeCertNamed(t *testing.T, tenantID string, subject xkmssdk.TrustedCASubject, kind, spiffeName string) *x509.Certificate {
 	t.Helper()
 	ca := testca.NewCAService(t, "fleet node test CA").TrustedCA()
 	signer, _, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
@@ -93,8 +113,8 @@ func caSignedFleetNodeCert(t *testing.T, tenantID string, subject xkmssdk.Truste
 		ExtKeyUsage:       service.FleetNodeCertExtKeyUsages(),
 		TenantID:          tenantID,
 		SPIFFETrustDomain: fleetTestClusterTrustDomain,
-		SPIFFEKind:        qrdbsdk.SpiffeKindService,
-		SPIFFEName:        subject.CommonName,
+		SPIFFEKind:        kind,
+		SPIFFEName:        spiffeName,
 	})
 	require.NoError(t, err)
 	return cert

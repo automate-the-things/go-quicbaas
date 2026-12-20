@@ -93,9 +93,9 @@ func TestHandleAgentRegister_TenantMismatch(t *testing.T) {
 
 func TestHandleAgentRegister_CertMissingTenant(t *testing.T) {
 	srv := newFleetEnrollTestServer(t, "")
-	// Cert requests the OU and has the EKUs but no Organization -> tenant
+	// Cert has the EKUs but no Organization -> tenant
 	// claim missing -> 401.
-	cert := caSignedFleetNodeCert(t, "acme", xkmssdk.TrustedCASubject{CommonName: "agent01", OrganizationalUnit: fleetRegistrarOU})
+	cert := caSignedFleetNodeCert(t, "acme", xkmssdk.TrustedCASubject{CommonName: "agent01"})
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":"acme"}`, cert))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
@@ -103,6 +103,7 @@ func TestHandleAgentRegister_CertMissingTenant(t *testing.T) {
 
 // fakeFleetRegistrar captures the publish request.
 type fakeFleetRegistrar struct {
+	fleetNodeCertRecords
 	called bool
 	req    *iam.FleetRegistrarRequest
 	err    error

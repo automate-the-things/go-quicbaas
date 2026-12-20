@@ -57,6 +57,7 @@ func (l *recoverTestLogger) Warnf(format string, args ...interface{}) {
 // re-published the right row without spinning up the full orchestration
 // stack.
 type recoverTestRegistrar struct {
+	fleetNodeCertRecords
 	mu      sync.Mutex
 	calls   []*iam.FleetRegistrarRequest
 	failNth int32 // -1 = never; 0 = always; n>0 = nth call fails

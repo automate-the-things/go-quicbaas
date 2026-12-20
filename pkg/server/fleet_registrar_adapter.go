@@ -15,12 +15,23 @@ package server
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
+
+// errNoFleetNodeCertRegistry reports a fleet registry that cannot record or
+// look up the fleet node certificates the CA signs.
+var errNoFleetNodeCertRegistry = errors.New("fleet registrar: the fleet registry records no node certificates")
+
+// errNilFleetNodeCert reports a nil certificate given to record or look up.
+var errNilFleetNodeCert = errors.New("fleet registrar: nil fleet node certificate")
 
 // fleetRegistrarAdapter bridges the narrow iam.FleetRegistrar interface to
 // the richer orchestration.FleetRegistry. The iam package deliberately does
@@ -110,6 +121,44 @@ func (a *fleetRegistrarAdapter) ReserveFleetNodeNames(ctx context.Context, req *
 		return func(context.Context) error { return nil }, nil
 	}
 	return reserver.ReserveFleetNodeNames(ctx, fleetNodeFromRegistrarRequest(req))
+}
+
+// RecordFleetNodeCert records cert, which the CA signed with the fleet node
+// profile for tenantID, in the tenant's fleet node registry under its SPKI
+// thumbprint. The CA's sign path calls it before it hands the certificate
+// back; fleet enrolment and heartbeat recovery accept only a recorded one.
+func (a *fleetRegistrarAdapter) RecordFleetNodeCert(ctx context.Context, tenantID string, cert *x509.Certificate) error {
+	reg, ok := a.registry.(orchestration.FleetNodeCertRegistry)
+	if !ok || reg == nil {
+		return errNoFleetNodeCertRegistry
+	}
+	if cert == nil {
+		return errNilFleetNodeCert
+	}
+	return reg.RecordFleetNodeCert(ctx, &orchestration.FleetNodeCertRecord{
+		TenantID:   tenantID,
+		Thumbprint: qrdbsdk.ComputeSPKIThumbprint(cert),
+		CommonName: cert.Subject.CommonName,
+		DNSNames:   cert.DNSNames,
+		NotAfter:   cert.NotAfter.UnixNano(),
+		IssuedAt:   cert.NotBefore.UnixNano(),
+		IssuedBy:   auth.PrincipalFromContext(ctx),
+	})
+}
+
+// FleetNodeCertRecorded reports whether cert's SPKI thumbprint is recorded
+// in tenantID's fleet node registry (RecordFleetNodeCert). A registry that
+// records no certificates answers with an error, so the caller refuses.
+func (a *fleetRegistrarAdapter) FleetNodeCertRecorded(ctx context.Context, tenantID string, cert *x509.Certificate) (bool, error) {
+	reg, ok := a.registry.(orchestration.FleetNodeCertRegistry)
+	if !ok || reg == nil {
+		return false, errNoFleetNodeCertRegistry
+	}
+	if cert == nil {
+		return false, errNilFleetNodeCert
+	}
+	_, found, err := reg.LookupFleetNodeCert(ctx, tenantID, qrdbsdk.ComputeSPKIThumbprint(cert))
+	return found, err
 }
 
 // fleetNodeFromRegistrarRequest is the fleet record a registrar request

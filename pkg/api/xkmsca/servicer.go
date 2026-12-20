@@ -71,6 +71,20 @@ type xkmsCAServicer struct {
 	// caResolver, when set, names the CA each call uses, so a servicer
 	// built once follows a CA rotation. A nil result falls back to ca.
 	caResolver func() xkmssdk.TrustedCA
+
+	// recordFleetNodeCert, when set, records each certificate signed with the
+	// fleet node profile in the tenant's fleet node registry
+	// (WithFleetNodeCertRecorder).
+	recordFleetNodeCert func(ctx context.Context, tenantID string, cert *x509.Certificate) error
+}
+
+// WithFleetNodeCertRecorder makes SignCSR record every certificate it signs
+// with the fleet node profile (service.FleetNodeCertProfile) through record,
+// under the resolved tenant, before the certificate is returned. Fleet
+// enrolment accepts only a certificate recorded this way. A record that fails
+// fails the sign: no certificate is handed back.
+func WithFleetNodeCertRecorder(record func(ctx context.Context, tenantID string, cert *x509.Certificate) error) Option {
+	return func(a *xkmsCAServicer) { a.recordFleetNodeCert = record }
 }
 
 // WithCAResolver makes the servicer resolve its CA on every call, falling
@@ -287,6 +301,14 @@ func (a *xkmsCAServicer) SignCSR(ctx context.Context, req *xkmstransport.SignCSR
 	cert, err := ca.SignCSR(ctx, req.CSRPEM, opts)
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "sign csr", Err: err}
+	}
+	// A fleet node certificate is recorded before it is handed back: fleet
+	// enrolment accepts only a recorded one. A servicer with no recorder (a
+	// transport that cannot enrol a node) records nothing.
+	if req.Profile == service.FleetNodeCertProfile && a.recordFleetNodeCert != nil {
+		if err := a.recordFleetNodeCert(ctx, tenantID, cert); err != nil {
+			return nil, &XKMSCAOperationError{Op: "record fleet node certificate", Err: err}
+		}
 	}
 
 	certPEM := pem.EncodeToMemory(&pem.Block{

@@ -67,7 +67,9 @@ func (s *Server) SetCertificateAuthority(ca xkmssdk.TrustedCA) {
 	// xkmsca.New wraps the TrustedCA so it satisfies go-xkms's transport
 	// CAService interface. go-xkms's CAHandlers then treats the adapter as a
 	// regular servicer. MCP uses the same adapter.
-	servicer := xkmsca.New(ca, s.config.SPIFFETrustDomain)
+	// A certificate signed with the fleet node profile is recorded in the
+	// tenant's fleet node registry, which fleet enrolment checks.
+	servicer := xkmsca.New(ca, s.config.SPIFFETrustDomain, xkmsca.WithFleetNodeCertRecorder(s.recordFleetNodeCert))
 
 	// nil logger → CAHandlers falls back to slog.Default(), which is
 	// already configured by the server process.

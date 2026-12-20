@@ -86,6 +86,8 @@ func newAgentOAuthFixture(t *testing.T) *agentOAuthFixture {
 	srv, err := NewServer(wrapper, cfg, log)
 	require.NoError(t, err)
 	srv.SetEventIngestURL("https://198.51.100.91:19090")
+	// The fleet node certificate registry the CA sign path records into.
+	srv.SetFleetRegistrar(fleetNodeCertRecords{})
 
 	return &agentOAuthFixture{server: srv, storage: storage, kv: kv, identity: identityRecords}
 }

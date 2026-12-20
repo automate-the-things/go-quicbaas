@@ -42,6 +42,7 @@ import (
 // refusingRegistrar answers every registration with a fixed error, standing in
 // for the fleet registry's decision about the caller's identity.
 type refusingRegistrar struct {
+	fleetNodeCertRecords
 	err error
 }
 

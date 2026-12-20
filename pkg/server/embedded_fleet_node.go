@@ -222,8 +222,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 					TenantID: embeddedFleetNodeTenantID,
 					Hostname: cn,
 					Subject: service.FleetNodeCertificateSubject{
-						CommonName:         cn,
-						OrganizationalUnit: service.DefaultFleetNodeCertOU,
+						CommonName: cn,
 					},
 					ValidityDays:  service.DefaultFleetNodeCertValidityDays,
 					ReservedNames: reserved,

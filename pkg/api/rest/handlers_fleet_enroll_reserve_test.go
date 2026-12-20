@@ -39,6 +39,7 @@ import (
 // every registration with registerErr, and counts the reservations,
 // releases and registrations it was asked for.
 type reservingRegistrar struct {
+	fleetNodeCertRecords
 	reserveErr    error
 	registerErr   error
 	reservations  int
