@@ -72,7 +72,9 @@ func (t *Transport) handleObjectStorageRequest(ctx context.Context, method strin
 	}
 	// The mark makes secretHopRoundTripper refuse any hop, the first one
 	// included, that would carry the session token over plaintext http.
-	return handler(t, withTenantBearerHop(ctx), req)
+	// The object mark makes it refuse any hop, a redirect included, that
+	// leaves https for plaintext http, credential or not.
+	return handler(t, withObjectHop(withTenantBearerHop(ctx), method), req)
 }
 
 // refusePlaintextObjectRequest refuses, before anything is sent, an object
