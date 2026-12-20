@@ -1125,6 +1125,13 @@ func (s *Server) initStandaloneQRDBNode() error {
 	// The server's own storage runs as the node's service principal
 	// (qrdb_service_principal.go).
 	nodeOpts = append(nodeOpts, qrdbServicePrincipalOption())
+	// The tenant DEK keyring wraps its keys under key-encrypting keys kept in
+	// the barrier-sealed system store (qrdb_sealed_keywrap.go).
+	keyring, err := s.newSealedDEKKeyring()
+	if err != nil {
+		return &QRDBNodeError{Stage: "tenant DEK keyring", Cause: err}
+	}
+	nodeOpts = append(nodeOpts, qrdbnode.WithDEKProvider(keyring))
 	node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, serverOpts, nodeOpts...)
 	// Zero the seal passphrase now that the node builder has consumed it.
 	for i := range s.opts.sealPassphrase {
@@ -1370,6 +1377,13 @@ func (s *Server) initClusteredQRDBNode() error {
 	// The server's own storage runs as the node's service principal
 	// (qrdb_service_principal.go).
 	nodeOpts = append(nodeOpts, qrdbServicePrincipalOption())
+	// The tenant DEK keyring wraps its keys under key-encrypting keys kept in
+	// the barrier-sealed system store (qrdb_sealed_keywrap.go).
+	keyring, err := s.newSealedDEKKeyring()
+	if err != nil {
+		return &QRDBNodeError{Stage: "tenant DEK keyring", Cause: err}
+	}
+	nodeOpts = append(nodeOpts, qrdbnode.WithDEKProvider(keyring))
 	node, err := qrdbnode.NewClusteredNode(ctx, qcfg, members, serverOpts, nodeOpts...)
 	// Zero the seal passphrase now that the node builder has consumed it.
 	// NewClusteredNode copies the passphrase into a string before returning;
