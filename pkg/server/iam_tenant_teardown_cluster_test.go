@@ -88,9 +88,12 @@ func (f *teardownClusterFixture) provision(ctx context.Context, t *testing.T, id
 }
 
 // seedUsers gives a tenant a keyspace of user records (each with its
-// username and email index entries) through the qrdb user store.
+// username and email index entries) through the qrdb user store. The writes
+// are made inside the tenant, as its own administrator would make them: the
+// pinned qrdb refuses a system-tenant caller writing into another tenant.
 func (f *teardownClusterFixture) seedUsers(ctx context.Context, t *testing.T, id string, n int) {
 	t.Helper()
+	ctx = qrdbsdk.ContextWithTenant(ctx, id)
 	for i := 0; i < n; i++ {
 		u := &iam.User{
 			TenantID: id,
