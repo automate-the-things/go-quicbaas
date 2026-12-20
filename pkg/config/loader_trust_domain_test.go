@@ -44,3 +44,28 @@ func TestLoaderLoad_SPIFFETrustDomainFromEnv(t *testing.T) {
 		})
 	}
 }
+
+
+// TestLoaderLoad_LoginRatePerMinFromEnv pins review finding 20: an
+// environment-only deployment sets iam.login_rate_per_min through
+// QUICBAAS_IAM_LOGIN_RATE_PER_MIN, and a negative value from the environment
+// reaches the validator and is refused.
+func TestLoaderLoad_LoginRatePerMinFromEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("logging:\n  level: warn\n"), 0o600))
+
+	t.Setenv("QUICBAAS_IAM_LOGIN_RATE_PER_MIN", "25")
+	cfg, err := NewLoader().Load(path)
+	require.NoError(t, err)
+	require.Equal(t, 25, cfg.IAM.LoginRatePerMin)
+
+	t.Setenv("QUICBAAS_IAM_LOGIN_RATE_PER_MIN", "-1")
+	cfg, err = NewLoader().Load(path)
+	if err == nil {
+		v := NewValidator()
+		v.validateIAM(&cfg.IAM)
+		err = v.Errors()
+	}
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "iam.login_rate_per_min")
+}

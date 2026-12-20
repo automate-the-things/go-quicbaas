@@ -393,11 +393,21 @@ func BindIAMSelfServiceRegistrationEnv(v *viper.Viper) {
 	}
 }
 
-// BindIAMTrustDomainEnv binds iam.spiffe_trust_domain to
-// QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN, so a deployment can supply the
-// operator's trust domain without writing it into a shared config file.
-func BindIAMTrustDomainEnv(v *viper.Viper) {
-	_ = v.BindEnv("iam.spiffe_trust_domain")
+// IAMScalarEnvKeys are the scalar iam keys an environment-only deployment
+// sets. Viper's Unmarshal discovers an environment variable only for a key
+// it knows, so each is bound explicitly.
+var IAMScalarEnvKeys = []string{
+	"iam.spiffe_trust_domain",
+	"iam.login_rate_per_min",
+}
+
+// BindIAMScalarEnv binds the IAMScalarEnvKeys to their environment variables
+// (QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN, QUICBAAS_IAM_LOGIN_RATE_PER_MIN), so a
+// deployment can supply them without writing them into a shared config file.
+func BindIAMScalarEnv(v *viper.Viper) {
+	for _, key := range IAMScalarEnvKeys {
+		_ = v.BindEnv(key)
+	}
 }
 
 // ConfigValidationError is a typed error for configuration validation failures.
