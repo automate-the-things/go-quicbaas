@@ -50,6 +50,7 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 	ca := xkmsca.New(t, "QuicBaaS #910 Agent Deploy Root CA")
 
 	var gotCSR []byte
+	var gotProfile string
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/xkms/ca/sign", func(w http.ResponseWriter, r *http.Request) {
 		var req xkmsSignCSRRequest
@@ -58,10 +59,17 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 			return
 		}
 		gotCSR = req.CSRPEM
+		gotProfile = req.Profile
 
+		// The served CA signs for the usages of the profile named; any other
+		// profile gets a client certificate only.
+		usages := []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+		if req.Profile == pkgservice.FleetNodeCertProfile {
+			usages = pkgservice.FleetNodeCertExtKeyUsages()
+		}
 		cert, signErr := ca.SignCSR(r.Context(), req.CSRPEM, &xkmssdk.TrustedCASignOptions{
 			ValidityDays: req.ValidityDays,
-			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			ExtKeyUsage:  usages,
 		})
 		if signErr != nil {
 			http.Error(w, signErr.Error(), http.StatusUnprocessableEntity)
@@ -87,6 +95,9 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 	require.NotNil(t, out)
 	defer out.PrivateKey.Destroy()
 
+	require.Equal(t, pkgservice.FleetNodeCertProfile, gotProfile,
+		"the CSR must name the profile that signs for both ends of the node link")
+
 	// 1. The CSR is a real PKCS#10 that verifies under its own public key.
 	require.NotEmpty(t, gotCSR, "the CLI posted no CSR")
 	csrBlock, _ := pem.Decode(gotCSR)
@@ -104,7 +115,9 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 	require.NotEmpty(t, csr.Subject.OrganizationalUnit)
 	assert.Equal(t, "agents", csr.Subject.OrganizationalUnit[0],
 		"the control plane's register handler rejects any other OU")
-	assert.ElementsMatch(t, []string{"agent01.example.com", "alt.example.com"}, csr.DNSNames)
+	// The identity is a DNS name too: the control plane verifies the node
+	// under it when it dials the node link.
+	assert.ElementsMatch(t, []string{"agent01.example.com", "alt.example.com", "agent-agent01.example.com"}, csr.DNSNames)
 
 	// 3. The certificate the CA returned verifies against the bundle shipped
 	//    with it, for the usage an agent identity is issued for.
@@ -116,6 +129,12 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	})
 	require.NoError(t, err, "the deployed agent certificate does not verify against its own CA bundle")
+	_, err = leaf.Verify(x509.VerifyOptions{
+		Roots:     roots,
+		DNSName:   "agent-agent01.example.com",
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	require.NoError(t, err, "the node cannot serve the link under its identity")
 
 	// 4. The key the CLI kept is the certificate's. This is the half the deploy
 	//    copies to the target host; a mismatch fails at the agent's first
