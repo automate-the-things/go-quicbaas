@@ -1179,7 +1179,10 @@ func (s *dynamicSecretsHandler) destroyExpiredCredential(ctx context.Context, l 
 	if !bound {
 		ctx = tenantctx.WithSystem(ctx)
 	}
-	if mintScopeTenant(l.Metadata[leaseMetaTenantID]) != mintScopeTenant(scanned) {
+	// A lease issued before the tenant field was written has none: it was
+	// found in, and belongs to, the scanned namespace. Only a field that is
+	// present and names another tenant is refused.
+	if recorded, has := l.Metadata[leaseMetaTenantID]; has && mintScopeTenant(recorded) != mintScopeTenant(scanned) {
 		return &tenantctx.CrossTenantError{
 			Operation:    "dynamic secrets expiry",
 			CallerTenant: scanned,

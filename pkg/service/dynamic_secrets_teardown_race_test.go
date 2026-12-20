@@ -257,6 +257,39 @@ func TestDynamicSecrets_TeardownLosesAPendingIssuanceItDidNotClaim(t *testing.T)
 	assert.False(t, claimed)
 }
 
+// TestDynamicSecrets_ExpiryTearsDownALegacyTenantLease: a tenant lease
+// issued before the tenant field was written has none, and the expiry hook
+// tears it down in the namespace it was found in. A lease whose field names
+// another tenant is still refused, and its material is left alone.
+func TestDynamicSecrets_ExpiryTearsDownALegacyTenantLease(t *testing.T) {
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+	f := newMaterialFixture(t)
+	resp := f.generate(t, ctx, time.Hour)
+	name := credstore.ReferenceName(resp.Credential.CredentialID)
+	require.True(t, f.stores.has("tenant-a", name))
+	require.Equal(t, "tenant-a", resp.Lease.Metadata[leaseMetaTenantID])
+
+	foreign := *resp.Lease
+	foreign.Metadata = map[string]string{}
+	for k, v := range resp.Lease.Metadata {
+		foreign.Metadata[k] = v
+	}
+	foreign.Metadata[leaseMetaTenantID] = "tenant-b"
+	var cross *tenantctx.CrossTenantError
+	require.ErrorAs(t, f.svc.destroyExpiredCredential(ctx, &foreign), &cross)
+	require.True(t, f.stores.has("tenant-a", name), "a lease naming another tenant was torn down")
+
+	legacy := foreign
+	legacy.Metadata = map[string]string{}
+	for k, v := range resp.Lease.Metadata {
+		if k != leaseMetaTenantID {
+			legacy.Metadata[k] = v
+		}
+	}
+	require.NoError(t, f.svc.destroyExpiredCredential(ctx, &legacy), "a legacy tenant lease is refused")
+	assert.False(t, f.stores.has("tenant-a", name), "a legacy tenant lease's material was not torn down")
+}
+
 func requireConflict(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
