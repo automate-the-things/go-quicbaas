@@ -17,9 +17,68 @@ import (
 	"context"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
+
+// nodeRoleReconciler converges a tenant's built-in roles through the embedded
+// node's own role service, the one go-qrdb sanctions to write a system role's
+// permissions. The boot-time reconciliation is the embedding host's own work
+// across every tenant, with no request behind it: go-qrdb authorizes every
+// call through the embedded client and refuses one with no caller, and lets no
+// system-tenant caller write another tenant's roles, so it runs on the node's
+// service under the host's authority, as first boot does.
+type nodeRoleReconciler struct {
+	roles qrdbsdk.RoleServicer
+}
+
+// ReconcileBuiltInRoles implements builtInRoleReconciler.
+func (r *nodeRoleReconciler) ReconcileBuiltInRoles(ctx context.Context, tenantID string) (*iam.RoleReconcileReport, error) {
+	report, err := r.roles.ReconcileBuiltInRoles(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID)
+	if err != nil {
+		return nil, err
+	}
+	out := &iam.RoleReconcileReport{TenantID: tenantID}
+	if report == nil {
+		return out, nil
+	}
+	if report.TenantID != "" {
+		out.TenantID = report.TenantID
+	}
+	for _, role := range report.Roles {
+		out.Roles = append(out.Roles, qrdbtransport.RoleReconcileResult{
+			RoleID:  role.RoleID,
+			Name:    role.Name,
+			Created: role.Created,
+			Added:   permissionNames(role.Added),
+			Removed: permissionNames(role.Removed),
+		})
+	}
+	return out, nil
+}
+
+// permissionNames renders permissions as their names.
+func permissionNames(perms []qrdbsdk.Permission) []string {
+	if len(perms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(perms))
+	for _, p := range perms {
+		out = append(out, string(p))
+	}
+	return out
+}
+
+// bootRoleReconciler is the reconciler the boot-time reconciliation runs on:
+// the node's own role service when the node carries one, else the identity
+// store.
+func (s *Server) bootRoleReconciler(store builtInRoleReconciler) builtInRoleReconciler {
+	if svcs := s.firstBootNodeServices(); svcs != nil {
+		return &nodeRoleReconciler{roles: svcs.Role}
+	}
+	return store
+}
 
 // builtInRoleReconciler is the narrow view of the identity store the boot-time
 // reconciliation needs. Taking the interface rather than *iam.IdentityStore is

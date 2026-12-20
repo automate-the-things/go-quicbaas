@@ -223,7 +223,7 @@ func (r *serverPermissionResolver) RBACClient() qrdbtransport.RBACClient {
 	if node == nil {
 		return nil
 	}
-	return node.RBAC()
+	return &issuerRBACClient{RBACClient: node.RBAC(), bind: r.server.qrdbServiceContext}
 }
 
 // newIAMBackendStorage builds the persistent IAM storage the server runs on.
@@ -312,7 +312,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// the BackendStorage. This mirrors the KVStore-seam tenant routing: the
 	// IdentityStore needs no interface change, it just sees a different
 	// RoleStorage.
-	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient))
+	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient, s.qrdbServiceContext))
 
 	// Route user persistence to qrdb's canonical UserServicer (via the embedded
 	// node) so the broker and the qrdb policy decision point share ONE user
@@ -918,7 +918,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// Non-fatal, like the admin-role reconciliation above: a tenant left on a
 	// stale grant is a degraded authorization surface an operator can repair
 	// with the reconcile verb, not a reason to refuse the boot.
-	if err := s.reconcileTenantBuiltInRoles(context.Background(), identityStore, tenantManager); err != nil {
+	if err := s.reconcileTenantBuiltInRoles(context.Background(), s.bootRoleReconciler(identityStore), tenantManager); err != nil {
 		s.logger.WithError(err).Warn("Built-in tenant roles not reconciled; tenants seeded before a permission change keep their stale grants until POST /api/v1/tenants/{tenant_id}/roles/reconcile is run")
 	}
 

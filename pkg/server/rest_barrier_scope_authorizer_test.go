@@ -41,9 +41,9 @@ func revokedRoleToken(t *testing.T, f attributeDenyFixture) *qrdbsdk.Identity {
 	ctx := context.Background()
 	roles := iam.NewIdentityStore(iam.IdentityStoreOptions{
 		UserStorage: iam.NewMemoryStorage(),
-		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode))),
+		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode), nil)),
 	})
-	_, err := roles.CreateRole(ctx, "acme", iam.CreateRoleOptions{
+	_, err := roles.CreateRole(roleWriterContext(ctx, "acme", "kv:put"), "acme", iam.CreateRoleOptions{
 		ID: revokedRoleWriter, Name: revokedRoleWriter, Permissions: []string{"kv:put"},
 	})
 	require.NoError(t, err)

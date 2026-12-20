@@ -32,7 +32,7 @@ import (
 const qrdbServicePrincipal = "quicbaas"
 
 // qrdbServicePrincipalGrant is the principal's whole authority: exactly the
-// verbs the server's own KV store and workflow persistor call, never a
+// verbs the server's own stores, token issuance and workflow persistor call, never a
 // wildcard (go-qrdb's embedded transport maps each verb to one permission).
 //
 //   - kv:get, kv:put, kv:delete, kv:list, kv:exists -- Get, Put, Delete,
@@ -41,6 +41,10 @@ const qrdbServicePrincipal = "quicbaas"
 //   - kv:range -- Scan.
 //   - batch:execute -- ExecuteBatch.
 //   - transaction:execute -- CommitIfCurrent's guarded transaction.
+//   - roles:read, roles:list -- the role reads made with no caller
+//     (issuerRoleClient), such as the role names a token states.
+//   - permissions:resolve -- a subject's effective permissions at token
+//     issuance and the application grantor gate (issuerRBACClient).
 var qrdbServicePrincipalGrant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -50,6 +54,9 @@ var qrdbServicePrincipalGrant = []qrdbsdk.Permission{
 	"kv:exists",
 	"batch:execute",
 	"transaction:execute",
+	qrdbsdk.PermissionRolesRead,
+	qrdbsdk.PermissionRolesList,
+	"permissions:resolve",
 }
 
 var registerQRDBServicePrincipalOnce sync.Once

@@ -31,14 +31,17 @@ import (
 // space that Stage 1.2 establishes.
 type platformRoleClientResolver struct {
 	shards *ShardedClient
+	// bind is the context a role read with no caller runs on
+	// (issuerRoleClient); nil keeps every call on the caller's context.
+	bind qrdbCallContext
 }
 
 // newPlatformRoleClientResolver builds the resolver from the server's
 // ShardedClient. The client is resolved lazily on each call so the resolver
 // tolerates the ShardedClient being replaced (e.g. node-backed swap) after
-// IAM wiring.
-func newPlatformRoleClientResolver(shards *ShardedClient) *platformRoleClientResolver {
-	return &platformRoleClientResolver{shards: shards}
+// IAM wiring. bind is the server's service context (issuerRoleClient).
+func newPlatformRoleClientResolver(shards *ShardedClient, bind qrdbCallContext) *platformRoleClientResolver {
+	return &platformRoleClientResolver{shards: shards, bind: bind}
 }
 
 // RoleClient returns the qrdb RoleClient for the platform shard. The platform
@@ -52,7 +55,7 @@ func (r *platformRoleClientResolver) RoleClient(_ context.Context) (transport.Ro
 	if err != nil {
 		return nil, &ShardClientError{ShardID: qbshards.PlatformShardID, Cause: err}
 	}
-	return client.Roles(), nil
+	return newIssuerRoleClient(client.Roles(), r.bind), nil
 }
 
 // Compile-time interface check.

@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -74,6 +75,9 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 	admin, err := identities.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, bootstrapAdminUsername)
 	require.NoError(t, err, "first boot creates the bootstrap admin in the system tenant")
 	require.NotEmpty(t, admin.Username)
+	// go-qrdb records the actor of a decision as the identity's subject: an
+	// identity resolved to an account carries the account's immutable id.
+	adminActor := qrdbauth.UserSubject(admin.ID)
 	token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
 		Subject:    admin.Username,
 		TenantID:   qrdbsdk.SystemTenantID,
@@ -90,7 +94,7 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 		require.NoError(t, err)
 		var out []qrdbsdk.NodeAuditEvent
 		for _, ev := range page.Events {
-			if ev.Actor == admin.Username && ev.TenantID == qrdbsdk.SystemTenantID &&
+			if ev.Actor == adminActor && ev.TenantID == qrdbsdk.SystemTenantID &&
 				strings.Contains(ev.Resource, "audit") && strings.Contains(ev.Resource, "query") {
 				out = append(out, ev)
 			}
@@ -106,7 +110,7 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 		"the node must write an auth.authorize success decision for the admin's audit query to the sink quicbaas gave it")
 	ev := recorded[len(recorded)-1]
 	assert.Equal(t, "auth.authorize", ev.Action)
-	assert.Equal(t, admin.Username, ev.Actor)
+	assert.Equal(t, adminActor, ev.Actor)
 	assert.Equal(t, qrdbsdk.SystemTenantID, ev.TenantID)
 	assert.Equal(t, "success", ev.Outcome)
 

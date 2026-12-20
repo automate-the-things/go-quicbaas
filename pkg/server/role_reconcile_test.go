@@ -46,40 +46,67 @@ import (
 // and the drift #573 was filed for was measured on an ordinary tenant.
 const reconcileTestTenant = "burnin"
 
-// newReconcileFixture wires the production chain — embedded qrdb node ->
-// ShardedClient -> platform role client resolver -> QRDBRoleStorage ->
-// IdentityStore — and seeds reconcileTestTenant with the built-in roles the
-// build defines RIGHT NOW, which is what a tenant created by this build holds.
+// newReconcileFixture wires the production chain (newReconcileStore) and
+// seeds reconcileTestTenant with the built-in roles the build defines RIGHT
+// NOW, which is what a tenant created by this build holds.
 var reconcileGainedPermissionCounter atomic.Uint64
 
-func newReconcileFixture(t *testing.T) (*Server, *iam.IdentityStore, tenantLister) {
+func newReconcileFixture(t *testing.T) (*Server, *iam.IdentityStore, builtInRoleReconciler, tenantLister) {
 	t.Helper()
 
-	sc := newTestNodeBackedClient(t)
-	t.Cleanup(func() { _ = sc.Close() })
+	store, rec := newReconcileStore(t)
 
-	mem := iam.NewMemoryStorage()
+	// Seeded through the node's own role service: some built-in roles grant
+	// cross-tenant permissions no caller of an ordinary tenant can hold, so
+	// go-qrdb's grantor rule refuses them through the client.
+	_, err := rec.ReconcileBuiltInRoles(context.Background(), reconcileTestTenant)
+	require.NoError(t, err, "seeding the built-in roles")
+
+	return &Server{logger: newReconcileTestLogger(t)}, store, rec,
+		&fixedTenantLister{tenants: []*iam.Tenant{{ID: reconcileTestTenant}}}
+}
+
+// newReconcileStore wires embedded qrdb node -> ShardedClient -> platform role
+// client resolver -> QRDBRoleStorage -> IdentityStore, and the reconciler the
+// boot-time reconciliation runs on: the node's own role service.
+func newReconcileStore(t *testing.T) (*iam.IdentityStore, builtInRoleReconciler) {
+	t.Helper()
+
+	node := buildMemoryStandaloneNode(t)
+	t.Cleanup(func() { _ = node.Close() })
+
 	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
-		UserStorage: mem,
-		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(sc)),
+		UserStorage: iam.NewMemoryStorage(),
+		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(node), nil)),
 	})
+	svcs := node.Services()
+	require.NotNil(t, svcs)
+	require.NotNil(t, svcs.Role, "the node carries its role service")
+	return store, &nodeRoleReconciler{roles: svcs.Role}
+}
 
-	ctx := context.Background()
-	for _, r := range qrdbsdk.BuiltInRoles(reconcileTestTenant) {
-		perms := make([]string, 0, len(r.Permissions))
+// roleWriterContext binds the caller the tests' role calls in tenantID run
+// as. go-qrdb authorizes every call through the embedded client, refuses one
+// with no identity or from another tenant, and lets a role's creator grant
+// only permissions it holds, so the caller is an identity of tenantID holding
+// the role verbs, every permission the built-in roles grant and the given
+// extra ones.
+func roleWriterContext(ctx context.Context, tenantID string, extra ...string) context.Context {
+	perms := []string{
+		string(qrdbsdk.PermissionRolesCreate), string(qrdbsdk.PermissionRolesRead),
+		string(qrdbsdk.PermissionRolesUpdate), string(qrdbsdk.PermissionRolesList),
+	}
+	for _, r := range qrdbsdk.BuiltInRoles(tenantID) {
 		for _, p := range r.Permissions {
 			perms = append(perms, string(p))
 		}
-		_, err := store.CreateRole(ctx, reconcileTestTenant, iam.CreateRoleOptions{
-			ID:          r.ID,
-			Name:        r.Name,
-			Permissions: perms,
-		})
-		require.NoErrorf(t, err, "seeding built-in role %q", r.Name)
 	}
-
-	return &Server{logger: newReconcileTestLogger(t)}, store,
-		&fixedTenantLister{tenants: []*iam.Tenant{{ID: reconcileTestTenant}}}
+	perms = append(perms, extra...)
+	return qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, tenantID), &qrdbsdk.Identity{
+		Subject:          "role-writer",
+		TenantID:         tenantID,
+		ScopePermissions: perms,
+	})
 }
 
 // newReconcileTestLogger builds the quiet logger these tests attach to the
@@ -94,7 +121,7 @@ func newReconcileTestLogger(t *testing.T) *logger.Logger {
 // roleNamed returns the tenant's role of the given name.
 func roleNamed(t *testing.T, store *iam.IdentityStore, tenantID, name string) *iam.Role {
 	t.Helper()
-	roles, err := store.ListRoles(context.Background(), tenantID, iam.ListOptions{Limit: 200})
+	roles, err := store.ListRoles(roleWriterContext(context.Background(), tenantID), tenantID, iam.ListOptions{Limit: 200})
 	require.NoError(t, err)
 	for _, r := range roles {
 		if r.Name == name {
@@ -130,8 +157,8 @@ func hasPermission(r *iam.Role, perm string) bool {
 // built-in definitions through the registry at CALL time, so reconciling first
 // would converge the tenant onto a set missing this verb and report success.
 func TestReconcileTenantBuiltInRoles_AddsAVerbTheBuildGained(t *testing.T) {
-	srv, store, tenants := newReconcileFixture(t)
-	ctx := context.Background()
+	srv, store, rec, tenants := newReconcileFixture(t)
+	ctx := roleWriterContext(context.Background(), reconcileTestTenant)
 
 	gained := qrdbsdk.Permission("quicbaas573module" + strconv.FormatUint(reconcileGainedPermissionCounter.Add(1), 10) + ":reconcile")
 	require.False(t, hasPermission(roleNamed(t, store, reconcileTestTenant, qrdbsdk.RoleNameAdmin), string(gained)),
@@ -145,7 +172,7 @@ func TestReconcileTenantBuiltInRoles_AddsAVerbTheBuildGained(t *testing.T) {
 	qrdbsdk.RegisterPermissionScope(qrdbsdk.PermissionScopeSelf, gained)
 	qrdbsdk.RegisterPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, gained)
 
-	require.NoError(t, srv.reconcileTenantBuiltInRoles(ctx, store, tenants))
+	require.NoError(t, srv.reconcileTenantBuiltInRoles(ctx, rec, tenants))
 
 	admin := roleNamed(t, store, reconcileTestTenant, qrdbsdk.RoleNameAdmin)
 	require.Truef(t, hasPermission(admin, string(gained)),
@@ -157,8 +184,8 @@ func TestReconcileTenantBuiltInRoles_AddsAVerbTheBuildGained(t *testing.T) {
 // deliberate work; converging them onto a definition qrdb did not author would
 // silently revoke grants nobody asked to lose.
 func TestReconcileTenantBuiltInRoles_LeavesCustomRolesAlone(t *testing.T) {
-	srv, store, tenants := newReconcileFixture(t)
-	ctx := context.Background()
+	srv, store, rec, tenants := newReconcileFixture(t)
+	ctx := roleWriterContext(context.Background(), reconcileTestTenant)
 
 	// The custom role the coordinator created by hand on the burn-in node as
 	// the interim for #573, carrying a permission the build defines.
@@ -172,7 +199,7 @@ func TestReconcileTenantBuiltInRoles_LeavesCustomRolesAlone(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, srv.reconcileTenantBuiltInRoles(ctx, store, tenants))
+	require.NoError(t, srv.reconcileTenantBuiltInRoles(ctx, rec, tenants))
 
 	got, err := store.GetRole(ctx, reconcileTestTenant, custom.ID)
 	require.NoError(t, err, "the custom role must still exist after reconciliation")
@@ -187,13 +214,13 @@ func TestReconcileTenantBuiltInRoles_LeavesCustomRolesAlone(t *testing.T) {
 // the hook would rewrite every built-in role of every tenant on every daemon
 // start.
 func TestReconcileTenantBuiltInRoles_SecondRunIsANoOp(t *testing.T) {
-	_, store, _ := newReconcileFixture(t)
+	_, _, rec, _ := newReconcileFixture(t)
 	ctx := context.Background()
 
-	first, err := store.ReconcileBuiltInRoles(ctx, reconcileTestTenant)
+	first, err := rec.ReconcileBuiltInRoles(ctx, reconcileTestTenant)
 	require.NoError(t, err)
 
-	second, err := store.ReconcileBuiltInRoles(ctx, reconcileTestTenant)
+	second, err := rec.ReconcileBuiltInRoles(ctx, reconcileTestTenant)
 	require.NoError(t, err)
 	require.Falsef(t, iam.RoleReconcileChanged(second),
 		"second run reported %d changed roles after the first run converged the tenant (first run: %d)",
@@ -205,23 +232,16 @@ func TestReconcileTenantBuiltInRoles_SecondRunIsANoOp(t *testing.T) {
 // whose `operator` role was never seeded — or was deleted before qrdb made
 // built-ins immutable — is exactly as unusable as one holding a stale grant.
 func TestReconcileTenantBuiltInRoles_SeedsABuiltInTheTenantIsMissing(t *testing.T) {
-	sc := newTestNodeBackedClient(t)
-	t.Cleanup(func() { _ = sc.Close() })
-
-	mem := iam.NewMemoryStorage()
-	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
-		UserStorage: mem,
-		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(sc)),
-	})
+	store, rec := newReconcileStore(t)
 	srv := &Server{logger: newReconcileTestLogger(t)}
-	ctx := context.Background()
+	ctx := roleWriterContext(context.Background(), "unseeded")
 
 	// A tenant holding no roles at all: nothing was seeded for it.
 	roles, err := store.ListRoles(ctx, "unseeded", iam.ListOptions{Limit: 200})
 	require.NoError(t, err)
 	require.Empty(t, roles, "fixture requires a tenant with no roles")
 
-	require.NoError(t, srv.reconcileTenantBuiltInRoles(ctx, store,
+	require.NoError(t, srv.reconcileTenantBuiltInRoles(ctx, rec,
 		&fixedTenantLister{tenants: []*iam.Tenant{{ID: "unseeded"}}}))
 
 	admin := roleNamed(t, store, "unseeded", qrdbsdk.RoleNameAdmin)

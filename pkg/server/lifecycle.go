@@ -2081,6 +2081,11 @@ func (s *Server) startService() error {
 				Ceremony:   svcs.Ceremony,
 			}
 			s.publishBarrierServicer(svcs.Barrier)
+			// The node's barrier servicer serves the barrier verbs, so no
+			// later step publishes a data-plane barrier: publish the one
+			// initDataPlaneEncryptor loaded from the data dir (nil when there
+			// is none) and end the probe's fail-closed wait for it.
+			s.publishDataPlaneBarrier(s.dataPlaneBarrier.Load())
 			s.logger.Info("Node barrier/ceremony/credential services wired from qrdb node")
 		} else {
 			// Seal is disabled: the node exposes no seal-layer services and
