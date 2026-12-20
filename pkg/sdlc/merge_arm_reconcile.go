@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 )
 
 // ArmedMerge records one ArmMerge: the pull request and the head it was
@@ -24,6 +25,57 @@ import (
 type ArmedMerge struct {
 	Number int
 	Head   string
+}
+
+// MergeArmingLocks serializes the disarm of one pull request with its
+// re-arming. The webhook disarm holds a pull request's lock from reading
+// its record to forgetting it, and the arm pass (#2364 S4) holds the same
+// lock from ArmMerge to writing the record, so a disarm never cancels an
+// arming made on a newer head while it was deciding. The zero value is
+// ready to use; it serializes within one process.
+type MergeArmingLocks struct {
+	mu    sync.Mutex
+	slots map[mergeArmingKey]*mergeArmingSlot
+}
+
+type mergeArmingKey struct {
+	tenantID, projectID string
+	number              int
+}
+
+type mergeArmingSlot struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// Lock takes the pull request's lock and returns the function that
+// releases it. Releasing twice is harmless.
+func (l *MergeArmingLocks) Lock(tenantID, projectID string, number int) (unlock func()) {
+	key := mergeArmingKey{tenantID: tenantID, projectID: projectID, number: number}
+	l.mu.Lock()
+	if l.slots == nil {
+		l.slots = make(map[mergeArmingKey]*mergeArmingSlot)
+	}
+	slot := l.slots[key]
+	if slot == nil {
+		slot = &mergeArmingSlot{}
+		l.slots[key] = slot
+	}
+	slot.refs++
+	l.mu.Unlock()
+	slot.mu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			slot.mu.Unlock()
+			l.mu.Lock()
+			slot.refs--
+			if slot.refs == 0 {
+				delete(l.slots, key)
+			}
+			l.mu.Unlock()
+		})
+	}
 }
 
 // ReconcileMergeArming is the poll side of the disarm (plan #2364 S3): it
