@@ -165,7 +165,7 @@ func TestReadSOPIN_ReadsOneLine(t *testing.T) {
 	buf, err := readSOPIN(strings.NewReader("line-pin\nrest"), "barrier.seal", time.Second)
 	require.NoError(t, err)
 	defer buf.Destroy()
-	assert.Equal(t, "line-pin", string(buf.Bytes()))
+	assert.Equal(t, "line-pin", secureBufferString(t, buf))
 }
 
 func TestBindSOPIN_NoPINLeavesTheContextAlone(t *testing.T) {

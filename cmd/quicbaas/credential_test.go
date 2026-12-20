@@ -16,9 +16,12 @@
 package main
 
 import (
+	"errors"
+
 	"bytes"
 	"context"
 	stderrors "errors"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"strings"
 	"testing"
 	"time"
@@ -1050,4 +1053,28 @@ func TestCreateSDKCredentialClient_PropagatesSDKError(t *testing.T) {
 	_, err := createSDKCredentialClient()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, wantErr)
+}
+
+func (f *fakeCredentialClient) CredentialSetRotationPolicy(context.Context, *qrdbtransport.CredentialSetRotationPolicyRequest) error {
+	return errors.New("CredentialSetRotationPolicy not expected")
+}
+
+func (f *fakeCredentialClient) CredentialRotationPolicy(context.Context, string) (*qrdbtransport.CredentialRotationPolicyResponse, error) {
+	return nil, errors.New("CredentialRotationPolicy not expected")
+}
+
+func (f *fakeCredentialClient) CredentialMigrationConflicts(context.Context) (*qrdbtransport.CredentialMigrationConflictsResponse, error) {
+	return nil, errors.New("CredentialMigrationConflicts not expected")
+}
+
+func (f *fakeCredentialClient) CredentialResolveMigrationConflict(context.Context, *qrdbtransport.CredentialResolveMigrationConflictRequest) error {
+	return errors.New("CredentialResolveMigrationConflict not expected")
+}
+
+func (f *fakeCredentialClient) CredentialRetrieveVersionBuffer(context.Context, *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
+	return nil, errors.New("CredentialRetrieveVersionBuffer not expected")
+}
+
+func (f *fakeCredentialClient) CredentialRetrieveBuffer(context.Context, string) (*secure.Buffer, error) {
+	return nil, errors.New("CredentialRetrieveBuffer not expected")
 }

@@ -142,41 +142,6 @@ func TestBarrierInit_NoneIgnoresLeftoverPINEnv(t *testing.T) {
 	require.Error(t, cmd.Execute())
 }
 
-// TestPINVerbs_HaveFileFlags holds every PIN-bearing verb to the non-argv
-// surface (#226): each PIN flag has its -file sibling.
-func TestPINVerbs_HaveFileFlags(t *testing.T) {
-	for name, c := range map[string]*cobra.Command{
-		"barrier init":              newBarrierInitCommand(),
-		"barrier init-shamir":       newBarrierInitShamirCommand(),
-		"barrier rekey":             newBarrierRekeyCommand(),
-		"barrier recovery generate": newBarrierRecoveryGenerateCommand(),
-		"init initialize":           newInitInitializeCommand(),
-		"init sign-csr":             newInitSignCSRCommand(),
-	} {
-		for _, pin := range []string{soPINFlag, userPINFlag} {
-			if c.Flags().Lookup(pin) == nil {
-				continue
-			}
-			assert.NotNil(t, c.Flags().Lookup(pin+"-file"), "%s: --%s has no -file path", name, pin)
-		}
-		assert.NotContains(t, c.Long, "--so-pin \"", name)
-		assert.NotContains(t, c.Long, "--so-pin SO", name)
-	}
-}
-
-func TestResolvePINs_RekeyFromFile(t *testing.T) {
-	clearPINEnv(t)
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-	cmd := newBarrierRekeyCommand()
-	cmd.SetArgs([]string{"--so-pin-file", writePINFile(t, "so", "S\r\n")})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	require.NoError(t, cmd.Execute())
-	assert.Equal(t, "S", fc.lastRekeyReq.SOPin)
-}
-
 // TestResolvePINs_NoGlobalHoldsAPIN checks that the PIN is handed only to
 // the request literal: no package global keeps a string copy of it after the
 // command, whether it came from a file, stdin or argv.
@@ -246,20 +211,40 @@ func TestResolvePINs_ReleaseWipesThePINs(t *testing.T) {
 	assert.True(t, so == "" && user == "", "a failed resolve left a PIN in an argv target")
 }
 
-// TestResolvePINs_GoQrdbRequestPINFieldsAreStrings pins the upstream seam
+// TestPINVerbs_HaveFileFlags holds every PIN-bearing verb to the non-argv
+// surface (#226): each PIN flag has its -file sibling.
+func TestPINVerbs_HaveFileFlags(t *testing.T) {
+	for name, c := range map[string]*cobra.Command{
+		"barrier init":              newBarrierInitCommand(),
+		"barrier init-shamir":       newBarrierInitShamirCommand(),
+		"barrier recovery generate": newBarrierRecoveryGenerateCommand(),
+		"init initialize":           newInitInitializeCommand(),
+		"init sign-csr":             newInitSignCSRCommand(),
+	} {
+		for _, pin := range []string{soPINFlag, userPINFlag} {
+			if c.Flags().Lookup(pin) == nil {
+				continue
+			}
+			assert.NotNil(t, c.Flags().Lookup(pin+"-file"), "%s: --%s has no -file path", name, pin)
+		}
+		assert.NotContains(t, c.Long, "--so-pin \"", name)
+		assert.NotContains(t, c.Long, "--so-pin SO", name)
+	}
+}
+
+// TestResolvePINs_GoQrdbRequestPINFieldsAreSecrets pins the upstream seam
 // resolvedPINs.field exists for: every go-qrdb request PIN field the CLI
-// fills is a string, so one unwipeable copy per call is unavoidable here.
-// When go-qrdb types these fields as bytes, this test fails: delete
-// resolvedPINs.field, hand the protected bytes to the request, and delete
-// this test.
-func TestResolvePINs_GoQrdbRequestPINFieldsAreStrings(t *testing.T) {
+// fills is the transport's wipeable Secret, which each transport zeroes
+// when the call returns. If go-qrdb changes that type, resolvedPINs.field
+// must follow it.
+func TestResolvePINs_GoQrdbRequestPINFieldsAreSecrets(t *testing.T) {
+	secretType := reflect.TypeOf(qrdbtransport.Secret(nil))
 	cases := []struct {
 		req    any
 		fields []string
 	}{
 		{qrdbtransport.BarrierInitializeRequest{}, []string{"SOPin", "UserPin"}},
 		{qrdbtransport.BarrierInitializeShamirRequest{}, []string{"SOPin", "UserPin"}},
-		{qrdbtransport.BarrierRekeyRequest{}, []string{"SOPin"}},
 		{qrdbtransport.BarrierGenerateRecoveryKeysRequest{}, []string{"SOPin"}},
 		{qrdbtransport.SignCSRInitRequest{}, []string{"SOPin"}},
 		{qrdbtransport.CeremonyInitializeRequest{}, []string{"SOPin", "UserPin"}},
@@ -269,8 +254,8 @@ func TestResolvePINs_GoQrdbRequestPINFieldsAreStrings(t *testing.T) {
 		for _, name := range c.fields {
 			f, ok := rt.FieldByName(name)
 			require.True(t, ok, "%s has no field %s", rt.Name(), name)
-			assert.Equal(t, reflect.String, f.Type.Kind(),
-				"%s.%s is no longer a string: go-qrdb now carries the PIN as bytes; delete resolvedPINs.field and pass the protected bytes to the request", rt.Name(), name)
+			assert.Equal(t, secretType, f.Type,
+				"%s.%s is no longer the wipeable transport Secret; resolvedPINs.field must follow the new type", rt.Name(), name)
 		}
 	}
 }
