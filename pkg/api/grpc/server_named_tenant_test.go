@@ -122,6 +122,99 @@ func TestSecretsServer_NamedTenant(t *testing.T) {
 	}
 }
 
+
+// namedTenantSecretStore is a secrets service holding secret s1 in tenant-b.
+// DeleteSecret removes the secret from the tenant the call runs in; every
+// other method panics on the nil embedded service, which marks it reached.
+type namedTenantSecretStore struct {
+	service.SecretsService
+	secrets map[string]map[string]bool
+}
+
+func (s *namedTenantSecretStore) DeleteSecret(ctx context.Context, req *service.DeleteSecretRequest) (*service.DeleteSecretResponse, error) {
+	tenantID, _ := tenantctx.Lookup(ctx)
+	delete(s.secrets[tenantID], req.SecretID)
+	return &service.DeleteSecretResponse{SecretID: req.SecretID, Deleted: true, Timestamp: time.Now()}, nil
+}
+
+// namedTenantWatchStream is a watch stream whose context carries the caller.
+type namedTenantWatchStream struct {
+	pb.SecretsManagement_WatchSecretsByPrefixServer
+	ctx context.Context
+}
+
+func (s *namedTenantWatchStream) Context() context.Context { return s.ctx }
+
+// TestSecretsServer_EveryRPCRefusesAForeignNamedTenant checks every
+// tenant-scoped secrets RPC refuses a caller in tenant-b naming tenant-a with
+// PermissionDenied before the service is reached, and that the refused
+// DeleteSecret leaves tenant-b's same-named secret in place.
+func TestSecretsServer_EveryRPCRefusesAForeignNamedTenant(t *testing.T) {
+	svc := &namedTenantSecretStore{secrets: map[string]map[string]bool{"tenant-b": {"s1": true}}}
+	srv := NewSecretsServer(svc, newMockTestHelper(t).logger)
+	foreign := namedTenantCase{caller: "tenant-b", named: "tenant-a"}.incoming
+
+	calls := map[string]func() error{
+		"DeleteSecret": func() error {
+			_, err := srv.DeleteSecret(foreign(), &pb.DeleteSecretRequest{SecretId: "s1", PermanentlyDelete: true})
+			return err
+		},
+		"ListSecrets": func() error { _, err := srv.ListSecrets(foreign(), &pb.ListSecretsRequest{}); return err },
+		"GetSecretVersion": func() error {
+			_, err := srv.GetSecretVersion(foreign(), &pb.GetSecretVersionRequest{SecretId: "s1", Version: 1})
+			return err
+		},
+		"ListSecretVersions": func() error {
+			_, err := srv.ListSecretVersions(foreign(), &pb.ListSecretVersionsRequest{SecretId: "s1"})
+			return err
+		},
+		"RollbackSecret": func() error {
+			_, err := srv.RollbackSecret(foreign(), &pb.RollbackSecretRequest{SecretId: "s1", TargetVersion: 1})
+			return err
+		},
+		"RotateSecret": func() error {
+			_, err := srv.RotateSecret(foreign(), &pb.RotateSecretRequest{SecretId: "s1", NewData: []byte("v")})
+			return err
+		},
+		"SetRotationPolicy": func() error {
+			_, err := srv.SetRotationPolicy(foreign(), &pb.SetRotationPolicyRequest{SecretId: "s1"})
+			return err
+		},
+		"GetRotationPolicy": func() error {
+			_, err := srv.GetRotationPolicy(foreign(), &pb.GetRotationPolicyRequest{SecretId: "s1"})
+			return err
+		},
+		"UpdateSecretStatus": func() error {
+			_, err := srv.UpdateSecretStatus(foreign(), &pb.UpdateSecretStatusRequest{SecretId: "s1"})
+			return err
+		},
+		"GetSecretsByPrefix": func() error {
+			_, err := srv.GetSecretsByPrefix(foreign(), &pb.GetSecretsByPrefixRequest{Prefix: "s"})
+			return err
+		},
+		"WatchSecretsByPrefix": func() error {
+			return srv.WatchSecretsByPrefix(&pb.WatchSecretsRequest{Prefix: "s"}, &namedTenantWatchStream{ctx: foreign()})
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			var err error
+			reached := func() (reached bool) {
+				defer func() {
+					if recover() != nil {
+						reached = true
+					}
+				}()
+				err = call()
+				return false
+			}()
+			assert.False(t, reached, "the service is reached")
+			assert.Equal(t, codes.PermissionDenied, status.Code(err), "err: %v", err)
+		})
+	}
+	assert.True(t, svc.secrets["tenant-b"]["s1"], "the refused deletion removed tenant-b's own secret")
+}
+
 // namedTenantListStream is a List stream whose context carries the caller.
 type namedTenantListStream struct {
 	pb.QuicBaaS_ListServer

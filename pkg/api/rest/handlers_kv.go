@@ -34,13 +34,19 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
 )
 
-// kvNamedTenant resolves the tenant a KV request names in X-Tenant-ID as
+// kvNamedTenant resolves the tenant a KV request names in X-Tenant-ID
+// (namedTenantRequest).
+func kvNamedTenant(w http.ResponseWriter, r *http.Request) (context.Context, bool) {
+	return namedTenantRequest(w, r, "rest.KV")
+}
+
+// namedTenantRequest resolves the tenant a request names in X-Tenant-ID as
 // tenantctx.ContextForTarget allows: the caller's own tenant runs the request
 // in the caller's tenant; any other tenant, for every caller including the
 // system tenant, is answered 403 and returns ok=false. A request that names
 // no tenant runs on its context unchanged. A request that repeats the
 // header with different values is answered 403: it names no single target.
-func kvNamedTenant(w http.ResponseWriter, r *http.Request) (context.Context, bool) {
+func namedTenantRequest(w http.ResponseWriter, r *http.Request, op string) (context.Context, bool) {
 	values := r.Header.Values("X-Tenant-ID")
 	if len(values) == 0 {
 		return r.Context(), true
@@ -48,19 +54,32 @@ func kvNamedTenant(w http.ResponseWriter, r *http.Request) (context.Context, boo
 	requested := values[0]
 	for _, v := range values[1:] {
 		if v != requested {
-			RespondError(w, r, http.StatusForbidden, fmt.Errorf("rest.KV: X-Tenant-ID names both %q and %q", requested, v))
+			RespondError(w, r, http.StatusForbidden, fmt.Errorf("%s: X-Tenant-ID names both %q and %q", op, requested, v))
 			return nil, false
 		}
 	}
 	if requested == "" {
 		return r.Context(), true
 	}
-	ctx, _, err := tenantctx.ContextForTarget(r.Context(), "rest.KV", requested)
+	ctx, _, err := tenantctx.ContextForTarget(r.Context(), op, requested)
 	if err != nil {
 		RespondError(w, r, http.StatusForbidden, err)
 		return nil, false
 	}
 	return ctx, true
+}
+
+// withNamedTenant runs h on the request's context resolved by
+// namedTenantRequest, so a request naming another tenant is answered 403
+// before h reaches the service.
+func withNamedTenant(op string, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, ok := namedTenantRequest(w, r, op)
+		if !ok {
+			return
+		}
+		h(w, r.WithContext(ctx))
+	}
 }
 
 // HandleKVPut handles PUT/POST requests to store key-value pairs with string keys.

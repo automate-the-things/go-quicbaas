@@ -38,6 +38,16 @@ func setNamedTenant(req *http.Request) {
 	}
 }
 
+
+// namedTenantHeaders returns the X-Tenant-ID header naming the tenant bound
+// on ctx (transport.ContextWithTenant), or nil when none is bound.
+func namedTenantHeaders(ctx context.Context) map[string]string {
+	if tenantID := transport.TenantFromContext(ctx); tenantID != "" {
+		return map[string]string{"X-Tenant-ID": tenantID}
+	}
+	return nil
+}
+
 // kvHandler handles KV-specific request/response conversions for REST transport.
 type kvHandler struct {
 	transport *Transport

@@ -43,6 +43,8 @@ type RESTClient struct {
 	baseURL    string
 	httpClient *http.Client
 	logger     *logger.Logger
+	// namedTenant is sent as X-Tenant-ID on every request (WithNamedTenant).
+	namedTenant string
 }
 
 // ClientOption configures the REST client.
@@ -114,6 +116,26 @@ func WithHTTPClient(client *http.Client) ClientOption {
 		}
 		c.httpClient = client
 		return nil
+	}
+}
+
+
+// WithNamedTenant names tenantID in X-Tenant-ID on every request. The server
+// runs the request in the caller's own tenant when it names that tenant and
+// refuses any other; naming a tenant grants nothing. An empty tenantID names
+// no tenant.
+func WithNamedTenant(tenantID string) ClientOption {
+	return func(c *RESTClient) error {
+		c.namedTenant = tenantID
+		return nil
+	}
+}
+
+
+// setNamedTenant names the client's tenant (WithNamedTenant) in X-Tenant-ID.
+func (c *RESTClient) setNamedTenant(req *http.Request) {
+	if c.namedTenant != "" {
+		req.Header.Set("X-Tenant-ID", c.namedTenant)
 	}
 }
 
@@ -859,6 +881,7 @@ func (c *RESTClient) WatchSecretsByPrefix(ctx context.Context, req *service.Watc
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("Cache-Control", "no-cache")
 	httpReq.Header.Set("Connection", "keep-alive")
+	c.setNamedTenant(httpReq)
 
 	// Execute request
 	resp, err := c.httpClient.Do(httpReq)
@@ -1397,6 +1420,7 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	c.setNamedTenant(req)
 
 	// Execute request
 	resp, err := c.httpClient.Do(req)
