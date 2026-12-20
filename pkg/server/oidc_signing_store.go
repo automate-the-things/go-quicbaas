@@ -364,6 +364,17 @@ func oidcVersionRecordValue(value []byte) bool {
 	return json.Unmarshal(value, &record) == nil && record.Backend == oidcSigningBackendName
 }
 
+// oidcVersionRecordClaimed reports whether value, a key-version record,
+// carries a held rotation claim.
+func oidcVersionRecordClaimed(value []byte) bool {
+	var record struct {
+		Claim *struct {
+			Token string `json:"token"`
+		} `json:"rotation_claim"`
+	}
+	return json.Unmarshal(value, &record) == nil && record.Claim != nil && record.Claim.Token != ""
+}
+
 // keyVersionRouter is the storage of the node's key-version records. Every
 // record stays on the node-local store, except the "oidc-replicated"
 // backend's: once the replicated store is set, those go to it, so every node
@@ -469,9 +480,80 @@ func (r *keyVersionRouter) Put(ctx context.Context, key string, value []byte) er
 	return store.Put(ctx, key, value)
 }
 
+// PutIfAbsent creates the record at key only while it is absent. Under the
+// rotation fence of key the create runs as a fenced commit, so the holder's
+// later swaps compare against the record it created.
 func (r *keyVersionRouter) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
-	store, _ := r.routeWrite(value)
+	if fence, ok := oidcFenceFrom(ctx); ok && fence.key == key {
+		return fence.create(ctx, r.replicatedTransactions(), value)
+	}
+	store, replicated := r.routeWrite(value)
+	if replicated && oidcVersionRecordClaimed(value) {
+		// A record created with a rotation claim is a rotation's start
+		// (go-xkms keyversion Store.Claim of a key with no record): only
+		// the lease holder takes it.
+		return false, &OIDCRotationUnfencedError{Key: key, Op: "claim"}
+	}
 	return store.PutIfAbsent(ctx, key, value)
+}
+
+// keyVersionSwapper and keyVersionDeleter are the guarded verbs go-xkms's
+// key-version store requires of its storage (its record DAO refuses a store
+// without them): a claim and a recorded version are compare-and-swaps of the
+// record, and a removal is a compare-and-delete.
+type keyVersionSwapper interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error)
+}
+
+type keyVersionDeleter interface {
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// CompareAndSwap stores next at key only while it holds expected. The
+// "oidc-replicated" record is rotation state: under its rotation fence the
+// swap is a fenced commit in one transaction with the lease; without the
+// fence it is refused, like an unconditional Put. Every other record swaps on
+// the node-local store.
+func (r *keyVersionRouter) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error) {
+	if fence, ok := oidcFenceFrom(ctx); ok && fence.key == key {
+		return fence.swap(ctx, r.replicatedTransactions(), expected, next)
+	}
+	if _, replicated := r.routeWrite(next); replicated {
+		return false, nil, &OIDCRotationUnfencedError{Key: key, Op: "swap"}
+	}
+	held, err := r.replicatedHolds(ctx, key)
+	if err != nil {
+		return false, nil, err
+	}
+	if held {
+		return false, nil, &OIDCRotationUnfencedError{Key: key, Op: "swap"}
+	}
+	swapper, ok := r.local.(keyVersionSwapper)
+	if !ok {
+		return false, nil, &OIDCSigningStoreGuardedWritesError{Missing: "CompareAndSwap"}
+	}
+	return swapper.CompareAndSwap(ctx, key, expected, next)
+}
+
+// CompareAndDelete removes the record at key only while it holds expected.
+// The "oidc-replicated" record is removed only under its rotation fence, as
+// a fenced commit; every other record is removed from the node-local store.
+func (r *keyVersionRouter) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if fence, ok := oidcFenceFrom(ctx); ok && fence.key == key {
+		return fence.remove(ctx, r.replicatedTransactions(), expected)
+	}
+	held, err := r.replicatedHolds(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if held {
+		return false, &OIDCRotationUnfencedError{Key: key, Op: "delete"}
+	}
+	deleter, ok := r.local.(keyVersionDeleter)
+	if !ok {
+		return false, &OIDCSigningStoreGuardedWritesError{Missing: "CompareAndDelete"}
+	}
+	return deleter.CompareAndDelete(ctx, key, expected)
 }
 
 func (r *keyVersionRouter) Delete(ctx context.Context, key string) error {
@@ -1156,6 +1238,80 @@ func (f *oidcVersionFence) commit(ctx context.Context, tx transport.TransactionC
 		return &OIDCRotationFencedError{Key: f.key}
 	}
 	f.expected, f.present = slices.Clone(value), true
+	return nil
+}
+
+// create writes value to the absent record in one transaction on tx that
+// holds only while the lease is still this holder's and the record is still
+// as this holder last saw it and absent. A record that is present while the
+// lease is held is reported as not created; a lease lost is fenced.
+func (f *oidcVersionFence) create(ctx context.Context, tx transport.TransactionClient, value []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	committed, err := f.leasedWrite(ctx, tx,
+		transport.Op{Type: transport.OpPut, Key: []byte(f.recordKey), Value: value},
+		f.recordCompare(), oidcKeyCompare(f.recordKey, nil, false))
+	if err != nil {
+		return false, err
+	}
+	if committed {
+		f.expected, f.present = slices.Clone(value), true
+		return true, nil
+	}
+	return false, f.refusal(ctx, tx)
+}
+
+// swap writes next to the record in one transaction on tx that holds only
+// while the lease is still this holder's, the record still holds what this
+// holder last saw or wrote, and it holds expected, the value the caller
+// read. A record that changed under a held lease is reported as not
+// swapped; a lease lost is fenced.
+func (f *oidcVersionFence) swap(ctx context.Context, tx transport.TransactionClient, expected, next []byte) (bool, []byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	committed, err := f.leasedWrite(ctx, tx,
+		transport.Op{Type: transport.OpPut, Key: []byte(f.recordKey), Value: next},
+		f.recordCompare(), oidcKeyCompare(f.recordKey, expected, true))
+	if err != nil {
+		return false, nil, err
+	}
+	if committed {
+		f.expected, f.present = slices.Clone(next), true
+		return true, nil, nil
+	}
+	return false, nil, f.refusal(ctx, tx)
+}
+
+// remove deletes the record in one transaction on tx that holds only while
+// the lease is still this holder's and the record still holds both what
+// this holder last saw and expected.
+func (f *oidcVersionFence) remove(ctx context.Context, tx transport.TransactionClient, expected []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	committed, err := f.leasedWrite(ctx, tx,
+		transport.Op{Type: transport.OpDelete, Key: []byte(f.recordKey)},
+		f.recordCompare(), oidcKeyCompare(f.recordKey, expected, true))
+	if err != nil {
+		return false, err
+	}
+	if committed {
+		f.expected, f.present = nil, false
+		return true, nil
+	}
+	return false, f.refusal(ctx, tx)
+}
+
+// refusal is the outcome of a fenced write that did not commit: nil while
+// the lease is still this holder's (the record did not hold what the write
+// required), and *OIDCRotationFencedError once the lease is lost.
+func (f *oidcVersionFence) refusal(ctx context.Context, tx transport.TransactionClient) error {
+	held, err := f.holdsLease(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return &OIDCRotationFencedError{Key: f.key}
+	}
 	return nil
 }
 
