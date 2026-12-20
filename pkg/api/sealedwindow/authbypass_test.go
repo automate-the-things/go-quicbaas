@@ -144,7 +144,10 @@ func TestAuthBypass_GRPC(t *testing.T) {
 		// and the read-only status probe. Exempt only while the ceremony is
 		// unfinished; on an already-initialized sealed daemon they require
 		// authentication.
-		{"ceremony status", "/qrdb.v1.QRDBService/CeremonyStatus", true, false},
+		// go-qrdb's qrdb.v1 allowlist, which the qrdb.v1 surface consumes
+		// verbatim, no longer carries CeremonyStatus; the probe stays on
+		// the quicbaas mirror.
+		{"ceremony status on qrdb.v1", "/qrdb.v1.QRDBService/CeremonyStatus", false, false},
 		{"ceremony status mirror", "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus", true, false},
 
 		// Strict ceremony model: the verbs that MINT or SIGN credential
