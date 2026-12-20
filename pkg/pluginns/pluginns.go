@@ -1,0 +1,407 @@
+// Package pluginns is the reservation table of the plugin namespaces (SPEC
+// row plugin-namespace, docs/plugin-namespace/README.md; the rules are the
+// plugin manifest contract, docs/plugin-manifest/engineering.md §4).
+//
+// It holds the two directions of the row in one place:
+//
+//   - a built-in (core) name never falls inside a reserved plugin namespace:
+//     CheckCore refuses one with *ReservedNameError. The guard tests over the
+//     live registries and the reserved-name guard of pkg/server/module_host.go
+//     call it;
+//   - a plugin's names never fall outside its own: Derive names a plugin on
+//     every surface from its id, and Names.CheckDeclared refuses a declared
+//     name outside them with *OutsideNamespaceError.
+//
+// The package has no dependency on the transports, so every registry can
+// consult it without an import cycle.
+package pluginns
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Surface names a registry whose names the table governs.
+type Surface string
+
+// The surfaces of the row.
+const (
+	SurfaceREST       Surface = "REST route"
+	SurfaceGRPC       Surface = "gRPC package"
+	SurfaceMCP        Surface = "MCP tool"
+	SurfacePermission Surface = "permission"
+	SurfaceRole       Surface = "role"
+	SurfaceStorage    Surface = "storage key"
+	SurfaceDescriptor Surface = "descriptor namespace"
+	SurfaceModule     Surface = "module name"
+	SurfacePluginID   Surface = "plugin id"
+)
+
+// Reservation is one reserved prefix on one surface.
+type Reservation struct {
+	Surface Surface
+	Prefix  string
+}
+
+// reservations is the table. Every reserved namespace of the row is listed
+// here and nowhere else.
+var reservations = []Reservation{
+	{Surface: SurfaceREST, Prefix: "/api/v1/ext/"},
+	{Surface: SurfaceGRPC, Prefix: "ext."},
+	{Surface: SurfaceMCP, Prefix: "ext_"},
+	{Surface: SurfacePermission, Prefix: "ext."},
+	{Surface: SurfaceRole, Prefix: "ext."},
+	{Surface: SurfaceStorage, Prefix: "ext/"},
+	{Surface: SurfaceDescriptor, Prefix: "sys-"},
+	{Surface: SurfaceDescriptor, Prefix: "ext-"},
+	// A host module's name is its gRPC-style identity on the node; a name
+	// in the plugin package space would shadow a plugin's.
+	{Surface: SurfaceModule, Prefix: "ext."},
+}
+
+// Reservations returns a copy of the table.
+func Reservations() []Reservation {
+	out := make([]Reservation, len(reservations))
+	copy(out, reservations)
+	return out
+}
+
+// projectLabels are the reserved first labels of our plugins' ids: a plugin
+// whose id begins with one is ours. go-qrdb plugin-contract owns the final
+// list (plan 3555, slice 6); until the pin carries it, this one is used.
+var projectLabels = map[string]struct{}{
+	"quicbaas":         {},
+	"qrdb":             {},
+	"xkms":             {},
+	"trusted-platform": {},
+}
+
+// coreProtoSecondLabels are the second labels of core's proto packages
+// (quicbaas.<label>.v1, and quicbaas.v1 itself), read from api/proto. A
+// plugin of ours shares the quicbaas. package space with core, so Derive
+// refuses an id whose package would begin with one of these. The build gate
+// test/buildgates/plugin_namespace_test.go fails when api/proto gains a label
+// this list lacks.
+var coreProtoSecondLabels = map[string]struct{}{
+	"v1": {}, "account": {}, "agents": {}, "attestation": {}, "barrier": {},
+	"ceremony": {}, "certificate": {}, "common": {}, "dynamicsecrets": {},
+	"embedding": {}, "fido2": {}, "fleet": {}, "iam": {}, "kms": {},
+	"login": {}, "messaging": {}, "objectstorage": {}, "ociregistry": {},
+	"ollama": {}, "orchestrator": {}, "parameterstore": {}, "piv": {},
+	"policydocs": {}, "project": {}, "prompt": {}, "rag": {}, "registry": {},
+	"scheduler": {}, "sdlc": {}, "services": {}, "spend": {}, "ssh": {},
+	"tenant": {}, "vector": {},
+}
+
+// CoreProtoSecondLabels returns the recorded core proto second labels.
+func CoreProtoSecondLabels() []string {
+	out := make([]string, 0, len(coreProtoSecondLabels))
+	for l := range coreProtoSecondLabels {
+		out = append(out, l)
+	}
+	return out
+}
+
+// Reserved reports the reserved prefix name falls in on surface, if any.
+func Reserved(surface Surface, name string) (string, bool) {
+	for _, r := range reservations {
+		if r.Surface == surface && inReservation(r, name) {
+			return r.Prefix, true
+		}
+	}
+	return "", false
+}
+
+// CheckCore refuses a built-in name, declared by owner, that falls inside a
+// reserved plugin namespace. An empty name is refused too: a registry that
+// cannot state a name cannot show it is outside the table.
+func CheckCore(surface Surface, name, owner string) error {
+	if strings.TrimSpace(name) == "" {
+		return &ReservedNameError{Surface: surface, Name: name, Owner: owner, Reason: "empty name"}
+	}
+	if prefix, ok := Reserved(surface, name); ok {
+		return &ReservedNameError{Surface: surface, Name: name, Prefix: prefix, Owner: owner}
+	}
+	return nil
+}
+
+func inReservation(r Reservation, name string) bool {
+	switch r.Surface {
+	case SurfaceREST:
+		return restInPrefix(name, r.Prefix)
+	case SurfaceDescriptor:
+		return strings.HasPrefix(name, r.Prefix)
+	case SurfacePermission:
+		// A permission is resource:action; the resource is reserved.
+		resource := name
+		if i := strings.LastIndexByte(name, ':'); i >= 0 {
+			resource = name[:i]
+		}
+		return hasPrefixOrBase(resource, r.Prefix)
+	default:
+		return hasPrefixOrBase(name, r.Prefix)
+	}
+}
+
+// hasPrefixOrBase reports whether name begins with prefix or equals it less
+// its trailing separator ("ext" for "ext.").
+func hasPrefixOrBase(name, prefix string) bool {
+	return strings.HasPrefix(name, prefix) || name == prefix[:len(prefix)-1]
+}
+
+// restInPrefix reports whether a route pattern can serve a path under prefix.
+// A chi parameter ({id}) or catch-all (*) segment matches any literal, so a
+// pattern such as /api/v1/{kind}/x would capture /api/v1/ext/x and counts as
+// inside.
+func restInPrefix(pattern, prefix string) bool {
+	want := strings.Split(strings.Trim(prefix, "/"), "/")
+	got := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
+	for i, w := range want {
+		if i >= len(got) {
+			return false
+		}
+		g := got[i]
+		if g == "*" {
+			return true
+		}
+		if strings.HasPrefix(g, "{") && strings.HasSuffix(g, "}") {
+			continue
+		}
+		if g != w {
+			return false
+		}
+	}
+	return true
+}
+
+// Publisher is the class of a plugin's publisher, read by the caller from the
+// package signature, never claimed by the plugin.
+type Publisher int
+
+// The publisher classes.
+const (
+	PublisherOurs Publisher = iota + 1
+	PublisherOutside
+)
+
+func (p Publisher) String() string {
+	switch p {
+	case PublisherOurs:
+		return "ours"
+	case PublisherOutside:
+		return "outside"
+	default:
+		return fmt.Sprintf("Publisher(%d)", int(p))
+	}
+}
+
+// Names are a plugin's names on every surface, derived from its id.
+type Names struct {
+	ID        string
+	Publisher Publisher
+	// ProtoPackage is <id>.v1 (ours) or ext.<id>.v1 (outside), a hyphen of
+	// the id written as an underscore.
+	ProtoPackage string
+	// RESTPrefix is /api/v1/ext/<id>/ for an outside plugin. A plugin of
+	// ours has none: its routes lie outside /api/v1/ext/ and every built-in
+	// route.
+	RESTPrefix string
+	// MCPToolPrefix is the proto package less its version, as the MCP
+	// transport writes a tool name, plus "_".
+	MCPToolPrefix string
+	// PermissionPrefix is ext.<id>. ; a permission is
+	// ext.<id>.<resource>:<action>.
+	PermissionPrefix string
+	// Role is ext.<id>.
+	Role string
+	// StoragePrefix and KeyRingPrefix are ext/<id>/.
+	StoragePrefix string
+	KeyRingPrefix string
+}
+
+// Derive returns a plugin's names from its id and publisher class.
+func Derive(id string, publisher Publisher) (Names, error) {
+	labels, err := parseID(id)
+	if err != nil {
+		return Names{}, err
+	}
+	_, project := projectLabels[labels[0]]
+	pkgID := strings.ReplaceAll(id, "-", "_")
+	var n Names
+	switch publisher {
+	case PublisherOurs:
+		if !project {
+			return Names{}, &InvalidIDError{ID: id, Reason: fmt.Sprintf("a plugin of ours begins with a project label, not %q", labels[0])}
+		}
+		if labels[0] == "quicbaas" {
+			if _, core := coreProtoSecondLabels[labels[1]]; core {
+				return Names{}, &ReservedNameError{
+					Surface: SurfaceGRPC, Name: pkgID + ".v1",
+					Prefix: "quicbaas." + labels[1] + ".", Owner: "plugin " + id,
+					Reason: "the proto package of a core service",
+				}
+			}
+		}
+		n.ProtoPackage = pkgID + ".v1"
+	case PublisherOutside:
+		if project {
+			return Names{}, &ReservedNameError{
+				Surface: SurfacePluginID, Name: id, Prefix: labels[0] + ".",
+				Owner: "plugin " + id, Reason: "a project label is reserved to our plugins",
+			}
+		}
+		n.ProtoPackage = "ext." + pkgID + ".v1"
+		n.RESTPrefix = "/api/v1/ext/" + id + "/"
+	default:
+		return Names{}, &InvalidIDError{ID: id, Reason: "unknown publisher class " + publisher.String()}
+	}
+	n.ID = id
+	n.Publisher = publisher
+	n.MCPToolPrefix = strings.ReplaceAll(strings.TrimSuffix(n.ProtoPackage, ".v1"), ".", "_") + "_"
+	n.PermissionPrefix = "ext." + id + "."
+	n.Role = "ext." + id
+	n.StoragePrefix = "ext/" + id + "/"
+	n.KeyRingPrefix = n.StoragePrefix
+	return n, nil
+}
+
+// parseID checks the id form: at least two labels, each a DNS label in lower
+// case.
+func parseID(id string) ([]string, error) {
+	labels := strings.Split(id, ".")
+	if len(labels) < 2 {
+		return nil, &InvalidIDError{ID: id, Reason: "an id has at least two labels"}
+	}
+	for _, l := range labels {
+		if !dnsLabel(l) {
+			return nil, &InvalidIDError{ID: id, Reason: fmt.Sprintf("label %q is not a lower-case DNS label", l)}
+		}
+	}
+	return labels, nil
+}
+
+func dnsLabel(l string) bool {
+	if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(l); i++ {
+		c := l[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// Declared are the names a plugin declares in its manifest.
+type Declared struct {
+	// GRPCServices are full service names (package.Service).
+	GRPCServices []string
+	// Routes are REST path patterns.
+	Routes []string
+	// Tools are MCP tool names as the transport registers them.
+	Tools []string
+	// Permissions are resource:action strings.
+	Permissions []string
+	// StoragePrefixes are storage and key prefixes.
+	StoragePrefixes []string
+}
+
+// CheckDeclared refuses the first declared name that falls outside the
+// plugin's own names, with *OutsideNamespaceError. Its callers are
+// plugin-manifest at install and distribution-plugins at start-up.
+func (n Names) CheckDeclared(d Declared) error {
+	if n.ID == "" || n.ProtoPackage == "" {
+		return &InvalidIDError{ID: n.ID, Reason: "names not derived (call Derive)"}
+	}
+	for _, svc := range d.GRPCServices {
+		rest, ok := strings.CutPrefix(svc, n.ProtoPackage+".")
+		if !ok || rest == "" || strings.Contains(rest, ".") {
+			return n.outside(SurfaceGRPC, svc, n.ProtoPackage+".<Service>")
+		}
+	}
+	for _, r := range d.Routes {
+		if n.RESTPrefix != "" {
+			if !strings.HasPrefix(r, n.RESTPrefix) || len(r) == len(n.RESTPrefix) {
+				return n.outside(SurfaceREST, r, n.RESTPrefix+"...")
+			}
+			continue
+		}
+		if !strings.HasPrefix(r, "/") {
+			return n.outside(SurfaceREST, r, "an absolute path outside /api/v1/ext/")
+		}
+		if _, reserved := Reserved(SurfaceREST, r); reserved {
+			return n.outside(SurfaceREST, r, "a path outside /api/v1/ext/")
+		}
+	}
+	for _, t := range d.Tools {
+		if !strings.HasPrefix(t, n.MCPToolPrefix) || len(t) == len(n.MCPToolPrefix) {
+			return n.outside(SurfaceMCP, t, n.MCPToolPrefix+"<tool>")
+		}
+	}
+	for _, p := range d.Permissions {
+		i := strings.LastIndexByte(p, ':')
+		if i < 0 {
+			return n.outside(SurfacePermission, p, n.PermissionPrefix+"<resource>:<action>")
+		}
+		resource, action := p[:i], p[i+1:]
+		if action == "" || !strings.HasPrefix(resource, n.PermissionPrefix) || len(resource) == len(n.PermissionPrefix) {
+			return n.outside(SurfacePermission, p, n.PermissionPrefix+"<resource>:<action>")
+		}
+	}
+	for _, sp := range d.StoragePrefixes {
+		if !strings.HasPrefix(sp, n.StoragePrefix) {
+			return n.outside(SurfaceStorage, sp, n.StoragePrefix+"...")
+		}
+	}
+	return nil
+}
+
+func (n Names) outside(surface Surface, name, want string) error {
+	return &OutsideNamespaceError{Surface: surface, Name: name, Plugin: n.ID, Want: want}
+}
+
+// ReservedNameError refuses a name that falls inside a reserved plugin
+// namespace, or one that its owner may not take.
+type ReservedNameError struct {
+	Surface Surface
+	Name    string
+	// Prefix is the reserved prefix the name falls in.
+	Prefix string
+	// Owner is who declared the name (go-quicbaas, a host module, a plugin).
+	Owner  string
+	Reason string
+}
+
+func (e *ReservedNameError) Error() string {
+	msg := fmt.Sprintf("pluginns: %s %q of %s falls inside the reserved plugin namespace %q", e.Surface, e.Name, e.Owner, e.Prefix)
+	if e.Prefix == "" {
+		msg = fmt.Sprintf("pluginns: %s %q of %s is refused", e.Surface, e.Name, e.Owner)
+	}
+	if e.Reason != "" {
+		msg += ": " + e.Reason
+	}
+	return msg
+}
+
+// OutsideNamespaceError refuses a plugin name outside the plugin's own.
+type OutsideNamespaceError struct {
+	Surface Surface
+	Name    string
+	Plugin  string
+	Want    string
+}
+
+func (e *OutsideNamespaceError) Error() string {
+	return fmt.Sprintf("pluginns: %s %q of plugin %s falls outside its namespace (want %s)", e.Surface, e.Name, e.Plugin, e.Want)
+}
+
+// InvalidIDError refuses a malformed plugin id.
+type InvalidIDError struct {
+	ID     string
+	Reason string
+}
+
+func (e *InvalidIDError) Error() string {
+	return fmt.Sprintf("pluginns: plugin id %q: %s", e.ID, e.Reason)
+}
