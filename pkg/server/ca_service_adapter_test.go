@@ -111,6 +111,39 @@ func (f *fakeTrustedCA) IssueCertificateWithProfile(
 	}, nil
 }
 
+// IssueCertificateForKey certifies the caller's public key, as the CA does for
+// a requester that keeps its own key: no private key is generated or returned.
+func (f *fakeTrustedCA) IssueCertificateForKey(
+	_ context.Context, req *xkmssdk.TrustedCACertificateRequest, publicKey crypto.PublicKey,
+) (*xkmssdk.TrustedCAIssuedCertificate, error) {
+	if f.issueErr != nil {
+		return nil, f.issueErr
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: req.Subject.CommonName},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	if req.SANS != nil {
+		template.DNSNames = req.SANS.DNS
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, f.caCert, publicKey, f.caKey)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	return &xkmssdk.TrustedCAIssuedCertificate{
+		Certificate:    cert,
+		CertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		ChainPEM:       f.bundlePEM,
+		SerialNumber:   template.SerialNumber,
+	}, nil
+}
+
 // IssueCertificate issues a certificate without a profile by delegating to the
 // profile-aware path. Lets the fake satisfy callers (e.g. the agent cert
 // issuer) that invoke the no-profile signature.
