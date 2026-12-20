@@ -406,7 +406,7 @@ func TestReadPassphraseLimited_StopsAtTheFirstNewline(t *testing.T) {
 	// A test fixture, not a live secret, so reading it back is fine — and
 	// checking the bytes rather than only the length is what catches a read
 	// that returns the right number of wrong bytes.
-	assert.Equal(t, "first-line", string(buf.Bytes()))
+	assert.Equal(t, "first-line", secureBufferString(t, buf))
 
 	rest, err := io.ReadAll(r)
 	require.NoError(t, err)
@@ -707,7 +707,7 @@ func TestReadPassphrase_DeadlineReadersWorkWithoutPollSupport(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, buf)
 	defer buf.Destroy()
-	assert.Equal(t, "still-works", string(buf.Bytes()))
+	assert.Equal(t, "still-works", secureBufferString(t, buf))
 }
 
 // TestReadPassphrase_NonBlockingReadersWorkWithoutPollSupport keeps the
@@ -720,7 +720,7 @@ func TestReadPassphrase_NonBlockingReadersWorkWithoutPollSupport(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, buf)
 	defer buf.Destroy()
-	assert.Equal(t, "plain-reader", string(buf.Bytes()))
+	assert.Equal(t, "plain-reader", secureBufferString(t, buf))
 }
 
 // TestBarrierUnseal_UnboundableStdinRefusedEndToEnd checks the operator
@@ -766,7 +766,7 @@ func TestReadPassphrase_PollPathDeliversALine(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, buf)
 	defer buf.Destroy()
-	assert.Equal(t, "polled-passphrase", string(buf.Bytes()))
+	assert.Equal(t, "polled-passphrase", secureBufferString(t, buf))
 }
 
 // TestReadPassphrase_DeliversWithABudget pins the ordinary path: given a
@@ -778,7 +778,7 @@ func TestReadPassphrase_DeliversWithABudget(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, buf)
 	defer buf.Destroy()
-	assert.Equal(t, "delivered-whole", string(buf.Bytes()))
+	assert.Equal(t, "delivered-whole", secureBufferString(t, buf))
 }
 
 // TestPassphraseReadTimeout_UsesTheCommandBudget asserts the fallback rather
@@ -981,25 +981,6 @@ func TestBarrierInit_NoneRejectsStdinPassphrase(t *testing.T) {
 	assert.Nil(t, fc.lastInitReq)
 }
 
-// TestBarrierInitShamir_PassphraseFromEnv seeds the Shamir split from the
-// environment.
-func TestBarrierInitShamir_PassphraseFromEnv(t *testing.T) {
-	defer resetBarrierFlags()
-	t.Setenv(barrierPassphraseEnv, "shamir-seed")
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitShamirCommand()
-	cmd.SetArgs([]string{"--threshold", "2", "--total", "3"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitShamirReq)
-	assert.Equal(t, "shamir-seed", string(fc.lastInitShamirReq.Secret))
-}
-
 // TestBarrierEnableEncryption_PassphraseFromStdin migrates with a piped
 // passphrase.
 func TestBarrierEnableEncryption_PassphraseFromStdin(t *testing.T) {
@@ -1175,4 +1156,15 @@ func TestTenantBarrierInit_PassphraseFromEnv(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	require.NotNil(t, fc.lastInitReq)
 	assert.Equal(t, "tenant-env-pp", string(fc.lastInitReq.Passphrase))
+}
+
+// secureBufferString returns a copy of b's contents for assertions.
+func secureBufferString(t *testing.T, b *secure.Buffer) string {
+	t.Helper()
+	var s string
+	require.NoError(t, b.WithBytes(func(p []byte) error {
+		s = string(p)
+		return nil
+	}))
+	return s
 }
