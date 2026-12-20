@@ -55,8 +55,8 @@ func (r *recordingFactorServicer) Add(_ context.Context, userID uint64, factor *
 }
 
 // TestPersistAdminFactor_FIDO2UsesTheCredentialID is the load-bearing test for
-// this file. qrdb indexes a fido2 factor by the credential ID verbatim, and a
-// login assertion reduces to that same value. Persisting anything else (the
+// this file. qrdb indexes a fido2 factor by the raw credential ID, and a login
+// assertion reduces to that same value. Persisting anything else (the
 // COSE key, a hash) yields a credential that stores fine and can never
 // authenticate — an operator holding a passkey that silently does not work.
 func TestPersistAdminFactor_FIDO2UsesTheCredentialID(t *testing.T) {
@@ -76,8 +76,8 @@ func TestPersistAdminFactor_FIDO2UsesTheCredentialID(t *testing.T) {
 
 	require.Len(t, svc.added, 1)
 	assert.Equal(t, uint64(42), svc.userID)
-	assert.Equal(t, []byte("Y3JlZC1pZA"), svc.added[0].Credential,
-		"fido2 must be indexed by the credential ID, not the COSE key")
+	assert.Equal(t, []byte("cred-id"), svc.added[0].Credential,
+		"fido2 must be indexed by the raw credential ID, not the COSE key")
 	assert.Equal(t, qrdbsdk.AuthFactorType("fido2"), svc.added[0].Type)
 	assert.Contains(t, svc.added[0].Label, "console.example.com")
 	assert.Equal(t, adminFactorCreatedBy, svc.added[0].CreatedBy)
@@ -96,6 +96,11 @@ func TestPersistAdminFactor_FIDO2WithoutCredentialIDFails(t *testing.T) {
 	var typed *AdminFactorCredentialError
 	require.ErrorAs(t, err, &typed)
 	assert.Empty(t, svc.added, "nothing may be stored when the credential cannot be derived")
+
+	err = p.PersistAdminFactor(context.Background(), qrdbsdk.FactorFIDO2,
+		&qrdbsdk.AuthFactorEnrollment{FactorName: "fido2", Metadata: map[string]string{"credential_id": "not base64url!"}})
+	require.ErrorAs(t, err, &typed, "a credential_id that is not base64url cannot be the raw credential ID")
+	assert.Empty(t, svc.added, "nothing may be stored when the credential cannot be decoded")
 }
 
 // TestPersistAdminFactor_PIVUsesThePublicKeyBlob verifies PIV persists the

@@ -18,6 +18,7 @@ package bootstrap_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -322,15 +323,15 @@ func TestSelfRegistration_Enabled_RegistrantBecomesTenantAdmin(t *testing.T) {
 		assertion, err := alpha.passkey.Assert(begin.ChallengeMetadata["options"])
 		require.NoError(t, err, "the registered passkey must answer the request options")
 
-		credentialID := alpha.passkey.CredentialID()
+		rawCredentialID, err := base64.RawURLEncoding.DecodeString(alpha.passkey.CredentialID())
+		require.NoError(t, err, "the passkey's credential id is base64url")
 		status, body = d.do(t, http.MethodPost, loginFinishPath, "", map[string]interface{}{
 			"session_id": begin.SessionID,
 			"type":       "fido2",
-			"lookup_key": []byte(credentialID),
+			"lookup_key": rawCredentialID,
 			"signature":  []byte(assertion),
 			"method_metadata": map[string]string{
-				"session_id":    begin.ChallengeMetadata["session_id"],
-				"credential_id": credentialID,
+				"session_id": begin.ChallengeMetadata["session_id"],
 			},
 		})
 		require.Equalf(t, http.StatusOK, status, "login/finish: %s", body)

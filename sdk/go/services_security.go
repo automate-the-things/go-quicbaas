@@ -27,9 +27,11 @@ package quicbaas
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -1523,10 +1525,10 @@ func authFactorMethodParam(req *AuthFactorEnrollRequest, key string) string {
 //	mtls / piv: MethodParams["credential_sha256"] is the hex SHA-256 of the
 //	            certificate DER; decode it to the raw 32-byte key.
 //	fido2     : MethodParams["credential_id"] is the WebAuthn credentialID
-//	            (base64url) — stored as its raw string bytes, matching both
-//	            proveCanonicalFIDO2 (lookup key = []byte(credentialID)) and
-//	            WebAuthnFactorVerifier.Verify (compare credential_id ==
-//	            string(factor.Credential)).
+//	            (base64url); decode it to the raw id, which is both the login
+//	            lookup key proveCanonicalFIDO2 presents and the value
+//	            WebAuthnFactorVerifier.Verify compares with the credential
+//	            go-webauthn verified.
 func authFactorCredentialFor(factorType string, req *AuthFactorEnrollRequest) ([]byte, error) {
 	switch factorType {
 	case "mtls", "piv":
@@ -1550,7 +1552,15 @@ func authFactorCredentialFor(factorType string, req *AuthFactorEnrollRequest) ([
 			return nil, sdkerrors.NewInvalidInput("authfactors.Add",
 				"fido2 enrollment requires MethodParams[\"credential_id\"] (the WebAuthn credentialID) so login can resolve the factor")
 		}
-		return []byte(credID), nil
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(credID, "="))
+		if err != nil {
+			return nil, sdkerrors.Wrap(err, sdkerrors.CodeInvalidInput, "authfactors.Add",
+				"credential_id is not a base64url WebAuthn credentialID")
+		}
+		if len(raw) == 0 {
+			return nil, sdkerrors.NewInvalidInput("authfactors.Add", "credential_id decoded to empty bytes")
+		}
+		return raw, nil
 	default:
 		return nil, sdkerrors.NewInvalidInput("authfactors.Add", "unsupported factor type: "+factorType)
 	}
