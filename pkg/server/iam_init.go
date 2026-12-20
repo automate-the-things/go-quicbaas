@@ -1399,6 +1399,9 @@ func (s *Server) firstBootDependencies(c *iamComponents) (*qrdbsdk.FirstBootDepe
 		// keeps only the canonical Admin@system grant and the all-permission
 		// Owner role is never seeded.
 		SeparationOfDuties: fips.Enabled(),
+		// The trust domain the node's mTLS authenticator pins: a presented
+		// admin certificate is read under it exactly as a login reads it.
+		TrustDomain: s.config.IAM.SPIFFETrustDomain,
 	}
 
 	ca := s.ceremonyCAAdapter()

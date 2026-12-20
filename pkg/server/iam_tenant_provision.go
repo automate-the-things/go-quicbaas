@@ -314,6 +314,9 @@ func (p *tenantProvisioner) dependencies(mode service.IAMTenantAdminEnrollment, 
 		return deps, provisionSeamUnavailable("certificate login factor enroller")
 	}
 	deps.Signer = signer
+	// qrdb names the signed admin certificate's SPIFFE ID under the trust
+	// domain the node's mTLS authenticator pins.
+	deps.TrustDomain = p.trustDomain
 	return deps, nil
 }
 
