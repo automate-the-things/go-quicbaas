@@ -254,7 +254,7 @@ func TestInitSignCSR_HappyPath(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	require.NotNil(t, fc.lastSignReq)
 	assert.Equal(t, "alice", fc.lastSignReq.Username)
-	assert.Equal(t, "secret", fc.lastSignReq.SOPin)
+	assert.Equal(t, "secret", string(fc.lastSignReq.SOPin))
 	assert.Equal(t, "officer", fc.lastSignReq.Role)
 	assert.Contains(t, fc.lastSignReq.CSRPEM, "BEGIN CERTIFICATE REQUEST")
 	assert.Contains(t, out.String(), "BEGIN CERTIFICATE")

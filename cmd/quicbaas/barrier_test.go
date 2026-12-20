@@ -388,8 +388,8 @@ func TestBarrierInit_Success(t *testing.T) {
 	require.NotNil(t, fc.lastInitReq)
 	assert.Equal(t, "topsecret", string(fc.lastInitReq.Secret))
 	assert.Equal(t, "passphrase", fc.lastInitReq.BarrierStrategy)
-	assert.Equal(t, "SO123", fc.lastInitReq.SOPin)
-	assert.Equal(t, "USR123", fc.lastInitReq.UserPin)
+	assert.Equal(t, "SO123", string(fc.lastInitReq.SOPin))
+	assert.Equal(t, "USR123", string(fc.lastInitReq.UserPin))
 }
 
 // TestBarrierInit_NoneStrategy succeeds without --secret or PINs.
@@ -490,8 +490,8 @@ func TestBarrierInitShamir_Success(t *testing.T) {
 	require.NotNil(t, fc.lastInitShamirReq)
 	assert.Equal(t, 2, fc.lastInitShamirReq.Threshold)
 	assert.Equal(t, 3, fc.lastInitShamirReq.TotalShares)
-	assert.Equal(t, "SO", fc.lastInitShamirReq.SOPin)
-	assert.Equal(t, "U", fc.lastInitShamirReq.UserPin)
+	assert.Equal(t, "SO", string(fc.lastInitShamirReq.SOPin))
+	assert.Equal(t, "U", string(fc.lastInitShamirReq.UserPin))
 }
 
 // =============================================================================
@@ -635,7 +635,7 @@ func TestBarrierRecoveryGenerate_Success(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	require.NotNil(t, fc.lastGenRecoveryReq)
 	assert.Equal(t, 3, fc.lastGenRecoveryReq.Threshold)
-	assert.Equal(t, "SO123", fc.lastGenRecoveryReq.SOPin)
+	assert.Equal(t, "SO123", string(fc.lastGenRecoveryReq.SOPin))
 	assert.Contains(t, out.String(), "RECOVERY KEYS GENERATED")
 }
 
@@ -797,6 +797,8 @@ func cloneBarrierInitReq(req *qrdbtransport.BarrierInitializeRequest) *qrdbtrans
 	}
 	out := *req
 	out.Secret = bytes.Clone(req.Secret)
+	out.SOPin = bytes.Clone(req.SOPin)
+	out.UserPin = bytes.Clone(req.UserPin)
 	return &out
 }
 
@@ -805,6 +807,8 @@ func cloneBarrierInitShamirReq(req *qrdbtransport.BarrierInitializeShamirRequest
 		return nil
 	}
 	out := *req
+	out.SOPin = bytes.Clone(req.SOPin)
+	out.UserPin = bytes.Clone(req.UserPin)
 	return &out
 }
 
