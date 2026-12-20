@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -584,18 +585,22 @@ func isGRPCUnimplementedError(err error) bool {
 
 type restProtocolClient struct {
 	endpoint string
-	client   *http.Client
+	// client reads (admin:status); writer changes the shared cache
+	// (shared_state:write), as the system Security Officer (#3156).
+	client *http.Client
+	writer *http.Client
 }
 
 func (c *restProtocolClient) Name() string { return "REST" }
 
 func (c *restProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 	c.endpoint = getRESTEndpoint()
-	// The cache routes require admin:status (stats, config read) and
-	// shared_state:write (clear, config update). The cache is process-wide,
-	// so shared_state:write is cross-tenant: only the system admin holds it
-	// (#3156). A tenant Admin is refused (shared_state_refusal_test.go).
+	// The cache routes require admin:status (stats, config read), which the
+	// system admin holds, and shared_state:write (clear, config update),
+	// which the system Security Officer alone holds (#3156). A tenant Admin
+	// and a system Admin-only user are refused (shared_state_refusal_test.go).
 	c.client = helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
+	c.writer = helpers.NewSystemSecurityOfficerHTTPClient(t, 30*time.Second)
 
 	// Verify endpoint is reachable
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
@@ -635,6 +640,7 @@ func (c *restProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 
 func (c *restProtocolClient) Teardown(t *testing.T) error {
 	c.client = nil
+	c.writer = nil
 	return nil
 }
 
@@ -704,7 +710,7 @@ func (c *restProtocolClient) ClearCache(ctx context.Context, cacheType string) e
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.client.Do(req)
+	resp, err := c.writer.Do(req)
 	if err != nil {
 		return err
 	}
@@ -786,7 +792,7 @@ func (c *restProtocolClient) UpdateConfig(ctx context.Context, config *CacheConf
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.client.Do(req)
+	resp, err := c.writer.Do(req)
 	if err != nil {
 		return err
 	}
@@ -805,8 +811,13 @@ func (c *restProtocolClient) UpdateConfig(ctx context.Context, config *CacheConf
 // =============================================================================
 
 type grpcProtocolClient struct {
-	conn   *grpc.ClientConn
-	client proto.QuicBaaSClient
+	// conn and client read (admin:status) as the system admin; writeConn
+	// and writer change the shared cache (shared_state:write) as the system
+	// Security Officer (#3156).
+	conn      *grpc.ClientConn
+	client    proto.QuicBaaSClient
+	writeConn *grpc.ClientConn
+	writer    proto.QuicBaaSClient
 }
 
 func (c *grpcProtocolClient) Name() string { return "gRPC" }
@@ -819,8 +830,9 @@ func (c *grpcProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 
 	endpoint := endpoints[0]
 
-	// The cache RPCs require admin:status and the cross-tenant
-	// shared_state:write, which only the system admin holds (#3156).
+	// The cache reads require admin:status, which the system admin holds;
+	// the writes require the cross-tenant shared_state:write, which the
+	// system Security Officer alone holds (#3156).
 	conn, err := helpers.SetupGRPCConnectionToEndpoint(t, ctx, endpoint,
 		grpc.WithPerRPCCredentials(helpers.SystemAdminGRPCCredentials(t)))
 	if err != nil {
@@ -828,6 +840,14 @@ func (c *grpcProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 	}
 	c.conn = conn
 	c.client = proto.NewQuicBaaSClient(conn)
+
+	writeConn, err := helpers.SetupGRPCConnectionToEndpoint(t, ctx, endpoint,
+		grpc.WithPerRPCCredentials(helpers.SystemSecurityOfficerGRPCCredentials(t)))
+	if err != nil {
+		return &qberrors.WrappedMessageError{Message: "failed to connect to gRPC endpoint " + endpoint + " as the system Security Officer", Cause: err}
+	}
+	c.writeConn = writeConn
+	c.writer = proto.NewQuicBaaSClient(writeConn)
 
 	// Probe to verify cache stats feature is available
 	_, err = c.client.GetCacheStats(ctx, &proto.GetCacheStatsRequest{})
@@ -845,10 +865,14 @@ func (c *grpcProtocolClient) Setup(t *testing.T, ctx context.Context) error {
 }
 
 func (c *grpcProtocolClient) Teardown(t *testing.T) error {
-	if c.conn != nil {
-		return c.conn.Close()
+	var errs []error
+	if c.writeConn != nil {
+		errs = append(errs, c.writeConn.Close())
 	}
-	return nil
+	if c.conn != nil {
+		errs = append(errs, c.conn.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func (c *grpcProtocolClient) GetStats(ctx context.Context) (*CacheStatsResult, error) {
@@ -874,7 +898,7 @@ func (c *grpcProtocolClient) ClearCache(ctx context.Context, cacheType string) e
 	// Note: ClearCacheRequest has no fields in the current proto definition
 	// The cacheType parameter is ignored for proto-based clearing
 	_ = cacheType
-	_, err := c.client.ClearCache(ctx, req)
+	_, err := c.writer.ClearCache(ctx, req)
 	return err
 }
 
@@ -903,7 +927,7 @@ func (c *grpcProtocolClient) UpdateConfig(ctx context.Context, config *CacheConf
 	}
 	// Note: CleanupInterval is not in the proto UpdateCacheConfigRequest
 
-	_, err := c.client.UpdateCacheConfig(ctx, req)
+	_, err := c.writer.UpdateCacheConfig(ctx, req)
 	return err
 }
 
@@ -913,8 +937,13 @@ func (c *grpcProtocolClient) UpdateConfig(ctx context.Context, config *CacheConf
 // =============================================================================
 
 type unixSocketProtocolClient struct {
-	conn   *grpc.ClientConn
-	client proto.QuicBaaSClient
+	// conn and client read (admin:status) as the system admin; writeConn
+	// and writer change the shared cache (shared_state:write) as the system
+	// Security Officer (#3156).
+	conn      *grpc.ClientConn
+	client    proto.QuicBaaSClient
+	writeConn *grpc.ClientConn
+	writer    proto.QuicBaaSClient
 }
 
 func (c *unixSocketProtocolClient) Name() string { return "UnixSocket" }
@@ -949,6 +978,19 @@ func (c *unixSocketProtocolClient) Setup(t *testing.T, ctx context.Context) erro
 	c.conn = conn
 	c.client = proto.NewQuicBaaSClient(conn)
 
+	// Writes (shared_state:write) go as the system Security Officer (#3156).
+	writeConn, err := grpc.DialContext(ctx,
+		"unix://"+socketPath,
+		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
+		grpc.WithPerRPCCredentials(helpers.SystemSecurityOfficerGRPCCredentials(t)),
+	)
+	if err != nil {
+		return &qberrors.WrappedMessageError{Message: "failed to connect to unix socket as the system Security Officer", Cause: err}
+	}
+	c.writeConn = writeConn
+	c.writer = proto.NewQuicBaaSClient(writeConn)
+
 	// Probe to verify cache stats feature is available
 	_, err = c.client.GetCacheStats(ctx, &proto.GetCacheStatsRequest{})
 	if err != nil {
@@ -965,10 +1007,14 @@ func (c *unixSocketProtocolClient) Setup(t *testing.T, ctx context.Context) erro
 }
 
 func (c *unixSocketProtocolClient) Teardown(t *testing.T) error {
-	if c.conn != nil {
-		return c.conn.Close()
+	var errs []error
+	if c.writeConn != nil {
+		errs = append(errs, c.writeConn.Close())
 	}
-	return nil
+	if c.conn != nil {
+		errs = append(errs, c.conn.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func (c *unixSocketProtocolClient) GetStats(ctx context.Context) (*CacheStatsResult, error) {
@@ -993,7 +1039,7 @@ func (c *unixSocketProtocolClient) ClearCache(ctx context.Context, cacheType str
 	req := &proto.ClearCacheRequest{}
 	// Note: ClearCacheRequest has no fields in the current proto definition
 	_ = cacheType
-	_, err := c.client.ClearCache(ctx, req)
+	_, err := c.writer.ClearCache(ctx, req)
 	return err
 }
 
@@ -1022,7 +1068,7 @@ func (c *unixSocketProtocolClient) UpdateConfig(ctx context.Context, config *Cac
 	}
 	// Note: CleanupInterval is not in the proto UpdateCacheConfigRequest
 
-	_, err := c.client.UpdateCacheConfig(ctx, req)
+	_, err := c.writer.UpdateCacheConfig(ctx, req)
 	return err
 }
 
