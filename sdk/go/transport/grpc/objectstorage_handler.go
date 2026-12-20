@@ -18,8 +18,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -164,10 +166,10 @@ func osGetObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 		Checksum:    resp.GetChecksum(),
 		Version:     resp.GetVersion(),
 		Tags:        resp.GetTags(),
-		TenantID:    osStringField(resp, "tenant_id"),
-		CreatedAt:   osTimestampField(resp, "created_at"),
-		ModifiedAt:  osTimestampField(resp, "modified_at"),
-		Backend:     osStringField(resp, "backend"),
+		TenantID:    osStringField(resp, "tenant_id", osGetTenantIDField),
+		CreatedAt:   osTimestampField(resp, "created_at", osGetCreatedAtField),
+		ModifiedAt:  osTimestampField(resp, "modified_at", osGetModifiedAtField),
+		Backend:     osStringField(resp, "backend", osGetBackendField),
 	}, nil
 }
 
@@ -175,7 +177,19 @@ func osGetObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 // are read by field name, not through generated accessors: the SDK module
 // requires a released root module whose generated types may predate those
 // fields, and Go ignores the SDK's replace directive in a consumer's build.
-// A field the linked generated type lacks reads as its zero value.
+// A field the linked generated type lacks is decoded from the message's
+// unknown fields by its number, so a newer server's values survive.
+
+// Field numbers of the reply fields read by name, from api/proto/objectstorage.proto.
+const (
+	osGetTenantIDField      protowire.Number = 16
+	osGetCreatedAtField     protowire.Number = 17
+	osGetModifiedAtField    protowire.Number = 18
+	osGetBackendField       protowire.Number = 19
+	osHeadTenantIDField     protowire.Number = 16
+	osHeadBackendField      protowire.Number = 17
+	osHeadReplicaCountField protowire.Number = 18
+)
 
 // osField returns the value of m's field name, and whether m sets it.
 func osField(m proto.Message, name protoreflect.Name) (protoreflect.Value, protoreflect.FieldDescriptor, bool) {
@@ -188,35 +202,126 @@ func osField(m proto.Message, name protoreflect.Name) (protoreflect.Value, proto
 }
 
 // osStringField returns m's string field name, or "".
-func osStringField(m proto.Message, name protoreflect.Name) string {
+func osStringField(m proto.Message, name protoreflect.Name, num protowire.Number) string {
 	v, fd, ok := osField(m, name)
-	if !ok || fd.Kind() != protoreflect.StringKind {
+	if ok {
+		if fd.Kind() != protoreflect.StringKind {
+			return ""
+		}
+		return v.String()
+	}
+	if osDeclares(m, name) {
 		return ""
 	}
-	return v.String()
+	b, found := osUnknownBytes(m, num)
+	if !found || !utf8.Valid(b) {
+		return ""
+	}
+	return string(b)
 }
 
 // osInt32Field returns m's int32 field name, or 0.
-func osInt32Field(m proto.Message, name protoreflect.Name) int {
+func osInt32Field(m proto.Message, name protoreflect.Name, num protowire.Number) int {
 	v, fd, ok := osField(m, name)
-	if !ok || fd.Kind() != protoreflect.Int32Kind {
+	if ok {
+		if fd.Kind() != protoreflect.Int32Kind {
+			return 0
+		}
+		return int(v.Int())
+	}
+	if osDeclares(m, name) {
 		return 0
 	}
-	return int(v.Int())
+	u, found := osUnknownVarint(m, num)
+	if !found || u > math.MaxInt32 {
+		return 0
+	}
+	return int(u)
 }
 
 // osTimestampField returns m's google.protobuf.Timestamp field name as Unix
 // nanoseconds, or 0.
-func osTimestampField(m proto.Message, name protoreflect.Name) int64 {
+func osTimestampField(m proto.Message, name protoreflect.Name, num protowire.Number) int64 {
 	v, fd, ok := osField(m, name)
-	if !ok || fd.Kind() != protoreflect.MessageKind {
+	if ok {
+		if fd.Kind() != protoreflect.MessageKind {
+			return 0
+		}
+		ts, isTS := v.Message().Interface().(*timestamppb.Timestamp)
+		if !isTS {
+			return 0
+		}
+		return timestampToUnixNano(ts)
+	}
+	if osDeclares(m, name) {
 		return 0
 	}
-	ts, isTS := v.Message().Interface().(*timestamppb.Timestamp)
-	if !isTS {
+	b, found := osUnknownBytes(m, num)
+	if !found {
+		return 0
+	}
+	ts := &timestamppb.Timestamp{}
+	if err := proto.Unmarshal(b, ts); err != nil {
 		return 0
 	}
 	return timestampToUnixNano(ts)
+}
+
+// osDeclares reports whether m's linked descriptor declares the field name.
+func osDeclares(m proto.Message, name protoreflect.Name) bool {
+	return m.ProtoReflect().Descriptor().Fields().ByName(name) != nil
+}
+
+// osUnknownField returns the last occurrence of field num of wire type typ
+// among m's unknown fields. A generated type that predates a field keeps the
+// field's bytes as unknown, so the SDK reads it by its number.
+func osUnknownField(m proto.Message, num protowire.Number, typ protowire.Type) ([]byte, bool) {
+	raw := m.ProtoReflect().GetUnknown()
+	var (
+		value []byte
+		found bool
+	)
+	for len(raw) > 0 {
+		n, t, tagLen := protowire.ConsumeTag(raw)
+		if tagLen < 0 {
+			return nil, false
+		}
+		valLen := protowire.ConsumeFieldValue(n, t, raw[tagLen:])
+		if valLen < 0 {
+			return nil, false
+		}
+		if n == num && t == typ {
+			value, found = raw[tagLen:tagLen+valLen], true
+		}
+		raw = raw[tagLen+valLen:]
+	}
+	return value, found
+}
+
+// osUnknownBytes returns the payload of the length-delimited unknown field num.
+func osUnknownBytes(m proto.Message, num protowire.Number) ([]byte, bool) {
+	v, ok := osUnknownField(m, num, protowire.BytesType)
+	if !ok {
+		return nil, false
+	}
+	b, n := protowire.ConsumeBytes(v)
+	if n < 0 {
+		return nil, false
+	}
+	return b, true
+}
+
+// osUnknownVarint returns the value of the varint unknown field num.
+func osUnknownVarint(m proto.Message, num protowire.Number) (uint64, bool) {
+	v, ok := osUnknownField(m, num, protowire.VarintType)
+	if !ok {
+		return 0, false
+	}
+	u, n := protowire.ConsumeVarint(v)
+	if n < 0 {
+		return 0, false
+	}
+	return u, true
 }
 
 func osDeleteObject(ctx context.Context, client pb.ObjectStorageServiceClient, req interface{}) (interface{}, error) {
@@ -260,11 +365,11 @@ func osHeadObject(ctx context.Context, client pb.ObjectStorageServiceClient, req
 		Checksum:     resp.GetChecksum(),
 		Version:      resp.GetVersion(),
 		Tags:         resp.GetTags(),
-		TenantID:     osStringField(resp, "tenant_id"),
+		TenantID:     osStringField(resp, "tenant_id", osHeadTenantIDField),
 		Status:       osObjectStatusFromProto(resp.GetStatus()),
 		ModifiedAt:   timestampToUnixNano(resp.GetModifiedAt()),
-		Backend:      osStringField(resp, "backend"),
-		ReplicaCount: osInt32Field(resp, "replica_count"),
+		Backend:      osStringField(resp, "backend", osHeadBackendField),
+		ReplicaCount: osInt32Field(resp, "replica_count", osHeadReplicaCountField),
 	}, nil
 }
 

@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -106,26 +108,77 @@ func TestObjectStorageHandler_MetadataSurvivesTheWire(t *testing.T) {
 // leaves unset, so the SDK reads an older root module's responses safely.
 func TestObjectStorageFieldReaders(t *testing.T) {
 	older := &pb.DeleteObjectResponse{Key: "docs:a"}
-	if got := osStringField(older, "tenant_id"); got != "" {
+	if got := osStringField(older, "tenant_id", osGetTenantIDField); got != "" {
 		t.Errorf("osStringField on an undeclared field = %q", got)
 	}
-	if got := osInt32Field(older, "replica_count"); got != 0 {
+	if got := osInt32Field(older, "replica_count", osHeadReplicaCountField); got != 0 {
 		t.Errorf("osInt32Field on an undeclared field = %d", got)
 	}
-	if got := osTimestampField(older, "created_at"); got != 0 {
+	if got := osTimestampField(older, "created_at", osGetCreatedAtField); got != 0 {
 		t.Errorf("osTimestampField on an undeclared field = %d", got)
 	}
-	if got := osStringField(older, "key"); got != "docs:a" {
+	if got := osStringField(older, "key", 1); got != "docs:a" {
 		t.Errorf("osStringField(key) = %q", got)
 	}
-	if got := osTimestampField(&pb.GetObjectResponse{}, "created_at"); got != 0 {
+	if got := osTimestampField(&pb.GetObjectResponse{}, "created_at", osGetCreatedAtField); got != 0 {
 		t.Errorf("osTimestampField on an unset field = %d", got)
 	}
-	if got := osInt32Field(&pb.HeadObjectResponse{Key: "k"}, "key"); got != 0 {
+	if got := osInt32Field(&pb.HeadObjectResponse{Key: "k"}, "key", 1); got != 0 {
 		t.Errorf("osInt32Field on a string field = %d", got)
 	}
 	ts := time.Date(2026, 1, 1, 0, 0, 0, 1, time.UTC)
-	if got := osTimestampField(&pb.GetObjectResponse{CreatedAt: timestamppb.New(ts)}, "created_at"); got != ts.UnixNano() {
+	if got := osTimestampField(&pb.GetObjectResponse{CreatedAt: timestamppb.New(ts)}, "created_at", osGetCreatedAtField); got != ts.UnixNano() {
 		t.Errorf("osTimestampField = %d, want %d", got, ts.UnixNano())
+	}
+}
+
+// A generated type that predates the metadata fields keeps them as unknown
+// fields; the readers decode them by number, so a client linked against an
+// older root module still reports a newer server's owner, backend, times and
+// replica count. emptypb.Empty stands in for that older type: it declares no
+// field, so every field of the reply arrives unknown.
+func TestObjectStorageFieldReaders_UnknownFields(t *testing.T) {
+	ts := time.Date(2026, 1, 1, 0, 0, 0, 7, time.UTC)
+	getWire, err := proto.Marshal(&pb.GetObjectResponse{
+		Key: "docs:a", TenantId: "tenant-a", Backend: "s3-east",
+		CreatedAt: timestamppb.New(ts), ModifiedAt: timestamppb.New(ts.Add(time.Second)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := &emptypb.Empty{}
+	if err := proto.Unmarshal(getWire, older); err != nil {
+		t.Fatal(err)
+	}
+	if got := osStringField(older, "tenant_id", osGetTenantIDField); got != "tenant-a" {
+		t.Errorf("tenant_id from unknown fields = %q", got)
+	}
+	if got := osStringField(older, "backend", osGetBackendField); got != "s3-east" {
+		t.Errorf("backend from unknown fields = %q", got)
+	}
+	if got := osTimestampField(older, "created_at", osGetCreatedAtField); got != ts.UnixNano() {
+		t.Errorf("created_at from unknown fields = %d, want %d", got, ts.UnixNano())
+	}
+	if got := osTimestampField(older, "modified_at", osGetModifiedAtField); got != ts.Add(time.Second).UnixNano() {
+		t.Errorf("modified_at from unknown fields = %d", got)
+	}
+
+	headWire, err := proto.Marshal(&pb.HeadObjectResponse{Key: "docs:a", ReplicaCount: 3, Backend: "s3-west"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	olderHead := &emptypb.Empty{}
+	if err := proto.Unmarshal(headWire, olderHead); err != nil {
+		t.Fatal(err)
+	}
+	if got := osInt32Field(olderHead, "replica_count", osHeadReplicaCountField); got != 3 {
+		t.Errorf("replica_count from unknown fields = %d", got)
+	}
+	if got := osStringField(olderHead, "backend", osHeadBackendField); got != "s3-west" {
+		t.Errorf("head backend from unknown fields = %q", got)
+	}
+	// A field number carried with another wire type is not misread.
+	if got := osInt32Field(older, "tenant_id", osGetTenantIDField); got != 0 {
+		t.Errorf("varint read of a string field = %d", got)
 	}
 }
