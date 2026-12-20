@@ -71,6 +71,47 @@ func TestSecretsService_SetRotationPolicyKeepsAnInterleavedUpdate(t *testing.T) 
 	assert.Equal(t, "true", meta[secretRotationEnabledKey], "the policy is applied over the update")
 }
 
+// TestSecretsService_UpdateSecretStatusKeepsAnInterleavedRotation: the
+// scheduler rotates between the status edit's read and its write. The status
+// write must not restore the deadline and value the rotation consumed: it is
+// retried over the rotated record, and the secret is not due again.
+func TestSecretsService_UpdateSecretStatusKeepsAnInterleavedRotation(t *testing.T) {
+	t.Parallel()
+	const path = "tenant/acme/db/status"
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	require.NoError(t, err)
+	wrapped := &interleavingSecretsManager{Manager: mgr}
+	svc := newSecretsService(wrapped, newMockLogger())
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	now := time.Now().UTC().Truncate(time.Second)
+	storeWithPolicy(t, svc, acme, "db/status", &SecretRotationPolicy{Enabled: true, Interval: time.Hour, NextRotation: now.Add(-time.Minute)})
+
+	sys := tenantctx.WithSystem(context.Background())
+	var rotatedNext string
+	var rotatedValue []byte
+	wrapped.before = func() {
+		result, rerr := svc.RotateDueSecrets(context.Background())
+		require.NoError(t, rerr)
+		require.Equal(t, 1, result.Rotated)
+		data, meta, gerr := mgr.Get(sys, path)
+		require.NoError(t, gerr)
+		rotatedNext, rotatedValue = meta[secretRotationNextKey], data["data"]
+	}
+	resp, err := svc.UpdateSecretStatus(acme, &UpdateSecretStatusRequest{SecretID: "db/status", Status: SecretStatusDisabled})
+	require.NoError(t, err)
+	assert.Equal(t, SecretStatusDisabled, resp.NewStatus)
+
+	data, meta, err := mgr.Get(sys, path)
+	require.NoError(t, err)
+	assert.Equal(t, string(SecretStatusDisabled), meta["status"], "the status is applied over the rotation")
+	assert.Equal(t, rotatedNext, meta[secretRotationNextKey], "the consumed deadline is not restored")
+	assert.Equal(t, rotatedValue, data["data"], "the rotated value is not replaced by the old one")
+
+	result, err := svc.RotateDueSecrets(context.Background())
+	require.NoError(t, err)
+	assert.Zero(t, result.Rotated, "the secret does not rotate twice for one interval")
+}
+
 // TestSecretsService_SetRotationPolicyRefusesNegativeRetention: a negative
 // retention count is refused before anything is written; readback would
 // otherwise report zero while pruning applied the default.

@@ -1570,39 +1570,9 @@ func (s *secretsService) UpdateSecretStatus(ctx context.Context, req *UpdateSecr
 		}).Debug("Updating secret status")
 	}
 
-	// Get current secret metadata using tenant-scoped ID
-	data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+	oldStatus, err := s.storeSecretStatus(ctx, req, scopedID)
 	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("update_status", "not_found").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: secretLookupCode(err),
-			Op:   "secrets.UpdateSecretStatus",
-			Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
-		}
-	}
-
-	// Get current status
-	oldStatus := SecretStatusEnabled
-	if statusStr, ok := metadata["status"]; ok {
-		oldStatus = SecretStatus(statusStr)
-	}
-
-	// Update status in metadata
-	metadata["status"] = string(req.Status)
-	metadata["status_updated_at"] = time.Now().Format(time.RFC3339)
-
-	// Store updated metadata using tenant-scoped ID
-	if _, err := s.storeSecretVersion(ctx, req.SecretID, scopedID, data, metadata, nil); err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("update_status", "update_failed").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "secrets.UpdateSecretStatus",
-			Err:  &api.OperationFailedError{Operation: "update secret status", Cause: err},
-		}
+		return nil, err
 	}
 
 	// Log success
@@ -1621,6 +1591,80 @@ func (s *secretsService) UpdateSecretStatus(ctx context.Context, req *UpdateSecr
 		NewStatus: req.Status,
 		Timestamp: time.Now(),
 	}, nil
+}
+
+// storeSecretStatus writes req's status over the record it read, only while
+// that record is still the current one: a scheduled rotation or a policy
+// change that lands between the read and the write is kept, and the status
+// edit is retried over it, as storeRotationPolicy retries a policy. It
+// returns the status the edited record carried.
+func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecretStatusRequest, scopedID string) (SecretStatus, error) {
+	const op = "secrets.UpdateSecretStatus"
+	storer, ok := s.secretsManager.(secretsConditionalStorer)
+	if !ok {
+		return "", &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   op,
+			Err:  &SecretVersionNotReportedError{Operation: "status write", SecretID: req.SecretID},
+		}
+	}
+	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
+		data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+		if err != nil {
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("update_status", "not_found").Inc()
+			}
+			return "", &errors.QBError{
+				Code: secretLookupCode(err),
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
+			}
+		}
+		read, perr := strconv.Atoi(metadata[secretVersionKey])
+		if perr != nil || read <= 0 {
+			return "", &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   op,
+				Err:  &SecretVersionNotReportedError{Operation: "status read", SecretID: req.SecretID},
+			}
+		}
+		oldStatus := SecretStatusEnabled
+		if statusStr, ok := metadata["status"]; ok {
+			oldStatus = SecretStatus(statusStr)
+		}
+		newMetadata := make(map[string]string, len(metadata)+2)
+		for k, v := range metadata {
+			newMetadata[k] = v
+		}
+		delete(newMetadata, secretVersionKey)
+		newMetadata["status"] = string(req.Status)
+		newMetadata["status_updated_at"] = time.Now().Format(time.RFC3339)
+
+		expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata}
+		_, err = storer.StoreVersionIfCurrent(ctx, scopedID, expected, data, newMetadata)
+		if err != nil && stderrors.Is(err, secrets.ErrWriteConflict) {
+			continue
+		}
+		if err != nil {
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("update_status", "update_failed").Inc()
+			}
+			return "", &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "update secret status", Cause: err},
+			}
+		}
+		return oldStatus, nil
+	}
+	if s.metrics != nil {
+		s.metrics.operationErrors.With("update_status", "conflict").Inc()
+	}
+	return "", &errors.QBError{
+		Code: errors.ErrConflict,
+		Op:   op,
+		Err:  &api.OperationFailedError{Operation: "update secret status", Cause: secrets.ErrWriteConflict},
+	}
 }
 
 // =============================================================================
