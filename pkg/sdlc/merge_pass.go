@@ -39,7 +39,13 @@ type MergeCandidate struct {
 	RequiredContexts []string
 
 	Checks []CheckRecord
-	Review GateInput
+
+	// CodeReview is true when the pull request is on the code-review path
+	// (it carries the code-review label). Only then does the gate require a
+	// current approval on the head (SF-MR-01, SF-D-33); every pull request,
+	// on the path or not, is held while a REQUEST_CHANGES stands on its head.
+	CodeReview bool
+	Review     GateInput
 }
 
 // MergeGateReason names one ground on which the merge gate refuses a
@@ -160,7 +166,16 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateDecision {
 		refuse(MergeBlockedCheckRed, "required check "+name+" did not succeed on the head")
 	}
 
-	if head != "" {
+	if head != "" && !c.CodeReview {
+		// Off the code-review path no approval is required, but a standing
+		// REQUEST_CHANGES on the head still holds the pull request.
+		for _, review := range latestVerdictsForHead(c.Review.Advisory.Binding(c.Review.Reviews), head) {
+			if review.Verdict == VerdictRequestChanges {
+				refuse(MergeBlockedChangesRequested, review.Reviewer+" requested changes")
+			}
+		}
+	}
+	if head != "" && c.CodeReview {
 		// The pull-request state, draft and checks are judged above, so the
 		// review gate sees them as passing and reports the review half alone.
 		in := c.Review

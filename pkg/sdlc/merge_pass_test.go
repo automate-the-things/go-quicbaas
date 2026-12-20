@@ -44,6 +44,7 @@ func greenMergeCandidate() MergeCandidate {
 		Checks: []CheckRecord{
 			{Name: "ci", HeadSHA: mergeGateHead, Status: CheckSuccess},
 		},
+		CodeReview: true,
 		Review: GateInput{
 			Policy: ReviewPolicy{
 				RequiredApprovals:          1,
@@ -218,6 +219,31 @@ func TestSF_MR_01_MergeGate(t *testing.T) {
 				})
 			},
 			want: nil,
+		},
+		{
+			name: "an ordinary pull request off the code-review path needs no approval",
+			mutate: func(c *MergeCandidate) {
+				c.CodeReview = false
+				c.Review.Reviews = nil
+			},
+			want: nil,
+		},
+		{
+			name: "an ordinary pull request with a standing request for changes is held",
+			mutate: func(c *MergeCandidate) {
+				c.CodeReview = false
+				c.Review.Reviews = []ReviewRecord{{
+					Reviewer: "maintainer", Verdict: VerdictRequestChanges, HeadSHA: mergeGateHead,
+				}}
+			},
+			want: []MergeGateReason{MergeBlockedChangesRequested},
+		},
+		{
+			name: "a code-review pull request with no approval is held",
+			mutate: func(c *MergeCandidate) {
+				c.Review.Reviews = nil
+			},
+			want: []MergeGateReason{MergeBlockedApprovalNotOnHead},
 		},
 		{
 			name: "draft plus a red check returns both in order",
