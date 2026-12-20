@@ -94,12 +94,13 @@ type forgeWritePolicy struct {
 //	gitea.RevokeToken   write     once        a replayed DELETE answers 404, which the method reports
 //	ArmMerge            write     once        a second enqueue or schedule is refused or doubles the entry;
 //	                                          the caller re-reads the pull request before arming again
-//	DisarmMerge         write     replay      dequeue and disable converge; the method reads what is armed
-//	                                          first, so a replay of a landed disarm finds nothing to undo
+//	DisarmMerge         write     once        a replay skips the ownership check: an arming a maintainer set
+//	                                          after a landed, unanswered cancel would be cancelled too; the
+//	                                          caller keeps its record and re-reads ownership before resending
 //	github.GraphQLRead  write     replay      a GraphQL query is a read sent as POST
 var forgeWritePolicies = map[string]forgeWritePolicy{
 	"ArmMerge":           {recovery: recoverUnconfirmed},
-	"DisarmMerge":        {recovery: recoverReplay},
+	"DisarmMerge":        {recovery: recoverUnconfirmed},
 	"github.GraphQLRead": {recovery: recoverReplay},
 	"MergePullRequest":   {heavy: true, recovery: recoverReconcile},
 	"CreatePullRequest":  {heavy: true, recovery: recoverReconcile},

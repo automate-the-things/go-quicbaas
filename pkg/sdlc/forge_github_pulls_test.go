@@ -666,12 +666,15 @@ const githubGraphQLKey = "POST /api/graphql"
 // githubGraphQLFake answers the adapter's GraphQL calls from a little state:
 // the pull request, the merge queue on its base, and what is armed on it.
 type githubGraphQLFake struct {
-	mu          sync.Mutex
-	state       string // OPEN, CLOSED or MERGED
-	head        string
-	queueMethod string // the base's queue merge method; empty is no queue
-	autoMerge   bool
-	queued      bool
+	mu sync.Mutex
+	// noViewer omits the viewer from a read; noActor answers an arming
+	// with no actor, as a partial GraphQL answer can.
+	noViewer, noActor bool
+	state             string // OPEN, CLOSED or MERGED
+	head              string
+	queueMethod       string // the base's queue merge method; empty is no queue
+	autoMerge         bool
+	queued            bool
 
 	// autoMergeBy and autoMergeMethod are who enabled the auto-merge and by
 	// which method; empty is the factory's identity and SQUASH.
@@ -822,10 +825,19 @@ func (f *githubGraphQLFake) serve(t *testing.T, stub *forgeStub) http.HandlerFun
 			pull["mergeQueueEntry"] = map[string]any{"id": "MQE_1",
 				"enqueuer": map[string]any{"__typename": githubActorType(by, f.queuedByType), "login": by}}
 		}
-		forgeJSON(http.StatusOK, map[string]any{"data": map[string]any{
-			"viewer":     map[string]any{"login": githubFactoryLogin + "[bot]"},
-			"repository": map[string]any{"pullRequest": pull},
-		}})(w, r)
+		if f.noActor {
+			if f.autoMerge {
+				pull["autoMergeRequest"].(map[string]any)["enabledBy"] = nil
+			}
+			if f.queued {
+				pull["mergeQueueEntry"].(map[string]any)["enqueuer"] = nil
+			}
+		}
+		data := map[string]any{"repository": map[string]any{"pullRequest": pull}}
+		if !f.noViewer {
+			data["viewer"] = map[string]any{"login": githubFactoryLogin + "[bot]"}
+		}
+		forgeJSON(http.StatusOK, map[string]any{"data": data})(w, r)
 	}
 }
 
@@ -1328,6 +1340,31 @@ func TestGitHubGraphQL_ErrorEnvelopeIsScrubbed(t *testing.T) {
 			t.Fatalf("DisarmMerge = %v, want a GraphQL error with the resolved token redacted", err)
 		}
 	})
+}
+
+// TestGitHubDisarmMerge_UnknownOwnershipIsIncomplete proves a read that
+// omits the viewer, or an arming's actor, is reported incomplete and sends
+// no mutation, rather than reading as "nothing of ours is armed", which
+// would let the caller drop the record of an arming still active.
+func TestGitHubDisarmMerge_UnknownOwnershipIsIncomplete(t *testing.T) {
+	ctx := context.Background()
+	for name, fake := range map[string]*githubGraphQLFake{
+		"no viewer, auto-merge":     {state: "OPEN", head: githubHeadSHA, autoMerge: true, noViewer: true},
+		"no viewer, queued":         {state: "OPEN", head: githubHeadSHA, queued: true, noViewer: true},
+		"no viewer, nothing armed":  {state: "OPEN", head: githubHeadSHA, noViewer: true},
+		"auto-merge with no actor":  {state: "OPEN", head: githubHeadSHA, autoMerge: true, noActor: true},
+		"queue entry with no actor": {state: "OPEN", head: githubHeadSHA, queued: true, noActor: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			backend, stub := newGitHubArmStub(t, fake)
+			if err := backend.DisarmMerge(ctx, githubRepo, 12); !errors.Is(err, ErrIncompleteResponse) {
+				t.Fatalf("DisarmMerge = %v, want ErrIncompleteResponse", err)
+			}
+			if n := len(githubMutations(t, stub, "")); n != 0 {
+				t.Errorf("mutations = %d, want none", n)
+			}
+		})
+	}
 }
 
 // TestGitHubDisarmMerge_LeavesAnotherActorsArming proves DisarmMerge

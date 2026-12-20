@@ -1370,6 +1370,30 @@ func TestGiteaDisarmMerge_Idempotent(t *testing.T) {
 	}
 }
 
+// TestGiteaDisarmMerge_UnansweredCancelIsNotResent proves a cancel the
+// forge did not answer is sent once and reported unconfirmed: a resend
+// would skip the ownership check and could cancel an arming a maintainer
+// set after the first cancel landed.
+func TestGiteaDisarmMerge_UnansweredCancelIsNotResent(t *testing.T) {
+	const cancelPath = "DELETE /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41/merge"
+	backend, fixture := newGiteaFixture(t)
+	fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+		pullPayload(41, "issue/32-slug", "main", "abc123", "open", false))
+	fixture.respondJSON(cancelPath, http.StatusBadGateway, nil)
+	if err := backend.DisarmMerge(context.Background(), testRepo, 41); !errors.Is(err, ErrForgeWriteUnconfirmed) {
+		t.Fatalf("DisarmMerge = %v, want ErrForgeWriteUnconfirmed", err)
+	}
+	cancels := 0
+	for _, req := range fixture.requests {
+		if req.Method+" "+req.Path == cancelPath {
+			cancels++
+		}
+	}
+	if cancels != 1 {
+		t.Errorf("cancels = %d, want 1: an unanswered cancel was resent", cancels)
+	}
+}
+
 // TestMergePullRequest_RefusesAMethodGiteaDoesNotHave proves a merge is never
 // substituted.
 //

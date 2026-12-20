@@ -817,8 +817,18 @@ func (g *GitHubBackend) armPull(ctx context.Context, repo RepoRef, number int) (
 		return nil, &NotFoundError{Entity: "pull request", ID: repo.String() + "#" + strconv.Itoa(number)}
 	}
 	pull := data.Repository.PullRequest
-	if data.Viewer != nil {
-		pull.viewer = data.Viewer.Login
+	// Ownership of an arming is judged against the viewer and the actor of
+	// each arming. An answer without them cannot say whose arming is there,
+	// so it is incomplete, never "nothing of ours is armed".
+	if data.Viewer == nil || strings.TrimSpace(data.Viewer.Login) == "" {
+		return nil, &IncompleteResponseError{Op: "github.GraphQLRead", Missing: "viewer login"}
+	}
+	pull.viewer = data.Viewer.Login
+	if pull.AutoMergeRequest != nil && (pull.AutoMergeRequest.EnabledBy == nil || pull.AutoMergeRequest.EnabledBy.Login == "") {
+		return nil, &IncompleteResponseError{Op: "github.GraphQLRead", Missing: "autoMergeRequest.enabledBy"}
+	}
+	if pull.MergeQueueEntry != nil && (pull.MergeQueueEntry.Enqueuer == nil || pull.MergeQueueEntry.Enqueuer.Login == "") {
+		return nil, &IncompleteResponseError{Op: "github.GraphQLRead", Missing: "mergeQueueEntry.enqueuer"}
 	}
 	return pull, nil
 }
