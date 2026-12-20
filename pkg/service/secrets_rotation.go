@@ -82,6 +82,22 @@ func (e *SecretRotationIntervalError) Error() string {
 	return fmt.Sprintf("secret %s: rotation interval %q is not a positive duration", e.Path, e.Interval)
 }
 
+// secretRotationLambdaKey is the metadata key a rotation policy stored
+// before rotation_lambda was refused keeps its custom function in.
+const secretRotationLambdaKey = "rotation_lambda"
+
+// SecretRotationLambdaError reports a stored rotation policy that names a
+// custom rotation function. Scheduled rotation runs none, so the policy is
+// refused, and nothing is written, until an operator replaces it.
+type SecretRotationLambdaError struct {
+	Path   string
+	Lambda string
+}
+
+func (e *SecretRotationLambdaError) Error() string {
+	return fmt.Sprintf("secret %s: rotation policy names rotation_lambda %q, which scheduled rotation does not run; replace the policy", e.Path, e.Lambda)
+}
+
 // SecretRotationNoSpecError refuses a rotation, or an enabled rotation
 // policy, for a secret that records no way to make a replacement value: a
 // secret with no SecretSpec, one whose spec metadata is malformed, or one
@@ -278,6 +294,13 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	interval, err := time.ParseDuration(metadata[secretRotationIntervalKey])
 	if err != nil || interval <= 0 {
 		return &SecretRotationIntervalError{Path: path, Interval: metadata[secretRotationIntervalKey]}
+	}
+	// A policy stored before rotation_lambda was refused names an external
+	// function the consumer's copy of the credential depends on. The scan
+	// runs no such function, so it writes nothing and reports the policy as
+	// failed until an operator replaces it.
+	if fn := metadata[secretRotationLambdaKey]; fn != "" {
+		return &SecretRotationLambdaError{Path: path, Lambda: fn}
 	}
 	read, err := strconv.Atoi(metadata[secretVersionKey])
 	if err != nil || read <= 0 {

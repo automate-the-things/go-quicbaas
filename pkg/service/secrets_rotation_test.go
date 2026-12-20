@@ -491,6 +491,49 @@ func TestSecretsService_RotationPolicyWithLambdaIsRefused(t *testing.T) {
 	assert.Empty(t, meta[secretRotationEnabledKey], "no policy is stored")
 }
 
+
+// TestSecretsService_StoredLambdaPolicyIsNotRotated: an enabled policy stored
+// with rotation_lambda before the setter refused it, on a secret that records
+// a spec, is refused by the scan: no new value, no advanced deadline, and the
+// failure is reported on every scan until the policy is replaced.
+func TestSecretsService_StoredLambdaPolicyIsNotRotated(t *testing.T) {
+	t.Parallel()
+	svc, mgr := newRotationTestService(t)
+	sys := tenantctx.WithSystem(context.Background())
+	const path = "tenant/acme/db/legacy-fn"
+	next := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	meta := rotationSpecMetadata()
+	meta["rotation_enabled"] = "true"
+	meta["rotation_interval"] = "1h"
+	meta["rotation_next"] = next
+	meta["rotation_lambda"] = "arn:aws:lambda:us-east-1:000000000000:function:rotate"
+	require.NoError(t, mgr.Store(sys, path, map[string][]byte{"data": []byte("old")}, meta))
+
+	for scan := 0; scan < 2; scan++ {
+		result, err := svc.RotateDueSecrets(context.Background())
+		require.NoError(t, err)
+		assert.Equal(t, 0, result.Rotated, "scan %d rotated a policy that names rotation_lambda", scan)
+		assert.Equal(t, 1, result.Failed, "scan %d did not report the refused policy", scan)
+	}
+	data, got, err := mgr.Get(sys, path)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("old"), data["data"], "the value was replaced without the external function")
+	assert.Equal(t, next, got["rotation_next"], "the deadline was advanced")
+
+	var lambdaErr *SecretRotationLambdaError
+	require.ErrorAs(t, svc.rotateDueSecret(sys, path, data, got, time.Now().UTC()), &lambdaErr)
+	assert.Equal(t, meta["rotation_lambda"], lambdaErr.Lambda)
+
+	// Replacing the policy clears the function, and the secret rotates.
+	_, err = svc.SetRotationPolicy(tenantctx.WithTenant(context.Background(), "acme"), &SetRotationPolicyRequest{
+		SecretID: "db/legacy-fn", Policy: &SecretRotationPolicy{Enabled: true, Interval: time.Hour, NextRotation: time.Now().Add(-time.Minute)},
+	})
+	require.NoError(t, err)
+	result, err := svc.RotateDueSecrets(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Rotated, "the replaced policy did not rotate")
+}
+
 // The facade built with a running scheduler and a secrets manager registers
 // the rotation job; a due policy is rotated by that job alone, gaining a
 // version and an advanced deadline.
