@@ -127,6 +127,22 @@ func (v *Validator) Validate(cfg *Config) error {
 		return api.NewNilConfigError("config.Validator.Validate")
 	}
 
+	// Each call reports the configuration it is given: errors recorded by
+	// an earlier call on this validator are dropped, so they neither reach
+	// this result nor stop the sections below from being checked.
+	v.errors = make(ValidationErrors, 0)
+
+	// The bootstrap block is checked first, and a refusal returns before
+	// any other section: validateStorage creates directories and probes
+	// them with a write, and a node refusing its seed writes nothing
+	// (docs/SPEC.md, bootstrap.seed). The return rests on this call's
+	// bootstrap check alone.
+	before := len(v.errors)
+	v.validateBootstrap(cfg.Bootstrap)
+	if len(v.errors) > before {
+		return v.errors
+	}
+
 	// Validate each section
 	v.validateServer(&cfg.Server)
 	v.validateStorage(&cfg.Storage)
@@ -609,6 +625,22 @@ func (v *Validator) validateTrust(cfg *xkmsresolver.Config) {
 	}
 }
 
+// validateBootstrap checks the bootstrap block, so a node refuses to start
+// with a seed that has no pinned public key or with a seed_trust that is
+// not one. A well-formed seed is refused too (errSeedNotApplied): this
+// build does not apply a seed at first boot yet, and starting without it
+// would initialise a cluster that silently ignores the configured seed.
+// The typed error stays reachable through errors.Is.
+func (v *Validator) validateBootstrap(cfg BootstrapConfig) {
+	if err := cfg.checkStartup(); err != nil {
+		v.errors = append(v.errors, ValidationError{
+			Field:   "bootstrap",
+			Message: err.Error(),
+			Cause:   err,
+		})
+	}
+}
+
 // validateIAM validates the IAM section. It is always run: the sub-sections it
 // covers have no "enabled" flag to gate on, because the IAM surface is mounted
 // whenever IAM is compiled in.
@@ -1056,7 +1088,8 @@ func (v *Validator) validateSDLCWorkerImage(cfg *SDLCWorkerImage) {
 		v.addError("sdlc.worker_image.registry", "must be host[:port]/owner/name, with no tag or digest")
 	}
 	v.validateSDLCWorkerImageCredential(cfg)
-	if u, err := url.Parse(strings.TrimSpace(cfg.NPMRegistryURL)); err != nil || u.Scheme != "https" || u.Host == "" {
+	// Hostname, not Host: "https://:443" has a Host of ":443" and no host.
+	if u, err := url.Parse(strings.TrimSpace(cfg.NPMRegistryURL)); err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		v.addError("sdlc.worker_image.npm_registry_url",
 			"must be an absolute https URL: the versions read become image tags and build arguments")
 	}
