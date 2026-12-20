@@ -57,10 +57,12 @@ type Transport struct {
 	// baseTransport is the *http.Transport under client's SO PIN guard;
 	// Close closes its idle connections.
 	baseTransport *http.Transport
-	baseURL       string
-	endpoint      string
-	headers       map[string]string
-	closed        atomic.Bool
+	// insecurePlaintextCredentials allows credential headers over plaintext http (#3200).
+	insecurePlaintextCredentials bool
+	baseURL                      string
+	endpoint                     string
+	headers                      map[string]string
+	closed                       atomic.Bool
 
 	lastHealth atomic.Int64
 	requestID  atomic.Uint64
@@ -163,6 +165,12 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// inner pinHopRoundTripper on the same hops, without the PIN ever going
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
+	// A credential header never goes out over plaintext http unless the
+	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
+	// beneath the PIN guards, which keep their typed refusals first.
+	if !t.insecurePlaintextCredentials {
+		base = plaintextCredentialRoundTripper{base: base}
+	}
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
@@ -426,6 +434,16 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.parameterstore."+method, verb, reqBody)
 	}
 
+	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and
+	// typed answers.
+	if isMCPRAGService(service) {
+		verb, ok := ragVerbs[method]
+		if !ok {
+			return nil, newRAGUnsupportedError(method)
+		}
+		return t.requestToolVerb(ctx, "mcp.rag."+method, verb, reqBody)
+	}
+
 	// The Prompts surface is the closed prompt_* tool set with typed answers.
 	if isMCPPromptsService(service) {
 		return t.requestPrompt(ctx, method, reqBody)
@@ -656,6 +674,13 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
 		preserveEnvArgument(reqBody, arguments)
+	} else if isCluster {
+		// The membership tools read camelCase arguments (shardID, nodeID)
+		// the generic snake_case conversion does not produce.
+		arguments, err = clusterArguments(method, reqBody, t.convertToArguments)
+		if err != nil {
+			return nil, err
+		}
 	} else if isMCPKVService(service) {
 		arguments = t.kvArguments(method, reqBody)
 	} else {
@@ -1306,7 +1331,13 @@ func ToolName(service, method string) string {
 			return "quicbaas_health_" + camelToSnake(method)
 		}
 	case "Cluster":
+		// The cluster client's Nodes is served from the status tool, as
+		// the gRPC transport serves it; node membership tools carry no
+		// "cluster" segment (pkg/api/mcp/tools.go).
 		clusterToolMap := map[string]string{
+			"Nodes":              "quicbaas_cluster_status",
+			"AddNode":            "quicbaas_add_node",
+			"RemoveNode":         "quicbaas_remove_node",
 			"Rebalance":          "quicbaas_rebalance_cluster",
 			"GetRebalanceStatus": "quicbaas_rebalance_status",
 		}

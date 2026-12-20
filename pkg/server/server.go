@@ -518,6 +518,10 @@ type Server struct {
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
 
+	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
+	// requests whose grace window has ended, stopped at shutdown.
+	gdprDeletionSweep *orchestrationSweeps
+
 	// sdlcLabelSweeps is the SDLC module's forge-label reconciliation
 	// goroutine, started by startSDLC and stopped before the module detaches.
 	sdlcLabelSweeps *sdlcLabelSweeps
@@ -857,6 +861,14 @@ type Server struct {
 	// QRDB sharded client - manages per-shard SDK clients for multi-shard routing.
 	// Each shard gets its own embedded-transport SDK client on first access.
 	qrdbClient *ShardedClient
+
+	// clusterClientCAs caches the cluster members' published platform CA
+	// bundles the listeners trust as client CAs (cluster_client_cas.go).
+	clusterClientCAs clusterClientCACache
+
+	// nodeLinkCredential caches the client credential this server dials a
+	// fleet node's runtime link with (node_link_credential.go).
+	nodeLinkCredential nodeLinkCredentialCache
 
 	// Embedded agent state — non-nil when the in-process agent runtime is
 	// running. Initialized by startEmbeddedFleetNode; cleaned up by
@@ -1241,10 +1253,8 @@ func (s *Server) initialize() error {
 		return err
 	}
 
-	// Initialize Secrets if enabled
-	if err := s.startSecrets(); err != nil {
-		return err
-	}
+	// The secrets manager starts inside startService, once the node's client
+	// exists: secrets live only on the node.
 
 	// Initialize Vector service (uses pre-created storage)
 	if err := s.startVector(); err != nil {
@@ -1480,6 +1490,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// from go away.
 		s.stopOrchestrationSweeps()
 		s.stopWorkspaceSweep()
+		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
 
 		// Nothing starts new jobs from here on, so the running ones can be

@@ -55,6 +55,7 @@ DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} p
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id} permission users:update
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/ permission users:delete
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll/{enrollment_id} permission users:delete
+DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings/{role} permission roles:unassign
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role} permission roles:unassign
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/ permission users:update
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/ permission users:delete
@@ -170,6 +171,7 @@ GET /api/v1/ollama/health permission ollama:health
 GET /api/v1/ollama/models permission ollama:model_list
 GET /api/v1/ollama/models/{model} permission ollama:model_info
 GET /api/v1/fleet permission orchestrator:status
+GET /api/v1/fleet/placement-actuations permission placement:read
 GET /api/v1/fleet/placement-consents permission placement:read
 GET /api/v1/fleet/placements permission placement:read
 GET /api/v1/fleet/placements/{name} permission placement:read
@@ -258,6 +260,7 @@ GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/ permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission users:read
+GET /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/ permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/ permission users:read
 GET /api/v1/tenants/{tenant}/quotas permission tenants:read
@@ -551,6 +554,7 @@ POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge permission users:
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify-challenge permission users:update
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings permission roles:assign
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles permission roles:assign
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/ permission users:update
 POST /api/v1/timeseries/query permission timeseries:write
