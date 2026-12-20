@@ -16,17 +16,16 @@
 package main
 
 import (
-	"errors"
-
 	"bytes"
 	"context"
+	"errors"
 	stderrors "errors"
-	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"strings"
 	"testing"
 	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 

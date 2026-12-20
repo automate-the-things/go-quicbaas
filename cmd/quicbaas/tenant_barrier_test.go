@@ -323,16 +323,6 @@ func cloneTenantBarrierInitReq(req *qrdbtransport.TenantBarrierInitRequest) *qrd
 	return &out
 }
 
-// newShareStdinCommand builds a bare unseal-share command with --share-stdin set.
-func newShareStdinCommand(t *testing.T) *cobra.Command {
-	t.Helper()
-	cmd := &cobra.Command{Use: "unseal-share"}
-	cmd.Flags().Bool(shareStdinFlag, false, "")
-	require.NoError(t, cmd.Flags().Set(shareStdinFlag, "true"))
-	cmd.SetOut(&bytes.Buffer{})
-	return cmd
-}
-
 // resetTenantBarrierFlags clears package-level flag state between cases.
 func resetTenantBarrierFlags() {
 	tenantBarrierTenantID = ""

@@ -343,20 +343,24 @@ type acmeService struct {
 	certResolver ACMECertResolver
 	mu           sync.Mutex
 	challenge    map[string]xkmsacme.ACMEChallengeVerifierFunc
+	attesting    map[string]xkmsacme.ACMEAttestingVerifier
 
 	// canonical is every challenge verifier this server can register, all
 	// bound to the one challenge-validation client built at construction.
 	canonical map[string]xkmsacme.ACMEChallengeVerifierFunc
+
+	// canonicalAttesting is every attestation challenge verifier this server
+	// can register, bound to the same client.
+	canonicalAttesting map[string]xkmsacme.ACMEAttestingVerifier
 }
 
 // canonicalChallengeVerifiers maps challenge names to their canonical xkms
 // verifier functions, every one bound to client: the shared, SSRF-safe
 // challenge-validation client go-xkms requires for any verifier that contacts
 // a client-named target (http-01, enroll-01). Map-based dispatch keeps
-// challenge registration O(1). The TPM attestation challenges
-// (enroll-01/endorse-01) come from the shared xkms SDK helper so quicbaas
-// enables attestation identically to xkmsd; which challenges are actually
-// offered is selected per-deployment via ACMEServiceParams.Challenges.
+// challenge registration O(1). The TPM attestation challenges are
+// canonicalAttestingVerifiers'; which challenges are actually offered is
+// selected per-deployment via ACMEServiceParams.Challenges.
 func canonicalChallengeVerifiers(client *xkmsacme.ACMEChallengeClient) map[string]xkmsacme.ACMEChallengeVerifierFunc {
 	m := map[string]xkmsacme.ACMEChallengeVerifierFunc{
 		xkmsacme.ACMEChallengeTypeHTTP01: func(_ *net.Resolver, _ xkmsacme.ACMECertificateAuthority,
@@ -368,10 +372,16 @@ func canonicalChallengeVerifiers(client *xkmsacme.ACMEChallengeClient) map[strin
 			return xkmsacme.ACMEVerifyDNS01(resolver, authzValue, challengePort, challengeToken, expectedKeyAuth)
 		},
 	}
-	for name, verifier := range xkmsacme.ACMEAttestationVerifiers(client, true, true) {
-		m[name] = verifier
-	}
 	return m
+}
+
+// canonicalAttestingVerifiers maps the TPM attestation challenge names
+// (enroll-01/endorse-01) to the shared xkms SDK verifiers that report the
+// identity the device attested, bound to client. go-xkms's challenge handler
+// refuses an attestation challenge served from the plain challenge map, so
+// these register in the ACME server's attesting verifiers.
+func canonicalAttestingVerifiers(client *xkmsacme.ACMEChallengeClient) map[string]xkmsacme.ACMEAttestingVerifier {
+	return xkmsacme.ACMEAttestingVerifiers(client, true, true, nil)
 }
 
 // NewACMEService composes the xkms ACME RFC 8555 server from params and
@@ -389,10 +399,13 @@ func NewACMEService(params *ACMEServiceParams) (ACMEServicer, error) {
 		logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	}
 
-	canonical := canonicalChallengeVerifiers(xkmsacme.NewACMEChallengeClient(xkmsacme.ACMEChallengeClientConfig{
+	client := xkmsacme.NewACMEChallengeClient(xkmsacme.ACMEChallengeClientConfig{
 		AllowPrivateTargets: params.AllowPrivateChallengeTargets,
-	}))
+	})
+	canonical := canonicalChallengeVerifiers(client)
+	canonicalAttesting := canonicalAttestingVerifiers(client)
 	challengeMap := make(map[string]xkmsacme.ACMEChallengeVerifierFunc)
+	attestingMap := make(map[string]xkmsacme.ACMEAttestingVerifier)
 	names := params.Challenges
 	if len(names) == 0 {
 		names = []string{xkmsacme.ACMEChallengeTypeHTTP01}
@@ -401,29 +414,35 @@ func NewACMEService(params *ACMEServiceParams) (ACMEServicer, error) {
 		if verifier, ok := canonical[name]; ok {
 			challengeMap[name] = verifier
 		}
+		if verifier, ok := canonicalAttesting[name]; ok {
+			attestingMap[name] = verifier
+		}
 	}
 
 	rest, err := xkmsacme.NewACMERestService(&xkmsacme.ACMERestServiceParams{
-		BaseRESTURI:       params.BaseRESTURI,
-		CA:                params.CA,
-		ChallengeMap:      challengeMap,
-		ClusterCACN:       params.ClusterCACN,
-		Logger:            logger,
-		OrderPreSignHooks: params.OrderPreSignHooks,
-		StorageFactory:    params.StorageFactory,
+		BaseRESTURI:        params.BaseRESTURI,
+		CA:                 params.CA,
+		ChallengeMap:       challengeMap,
+		AttestingVerifiers: attestingMap,
+		ClusterCACN:        params.ClusterCACN,
+		Logger:             logger,
+		OrderPreSignHooks:  params.OrderPreSignHooks,
+		StorageFactory:     params.StorageFactory,
 	})
 	if err != nil {
 		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "NewACMEService", Err: err}
 	}
 
 	return &acmeService{
-		rest:         rest,
-		directoryURL: params.BaseRESTURI + "/acme/directory",
-		baseURI:      params.BaseRESTURI,
-		issueCA:      params.IssueCA,
-		certResolver: params.CertResolver,
-		challenge:    challengeMap,
-		canonical:    canonical,
+		rest:               rest,
+		directoryURL:       params.BaseRESTURI + "/acme/directory",
+		baseURI:            params.BaseRESTURI,
+		issueCA:            params.IssueCA,
+		certResolver:       params.CertResolver,
+		challenge:          challengeMap,
+		attesting:          attestingMap,
+		canonical:          canonical,
+		canonicalAttesting: canonicalAttesting,
 	}, nil
 }
 
@@ -446,14 +465,17 @@ func (s *acmeService) RegisterChallenge(ctx context.Context, req *ACMERegisterCh
 		return nil, &errors.QBError{Code: errors.ErrInternal, Op: "ACMEService.RegisterChallenge", Err: err}
 	}
 
-	verifier, ok := s.canonical[req.Name]
-	if !ok {
+	if verifier, ok := s.canonical[req.Name]; ok {
+		s.mu.Lock()
+		s.challenge[req.Name] = verifier
+		s.mu.Unlock()
+	} else if attesting, ok := s.canonicalAttesting[req.Name]; ok {
+		s.mu.Lock()
+		s.attesting[req.Name] = attesting
+		s.mu.Unlock()
+	} else {
 		return nil, ErrACMEUnknownChallenge
 	}
-
-	s.mu.Lock()
-	s.challenge[req.Name] = verifier
-	s.mu.Unlock()
 
 	return &ACMERegisterChallengeResponse{Registered: true}, nil
 }

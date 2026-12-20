@@ -15,7 +15,6 @@ package mcp
 
 import (
 	"context"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"strings"
 	"testing"
 
@@ -27,6 +26,8 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // secretsVaultMCPGrants is the ONE canonical answer to "what does a caller need

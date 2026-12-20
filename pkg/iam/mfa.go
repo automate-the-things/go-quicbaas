@@ -158,7 +158,9 @@ func (m *DefaultMFAManager) BeginEnrollment(ctx context.Context, userID uint64, 
 
 	secret, err := otp.EncodeSecret(seed)
 	if err != nil {
-		seed.Destroy()
+		if destroyErr := seed.Destroy(); destroyErr != nil {
+			err = errors.Join(err, fmt.Errorf("failed to destroy seed: %w", destroyErr))
+		}
 		return nil, NewIAMError(ErrMFAInvalid, "iam.mfa.enroll", "failed to encode secret", err)
 	}
 
@@ -876,7 +878,11 @@ func (m *DefaultMFAManager) checkTOTPCode(ctx context.Context, op, base32Secret,
 	if err != nil {
 		return NewIAMError(ErrMFAInvalid, op, "failed to load code into protected memory", err)
 	}
-	defer submitted.Destroy()
+	defer func() {
+		if destroyErr := submitted.Destroy(); destroyErr != nil {
+			err = errors.Join(err, NewIAMError(ErrMFAInvalid, op, "failed to destroy submitted code", destroyErr))
+		}
+	}()
 
 	seed, err := protectedSharedSecret(op, base32Secret)
 	if err != nil {

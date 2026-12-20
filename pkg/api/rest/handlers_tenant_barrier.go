@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -266,7 +267,7 @@ func (s *Server) HandleTenantBarrierEnableEncryption(w http.ResponseWriter, r *h
 			s.handleServiceError(w, r, credErr)
 			return
 		}
-		defer creds.Secret.Destroy()
+		defer qrdbseal.DestroyCredentials(creds)
 		opts.Credentials = creds
 	}
 

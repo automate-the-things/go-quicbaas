@@ -15,7 +15,6 @@ package grpc
 
 import (
 	"context"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"strings"
 	"testing"
 
@@ -31,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 

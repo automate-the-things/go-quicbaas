@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -455,7 +456,7 @@ func (s *Server) HandleBarrierEnableEncryption(w http.ResponseWriter, r *http.Re
 			s.handleServiceError(w, r, credErr)
 			return
 		}
-		defer creds.Secret.Destroy()
+		defer qrdbseal.DestroyCredentials(creds)
 		opts.Credentials = creds
 	}
 
@@ -523,7 +524,7 @@ func (s *Server) HandleBarrierWireEnableEncryption(w http.ResponseWriter, r *htt
 			s.handleServiceError(w, r, credErr)
 			return
 		}
-		defer creds.Secret.Destroy()
+		defer qrdbseal.DestroyCredentials(creds)
 		opts.Credentials = creds
 	}
 

@@ -84,18 +84,13 @@ func withFakeCeremony(fc *fakeCeremonyClient) func() {
 // value from a prior test does not leak into the next.
 func resetInitFlags() {
 	initServer = ""
-	initSPKIPin = ""
 	initUsername = ""
-	initCSRKeyPath = ""
 	initOutputPath = ""
 	tlsCert = ""
 	tlsKey = ""
 	initSOPin = ""
 	initCSRPath = ""
 	initRole = ""
-	initCertPath = ""
-	initPubKeyPath = ""
-	initShareIndex = 0
 	initAuthFactor = ""
 	initOutputFmt = "table"
 }
