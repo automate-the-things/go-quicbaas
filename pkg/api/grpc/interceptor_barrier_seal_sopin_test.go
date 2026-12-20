@@ -61,6 +61,16 @@ func (r *sealRecorder) BarrierSeal(context.Context) error {
 	return nil
 }
 
+// sealHealthAdmin answers the health check an SDK client's Connect makes; the
+// tests drive no other admin call.
+type sealHealthAdmin struct {
+	qrdbsdk.AdminServicer
+}
+
+func (sealHealthAdmin) Health(context.Context) (*qrdbsdk.HealthStatus, error) {
+	return &qrdbsdk.HealthStatus{Status: "ok"}, nil
+}
+
 // sealClient is the part of a qrdb SDK wire transport the tests drive.
 type sealClient interface {
 	Connect(ctx context.Context) error
@@ -119,7 +129,13 @@ func startSealServer(t *testing.T, backend qrdbsdk.PINBackend) (*sealRecorder, m
 		grpc.Creds(credentials.NewTLS(serverTLS)),
 		grpc.ChainUnaryInterceptor(UnaryBarrierSealSOPINInterceptor(backend)),
 	)
-	qrdbsdkserver.RegisterGRPCService(gs, nil, nil, qrdbsdkserver.WithRegisterBarrierService(recorder))
+	opts := []qrdbsdkserver.GRPCRegisterOption{qrdbsdkserver.WithRegisterBarrierService(recorder)}
+	if backend != nil {
+		// go-qrdb's own BarrierSeal verifies the SO PIN against the same
+		// backend quicbaasd registers it with.
+		opts = append(opts, qrdbsdkserver.WithRegisterPINBackend(backend))
+	}
+	qrdbsdkserver.RegisterGRPCService(gs, nil, sealHealthAdmin{}, opts...)
 
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -207,7 +223,8 @@ func sealPINBackend(t *testing.T, soPIN string) qrdbsdk.PINBackend {
 // with the Go SDK's gRPC and Unix clients: with an SO PIN configured, a
 // missing or wrong PIN is refused with PermissionDenied — the ErrForbidden
 // REST and MCP return — and the barrier is never reached; the right PIN
-// seals; with no SO PIN configured, seal is unchanged.
+// seals; with no SO PIN configured, seal is unchanged; with no PIN backend,
+// go-qrdb's own BarrierSeal refuses with FailedPrecondition.
 func TestBarrierSealSOPIN_CanonicalRoute(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -215,12 +232,15 @@ func TestBarrierSealSOPIN_CanonicalRoute(t *testing.T) {
 		noBackend  bool
 		pin        string
 		wantSealed bool
+		// wantCode is the refusal's status; zero means PermissionDenied.
+		wantCode codes.Code
 	}{
 		{name: "missing PIN is refused", configured: testSealSOPIN, pin: ""},
 		{name: "wrong PIN is refused", configured: testSealSOPIN, pin: "wrong-pin"},
 		{name: "right PIN seals", configured: testSealSOPIN, pin: testSealSOPIN, wantSealed: true},
 		{name: "no SO PIN set seals without a PIN", configured: "", pin: "", wantSealed: true},
-		{name: "no PIN backend seals without a PIN", noBackend: true, pin: "", wantSealed: true},
+		// go-qrdb's BarrierSeal fails closed without a PIN backend.
+		{name: "no PIN backend is refused", noBackend: true, pin: "", wantCode: codes.FailedPrecondition},
 	}
 	for _, transport := range []string{"grpc", "unix"} {
 		for _, tt := range tests {
@@ -242,9 +262,13 @@ func TestBarrierSealSOPIN_CanonicalRoute(t *testing.T) {
 					}
 					return
 				}
+				wantCode := tt.wantCode
+				if wantCode == codes.OK {
+					wantCode = codes.PermissionDenied
+				}
 				var reqErr *qrdbtransport.RequestError
-				if !errors.As(err, &reqErr) || reqErr.StatusCode != int(codes.PermissionDenied) {
-					t.Fatalf("want PermissionDenied RequestError, got %T %v", err, err)
+				if !errors.As(err, &reqErr) || reqErr.StatusCode != int(wantCode) {
+					t.Fatalf("want %v RequestError, got %T %v", wantCode, err, err)
 				}
 				if got := recorder.sealed.Load(); got != 0 {
 					t.Fatalf("refused seal reached the barrier %d times", got)
