@@ -431,8 +431,28 @@ Call sites read:
   (`TestNewCAService_StampsTheTenantSPIFFESAN`) issues CN
   `admin@fixtures.test` and fails with the error above.
 
-Not read in this pass: the agent, PIV and invite certificate paths in
-`pkg/iam` and `pkg/server`.
+Read in this pass (the agent, PIV and invite certificate paths):
+
+- Agent: `pkg/iam/agent_cert_identity.go` issues nothing; it reads an agent
+  certificate's CN as the qrdb subject and accepts only
+  `^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$` (`:210`), which has no `@` and is a
+  valid SPIFFE path segment. The agent certificate is issued by
+  `pkg/service/fleet_cert_issuer.go:317`-`328` with `SPIFFEName` set to that
+  CN (kind `svc`), so this path is not affected.
+- PIV (the SDK admin factor persister): `sdk/go/auth_admin_factors.go:528`
+  builds the slot CSR with CN = the enrolling subject (`p.subject`, the
+  request's `Subject`, `:203`) and signs it through
+  `Security().Certificate().SignCSR` with usage `client` (`:533`), which
+  reaches `CertificateService.SignCSR` (SPIFFE kind `user`, no
+  `SPIFFEName`). A subject holding `@` is refused at issuance when the server
+  has a trust domain; a plain username is issued as before.
+- Invite: `pkg/service/invite_activation_service.go` issues no certificate.
+  The invited user's email (`inviteEmail`, `:383`) is the WebAuthn account
+  key for the passkey ceremony, not a certificate name.
+
+So the only certificate paths where an `@` name meets the SPIFFE rule are the
+certificate service's caller-supplied CN (listed above) and the SDK PIV admin
+persister's subject. No change was made.
 
 ## 13. A first boot that binds no admin certificate under the default posture
 
