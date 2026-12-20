@@ -523,7 +523,7 @@ var contributions = []contribution{
 		// because it holds attestation:attest: an identity that may request a
 		// quote but not verify the resulting statement is incoherent, and Admin
 		// holds the read verb of every other family it can write (certs:read
-		// beside certs:generate, trust:read beside trust:write). qrdb's roles
+		// beside certs:issue, trust:read beside trust:write). qrdb's roles
 		// are flat, so Admin needs the explicit grant.
 		permission: AttestationVerify,
 		// Self-scope preserves the reach this permission already had: every
@@ -551,7 +551,7 @@ var contributions = []contribution{
 	{
 		// attestation:attest extends a PCR on the HOST TPM and asks for a
 		// signed quote — a host-level mutation that fingerprints platform boot
-		// state, sitting beside Admin's certs:generate and trust:write.
+		// state, sitting beside Admin's certs:issue and trust:write.
 		//
 		// Deliberately granted to no other built-in role:
 		//   - Operator / User: both hold read-strength attestation only; a

@@ -1700,7 +1700,7 @@ paths:
         default:
           description: Response of POST /api/v1/certificate/chain
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/certificate/cross-sign:
     post:
       operationId: post_api_v1_certificate_cross_sign
@@ -1724,7 +1724,7 @@ paths:
         default:
           description: Response of POST /api/v1/certificate/device-identity
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/certificate/issue:
     post:
       operationId: post_api_v1_certificate_issue
@@ -1736,7 +1736,7 @@ paths:
         default:
           description: Response of POST /api/v1/certificate/issue
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/certificate/revoke:
     post:
       operationId: post_api_v1_certificate_revoke
@@ -1748,7 +1748,7 @@ paths:
         default:
           description: Response of POST /api/v1/certificate/revoke
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/certificate/sign-csr:
     post:
       operationId: post_api_v1_certificate_sign_csr
@@ -1760,7 +1760,7 @@ paths:
         default:
           description: Response of POST /api/v1/certificate/sign-csr
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/certificate/tls-config:
     post:
       operationId: post_api_v1_certificate_tls_config
@@ -1772,7 +1772,7 @@ paths:
         default:
           description: Response of POST /api/v1/certificate/tls-config
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/certificate/verify:
     post:
       operationId: post_api_v1_certificate_verify
@@ -1784,7 +1784,7 @@ paths:
         default:
           description: Response of POST /api/v1/certificate/verify
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/cluster/leader:
     get:
       operationId: get_api_v1_cluster_leader
@@ -9554,7 +9554,7 @@ paths:
         default:
           description: Response of POST /api/v1/xkms/ca/issue
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/xkms/ca/revoke:
     post:
       operationId: post_api_v1_xkms_ca_revoke
@@ -9596,7 +9596,7 @@ paths:
         default:
           description: Response of POST /api/v1/xkms/ca/sign
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/xkms/certs:
     get:
       operationId: get_api_v1_xkms_certs
@@ -9619,7 +9619,7 @@ paths:
         default:
           description: Response of POST /api/v1/xkms/certs
       x-quicbaas-auth: permission
-      x-quicbaas-permission: certs:generate
+      x-quicbaas-permission: certs:issue
   /api/v1/xkms/certs/{id}:
     delete:
       operationId: delete_api_v1_xkms_certs_id

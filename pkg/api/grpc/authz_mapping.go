@@ -272,6 +272,10 @@ var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierShareClaimComplete":         true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimBegin":    true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete": true,
+	// The quorum round's begin and submit authenticate each holder by
+	// the share they present; qrdb.proto declares them identity:gated.
+	"/qrdb.v1.QRDBService/BarrierQuorumBegin":  true,
+	"/qrdb.v1.QRDBService/BarrierQuorumSubmit": true,
 }
 
 // providerSettingsPermissions is the further grant a federation provider
@@ -715,8 +719,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.kms.v1.SecretsManagement/EnsureSecret":         {"secrets", "write"},
 
 	// ---- quicbaas.certificate.v1.CertificateService ----
-	"/quicbaas.certificate.v1.CertificateService/IssueCertificate":  {"certs", "generate"},
-	"/quicbaas.certificate.v1.CertificateService/SignCSR":           {"certs", "generate"},
+	"/quicbaas.certificate.v1.CertificateService/IssueCertificate":  {"certs", "issue"},
+	"/quicbaas.certificate.v1.CertificateService/SignCSR":           {"certs", "issue"},
 	"/quicbaas.certificate.v1.CertificateService/RevokeCertificate": {"certs", "revoke"},
 	"/quicbaas.certificate.v1.CertificateService/VerifyCertificate": {"certs", "read"},
 	"/quicbaas.certificate.v1.CertificateService/GetCACertificate":  {"certs", "read"},
@@ -726,7 +730,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	//
 	// CrossSign mints a CA certificate: it re-certifies a foreign ROOT's
 	// subject and public key with basicConstraints CA:TRUE. qrdb states the
-	// boundary explicitly — "Holding certs:generate must not imply the
+	// boundary explicitly — "Holding certs:issue must not imply the
 	// authority to mint a new signing CA" (go-qrdb/pkg/permission/
 	// acme_admin_scope.go) — so it authorizes with ca:create.
 	//
@@ -738,10 +742,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	//
 	// IssueDeviceIdentity mints TCG EK / AK / IEEE 802.1AR IDevID
 	// certificates. Those are END-ENTITY certificates, so they stay in the
-	// leaf-issuance family: certs:generate.
+	// leaf-issuance family: certs:issue.
 	"/quicbaas.certificate.v1.CertificateService/CrossSign":           {"ca", "create"},
-	"/quicbaas.certificate.v1.CertificateService/Chain":               {"certs", "generate"},
-	"/quicbaas.certificate.v1.CertificateService/IssueDeviceIdentity": {"certs", "generate"},
+	"/quicbaas.certificate.v1.CertificateService/Chain":               {"certs", "issue"},
+	"/quicbaas.certificate.v1.CertificateService/IssueDeviceIdentity": {"certs", "issue"},
 
 	// ---- quicbaas.attestation.v1.AttestationService ----
 	//
@@ -1304,6 +1308,9 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// caller's tenant (bound by this interceptor), so the grant reads only
 	// that tenant's events.
 	"/qrdb.v1.AuditService/Query": {"audit", "query"},
+	// Chain verification, under the permissions qrdb.proto declares.
+	"/qrdb.v1.AuditService/VerifyChain":           {"audit", "verify"},
+	"/qrdb.v1.AuditService/VerifyReplicatedChain": {"audit", "verify_replicated"},
 
 	// ---- qrdb.v1.QRDBService: time-series ----
 	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
@@ -1342,9 +1349,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// see qrdbIdentityGatedMethods.
 	"/qrdb.v1.QRDBService/BarrierOfficerRegister":         {"seal", "officer_register"},
 	"/qrdb.v1.QRDBService/BarrierOfficerList":             {"seal", "officer_list"},
-	"/qrdb.v1.QRDBService/BarrierOfficerClaimStatus":      {"seal", "officer_list"},
-	"/qrdb.v1.QRDBService/BarrierShamirSealVote":          {"seal", "submit_seal_vote"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryOfficerRegister": {"seal", "officer_register"},
+	// Quorum-domain lifecycle. go-quicbaas offers no route of its own for
+	// these; the qrdb.v1 service it registers serves them, under the
+	// permission qrdb.proto declares in each method's option.
+	"/qrdb.v1.QRDBService/BarrierChangePassphrase": {"seal", "rekey"},
+	"/qrdb.v1.QRDBService/BarrierClusterUnseal":    {"seal", "unseal"},
+	"/qrdb.v1.QRDBService/BarrierRekeyStart":       {"seal", "rekey"},
+	"/qrdb.v1.QRDBService/BarrierOfficerRevoke":    {"seal", "officer_revoke"},
 	// Recovery key lifecycle.
 	"/qrdb.v1.QRDBService/BarrierRecoveryGenerate": {"seal", "generate_recovery"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryDelete":   {"seal", "generate_recovery"},
@@ -1366,6 +1378,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/CredentialListVersions":    {"credentials", "list_versions"},
 	"/qrdb.v1.QRDBService/CredentialStore":           {"credentials", "store"},
 	"/qrdb.v1.QRDBService/CredentialRetrieve":        {"credentials", "retrieve"},
+	// Rotation policy and the migration-conflict surface, under the
+	// permission qrdb.proto declares in each method's option.
+	"/qrdb.v1.QRDBService/CredentialSetRotationPolicy":        {"credentials", "rotate"},
+	"/qrdb.v1.QRDBService/CredentialRotationPolicy":           {"credentials", "rotate"},
+	"/qrdb.v1.QRDBService/CredentialMigrationConflicts":       {"credentials", "list"},
+	"/qrdb.v1.QRDBService/CredentialResolveMigrationConflict": {"credentials", "rotate"},
 
 	// ---- qrdb.v1.QRDBService: user management ----
 	// Backs the qrdb SDK's Security().Auth().Factors() subject resolution
@@ -1414,7 +1432,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/RestoreToRevision": {"mvcc", "restore"},
 	"/qrdb.v1.QRDBService/Transaction":       {"transaction", "execute"},
 	"/qrdb.v1.QRDBService/Batch":             {"batch", "execute"},
-	"/qrdb.v1.QRDBService/BatchImport":       {"batch", "execute"},
 	"/qrdb.v1.QRDBService/IndexCreate":       {"index", "create"},
 	"/qrdb.v1.QRDBService/IndexDrop":         {"index", "drop"},
 	"/qrdb.v1.QRDBService/IndexQuery":        {"index", "query"},
@@ -1448,6 +1465,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.UserAuthFactorService/List":    {"user_authfactors", "list"},
 	"/qrdb.v1.UserAuthFactorService/Get":     {"user_authfactors", "get"},
 	"/qrdb.v1.UserAuthFactorService/Remove":  {"user_authfactors", "remove"},
+	"/qrdb.v1.UserAuthFactorService/Delete":  {"user_authfactors", "add"},
 	"/qrdb.v1.UserAuthFactorService/Rotate":  {"user_authfactors", "rotate"},
 	"/qrdb.v1.UserAuthFactorService/Relabel": {"user_authfactors", "relabel"},
 	"/qrdb.v1.UserAuthFactorService/Login":   {"user_authfactors", "login"},
