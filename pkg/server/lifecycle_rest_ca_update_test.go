@@ -56,7 +56,8 @@ func newRESTCAUpdateTestServer(t *testing.T, first xkmssdk.TrustedCA) *Server {
 }
 
 // restSignedLeaf posts a CSR to rs's /api/v1/xkms/ca/sign handler and
-// returns the certificate it answers with.
+// returns the certificate_pem of its typed answer, after checking it holds
+// the CSR's key; the caller checks its issuer.
 func restSignedLeaf(t *testing.T, rs *restapi.Server) *x509.Certificate {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -84,31 +85,22 @@ func restSignedLeaf(t *testing.T, rs *restapi.Server) *x509.Certificate {
 	if w.Code != http.StatusOK {
 		t.Fatalf("sign: status %d; body=%s", w.Code, w.Body.String())
 	}
-	var fields map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &fields); err != nil {
+	var resp xkmstransport.SignCSRResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode the sign response: %v", err)
 	}
-	for _, v := range fields {
-		text, ok := v.(string)
-		if !ok {
-			continue
-		}
-		raw := []byte(text)
-		if decoded, err := base64.StdEncoding.DecodeString(text); err == nil {
-			raw = decoded
-		}
-		block, _ := pem.Decode(raw)
-		if block == nil || block.Type != "CERTIFICATE" {
-			continue
-		}
-		leaf, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			t.Fatalf("parse the signed certificate: %v", err)
-		}
-		return leaf
+	block, rest := pem.Decode(resp.CertificatePEM)
+	if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
+		t.Fatalf("certificate_pem is not one certificate: %s", w.Body.String())
 	}
-	t.Fatalf("the sign response carries no certificate: %s", w.Body.String())
-	return nil
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse the signed certificate: %v", err)
+	}
+	if !key.PublicKey.Equal(leaf.PublicKey) {
+		t.Fatal("the signed certificate does not hold the CSR's key")
+	}
+	return leaf
 }
 
 // restLeafSignedBy reports whether ca's bundle verifies leaf.
