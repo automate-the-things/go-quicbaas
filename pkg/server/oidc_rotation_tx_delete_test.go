@@ -83,7 +83,7 @@ func TestOIDCSigningStore_StaleHolderDeleteKeepsSuccessorsCommittedKey(t *testin
 // its own: the lease, the version record (present or absent) and the bytes.
 func TestOIDCKeyMaterialStore_FencedDeleteChecksLeaseRecordAndBytes(t *testing.T) {
 	name := oidcSystemKey("", "oidc-test-material")
-	record := "system" + oidcSigningVersionSegment + iam.OIDCSigningKeyCN
+	record := oidcVersionRecordKey("system", iam.OIDCSigningKeyCN)
 	leaseKey := oidcRotationLeasePrefix + "system/" + iam.OIDCSigningKeyCN
 	observed := []byte("observed bytes")
 	for _, tc := range []struct {

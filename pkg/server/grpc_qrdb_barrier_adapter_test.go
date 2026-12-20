@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
@@ -23,34 +24,26 @@ type stubBarrierClient struct {
 
 	unsealErr error
 
+	changePassErr error
+
 	sealErr error
 
 	statusResp *transport.BarrierStatusResponse
 	statusErr  error
 
+	clusterUnsealResp *transport.ClusterSeal
+	clusterUnsealErr  error
+
 	shamirResp *transport.BarrierInitializeShamirResponse
 	shamirErr  error
 
-	shareResp *transport.BarrierUnsealShareResponse
-	shareErr  error
-
-	unsealSharesErr error
-
-	rekeyResp *transport.BarrierRekeyResponse
-	rekeyErr  error
-
 	recoveryResp *transport.BarrierRecoveryKeysResponse
 	recoveryErr  error
-
-	recoverErr error
 
 	deleteRecoveryErr error
 
 	hasRecoveryResp *transport.BarrierHasRecoveryKeysResponse
 	hasRecoveryErr  error
-
-	rootTokenResp *transport.BarrierRootTokenResponse
-	rootTokenErr  error
 
 	officerRegisterResp *transport.OfficerRegisterResponse
 	officerRegisterErr  error
@@ -58,17 +51,14 @@ type stubBarrierClient struct {
 	officerListResp []*transport.OfficerStatus
 	officerListErr  error
 
-	claimStatusResp []*transport.OfficerStatus
-	claimStatusErr  error
-
 	claimBeginResp *transport.ShareClaimBeginResponse
 	claimBeginErr  error
 
 	claimCompleteResp *transport.ShareClaimCompleteResponse
 	claimCompleteErr  error
 
-	sealVoteResp *transport.ShamirSealVoteResponse
-	sealVoteErr  error
+	quorumRoundResp *transport.QuorumRound
+	quorumRoundErr  error
 
 	recoveryRegisterResp *transport.OfficerRegisterResponse
 	recoveryRegisterErr  error
@@ -81,10 +71,14 @@ type stubBarrierClient struct {
 
 	lastInitSecret       string
 	lastUnsealSecret     string
+	lastChangePass       *transport.BarrierChangePassphraseRequest
+	lastShamir           *transport.BarrierInitializeShamirRequest
+	lastRecoveryKeys     *transport.BarrierGenerateRecoveryKeysRequest
 	lastOfficerRegister  *transport.OfficerRegisterRequest
 	lastClaimBegin       *transport.ShareClaimBeginRequest
 	lastClaimComplete    *transport.ShareClaimCompleteRequest
-	lastSealVoteShare    string
+	lastRekeyStart       *transport.RekeyStartRequest
+	lastOfficerRevoke    *transport.OfficerRevokeRequest
 	lastRecoveryRegister *transport.OfficerRegisterRequest
 	lastRecoveryBegin    *transport.ShareClaimBeginRequest
 	lastRecoveryComplete *transport.ShareClaimCompleteRequest
@@ -100,38 +94,33 @@ func (s *stubBarrierClient) BarrierUnseal(_ context.Context, req *transport.Barr
 	return s.unsealErr
 }
 
+func (s *stubBarrierClient) BarrierChangePassphrase(_ context.Context, req *transport.BarrierChangePassphraseRequest) error {
+	s.lastChangePass = req
+	return s.changePassErr
+}
+
 func (s *stubBarrierClient) BarrierSeal(_ context.Context) error { return s.sealErr }
 
 func (s *stubBarrierClient) BarrierStatus(_ context.Context) (*transport.BarrierStatusResponse, error) {
 	return s.statusResp, s.statusErr
 }
 
+func (s *stubBarrierClient) BarrierClusterUnseal(_ context.Context) (*transport.ClusterSeal, error) {
+	return s.clusterUnsealResp, s.clusterUnsealErr
+}
+
 func (s *stubBarrierClient) BarrierEnableEncryption(_ context.Context, _ *transport.BarrierEnableEncryptionRequest) (*transport.BarrierEnableEncryptionResponse, error) {
 	return &transport.BarrierEnableEncryptionResponse{Status: "migration_started"}, nil
 }
 
-func (s *stubBarrierClient) BarrierInitializeShamir(_ context.Context, _ *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
+func (s *stubBarrierClient) BarrierInitializeShamir(_ context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
+	s.lastShamir = req
 	return s.shamirResp, s.shamirErr
 }
 
-func (s *stubBarrierClient) BarrierUnsealWithShare(_ context.Context, _ *transport.BarrierUnsealShareRequest) (*transport.BarrierUnsealShareResponse, error) {
-	return s.shareResp, s.shareErr
-}
-
-func (s *stubBarrierClient) BarrierUnsealWithShares(_ context.Context, _ *transport.BarrierUnsealSharesRequest) error {
-	return s.unsealSharesErr
-}
-
-func (s *stubBarrierClient) BarrierRekey(_ context.Context, _ *transport.BarrierRekeyRequest) (*transport.BarrierRekeyResponse, error) {
-	return s.rekeyResp, s.rekeyErr
-}
-
-func (s *stubBarrierClient) BarrierGenerateRecoveryKeys(_ context.Context, _ *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+func (s *stubBarrierClient) BarrierGenerateRecoveryKeys(_ context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+	s.lastRecoveryKeys = req
 	return s.recoveryResp, s.recoveryErr
-}
-
-func (s *stubBarrierClient) BarrierRecoverWithKeys(_ context.Context, _ *transport.BarrierRecoverWithKeysRequest) error {
-	return s.recoverErr
 }
 
 func (s *stubBarrierClient) BarrierDeleteRecoveryKeys(_ context.Context) error {
@@ -142,10 +131,6 @@ func (s *stubBarrierClient) BarrierHasRecoveryKeys(_ context.Context) (*transpor
 	return s.hasRecoveryResp, s.hasRecoveryErr
 }
 
-func (s *stubBarrierClient) BarrierGenerateRootToken(_ context.Context, _ *transport.BarrierGenerateRootTokenRequest) (*transport.BarrierRootTokenResponse, error) {
-	return s.rootTokenResp, s.rootTokenErr
-}
-
 func (s *stubBarrierClient) OfficerRegister(_ context.Context, req *transport.OfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
 	s.lastOfficerRegister = req
 	return s.officerRegisterResp, s.officerRegisterErr
@@ -153,10 +138,6 @@ func (s *stubBarrierClient) OfficerRegister(_ context.Context, req *transport.Of
 
 func (s *stubBarrierClient) OfficerList(_ context.Context) ([]*transport.OfficerStatus, error) {
 	return s.officerListResp, s.officerListErr
-}
-
-func (s *stubBarrierClient) OfficerClaimStatus(_ context.Context) ([]*transport.OfficerStatus, error) {
-	return s.claimStatusResp, s.claimStatusErr
 }
 
 func (s *stubBarrierClient) ShareClaimBegin(_ context.Context, req *transport.ShareClaimBeginRequest) (*transport.ShareClaimBeginResponse, error) {
@@ -169,9 +150,22 @@ func (s *stubBarrierClient) ShareClaimComplete(_ context.Context, req *transport
 	return s.claimCompleteResp, s.claimCompleteErr
 }
 
-func (s *stubBarrierClient) ShamirSealVote(_ context.Context, req *transport.ShamirSealVoteRequest) (*transport.ShamirSealVoteResponse, error) {
-	s.lastSealVoteShare = req.Share
-	return s.sealVoteResp, s.sealVoteErr
+func (s *stubBarrierClient) BarrierQuorumBegin(_ context.Context, _ *transport.QuorumBeginRequest) (*transport.QuorumChallenge, error) {
+	return &transport.QuorumChallenge{}, nil
+}
+
+func (s *stubBarrierClient) BarrierQuorumSubmit(_ context.Context, _ *transport.QuorumSubmitRequest) (*transport.QuorumOutcome, error) {
+	return &transport.QuorumOutcome{}, nil
+}
+
+func (s *stubBarrierClient) BarrierRekeyStart(_ context.Context, req *transport.RekeyStartRequest) (*transport.QuorumRound, error) {
+	s.lastRekeyStart = req
+	return s.quorumRoundResp, s.quorumRoundErr
+}
+
+func (s *stubBarrierClient) BarrierOfficerRevoke(_ context.Context, req *transport.OfficerRevokeRequest) (*transport.QuorumRound, error) {
+	s.lastOfficerRevoke = req
+	return s.quorumRoundResp, s.quorumRoundErr
 }
 
 func (s *stubBarrierClient) RecoveryOfficerRegister(_ context.Context, req *transport.OfficerRegisterRequest) (*transport.OfficerRegisterResponse, error) {
@@ -311,81 +305,65 @@ func TestQRDBBarrierClientServicer_Shamir(t *testing.T) {
 		Threshold: 2, TotalShares: 3, ShareCount: 3,
 	}}
 	s := newQRDBBarrierClientServicer(c)
-	info, err := s.BarrierInitializeShamir(ctx, []byte("secret"), 2, 3)
+	info, err := s.BarrierInitializeShamir(ctx, 2, 3, seal.FactorPolicyDesignated)
 	if err != nil {
 		t.Fatalf("BarrierInitializeShamir: %v", err)
 	}
 	if info.Threshold != 2 || info.TotalShares != 3 || info.ShareCount != 3 {
 		t.Fatalf("shamir mapping wrong: %+v", info)
 	}
+	if c.lastShamir.Threshold != 2 || c.lastShamir.TotalShares != 3 || c.lastShamir.Policy != string(seal.FactorPolicyDesignated) {
+		t.Fatalf("shamir request not propagated: %+v", c.lastShamir)
+	}
 
 	want := errors.New("shamir fail")
 	c2 := &stubBarrierClient{shamirErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierInitializeShamir(ctx, []byte("s"), 1, 1); !errors.Is(err, want) {
+	if _, err := s2.BarrierInitializeShamir(ctx, 1, 1, seal.FactorPolicyDesignated); !errors.Is(err, want) {
 		t.Fatalf("expected err, got %v", err)
 	}
 }
 
-func TestQRDBBarrierClientServicer_UnsealWithShare(t *testing.T) {
-	ctx := context.Background()
-
-	c := &stubBarrierClient{shareResp: &transport.BarrierUnsealShareResponse{
-		Required: 3, Submitted: 1, Complete: false,
-	}}
-	s := newQRDBBarrierClientServicer(c)
-	prog, err := s.BarrierUnsealWithShare(ctx, "share")
-	if err != nil {
-		t.Fatalf("BarrierUnsealWithShare: %v", err)
-	}
-	if prog.Required != 3 || prog.Submitted != 1 || prog.Complete {
-		t.Fatalf("progress mapping wrong: %+v", prog)
-	}
-
-	want := errors.New("share fail")
-	c2 := &stubBarrierClient{shareErr: want}
-	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierUnsealWithShare(ctx, "x"); !errors.Is(err, want) {
-		t.Fatalf("expected err, got %v", err)
-	}
-}
-
-func TestQRDBBarrierClientServicer_UnsealWithShares(t *testing.T) {
+func TestQRDBBarrierClientServicer_ChangePassphrase(t *testing.T) {
 	ctx := context.Background()
 
 	c := &stubBarrierClient{}
 	s := newQRDBBarrierClientServicer(c)
-	if err := s.BarrierUnsealWithShares(ctx, []string{"a", "b"}); err != nil {
-		t.Fatalf("BarrierUnsealWithShares: %v", err)
+	if err := s.BarrierChangePassphrase(ctx, []byte("old"), []byte("new")); err != nil {
+		t.Fatalf("BarrierChangePassphrase: %v", err)
+	}
+	if string(c.lastChangePass.Current) != "old" || string(c.lastChangePass.Next) != "new" {
+		t.Fatalf("change passphrase request not propagated: %+v", c.lastChangePass)
 	}
 
-	want := errors.New("fail")
-	c2 := &stubBarrierClient{unsealSharesErr: want}
+	want := errors.New("change fail")
+	c2 := &stubBarrierClient{changePassErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if err := s2.BarrierUnsealWithShares(ctx, nil); !errors.Is(err, want) {
+	if err := s2.BarrierChangePassphrase(ctx, nil, nil); !errors.Is(err, want) {
 		t.Fatalf("expected err, got %v", err)
 	}
 }
 
-func TestQRDBBarrierClientServicer_Rekey(t *testing.T) {
+func TestQRDBBarrierClientServicer_ClusterUnseal(t *testing.T) {
 	ctx := context.Background()
 
-	c := &stubBarrierClient{rekeyResp: &transport.BarrierRekeyResponse{
-		Threshold: 1, TotalShares: 1, ShareCount: 1,
+	c := &stubBarrierClient{clusterUnsealResp: &transport.ClusterSeal{
+		Active: true, Epoch: 7, Principal: "admin", Node: "n1",
+		At: "2026-03-04T05:06:07.5Z", Local: "serving",
 	}}
 	s := newQRDBBarrierClientServicer(c)
-	info, err := s.BarrierRekey(ctx, 1, 1)
+	rep, err := s.BarrierClusterUnseal(ctx)
 	if err != nil {
-		t.Fatalf("BarrierRekey: %v", err)
+		t.Fatalf("BarrierClusterUnseal: %v", err)
 	}
-	if info.Threshold != 1 || info.TotalShares != 1 || info.ShareCount != 1 {
-		t.Fatalf("rekey mapping wrong: %+v", info)
+	if !rep.Active || rep.Epoch != 7 || rep.Principal != "admin" || rep.Node != "n1" || rep.At.IsZero() {
+		t.Fatalf("cluster seal mapping wrong: %+v", rep)
 	}
 
-	want := errors.New("rekey fail")
-	c2 := &stubBarrierClient{rekeyErr: want}
+	want := errors.New("cluster fail")
+	c2 := &stubBarrierClient{clusterUnsealErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierRekey(ctx, 1, 1); !errors.Is(err, want) {
+	if _, err := s2.BarrierClusterUnseal(ctx); !errors.Is(err, want) {
 		t.Fatalf("expected err, got %v", err)
 	}
 }
@@ -397,30 +375,30 @@ func TestQRDBBarrierClientServicer_RecoveryKeys(t *testing.T) {
 		Threshold: 2, Total: 3, ShareCount: 3,
 	}}
 	s := newQRDBBarrierClientServicer(c)
-	info, err := s.BarrierGenerateRecoveryKeys(ctx, 2, 3)
+	info, err := s.BarrierGenerateRecoveryKeys(ctx, 2, seal.FactorPolicyDesignated)
 	if err != nil {
 		t.Fatalf("BarrierGenerateRecoveryKeys: %v", err)
 	}
 	if info.Threshold != 2 || info.Total != 3 || info.ShareCount != 3 {
 		t.Fatalf("recovery mapping wrong: %+v", info)
 	}
+	if c.lastRecoveryKeys.Threshold != 2 || c.lastRecoveryKeys.Policy != string(seal.FactorPolicyDesignated) {
+		t.Fatalf("recovery request not propagated: %+v", c.lastRecoveryKeys)
+	}
 
 	want := errors.New("rec fail")
 	c2 := &stubBarrierClient{recoveryErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierGenerateRecoveryKeys(ctx, 1, 1); !errors.Is(err, want) {
+	if _, err := s2.BarrierGenerateRecoveryKeys(ctx, 1, seal.FactorPolicyDesignated); !errors.Is(err, want) {
 		t.Fatalf("expected err, got %v", err)
 	}
 }
 
-func TestQRDBBarrierClientServicer_RecoverDeleteHas(t *testing.T) {
+func TestQRDBBarrierClientServicer_DeleteHasRecoveryKeys(t *testing.T) {
 	ctx := context.Background()
 
 	c := &stubBarrierClient{hasRecoveryResp: &transport.BarrierHasRecoveryKeysResponse{HasKeys: true}}
 	s := newQRDBBarrierClientServicer(c)
-	if err := s.BarrierRecoverWithKeys(ctx, []string{"a"}); err != nil {
-		t.Fatalf("BarrierRecoverWithKeys: %v", err)
-	}
 	if err := s.BarrierDeleteRecoveryKeys(ctx); err != nil {
 		t.Fatalf("BarrierDeleteRecoveryKeys: %v", err)
 	}
@@ -430,11 +408,8 @@ func TestQRDBBarrierClientServicer_RecoverDeleteHas(t *testing.T) {
 	}
 
 	want := errors.New("fail")
-	c2 := &stubBarrierClient{recoverErr: want, deleteRecoveryErr: want, hasRecoveryErr: want}
+	c2 := &stubBarrierClient{deleteRecoveryErr: want, hasRecoveryErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if err := s2.BarrierRecoverWithKeys(ctx, nil); !errors.Is(err, want) {
-		t.Fatalf("recover err: %v", err)
-	}
 	if err := s2.BarrierDeleteRecoveryKeys(ctx); !errors.Is(err, want) {
 		t.Fatalf("delete err: %v", err)
 	}
@@ -443,72 +418,46 @@ func TestQRDBBarrierClientServicer_RecoverDeleteHas(t *testing.T) {
 	}
 }
 
-func TestQRDBBarrierClientServicer_GenerateRootToken(t *testing.T) {
-	ctx := context.Background()
-
-	ts := "2026-03-04T05:06:07Z"
-	c := &stubBarrierClient{rootTokenResp: &transport.BarrierRootTokenResponse{Token: "tok", CreatedAt: ts}}
-	s := newQRDBBarrierClientServicer(c)
-	info, err := s.BarrierGenerateRootToken(ctx, []string{"s1"})
-	if err != nil {
-		t.Fatalf("BarrierGenerateRootToken: %v", err)
-	}
-	if info.Token != "tok" || info.CreatedAt.IsZero() {
-		t.Fatalf("root token mapping wrong: %+v", info)
-	}
-
-	// nano fallback + invalid path
-	c.rootTokenResp = &transport.BarrierRootTokenResponse{Token: "t", CreatedAt: "2026-03-04T05:06:07.5Z"}
-	if info, err := s.BarrierGenerateRootToken(ctx, nil); err != nil || info.CreatedAt.IsZero() {
-		t.Fatalf("nano path: info=%+v err=%v", info, err)
-	}
-	c.rootTokenResp = &transport.BarrierRootTokenResponse{Token: "t", CreatedAt: "bad"}
-	if info, err := s.BarrierGenerateRootToken(ctx, nil); err != nil || !info.CreatedAt.IsZero() {
-		t.Fatalf("bad timestamp path: info=%+v err=%v", info, err)
-	}
-
-	want := errors.New("rt fail")
-	c2 := &stubBarrierClient{rootTokenErr: want}
-	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierGenerateRootToken(ctx, nil); !errors.Is(err, want) {
-		t.Fatalf("expected err, got %v", err)
-	}
-}
-
 func TestQRDBBarrierClientServicer_OfficerRegister(t *testing.T) {
 	ctx := context.Background()
 
 	c := &stubBarrierClient{officerRegisterResp: &transport.OfficerRegisterResponse{
-		CertPEM: []byte("cert"), ShareIndex: 2,
+		CertPEM: "cert", Role: string(seal.RoleSecurityOfficer), Designated: "piv", Factors: []string{"piv"},
 	}}
 	s := newQRDBBarrierClientServicer(c)
-	result, err := s.BarrierOfficerRegister(ctx, &qrdbsdk.BarrierOfficerRegisterRequest{
-		Username:          "so-1",
-		CSRPEM:            []byte("csr"),
-		AuthenticatorType: "piv",
-		AuthenticatorRef:  "slot-9a",
+	result, err := s.BarrierOfficerRegister(ctx, seal.DomainUnseal, &qrdbsdk.BarrierOfficerRegisterRequest{
+		Username:   "so-1",
+		Role:       seal.RoleSecurityOfficer,
+		CSRPEM:     []byte("csr"),
+		Designated: "piv",
 	})
 	if err != nil {
 		t.Fatalf("BarrierOfficerRegister: %v", err)
 	}
-	if string(result.CertPEM) != "cert" || result.ShareIndex != 2 {
+	if string(result.CertPEM) != "cert" || result.Role != seal.RoleSecurityOfficer || result.Designated != "piv" {
 		t.Fatalf("register mapping wrong: %+v", result)
 	}
 	req := c.lastOfficerRegister
-	if req.Username != "so-1" || string(req.CSRPEM) != "csr" ||
-		req.AuthenticatorType != "piv" || req.AuthenticatorRef != "slot-9a" {
+	if req.Username != "so-1" || req.CSRPEM != "csr" || req.Role != string(seal.RoleSecurityOfficer) || req.Designated != "piv" {
 		t.Fatalf("register request not propagated: %+v", req)
+	}
+	if c.lastRecoveryRegister != nil {
+		t.Fatalf("unseal-domain register reached the recovery route")
+	}
+
+	if _, err := s.BarrierOfficerRegister(ctx, seal.QuorumDomain("bogus"), &qrdbsdk.BarrierOfficerRegisterRequest{Username: "x"}); err == nil {
+		t.Fatal("expected unknown domain to be refused")
 	}
 
 	want := errors.New("register fail")
 	c2 := &stubBarrierClient{officerRegisterErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierOfficerRegister(ctx, &qrdbsdk.BarrierOfficerRegisterRequest{Username: "x"}); !errors.Is(err, want) {
+	if _, err := s2.BarrierOfficerRegister(ctx, seal.DomainUnseal, &qrdbsdk.BarrierOfficerRegisterRequest{Username: "x"}); !errors.Is(err, want) {
 		t.Fatalf("expected err, got %v", err)
 	}
 }
 
-func TestQRDBBarrierClientServicer_OfficerListClaimStatus(t *testing.T) {
+func TestQRDBBarrierClientServicer_OfficerList(t *testing.T) {
 	ctx := context.Background()
 
 	enrolled := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -519,43 +468,37 @@ func TestQRDBBarrierClientServicer_OfficerListClaimStatus(t *testing.T) {
 			Username:       "so-1",
 			CertThumbprint: "thumb",
 			ShareIndex:     1,
-			AuthFactor:     "piv",
+			Factors:        []string{"piv"},
 			EnrolledAt:     enrolled,
 			ClaimedAt:      claimed,
 			SharePending:   true,
 		},
 	}
 
-	c := &stubBarrierClient{officerListResp: officers, claimStatusResp: officers}
+	c := &stubBarrierClient{officerListResp: officers}
 	s := newQRDBBarrierClientServicer(c)
-
-	for name, call := range map[string]func() ([]*qrdbsdk.BarrierOfficerStatus, error){
-		"OfficerList":        func() ([]*qrdbsdk.BarrierOfficerStatus, error) { return s.BarrierOfficerList(ctx) },
-		"OfficerClaimStatus": func() ([]*qrdbsdk.BarrierOfficerStatus, error) { return s.BarrierOfficerClaimStatus(ctx) },
-	} {
-		got, err := call()
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if len(got) != 1 {
-			t.Fatalf("%s: expected nil entry skipped, got %d entries", name, len(got))
-		}
-		o := got[0]
-		if o.Username != "so-1" || o.CertThumbprint != "thumb" || o.ShareIndex != 1 ||
-			o.AuthFactor != "piv" || !o.EnrolledAt.Equal(enrolled) ||
-			!o.ClaimedAt.Equal(claimed) || !o.SharePending {
-			t.Fatalf("%s mapping wrong: %+v", name, o)
-		}
+	got, err := s.BarrierOfficerList(ctx, seal.DomainUnseal)
+	if err != nil {
+		t.Fatalf("BarrierOfficerList: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected nil entry skipped, got %d entries", len(got))
+	}
+	o := got[0]
+	if o.Username != "so-1" || o.CertThumbprint != "thumb" || o.ShareIndex != 1 ||
+		len(o.Factors) != 1 || o.Factors[0] != "piv" || !o.EnrolledAt.Equal(enrolled) ||
+		!o.ClaimedAt.Equal(claimed) || !o.SharePending {
+		t.Fatalf("list mapping wrong: %+v", o)
+	}
+	if _, err := s.BarrierOfficerList(ctx, seal.DomainRecovery); err == nil {
+		t.Fatal("expected the recovery domain list to be refused")
 	}
 
 	want := errors.New("list fail")
-	c2 := &stubBarrierClient{officerListErr: want, claimStatusErr: want}
+	c2 := &stubBarrierClient{officerListErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierOfficerList(ctx); !errors.Is(err, want) {
+	if _, err := s2.BarrierOfficerList(ctx, seal.DomainUnseal); !errors.Is(err, want) {
 		t.Fatalf("list err: %v", err)
-	}
-	if _, err := s2.BarrierOfficerClaimStatus(ctx); !errors.Is(err, want) {
-		t.Fatalf("claim status err: %v", err)
 	}
 }
 
@@ -567,7 +510,7 @@ func TestQRDBBarrierClientServicer_ShareClaimBegin(t *testing.T) {
 		NonceHex: "abcd", ExpiresAt: expires,
 	}}
 	s := newQRDBBarrierClientServicer(c)
-	challenge, err := s.BarrierShareClaimBegin(ctx, "so-1", "local-thumbprint-ignored")
+	challenge, err := s.BarrierShareClaimBegin(ctx, seal.DomainUnseal, "so-1", "local-thumbprint-ignored")
 	if err != nil {
 		t.Fatalf("BarrierShareClaimBegin: %v", err)
 	}
@@ -581,7 +524,7 @@ func TestQRDBBarrierClientServicer_ShareClaimBegin(t *testing.T) {
 	want := errors.New("begin fail")
 	c2 := &stubBarrierClient{claimBeginErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierShareClaimBegin(ctx, "so-1", ""); !errors.Is(err, want) {
+	if _, err := s2.BarrierShareClaimBegin(ctx, seal.DomainUnseal, "so-1", ""); !errors.Is(err, want) {
 		t.Fatalf("expected err, got %v", err)
 	}
 }
@@ -590,14 +533,14 @@ func TestQRDBBarrierClientServicer_ShareClaimComplete(t *testing.T) {
 	ctx := context.Background()
 
 	c := &stubBarrierClient{claimCompleteResp: &transport.ShareClaimCompleteResponse{
-		ShareIndex: 3, ShareBytes: []byte("share"),
+		ShareIndex: 3, Envelope: []byte("envelope"),
 	}}
 	s := newQRDBBarrierClientServicer(c)
-	result, err := s.BarrierShareClaimComplete(ctx, "so-1", "abcd", []byte("sig"), "local-thumbprint-ignored")
+	result, err := s.BarrierShareClaimComplete(ctx, seal.DomainUnseal, "so-1", "abcd", []byte("sig"), "local-thumbprint-ignored")
 	if err != nil {
 		t.Fatalf("BarrierShareClaimComplete: %v", err)
 	}
-	if result.ShareIndex != 3 || string(result.ShareBytes) != "share" {
+	if result.ShareIndex != 3 || string(result.Envelope) != "envelope" {
 		t.Fatalf("claim complete mapping wrong: %+v", result)
 	}
 	req := c.lastClaimComplete
@@ -608,34 +551,43 @@ func TestQRDBBarrierClientServicer_ShareClaimComplete(t *testing.T) {
 	want := errors.New("complete fail")
 	c2 := &stubBarrierClient{claimCompleteErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierShareClaimComplete(ctx, "so-1", "n", nil, ""); !errors.Is(err, want) {
+	if _, err := s2.BarrierShareClaimComplete(ctx, seal.DomainUnseal, "so-1", "n", nil, ""); !errors.Is(err, want) {
 		t.Fatalf("expected err, got %v", err)
 	}
 }
 
-func TestQRDBBarrierClientServicer_ShamirSealVote(t *testing.T) {
+func TestQRDBBarrierClientServicer_RekeyStartAndRevoke(t *testing.T) {
 	ctx := context.Background()
 
-	c := &stubBarrierClient{sealVoteResp: &transport.ShamirSealVoteResponse{
-		Required: 3, Submitted: 2, Complete: false,
+	c := &stubBarrierClient{quorumRoundResp: &transport.QuorumRound{
+		Domain: string(seal.DomainUnseal), Required: 2, Submitted: 0, NewThreshold: 3,
 	}}
 	s := newQRDBBarrierClientServicer(c)
-	prog, err := s.BarrierShamirSealVote(ctx, "share-1")
+	round, err := s.BarrierRekeyStart(ctx, seal.DomainUnseal, 3, seal.FactorPolicyDesignated, "so-pin")
 	if err != nil {
-		t.Fatalf("BarrierShamirSealVote: %v", err)
+		t.Fatalf("BarrierRekeyStart: %v", err)
 	}
-	if prog.Required != 3 || prog.Submitted != 2 || prog.Complete {
-		t.Fatalf("seal vote mapping wrong: %+v", prog)
+	if round.Domain != seal.DomainUnseal || round.Required != 2 || round.NewThreshold != 3 {
+		t.Fatalf("rekey round mapping wrong: %+v", round)
 	}
-	if c.lastSealVoteShare != "share-1" {
-		t.Fatalf("share not propagated: %q", c.lastSealVoteShare)
+	if c.lastRekeyStart.Threshold != 3 || string(c.lastRekeyStart.SOPin) != "so-pin" {
+		t.Fatalf("rekey request not propagated: %+v", c.lastRekeyStart)
+	}
+	if _, err := s.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "so-2", 2, "so-pin"); err != nil {
+		t.Fatalf("BarrierOfficerRevoke: %v", err)
+	}
+	if c.lastOfficerRevoke.Username != "so-2" || c.lastOfficerRevoke.Threshold != 2 {
+		t.Fatalf("revoke request not propagated: %+v", c.lastOfficerRevoke)
 	}
 
-	want := errors.New("vote fail")
-	c2 := &stubBarrierClient{sealVoteErr: want}
+	want := errors.New("round fail")
+	c2 := &stubBarrierClient{quorumRoundErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierShamirSealVote(ctx, "x"); !errors.Is(err, want) {
-		t.Fatalf("expected err, got %v", err)
+	if _, err := s2.BarrierRekeyStart(ctx, seal.DomainUnseal, 1, seal.FactorPolicyDesignated, ""); !errors.Is(err, want) {
+		t.Fatalf("rekey err: %v", err)
+	}
+	if _, err := s2.BarrierOfficerRevoke(ctx, seal.DomainUnseal, "x", 1, ""); !errors.Is(err, want) {
+		t.Fatalf("revoke err: %v", err)
 	}
 }
 
@@ -643,26 +595,29 @@ func TestQRDBBarrierClientServicer_RecoveryOfficerRegister(t *testing.T) {
 	ctx := context.Background()
 
 	c := &stubBarrierClient{recoveryRegisterResp: &transport.OfficerRegisterResponse{
-		CertPEM: []byte("rcert"), ShareIndex: 4,
+		CertPEM: "rcert", Role: string(seal.RoleSecurityOfficer),
 	}}
 	s := newQRDBBarrierClientServicer(c)
-	result, err := s.BarrierRecoveryOfficerRegister(ctx, &qrdbsdk.BarrierOfficerRegisterRequest{
+	result, err := s.BarrierOfficerRegister(ctx, seal.DomainRecovery, &qrdbsdk.BarrierOfficerRegisterRequest{
 		Username: "ro-1", CSRPEM: []byte("rcsr"),
 	})
 	if err != nil {
-		t.Fatalf("BarrierRecoveryOfficerRegister: %v", err)
+		t.Fatalf("BarrierOfficerRegister(recovery): %v", err)
 	}
-	if string(result.CertPEM) != "rcert" || result.ShareIndex != 4 {
+	if string(result.CertPEM) != "rcert" {
 		t.Fatalf("recovery register mapping wrong: %+v", result)
 	}
-	if c.lastRecoveryRegister.Username != "ro-1" || string(c.lastRecoveryRegister.CSRPEM) != "rcsr" {
+	if c.lastRecoveryRegister.Username != "ro-1" || c.lastRecoveryRegister.CSRPEM != "rcsr" {
 		t.Fatalf("recovery register request not propagated: %+v", c.lastRecoveryRegister)
+	}
+	if c.lastOfficerRegister != nil {
+		t.Fatalf("recovery-domain register reached the unseal route")
 	}
 
 	want := errors.New("rr fail")
 	c2 := &stubBarrierClient{recoveryRegisterErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierRecoveryOfficerRegister(ctx, &qrdbsdk.BarrierOfficerRegisterRequest{Username: "x"}); !errors.Is(err, want) {
+	if _, err := s2.BarrierOfficerRegister(ctx, seal.DomainRecovery, &qrdbsdk.BarrierOfficerRegisterRequest{Username: "x"}); !errors.Is(err, want) {
 		t.Fatalf("expected err, got %v", err)
 	}
 }
@@ -676,14 +631,14 @@ func TestQRDBBarrierClientServicer_RecoveryShareClaim(t *testing.T) {
 			NonceHex: "ef01", ExpiresAt: expires,
 		},
 		recoveryClaimCompleteResp: &transport.ShareClaimCompleteResponse{
-			ShareIndex: 5, ShareBytes: []byte("rshare"),
+			ShareIndex: 5, Envelope: []byte("renvelope"),
 		},
 	}
 	s := newQRDBBarrierClientServicer(c)
 
-	challenge, err := s.BarrierRecoveryShareClaimBegin(ctx, "ro-1", "local-thumbprint-ignored")
+	challenge, err := s.BarrierShareClaimBegin(ctx, seal.DomainRecovery, "ro-1", "local-thumbprint-ignored")
 	if err != nil {
-		t.Fatalf("BarrierRecoveryShareClaimBegin: %v", err)
+		t.Fatalf("BarrierShareClaimBegin(recovery): %v", err)
 	}
 	if challenge.NonceHex != "ef01" || !challenge.ExpiresAt.Equal(expires) {
 		t.Fatalf("recovery begin mapping wrong: %+v", challenge)
@@ -692,11 +647,11 @@ func TestQRDBBarrierClientServicer_RecoveryShareClaim(t *testing.T) {
 		t.Fatalf("recovery begin username not propagated: %+v", c.lastRecoveryBegin)
 	}
 
-	result, err := s.BarrierRecoveryShareClaimComplete(ctx, "ro-1", "ef01", []byte("rsig"), "local-thumbprint-ignored")
+	result, err := s.BarrierShareClaimComplete(ctx, seal.DomainRecovery, "ro-1", "ef01", []byte("rsig"), "local-thumbprint-ignored")
 	if err != nil {
-		t.Fatalf("BarrierRecoveryShareClaimComplete: %v", err)
+		t.Fatalf("BarrierShareClaimComplete(recovery): %v", err)
 	}
-	if result.ShareIndex != 5 || string(result.ShareBytes) != "rshare" {
+	if result.ShareIndex != 5 || string(result.Envelope) != "renvelope" {
 		t.Fatalf("recovery complete mapping wrong: %+v", result)
 	}
 	req := c.lastRecoveryComplete
@@ -704,13 +659,20 @@ func TestQRDBBarrierClientServicer_RecoveryShareClaim(t *testing.T) {
 		t.Fatalf("recovery complete request not propagated: %+v", req)
 	}
 
+	if _, err := s.BarrierShareClaimBegin(ctx, seal.QuorumDomain("bogus"), "ro-1", ""); err == nil {
+		t.Fatal("expected unknown domain claim begin to be refused")
+	}
+	if _, err := s.BarrierShareClaimComplete(ctx, seal.QuorumDomain("bogus"), "ro-1", "n", nil, ""); err == nil {
+		t.Fatal("expected unknown domain claim complete to be refused")
+	}
+
 	want := errors.New("recovery claim fail")
 	c2 := &stubBarrierClient{recoveryClaimBeginErr: want, recoveryClaimCompleteErr: want}
 	s2 := newQRDBBarrierClientServicer(c2)
-	if _, err := s2.BarrierRecoveryShareClaimBegin(ctx, "ro-1", ""); !errors.Is(err, want) {
+	if _, err := s2.BarrierShareClaimBegin(ctx, seal.DomainRecovery, "ro-1", ""); !errors.Is(err, want) {
 		t.Fatalf("recovery begin err: %v", err)
 	}
-	if _, err := s2.BarrierRecoveryShareClaimComplete(ctx, "ro-1", "n", nil, ""); !errors.Is(err, want) {
+	if _, err := s2.BarrierShareClaimComplete(ctx, seal.DomainRecovery, "ro-1", "n", nil, ""); !errors.Is(err, want) {
 		t.Fatalf("recovery complete err: %v", err)
 	}
 }
