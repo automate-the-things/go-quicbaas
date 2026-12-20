@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"net"
+	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -27,6 +28,21 @@ import (
 	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
+
+// recordedFleetNodeCerts stands in for the fleet node registry the CA's sign
+// path records into: the tests' CA fixtures record every fleet node
+// certificate they sign here, keyed by tenant and SPKI thumbprint.
+var recordedFleetNodeCerts sync.Map
+
+func fleetNodeCertRecordKey(tenantID string, cert *x509.Certificate) string {
+	return tenantID + "|" + qrdbsdk.ComputeSPKIThumbprint(cert)
+}
+
+// recordTestFleetNodeCert records cert as a fleet node certificate of
+// tenantID, as the CA sign path does when it signs one.
+func recordTestFleetNodeCert(tenantID string, cert *x509.Certificate) {
+	recordedFleetNodeCerts.Store(fleetNodeCertRecordKey(tenantID, cert), struct{}{})
+}
 
 // fleetTestClusterTrustDomain is the cluster SPIFFE trust domain the fleet
 // node certificates of these tests are issued under. No tenant of these tests
