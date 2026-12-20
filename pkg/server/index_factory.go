@@ -16,8 +16,9 @@
 package server
 
 import (
-	qrdbvector "github.com/jeremyhahn/go-qrdb/sdk/go/vector"
 	"strconv"
+
+	qrdbvector "github.com/jeremyhahn/go-qrdb/sdk/go/vector"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"

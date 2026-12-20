@@ -16,8 +16,9 @@
 package server
 
 import (
-	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"time"
+
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
