@@ -19,6 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
+	qrdbcredentials "github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -106,8 +110,11 @@ func (stubKVService) ExistsWithConsistency(context.Context, string, qrdbsdk.Read
 }
 
 // stubAdminService is a no-op AdminServicer used purely so qrdbembedded.New
-// accepts the constructor. None of its methods are exercised by these tests.
-type stubAdminService struct{}
+// accepts the constructor. None of its methods are exercised by these tests;
+// the embedded interface covers the admin verbs it does not override.
+type stubAdminService struct {
+	qrdbservice.AdminServicer
+}
 
 func (stubAdminService) Health(context.Context) (*qrdbsdk.HealthStatus, error) {
 	return &qrdbsdk.HealthStatus{Status: "ok"}, nil
@@ -142,68 +149,61 @@ func (stubAdminService) GetTopology(context.Context) (*qrdbsdk.TopologyResponse,
 // deterministic BarrierStatus and stub errors for every other method.
 type stubBarrierService struct {
 	status   *qrdbsdk.BarrierStatusInfo
-	rekey    *qrdbsdk.ShamirInitInfo
-	recovery *qrdbsdk.RecoveryKeysInfo
+	rekey    *qrdbservice.QuorumRoundInfo
+	recovery *qrdbservice.RecoveryKeysInfo
 }
 
 func (s *stubBarrierService) BarrierInitialize(context.Context, []byte) error { return stubErr }
 func (s *stubBarrierService) BarrierUnseal(context.Context, []byte) error     { return stubErr }
-func (s *stubBarrierService) BarrierSeal(context.Context) error               { return stubErr }
+func (s *stubBarrierService) BarrierChangePassphrase(context.Context, []byte, []byte) error {
+	return stubErr
+}
+func (s *stubBarrierService) BarrierSeal(context.Context) error { return stubErr }
+func (s *stubBarrierService) BarrierClusterUnseal(context.Context) (*clusterseal.Report, error) {
+	return nil, stubErr
+}
 func (s *stubBarrierService) BarrierStatus(context.Context) (*qrdbsdk.BarrierStatusInfo, error) {
 	return s.status, nil
 }
-func (s *stubBarrierService) BarrierInitializeShamir(context.Context, []byte, int, int) (*qrdbsdk.ShamirInitInfo, error) {
+func (s *stubBarrierService) BarrierInitializePrecondition(context.Context) error { return stubErr }
+func (s *stubBarrierService) BarrierInitializeShamir(context.Context, int, int, seal.FactorPolicy) (*qrdbservice.ShamirInitInfo, error) {
 	return nil, stubErr
 }
-func (s *stubBarrierService) BarrierUnsealWithShare(context.Context, string) (*qrdbsdk.UnsealShareProgress, error) {
-	return nil, stubErr
-}
-func (s *stubBarrierService) BarrierUnsealWithShares(context.Context, []string) error { return stubErr }
-func (s *stubBarrierService) BarrierRekey(context.Context, int, int) (*qrdbsdk.ShamirInitInfo, error) {
-	if s.rekey == nil {
-		return nil, stubErr
-	}
-	return s.rekey, nil
-}
-func (s *stubBarrierService) BarrierGenerateRecoveryKeys(context.Context, int, int) (*qrdbsdk.RecoveryKeysInfo, error) {
+func (s *stubBarrierService) BarrierGenerateRecoveryKeys(context.Context, int, seal.FactorPolicy) (*qrdbservice.RecoveryKeysInfo, error) {
 	if s.recovery == nil {
 		return nil, stubErr
 	}
 	return s.recovery, nil
 }
-func (s *stubBarrierService) BarrierRecoverWithKeys(context.Context, []string) error { return stubErr }
-func (s *stubBarrierService) BarrierDeleteRecoveryKeys(context.Context) error        { return stubErr }
+func (s *stubBarrierService) BarrierDeleteRecoveryKeys(context.Context) error { return stubErr }
 func (s *stubBarrierService) BarrierHasRecoveryKeys(context.Context) (bool, error) {
 	return false, stubErr
 }
-func (s *stubBarrierService) BarrierGenerateRootToken(context.Context, []string) (*qrdbsdk.RootTokenInfo, error) {
+func (s *stubBarrierService) BarrierOfficerRegister(context.Context, seal.QuorumDomain, *qrdbsdk.BarrierOfficerRegisterRequest) (*qrdbsdk.BarrierOfficerRegisterResult, error) {
 	return nil, stubErr
 }
-func (s *stubBarrierService) BarrierOfficerRegister(context.Context, *qrdbsdk.BarrierOfficerRegisterRequest) (*qrdbsdk.BarrierOfficerRegisterResult, error) {
+func (s *stubBarrierService) BarrierOfficerList(context.Context, seal.QuorumDomain) ([]*qrdbsdk.BarrierOfficerStatus, error) {
 	return nil, stubErr
 }
-func (s *stubBarrierService) BarrierOfficerList(context.Context) ([]*qrdbsdk.BarrierOfficerStatus, error) {
+func (s *stubBarrierService) BarrierShareClaimBegin(context.Context, seal.QuorumDomain, string, string) (*qrdbsdk.BarrierShareClaimChallenge, error) {
 	return nil, stubErr
 }
-func (s *stubBarrierService) BarrierOfficerClaimStatus(context.Context) ([]*qrdbsdk.BarrierOfficerStatus, error) {
+func (s *stubBarrierService) BarrierShareClaimComplete(context.Context, seal.QuorumDomain, string, string, []byte, string) (*qrdbsdk.BarrierShareClaimResult, error) {
 	return nil, stubErr
 }
-func (s *stubBarrierService) BarrierShareClaimBegin(context.Context, string, string) (*qrdbsdk.BarrierShareClaimChallenge, error) {
+func (s *stubBarrierService) BarrierQuorumBegin(context.Context, *qrdbservice.QuorumBeginRequest) (*qrdbservice.QuorumChallengeInfo, error) {
 	return nil, stubErr
 }
-func (s *stubBarrierService) BarrierShareClaimComplete(context.Context, string, string, []byte, string) (*qrdbsdk.BarrierShareClaimResult, error) {
+func (s *stubBarrierService) BarrierQuorumSubmit(context.Context, *qrdbservice.QuorumSubmitRequest) (*qrdbservice.QuorumOutcomeInfo, error) {
 	return nil, stubErr
 }
-func (s *stubBarrierService) BarrierShamirSealVote(context.Context, string) (*qrdbsdk.UnsealShareProgress, error) {
-	return nil, stubErr
+func (s *stubBarrierService) BarrierRekeyStart(context.Context, seal.QuorumDomain, int, seal.FactorPolicy, string) (*qrdbservice.QuorumRoundInfo, error) {
+	if s.rekey == nil {
+		return nil, stubErr
+	}
+	return s.rekey, nil
 }
-func (s *stubBarrierService) BarrierRecoveryOfficerRegister(context.Context, *qrdbsdk.BarrierOfficerRegisterRequest) (*qrdbsdk.BarrierOfficerRegisterResult, error) {
-	return nil, stubErr
-}
-func (s *stubBarrierService) BarrierRecoveryShareClaimBegin(context.Context, string, string) (*qrdbsdk.BarrierShareClaimChallenge, error) {
-	return nil, stubErr
-}
-func (s *stubBarrierService) BarrierRecoveryShareClaimComplete(context.Context, string, string, []byte, string) (*qrdbsdk.BarrierShareClaimResult, error) {
+func (s *stubBarrierService) BarrierOfficerRevoke(context.Context, seal.QuorumDomain, string, int, string) (*qrdbservice.QuorumRoundInfo, error) {
 	return nil, stubErr
 }
 
@@ -216,39 +216,15 @@ type stubCeremonyService struct {
 func (s *stubCeremonyService) CeremonyInitialize(context.Context, qrdbsdk.CeremonyCA, *qrdbservice.CeremonyInitializeOptions) (*qrdbsdk.CeremonyInitResult, error) {
 	return nil, stubErr
 }
-func (s *stubCeremonyService) CeremonyBeginClaimCert(context.Context, string) (*qrdbsdk.CeremonyChallenge, error) {
-	return nil, stubErr
-}
-func (s *stubCeremonyService) CeremonyCompleteClaimCert(context.Context, string, string, []byte) (*qrdbsdk.CeremonyClaimCertResult, error) {
-	return nil, stubErr
-}
-func (s *stubCeremonyService) CeremonyBeginClaimShare(context.Context, string, string) (*qrdbsdk.CeremonyChallenge, error) {
-	return nil, stubErr
-}
-func (s *stubCeremonyService) CeremonyCompleteClaimShare(context.Context, string, string, []byte, string) (*qrdbservice.CeremonyShareClaimResult, error) {
-	return nil, stubErr
-}
 func (s *stubCeremonyService) CeremonySignCSR(context.Context, string, string, string, string) (*qrdbsdk.CeremonySignCSRResult, error) {
 	return nil, stubErr
 }
 func (s *stubCeremonyService) CeremonyStatus(context.Context) (*qrdbsdk.CeremonyStatusInfo, error) {
 	return s.status, nil
 }
-func (s *stubCeremonyService) CeremonyClaimShareBegin(context.Context, string) (*qrdbsdk.CeremonyCustodianChallenge, error) {
-	return nil, stubErr
-}
-func (s *stubCeremonyService) CeremonyClaimShareComplete(context.Context, string, string, []byte) (*qrdbsdk.Custodian, error) {
-	return nil, stubErr
-}
-func (s *stubCeremonyService) CeremonySubmitUnsealShare(context.Context, string, string, []byte, []byte) (*qrdbsdk.CeremonyUnsealShareResult, error) {
-	return nil, stubErr
-}
-func (s *stubCeremonyService) CeremonyEnrollExternalOfficer(context.Context, *qrdbsdk.CeremonyEnrollExternalOfficerRequest) (*qrdbsdk.CeremonyEnrollExternalOfficerResponse, error) {
-	return nil, stubErr
-}
 
 // stubCredentialService implements service.CredentialServicer with a
-// deterministic CredentialStrategy() and stub errors for every other method.
+// deterministic CredentialStrategy and stub errors for every other method.
 type stubCredentialService struct {
 	strategy string
 }
@@ -256,21 +232,23 @@ type stubCredentialService struct {
 func (s *stubCredentialService) CredentialStore(context.Context, string, []byte) error {
 	return stubErr
 }
-func (s *stubCredentialService) CredentialRetrieve(context.Context, string) ([]byte, error) {
+func (s *stubCredentialService) CredentialRetrieveBuffer(context.Context, string) (*qrdbsecure.Buffer, error) {
 	return nil, stubErr
 }
 func (s *stubCredentialService) CredentialSubmit(context.Context, string, []byte) error {
 	return stubErr
 }
 func (s *stubCredentialService) CredentialDelete(context.Context, string) error { return stubErr }
-func (s *stubCredentialService) CredentialStrategy() string                     { return s.strategy }
+func (s *stubCredentialService) CredentialStrategy(context.Context) (string, error) {
+	return s.strategy, nil
+}
 func (s *stubCredentialService) CredentialList(context.Context) ([]string, error) {
 	return nil, stubErr
 }
 func (s *stubCredentialService) CredentialRotate(context.Context, string, qrdbsdk.RotateOptions) (*qrdbsdk.RotateResult, error) {
 	return nil, stubErr
 }
-func (s *stubCredentialService) CredentialRetrieveVersion(context.Context, string, uint64) ([]byte, error) {
+func (s *stubCredentialService) CredentialRetrieveVersionBuffer(context.Context, string, uint64) (*qrdbsecure.Buffer, error) {
 	return nil, stubErr
 }
 func (s *stubCredentialService) CredentialListVersions(context.Context, string) ([]qrdbsdk.CredentialVersion, error) {
@@ -278,6 +256,18 @@ func (s *stubCredentialService) CredentialListVersions(context.Context, string) 
 }
 func (s *stubCredentialService) CredentialGCExpired(context.Context, string) (int, error) {
 	return 0, stubErr
+}
+func (s *stubCredentialService) CredentialSetRotationPolicy(context.Context, string, qrdbcredentials.RotationPolicy) error {
+	return stubErr
+}
+func (s *stubCredentialService) CredentialRotationPolicy(context.Context, string) (*qrdbservice.CredentialRotationPolicyStatus, error) {
+	return nil, stubErr
+}
+func (s *stubCredentialService) CredentialMigrationConflicts(context.Context) ([]qrdbcredentials.CredentialMigrationConflictError, error) {
+	return nil, stubErr
+}
+func (s *stubCredentialService) CredentialResolveMigrationConflict(context.Context, string, qrdbcredentials.MigrationResolution) error {
+	return stubErr
 }
 
 // =============================================================================
@@ -467,8 +457,8 @@ func TestSecurityBarrier_RoutesThroughEmbeddedTransport(t *testing.T) {
 		Admin: stubAdminService{},
 		Barrier: &stubBarrierService{
 			status:   want,
-			rekey:    &qrdbsdk.ShamirInitInfo{Threshold: 2, TotalShares: 3, ShareCount: 3},
-			recovery: &qrdbsdk.RecoveryKeysInfo{Threshold: 2, Total: 4, ShareCount: 4},
+			rekey:    &qrdbservice.QuorumRoundInfo{Domain: seal.DomainUnseal, Op: seal.QuorumOp("rekey"), Required: 2, NewThreshold: 3},
+			recovery: &qrdbservice.RecoveryKeysInfo{Threshold: 2, Total: 4, ShareCount: 4},
 		},
 	})
 
@@ -503,15 +493,15 @@ func TestSecurityBarrier_RoutesThroughEmbeddedTransport(t *testing.T) {
 		t.Errorf("Shamir quorum: got %d of %d, want 2 of 3", resp.ShamirThreshold, resp.ShamirTotal)
 	}
 
-	rekey, err := barrier.BarrierRekey(context.Background(), &qrdbtransport.BarrierRekeyRequest{Threshold: 2, Total: 3})
+	rekey, err := barrier.BarrierRekeyStart(context.Background(), &qrdbtransport.RekeyStartRequest{Domain: string(seal.DomainUnseal), Threshold: 3})
 	if err != nil {
-		t.Fatalf("BarrierRekey: %v", err)
+		t.Fatalf("BarrierRekeyStart: %v", err)
 	}
-	if rekey.Threshold != 2 || rekey.TotalShares != 3 || rekey.ShareCount != 3 {
-		t.Errorf("BarrierRekey: got %+v, want 2 of 3 with share_count 3", rekey)
+	if rekey.Domain != string(seal.DomainUnseal) || rekey.Required != 2 || rekey.NewThreshold != 3 {
+		t.Errorf("BarrierRekeyStart: got %+v, want an unseal round of 2 toward threshold 3", rekey)
 	}
 	rec, err := barrier.BarrierGenerateRecoveryKeys(context.Background(),
-		&qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2, Total: 4})
+		&qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 	if err != nil {
 		t.Fatalf("BarrierGenerateRecoveryKeys: %v", err)
 	}
