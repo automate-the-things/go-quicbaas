@@ -413,6 +413,33 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Contex
 	if userID == 0 {
 		return &CertLoginFactorConfigError{Field: "UserID"}
 	}
+	if len(MTLSCredentialKey(current)) == 0 {
+		return &CertLoginFactorConfigError{Field: "Certificate"}
+	}
+	if bindingSource == "" {
+		return &CertLoginFactorConfigError{Field: "BindingSource"}
+	}
+	factors, err := e.ListStrict(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return e.RevokeSupersededCertFactorsIn(ctx, userID, current, bindingSource, factors)
+}
+
+// RevokeSupersededCertFactorsIn is RevokeSupersededCertFactors over factors,
+// a complete enumeration of userID's factors the caller already took with
+// ListStrict. A caller that enumerated before it changed a credential sweeps
+// with that result, so the sweep cannot fail on a second enumeration after
+// the change. A factor of the enumeration that has been revoked since
+// (qrdb answers *qrdbsdk.FactorRevokedError) is already what the sweep wants
+// and is skipped; any other revocation failure is returned.
+func (e *CertLoginFactorEnroller) RevokeSupersededCertFactorsIn(ctx context.Context, userID uint64, current *x509.Certificate, bindingSource string, factors []*qrdbsdk.AuthFactor) error {
+	if e == nil || e.factors == nil {
+		return &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
+	}
+	if userID == 0 {
+		return &CertLoginFactorConfigError{Field: "UserID"}
+	}
 	certKey := MTLSCredentialKey(current)
 	if len(certKey) == 0 {
 		return &CertLoginFactorConfigError{Field: "Certificate"}
@@ -421,11 +448,6 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Contex
 		return &CertLoginFactorConfigError{Field: "BindingSource"}
 	}
 	spkiKey := MTLSSPKICredentialKey(current)
-
-	factors, err := e.ListStrict(ctx, userID)
-	if err != nil {
-		return err
-	}
 	for _, f := range factors {
 		if f == nil || !f.IsActive() || f.Type != qrdbsdk.AuthFactorMTLS || f.UserID != userID || f.Metadata["binding_source"] != bindingSource {
 			continue
@@ -436,6 +458,9 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Contex
 		// Non-forced: the current factor is active, so a refusal as the
 		// user's last factor means something is wrong and must fail.
 		if err := e.factors.Remove(ctx, f.ID, false); err != nil {
+			if errors.As(err, new(*qrdbsdk.FactorRevokedError)) {
+				continue
+			}
 			return &CertLoginFactorRemoveError{FactorID: f.ID, Cause: err}
 		}
 	}
