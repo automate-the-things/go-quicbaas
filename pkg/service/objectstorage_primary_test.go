@@ -160,7 +160,6 @@ func TestCopyObject_UnknownTargetRefused(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
-
 // A read the primary cannot serve falls back to a replica, and the response
 // names the replica's store as the backend that served it, not the
 // unavailable primary.
