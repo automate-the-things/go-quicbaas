@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -141,9 +142,12 @@ func objectStorageKeyPath(op, method, key string) (string, error) {
 		}
 		segments[i] = url.PathEscape(s)
 	}
-	if objectStorageKeyCollides(method, segments) {
-		return "", errors.NewInvalidInput("rest.objectstorage."+op,
-			"object key "+strconv.Quote(key)+" names a server route other than the object on the REST API")
+	// A key whose path names another object route (its policy, or a
+	// listing) still reaches the object: the colliding segment goes with its
+	// first byte percent-encoded, which no route matches and the server
+	// decodes back into the key.
+	if i := objectStorageKeyCollision(method, segments); i >= 0 {
+		segments[i] = fmt.Sprintf("%%%02X", segments[i][0]) + segments[i][1:]
 	}
 	return objectStorageObjectsPath + joinPathSegments(segments), nil
 }
@@ -151,22 +155,31 @@ func objectStorageKeyPath(op, method, key string) (string, error) {
 // objectStorageKeyCollides reports whether the escaped key segments, sent
 // with method, match a server object route other than the object itself.
 func objectStorageKeyCollides(method string, segments []string) bool {
+	return objectStorageKeyCollision(method, segments) >= 0
+}
+
+// objectStorageKeyCollision returns the index of the escaped key segment
+// that, sent as it is with method, makes the server route the request to a
+// handler other than the object's: the last segment "policy" on GET and
+// PUT, and on GET a key that is "by-tag" or "by-tenant/<tenant>". It
+// returns -1 when the key reaches the object as it is.
+func objectStorageKeyCollision(method string, segments []string) int {
 	n := len(segments)
 	switch method {
 	case http.MethodGet, http.MethodPut:
 		if n > 1 && segments[n-1] == "policy" {
-			return true
+			return n - 1
 		}
 	}
 	if method == http.MethodGet {
 		if n == 1 && segments[0] == "by-tag" {
-			return true
+			return 0
 		}
 		if n == 2 && segments[0] == "by-tenant" {
-			return true
+			return 0
 		}
 	}
-	return false
+	return -1
 }
 
 // objectStorageTenantHeaders carries the request's tenant, when it names one.

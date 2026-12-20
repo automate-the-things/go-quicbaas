@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -188,7 +190,10 @@ type SetTenantQuotasRESTRequest struct {
 // PUT /api/v1/objects/{key:.*}.
 func (s *Server) HandlePutObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
+	key, ok := objectKeyParam(w, r, "")
+	if !ok {
+		return
+	}
 
 	if key == "" {
 		RespondBadRequest(w, r, "object key is required")
@@ -266,7 +271,10 @@ func (s *Server) HandlePutObject(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/objects/{key:.*}.
 func (s *Server) HandleGetObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
+	key, ok := objectKeyParam(w, r, "")
+	if !ok {
+		return
+	}
 
 	if key == "" {
 		RespondBadRequest(w, r, "object key is required")
@@ -371,7 +379,10 @@ func objectTagsHeaderValue(tags map[string]string) (string, error) {
 // DELETE /api/v1/objects/{key:.*}.
 func (s *Server) HandleDeleteObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
+	key, ok := objectKeyParam(w, r, "")
+	if !ok {
+		return
+	}
 
 	if key == "" {
 		RespondBadRequest(w, r, "object key is required")
@@ -402,7 +413,10 @@ func (s *Server) HandleDeleteObject(w http.ResponseWriter, r *http.Request) {
 // HEAD /api/v1/objects/{key:.*}.
 func (s *Server) HandleHeadObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
+	key, ok := objectKeyParam(w, r, "")
+	if !ok {
+		return
+	}
 
 	if key == "" {
 		w.WriteHeader(http.StatusBadRequest)
@@ -831,11 +845,9 @@ func (s *Server) HandleListByTenant(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/objects/{key:.*}/copy.
 func (s *Server) HandleCopyObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
-
-	// Remove /copy suffix if present
-	if len(key) > 5 && key[len(key)-5:] == "/copy" {
-		key = key[:len(key)-5]
+	key, ok := objectKeyParam(w, r, "/copy")
+	if !ok {
+		return
 	}
 
 	if key == "" {
@@ -882,11 +894,9 @@ func (s *Server) HandleCopyObject(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/objects/{key:.*}/replicate.
 func (s *Server) HandleReplicateObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
-
-	// Remove /replicate suffix if present
-	if len(key) > 10 && key[len(key)-10:] == "/replicate" {
-		key = key[:len(key)-10]
+	key, ok := objectKeyParam(w, r, "/replicate")
+	if !ok {
+		return
 	}
 
 	if key == "" {
@@ -933,11 +943,9 @@ func (s *Server) HandleReplicateObject(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/objects/{key:.*}/migrate.
 func (s *Server) HandleMigrateObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
-
-	// Remove /migrate suffix if present
-	if len(key) > 8 && key[len(key)-8:] == "/migrate" {
-		key = key[:len(key)-8]
+	key, ok := objectKeyParam(w, r, "/migrate")
+	if !ok {
+		return
 	}
 
 	if key == "" {
@@ -983,11 +991,9 @@ func (s *Server) HandleMigrateObject(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/objects/{key:.*}/archive.
 func (s *Server) HandleArchiveObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
-
-	// Remove /archive suffix if present
-	if len(key) > 8 && key[len(key)-8:] == "/archive" {
-		key = key[:len(key)-8]
+	key, ok := objectKeyParam(w, r, "/archive")
+	if !ok {
+		return
 	}
 
 	if key == "" {
@@ -1028,11 +1034,9 @@ func (s *Server) HandleArchiveObject(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/objects/{key:.*}/restore.
 func (s *Server) HandleRestoreObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
-
-	// Remove /restore suffix if present
-	if len(key) > 8 && key[len(key)-8:] == "/restore" {
-		key = key[:len(key)-8]
+	key, ok := objectKeyParam(w, r, "/restore")
+	if !ok {
+		return
 	}
 
 	if key == "" {
@@ -1072,11 +1076,9 @@ func (s *Server) HandleRestoreObject(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/objects/{key:.*}/verify.
 func (s *Server) HandleVerifyObject(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
-
-	// Remove /verify suffix if present
-	if len(key) > 7 && key[len(key)-7:] == "/verify" {
-		key = key[:len(key)-7]
+	key, ok := objectKeyParam(w, r, "/verify")
+	if !ok {
+		return
 	}
 
 	if key == "" {
@@ -1121,11 +1123,9 @@ func (s *Server) HandleVerifyObject(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/objects/{key:.*}/policy.
 func (s *Server) HandleGetObjectPolicy(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
-
-	// Remove /policy suffix if present
-	if len(key) > 7 && key[len(key)-7:] == "/policy" {
-		key = key[:len(key)-7]
+	key, ok := objectKeyParam(w, r, "/policy")
+	if !ok {
+		return
 	}
 
 	if key == "" {
@@ -1157,11 +1157,9 @@ func (s *Server) HandleGetObjectPolicy(w http.ResponseWriter, r *http.Request) {
 // PUT /api/v1/objects/{key:.*}/policy.
 func (s *Server) HandleSetObjectPolicy(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key := chi.URLParam(r, "*")
-
-	// Remove /policy suffix if present
-	if len(key) > 7 && key[len(key)-7:] == "/policy" {
-		key = key[:len(key)-7]
+	key, ok := objectKeyParam(w, r, "/policy")
+	if !ok {
+		return
 	}
 
 	if key == "" {
@@ -1367,6 +1365,30 @@ func (s *Server) HandleSetTenantQuotas(w http.ResponseWriter, r *http.Request) {
 // =============================================================================
 
 // handleObjectAction routes object operations based on path suffix.
+// objectKeyParam returns the object key a /api/v1/objects/* request names:
+// the wildcard with action (an object action such as "/policy", or "")
+// removed from its end, then unescaped when the request carried an escaped
+// path. chi routes on the escaped path whenever net/http keeps one, so the
+// wildcard is then still escaped; a client escapes a character of a key
+// segment such as "policy" or "by-tag" exactly so that the key reaches the
+// object rather than the route of that name. A bad escape is answered 400
+// and ok is false.
+func objectKeyParam(w http.ResponseWriter, r *http.Request, action string) (key string, ok bool) {
+	key = chi.URLParam(r, "*")
+	if action != "" && len(key) > len(action) && strings.HasSuffix(key, action) {
+		key = key[:len(key)-len(action)]
+	}
+	if r.URL.RawPath == "" {
+		return key, true
+	}
+	unescaped, err := url.PathUnescape(key)
+	if err != nil {
+		RespondBadRequest(w, r, "object key is not a valid escaped path")
+		return "", false
+	}
+	return unescaped, true
+}
+
 func (s *Server) handleObjectAction(w http.ResponseWriter, r *http.Request) {
 	path := chi.URLParam(r, "*")
 

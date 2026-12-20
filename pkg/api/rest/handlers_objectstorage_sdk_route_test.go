@@ -64,10 +64,10 @@ func newObjectRouteSDKClient(t *testing.T) (objectstorage.Client, service.Object
 	return objectstorage.NewClient(tr), svc
 }
 
-// An object key whose path the server routes to the object policy or listing
-// handlers is refused by the SDK, so a read never returns policy JSON as the
-// object and a write never changes another object's policies; the same key
-// still reaches the object on the verbs the router sends to it.
+// An object key whose path the server would route to the object policy or
+// listing handlers reaches the object over the SDK, so a read never returns
+// policy JSON as the object and a write never changes another object's
+// policies, and the key works on REST as it does on gRPC and MCP.
 func TestSDKRESTObjectKeysNeverReachOtherObjectRoutes(t *testing.T) {
 	client, svc := newObjectRouteSDKClient(t)
 	ctx := context.Background()
@@ -78,20 +78,17 @@ func TestSDKRESTObjectKeysNeverReachOtherObjectRoutes(t *testing.T) {
 	_, err = svc.PutObject(svcCtx, &service.PutObjectRequest{Key: "docs:a/policy", Value: []byte("object a/policy")})
 	require.NoError(t, err)
 
+	read, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a/policy"})
+	require.NoError(t, err, "GetObject docs:a/policy")
+	assert.Equal(t, []byte("object a/policy"), read.Value, "the object, not docs:a's policy")
 	_, err = client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: "docs:a/policy", Value: []byte("replaced")})
-	require.True(t, sdkerrors.IsInvalidInput(err), "PutObject docs:a/policy: got %v", err)
-	_, err = client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a/policy"})
-	require.True(t, sdkerrors.IsInvalidInput(err), "GetObject docs:a/policy: got %v", err)
-	for _, key := range []string{"by-tag", "by-tenant/" + objectRouteTenant} {
-		_, err = client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key})
-		require.True(t, sdkerrors.IsInvalidInput(err), "GetObject %s: got %v", key, err)
-	}
-
-	// Neither object changed, and docs:a still reads as itself.
+	require.NoError(t, err, "PutObject docs:a/policy")
 	got, err := svc.GetObject(svcCtx, &service.GetObjectRequest{Key: "docs:a/policy"})
 	require.NoError(t, err)
-	assert.Equal(t, []byte("object a/policy"), got.Value)
-	read, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a"})
+	assert.Equal(t, []byte("replaced"), got.Value, "the put reached docs:a/policy")
+
+	// docs:a still reads as itself.
+	read, err = client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:a"})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("object a"), read.Value)
 
@@ -105,6 +102,41 @@ func TestSDKRESTObjectKeysNeverReachOtherObjectRoutes(t *testing.T) {
 	require.Error(t, err, "docs:a/policy must be deleted")
 	_, err = svc.GetObject(svcCtx, &service.GetObjectRequest{Key: "docs:a"})
 	require.NoError(t, err, "docs:a must be untouched")
+}
+
+// The object routes decode an escaped key path, and still answer the policy
+// route for an unescaped /policy suffix; a bad escape is a 400.
+func TestObjectKeyParamDecodesEscapedPaths(t *testing.T) {
+	cases := []struct {
+		target, action, want string
+		ok                   bool
+	}{
+		{"/api/v1/objects/docs:a/%70olicy", "", "docs:a/policy", true},
+		{"/api/v1/objects/docs:a/%70olicy/policy", "/policy", "docs:a/policy", true},
+		{"/api/v1/objects/docs:a/policy", "/policy", "docs:a", true},
+		{"/api/v1/objects/a%25b", "", "a%b", true},
+	}
+	for _, c := range cases {
+		var key string
+		var ok bool
+		router := chi.NewRouter()
+		router.Get("/api/v1/objects/*", func(w http.ResponseWriter, r *http.Request) {
+			key, ok = objectKeyParam(w, r, c.action)
+		})
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, c.target, nil))
+		assert.Equal(t, c.ok, ok, c.target)
+		assert.Equal(t, c.want, key, c.target)
+	}
+
+	router := chi.NewRouter()
+	router.Get("/api/v1/objects/*", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = objectKeyParam(w, r, "")
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/objects/x", nil)
+	req.URL.RawPath = "/api/v1/objects/%zz"
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusBadRequest, rec.Code, "bad escape")
 }
 
 // A key with an empty or dot segment is refused before the URL is built: the
