@@ -553,6 +553,23 @@ func TestGitLabArmMerge_MergeTrain(t *testing.T) {
 		}
 	})
 
+	// An add GitLab did not answer, or answered with a server error, may
+	// have queued the merge request: the delete-branch flag stays cleared,
+	// so the train cannot delete the branch before the lost-work check.
+	for name, status := range map[string]int{"unanswered": http.StatusGatewayTimeout, "a server error": http.StatusInternalServerError} {
+		t.Run("an add with "+name+" keeps the flag cleared", func(t *testing.T) {
+			backend, stub := trainStub(t, true)
+			stub.json(trainPath, status, map[string]string{"message": "upstream"})
+			if err := backend.ArmMerge(context.Background(), gitlabRepo, 5, MergeSpec{Method: "merge"}, gitlabHeadSHA); err == nil {
+				t.Fatal("an unconfirmed train add was read as armed")
+			}
+			updates := stub.requests(keepBranch)
+			if len(updates) != 1 || decodeBody(t, updates[0])["remove_source_branch"] != false {
+				t.Fatalf("merge request updates = %d, want only the flag cleared", len(updates))
+			}
+		})
+	}
+
 	t.Run("a failed restore is reported with the refusal", func(t *testing.T) {
 		backend, stub := trainStub(t, true)
 		stub.json(trainPath, http.StatusBadRequest, map[string]string{"message": "merge request is not mergeable"})

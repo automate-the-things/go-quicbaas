@@ -759,8 +759,11 @@ func (g *GitLabBackend) ArmMerge(ctx context.Context, repo RepoRef, number int, 
 // merge-train API takes only the head, the squash flag and auto_merge: the
 // merge request's own "delete source branch" flag decides what happens to
 // the branch. A set flag is cleared first, so the train never deletes a
-// branch before the lost-work check, and it is set back when the train
-// refuses the merge request, so a failed arm changes nothing.
+// branch before the lost-work check. It is set back only when GitLab
+// REFUSED the add (a 4xx answer), so a refused arm changes nothing; an add
+// GitLab did not answer, or answered with a server error, may have queued
+// the merge request, so the flag stays cleared while the outcome is
+// unknown.
 func (g *GitLabBackend) armMergeTrain(ctx context.Context, repo RepoRef, number int, method, expectedHead string) error {
 	var mr gitlabMergeRequest
 	if err := g.do(ctx, forgeRequest{
@@ -785,7 +788,7 @@ func (g *GitLabBackend) armMergeTrain(ctx context.Context, repo RepoRef, number 
 	if err == nil {
 		return nil
 	}
-	if mr.ForceRemoveSourceBranch {
+	if status := forgeStatusOf(err); mr.ForceRemoveSourceBranch && status >= 400 && status < 500 {
 		if restoreErr := g.setRemoveSourceBranch(ctx, repo, number, true); restoreErr != nil {
 			return errors.Join(err, restoreErr)
 		}
