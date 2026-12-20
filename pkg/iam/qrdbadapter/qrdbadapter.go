@@ -489,6 +489,12 @@ func (a *UserAdapter) GetUserByUsername(ctx context.Context, tenantID, username 
 	}
 	u, err := a.store.GetUserByUsername(ctx, tenantID, username)
 	if err != nil {
+		// qrdb tells "no such user" apart from "could not ask" by its own
+		// not-found type: first boot's binding pre-flight proceeds to create
+		// an admin that is absent and refuses on any other lookup failure.
+		if iam.IsUserNotFound(err) {
+			return nil, &qrdbsdk.UserNotFoundError{Lookup: "username " + username}
+		}
 		return nil, err
 	}
 	return storedUser(u)
@@ -531,6 +537,12 @@ func (a *UserAdapter) CreatedUser() *iam.User {
 // comment) — the authoritative handle on this side is the string UUID of the
 // record this adapter just created, which is what the binding is written
 // against.
+//
+// The bound certificate is how the admin logs in, so the binding also permits
+// certificate login on the account's method policy (IdentityStore.
+// PermitCertificateLogin). first boot checks, before it returns, that the
+// admin could log in by certificate under qrdb's binding posture, and a policy
+// left at CreateUser's webauthn default would refuse.
 func (a *UserAdapter) BindAdminCert(ctx context.Context, tenantID string, qrdbUserID uint64, thumbprint string) error {
 	if a == nil || a.store == nil {
 		return &NilDependencyError{Name: "IdentityStore"}
@@ -551,6 +563,11 @@ func (a *UserAdapter) BindAdminCert(ctx context.Context, tenantID string, qrdbUs
 		return err
 	}
 	a.created = updated
+	permitted, err := a.store.PermitCertificateLogin(ctx, tenantID, a.created.ID)
+	if err != nil {
+		return err
+	}
+	a.created = permitted
 	return nil
 }
 
