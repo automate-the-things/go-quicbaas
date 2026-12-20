@@ -61,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
@@ -129,6 +130,7 @@ const (
 type Authority struct {
 	ca           xkmssdk.TrustedCA
 	svc          xkmstransport.CAService
+	nodeSvc      xkmstransport.CAService
 	organization string
 	trustDomain  string
 }
@@ -169,10 +171,18 @@ func Open(ctx context.Context, cfg Config) (*Authority, error) {
 	if err != nil {
 		return nil, &AuthorityError{Op: "ca service", Dir: keystoreDir, Cause: err}
 	}
+	// Node credentials name the system tenant, which the CA stamps as their
+	// first OU, but carry no tenant SPIFFE SAN: they go through an adapter
+	// with no trust domain.
+	nodeSvc, err := server.NewCAService(ca, "")
+	if err != nil {
+		return nil, &AuthorityError{Op: "node ca service", Dir: keystoreDir, Cause: err}
+	}
 
 	return &Authority{
 		ca:           ca,
 		svc:          svc,
+		nodeSvc:      nodeSvc,
 		organization: organization,
 		trustDomain:  cfg.SPIFFETrustDomain,
 	}, nil
@@ -278,12 +288,13 @@ func (a *Authority) IssueServer(ctx context.Context, f ServerFixture) (*Issued, 
 		}
 		sans = append(sans, "IP:"+addr)
 	}
-	return a.issue(ctx, &xkmstransport.IssueCertificateRequest{
+	return a.issueWith(ctx, a.nodeSvc, &xkmstransport.IssueCertificateRequest{
 		Profile:      ProfileDual,
 		CommonName:   f.CommonName,
 		Organization: a.organization,
 		SANs:         sans,
 		ValidityDays: validity(f.ValidityDays),
+		TenantID:     qrdbsdk.SystemTenantID,
 	})
 }
 
@@ -328,7 +339,7 @@ type WorkloadFixture struct {
 
 // IssueWorkload issues a workload credential through the product path. The
 // dual profile makes go-quicbaas stamp the service-kind SPIFFE ID
-// spiffe://<trust domain>/tenant/<tenant>/svc/<name>, which is the identity
+// spiffe://<tenant>/svc/<name>, which is the identity
 // the OCI registry's mTLS gate accepts; a login (client profile) credential
 // carries a user ID instead.
 func (a *Authority) IssueWorkload(ctx context.Context, f WorkloadFixture) (*Issued, error) {
@@ -353,7 +364,13 @@ func (a *Authority) IssueWorkload(ctx context.Context, f WorkloadFixture) (*Issu
 // issue runs one request through the product's CA adapter and decodes what it
 // returns.
 func (a *Authority) issue(ctx context.Context, req *xkmstransport.IssueCertificateRequest) (*Issued, error) {
-	resp, err := a.svc.IssueCertificate(ctx, req)
+	return a.issueWith(ctx, a.svc, req)
+}
+
+// issueWith runs one request through svc, one of the product's CA adapters,
+// and decodes what it returns.
+func (a *Authority) issueWith(ctx context.Context, svc xkmstransport.CAService, req *xkmstransport.IssueCertificateRequest) (*Issued, error) {
+	resp, err := svc.IssueCertificate(ctx, req)
 	if err != nil {
 		return nil, &IssueError{CommonName: req.CommonName, Cause: err}
 	}
