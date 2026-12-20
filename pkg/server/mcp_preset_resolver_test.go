@@ -96,10 +96,10 @@ func (f *fakeFleetNodeCertIssuer) IssueFleetNodeCertificate(_ context.Context, r
 		trustDomain = ""
 	}
 	if malformed {
-		// An empty tenant segment: a well-formed URI carrying an
-		// unusable identity, which the verifier must reject rather
-		// than read as "no SAN".
-		spiffeTenant = " "
+		// A path of three segments: a well-formed URI carrying an
+		// unusable identity (the workload path is <kind>/<name>), which
+		// the verifier must reject rather than read as "no SAN".
+		spiffeTenant = req.TenantID + "/tenant"
 	}
 
 	certPEM, keyPEM, parsed, err := mintTestAgentCert(req, trustDomain, spiffeTenant)
@@ -181,12 +181,14 @@ func mintTestAgentCert(
 		DNSNames:    append([]string{req.Hostname}, req.ExtraDNSNames...),
 	}
 	if trustDomain != "" && spiffeTenant != "" {
-		uri, parseErr := url.Parse("spiffe://" + trustDomain + "/tenant/" + spiffeTenant +
-			"/" + qrdbsdk.SpiffeKindService + "/" + req.Subject.CommonName)
+		// The pinned CA's form: the tenant is the SPIFFE trust domain and the
+		// subject's only OU, and the path is <kind>/<name>.
+		uri, parseErr := url.Parse("spiffe://" + spiffeTenant + "/" + qrdbsdk.SpiffeKindService + "/" + req.Subject.CommonName)
 		if parseErr != nil {
 			return nil, nil, nil, parseErr
 		}
 		template.URIs = []*url.URL{uri}
+		template.Subject.OrganizationalUnit = []string{spiffeTenant}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
