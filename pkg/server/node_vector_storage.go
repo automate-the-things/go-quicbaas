@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"sync"
 	"time"
 
@@ -373,10 +372,10 @@ var errScanPauseTimeout = errors.New("vector scan write pause timed out waiting 
 //
 // The namespace count qrdb reports counts every stored version of a vector,
 // so it is not the number of distinct IDs and never ends a scan. That number
-// comes from the last page of a complete pass instead: qrdb deduplicates the
-// namespace by ID on each request and returns no next cursor only for the
-// page that reaches its end, so that page's offset plus its length is the
-// distinct total. A namespace that fits one page is read in one request.
+// comes from a complete pass instead: qrdb's cursor is the ID the next page
+// starts at, and it returns no next cursor only for the page that reaches the
+// namespace's end, so the distinct IDs one pass returned up to that page are
+// the distinct total. A namespace that fits one page is read in one request.
 //
 // A scan is accepted only when the namespace's write revision, kept in writes,
 // is unchanged and no write of the namespace was in flight from the read of
@@ -477,6 +476,7 @@ func listAllVectorsPaused(ctx context.Context, vc qrdbtransport.VectorClient, re
 		page.Limit = nodeScanPageSize
 		page.Cursor = ""
 		passDistinct := -1
+		passIDs := make(map[uint64]struct{})
 		for pages := count/nodeScanPageSize + 2; pages > 0; pages-- {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -489,6 +489,7 @@ func listAllVectorsPaused(ctx context.Context, vc qrdbtransport.VectorClient, re
 				if v == nil {
 					continue
 				}
+				passIDs[v.ID] = struct{}{}
 				if _, dup := seen[v.ID]; dup {
 					continue
 				}
@@ -496,9 +497,7 @@ func listAllVectorsPaused(ctx context.Context, vc qrdbtransport.VectorClient, re
 				all = append(all, v)
 			}
 			if resp.NextCursor == "" {
-				if offset, ok := scanCursorOffset(page.Cursor); ok {
-					passDistinct = offset + len(resp.Vectors)
-				}
+				passDistinct = len(passIDs)
 				break
 			}
 			// A later pass meets pages it has fully seen, so only an empty
@@ -615,6 +614,7 @@ func listVectorsForListing(ctx context.Context, vc qrdbtransport.VectorClient, r
 		page.Limit = nodeScanPageSize
 		page.Cursor = ""
 		passDistinct := -1
+		passIDs := make(map[uint64]struct{})
 		for pages := count/nodeScanPageSize + 2; pages > 0; pages-- {
 			if err := ctx.Err(); err != nil {
 				return nil, false, err
@@ -627,6 +627,7 @@ func listVectorsForListing(ctx context.Context, vc qrdbtransport.VectorClient, r
 				if v == nil {
 					continue
 				}
+				passIDs[v.ID] = struct{}{}
 				if _, dup := seen[v.ID]; dup {
 					continue
 				}
@@ -639,9 +640,7 @@ func listVectorsForListing(ctx context.Context, vc qrdbtransport.VectorClient, r
 				}
 			}
 			if resp.NextCursor == "" {
-				if offset, ok := scanCursorOffset(page.Cursor); ok {
-					passDistinct = offset + len(resp.Vectors)
-				}
+				passDistinct = len(passIDs)
 				break
 			}
 			if resp.NextCursor == page.Cursor || len(resp.Vectors) == 0 {
@@ -1103,19 +1102,6 @@ func (s *vectorScanSnapshots) revision(namespace string) (uint64, bool) {
 		return 0, true
 	}
 	return w.rev, w.inflight == 0
-}
-
-// scanCursorOffset reads a qrdb ListVectors cursor as the offset it encodes;
-// the empty cursor is offset 0.
-func scanCursorOffset(cursor string) (int, bool) {
-	if cursor == "" {
-		return 0, true
-	}
-	offset, err := strconv.Atoi(cursor)
-	if err != nil || offset < 0 {
-		return 0, false
-	}
-	return offset, true
 }
 
 // ScanByMultipleFilters scans vectors matching multiple metadata filters via the node transport.
