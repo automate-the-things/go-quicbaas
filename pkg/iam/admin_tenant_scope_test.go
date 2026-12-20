@@ -242,6 +242,79 @@ func TestAdminManager_StartImpersonation_ResolverErrorIsNotNotFound(t *testing.T
 		"a lookup failure must not masquerade as target-not-found, got %v", err)
 }
 
+// fixedTargetResolver answers every lookup with the same user, whatever was
+// asked: the shape of a resolver that does not verify what it returns.
+type fixedTargetResolver struct{ user *User }
+
+func (r fixedTargetResolver) GetUser(ctx context.Context, tenantID string, userID uint64) (*User, error) {
+	return r.user, nil
+}
+
+// TestAdminManager_StartImpersonation_ResolvedUserMustMatch proves a lookup
+// that succeeds is not taken as proof of the target (#3738): a nil user,
+// another user, or the requested user of another tenant answers
+// ErrImpersonationTargetNotFound and mints no session.
+func TestAdminManager_StartImpersonation_ResolvedUserMustMatch(t *testing.T) {
+	cases := map[string]*User{
+		"nil user":     nil,
+		"other user":   {ID: 50099, TenantID: "tenant-1"},
+		"other tenant": {ID: 50001, TenantID: "tenant-2"},
+		"no tenant":    {ID: 50001},
+	}
+	for name, user := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := tenantctx.WithSystem(context.Background())
+			sessions := NewMemoryImpersonationStorage()
+			manager, err := NewAdminManager(AdminManagerOptions{
+				AdminStorage:         NewMemoryAdminStorage(),
+				ImpersonationStorage: sessions,
+				TargetResolver:       fixedTargetResolver{user: user},
+			})
+			require.NoError(t, err)
+			_, err = manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+				UserID:    30022,
+				AdminRole: AdminRoleSuperAdmin,
+				TenantIDs: []string{"tenant-1"},
+				GrantedBy: "system",
+			})
+			require.NoError(t, err)
+
+			session, err := manager.StartImpersonation(ctxWithActor(30022), &StartImpersonationOptions{
+				TargetUserID: 50001,
+				TenantID:     "tenant-1",
+				Reason:       "unverified target",
+			})
+			require.ErrorIs(t, err, ErrImpersonationTargetNotFound)
+			assert.Nil(t, session)
+		})
+	}
+
+	// The resolver answering the requested user of the requested tenant
+	// still starts the session.
+	ctx := tenantctx.WithSystem(context.Background())
+	manager, err := NewAdminManager(AdminManagerOptions{
+		AdminStorage:         NewMemoryAdminStorage(),
+		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		TargetResolver:       fixedTargetResolver{user: &User{ID: 50001, TenantID: "tenant-1"}},
+	})
+	require.NoError(t, err)
+	_, err = manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+		UserID:    30022,
+		AdminRole: AdminRoleSuperAdmin,
+		TenantIDs: []string{"tenant-1"},
+		GrantedBy: "system",
+	})
+	require.NoError(t, err)
+	session, err := manager.StartImpersonation(ctxWithActor(30022), &StartImpersonationOptions{
+		TargetUserID: 50001,
+		TenantID:     "tenant-1",
+		Reason:       "verified target",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, session)
+	assert.Equal(t, uint64(50001), session.TargetUserID)
+}
+
 // TestAdminManager_StartImpersonation_ResolverRequired proves a manager
 // with no target resolver wired cannot impersonate at all: verification
 // cannot happen, so the path fails closed rather than minting a session
