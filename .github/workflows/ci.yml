@@ -1979,7 +1979,7 @@ jobs:
       # v1.34: the full history for the changed-files diff. No credential is
       # left in the checkout. CUSTOMIZE: scripts/docs-only.sh diffs the local
       # history, so every event takes the full history.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
           fetch-depth: 0
@@ -2456,7 +2456,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Mask the LAN addresses
         env:
@@ -2504,7 +2504,7 @@ jobs:
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "artifact=toolchain-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.save.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain/toolchain.tar
@@ -2548,7 +2548,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -2618,7 +2618,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
@@ -2702,7 +2702,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -2711,7 +2711,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -3056,7 +3056,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -3135,7 +3135,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -3144,7 +3144,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -3284,7 +3284,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -3363,7 +3363,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -3372,7 +3372,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -3551,7 +3551,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -3636,7 +3636,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -3645,7 +3645,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -3859,7 +3859,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
@@ -3937,7 +3937,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -3946,7 +3946,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -4088,7 +4088,7 @@ jobs:
 
       - name: Upload the shard's coverage profile
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.DOCS_ONLY != 'true' && steps.affected.outputs.scope != 'scoped' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.shard }}
           path: coverage-shard-${{ matrix.shard }}-of-${{ env.UNIT_SHARDS }}.out
@@ -4171,7 +4171,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -4246,7 +4246,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -4255,7 +4255,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -4319,7 +4319,7 @@ jobs:
       - name: Download the shards' coverage profiles
         id: dl_coverage
         if: ${{ env.DOCS_ONLY != 'true' && needs.unit.outputs.scope != 'scoped' }}
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -4329,7 +4329,7 @@ jobs:
       - name: Download the shards' coverage profiles, retried once (v1.86.3)
         id: dl_coverage_retry
         if: ${{ (env.DOCS_ONLY != 'true' && needs.unit.outputs.scope != 'scoped') && steps.dl_coverage.outcome != 'success' }}
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           pattern: coverage-shard-*
@@ -4422,7 +4422,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -4496,7 +4496,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -4505,7 +4505,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -4724,7 +4724,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -4815,7 +4815,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -4824,7 +4824,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -4980,7 +4980,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
@@ -5079,7 +5079,7 @@ jobs:
           { echo "id=$id"; echo "image=$IT_IMAGE"; echo "artifact=integration-image-$GITHUB_RUN_ATTEMPT"; } >> "$GITHUB_OUTPUT"
 
       - if: ${{ steps.save.outputs.artifact != '' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.save.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-it/it.tar
@@ -5138,7 +5138,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
@@ -5240,7 +5240,7 @@ jobs:
           echo "artifact=integration-test-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-test-image-${{ github.run_attempt }}
           path: ${{ runner.temp }}/handoff-it/it-test.tar.gz
@@ -5557,7 +5557,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -5646,7 +5646,7 @@ jobs:
       - name: Download the run's integration image (v1.85.0)
         id: dl_it
         if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -5655,7 +5655,7 @@ jobs:
       - name: Download the run's integration image (v1.85.0), retried once (v1.86.3)
         id: dl_it_retry
         if: ${{ (needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_it.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -5699,7 +5699,7 @@ jobs:
       - name: Download the run's test-runner image (#3002)
         id: dl_it_test
         if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -5708,7 +5708,7 @@ jobs:
       - name: Download the run's test-runner image (#3002), retried once (v1.86.3)
         id: dl_it_test_retry
         if: ${{ (needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_it_test.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -5826,7 +5826,7 @@ jobs:
       # checksums file and the release asset digest, which agree.
       GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
