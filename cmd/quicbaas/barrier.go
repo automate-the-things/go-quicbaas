@@ -24,20 +24,13 @@
 //	                       [--passphrase <passphrase>]
 //	                       [--so-pin <pin>]
 //	                       [--user-pin <pin>]           (requires --so-pin)
-//	barrier init-shamir    --passphrase-stdin | --passphrase <passphrase>
-//	                       --threshold N
+//	barrier init-shamir    --threshold N
 //	                       --total M
 //	                       [--so-pin] [--user-pin]
 //	barrier unseal         --passphrase-stdin | --passphrase <passphrase>
 //	                                                    (strategy passphrase replay)
-//	barrier unseal-shares  --share <s1> [--share <s2> ...]   (repeatable)
-//	                       | --shares-file <path>       ('-' = stdin)
 //	barrier seal           [--so-pin-stdin] [-y|--assume-yes]
-//	barrier rekey          --threshold N --total M [--so-pin-file <path>|-]
-//	                       (quorum paired and required by the server)
-//	barrier recovery generate   --threshold N --total M [--so-pin <pin>]
-//	barrier recovery recover    --share <s1> [--share <s2> ...]   (repeatable)
-//	                            | --shares-file <path>       ('-' = stdin)
+//	barrier recovery generate   --threshold N [--so-pin <pin>]
 //
 // Every verb that takes a passphrase reads it from stdin (--passphrase-stdin,
 // preferred), the QUICBAAS_BARRIER_PASSPHRASE environment variable, or
@@ -465,8 +458,8 @@ func runBarrierInitShamirCommand(cmd *cobra.Command, _ []string) error {
 // =============================================================================
 
 // newBarrierUnsealCommand builds 'quicbaas barrier unseal'. The canonical
-// surface narrows this verb to the passphrase / single-secret strategy;
-// Shamir share submission lives on 'barrier unseal-shares'.
+// surface narrows this verb to the passphrase / single-secret strategy; a
+// Shamir barrier is unsealed by its share holders' quorum.
 func newBarrierUnsealCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "unseal",
@@ -474,9 +467,10 @@ func newBarrierUnsealCommand() *cobra.Command {
 		Long: `Unseal the barrier using the master passphrase that was supplied at
 'barrier init' time.
 
-This verb is reserved for the passphrase / single-secret strategy. For
-Shamir M-of-N unseal use 'barrier unseal-shares' with --share or
---shares-file.
+This verb is reserved for the passphrase / single-secret strategy. A
+Shamir M-of-N barrier is unsealed by its share holders, each submitting
+their own share to the quorum the node collects; this CLI submits no
+shares.
 
 ` + passphraseInputHelp + `
 

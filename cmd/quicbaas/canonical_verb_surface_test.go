@@ -51,17 +51,15 @@ var canonicalInitVerbs = []string{
 var canonicalInitOfficerVerbs = []string{"register", "list", "status"}
 
 // canonicalBarrierVerbs is the locked `barrier` surface: the full lifecycle
-// plus the two administrative verbs quicbaas previously lacked.
+// plus enable-encryption. unseal-shares, rekey and root-token served
+// share-based operations go-qrdb removed, and left the CLI with them.
 var canonicalBarrierVerbs = []string{
 	"status",
 	"init",
 	"init-shamir",
 	"unseal",
-	"unseal-shares",
 	"seal",
-	"rekey",
 	"recovery",
-	"root-token",
 	"enable-encryption",
 }
 
@@ -163,16 +161,11 @@ func TestCanonicalSurface_LoginFactors(t *testing.T) {
 // shareQuorumVerbs are the barrier verbs that collect a QUORUM of share-class
 // secrets. Every one of them must offer both input modes.
 //
-// The list is a path from the `barrier` group, because two of the three are
-// nested. `tenant barrier unseal-share` is deliberately absent: it submits
-// exactly ONE share toward a quorum accumulated server-side, so a
-// newline-delimited file is the wrong shape for it — it takes the share
-// on stdin with --share-stdin instead (TestTenantBarrierUnsealShare_HasAStdinFlag).
-var shareQuorumVerbs = [][]string{
-	{"unseal-shares"},
-	{"root-token"},
-	{"recovery", "recover"},
-}
+// The list is a path from the `barrier` group. It is empty: unseal-shares,
+// root-token and recovery recover served share-based operations go-qrdb
+// removed, and left the CLI with them. A share-quorum verb added later goes
+// here and must carry both flags.
+var shareQuorumVerbs = [][]string{}
 
 // TestCanonicalSurface_BarrierVerbsCarryTheirFlags pins the flags an operator
 // needs. A verb whose required input has no flag cannot be driven, so its

@@ -219,7 +219,8 @@ func TestTenantBarrierSeal_RequiresConfirmation(t *testing.T) {
 }
 
 // TestTenantBarrierUnseal_RequiresAPassphrase verifies the passphrase path
-// fails closed and points at the Shamir verb instead of sending an empty key.
+// fails closed and names the passphrase sources instead of sending an empty
+// key.
 func TestTenantBarrierUnseal_RequiresAPassphrase(t *testing.T) {
 	resetTenantBarrierFlags()
 	fc := &fakeTenantBarrierClient{}
@@ -230,16 +231,18 @@ func TestTenantBarrierUnseal_RequiresAPassphrase(t *testing.T) {
 
 	err := runTenantBarrierUnsealCommand(&cobra.Command{Use: "unseal"}, nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unseal-share")
+	assert.Contains(t, err.Error(), "--passphrase is required")
 	assert.Nil(t, fc.lastUnsealReq)
 }
 
 // TestCanonicalSurface_TenantBarrier pins the per-tenant barrier verb set, so
-// the tenant-admin surface cannot quietly narrow.
+// the tenant-admin surface cannot quietly narrow. unseal-share and officer
+// status served tenant-unseal operations go-qrdb removed, and left the CLI
+// with them.
 func TestCanonicalSurface_TenantBarrier(t *testing.T) {
 	got := subcommandNames(newTenantBarrierCommand())
 	for _, verb := range []string{
-		"status", "init", "unseal", "unseal-share", "seal", "officer",
+		"status", "init", "unseal", "seal", "officer",
 	} {
 		assert.True(t, got[verb], "`tenant barrier %s` is missing", verb)
 	}
@@ -247,7 +250,7 @@ func TestCanonicalSurface_TenantBarrier(t *testing.T) {
 	officer := findSubcommand(newTenantBarrierCommand(), "officer")
 	require.NotNil(t, officer)
 	officerVerbs := subcommandNames(officer)
-	for _, verb := range []string{"list", "status"} {
+	for _, verb := range []string{"list"} {
 		assert.True(t, officerVerbs[verb], "`tenant barrier officer %s` is missing", verb)
 	}
 }
