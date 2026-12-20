@@ -167,7 +167,7 @@ func TestCrossSignRoot_RealCA(t *testing.T) {
 	require.NoError(t, crossSigned.CheckSignatureFrom(localCACert))
 
 	// It is a CA certificate: that is what makes it a cross-certificate and
-	// what justifies the ca:create authorization rather than certs:generate.
+	// what justifies the ca:create authorization rather than certs:issue.
 	assert.True(t, crossSigned.IsCA, "a cross-signed root must carry CA:TRUE")
 
 	// It never outlives its issuer.

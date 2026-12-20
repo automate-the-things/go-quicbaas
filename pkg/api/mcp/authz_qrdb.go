@@ -495,10 +495,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// fetches and imports issuer certificates, the same mutation
 	// quicbaas_trust_auto_import_aia performs, so it carries the same
 	// write-strength verb. Device identity issuance mints END-ENTITY TCG
-	// EK / AK / IDevID certificates and stays on certs:generate.
+	// EK / AK / IDevID certificates and stays on certs:issue.
 	"quicbaas_certificate_cross_sign":            toolPerm(qrdbsdk.PermissionCACreate),
-	"quicbaas_certificate_chain":                 {"certs", "generate"},
-	"quicbaas_certificate_issue_device_identity": {"certs", "generate"},
+	"quicbaas_certificate_chain":                 {"certs", "issue"},
+	"quicbaas_certificate_issue_device_identity": {"certs", "issue"},
 
 	// Ollama -> ollama
 	"quicbaas_ollama_health":      {"ollama", "health"},
@@ -531,13 +531,13 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// six quicbaas.certificate.v1.CertificateService RPCs, so they carry the
 	// gRPC mapping's (resource, action) pairs verbatim
 	// (pkg/api/grpc/authz_mapping.go): issuance and CSR signing MINT a leaf
-	// certificate (certs:generate), revocation drives the CRL (certs:revoke),
+	// certificate (certs:issue), revocation drives the CRL (certs:revoke),
 	// and verification / CA-certificate / TLS-config retrieval are reads
 	// (certs:read). Without these entries the default-deny gate hid the whole
 	// base certificate surface from tools/list while the three certificate
 	// EXTENSION tools below were visible.
-	"quicbaas_certificate_issue":          {"certs", "generate"},
-	"quicbaas_certificate_sign_csr":       {"certs", "generate"},
+	"quicbaas_certificate_issue":          {"certs", "issue"},
+	"quicbaas_certificate_sign_csr":       {"certs", "issue"},
 	"quicbaas_certificate_revoke":         {"certs", "revoke"},
 	"quicbaas_certificate_verify":         {"certs", "read"},
 	"quicbaas_certificate_get_ca":         {"certs", "read"},
@@ -915,15 +915,15 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"xkms.certExists":    {"certs", "read"},
 	"xkms.getCertChain":  {"certs", "read"},
 	"xkms.listCerts":     {"certs", "list"},
-	"xkms.saveCert":      {"certs", "generate"},
-	"xkms.saveCertChain": {"certs", "generate"},
+	"xkms.saveCert":      {"certs", "issue"},
+	"xkms.saveCertChain": {"certs", "issue"},
 	"xkms.deleteCert":    {"certs", "revoke"},
 
 	"xkms.ca.getBundle":   toolPerm(qrdbsdk.PermissionCARead),
 	"xkms.ca.getCert":     toolPerm(qrdbsdk.PermissionCARead),
 	"xkms.ca.isRevoked":   {"certs", "read"},
-	"xkms.ca.signCSR":     {"certs", "generate"},
-	"xkms.ca.issueCert":   {"certs", "generate"},
+	"xkms.ca.signCSR":     {"certs", "issue"},
+	"xkms.ca.issueCert":   {"certs", "issue"},
 	"xkms.ca.revokeCert":  {"certs", "revoke"},
 	"xkms.ca.generateCRL": {"certs", "revoke"},
 
@@ -984,8 +984,8 @@ var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	"quicbaas_attestation_appraise_quote":          toolPerm(quicbaaspermission.AttestationVerify),
 
 	"quicbaas_trust_cross_signed_root_pool": {"certs", "read"},
-	"quicbaas_trust_auto_import_aia":        {"certs", "generate"},
-	"quicbaas_trust_publish_dane":           {"certs", "generate"},
+	"quicbaas_trust_auto_import_aia":        {"certs", "issue"},
+	"quicbaas_trust_publish_dane":           {"certs", "issue"},
 
 	// Timeseries
 	"quicbaas_timeseries_query":  {"timeseries", "query"},

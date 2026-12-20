@@ -27,7 +27,7 @@ CLI verbs, the permissions and the transports that reach them.
   barrier ([`../barrier/user.md`](../barrier/user.md)); a sealed server cannot
   sign.
 - A principal holding the certificate permissions: `certs:read` to read the
-  bundle or list certificates, `certs:generate` to issue. A service can be
+  bundle or list certificates, `certs:issue` to issue. A service can be
   allowed to read the bundle without being allowed to mint certificates.
 
 ## CLI verbs
@@ -68,7 +68,7 @@ Unix, MCP and embedded. See [api.md](api.md). Until then, use
 | `GenerateCRL` / `IsRevoked` / `IsInitialized` fail over REST but work elsewhere | Known route mismatch; see [api.md](api.md). Use `--transport grpc`. |
 | `ca revoke` rejects the argument | It takes the certificate **serial**. Get it from `ca list`. |
 | http-01 or enroll-01 validation is refused for a device on a private network | QuicBaaS's own ACME handling refuses reserved addresses by default. Set `server.acme.allow_private_challenge_targets: true` when devices enroll from a private network. |
-| `permission denied` reading the bundle | `certs:read` is separate from `certs:generate`. Grant the narrower one. |
+| `permission denied` reading the bundle | `certs:read` is separate from `certs:issue`. Grant the narrower one. |
 
 For CA and ACME behaviour itself (revocation and CRLs, challenge validation,
 profiles), see the go-xkms pages in the table at the top.
