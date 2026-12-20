@@ -377,6 +377,15 @@ type ceremonyInitializeSummary struct {
 	TLSCertPEM string `json:"tls_cert_pem"`
 	State      string `json:"state"`
 	ShareCount int    `json:"share_count"`
+
+	// The certificates go-qrdb issues at initialization: each initial
+	// holder's, the administrator's and the system SO's, with the source of
+	// the administrator credential. All are public; the generated
+	// administrator's private key is not copied.
+	Holders               []qrdbtransport.CeremonyHolderCert `json:"holders,omitempty"`
+	AdminCertPEM          string                             `json:"admin_cert_pem,omitempty"`
+	AdminCredentialSource string                             `json:"admin_credential_source,omitempty"`
+	SOCertPEM             string                             `json:"so_cert_pem,omitempty"`
 }
 
 // newCeremonyInitializeSummary copies the public fields of resp.
@@ -387,6 +396,11 @@ func newCeremonyInitializeSummary(resp *qrdbtransport.CeremonyInitializeResponse
 		TLSCertPEM: resp.TLSCertPEM,
 		State:      resp.State,
 		ShareCount: resp.ShareCount,
+
+		Holders:               resp.Holders,
+		AdminCertPEM:          resp.AdminCertPEM,
+		AdminCredentialSource: resp.AdminCredentialSource,
+		SOCertPEM:             resp.SOCertPEM,
 	}
 }
 

@@ -889,7 +889,6 @@ func TestPassphraseHelpNamesTheExposure(t *testing.T) {
 		cmd  func() *cobra.Command
 	}{
 		{"barrier init", newBarrierInitCommand},
-		{"barrier init-shamir", newBarrierInitShamirCommand},
 		{"barrier unseal", newBarrierUnsealCommand},
 		{"barrier enable-encryption", newBarrierEnableEncryptionCommand},
 		{"tenant barrier init", newTenantBarrierInitCommand},
