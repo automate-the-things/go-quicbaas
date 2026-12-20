@@ -392,6 +392,46 @@ Comparison of (c) and (e) on these points:
   node binding, so (e) adds a check in front of the lookup rather than
   replacing it.
 
+### 7, implementing (c): where the issue-time record is written
+
+The ruling is (c): kind `svc`, go-qrdb's tenant rule, and the certificate's
+thumbprint found in the fleet node registry for that tenant, recorded by the
+issuer when it issues. Reading the issuance paths shows the record has no
+server-side writer to put it in yet:
+
+- A remote fleet node's certificate is issued by the CLI, not the server:
+  `cmd/quicbaas/fleet_deploy.go:146` and `bindings_fleet_deploy.go:119` build
+  the deploy service, whose issuer (`pkg/service/fleet_cert_issuer.go:448`,
+  `SDKFleetNodeCertIssuer`) generates the key locally and sends the server's
+  CA a `SignCSR` with `Profile: "fleet-node"` and the tenant
+  (`fleet_cert_issuer.go:510`-`514`). The server sees only that CA request.
+  `cmd/quicbaas/fleet_deploy_embedded.go:163` issues from a CA opened in the
+  CLI process itself, which writes nothing the server reads.
+- The server issues node certificates itself only for the embedded node
+  (`pkg/server/embedded_fleet_node.go:221`, in-process, never enrols over
+  REST) and for MCP preset sessions (`pkg/server/mcp_preset_resolver.go:243`).
+
+So "the issuer records the thumbprint" needs one of:
+
+- (c1) The server's CA request path records the SPKI thumbprint in the
+  tenant's fleet registry when it signs a CSR with profile `fleet-node`
+  (a new `orch/agentcert/<tenant>/<thumbprint>` record next to the node
+  records). Authority: whoever may call the CA's sign in that tenant with
+  that profile may then enrol a node; the record is written before the node
+  connects. Adds a registry method pair (record, look up) and an interface the
+  REST handlers assert on the registrar; the CLI is unchanged.
+- (c2) A dedicated server route the deploy service calls to have the node
+  certificate issued and recorded together, authorized by a fleet-deploy
+  permission. Adds a route and an SDK verb (both forbidden in this lane).
+- (c3) The deploy service writes the record through the existing fleet
+  registry API after issuance. Adds a registry verb on the wire.
+
+**Provisional: no change in this lane.** (c1) is the only form that adds no
+route or verb, but it makes the CA's sign permission the whole authority for
+enrolling a node, which is the owner's call. The handlers keep the OU test,
+`fleetRegistrarOU` stays, and the tests marked `3433 open question 7` still
+fail as listed above.
+
 ## 12. Email addresses and `@` names in certificate names
 
 Evidence only; the sweep is partial (what was read is listed).
