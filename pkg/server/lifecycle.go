@@ -719,6 +719,10 @@ func (s *Server) initializeCA() error {
 		},
 		SANS:  s.serverCertSANs(),
 		Valid: s.config.CA.DefaultValidityDays,
+		// The CA scopes every certificate to a tenant; the node's own server
+		// certificate belongs to the system tenant, as the lower layer's
+		// server certificate path issues it.
+		TenantID: qrdbsdk.SystemTenantID,
 	}
 
 	issuedCert, err := s.issueServerCert(context.Background(), xkmsCA, serverRequest)
@@ -917,6 +921,10 @@ func (s *Server) issueTLSCertFromExternalCA() error {
 		},
 		SANS:  s.serverCertSANs(),
 		Valid: s.config.CA.DefaultValidityDays,
+		// The CA scopes every certificate to a tenant; the node's own server
+		// certificate belongs to the system tenant, as the lower layer's
+		// server certificate path issues it.
+		TenantID: qrdbsdk.SystemTenantID,
 	}
 
 	if _, err := s.issueServerCert(context.Background(), s.xkmsCA, serverRequest); err != nil {

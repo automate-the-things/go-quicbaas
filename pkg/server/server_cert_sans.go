@@ -137,7 +137,7 @@ func missingSANs(cert *x509.Certificate, want *xkmssdk.TrustedCASubjectAlternati
 func (s *Server) issueServerCert(ctx context.Context, ca xkmssdk.TrustedCA, request *xkmssdk.TrustedCACertificateRequest) (*xkmssdk.TrustedCAIssuedCertificate, error) {
 	issued, err := ca.IssueCertificate(ctx, request)
 	if err == nil {
-		return issued, nil
+		return issued, shareServerCert(ctx, ca, issued.Certificate)
 	}
 	if !errors.Is(err, xkmssdk.ErrCertificateAlreadyExists) {
 		return nil, api.NewOperationFailedError("issue server TLS certificate", err)
@@ -150,7 +150,7 @@ func (s *Server) issueServerCert(ctx context.Context, ca xkmssdk.TrustedCA, requ
 	}
 	missing := missingSANs(existing, request.SANS)
 	if len(missing) == 0 {
-		return nil, nil
+		return nil, shareServerCert(ctx, ca, existing)
 	}
 
 	// A previous boot may have revoked the certificate and then failed (or
@@ -177,5 +177,16 @@ func (s *Server) issueServerCert(ctx context.Context, ca xkmssdk.TrustedCA, requ
 		"cn":         cn,
 		"added_sans": strings.Join(missing, ","),
 	}).Info("Server TLS certificate re-issued to carry the configured SANs")
-	return issued, nil
+	return issued, shareServerCert(ctx, ca, issued.Certificate)
+}
+
+// shareServerCert puts the server certificate in the CA's keystore as well as
+// its certificate store. The CA files a certificate it issues in the
+// certificate store only, while the server TLS configuration reads the
+// certificate through the keystore, by Common Name.
+func shareServerCert(ctx context.Context, ca xkmssdk.TrustedCA, cert *x509.Certificate) error {
+	if err := ca.ImportCertificate(ctx, cert); err != nil {
+		return api.NewOperationFailedError("store server TLS certificate", err)
+	}
+	return nil
 }
