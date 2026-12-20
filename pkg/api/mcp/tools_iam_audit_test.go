@@ -29,6 +29,7 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
@@ -127,7 +128,9 @@ func auditDeleteCtx(t *testing.T, reg *ToolRegistry, grant bool) context.Context
 		})
 		require.NoError(t, err)
 	}
-	return mcpCtxWithActor(userID)
+	// The MCP transport binds the caller's tenant from its verified
+	// identity; the admin check refuses a caller with none.
+	return tenantctx.WithTenant(mcpCtxWithActor(userID), auditDeleteTenant)
 }
 
 // =============================================================================
