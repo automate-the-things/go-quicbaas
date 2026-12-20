@@ -441,9 +441,10 @@ func assignmentStores(ctx context.Context, system bool) []context.Context {
 // caller's own: a copy counts only while no system record of its ID exists
 // (checkAssignments), so one left behind would grant again. A store that
 // does not route by tenant holds no copy (the record is already gone), and
-// a copy already gone is no error. A copy that cannot be removed fails the
-// delete, so the caller learns the revocation is incomplete.
-func (m *AdminManager) removeAssignmentCopies(ctx context.Context, a *AdminAssignment, callerTenant string, system bool) error {
+// a copy already gone is no error (and costs no write). A copy that cannot
+// be removed fails the delete, so the caller learns the revocation is
+// incomplete.
+func (m *AdminManager) removeAssignmentCopies(ctx context.Context, versioned VersionedAdminStorage, a *AdminAssignment, callerTenant string, system bool) error {
 	tenants := append([]string(nil), a.TenantIDs...)
 	if !system {
 		tenants = append(tenants, callerTenant)
@@ -454,11 +455,33 @@ func (m *AdminManager) removeAssignmentCopies(ctx context.Context, a *AdminAssig
 			continue
 		}
 		seen[tenant] = true
-		if err := m.adminStorage.DeleteAssignment(tenantctx.WithTenant(ctx, tenant), a.ID); err != nil && !dberrors.IsNotFound(err) {
+		if err := removeAssignmentCopy(tenantctx.WithTenant(ctx, tenant), versioned, a.ID); err != nil {
 			return api.NewOperationFailedError("delete assignment copy in tenant "+tenant, err)
 		}
 	}
 	return nil
+}
+
+// removeAssignmentCopy deletes the copy of assignment id in store, if one
+// is there, by compare-and-delete over the version read; a copy that
+// changed meanwhile is read again.
+func removeAssignmentCopy(store context.Context, versioned VersionedAdminStorage, id string) error {
+	for attempt := 1; ; attempt++ {
+		_, version, err := versioned.GetAssignmentVersion(store, id)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return nil
+			}
+			return err
+		}
+		deleted, err := versioned.DeleteAssignmentVersion(store, id, version)
+		if err != nil || deleted {
+			return err
+		}
+		if attempt >= assignmentUpdateAttempts {
+			return assignmentConflict("iam.admin.assignment.delete")
+		}
+	}
 }
 
 // assignmentConflict reports a write that kept losing to concurrent writes
@@ -582,7 +605,7 @@ func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check fu
 		}
 		if deleted {
 			if inSystem {
-				if err := m.removeAssignmentCopies(ctx, assignment, callerTenant, system); err != nil {
+				if err := m.removeAssignmentCopies(ctx, versioned, assignment, callerTenant, system); err != nil {
 					return err
 				}
 			}

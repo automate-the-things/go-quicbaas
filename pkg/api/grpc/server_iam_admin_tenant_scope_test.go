@@ -205,8 +205,14 @@ func TestIAMServiceAdapter_EndImpersonationTenantScope(t *testing.T) {
 // with the write, not only in the handler before it (#2745).
 func TestIAMServiceAdapter_AdminAssignmentTenantScope(t *testing.T) {
 	writes := 0
+	// A deleted assignment is gone, as in a real store, so a read after
+	// the delete (the manager's look for a tenant copy) finds nothing.
+	deleted := map[string]bool{}
 	storage := &adapter91MockAdminStorage{
 		getAssignmentFunc: func(_ context.Context, id string) (*iam.AdminAssignment, error) {
+			if deleted[id] {
+				return nil, iam.ErrAdminAssignmentNotFound
+			}
 			if id == "a1" {
 				return &iam.AdminAssignment{ID: id, UserID: 30001, AdminRole: iam.AdminRoleTenantAdmin, TenantIDs: []string{"t1"}}, nil
 			}
@@ -214,7 +220,7 @@ func TestIAMServiceAdapter_AdminAssignmentTenantScope(t *testing.T) {
 		},
 		createAssignmentFunc: func(context.Context, *iam.AdminAssignment) error { writes++; return nil },
 		updateAssignmentFunc: func(context.Context, *iam.AdminAssignment) error { writes++; return nil },
-		deleteAssignmentFunc: func(context.Context, string) error { writes++; return nil },
+		deleteAssignmentFunc: func(_ context.Context, id string) error { writes++; deleted[id] = true; return nil },
 	}
 	adminMgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         storage,
