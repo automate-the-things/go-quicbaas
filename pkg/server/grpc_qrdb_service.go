@@ -102,6 +102,14 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdkserver.GRPCRegisterOption {
 		opts = append(opts, qrdbsdkserver.WithRegisterCeremonyService(cs))
 	}
 
+	// go-qrdb's barrier handlers verify the SO PIN themselves and fail closed
+	// without a PIN backend, so the backend the node verifies against (set
+	// when the node is built, before any gRPC server registers) is attached
+	// here; go-qrdb decorates it with its SO PIN lockout.
+	if s.pinBackend != nil {
+		opts = append(opts, qrdbsdkserver.WithRegisterPINBackend(s.pinBackend))
+	}
+
 	opts = append(opts,
 		// The barrier proxy resolves s.qrdbBarrierServicer() PER CALL (see
 		// qrdb_barrier_servicer_proxy.go): the node's TCP gRPC server registers
@@ -218,8 +226,9 @@ func (r *qrdbTimeSeriesRegistry) LockService(string, string) (qrdbservice.LockSe
 // qrdbSealSOPINInterceptor guards the qrdb.v1 BarrierSeal, BarrierRekey and
 // BarrierRecoveryGenerate registered by
 // registerQRDBService with the SO PIN backend the BarrierService facade
-// verifies against. The qrdb SDK's register options take no PIN backend,
-// so the guard sits on the gRPC server chain, which the Unix socket shares.
+// verifies against. The guard sits on the gRPC server chain, which the Unix
+// socket shares; go-qrdb's handlers check the same backend again, through
+// the PIN backend buildQRDBRegisterOptions attaches.
 func (s *Server) qrdbSealSOPINInterceptor() ggrpc.UnaryServerInterceptor {
 	return grpcapi.UnaryBarrierSealSOPINInterceptor(s.pinBackend)
 }
