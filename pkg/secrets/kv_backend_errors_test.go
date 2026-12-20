@@ -334,7 +334,7 @@ func TestKVBackend_RollbackDestroyedTarget(t *testing.T) {
 // TestKVBackend_ListVersionsSkipsUnreadable covers ListVersions' branches
 // that skip versions which cannot be read or parsed, returning only the
 // well-formed ones.
-func TestKVBackend_ListVersionsSkipsUnreadable(t *testing.T) {
+func TestKVBackend_ListVersionsReportsUnreadable(t *testing.T) {
 	kv := newInMemKV()
 	b := NewKVBackend(kv)
 	ctx := context.Background()
@@ -343,14 +343,18 @@ func TestKVBackend_ListVersionsSkipsUnreadable(t *testing.T) {
 	require.NoError(t, b.Store(ctx, "app/secret", map[string][]byte{"k": []byte("b")}, nil))
 	require.NoError(t, b.Store(ctx, "app/secret", map[string][]byte{"k": []byte("c")}, nil))
 
-	// Corrupt version 2 so it is skipped; remove version 3's raw entry.
-	require.NoError(t, kv.Put(ctx, versionKey("app/secret", 2), []byte("{bad")))
+	// A corrupt version 2 is storage damage, not a pruned version: the
+	// listing reports it rather than hiding it. A removed version 3 entry
+	// alone is a gap and is skipped.
 	require.NoError(t, kv.Delete(ctx, versionKey("app/secret", 3)))
-
 	versions, err := b.ListVersions(ctx, "app/secret")
 	require.NoError(t, err)
-	require.Len(t, versions, 1)
-	assert.Equal(t, 1, versions[0].Version)
+	require.Len(t, versions, 2)
+
+	require.NoError(t, kv.Put(ctx, versionKey("app/secret", 2), []byte("{bad")))
+	_, err = b.ListVersions(ctx, "app/secret")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "decode version record 2")
 }
 
 // TestKVBackend_ListVersionsDeletedAt covers ListVersions' branch that

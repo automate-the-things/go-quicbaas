@@ -54,6 +54,11 @@ type kvEntry struct {
 	// is 0 for a lifetime's first record and for records written before the
 	// field existed.
 	Prev int `json:"prev,omitempty"`
+	// First marks the record a writer reserved over an absent pointer: the
+	// first record of a new lifetime. Its Prev is 0 because nothing came
+	// before it, which a legacy record without Prev cannot prove, so a
+	// record below it is a losing first write's reservation, not history.
+	First bool `json:"first,omitempty"`
 }
 
 // kvCurrentEntry tracks the current version and soft-delete state of a path.
@@ -315,6 +320,7 @@ func (b *KVBackend) storeVersion(ctx context.Context, path string, expected *Rea
 	now := time.Now()
 	createdBy := auth.PrincipalFromContext(ctx)
 	prev := cur.Version
+	first := observedRaw == nil
 	nextVer, err := b.allocateAndReserve(ctx, path, cur.Version, func(version int) *kvEntry {
 		return &kvEntry{
 			Path:      path,
@@ -325,6 +331,7 @@ func (b *KVBackend) storeVersion(ctx context.Context, path string, expected *Rea
 			UpdatedAt: now,
 			CreatedBy: createdBy,
 			Prev:      prev,
+			First:     first,
 		}
 	})
 	if err != nil {
@@ -566,6 +573,11 @@ func committedVersions(records []kvVersionRecord, curVersion int) map[int]bool {
 	type link struct{ prev, version int }
 	var chain []link
 	onChain := make(map[int]bool)
+	// lifetimeStart is the version of the lifetime's first record when the
+	// chain reaches it: every record below it was reserved by a writer that
+	// lost the first publication (or by an earlier lifetime's destroy in
+	// flight), and none of it is this lifetime's history.
+	lifetimeStart := 0
 	for step := curVersion; ; {
 		r, ok := byVersion[step]
 		if !ok {
@@ -573,6 +585,10 @@ func committedVersions(records []kvVersionRecord, curVersion int) map[int]bool {
 		}
 		onChain[step] = true
 		prev := r.entry.Prev
+		if r.entry.First && prev == 0 {
+			lifetimeStart = step
+			break
+		}
 		if prev == 0 || prev >= step {
 			break
 		}
@@ -581,7 +597,7 @@ func committedVersions(records []kvVersionRecord, curVersion int) map[int]bool {
 	}
 	committed := make(map[int]bool, len(records))
 	for _, r := range records {
-		if r.version > curVersion {
+		if r.version > curVersion || r.version < lifetimeStart {
 			continue
 		}
 		if onChain[r.version] {
@@ -628,7 +644,7 @@ func (b *KVBackend) versionVisible(ctx context.Context, path string, cur *kvCurr
 // a history pruned to a handful of versions costs a handful of reads
 // however many versions the path has had. A record above the ceiling is
 // another writer's reservation in flight, not published history, and an
-// unreadable record is skipped as before.
+// unreadable record fails the scan: it is corruption, not an absence.
 func (b *KVBackend) scanVersionRecords(ctx context.Context, path string, ceiling int) ([]kvVersionRecord, error) {
 	prefix := kvBackendKeyPrefix + path + "/v/"
 	var records []kvVersionRecord
@@ -645,7 +661,10 @@ func (b *KVBackend) scanVersionRecords(ctx context.Context, path string, ceiling
 		}
 		var entry kvEntry
 		if err := json.Unmarshal(value, &entry); err != nil {
-			return nil
+			// A damaged record is storage corruption, not a pruned
+			// version: reading or rolling back past it, or deciding
+			// which history is committed without it, would misreport it.
+			return &SecretsCauseError{Message: "decode version record " + strconv.Itoa(n) + " of " + path, Cause: err}
 		}
 		records = append(records, kvVersionRecord{version: n, raw: bytes.Clone(value), entry: entry, destroyed: entry.Destroyed || entry.Pruned})
 		return nil
