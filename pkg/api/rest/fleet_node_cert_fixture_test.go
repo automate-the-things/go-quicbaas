@@ -14,9 +14,24 @@
 package rest
 
 import (
+	"context"
 	"crypto/x509"
 	"net"
+	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
+
+// fleetTestClusterTrustDomain is the cluster SPIFFE trust domain the fleet
+// node certificates of these tests are issued under. No tenant of these tests
+// equals it.
+const fleetTestClusterTrustDomain = "cluster.test"
 
 // asFleetNodeCert completes tmpl as a fleet node certificate: clientAuth and
 // serverAuth in its extended key usage and its common name as a name it
@@ -30,4 +45,57 @@ func asFleetNodeCert(tmpl *x509.Certificate) *x509.Certificate {
 		tmpl.DNSNames = append(tmpl.DNSNames, cn)
 	}
 	return tmpl
+}
+
+// issueFleetNodePeerCert issues a fleet node certificate for tenantID through
+// the control plane's own issuer over a real go-xkms CA, so the certificate
+// is one production can hold: the CA stamps the tenant as its only OU and
+// names it spiffe://<tenant>/svc/<cn>. org overrides the Organization, which
+// the issuer otherwise sets to the tenant.
+func issueFleetNodePeerCert(t *testing.T, tenantID, org, cn string) *x509.Certificate {
+	t.Helper()
+	return issueFleetNodePeerCertIn(t, fleetTestClusterTrustDomain, tenantID, org, cn)
+}
+
+// issueFleetNodePeerCertIn is issueFleetNodePeerCert under trustDomain; an
+// empty trustDomain issues without a SPIFFE SAN, as the issuer does for a
+// deployment that configures none.
+func issueFleetNodePeerCertIn(t *testing.T, trustDomain, tenantID, org, cn string) *x509.Certificate {
+	t.Helper()
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(testca.NewCAService(t, "fleet node test CA").TrustedCA())
+	require.NoError(t, err)
+	issued, err := issuer.IssueFleetNodeCertificate(context.Background(), &service.FleetNodeCertificateRequest{
+		TenantID:          tenantID,
+		Hostname:          cn,
+		Subject:           service.FleetNodeCertificateSubject{CommonName: cn, Organization: org},
+		SPIFFETrustDomain: trustDomain,
+	})
+	require.NoError(t, err)
+	issued.PrivateKey.Destroy()
+	return issued.ParsedCert
+}
+
+// caSignedFleetNodeCert signs a fleet node certificate for tenantID with a real
+// go-xkms CA from a request naming exactly subject, with the issuer's extended
+// key usages and SPIFFE kind, for a subject the issuer itself never requests
+// (no Organization).
+func caSignedFleetNodeCert(t *testing.T, tenantID string, subject xkmssdk.TrustedCASubject) *x509.Certificate {
+	t.Helper()
+	ca := testca.NewCAService(t, "fleet node test CA").TrustedCA()
+	signer, _, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
+	require.NoError(t, err)
+	csrPEM, err := xkmssdk.CreateCSRWithKey(&xkmssdk.TrustedCACertificateRequest{
+		Subject: subject,
+		SANS:    &xkmssdk.TrustedCASubjectAlternativeNames{DNS: []string{subject.CommonName}},
+	}, signer)
+	require.NoError(t, err)
+	cert, err := ca.SignCSR(context.Background(), csrPEM, &xkmssdk.TrustedCASignOptions{
+		ExtKeyUsage:       service.FleetNodeCertExtKeyUsages(),
+		TenantID:          tenantID,
+		SPIFFETrustDomain: fleetTestClusterTrustDomain,
+		SPIFFEKind:        qrdbsdk.SpiffeKindService,
+		SPIFFEName:        subject.CommonName,
+	})
+	require.NoError(t, err)
+	return cert
 }

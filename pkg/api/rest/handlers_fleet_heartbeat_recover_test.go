@@ -107,21 +107,12 @@ type recoveryServer struct {
 
 func (m *recoveryServer) Agent() orchestration.AgentService { return m.agentService }
 
-// recoverPeerCert mints a self-signed certificate carrying the OU=agents
-// stamp + clientAuth and serverAuth EKUs, the CN as a name, and
-// Organization=tenant the recoverer validates.
+// recoverPeerCert issues the fleet node certificate the control plane's
+// issuer gives a node of tenantID named cn, through a real go-xkms CA
+// (issueFleetNodePeerCert).
 func recoverPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
 	t.Helper()
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(43),
-		Subject: pkix.Name{
-			CommonName:         cn,
-			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{fleetRegistrarOU},
-		},
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-	return asFleetNodeCert(tmpl)
+	return issueFleetNodePeerCert(t, tenantID, tenantID, cn)
 }
 
 // newRecoveryTestServer wires a Server with a heartbeat-mock agent

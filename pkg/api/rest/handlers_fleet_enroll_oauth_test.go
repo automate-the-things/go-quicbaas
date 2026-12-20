@@ -17,18 +17,13 @@ package rest
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -95,37 +90,13 @@ func newAgentOAuthFixture(t *testing.T) *agentOAuthFixture {
 	return &agentOAuthFixture{server: srv, storage: storage, kv: kv, identity: identityRecords}
 }
 
-// agentOAuthSignedPeerCert mints a REAL self-signed agent certificate, parsed
-// from its DER so cert.Raw is populated. The mTLS client is pinned by the RFC
-// 8705 thumbprint, which is a digest of exactly those bytes, so a template-only
-// certificate cannot tell two enrollments apart.
+// agentOAuthSignedPeerCert issues a fleet node certificate through a real
+// go-xkms CA (issueFleetNodePeerCert), so cert.Raw is populated and each call
+// is a distinct certificate. The mTLS client is pinned by the RFC 8705
+// thumbprint, which is a digest of exactly those bytes.
 func agentOAuthSignedPeerCert(t *testing.T, tenantID, commonName string) *x509.Certificate {
 	t.Helper()
-
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	require.NoError(t, err)
-
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName:         commonName,
-			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{fleetRegistrarOU},
-		},
-		NotBefore:   time.Now().Add(-time.Hour),
-		NotAfter:    time.Now().Add(time.Hour),
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-	asFleetNodeCert(tmpl)
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
-	require.NoError(t, err)
-
-	cert, err := x509.ParseCertificate(der)
-	require.NoError(t, err)
-	return cert
+	return issueFleetNodePeerCert(t, tenantID, tenantID, commonName)
 }
 
 // registerWithCert drives one POST /api/v1/fleet/enroll with a caller-supplied
@@ -144,6 +115,7 @@ func (f *agentOAuthFixture) registerWithCert(t *testing.T, peer *x509.Certificat
 	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{peer}}
 	w := httptest.NewRecorder()
 	f.server.HandleFleetEnroll(w, req)
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, "register body: %s", w.Body.String())
 
 	var resp fleetEnrollResponse
@@ -194,6 +166,7 @@ func (f *agentOAuthFixture) register(t *testing.T, commonName string) *fleetEnro
 	}
 	w := httptest.NewRecorder()
 	f.server.HandleFleetEnroll(w, req)
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, "register body: %s", w.Body.String())
 
 	var resp fleetEnrollResponse
@@ -294,6 +267,7 @@ func TestHandleAgentRegister_KeepsAgentsOfOtherTenantsOut(t *testing.T) {
 	w := httptest.NewRecorder()
 	f.server.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
 
 	ctx := loginContextWithTenant(context.Background(), agentOAuthTestTenant)

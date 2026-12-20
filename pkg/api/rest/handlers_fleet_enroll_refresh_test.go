@@ -84,6 +84,7 @@ func TestHandleAgentRegister_PrincipalMismatchIsRefused(t *testing.T) {
 		},
 	}, "agent01")
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusConflict, w.Code, "body=%s", w.Body.String())
 
 	var resp map[string]string
@@ -99,6 +100,7 @@ func TestHandleAgentRegister_DisabledAgentIsRefused(t *testing.T) {
 		err: &orchestration.FleetNodeDisabledError{TenantID: "acme", NodeID: "agent-acme-agent02"},
 	}, "agent02")
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusForbidden, w.Code, "body=%s", w.Body.String())
 
 	var resp map[string]string
@@ -117,6 +119,7 @@ func TestHandleAgentRegister_OperationalRegistrarFailureStaysNonFatal(t *testing
 		},
 	}, "agent03")
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, "body=%s", w.Body.String())
 }
 

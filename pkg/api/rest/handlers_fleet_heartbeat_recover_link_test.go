@@ -17,13 +17,8 @@ package rest
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"math/big"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -39,77 +34,59 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
-// recoverLinkCA is a cluster CA for the recovery node-link test.
+// recoverLinkCA is a cluster CA for the recovery node-link test: a real
+// go-xkms CA behind the control plane's own fleet node certificate issuer.
 type recoverLinkCA struct {
-	cert *x509.Certificate
-	key  *ecdsa.PrivateKey
-	pool *x509.CertPool
+	issuer *service.XKMSFleetNodeCertIssuer
+	pool   *x509.CertPool
 }
 
 func newRecoverLinkCA(t *testing.T) *recoverLinkCA {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	trusted := testca.NewCAService(t, "cluster CA").TrustedCA()
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(trusted)
 	if err != nil {
-		t.Fatalf("CA key: %v", err)
+		t.Fatalf("fleet node issuer: %v", err)
 	}
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "cluster CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	bundle, err := issuer.FleetCABundle(context.Background(), "")
 	if err != nil {
-		t.Fatalf("CA certificate: %v", err)
-	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("parse CA: %v", err)
+		t.Fatalf("CA bundle: %v", err)
 	}
 	pool := x509.NewCertPool()
-	pool.AddCert(cert)
-	return &recoverLinkCA{cert: cert, key: key, pool: pool}
+	if !pool.AppendCertsFromPEM(bundle) {
+		t.Fatal("CA bundle holds no certificate")
+	}
+	return &recoverLinkCA{issuer: issuer, pool: pool}
 }
 
-// leaf issues a certificate for cn under tenantID's fleet registrar OU,
-// with a fresh key, naming cn and serving both TLS roles.
+// leaf issues the fleet node certificate of tenantID named cn, with a fresh
+// key, serving both TLS roles, through the issuer.
 func (ca *recoverLinkCA) leaf(t *testing.T, tenantID, cn string) tls.Certificate {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("leaf key: %v", err)
-	}
-	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
-	if err != nil {
-		t.Fatalf("serial: %v", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName:         cn,
-			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{fleetRegistrarOU},
-		},
-		DNSNames:    []string{cn},
-		NotBefore:   time.Now().Add(-time.Hour),
-		NotAfter:    time.Now().Add(time.Hour),
-		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	issued, err := ca.issuer.IssueFleetNodeCertificate(context.Background(), &service.FleetNodeCertificateRequest{
+		TenantID:          tenantID,
+		Hostname:          cn,
+		Subject:           service.FleetNodeCertificateSubject{CommonName: cn},
+		SPIFFETrustDomain: fleetTestClusterTrustDomain,
+	})
 	if err != nil {
 		t.Fatalf("leaf certificate: %v", err)
 	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("parse leaf: %v", err)
+	defer issued.PrivateKey.Destroy()
+	var pair tls.Certificate
+	if err := issued.PrivateKey.WithBytes(func(keyPEM []byte) error {
+		var pairErr error
+		pair, pairErr = tls.X509KeyPair(issued.CertPEM, keyPEM)
+		return pairErr
+	}); err != nil {
+		t.Fatalf("leaf key pair: %v", err)
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+	pair.Leaf = issued.ParsedCert
+	return pair
 }
 
 // recoverLinkNode is a fleet runtime that answers Status and counts the
@@ -205,6 +182,7 @@ func TestHeartbeat_RecoveredRecordReachesTheNodesOwnKey(t *testing.T) {
 
 	srv, _, registrar := newRecoveryTestServer(t, 1)
 	rec := makeHeartbeatRequest(t, srv, tenantID, agentID, nodeCert.Leaf)
+	// 3433 open question 7
 	if rec.Code != http.StatusOK {
 		t.Fatalf("heartbeat: expected 200, got %d body=%s", rec.Code, rec.Body.String())
 	}

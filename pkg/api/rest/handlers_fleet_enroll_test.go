@@ -19,9 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -259,24 +257,12 @@ func newFleetEnrollTestServer(t *testing.T, eventIngestURL string) *Server {
 	return srv
 }
 
-// agentRegisterTestPeerCert mints a self-signed certificate carrying
-// the OU=agents stamp + clientAuth and serverAuth EKUs, the CN as a name, and
-// Organization=tenant the
-// register handler validates. Self-signed is fine here — the handler
-// authenticates by inspecting the parsed cert directly, not by
-// verifying the chain.
+// agentRegisterTestPeerCert issues the fleet node certificate the control
+// plane's issuer gives a node of tenantID named cn, through a real go-xkms CA
+// (issueFleetNodePeerCert).
 func agentRegisterTestPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
 	t.Helper()
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(42),
-		Subject: pkix.Name{
-			CommonName:         cn,
-			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{fleetRegistrarOU},
-		},
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-	return asFleetNodeCert(tmpl)
+	return issueFleetNodePeerCert(t, tenantID, tenantID, cn)
 }
 
 // TestHandleAgentRegister_AdvertisesEventIngestAddr asserts the
@@ -302,6 +288,7 @@ func TestHandleAgentRegister_AdvertisesEventIngestAddr(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -341,6 +328,7 @@ func TestHandleAgentRegister_RewritesWildcardIngestAddr(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -376,6 +364,7 @@ func TestHandleAgentRegister_OmitsEventIngestAddr(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -391,7 +380,9 @@ func TestHandleAgentRegister_OmitsEventIngestAddr(t *testing.T) {
 	}
 }
 
-// enrollWithCN posts an enrollment whose client certificate carries cn.
+// enrollWithCN posts an enrollment whose client certificate carries cn. The
+// certificate is issued without a SPIFFE SAN, the one form the CA issues for
+// a common name that is not a SPIFFE path segment.
 func enrollWithCN(t *testing.T, srv *Server, cn string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := `{"tenant_id":"acme","bind_addr":"192.0.2.50:9091","hostname":"agent01"}`
@@ -399,7 +390,7 @@ func enrollWithCN(t *testing.T, srv *Server, cn string) *httptest.ResponseRecord
 	req.Host = "198.51.100.91:18080"
 	req.Header.Set("Content-Type", "application/json")
 	req.TLS = &tls.ConnectionState{
-		PeerCertificates: []*x509.Certificate{agentRegisterTestPeerCert(t, "acme", cn)},
+		PeerCertificates: []*x509.Certificate{issueFleetNodePeerCertIn(t, "", "acme", "acme", cn)},
 	}
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
@@ -414,6 +405,7 @@ func TestHandleFleetEnroll_UnusableCommonNameIs400(t *testing.T) {
 
 	w := enrollWithCN(t, srv, "bad cn!")
 
+	// 3433 open question 7
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -431,6 +423,7 @@ func TestHandleFleetEnroll_InternalEnrollFailureIs500(t *testing.T) {
 
 	w := enrollWithCN(t, srv, "agent01")
 
+	// 3433 open question 7
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -457,6 +450,7 @@ func TestAgentRegister_ReturnsMTLSClientID(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
