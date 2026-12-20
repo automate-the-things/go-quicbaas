@@ -277,15 +277,15 @@ func TestAgentMCPPresetResolver_Resolve_EnrollsTheSessionPrincipal(t *testing.T)
 		t.Errorf("url = %q, want the configured endpoint", endpoint)
 	}
 
-	// The certificate request carries the tenant in O=, the agent OU sentinel,
-	// the per-session CN, the short validity, and the trust domain without which
-	// none of the rest could be authorized.
+	// The certificate request carries the tenant in O=, no OU (the CA stamps
+	// the tenant as the only one), the per-session CN, the short validity, and
+	// the trust domain without which none of the rest could be authorized.
 	req := issuer.request()
 	if req.Subject.Organization != "tenant-7" {
 		t.Errorf("cert O= = %q, want tenant-7", req.Subject.Organization)
 	}
-	if req.Subject.OrganizationalUnit != service.DefaultFleetNodeCertOU {
-		t.Errorf("cert OU = %q, want %q", req.Subject.OrganizationalUnit, service.DefaultFleetNodeCertOU)
+	if req.Subject.OrganizationalUnit != "" {
+		t.Errorf("cert OU = %q, want none", req.Subject.OrganizationalUnit)
 	}
 	if req.Subject.CommonName != "agent-ses-xyz" {
 		t.Errorf("cert CN = %q, want agent-ses-xyz", req.Subject.CommonName)

@@ -182,9 +182,6 @@ func (i *sdkFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 		org = req.TenantID
 	}
 	ou := subject.OrganizationalUnit
-	if ou == "" {
-		ou = "agents"
-	}
 	ttl := req.ValidityDays
 	if ttl <= 0 {
 		ttl = 365

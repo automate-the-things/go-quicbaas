@@ -102,12 +102,6 @@ type fleetEnrollResponse struct {
 // potentially-public endpoint against hostile large uploads.
 const defaultRegisterRequestMaxBytes int64 = 64 * 1024
 
-// fleetRegistrarOU is the Organizational Unit the server requires on
-// fleet node mTLS certificates. The deploy-service cert issuer stamps this
-// value by default; anything else is rejected to stop a client cert
-// that was minted for a different purpose from authenticating here.
-const fleetRegistrarOU = "agents"
-
 // registerFleetEnrollmentPublicRoutes wires the mTLS-only register
 // route (POST /api/v1/fleet/enroll) onto the root router. The
 // endpoint is public with respect to the server-side authorization
@@ -199,6 +193,19 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		}
 		s.logger.Warnf("agent register: %v; re-issue the certificate with a tenant-scoped SPIFFE SAN or its"+
 			" control-plane calls will stay unauthorized", err)
+	}
+
+	// Only a certificate this control plane's CA signed as a fleet node, and
+	// recorded in the tenant's fleet node registry when it signed it, enrols.
+	// The CA keeps no role mark on the certificate itself.
+	if err := checkFleetNodeCertRecorded(ctx, s.fleetRegistrar, req.TenantID, peer); err != nil {
+		if errors.Is(err, errInvalidPeerOU) {
+			respondFleetEnrollError(w, r, http.StatusUnauthorized, "invalid_client", err.Error())
+			return
+		}
+		s.logger.Warnf("agent register: fleet node certificate lookup failed for tenant=%s: %v", req.TenantID, err)
+		respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "server_error", "the fleet node certificate could not be checked")
+		return
 	}
 
 	// The address is checked before anything is issued: a node the control
@@ -425,8 +432,11 @@ func (s *Server) fleetNodeDialAddress(ctx context.Context, req *fleetEnrollReque
 }
 
 // extractFleetNodePeerCertificate pulls the mTLS peer certificate from the
-// request's TLS state and asserts the cert carries the required OU stamp
-// and is a fleet node certificate (fleetnodecert.Check). Any missing/invalid value is surfaced as a typed error.
+// request's TLS state and asserts it names a service principal (SPIFFE kind
+// svc, which the fleet node issuer requests) and is a fleet node certificate
+// (fleetnodecert.Check). Any missing/invalid value is surfaced as a typed
+// error. Whether the CA recorded it as a fleet node is checked once the
+// tenant is known (checkFleetNodeCertRecorded).
 func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error) {
 	if r.TLS == nil {
 		return nil, errMissingPeerCertificate
@@ -439,16 +449,8 @@ func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error)
 		return nil, errMissingPeerCertificate
 	}
 
-	// Require the "agents" OU stamp — defence-in-depth against
-	// operator misuse of a cert the same CA minted for another role.
-	found := false
-	for _, ou := range peer.Subject.OrganizationalUnit {
-		if ou == fleetRegistrarOU {
-			found = true
-			break
-		}
-	}
-	if !found {
+	// A user certificate the same CA minted cannot enrol a node.
+	if !namesServicePrincipal(peer) {
 		return nil, errInvalidPeerOU
 	}
 
@@ -796,9 +798,10 @@ var (
 	// present a peer certificate. Surfaced to operators as 401.
 	errMissingPeerCertificate = errors.New("agent register: missing mTLS peer certificate")
 
-	// errInvalidPeerOU indicates the peer certificate's OU value is not
-	// the canonical "agents" stamp.
-	errInvalidPeerOU = errors.New("agent register: peer certificate missing required OU=agents stamp")
+	// errInvalidPeerOU indicates the peer certificate is not a fleet node
+	// certificate: it names no service principal, or the control plane's CA
+	// did not record it as a fleet node when it signed it.
+	errInvalidPeerOU = errors.New("agent register: peer certificate is not a fleet node certificate this control plane's CA recorded")
 )
 
 // dialableFleetNodeHost returns a "host:port" string the orchestrator can

@@ -25,6 +25,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -64,10 +65,10 @@ type FleetNodeCertificateSubject struct {
 	// identifier, which the server consumes as the daemon's tenant claim.
 	Organization string
 
-	// OrganizationalUnit sets the X.509 OU= value. Empty falls back to
-	// "agents" — the server rejects certificates that are not stamped with
-	// this OU (defence-in-depth against operator misuse of a client cert
-	// that was minted for another purpose).
+	// OrganizationalUnit sets the X.509 OU= value of the request. Empty
+	// requests none. The CA replaces the request's OUs with the tenant, so
+	// this value never reaches the certificate; a fleet node certificate is
+	// marked by the CA's record of it, not by its subject.
 	OrganizationalUnit string
 }
 
@@ -201,13 +202,6 @@ type FleetNodeCertIssuer interface {
 // deploy-service UX (operators should not have to re-deploy every week).
 const DefaultFleetNodeCertValidityDays = 365
 
-// DefaultFleetNodeCertOU is the Organizational Unit stamped on fleet node certs when
-// the caller does not override it. The control plane's register handler requires
-// this OU and rejects any other value — a belt-and-braces check that the
-// certificate was minted for fleet node authentication and not repurposed from a
-// cert the same CA issued for a different role.
-const DefaultFleetNodeCertOU = "agents"
-
 // XKMSFleetNodeCertIssuer implements FleetNodeCertIssuer on top of the server-
 // embedded xkmssdk.TrustedCA. The CA is injected through the constructor so
 // unit tests can substitute a stub without touching disk.
@@ -248,9 +242,6 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 	}
 
 	ou := strings.TrimSpace(req.Subject.OrganizationalUnit)
-	if ou == "" {
-		ou = DefaultFleetNodeCertOU
-	}
 
 	validity := req.ValidityDays
 	if validity <= 0 {
@@ -288,9 +279,7 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 			Organization:       org,
 			OrganizationalUnit: ou,
 		},
-		SANS: &xkmssdk.TrustedCASubjectAlternativeNames{
-			DNS: dns,
-		},
+		SANS: fleetNodeSANs(dns),
 	}, signer)
 	if err != nil {
 		return nil, &FleetNodeCertIssueError{Op: "build agent csr", Cause: err}
@@ -466,15 +455,7 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 		org = req.TenantID
 	}
 
-	// The OU is load-bearing, not decorative: the control plane's fleet node
-	// register handler accepts DefaultFleetNodeCertOU and nothing else. The
-	// IssueCertificate path this issuer used to take could not carry it at all
-	// -- xkmstransport.IssueCertificateRequest has no OU field -- so a
-	// certificate obtained that way was unusable even when it was issued.
 	ou := strings.TrimSpace(req.Subject.OrganizationalUnit)
-	if ou == "" {
-		ou = DefaultFleetNodeCertOU
-	}
 
 	validity := req.ValidityDays
 	if validity <= 0 {
@@ -499,9 +480,7 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 			Organization:       org,
 			OrganizationalUnit: ou,
 		},
-		SANS: &xkmssdk.TrustedCASubjectAlternativeNames{
-			DNS: dns,
-		},
+		SANS: fleetNodeSANs(dns),
 	}, signer)
 	if err != nil {
 		return nil, &FleetNodeCertIssueError{Op: "build agent csr", Cause: err}
@@ -673,6 +652,22 @@ func FleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, e
 		dns = append(dns, trimmed)
 	}
 	return dns, nil
+}
+
+// fleetNodeSANs places each of a fleet node's names in the SAN it is: an
+// address as an IP SAN, anything else as a DNS name. The node link verifies a
+// node whose name is an address against the certificate's IP SANs, and the CA
+// carries the CSR's SANs as they are requested.
+func fleetNodeSANs(names []string) *xkmssdk.TrustedCASubjectAlternativeNames {
+	sans := &xkmssdk.TrustedCASubjectAlternativeNames{}
+	for _, name := range names {
+		if ip := net.ParseIP(name); ip != nil {
+			sans.IPs = append(sans.IPs, ip.String())
+			continue
+		}
+		sans.DNS = append(sans.DNS, name)
+	}
+	return sans
 }
 
 // RegisteredFleetNodeName is what a registered fleet node answers to on the

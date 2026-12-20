@@ -86,6 +86,8 @@ func (ca *recoverLinkCA) leaf(t *testing.T, tenantID, cn string) tls.Certificate
 		t.Fatalf("leaf key pair: %v", err)
 	}
 	pair.Leaf = issued.ParsedCert
+	// The control plane's CA records every fleet node certificate it signs.
+	recordTestFleetNodeCert(tenantID, issued.ParsedCert)
 	return pair
 }
 

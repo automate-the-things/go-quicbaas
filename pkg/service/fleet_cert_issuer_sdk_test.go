@@ -141,9 +141,8 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 		TenantID: sdkIssuerTenant,
 		Hostname: sdkIssuerHost,
 		Subject: FleetNodeCertificateSubject{
-			CommonName:         "agent-ses-4c1d20",
-			Organization:       sdkIssuerTenant,
-			OrganizationalUnit: DefaultFleetNodeCertOU,
+			CommonName:   "agent-ses-4c1d20",
+			Organization: sdkIssuerTenant,
 		},
 		ExtraDNSNames: []string{"alias.example"},
 		ValidityDays:  30,
@@ -206,9 +205,10 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 	}
 	// The OU is what the control-plane register handler matches on. The
 	// IssueCertificate route could not express it at all.
-	// 3433 open question 7
-	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
-		t.Errorf("OU = %v, want %q", leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
+	// The CA stamps the tenant as the certificate's only OU, whatever the
+	// request asked for; a fleet node is marked by the CA's record of it.
+	if len(leaf.Subject.OrganizationalUnit) != 1 || leaf.Subject.OrganizationalUnit[0] != testAgentTenant {
+		t.Errorf("OU = %v, want only the tenant %q", leaf.Subject.OrganizationalUnit, testAgentTenant)
 	}
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != sdkIssuerTenant {
 		t.Errorf("O = %v, want the tenant", leaf.Subject.Organization)
@@ -267,9 +267,10 @@ func TestSDKAgentCertIssuer_AppliesDefaults(t *testing.T) {
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != sdkIssuerTenant {
 		t.Errorf("O = %v, want the tenant as the default", leaf.Subject.Organization)
 	}
-	// 3433 open question 7
-	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
-		t.Errorf("OU = %v, want %q as the default", leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
+	// The CA stamps the tenant as the certificate's only OU, whatever the
+	// request asked for; a fleet node is marked by the CA's record of it.
+	if len(leaf.Subject.OrganizationalUnit) != 1 || leaf.Subject.OrganizationalUnit[0] != testAgentTenant {
+		t.Errorf("OU = %v, want only the tenant %q", leaf.Subject.OrganizationalUnit, testAgentTenant)
 	}
 	if ca.LastSignCSR().ValidityDays != DefaultFleetNodeCertValidityDays {
 		t.Errorf("validity = %d, want the default %d", ca.LastSignCSR().ValidityDays, DefaultFleetNodeCertValidityDays)

@@ -173,6 +173,7 @@ func TestHandleAgentRegister_EnrollsOnlyTheCertificateItWasGiven(t *testing.T) {
 // tenantCapturingRegistrar records the tenant bound to the context the
 // register handler publishes under, plus the record's own tenant.
 type tenantCapturingRegistrar struct {
+	fleetNodeCertRecords
 	contextTenant string
 	recordTenant  string
 }
