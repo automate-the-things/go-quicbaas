@@ -119,6 +119,59 @@ func TestNodeLinkTrustBundle_NoCA(t *testing.T) {
 	}
 }
 
+// pemDER returns the DER of the first CERTIFICATE block in p.
+func pemDER(t *testing.T, p []byte) []byte {
+	t.Helper()
+	b, _ := pem.Decode(p)
+	if b == nil {
+		t.Fatalf("not PEM")
+	}
+	return b.Bytes
+}
+
+// Finding 4: this member's cached publication still holds the CA UpdateCA
+// replaced. The node link trusts the current CA and the peers' bundles,
+// never the replaced CA read back from that publication.
+func TestNodeLinkTrust_ReplacedLocalCALeavesAtOnce(t *testing.T) {
+	peer := newFakeTrustedCA(t).bundlePEM
+	s, old := nodeLinkTrustTestServer(t, config.ServerModeCluster, peer)
+	if err := s.refreshClusterClientCAs(context.Background()); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if !s.nodeLinkTrustsCA(pemDER(t, old.bundlePEM)) {
+		t.Fatalf("the current CA is not trusted before the rotation")
+	}
+	next := newFakeTrustedCA(t)
+	s.nodeLinkCredential.mu.Lock()
+	s.xkmsCA = next
+	s.nodeLinkCredential.mu.Unlock()
+
+	if s.nodeLinkTrustsCA(pemDER(t, old.bundlePEM)) {
+		t.Fatalf("the replaced CA is still trusted through this member's cached publication")
+	}
+	if !s.nodeLinkTrustsCA(pemDER(t, next.bundlePEM)) {
+		t.Fatalf("the current CA is not trusted")
+	}
+	if !s.nodeLinkTrustsCA(pemDER(t, peer)) {
+		t.Fatalf("a peer's CA is not trusted")
+	}
+	pool := s.nodeLinkRootCAs()
+	oldCert, err := x509.ParseCertificate(pemDER(t, old.bundlePEM))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, err := oldCert.Verify(x509.VerifyOptions{Roots: pool}); err == nil {
+		t.Fatalf("the node-link roots still verify the replaced CA")
+	}
+	before := s.nodeLinkTrustGeneration()
+	s.nodeLinkCredential.mu.Lock()
+	s.xkmsCA = old
+	s.nodeLinkCredential.mu.Unlock()
+	if s.nodeLinkTrustGeneration() == before {
+		t.Fatalf("the trust generation did not change with the local CA")
+	}
+}
+
 // publish records a member's bundle as the replicated store would.
 func (f *fakeClusterClientCASource) publish(_ context.Context, key string, bundle []byte) error {
 	f.mu.Lock()

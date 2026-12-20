@@ -336,6 +336,10 @@ func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 type clientCAState struct {
 	ca      xkmssdk.TrustedCA
 	members [][]byte
+	// peers is members without this member's own published bundle: node-link
+	// trust takes this member's CA from ca, which is current at once after
+	// UpdateCA, never from its cached publication.
+	peers [][]byte
 	// sum identifies the member set the copy was taken from.
 	sum [sha256.Size]byte
 }
@@ -355,6 +359,7 @@ func (s *Server) clientCASnapshot() clientCAState {
 	c := &s.clusterClientCAs
 	c.mu.Lock()
 	state.members = append([][]byte(nil), c.bundles...)
+	state.peers = append([][]byte(nil), c.peers...)
 	state.sum = c.sum
 	c.mu.Unlock()
 	return state
@@ -362,8 +367,10 @@ func (s *Server) clientCASnapshot() clientCAState {
 
 // nodeLinkRootCAs returns the CAs a fleet node's certificate is verified
 // against when this server dials the node link: the platform CA bundle, which
-// signs fleet node certificates, and in cluster mode every member's published
-// bundle, so a node another member enrolled verifies too. It never holds the
+// signs fleet node certificates, and in cluster mode every other member's
+// published bundle, so a node another member enrolled verifies too. This
+// member's own publication is never read back: its CA is the current one, so a
+// CA UpdateCA replaced leaves the trust at once. It never holds the
 // other CAs the listener accepts client certificates from (the PIV login CA,
 // the operator tls_client_auth CA): those sign people and operator clients,
 // not fleet nodes. Nil when the platform bundle cannot be read.
@@ -383,7 +390,7 @@ func (s *Server) nodeLinkRootCAs() *x509.CertPool {
 	if !pool.AppendCertsFromPEM(bundle) {
 		return nil
 	}
-	for _, b := range state.members {
+	for _, b := range state.peers {
 		// Every cached bundle parsed when the refresh admitted it.
 		pool.AppendCertsFromPEM(b)
 	}
@@ -492,7 +499,7 @@ func (s *Server) memberCABundles(ctx context.Context) ([][]byte, error) {
 
 // nodeLinkTrustGeneration names the trust the node link verifies fleet nodes
 // against: a SHA-256 over the platform CA bundle and, in cluster mode, every
-// member's bundle in the order nodeLinkRootCAs appends them. It changes when
+// other member's bundle in the order nodeLinkRootCAs appends them. It changes when
 // any of them does, which retires the backends dialed under the old trust
 // (remoteBackendPool). "" while the platform CA is not ready.
 func (s *Server) nodeLinkTrustGeneration() string {
@@ -506,7 +513,7 @@ func (s *Server) nodeLinkTrustGeneration() string {
 	}
 	h := sha256.New()
 	writeTrustPart(h, bundle)
-	for _, b := range state.members {
+	for _, b := range state.peers {
 		writeTrustPart(h, b)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
@@ -536,7 +543,7 @@ func (s *Server) notifyNodeLinkTrustChange() {
 
 // nodeLinkTrustsCA reports whether the CA certificate (DER) is one the node
 // link verifies fleet nodes against: a certificate of the platform CA bundle
-// or, in cluster mode, of a current member's bundle (nodeLinkRootCAs).
+// or, in cluster mode, of another current member's bundle (nodeLinkRootCAs).
 func (s *Server) nodeLinkTrustsCA(der []byte) bool {
 	state := s.clientCASnapshot()
 	if state.ca == nil || len(der) == 0 {
@@ -546,7 +553,7 @@ func (s *Server) nodeLinkTrustsCA(der []byte) bool {
 	if err != nil {
 		return false
 	}
-	for _, b := range append([][]byte{bundle}, state.members...) {
+	for _, b := range append([][]byte{bundle}, state.peers...) {
 		if pemHoldsCertificate(b, der) {
 			return true
 		}
@@ -635,7 +642,9 @@ type clusterClientCACache struct {
 	loaded bool
 	// bundles are the current members' bundles, sorted; sum is their digest.
 	bundles [][]byte
-	sum     [sha256.Size]byte
+	// peers are bundles less this member's own (refreshClusterClientCAs).
+	peers [][]byte
+	sum   [sha256.Size]byte
 	// cfg is base with bundles added to its ClientCAs.
 	base *tls.Config
 	cfg  *tls.Config
@@ -745,7 +754,11 @@ func (s *Server) refreshClusterClientCAs(ctx context.Context) error {
 		return fmt.Errorf("platform shard %d membership is empty, keeping the last good client CA set", qbshards.PlatformShardID)
 	}
 
-	var trusted [][]byte
+	var self uint64
+	if s.config != nil {
+		self = s.config.Raft.NodeID
+	}
+	var trusted, peers [][]byte
 	var removed []string
 	for key, b := range entries {
 		id, ok := parseClusterClientCAKey(key)
@@ -762,8 +775,12 @@ func (s *Server) refreshClusterClientCAs(ctx context.Context) error {
 			continue
 		}
 		trusted = append(trusted, b)
+		if id != self {
+			peers = append(peers, b)
+		}
 	}
 	sort.Slice(trusted, func(i, j int) bool { return bytes.Compare(trusted[i], trusted[j]) < 0 })
+	sort.Slice(peers, func(i, j int) bool { return bytes.Compare(peers[i], peers[j]) < 0 })
 	h := sha256.New()
 	for _, b := range trusted {
 		h.Write(b)
@@ -776,7 +793,7 @@ func (s *Server) refreshClusterClientCAs(ctx context.Context) error {
 	c.mu.Lock()
 	changed := !c.loaded || c.sum != sum
 	if changed {
-		c.bundles, c.sum, c.base, c.cfg = trusted, sum, nil, nil
+		c.bundles, c.peers, c.sum, c.base, c.cfg = trusted, peers, sum, nil, nil
 	}
 	c.loaded = true
 	c.mu.Unlock()
