@@ -1778,8 +1778,10 @@ func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
 // tokenOwner returns the account uid a token was issued to. Token.UserID is
 // the owner record. A refresh token written before that field existed
 // carries its owner only in the login session it renews: when the frozen
-// session names a login (its sid) and an account, that account owns it, as
-// prepareRefreshCredential would have recorded. Zero means no owner.
+// session names an account, that account owns it, as
+// prepareRefreshCredential would have recorded, whether or not the session
+// also names a login (its sid): renewal accepts both shapes. Zero means no
+// owner.
 func tokenOwner(token *Token) uint64 {
 	if token.UserID != 0 {
 		return token.UserID
@@ -1787,7 +1789,7 @@ func tokenOwner(token *Token) uint64 {
 	if token.TokenType != TokenTypeRefresh {
 		return 0
 	}
-	if sess := token.Session; sess != nil && sess.SessionID != "" {
+	if sess := token.Session; sess != nil {
 		return sess.UserID
 	}
 	return 0

@@ -573,13 +573,12 @@ func (h *IAMHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 
 // revokeCallerCredentials ends the access and refresh credentials the
 // caller's account (qrdb user id callerID) holds in tenantID, through the
-// OIDC provider that stored them. A token issued before tokens recorded their
-// owner names the caller only by subject, so the caller's subject-wide bearer
-// pass runs as well, keeping none: the same two passes gRPC's logout-all
-// makes. It writes the error response and returns false when the provider is
+// OIDC provider that stored them. Only credentials whose recorded owner is
+// callerID are revoked: a subject string can name another account or
+// principal, so no pass selects by subject. It writes the error response and returns false when the provider is
 // unavailable (503) or a credential could not be revoked (500): a logout that
 // left a credential usable must not report success.
-func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Request, tenantID string, callerID uint64, subjectID string) bool {
+func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Request, tenantID string, callerID uint64) bool {
 	oidcProvider, ok := h.server.service.(interface {
 		GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
 	})
@@ -601,12 +600,6 @@ func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Requ
 		h.server.logger.WithError(err).Error("iam.sessions: failed to revoke login credentials")
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "failed to revoke login credentials"))
-		return false
-	}
-	if _, err := provider.RevokeSubjectBearers(r.Context(), tenantID, subjectID, ""); err != nil {
-		h.server.logger.WithError(err).Error("iam.sessions: failed to revoke login bearers")
-		RespondIAMError(w, r, http.StatusInternalServerError,
-			NewIAMAPIError(ErrInternalError, "failed to revoke login bearers"))
 		return false
 	}
 	return true
@@ -682,7 +675,7 @@ func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if !h.revokeCallerCredentials(w, r, subject.TenantID, callerID, subject.ID) {
+		if !h.revokeCallerCredentials(w, r, subject.TenantID, callerID) {
 			return
 		}
 		err = mgr.RevokeAllForUser(ctx, callerID, subject.TenantID)

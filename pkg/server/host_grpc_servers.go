@@ -134,12 +134,14 @@ func (r oidcBearerRevoker) provider(ctx context.Context) (*iam.OIDCProvider, err
 	return provider, nil
 }
 
-func (r oidcBearerRevoker) RevokeSubjectBearers(ctx context.Context, tenantID, subject, keepSessionID string) (int, error) {
+// RevokeOwnerBearers ends the login bearers owned by account uid in tenantID,
+// except those of keepSessionID.
+func (r oidcBearerRevoker) RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
 	provider, err := r.provider(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return provider.RevokeSubjectBearers(ctx, tenantID, subject, keepSessionID)
+	return provider.RevokeOwnerBearers(ctx, tenantID, uid, keepSessionID)
 }
 
 // RevokeSubjectCredentials ends the subject's login credentials in tenantID.

@@ -49,10 +49,11 @@ type SessionServer struct {
 	logger         *logger.Logger
 }
 
-// SessionBearerRevoker revokes a subject's login bearer tokens in a tenant,
-// except those minted for keepSessionID (none kept when it is empty).
+// SessionBearerRevoker revokes the login bearer tokens owned by an account
+// (its immutable uid) in a tenant, except those minted for keepSessionID
+// (none kept when it is empty). It never selects by subject string.
 type SessionBearerRevoker interface {
-	RevokeSubjectBearers(ctx context.Context, tenantID, subject, keepSessionID string) (int, error)
+	RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error)
 }
 
 // WithBearerRevoker sets the revoker that ends the caller's login bearers
@@ -62,14 +63,14 @@ func (s *SessionServer) WithBearerRevoker(r SessionBearerRevoker) *SessionServer
 	return s
 }
 
-// revokeCallerBearers revokes the authenticated caller's own login bearers in
-// tenantID except those of keepSessionID.
-func (s *SessionServer) revokeCallerBearers(ctx context.Context, tenantID, keepSessionID string) (int, error) {
+// revokeCallerBearers revokes the login bearers owned by the authenticated
+// caller's account callerID in tenantID except those of keepSessionID.
+func (s *SessionServer) revokeCallerBearers(ctx context.Context, tenantID string, callerID uint64, keepSessionID string) (int, error) {
 	subject, ok := auth.SubjectFromContext(ctx)
 	if !ok || !subject.Authenticated || subject.ID == "" {
 		return 0, status.Error(codes.Unauthenticated, "caller is not authenticated")
 	}
-	count, err := s.bearers.RevokeSubjectBearers(ctx, tenantID, subject.ID, keepSessionID)
+	count, err := s.bearers.RevokeOwnerBearers(ctx, tenantID, callerID, keepSessionID)
 	if err != nil {
 		s.logger.WithError(err).Error("Failed to revoke login bearers")
 		return 0, status.Errorf(codes.Internal, "failed to revoke login bearers: %v", err)
@@ -271,10 +272,9 @@ func (s *SessionServer) RevokeSession(ctx context.Context, req *iampb.RevokeSess
 // credential revoker it refuses, rather than report a logout that left
 // credentials usable, and a revocation failure leaves the records in place.
 // The credential revoker ends the tokens owned by the caller's account
-// (Token.UserID). A token issued before tokens recorded their owner names the
-// caller only by subject, so when a bearer revoker is configured the caller's
-// subject-wide bearer pass runs as well, keeping none. The reported count is
-// the credentials both passes ended plus the session records deleted.
+// (Token.UserID); no pass selects by subject string, which can name another
+// account or principal. The reported count is the credentials ended plus the
+// session records deleted.
 func (s *SessionServer) RevokeAllSessions(ctx context.Context, req *iampb.RevokeAllSessionsRequest) (*iampb.RevokeAllSessionsResponse, error) {
 	tenantID, userID, err := s.callerSessionScope(ctx, req.TenantId, req.UserId)
 	if err != nil {
@@ -294,14 +294,6 @@ func (s *SessionServer) RevokeAllSessions(ctx context.Context, req *iampb.Revoke
 		s.logger.WithError(err).Error("Failed to revoke login credentials")
 		return nil, status.Error(codes.Internal, "failed to revoke login credentials")
 	}
-	if s.bearers != nil {
-		bearers, err := s.revokeCallerBearers(ctx, tenantID, "")
-		if err != nil {
-			return nil, err
-		}
-		count += bearers
-	}
-
 	revoked, err := s.sessionService.RevokeAllSessions(ctx, tenantID, userID)
 	if err != nil {
 		s.logger.WithError(err).Error("Failed to revoke all sessions")
@@ -353,7 +345,7 @@ func (s *SessionServer) RevokeOtherSessions(ctx context.Context, req *iampb.Revo
 		return nil, status.Errorf(codes.Internal, "failed to revoke other sessions: %v", err)
 	}
 	if s.bearers != nil {
-		bearers, err := s.revokeCallerBearers(ctx, tenantID, req.KeepSessionId)
+		bearers, err := s.revokeCallerBearers(ctx, tenantID, callerID, req.KeepSessionId)
 		if err != nil {
 			return nil, err
 		}

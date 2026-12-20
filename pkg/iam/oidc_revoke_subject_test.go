@@ -97,8 +97,9 @@ func TestRevokeSubjectCredentials_AcrossLoginMethods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateAccessToken: %v", err)
 	}
-	// A refresh credential with no Token.UserID: its owner sits only in the
-	// frozen session, so it records no owner and logout-all leaves it alone.
+	// A refresh credential with no Token.UserID and no sid: its owner sits
+	// only in the frozen session, which renewal accepts, so logout-all must
+	// revoke it too (review finding 11).
 	legacy := &Token{
 		JTI:       "legacy-refresh",
 		Subject:   strconv.FormatUint(refreshUserID, 10),
@@ -125,8 +126,8 @@ func TestRevokeSubjectCredentials_AcrossLoginMethods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IsTokenRevoked: %v", err)
 	}
-	if revoked {
-		t.Fatal("refresh credential with no Token.UserID (no recorded owner) was revoked by logout-all")
+	if !revoked {
+		t.Fatal("a legacy refresh credential owned through its frozen session survived logout-all")
 	}
 }
 
