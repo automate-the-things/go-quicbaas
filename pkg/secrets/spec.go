@@ -54,7 +54,7 @@ import (
 //     (hex doubles, base64 ~= ceil(n*4/3), raw is exact).
 //   - For numeric: Length is the number of output digits directly.
 //
-// A zero or negative Length is invalid.
+// A zero or negative Length, or one above MaxSpecLength, is invalid.
 type SecretSpec struct {
 	// Length is the entropy length (bytes for base64/hex/raw, digits for
 	// numeric).
@@ -98,6 +98,12 @@ const (
 // caller's expected spec).
 var ErrSecretSpecMismatch = errors.New("secrets: stored secret spec does not match requested spec")
 
+// MaxSpecLength is the largest SecretSpec.Length: 4096 random bytes, or
+// 4096 digits for numeric. It bounds what Generate allocates and stores
+// (at most 8192 bytes, for hex) whatever length a caller or a stored
+// secret's spec_length metadata asks for.
+const MaxSpecLength = 4096
+
 // ErrInvalidSpec indicates the SecretSpec is malformed (e.g. zero
 // length, unknown encoding).
 var ErrInvalidSpec = errors.New("secrets: invalid secret spec")
@@ -110,6 +116,9 @@ func (s *SecretSpec) Validate() error {
 	}
 	if s.Length <= 0 {
 		return &SpecInvalidError{Reason: fmt.Sprintf("length must be positive, got %d", s.Length)}
+	}
+	if s.Length > MaxSpecLength {
+		return &SpecInvalidError{Reason: fmt.Sprintf("length %d exceeds the maximum of %d", s.Length, MaxSpecLength)}
 	}
 	switch s.Encoding {
 	case EncodingBase64, EncodingHex, EncodingNumeric, EncodingRaw:

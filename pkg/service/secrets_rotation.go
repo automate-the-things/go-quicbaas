@@ -109,22 +109,9 @@ var secretValueFields = []string{"data", secrets.EnsureSecretDataKey}
 // SecretSpec its metadata records. It returns a copy of data whose value
 // field holds a freshly generated value; every other field is kept.
 func rotatedSecretData(path string, data map[string][]byte, metadata map[string]string) (map[string][]byte, error) {
-	spec, err := secrets.RecordedSpec(metadata)
+	spec, field, err := secretRotationSpec(path, data, metadata)
 	if err != nil {
-		return nil, &SecretRotationNoSpecError{Path: path, Cause: err}
-	}
-	if spec == nil {
-		return nil, &SecretRotationNoSpecError{Path: path}
-	}
-	field := ""
-	for _, f := range secretValueFields {
-		if _, ok := data[f]; ok {
-			field = f
-			break
-		}
-	}
-	if field == "" {
-		return nil, &SecretRotationNoSpecError{Path: path, Cause: stderrors.New("the secret has no value field")}
+		return nil, err
 	}
 	fresh, err := spec.Generate()
 	if err != nil {
@@ -136,6 +123,26 @@ func rotatedSecretData(path string, data map[string][]byte, metadata map[string]
 	}
 	next[field] = fresh
 	return next, nil
+}
+
+// secretRotationSpec returns the SecretSpec a secret's metadata records and
+// the data field its value is in, without generating a value. The recorded
+// spec is validated, so a spec_length above secrets.MaxSpecLength is refused
+// before anything is allocated from it.
+func secretRotationSpec(path string, data map[string][]byte, metadata map[string]string) (*secrets.SecretSpec, string, error) {
+	spec, err := secrets.RecordedSpec(metadata)
+	if err != nil {
+		return nil, "", &SecretRotationNoSpecError{Path: path, Cause: err}
+	}
+	if spec == nil {
+		return nil, "", &SecretRotationNoSpecError{Path: path}
+	}
+	for _, f := range secretValueFields {
+		if _, ok := data[f]; ok {
+			return spec, f, nil
+		}
+	}
+	return nil, "", &SecretRotationNoSpecError{Path: path, Cause: stderrors.New("the secret has no value field")}
 }
 
 // registerSecretsRotation registers the secrets rotation handler and its

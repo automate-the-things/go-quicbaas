@@ -1394,7 +1394,7 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 		if req.Policy.Enabled {
 			// An enabled policy promises a new value every interval: it is
 			// accepted only for a secret that records how to make one.
-			if _, rerr := rotatedSecretData(req.SecretID, data, metadata); rerr != nil {
+			if _, _, rerr := secretRotationSpec(req.SecretID, data, metadata); rerr != nil {
 				if s.metrics != nil {
 					s.metrics.operationErrors.With("set_rotation_policy", "no_spec").Inc()
 				}
