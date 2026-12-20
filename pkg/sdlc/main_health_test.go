@@ -96,6 +96,61 @@ func TestSF_LN_03_MainHealthRecord(t *testing.T) {
 	}
 }
 
+// racingBranchForge saves a newer main-health record while the forge is
+// being read, as a second, faster poll would.
+type racingBranchForge struct {
+	*fakeForge
+	during func()
+}
+
+func (f *racingBranchForge) GetBranch(ctx context.Context, repo RepoRef, name string) (*ForgeBranch, error) {
+	if f.during != nil {
+		during := f.during
+		f.during = nil
+		during()
+	}
+	return f.fakeForge.GetBranch(ctx, repo, name)
+}
+
+// TestSF_LN_03_MainHealthSlowPollLoses: a poll whose forge read overlaps a
+// newer poll's save loses the guarded write, and an observation older than
+// the stored one is refused, so an older green never overwrites a newer red.
+func TestSF_LN_03_MainHealthSlowPollLoses(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 10, 14, 9, 30, 0, 0, time.UTC)
+	store := newTestStore(t)
+	binding := testBinding()
+
+	green := newFakeForge()
+	green.checks[fakeForgeHeadSHA] = []ForgeCheckRun{baseCheck("test", "completed", "success", now)}
+	red := newFakeForge()
+	red.checks[fakeForgeHeadSHA] = []ForgeCheckRun{baseCheck("test", "completed", "failure", now)}
+
+	newer := now.Add(time.Minute)
+	slow := &racingBranchForge{fakeForge: green, during: func() {
+		if _, err := RecordMainHealth(ctx, testTenant, red, store, binding, "main", newer); err != nil {
+			t.Errorf("newer poll: %v", err)
+		}
+	}}
+	if _, err := RecordMainHealth(ctx, testTenant, slow, store, binding, "main", now); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("slow poll: err = %v, want ErrVersionConflict", err)
+	}
+	held, err := store.GetMainHealth(ctx, testTenant, testProject)
+	if err != nil {
+		t.Fatalf("GetMainHealth: %v", err)
+	}
+	if held.CI != CIFailure || !held.CheckedAt.Equal(newer) {
+		t.Fatalf("held = %+v, want the newer red record", held)
+	}
+
+	if _, err := RecordMainHealth(ctx, testTenant, green, store, binding, "main", now); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("older observation: err = %v, want ErrVersionConflict", err)
+	}
+	if held, err = store.GetMainHealth(ctx, testTenant, testProject); err != nil || held.CI != CIFailure {
+		t.Fatalf("after an older observation: held = %+v, err = %v, want the red record", held, err)
+	}
+}
+
 // TestSF_LN_03_MainHealthForgeFailure: a forge read that fails is returned
 // and nothing is recorded.
 func TestSF_LN_03_MainHealthForgeFailure(t *testing.T) {

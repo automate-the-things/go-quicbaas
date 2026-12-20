@@ -200,17 +200,24 @@ func RecordMainHealth(ctx context.Context, tenantID string, forge ForgeBackend, 
 	if forge == nil || store == nil {
 		return nil, &InvalidInputError{Field: "main_health", Message: "a forge and a store are required"}
 	}
-	base, err := readBaseState(ctx, forge, binding.Repo(), branch, now)
-	if err != nil {
-		return nil, err
-	}
+	// The record's version is captured BEFORE the forge is sampled, so a
+	// newer observation another poll saves while this one reads the forge
+	// moves the version and this slower write loses the guarded save
+	// instead of overwriting it.
 	var version int64
 	var createdAt time.Time
 	held, err := store.GetMainHealth(ctx, tenantID, binding.ProjectID)
 	switch {
 	case err == nil:
 		version, createdAt = held.Version, held.CreatedAt
+		if now.Before(held.CheckedAt) {
+			return nil, &VersionConflictError{Entity: mainHealthEntityType, TenantID: tenantID, ID: binding.ProjectID, Expected: version}
+		}
 	case !errors.Is(err, ErrNotFound):
+		return nil, err
+	}
+	base, err := readBaseState(ctx, forge, binding.Repo(), branch, now)
+	if err != nil {
 		return nil, err
 	}
 	health := &MainHealth{
