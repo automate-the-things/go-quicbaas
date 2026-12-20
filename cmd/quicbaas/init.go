@@ -48,6 +48,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
 
 // =============================================================================
@@ -308,9 +309,11 @@ func runInitSignCSRCommand(cmd *cobra.Command, _ []string) error {
 	// The SO PIN travels in the request's SOPin field only; the transport
 	// scopes it to this one ceremony call. Binding it to ctx would also put
 	// it on the handshake and login requests the transport makes first.
+	soPin := pins.field(0)
+	defer secure.Wipe(soPin)
 	resp, err := client.CeremonySignCSR(ctx, &qrdbtransport.SignCSRInitRequest{
 		Username: initUsername,
-		SOPin:    pins.field(0),
+		SOPin:    soPin,
 		CSRPEM:   string(csrPEM),
 		Role:     initRole,
 	})
