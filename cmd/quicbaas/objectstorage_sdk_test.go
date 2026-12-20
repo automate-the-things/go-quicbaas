@@ -121,8 +121,8 @@ func useFakeObjectSDK(t *testing.T, fake *fakeObjectSDK) {
 		objectIncludeMeta, objectOutputPath, objectPrefix = origInclude, origOutput, origPrefix
 		objectLimit, objectCursor = origLimit, origCursor
 	})
-	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, error) {
-		return fake, nil
+	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, func(), error) {
+		return fake, func() {}, nil
 	}
 	globalTenantID = "tenant-a"
 	objectFile, objectContentType, objectTags, objectMetadata = "", "", nil, ""
@@ -219,7 +219,7 @@ func TestObjectSDK_DeleteHeadListListByTenant(t *testing.T) {
 func TestObjectSDK_FactoryErrorPropagates(t *testing.T) {
 	useFakeObjectSDK(t, &fakeObjectSDK{})
 	want := errors.New("no sdk client")
-	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, error) { return nil, want }
+	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, func(), error) { return nil, nil, want }
 
 	path := filepath.Join(t.TempDir(), "data.bin")
 	require.NoError(t, os.WriteFile(path, []byte("x"), 0600))
@@ -240,9 +240,9 @@ func TestObjectSDK_DeleteNeedsPermanent(t *testing.T) {
 	fake := &fakeObjectSDK{}
 	useFakeObjectSDK(t, fake)
 	built := 0
-	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, error) {
+	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, func(), error) {
 		built++
-		return fake, nil
+		return fake, func() {}, nil
 	}
 
 	require.NotNil(t, newObjectDeleteCommand().Flags().Lookup("permanent"))
@@ -330,11 +330,11 @@ func TestObjectSDK_RetryFlagsReachClient(t *testing.T) {
 	}
 
 	objectMaxRetries, objectRetryBackoff = -1, 0
-	_, err := createSDKObjectStorageClient()
+	_, _, err := createSDKObjectStorageClient()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--max-retries cannot be negative")
 	objectMaxRetries, objectRetryBackoff = 0, -time.Second
-	_, err = createSDKObjectStorageClient()
+	_, _, err = createSDKObjectStorageClient()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--retry-backoff cannot be negative")
 	assert.Zero(t, calls)
@@ -342,13 +342,13 @@ func TestObjectSDK_RetryFlagsReachClient(t *testing.T) {
 	objectMaxRetries, objectRetryBackoff = 0, 5*time.Millisecond
 	base, err := buildSDKClientOptions()
 	require.NoError(t, err)
-	_, err = createSDKObjectStorageClient()
+	_, _, err = createSDKObjectStorageClient()
 	require.ErrorIs(t, err, want)
 	assert.Equal(t, 1, calls)
 	assert.Len(t, gotOpts, len(base)+1)
 
 	address = ""
-	_, err = createSDKObjectStorageClient()
+	_, _, err = createSDKObjectStorageClient()
 	require.ErrorIs(t, err, ErrEmptyAddress)
 }
 

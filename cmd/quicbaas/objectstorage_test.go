@@ -1553,7 +1553,7 @@ func failObjectSDKFactory(t *testing.T) error {
 	orig := objectSDKClientFactory
 	t.Cleanup(func() { objectSDKClientFactory = orig })
 	want := errors.New(errors.ErrUnavailable, "test", "connection refused")
-	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, error) { return nil, want }
+	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, func(), error) { return nil, nil, want }
 	return want
 }
 

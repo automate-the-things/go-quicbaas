@@ -86,7 +86,7 @@ func TestObjectCLI_BucketKeyRoundTripOnRealCatalog(t *testing.T) {
 	putCmd, getCmd, listCmd, deleteCmd := newObjectPutCommand(), newObjectGetCommand(), newObjectListCommand(), newObjectDeleteCommand()
 	fake := &fakeObjectSDK{}
 	useFakeObjectSDK(t, fake)
-	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, error) { return client, nil }
+	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, func(), error) { return client, func() {}, nil }
 	globalTenantID = "tenant-a"
 	globalTimeout = 10 * time.Second
 
