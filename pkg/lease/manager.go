@@ -220,6 +220,9 @@ func (m *Manager) claimExpiry(ctx context.Context, op string, observed *Lease) (
 
 	now := time.Now()
 	current.ExpiryClaimedAt = &now
+	if current.ExpiryObservedAt == nil {
+		current.ExpiryObservedAt = &now
+	}
 	next, swapped, err := m.writeLease(ctx, op, raw, current)
 	if err != nil || !swapped {
 		// Lost the swap: renewed, revoked or claimed on another node.
@@ -238,7 +241,9 @@ const expiryClaimStaleAfter = 5 * time.Minute
 
 // unclaimExpiry takes the reaper's durable claim back off the stored lease,
 // through a compare-and-swap from the claimed bytes, so a lease whose expire
-// hook failed can be renewed or reaped again.
+// hook failed can be reaped again. The lease's ExpiryObservedAt stays: the
+// lease remains expired on every node, so no node can renew it, however its
+// clock reads ExpiresAt.
 func (m *Manager) unclaimExpiry(ctx context.Context, op, leaseID string) error {
 	m.leaseMu.Lock()
 	defer m.leaseMu.Unlock()
@@ -614,7 +619,7 @@ func (m *Manager) RenewLease(ctx context.Context, leaseID string, increment time
 		// A reaper, here or on another node, has claimed this lease's
 		// expiry: it is being destroyed, and a renewal must not resurrect it.
 		_, claimed := m.reapClaims[leaseID]
-		if (claimed || lease.ExpiryClaimedAt != nil) && lease.RevokedAt == nil {
+		if (claimed || lease.ExpiryClaimedAt != nil || lease.ExpiryObservedAt != nil) && lease.RevokedAt == nil {
 			m.metrics.leasesRenewed.With("error").Inc()
 			return nil, NewLeaseExpiredError("Manager.RenewLease", leaseID, lease.ExpiresAt)
 		}

@@ -87,6 +87,13 @@ type Lease struct {
 	// it cannot be renewed, and only the claiming reaper revokes it.
 	ExpiryClaimedAt *time.Time `json:"expiry_claimed_at,omitempty"`
 
+	// ExpiryObservedAt is when a reaper, on any node, first claimed this
+	// lapsed lease's expiry (nil if never). Unlike ExpiryClaimedAt it is
+	// never cleared: a reaper whose expire hook failed releases its claim
+	// but leaves this, so a node whose clock still puts ExpiresAt in the
+	// future sees the lease expired and cannot renew it.
+	ExpiryObservedAt *time.Time `json:"expiry_observed_at,omitempty"`
+
 	// Metadata contains additional key-value data about this lease.
 	Metadata map[string]string `json:"metadata,omitempty"`
 }
@@ -99,7 +106,7 @@ func (l *Lease) State() LeaseState {
 	// A durable expiry claim is the cluster's verdict that the lease lapsed:
 	// the claiming reaper is tearing it down, so a node whose clock still
 	// puts ExpiresAt in the future must not treat it as active.
-	if l.ExpiryClaimedAt != nil || time.Now().After(l.ExpiresAt) {
+	if l.ExpiryClaimedAt != nil || l.ExpiryObservedAt != nil || time.Now().After(l.ExpiresAt) {
 		return LeaseStateExpired
 	}
 	return LeaseStateActive
