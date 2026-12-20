@@ -291,6 +291,17 @@ func (s *Server) HandleGetObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Encode the tags before any header is set, so a failure answers with
+	// the error alone. A get carries tags only when it asks for metadata.
+	var tagsHeader string
+	if req.IncludeMetadata {
+		tagsHeader, err = objectTagsHeaderValue(resp.Tags)
+		if err != nil {
+			RespondInternalError(w, r, err)
+			return
+		}
+	}
+
 	// Set response headers
 	contentType := resp.ContentType
 	if contentType == "" {
@@ -301,9 +312,8 @@ func (s *Server) HandleGetObject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", fmt.Sprintf("\"%x\"", resp.Checksum))
 	w.Header().Set("X-Object-Version", strconv.FormatUint(resp.Version, 10))
 	w.Header().Set("Last-Modified", time.Unix(0, resp.ModifiedAt).UTC().Format(http.TimeFormat))
-	if err := setObjectTagsHeader(w.Header(), resp.Tags); err != nil {
-		RespondInternalError(w, r, err)
-		return
+	if tagsHeader != "" {
+		w.Header().Set(objectTagsHeader, tagsHeader)
 	}
 	if resp.TenantID != "" {
 		w.Header().Set("X-Tenant-ID", resp.TenantID)
@@ -319,19 +329,22 @@ func (s *Server) HandleGetObject(w http.ResponseWriter, r *http.Request) {
 // alphabet, padded).
 const objectTagsHeader = "X-Object-Tags"
 
-// setObjectTagsHeader sets objectTagsHeader when the object has tags. JSON
-// leaves bytes such as DEL that a header value may not carry, so the JSON is
-// base64-encoded.
-func setObjectTagsHeader(h http.Header, tags map[string]string) error {
+// marshalObjectTags encodes the tags objectTagsHeader carries; a variable so
+// a test can make the encoding fail.
+var marshalObjectTags = json.Marshal
+
+// objectTagsHeaderValue returns the objectTagsHeader value of tags, or "" when
+// there are none. JSON leaves bytes such as DEL that a header value may not
+// carry, so the JSON is base64-encoded.
+func objectTagsHeaderValue(tags map[string]string) (string, error) {
 	if len(tags) == 0 {
-		return nil
+		return "", nil
 	}
-	encoded, err := json.Marshal(tags)
+	encoded, err := marshalObjectTags(tags)
 	if err != nil {
-		return err
+		return "", err
 	}
-	h.Set(objectTagsHeader, base64.StdEncoding.EncodeToString(encoded))
-	return nil
+	return base64.StdEncoding.EncodeToString(encoded), nil
 }
 
 // HandleDeleteObject removes an object.
@@ -398,6 +411,14 @@ func (s *Server) HandleHeadObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Encode the tags before any header is set, so a failure answers with
+	// the error alone.
+	tagsHeader, err := objectTagsHeaderValue(resp.Tags)
+	if err != nil {
+		RespondInternalError(w, r, err)
+		return
+	}
+
 	// Set metadata headers
 	contentType := resp.ContentType
 	if contentType == "" {
@@ -410,9 +431,8 @@ func (s *Server) HandleHeadObject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Object-Status", resp.Status)
 	w.Header().Set("X-Replica-Count", strconv.Itoa(resp.ReplicaCount))
 	w.Header().Set("Last-Modified", time.Unix(0, resp.ModifiedAt).UTC().Format(http.TimeFormat))
-	if err := setObjectTagsHeader(w.Header(), resp.Tags); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
+	if tagsHeader != "" {
+		w.Header().Set(objectTagsHeader, tagsHeader)
 	}
 
 	if resp.TenantID != "" {
