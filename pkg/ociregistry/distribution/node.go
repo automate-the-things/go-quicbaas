@@ -66,7 +66,7 @@ func (unavailableAttestor) GenerateNonce(context.Context) ([]byte, error) {
 // registry keeps every tenant's repositories in one store, so the policy
 // is what keeps them apart: a workload reaches only the repositories of
 // its own tenant, those whose first path component is the tenant of its
-// SPIFFE ID (spiffe://<td>/tenant/<tenant>/svc/<name>), for every action
+// SPIFFE ID (spiffe://<tenant>/svc/<name>), for every action
 // (pull, push, delete). The version check (/v2/) is allowed to any
 // workload identity; the catalog, which would list every tenant's
 // repositories, and any other route that names no repository are refused.
@@ -104,16 +104,17 @@ func deny(reason string) *ociregistry.PolicyDecision {
 	return &ociregistry.PolicyDecision{Allow: false, Reason: reason}
 }
 
-// workloadTenant returns the tenant of a canonical tenant-scoped SPIFFE ID,
-// spiffe://<td>/tenant/<tenant>/<kind>/<name>, and false for any other
-// string.
+// workloadTenant returns the tenant of a canonical tenant SPIFFE ID,
+// spiffe://<tenant>/<kind>/<name> (a tenant is the trust domain of its
+// principals' IDs), and false for any other string.
 func workloadTenant(id string) (string, bool) {
 	u, err := url.Parse(id)
-	if err != nil || u.Scheme != "spiffe" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "spiffe" || u.Host == "" || u.User != nil || u.Port() != "" ||
+		u.RawQuery != "" || u.Fragment != "" {
 		return "", false
 	}
 	segs := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
-	if len(segs) != 4 || segs[0] != "tenant" {
+	if len(segs) != 2 {
 		return "", false
 	}
 	for _, seg := range segs {
@@ -121,7 +122,7 @@ func workloadTenant(id string) (string, bool) {
 			return "", false
 		}
 	}
-	return segs[1], true
+	return u.Host, true
 }
 
 // NewNodeRegistryHandler composes the registry a node serves at /v2: the
