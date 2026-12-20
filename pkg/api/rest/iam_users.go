@@ -635,14 +635,10 @@ func (h *IAMHandler) AssignRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The caller must hold every permission the role grants (#2866).
-	if !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, []string{req.RoleID}) {
-		return
-	}
-
-	// Assign role
-	if err := store.AssignRole(ctx, tenantID, userID, req.RoleID); err != nil {
-		h.server.handleServiceError(w, r, err)
+	// Assign role. The caller must hold every permission the role grants
+	// (#2866), decided inside the write on the role it binds.
+	if err := store.AssignRoleBounded(ctx, tenantID, userID, req.RoleID, h.server.roleGrantCheck(r, tenantID)); err != nil {
+		h.server.respondGrantError(w, r, err)
 		return
 	}
 

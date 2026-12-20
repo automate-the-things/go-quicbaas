@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	stderrors "errors"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -24,7 +25,9 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ceilingIAMService is the argument fixture's IAM service with roles to look
@@ -155,9 +158,80 @@ func TestIAMServer_RoleCeiling_UpdateUserWithRolesRefusedAboveGrants(t *testing.
 	assert.False(t, svc.updated, "a refused user must not be written")
 }
 
+// ceilingScopedContext is argumentAuthzContext with a token scope that also
+// carries extra: a caller delegates only permissions both its token scope and
+// the PDP allow.
+func ceilingScopedContext(extra ...string) context.Context {
+	scope := append([]string{"users:*", "roles:*"}, extra...)
+	ctx := qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), argumentTenant),
+		&qrdbsdk.Identity{Subject: "alice", TenantID: argumentTenant, ScopePermissions: scope})
+	return withArgumentBearer(auth.ContextWithIdentitySubject(ctx))
+}
+
+// outageAuthorizer is the recording authorizer, except that it cannot decide
+// the permissions in fail: it answers them with an error that is not a
+// denial, as go-qrdb's authorizer does when the stored-user lookup fails.
+type outageAuthorizer struct {
+	*recordingAuthorizer
+	fail map[string]bool
+}
+
+func (a *outageAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	if a.fail[resource+":"+action] {
+		return stderrors.New("stored-user lookup failed")
+	}
+	return a.recordingAuthorizer.Authorize(ctx, identity, resource, action)
+}
+
+// Finding 2 (#2963 review): the PDP decides on the account's stored roles,
+// so a token whose scope lacks a permission cannot delegate it even though
+// the account holds it. Nothing is written and the PDP is never asked it.
+func TestIAMServer_RoleCeiling_TokenScopeBoundsDelegation(t *testing.T) {
+	srv, svc, authz := newCeilingIAMServer(t, "kv:get", "users:delete")
+	ctx := argumentAuthzContext() // scope users:*, roles:*
+
+	_, err := srv.CreateRole(ctx, &iampb.CreateRoleRequest{
+		TenantId: argumentTenant, Id: "r1", Name: "R1", Permissions: []string{"kv:get"},
+	})
+	requireCeilingRefusal(t, err)
+	assert.False(t, svc.roleCreated)
+	_, err = srv.AssignRole(ctx, &iampb.AssignRoleRequest{TenantId: argumentTenant, UserId: "7", Role: "reader"})
+	requireCeilingRefusal(t, err)
+	assert.False(t, svc.roleAssigned)
+	assert.NotContains(t, ceilingAsked(authz), "kv:get", "a permission outside the token scope is refused before the PDP")
+
+	// Within the token scope the same writes are decided by the PDP.
+	_, err = srv.CreateRole(ceilingScopedContext("kv:get"), &iampb.CreateRoleRequest{
+		TenantId: argumentTenant, Id: "r1", Name: "R1", Permissions: []string{"kv:get"},
+	})
+	require.NoError(t, err)
+	assert.True(t, svc.roleCreated)
+}
+
+// Finding 8 (#2963 review): an authorizer that cannot decide is Unavailable,
+// not PermissionDenied, with the same fixed text, and nothing is written.
+func TestIAMServer_RoleCeiling_AuthorizerOutageUnavailable(t *testing.T) {
+	srv, svc, rec := newCeilingIAMServer(t)
+	srv.SetArgumentAuthorizer(func() qrdbsdk.Authorizer {
+		return &outageAuthorizer{recordingAuthorizer: rec, fail: map[string]bool{"kv:get": true}}
+	})
+	_, err := srv.CreateRole(ceilingScopedContext("kv:get"), &iampb.CreateRoleRequest{
+		TenantId: argumentTenant, Id: "r1", Name: "R1", Permissions: []string{"kv:get"},
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err), "got %v", err)
+	assert.Equal(t, (&iam.RoleCeilingError{}).Error(), status.Convert(err).Message())
+	assert.False(t, svc.roleCreated)
+
+	_, err = srv.AssignRole(ceilingScopedContext("kv:get"), &iampb.AssignRoleRequest{TenantId: argumentTenant, UserId: "7", Role: "reader"})
+	require.Error(t, err)
+	assert.Equal(t, codes.Unavailable, status.Code(err), "got %v", err)
+	assert.False(t, svc.roleAssigned)
+}
+
 func TestIAMServer_RoleCeiling_HeldPermissionsAllowed(t *testing.T) {
 	srv, svc, _ := newCeilingIAMServer(t, "kv:get", "users:delete")
-	ctx := argumentAuthzContext()
+	ctx := ceilingScopedContext("kv:get", "users:delete")
 
 	_, err := srv.CreateRole(ctx, &iampb.CreateRoleRequest{
 		TenantId: argumentTenant, Id: "r1", Name: "R1", Permissions: []string{"kv:get", "users:delete"},
@@ -217,7 +291,7 @@ func TestIAMServer_RoleCeiling_NoAuthorizerUnavailable(t *testing.T) {
 
 func TestIAMServer_RoleCeiling_AsksInTargetTenant(t *testing.T) {
 	srv, _, authz := newCeilingIAMServer(t, "kv:get")
-	_, err := srv.CreateRole(argumentAuthzContext(), &iampb.CreateRoleRequest{
+	_, err := srv.CreateRole(ceilingScopedContext("kv:get"), &iampb.CreateRoleRequest{
 		TenantId: argumentTenant, Id: "r1", Name: "R1", Permissions: []string{"kv:get"},
 	})
 	require.NoError(t, err)

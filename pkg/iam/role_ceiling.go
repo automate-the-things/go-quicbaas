@@ -2,9 +2,13 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // roleCeilingRefusal is the fixed, generic text of a role-ceiling refusal. It
@@ -117,6 +121,10 @@ func hasPermission(permissions []string) bool {
 // *RoleCeilingUnavailableError, a nil identity *RoleCeilingUnauthenticatedError,
 // and each permission is decided with the caller's own identity bound to
 // tenantID through CheckRoleCeiling, whose refusal is a *RoleCeilingError.
+// A token-bound identity is first held to its token scope: every permission
+// the role grants must be within the scope the token was issued with, because
+// the authorizer may decide on the account's stored roles alone and the
+// caller can delegate no more than its bearer token carries.
 func AuthorizeRoleCeiling(ctx context.Context, authz qrdbsdk.Authorizer, identity *qrdbsdk.Identity, tenantID string, permissions []string) error {
 	if !hasPermission(permissions) {
 		return nil
@@ -127,19 +135,86 @@ func AuthorizeRoleCeiling(ctx context.Context, authz qrdbsdk.Authorizer, identit
 	if identity == nil {
 		return &RoleCeilingUnauthenticatedError{}
 	}
+	if err := checkRoleCeilingScope(identity, permissions); err != nil {
+		return err
+	}
 	tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
 	return CheckRoleCeiling(permissions, func(resource, action string) error {
 		return authz.Authorize(tenantCtx, identity, resource, action)
 	})
 }
 
+// checkRoleCeilingScope refuses, with a *RoleCeilingError carrying no cause,
+// a permission outside the token scope of a token-bound identity (one marked
+// as a token subject, or one carrying scope permissions), as the gRPC stored
+// permission check holds a caller to its scope before asking the authorizer.
+// An identity bound to no token asks nothing here.
+func checkRoleCeilingScope(identity *qrdbsdk.Identity, permissions []string) error {
+	if !auth.IsTokenSubject(identity) && len(identity.ScopePermissions) == 0 {
+		return nil
+	}
+	scope := &platformtoken.AuthorizedContext{Scopes: identity.ScopePermissions}
+	for _, p := range permissions {
+		p = strings.TrimSpace(p)
+		if p != "" && !scope.HasScope(p) {
+			return &RoleCeilingError{}
+		}
+	}
+	return nil
+}
+
+// RoleCeilingUndecided reports whether err is a role-ceiling refusal the
+// authorizer could not decide (a node not up, a failed stored-user lookup, a
+// cancelled context) rather than a denial. go-qrdb's RBAC denial and its ABAC
+// explicit deny are denials, and so is a refusal with no cause (the token
+// scope, or no decider). A transport answers an undecided refusal as
+// unavailable, with the same fixed text, and never as permission denied.
+func RoleCeilingUndecided(err error) bool {
+	var refused *RoleCeilingError
+	if !errors.As(err, &refused) || refused.Err == nil {
+		return false
+	}
+	var rbacDenied *qrdbsdk.PermissionDeniedError
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	return !errors.As(refused.Err, &rbacDenied) && !errors.As(refused.Err, &abacDenied)
+}
+
+// RoleGrantCheck decides whether the caller may grant role. The store calls
+// it inside the write, with the role as read in the same attempt as the
+// write, so the decision is made on the definition that is bound.
+type RoleGrantCheck func(role *Role) error
+
+// grantedRole validates the role a grant names before its permissions are
+// used as authorization input: it must exist and be owned by tenantID, as
+// IdentityStore.resolveRoleBinding requires. Role storage may look a role up
+// by its globally unique ID without filtering by tenant, so a missing role or
+// one owned by another tenant is ErrRoleNotFound and the whole write is
+// refused.
+func grantedRole(role *Role, tenantID string) (*Role, error) {
+	if role == nil || !strings.EqualFold(role.TenantID, tenantID) {
+		return nil, ErrRoleNotFound
+	}
+	return role, nil
+}
+
 // RoleLookup returns the role roleID names in tenantID.
+// RoleCeilingCheck returns the RoleGrantCheck every transport passes to
+// AssignRoleBounded and AddUserRoleBindingBounded: the role's permissions are
+// decided by AuthorizeRoleCeiling with the caller's identity bound to
+// tenantID.
+func RoleCeilingCheck(ctx context.Context, authz qrdbsdk.Authorizer, identity *qrdbsdk.Identity, tenantID string) RoleGrantCheck {
+	return func(role *Role) error {
+		return AuthorizeRoleCeiling(ctx, authz, identity, tenantID, role.Permissions)
+	}
+}
+
 type RoleLookup func(ctx context.Context, tenantID, roleID string) (*Role, error)
 
 // RolePermissions gathers the permissions of every role roleIDs names in
-// tenantID, skipping a nil role. It returns the first lookup error unchanged,
-// so a role that does not exist is refused as not found before any ceiling is
-// decided.
+// tenantID. It returns the first lookup error unchanged, and a role the
+// lookup does not return or that another tenant owns is ErrRoleNotFound
+// (grantedRole), so such a role is refused as not found before any ceiling is
+// decided and never contributes an empty permission set.
 func RolePermissions(ctx context.Context, lookup RoleLookup, tenantID string, roleIDs []string) ([]string, error) {
 	var permissions []string
 	for _, id := range roleIDs {
@@ -147,9 +222,11 @@ func RolePermissions(ctx context.Context, lookup RoleLookup, tenantID string, ro
 		if err != nil {
 			return nil, err
 		}
-		if role != nil {
-			permissions = append(permissions, role.Permissions...)
+		role, err = grantedRole(role, tenantID)
+		if err != nil {
+			return nil, err
 		}
+		permissions = append(permissions, role.Permissions...)
 	}
 	return permissions, nil
 }

@@ -217,34 +217,73 @@ func (s *Server) respondGrantDecisionError(w http.ResponseWriter, r *http.Reques
 // authorizer answers 503, no identity 401, a refusal 403 that names no
 // permission. It returns false once it has answered.
 func (s *Server) authorizeRoleCeiling(w http.ResponseWriter, r *http.Request, tenantID string, permissions []string) bool {
-	var authz qrdbsdk.Authorizer
-	if s != nil {
-		authz = s.barrierScopeAuthorizer()
-	}
-	err := iam.AuthorizeRoleCeiling(r.Context(), authz, qrdbsdk.IdentityFromContext(r.Context()), tenantID, permissions)
+	err := iam.AuthorizeRoleCeiling(r.Context(), s.roleCeilingAuthorizer(), qrdbsdk.IdentityFromContext(r.Context()), tenantID, permissions)
 	if err == nil {
 		return true
 	}
+	s.respondRoleCeiling(w, r, err)
+	return false
+}
+
+// roleCeilingAuthorizer is the authorizer the role ceiling is decided by, or
+// nil when none is wired (the ceiling then fails closed).
+func (s *Server) roleCeilingAuthorizer() qrdbsdk.Authorizer {
+	if s == nil {
+		return nil
+	}
+	return s.barrierScopeAuthorizer()
+}
+
+// roleGrantCheck is the role ceiling the bounded grant operations
+// (AssignRoleBounded, AddUserRoleBindingBounded) decide inside the write: the
+// caller's identity bound to tenantID.
+func (s *Server) roleGrantCheck(r *http.Request, tenantID string) iam.RoleGrantCheck {
+	return iam.RoleCeilingCheck(r.Context(), s.roleCeilingAuthorizer(), qrdbsdk.IdentityFromContext(r.Context()), tenantID)
+}
+
+// isRoleCeilingError reports whether err is one of iam's role-ceiling
+// results.
+func isRoleCeilingError(err error) bool {
+	var refused *iam.RoleCeilingError
+	var noAuthz *iam.RoleCeilingUnavailableError
+	var noIdentity *iam.RoleCeilingUnauthenticatedError
+	return errors.As(err, &refused) || errors.As(err, &noAuthz) || errors.As(err, &noIdentity)
+}
+
+// respondGrantError answers the error of a bounded grant write: a role-ceiling
+// result through respondRoleCeiling, anything else through
+// handleServiceError.
+func (s *Server) respondGrantError(w http.ResponseWriter, r *http.Request, err error) {
+	if isRoleCeilingError(err) {
+		s.respondRoleCeiling(w, r, err)
+		return
+	}
+	s.handleServiceError(w, r, err)
+}
+
+// respondRoleCeiling answers a role-ceiling refusal: no authorizer 503, no
+// identity 401, an authorizer that could not decide 503, any other refusal a
+// 403 that names no permission.
+func (s *Server) respondRoleCeiling(w http.ResponseWriter, r *http.Request, err error) {
 	var noAuthz *iam.RoleCeilingUnavailableError
 	if errors.As(err, &noAuthz) {
 		RespondError(w, r, http.StatusServiceUnavailable,
 			&BarrierScopeAuthorizerUnavailableError{Reason: "not configured"})
-		return false
+		return
 	}
 	var noIdentity *iam.RoleCeilingUnauthenticatedError
 	if errors.As(err, &noIdentity) {
 		RespondError(w, r, http.StatusUnauthorized, &UnauthorizedError{Message: "authentication required"})
-		return false
+		return
 	}
 	var unavailable *BarrierScopeAuthorizerUnavailableError
 	if errors.As(err, &unavailable) {
 		RespondError(w, r, http.StatusServiceUnavailable, unavailable)
-		return false
+		return
 	}
 	RespondError(w, r, http.StatusForbidden, &ForbiddenError{
 		Reason: "the role grants permissions the caller does not hold in the requested tenant",
 	})
-	return false
 }
 
 // authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the

@@ -613,6 +613,19 @@ func (a *IAMServiceAdapter) AddUserRoleBinding(ctx context.Context, tenantID str
 	return a.identityStore.AddUserRoleBinding(ctx, tenantID, userID, b)
 }
 
+// AssignRoleBounded assigns roleID to the user when check allows granting it,
+// deciding inside the write (iam.IdentityStore.AssignRoleBounded).
+func (a *IAMServiceAdapter) AssignRoleBounded(ctx context.Context, tenantID string, userID uint64, roleID string, check iam.RoleGrantCheck) error {
+	return a.identityStore.AssignRoleBounded(ctx, tenantID, userID, roleID, check)
+}
+
+// AddUserRoleBindingBounded binds b to the user when check allows granting
+// the bound role, deciding inside the write
+// (iam.IdentityStore.AddUserRoleBindingBounded).
+func (a *IAMServiceAdapter) AddUserRoleBindingBounded(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding, check iam.RoleGrantCheck) error {
+	return a.identityStore.AddUserRoleBindingBounded(ctx, tenantID, userID, b, check)
+}
+
 // RemoveUserRoleBinding unbinds b from the user.
 func (a *IAMServiceAdapter) RemoveUserRoleBinding(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
 	return a.identityStore.RemoveUserRoleBinding(ctx, tenantID, userID, b)

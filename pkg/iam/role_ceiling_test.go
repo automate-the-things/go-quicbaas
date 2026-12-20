@@ -181,15 +181,15 @@ func TestRoleCeiling_AuthorizeRefusal(t *testing.T) {
 
 func TestRoleCeiling_RolePermissionsGathers(t *testing.T) {
 	roles := map[string]*Role{
-		"reader": {Permissions: []string{"kv:get"}},
-		"writer": {Permissions: []string{"kv:put", "kv:delete"}},
+		"reader": {TenantID: "t1", Permissions: []string{"kv:get"}},
+		"writer": {TenantID: "T1", Permissions: []string{"kv:put", "kv:delete"}},
 	}
 	var tenants []string
 	lookup := func(_ context.Context, tenantID, roleID string) (*Role, error) {
 		tenants = append(tenants, tenantID)
 		return roles[roleID], nil
 	}
-	got, err := RolePermissions(context.Background(), lookup, "t1", []string{"reader", "absent", "writer"})
+	got, err := RolePermissions(context.Background(), lookup, "t1", []string{"reader", "writer"})
 	if err != nil {
 		t.Fatalf("expected nil, got %v", err)
 	}
@@ -212,7 +212,7 @@ func TestRoleCeiling_RolePermissionsLookupErrorFirst(t *testing.T) {
 		if roleID == "missing" {
 			return nil, missing
 		}
-		return &Role{Permissions: []string{"kv:get"}}, nil
+		return &Role{TenantID: "t1", Permissions: []string{"kv:get"}}, nil
 	}
 	got, err := RolePermissions(context.Background(), lookup, "t1", []string{"reader", "missing", "writer"})
 	if !errors.Is(err, missing) || err != missing {

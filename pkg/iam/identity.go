@@ -1459,6 +1459,52 @@ func (s *IdentityStore) AssignRole(ctx context.Context, tenantID string, userID 
 	})
 }
 
+// AssignRoleBounded assigns roleID to the user, as AssignRole does, only when
+// check allows granting the role (the role ceiling, #2866). The role is read
+// and decided inside the write, on every attempt, after the user is read and
+// before the swap: the decision is made on the definition the assignment is
+// written against, so a role deleted and recreated under the same ID, or
+// changed, after an earlier read is decided anew and never assigned on its
+// predecessor's decision. A role that is missing or owned by another tenant is
+// ErrRoleNotFound. A nil check fails closed with *RoleCeilingUnavailableError.
+func (s *IdentityStore) AssignRoleBounded(ctx context.Context, tenantID string, userID uint64, roleID string, check RoleGrantCheck) error {
+	if err := validateTenantID(tenantID); err != nil {
+		return err
+	}
+	if err := validateUserID(userID); err != nil {
+		return err
+	}
+	if err := validateRoleID(roleID); err != nil {
+		return err
+	}
+	if check == nil {
+		return &RoleCeilingUnavailableError{}
+	}
+	return s.updateUserRoles(ctx, tenantID, userID, func(roles []string) ([]string, error) {
+		if err := s.checkGrantedRole(ctx, tenantID, roleID, check); err != nil {
+			return nil, err
+		}
+		if slices.Contains(roles, roleID) {
+			return nil, ErrRoleAlreadyAssigned
+		}
+		return append(roles, roleID), nil
+	})
+}
+
+// checkGrantedRole reads roleID in tenantID, validates it (grantedRole) and
+// asks check whether the caller may grant it.
+func (s *IdentityStore) checkGrantedRole(ctx context.Context, tenantID, roleID string, check RoleGrantCheck) error {
+	role, err := s.GetRole(ctx, tenantID, roleID)
+	if err != nil {
+		return err
+	}
+	role, err = grantedRole(role, tenantID)
+	if err != nil {
+		return err
+	}
+	return check(role)
+}
+
 // RevokeRole revokes a role from a user. Only the role list is written, so a
 // disable, or an attribute or binding change, made since the read is kept.
 func (s *IdentityStore) RevokeRole(ctx context.Context, tenantID string, userID uint64, roleID string) error {

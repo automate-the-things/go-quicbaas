@@ -262,6 +262,52 @@ func TestRoleCeiling_AssignRole(t *testing.T) {
 }
 
 // Case d.
+// Finding 1 (#2963 review): binding a role is the same grant as assigning
+// it, so it is bounded by the same ceiling and writes nothing when refused.
+func TestRoleCeiling_AddUserRoleBinding(t *testing.T) {
+	params := map[string]string{"tenant_id": "tenant1", "user_id": "11"}
+	const body = `{"role_id":"role-deleter"}`
+	path := "/api/v1/tenants/tenant1/users/11/role-bindings"
+
+	t.Run("above the caller's grants", func(t *testing.T) {
+		server, memStorage, handler := setupCeiling(t)
+		authz := newCeilingAuthorizer("kv:get")
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.AddUserRoleBinding(w, ceilingRequest(http.MethodPost, path, body, params))
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		assert.NotContains(t, w.Body.String(), "users:delete", "the refusal must not name the permission")
+		assert.Empty(t, storedRoleBindings(t, memStorage), "no binding may be written above the caller's grants")
+		assert.Contains(t, authz.made(), roleAssignDecision{resource: "users", action: "delete", tenant: "tenant1"})
+		assertAllTenant1(t, authz.ceilingDecisions())
+	})
+
+	t.Run("at the caller's grants", func(t *testing.T) {
+		server, memStorage, handler := setupCeiling(t)
+		authz := newCeilingAuthorizer("users:delete")
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.AddUserRoleBinding(w, ceilingRequest(http.MethodPost, path, body, params))
+
+		require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
+		assert.Equal(t, []qrdbsdk.RoleBinding{{RoleID: "role-deleter", TenantID: "tenant1"}}, storedRoleBindings(t, memStorage))
+		assertAllTenant1(t, authz.ceilingDecisions())
+	})
+
+	t.Run("no authorizer wired", func(t *testing.T) {
+		_, memStorage, handler := setupCeiling(t)
+		w := httptest.NewRecorder()
+
+		handler.AddUserRoleBinding(w, ceilingRequest(http.MethodPost, path, body, params))
+
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
+		assert.Empty(t, storedRoleBindings(t, memStorage))
+	})
+}
+
 func TestRoleCeiling_CreateUser(t *testing.T) {
 	const body = `{"email":"new@example.com","username":"new","roles":["role-deleter"]}`
 
