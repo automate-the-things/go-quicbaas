@@ -581,6 +581,19 @@ start: `first-boot created no administrator`.
   start under the pinned qrdb; the `pkg/server` tests that boot without a CA
   fail.
 
+### 13, two more tests on this cause
+
+`TestFirstBootBootstrap_PIVBootstrapPath_SkipsBanner` and
+`TestFirstBootBootstrap_PIVBootstrapPath_InvalidCertReturnsTypedError`
+(`pkg/server/iam_init_branches_test.go:460`, `:502`) fail inside
+`firstboot.Initialize`: "auth.mtls_binding_policy is \"required\" but the
+bootstrap admin admin in tenant system could not log in under it: the admin
+account's permitted authentication methods exclude mtls". The PIV
+bootstrap path binds the configured PIV certificate after first boot returns,
+so first boot's own check refuses before that binding runs; the second test
+then sees the error's `Op` as `firstboot.Initialize` instead of `bind
+bootstrap admin PIV cert`. No change.
+
 ## 14. In-process calls through the embedded qrdb client carry no identity
 
 Cause (one cause for the three groups). The pinned go-qrdb authorizes every
@@ -787,6 +800,23 @@ Options:
 
 **Provisional: (b).**
 
+### 15, the tenant teardown test
+
+`TestTenantTeardown_NextTenantProvisionsWithinBound`
+(`pkg/server/iam_tenant_teardown_cluster_test.go`) is not a timing failure.
+Five runs of the test binary each failed in under a second (0.66 s to 0.81 s
+for all three cases), never near a bound: provisioning took 7 ms to 17 ms,
+and the test then stopped at its set-up, seeding users from the system
+tenant into the new tenant ("caller in tenant system is not permitted to
+create user in tenant teardown-a-small-0"). The set-up now writes inside the
+tenant. The test then reaches the step it bounds and fails there, in
+production code: `iam.DeleteTenant` lists the tenant's users from the system
+tenant ("storage: failed to list tenant users for deprovision:
+iam.user.qrdb.list: internal: tenant: caller in tenant system is not
+permitted to list users in tenant teardown-a-small-0"), after 15 µs to 40 µs.
+So it is this question: tenant deprovisioning by a system-tenant caller is
+refused under the pinned qrdb. No production change.
+
 ## 16. The operator trust domain no longer appears in a tenant certificate
 
 The pinned CA names a principal as `spiffe://<tenant>/<kind>/<name>`: the
@@ -816,6 +846,70 @@ Options:
 - (c) No change (provisional): the three tests fail.
 
 **Provisional: (c).**
+
+### 16, does certificate login verify the chain against this cluster's CA before the SAN is read
+
+Evidence only, from this tree and the pinned go-xkms.
+
+The handshake. go-qrdb's unified server serves REST, gRPC, QUIC, MCP (over
+the REST surface) and the Unix socket ("unix gRPC server started ...
+proto=unix+TLS") with one server-wide TLS option,
+`unifiedServerTLSConfig` (`pkg/server/qrdb_node.go:548`-`560`, passed at
+`:807`). Every handshake gets `s.tlsConfig`, plus every cluster member's
+published platform CA in cluster mode (`pkg/server/cluster_client_cas.go:379`-`412`).
+`s.tlsConfig` trusts:
+
+- with the internal CA: the platform CA bundle, under
+  `VerifyClientCertIfGiven` (or `RequireAndVerifyClientCert` with
+  `security.tls_client_auth`) (`pkg/server/lifecycle.go:768`-`777`);
+- with an operator server certificate: the operator's `security.tls_ca_file`
+  and the platform CA (`pkg/server/lifecycle.go:679`-`706`).
+
+The REST server object built in `buildRESTServer` also appends
+`iam.mtls.tls_client_auth_ca_file` and `iam.piv_login.ca_file` to a clone of
+that config (`pkg/server/lifecycle_rest.go:114`-`133`).
+
+So on every transport the TLS layer verifies the presented chain before any
+handler runs, against that pool. The pool holds this cluster's CA, and also
+any operator or PIV CA that is configured. A certificate from a CA outside the
+pool fails the handshake: the client is not asked for it, and one presented
+anyway fails verification.
+
+After the handshake, nothing checks that the chain ends at this cluster's own
+CA rather than at another CA in the pool before the SAN is read:
+
+- go-xkms's PIV login, as hosted: `pkg/apimodule/cert_login_tenant.go:142`-`170`
+  takes `VerifiedChains[0][0]`, checks revocation, and reads the tenant with
+  `TenantFromClientCert` only when `iam.spiffe_trust_domain` is set. Then
+  go-xkms `handlePIVLogin` reads `PeerCertificates[0]`, applies the optional
+  issuer-DN list, and reads the tenant with `TenantFromClientCert(cert,
+  TrustDomain)` (`go-xkms@v0.67.0-alpha/pkg/api/rest/handlers_auth.go:393`-`446`).
+  This server passes no `TrustDomain` (`pivLoginModuleOptions`,
+  `pkg/server/qrdb_node.go:1566`-`1571`), and go-xkms documents an empty one as
+  "for tests"; production hosts must set it.
+- This server's `/api/v1/iam/login/piv`: `PeerCertificates[0]`
+  (`pkg/api/rest/iam_login_piv.go:66`-`72`), the optional
+  `trusted_issuers` DN list (`:91`-`108`), then the tenant from the SAN under
+  the pinned domain (`:127` on).
+- gRPC, MCP and the Unix socket authenticate certificates with go-qrdb's mTLS
+  authenticator over the same handshake pool, and it reads the tenant from
+  the certificate the same way.
+
+A certificate from another CA carrying `spiffe://<tenant>/user/<name>`:
+
+- if that CA is not in the pool, it is refused at the handshake;
+- if it is in the pool (an operator or PIV CA), its tenant is read from the
+  SAN, and login then requires that certificate's SPKI thumbprint to be bound
+  to an enabled user in that tenant (go-xkms `handlers_auth.go:437`-`463`), so
+  it is refused unless that exact key was bound there.
+
+Tests: `TestOperatorTLS_UnknownCACertIsNotAccepted`
+(`pkg/server/piv_login_tls_test.go:183`) proves the handshake refusal over
+REST for a self-signed certificate with no SAN.
+`TestModule_UnifiedGRPC_ForeignTrustDomainCertIsRefused`
+(`pkg/apimodule/module_tenant_test.go:200`) uses the trusted CA with a foreign
+SAN, not a foreign CA. No test presents a certificate from another CA that
+carries a tenant SAN, on any transport.
 
 ## 17. `init officer status` is gone from the CLI while `BarrierOfficerClaimStatus` stays
 
@@ -883,5 +977,138 @@ Options:
   through the ceremony. Changes: an error mapping.
 - (c) No change (provisional): the verbs answer 500 with the refusal, and the
   tests above fail.
+
+**Provisional: (c).**
+
+## 19. The tenant DEK keyring has no key directory
+
+go-qrdb's tenant DEK keyring wraps each tenant's data keys with its built-in
+"software" key-wrap provider unless the host supplies a provider or
+registry. That provider needs a key directory, and this server sets none: no
+`WithDEKKeyDir`, `WithKeyDir`, `WithKeyWrapRegistry`, `WithKeyWrapProvider` or
+DEK provider is passed anywhere in `pkg/server`. So the DEK RPCs refuse
+(`TestQRDBDEKOverQuicBaaSGRPC_ServesNodeKeyring` fails).
+
+What the pinned hosts set:
+
+- go-qrdb's `qrdbd`: a `--dek-key-dir` flag, empty by default
+  (`go-qrdb@v0.58.7-alpha/cmd/qrdbd/start.go:325`-`332`, `:763`-`764`), carried
+  into `lifecycle.Infra.DEKKeyDir` (`start.go:2090`). The library form is
+  `server.WithDEKKeyDir` (`pkg/server/server.go:1358`-`1371`). Empty leaves the
+  software provider unusable: `dek.ErrKeyDirNotConfigured` on the first
+  Encrypt or Rotate, with the keyring service still up
+  (`pkg/server/lifecycle/lifecycle.go:478`-`487`). The directory is distinct
+  from `--backup-key-dir`, which qrdbd keeps outside `--data-dir` on purpose
+  (`start.go:318`-`322`).
+- go-xkms `v0.67.0-alpha`: none. No non-test source names `WithDEKKeyDir` or
+  `DEKKeyDir`.
+
+The software provider (`go-qrdb pkg/keywrap/software.go:66`-`106`, `:244`)
+reads a 32-byte key file per key reference. The reference defaults to the
+tenant ID. Files are confined to the directory through `os.Root`, wrapping is
+AES-256-GCM, and the provider only reads key files, never creates them.
+Someone has to place one 32-byte file, named after the tenant ID, for each
+tenant before that tenant's DEK calls work.
+
+Options:
+
+- (a) A fixed path under the node data directory (for example
+  `<storage.data_dir>/dek-keys`, mode 0700). On disk: a new directory of
+  per-tenant 32-byte key files, in the clear, beside the data they protect.
+  Config surface: unchanged. At rest the wrapped keys are protected only by
+  file permissions on the same disk, so a copy of the data directory carries
+  both the wrapped keys and the keys that unwrap them. The key files must
+  still be created, by the operator or by new server code (a behaviour
+  change).
+- (b) A config key mirroring qrdbd's flag. On disk: whatever the operator
+  chooses (another volume, a tmpfs filled at boot, a mounted secret). Config
+  surface: one new key, which this lane may not add. At rest: as strong as
+  the operator's choice. Empty keeps today's refusal.
+- (c) The sealed store: pass a key-wrap provider (`WithKeyWrapProvider`)
+  whose key material lives in the barrier-sealed store or a go-xkms key
+  backend. On disk: no key files; the key material is sealed records.
+  Config surface: unchanged. At rest the wrapped keys are protected by the
+  barrier seal (and by TPM or PKCS#11 when the seal uses them). Costs: a
+  provider implementation here, and the DEK calls are unusable while the
+  barrier is sealed.
+- (d) No change (provisional): the DEK RPCs keep refusing, and the test above
+  fails.
+
+**Provisional: (d).**
+
+## 20. go-xkms's PIV login now checks `piv` and needs the certificate to name its tenant
+
+The pinned go-xkms changed its `POST /api/v1/auth/login/piv` exchange in two
+ways (`go-xkms@v0.67.0-alpha/pkg/api/rest/handlers_auth.go:446`-`491`;
+CHANGELOG: "PIV login checks the account's `piv` permitted method, not
+`mtls` ... Accounts that should keep PIV login need `piv` in their
+`auth_methods`"):
+
+1. It enforces the account's permitted-method policy for `piv`; it used to
+   check `mtls`.
+2. It reads the tenant with go-qrdb's `TenantFromClientCert`. That function
+   names a tenant only when the first subject OU and the SPIFFE SAN's trust
+   domain are both present and agree, and refuses a certificate that names
+   no tenant ("spiffe: no workload spiffe id present").
+
+This server permits certificate login by adding `mtls` to the account
+(`pkg/iam/identity.go` `PermitCertificateLogin`; first boot's admin is
+`[webauthn mtls]`), never `piv`. Operator PIV certificates from an outside CA
+(`iam.piv_login.ca_file`) carry neither an OU nor a SPIFFE SAN. Five tests fail
+on this:
+
+- On the method check (the certificate names its tenant `acme`; the account
+  does not permit `piv`): `TestPIVLogin_CertProvisionedTenantAdminLogsIn`,
+  `TestPIVLogin_CertProvisionedTenantAdminTokenCarriesTenant`,
+  `TestOperatorTLS_ProvisionedTenantAdminLogsInOverTLS`.
+- On the tenant rule (the PIV certificate has no OU and no SAN):
+  `TestPIVInvite_ActivatedCertLogsInThroughXKMS` (the activated account
+  permits `[piv mtls]`, so only the tenant rule refuses it) and
+  `TestFirstBoot_BootstrapAdminPIVCertLogsInThroughXKMS` (refused by both:
+  no tenant on the certificate, and an admin policy of `[webauthn mtls]`).
+
+Options:
+
+- (a) Follow the lower layer for the method: where this server permits
+  certificate login for an account that logs in by smart card (the PIV
+  activation, the bootstrap admin's PIV certificate, cert-mode tenant
+  admins), it records `piv` beside `mtls`. Changes: those accounts' stored
+  policy. The xkms route still refuses a PIV certificate that names no tenant.
+- (b) As (a), and the PIV certificate paths log in through this server's own
+  `/api/v1/iam/login/piv` (which places the tenant by SAN, then home-realm
+  discovery). The tests and the integration helpers move to that route.
+  Changes: which route certificate-mode clients use.
+- (c) No change (provisional): the five tests fail, and an account permitted
+  only `mtls` cannot mint a session through the xkms PIV route.
+
+**Provisional: (c).**
+
+## 21. The tenant database manager has no catalog
+
+The pinned go-qrdb `database.Manager` keeps each database's record in a
+replicated catalog, not in a `meta.json` file, and refuses to create a
+database without one: "database: create database needs the database catalog,
+and none is attached". go-qrdb exports the catalog as
+`database.NewKVCatalog(system kvstore.AtomicKVStore, homes CatalogHomes)`; a
+nil `homes` means no tenant is isolated. `startDatabases`
+(`pkg/server/lifecycle_databases.go:60`-`63`) builds the manager with no
+catalog, so on this subsystem creating a tenant database fails, and
+`OpenAll` finds nothing to recover.
+
+The unit test that hit it, `TestServer_Shutdown_TenantDatabaseManager_IsReleased`,
+is about Shutdown releasing the manager. It now attaches an in-memory catalog
+for its set-up and passes.
+
+Options:
+
+- (a) Attach a `KVCatalog` over the embedded node's system store, with the
+  node's tenant store resolver as `homes`. Records are replicated with the
+  node, as qrdb's own manager does. Changes: where database records live (the
+  system store, replicated), and databases this subsystem created before the
+  bump are not found unless their `meta.json` records are imported.
+- (b) Attach a `KVCatalog` over a node-local store. Changes: a node-local
+  record set that other members do not see.
+- (c) No change (provisional): creating a database through this subsystem
+  fails under the pinned qrdb.
 
 **Provisional: (c).**
