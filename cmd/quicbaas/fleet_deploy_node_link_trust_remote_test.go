@@ -82,7 +82,7 @@ func serveBundle(w http.ResponseWriter, bundle []byte) {
 // The CLI build reads the target control plane's complete member-CA set; a
 // set the control plane reports incomplete is read again until it completes.
 func TestNodeLinkTrust_CLIReadsTheControlPlaneSet(t *testing.T) {
-	full := []byte("platform CA\nmember 2 CA\nmember 3 CA\n")
+	full := memberCAsPEM(t, 3)
 	reads := remoteNodeLinkTrust(t, func(read int, w http.ResponseWriter) {
 		if read == 1 {
 			http.Error(w, `{"error":"node-link trust is incomplete: no published CA for cluster members node-3"}`, http.StatusServiceUnavailable)

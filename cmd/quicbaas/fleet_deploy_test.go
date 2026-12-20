@@ -72,8 +72,9 @@ func installStubService(t *testing.T, fn func(ctx context.Context, spec *deploy.
 func installStubNodeLinkTrust(t *testing.T) {
 	t.Helper()
 	orig := resolveDeployNodeLinkTrust
+	stub := memberCAsPEM(t, 1)
 	resolveDeployNodeLinkTrust = func(context.Context) ([]byte, error) {
-		return []byte("-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----\n"), nil
+		return stub, nil
 	}
 	t.Cleanup(func() { resolveDeployNodeLinkTrust = orig })
 }

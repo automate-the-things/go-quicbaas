@@ -77,12 +77,20 @@ func TestFleetDeploy_IncompleteMemberCAsRefused(t *testing.T) {
 }
 
 // The CLI-only build has no source of the member CAs: its default refuses
-// at once, and an empty bundle is refused the same way. Neither builds a
-// deploy service, so nothing is issued or written.
+// at once, and an empty bundle, or one that is not a set of CA certificates
+// alone, is refused the same way. None builds a deploy service, so nothing is
+// issued or written.
 func TestFleetDeploy_UnavailableMemberCAsRefused(t *testing.T) {
 	sources := map[string]func(context.Context) ([]byte, error){
 		"the default source": resolveDeployNodeLinkTrust,
 		"an empty bundle":    func(context.Context) ([]byte, error) { return []byte(" \n"), nil },
+		"a bundle of no CA":  func(context.Context) ([]byte, error) { return []byte("platform CA\nmember 2 CA\n"), nil },
+		"a non-CA certificate": func(context.Context) ([]byte, error) {
+			return leafPEMForTest(t), nil
+		},
+		"a CA and text": func(context.Context) ([]byte, error) {
+			return append(memberCAsPEM(t, 1), "member 3 CA\n"...), nil
+		},
 	}
 	for name, source := range sources {
 		t.Run(name, func(t *testing.T) {
@@ -110,7 +118,7 @@ func TestFleetDeploy_UnavailableMemberCAsRefused(t *testing.T) {
 // With every member CA present the deploy is built with the full bundle; a
 // set that completes on a later read is used.
 func TestFleetDeploy_CompleteMemberCAsWritten(t *testing.T) {
-	full := []byte("platform CA\nmember 2 CA\nmember 3 CA\n")
+	full := memberCAsPEM(t, 3)
 	reads := 0
 	built := nodeLinkTrustDeploy(t, func(context.Context) ([]byte, error) {
 		reads++
