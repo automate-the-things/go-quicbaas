@@ -311,13 +311,16 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 	// exactly what go-qrdb's spiffe.KindService names. Nothing in the stack keys
 	// off the kind -- TenantFromCert accepts either -- so the choice is about
 	// what the SAN SAYS to whoever reads it.
+	//
+	// The tenant is named on every request: the CA stamps it as the leaf's
+	// first subject OU and refuses a leaf request that names none.
 	signOpts := &xkmssdk.TrustedCASignOptions{
 		ValidityDays: validity,
 		ExtKeyUsage:  req.extKeyUsages(),
+		TenantID:     req.TenantID,
 	}
 	if trustDomain := strings.TrimSpace(req.SPIFFETrustDomain); trustDomain != "" {
 		signOpts.SPIFFETrustDomain = trustDomain
-		signOpts.TenantID = req.TenantID
 		signOpts.SPIFFEKind = qrdbsdk.SpiffeKindService
 		signOpts.SPIFFEName = cn
 	}
