@@ -857,6 +857,14 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 		return err
 	}
 
+	// A revoked lease is terminal: its material was destroyed and its
+	// record deleted when it was revoked. A retried revoke must not rebuild
+	// the credential from the tombstone and delete by name again, which
+	// would delete a replacement a caller has since stored under that name.
+	if held.RevokedAt != nil {
+		return nil
+	}
+
 	credentialID := held.Metadata[leaseMetaCredentialID]
 	generatorType := held.Metadata[leaseMetaGenerator]
 	if credentialID == "" || generatorType == "" {
@@ -877,6 +885,18 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 		// failed bookkeeping is the cleanup obligation, and its expiry
 		// discharges it.
 		if genErr != nil || !keepsMaterial(generator) {
+			return nil
+		}
+		// The cleanup belongs to the issuance that minted the material:
+		// it is done only while that issuance's record is still open.
+		// With the record settled or gone, the mint cleanup has already
+		// revoked the material, and a delete by name would reach whatever
+		// is stored under the name now.
+		open, err := s.issuanceOpen(ctx, credentialID)
+		if err != nil {
+			return err
+		}
+		if !open {
 			return nil
 		}
 		credential = &credentials.Credential{CredentialID: credentialID, LeaseID: leaseID}
@@ -912,6 +932,27 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 		"generator":     generatorType,
 	}).Info("Generated credential destroyed")
 	return nil
+}
+
+// issuanceOpen reports whether the issuance record of credentialID is still
+// one the issuance owns: present, and neither completed nor settled by a
+// mint cleanup.
+func (s *dynamicSecretsHandler) issuanceOpen(ctx context.Context, credentialID string) (bool, error) {
+	raw, err := s.store.Get(ctx, MintCleanupPrefix+credentialID)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, api.NewStorageOperationError("dynamicSecretsHandler.issuanceOpen", "read issuance record", err)
+	}
+	if len(raw) == 0 {
+		return false, nil
+	}
+	task := &mintCleanup{}
+	if err := json.Unmarshal(raw, task); err != nil {
+		return false, api.NewMarshalError(err)
+	}
+	return task.Pending, nil
 }
 
 // destroyExpiredCredential is the lease manager's expiry hook: it tears

@@ -283,6 +283,29 @@ func TestDynamicSecrets_MaterialRevokeDeletesFromStore(t *testing.T) {
 	require.Nil(t, record)
 }
 
+// TestDynamicSecrets_RetriedRevokeSparesAReplacement: after a revoke, a
+// caller stores a replacement under the credential's name. A retried revoke
+// of the same lease is terminal: it must not rebuild the credential from the
+// tombstone and delete the replacement.
+func TestDynamicSecrets_RetriedRevokeSparesAReplacement(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	resp := f.generate(t, ctx, 0)
+	name := credstore.ReferenceName(resp.Credential.CredentialID)
+
+	_, err := f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	require.False(t, f.stores.has("", name))
+
+	store, err := f.stores.storeFor(ctx)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(ctx, name, []byte("replacement")))
+
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	assert.True(t, f.stores.has("", name), "the retried revoke deleted the replacement")
+}
+
 func TestDynamicSecrets_MaterialExpiryDeletesFromStore(t *testing.T) {
 	ctx := tenantctx.WithSystem(context.Background())
 	f := newMaterialFixture(t)
