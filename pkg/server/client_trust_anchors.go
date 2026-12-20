@@ -103,17 +103,29 @@ func (s *Server) appendClientTrustAnchors(tlsConfig *tls.Config) {
 }
 
 // applicationClientTrustPool returns the full client trust set the TLS
-// handshake verifies against: the platform CA bundle plus the operator's
-// security.tls_ca_file anchors, composed once into a fresh pool. The
-// application-layer authenticators (RFC 8705 tls_client_auth, PIV invite
-// activation) take this same set, so a client certificate the handshake
-// accepts is one they accept too. Nil when neither source has a certificate.
+// handshake verifies against: the platform CA bundle, the operator's
+// security.tls_ca_file anchors and, in a cluster, the platform CAs its
+// current members published (the set clusterClientCAConfig adds to the
+// handshake), composed into a fresh pool. The application-layer
+// authenticators (RFC 8705 tls_client_auth, PIV invite activation) read this
+// same set at each verification, so a client certificate the handshake
+// accepts is one they accept too. Nil when no source has a certificate.
 func (s *Server) applicationClientTrustPool() *x509.CertPool {
 	pool := x509.NewCertPool()
 	trusted := false
-	if s.xkmsCA != nil {
-		if bundle, err := s.xkmsCA.CABundle(); err == nil && len(bundle) > 0 {
+	state := s.clientCASnapshot()
+	if state.ca != nil {
+		if bundle, err := state.ca.CABundle(); err == nil && len(bundle) > 0 {
 			trusted = pool.AppendCertsFromPEM(bundle)
+		}
+	}
+	if s.config != nil && s.isClusterMode() {
+		s.startClusterClientCARefresh()
+	}
+	for _, b := range state.members {
+		// Every cached bundle parsed when the refresh admitted it.
+		if pool.AppendCertsFromPEM(b) {
+			trusted = true
 		}
 	}
 	if s.clientTrustAnchors != nil && len(s.clientTrustAnchors.certs) > 0 {

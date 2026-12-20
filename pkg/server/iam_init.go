@@ -812,6 +812,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		}
 		pivActivator, err = iam.NewPIVActivator(iam.PIVActivatorDependencies{
 			Roots:            roots,
+			RootsSource:      s.applicationClientTrustPool,
 			UserStorage:      userStorage,
 			InviteStore:      inviteStore,
 			LoginFactors:     certLoginFactors,
