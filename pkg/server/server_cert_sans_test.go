@@ -44,6 +44,14 @@ type sanCAMock struct {
 	issued       int
 	revoked      []*x509.Certificate
 	checked      []*big.Int
+	imported     []*x509.Certificate
+}
+
+// ImportCertificate records the certificate issueServerCert shares into the
+// CA's keystore.
+func (m *sanCAMock) ImportCertificate(_ context.Context, cert *x509.Certificate) error {
+	m.imported = append(m.imported, cert)
+	return nil
 }
 
 func (m *sanCAMock) IssueCertificate(_ context.Context, req *xkmssdk.TrustedCACertificateRequest) (*xkmssdk.TrustedCAIssuedCertificate, error) {
@@ -276,6 +284,8 @@ func TestIssueServerCert_FirstIssue(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, issued)
 	assert.Equal(t, 1, ca.issued)
+	assert.Equal(t, []*x509.Certificate{issued.Certificate}, ca.imported,
+		"the issued certificate must reach the keystore the TLS configuration reads")
 }
 
 func TestIssueServerCert_CoveringCertIsKept(t *testing.T) {
