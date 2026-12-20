@@ -26,7 +26,7 @@ func TestOIDCSigningStore_UnfencedWritesAreRefused(t *testing.T) {
 	keys, err := newOIDCKeyMaterialStore(kv, tx)
 	require.NoError(t, err)
 
-	record := "system" + oidcSigningVersionSegment + iam.OIDCSigningKeyCN
+	record := oidcVersionRecordKey("system", iam.OIDCSigningKeyCN)
 	ok, err := router.PutIfAbsent(ctx, record, []byte("r1"))
 	require.NoError(t, err)
 	require.True(t, ok, "first creation of the version record passes")
@@ -47,7 +47,7 @@ func TestOIDCSigningStore_UnfencedWritesAreRefused(t *testing.T) {
 	var unfenced *OIDCRotationUnfencedError
 	require.ErrorAs(t, router.Put(ctx, record, []byte("r2")), &unfenced)
 	require.Equal(t, record, unfenced.Key)
-	require.ErrorAs(t, router.Put(ctx, "system"+oidcSigningVersionSegment+"absent", []byte("r")), &unfenced)
+	require.ErrorAs(t, router.Put(ctx, oidcVersionRecordKey("system", "absent"), []byte("r")), &unfenced)
 	require.ErrorAs(t, keys.Put(ctx, oidcSystemKey("v2", "k"), []byte("other")), &unfenced)
 	require.ErrorAs(t, keys.Put(ctx, oidcSystemKey("v3", "k"), []byte("m3")), &unfenced)
 	_, err = keys.PutIfAbsent(ctx, oidcSystemKey("v4", "k"), []byte("m4"))

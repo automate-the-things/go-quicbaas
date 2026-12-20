@@ -74,7 +74,7 @@ func TestOIDCSigningStore_StaleHolderCleanupKeepsPeerKey(t *testing.T) {
 
 	router := newKeyVersionRouter(xkmssdk.NewStorageMemory())
 	router.setReplicated(versions, tx)
-	record := "system" + oidcSigningVersionSegment + iam.OIDCSigningKeyCN
+	record := oidcVersionRecordKey("system", iam.OIDCSigningKeyCN)
 	var fenced *OIDCRotationFencedError
 	require.ErrorAs(t, router.Put(ctxA, record, []byte("node A's record")), &fenced)
 	require.ErrorAs(t, backendA.DeleteKey(ctxA, &next), &fenced)

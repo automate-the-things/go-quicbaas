@@ -78,7 +78,7 @@ func TestOIDCSigningStore_StaleLeaseHolderCommitIsFenced(t *testing.T) {
 	require.ErrorAs(t, <-aErr, &fenced)
 
 	after := snapshotKV(t, kv)
-	record := oidcSigningVersionsPrefix + "system" + oidcSigningVersionSegment + iam.OIDCSigningKeyCN
+	record := oidcSigningVersionsPrefix + oidcVersionRecordKey("system", iam.OIDCSigningKeyCN)
 	require.Contains(t, afterB, record)
 	require.Equal(t, afterB[record], after[record])
 	for k, v := range afterB {

@@ -19,6 +19,7 @@ import (
 	"os"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/stretchr/testify/assert"
@@ -89,18 +90,30 @@ func TestSSHSealedBackend_NoBarrier(t *testing.T) {
 	require.ErrorAs(t, err, &notSealed)
 }
 
+// newSSHStoreTestDAOs returns the record DAOs over an in-memory stand-in for
+// the barrier-sealed storage.
+func newSSHStoreTestDAOs(t *testing.T) *qrdbsdk.DAOFactory {
+	t.Helper()
+	sealed, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	daos, err := xkmssdk.NewBackendDAOFactory(sealed)
+	require.NoError(t, err)
+	return daos
+}
+
 func TestMigrateLegacySSHStore_MovesIntoSealed(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	pub := seedLegacySSHStore(t, dataDir)
 	s := newSSHStoreTestServer(t, dataDir, config.XKMSConfig{})
-	sealed, err := xkmssdk.NewMemoryBackend()
-	require.NoError(t, err)
+	daos := newSSHStoreTestDAOs(t)
 
-	require.NoError(t, s.migrateLegacySSHStore(sealed, nil))
+	require.NoError(t, s.migrateLegacySSHStore(daos, nil))
 
 	assert.NoDirExists(t, sshstore.LegacyDir(dataDir))
-	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: sealed})
+	stores, err := xkmsssh.NewStores(daos)
+	require.NoError(t, err)
+	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Stores: stores})
 	require.NoError(t, err)
 	got, err := client.Keys().Get(ctx, legacyDeployKey)
 	require.NoError(t, err)
@@ -118,9 +131,7 @@ func TestMigrateLegacySSHStore_NoLegacyStore(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newSSHStoreTestServer(t, tt.dataDir, config.XKMSConfig{})
-			sealed, err := xkmssdk.NewMemoryBackend()
-			require.NoError(t, err)
-			require.NoError(t, s.migrateLegacySSHStore(sealed, nil))
+			require.NoError(t, s.migrateLegacySSHStore(newSSHStoreTestDAOs(t), nil))
 		})
 	}
 }
@@ -130,10 +141,8 @@ func TestMigrateLegacySSHStore_FailureStopsTheBoot(t *testing.T) {
 	legacyDir := sshstore.LegacyDir(dataDir)
 	require.NoError(t, os.WriteFile(legacyDir, []byte("not a store"), 0o600))
 	s := newSSHStoreTestServer(t, dataDir, config.XKMSConfig{})
-	sealed, err := xkmssdk.NewMemoryBackend()
-	require.NoError(t, err)
 
-	err = s.migrateLegacySSHStore(sealed, nil)
+	err := s.migrateLegacySSHStore(newSSHStoreTestDAOs(t), nil)
 	var migrationErr *SSHStoreMigrationError
 	require.ErrorAs(t, err, &migrationErr)
 	assert.Equal(t, legacyDir, migrationErr.LegacyDir)

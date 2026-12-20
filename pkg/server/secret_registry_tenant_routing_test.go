@@ -65,5 +65,5 @@ func TestBuildSecretRegistry_SystemScopedResolverRegistered(t *testing.T) {
 	sv, err := srv.secretRegistry.Resolve(context.Background(), "credential://my-cred")
 	require.NoError(t, err)
 	assert.Equal(t, "my-cred", svc.asked, "the servicer must be asked for the named credential")
-	assert.Equal(t, "injected-value", sv.String())
+	assert.Equal(t, "injected-value", secretValueString(t, sv))
 }
