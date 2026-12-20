@@ -1079,6 +1079,61 @@ func TestFirstBoot_EnumerationErrorKeepsPriorCredential(t *testing.T) {
 	assert.Empty(t, active)
 }
 
+// strictListOnceServicer is a factor store whose strict enumeration answers
+// completely once and fails on every later call: the enumeration a re-entry
+// takes before it changes the credential succeeds, and any second one after
+// the change would fail.
+type strictListOnceServicer struct {
+	*testutil.MemoryUserAuthFactors
+	calls *int
+}
+
+func (s strictListOnceServicer) ListStrict(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
+	*s.calls++
+	if *s.calls > 1 {
+		return nil, errStrictListUnreadable
+	}
+	return s.MemoryUserAuthFactors.ListStrict(ctx, userID)
+}
+
+// TestFirstBoot_SweepUsesTheEnumerationTakenBeforeTheCredentialChange pins
+// that a re-entered first boot sweeps superseded factors from the
+// enumeration it took before it changed any credential. An enumeration
+// failing after the rebind would leave the delivered bundle dead and the
+// successor undelivered; with the snapshot the boot completes, the
+// superseded and the bound factors are revoked, and the store is
+// enumerated only once.
+func TestFirstBoot_SweepUsesTheEnumerationTakenBeforeTheCredentialChange(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	old := enrollSupersededFirstBootFactor(t, c, srv.bootstrapAdminUserID)
+
+	calls := 0
+	once, err := iam.NewCertLoginFactorEnroller(strictListOnceServicer{MemoryUserAuthFactors: factors, calls: &calls})
+	require.NoError(t, err)
+	c.certLoginFactors = once
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	assert.Equal(t, 1, calls, "the sweep must reuse the enumeration taken before the credential change")
+	for _, cert := range []*x509.Certificate{firstCert, old} {
+		_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(cert))
+		require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+	}
+	require.NotEmpty(t, banner.CertPath)
+	secondPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	second, err := parseCertLoginPEM(secondPEM)
+	require.NoError(t, err)
+	requireActiveCertFactor(t, factors, second)
+	active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+}
+
 // enrollSupersededFirstBootFactor enrolls, for the admin, a first-boot mtls
 // factor of a certificate that is not bound: the factor an earlier boot
 // enrolled and a sweep has not yet revoked.

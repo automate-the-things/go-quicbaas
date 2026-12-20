@@ -239,6 +239,10 @@ func (m *MemoryUserAuthFactors) Remove(_ context.Context, factorID string, force
 	if !ok {
 		return &FactorNotFoundError{FactorID: factorID}
 	}
+	// As go-qrdb does: a revoked factor is not revoked again.
+	if f.RevokedAt != nil {
+		return &qrdbsdk.FactorRevokedError{FactorID: factorID}
+	}
 	// As go-qrdb does: a non-forced removal of the user's last active
 	// factor is refused and leaves the factor active.
 	if !force && f.IsActive() {
