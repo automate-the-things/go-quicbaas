@@ -113,6 +113,7 @@ func TestSDKAgentCertIssuer_TheCAServiceCannotExportAKey(t *testing.T) {
 	resp, err := ca.IssueCertificate(context.Background(), &xkmssdk.IssueCertificateRequest{
 		CommonName:   "leaf.example.test",
 		ValidityDays: 1,
+		TenantID:     testAgentTenant,
 	})
 	if err != nil {
 		t.Fatalf("IssueCertificate: %v", err)
@@ -205,6 +206,7 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 	}
 	// The OU is what the control-plane register handler matches on. The
 	// IssueCertificate route could not express it at all.
+	// 3433 open question 7
 	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
 		t.Errorf("OU = %v, want %q", leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
 	}
@@ -265,6 +267,7 @@ func TestSDKAgentCertIssuer_AppliesDefaults(t *testing.T) {
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != sdkIssuerTenant {
 		t.Errorf("O = %v, want the tenant as the default", leaf.Subject.Organization)
 	}
+	// 3433 open question 7
 	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
 		t.Errorf("OU = %v, want %q as the default", leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
 	}
