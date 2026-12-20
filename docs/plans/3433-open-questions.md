@@ -458,4 +458,76 @@ start: `first-boot created no administrator`.
   start under the pinned qrdb; the `pkg/server` tests that boot without a CA
   fail.
 
-**Provisional: (c).** No behaviour changed.
+\1
+## 14. In-process calls through the embedded qrdb client carry no identity
+
+Cause (one cause for the three groups). The pinned go-qrdb authorizes every
+call through the node's embedded client like any network caller's: the
+embedded transport's `authorize` runs `AuthMiddleware.AuthorizeTenant` on the
+call's context (`go-qrdb/sdk/go@v0.58.7-alpha/transport/embedded`
+`Transport.authorize`, `transport_authz_registry.go:494`), and a context with
+no identity is refused with `auth.ErrUnauthenticated`
+(`go-qrdb@v0.58.7-alpha/pkg/auth/errors.go:32`, "no valid credentials
+provided"). The node's sanctioned way for the embedding host's own calls is a
+service principal: `node.WithServicePrincipal(name)` plus
+`sdk.RegisterPermissionRoleGrant(name, perms...)`, bound per call with
+`Node.ServiceContext` or for every call with `node.WithContextBinder`
+(`go-qrdb/sdk/go@v0.58.7-alpha/node/service_principal.go:65`, `:98`). This
+repository's node (`pkg/server/qrdb_node.go:1125`, `:1367`) configures no
+principal, so its own calls made with a bare context are refused:
+
+- qrdb first boot registering the `so` role through the IAM adapters over the
+  embedded client (`pkg/server/iam_init.go:1058`-`1081`): the server refuses
+  to start ("first-boot created no administrator"). Tests:
+  `TestInitializeIAMComponents_SecondBootDoesNotReBootstrap`,
+  `TestFT2_InitializeIAMComponents_*`, `TestIAMInit_GDPRManagerAuditsOnTheNodeChain`,
+  `TestWireIAMMTLSAuthenticators_FullWiring`,
+  `TestServer_TT_NetworkGRPC_UnixSocketServesIAM` and every test that boots
+  IAM.
+- the workflow persistor (`pkg/server/orchestration_workflow_persistor.go:110`,
+  `:151`): `TestKVWorkflowPersistor_*`.
+- the SDK KV store over the embedded client: `TestSDKKVStore_*`.
+
+The test helper `pkg/testutil/qrdbnode` already runs its node this way (a
+test-only principal and a binder).
+
+Options:
+
+- (a) Name a service principal for this server's own in-process work, grant
+  it exactly the permissions those call sites use, and bind
+  `Node.ServiceContext` at each in-process call site (first boot, the
+  workflow persistor, the stores the server opens at boot). Changes: those
+  calls run as `qrdb-service:<name>` in the system tenant and are audited as
+  such; their authority is the declared grants.
+- (b) As (a), but bind the principal for every embedded call that carries no
+  identity, through `node.WithContextBinder`. Changes: wider; any call path
+  that forgot its caller's identity silently runs as the principal.
+- (c) Keep the wiring (provisional): no behaviour or public name changes; the
+  server refuses first boot under the pinned qrdb, and the tests above fail.
+
+**Provisional: (c).** The choice of principal name and grants is the owner's.
+
+## 15. A system-tenant caller acting inside a tenant
+
+Tenant-scoped reads and writes made from the system tenant are refused by the
+pinned qrdb: "tenant: caller in tenant system is not permitted to read user by
+email in tenant acme" (`go-qrdb@v0.58.7-alpha/pkg/tenant/errors.go:227`-`243`,
+`CrossTenantDeniedError`). Its documentation states the rule is deliberate:
+the routing layer refuses to act on a client-supplied tenant even when
+transport RBAC would allow it, the system tenant included (the same rule the
+device identity path already follows, `pkg/service/certificate_extensions.go`
+`IssueDeviceIdentity`). Seen in the tenant provisioning passkey invite tests
+(`pkg/server/iam_tenant_provision_fido2_test.go`,
+`TestTenantProvisioner_InvitedAdminActivatesWithPasskey`,
+`TestTenantProvisioner_PasskeyInvite*`).
+
+Options:
+
+- (a) Run each such step inside the target tenant: the provisioner acts with
+  a context bound to the new tenant (a delegated or tenant-scoped principal),
+  not as the system tenant. Changes: who the audit records as the actor for
+  tenant provisioning steps.
+- (b) Keep the current calls (provisional): no behaviour or public name
+  changes; those provisioning steps are refused under the pinned qrdb.
+
+**Provisional: (b).**
