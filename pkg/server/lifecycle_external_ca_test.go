@@ -45,6 +45,10 @@ func (m *externalCAMock) IssueCertificate(_ context.Context, _ *xkmsca.Certifica
 	return &xkmsca.IssuedCertificate{}, nil
 }
 
+// ImportCertificate accepts the server certificate the server files in the
+// CA's keystore as well as its certificate store.
+func (m *externalCAMock) ImportCertificate(context.Context, *x509.Certificate) error { return nil }
+
 func (m *externalCAMock) ServerTLSConfig(_ context.Context, _ *xkmstypes.KeyAttributes, _ bool) (*tls.Config, error) {
 	return m.serverCfg, m.serverErr
 }
