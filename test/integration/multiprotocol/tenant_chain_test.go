@@ -36,17 +36,37 @@ func asTenant(c cli.CommandDef, tenantID string) cli.CommandDef {
 
 // refusedForbidden reports whether out, the output of a call of family on
 // transport tr, carries the forbidden error code. The SDK's typed errors print
-// it as FORBIDDEN, and every case must print that form except one: on the gRPC
-// and Unix transports the CLI's secrets verbs use the go-qrdb gRPC client, not
-// the SDK, and its QRDBError prints the same code as "grpc: forbidden: <message>".
-// That form is accepted only there; anywhere else it would mean the CLI took
-// the wrong client.
+// it as FORBIDDEN, and every case must print that form except two, where the
+// CLI's secrets verbs do not use the SDK: on the gRPC and Unix transports they
+// use the go-qrdb gRPC client, whose QRDBError prints the same code as
+// "grpc: forbidden: <message>"; on QUIC they use the REST client over HTTP/3,
+// whose QBError prints it as "RESTClient: forbidden: <message>". Each form is
+// accepted only there; anywhere else it would mean the CLI took the wrong
+// client.
 func refusedForbidden(tr cli.Transport, family, out string) bool {
 	if strings.Contains(out, "FORBIDDEN") {
 		return true
 	}
-	goQRDBSecrets := family == "secrets" && (tr == cli.TransportGRPC || tr == cli.TransportUnix)
-	return goQRDBSecrets && strings.Contains(out, "grpc: forbidden: ")
+	if family != "secrets" {
+		return false
+	}
+	switch tr {
+	case cli.TransportGRPC, cli.TransportUnix:
+		return strings.Contains(out, "grpc: forbidden: ")
+	case cli.TransportQUIC:
+		return strings.Contains(out, "RESTClient: forbidden: ")
+	}
+	return false
+}
+
+// onEveryTransport returns c with no skipped transport. The shared secrets
+// and data commands still skip transports the CLI once did not serve them on
+// (secrets on REST and QUIC, data on MCP); the CLI now serves both families
+// on every transport, and a skip here would let the cross-tenant test pass
+// without ever reaching the boundary it proves.
+func onEveryTransport(c cli.CommandDef) cli.CommandDef {
+	c.SkipTransports = nil
+	return c
 }
 
 // tenantFamily is a tenant-scoped verb family: a write of a value under a
@@ -61,20 +81,23 @@ type tenantFamily struct {
 	operator bool
 }
 
-// tenantFamilies are the families the cross-tenant test drives. Data is not
-// served on MCP and secrets are not served on REST or QUIC, so every
-// transport gets at least one.
+// tenantFamilies are the families the cross-tenant test drives, each on
+// every transport (onEveryTransport).
 var tenantFamilies = []tenantFamily{
 	{
-		name:     "data",
-		put:      func(key, value string) cli.CommandDef { return cli.DataPutCommand("mptenant", key, value) },
-		get:      func(key string) cli.CommandDef { return cli.DataGetCommand("mptenant", key) },
+		name: "data",
+		put: func(key, value string) cli.CommandDef {
+			return onEveryTransport(cli.DataPutCommand("mptenant", key, value))
+		},
+		get:      func(key string) cli.CommandDef { return onEveryTransport(cli.DataGetCommand("mptenant", key)) },
 		operator: true,
 	},
 	{
 		name: "secrets",
-		put:  func(key, value string) cli.CommandDef { return cli.SecretsStoreCommand("mptenant/"+key, value) },
-		get:  func(key string) cli.CommandDef { return cli.SecretsGetCommand("mptenant/"+key, 0) },
+		put: func(key, value string) cli.CommandDef {
+			return onEveryTransport(cli.SecretsStoreCommand("mptenant/"+key, value))
+		},
+		get: func(key string) cli.CommandDef { return onEveryTransport(cli.SecretsGetCommand("mptenant/"+key, 0)) },
 	},
 }
 
@@ -116,12 +139,8 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 				return stdout, stderr, err
 			}
 
-			served := 0
 			for _, f := range tenantFamilies {
-				if owner.IsSkipped(f.put("probe", "probe")) {
-					continue
-				}
-				served++
+				require.False(t, owner.IsSkipped(f.put("probe", "probe")), "[%s] %s is skipped on this transport", tr, f.name)
 				t.Run(f.name, func(t *testing.T) {
 					key := cli.UniqueKey("mpkey")
 					value := cli.UniqueKey("mpval")
@@ -156,7 +175,6 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 					require.Contains(t, stdout, value, "[%s] %s lost the original value after the refused write: stdout=%s stderr=%s", tr, get.Name, stdout, stderr)
 				})
 			}
-			require.Positive(t, served, "[%s] no tenant family is served on this transport", tr)
 		})
 	}
 }
