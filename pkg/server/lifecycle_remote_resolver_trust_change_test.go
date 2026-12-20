@@ -159,12 +159,18 @@ func TestRemoteBackendPool_ReconnectRacingAWithdrawalIsClosed(t *testing.T) {
 	}
 	armed.Store(true)
 	node.serve(issueNodeCert(t, caA, "agent-race", key))
-	_ = linkCarriesCalls(b)
-
-	select {
-	case <-revalidated:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the reconnect never checked the CA about to be withdrawn")
+	// gRPC redials with backoff after the node dropped the link: call until
+	// a reconnect has reached the check.
+	deadline := time.After(20 * time.Second)
+	for waiting := true; waiting; {
+		_ = linkCarriesCalls(b)
+		select {
+		case <-revalidated:
+			waiting = false
+		case <-deadline:
+			t.Fatal("the reconnect never checked the CA about to be withdrawn")
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 	if linkCarriesCalls(b) {
 		t.Fatal("the link reconnected under the withdrawn CA still carries calls")
