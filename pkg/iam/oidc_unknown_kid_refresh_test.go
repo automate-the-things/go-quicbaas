@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -34,6 +35,65 @@ func (s *countingStorage) Get(ctx context.Context, key string) ([]byte, error) {
 		<-*gate
 	}
 	return s.StorageBackend.Get(ctx, key)
+}
+
+// errGuardedWriteUnavailable is returned when the wrapped backend lacks a
+// guarded write that countingStorage forwards.
+var errGuardedWriteUnavailable = errors.New("countingStorage: the wrapped backend has no such guarded write")
+
+// The guarded writes below forward to the wrapped backend. Embedding the
+// interface hides them, and go-qrdb's DAOs refuse a key-version claim on a
+// store without them.
+
+// CompareAndSwap forwards the wrapped backend's compare-and-swap.
+func (s *countingStorage) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error) {
+	cas, ok := s.StorageBackend.(interface {
+		CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error)
+	})
+	if !ok {
+		return false, nil, errGuardedWriteUnavailable
+	}
+	return cas.CompareAndSwap(ctx, key, expected, value)
+}
+
+// CompareAndDelete forwards the wrapped backend's compare-and-delete.
+func (s *countingStorage) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	cad, ok := s.StorageBackend.(interface {
+		CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	})
+	if !ok {
+		return false, errGuardedWriteUnavailable
+	}
+	return cad.CompareAndDelete(ctx, key, expected)
+}
+
+// PutIfAllAbsent forwards the wrapped backend's fenced create.
+func (s *countingStorage) PutIfAllAbsent(ctx context.Context, key string, value []byte, fences ...string) (bool, error) {
+	fc, ok := s.StorageBackend.(interface {
+		PutIfAllAbsent(ctx context.Context, key string, value []byte, fences ...string) (bool, error)
+	})
+	if !ok {
+		return false, errGuardedWriteUnavailable
+	}
+	return fc.PutIfAllAbsent(ctx, key, value, fences...)
+}
+
+// PutAllIfAllUnchanged forwards the wrapped backend's guarded batch.
+func (s *countingStorage) PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error) {
+	gb, ok := s.StorageBackend.(interface {
+		PutAllIfAllUnchanged(ctx context.Context, guards []qrdbsdk.KVGuard, writes []qrdbsdk.KVWrite) (bool, error)
+	})
+	if !ok {
+		return false, errGuardedWriteUnavailable
+	}
+	return gb.PutAllIfAllUnchanged(ctx, guards, writes)
+}
+
+// GuardedWritesAvailable reports the wrapped backend's own answer; a backend
+// that gives none is taken at its methods, as go-xkms's storage takes it.
+func (s *countingStorage) GuardedWritesAvailable() bool {
+	reporter, ok := s.StorageBackend.(interface{ GuardedWritesAvailable() bool })
+	return !ok || reporter.GuardedWritesAvailable()
 }
 
 // setupSharedSigningXKMS initializes xkms with a default backend and a
