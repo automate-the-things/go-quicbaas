@@ -680,6 +680,17 @@ func (p *OIDCProvider) TokenLiveness(ctx context.Context, tenantID, subject stri
 	if revoked {
 		return false, nil
 	}
+	// The account's revocation generation is the same invariant
+	// ValidateAccessToken enforces: a token minted before the account's last
+	// logout-all is not live, whether the caller asks through validation,
+	// request-time authorization or introspection.
+	if err := p.checkAccessTokenGeneration(ctx, &Claims{TenantID: tenantID, UserID: userID, JTI: jti}); err != nil {
+		var revokedErr *TokenRevokedError
+		if errors.As(err, &revokedErr) {
+			return false, nil
+		}
+		return false, err
+	}
 
 	return p.principalLive(ctx, tenantID, subject, userID, principalType)
 }
@@ -1348,6 +1359,20 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 	userID, err := strconv.ParseUint(token.Subject, 10, 64)
 	if err != nil || userID == 0 {
 		return nil, NewOAuthError(ErrOAuthInvalidGrant, "invalid refresh token")
+	}
+	// The account's revocation generation fences this renewal as it fences
+	// RefreshSession: a refresh credential stored before the account's last
+	// logout-all is refused even if the sweep's listing missed it.
+	owner := tokenOwner(token)
+	if owner == 0 {
+		owner = userID
+	}
+	generation, err := p.tokenService.currentRevocationGeneration(ctx, token.TenantID, owner)
+	if err != nil {
+		return nil, NewOAuthError(ErrOAuthServerError, "failed to check refresh token revocation")
+	}
+	if generation != nil && tokenGeneration(token) < *generation {
+		return nil, NewOAuthError(ErrOAuthInvalidGrant, "refresh token revoked")
 	}
 	user, err := p.identityStore.GetUser(ctx, token.TenantID, userID)
 	if err != nil {
