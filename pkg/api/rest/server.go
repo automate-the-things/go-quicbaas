@@ -535,8 +535,13 @@ func (s *Server) setupRouter() {
 	// OIDC provider to validate tokens against, and the allowlisted verbs
 	// mirror qrdb's pre-auth sealed surface (handlers enforce their own
 	// credentials, e.g. officer cert + nonce checks). Pass-through when the
-	// probe reports unsealed.
-	if s.sealedProbe != nil {
+	// probe reports unsealed. A listener probe marks the boot-time
+	// sealed-window listener, whose gate also serves go-qrdb's listener-only
+	// verbs (barrier status), serves the first-boot verbs while enrollment is
+	// open, and refuses every request once the barrier unseals.
+	if listener, ok := s.sealedProbe.(qrdbsdkserver.SealedWindowListenerProbe); ok {
+		r.Use(qrdbsdkserver.SealedWindowListenerMiddleware(listener, s.sealedAllowlist))
+	} else if s.sealedProbe != nil {
 		r.Use(qrdbsdkserver.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
 	}
 

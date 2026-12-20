@@ -46,8 +46,19 @@ func (h *reachedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.next.ServeHTTP(w, r)
 }
 
-// newRealSealedWindowRESTServer is a sealed REST server whose sealed-window
-// handler is go-qrdb's real one, as the sealed listener installs it.
+// enrollmentOpenProbe is go-qrdb's listener probe on a fresh node whose
+// officer enrollment is open: the listener serves the first-boot verbs only
+// while it is.
+type enrollmentOpenProbe struct {
+	qrdbsdkserver.SealedWindowListenerProbe
+}
+
+// EnrollmentOpen reports officer enrollment open.
+func (enrollmentOpenProbe) EnrollmentOpen(context.Context) bool { return true }
+
+// newRealSealedWindowRESTServer is a sealed REST server whose gate and
+// sealed-window handler share go-qrdb's real listener probe, as the sealed
+// listener installs them.
 func newRealSealedWindowRESTServer(t *testing.T) (*Server, *reachedHandler) {
 	t.Helper()
 	probe := &restSealedProbe{sealed: true}
@@ -59,8 +70,9 @@ func newRealSealedWindowRESTServer(t *testing.T) (*Server, *reachedHandler) {
 	s.SetBarrierService(&fakeBarrierService{statusFn: func(context.Context) (*qrdbtransport.BarrierStatusResponse, error) {
 		return &qrdbtransport.BarrierStatusResponse{Sealed: true, Strategy: "shamir"}, nil
 	}})
-	s.SetSealedWindowGate(probe, &restCeremonyStateProbe{}, sealedwindow.RESTAllowlist())
-	h := &reachedHandler{next: qrdbsdkserver.NewSealedWindowHandler(nil, nil, nil, qrdbsdkserver.NewSealedWindowListenerProbe(probe, nil))}
+	listener := enrollmentOpenProbe{qrdbsdkserver.NewSealedWindowListenerProbe(probe, nil)}
+	s.SetSealedWindowGate(listener, &restCeremonyStateProbe{}, sealedwindow.RESTAllowlist())
+	h := &reachedHandler{next: qrdbsdkserver.NewSealedWindowHandler(nil, nil, nil, listener)}
 	s.SetSealedWindowHandler(h)
 	return s, h
 }
@@ -149,7 +161,7 @@ func TestRESTSealedWindow_HealthAndStatusAliasesAnswerWhileSealed(t *testing.T) 
 		rec := serve(http.MethodGet, "/status")
 		require.Equal(t, http.StatusOK, rec.Code, "body %q", rec.Body.String())
 		assert.False(t, h.reached, "/status reached the sealed-window handler")
-		assert.JSONEq(t, `{"sealed":true,"strategy":"shamir","hardware_backed":false}`, rec.Body.String())
+		assert.JSONEq(t, `{"sealed":true,"initialized":false,"strategy":"shamir","hardware_backed":false}`, rec.Body.String())
 
 		barrier := serve(http.MethodGet, "/v1/barrier/status")
 		require.Equal(t, http.StatusOK, barrier.Code, "body %q", barrier.Body.String())

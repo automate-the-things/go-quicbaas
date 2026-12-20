@@ -81,10 +81,14 @@ func (s *Server) startSealedRESTServer() error {
 	// discovery must work in every daemon state.
 	restServer.SetBootstrapService(service.NewBootstrapService(nil))
 
-	// Constant-sealed gate: this listener only ever serves the sealed
-	// window; it is torn down when the barrier unseals and the full boot
-	// replaces it.
-	restServer.SetSealedWindowGate(constantSealedProbe{}, s.OperationalProbe(),
+	// One listener probe gates this listener and its sealed-window handler:
+	// the listener gate serves the allowlist while the barrier is sealed
+	// (barrier status and, while enrollment is open, the first-boot verbs
+	// included) and refuses every request once it unseals, until the full
+	// boot replaces this listener.
+	listenerProbe := qrdbsdkserver.NewSealedWindowListenerProbe(
+		liveSealedWindowProbe{sealed: s.sealedWindowNodeSealed}, s.qrdbCeremonyServicer())
+	restServer.SetSealedWindowGate(listenerProbe, s.OperationalProbe(),
 		sealedwindow.RESTAllowlist())
 
 	// Allowlisted routes quicbaas does not serve natively (officer
@@ -98,8 +102,7 @@ func (s *Server) startSealedRESTServer() error {
 	// REST server's own health and barrier-status handlers.
 	restServer.SetSealedWindowHandler(qrdbsdkserver.NewSealedWindowHandler(
 		s.qrdbBarrierServicer(), s.qrdbCeremonyServicer(), s.qrdbCredentialServicer(),
-		qrdbsdkserver.NewSealedWindowListenerProbe(liveSealedWindowProbe{sealed: s.sealedWindowNodeSealed},
-			s.qrdbCeremonyServicer())))
+		listenerProbe))
 
 	if err := restServer.Start(address); err != nil {
 		return &SealedWindowBootError{Stage: "sealed rest listener", Cause: err}

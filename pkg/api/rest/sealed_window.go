@@ -57,6 +57,11 @@ import (
 // claim routes require authentication on an already-initialized sealed daemon.
 // The barrier / unseal surface is state-independent and is unaffected.
 //
+// A probe that is also a qrdbsdkserver.SealedWindowListenerProbe installs
+// go-qrdb's boot-time sealed-window listener gate
+// (qrdbsdkserver.SealedWindowListenerMiddleware) instead: the sealed listener
+// passes the one listener probe it shares with its sealed-window handler.
+//
 // Must be called before Start (it rebuilds the router, mirroring
 // SetAuthorizationService). A nil probe leaves the gate uninstalled.
 func (s *Server) SetSealedWindowGate(
