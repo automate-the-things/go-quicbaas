@@ -299,10 +299,11 @@ func TestFirstBootBootstrap_MissingAdminCSRFailsClosed(t *testing.T) {
 	assert.Contains(t, err.Error(), "read admin CSR")
 }
 
-// TestFirstBootBootstrap_NoCAStillCreatesAdmin covers the CA-less deployment:
-// tenant, roles, admin and the admin assignment are still created; only the
-// certificate is absent.
-func TestFirstBootBootstrap_NoCAStillCreatesAdmin(t *testing.T) {
+// TestFirstBootBootstrap_NoCAIsRefused covers the CA-less deployment. go-qrdb's
+// first boot requires, under the default mTLS binding posture, that the
+// bootstrap administrator can log in by certificate, and with no CA there is no
+// certificate to bind: the boot is refused and no administrator is granted.
+func TestFirstBootBootstrap_NoCAIsRefused(t *testing.T) {
 	srv := withTempServer(t)
 	require.Nil(t, srv.xkmsCA)
 
@@ -313,18 +314,14 @@ func TestFirstBootBootstrap_NoCAStillCreatesAdmin(t *testing.T) {
 	defer restore()
 
 	ctx := context.Background()
-	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	err := srv.firstBootBootstrap(ctx, c)
+	require.ErrorIs(t, err, ErrFirstBootBootstrap)
+	assert.Contains(t, err.Error(), "mtls_binding_policy")
 
 	assert.Empty(t, banner.CertPath, "no CA means no certificate is written")
-	_, err := c.identityStore.GetUserByEmail(ctx, qrdbsdk.SystemTenantID, bootstrapAdminEmail)
-	require.NoError(t, err, "the admin user must exist even without a CA")
-
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{
-		ActiveOnly: true,
-		Limit:      10,
-	})
+	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
 	require.NoError(t, err)
-	assert.Len(t, assignments, 1)
+	assert.Empty(t, assignments, "a refused first boot grants no administrator")
 }
 
 // TestFirstBootBootstrap_NoDataDirRefusesToWriteAdminBundle covers the
@@ -575,7 +572,7 @@ func TestFirstBootBootstrap_ExistingAdmin_Skipped(t *testing.T) {
 // instead, which is observable as the banner being printed and the administrator
 // actually existing afterwards.
 func TestFirstBootBootstrap_OrphanedGrantIsNotAnAdministrator(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Auth.AllowPasswordAuth = false
 	srv.config.Auth.InsecureDevMode = false
 

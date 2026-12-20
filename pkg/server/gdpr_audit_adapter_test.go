@@ -79,7 +79,7 @@ func TestGDPRAuditAdapter_RefusedActionIsAFailure(t *testing.T) {
 // server's IAM init builds: a GDPR event it emits lands on the node's audit
 // chain.
 func TestIAMInit_GDPRManagerAuditsOnTheNodeChain(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.qrdbAuditSink = qrdbsdk.NewAuditRingBuffer(1000)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })

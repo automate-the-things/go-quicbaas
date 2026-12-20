@@ -39,7 +39,7 @@ import (
 // manager is logged and startService still completes (the cache is optional).
 func TestServer_StartService_TT_CacheManagerFailureTolerated(t *testing.T) {
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Server.Embedded = true
 	srv.config.Cache.Enabled = true
 
