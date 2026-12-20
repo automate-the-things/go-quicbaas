@@ -344,34 +344,42 @@ func TestIsObjectStorageServiceREST(t *testing.T) {
 	}
 }
 
-// A key whose route the server dispatches to another handler is refused
-// before it is sent: on GET and PUT a key ending in /policy would reach the
-// object policy routes, and on GET by-tag and by-tenant/<tenant> would reach
-// the listings. The same keys on verbs the server routes to the object, and
-// keys that only resemble a route, are sent.
-func TestObjectStorageRESTRefusesKeysThatNameOtherRoutes(t *testing.T) {
+// A key whose route the server dispatches to another handler still reaches
+// the object: on GET and PUT a key ending in /policy would reach the object
+// policy routes, and on GET by-tag and by-tenant/<tenant> would reach the
+// listings, so the colliding segment goes with its first byte escaped. The
+// same keys on verbs the server routes to the object, and keys that only
+// resemble a route, go as they are.
+func TestObjectStorageRESTKeysThatNameOtherRoutesReachTheObject(t *testing.T) {
 	var seen []objectStorageSeen
 	client := newObjectStorageRESTClient(t, fakeObjectsServer(t, &seen))
 	ctx := context.Background()
+	last := func() string { return seen[len(seen)-1].path }
 
-	for _, key := range []string{"docs:a/policy", "a/b/policy"} {
-		_, err := client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: key, Value: []byte("x")})
-		if !sdkerrors.IsInvalidInput(err) {
-			t.Errorf("PutObject %q: got %v, want an invalid-input error", key, err)
+	for key, wantPath := range map[string]string{
+		"docs:a/policy": "/api/v1/objects/docs:a/%70olicy",
+		"a/b/policy":    "/api/v1/objects/a/b/%70olicy",
+	} {
+		if _, err := client.PutObject(ctx, &objectstorage.PutObjectRequest{Key: key, Value: []byte("x")}); err != nil {
+			t.Errorf("PutObject %q: %v", key, err)
+		} else if got := last(); got != wantPath {
+			t.Errorf("PutObject %q: server saw %s, want %s", key, got, wantPath)
 		}
-		_, err = client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key})
-		if !sdkerrors.IsInvalidInput(err) {
-			t.Errorf("GetObject %q: got %v, want an invalid-input error", key, err)
+		if _, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key}); err != nil {
+			t.Errorf("GetObject %q: %v", key, err)
+		} else if got := last(); got != wantPath {
+			t.Errorf("GetObject %q: server saw %s, want %s", key, got, wantPath)
 		}
 	}
-	for _, key := range []string{"by-tag", "by-tenant/tenant-b"} {
-		_, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key})
-		if !sdkerrors.IsInvalidInput(err) {
-			t.Errorf("GetObject %q: got %v, want an invalid-input error", key, err)
+	for key, wantPath := range map[string]string{
+		"by-tag":             "/api/v1/objects/%62y-tag",
+		"by-tenant/tenant-b": "/api/v1/objects/%62y-tenant/tenant-b",
+	} {
+		if _, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: key}); err != nil {
+			t.Errorf("GetObject %q: %v", key, err)
+		} else if got := last(); got != wantPath {
+			t.Errorf("GetObject %q: server saw %s, want %s", key, got, wantPath)
 		}
-	}
-	if len(seen) != 0 {
-		t.Fatalf("refused requests reached the server: %+v", seen)
 	}
 
 	sent := []struct{ method, key string }{
@@ -385,13 +393,14 @@ func TestObjectStorageRESTRefusesKeysThatNameOtherRoutes(t *testing.T) {
 	}
 	for _, s := range sent {
 		if objectStorageKeyCollides(s.method, splitPathSegments(s.key)) {
-			t.Errorf("%s %q: refused, want it sent to the object route", s.method, s.key)
+			t.Errorf("%s %q: escaped, want it sent to the object route as it is", s.method, s.key)
 		}
 	}
+	before := len(seen)
 	if _, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/policy"}); err != nil {
 		t.Errorf("DeleteObject docs:a/policy: %v", err)
 	}
-	if len(seen) != 1 || seen[0].path != "/api/v1/objects/docs:a/policy" {
-		t.Errorf("DeleteObject docs:a/policy: server saw %+v", seen)
+	if len(seen) != before+1 || last() != "/api/v1/objects/docs:a/policy" {
+		t.Errorf("DeleteObject docs:a/policy: server saw %+v", seen[before:])
 	}
 }
