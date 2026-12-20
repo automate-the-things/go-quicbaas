@@ -257,8 +257,20 @@ func (w *ReplicationWorker) replicateToTarget(
 		SyncedAt:   time.Now().UnixNano(),
 	}
 
-	// Update catalog with new location
-	if err := w.catalog.AddLocation(ctx, entry.Key, newLocation); err != nil {
+	// Publish the replica only on the object it was copied from: an
+	// overwrite since the read replaced the primary, and a replica of the
+	// old object must not be attached to the new entry.
+	src := entry.PrimaryStore
+	if err := w.catalog.Update(ctx, entry.Key, func(cur *CatalogEntry) error {
+		if cur.PrimaryStore.Store != src.Store || cur.PrimaryStore.ObjectRef != src.ObjectRef || !bytesEqual(cur.Checksum, entry.Checksum) {
+			return ErrReplicaSourceSuperseded
+		}
+		if cur.HasLocation(newLocation.Store) {
+			return nil
+		}
+		cur.Replicas = append(cur.Replicas, *newLocation)
+		return nil
+	}); err != nil {
 		// Try to clean up the written data
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cleanupCancel()
