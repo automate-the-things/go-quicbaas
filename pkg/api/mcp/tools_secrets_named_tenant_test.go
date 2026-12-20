@@ -5,6 +5,7 @@ package mcp
 import (
 	"context"
 	stderrors "errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,4 +204,61 @@ func TestSecretsTools_EveryToolRefusesAForeignNamedTenant(t *testing.T) {
 			assert.Equal(t, errors.ErrForbidden, qbErr.Code, tool)
 		}
 	}
+}
+
+// TestNamedTenantTools_MalformedTenantRefused checks a tenant_id that is
+// present but not a string is refused as invalid input before the store is
+// reached, on the KV and the secrets tools alike. Read as an empty tenant, it
+// would have run the call in the caller's own tenant instead of refusing it.
+func TestNamedTenantTools_MalformedTenantRefused(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	require.NoError(t, err)
+
+	var reached int
+	secrets := &namedTenantSecrets{}
+	svc := &namedTenantService{mockService: &mockService{
+		putFunc: func(context.Context, *service.PutRequest) (*service.PutResponse, error) {
+			reached++
+			return &service.PutResponse{ID: 1, Version: 1}, nil
+		},
+		deleteFunc: func(context.Context, *service.DeleteRequest) (*service.DeleteResponse, error) {
+			reached++
+			return &service.DeleteResponse{Deleted: true}, nil
+		},
+	}, secrets: secrets}
+	registry := NewToolRegistry(svc, log)
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	calls := map[string]map[string]interface{}{
+		"qrdb_put":               {"entity_type": "users", "id": 1, "data": map[string]interface{}{"v": 1}},
+		"qrdb_delete":            {"entity_type": "users", "id": 1},
+		"quicbaas_secrets_store": {"name": "s1", "data": "dg=="},
+		"quicbaas_secrets_get":   {"secret_id": "s1"},
+	}
+	for _, bad := range []interface{}{42, true, 1.5, []interface{}{"tenant-a"}} {
+		for tool, base := range calls {
+			args := map[string]interface{}{"tenant_id": bad}
+			for k, v := range base {
+				args[k] = v
+			}
+			_, err := registry.ExecuteTool(ctx, tool, args)
+			var qbErr *errors.QBError
+			require.True(t, stderrors.As(err, &qbErr), "%s tenant_id=%v: err = %v", tool, bad, err)
+			assert.Equal(t, errors.ErrInvalidInput, qbErr.Code, "%s tenant_id=%v", tool, bad)
+		}
+	}
+	assert.Zero(t, reached, "the KV store is not reached")
+	assert.Empty(t, secrets.reached, "the secrets service is not reached")
+
+	declared := 0
+	for _, tool := range registry.tools {
+		if !strings.HasPrefix(tool.Name, "quicbaas_secrets_") && !strings.HasPrefix(tool.Name, kvEntityToolPrefix) {
+			continue
+		}
+		props, _ := tool.InputSchema["properties"].(map[string]interface{})
+		prop, _ := props["tenant_id"].(map[string]interface{})
+		assert.Equal(t, "string", prop["type"], "%s declares a string tenant_id", tool.Name)
+		declared++
+	}
+	assert.NotZero(t, declared, "the KV and secrets tools are registered")
 }

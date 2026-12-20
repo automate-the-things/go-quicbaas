@@ -946,6 +946,7 @@ const kvEntityToolPrefix = "quicbaas_kv_"
 // addKVEntityTool registers one entity KV tool definition under both its
 // qrdb_<verb> and its quicbaas_kv_<verb> name.
 func (r *ToolRegistry) addKVEntityTool(verb string, tool ToolDefinition) {
+	declareNamedTenant(tool.InputSchema)
 	tool.Name = "qrdb_" + verb
 	r.addTool(tool)
 	tool.Name = kvEntityToolPrefix + verb
