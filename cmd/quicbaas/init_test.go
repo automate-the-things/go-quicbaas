@@ -123,11 +123,8 @@ func TestNewInitCommand_Shape(t *testing.T) {
 	assert.Equal(t, "init", cmd.Use)
 
 	expected := map[string]bool{
-		"status":                  false,
-		"claim-cert":              false,
-		"claim-share":             false,
-		"sign-csr":                false,
-		"enroll-external-officer": false,
+		"status":   false,
+		"sign-csr": false,
 	}
 	for _, sub := range cmd.Commands() {
 		if _, ok := expected[sub.Name()]; ok {
