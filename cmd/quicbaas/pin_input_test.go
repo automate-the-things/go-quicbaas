@@ -66,8 +66,8 @@ func TestBarrierInit_PINsFromFiles(t *testing.T) {
 	fc, err := runBarrierInit(t, "USR123\n", "--so-pin-file", so, "--user-pin-file", "-")
 	require.NoError(t, err)
 	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "SO123", fc.lastInitReq.SOPin)
-	assert.Equal(t, "USR123", fc.lastInitReq.UserPin)
+	assert.Equal(t, "SO123", string(fc.lastInitReq.SOPin))
+	assert.Equal(t, "USR123", string(fc.lastInitReq.UserPin))
 }
 
 // TestBarrierInit_PINsFromEnv adopts the variables quicbaasd init reads.
@@ -78,7 +78,7 @@ func TestBarrierInit_PINsFromEnv(t *testing.T) {
 	fc, err := runBarrierInit(t, "", "--passphrase", "x", "--so-pin", "argv")
 	require.NoError(t, err)
 	assert.Equal(t, "envso", fc.lastInitReq.SOPin, "env wins over argv")
-	assert.Equal(t, "envuser", fc.lastInitReq.UserPin)
+	assert.Equal(t, "envuser", string(fc.lastInitReq.UserPin))
 }
 
 // TestBarrierInit_OneStdinClaim refuses two secrets on the one stdin.
@@ -153,16 +153,16 @@ func TestResolvePINs_NoGlobalHoldsAPIN(t *testing.T) {
 		"--so-pin-file", writePINFile(t, "so.pin", "SO123\n"), "--user-pin-file", "-")
 	require.NoError(t, err)
 	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "SO123", fc.lastInitReq.SOPin)
-	assert.Equal(t, "USR123", fc.lastInitReq.UserPin)
+	assert.Equal(t, "SO123", string(fc.lastInitReq.SOPin))
+	assert.Equal(t, "USR123", string(fc.lastInitReq.UserPin))
 	assert.Empty(t, barrierSOPin, "a package global still holds the SO PIN")
 	assert.Empty(t, barrierUserPin, "a package global still holds the user PIN")
 
 	fc, err = runBarrierInit(t, "", "--so-pin", "argvso", "--user-pin", "argvuser")
 	require.NoError(t, err)
 	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "argvso", fc.lastInitReq.SOPin)
-	assert.Equal(t, "argvuser", fc.lastInitReq.UserPin)
+	assert.Equal(t, "argvso", string(fc.lastInitReq.SOPin))
+	assert.Equal(t, "argvuser", string(fc.lastInitReq.UserPin))
 	assert.Empty(t, barrierSOPin, "the argv SO PIN is still held by its global")
 	assert.Empty(t, barrierUserPin, "the argv user PIN is still held by its global")
 }
@@ -184,8 +184,8 @@ func TestResolvePINs_ReleaseWipesThePINs(t *testing.T) {
 	pins, release, err := resolvePINs(cmd, "t", soPINInput(&so), userPINInput(&user))
 	require.NoError(t, err)
 	assert.True(t, pins.has(0) && pins.has(1))
-	assert.Equal(t, "S1", pins.field(0))
-	assert.Equal(t, "U1", pins.field(1))
+	assert.Equal(t, "S1", string(pins.field(0)))
+	assert.Equal(t, "U1", string(pins.field(1)))
 	assert.True(t, so == "" && user == "", "an argv target still holds a PIN")
 	release()
 	assert.True(t, pins[0].Size() == 0 && pins[1].Size() == 0, "release left a PIN in protected memory")
@@ -197,7 +197,7 @@ func TestResolvePINs_ReleaseWipesThePINs(t *testing.T) {
 	require.NoError(t, err)
 	defer release2()
 	assert.False(t, pins2.has(0))
-	assert.Equal(t, "", pins2.field(0))
+	assert.Equal(t, "", string(pins2.field(0)))
 
 	// Failure: the SO PIN resolves, the user PIN file is empty.
 	cmd3 := &cobra.Command{Use: "t"}
