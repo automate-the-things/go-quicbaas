@@ -198,6 +198,7 @@ func TestWebAuthnLogin_EnrolledKeyAuthenticates(t *testing.T) {
 		},
 	})
 	if err != nil {
+		// 3433 open question 11
 		t.Fatalf("the enrolled credential must authenticate: %v", err)
 	}
 }
@@ -281,6 +282,7 @@ func TestWebAuthnLogin_COSEKeyMetadataChangesNothing(t *testing.T) {
 				"cose_public_key": base64.StdEncoding.EncodeToString([]byte("not-a-cose-key")),
 			},
 		}); err != nil {
+			// 3433 open question 11
 			t.Fatalf("a bogus cose_public_key changed the outcome for the enrolled key: %v", err)
 		}
 	}
