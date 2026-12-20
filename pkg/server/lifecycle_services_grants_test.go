@@ -434,7 +434,9 @@ func grantsTestCert(t *testing.T, ca xkmssdk.TrustedCA) *x509.Certificate {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert, err := ca.SignCSR(context.Background(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil)
+	// The pinned CA signs no request that names no tenant; the grant's own
+	// issuance names the manifest's tenant the same way.
+	cert, err := ca.SignCSR(context.Background(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), &xkmssdk.TrustedCASignOptions{TenantID: "acme"})
 	if err != nil {
 		t.Fatalf("SignCSR: %v", err)
 	}
