@@ -113,8 +113,8 @@ func (e *InitInvalidAuthFactorError) Error() string {
 		" (must be one of mtls, webauthn, piv)"
 }
 
-// InitWriteFileError is returned when claim-cert / claim-share cannot
-// write its output file.
+// InitWriteFileError is returned when an init verb cannot write its output
+// file.
 type InitWriteFileError struct {
 	Path string
 	Err  error
