@@ -238,7 +238,6 @@ func TestSecretsService_RotationPruneSkippedAfterAnInterleavedWrite(t *testing.T
 	}
 }
 
-
 // TestSecretsService_RotateSecretKeepsAnInterleavedScheduledRotation: the
 // scheduler rotates between a manual rotation's read and its write. The
 // manual write must not restore the deadline the scheduler advanced, and it

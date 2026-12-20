@@ -99,6 +99,12 @@ type secretsService struct {
 // re-applied over a write that landed between its read and its write.
 const rotationPolicyWriteAttempts = 5
 
+// manualRotationWriteAttempts bounds how often a manual rotation re-reads
+// and re-applies its value over a write that landed between its read and
+// its write. Every conflict means another writer committed, so this many
+// concurrent rotators of one secret all finish.
+const manualRotationWriteAttempts = 16
+
 // secretsMetrics holds Prometheus metrics for secrets operations.
 type secretsMetrics struct {
 	secretsStoredTotal    *metrics.Counter
@@ -1261,7 +1267,7 @@ func (s *secretsService) RotateSecret(ctx context.Context, req *RotateSecretRequ
 // rotateSecretIfCurrent stores req.NewData as the secret's next version,
 // merged over the metadata of the read it replaces, and conditional on that
 // read still being current. On a write conflict it re-reads and merges again
-// up to rotationPolicyWriteAttempts times; a manager that cannot condition
+// up to manualRotationWriteAttempts times; a manager that cannot condition
 // its write is refused rather than writing blind.
 func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateSecretRequest, scopedID string) (uint64, uint64, error) {
 	const op = "secrets.RotateSecret"
@@ -1273,7 +1279,7 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 			Err:  &SecretVersionNotReportedError{Operation: "rotate write", SecretID: req.SecretID},
 		}
 	}
-	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
+	for attempt := 0; attempt < manualRotationWriteAttempts; attempt++ {
 		data, metadata, err := s.secretsManager.Get(ctx, scopedID)
 		if err != nil {
 			if s.metrics != nil {
