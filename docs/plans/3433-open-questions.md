@@ -613,3 +613,33 @@ Options:
   changes; those provisioning steps are refused under the pinned qrdb.
 
 **Provisional: (b).**
+
+## 16. The operator trust domain no longer appears in a tenant certificate
+
+The pinned CA names a principal as `spiffe://<tenant>/<kind>/<name>`: the
+SPIFFE trust domain is the tenant (open question 7's evidence,
+`go-xkms@v0.67.0-alpha/pkg/spiffe/spiffe.go:69`). go-qrdb's
+`TenantFromCert(cert, clusterTrustDomain)` reads the tenant from that SAN
+and applies the cluster trust domain only to a certificate that names no
+tenant (open question 2). So `iam.spiffe_trust_domain` no longer appears in,
+or pins, a tenant-scoped certificate. Tests that assert the old form fail:
+
+- `TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN`: the admin
+  SAN is `spiffe://system/user/admin`, without the configured domain
+  (resolution to the system tenant passes).
+- `TestFirstBootBootstrap_AdminCertSANPinsTrustDomain`: a foreign configured
+  domain now resolves the certificate; the pin it tests is gone.
+- `TestXKMSCATenant_CanonicalSignCSRRecordsCallerTenantAndTenantRevokes`:
+  expects a `spiffe://example.org/` SAN; the leaf carries `spiffe://acme/...`.
+
+Options:
+
+- (a) Follow the lower layer: the tests expect the pinned form, and the pin
+  test is removed with the behaviour. Changes: a tenant certificate is no
+  longer bound to the operator's domain.
+- (b) Keep a local pin: refuse at login a tenant SAN whose certificate was not
+  issued by this cluster's CA chain. Changes: a new check this lane does not
+  add.
+- (c) No change (provisional): the three tests fail.
+
+**Provisional: (c).**
