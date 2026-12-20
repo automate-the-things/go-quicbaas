@@ -21,7 +21,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -29,21 +28,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// recordedFleetNodeCerts stands in for the fleet node registry the CA's sign
-// path records into: the tests' CA fixtures record every fleet node
-// certificate they sign here, keyed by tenant and SPKI thumbprint.
-var recordedFleetNodeCerts sync.Map
-
-func fleetNodeCertRecordKey(tenantID string, cert *x509.Certificate) string {
-	return tenantID + "|" + qrdbsdk.ComputeSPKIThumbprint(cert)
-}
-
-// recordTestFleetNodeCert records cert as a fleet node certificate of
-// tenantID, as the CA sign path does when it signs one.
-func recordTestFleetNodeCert(tenantID string, cert *x509.Certificate) {
-	recordedFleetNodeCerts.Store(fleetNodeCertRecordKey(tenantID, cert), struct{}{})
-}
 
 // fleetNodeCertRecords implements fleetNodeCertRegistry over
 // recordedFleetNodeCerts. The tests' fake registrars embed it; on its own it is
