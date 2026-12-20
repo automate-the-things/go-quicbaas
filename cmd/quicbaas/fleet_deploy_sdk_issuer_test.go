@@ -73,7 +73,6 @@ func TestResolveServerBaseURL_Happy(t *testing.T) {
 	assert.Equal(t, "https://example.com:8443", got)
 }
 
-
 // A bare host:port is the CA's https origin; any other scheme, plain http
 // included, is refused.
 func TestResolveServerBaseURL_HTTPSOnly(t *testing.T) {

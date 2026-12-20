@@ -156,7 +156,6 @@ func TestNodeLinkTrust_CLIRefusesWhenTheReadFails(t *testing.T) {
 	}
 }
 
-
 // memberCAsPEM returns n self-signed CA certificates, PEM-encoded, as a
 // control plane's member-CA set.
 func memberCAsPEM(t *testing.T, n int) []byte {
