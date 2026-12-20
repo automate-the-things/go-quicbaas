@@ -4395,7 +4395,7 @@ paths:
         default:
           description: Response of GET /api/v1/objects/by-tenant/{tenant}
       x-quicbaas-auth: permission
-      x-quicbaas-permission: objstore:get
+      x-quicbaas-permission: objstore:list
   /api/v1/ollama/embed:
     post:
       operationId: post_api_v1_ollama_embed
