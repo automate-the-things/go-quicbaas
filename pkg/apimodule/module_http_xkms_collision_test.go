@@ -196,9 +196,7 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 		{"GET", "/api/v1/barrier/status"},
 		{"POST", "/api/v1/barrier/unseal"},
 		{"POST", "/api/v1/barrier/seal"},
-		{"POST", "/api/v1/barrier/rekey"},
 		{"POST", "/api/v1/barrier/recovery/generate"},
-		{"POST", "/api/v1/barrier/root-token"},
 	} {
 		key := want.method + " " + want.pattern
 		got, ok := registered[key]
@@ -207,19 +205,20 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 			"%s must be owned by the quicbaas module (go-qrdb barrier), not %q", key, got.module)
 	}
 
-	// go-xkms v0.30 registers GET /api/v1/cluster/status too. The composed
-	// node's cluster view is quicbaas's: its handler reports every hosted
-	// shard in the shape the quicbaas SDK and UI decode, so the composer
-	// hands it to quicbaas explicitly. /api/v1/cluster/members has no
-	// quicbaas counterpart and must stay with xkms — the exclusion is exact,
-	// not a subtree.
+	// The composed node's cluster view is quicbaas's: its handler reports
+	// every hosted shard in the shape the quicbaas SDK and UI decode.
 	clusterStatus, ok := registered["GET /api/v1/cluster/status"]
 	require.True(t, ok, "the composed unified surface must serve GET /api/v1/cluster/status")
 	require.Equal(t, "quicbaas", clusterStatus.module,
 		"GET /api/v1/cluster/status must be owned by the quicbaas module, not %q", clusterStatus.module)
-	clusterMembers, ok := registered["GET /api/v1/cluster/members"]
-	require.True(t, ok, "the xkms cluster members route must stay mounted")
-	require.Equal(t, "xkms", clusterMembers.module)
+
+	// The attestation surface is quicbaas's (go-xkms registers its own
+	// attestation admin table under the same prefix in another wire shape).
+	for key, o := range registered {
+		if strings.HasPrefix(strings.SplitN(key, " ", 2)[1], "/api/v1/attestation/") {
+			require.Equal(t, "quicbaas", o.module, "%s must be owned by the quicbaas module", key)
+		}
+	}
 
 	// The tenant control plane, per-tenant barrier included, is quicbaas's.
 	// xkms's copies are always 501 on a host and must not be mounted.
@@ -269,9 +268,8 @@ func TestModule_RegisterHTTP_ComposesWithXKMSModuleWithoutRouteCollision(t *test
 
 // TestRouteExcludingModule_XKMSBarrierCollisionIsReal is the non-vacuousness
 // proof for the wrapper above: registered WITHOUT the composer's route
-// precedence, the go-xkms module claims GET /api/v1/cluster/status and the
-// /api/v1/tenants/ and /api/v1/backups/ subtrees, which the quicbaas module
-// also serves, and
+// precedence, the go-xkms module claims the /api/v1/attestation/ and
+// /api/v1/tenants/ subtrees, which the quicbaas module also serves, and
 // co-hosting both unwrapped resolves those paths to xkms's handlers.
 //
 // It also pins that go-xkms no longer claims the canonical /api/v1/barrier/*
@@ -292,15 +290,12 @@ func TestRouteExcludingModule_XKMSBarrierCollisionIsReal(t *testing.T) {
 		require.False(t, strings.HasPrefix(pattern, "/api/v1/barrier/"),
 			"the unwrapped xkms module claims %s; the /api/v1/barrier/ exclusion must come back", key)
 	}
-	require.Contains(t, raw, "GET /api/v1/cluster/status",
-		"sanity: the unwrapped xkms module must still claim the cluster status route; "+
-			"if go-xkms has since dropped it, its exclusion is redundant and should go")
-	require.Contains(t, raw, "GET /api/v1/tenants/{tenantID}/barrier/status",
-		"sanity: the unwrapped xkms module must still claim the tenant barrier status route; "+
+	require.Contains(t, raw, "GET /api/v1/attestation/endorsements",
+		"sanity: the unwrapped xkms module must still claim the attestation routes; "+
+			"if go-xkms has since dropped them, the attestation exclusion is redundant and should go")
+	require.Contains(t, raw, "GET /api/v1/tenants/{tenantID}",
+		"sanity: the unwrapped xkms module must still claim a tenant route; "+
 			"if go-xkms has since dropped its tenant routes, the tenant exclusion is redundant and should go")
-	require.Contains(t, raw, "POST /api/v1/backups",
-		"sanity: the unwrapped xkms module must still claim the backup routes; "+
-			"if go-xkms has since dropped them, the backup exclusion is redundant and should go")
 
 	hosted, err := NewRouteExcludingModule(xkmsModule, XKMSRouteExclusions)
 	require.NoError(t, err)
@@ -308,8 +303,7 @@ func TestRouteExcludingModule_XKMSBarrierCollisionIsReal(t *testing.T) {
 
 	for key := range raw {
 		pattern := strings.SplitN(key, " ", 2)[1]
-		if pattern == "/api/v1/cluster/status" || strings.HasPrefix(pattern, "/api/v1/tenants/") ||
-			pattern == "/api/v1/backups" || strings.HasPrefix(pattern, "/api/v1/backups/") {
+		if strings.HasPrefix(pattern, "/api/v1/attestation/") || strings.HasPrefix(pattern, "/api/v1/tenants/") {
 			require.NotContains(t, filtered, key,
 				"the route-precedence wrapper must drop the xkms module's %s registration", key)
 			continue
