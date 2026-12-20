@@ -589,6 +589,36 @@ its caller's identity. First boot's role registration no longer fails on
 identity at this base; the IAM boot tests now stop at the mTLS binding
 policy (open question 13's class), not here. No public name added.
 
+### 14, first boot's role registration with seal and auth on
+
+`cmd/quicbaasd` init (`TestRunInlineInit_*`, `TestInit_RunInlineHappyPath`,
+`TestCanonicalInitCmd_RunEHappyPath`, `TestRunInitEmbeddedServer_*`,
+`TestRunDaemon_ServerStartErrorReleasesTheEmbeddedNode`) still refuses first
+boot: `register role so failed: ... qrdb/auth: unauthenticated`. The roles
+go through the embedded client (`pkg/server/role_client_resolver.go:46`).
+Binding the service principal there was tried, with a first-boot-only grant of
+`roles:create`, `roles:read`, `roles:list` (the form go-xkms uses for its init
+ceremony, `pkg/embeddednode/serviceprincipal/serviceprincipal.go:94`-`123`),
+and reverted: go-qrdb then refuses the role itself, "qrdb-service:quicbaas
+cannot grant acme_accounts:disable in tenant system: a grantor may grant only
+permissions it holds". A role's creator must hold every permission the role
+grants, so no narrow grant can register the built-in roles through the client.
+go-xkms runs first boot on the node's own servicers instead, not through the
+authorizing client (`go-xkms@v0.67.0-alpha/pkg/server/firstboot.go:155`-`176`:
+`node.Services()` Tenant, User and Role, then `node.FirstBoot`).
+
+Options:
+
+- (d) First boot takes `Roles` and `RoleResolver` from `node.Services().Role`,
+  as go-xkms does. Changes: the system tenant's built-in roles are seeded by
+  go-qrdb's servicer, not through this server's role adapter, which still seeds
+  every later tenant's roles (`iam_init.go:358`); whether the two give the same
+  identifiers is the point to check.
+- (e) Keep the wiring (provisional): first boot is refused under `quicbaasd`
+  init with auth on.
+
+**Provisional: (e).**
+
 ## 15. A system-tenant caller acting inside a tenant
 
 Tenant-scoped reads and writes made from the system tenant are refused by the
