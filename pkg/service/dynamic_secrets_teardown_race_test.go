@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -170,6 +171,90 @@ func TestDynamicSecrets_LapsedTeardownClaimIsTakenOver(t *testing.T) {
 	held, err := f.svc.leaseManager.GetLease(ctx, resp.LeaseID)
 	require.NoError(t, err)
 	assert.NotNil(t, held.RevokedAt)
+}
+
+// credentialPutHookStore runs hook once, right before the first write of a
+// credential record, so a test can land a teardown between the issuer's
+// lease creation and its credential record write.
+type credentialPutHookStore struct {
+	*dsGuardedStore
+	mu   sync.Mutex
+	hook func(credentialID string)
+}
+
+func (s *credentialPutHookStore) Put(ctx context.Context, key string, value []byte) error {
+	s.mu.Lock()
+	hook := s.hook
+	id, isRecord := strings.CutPrefix(key, CredentialPrefix)
+	if isRecord && hook != nil {
+		s.hook = nil
+	}
+	s.mu.Unlock()
+	if isRecord && hook != nil {
+		hook(id)
+	}
+	return s.dsGuardedStore.Put(ctx, key, value)
+}
+
+// TestDynamicSecrets_TeardownOfAPendingIssuanceFailsTheIssuer: the lease is
+// revoked after it is created but before the issuer writes the credential
+// record. The teardown claims the pending issuance record before it deletes
+// the material, so the issuer cannot complete: it fails, and no credential
+// whose material is gone is returned.
+func TestDynamicSecrets_TeardownOfAPendingIssuanceFailsTheIssuer(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	kv := &credentialPutHookStore{dsGuardedStore: &dsGuardedStore{Store: kvstore.NewMemory()}}
+	f := newMaterialFixtureOver(t, kv)
+
+	var minted string
+	kv.hook = func(id string) {
+		minted = id
+		require.True(t, f.stores.has("", credstore.ReferenceName(id)), "the material is minted before the record")
+		leases, err := f.leases.ListLeases(ctx, "credentials/app-token/"+id)
+		require.NoError(t, err)
+		require.Len(t, leases, 1)
+		_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: leases[0].LeaseID})
+		require.NoError(t, err, "the teardown of a pending issuance")
+		require.False(t, f.stores.has("", credstore.ReferenceName(id)), "the teardown destroyed the material")
+
+		raw, err := f.kv.Get(ctx, MintCleanupPrefix+id)
+		require.NoError(t, err)
+		task := &mintCleanup{}
+		require.NoError(t, json.Unmarshal(raw, task))
+		assert.False(t, task.Pending, "the teardown left the issuance pending")
+		assert.True(t, task.Cancelled, "the teardown did not claim the issuance")
+	}
+
+	resp, err := f.svc.GenerateCredential(ctx, &GenerateCredentialRequest{RoleName: "app-token", TTL: time.Hour})
+	require.Error(t, err, "the issuer reported success for a credential whose material is gone")
+	assert.Nil(t, resp)
+	require.NotEmpty(t, minted, "the hook never ran")
+	record, err := f.svc.loadCredential(ctx, minted)
+	require.NoError(t, err)
+	assert.Nil(t, record, "the failed issuance left its credential record")
+}
+
+// TestDynamicSecrets_TeardownLosesAPendingIssuanceItDidNotClaim: an
+// issuance record that changed between the teardown's read and its claim is
+// a retryable conflict, never a delete by name.
+func TestDynamicSecrets_TeardownLosesAPendingIssuanceItDidNotClaim(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	kv := &credentialReadHookStore{dsGuardedStore: &dsGuardedStore{Store: kvstore.NewMemory()}}
+	f := newMaterialFixtureOver(t, kv)
+	id, key, raw, err := f.svc.reserveMint(ctx, credstore.GeneratorType)
+	require.NoError(t, err)
+
+	kv.mu.Lock()
+	kv.hookKey = key
+	kv.hook = func() { require.NoError(t, f.svc.completeIssuance(ctx, key, raw)) }
+	kv.mu.Unlock()
+	claimed, err := f.svc.claimPendingIssuance(ctx, id)
+	requireConflict(t, err)
+	assert.False(t, claimed)
+
+	claimed, err = f.svc.claimPendingIssuance(ctx, id)
+	require.NoError(t, err, "a completed and dropped issuance record")
+	assert.False(t, claimed)
 }
 
 func requireConflict(t *testing.T, err error) {

@@ -82,6 +82,24 @@ type MaterialKeeper interface {
 	KeepsMaterial() bool
 }
 
+// MaterialIDKey is the Credential.Data key of a material keeper's
+// identifier of the store entry it minted: a non-secret digest the stored
+// record keeps, so a revoke from that record deletes the entry only while it
+// still holds the minted value, never a replacement stored under the same
+// name.
+const MaterialIDKey = "material_id"
+
+// DurableData returns the part of a material keeper's Credential.Data that
+// its stored record keeps: the MaterialIDKey entry only, or nil when data
+// has none. No secret value is ever in it.
+func DurableData(data map[string]string) map[string]string {
+	id := data[MaterialIDKey]
+	if id == "" {
+		return nil
+	}
+	return map[string]string{MaterialIDKey: id}
+}
+
 // GeneratorRegistry manages registered credential generators.
 // It provides a central registry for looking up generators by type.
 type GeneratorRegistry struct {

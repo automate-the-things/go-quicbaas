@@ -238,6 +238,35 @@ func TestCredstore_RevokeDeletesOnlyTheMintedValue(t *testing.T) {
 	require.ErrorContains(t, err, cred.CredentialID)
 }
 
+// TestCredstore_RetriedRevokeFromTheStoredRecordKeepsAReplacement is a
+// teardown whose first pass deleted the minted value but stopped before it
+// deleted the credential record: the retry revokes from the stored record,
+// which keeps only the material ID, and must leave a value stored under the
+// freed name since.
+func TestCredstore_RetriedRevokeFromTheStoredRecordKeepsAReplacement(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeStores()
+	g := newTestGenerator(t, f)
+	cred, err := g.Generate(ctx, testRole(nil))
+	require.NoError(t, err)
+	name := ReferenceName(cred.CredentialID)
+	record := &credentials.Credential{CredentialID: cred.CredentialID, Data: credentials.DurableData(cred.Data)}
+	require.Equal(t, map[string]string{credentials.MaterialIDKey: cred.Data[credentials.MaterialIDKey]}, record.Data)
+	require.NotContains(t, record.Data[credentials.MaterialIDKey], cred.Data["value"])
+
+	require.NoError(t, g.Revoke(ctx, record), "the first teardown pass")
+	_, ok := f.get("", name)
+	require.False(t, ok, "the stored record did not delete its own minted value")
+
+	store, err := f.storeFor(ctx)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(ctx, name, []byte("replacement")))
+	require.NoError(t, g.Revoke(ctx, record), "the retried teardown")
+	held, ok := f.get("", name)
+	require.True(t, ok, "the retried teardown deleted the replacement")
+	require.Equal(t, []byte("replacement"), held)
+}
+
 type failingReadStore struct{ err error }
 
 func (s failingReadStore) Put(context.Context, string, []byte) error { return nil }

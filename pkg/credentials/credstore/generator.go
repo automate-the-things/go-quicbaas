@@ -18,6 +18,7 @@ package credstore
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -204,12 +205,21 @@ func (g *Generator) Generate(ctx context.Context, role *credentials.Role) (*cred
 		CredentialID: id,
 		Type:         GeneratorType,
 		Data: map[string]string{
-			"value":     value,
-			"reference": referenceScheme + ReferenceName(id),
+			"value":                   value,
+			"reference":               referenceScheme + ReferenceName(id),
+			credentials.MaterialIDKey: materialID([]byte(value)),
 		},
 		CreatedAt: now,
 		ExpiresAt: now.Add(role.DefaultTTL),
 	}, nil
+}
+
+// materialID is the non-secret identifier of a minted value: the hex SHA-256
+// of the value. The value is at least 16 random bytes, so the digest does not
+// reveal it.
+func materialID(value []byte) string {
+	sum := sha256.Sum256(value)
+	return hex.EncodeToString(sum[:])
 }
 
 // Revoke deletes the credential from the caller's credential store. A
@@ -223,10 +233,14 @@ func (g *Generator) Revoke(ctx context.Context, cred *credentials.Credential) er
 	if err != nil {
 		return fmt.Errorf("credstore: revoke %s: credential store: %w", id, err)
 	}
-	// A credential that names the value it minted is deleted only while the
-	// store still holds that value: a name a caller reused after this
+	// A credential that names the value it minted, or the material ID of
+	// that value (the stored record keeps only the ID), is deleted only while
+	// the store still holds that value: a name a caller reused after this
 	// credential was destroyed holds a different value, and is left alone.
-	if minted := cred.Data["value"]; minted != "" {
+	// So a retried teardown whose first pass deleted the value but not the
+	// record never deletes a replacement.
+	minted, mintedID := cred.Data["value"], cred.Data[credentials.MaterialIDKey]
+	if minted != "" || mintedID != "" {
 		reader, ok := store.(Retriever)
 		if !ok {
 			return fmt.Errorf("credstore: revoke %s: the credential store cannot read back the minted value", id)
@@ -238,7 +252,12 @@ func (g *Generator) Revoke(ctx context.Context, cred *credentials.Credential) er
 			}
 			return fmt.Errorf("credstore: revoke %s: read back: %w", id, err)
 		}
-		same := subtle.ConstantTimeCompare(held, []byte(minted)) == 1
+		var same bool
+		if minted != "" {
+			same = subtle.ConstantTimeCompare(held, []byte(minted)) == 1
+		} else {
+			same = subtle.ConstantTimeCompare([]byte(materialID(held)), []byte(mintedID)) == 1
+		}
 		clear(held)
 		if !same {
 			return nil

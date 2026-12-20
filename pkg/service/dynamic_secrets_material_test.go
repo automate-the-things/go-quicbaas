@@ -285,7 +285,9 @@ func TestDynamicSecrets_MaterialNeverPersisted(t *testing.T) {
 	record, err := f.svc.loadCredential(ctx, id)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	require.Nil(t, record.Data, "credential %s's record carries Data", id)
+	require.Equal(t, credentials.DurableData(resp.Credential.Data), record.Data,
+		"credential %s's record carries more Data than its material ID", id)
+	require.NotEmpty(t, record.Data[credentials.MaterialIDKey], "credential %s's record has no material ID", id)
 	require.Equal(t, resp.LeaseID, record.LeaseID)
 
 	held, err := f.leases.GetLease(ctx, resp.LeaseID)

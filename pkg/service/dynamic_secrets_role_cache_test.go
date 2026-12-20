@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/lease"
@@ -35,7 +36,9 @@ func mintCleanupRecords(t *testing.T, f *materialFixture, ctx context.Context) [
 	require.NoError(t, f.kv.Scan(ctx, MintCleanupPrefix, func(_ string, value []byte) error {
 		task := &mintCleanup{}
 		require.NoError(t, json.Unmarshal(value, task))
-		require.Nil(t, task.Credential.Data, "the cleanup record carries the minted material")
+		for k := range task.Credential.Data {
+			require.Equal(t, credentials.MaterialIDKey, k, "the cleanup record carries the minted material")
+		}
 		ids = append(ids, task.Credential.CredentialID)
 		return nil
 	}))

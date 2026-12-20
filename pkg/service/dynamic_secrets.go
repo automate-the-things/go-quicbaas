@@ -701,7 +701,7 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 	record := credential
 	if keepsMaterial(generator) {
 		stripped := *credential
-		stripped.Data = nil
+		stripped.Data = credentials.DurableData(credential.Data)
 		record = &stripped
 	}
 	if err := s.storeCredential(ctx, record); err != nil {
@@ -907,15 +907,17 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 			return nil
 		}
 		// The cleanup belongs to the issuance that minted the material:
-		// it is done only while that issuance's record is still open.
-		// With the record settled or gone, the mint cleanup has already
-		// revoked the material, and a delete by name would reach whatever
-		// is stored under the name now.
-		open, err := s.issuanceOpen(ctx, credentialID)
+		// it is done only by claiming that issuance's still-pending record,
+		// with the compare-and-swap completion uses, so the issuer can no
+		// longer complete it and return a credential whose material this
+		// teardown destroyed. With the record settled or gone, the mint
+		// cleanup has already revoked the material, and a delete by name
+		// would reach whatever is stored under the name now.
+		claimed, err := s.claimPendingIssuance(ctx, credentialID)
 		if err != nil {
 			return err
 		}
-		if !open {
+		if !claimed {
 			return nil
 		}
 		credential = &credentials.Credential{CredentialID: credentialID, LeaseID: leaseID}
@@ -1113,16 +1115,22 @@ func (s *dynamicSecretsHandler) revokeUnderHold(ctx context.Context,
 	return generator.Revoke(ctx, credential)
 }
 
-// issuanceOpen reports whether the issuance record of credentialID is still
-// one the issuance owns: present, and neither completed nor settled by a
-// mint cleanup.
-func (s *dynamicSecretsHandler) issuanceOpen(ctx context.Context, credentialID string) (bool, error) {
-	raw, err := s.store.Get(ctx, MintCleanupPrefix+credentialID)
+// claimPendingIssuance claims the issuance record of credentialID for a
+// teardown while it is still pending: it cancels the record by
+// compare-and-swap against the exact bytes read, the swap completeIssuance
+// races, and reports true only when this teardown won it. The cancelled
+// record is kept for its retention, so a material write still in flight is
+// revoked by the mint cleanup. A record that is gone, completed or settled is
+// not claimed; one that changed between the read and the swap is a retryable
+// conflict.
+func (s *dynamicSecretsHandler) claimPendingIssuance(ctx context.Context, credentialID string) (bool, error) {
+	key := MintCleanupPrefix + credentialID
+	raw, err := s.store.Get(ctx, key)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return false, nil
 		}
-		return false, api.NewStorageOperationError("dynamicSecretsHandler.issuanceOpen", "read issuance record", err)
+		return false, api.NewStorageOperationError("dynamicSecretsHandler.claimPendingIssuance", "read issuance record", err)
 	}
 	if len(raw) == 0 {
 		return false, nil
@@ -1131,7 +1139,24 @@ func (s *dynamicSecretsHandler) issuanceOpen(ctx context.Context, credentialID s
 	if err := json.Unmarshal(raw, task); err != nil {
 		return false, api.NewMarshalError(err)
 	}
-	return task.Pending, nil
+	if !task.Pending {
+		return false, nil
+	}
+	next := *task
+	next.Pending = false
+	next.Cancelled = true
+	next.CancelledAt = time.Now().UTC()
+	swapped, err := s.swapIssuance(ctx, key, raw, &next)
+	if err != nil {
+		return false, err
+	}
+	if !swapped {
+		// The issuer completed, or a cleanup claimed, the record since it
+		// was read: the credential record or the cleanup now governs the
+		// material. A retry decides on what it finds then.
+		return false, teardownInProgressError(credentialID)
+	}
+	return true, nil
 }
 
 // destroyExpiredCredential is the lease manager's expiry hook: it tears
@@ -1426,7 +1451,7 @@ func (s *dynamicSecretsHandler) cleanupMinted(ctx context.Context, generator cre
 	record := credential
 	if keepsMaterial(generator) {
 		stripped := *credential
-		stripped.Data = nil
+		stripped.Data = credentials.DurableData(credential.Data)
 		record = &stripped
 	}
 	task := &mintCleanup{GeneratorType: generatorType, Credential: record}
