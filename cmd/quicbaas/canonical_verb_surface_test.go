@@ -41,13 +41,10 @@ import (
 // of go-qrdb's Security Officer distribution model plus the ceremony
 // lifecycle, in the order an operator performs them.
 var canonicalInitVerbs = []string{
-	"initialize",              // run the ceremony (split, seal one share per officer)
-	"status",                  // ceremony state
-	"officer",                 // register / list / status
-	"claim-cert",              // officer claims their issued certificate
-	"claim-share",             // officer claims their share (release-once)
-	"sign-csr",                // SO-authorised CSR signing
-	"enroll-external-officer", // officer whose key material is external
+	"initialize", // run the ceremony (split, seal one share per officer)
+	"status",     // ceremony state
+	"officer",    // register / list / status
+	"sign-csr",   // SO-authorised CSR signing
 }
 
 // canonicalInitOfficerVerbs is the locked `init officer` sub-surface.

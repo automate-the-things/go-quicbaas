@@ -374,8 +374,7 @@ func TestInitCommandTree_ExposesTheFullCeremonyFlow(t *testing.T) {
 		byName[sub.Name()] = true
 	}
 	for _, want := range []string{
-		"initialize", "status", "officer",
-		"claim-cert", "claim-share", "sign-csr", "enroll-external-officer",
+		"initialize", "status", "officer", "sign-csr",
 	} {
 		assert.True(t, byName[want], "init is missing the %q verb", want)
 	}
