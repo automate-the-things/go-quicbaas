@@ -286,7 +286,9 @@ func TestAdminFactors_PIVEnrollsThenLogsIn(t *testing.T) {
 
 			mem, err := xkmssdk.NewMemoryBackend()
 			require.NoError(t, err, "memory backend")
-			slots, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{Backend: mem, PEMEnabled: true})
+			daos, err := xkmssdk.NewBackendDAOFactory(mem)
+			require.NoError(t, err, "PIV certificate record DAOs")
+			slots, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 			require.NoError(t, err, "PIV certificate store")
 			card := xkmssdk.NewSoftwarePIVKeyGenerator()
 
