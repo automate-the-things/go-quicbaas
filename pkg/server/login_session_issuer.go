@@ -96,41 +96,49 @@ func (i *oidcSessionIssuer) SetAuthFactorClient(c qrdbtransport.UserAuthFactorCl
 	i.factors.Store(&authFactorReader{get: c.GetAuthFactor})
 }
 
-// attestationFor replays the attestation recorded on the factor this login
-// verified. It returns empty strings when there is nothing to replay.
+// attestationFor reads the factor this login verified: the account that owns
+// it and the attestation its enrollment recorded.
 //
-// UNDERSTATING IS THE SAFE DIRECTION and is the only direction this can fail
-// in. A session that carries no attestation is treated as unattested by
-// everything downstream, so a missing reader, an absent factor id, a lookup
-// failure or a factor with no recorded level all produce a session that claims
-// LESS than the credential proved — never more. The alternative, failing the
-// login, would turn a transient factor-store blip into an outage for every
-// hardware user, to protect a claim whose absence already denies.
+// The OWNER is authoritative and is never optional. When the login names a
+// factor and a factor reader is wired, the owner is the account the session
+// is issued to, so a lookup failure, a missing record or a record naming no
+// account fails the login with FactorOwnerUnresolvedError: falling back to
+// resolving the subject string could select another account (by email) or
+// refuse a valid username login, which is not what the factor proved.
+//
+// The ATTESTATION is optional and understating it is the safe direction: a
+// record with no recorded level yields a session that claims LESS than the
+// credential proved, never more, and everything downstream treats it as
+// unattested. With no reader wired or no factor named there is nothing to
+// read, and the session carries no owner or attestation.
 //
 // It never DERIVES: the values come from the stored record and nothing else. A
 // login cannot manufacture assurance it did not prove, which is the invariant
 // #385 established for refresh.
-func (i *oidcSessionIssuer) attestationFor(ctx context.Context, identity *qrdbsdk.Identity) (level, aaguid string, userID uint64) {
+func (i *oidcSessionIssuer) attestationFor(ctx context.Context, identity *qrdbsdk.Identity) (level, aaguid string, userID uint64, err error) {
 	reader := i.factors.Load()
 	if reader == nil || identity.Metadata == nil {
-		return "", "", 0
+		return "", "", 0, nil
 	}
 	factorID := identity.Metadata[factorIDMetadataKey]
 	if factorID == "" {
-		return "", "", 0
+		return "", "", 0, nil
 	}
 	// A factor is enrolled in its tenant, so it is read in the login's tenant:
 	// a factor of another tenant is not found and names no user.
 	tenantCtx := qrdbsdk.ContextWithTenant(ctx, identity.TenantID)
 	resp, err := reader.get(tenantCtx, &qrdbtransport.AuthFactorGetRequest{FactorID: factorID})
+	if err != nil {
+		return "", "", 0, &FactorOwnerUnresolvedError{FactorID: factorID, Cause: err}
+	}
+	if resp == nil || resp.Factor.UserID == 0 {
+		return "", "", 0, &FactorOwnerUnresolvedError{FactorID: factorID}
+	}
 	// A record without attestation metadata still names its owner: reading a
 	// nil map yields "" for the attestation, never a dropped user id.
-	if err != nil || resp == nil {
-		return "", "", 0
-	}
 	return resp.Factor.Metadata[iam.AuthFactorMetadataAttestLevel],
 		resp.Factor.Metadata[iam.AuthFactorMetadataAttestAAGUID],
-		resp.Factor.UserID
+		resp.Factor.UserID, nil
 }
 
 // Compile-time check that oidcSessionIssuer satisfies the qrdb interface.
@@ -161,7 +169,11 @@ func (i *oidcSessionIssuer) Issue(ctx context.Context, identity *qrdbsdk.Identit
 	// read.
 	// The same record names the user go-qrdb bound to the factor, which is how
 	// the session resolves its principal (ruling 254 option 1).
-	session.AttestLevel, session.AttestAAGUID, session.UserID = i.attestationFor(ctx, identity)
+	level, aaguid, owner, err := i.attestationFor(ctx, identity)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	session.AttestLevel, session.AttestAAGUID, session.UserID = level, aaguid, owner
 	// A DPoP proof presented on the login-finish request (threaded on the context
 	// by the transport handler) sender-constrains the session bearer via cnf.jkt.
 	// qrdb passes the caller's context here unchanged, so no ceremony signature
