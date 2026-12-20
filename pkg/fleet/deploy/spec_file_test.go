@@ -197,6 +197,7 @@ func TestValidateDaemonConfig_RefusesDeployOwnedKeys(t *testing.T) {
 		"node.node_cert_file": func(c *fleet.Config) { c.NodeCertFile = "/c" },
 		"node.node_key_file":  func(c *fleet.Config) { c.NodeKeyFile = "/k" },
 		"node.server_ca_file": func(c *fleet.Config) { c.ServerCAFile = "/ca" },
+		"node.member_ca_file": func(c *fleet.Config) { c.MemberCAFile = "/member-ca" },
 		"node.mcp_endpoint":   func(c *fleet.Config) { c.MCPEndpoint = "https://x/mcp" },
 	}
 	for field, mutate := range mutations {

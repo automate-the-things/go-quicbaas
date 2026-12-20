@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -85,20 +84,40 @@ const (
 type BackendStorage struct {
 	kv interfaces.KVStore
 
+	// creator is kv's guarded create, or nil when kv cannot decide a
+	// conditional create. Tenant creation needs it and refuses without it.
+	creator tenantCreator
+
+	// deleter is kv's guarded delete, or nil when kv has none. Taking a
+	// one-time record needs it and refuses without it.
+	deleter linkIndexConditionalDeleter
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
+}
 
-	// tenantCreateMu serializes CreateTenant when kv has no PutIfAbsent.
-	tenantCreateMu sync.Mutex
+// tenantCreator is a store that decides a conditional create itself:
+// PutIfAbsent stores value only when key is absent and reports whether it
+// did, so of two concurrent creates of one key exactly one stores.
+type tenantCreator interface {
+	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
 }
 
 // NewBackendStorage creates a new IAM storage backed by a KVStore.
 // The KVStore abstracts the underlying storage (memory, PebbleDB, Raft).
 func NewBackendStorage(kv interfaces.KVStore, opts ...StorageOption) *BackendStorage {
 	o := applyStorageOptions(opts)
+	// The guarded create is a capability of the store, asserted once here
+	// and never emulated: a read followed by a write cannot decide a create.
+	creator, _ := kv.(tenantCreator)
+	// The guarded delete is asserted the same way: a read followed by a
+	// plain delete cannot decide which caller took a one-time record.
+	deleter, _ := kv.(linkIndexConditionalDeleter)
 	return &BackendStorage{
-		kv:     kv,
-		logger: o.logger,
+		kv:      kv,
+		creator: creator,
+		deleter: deleter,
+		logger:  o.logger,
 	}
 }
 
@@ -362,42 +381,29 @@ func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix st
 
 // CreateTenant stores a new tenant.
 func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error {
-	key := tenantKey(tenant.ID)
-	ctx = tenantCatalogContext(ctx)
-
 	data, err := json.Marshal(tenant)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.create", Err: err}
 	}
 
-	// The create is one atomic write when the store offers it, so two
-	// concurrent creates of one ID cannot both succeed and the second never
-	// overwrites the first (#2942).
-	if guarded, ok := s.kv.(putIfAbsentStore); ok {
-		created, err := guarded.PutIfAbsent(ctx, key, data)
-		if err != nil {
-			return err
+	if s.creator == nil {
+		return &dberrors.QBError{
+			Code: dberrors.ErrInternal,
+			Op:   "iam.tenant.create",
+			Err:  &IAMMessageError{Message: "tenant create needs a store that can decide a conditional create"},
 		}
-		if !created {
-			return ErrAlreadyExists
-		}
-		return nil
 	}
 
-	// A store without a create-if-absent primitive still gets the check, and
-	// creates in this process are serialized so they cannot interleave.
-	s.tenantCreateMu.Lock()
-	defer s.tenantCreateMu.Unlock()
-	if _, err := s.get(ctx, key); err == nil {
+	// The store decides the create once: of two concurrent creates of one
+	// id, exactly one stores and the other is told the id is taken.
+	stored, err := s.creator.PutIfAbsent(tenantCatalogContext(ctx), tenantKey(tenant.ID), data)
+	if err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrStorage, Op: "iam.tenant.create", Err: err}
+	}
+	if !stored {
 		return ErrAlreadyExists
 	}
-	return s.put(ctx, key, data)
-}
-
-// putIfAbsentStore is the create-if-absent write a KV store may offer
-// alongside interfaces.KVStore. created is false when the key already exists.
-type putIfAbsentStore interface {
-	PutIfAbsent(ctx context.Context, key string, value []byte) (created bool, err error)
+	return nil
 }
 
 // GetTenant retrieves a tenant by ID.
@@ -522,7 +528,7 @@ func (s *BackendStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*
 	// colon-separated segments. Sub-resource keys like settings, quotas, users
 	// and roles all contain additional ":" separators after the tenant ID.
 	var tenants []*Tenant
-	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+	err := s.kv.Scan(tenantCatalogContext(ctx), prefix, func(key string, value []byte) error {
 		// Extract the portion after the prefix (the tenant ID portion)
 		suffix := strings.TrimPrefix(key, prefix)
 
@@ -1206,14 +1212,38 @@ func (s *BackendStorage) warnClientAuthTenantMismatch(clientID, ctxTenant, appTe
 // TokenStorage implementation
 // -----------------------------------------------------------------------------
 
-// StoreAuthCode stores an authorization code.
+// StoreAuthCode stores an authorization code with a guarded create when the
+// store has one. A store without a guarded delete refuses it, and so does a
+// router whose resolved store lacks guarded writes: a code it holds could
+// never be consumed.
 func (s *BackendStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) error {
+	const op = "iam.authcode.store"
+	// A code is issued only where it can be consumed: without a guarded
+	// delete every exchange refuses the take and leaves the record behind
+	// for good, so the store refuses the issuance before writing anything.
+	if s.deleter == nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
 	data, err := json.Marshal(code)
 	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.authcode.store", Err: err}
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-
-	return s.put(ctx, authCodeKey(code.Code), data)
+	if s.creator == nil {
+		return s.put(ctx, authCodeKey(code.Code), data)
+	}
+	// The issuance is itself a guarded write. A tenant router has the guarded
+	// verbs whatever store it resolves, so the outer capability proves
+	// nothing about the tenant's store; its guarded create resolves that
+	// store and refuses one without guarded writes, so a code the exchange
+	// could not take is never handed out (#3671).
+	stored, err := s.creator.PutIfAbsent(ctx, authCodeKey(code.Code), data)
+	if err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !stored {
+		return &dberrors.QBError{Code: dberrors.ErrAlreadyExists, Op: op}
+	}
+	return nil
 }
 
 // GetAuthCode retrieves an authorization code.
@@ -1234,6 +1264,35 @@ func (s *BackendStorage) GetAuthCode(ctx context.Context, code string) (*AuthCod
 // DeleteAuthCode removes an authorization code.
 func (s *BackendStorage) DeleteAuthCode(ctx context.Context, code string) error {
 	return s.delete(ctx, authCodeKey(code))
+}
+
+// TakeAuthCode reads an authorization code and removes it with a guarded
+// delete of the bytes it read. Only the caller whose delete removes the code
+// gets it; every other caller gets a not-found error. A store without a
+// guarded delete refuses the take.
+func (s *BackendStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
+	const op = "iam.authcode.take"
+	if s.deleter == nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
+	key := authCodeKey(code)
+	data, err := s.get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := s.deleter.CompareAndDelete(ctx, key, data)
+	if err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !deleted {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: op}
+	}
+
+	var authCode AuthCodeData
+	if err := json.Unmarshal(data, &authCode); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	return &authCode, nil
 }
 
 // StoreToken stores a token.

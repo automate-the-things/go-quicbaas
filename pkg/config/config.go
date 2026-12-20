@@ -476,6 +476,7 @@ type Config struct {
 	IAM           IAMConfig           `mapstructure:"iam"`
 	Backup        BackupConfig        `mapstructure:"backup"`
 	ObjectStorage ObjectStorageConfig `mapstructure:"object_storage"`
+	OCIRegistry   OCIRegistryConfig   `mapstructure:"oci_registry"`
 	Logging       LoggingConfig       `mapstructure:"logging"`
 	Discovery     DiscoveryConfig     `mapstructure:"discovery"`
 	Cache         EnhancedCacheConfig `mapstructure:"cache"`
@@ -1366,15 +1367,54 @@ const workerClonesItsOwnWorkspace = "nothing; the worker's container clones the 
 // ErrRemovedKey indicates a configuration sets a key nothing reads any more.
 var ErrRemovedKey = errors.New("config: key no longer exists")
 
-// RemovedKeyError names the removed key and where its setting went.
+// RemovedKeyError names the removed key and where its setting went. Variable
+// is the environment variable that set it when the refusal came from a
+// variable under a removed block (QUICBAAS_QRDB_TRANSPORT under qrdb), and
+// empty otherwise.
 type RemovedKeyError struct {
 	Key         string
+	Variable    string
 	Replacement string
 }
 
 // Error implements the error interface.
 func (e *RemovedKeyError) Error() string {
-	return ErrRemovedKey.Error() + ": " + e.Key + " is no longer read; it moved to " + e.Replacement
+	subject := e.Key
+	if e.Variable != "" {
+		subject += " (environment " + e.Variable + ")"
+	}
+	return ErrRemovedKey.Error() + ": " + subject + " is no longer read; it moved to " + e.Replacement
+}
+
+// RemovedEnvBlocks are the removed keys that were blocks of settings. The
+// environment set each setting under such a block as a variable of its own
+// (QUICBAAS_QRDB_TRANSPORT for qrdb.transport), which IsSet on the block key
+// never sees, so RefuseRemovedKeys refuses every variable under the block by
+// name instead of ignoring it.
+var RemovedEnvBlocks = []string{"qrdb"}
+
+// removedKeyEnvPrefix is the environment prefix both configuration loaders
+// bind (config.Loader and quicbaasd's initConfig).
+const removedKeyEnvPrefix = "QUICBAAS_"
+
+// variableUnderRemovedBlock returns the first, in name order, of the
+// environment variables in environ set under the removed block key, or ""
+// when none is. A variable that is present with an empty value counts: the
+// block is gone, so its presence is the stale setting.
+func variableUnderRemovedBlock(key string, environ []string) string {
+	prefix := removedKeyEnvPrefix + strings.ToUpper(strings.ReplaceAll(key, ".", "_")) + "_"
+	var names []string
+	for _, entry := range environ {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	return names[0]
 }
 
 // Unwrap returns the sentinel for errors.Is support.
@@ -1382,16 +1422,28 @@ func (e *RemovedKeyError) Unwrap() error { return ErrRemovedKey }
 
 // RefuseRemovedKeys returns a typed error for the first removed key the
 // loaded configuration (file or environment) sets, in key order so the
-// refusal is deterministic.
+// refusal is deterministic. A removed block (RemovedEnvBlocks) is refused
+// for any QUICBAAS_ variable under it too, not only for the block itself.
 func RefuseRemovedKeys(v *viper.Viper) error {
 	keys := make([]string, 0, len(RemovedKeys))
 	for key := range RemovedKeys {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	blocks := make(map[string]bool, len(RemovedEnvBlocks))
+	for _, key := range RemovedEnvBlocks {
+		blocks[key] = true
+	}
+	environ := os.Environ()
 	for _, key := range keys {
 		if v.IsSet(key) {
 			return &RemovedKeyError{Key: key, Replacement: RemovedKeys[key]}
+		}
+		if !blocks[key] {
+			continue
+		}
+		if name := variableUnderRemovedBlock(key, environ); name != "" {
+			return &RemovedKeyError{Key: key, Variable: name, Replacement: RemovedKeys[key]}
 		}
 	}
 	return nil
@@ -1988,6 +2040,21 @@ type ObjectStorageConfig struct {
 	// exactly one backend is configured, that backend is primary; with
 	// several backends it is required. See ResolvePrimaryBackend.
 	PrimaryBackend string `mapstructure:"primary_backend"`
+}
+
+// OCIRegistryConfig configures the OCI distribution registry a node serves
+// at /v2 over its object-storage service. The registry is served when the
+// object-storage service runs and iam.spiffe_trust_domain is set.
+type OCIRegistryConfig struct {
+	// AllowUnattested serves a verified workload identity without TPM
+	// attestation. Default: false (attestation required).
+	AllowUnattested bool `mapstructure:"allow_unattested"`
+
+	// RequireEncryptedLayers refuses a manifest that lists a layer whose
+	// media type is not an ocicrypt encrypted-layer media type (one ending
+	// in +encrypted). The registry reads only the layer media types of the
+	// pushed manifest. Default: false.
+	RequireEncryptedLayers bool `mapstructure:"require_encrypted_layers"`
 }
 
 // StorageBackendConfig defines configuration for a single storage backend.
