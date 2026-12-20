@@ -341,13 +341,12 @@ func runFleetDeploy(cmd *cobra.Command, args []string) error {
 
 	// A deploy writes server-ca.crt only with every member's CA: the set
 	// is read before anything is issued or written, and an incomplete set
-	// fails the deploy. Preflight writes nothing and reads none.
-	var nodeLinkTrust []byte
-	if !deployPreflightOnly {
-		nodeLinkTrust, err = readCompleteNodeLinkTrust(ctx)
-		if err != nil {
-			return formatError(err)
-		}
+	// fails the deploy. Preflight reads it the same way, so it fails where
+	// the deploy would, and probes the control plane under the roots the
+	// deploy installs.
+	nodeLinkTrust, err := readCompleteNodeLinkTrust(ctx)
+	if err != nil {
+		return formatError(err)
 	}
 
 	svc, err := fleetDeployServiceFactory(nodeLinkTrust)

@@ -46,9 +46,14 @@ func nodeLinkTrustDeploy(t *testing.T, trust func(context.Context) ([]byte, erro
 	orig := fleetDeployServiceFactory
 	fleetDeployServiceFactory = func(nodeLinkTrust []byte) (service.FleetDeployService, error) {
 		*built = append(*built, nodeLinkTrust)
-		return &stubDeployService{fn: func(context.Context, *deploy.Spec) (*deploy.Result, error) {
-			return &deploy.Result{}, nil
-		}}, nil
+		return &stubDeployService{
+			fn: func(context.Context, *deploy.Spec) (*deploy.Result, error) {
+				return &deploy.Result{}, nil
+			},
+			preflight: func(_ context.Context, spec *deploy.Spec) (*deploy.PreflightReport, error) {
+				return &deploy.PreflightReport{Host: spec.Host}, nil
+			},
+		}, nil
 	}
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
 	return built
@@ -134,4 +139,37 @@ func TestFleetDeploy_CompleteMemberCAsWritten(t *testing.T) {
 	if len(*built) != 1 || !bytes.Equal((*built)[0], full) {
 		t.Fatalf("deploy built with %q, want the full bundle %q", *built, full)
 	}
+}
+
+// --preflight reads the member CAs as the deploy does: a set that stays
+// incomplete fails the preflight with the deploy's own refusal, before any
+// service is built, and a complete set reaches the service it probes with.
+func TestFleetDeploy_PreflightReadsTheMemberCAs(t *testing.T) {
+	t.Run("incomplete", func(t *testing.T) {
+		built := nodeLinkTrustDeploy(t, func(context.Context) ([]byte, error) {
+			return nil, errors.New("node-link trust is incomplete: no published CA for cluster members node-3")
+		})
+		deployPreflightOnly = true
+		t.Cleanup(func() { deployPreflightOnly = false })
+
+		if err := runFleetDeploy(nil, nil); err == nil || !strings.Contains(err.Error(), "node-3") {
+			t.Fatalf("runFleetDeploy --preflight = %v, want an error naming node-3", err)
+		}
+		if len(*built) != 0 {
+			t.Fatalf("a preflight service was built %d times with an incomplete member set", len(*built))
+		}
+	})
+	t.Run("complete", func(t *testing.T) {
+		full := memberCAsPEM(t, 2)
+		built := nodeLinkTrustDeploy(t, func(context.Context) ([]byte, error) { return full, nil })
+		deployPreflightOnly = true
+		t.Cleanup(func() { deployPreflightOnly = false })
+
+		if err := runFleetDeploy(nil, nil); err != nil {
+			t.Fatalf("runFleetDeploy --preflight: %v", err)
+		}
+		if len(*built) != 1 || !bytes.Equal((*built)[0], full) {
+			t.Fatalf("preflight built with %q, want the full bundle", *built)
+		}
+	})
 }

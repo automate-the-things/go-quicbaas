@@ -358,6 +358,11 @@ func (s *fleetDeployService) Deploy(ctx context.Context, spec *deploy.Spec) (*de
 	if err := checkNodeCert(spec, issued); err != nil {
 		return nil, err
 	}
+	// Nor under a CA the member trust read before the deploy does not hold:
+	// the node verifies the member that dials it against that trust alone.
+	if err := s.checkIssuerInMemberTrust(issued); err != nil {
+		return nil, err
+	}
 
 	result, err := s.install(ctx, spec, issued)
 	if err != nil {
@@ -664,6 +669,52 @@ func (s *fleetDeployService) uploadNodeIdentity(
 		return &FleetNodeIdentityUploadError{File: fleetnodecert.MemberCAFilename, Cause: err}
 	}
 	return nil
+}
+
+// FleetNodeTrustGenerationError refuses a deploy whose node certificate was
+// issued under a CA the member trust it installs does not hold: the CA was
+// replaced between the read of the member trust and the issuance, and the
+// node would refuse the control plane that dials it under the new CA.
+type FleetNodeTrustGenerationError struct{}
+
+// Error implements the error interface.
+func (e *FleetNodeTrustGenerationError) Error() string {
+	return "agent deploy: the node certificate was issued under a CA the control-plane member trust read for this deploy does not hold " +
+		"(the CA was replaced during the deploy); nothing was installed, deploy again"
+}
+
+// checkIssuerInMemberTrust refuses issued when the member trust the deploy
+// installs as member-ca.crt (nodeLinkTrust) holds none of the certificates
+// of its issuing chain. With no member trust the issuing chain stands for
+// the single member, and there is nothing to compare.
+func (s *fleetDeployService) checkIssuerInMemberTrust(issued *IssuedFleetNodeCertificate) error {
+	if s.nodeLinkTrust == nil {
+		return nil
+	}
+	members := MergeCertificatePEM(s.nodeLinkTrust())
+	if len(members) == 0 {
+		return nil
+	}
+	held := map[string]bool{}
+	for rest := members; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		held[string(block.Bytes)] = true
+	}
+	for rest := issued.CAPEM; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type == "CERTIFICATE" && held[string(block.Bytes)] {
+			return nil
+		}
+	}
+	return &FleetNodeTrustGenerationError{}
 }
 
 // MergeCertificatePEM joins the CERTIFICATE blocks of the bundles in order,

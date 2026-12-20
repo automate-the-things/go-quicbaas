@@ -367,6 +367,8 @@ func TestRunFleetDeploy_PreflightOnlyBindsTheSpecTenant(t *testing.T) {
 		}}, nil
 	}
 	t.Cleanup(func() { fleetDeployServiceFactory = orig })
+	// Preflight reads the member CAs as the deploy does.
+	installStubNodeLinkTrust(t)
 
 	if err := runFleetDeploy(nil, nil); err != nil {
 		t.Fatalf("runFleetDeploy: %v", err)
