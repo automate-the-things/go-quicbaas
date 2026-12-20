@@ -23,10 +23,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -55,22 +55,99 @@ func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents
 	srv.config.Security.TLSKeyFile = keyFile
 	srv.config.Security.TLSCAFile = certFile
 	srv.config.CA.KeysDir = filepath.Join(t.TempDir(), "ca-keys")
+	// The production posture: authorization enforced, and the node itself
+	// serving REST on a loopback listener, so a login reaches the handler the
+	// node composes (unifiedModuleServerOptions), behind its own guard and
+	// route exclusions.
+	srv.config.Security.RequireAuthz = true
+	srv.config.Server.Embedded = false
+	srv.config.Server.Host = "127.0.0.1"
+	srv.config.Server.REST.Enabled = true
+	srv.config.Server.REST.BindAddress = "127.0.0.1"
+	srv.config.Server.REST.Port = getFreePort(t)
+	// The IAM settings are configuration, loaded before the node composes its
+	// modules, as the daemon loads them.
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	srv.config.IAM.PIVLogin.Enabled = true
+	srv.config.IAM.PIVLogin.AllowUnattested = true
+	adminCertPath, _ := writeBootstrapPIVCert(t)
+	srv.config.Auth.BootstrapAdminPIVCertPath = adminCertPath
 	require.NoError(t, srv.initializeCA(), "initializeCA")
 	wireCAAdapter(t, srv)
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
 	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode(), "stopping the qrdb node") })
 	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
+	// startService publishes the persistent data-plane barrier once the
+	// listeners are up; until then the node's sealed-window gate answers every
+	// route "barrier sealed". This fixture does not run startService, so it
+	// publishes the same barrier through publishDataPlaneBarrier. A fresh
+	// barrier is uninitialized and gates nothing, and with the seal disabled
+	// the node never opens the seal sub-store, so there is no double open.
+	_, barrier, _, closer, err := buildDataPlaneBarrierService(srv.config, nil)
+	require.NoError(t, err, "build the data-plane barrier")
+	require.NotNil(t, barrier)
+	t.Cleanup(func() { assert.NoError(t, closer.Close(), "closing the data-plane barrier") })
+	srv.publishDataPlaneBarrier(barrier)
+	require.False(t, srv.SealedWindowProbe().IsSealed(), "a fresh, uninitialized published barrier leaves the gate open")
 
-	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
-	srv.config.IAM.PIVLogin.Enabled = true
-	srv.config.IAM.PIVLogin.AllowUnattested = true
-	adminCertPath, _ := writeBootstrapPIVCert(t)
-	srv.config.Auth.BootstrapAdminPIVCertPath = adminCertPath
 	components, err := srv.initializeIAMComponents()
 	require.NoError(t, err, "first boot")
 
-	return srv, components, diskLeaf(t, certFile)
+	// The node composes its authorization gate before it serves. The probe is
+	// the xkms module's key listing, a permission route every build of the
+	// node serves: anonymous, it is refused; with the bearer a provisioned
+	// tenant admin's certificate login mints on this node, it is served, so
+	// the refusal is the gate's and not a route the node lacks.
+	root := diskLeaf(t, certFile)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs:    roots,
+			ServerName: "localhost",
+			MinVersion: tls.VersionTLS13,
+		}},
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	addr := srv.RESTAddr()
+	require.NotNil(t, addr, "the node serves REST")
+	base := "https://" + addr.String()
+	status, body := keyListingStatus(t, client, base, "")
+	require.Equal(t, http.StatusUnauthorized, status, "the node enforces authorization: %s", body)
+
+	probeCert := provisionCertModeTenant(t, components, "authz-probe")
+	status, body = postPIVLoginOverTLS(t, srv, root, probeCert)
+	require.Equal(t, http.StatusOK, status, "the probe tenant's admin logs in: %s", body)
+	var login struct {
+		AccessToken string `json:"access_token"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &login), body)
+	require.NotEmpty(t, login.AccessToken, body)
+	status, body = keyListingStatus(t, client, base, login.AccessToken)
+	require.Equal(t, http.StatusOK, status, "the node serves the probe route to an authorized caller: %s", body)
+
+	return srv, components, root
+}
+
+// keyListingStatus sends GET /api/v1/keys?backend=software, the xkms
+// module's listing of the node's software keys, to
+// the node at base with bearer as its Authorization (none when empty) and
+// returns the status and the body.
+func keyListingStatus(t *testing.T, client *http.Client, base, bearer string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, base+"/api/v1/keys?backend=software", nil)
+	require.NoError(t, err)
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, string(data)
 }
 
 // provisionCertModeTenant provisions a tenant the way the integration helper
@@ -100,15 +177,13 @@ func provisionCertModeTenant(t *testing.T, components service.IAMComponents, ten
 	return pair
 }
 
-// postPIVLoginOverTLS serves router behind the unified server's own TLS config
-// and logs in with clientCert over a real handshake, as the integration
-// helpers do against the cluster.
-func postPIVLoginOverTLS(t *testing.T, srv *Server, router http.Handler, root *x509.Certificate, clientCert tls.Certificate) (int, string) {
+// postPIVLoginOverTLS logs in with clientCert over a real handshake against
+// the REST listener the node serves, as the integration helpers do against the
+// cluster.
+func postPIVLoginOverTLS(t *testing.T, srv *Server, root *x509.Certificate, clientCert tls.Certificate) (int, string) {
 	t.Helper()
-	ts := httptest.NewUnstartedServer(router)
-	ts.TLS = srv.unifiedServerTLSConfig()
-	ts.StartTLS()
-	t.Cleanup(ts.Close)
+	addr := srv.RESTAddr()
+	require.NotNil(t, addr, "the node serves REST")
 
 	roots := x509.NewCertPool()
 	roots.AddCert(root)
@@ -123,7 +198,7 @@ func postPIVLoginOverTLS(t *testing.T, srv *Server, router http.Handler, root *x
 	}
 	t.Cleanup(client.CloseIdleConnections)
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+xkmsPIVLoginPath, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://"+addr.String()+xkmsPIVLoginPath, nil)
 	require.NoError(t, err)
 	resp, err := client.Do(req)
 	require.NoError(t, err)
@@ -133,21 +208,19 @@ func postPIVLoginOverTLS(t *testing.T, srv *Server, router http.Handler, root *x
 	return resp.StatusCode, string(body)
 }
 
-// tenantBoundRouter binds the tenant the client certificate names into the
-// request context before the login runs. That is the step qrdb's
-// TenantFromClientCert contract asks of a host that resolves a certificate's
-// user on a public route; go-xkms handlePIVLogin does not take it yet, so its
-// thumbprint lookup reads the system tenant and misses every tenant admin.
-func tenantBoundRouter(t *testing.T, inner http.Handler) http.Handler {
+// assertCertNamesTenant checks that the tenant admin's certificate names its
+// tenant, the identity the node has to place the login in: qrdb's
+// TenantFromClientCert contract asks a host that resolves a certificate's
+// user on a public route to bind it. The request goes to the node unchanged;
+// no test middleware binds the tenant for it.
+func assertCertNamesTenant(t *testing.T, clientCert tls.Certificate, tenantID string) {
 	t.Helper()
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, err := qrdbsdk.TenantFromCert(r.TLS.PeerCertificates[0], testTrustDomain)
-		if !assert.NoError(t, err, "the admin certificate names its tenant") {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		inner.ServeHTTP(w, r.WithContext(qrdbsdk.ContextWithTenant(r.Context(), id.TenantID)))
-	})
+	leaf, err := x509.ParseCertificate(clientCert.Certificate[0])
+	require.NoError(t, err)
+	id, err := qrdbsdk.TenantFromCert(leaf, testTrustDomain)
+	if assert.NoError(t, err, "the admin certificate names its tenant") {
+		assert.Equal(t, tenantID, id.TenantID)
+	}
 }
 
 // TestOperatorTLS_ProvisionedTenantAdminCertReachesLogin is the second half of
@@ -160,19 +233,21 @@ func TestOperatorTLS_ProvisionedTenantAdminCertReachesLogin(t *testing.T) {
 	srv, components, root := newOperatorTLSIntegrationNode(t)
 	adminCert := provisionCertModeTenant(t, components, "acme")
 
-	_, body := postPIVLoginOverTLS(t, srv, xkmsPIVLoginRouter(t, srv), root, adminCert)
+	_, body := postPIVLoginOverTLS(t, srv, root, adminCert)
 
 	assert.NotContains(t, body, "client certificate required")
 }
 
 // TestOperatorTLS_ProvisionedTenantAdminLogsInOverTLS proves the rest of the
-// login the provisioner owns: with the tenant bound, the admin's certificate
-// resolves to the admin and its method policy permits mtls.
+// login the provisioner owns: the certificate names the tenant, the admin's
+// certificate resolves to the admin and its method policy permits mtls.
 func TestOperatorTLS_ProvisionedTenantAdminLogsInOverTLS(t *testing.T) {
 	srv, components, root := newOperatorTLSIntegrationNode(t)
 	adminCert := provisionCertModeTenant(t, components, "acme")
 
-	status, body := postPIVLoginOverTLS(t, srv, tenantBoundRouter(t, xkmsPIVLoginRouter(t, srv)), root, adminCert)
+	assertCertNamesTenant(t, adminCert, "acme")
+
+	status, body := postPIVLoginOverTLS(t, srv, root, adminCert)
 
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Contains(t, body, "access_token")
@@ -191,7 +266,7 @@ func TestOperatorTLS_UnknownCACertIsNotAccepted(t *testing.T) {
 	stranger, err := tls.X509KeyPair(certPEM, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
 	require.NoError(t, err)
 
-	status, body := postPIVLoginOverTLS(t, srv, xkmsPIVLoginRouter(t, srv), root, stranger)
+	status, body := postPIVLoginOverTLS(t, srv, root, stranger)
 
 	assert.Equal(t, http.StatusUnauthorized, status, body)
 	assert.Contains(t, body, "client certificate required")

@@ -951,7 +951,7 @@ func (f *fakeForge) CreatePullRequest(_ context.Context, _ RepoRef, spec PullReq
 		head = cut
 	}
 	pr := &ForgePullRequest{Number: f.nextPR, Title: spec.Title, Body: spec.Body, State: "open", HeadRef: spec.HeadRef,
-		BaseRef: spec.BaseRef, URL: "http://forge.test/acme/api/pulls/" + strconv.Itoa(f.nextPR), HeadSHA: head,
+		BaseRef: spec.BaseRef, Draft: spec.Draft, URL: "http://forge.test/acme/api/pulls/" + strconv.Itoa(f.nextPR), HeadSHA: head,
 		// A real forge always reports the account that opened the pull
 		// request; the merge gate counts no approval without it.
 		Author: "quicbaas-agent",

@@ -57,7 +57,7 @@ func changesRequested(id int64, reviewer, sha string, age time.Duration) ForgeRe
 
 func runResponseStep(t *testing.T, forge *fakeForge, binding *ProjectBinding) []PullResponseDue {
 	t.Helper()
-	got, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, specDeadlines)
+	got, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow)
 	if err != nil {
 		t.Fatalf("ResponseDeadlineStep: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestSF_CI_04_ResponseDeadlineStep_RedHead(t *testing.T) {
 		if due.Number != 41 || due.HeadRef != "issue/41-thing" || due.Repo != binding.Repo() {
 			t.Fatalf("the answer names the wrong pull request: %+v", due)
 		}
-		if due.Due.Kind != ResponseDueRed || !due.Due.Overdue || due.Due.Defect || due.Due.HeadSHA != responseHead {
+		if due.Due.Kind != responseRed || !due.Due.Overdue || due.Due.Defect || due.Due.HeadSHA != responseHead {
 			t.Fatalf("Due = %+v, want an overdue red on the head", due.Due)
 		}
 		if !due.Due.Since.Equal(responseNow.Add(-61 * time.Minute)) {
@@ -149,7 +149,7 @@ func TestSF_RV_03_ResponseDeadlineStep_ChangesRequested(t *testing.T) {
 				t.Fatalf("got %d answers due, want 1: %+v", len(got), got)
 			}
 			due := got[0].Due
-			if got[0].Number != 41 || due.Kind != ResponseDueChangesRequested || !due.Overdue || due.Defect != tc.wantDefect {
+			if got[0].Number != 41 || due.Kind != responseChanges || !due.Overdue || due.Defect != tc.wantDefect {
 				t.Fatalf("got %+v, want an overdue request for changes (defect %v)", got[0], tc.wantDefect)
 			}
 		})
@@ -185,10 +185,10 @@ func TestResponseDeadlineStep_OrdersByNumberThenKind(t *testing.T) {
 	got := runResponseStep(t, forge, binding)
 	want := []struct {
 		number int
-		kind   ResponseDueKind
+		kind   responseKind
 	}{
-		{17, ResponseDueRed}, {17, ResponseDueChangesRequested},
-		{41, ResponseDueRed}, {41, ResponseDueChangesRequested},
+		{17, responseRed}, {17, responseChanges},
+		{41, responseRed}, {41, responseChanges},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %d answers due, want %d: %+v", len(got), len(want), got)
@@ -225,7 +225,7 @@ func TestResponseDeadlineStep_ForgeFailuresAreTypedAndNameTheCall(t *testing.T) 
 		t.Run(name, func(t *testing.T) {
 			forge, binding := newResponseRig()
 			tc.arrange(forge)
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, specDeadlines)
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow)
 			var sweepErr *ReviewSweepError
 			if !errors.As(err, &sweepErr) {
 				t.Fatalf("want a ReviewSweepError, got %v", err)
@@ -247,11 +247,11 @@ func TestResponseDeadlineStep_RefusesAMissingForgeOrBinding(t *testing.T) {
 	forge, binding := newResponseRig()
 	for name, call := range map[string]func() error{
 		"nil forge": func() error {
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, nil, binding, responseNow, specDeadlines)
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, nil, binding, responseNow)
 			return err
 		},
 		"nil binding": func() error {
-			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, nil, responseNow, specDeadlines)
+			_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, nil, responseNow)
 			return err
 		},
 	} {
@@ -264,24 +264,11 @@ func TestResponseDeadlineStep_RefusesAMissingForgeOrBinding(t *testing.T) {
 	}
 }
 
-// TestResponseDeadlineStep_RefusesUnconfiguredDeadlines proves a project
-// without configured deadlines is refused before any forge call: a listing
-// that would fail is never reached.
-func TestResponseDeadlineStep_RefusesUnconfiguredDeadlines(t *testing.T) {
-	forge, binding := newResponseRig()
-	forge.listOpenPRsErr = errors.New("the forge was called")
-	_, err := ResponseDeadlineStep(context.Background(), testTenant, forge, binding, responseNow, ResponseDeadlines{Red: time.Hour, Changes: time.Hour})
-	var invalid *InvalidInputError
-	if !errors.As(err, &invalid) || invalid.Field != "response_deadlines.changes_defect" {
-		t.Fatalf("want an InvalidInputError on response_deadlines.changes_defect, got %v", err)
-	}
-}
-
 func TestResponseDeadlineStep_ACancelledContextStops(t *testing.T) {
 	forge, binding := newResponseRig()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := ResponseDeadlineStep(ctx, testTenant, forge, binding, responseNow, specDeadlines); !errors.Is(err, context.Canceled) {
+	if _, err := ResponseDeadlineStep(ctx, testTenant, forge, binding, responseNow); !errors.Is(err, context.Canceled) {
 		t.Fatalf("want context.Canceled, got %v", err)
 	}
 }

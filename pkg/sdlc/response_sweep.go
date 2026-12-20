@@ -39,18 +39,15 @@ type PullResponseDue struct {
 // pass calls it and acts on the result. A project whose discovery does not
 // admit sweeps costs no forge call. A reviewer's own status context is not
 // a red head (its request for changes is counted from the reviews), and an
-// advisory reviewer's request for changes owes nothing. limits are the
-// project's deadlines; limits that fail Validate are refused before any
-// forge call.
-func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBackend, binding *ProjectBinding, now time.Time, limits ResponseDeadlines) ([]PullResponseDue, error) {
+// advisory reviewer's request for changes owes nothing. The deadlines are
+// the evaluator's (#3760), and a red settles over the binding's
+// ReviewPolicy.SettleWindow.
+func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBackend, binding *ProjectBinding, now time.Time) ([]PullResponseDue, error) {
 	if forge == nil {
 		return nil, &InvalidInputError{Field: "forge", Message: "a forge backend is required"}
 	}
 	if binding == nil {
 		return nil, &InvalidInputError{Field: "binding", Message: "a project binding is required"}
-	}
-	if err := limits.Validate(); err != nil {
-		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -84,7 +81,7 @@ func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBacke
 		if err != nil {
 			return nil, fail("ListCheckRuns", err)
 		}
-		checks := checkRecordsFor(runsExcludingContexts(runs, reviewerContexts), pr.HeadSHA, now)
+		checks := reportedCheckRecordsFor(runs, pr.HeadSHA)
 
 		forgeReviews, err := forge.ListReviews(ctx, repo, pr.Number)
 		if err != nil {
@@ -96,12 +93,8 @@ func ResponseDeadlineStep(ctx context.Context, tenantID string, forge ForgeBacke
 				reviews = append(reviews, record)
 			}
 		}
-		reviews = advisory.Binding(reviews)
 
-		answers, err := EvaluateResponseDeadlines(pr.HeadSHA, checks, reviews, now, limits)
-		if err != nil {
-			return nil, err
-		}
+		answers := EvaluateResponseDeadlines(pr.HeadSHA, checks, reviews, reviewerContexts, advisory, now, binding.Review.SettleWindow())
 		for _, answer := range answers {
 			if !answer.Overdue {
 				continue

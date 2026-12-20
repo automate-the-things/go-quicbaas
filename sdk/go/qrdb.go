@@ -75,7 +75,12 @@ type QRDBGuardedKVClient = qrdbtransport.GuardedKVClient
 // with or without an auth token, all carry the store-decided call. On REST,
 // QUIC and MCP the go-quicbaas server does not serve the call yet (issue
 // #3064). A kv without the store-decided call yields an Unimplemented error;
-// a nil kv or an empty key yields an InvalidInput error.
+// a nil kv or an empty key yields an InvalidInput error. On the embedded
+// client, a context that binds conflicting tenants, or a tenant the embedded
+// data service does not serve, yields a Forbidden error. All three are
+// returned before any request is sent, so the call wrote nothing; only
+// another error (a deadline, a cancellation, a transport failure) leaves the
+// outcome unknown, and then a read of the key tells whether it holds value.
 func QRDBCreateIfAbsent(ctx context.Context, kv QRDBKVClient, key string, value []byte) (created bool, err error) {
 	if kv == nil {
 		return false, sdkerrors.NewInvalidInput("QRDBCreateIfAbsent", "kv client is nil")
@@ -700,7 +705,10 @@ func (c *client) qrdbClient() (*QRDBClient, error) {
 // Durability limit: over a network transport CreateBackup is refused with
 // Unimplemented, because every quicbaas node (standalone or clustered) builds
 // go-qrdb's backup service without a backup sink, so a backup would live in
-// memory only and not survive a restart. Use the QuicBaaS backup client
+// memory only and not survive a restart. The pinned go-qrdb has a durable
+// sink (lifecycle.Infra.BackupSink), but its sdk/go/node builders take no
+// option to set it; docs/plans/1668.md tracks the wiring that lifts this
+// refusal (#2829). Use the QuicBaaS backup client
 // (sdk/go/client/backup) for durable backups. On the embedded transport,
 // durability is that of the supplied QRDBEmbeddedServicers.Backup servicer.
 //

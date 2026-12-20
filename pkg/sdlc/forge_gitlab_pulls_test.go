@@ -930,15 +930,15 @@ const glSameNumberIssue = glProject + "/issues/5"
 // number exists and would accept it.
 func TestGitLabBackend_CommentOnPullRequest_NeverReachesTheIssue(t *testing.T) {
 	backend, stub := newGitLabStub(t)
-	note := map[string]any{"id": 611, "body": "Landed by train #1.", "author": map[string]any{"username": "agent-widgets"}}
+	note := map[string]any{"id": 611, "body": "Folded into #1.", "author": map[string]any{"username": "agent-widgets"}}
 	stub.json("POST "+glMergeRequest+"/notes", http.StatusCreated, note)
 	stub.json("POST "+glSameNumberIssue+"/notes", http.StatusCreated, note)
 
-	comment, err := backend.CommentOnPullRequest(context.Background(), gitlabRepo, 5, "Landed by train #1.")
+	comment, err := backend.CommentOnPullRequest(context.Background(), gitlabRepo, 5, "Folded into #1.")
 	if err != nil || comment.ID != 611 || comment.Author != "agent-widgets" {
 		t.Fatalf("CommentOnPullRequest = %+v, %v", comment, err)
 	}
-	if calls := stub.requests("POST " + glMergeRequest + "/notes"); len(calls) != 1 || decodeBody(t, calls[0])["body"] != "Landed by train #1." {
+	if calls := stub.requests("POST " + glMergeRequest + "/notes"); len(calls) != 1 || decodeBody(t, calls[0])["body"] != "Folded into #1." {
 		t.Fatalf("merge request notes posted %d times, want once with the body", len(calls))
 	}
 	if calls := stub.requests("POST " + glSameNumberIssue + "/notes"); len(calls) != 0 {

@@ -761,11 +761,10 @@ type ForgeBackend interface {
 	// ClosePullRequest closes one pull request WITHOUT merging it, verified
 	// by read-back.
 	//
-	// THE MERGE TRAIN IS ITS CALLER. A change the train landed arrives on the
-	// target inside the train's own pull request, so the pull request it was
-	// offered in is closed with a comment naming where it landed rather than
-	// merged a second time. So are the train's own probe pull requests once
-	// their verdict is read. Closing a pull request that is already closed or
+	// THE MEMBER FOLD IS ITS CALLER (FoldMemberPR). A member pull request
+	// found beside its epic's pull request is merged into the epic branch, so
+	// it is closed with a comment pointing to the epic pull request rather
+	// than merged a second time. Closing a pull request that is already closed or
 	// merged is not an error: a pass that crashed after the close must be
 	// able to finish.
 	ClosePullRequest(ctx context.Context, repo RepoRef, number int) error
