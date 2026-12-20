@@ -16,13 +16,18 @@ package server
 import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
 // nodeAuthorizerCapture returns the qrdbnode.WithAuthorizerWrapper option
 // that records the embedded node's composed RBAC[+ABAC] authorizer — the ONE
 // instance qrdb's transports and its REST middleware decide every
-// registration-site permission with — and hands it back UNCHANGED, so the
-// node's decisions are exactly what they were without the option.
+// registration-site permission with. The composed authorizer is wrapped in
+// quicbaaspermission.SecurityOfficerGate, so a permission SPEC gives to the
+// system Security Officer alone (shared_state:write, #3156) is refused to
+// every other holder, the system Owner included (go-qrdb builds Owner from
+// every registered permission). Every other decision is the node's, unchanged.
 //
 // The recorded authorizer is the qrdb seam that takes a full qrdbsdk.Identity,
 // ScopePermissions included. node.Client().RBAC() reaches the same instance
@@ -31,10 +36,11 @@ import (
 // there (go-quicbaas#990).
 func (s *Server) nodeAuthorizerCapture() qrdbnode.NodeOption {
 	return qrdbnode.WithAuthorizerWrapper(func(inner qrdbsdk.Authorizer) qrdbsdk.Authorizer {
-		if inner != nil {
-			s.nodeAuthorizer.Store(&inner)
+		gated := quicbaaspermission.SecurityOfficerGate(inner)
+		if gated != nil {
+			s.nodeAuthorizer.Store(&gated)
 		}
-		return inner
+		return gated
 	})
 }
 
