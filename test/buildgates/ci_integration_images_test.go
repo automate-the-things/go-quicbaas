@@ -432,13 +432,8 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 		Run  string `yaml:"run"`
 	}
 	type job struct {
-		Env      map[string]string `yaml:"env"`
-		Strategy struct {
-			Matrix struct {
-				Include []map[string]any `yaml:"include"`
-			} `yaml:"matrix"`
-		} `yaml:"strategy"`
-		Steps []step `yaml:"steps"`
+		Env   map[string]string `yaml:"env"`
+		Steps []step            `yaml:"steps"`
 	}
 	var wf struct {
 		Env  map[string]string `yaml:"env"`
@@ -473,14 +468,14 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 		}
 	}
 
+	// #3518: the matrix is the integration-shards job's IT_SHARDS table.
+	table, _ := integrationShards(t)
 	var shards []string
-	for _, inc := range shard.Strategy.Matrix.Include {
-		if s, ok := inc["shard"].(string); ok {
-			shards = append(shards, s)
-		}
+	for _, e := range table {
+		shards = append(shards, e.Shard)
 	}
 	if len(shards) == 0 {
-		t.Fatal("the integration job's matrix lists no shard")
+		t.Fatal("the integration-shards job's IT_SHARDS lists no shard")
 	}
 	want, _ := integrationImagesBuild(t)
 	for _, s := range shards {
