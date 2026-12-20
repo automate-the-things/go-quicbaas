@@ -22,9 +22,9 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/clusterseal"
 	qrdbcredentials "github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	"github.com/jeremyhahn/go-qrdb/pkg/seal"
-	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 

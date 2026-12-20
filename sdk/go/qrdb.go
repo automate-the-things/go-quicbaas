@@ -368,6 +368,17 @@ type (
 	QRDBTenantShareClaimBeginRequest     = qrdbtransport.TenantShareClaimBeginRequest
 	QRDBTenantShareClaimCompleteRequest  = qrdbtransport.TenantShareClaimCompleteRequest
 	QRDBTenantDatabaseAccessDeniedError  = qrdbtransport.TenantDatabaseAccessDeniedError
+
+	QRDBListTenantsRequest                     = qrdbtransport.ListTenantsRequest
+	QRDBAddTrustAnchorsRequest                 = qrdbtransport.AddTrustAnchorsRequest
+	QRDBTrustAnchorList                        = qrdbtransport.TrustAnchorList
+	QRDBTenantBarrierSignedInitBeginRequest    = qrdbtransport.TenantBarrierSignedInitBeginRequest
+	QRDBTenantBarrierSignedInitBeginResponse   = qrdbtransport.TenantBarrierSignedInitBeginResponse
+	QRDBTenantBarrierSignedInitCompleteRequest = qrdbtransport.TenantBarrierSignedInitCompleteRequest
+	QRDBTenantQuorumBeginRequest               = qrdbtransport.TenantQuorumBeginRequest
+	QRDBTenantQuorumSubmitRequest              = qrdbtransport.TenantQuorumSubmitRequest
+	QRDBTenantRekeyStartRequest                = qrdbtransport.TenantRekeyStartRequest
+	QRDBTenantOfficerRevokeRequest             = qrdbtransport.TenantOfficerRevokeRequest
 )
 
 // =============================================================================
@@ -403,6 +414,33 @@ type QRDBBarrierEnableEncryptionRequest = qrdbtransport.BarrierEnableEncryptionR
 
 // QRDBBarrierEnableEncryptionResponse is a re-export of the qrdb BarrierEnableEncryptionResponse type.
 type QRDBBarrierEnableEncryptionResponse = qrdbtransport.BarrierEnableEncryptionResponse
+
+// QRDBBarrierChangePassphraseRequest is a re-export of the qrdb BarrierChangePassphraseRequest type.
+type QRDBBarrierChangePassphraseRequest = qrdbtransport.BarrierChangePassphraseRequest
+
+// QRDBClusterSeal is a re-export of the qrdb ClusterSeal type.
+type QRDBClusterSeal = qrdbtransport.ClusterSeal
+
+// QRDBQuorumBeginRequest is a re-export of the qrdb QuorumBeginRequest type.
+type QRDBQuorumBeginRequest = qrdbtransport.QuorumBeginRequest
+
+// QRDBQuorumChallenge is a re-export of the qrdb QuorumChallenge type.
+type QRDBQuorumChallenge = qrdbtransport.QuorumChallenge
+
+// QRDBQuorumSubmitRequest is a re-export of the qrdb QuorumSubmitRequest type.
+type QRDBQuorumSubmitRequest = qrdbtransport.QuorumSubmitRequest
+
+// QRDBQuorumOutcome is a re-export of the qrdb QuorumOutcome type.
+type QRDBQuorumOutcome = qrdbtransport.QuorumOutcome
+
+// QRDBRekeyStartRequest is a re-export of the qrdb RekeyStartRequest type.
+type QRDBRekeyStartRequest = qrdbtransport.RekeyStartRequest
+
+// QRDBOfficerRevokeRequest is a re-export of the qrdb OfficerRevokeRequest type.
+type QRDBOfficerRevokeRequest = qrdbtransport.OfficerRevokeRequest
+
+// QRDBQuorumRound is a re-export of the qrdb QuorumRound type.
+type QRDBQuorumRound = qrdbtransport.QuorumRound
 
 // =============================================================================
 // QRDB Security Officer / Share-Claim Request/Response Re-exports
