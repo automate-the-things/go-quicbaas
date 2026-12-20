@@ -208,8 +208,56 @@ Options:
 - (b) Keep the mapping (current): system-tenant issuance through this
   service is refused by the CA.
 
-**Provisional: (b).** No behaviour changed. The revocation test issues as a
-tenant (`pkg/service/certificate_verify_revoked_test.go`).
+**Decided: (a), for the calls that name the tenant to the CA.** Every
+caller of `prepareTenantContext` was read (lines at this commit):
+
+- Changed, the CA issuance calls. They now read the tenant through
+  `caRequestTenant` (`pkg/service/certificate_service.go:280`), which applies
+  the same checks and keeps the system tenant's id where
+  `prepareTenantContext` returns "":
+  - `pkg/service/certificate_service.go:241` `IssueCertificate` and `:304`
+    `SignCSR`: "" meant "no tenant on the CA request" (no issuing tenant
+    recorded, no tenant SPIFFE SAN); the pinned CA refuses that. A
+    system-tenant caller's request now names the system tenant, so the
+    certificate is recorded for it and, with a trust domain, carries its
+    SPIFFE SAN.
+  - `pkg/service/certificate_extensions.go:397` `IssueDeviceIdentity`
+    (system tenant only): same change; the device identity request names
+    the system tenant.
+- Unchanged, the empty id is not sent to the CA:
+  - `pkg/service/certificate_service.go:339`, `:373`, `:443`, `:477`,
+    `:532`, `:557`, `:580`, `:737` and `pkg/service/certificate_extensions.go:330`,
+    `:360`: the result is discarded; the call only refuses a missing or
+    invalid tenant.
+  - `pkg/service/certificate_service.go:795` `ListCertificates`: "" means
+    "no issuer filter", so a system caller lists every certificate. Passing
+    the system id would hide every tenant's certificates from it.
+  - `pkg/service/attestation_verifier.go:488` (record prefix: "" is the
+    unscoped prefix the system tenant's records are stored under) and `:538`
+    (check only).
+  - `pkg/service/kms.go` (33 calls), `kms_authz.go:272`, `kms_helpers.go:53`,
+    `:127`, `kms_options.go:133`, `:307`, `crypto.go:98`: "" is the unprefixed
+    key namespace (`tenantScopedKeyID`, `enforceTenantAccess`).
+  - `pkg/service/secrets.go` (11 calls), `secrets_tenant.go:127`,
+    `parameter_store.go` (8 calls), `vector.go` (19 calls): "" is the
+    unscoped path or collection the system tenant's records live under.
+  - `pkg/service/objectstorage_admin.go` (9 calls): "" is the unprefixed
+    bucket and policy namespace (`objectstorage_tenant.go` tests
+    `tenantID == ""`).
+
+  For these, "" is where the system tenant's existing data is stored;
+  passing the system id would re-address that data, which this decision
+  does not ask for. `prepareTenantContext` therefore keeps its mapping.
+
+Tests: `pkg/service/certificate_spiffe_test.go`
+(`TestSignCSR_SystemTenantNamedToCA`,
+`TestIssueCertificate_SystemTenantNamedToCA`) and
+`certificate_extensions_test.go` assert the system tenant reaches the CA. The
+`pkg/server` CA adapter tests that sent no tenant send one; the no-tenant
+cases (`TestCAServiceAdapter_SignCSRRecordsTenantWithoutTrustDomain`,
+`TestCAServiceAdapter_SignCSRPEMRecordsCallerTenant`) assert the CA's
+refusal; `xkms_ca_tenant_test.go` expects the system tenant recorded on a
+system caller's certificate.
 
 ## 11. The WebAuthn login factor's credential form
 

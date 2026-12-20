@@ -143,8 +143,9 @@ func TestXKMSCATenant_CanonicalSignCSRRecordsCallerTenantAndTenantRevokes(t *tes
 	require.NoError(t, err, "the signing tenant revokes its own certificate")
 }
 
-// A system caller keeps today's behaviour: the certificate is recorded for
-// the system scope, which CertificateTenant reports as "".
+// A system caller's certificate is recorded for the system tenant, and a
+// tenant SPIFFE SAN on it names the system tenant: the CA takes no request
+// without a tenant, and the system tenant's certificates name it.
 func TestXKMSCATenant_CanonicalSignCSRAsSystemStaysSystemScoped(t *testing.T) {
 	pc, services := newXKMSCATenantServices(t)
 	sys := tenantctx.WithSystem(context.Background())
@@ -153,9 +154,12 @@ func TestXKMSCATenant_CanonicalSignCSRAsSystemStaysSystemScoped(t *testing.T) {
 
 	owner, err := pc.CertificateTenant(sys, leaf.SerialNumber)
 	require.NoError(t, err)
-	require.Equal(t, "", owner, "a system-signed certificate stays in the system scope")
+	require.Equal(t, tenantctx.SystemTenantID, owner, "a system-signed certificate is recorded for the system tenant")
 	for _, u := range leaf.URIs {
-		require.NotContains(t, u.String(), "/tenant/", "a system-signed certificate carries no tenant SPIFFE SAN")
+		if strings.Contains(u.String(), "/tenant/") {
+			require.Contains(t, u.String(), "/tenant/"+tenantctx.SystemTenantID+"/",
+				"a system-signed certificate's tenant SPIFFE SAN names the system tenant")
+		}
 	}
 }
 
@@ -199,7 +203,7 @@ func TestXKMSCATenant_CanonicalIssueCertificateRecordsCallerTenantAndTenantRevok
 }
 
 // A certificate a system caller issues through the canonical IssueCertificate
-// stays in the system scope.
+// is recorded for the system tenant.
 func TestXKMSCATenant_CanonicalIssueCertificateAsSystemStaysSystemScoped(t *testing.T) {
 	pc, services := newXKMSCATenantServices(t)
 	sys := tenantctx.WithSystem(context.Background())
@@ -208,5 +212,5 @@ func TestXKMSCATenant_CanonicalIssueCertificateAsSystemStaysSystemScoped(t *test
 
 	owner, err := pc.CertificateTenant(sys, leaf.SerialNumber)
 	require.NoError(t, err)
-	require.Equal(t, "", owner, "a system-issued certificate stays in the system scope")
+	require.Equal(t, tenantctx.SystemTenantID, owner, "a system-issued certificate is recorded for the system tenant")
 }

@@ -44,6 +44,7 @@ func TestNewCAService_IssuesThroughTheProductPath(t *testing.T) {
 		Organization: "Fixtures",
 		SANs:         []string{"DNS:node.example", "IP:127.0.0.1"},
 		ValidityDays: 30,
+		TenantID:     "acme",
 	})
 	if err != nil {
 		t.Fatalf("IssueCertificate: %v", err)

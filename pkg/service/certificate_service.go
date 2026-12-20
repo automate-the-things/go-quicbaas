@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -237,7 +238,7 @@ func (s *certificateService) IssueCertificate(ctx context.Context, req *IssueCer
 		return nil, ErrCertMissingCommonName
 	}
 
-	tenantID, err := prepareTenantContext(ctx)
+	tenantID, err := caRequestTenant(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -272,6 +273,22 @@ func (s *certificateService) IssueCertificate(ctx context.Context, req *IssueCer
 	}, nil
 }
 
+// caRequestTenant reads the request's tenant for a call that names it to the
+// CA. It applies prepareTenantContext's checks but keeps the system tenant's
+// own id where prepareTenantContext returns the platform scope "": the CA
+// refuses a request that names no tenant, and the system tenant's
+// certificates name the system tenant.
+func caRequestTenant(ctx context.Context) (string, error) {
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	if tenantID == "" {
+		return tenantctx.SystemTenantID, nil
+	}
+	return tenantID, nil
+}
+
 func (s *certificateService) SignCSR(ctx context.Context, req *SignCSRRequest) (*SignCSRResponse, error) {
 	if req == nil || req.CSRPEM == "" {
 		return nil, ErrCertMissingCSR
@@ -284,7 +301,7 @@ func (s *certificateService) SignCSR(ctx context.Context, req *SignCSRRequest) (
 	// transport request to every server-side CA adapter (embedded, REST, gRPC,
 	// QUIC, MCP, Unix); the trust domain and SPIFFE kind are resolved by the
 	// adapter from its operator config and the requested profile.
-	tenantID, err := prepareTenantContext(ctx)
+	tenantID, err := caRequestTenant(ctx)
 	if err != nil {
 		return nil, err
 	}
