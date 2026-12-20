@@ -65,6 +65,22 @@ func newNamespacedQRDBKV(t *testing.T, kv transport.KVClient, txn transport.Tran
 	return q
 }
 
+// standaloneServicePrincipal is the service principal the standalone test
+// node's embedded client runs as.
+const standaloneServicePrincipal = "quicbaas-catalog-test"
+
+// standaloneServicePermissions are the permissions granted to
+// standaloneServicePrincipal.
+var standaloneServicePermissions = []qrdbsdk.Permission{
+	"transaction:execute",
+	"kv:put",
+	"kv:get",
+	"kv:delete",
+	"kv:list",
+	"kv:exists",
+	"kv:range",
+}
+
 // standaloneQRDBClient starts a standalone go-qrdb node (memory backend) for
 // the test and returns its in-process client.
 func standaloneQRDBClient(t *testing.T) *qrdbsdk.Client {
@@ -79,7 +95,17 @@ func standaloneQRDBClient(t *testing.T) *qrdbsdk.Client {
 	cfg.Protocols.QUIC = false
 	cfg.Protocols.Unix = false
 	cfg.Protocols.MCP = false
-	node, err := sdknode.NewStandaloneNode(context.Background(), cfg, nil)
+	// The embedded client authorizes every call like any caller's: the
+	// test's calls run as a test-only service principal granted the
+	// transaction and KV permissions the catalog uses.
+	qrdbsdk.RegisterPermissionRoleGrant(standaloneServicePrincipal, standaloneServicePermissions...)
+	var node *sdknode.Node
+	binder := func(ctx context.Context) (context.Context, error) {
+		return node.ServiceContext(ctx)
+	}
+	node, err := sdknode.NewStandaloneNode(context.Background(), cfg, nil,
+		sdknode.WithServicePrincipal(standaloneServicePrincipal),
+		sdknode.WithContextBinder(binder))
 	if err != nil {
 		t.Fatalf("NewStandaloneNode() error = %v", err)
 	}
