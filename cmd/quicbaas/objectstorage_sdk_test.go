@@ -288,6 +288,15 @@ func TestObjectKeyArgAndListPrefix(t *testing.T) {
 	assert.Equal(t, "ns:a/b", objectKeyArg("ns:a/b"))
 	assert.Equal(t, "bucket:a/b.txt", objectKeyArg("bucket/a/b.txt"))
 	assert.Equal(t, "plain", objectKeyArg("plain"))
+	// A colon after the first slash belongs to the path, not the bucket.
+	assert.Equal(t, "docs:a:b", objectKeyArg("docs/a:b"))
+	assert.Equal(t, "docs:2026/q1:final.pdf", objectKeyArg("docs/2026/q1:final.pdf"))
+
+	// Output shows the bucket/key spelling the verbs accept.
+	assert.Equal(t, "docs/2026/report.pdf", objectKeyDisplay("docs:2026/report.pdf"))
+	assert.Equal(t, "docs/a:b", objectKeyDisplay("docs:a:b"))
+	assert.Equal(t, "plain", objectKeyDisplay("plain"))
+	assert.Equal(t, "", objectKeyDisplay(""))
 
 	assert.Equal(t, "", objectListPrefix("", ""))
 	assert.Equal(t, "b:docs/", objectListPrefix("", "b/docs/"))
@@ -387,7 +396,7 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	put := objectPutRespToProto(&objectstorage.PutObjectResponse{
 		Key: "ns:a", ObjectID: 9, Checksum: []byte{1}, Size: 5, Backend: "local", Version: 2, CreatedAt: ns,
 	})
-	assert.Equal(t, "ns:a", put.Key)
+	assert.Equal(t, "ns/a", put.Key)
 	assert.Equal(t, uint64(9), put.ObjectId)
 	assert.Equal(t, []byte{1}, put.Checksum)
 	assert.Equal(t, int64(5), put.Size)
@@ -399,7 +408,7 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	get := objectGetRespToProto(&objectstorage.GetObjectResponse{
 		Key: "ns:a", Value: []byte("v"), ContentType: "text/plain", Checksum: []byte{2}, Size: 1, Version: 3, Tags: tags,
 	})
-	assert.Equal(t, "ns:a", get.Key)
+	assert.Equal(t, "ns/a", get.Key)
 	assert.Equal(t, []byte("v"), get.Value)
 	assert.Equal(t, "text/plain", get.ContentType)
 	assert.Equal(t, []byte{2}, get.Checksum)
@@ -409,7 +418,7 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 	assert.True(t, get.Found)
 
 	del := objectDeleteRespToProto(&objectstorage.DeleteObjectResponse{Key: "ns:a", Success: true, Timestamp: ns})
-	assert.Equal(t, "ns:a", del.Key)
+	assert.Equal(t, "ns/a", del.Key)
 	assert.True(t, del.Deleted)
 	assert.Equal(t, ts, del.DeletedAt.AsTime())
 	assert.False(t, del.Permanent, "permanent only when the server says so")
@@ -423,7 +432,7 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 		Key: "ns:a", Exists: true, Size: 4, Checksum: []byte{3}, ContentType: "a/b", Version: 4,
 		ModifiedAt: ns, Tags: tags, Status: "archived",
 	})
-	assert.Equal(t, "ns:a", head.Key)
+	assert.Equal(t, "ns/a", head.Key)
 	assert.True(t, head.Exists)
 	assert.Equal(t, int64(4), head.Size)
 	assert.Equal(t, []byte{3}, head.Checksum)
@@ -437,7 +446,7 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 		Key: "ns:a", Size: 6, ContentType: "c/d", Version: 5, Status: "active", Tags: tags, CreatedAt: ns, ModifiedAt: ns,
 	}
 	info := objectSummaryToProtoInfo(summary)
-	assert.Equal(t, "ns:a", info.Key)
+	assert.Equal(t, "ns/a", info.Key)
 	assert.Equal(t, int64(6), info.Size)
 	assert.Equal(t, "c/d", info.ContentType)
 	assert.Equal(t, uint64(5), info.Version)
@@ -450,7 +459,7 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 		Objects: []*objectstorage.ObjectSummary{summary}, NextCursor: "n", HasMore: true, TotalCount: 11,
 	})
 	require.Len(t, list.Objects, 1)
-	assert.Equal(t, "ns:a", list.Objects[0].Key)
+	assert.Equal(t, "ns/a", list.Objects[0].Key)
 	assert.Equal(t, "n", list.NextCursor)
 	assert.True(t, list.HasMore)
 	assert.Equal(t, int64(11), list.Total)
@@ -459,14 +468,14 @@ func TestObjectSDK_ConvertersMapFields(t *testing.T) {
 		Objects: []*objectstorage.ObjectSummary{summary}, NextCursor: "m", HasMore: true, TotalCount: 12,
 	}
 	withMeta := objectListByTenantRespToProto(byTenant, true)
-	assert.Equal(t, []string{"ns:a"}, withMeta.Keys)
+	assert.Equal(t, []string{"ns/a"}, withMeta.Keys)
 	assert.Equal(t, "m", withMeta.NextCursor)
 	assert.True(t, withMeta.HasMore)
 	assert.Equal(t, int64(12), withMeta.Total)
 	require.Len(t, withMeta.Objects, 1)
-	assert.Equal(t, "ns:a", withMeta.Objects[0].Key)
+	assert.Equal(t, "ns/a", withMeta.Objects[0].Key)
 	withoutMeta := objectListByTenantRespToProto(byTenant, false)
-	assert.Equal(t, []string{"ns:a"}, withoutMeta.Keys)
+	assert.Equal(t, []string{"ns/a"}, withoutMeta.Keys)
 	assert.Empty(t, withoutMeta.Objects)
 }
 
@@ -488,7 +497,7 @@ func TestObjectSDK_DeleteReportsServerOutcome(t *testing.T) {
 	var runErr error
 	out := captureStdoutOutput(func() { runErr = runObjectDeleteCommand(nil, []string{"ns:obj"}) })
 	require.NoError(t, runErr)
-	assert.Contains(t, out, "Object deleted successfully: ns:obj")
+	assert.Contains(t, out, "Object deleted successfully: ns/obj")
 	assert.Contains(t, out, "Deletion type: permanent")
 	assert.NotContains(t, out, "recoverable")
 
