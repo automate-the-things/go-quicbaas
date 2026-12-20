@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -255,7 +256,9 @@ func handleObjectStorageGetObject(t *Transport, ctx context.Context, req interfa
 		Checksum:    objectStorageETag(raw.Header),
 		Version:     objectStorageVersion(raw.Header),
 		TenantID:    raw.Header.Get(objectStorageTenantHeader),
+		CreatedAt:   objectStorageCreatedAt(raw.Header),
 		ModifiedAt:  objectStorageLastModified(raw.Header),
+		Backend:     raw.Header.Get(objectStorageBackendHeader),
 	}, nil
 }
 
@@ -314,7 +317,9 @@ func handleObjectStorageHeadObject(t *Transport, ctx context.Context, req interf
 		Version:      objectStorageVersion(raw.Header),
 		TenantID:     tenantID,
 		Status:       raw.Header.Get("X-Object-Status"),
+		CreatedAt:    objectStorageCreatedAt(raw.Header),
 		ModifiedAt:   objectStorageLastModified(raw.Header),
+		Backend:      raw.Header.Get(objectStorageBackendHeader),
 		ReplicaCount: replicas,
 		Tags:         tags,
 	}, nil
@@ -396,6 +401,25 @@ func objectStorageVersion(h http.Header) uint64 {
 // or 0 when it is absent.
 func objectStorageLastModified(h http.Header) int64 {
 	ts, err := http.ParseTime(h.Get("Last-Modified"))
+	if err != nil {
+		return 0
+	}
+	return ts.UnixNano()
+}
+
+// objectStorageBackendHeader and objectStorageCreatedAtHeader carry the
+// backend that served the object and its creation time (RFC 3339), which a
+// GET or HEAD has no standard header for.
+const (
+	objectStorageBackendHeader   = "X-Object-Backend"
+	objectStorageCreatedAtHeader = "X-Object-Created-At"
+)
+
+// objectStorageCreatedAt reads the creation time the server sends, as Unix
+// nanoseconds; an absent or unreadable value is 0, as the other transports
+// report an unknown time.
+func objectStorageCreatedAt(h http.Header) int64 {
+	ts, err := time.Parse(time.RFC3339Nano, h.Get(objectStorageCreatedAtHeader))
 	if err != nil {
 		return 0
 	}

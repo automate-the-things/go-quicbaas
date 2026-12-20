@@ -312,6 +312,7 @@ func (s *Server) HandleGetObject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", fmt.Sprintf("\"%x\"", resp.Checksum))
 	w.Header().Set("X-Object-Version", strconv.FormatUint(resp.Version, 10))
 	w.Header().Set("Last-Modified", time.Unix(0, resp.ModifiedAt).UTC().Format(http.TimeFormat))
+	setObjectOriginHeaders(w.Header(), resp.Backend, resp.CreatedAt)
 	if tagsHeader != "" {
 		w.Header().Set(objectTagsHeader, tagsHeader)
 	}
@@ -328,6 +329,25 @@ func (s *Server) HandleGetObject(w http.ResponseWriter, r *http.Request) {
 // the upload takes in its tags query parameter, base64-encoded (standard
 // alphabet, padded).
 const objectTagsHeader = "X-Object-Tags"
+
+// objectBackendHeader names the backend that served (GET) or holds (HEAD)
+// the object; objectCreatedAtHeader carries its creation time, RFC 3339
+// with nanoseconds, which Last-Modified's one-second format cannot hold.
+const (
+	objectBackendHeader   = "X-Object-Backend"
+	objectCreatedAtHeader = "X-Object-Created-At"
+)
+
+// setObjectOriginHeaders sets the backend and creation-time headers of an
+// object reply, each only when the service supplied it.
+func setObjectOriginHeaders(h http.Header, backend string, createdAt int64) {
+	if backend != "" {
+		h.Set(objectBackendHeader, backend)
+	}
+	if createdAt != 0 {
+		h.Set(objectCreatedAtHeader, time.Unix(0, createdAt).UTC().Format(time.RFC3339Nano))
+	}
+}
 
 // marshalObjectTags encodes the tags objectTagsHeader carries; a variable so
 // a test can make the encoding fail.
@@ -431,6 +451,7 @@ func (s *Server) HandleHeadObject(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Object-Status", resp.Status)
 	w.Header().Set("X-Replica-Count", strconv.Itoa(resp.ReplicaCount))
 	w.Header().Set("Last-Modified", time.Unix(0, resp.ModifiedAt).UTC().Format(http.TimeFormat))
+	setObjectOriginHeaders(w.Header(), resp.Backend, resp.CreatedAt)
 	if tagsHeader != "" {
 		w.Header().Set(objectTagsHeader, tagsHeader)
 	}

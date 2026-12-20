@@ -179,6 +179,34 @@ func TestSDKRESTObjectReadsReportTheOwner(t *testing.T) {
 	assert.Equal(t, objectRouteTenant, head.TenantID, "head")
 }
 
+// Get and head over REST report the backend and creation time the service
+// reports, as the gRPC and MCP transports do, so a REST caller can tell which
+// store served a read and when the object was written.
+func TestSDKRESTObjectReadsReportBackendAndCreation(t *testing.T) {
+	client, svc := newObjectRouteSDKClient(t)
+	ctx := context.Background()
+	svcCtx := tenantctx.WithTenant(ctx, objectRouteTenant)
+
+	_, err := svc.PutObject(svcCtx, &service.PutObjectRequest{Key: "docs:origin", Value: []byte("origin")})
+	require.NoError(t, err)
+	wantGet, err := svc.GetObject(svcCtx, &service.GetObjectRequest{Key: "docs:origin"})
+	require.NoError(t, err)
+	wantHead, err := svc.HeadObject(svcCtx, &service.HeadObjectRequest{Key: "docs:origin"})
+	require.NoError(t, err)
+	require.NotEmpty(t, wantGet.Backend, "the service names the backend")
+	require.NotZero(t, wantGet.CreatedAt, "the service reports the creation time")
+
+	got, err := client.GetObject(ctx, &objectstorage.GetObjectRequest{Key: "docs:origin"})
+	require.NoError(t, err)
+	assert.Equal(t, wantGet.Backend, got.Backend, "get backend")
+	assert.Equal(t, wantGet.CreatedAt, got.CreatedAt, "get creation time")
+
+	head, err := client.HeadObject(ctx, &objectstorage.HeadObjectRequest{Key: "docs:origin"})
+	require.NoError(t, err)
+	assert.Equal(t, wantHead.Backend, head.Backend, "head backend")
+	assert.Equal(t, wantHead.CreatedAt, head.CreatedAt, "head creation time")
+}
+
 // Naming another tenant on HEAD is an authorization refusal, reported as one
 // over the real route, never as an internal error.
 func TestSDKRESTObjectHeadOfAnotherTenantIsForbidden(t *testing.T) {
