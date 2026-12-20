@@ -150,15 +150,19 @@ func TestRESTRevokeAll_EndsBearerAndRefresh(t *testing.T) {
 	require.Error(t, err, "the refresh credential still redeems after logout-all")
 }
 
-// A token issued before tokens recorded their owner names the caller only by
-// subject, so the owner pass cannot find it. REST logout-all sweeps it by
-// subject, as gRPC does, and spares another subject's token.
-func TestRESTRevokeAll_SweepsAPreOwnerTokenBySubject(t *testing.T) {
+// Logout-all ends the caller's credentials by their recorded owner, never by
+// subject: a subject string can name another account in the tenant, so a
+// token that names the caller's subject but records no owner is not swept
+// (finding 2). A token recording the caller as owner is revoked, and another
+// subject's token survives, as gRPC does.
+func TestRESTRevokeAll_MakesNoSubjectSweep(t *testing.T) {
 	storage := iam.NewMemoryStorage()
 	provider := newLogoutOIDCProvider(t, storage)
 	ctx := tenantctx.WithTenant(context.Background(), logoutTenant)
 	now := time.Now()
 	for _, tok := range []*iam.Token{
+		{JTI: "owned-access", Subject: logoutSubject, UserID: logoutUserID, TenantID: logoutTenant,
+			Issued: now, Expires: now.Add(time.Hour), TokenType: iam.TokenTypeAccess},
 		{JTI: "pre-owner-access", Subject: logoutSubject, TenantID: logoutTenant,
 			Issued: now, Expires: now.Add(time.Hour), TokenType: iam.TokenTypeAccess},
 		{JTI: "other-subject-access", Subject: "40002", TenantID: logoutTenant,
@@ -176,9 +180,12 @@ func TestRESTRevokeAll_SweepsAPreOwnerTokenBySubject(t *testing.T) {
 	handler.RevokeAllSessions(w, logoutAllRequest("/api/v1/iam/sessions"))
 	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
 
+	owned, err := storage.GetToken(ctx, "owned-access")
+	require.NoError(t, err)
+	assert.True(t, owned.Revoked, "a token the caller owns must not survive logout-all")
 	preOwner, err := storage.GetToken(ctx, "pre-owner-access")
 	require.NoError(t, err)
-	assert.True(t, preOwner.Revoked, "a pre-owner token naming the caller must not survive logout-all")
+	assert.False(t, preOwner.Revoked, "a subject match alone must not revoke a token: the subject can name another account")
 	other, err := storage.GetToken(ctx, "other-subject-access")
 	require.NoError(t, err)
 	assert.False(t, other.Revoked, "another subject's token must survive the caller's logout-all")
@@ -198,14 +205,14 @@ func (s *failingJTIRevokeStorage) RevokeToken(ctx context.Context, jti string) e
 	return s.MemoryStorage.RevokeToken(ctx, jti)
 }
 
-// A subject sweep that cannot revoke a pre-owner token fails the logout and
-// keeps the session records, as a failed owner pass does.
-func TestRESTRevokeAll_SubjectSweepFailureKeepsSessionRecords(t *testing.T) {
+// An owner pass that cannot revoke one of the caller's tokens fails the
+// logout and keeps the session records.
+func TestRESTRevokeAll_CredentialFailureKeepsSessionRecords(t *testing.T) {
 	storage := iam.NewMemoryStorage()
-	provider := newLogoutOIDCProviderWithTokens(t, storage, &failingJTIRevokeStorage{MemoryStorage: storage, jti: "pre-owner-access"})
+	provider := newLogoutOIDCProviderWithTokens(t, storage, &failingJTIRevokeStorage{MemoryStorage: storage, jti: "owned-access"})
 	ctx := tenantctx.WithTenant(context.Background(), logoutTenant)
 	now := time.Now()
-	require.NoError(t, storage.StoreToken(ctx, &iam.Token{JTI: "pre-owner-access", Subject: logoutSubject,
+	require.NoError(t, storage.StoreToken(ctx, &iam.Token{JTI: "owned-access", Subject: logoutSubject, UserID: logoutUserID,
 		TenantID: logoutTenant, Issued: now, Expires: now.Add(time.Hour), TokenType: iam.TokenTypeAccess}))
 
 	mgr := &mockSessionManager{}
