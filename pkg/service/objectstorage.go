@@ -776,7 +776,9 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	// Get primary backend. The object is read by the reference of the
 	// location actually selected: a replica holds its copy under its own
 	// ObjectRef, not the primary's.
+	// The response reports servedStore, the store the bytes come from.
 	objectRef := entry.PrimaryStore.ObjectRef
+	servedStore := entry.PrimaryStore.Store
 	backend, err := s.backendMgr.GetBackend(entry.PrimaryStore.Store)
 	if err != nil {
 		// Try replicas if primary is unavailable
@@ -785,6 +787,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 				backend, err = s.backendMgr.GetBackend(replica.Store)
 				if err == nil {
 					objectRef = replica.ObjectRef
+					servedStore = replica.Store
 					break
 				}
 			}
@@ -850,7 +853,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 		TenantID:    entry.TenantID,
 		CreatedAt:   entry.CreatedAt,
 		ModifiedAt:  entry.ModifiedAt,
-		Backend:     entry.PrimaryStore.Store,
+		Backend:     servedStore,
 	}
 
 	if req.IncludeMetadata {

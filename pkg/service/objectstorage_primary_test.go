@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -157,4 +158,41 @@ func TestCopyObject_UnknownTargetRefused(t *testing.T) {
 	resp, err := svc.CopyObject(ctx, &CopyObjectRequest{SourceKey: "primary:src", DestinationKey: "primary:dst", TargetBackend: "missing"})
 	require.Error(t, err)
 	assert.Nil(t, resp)
+}
+
+
+// A read the primary cannot serve falls back to a replica, and the response
+// names the replica's store as the backend that served it, not the
+// unavailable primary.
+func TestGetObject_ReplicaReadReportsServingBackend(t *testing.T) {
+	replica := newObjstoreMockStorage()
+	require.NoError(t, replica.Put("replica-ref", bytes.NewReader([]byte("data"))))
+	backendMgr := newObjstoreMockBackendManager()
+	backendMgr.getBackendFn = func(name string) (objectstore.Store, error) {
+		if name == "warm" {
+			return replica, nil
+		}
+		return nil, errPrimaryTestBackendNotFound
+	}
+	catalogMgr := newObjstoreMockCatalogManager()
+	ctx := tenantctx.WithSystem(context.Background())
+	require.NoError(t, catalogMgr.Put(ctx, &catalog.CatalogEntry{
+		Key:          "primary:replica-read",
+		Size:         4,
+		Status:       catalog.StatusActive,
+		PrimaryStore: catalog.StoreLocation{Store: "down", ObjectRef: "primary-ref", Status: catalog.LocationStatusActive},
+		Replicas:     []catalog.StoreLocation{{Store: "warm", ObjectRef: "replica-ref", Status: catalog.LocationStatusActive}},
+	}))
+	osCfg := primaryTestConfig("down", "down", "warm")
+	resolver := config.NewObjectStoreResolver(&config.ObjectStoreFullConfig{
+		Backends: osCfg.Backends,
+		Defaults: *config.DefaultObjectStoreDefaults(),
+	}, nil)
+	svc, err := NewObjectStorageService(catalogMgr, backendMgr, resolver, nil, newObjstoreMockLogger())
+	require.NoError(t, err)
+
+	resp, err := svc.GetObject(ctx, &GetObjectRequest{Key: "primary:replica-read"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("data"), resp.Value)
+	assert.Equal(t, "warm", resp.Backend)
 }
