@@ -406,7 +406,9 @@ func (f *renameFixture) factorCredentialIDs(t *testing.T) []string {
 	}
 	ids := make([]string, 0, len(resp.Factors))
 	for _, factor := range resp.Factors {
-		ids = append(ids, string(factor.Credential))
+		// The factor stores the raw credential id; compare it in the
+		// base64url form the listing and login/begin report.
+		ids = append(ids, webAuthnCredentialLookupKey(factor.Credential))
 	}
 	sort.Strings(ids)
 	return ids

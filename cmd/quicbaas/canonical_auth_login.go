@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -106,10 +107,6 @@ const (
 	// canonicalFIDO2SessionIDKey is the ChallengeMetadata/MethodMetadata key
 	// carrying the relying-party WebAuthn session id.
 	canonicalFIDO2SessionIDKey = "session_id"
-
-	// canonicalFIDO2CredentialIDKey is the MethodMetadata key carrying the
-	// base64url-encoded WebAuthn credential id the assertion was produced with.
-	canonicalFIDO2CredentialIDKey = "credential_id"
 )
 
 // ---------------------------------------------------------------------------
@@ -742,16 +739,17 @@ func canonicalFIDO2AssertWithOptions(ctx context.Context, optionsJSON []byte, de
 //     WebAuthn challenge.
 //  2. Drives the connected authenticator over CTAP2 with those options to obtain
 //     the navigator.credentials.get() assertion JSON.
-//  3. Recovers the base64url credential id from the assertion's "rawId" — the
-//     qrdb FIDO2 factor lookup key is the credential id (matching how the factor
-//     is enrolled and indexed) — and returns:
-//     - lookupKey: the credential id bytes, which the qrdb LoginResolver maps
+//  3. Recovers the credential id from the assertion's base64url "rawId" — the
+//     qrdb FIDO2 factor lookup key is the raw credential id (matching how the
+//     factor is enrolled and indexed) — and returns:
+//     - lookupKey: the raw credential id, which the qrdb LoginResolver maps
 //     to the bound user;
 //     - signature: the assertion JSON, which Verify parses (it accepts the
 //     assertion via FinishLoginRequest.Signature when MethodMetadata
 //     ["assertion"] is absent);
-//     - meta: the session id and credential id under the exact keys Verify
-//     reads (session_id / credential_id).
+//     - meta: the session id under the key Verify reads (session_id). The
+//     verifier binds the factor by the credential it verified, so no
+//     credential id travels in the metadata.
 func proveCanonicalFIDO2(ctx context.Context, opts *canonicalAuthLoginOptions, begin *qrdbtransport.BeginLoginResponse) (lookupKey, signature []byte, meta map[string]string, err error) {
 	optionsJSON, perr := canonicalFIDO2OptionsFromBegin(begin)
 	if perr != nil {
@@ -772,14 +770,17 @@ func proveCanonicalFIDO2(ctx context.Context, opts *canonicalAuthLoginOptions, b
 	if begin != nil && begin.ChallengeMetadata != nil {
 		sessionID = begin.ChallengeMetadata[canonicalFIDO2SessionIDKey]
 	}
-	meta = map[string]string{
-		canonicalFIDO2SessionIDKey:    sessionID,
-		canonicalFIDO2CredentialIDKey: credentialID,
+	rawID, derr := base64.RawURLEncoding.DecodeString(strings.TrimRight(credentialID, "="))
+	if derr != nil || len(rawID) == 0 {
+		return nil, nil, nil, &FIDO2AssertionParseError{Cause: errors.New("assertion credential id is not base64url")}
 	}
-	// The lookup key is the credential id bytes; the proof is the assertion JSON
+	meta = map[string]string{
+		canonicalFIDO2SessionIDKey: sessionID,
+	}
+	// The lookup key is the raw credential id; the proof is the assertion JSON
 	// carried in the signature field (Verify reads it there when the assertion
 	// metadata key is absent).
-	return []byte(credentialID), assertion, meta, nil
+	return rawID, assertion, meta, nil
 }
 
 // canonicalFIDO2OptionsFromBegin extracts the JSON-marshaled WebAuthn request

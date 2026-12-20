@@ -279,8 +279,36 @@ Options:
 - (b) Keep the base64url form (current): session WebAuthn login of an
   enrolled key is refused under the pinned go-xkms.
 
-**Provisional: (b).** No behaviour changed; the two provenance tests fail.
-Both are marked `3433 open question 11`.
+**Decided: (a), without a migration.** The factor's credential is the raw
+credential id, the form go-xkms's verifier compares and go-xkms's own
+persister stores (`go-xkms@v0.67.0-alpha` `cmd/xkmsd` `enrollmentToAuthFactor`
+decodes the base64url `credential_id` to the raw id). There is no migration
+and no dual read: a factor written in the earlier base64url form no longer
+matches at login, revocation or the ownership check, and that key is enrolled
+again.
+
+Every reader and writer changed in the same commit:
+
+- `pkg/iam/webauthn_factor_writethrough.go` `webAuthnFactorCredential`: the raw
+  id. Enrollment (`enrollFactor`), the ownership check
+  (`registrantHoldsFactor`) and revocation all derive it there.
+- `pkg/server/admin_factor_persister.go` `adminFactorRecord`: decodes the
+  enrollment's base64url `credential_id`; one that does not decode is refused
+  before anything is stored.
+- `sdk/go/services_security.go` `authFactorCredentialFor` (the SDK's
+  `Factors().Add` and `Rotate`, and the SDK admin factor persister through
+  them): decodes the base64url `credential_id`; refused if it does not.
+- `cmd/quicbaas/canonical_auth_login.go` `proveCanonicalFIDO2`: the login
+  lookup key is the raw id decoded from the assertion's `rawId`. The prover no
+  longer sends `credential_id` in the method metadata: the verifier compares
+  that value with the stored credential as a string, and the raw id cannot
+  travel in a JSON string map. The verifier binds the factor by the
+  credential go-webauthn verified, so nothing is lost.
+- Tests: the WebAuthn write-through, module store, rename and provenance tests
+  in `pkg/iam` (the provenance factor now names its owner, which the pinned
+  verifier requires); the persister test in `pkg/server`; the CLI login tests;
+  the SDK enrollment and lifecycle tests; and the FIDO2 integration login tests
+  present the raw id. The `3433 open question 11` marks are removed.
 
 ### 7, a further option from the pinned source
 

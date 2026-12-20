@@ -209,7 +209,8 @@ func TestRunCanonicalAuthLoginV2_FIDO2_SendsTenant(t *testing.T) {
 
 	require.Equal(t, 1, auth.finishCalls)
 	assert.Equal(t, "login-session-1", auth.finish.SessionID)
-	assert.Equal(t, []byte("Y3JlZC1pZA"), auth.finish.LookupKey)
+	assert.Equal(t, []byte("cred-id"), auth.finish.LookupKey,
+		"the lookup key is the raw credential id the assertion's base64url rawId names")
 	assert.Equal(t, "rp-session-1", auth.finish.MethodMetadata[canonicalFIDO2SessionIDKey])
 }
 

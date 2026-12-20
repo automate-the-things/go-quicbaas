@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"sort"
 	"strings"
@@ -417,8 +418,9 @@ func TestFactorEnrollment_NotResolvableForDifferentUser(t *testing.T) {
 }
 
 // TestFactorEnrollment_FIDO2CredentialIDIsLookupKey proves the fido2 path
-// stores the WebAuthn credentialID as the credential bytes so login (whose
-// lookup key is []byte(credentialID)) resolves the same factor.
+// stores the raw WebAuthn credentialID (decoded from the base64url request
+// parameter) as the credential bytes, so login (whose lookup key is the raw
+// credentialID) resolves the same factor.
 func TestFactorEnrollment_FIDO2CredentialIDIsLookupKey(t *testing.T) {
 	const tenant = "acme"
 	dir := newDirectory(testUser{id: 7, tenantID: tenant, username: "carol"})
@@ -439,15 +441,30 @@ func TestFactorEnrollment_FIDO2CredentialIDIsLookupKey(t *testing.T) {
 		t.Fatalf("enroll fido2: %v", err)
 	}
 
-	got, err := loginStore.LookupByCredentialKey(context.Background(), qrdbsdk.AuthFactorFIDO2, []byte(credentialID))
+	rawID, err := base64.RawURLEncoding.DecodeString(credentialID)
+	if err != nil {
+		t.Fatalf("decode credential id: %v", err)
+	}
+	got, err := loginStore.LookupByCredentialKey(context.Background(), qrdbsdk.AuthFactorFIDO2, rawID)
 	if err != nil {
 		t.Fatalf("fido2 login lookup: %v", err)
 	}
 	if got.UserID != 7 {
 		t.Errorf("fido2 factor resolved to user %d, want 7", got.UserID)
 	}
-	if string(got.Credential) != credentialID {
-		t.Errorf("stored fido2 Credential = %q, want credentialID %q", string(got.Credential), credentialID)
+	if !bytes.Equal(got.Credential, rawID) {
+		t.Errorf("stored fido2 Credential = %x, want the raw credentialID %x", got.Credential, rawID)
+	}
+
+	// A credential_id that is not base64url is refused before anything is
+	// stored.
+	if _, err := c.Security().Auth().Factors().Add(context.Background(), &AuthFactorEnrollRequest{
+		FactorName:   "fido2",
+		Subject:      "carol",
+		TenantID:     tenant,
+		MethodParams: map[string]any{"label": "bad", "credential_id": "not base64url!"},
+	}); err == nil {
+		t.Fatal("enroll fido2 with a credential_id that is not base64url succeeded")
 	}
 }
 

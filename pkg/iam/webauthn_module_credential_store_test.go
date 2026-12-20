@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -93,9 +94,8 @@ func TestModuleStoreSave_EnrollsLoginFactor(t *testing.T) {
 	if added.UserID != 42 {
 		t.Errorf("factor user id = %d, want 42", added.UserID)
 	}
-	want := webAuthnCredentialLookupKey(credID)
-	if string(added.Credential) != want {
-		t.Errorf("factor credential = %q, want the base64url credential id %q", added.Credential, want)
+	if want := webAuthnFactorCredential(credID); !bytes.Equal(added.Credential, want) {
+		t.Errorf("factor credential = %q, want the raw credential id %q", added.Credential, want)
 	}
 
 	// The credential itself still lands in the store go-xkms built: the

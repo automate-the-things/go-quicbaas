@@ -406,9 +406,8 @@ func TestWriteThroughSave_EnrollsLoginResolvableFactor(t *testing.T) {
 	if req.Type != string(qrdbtransport.FactorTypeFIDO2) {
 		t.Errorf("factor type = %q, want %q", req.Type, qrdbtransport.FactorTypeFIDO2)
 	}
-	wantKey := base64.RawURLEncoding.EncodeToString(credID)
-	if string(req.Credential) != wantKey {
-		t.Errorf("factor credential = %q, want the base64url credential id %q", req.Credential, wantKey)
+	if !bytes.Equal(req.Credential, credID) {
+		t.Errorf("factor credential = %q, want the raw credential id %q", req.Credential, credID)
 	}
 	if req.Label != "alice's yubikey" {
 		t.Errorf("factor label = %q, want the WebAuthn display name", req.Label)
@@ -469,7 +468,7 @@ func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing
 		t.Fatalf("Save tenant A credential: %v", err)
 	}
 
-	lookupKey := []byte(webAuthnCredentialLookupKey(credID))
+	lookupKey := webAuthnFactorCredential(credID)
 	login, err := factors.LoginAuthFactor(ctxA, &qrdbtransport.AuthFactorLoginRequest{
 		Type:      string(qrdbtransport.FactorTypeFIDO2),
 		LookupKey: lookupKey,
@@ -568,7 +567,7 @@ func TestWriteThroughSave_IdempotentReRegistration(t *testing.T) {
 	}
 }
 
-func TestWebAuthnWriteThrough_EnrolsBase64URLCredentialID(t *testing.T) {
+func TestWebAuthnWriteThrough_EnrolsRawCredentialID(t *testing.T) {
 	factors := &fakeUserAuthFactorClient{}
 	wt, users, _ := newTestWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
@@ -581,11 +580,11 @@ func TestWebAuthnWriteThrough_EnrolsBase64URLCredentialID(t *testing.T) {
 		t.Fatalf("expected exactly one factor enrollment, got %d", len(factors.added))
 	}
 	got := factors.added[0].Credential
-	// qrdb indexes the factor by its stored Credential and every client
-	// looks it up by the base64url text, so the stored form is that text.
-	if string(got) != base64.RawURLEncoding.EncodeToString(credID) {
-		t.Fatalf("stored fido2 factor credential = %q, want the base64url credential id %q",
-			got, base64.RawURLEncoding.EncodeToString(credID))
+	// qrdb indexes the factor by its stored Credential, every client looks it
+	// up by the raw credential id, and go-xkms's verifier compares the raw id
+	// it verified with it, so the stored form is the raw id.
+	if !bytes.Equal(got, credID) {
+		t.Fatalf("stored fido2 factor credential = %q, want the raw credential id %q", got, credID)
 	}
 }
 
@@ -637,7 +636,7 @@ func TestWebAuthnWriteThrough_ReRegisterSameAccountStaysIdempotent(t *testing.T)
 		listResp: &qrdbtransport.AuthFactorListResponse{Factors: []qrdbtransport.AuthFactorRecord{{
 			ID:         "factor-1",
 			Type:       string(qrdbtransport.FactorTypeFIDO2),
-			Credential: []byte(webAuthnCredentialLookupKey(credID)),
+			Credential: webAuthnFactorCredential(credID),
 		}}, Total: 1},
 	}
 	wt, users, creds := newTestWriteThrough(t, factors)
@@ -680,7 +679,9 @@ func TestWebAuthnWriteThrough_OwnershipListErrorFailsClosed(t *testing.T) {
 	}
 }
 
-func TestWebAuthnWriteThrough_RevokeMatchesBase64URLCredentialID(t *testing.T) {
+// A factor written in the earlier base64url form is not matched: there is no
+// dual read, and such a key is enrolled again.
+func TestWebAuthnWriteThrough_RevokeMatchesRawCredentialID(t *testing.T) {
 	credID := []byte{0xde, 0xad, 0xbe, 0xef}
 	factors := &fakeUserAuthFactorClient{
 		listResp: &qrdbtransport.AuthFactorListResponse{Factors: []qrdbtransport.AuthFactorRecord{
@@ -704,8 +705,8 @@ func TestWebAuthnWriteThrough_RevokeMatchesBase64URLCredentialID(t *testing.T) {
 	if err := wt.Delete(context.Background(), credID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if len(factors.removed) != 1 || factors.removed[0] != "factor-b64" {
-		t.Fatalf("revoked factors = %v, want only factor-b64", factors.removed)
+	if len(factors.removed) != 1 || factors.removed[0] != "factor-raw" {
+		t.Fatalf("revoked factors = %v, want only factor-raw", factors.removed)
 	}
 }
 
