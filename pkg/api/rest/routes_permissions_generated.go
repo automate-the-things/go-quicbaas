@@ -347,7 +347,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/tenants/{tenant}/usage":                                               {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/timeseries/metrics":                                                   {auth: RouteAuthPermission, resource: "timeseries", action: "query"},
 	"GET /api/v1/timeseries/retention/{metric}":                                        {auth: RouteAuthPermission, resource: "timeseries", action: "query"},
-	"GET /api/v1/trust/cross-signed-roots":                                             {auth: RouteAuthPermission, resource: "trust", action: "read"},
+	"GET /api/v1/trust/cross-signed-roots":                                             {auth: RouteAuthPermission, resource: "certs", action: "read"},
 	"GET /api/v1/vector/admin/compact/progress":                                        {auth: RouteAuthPermission, resource: "vector", action: "get_compaction_progress"},
 	"GET /api/v1/vector/admin/stats/global":                                            {auth: RouteAuthPermission, resource: "vector", action: "get_index_stats"},
 	"GET /api/v1/vector/cluster/stats":                                                 {auth: RouteAuthPermission, resource: "vector", action: "get_index_stats"},

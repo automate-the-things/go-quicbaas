@@ -267,7 +267,7 @@ GET /api/v1/tenants/{tenant}/quotas permission tenants:read
 GET /api/v1/tenants/{tenant}/usage permission tenants:read
 GET /api/v1/timeseries/metrics permission timeseries:query
 GET /api/v1/timeseries/retention/{metric} permission timeseries:query
-GET /api/v1/trust/cross-signed-roots permission trust:read
+GET /api/v1/trust/cross-signed-roots permission certs:read
 GET /api/v1/vector/admin/compact/progress permission vector:get_compaction_progress
 GET /api/v1/vector/admin/stats/global permission vector:get_index_stats
 GET /api/v1/vector/cluster/stats permission vector:get_index_stats
