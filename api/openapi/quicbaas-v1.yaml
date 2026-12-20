@@ -1378,18 +1378,6 @@ paths:
           description: Response of POST /api/v1/barrier/recovery/generate
       x-quicbaas-auth: permission
       x-quicbaas-permission: seal:generate_recovery
-  /api/v1/barrier/recovery/recover:
-    post:
-      operationId: post_api_v1_barrier_recovery_recover
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/barrier/recovery/recover
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:recover_with_keys
   /api/v1/barrier/recovery/status:
     get:
       operationId: get_api_v1_barrier_recovery_status
@@ -1402,30 +1390,6 @@ paths:
           description: Response of GET /api/v1/barrier/recovery/status
       x-quicbaas-auth: permission
       x-quicbaas-permission: seal:status
-  /api/v1/barrier/rekey:
-    post:
-      operationId: post_api_v1_barrier_rekey
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/barrier/rekey
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:rekey
-  /api/v1/barrier/root-token:
-    post:
-      operationId: post_api_v1_barrier_root_token
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/barrier/root-token
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:bootstrap
   /api/v1/barrier/seal:
     post:
       operationId: post_api_v1_barrier_seal
@@ -1450,30 +1414,6 @@ paths:
           description: Response of POST /api/v1/barrier/shamir/initialize
       x-quicbaas-auth: permission
       x-quicbaas-permission: seal:initialize_shamir
-  /api/v1/barrier/shamir/unseal-share:
-    post:
-      operationId: post_api_v1_barrier_shamir_unseal_share
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/barrier/shamir/unseal-share
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: barrier:unseal-share
-  /api/v1/barrier/shamir/unseal-shares:
-    post:
-      operationId: post_api_v1_barrier_shamir_unseal_shares
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/barrier/shamir/unseal-shares
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: barrier:unseal-share
   /api/v1/barrier/status:
     get:
       operationId: get_api_v1_barrier_status
@@ -3183,42 +3123,6 @@ paths:
           description: Response of POST /api/v1/iam/validate-client
       x-quicbaas-auth: permission
       x-quicbaas-permission: tenants:read
-  /api/v1/init/claim-cert/begin:
-    post:
-      operationId: post_api_v1_init_claim_cert_begin
-      tags:
-        - init
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/init/claim-cert/begin
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:claim_cert
-  /api/v1/init/claim-cert/complete:
-    post:
-      operationId: post_api_v1_init_claim_cert_complete
-      tags:
-        - init
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/init/claim-cert/complete
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:claim_cert
-  /api/v1/init/enroll-external-officer:
-    post:
-      operationId: post_api_v1_init_enroll_external_officer
-      tags:
-        - init
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/init/enroll-external-officer
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:enroll_custodian
   /api/v1/init/initialize:
     post:
       operationId: post_api_v1_init_initialize
@@ -3231,30 +3135,6 @@ paths:
           description: Response of POST /api/v1/init/initialize
       x-quicbaas-auth: permission
       x-quicbaas-permission: ceremony:initialize
-  /api/v1/init/officer-share/begin:
-    post:
-      operationId: post_api_v1_init_officer_share_begin
-      tags:
-        - init
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/init/officer-share/begin
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:claim_share_begin
-  /api/v1/init/officer-share/complete:
-    post:
-      operationId: post_api_v1_init_officer_share_complete
-      tags:
-        - init
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/init/officer-share/complete
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:claim_share_complete
   /api/v1/init/officers:
     get:
       operationId: get_api_v1_init_officers
@@ -7406,24 +7286,6 @@ paths:
           description: Response of POST /api/v1/tenants/{tenant_id}/barrier/unseal
       x-quicbaas-auth: permission
       x-quicbaas-permission: tenant_barrier:unseal
-  /api/v1/tenants/{tenant_id}/barrier/unseal-share:
-    post:
-      operationId: post_api_v1_tenants_tenant_id_barrier_unseal_share
-      tags:
-        - tenants
-      parameters:
-        - name: tenant_id
-          in: path
-          required: true
-          schema:
-            type: string
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/tenants/{tenant_id}/barrier/unseal-share
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: tenant_barrier:unseal
   /api/v1/tenants/{tenant_id}/entitlements:
     patch:
       operationId: patch_api_v1_tenants_tenant_id_entitlements
@@ -10753,18 +10615,6 @@ paths:
           description: Response of POST /v1/barrier/recovery/generate
       x-quicbaas-auth: permission
       x-quicbaas-permission: seal:generate_recovery
-  /v1/barrier/recovery/recover:
-    post:
-      operationId: post_v1_barrier_recovery_recover
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/barrier/recovery/recover
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:recover_with_keys
   /v1/barrier/recovery/status:
     get:
       operationId: get_v1_barrier_recovery_status
@@ -10777,30 +10627,6 @@ paths:
           description: Response of GET /v1/barrier/recovery/status
       x-quicbaas-auth: permission
       x-quicbaas-permission: seal:status
-  /v1/barrier/rekey:
-    post:
-      operationId: post_v1_barrier_rekey
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/barrier/rekey
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:rekey
-  /v1/barrier/root-token:
-    post:
-      operationId: post_v1_barrier_root_token
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/barrier/root-token
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: seal:bootstrap
   /v1/barrier/seal:
     post:
       operationId: post_v1_barrier_seal
@@ -10825,30 +10651,6 @@ paths:
           description: Response of POST /v1/barrier/shamir/initialize
       x-quicbaas-auth: permission
       x-quicbaas-permission: seal:initialize_shamir
-  /v1/barrier/shamir/unseal-share:
-    post:
-      operationId: post_v1_barrier_shamir_unseal_share
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/barrier/shamir/unseal-share
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: barrier:unseal-share
-  /v1/barrier/shamir/unseal-shares:
-    post:
-      operationId: post_v1_barrier_shamir_unseal_shares
-      tags:
-        - barrier
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/barrier/shamir/unseal-shares
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: barrier:unseal-share
   /v1/barrier/status:
     get:
       operationId: get_v1_barrier_status
@@ -10873,30 +10675,6 @@ paths:
           description: Response of POST /v1/barrier/unseal
       x-quicbaas-auth: permission
       x-quicbaas-permission: tenant_barrier:unseal
-  /v1/ceremony/claim-cert/begin:
-    post:
-      operationId: post_v1_ceremony_claim_cert_begin
-      tags:
-        - ceremony
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/ceremony/claim-cert/begin
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:claim_cert
-  /v1/ceremony/claim-cert/complete:
-    post:
-      operationId: post_v1_ceremony_claim_cert_complete
-      tags:
-        - ceremony
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/ceremony/claim-cert/complete
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:claim_cert
   /v1/ceremony/initialize:
     post:
       operationId: post_v1_ceremony_initialize
@@ -10909,30 +10687,6 @@ paths:
           description: Response of POST /v1/ceremony/initialize
       x-quicbaas-auth: permission
       x-quicbaas-permission: ceremony:initialize
-  /v1/ceremony/officer-share/begin:
-    post:
-      operationId: post_v1_ceremony_officer_share_begin
-      tags:
-        - ceremony
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/ceremony/officer-share/begin
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:claim_share_begin
-  /v1/ceremony/officer-share/complete:
-    post:
-      operationId: post_v1_ceremony_officer_share_complete
-      tags:
-        - ceremony
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/ceremony/officer-share/complete
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:claim_share_complete
   /v1/ceremony/officers:
     get:
       operationId: get_v1_ceremony_officers
@@ -10969,18 +10723,6 @@ paths:
           description: Response of GET /v1/ceremony/status
       x-quicbaas-auth: permission
       x-quicbaas-permission: ceremony:status
-  /v1/init/enroll-external-officer:
-    post:
-      operationId: post_v1_init_enroll_external_officer
-      tags:
-        - init
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /v1/init/enroll-external-officer
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: ceremony:enroll_custodian
   /v2:
     get:
       operationId: get_v2

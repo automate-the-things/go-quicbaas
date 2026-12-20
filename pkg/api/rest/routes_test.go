@@ -181,7 +181,12 @@ import (
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
-const baseRouteTableSize = 705
+// MINUS 21 for the barrier, ceremony and tenant-share operations go-qrdb
+// removed: /api/v1 and /v1 barrier recovery/recover, rekey, root-token,
+// shamir/unseal-share and shamir/unseal-shares; the ceremony claim-cert and
+// officer-share begin/complete pairs and enroll-external-officer on both
+// prefixes; and the tenant barrier unseal-share.
+const baseRouteTableSize = 684
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
