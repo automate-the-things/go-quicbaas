@@ -96,6 +96,8 @@ func TestObjectCLI_BucketKeyRoundTripOnRealCatalog(t *testing.T) {
 	objectContentType = "application/pdf"
 	out := captureStdoutOutput(func() { err = runObjectPutCommand(putCmd, []string{"docs/2026/report.pdf"}) })
 	require.NoError(t, err, out)
+	assert.Contains(t, out, "docs/2026/report.pdf")
+	assert.NotContains(t, out, "docs:2026/report.pdf")
 	objectFile = ""
 
 	objectOutputPath = filepath.Join(dir, "got.pdf")
@@ -115,12 +117,14 @@ func TestObjectCLI_BucketKeyRoundTripOnRealCatalog(t *testing.T) {
 
 	out = captureStdoutOutput(func() { err = runObjectHeadCommand(nil, []string{"docs/2026/report.pdf"}) })
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "docs:2026/report.pdf")
+	assert.Contains(t, out, "docs/2026/report.pdf")
+	assert.NotContains(t, out, "docs:2026/report.pdf")
 
 	objectPrefix = "2026/"
 	out = captureStdoutOutput(func() { err = runObjectListCommand(listCmd, []string{"docs"}) })
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "docs:2026/report.pdf")
+	assert.Contains(t, out, "docs/2026/report.pdf")
+	assert.NotContains(t, out, "docs:2026/report.pdf")
 	objectPrefix = ""
 
 	objectDeletePermanent = true

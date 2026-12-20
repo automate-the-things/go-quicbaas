@@ -90,14 +90,23 @@ func buildObjectSDKClientOptions() ([]quicbaas.Option, error) {
 
 // objectKeyArg converts the CLI's documented bucket/key spelling to the
 // catalog's namespace:path key: the first slash becomes the colon. A key
-// that already has a colon is canonical and passes unchanged, as does a
-// key with no slash, which the server validates.
+// whose bucket part (before the first slash) already has a colon is
+// canonical and passes unchanged, as does a key with no slash, which the
+// server validates. A colon after the first slash belongs to the path.
 func objectKeyArg(key string) string {
-	if strings.Contains(key, ":") {
+	bucket, path, ok := strings.Cut(key, "/")
+	if !ok || strings.Contains(bucket, ":") {
 		return key
 	}
-	if bucket, path, ok := strings.Cut(key, "/"); ok {
-		return bucket + ":" + path
+	return bucket + ":" + path
+}
+
+// objectKeyDisplay converts a catalog namespace:path key back to the
+// bucket/key spelling the verbs accept, so output names an object the way
+// the user typed it: the first colon becomes the slash.
+func objectKeyDisplay(key string) string {
+	if bucket, path, ok := strings.Cut(key, ":"); ok {
+		return bucket + "/" + path
 	}
 	return key
 }
@@ -130,7 +139,7 @@ func objectStatusToProto(status string) pb.ObjectStatus {
 
 func objectPutRespToProto(r *objectstorage.PutObjectResponse) *pb.PutObjectResponse {
 	return &pb.PutObjectResponse{
-		Key:       r.Key,
+		Key:       objectKeyDisplay(r.Key),
 		ObjectId:  r.ObjectID,
 		Checksum:  r.Checksum,
 		Size:      r.Size,
@@ -144,7 +153,7 @@ func objectPutRespToProto(r *objectstorage.PutObjectResponse) *pb.PutObjectRespo
 // object as an error, not as a response.
 func objectGetRespToProto(r *objectstorage.GetObjectResponse) *pb.GetObjectResponse {
 	return &pb.GetObjectResponse{
-		Key:         r.Key,
+		Key:         objectKeyDisplay(r.Key),
 		Value:       r.Value,
 		ContentType: r.ContentType,
 		Checksum:    r.Checksum,
@@ -163,7 +172,7 @@ func objectGetRespToProto(r *objectstorage.GetObjectResponse) *pb.GetObjectRespo
 // the server removed every backend copy.
 func objectDeleteRespToProto(r *objectstorage.DeleteObjectResponse) *pb.DeleteObjectResponse {
 	return &pb.DeleteObjectResponse{
-		Key:       r.Key,
+		Key:       objectKeyDisplay(r.Key),
 		Deleted:   r.Success,
 		Permanent: r.Success && r.Permanent,
 		DeletedAt: nanosToTimestamp(r.Timestamp),
@@ -172,7 +181,7 @@ func objectDeleteRespToProto(r *objectstorage.DeleteObjectResponse) *pb.DeleteOb
 
 func objectHeadRespToProto(r *objectstorage.HeadObjectResponse) *pb.HeadObjectResponse {
 	return &pb.HeadObjectResponse{
-		Key:          r.Key,
+		Key:          objectKeyDisplay(r.Key),
 		Exists:       r.Exists,
 		Size:         r.Size,
 		Checksum:     r.Checksum,
@@ -189,7 +198,7 @@ func objectHeadRespToProto(r *objectstorage.HeadObjectResponse) *pb.HeadObjectRe
 
 func objectSummaryToProtoInfo(s *objectstorage.ObjectSummary) *pb.ObjectInfo {
 	return &pb.ObjectInfo{
-		Key:         s.Key,
+		Key:         objectKeyDisplay(s.Key),
 		Size:        s.Size,
 		ContentType: s.ContentType,
 		Version:     s.Version,
@@ -225,7 +234,7 @@ func objectListByTenantRespToProto(r *objectstorage.ListByTenantResponse, includ
 	keys := make([]string, 0, len(r.Objects))
 	for _, s := range r.Objects {
 		if s != nil {
-			keys = append(keys, s.Key)
+			keys = append(keys, objectKeyDisplay(s.Key))
 		}
 	}
 	out := &pb.ListByTenantResponse{
