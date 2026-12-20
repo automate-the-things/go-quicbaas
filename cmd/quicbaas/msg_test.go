@@ -1352,6 +1352,7 @@ func TestExpandEnvVars_UndefinedVariable(t *testing.T) {
 // =============================================================================
 
 func TestCreateObjectStorageGRPCClient_TLSEnabled_MissingCert(t *testing.T) {
+	withClientTLSGlobals(t) // no data-dir CA either
 	origTLSCert := tlsCert
 	origTLSKey := tlsKey
 	origTLSCA := tlsCA
@@ -1372,6 +1373,7 @@ func TestCreateObjectStorageGRPCClient_TLSEnabled_MissingCert(t *testing.T) {
 }
 
 func TestCreateObjectStorageGRPCClient_TLSEnabled_MissingKey(t *testing.T) {
+	withClientTLSGlobals(t) // no data-dir CA either
 	origTLSCert := tlsCert
 	origTLSKey := tlsKey
 	origTLSCA := tlsCA

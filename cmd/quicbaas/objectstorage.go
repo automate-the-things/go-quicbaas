@@ -1236,25 +1236,23 @@ func createObjectStorageGRPCClient() (*grpc.Client, error) {
 		grpc.WithMaxRetryBackoff(5 * time.Second),
 	}
 
-	// Add TLS configuration. QuicBaaS bans insecure TLS — explicit CA
-	// trust required (via --tls-ca or mTLS via --tls-cert/--tls-key).
-	switch {
-	case tlsCert != "" && tlsKey != "":
-		opts = append(opts, grpc.WithTLS(tlsCert, tlsKey, tlsCA))
-	case tlsCA != "":
-		opt, err := grpcCAOnlyTLSOption(tlsCA)
-		if err != nil {
-			return nil, errors.Wrapf(err, errors.ErrConfiguration,
-				"createObjectStorageGRPCClient", "failed to load --tls-ca")
-		}
-		opts = append(opts, opt)
-	default:
+	// TLS follows the rule every other verb uses (buildTLSConfig): --tls-ca,
+	// else the data directory's CA, plus an optional --tls-cert/--tls-key
+	// client pair. gRPC always runs over TLS, so --tls adds nothing; with no
+	// CA and no client pair the connection is refused before dialing.
+	tlsCfg, err := buildTLSConfig()
+	if err != nil {
+		return nil, errors.Wrapf(err, errors.ErrConfiguration,
+			"createObjectStorageGRPCClient", "failed to load TLS configuration")
+	}
+	if tlsCfg == nil {
 		return nil, errors.Newf(
 			errors.ErrConfiguration,
 			"createObjectStorageGRPCClient",
-			"TLS is required for gRPC connections (use --tls-cert, --tls-key, and --tls-ca)",
+			"TLS is required for gRPC connections (use --tls-ca, or --tls-cert and --tls-key, or a data directory with certs/ca-chain.crt)",
 		)
 	}
+	opts = append(opts, grpc.WithTLSConfig(tlsCfg))
 
 	client, err := grpc.NewClient(address, opts...)
 	if err != nil {
