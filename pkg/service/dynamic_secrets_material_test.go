@@ -285,9 +285,12 @@ func TestDynamicSecrets_MaterialNeverPersisted(t *testing.T) {
 	record, err := f.svc.loadCredential(ctx, id)
 	require.NoError(t, err)
 	require.NotNil(t, record)
-	require.Equal(t, credentials.DurableData(resp.Credential.Data), record.Data,
-		"credential %s's record carries more Data than its material ID", id)
+	require.Len(t, record.Data, 1, "credential %s's record carries more Data than its material ID", id)
 	require.NotEmpty(t, record.Data[credentials.MaterialIDKey], "credential %s's record has no material ID", id)
+	_, exposed := resp.Credential.Data[credentials.MaterialIDKey]
+	require.False(t, exposed, "credential %s's generate response exposes its material ID", id)
+	require.ElementsMatch(t, []string{"value", "reference"}, mapKeys(resp.Credential.Data),
+		"credential %s's generate response carries only its value and reference", id)
 	require.Equal(t, resp.LeaseID, record.LeaseID)
 
 	held, err := f.leases.GetLease(ctx, resp.LeaseID)
@@ -295,6 +298,15 @@ func TestDynamicSecrets_MaterialNeverPersisted(t *testing.T) {
 	for k, v := range held.Metadata {
 		require.False(t, strings.Contains(v, value), "lease metadata %q carries credential %s's value", k, id)
 	}
+}
+
+
+func mapKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }
 
 func TestDynamicSecrets_MaterialNeverLogged(t *testing.T) {

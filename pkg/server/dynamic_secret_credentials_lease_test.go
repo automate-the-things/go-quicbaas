@@ -496,3 +496,91 @@ func TestCredentialRetrieveFrom_MintAndResolveAcrossAGraphReplacement(t *testing
 	_, err = resolve(system, "static-secret")
 	require.ErrorIs(t, err, qrdbsecret.ErrNilSystemCredentialService)
 }
+
+
+// A credential the dynamic-secrets service minted is written and deleted
+// only by its generator and its lease's teardown: the direct credential API,
+// guarded and through the native proxy, refuses to store, submit, rotate or
+// delete it whether its lease is active or expired, and refuses every such
+// call while no lease validator is attached. A static name, and a name that
+// only looks generated, are written as before.
+func TestDynamicSecretCredentials_GuardRefusesDirectWritesOfAGeneratedCredential(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	srv := &Server{}
+	fake, name := dscDirectReadFixture(t)
+	guarded := srv.guardCredentialServicer(fake)
+
+	requireRefused := func(cs qrdbsdk.ServiceCredentialServicer, why string) {
+		t.Helper()
+		before := fake.callCount()
+		require.ErrorIs(t, cs.CredentialStore(ctx, name, []byte("replacement")), errGeneratedCredentialWrite, why)
+		require.ErrorIs(t, cs.CredentialSubmit(ctx, name, []byte("replacement")), errGeneratedCredentialWrite, why)
+		_, err := cs.CredentialRotate(ctx, name, qrdbsdk.RotateOptions{NewValue: []byte("rotated")})
+		require.ErrorIs(t, err, errGeneratedCredentialWrite, why)
+		require.ErrorIs(t, cs.CredentialDelete(ctx, name), errGeneratedCredentialWrite, why)
+		require.Equal(t, before, fake.callCount(), "a refused write reached the store: %s", why)
+		require.True(t, fake.holds(name), "the minted credential was changed: %s", why)
+	}
+
+	err := guarded.CredentialStore(ctx, name, []byte("replacement"))
+	require.ErrorIs(t, err, errNoDynamicCredentialLeases, "a write was let through with no lease validator")
+	requireRefused(guarded, "no lease validator")
+
+	leases := newDSCLeases()
+	attachDSCLeases(srv, leases)
+	leases.activate(dscCredID)
+	requireRefused(guarded, "active lease")
+	leases.expire(dscCredID)
+	requireRefused(guarded, "expired lease")
+	srv.publishCredentialServicer(fake)
+	requireRefused(newQRDBCredentialServicerProxy(srv), "native proxy")
+
+	require.NoError(t, guarded.CredentialStore(ctx, "static-secret", []byte("new")))
+	require.NoError(t, guarded.CredentialDelete(ctx, "static-secret"))
+	const neverMinted = "fedcba9876543210fedcba9876543210"
+	leases.markNeverMinted(neverMinted)
+	byHand := credstore.ReferenceName(neverMinted)
+	require.NoError(t, guarded.CredentialStore(ctx, byHand, []byte("by hand")), "a never-minted dynamic-* name was refused")
+	require.True(t, fake.holds(byHand))
+	require.NoError(t, guarded.CredentialDelete(ctx, byHand))
+	require.False(t, fake.holds(byHand))
+}
+
+// On a seal-enabled node the native credential proxy resolves the node's
+// credential service on every call: after a re-unseal or an encryption
+// migration replaces the node's service graph, direct reads and writes reach
+// the replacement, as credential:// reads do, and never the service the
+// proxy saw first.
+func TestDynamicSecretCredentials_ProxyFollowsANodeGraphReplacement(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	srv := buildSealEnabledNodeServer(t)
+	replacement := buildSealEnabledNodeServer(t)
+	attachDSCLeases(srv, newDSCLeases())
+	original := srv.getQRDBNode()
+	t.Cleanup(func() { srv.setQRDBNode(original) })
+	before, after := original.Services().Credential, replacement.getQRDBNode().Services().Credential
+	srv.publishCredentialServicer(before)
+	proxy := newQRDBCredentialServicerProxy(srv)
+	registry := srv.buildSecretRegistry()
+
+	require.NoError(t, before.CredentialStore(ctx, "proxy-static", []byte("before")))
+	require.NoError(t, after.CredentialStore(ctx, "proxy-static", []byte("after")))
+	v, err := proxy.CredentialRetrieve(ctx, "proxy-static")
+	require.NoError(t, err)
+	require.Equal(t, []byte("before"), v)
+
+	srv.setQRDBNode(replacement.getQRDBNode())
+	v, err = proxy.CredentialRetrieve(ctx, "proxy-static")
+	require.NoError(t, err)
+	require.Equal(t, []byte("after"), v, "a direct read reached the replaced credential service")
+	require.True(t, dscResolvesTo(t, func() (*qrdbsecret.SecretValue, error) {
+		return registry.Resolve(ctx, "credential://proxy-static")
+	}, "after"), "a credential:// read reached the replaced credential service")
+
+	require.NoError(t, proxy.CredentialStore(ctx, "proxy-direct", []byte("written")))
+	v, err = after.CredentialRetrieve(ctx, "proxy-direct")
+	require.NoError(t, err)
+	require.Equal(t, []byte("written"), v)
+	_, err = before.CredentialRetrieve(ctx, "proxy-direct")
+	require.Error(t, err, "a direct write reached the replaced credential service")
+}

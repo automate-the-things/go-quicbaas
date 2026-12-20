@@ -40,10 +40,80 @@ type fakeStores struct {
 	deleteErr error
 	lastPut   []byte
 	failFor   error
+	// retained holds a credential's non-current versions, as a rotation
+	// with a grace period leaves them.
+	retained map[string]map[string][]fakeVersion
+}
+
+// fakeVersion is one retained version; expired is a version whose grace
+// period has elapsed.
+type fakeVersion struct {
+	value   []byte
+	expired bool
+}
+
+// retain records value as a retained version of name in tenant's store.
+func (f *fakeStores) retain(tenant, name string, value []byte, expired bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.retained == nil {
+		f.retained = map[string]map[string][]fakeVersion{}
+	}
+	if f.retained[tenant] == nil {
+		f.retained[tenant] = map[string][]fakeVersion{}
+	}
+	f.retained[tenant][name] = append(f.retained[tenant][name], fakeVersion{value: append([]byte(nil), value...), expired: expired})
+}
+
+// expireAll ends the grace period of every retained version.
+func (f *fakeStores) expireAll() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, byName := range f.retained {
+		for name, vs := range byName {
+			for i := range vs {
+				vs[i].expired = true
+			}
+			byName[name] = vs
+		}
+	}
 }
 
 func newFakeStores() *fakeStores {
 	return &fakeStores{data: map[string]map[string][]byte{}}
+}
+
+
+func (s *fakeStore) ListVersions(_ context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	old := s.f.retained[s.tenant][name]
+	_, current := s.f.data[s.tenant][name]
+	if !current && len(old) == 0 {
+		return nil, fmt.Errorf("fake list versions: %w", qrdbsdk.ErrCredentialNotFound)
+	}
+	var out []qrdbsdk.CredentialVersion
+	for i := range old {
+		out = append(out, qrdbsdk.CredentialVersion{Name: name, Version: uint64(i + 1)})
+	}
+	if current {
+		out = append(out, qrdbsdk.CredentialVersion{Name: name, Version: uint64(len(old) + 1), IsCurrent: true})
+	}
+	return out, nil
+}
+
+func (s *fakeStore) RetrieveVersion(_ context.Context, name string, version uint64) ([]byte, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	old := s.f.retained[s.tenant][name]
+	if version == 0 || version > uint64(len(old)) {
+		return nil, fmt.Errorf("fake retrieve version: %w", qrdbsdk.ErrVersionNotFound)
+	}
+	v := old[version-1]
+	if v.expired {
+		return nil, fmt.Errorf("fake retrieve version: %w", qrdbsdk.ErrVersionExpired)
+	}
+	return append([]byte(nil), v.value...), nil
 }
 
 func (f *fakeStores) storeFor(ctx context.Context) (Store, error) {
@@ -236,6 +306,69 @@ func TestCredstore_RevokeDeletesOnlyTheMintedValue(t *testing.T) {
 	err = failing.Revoke(ctx, cred)
 	require.ErrorIs(t, err, boom)
 	require.ErrorContains(t, err, cred.CredentialID)
+}
+
+
+// noVersionsStore reads back the current value but cannot read retained
+// versions.
+type noVersionsStore struct {
+	value   []byte
+	deletes int
+}
+
+func (s *noVersionsStore) Put(context.Context, string, []byte) error { return nil }
+func (s *noVersionsStore) Delete(context.Context, string) error {
+	s.deletes++
+	return nil
+}
+func (s *noVersionsStore) Retrieve(context.Context, string) ([]byte, error) {
+	return append([]byte(nil), s.value...), nil
+}
+
+// A credential rotated with a grace period keeps its minted value readable
+// by version: the revoke fails, so the teardown keeps the lease binding,
+// until that version is inaccessible. The rotated value is never deleted.
+func TestCredstore_RevokeKeepsTheBindingWhileTheMintedVersionIsRetained(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeStores()
+	g := newTestGenerator(t, f)
+	cred, err := g.Generate(ctx, testRole(nil))
+	require.NoError(t, err)
+	name := ReferenceName(cred.CredentialID)
+	minted := []byte(cred.Data["value"])
+
+	// A rotation in grace: the minted value is a retained version.
+	f.retain("", name, []byte("older"), false)
+	f.retain("", name, minted, false)
+	store, err := f.storeFor(ctx)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(ctx, name, []byte("rotated")))
+
+	for _, c := range []*credentials.Credential{
+		cred,
+		{CredentialID: cred.CredentialID, Data: credentials.DurableData(cred.Data)},
+	} {
+		err = g.Revoke(ctx, c)
+		require.ErrorIs(t, err, ErrMintedVersionRetained)
+		require.ErrorContains(t, err, cred.CredentialID)
+		require.NotContains(t, err.Error(), string(minted))
+		held, ok := f.get("", name)
+		require.True(t, ok, "the revoke deleted the rotated value")
+		require.Equal(t, []byte("rotated"), held)
+	}
+
+	f.expireAll()
+	require.NoError(t, g.Revoke(ctx, cred), "a minted version past its grace is inaccessible")
+	held, ok := f.get("", name)
+	require.True(t, ok)
+	require.Equal(t, []byte("rotated"), held)
+
+	nv := &noVersionsStore{value: []byte("rotated")}
+	blind, err := NewGenerator(func(context.Context) (Store, error) { return nv, nil })
+	require.NoError(t, err)
+	err = blind.Revoke(ctx, cred)
+	require.ErrorContains(t, err, "cannot read retained versions", "a store that cannot show the version is gone is refused")
+	require.Zero(t, nv.deletes)
 }
 
 // TestCredstore_RetriedRevokeFromTheStoredRecordKeepsAReplacement is a

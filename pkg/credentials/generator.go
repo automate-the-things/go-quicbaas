@@ -100,6 +100,23 @@ func DurableData(data map[string]string) map[string]string {
 	return map[string]string{MaterialIDKey: id}
 }
 
+
+// PublicData returns the part of Credential.Data a caller is given: every
+// entry but MaterialIDKey, which is internal to teardown and stays on the
+// durable record only. data itself is not changed.
+func PublicData(data map[string]string) map[string]string {
+	if _, ok := data[MaterialIDKey]; !ok {
+		return data
+	}
+	out := make(map[string]string, len(data)-1)
+	for k, v := range data {
+		if k != MaterialIDKey {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // GeneratorRegistry manages registered credential generators.
 // It provides a central registry for looking up generators by type.
 type GeneratorRegistry struct {

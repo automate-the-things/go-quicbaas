@@ -56,11 +56,36 @@ func (s *Server) publishCredentialServicer(cs qrdbsdk.ServiceCredentialServicer)
 	s.credentialServicer.Store(&credentialServicerRef{servicer: s.guardCredentialServicer(cs)})
 }
 
-// servicer returns the credential servicer published at the time of the
-// call, or errQRDBCredentialNotConfigured when there is none.
+
+// currentNodeCredentialServicer is the credential service of the node's
+// current seal-layer service graph, or nil when the node has none (seal
+// disabled, or no node).
+func (s *Server) currentNodeCredentialServicer() qrdbsdk.ServiceCredentialServicer {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil || svcs.Barrier == nil || svcs.Credential == nil {
+		return nil
+	}
+	return svcs.Credential
+}
+
+// servicer returns the credential servicer of the node's current service
+// graph, resolved on every call, or else the one published at the time of the
+// call, or errQRDBCredentialNotConfigured when there is none. A re-unseal or
+// an encryption migration replaces the node's service graph and closes the
+// old storage, so a seal-enabled node's servicer is never captured: direct
+// reads and writes follow the replacement, as minting and credential://
+// reads do. The published servicer serves the seal-off node, whose bootstrap
+// credential service is not part of the node's graph.
 func (p *qrdbCredentialServicerProxy) servicer() (qrdbsdk.ServiceCredentialServicer, error) {
 	if p.s == nil {
 		return nil, errQRDBCredentialNotConfigured
+	}
+	if cs := p.s.currentNodeCredentialServicer(); cs != nil {
+		return p.s.guardCredentialServicer(cs), nil
 	}
 	if ref := p.s.credentialServicer.Load(); ref != nil && ref.servicer != nil {
 		return ref.servicer, nil

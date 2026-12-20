@@ -67,6 +67,19 @@ type Retriever interface {
 	Retrieve(ctx context.Context, name string) ([]byte, error)
 }
 
+// VersionReader is a Store that reads a credential's retained versions.
+// Revoke needs it when the current value is not the minted one: a rotation's
+// grace period can keep the minted value readable by version number.
+type VersionReader interface {
+	ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error)
+	RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error)
+}
+
+// ErrMintedVersionRetained is Revoke's answer while a retained historical
+// version still holds the minted value: the teardown keeps the lease binding
+// and retries, so the value is never readable without its lease.
+var ErrMintedVersionRetained = errors.New("credstore: the minted value is still readable as a retained version")
+
 // StoreFor returns the Store for ctx's tenant. It fails closed: a tenant
 // with no unsealed barrier is an error, never the system store.
 type StoreFor func(ctx context.Context) (Store, error)
@@ -222,6 +235,47 @@ func materialID(value []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+
+// mintedVersionRetained returns ErrMintedVersionRetained when a retained
+// non-current version of credential id still holds the minted value, nil
+// when none does. A store that cannot read versions, or a version read that
+// fails, is an error: the revoke cannot show the value is gone.
+func mintedVersionRetained(ctx context.Context, store Store, id string, isMinted func([]byte) bool) error {
+	versions, ok := store.(VersionReader)
+	if !ok {
+		return fmt.Errorf("credstore: revoke %s: the credential store cannot read retained versions", id)
+	}
+	name := ReferenceName(id)
+	list, err := versions.ListVersions(ctx, name)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrCredentialNotFound) {
+			return nil
+		}
+		return fmt.Errorf("credstore: revoke %s: list versions: %w", id, err)
+	}
+	for _, v := range list {
+		if v.IsCurrent {
+			continue
+		}
+		held, err := versions.RetrieveVersion(ctx, name, v.Version)
+		if err != nil {
+			// A version whose grace period has elapsed is denied to every
+			// reader, as one that is gone.
+			if errors.Is(err, qrdbsdk.ErrCredentialNotFound) || errors.Is(err, qrdbsdk.ErrVersionNotFound) ||
+				errors.Is(err, qrdbsdk.ErrVersionExpired) {
+				continue
+			}
+			return fmt.Errorf("credstore: revoke %s: read version %d: %w", id, v.Version, err)
+		}
+		retained := isMinted(held)
+		clear(held)
+		if retained {
+			return fmt.Errorf("credstore: revoke %s: version %d: %w", id, v.Version, ErrMintedVersionRetained)
+		}
+	}
+	return nil
+}
+
 // Revoke deletes the credential from the caller's credential store. A
 // credential that is already gone is success, so the revoke is idempotent.
 func (g *Generator) Revoke(ctx context.Context, cred *credentials.Credential) error {
@@ -252,15 +306,21 @@ func (g *Generator) Revoke(ctx context.Context, cred *credentials.Credential) er
 			}
 			return fmt.Errorf("credstore: revoke %s: read back: %w", id, err)
 		}
-		var same bool
-		if minted != "" {
-			same = subtle.ConstantTimeCompare(held, []byte(minted)) == 1
-		} else {
-			same = subtle.ConstantTimeCompare([]byte(materialID(held)), []byte(mintedID)) == 1
+		isMinted := func(v []byte) bool {
+			if minted != "" {
+				return subtle.ConstantTimeCompare(v, []byte(minted)) == 1
+			}
+			return subtle.ConstantTimeCompare([]byte(materialID(v)), []byte(mintedID)) == 1
 		}
+		same := isMinted(held)
 		clear(held)
 		if !same {
-			return nil
+			// The current value is not the minted one, so it is left alone.
+			// The minted value may still be readable as a retained version
+			// (a rotation with a grace period): the revoke then fails, and
+			// the teardown keeps the credential record, so the version stays
+			// bound to its expired lease until it is inaccessible.
+			return mintedVersionRetained(ctx, store, id, isMinted)
 		}
 	}
 	if err := store.Delete(ctx, ReferenceName(id)); err != nil {

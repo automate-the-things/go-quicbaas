@@ -735,8 +735,12 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 		"ttl":           ttl.String(),
 	}).Info("Dynamic credential generated")
 
+	// The material ID is teardown's handle on the minted value: it stays on
+	// the durable record and is never part of the caller's response.
+	public := *credential
+	public.Data = credentials.PublicData(credential.Data)
 	return &GenerateCredentialResponse{
-		Credential: credential,
+		Credential: &public,
 		Lease:      credLease,
 		LeaseID:    credLease.LeaseID,
 	}, nil

@@ -144,7 +144,7 @@ func TestDynamicSecretsCredentialGenerate(t *testing.T) {
 		require.Falsef(t, strings.HasSuffix(v, "="), "credential %d value is unpadded", i)
 		raw, err := base64.RawURLEncoding.DecodeString(v)
 		require.NoErrorf(t, err, "credential %d value is unpadded base64url", i)
-		require.Lenf(t, raw, 32, "credential %d value decodes to the default 32 bytes", i)
+		require.Equalf(t, 32, len(raw), "credential %d value decodes to the default 32 bytes", i)
 	}
 	require.NotEqual(t, first.CredentialID, second.CredentialID, "each generation has its own ID")
 	require.False(t, first.Secret["value"] == second.Secret["value"], "each generation has its own value")
@@ -157,7 +157,7 @@ func TestDynamicSecretsCredentialHexConfig(t *testing.T) {
 
 	c := generateDynamicCredential(t, bearer, role)
 	v := c.Secret["value"]
-	require.Len(t, v, 96, "48 bytes hex-encode to 96 characters")
+	require.Equal(t, 96, len(v), "48 bytes hex-encode to 96 characters")
 	_, err := hex.DecodeString(v)
 	require.NoError(t, err, "value decodes as hex")
 }

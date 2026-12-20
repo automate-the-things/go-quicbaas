@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -64,6 +65,14 @@ func (t tenantCredentialStore) Retrieve(ctx context.Context, name string) ([]byt
 	return t.svc.RetrieveCredential(ctx, name)
 }
 
+func (t tenantCredentialStore) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
+	return t.svc.ListCredentialVersions(ctx, name)
+}
+
+func (t tenantCredentialStore) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+	return t.svc.RetrieveCredentialVersion(ctx, name, version)
+}
+
 // systemStoreAdapter writes to the system credential service.
 type systemStoreAdapter struct {
 	svc systemCredentialStore
@@ -79,6 +88,33 @@ func (a systemStoreAdapter) Delete(ctx context.Context, name string) error {
 
 func (a systemStoreAdapter) Retrieve(ctx context.Context, name string) ([]byte, error) {
 	return a.svc.CredentialRetrieve(ctx, name)
+}
+
+// systemCredentialVersions is the part of the system credential service that
+// reads a credential's retained versions.
+type systemCredentialVersions interface {
+	CredentialListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error)
+	CredentialRetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error)
+}
+
+// errNoSystemCredentialVersions is the answer of a system credential service
+// that cannot read retained versions.
+var errNoSystemCredentialVersions = errors.New("dynamic secrets: the system credential service cannot read credential versions")
+
+func (a systemStoreAdapter) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
+	v, ok := a.svc.(systemCredentialVersions)
+	if !ok {
+		return nil, errNoSystemCredentialVersions
+	}
+	return v.CredentialListVersions(ctx, name)
+}
+
+func (a systemStoreAdapter) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+	v, ok := a.svc.(systemCredentialVersions)
+	if !ok {
+		return nil, errNoSystemCredentialVersions
+	}
+	return v.CredentialRetrieveVersion(ctx, name, version)
 }
 
 // dynamicCredentialStores routes the credential generator's writes the way
@@ -351,6 +387,69 @@ func (g *leaseGuardedCredentialServicer) CredentialRetrieveVersion(ctx context.C
 		return nil, err
 	}
 	return g.ServiceCredentialServicer.CredentialRetrieveVersion(ctx, name, version)
+}
+
+
+// errGeneratedCredentialWrite refuses a direct write, rotation or delete of
+// a credential the dynamic-secrets service minted.
+var errGeneratedCredentialWrite = errors.New("dynamic secrets: a generated credential is written and deleted only through its lease")
+
+// refuseGeneratedCredentialWrite returns nil when the direct credential API
+// may write, rotate or delete name: it is not a generated credential's name,
+// or the dynamic-secrets service never minted it. A credential the service
+// minted is changed only by its generator and its lease's teardown, so no
+// direct writer can rotate a leased value into a version history that
+// outlives the lease, or replace it between the teardown's check of the
+// minted value and its delete. A name the service cannot classify (no lease
+// validator, or a failed lookup) is refused.
+func (g *leaseGuardedCredentialServicer) refuseGeneratedCredentialWrite(ctx context.Context, name string) error {
+	credentialID, dynamic := credstore.ParseReferenceName(name)
+	if !dynamic {
+		return nil
+	}
+	var v service.DynamicCredentialLeaseValidator
+	if g.validator != nil {
+		v = g.validator()
+	}
+	if v == nil {
+		return fmt.Errorf("%w: credential %q: %w", errGeneratedCredentialWrite, name, errNoDynamicCredentialLeases)
+	}
+	err := v.ValidateCredentialLease(tenantctx.WithSystem(ctx), credentialID)
+	if errors.Is(err, service.ErrNotGeneratedCredential) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: credential %q: %w", errGeneratedCredentialWrite, name, err)
+	}
+	return fmt.Errorf("%w: credential %q", errGeneratedCredentialWrite, name)
+}
+
+func (g *leaseGuardedCredentialServicer) CredentialStore(ctx context.Context, name string, value []byte) error {
+	if err := g.refuseGeneratedCredentialWrite(ctx, name); err != nil {
+		return err
+	}
+	return g.ServiceCredentialServicer.CredentialStore(ctx, name, value)
+}
+
+func (g *leaseGuardedCredentialServicer) CredentialSubmit(ctx context.Context, name string, value []byte) error {
+	if err := g.refuseGeneratedCredentialWrite(ctx, name); err != nil {
+		return err
+	}
+	return g.ServiceCredentialServicer.CredentialSubmit(ctx, name, value)
+}
+
+func (g *leaseGuardedCredentialServicer) CredentialDelete(ctx context.Context, name string) error {
+	if err := g.refuseGeneratedCredentialWrite(ctx, name); err != nil {
+		return err
+	}
+	return g.ServiceCredentialServicer.CredentialDelete(ctx, name)
+}
+
+func (g *leaseGuardedCredentialServicer) CredentialRotate(ctx context.Context, name string, opts qrdbsdk.RotateOptions) (*qrdbsdk.RotateResult, error) {
+	if err := g.refuseGeneratedCredentialWrite(ctx, name); err != nil {
+		return nil, err
+	}
+	return g.ServiceCredentialServicer.CredentialRotate(ctx, name, opts)
 }
 
 // dynamicCredentialLeaseValidator is the dynamic-secrets service's lease
