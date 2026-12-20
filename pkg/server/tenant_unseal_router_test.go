@@ -21,7 +21,6 @@ import (
 
 	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"

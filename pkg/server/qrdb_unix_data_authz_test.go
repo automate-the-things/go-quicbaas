@@ -21,10 +21,9 @@ import (
 	"sync"
 	"testing"
 
-	qrdbv1 "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
-	qrdbpermv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
@@ -152,7 +151,7 @@ func qrdbInvoke(ctx context.Context, t *testing.T, conn *ggrpc.ClientConn, metho
 func qrdbProtoPermission(t *testing.T, method string) string {
 	t.Helper()
 	md := qrdbServiceMethod(t, method)
-	perm, ok := proto.GetExtension(md.Options(), qrdbpermv1.E_Permission).(string)
+	perm, ok := proto.GetExtension(md.Options(), qrdbv1.E_Permission).(string)
 	require.True(t, ok && perm != "", "%s carries no qrdb.v1.permission option", method)
 	return perm
 }
@@ -315,7 +314,7 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 	var expected []string
 	authz.take()
 	for _, m := range qrdbServiceMethods(t) {
-		perm, _ := proto.GetExtension(qrdbServiceMethod(t, m).Options(), qrdbpermv1.E_Permission).(string)
+		perm, _ := proto.GetExtension(qrdbServiceMethod(t, m).Options(), qrdbv1.E_Permission).(string)
 		resource, _, _ := strings.Cut(perm, ":")
 		if !slices.Contains(dataResources, resource) {
 			continue

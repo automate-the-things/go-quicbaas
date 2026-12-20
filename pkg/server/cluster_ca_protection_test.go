@@ -38,10 +38,12 @@ func TestClusterCAKeyProtection_SealsThePassphrase(t *testing.T) {
 	protection, err := s.clusterCAKeyProtection()
 	require.NoError(t, err)
 	require.NotNil(t, protection.Passphrase)
-	buf, err := protection.Passphrase.Open()
+	buf, err := protection.Passphrase.Open(context.Background())
 	require.NoError(t, err)
 	defer buf.Destroy()
-	assert.Equal(t, "cluster-ca-passphrase", string(buf.Bytes()))
+	same, err := buf.EqualBytes([]byte("cluster-ca-passphrase"))
+	require.NoError(t, err)
+	assert.True(t, same, "the sealed passphrase must open to the configured one")
 	assert.False(t, protection.AllowInsecure)
 
 	cfg.Raft.RaftEnrollment.CAKeyPassphrase = ""

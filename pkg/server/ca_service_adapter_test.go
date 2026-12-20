@@ -139,9 +139,11 @@ func (f *fakeTrustedCA) SignCSR(_ context.Context, csrPEM []byte, opts *xkmssdk.
 		NotBefore:    time.Now().Add(-time.Minute),
 		NotAfter:     time.Now().Add(time.Hour),
 	}
-	// Mirror the real CA: synthesize the tenant-scoped SPIFFE URI SAN from the
-	// supplied options so end-to-end SAN assertions exercise the real path.
+	// Mirror the real CA: synthesize the tenant's SPIFFE URI SAN (the tenant
+	// is the trust domain) and name the tenant in the first Subject OU, so
+	// end-to-end tenant assertions exercise the real path.
 	if opts != nil && opts.SPIFFETrustDomain != "" && opts.TenantID != "" {
+		template.Subject.OrganizationalUnit = append([]string{opts.TenantID}, template.Subject.OrganizationalUnit...)
 		kind := opts.SPIFFEKind
 		if kind == "" {
 			kind = qrdbspiffe.KindUser
@@ -150,7 +152,7 @@ func (f *fakeTrustedCA) SignCSR(_ context.Context, csrPEM []byte, opts *xkmssdk.
 		if name == "" {
 			name = csr.Subject.CommonName
 		}
-		id := qrdbspiffe.ID{TrustDomain: opts.SPIFFETrustDomain, TenantID: opts.TenantID, Kind: kind, Name: name}
+		id := qrdbspiffe.ID{TrustDomain: opts.TenantID, Kind: kind, Name: name}
 		u, perr := url.Parse(id.String())
 		if perr != nil {
 			return nil, perr
