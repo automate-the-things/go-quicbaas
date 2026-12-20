@@ -1252,12 +1252,23 @@ func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDoc
 		Provider:  req.Provider,
 	}
 	if req.ChunkConfig != nil {
-		ragReq.ChunkConfig = &chunker.Config{
-			Strategy:  req.ChunkConfig.Strategy,
-			ChunkSize: req.ChunkConfig.ChunkSize,
-			Overlap:   req.ChunkConfig.Overlap,
-			MinSize:   req.ChunkConfig.MinSize,
+		// Every transport leaves a chunk field the caller omitted at zero
+		// and the node fills it from the chunker's defaults, as go-qrdb's
+		// own ingest adapter does.
+		cfg := chunker.DefaultConfig()
+		if req.ChunkConfig.Strategy != "" {
+			cfg.Strategy = req.ChunkConfig.Strategy
 		}
+		if req.ChunkConfig.ChunkSize != 0 {
+			cfg.ChunkSize = req.ChunkConfig.ChunkSize
+		}
+		if req.ChunkConfig.Overlap != 0 {
+			cfg.Overlap = req.ChunkConfig.Overlap
+		}
+		if req.ChunkConfig.MinSize != 0 {
+			cfg.MinSize = req.ChunkConfig.MinSize
+		}
+		ragReq.ChunkConfig = cfg
 	}
 	// Missing metadata is a new document: nothing to replace. Unreadable
 	// metadata stops the ingest before anything is written. The document's
