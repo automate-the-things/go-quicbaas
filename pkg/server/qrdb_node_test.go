@@ -129,7 +129,7 @@ func TestBuildQRDBConfig_DataDirFallbackToBarrierDir(t *testing.T) {
 
 // TestBuildQRDBConfig_SPIFFETrustDomainReachesNode covers #125: the trust
 // domain an SDK consumer sets on iam.spiffe_trust_domain must reach the
-// embedded node's auth.spiffe_trust_domain in both modes, so the node's mTLS
+// embedded node's cluster trust domain in both modes, so the node's mTLS
 // authenticator pins the same domain the first-boot admin certificate carries.
 func TestBuildQRDBConfig_SPIFFETrustDomainReachesNode(t *testing.T) {
 	for _, clusterMode := range []bool{false, true} {
@@ -138,7 +138,7 @@ func TestBuildQRDBConfig_SPIFFETrustDomainReachesNode(t *testing.T) {
 
 		qcfg := mustBuildQRDBConfig(t, cfg, clusterMode)
 
-		assert.Equal(t, testTrustDomain, qcfg.Auth.SPIFFETrustDomain,
+		assert.Equal(t, testTrustDomain, qcfg.Auth.ClusterTrustDomain,
 			"clusterMode=%v: the node must pin the configured trust domain", clusterMode)
 	}
 }
@@ -149,7 +149,7 @@ func TestBuildQRDBConfig_SPIFFETrustDomainReachesNode(t *testing.T) {
 func TestBuildQRDBConfig_SPIFFETrustDomainUnsetLeavesNodeUnpinned(t *testing.T) {
 	qcfg := mustBuildQRDBConfig(t, &config.Config{}, false)
 
-	assert.Empty(t, qcfg.Auth.SPIFFETrustDomain)
+	assert.Empty(t, qcfg.Auth.ClusterTrustDomain)
 }
 
 // TestBuildQRDBConfig_NoNativeQUICListener pins that the embedded node never

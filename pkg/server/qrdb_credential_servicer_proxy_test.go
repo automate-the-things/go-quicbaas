@@ -35,7 +35,7 @@ func (l *listOnlyCredentials) CredentialList(context.Context) ([]string, error) 
 	return []string{"a"}, nil
 }
 
-func (l *listOnlyCredentials) CredentialStrategy() string { return "manual" }
+func (l *listOnlyCredentials) CredentialStrategy(context.Context) (string, error) { return "manual", nil }
 
 func requireCredentialNotConfigured(t *testing.T, what string, err error) {
 	t.Helper()
@@ -62,8 +62,8 @@ func TestQRDBCredentialServicerProxy_ServesServicerPublishedAfterRegistration(t 
 	if double.calls != 1 {
 		t.Fatalf("expected one delegated CredentialList call, got %d", double.calls)
 	}
-	if got := proxy.CredentialStrategy(); got != "manual" {
-		t.Fatalf("CredentialStrategy: expected manual, got %q", got)
+	if got, err := proxy.CredentialStrategy(t.Context()); err != nil || got != "manual" {
+		t.Fatalf("CredentialStrategy: expected manual, got %q, %v", got, err)
 	}
 }
 
@@ -77,12 +77,12 @@ func TestQRDBCredentialServicerProxy_NotConfiguredWhenNothingWired(t *testing.T)
 		_, err := proxy.CredentialList(ctx)
 		requireCredentialNotConfigured(t, name+" CredentialList", err)
 		requireCredentialNotConfigured(t, name+" CredentialSubmit", proxy.CredentialSubmit(ctx, "n", []byte("v")))
-		_, err = proxy.CredentialRetrieveVersion(ctx, "n", 1)
-		requireCredentialNotConfigured(t, name+" CredentialRetrieveVersion", err)
+		_, err = proxy.CredentialRetrieveVersionBuffer(ctx, "n", 1)
+		requireCredentialNotConfigured(t, name+" CredentialRetrieveVersionBuffer", err)
 		_, err = proxy.CredentialGCExpired(ctx, "n")
 		requireCredentialNotConfigured(t, name+" CredentialGCExpired", err)
-		if got := proxy.CredentialStrategy(); got != "" {
-			t.Fatalf("%s CredentialStrategy: expected empty, got %q", name, got)
+		if got, err := proxy.CredentialStrategy(ctx); err != nil || got != "" {
+			t.Fatalf("%s CredentialStrategy: expected empty, got %q, %v", name, got, err)
 		}
 	}
 }

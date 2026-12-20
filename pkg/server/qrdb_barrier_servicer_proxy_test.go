@@ -67,14 +67,14 @@ type adminBarrier struct {
 	rekeys, recoveries atomic.Int32
 }
 
-func (b *adminBarrier) BarrierRekey(_ context.Context, threshold, total int) (*qrdbsdk.ShamirInitInfo, error) {
+func (b *adminBarrier) BarrierRekeyStart(_ context.Context, domain seal.QuorumDomain, threshold int, policy seal.FactorPolicy, _ string) (*service.QuorumRoundInfo, error) {
 	b.rekeys.Add(1)
-	return &qrdbsdk.ShamirInitInfo{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
+	return &service.QuorumRoundInfo{Domain: domain, Op: seal.QuorumOp("rekey"), Required: threshold, NewThreshold: threshold, Policy: policy}, nil
 }
 
-func (b *adminBarrier) BarrierGenerateRecoveryKeys(_ context.Context, threshold, total int) (*qrdbsdk.RecoveryKeysInfo, error) {
+func (b *adminBarrier) BarrierGenerateRecoveryKeys(_ context.Context, threshold int, _ seal.FactorPolicy) (*service.RecoveryKeysInfo, error) {
 	b.recoveries.Add(1)
-	return &qrdbsdk.RecoveryKeysInfo{Threshold: threshold, Total: total, ShareCount: total}, nil
+	return &service.RecoveryKeysInfo{Threshold: threshold, Total: threshold, ShareCount: threshold}, nil
 }
 
 // concurrentStatusBarrier answers BarrierStatus without shared mutable
@@ -258,7 +258,7 @@ func TestQRDBBarrierStatusOverTCP_CarriesShamirCounts(t *testing.T) {
 	}
 }
 
-// Rekey and recovery-generate with an SO PIN reach the published servicer:
+// Rekey-start and recovery-generate with an SO PIN reach the published servicer:
 // the PIN is the outer handler's to check, and the proxy must not refuse
 // the call the way the client adapter did.
 func TestQRDBBarrierAdminOverTCP_ReachesPublishedServicer(t *testing.T) {
@@ -268,10 +268,10 @@ func TestQRDBBarrierAdminOverTCP_ReachesPublishedServicer(t *testing.T) {
 	s.publishBarrierServicer(backing)
 	ctx := context.Background()
 
-	if _, err := client.BarrierRekey(ctx, &qrdbv1.BarrierRekeyRequest{Threshold: 3, Total: 5, SoPin: "123456"}); err != nil {
-		t.Fatalf("BarrierRekey with an SO PIN: %v (code %s)", err, status.Code(err))
+	if _, err := client.BarrierRekeyStart(ctx, &qrdbv1.BarrierRekeyStartRequest{Domain: string(seal.DomainUnseal), Threshold: 3, SoPin: "123456"}); err != nil {
+		t.Fatalf("BarrierRekeyStart with an SO PIN: %v (code %s)", err, status.Code(err))
 	}
-	if _, err := client.BarrierRecoveryGenerate(ctx, &qrdbv1.BarrierRecoveryGenerateRequest{Threshold: 3, Total: 5, SoPin: "123456"}); err != nil {
+	if _, err := client.BarrierRecoveryGenerate(ctx, &qrdbv1.BarrierRecoveryGenerateRequest{Threshold: 3, SoPin: "123456"}); err != nil {
 		t.Fatalf("BarrierRecoveryGenerate with an SO PIN: %v (code %s)", err, status.Code(err))
 	}
 	if backing.rekeys.Load() != 1 || backing.recoveries.Load() != 1 {

@@ -554,6 +554,11 @@ func (f *fakeRAGVectors) DeleteVectors(_ context.Context, _ string, ids []uint64
 	return nil
 }
 
+// DeleteVector removes one vector; a missing ID is not an error.
+func (f *fakeRAGVectors) DeleteVector(ctx context.Context, namespace string, id uint64) error {
+	return f.DeleteVectors(ctx, namespace, []uint64{id})
+}
+
 func (f *fakeRAGVectors) UpsertVector(ctx context.Context, req *qrdbrag.UpsertVecRequest) (*qrdbrag.UpsertVecResponse, error) {
 	if f.upsertHook != nil {
 		f.upsertHook(ctx, req.ID)
