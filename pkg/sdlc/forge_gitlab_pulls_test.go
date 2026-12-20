@@ -43,11 +43,27 @@ func gitlabMergeStub(t *testing.T, after string) (*GitLabBackend, *forgeStub) {
 }
 
 // gitlabArmGuard stubs the approval settings ArmMerge's stale-approval guard
-// reads: the project's reset_approvals_on_push and the merge request's
-// approvals_required.
+// reads: the project's reset_approvals_on_push, with the requirement locked
+// against a per-merge-request override and closed to the author and
+// committers, and the merge request's approvals_required.
 func gitlabArmGuard(stub *forgeStub, resetOnPush bool, required int) {
-	stub.json("GET "+glProject+"/approvals", http.StatusOK, map[string]any{"reset_approvals_on_push": resetOnPush})
+	stub.json("GET "+glProject+"/approvals", http.StatusOK, gitlabGuardedApprovals(func(m map[string]any) {
+		m["reset_approvals_on_push"] = resetOnPush
+	}))
 	stub.json("GET "+glMergeRequest+"/approvals", http.StatusOK, map[string]any{"approvals_required": required})
+}
+
+// gitlabGuardedApprovals is a project approvals answer that guards the base,
+// changed by edit.
+func gitlabGuardedApprovals(edit func(map[string]any)) map[string]any {
+	m := map[string]any{
+		"reset_approvals_on_push":                        true,
+		"disable_overriding_approvers_per_merge_request": true,
+		"merge_requests_author_approval":                 false,
+		"merge_requests_disable_committers_approval":     true,
+	}
+	edit(m)
+	return m
 }
 
 // TestGitLabBackend_GetPullRequest_ReadsAMergeRequest proves a merge request
@@ -567,8 +583,33 @@ func TestGitLabArmMerge_RefusesAProjectThatKeepsStaleApprovals(t *testing.T) {
 		"approvals API forbidden": func(stub *forgeStub) {
 			stub.json("GET "+glProject+"/approvals", http.StatusForbidden, map[string]string{"message": "403 Forbidden"})
 		},
+		"the merge request may lower its requirement": func(stub *forgeStub) {
+			stub.json("GET "+glProject+"/approvals", http.StatusOK, gitlabGuardedApprovals(func(m map[string]any) {
+				m["disable_overriding_approvers_per_merge_request"] = false
+			}))
+		},
+		"the override setting is not reported": func(stub *forgeStub) {
+			stub.json("GET "+glProject+"/approvals", http.StatusOK, gitlabGuardedApprovals(func(m map[string]any) {
+				delete(m, "disable_overriding_approvers_per_merge_request")
+			}))
+		},
+		"the author may approve": func(stub *forgeStub) {
+			stub.json("GET "+glProject+"/approvals", http.StatusOK, gitlabGuardedApprovals(func(m map[string]any) {
+				m["merge_requests_author_approval"] = true
+			}))
+		},
+		"the author setting is not reported": func(stub *forgeStub) {
+			stub.json("GET "+glProject+"/approvals", http.StatusOK, gitlabGuardedApprovals(func(m map[string]any) {
+				delete(m, "merge_requests_author_approval")
+			}))
+		},
+		"a committer may approve": func(stub *forgeStub) {
+			stub.json("GET "+glProject+"/approvals", http.StatusOK, gitlabGuardedApprovals(func(m map[string]any) {
+				m["merge_requests_disable_committers_approval"] = false
+			}))
+		},
 		"merge request approvals forbidden": func(stub *forgeStub) {
-			stub.json("GET "+glProject+"/approvals", http.StatusOK, map[string]any{"reset_approvals_on_push": true})
+			stub.json("GET "+glProject+"/approvals", http.StatusOK, gitlabGuardedApprovals(func(map[string]any) {}))
 			stub.json("GET "+glMergeRequest+"/approvals", http.StatusForbidden, map[string]string{"message": "403 Forbidden"})
 		},
 	}

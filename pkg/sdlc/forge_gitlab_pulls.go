@@ -630,11 +630,18 @@ func (g *GitLabBackend) mergeProject(ctx context.Context, repo RepoRef, method s
 
 // withdrawsStaleApproval reports whether the merge request needs an
 // approval (approvals_required above zero) and the project resets
-// approvals when a commit is pushed (reset_approvals_on_push). A GitLab
-// without the approvals API (403 or 404) has no such guard.
+// approvals when a commit is pushed (reset_approvals_on_push), and that
+// requirement cannot be lowered on the merge request
+// (disable_overriding_approvers_per_merge_request) nor met by its author or
+// a committer (merge_requests_author_approval off,
+// merge_requests_disable_committers_approval on). A GitLab without the
+// approvals API (403 or 404) has no such guard.
 func (g *GitLabBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef, number int) (bool, error) {
 	var settings struct {
-		ResetApprovalsOnPush bool `json:"reset_approvals_on_push"`
+		ResetApprovalsOnPush                      bool  `json:"reset_approvals_on_push"`
+		DisableOverridingApproversPerMergeRequest *bool `json:"disable_overriding_approvers_per_merge_request"`
+		MergeRequestsAuthorApproval               *bool `json:"merge_requests_author_approval"`
+		MergeRequestsDisableCommittersApproval    *bool `json:"merge_requests_disable_committers_approval"`
 	}
 	err := g.do(ctx, forgeRequest{
 		method:    http.MethodGet,
@@ -649,6 +656,15 @@ func (g *GitLabBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef
 		return false, err
 	}
 	if !settings.ResetApprovalsOnPush {
+		return false, nil
+	}
+	// The requirement read below holds only if nobody can lower it on the
+	// merge request after arming, and an approval only counts if neither the
+	// author nor a committer (the lane's own identity) may give it. A setting
+	// the forge leaves out is read as the unguarded value.
+	if !gitlabSettingIs(settings.DisableOverridingApproversPerMergeRequest, true) ||
+		!gitlabSettingIs(settings.MergeRequestsAuthorApproval, false) ||
+		!gitlabSettingIs(settings.MergeRequestsDisableCommittersApproval, true) {
 		return false, nil
 	}
 	var approvals struct {
@@ -667,6 +683,11 @@ func (g *GitLabBackend) withdrawsStaleApproval(ctx context.Context, repo RepoRef
 		return false, err
 	}
 	return approvals.ApprovalsRequired > 0, nil
+}
+
+// gitlabSettingIs reports that a project setting is present and equals want.
+func gitlabSettingIs(setting *bool, want bool) bool {
+	return setting != nil && *setting == want
 }
 
 // ArmMerge adds the merge request to the project's merge train when it runs
