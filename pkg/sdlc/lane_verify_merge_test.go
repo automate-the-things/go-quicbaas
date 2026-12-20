@@ -118,7 +118,7 @@ func TestSF_VG_03_MergeTree(t *testing.T) {
 				}
 				wantArgv := []string{"/usr/bin/env", "-u", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 					"GIT_CONFIG_COUNT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null", "LC_ALL=C", "/usr/bin/git", "--no-replace-objects",
-					"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+					"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.filemode=true",
 					"merge-tree", "--write-tree", "--name-only", "--no-messages", tc.base, tc.tip}
 				if !reflect.DeepEqual(runner.calls[0], wantArgv) {
 					t.Fatalf("argv = %q, want %q", runner.calls[0], wantArgv)

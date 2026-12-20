@@ -113,11 +113,15 @@ func (e *LaneProvenanceError) Error() string {
 // any config the container's environment carries, and env and git run from
 // their absolute paths in the image, never from PATH. LC_ALL=C keeps every
 // line the check parses untranslated. The clone's own config is checked key
-// by key before anything else is read.
+// by key before anything else is read; a clone writes core.filemode, so the
+// key is allowed there, and its value is overridden here to true: with it
+// false, status would call a tracked file whose executable bit changed
+// clean. The worker filesystem keeps modes, so true is what a fresh clone
+// on it writes anyway.
 func laneProvenanceGit(args ...string) []string {
 	return append([]string{laneEnvPath, "-u", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_COUNT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null", "LC_ALL=C",
-		laneGitPath, "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+		laneGitPath, "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.filemode=true"}, args...)
 }
 
 // laneEnvPath and laneGitPath are where the worker image installs env and

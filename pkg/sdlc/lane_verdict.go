@@ -93,7 +93,7 @@ var _ LaneGateVerifier = (*orchestration.JobRun)(nil)
 // RunLaneVerifyGates runs the lane's gates in order on the committed tip
 // (SF-VG-04, SF-D-20, plan #2361 seam 2): provenance (SF-VG-02) first, while
 // the clone is still clean; then the merge into main (SF-VG-03); then every
-// project verify command through the verifier, once.
+// project verify command through the verifier, once, on the merged tree.
 //
 // The first refusing gate ends the run: later gates neither run nor log. A
 // gate that ran and said no is a verdict with a nil error. A runner or
@@ -152,9 +152,24 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 		verdict.Detail = "the project names no verify command"
 		return verdict, nil
 	}
+	// The commands judge the tree the merge lands, not the branch as it
+	// stands: a branch can pass alone and fail on main, or fail on a defect
+	// main has fixed. The merged tree goes into the index and the working
+	// tree with HEAD left at the tip, and the tip is put back afterwards,
+	// whatever the verifier answered.
+	if err := laneCheckoutTree(ctx, runner, merge.Tree); err != nil {
+		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: check out merge result %s: %w", merge.Tree, err)
+	}
 	results, passed, err := verifier.Verify(ctx, criteria)
+	restored := laneCheckoutTree(context.WithoutCancel(ctx), runner, in.TipSHA)
+	if restored != nil {
+		restored = fmt.Errorf("sdlc: lane verify: put tip %s back: %w", in.TipSHA, restored)
+	}
 	if err != nil {
-		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: project verify: %w", err)
+		return LaneVerdict{}, errors.Join(fmt.Errorf("sdlc: lane verify: project verify: %w", err), restored)
+	}
+	if restored != nil {
+		return LaneVerdict{}, restored
 	}
 	if passed && len(results) != len(criteria) {
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: project verify passed with %d results for %d commands",
@@ -185,4 +200,20 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 	}
 	verdict.Passed = true
 	return verdict, nil
+}
+
+// laneCheckoutTree puts treeish into the clone's index and working tree under
+// the same git pinning as the other gates, leaving HEAD where it is. A run
+// that cannot start or exits non-zero is an error.
+func laneCheckoutTree(ctx context.Context, runner LaneCommandRunner, treeish string) error {
+	res, err := runner.Exec(ctx, laneProvenanceGit("read-tree", "-u", "--reset", treeish))
+	switch {
+	case err != nil:
+		return err
+	case res == nil:
+		return errors.New("runner returned no result")
+	case res.ExitCode != 0:
+		return fmt.Errorf("git read-tree exited %d: %s", res.ExitCode, truncateLaneStderr(redactSecrets(strings.TrimSpace(res.Stderr))))
+	}
+	return nil
 }

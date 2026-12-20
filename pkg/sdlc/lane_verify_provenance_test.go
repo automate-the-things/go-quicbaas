@@ -69,7 +69,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	pinned := func(args ...string) []string {
 		return append([]string{"/usr/bin/env", "-u", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 			"GIT_CONFIG_COUNT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null", "LC_ALL=C",
-			"/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+			"/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.filemode=true"}, args...)
 	}
 	argvConfig := pinned("config", "--local", "--name-only", "--list")
 	argvShallow := pinned("rev-parse", "--is-shallow-repository")

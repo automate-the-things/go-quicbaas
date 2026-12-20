@@ -31,10 +31,16 @@ type fakeLaneGateVerifier struct {
 	passed  bool
 	err     error
 	calls   [][]orchestration.ReviewCriterion
+	// onVerify, when set, answers instead of the canned fields: it is how a
+	// test makes the outcome depend on the tree checked out at the time.
+	onVerify func() ([]orchestration.ValidationResult, bool, error)
 }
 
 func (f *fakeLaneGateVerifier) Verify(_ context.Context, criteria []orchestration.ReviewCriterion) ([]orchestration.ValidationResult, bool, error) {
 	f.calls = append(f.calls, criteria)
+	if f.onVerify != nil {
+		return f.onVerify()
+	}
 	return f.results, f.passed, f.err
 }
 
@@ -60,7 +66,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	pinned := func(args ...string) []string {
 		return append([]string{"/usr/bin/env", "-u", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
 			"GIT_CONFIG_COUNT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null", "LC_ALL=C",
-			"/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+			"/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.filemode=true"}, args...)
 	}
 	argvConfig := pinned("config", "--local", "--name-only", "--list")
 	argvShallow := pinned("rev-parse", "--is-shallow-repository")
@@ -75,6 +81,8 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
 	argvBody := pinned("log", "-z", "--format=%H%x1f%B", rangeSpec)
 	argvMerge := pinned("merge-tree", "--write-tree", "--name-only", "--no-messages", mainRef, tip)
+	argvReadMerge := pinned("read-tree", "-u", "--reset", tree)
+	argvReadTip := pinned("read-tree", "-u", "--reset", tip)
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 	sigLine := func(sha string) string {
 		return sha + "\x1fG\x1f" + agent + "\x1f" + trustedFP
@@ -135,12 +143,74 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if !reflect.DeepEqual(got.Gates, wantGates) {
 			t.Fatalf("gates = %+v\nwant %+v", got.Gates, wantGates)
 		}
-		wantCalls := [][]string{argvConfig, argvShallow, argvHead, argvStatus, argvEmptyTree, argvTreeStat, argvIndex, argvCount, argvSig, argvBody, argvMerge}
+		wantCalls := [][]string{argvConfig, argvShallow, argvHead, argvStatus, argvEmptyTree, argvTreeStat, argvIndex, argvCount, argvSig, argvBody, argvMerge,
+			argvReadMerge, argvReadTip}
 		if !reflect.DeepEqual(r.calls, wantCalls) {
 			t.Fatalf("calls = %q\nwant %q", r.calls, wantCalls)
 		}
 		if len(v.calls) != 1 || !reflect.DeepEqual(v.calls[0], verificationCriteria(commands)) {
 			t.Fatalf("verifier calls = %+v", v.calls)
+		}
+	})
+
+	// The commands judge the merged tree: a verifier that passes only on the
+	// merge result (a defect main fixed) passes, one that passes only on the
+	// branch as it stands (a change that breaks on main) refuses, and the
+	// tip is checked out again either way.
+	checkedOut := func(r *fakeProvenanceRunner) string {
+		for i := len(r.calls) - 1; i >= 0; i-- {
+			if c := r.calls[i]; len(c) > 3 && c[len(c)-4] == "read-tree" {
+				return c[len(c)-1]
+			}
+		}
+		return tip
+	}
+	for name, tc := range map[string]struct {
+		passOn string
+		want   bool
+	}{
+		"passes on the merge result only": {passOn: tree, want: true},
+		"passes on the branch only":       {passOn: tip, want: false},
+	} {
+		t.Run("the commands run on the merged tree: "+name, func(t *testing.T) {
+			r := &fakeProvenanceRunner{results: cleanResults()}
+			v := &fakeLaneGateVerifier{}
+			v.onVerify = func() ([]orchestration.ValidationResult, bool, error) {
+				ok := checkedOut(r) == tc.passOn
+				return []orchestration.ValidationResult{{Name: "make test", Passed: ok}, {Name: "make lint", Passed: ok}}, ok, nil
+			}
+			got, err := RunLaneVerifyGates(ctx, r, v, input())
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if got.Passed != tc.want {
+				t.Fatalf("verdict = %+v, want passed=%v", got, tc.want)
+			}
+			if last := r.calls[len(r.calls)-1]; key(last) != key(argvReadTip) {
+				t.Fatalf("last call = %q, want the tip checked out again", last)
+			}
+		})
+	}
+
+	t.Run("a merge result that cannot be checked out is an error before the verifier", func(t *testing.T) {
+		res := cleanResults()
+		res[key(argvReadMerge)] = &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: unable to read tree"}
+		v := passing()
+		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: res}, v, input())
+		if err == nil || !strings.Contains(err.Error(), "check out merge result") || !reflect.DeepEqual(got, LaneVerdict{}) {
+			t.Fatalf("verdict = %+v, err = %v", got, err)
+		}
+		if len(v.calls) != 0 {
+			t.Fatal("verifier called on a tree that was not checked out")
+		}
+	})
+
+	t.Run("a tip that cannot be put back is an error, even after a pass", func(t *testing.T) {
+		boom := errors.New("container gone")
+		r := &fakeProvenanceRunner{results: cleanResults(), errs: map[string]error{key(argvReadTip): boom}}
+		got, err := RunLaneVerifyGates(ctx, r, passing(), input())
+		if !errors.Is(err, boom) || !strings.Contains(err.Error(), "put tip") || !reflect.DeepEqual(got, LaneVerdict{}) {
+			t.Fatalf("verdict = %+v, err = %v", got, err)
 		}
 	})
 
@@ -259,9 +329,13 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	t.Run("a verifier error is an error", func(t *testing.T) {
 		boom := errors.New("verifier down")
 		v := &fakeLaneGateVerifier{err: boom}
-		got, err := RunLaneVerifyGates(ctx, &fakeProvenanceRunner{results: cleanResults()}, v, input())
+		r := &fakeProvenanceRunner{results: cleanResults()}
+		got, err := RunLaneVerifyGates(ctx, r, v, input())
 		if !errors.Is(err, boom) || !reflect.DeepEqual(got, LaneVerdict{}) {
 			t.Fatalf("verdict = %+v, err = %v", got, err)
+		}
+		if last := r.calls[len(r.calls)-1]; key(last) != key(argvReadTip) {
+			t.Fatalf("last call = %q, want the tip checked out again after a verifier error", last)
 		}
 	})
 
