@@ -272,7 +272,7 @@ func runTenantBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	var resp *qrdbtransport.TenantBarrierInitResponse
-	err = secret.WithBytes(func(raw []byte) error {
+	err = withOptionalPassphrase(secret, func(raw []byte) error {
 		var callErr error
 		resp, callErr = client.TenantBarrierInit(ctx, &qrdbtransport.TenantBarrierInitRequest{
 			TenantID:   tenantBarrierTenantID,

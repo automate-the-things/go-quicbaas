@@ -367,7 +367,7 @@ func runBarrierInitCommand(cmd *cobra.Command, _ []string) error {
 	soPin, userPin := pins.field(0), pins.field(1)
 	defer secure.Wipe(soPin)
 	defer secure.Wipe(userPin)
-	if err := secret.WithBytes(func(raw []byte) error {
+	if err := withOptionalPassphrase(secret, func(raw []byte) error {
 		return client.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
 			Secret:          raw,
 			BarrierStrategy: barrierStrategy,
@@ -893,7 +893,7 @@ func runBarrierEnableEncryptionCommand(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	var resp *qrdbtransport.BarrierEnableEncryptionResponse
-	err = secret.WithBytes(func(raw []byte) error {
+	err = withOptionalPassphrase(secret, func(raw []byte) error {
 		var callErr error
 		resp, callErr = client.BarrierEnableEncryption(ctx, &qrdbtransport.BarrierEnableEncryptionRequest{
 			TenantID:        barrierTenantID,
