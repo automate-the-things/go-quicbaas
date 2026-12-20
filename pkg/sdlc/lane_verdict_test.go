@@ -58,13 +58,18 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	rangeSpec := base + ".." + tip
 
 	pinned := func(args ...string) []string {
-		return append([]string{"env", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null",
-			"git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+		return append([]string{"/usr/bin/env", "-u", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_COUNT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null", "LC_ALL=C",
+			"/usr/bin/git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
 	}
 	argvConfig := pinned("config", "--local", "--name-only", "--list")
 	argvShallow := pinned("rev-parse", "--is-shallow-repository")
 	argvHead := pinned("rev-parse", "HEAD")
-	argvStatus := pinned("status", "--porcelain=v1", "--untracked-files=all")
+	argvStatus := pinned("status", "--porcelain=v1", "--untracked-files=all", "--ignored")
+	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	argvEmptyTree := pinned("hash-object", "-t", "tree", "/dev/null")
+	argvTreeStat := pinned("diff-tree", "-r", "--no-renames", "--shortstat", emptyTree, tip)
+	argvIndex := pinned("ls-files", "-v", "-z")
 	argvCount := pinned("rev-list", "--count", rangeSpec)
 	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,
 		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
@@ -76,12 +81,15 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	}
 	cleanResults := func() map[string]*orchestration.ExecResult {
 		return map[string]*orchestration.ExecResult{
-			key(argvConfig):  {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
-			key(argvShallow): {Stdout: "false\n"},
-			key(argvHead):    {Stdout: tip + "\n"},
-			key(argvStatus):  {Stdout: ""},
-			key(argvCount):   {Stdout: "2\n"},
-			key(argvSig):     {Stdout: sigLine(tip) + "\n" + sigLine(c2) + "\n"},
+			key(argvConfig):    {Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n"},
+			key(argvShallow):   {Stdout: "false\n"},
+			key(argvHead):      {Stdout: tip + "\n"},
+			key(argvStatus):    {Stdout: ""},
+			key(argvEmptyTree): {Stdout: emptyTree + "\n"},
+			key(argvTreeStat):  {Stdout: " 1 file changed, 3 insertions(+)\n"},
+			key(argvIndex):     {Stdout: "H go.mod\x00"},
+			key(argvCount):     {Stdout: "2\n"},
+			key(argvSig):       {Stdout: sigLine(tip) + "\n" + sigLine(c2) + "\n"},
 			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x00" +
 				c2 + "\x1ffeat: two\n\nRefs #1\n\x00"},
 			key(argvMerge): {Stdout: tree + "\n"},
@@ -127,7 +135,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if !reflect.DeepEqual(got.Gates, wantGates) {
 			t.Fatalf("gates = %+v\nwant %+v", got.Gates, wantGates)
 		}
-		wantCalls := [][]string{argvConfig, argvShallow, argvHead, argvStatus, argvCount, argvSig, argvBody, argvMerge}
+		wantCalls := [][]string{argvConfig, argvShallow, argvHead, argvStatus, argvEmptyTree, argvTreeStat, argvIndex, argvCount, argvSig, argvBody, argvMerge}
 		if !reflect.DeepEqual(r.calls, wantCalls) {
 			t.Fatalf("calls = %q\nwant %q", r.calls, wantCalls)
 		}

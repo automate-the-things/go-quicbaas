@@ -106,10 +106,26 @@ func (e *LaneProvenanceError) Error() string {
 // info/grafts file from rewriting a commit's parents and so hiding commits
 // from the range. A shallow clone, whose shallow file does the same, is
 // refused by the check itself.
+//
+// Config and the binary are pinned too. GIT_CONFIG_NOSYSTEM and
+// GIT_CONFIG_GLOBAL=/dev/null stop the image's system and global config
+// from applying, GIT_CONFIG_COUNT=0 and an unset GIT_CONFIG_PARAMETERS drop
+// any config the container's environment carries, and env and git run from
+// their absolute paths in the image, never from PATH. LC_ALL=C keeps every
+// line the check parses untranslated. The clone's own config is checked key
+// by key before anything else is read.
 func laneProvenanceGit(args ...string) []string {
-	return append([]string{"env", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null",
-		"git", "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
+	return append([]string{laneEnvPath, "-u", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_COUNT=0", "GIT_NO_REPLACE_OBJECTS=1", "GIT_GRAFT_FILE=/dev/null", "LC_ALL=C",
+		laneGitPath, "--no-replace-objects", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}, args...)
 }
+
+// laneEnvPath and laneGitPath are where the worker image installs env and
+// git. The provenance and merge-tree checks run them by these paths only.
+const (
+	laneEnvPath = "/usr/bin/env"
+	laneGitPath = "/usr/bin/git"
+)
 
 // laneCloneConfigKeys are the keys a fresh clone writes to its own config
 // without subsection; any other repository-local key is refused.
@@ -230,8 +246,11 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 			Detail: "HEAD is " + truncateLaneStderr(redactSecrets(got)) + ", not the lane tip"}, nil
 	}
 
-	// SF-VG-02 clean clone: nothing modified, staged or untracked.
-	status, err := runLaneProvenance(ctx, runner, laneProvenanceGit("status", "--porcelain=v1", "--untracked-files=all"))
+	// SF-VG-02 clean clone: nothing modified, staged, untracked or ignored.
+	// --ignored lists what a .gitignore, info/exclude or an excludes file
+	// would hide. The check runs before anything builds in the clone, so a
+	// clean clone has no ignored file.
+	status, err := runLaneProvenance(ctx, runner, laneProvenanceGit("status", "--porcelain=v1", "--untracked-files=all", "--ignored"))
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
 	}
@@ -240,6 +259,12 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 			return LaneProvenanceVerdict{Check: LaneProvenanceCleanClone,
 				Detail: truncateLaneStderr(redactSecrets(strings.TrimRight(line, "\r")))}, nil
 		}
+	}
+	if refused, err := laneIndexFlagsVerdict(ctx, runner, in.TipSHA); err != nil || refused != nil {
+		if err != nil {
+			return LaneProvenanceVerdict{}, err
+		}
+		return *refused, nil
 	}
 
 	// The exec layer keeps only the tail of a long stdout: count the commits
@@ -362,4 +387,91 @@ func runLaneProvenance(ctx context.Context, runner LaneCommandRunner, argv []str
 			Stderr: truncateLaneStderr(redactSecrets(strings.TrimSpace(res.Stderr)))}
 	}
 	return res.Stdout, nil
+}
+
+// laneIndexFlagsVerdict refuses an index entry flagged assume-unchanged or
+// skip-worktree (SF-VG-02 clean clone). git status never compares such an
+// entry with its file, so a lane could edit a tracked file, set the flag and
+// still read clean. It returns a refusing verdict, or nil when no entry is
+// flagged.
+//
+// The listing holds one record per index entry, and the exec layer may keep
+// only the tail of a long stdout. So the tip's files are counted first: the
+// status check has already proved the index matches the tip, and a listing
+// with any other number of records is an error, never a pass.
+func laneIndexFlagsVerdict(ctx context.Context, runner LaneCommandRunner, tipSHA string) (*LaneProvenanceVerdict, error) {
+	emptyCmd := laneProvenanceGit("hash-object", "-t", "tree", "/dev/null")
+	emptyOut, err := runLaneProvenance(ctx, runner, emptyCmd)
+	if err != nil {
+		return nil, err
+	}
+	emptyTree := strings.TrimSpace(emptyOut)
+	if !isFullHexSHA(emptyTree) {
+		return nil, &LaneProvenanceError{Command: strings.Join(emptyCmd, " "),
+			Stderr: "unexpected output: the empty tree is not a full hex object name"}
+	}
+	statCmd := laneProvenanceGit("diff-tree", "-r", "--no-renames", "--shortstat", emptyTree, tipSHA)
+	statOut, err := runLaneProvenance(ctx, runner, statCmd)
+	if err != nil {
+		return nil, err
+	}
+	want, ok := laneShortstatFiles(statOut)
+	if !ok {
+		return nil, &LaneProvenanceError{Command: strings.Join(statCmd, " "),
+			Stderr: "unexpected output: the tip's file count did not parse"}
+	}
+	listCmd := laneProvenanceGit("ls-files", "-v", "-z")
+	listOut, err := runLaneProvenance(ctx, runner, listCmd)
+	if err != nil {
+		return nil, err
+	}
+	records := strings.Split(listOut, "\x00")
+	if records[len(records)-1] != "" {
+		return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
+			Stderr: "unexpected output: the index listing does not end with a complete record"}
+	}
+	records = records[:len(records)-1]
+	for _, record := range records {
+		if len(record) < 3 || record[1] != ' ' {
+			return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
+				Stderr: "unexpected output: an index record did not parse"}
+		}
+		var flag string
+		switch tag := record[0]; {
+		case tag == 'S':
+			flag = "skip-worktree"
+		case tag == 's':
+			flag = "assume-unchanged and skip-worktree"
+		case tag >= 'a' && tag <= 'z':
+			flag = "assume-unchanged"
+		default:
+			continue
+		}
+		return &LaneProvenanceVerdict{Check: LaneProvenanceCleanClone,
+			Detail: truncateLaneStderr(redactSecrets(record[2:])) + " is flagged " + flag + " in the index"}, nil
+	}
+	if len(records) != want {
+		return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
+			Stderr: "index listing incomplete: " + strconv.Itoa(len(records)) + " of " + strconv.Itoa(want) + " entries read"}
+	}
+	return nil, nil
+}
+
+// laneShortstatFiles reads the file count of a --shortstat line under
+// LC_ALL=C (" 3 files changed, 9 insertions(+)"). An empty output is a tip
+// with no file.
+func laneShortstatFiles(out string) (int, bool) {
+	line := strings.TrimSpace(out)
+	if line == "" {
+		return 0, true
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 3 || (fields[1] != "file" && fields[1] != "files") || strings.TrimSuffix(fields[2], ",") != "changed" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(fields[0])
+	if err != nil || n < 1 {
+		return 0, false
+	}
+	return n, true
 }
