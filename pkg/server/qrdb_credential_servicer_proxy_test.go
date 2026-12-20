@@ -35,7 +35,9 @@ func (l *listOnlyCredentials) CredentialList(context.Context) ([]string, error) 
 	return []string{"a"}, nil
 }
 
-func (l *listOnlyCredentials) CredentialStrategy(context.Context) (string, error) { return "manual", nil }
+func (l *listOnlyCredentials) CredentialStrategy(context.Context) (string, error) {
+	return "manual", nil
+}
 
 func requireCredentialNotConfigured(t *testing.T, what string, err error) {
 	t.Helper()
