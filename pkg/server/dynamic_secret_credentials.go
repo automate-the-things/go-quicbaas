@@ -389,7 +389,6 @@ func (g *leaseGuardedCredentialServicer) CredentialRetrieveVersion(ctx context.C
 	return g.ServiceCredentialServicer.CredentialRetrieveVersion(ctx, name, version)
 }
 
-
 // errGeneratedCredentialWrite refuses a direct write, rotation or delete of
 // a credential the dynamic-secrets service minted.
 var errGeneratedCredentialWrite = errors.New("dynamic secrets: a generated credential is written and deleted only through its lease")

@@ -100,7 +100,6 @@ func DurableData(data map[string]string) map[string]string {
 	return map[string]string{MaterialIDKey: id}
 }
 
-
 // PublicData returns the part of Credential.Data a caller is given: every
 // entry but MaterialIDKey, which is internal to teardown and stays on the
 // durable record only. data itself is not changed.

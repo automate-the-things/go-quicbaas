@@ -300,7 +300,6 @@ func TestDynamicSecrets_MaterialNeverPersisted(t *testing.T) {
 	}
 }
 
-
 func mapKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

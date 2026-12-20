@@ -56,7 +56,6 @@ func (s *Server) publishCredentialServicer(cs qrdbsdk.ServiceCredentialServicer)
 	s.credentialServicer.Store(&credentialServicerRef{servicer: s.guardCredentialServicer(cs)})
 }
 
-
 // currentNodeCredentialServicer is the credential service of the node's
 // current seal-layer service graph, or nil when the node has none (seal
 // disabled, or no node).

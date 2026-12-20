@@ -497,7 +497,6 @@ func TestCredentialRetrieveFrom_MintAndResolveAcrossAGraphReplacement(t *testing
 	require.ErrorIs(t, err, qrdbsecret.ErrNilSystemCredentialService)
 }
 
-
 // A credential the dynamic-secrets service minted is written and deleted
 // only by its generator and its lease's teardown: the direct credential API,
 // guarded and through the native proxy, refuses to store, submit, rotate or

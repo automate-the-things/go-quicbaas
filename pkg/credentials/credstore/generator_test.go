@@ -83,7 +83,6 @@ func newFakeStores() *fakeStores {
 	return &fakeStores{data: map[string]map[string][]byte{}}
 }
 
-
 func (s *fakeStore) ListVersions(_ context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
@@ -307,7 +306,6 @@ func TestCredstore_RevokeDeletesOnlyTheMintedValue(t *testing.T) {
 	require.ErrorIs(t, err, boom)
 	require.ErrorContains(t, err, cred.CredentialID)
 }
-
 
 // noVersionsStore reads back the current value but cannot read retained
 // versions.

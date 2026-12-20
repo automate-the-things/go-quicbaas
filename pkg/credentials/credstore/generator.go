@@ -235,7 +235,6 @@ func materialID(value []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-
 // mintedVersionRetained returns ErrMintedVersionRetained when a retained
 // non-current version of credential id still holds the minted value, nil
 // when none does. A store that cannot read versions, or a version read that
