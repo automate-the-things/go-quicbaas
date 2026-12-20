@@ -104,7 +104,7 @@ func (r *ToolRegistry) registerObjectStorageTools() {
 				},
 				"permanent": map[string]interface{}{
 					"type":        "boolean",
-					"description": "Delete permanently; the server keeps no soft-deleted copy, and the result's permanent field reports whether every copy was removed",
+					"description": "Must be true or omitted (any other value is refused): the server keeps no soft-deleted copy, so every delete is permanent; the result's permanent field reports whether every copy was removed",
 				},
 			},
 			"required": []string{"key"},
@@ -790,6 +790,14 @@ func (r *ToolRegistry) executeObjectDelete(ctx context.Context, args map[string]
 	key := getString(args, "key")
 	if key == "" {
 		return nil, api.NewRequiredFieldError("key")
+	}
+	// Every delete is permanent: the server keeps no soft-deleted copy. An
+	// explicit permanent that is not true asks for something the server does
+	// not do, so it is refused rather than silently deleting for good.
+	if v, ok := args["permanent"]; ok {
+		if b, isBool := v.(bool); !isBool || !b {
+			return nil, api.NewInvalidInputError("permanent must be true or omitted: the server keeps no soft-deleted copy, so every delete is permanent")
+		}
 	}
 
 	req := &service.DeleteObjectRequest{
