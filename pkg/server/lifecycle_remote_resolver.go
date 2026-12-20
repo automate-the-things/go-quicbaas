@@ -364,6 +364,13 @@ type remoteBackendPool struct {
 	// record of the CA its handshakes verified under. Guarded by mu.
 	links map[*orchestration.RemoteACPBackend]*nodeLinkRecord
 
+	// linkMu orders a handshake's trust check and the write of its CA
+	// (recordingLinkTLS) with every read of a record (stillVerified): a
+	// revalidation either sees the CA the handshake records, or the
+	// handshake checks the trust after the change and is refused. Taken
+	// after mu, never before it.
+	linkMu sync.Mutex
+
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
 	// admission refuses.
@@ -1234,6 +1241,8 @@ func (p *remoteBackendPool) recordingLinkTLS(cfg *tls.Config, reg *orchestration
 				return err
 			}
 		}
+		p.linkMu.Lock()
+		defer p.linkMu.Unlock()
 		chain, err := p.currentlyTrustedChain(host, cs.VerifiedChains)
 		if err != nil {
 			return err
@@ -1391,12 +1400,15 @@ func (p *remoteBackendPool) revalidateLinks() {
 
 // stillVerified reports whether b's node link last verified under a CA the
 // pool still trusts. A backend with no record, or whose handshake has not
-// verified a CA yet, is not. Called with mu held.
+// verified a CA yet, is not. Called with mu held; takes linkMu, so no
+// handshake's check and record straddle the read.
 func (p *remoteBackendPool) stillVerified(b *orchestration.RemoteACPBackend) bool {
 	link := p.links[b]
 	if link == nil || p.trustsCA == nil {
 		return false
 	}
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
 	ca := link.get()
 	return ca != nil && p.trustsCA(ca)
 }

@@ -15,12 +15,15 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	ggrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -103,6 +106,74 @@ func TestRemoteBackendPool_WithdrawalClosesAnOpenLinkWithoutALookup(t *testing.T
 	pool.mu.Unlock()
 	if pooled {
 		t.Fatal("the backend verified under the withdrawn CA is still pooled")
+	}
+}
+
+// linkCarriesCalls reports whether b's link still carries an RPC: the node
+// answers Unimplemented.
+func linkCarriesCalls(b *orchestration.RemoteACPBackend) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := b.ListModels(ctx)
+	return err != nil && strings.Contains(err.Error(), "code = Unimplemented")
+}
+
+// Finding 2: a reconnect checks its CA is trusted and the withdrawal of that
+// CA, with its revalidation, runs before the handshake records it. The
+// revalidation must not pass the backend on the CA recorded before the
+// reconnect: the backend is closed, never left open under the withdrawn CA.
+func TestRemoteBackendPool_ReconnectRacingAWithdrawalIsClosed(t *testing.T) {
+	t.Parallel()
+	caA, caB := newTestCA(t, "member CA withdrawn mid-handshake"), newTestCA(t, "member CA kept")
+	key := newNodeKey(t)
+	node := startLinkNode(t, issueNodeCert(t, caB, "agent-race", key))
+	reg := linkNodeReg(t, "daemon-race", node.addr, "agent-race", key)
+	pool := cachePool(reg)
+	trust := newSwitchableTrust(caA, caB)
+	trust.install(t, pool)
+	srv := &Server{}
+	srv.onNodeLinkTrustChange(pool.revalidateLinks)
+
+	b := remoteBackendOrFail(t, pool, reg, "codex")
+	t.Cleanup(func() { _ = b.CloseAll() })
+	acceptLink(t, b, "the node under the kept CA")
+
+	var armed atomic.Bool
+	revalidated := make(chan struct{})
+	inner := pool.trustsCA
+	pool.trustsCA = func(der []byte) bool {
+		ok := inner(der)
+		if bytes.Equal(der, caA.cert.Raw) && armed.CompareAndSwap(true, false) {
+			// The check has read the trust; the withdrawal lands now.
+			trust.remove(caA)
+			go func() {
+				srv.notifyNodeLinkTrustChange()
+				close(revalidated)
+			}()
+			select {
+			case <-revalidated:
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		return ok
+	}
+	armed.Store(true)
+	node.serve(issueNodeCert(t, caA, "agent-race", key))
+	_ = linkCarriesCalls(b)
+
+	select {
+	case <-revalidated:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the reconnect never checked the CA about to be withdrawn")
+	}
+	if linkCarriesCalls(b) {
+		t.Fatal("the link reconnected under the withdrawn CA still carries calls")
+	}
+	pool.mu.Lock()
+	_, pooled := pool.entries[reg.Host].backends["codex"]
+	pool.mu.Unlock()
+	if pooled {
+		t.Fatal("the backend that reconnected under the withdrawn CA is still pooled")
 	}
 }
 
