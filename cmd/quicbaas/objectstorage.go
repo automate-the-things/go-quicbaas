@@ -229,10 +229,11 @@ func runObjectPutCommand(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	client, err := objectSDKClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
@@ -283,10 +284,11 @@ Examples:
 func runObjectGetCommand(cmd *cobra.Command, args []string) error {
 	key := objectKeyArg(args[0])
 
-	client, err := objectSDKClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
@@ -353,10 +355,11 @@ func runObjectDeleteCommand(cmd *cobra.Command, args []string) error {
 		return errObjectSoftDeleteUnsupported
 	}
 
-	client, err := objectSDKClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
@@ -398,10 +401,11 @@ Examples:
 func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
 	key := objectKeyArg(args[0])
 
-	client, err := objectSDKClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
@@ -457,10 +461,11 @@ Examples:
 
 // runObjectListCommand executes the list command.
 func runObjectListCommand(cmd *cobra.Command, args []string) error {
-	client, err := objectSDKClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
@@ -585,10 +590,11 @@ func requireExplicitTenantFlag(cmd *cobra.Command, _ []string) error {
 
 // runObjectListByTenantCommand executes the list-by-tenant command.
 func runObjectListByTenantCommand(cmd *cobra.Command, args []string) error {
-	client, err := objectSDKClientFactory()
+	client, release, err := objectSDKClientFactory()
 	if err != nil {
 		return err
 	}
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()

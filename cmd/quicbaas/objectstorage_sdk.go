@@ -28,17 +28,19 @@ import (
 )
 
 // ObjectSDKClientFactory returns the SDK object-storage client the object
-// verbs use. The client belongs to the shared SDK client; callers must not
-// close it.
-type ObjectSDKClientFactory func() (quicbaas.ObjectStorageClient, error)
+// verbs use and the function that releases it. A verb defers the release on
+// success and error alike; on --transport embedded it also stops the
+// in-process node and removes its temporary directory. The release is nil
+// only when the error is not.
+type ObjectSDKClientFactory func() (quicbaas.ObjectStorageClient, func(), error)
 
 // objectSDKClientFactory is overridden in tests.
 var objectSDKClientFactory ObjectSDKClientFactory = createSDKObjectStorageClient
 
-// objectSDKClient is the SDK client the object verbs share for the life of
-// the process. It is built apart from the shared SDK client because its
-// retry policy comes from the object command's --max-retries and
-// --retry-backoff flags.
+// objectSDKClient is the SDK client the object verbs share until
+// releaseObjectSDKClient. It is built apart from the shared SDK client
+// because its retry policy comes from the object command's --max-retries
+// and --retry-backoff flags.
 var (
 	objectSDKClientMu sync.Mutex
 	objectSDKClient   quicbaas.Client
@@ -51,25 +53,42 @@ var objectSDKNewClient = quicbaas.NewClient
 // client bound to the active --transport and the stored session token, with
 // the retry policy of --max-retries and --retry-backoff. Reads retry under
 // that policy; every transport sends a put or delete once.
-func createSDKObjectStorageClient() (quicbaas.ObjectStorageClient, error) {
+func createSDKObjectStorageClient() (quicbaas.ObjectStorageClient, func(), error) {
 	objectSDKClientMu.Lock()
 	defer objectSDKClientMu.Unlock()
 	if objectSDKClient != nil {
-		return objectSDKClient.ObjectStorage(), nil
+		return objectSDKClient.ObjectStorage(), releaseObjectSDKClient, nil
 	}
 	if address == "" {
-		return nil, ErrEmptyAddress
+		return nil, nil, ErrEmptyAddress
 	}
 	opts, err := buildObjectSDKClientOptions()
 	if err != nil {
-		return nil, err
+		// Building the options may already have started the embedded node.
+		_ = shutdownEmbeddedServer()
+		return nil, nil, err
 	}
 	client, err := objectSDKNewClient(address, opts...)
 	if err != nil {
-		return nil, errors.Wrapf(err, errors.ErrUnavailable, "createSDKObjectStorageClient", "failed to create SDK client")
+		_ = shutdownEmbeddedServer()
+		return nil, nil, errors.Wrapf(err, errors.ErrUnavailable, "createSDKObjectStorageClient", "failed to create SDK client")
 	}
 	objectSDKClient = client
-	return client.ObjectStorage(), nil
+	return client.ObjectStorage(), releaseObjectSDKClient, nil
+}
+
+// releaseObjectSDKClient closes the object verbs' SDK client and shuts down
+// the embedded node, which removes its quicbaas-cli-embedded-* directory.
+// Both steps are no-ops when there is nothing to release.
+func releaseObjectSDKClient() {
+	objectSDKClientMu.Lock()
+	client := objectSDKClient
+	objectSDKClient = nil
+	objectSDKClientMu.Unlock()
+	if client != nil {
+		_ = client.Close()
+	}
+	_ = shutdownEmbeddedServer()
 }
 
 // buildObjectSDKClientOptions is the shared SDK client's options followed by

@@ -98,6 +98,12 @@ func embeddedServerConfig(tempDir string) *config.Config {
 	// issue a usable admin certificate and refuses the boot — see
 	// embeddedCLITrustDomain.
 	cfg.IAM.SPIFFETrustDomain = embeddedCLITrustDomain
+	// The object verbs run on this node too. With object storage off the
+	// server skips the catalog manager and the embedded handler answers every
+	// object verb with service-not-configured. Enabled with no backend, the
+	// server creates one memory backend as the primary, so objects live and
+	// die with this throwaway node.
+	cfg.ObjectStorage.Enabled = true
 	return cfg
 }
 
