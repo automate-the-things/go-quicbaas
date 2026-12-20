@@ -495,6 +495,69 @@ enrolling a node, which is the owner's call. The handlers keep the OU test,
 `fleetRegistrarOU` stays, and the tests marked `3433 open question 7` still
 fail as listed above.
 
+### 7, option (c1) laid out
+
+Evidence only; nothing here is implemented.
+
+Records. One new record per signed fleet-node certificate, in the tenant's
+orchestration store beside the node records (`orch/agent/`,
+`pkg/orchestration/store_keys.go:58`). Key: `orch/agentcert/<tenant>/<spki
+thumbprint>`, built with the registry's own `entityKey`/`tenantPrefix`
+helpers (`pkg/orchestration/fleet_registry.go:135`-`150`), so a tenant or
+thumbprint holding the separator is refused. Value: tenant, SPKI thumbprint
+(`qrdbsdk.ComputeSPKIThumbprint`), subject CN, DNS names, not-after, issue
+time, and the principal that called sign.
+
+Registry method pair. On the fleet registry
+(`pkg/orchestration/fleet_registry.go`, beside `RegisterFleetNode` at `:192`)
+and its server adapter (`pkg/server/fleet_registrar_adapter.go`, beside
+`ReserveFleetNodeNames` at `:107`):
+
+- record: `(ctx, tenantID, record) error`, a create that refuses an existing
+  key with different content;
+- look up: `(ctx, tenantID, thumbprint) (record, found, error)`.
+
+Both are new exported names. The REST handlers reach the lookup through a
+small interface they assert on the registrar, as they already do for
+`fleetNameReserver` (`pkg/api/rest/handlers_fleet_enroll.go:242`, `:549`).
+
+Writer. `xkmsCAServicer.SignCSR` (`pkg/api/xkmsca/servicer.go:269`-`290`):
+after `ca.SignCSR` at `:287`, when `req.Profile` is the fleet-node profile, it
+calls the recorder with the resolved tenant (`:278`) and the issued leaf. If
+the write fails, it returns an error and hands back no certificate. The
+recorder is injected with a new `xkmsca.Option` (`New`,
+`servicer.go:136`) where `pkg/server` builds the servicer
+(`pkg/server/lifecycle_mcp.go:83`, and the REST CA handlers' construction).
+
+Handler change. Two places:
+
+- `extractFleetNodePeerCertificate`
+  (`pkg/api/rest/handlers_fleet_enroll.go:442`-`453`);
+- `validateRecoveryPeerCert`
+  (`pkg/api/rest/handlers_fleet_heartbeat_recover.go:215`-`224`).
+
+In each, the `agents` OU loop is replaced by three checks: go-qrdb's tenant
+rule on the peer (`TenantFromClientCert`, which must equal the request's
+tenant), SPIFFE kind `svc`, and a registry record for the peer's SPKI
+thumbprint in that tenant. `fleetnodecert.Check` stays where it is.
+`fleetRegistrarOU` (`handlers_fleet_enroll.go:109`) and the issuer's `OU=agents`
+request go. A missing record answers with the existing refusals
+(`errInvalidPeerOU`, `ErrHeartbeatRecoverInvalidPeerOU`).
+
+Tests that would move from failing to passing. By their failure text, all 47
+REST tests fail on the `agents` OU refusal (401 or `invalid_peer_ou`). They
+pass once the handlers stop requiring it and their CA-signing fixture also
+records the thumbprint in the test registrar: `TestAgentRegister_ReturnsMTLSClientID`, `TestHandleAgentRegister_AdvertisesEventIngestAddr`, `TestHandleAgentRegister_ConvergesTheGrantOnReEnrollment`, `TestHandleAgentRegister_DisabledAgentIsRefused`, `TestHandleAgentRegister_EnrollmentIsIdempotent`, `TestHandleAgentRegister_EnrollsOnlyTheCertificateItWasGiven`, `TestHandleAgentRegister_EnrollsTheCertificatePrincipal`, `TestHandleAgentRegister_FailsClosedWithoutAnIdentityStore`, `TestHandleAgentRegister_GrantIsNarrow`, `TestHandleAgentRegister_GrantsTheHeartbeatPermission`, `TestHandleAgentRegister_GrantsTheMTLSClientTheSameSet`, `TestHandleAgentRegister_InvalidJSON`, `TestHandleAgentRegister_IsIdempotentForTheSameIdentity`, `TestHandleAgentRegister_IssuesAnMTLSClientTheTokenEndpointResolves`, `TestHandleAgentRegister_IssuesCredentialsTheTokenEndpointAccepts`, `TestHandleAgentRegister_KeepsAgentsOfOtherTenantsOut`, `TestHandleAgentRegister_MissingTenant`, `TestHandleAgentRegister_OmitsEventIngestAddr`, `TestHandleAgentRegister_OperationalRegistrarFailureStaysNonFatal`, `TestHandleAgentRegister_PrincipalMismatchIsRefused`, `TestHandleAgentRegister_PublishesToRegistry`, `TestHandleAgentRegister_PublishesUnderAContextWithNoTenant`, `TestHandleAgentRegister_RefusesACertificateThatAuthenticatesElsewhere`, `TestHandleAgentRegister_RefusesNonFleetNodeCert`, `TestHandleAgentRegister_RepinsTheMTLSClientToTheCurrentCertificate`, `TestHandleAgentRegister_RewritesWildcardIngestAddr`, `TestHandleAgentRegister_TenantMismatch`, `TestHandleFleetEnroll_ClusterProbesARoutableAdvertise`, `TestHandleFleetEnroll_ClusterRefusesADerivedLoopbackAddress`, `TestHandleFleetEnroll_ClusterRefusesALoopbackAdvertise`, `TestHandleFleetEnroll_FailureAfterReservationReleasesNames`, `TestHandleFleetEnroll_InternalEnrollFailureIs500`, `TestHandleFleetEnroll_ReachableOnALaterResolvedAddress`, `TestHandleFleetEnroll_RecordsAReachableAdvertisedAddress`, `TestHandleFleetEnroll_RefusesAnUnreachableAdvertisedAddress`, `TestHandleFleetEnroll_RefusesWhenNoResolvedAddressAnswers`, `TestHandleFleetEnroll_SingleNodeAcceptsALoopbackAdvertise`, `TestHandleFleetEnroll_TakenNameWritesNothing`, `TestHandleFleetEnroll_UncheckedReservationWritesNothing`, `TestHandleFleetEnroll_UnprobedAddressIsUnverified`, `TestHandleFleetEnroll_UnusableCommonNameIs400`, `TestHeartbeatRecover_RefusesNonFleetNodeCert`, `TestHeartbeat_AutoRegisterRewritesWildcardBindAddr`, `TestHeartbeat_AutoRegisterUsesBindAddrFromBody`, `TestHeartbeat_AutoRegistersOnUnknownID`, `TestHeartbeat_RecoveredRecordReachesTheNodesOwnKey`, `TestHeartbeat_ValidBodyUnchanged`.
+
+The four `pkg/service` issuer tests (`TestSDKAgentCertIssuer_AppliesDefaults`,
+`TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey`,
+`TestXKMSAgentCertIssuer_AppliesDefaults`,
+`TestXKMSAgentCertIssuer_IssuesAVerifiableCertificate`) want OU `agents` and
+get the tenant OU the CA stamps. They pass only if their expectation follows
+(c1)'s removal of the `agents` request; (c1) does not change what the CA
+stamps. `cmd/quicbaas`'s one Q7 test at the earlier count is now masked by
+open question 13 in this run.
+
 ## 12. Email addresses and `@` names in certificate names
 
 Evidence only; the sweep is partial (what was read is listed).
@@ -592,7 +655,10 @@ account's permitted authentication methods exclude mtls". The PIV
 bootstrap path binds the configured PIV certificate after first boot returns,
 so first boot's own check refuses before that binding runs; the second test
 then sees the error's `Op` as `firstboot.Initialize` instead of `bind
-bootstrap admin PIV cert`. No change.
+bootstrap admin PIV cert`.
+`TestFirstBootBootstrap_ReEntersAfterAPostGrantFailureCannotHappen`
+(`pkg/server/iam_init_no_administrator_test.go:509`) fails the same way, on
+the same `Op`. No change.
 
 ## 14. In-process calls through the embedded qrdb client carry no identity
 
