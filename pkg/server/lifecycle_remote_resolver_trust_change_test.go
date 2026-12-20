@@ -23,9 +23,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	ggrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 // dropConns closes every connection the node accepted, so the next RPC on a
