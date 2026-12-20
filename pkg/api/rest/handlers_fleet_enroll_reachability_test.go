@@ -50,6 +50,7 @@ func TestHandleFleetEnroll_RefusesAnUnreachableAdvertisedAddress(t *testing.T) {
 
 	w := enrollAdvertising(t, srv, "agent01.invalid:9091")
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "agent_address_unreachable")
 	assert.Contains(t, w.Body.String(), "agent01.invalid:9091")
@@ -71,6 +72,7 @@ func TestHandleFleetEnroll_RecordsAReachableAdvertisedAddress(t *testing.T) {
 
 	w := enrollAdvertising(t, srv, l.Addr().String())
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.True(t, reg.called)
 	assert.Equal(t, l.Addr().String(), reg.req.Host)
@@ -118,6 +120,7 @@ func TestHandleFleetEnroll_ReachableOnALaterResolvedAddress(t *testing.T) {
 	address := net.JoinHostPort("agent01.example.test", port)
 	w := enrollAdvertising(t, srv, address)
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.True(t, reg.called)
 	assert.Equal(t, address, reg.req.Host)
@@ -143,6 +146,7 @@ func TestHandleFleetEnroll_RefusesWhenNoResolvedAddressAnswers(t *testing.T) {
 	address := net.JoinHostPort("agent01.example.test", port)
 	w := enrollAdvertising(t, srv, address)
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "agent_address_unreachable")
 	assert.False(t, reg.called, "an unreachable node must not be registered")
@@ -159,6 +163,7 @@ func TestHandleFleetEnroll_UnprobedAddressIsUnverified(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, body, agentRegisterTestPeerCert(t, "acme", "agent01")))
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.True(t, reg.called)
 	assert.Equal(t, "192.0.2.50:9091", reg.req.Host)
@@ -187,6 +192,7 @@ func TestHandleFleetEnroll_ClusterRefusesALoopbackAdvertise(t *testing.T) {
 
 			w := enrollAdvertising(t, srv, net.JoinHostPort(host, port))
 
+			// 3433 open question 7
 			require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 			assert.Contains(t, w.Body.String(), "agent_address_loopback_in_cluster")
 			assert.Contains(t, w.Body.String(), "--advertise")
@@ -207,6 +213,7 @@ func TestHandleFleetEnroll_ClusterRefusesADerivedLoopbackAddress(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, body, agentRegisterTestPeerCert(t, "acme", "agent01")))
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "agent_address_loopback_in_cluster")
 	assert.False(t, reg.called)
@@ -227,6 +234,7 @@ func TestHandleFleetEnroll_SingleNodeAcceptsALoopbackAdvertise(t *testing.T) {
 
 	w := enrollAdvertising(t, srv, l.Addr().String())
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	require.True(t, reg.called)
 	assert.Equal(t, string(orchestration.FleetNodeReachable), reg.req.Reachability)
@@ -251,6 +259,7 @@ func TestHandleFleetEnroll_ClusterProbesARoutableAdvertise(t *testing.T) {
 
 	address := net.JoinHostPort("agent01.example.test", port)
 	w := enrollAdvertising(t, srv, address)
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 	assert.Equal(t, address, reg.req.Host)
 	assert.Equal(t, string(orchestration.FleetNodeReachable), reg.req.Reachability)

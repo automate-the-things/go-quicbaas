@@ -17,17 +17,10 @@ package fleet_enrollment_test
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"math/big"
 	"net/http/httptest"
-	"net/url"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -48,14 +41,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
+	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 const (
 	enrollTenant = "automatethethings"
 	enrollAgent  = "agent-agent-04"
-	// fleetRegistrarOU is the Organizational Unit the register endpoint
-	// requires on an agent certificate.
-	fleetRegistrarOU = "agents"
 )
 
 // -----------------------------------------------------------------------------
@@ -411,41 +402,23 @@ func (m *enrollmentTenants) GetTenant(_ context.Context, id string) (*iam.Tenant
 // CheckQuota always admits.
 func (m *enrollmentTenants) CheckQuota(_ context.Context, _, _ string) error { return nil }
 
-// agentCertificate mints the certificate the deploy service issues: the tenant
-// on Organization, OU=agents, ClientAuth EKU, and the tenant-scoped SPIFFE SAN
-// go-qrdb derives the identity's tenant from.
+// agentCertificate issues the certificate the deploy service does, through the
+// control plane's fleet node issuer over a real go-xkms CA: the tenant on
+// Organization and as the only OU (the CA replaces the requested OU=agents),
+// clientAuth and serverAuth, the node's name as its DNS name, and the SPIFFE
+// SAN spiffe://<tenant>/svc/<name> go-qrdb derives the identity's tenant from.
 func agentCertificate(t *testing.T, tenantID, commonName string) *x509.Certificate {
 	t.Helper()
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(testca.NewCAService(t, "fleet enrollment CA").TrustedCA())
 	require.NoError(t, err)
-
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	issued, err := issuer.IssueFleetNodeCertificate(context.Background(), &service.FleetNodeCertificateRequest{
+		TenantID:          tenantID,
+		Hostname:          commonName,
+		Subject:           service.FleetNodeCertificateSubject{CommonName: commonName},
+		SPIFFETrustDomain: "burnin.example.internal",
+	})
 	require.NoError(t, err)
-
-	spiffeID, err := url.Parse("spiffe://burnin.example.internal/tenant/" +
-		tenantID + "/user/" + commonName)
-	require.NoError(t, err)
-
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName:         commonName,
-			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{fleetRegistrarOU},
-		},
-		NotBefore: time.Now().Add(-time.Hour),
-		NotAfter:  time.Now().Add(24 * time.Hour),
-		// A fleet node certificate serves the node link as well as enrolment:
-		// both key usages, and the node's name as its DNS name.
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
-		DNSNames:    []string{commonName},
-		URIs:        []*url.URL{spiffeID},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	require.NoError(t, err)
-
-	cert, err := x509.ParseCertificate(der)
-	require.NoError(t, err)
-	return cert
+	issued.PrivateKey.Destroy()
+	return issued.ParsedCert
 }
