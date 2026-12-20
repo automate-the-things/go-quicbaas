@@ -15,7 +15,7 @@
 // serviceplane.Grant per kind, each over the subsystem that owns it:
 //
 //   - identity: an X.509-SVID from the go-xkms CA under the x509-svid
-//     profile, spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>,
+//     profile, spiffe://<tenant>/svc/<name>.<namespace>,
 //     recorded as the tenant's;
 //   - certificate: a TLS leaf for the registered name from the same CA under
 //     the ACME leaf profile, the profile go-xkms ACME issues under;
@@ -207,15 +207,16 @@ type RoleBinder interface {
 }
 
 // SPIFFEID is the workload identity of a service, in the platform's
-// tenant-scoped form
-// spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>: the form
-// the go-xkms CA stamps and go-qrdb's mTLS login derives the tenant from, so
-// the service authenticates with its SVID as itself, in its own tenant. Its
-// workload path is svc/<name>.<namespace>, one segment, the namespace
-// serviceplane.DefaultNamespace when the manifest names none. The trust
-// domain is the operator's (iam.spiffe_trust_domain).
-func SPIFFEID(trustDomain string, m *serviceplane.Manifest) string {
-	return "spiffe://" + trustDomain + "/tenant/" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name + "." + m.NamespaceOrDefault()
+// tenant form spiffe://<tenant>/svc/<name>.<namespace>: a tenant is the trust
+// domain of its principals' IDs, the form the go-xkms CA stamps and go-qrdb's
+// mTLS login derives the tenant from, so the service authenticates with its
+// SVID as itself, in its own tenant. Its workload path is
+// svc/<name>.<namespace>, one segment, the namespace
+// serviceplane.DefaultNamespace when the manifest names none. The operator's
+// trust domain (iam.spiffe_trust_domain) is the cluster's own and no longer
+// part of the ID; workloadID still refuses a grant built without one.
+func SPIFFEID(_ string, m *serviceplane.Manifest) string {
+	return "spiffe://" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name + "." + m.NamespaceOrDefault()
 }
 
 // workloadID answers the service's SPIFFE ID, refusing a grant built without
@@ -228,10 +229,10 @@ func workloadID(kind serviceplane.GrantKind, trustDomain string, m *serviceplane
 }
 
 // sameServiceOtherNamespace reports whether id is m's workload identity under
-// the same trust domain, tenant and name in some namespace: the identity a
-// redeploy that moves the service to another namespace replaces.
-func sameServiceOtherNamespace(trustDomain string, m *serviceplane.Manifest, id string) bool {
-	base := "spiffe://" + trustDomain + "/tenant/" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name + "."
+// the same tenant and name in some namespace: the identity a redeploy that
+// moves the service to another namespace replaces.
+func sameServiceOtherNamespace(_ string, m *serviceplane.Manifest, id string) bool {
+	base := "spiffe://" + m.Tenant + "/" + qrdbsdk.SpiffeKindService + "/" + m.Name + "."
 	ns, ok := strings.CutPrefix(id, base)
 	return ok && ns != "" && !strings.Contains(ns, "/")
 }

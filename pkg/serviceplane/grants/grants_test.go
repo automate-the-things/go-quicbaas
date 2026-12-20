@@ -197,11 +197,11 @@ func TestIdentity_IssuesAnX509SVIDAndRevokesIt(t *testing.T) {
 
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(ref, "spiffe://quicbaas.test/tenant/acme/svc/web.default#"), ref)
+	require.True(t, strings.HasPrefix(ref, "spiffe://acme/svc/web.default#"), ref)
 
 	cert := e.kept(t, "acme", "tenant/acme/services/web/svid")
 	require.Len(t, cert.URIs, 1)
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", cert.URIs[0].String(), "the SVID carries the one SPIFFE ID")
+	assert.Equal(t, "spiffe://acme/svc/web.default", cert.URIs[0].String(), "the SVID carries the one SPIFFE ID")
 	assert.Empty(t, cert.DNSNames)
 	assert.Contains(t, cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth)
 	assert.Contains(t, cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth)
@@ -356,7 +356,7 @@ func TestName_RegistersInTheTenantsRegistry(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "node-a.example:31001", got[0].Address, "the name points at the instance's endpoint")
 	assert.Equal(t, "web.acme.svc.example", got[0].Metadata["host"])
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", got[0].Metadata["spiffe_id"])
+	assert.Equal(t, "spiffe://acme/svc/web.default", got[0].Metadata["spiffe_id"])
 
 	other, _, err := e.reg.Resolve(tenantctx.WithTenant(ctx, "globex"), "web")
 	require.NoError(t, err)
@@ -755,9 +755,9 @@ func TestRBAC_BindsTheBuiltInRoleToTheIdentity(t *testing.T) {
 	require.NoError(t, err)
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
-	assert.Equal(t, m.Role+"@spiffe://quicbaas.test/tenant/acme/svc/web.default", ref)
-	assert.Contains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web.default|"+m.Role)
-	bound := e.roles.svids["acme|spiffe://quicbaas.test/tenant/acme/svc/web.default"]
+	assert.Equal(t, m.Role+"@spiffe://acme/svc/web.default", ref)
+	assert.Contains(t, e.roles.bound, "acme|spiffe://acme/svc/web.default|"+m.Role)
+	bound := e.roles.svids["acme|spiffe://acme/svc/web.default"]
 	require.NotNil(t, bound, "the principal is bound with the identity grant's SVID")
 	assert.Equal(t, e.kept(t, "acme", "tenant/acme/services/web/svid").SerialNumber, bound.SerialNumber)
 
@@ -765,9 +765,9 @@ func TestRBAC_BindsTheBuiltInRoleToTheIdentity(t *testing.T) {
 	moved.Role = "auditor"
 	ref2, err := g.Grant(ctx, &moved, ref)
 	require.NoError(t, err)
-	assert.Equal(t, "auditor@spiffe://quicbaas.test/tenant/acme/svc/web.default", ref2)
-	assert.Contains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web.default|auditor")
-	assert.NotContains(t, e.roles.bound, "acme|spiffe://quicbaas.test/tenant/acme/svc/web.default|"+m.Role, "a role change unbinds the prior role")
+	assert.Equal(t, "auditor@spiffe://acme/svc/web.default", ref2)
+	assert.Contains(t, e.roles.bound, "acme|spiffe://acme/svc/web.default|auditor")
+	assert.NotContains(t, e.roles.bound, "acme|spiffe://acme/svc/web.default|"+m.Role, "a role change unbinds the prior role")
 
 	require.NoError(t, g.Revoke(ctx, &moved, ref2))
 	assert.Empty(t, e.roles.bound)
@@ -784,7 +784,7 @@ func TestIdentity_RenewsAnSVIDBeforeItExpires(t *testing.T) {
 	require.True(t, ok)
 	rbac := e.grant(serviceplane.GrantRBAC)
 	ctx := context.Background()
-	const principal = "acme|spiffe://quicbaas.test/tenant/acme/svc/web.default"
+	const principal = "acme|spiffe://acme/svc/web.default"
 
 	first, err := id.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -844,8 +844,8 @@ func TestSecrets_BindsTheNamespaceToTheIdentity(t *testing.T) {
 	assert.Equal(t, "services/web/", ref)
 	data, meta, err := e.secrets.Get(acme, "tenant/acme/services/web/binding")
 	require.NoError(t, err)
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", string(data["spiffe_id"]))
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", meta["bound_to"])
+	assert.Equal(t, "spiffe://acme/svc/web.default", string(data["spiffe_id"]))
+	assert.Equal(t, "spiffe://acme/svc/web.default", meta["bound_to"])
 
 	require.NoError(t, g.Revoke(ctx, m, ref))
 	_, _, err = e.secrets.Get(acme, "tenant/acme/services/web/binding")
@@ -870,15 +870,20 @@ func TestSecrets_ReservedNamespaceRefusesAnotherOwner(t *testing.T) {
 	require.NoError(t, err, "the reserving service keeps its namespace")
 	assert.Equal(t, ref, again)
 
-	other := &Secrets{Secrets: e.secrets, TrustDomain: "other.test"}
-	_, err = other.Grant(ctx, m, "")
+	// Another owner: the namespace's binding names another workload. A
+	// workload ID no longer carries the trust domain, so the other owner is
+	// another service's identity in the tenant.
+	const otherOwner = "spiffe://acme/svc/intruder.default"
+	require.NoError(t, e.secrets.Store(acme, bindingPath(m),
+		map[string][]byte{"spiffe_id": []byte(otherOwner)}, map[string]string{"bound_to": otherOwner}))
+	_, err = e.grant(serviceplane.GrantSecrets).Grant(ctx, m, "")
 	require.ErrorIs(t, err, ErrSecretsInUse)
-	_, err = other.Grant(ctx, m, ref)
+	_, err = e.grant(serviceplane.GrantSecrets).Grant(ctx, m, ref)
 	require.ErrorIs(t, err, ErrSecretsInUse)
 
 	data, _, err := e.secrets.Get(acme, bindingPath(m))
 	require.NoError(t, err)
-	assert.Equal(t, SPIFFEID("quicbaas.test", m), string(data["spiffe_id"]), "the binding is not handed over")
+	assert.Equal(t, otherOwner, string(data["spiffe_id"]), "the binding is not handed over")
 	_, _, err = e.secrets.Get(acme, svidPath(m))
 	require.NoError(t, err, "the SVID stays in the reserved namespace")
 }
@@ -894,7 +899,7 @@ func TestIdentity_NamespaceIsPartOfTheWorkloadPath(t *testing.T) {
 	ctx := context.Background()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
-	const want = "spiffe://quicbaas.test/tenant/acme/svc/web.team-a"
+	const want = "spiffe://acme/svc/web.team-a"
 	require.Equal(t, want, SPIFFEID("quicbaas.test", m))
 
 	secretsRef, err := e.grant(serviceplane.GrantSecrets).Grant(ctx, m, "")
@@ -1104,8 +1109,8 @@ func TestPlane_TwoTenantsDeployTheSameName(t *testing.T) {
 		require.NoError(t, gerr)
 		return string(data["spiffe_id"])
 	}
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web.default", binding("acme"))
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/globex/svc/web.default", binding("globex"))
+	assert.Equal(t, "spiffe://acme/svc/web.default", binding("acme"))
+	assert.Equal(t, "spiffe://globex/svc/web.default", binding("globex"))
 
 	require.NoError(t, plane.Undeploy(ctx, "acme", "web"))
 	assert.True(t, e.revoked(t, acmeSVID))
@@ -1113,7 +1118,7 @@ func TestPlane_TwoTenantsDeployTheSameName(t *testing.T) {
 	assert.Equal(t, globexSVID.SerialNumber, kept.SerialNumber, "globex keeps its SVID")
 	assert.False(t, e.revoked(t, kept), "globex's SVID is not revoked")
 	assert.Equal(t, globexTLS.SerialNumber, e.kept(t, "globex", "tenant/globex/services/web/tls").SerialNumber)
-	assert.Equal(t, "spiffe://quicbaas.test/tenant/globex/svc/web.default", binding("globex"))
+	assert.Equal(t, "spiffe://globex/svc/web.default", binding("globex"))
 }
 
 // TestPlane_AFailedGrantRevokesTheOnesMade checks a refused role binding
