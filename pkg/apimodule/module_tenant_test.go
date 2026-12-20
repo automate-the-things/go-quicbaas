@@ -46,8 +46,8 @@ import (
 const fixtureTrustDomain = "quicbaas.integration"
 
 // fixtureAdminSPIFFE is the tenant SAN the fixture's admin client certificate
-// carries: tenant "system", user admin@integration.test.
-const fixtureAdminSPIFFE = "spiffe://" + fixtureTrustDomain + "/tenant/system/user/admin@integration.test"
+// carries: tenant "system", user admin.
+const fixtureAdminSPIFFE = "spiffe://system/user/admin"
 
 // testCA signs the server and client certificates of one mTLS test.
 type testCA struct {
@@ -101,7 +101,7 @@ func (ca *testCA) clientCert(t *testing.T, spiffeURI string) tls.Certificate {
 	uri, err := url.Parse(spiffeURI)
 	require.NoError(t, err)
 	return ca.issue(t, &x509.Certificate{
-		Subject:        pkix.Name{CommonName: "admin@integration.test"},
+		Subject:        pkix.Name{CommonName: "admin", OrganizationalUnit: []string{"system"}},
 		EmailAddresses: []string{"admin@integration.test"},
 		URIs:           []*url.URL{uri},
 		ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
@@ -200,7 +200,7 @@ func TestModule_UnifiedGRPC_CertlessCallIsRefused(t *testing.T) {
 func TestModule_UnifiedGRPC_ForeignTrustDomainCertIsRefused(t *testing.T) {
 	m, systemJob, _ := schedulerModule(t)
 	ca := newTestCA(t)
-	foreign := ca.clientCert(t, "spiffe://other.example/tenant/system/user/admin@integration.test")
+	foreign := ca.clientCert(t, "spiffe://other.example/user/admin")
 	client := pb.NewSchedulerServiceClient(startMTLSModule(t, m, ca, &foreign))
 
 	_, err := client.GetJob(context.Background(), &pb.GetJobRequest{JobId: systemJob})

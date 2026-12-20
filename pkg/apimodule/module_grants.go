@@ -126,9 +126,7 @@ func registerRoleGrants() {
 		//
 		// Only the novel ones. RegisterPermissionScope OVERWRITES, so
 		// declaring the whole derived set self-scope would silently WIDEN
-		// every permission whose author already decided otherwise —
-		// credentials:* is ScopeCross because the credential store has no
-		// tenant namespacing at all (go-qrdb constants.go), and the
+		// every permission whose author already decided otherwise — the
 		// secrets:* / objstore:* broker families are ScopeTenantOnly so a
 		// platform operator cannot reach a tenant's material. Self-scope is
 		// the weakest of the three and the one the system-tenant rule lifts

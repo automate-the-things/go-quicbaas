@@ -57,7 +57,7 @@ func TestNewModule_RegistersRoleGrants(t *testing.T) {
 	// No credentials:* permission is in this list any more. The account
 	// surface moved to QuicBaaS's own tenant-scoped agent_accounts:* family —
 	// the reads for go-quicbaas#734, the writes for go-quicbaas#1355 — because
-	// credentials:* is registered ScopeCross (system tenant only) and therefore
+	// credentials:* was then registered ScopeCross (system tenant only) and so
 	// denied every tenant identity. No proto in this module declares a
 	// credentials:* permission now, so asserting its grant would pin a
 	// permission the module no longer references.
@@ -110,7 +110,7 @@ func TestRoleGrantGaps_ModuleContributionAgainstQRDBPlacements(t *testing.T) {
 	require.Contains(t, perms, qrdbsdk.Permission("keys:sign"), "ssh.proto declares keys:sign")
 	require.Contains(t, perms, qrdbsdk.Permission("embedding:embed"), "embedding.proto declares embedding:embed")
 	require.NotContains(t, perms, qrdbsdk.Permission("credentials:store"),
-		"account.proto takes agent_accounts:write, not the ScopeCross credentials:store (#1355)")
+		"account.proto takes agent_accounts:write, not credentials:store (#1355)")
 
 	nonAdminRoles := []string{
 		qrdbsdk.PermissionRoleSO,
@@ -246,8 +246,9 @@ func TestNewModule_RegistersRoleGrants_AttestationVerifier(t *testing.T) {
 // the widest hole this module could open.
 //
 // Most of the module's derived vocabulary is go-qrdb's own, and qrdb declares
-// each family's tenancy reach deliberately: credentials:* is ScopeCross
-// because the credential store has no tenant namespacing at all, the
+// each family's tenancy reach deliberately: credentials:store and
+// credentials:rotate are ScopeSelf (each identity reaches its own tenant's
+// credentials, the system tenant included, with no lift across tenants), the
 // objstore:* / tenant_barrier:* families are ScopeTenantOnly because a platform
 // (system-tenant) operator must never reach a tenant's objects or per-tenant
 // barrier key custody, and secrets:* is qrdb's self-strict scope: every
@@ -273,9 +274,9 @@ func TestNewModule_PreservesUpstreamPermissionScopes(t *testing.T) {
 		want       qrdbsdk.PermissionScope
 		why        string
 	}{
-		{"credentials:store", qrdbsdk.PermissionScopeCross,
-			"the credential store is not tenant-namespaced; qrdb confines the family to the system tenant"},
-		{"credentials:rotate", qrdbsdk.PermissionScopeCross, "same family, same reason"},
+		{"credentials:store", qrdbsdk.PermissionScopeSelf,
+			"qrdb declares the credential family self-scope: an identity reaches only its own tenant's credentials"},
+		{"credentials:rotate", qrdbsdk.PermissionScopeSelf, "same family, same reason"},
 		{"objstore:put", qrdbsdk.PermissionScopeTenantOnly, "same broker family, same reason"},
 		{"tenant_barrier:unseal", qrdbsdk.PermissionScopeTenantOnly,
 			"per-tenant barrier key custody is the one thing a platform operator must not hold"},
