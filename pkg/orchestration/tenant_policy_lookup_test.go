@@ -36,6 +36,20 @@ func (l *lookupPolicies) LookupTrustPolicy(context.Context, string) (*TrustPolic
 	return l.trust, l.trustErr
 }
 
+// networkLookupPolicies adds the sandbox-network decision to lookupPolicies.
+type networkLookupPolicies struct {
+	lookupPolicies
+	decision  *SandboxNetworkDecision
+	err       error
+	gotTenant string
+	gotNet    SandboxNetwork
+}
+
+func (l *networkLookupPolicies) DecideSandboxNetwork(_ context.Context, tenantID string, effective SandboxNetwork, _ string) (*SandboxNetworkDecision, error) {
+	l.gotTenant, l.gotNet = tenantID, effective
+	return l.decision, l.err
+}
+
 func (l *lookupPolicies) SandboxPolicy(string) *SandboxPolicy {
 	panic("legacy provider method called")
 }
@@ -78,6 +92,78 @@ func TestSpawnSession_TenantPolicyLookupTrustErrorRefuses(t *testing.T) {
 	}
 	if len(*spawns) != 0 {
 		t.Fatalf("backend spawned %d sessions, want none", len(*spawns))
+	}
+}
+
+func TestSpawnSession_TenantSandboxNetworkPolicyDeniesRefuses(t *testing.T) {
+	t.Parallel()
+
+	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
+	svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
+	policies := &networkLookupPolicies{decision: &SandboxNetworkDecision{Reason: "bridge is not listed"}}
+	impl.SetTenantPolicyProvider(policies)
+
+	ctx := context.WithValue(context.Background(), tenantContextKey{}, "acme")
+	_, err := svc.SpawnSession(ctx, &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
+	var denied *TenantSandboxNetworkDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("SpawnSession error = %v, want *TenantSandboxNetworkDeniedError", err)
+	}
+	if !IsPolicyDenial(err) {
+		t.Fatalf("SpawnSession error %v is not classified as a policy denial", err)
+	}
+	if denied.Network != SandboxNetworkDefault {
+		t.Fatalf("denied network = %s, want the operator's %s", denied.Network, SandboxNetworkDefault)
+	}
+	if policies.gotTenant != "acme" || policies.gotNet != SandboxNetworkDefault {
+		t.Fatalf("lookup asked for %q/%s, want acme/%s", policies.gotTenant, policies.gotNet, SandboxNetworkDefault)
+	}
+	if len(*spawns) != 0 {
+		t.Fatalf("backend spawned %d sessions, want none", len(*spawns))
+	}
+}
+
+func TestSpawnSession_TenantSandboxNetworkPolicyErrorRefuses(t *testing.T) {
+	t.Parallel()
+
+	runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
+	svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
+	sentinel := errors.New("store unavailable")
+	impl.SetTenantPolicyProvider(&networkLookupPolicies{err: sentinel})
+
+	_, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock", SandboxMode: SandboxModeRequired})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("SpawnSession error = %v, want the lookup error", err)
+	}
+	if IsPolicyDenial(err) {
+		t.Fatalf("SpawnSession error %v is classified as a policy denial; an unreadable policy is not a decision", err)
+	}
+	if len(*spawns) != 0 {
+		t.Fatalf("backend spawned %d sessions, want none", len(*spawns))
+	}
+}
+
+func TestSpawnSession_TenantSandboxNetworkPolicyAllowsOrDefers(t *testing.T) {
+	t.Parallel()
+
+	for name, decision := range map[string]*SandboxNetworkDecision{
+		"allowed":   {Allow: true, Reason: "bridge is listed"},
+		"no policy": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			runtime := &pinningContainerRuntime{mockContainerRuntime: &mockContainerRuntime{available: true}}
+			svc, impl, spawns := newTrustHarness(t, TrustPolicyOptIn, runtime)
+			impl.SetTenantPolicyProvider(&networkLookupPolicies{decision: decision})
+
+			if _, err := svc.SpawnSession(context.Background(), &SpawnSessionRequest{Backend: "mock"}); err != nil {
+				t.Fatalf("SpawnSession error: %v", err)
+			}
+			if len(*spawns) != 1 {
+				t.Fatalf("backend spawned %d sessions, want 1", len(*spawns))
+			}
+		})
 	}
 }
 

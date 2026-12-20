@@ -23,6 +23,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
@@ -37,11 +38,30 @@ import (
 type policyKeyManager interface {
 	GetKey(ctx context.Context, keyID string) (interface{}, error)
 	GenerateKey(ctx context.Context, attrs *xkmssdk.KeyAttributes) (interface{}, error)
+	KeyBackendType(ctx context.Context, keyID string) (config.BackendType, error)
+	GenerateBackendType(ctx context.Context, attrs *xkmssdk.KeyAttributes) (config.BackendType, error)
 }
 
 // kmsKeyProvisioner creates a tenant's policy signing key on first use.
 type kmsKeyProvisioner struct {
 	kms policyKeyManager
+	// cluster is set on a cluster node. The documents are replicated, so a
+	// key on a backend that keeps its material on the node alone
+	// (kmsBackendNodeLocal) could not verify them on a peer, and a put on the
+	// peer would make different material under the same ID: EnsureKey refuses
+	// when the backend that handles the key, or would generate it, is one.
+	cluster bool
+}
+
+// kmsBackendNodeLocal reports whether a KMS backend keeps its key material on
+// the node alone, as the KMS key owner stores treat it (kmsKeyOwnerStores);
+// the empty backend is the software default.
+func kmsBackendNodeLocal(backend config.BackendType) bool {
+	switch string(backend) {
+	case "", "software", "tpm2", "quantum":
+		return true
+	}
+	return false
 }
 
 var _ documents.KeyProvisioner = kmsKeyProvisioner{}
@@ -59,17 +79,23 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 		return policy.ErrTenantRequired
 	}
 	keyID := xkmssign.DefaultKeyFor(tenant)
+	attrs := &xkmssdk.KeyAttributes{
+		CN:            keyID,
+		KeyType:       xkmssdk.KeyTypeSigning,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if p.cluster {
+		if err := p.refuseNodeLocal(ctx, keyID, attrs); err != nil {
+			return err
+		}
+	}
 	if _, err := p.kms.GetKey(ctx, keyID); err == nil {
 		return nil
 	} else if !qberrors.IsNotFound(err) && !errors.Is(err, kms.ErrKeyNotFound) {
 		return fmt.Errorf("policy signing key %s: %w", keyID, err)
 	}
-	_, genErr := p.kms.GenerateKey(ctx, &xkmssdk.KeyAttributes{
-		CN:            keyID,
-		KeyType:       xkmssdk.KeyTypeSigning,
-		KeyAlgorithm:  x509.ECDSA,
-		ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
-	})
+	_, genErr := p.kms.GenerateKey(ctx, attrs)
 	if genErr == nil {
 		return nil
 	}
@@ -78,6 +104,65 @@ func (p kmsKeyProvisioner) EnsureKey(ctx context.Context, tenant string) error {
 		return nil
 	}
 	return genErr
+}
+
+// refuseNodeLocal refuses a cluster's policy signing key when the KMS backend
+// that signs and verifies with it, or the one that would generate it, keeps
+// its material on the node alone. A backend that cannot be resolved refuses
+// too.
+func (p kmsKeyProvisioner) refuseNodeLocal(ctx context.Context, keyID string, attrs *xkmssdk.KeyAttributes) error {
+	handling, err := p.kms.KeyBackendType(ctx, keyID)
+	if err != nil {
+		return fmt.Errorf("%w: resolve the KMS backend of policy signing key %s: %w", documents.ErrUnavailable, keyID, err)
+	}
+	generating, err := p.kms.GenerateBackendType(ctx, attrs)
+	if err != nil {
+		return fmt.Errorf("%w: resolve the KMS backend that would generate policy signing key %s: %w", documents.ErrUnavailable, keyID, err)
+	}
+	for _, backend := range []config.BackendType{handling, generating} {
+		if kmsBackendNodeLocal(backend) {
+			return fmt.Errorf("%w: this cluster's KMS backend %q keeps keys on each node, so policy signing key %s could not verify the replicated documents on a peer; select a cluster-shared KMS backend for policy documents", documents.ErrUnavailable, backend, keyID)
+		}
+	}
+	return nil
+}
+
+// versionedKMS is the part of the KMS service that signs and verifies with a
+// specific key generation.
+type versionedKMS interface {
+	CurrentKeyVersion(ctx context.Context, keyID string) (int, error)
+	SignVersion(ctx context.Context, keyID string, version int, digest []byte, algorithm string) ([]byte, error)
+	VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error)
+}
+
+// policyKeyOps is xkmssign.VersionedKeyOps over the KMS service: a policy
+// document is signed with its key's current generation, which a rotation
+// advances, and verified with the generation its envelope records.
+type policyKeyOps struct {
+	*crypto.MemoryCryptoManager
+	kms versionedKMS
+}
+
+var _ xkmssign.VersionedKeyOps = policyKeyOps{}
+
+func (o policyKeyOps) CurrentKeyVersion(ctx context.Context, keyID string) (int, error) {
+	return o.kms.CurrentKeyVersion(ctx, keyID)
+}
+
+func (o policyKeyOps) SignVersion(ctx context.Context, keyID string, version int, input []byte, hashAlgorithm string) ([]byte, error) {
+	digest, err := o.Hash(ctx, input, hashAlgorithm)
+	if err != nil {
+		return nil, err
+	}
+	return o.kms.SignVersion(ctx, keyID, version, digest, hashAlgorithm)
+}
+
+func (o policyKeyOps) VerifyVersion(ctx context.Context, keyID string, version int, input, signature []byte, hashAlgorithm string) (bool, error) {
+	digest, err := o.Hash(ctx, input, hashAlgorithm)
+	if err != nil {
+		return false, err
+	}
+	return o.kms.VerifyVersion(ctx, keyID, version, digest, signature, hashAlgorithm)
 }
 
 // policyDocumentsProxy resolves the documents service on every call, so the
@@ -164,7 +249,7 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 	if s.kmsManager == nil {
 		return nil, documents.ErrUnavailable
 	}
-	svc, err := newPolicyDocumentService(s.kmsManager, s.liveTenantStoreResolver())
+	svc, err := newPolicyDocumentService(s.kmsManager, s.liveTenantStoreResolver(), s.config != nil && s.isClusterMode())
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +261,8 @@ func (s *Server) policyDocumentService() (*documents.Service, error) {
 
 // newPolicyDocumentService builds the documents service over the KMS manager
 // and the tenant stores: the engine holds every kind kinds.Evaluators names.
-func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreResolver) (*documents.Service, error) {
-	adapter, err := xkmssign.New(crypto.NewMemoryCryptoManager(km), nil)
+func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreResolver, cluster bool) (*documents.Service, error) {
+	adapter, err := xkmssign.New(policyKeyOps{MemoryCryptoManager: crypto.NewMemoryCryptoManager(km), kms: km}, nil)
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
@@ -189,7 +274,7 @@ func newPolicyDocumentService(km *kms.KMSService, stores qrdbsdk.TenantStoreReso
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}
-	svc, err := documents.New(store, adapter, kmsKeyProvisioner{kms: km})
+	svc, err := documents.New(store, adapter, kmsKeyProvisioner{kms: km, cluster: cluster})
 	if err != nil {
 		return nil, documents.ErrUnavailable
 	}

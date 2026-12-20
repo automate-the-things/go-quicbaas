@@ -159,6 +159,18 @@ type Evaluator interface {
 	Evaluate(ctx context.Context, spec json.RawMessage, input any) (Decision, error)
 }
 
+// ReadOnlyEvaluator is an Evaluator whose kind keeps deciding the documents
+// already stored under it but accepts no new ones: Store.Put refuses its kind.
+type ReadOnlyEvaluator interface {
+	Evaluator
+	ReadOnly() bool
+}
+
+// ErrReadOnlyKind means a kind accepts no new documents: it only reads the
+// ones already stored. It is an ErrInvalidDoc, so every transport refuses it
+// as invalid input.
+var ErrReadOnlyKind = fmt.Errorf("%w: kind accepts no new documents", ErrInvalidDoc)
+
 // Loaded is a document the engine verified and validated. Only Load makes one.
 type Loaded struct {
 	doc    Document
@@ -240,6 +252,19 @@ func (e *Engine) evaluator(k Kind) (Evaluator, error) {
 // is used before both pass: an unsigned, tampered, other tenant's,
 // unknown-kind, IAM-kind or invalid-spec document is refused.
 func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
+	return e.load(ctx, tenant, sd, true)
+}
+
+// loadEnvelope verifies sd's signature, tenant and kind as Load does, but not
+// its spec: the stored revision a put replaces holds the version floor even
+// when its spec no longer passes a validator that has since been tightened,
+// so a correctly signed next revision can still replace it. The result is
+// never served or evaluated.
+func (e *Engine) loadEnvelope(ctx context.Context, tenant string, sd SignedDocument) (*Loaded, error) {
+	return e.load(ctx, tenant, sd, false)
+}
+
+func (e *Engine) load(ctx context.Context, tenant string, sd SignedDocument, checkSpec bool) (*Loaded, error) {
 	if tenant == "" {
 		return nil, ErrTenantRequired
 	}
@@ -267,6 +292,9 @@ func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*L
 	if err != nil {
 		return nil, err
 	}
+	if !checkSpec {
+		return &Loaded{doc: doc, engine: e}, nil
+	}
 	// Every load path -- a put, a get, an evaluation -- refuses a spec that is
 	// not a JSON object, so a signed null or scalar spec already in storage
 	// never decodes into an evaluator's zero value (an unmetered spend limit).
@@ -274,6 +302,9 @@ func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*L
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
 	}
 	if err := ev.Validate(doc.Spec); err != nil {
+		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
+	}
+	if err := checkPeerIdentityTenant(doc); err != nil {
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
 	}
 	return &Loaded{doc: doc, engine: e}, nil
@@ -295,6 +326,47 @@ func (e *Engine) Evaluate(ctx context.Context, l *Loaded, input any) (Decision, 
 	d.Kind = l.doc.Kind
 	d.Policy = l.doc.Name
 	return d, nil
+}
+
+// peerIdentityRules is the part of a workload-network spec that names peers
+// by service identity.
+type peerIdentityRules struct {
+	Ingress []peerIdentityRule `json:"ingress"`
+	Egress  []peerIdentityRule `json:"egress"`
+}
+
+type peerIdentityRule struct {
+	Peers []struct {
+		Identity string `json:"identity"`
+	} `json:"peers"`
+}
+
+// checkPeerIdentityTenant refuses a workload-network document whose peer
+// service identity (spiffe://<tenant>/svc/<name>.<namespace>) names a tenant
+// other than the document's.
+func checkPeerIdentityTenant(doc Document) error {
+	if doc.Kind != KindWorkloadNetwork {
+		return nil
+	}
+	var spec peerIdentityRules
+	if err := json.Unmarshal(doc.Spec, &spec); err != nil {
+		return err
+	}
+	for _, rules := range [][]peerIdentityRule{spec.Ingress, spec.Egress} {
+		for _, r := range rules {
+			for _, p := range r.Peers {
+				if p.Identity == "" {
+					continue
+				}
+				rest, _ := strings.CutPrefix(p.Identity, "spiffe://")
+				domain, _, _ := strings.Cut(rest, "/")
+				if domain != doc.Tenant {
+					return fmt.Errorf("peer identity %q is not tenant %q's", p.Identity, doc.Tenant)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func isIAMKind(k Kind) bool {

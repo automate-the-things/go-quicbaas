@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// cliHelperArgsEnv carries the CLI arguments TestEmbeddedCLIHelperProcess
+// runs, as a JSON list, in a child process of the test binary.
+const cliHelperArgsEnv = "QUICBAAS_TEST_CLI_HELPER_ARGS"
+
+// TestEmbeddedCLIHelperProcess is not a test of its own: run as a child
+// process with cliHelperArgsEnv set, it is one quicbaas CLI invocation, and
+// the process exits when the command does.
+func TestEmbeddedCLIHelperProcess(t *testing.T) {
+	raw := os.Getenv(cliHelperArgsEnv)
+	if raw == "" {
+		t.Skip("helper process only")
+	}
+	var args []string
+	if err := json.Unmarshal([]byte(raw), &args); err != nil {
+		fmt.Fprintln(os.Stderr, "helper args:", err)
+		os.Exit(2)
+	}
+	rootCmd.SetArgs(args)
+	code := 0
+	if err := rootCmd.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "command failed:", err)
+		code = 1
+	}
+	if err := shutdownEmbeddedServer(); err != nil {
+		fmt.Fprintln(os.Stderr, "shutdown:", err)
+		code = 1
+	}
+	os.Exit(code)
+}
+
+// runCLIProcess runs one CLI invocation in its own process.
+func runCLIProcess(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	raw, err := json.Marshal(args)
+	require.NoError(t, err)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestEmbeddedCLIHelperProcess$")
+	env := []string{cliHelperArgsEnv + "=" + string(raw)}
+	for _, kv := range os.Environ() {
+		// No store named by the environment: only the arguments name one.
+		if len(kv) >= len(embeddedDataDirEnv) && kv[:len(embeddedDataDirEnv)] == embeddedDataDirEnv {
+			continue
+		}
+		env = append(env, kv)
+	}
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// A put and a get in two separate CLI processes share the store --data-dir
+// names; without it the second process has a fresh throwaway store and the
+// document is not there.
+func TestEmbeddedCLI_DataDirFlagAcrossProcesses(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots an embedded node in two child processes")
+	}
+	store := filepath.Join(t.TempDir(), "cli-store")
+	base := []string{"--transport", "embedded", "--data-dir", store, "policy"}
+
+	out, err := runCLIProcess(t, append(base, "put", "intake", "data-dir-flag", "--version", "1", "--spec", `{"intake":"open"}`)...)
+	require.NoError(t, err, out)
+	assert.DirExists(t, filepath.Join(store, "data"), "the store lives under --data-dir and outlives the process")
+
+	out, err = runCLIProcess(t, append(base, "get", "intake", "data-dir-flag", "--output", "json")...)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `"open"`)
+
+	out, err = runCLIProcess(t, "--transport", "embedded", "policy", "get", "intake", "data-dir-flag", "--output", "json")
+	require.Error(t, err, "without --data-dir the document is not in the second process's store: %s", out)
+}
+
+// embeddedDataDir takes an explicit --data-dir ahead of embeddedDataDirEnv
+// and keeps it at exit; storage.data_dir, which a config file or the
+// environment sets for a server, is never the CLI's store.
+func TestEmbeddedDataDir_ExplicitOnly(t *testing.T) {
+	t.Cleanup(releaseEmbeddedDataDir)
+	server := filepath.Join(t.TempDir(), "server-store")
+	prev, wasSet := viper.Get("storage.data_dir"), viper.IsSet("storage.data_dir")
+	viper.Set("storage.data_dir", server)
+	t.Cleanup(func() {
+		if wasSet {
+			viper.Set("storage.data_dir", prev)
+		} else {
+			viper.Set("storage.data_dir", nil)
+		}
+	})
+
+	dir, removeOnExit, err := embeddedDataDirFrom("")
+	require.NoError(t, err)
+	assert.True(t, removeOnExit, "storage.data_dir alone names no CLI store")
+	assert.NotEqual(t, server, dir)
+	require.NoError(t, os.RemoveAll(dir))
+	assert.NoDirExists(t, server)
+
+	flag := filepath.Join(t.TempDir(), "flag")
+	t.Setenv(embeddedDataDirEnv, filepath.Join(t.TempDir(), "env"))
+	dir, removeOnExit, err = embeddedDataDirFrom(flag)
+	require.NoError(t, err)
+	assert.Equal(t, flag, dir)
+	assert.False(t, removeOnExit)
+}
+
+// A named directory is narrowed to 0700, and one that holds another store,
+// one issued under another trust domain, or one another invocation is using
+// is refused.
+func TestEmbeddedDataDir_Refusals(t *testing.T) {
+	t.Cleanup(releaseEmbeddedDataDir)
+	var refused *EmbeddedDataDirRefusedError
+
+	loose := filepath.Join(t.TempDir(), "loose")
+	require.NoError(t, os.Mkdir(loose, 0o755))
+	_, _, err := embeddedDataDirFrom(loose)
+	require.NoError(t, err)
+	info, err := os.Stat(loose)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "an existing directory is narrowed")
+
+	_, _, err = embeddedDataDirFrom(loose)
+	require.ErrorAs(t, err, &refused, "a store another invocation holds is refused")
+	assert.Contains(t, refused.Reason, "another invocation")
+	releaseEmbeddedDataDir()
+	_, _, err = embeddedDataDirFrom(loose)
+	require.NoError(t, err, "released, the store is the CLI's again")
+	releaseEmbeddedDataDir()
+
+	foreign := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(foreign, "data"), 0o700))
+	_, _, err = embeddedDataDirFrom(foreign)
+	require.ErrorAs(t, err, &refused, "a server's store is refused")
+	assert.NoFileExists(t, filepath.Join(foreign, embeddedDataDirMarker))
+
+	other := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(other, embeddedDataDirMarker), []byte("example.org"), 0o600))
+	_, _, err = embeddedDataDirFrom(other)
+	require.ErrorAs(t, err, &refused, "a store of another trust domain is refused")
+	assert.Contains(t, refused.Reason, "example.org")
+}

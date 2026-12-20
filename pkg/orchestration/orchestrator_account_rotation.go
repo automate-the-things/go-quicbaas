@@ -450,6 +450,13 @@ func (s *agentServiceImpl) rotateByResume(
 		}
 	}
 
+	// The replacement is authorized against the tenant's current policies
+	// before the session is touched: a refusal leaves it serving its old
+	// account rather than closed and stranded.
+	if err := s.authorizeRelaunch(ctx, backend, record, spawn); err != nil {
+		return nil, err
+	}
+
 	// The transcript is read BEFORE the close so a backend that keeps its
 	// transcript in the process cannot lose it, and so a read failure aborts
 	// the rotation while the session is still serving its old account.

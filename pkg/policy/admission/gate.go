@@ -30,26 +30,22 @@ type Documents interface {
 
 // Gate is the agent service's intake decision made through the policy
 // engine. A project's intake document (policy.KindIntake) is named by the
-// project's ID. A
-// project with no document is decided by the Go default, intake open; a
-// document that is present but does not verify or evaluate refuses the work.
+// project's ID. A project with no document is decided by the Go default,
+// intake open; a document that is present but does not verify or evaluate
+// refuses the work.
 //
 // Before intake had its own kind, its documents were stored under
-// policy.KindAdmission at the same name. When Stored is set and no intake
-// document exists, a document still stored there refuses the work until it
-// is re-signed as kind intake, so an existing closure never silently becomes
-// an absent policy.
+// policy.KindAdmission at the same name. With no intake document, a document
+// still stored there is verified and evaluated as an intake document
+// (LegacyEvaluator), so an existing decision, open or closed, keeps deciding
+// until the tenant puts the same spec as kind intake.
 type Gate struct {
 	Docs Documents
-	// Stored reports whether a document is stored, verified or not.
-	Stored Presence
 }
 
-// Presence reports whether a tenant's store holds a document of kind and
-// name. The server's is policy.Present over the tenant store resolver.
-type Presence interface {
-	Present(ctx context.Context, tenant string, kind policy.Kind, name string) (bool, error)
-}
+// intakeKinds are the kinds the gate reads, in order: the current one, then
+// the one intake documents were stored under before it.
+var intakeKinds = []policy.Kind{policy.KindIntake, policy.KindAdmission}
 
 var _ orchestration.IntakePolicy = Gate{}
 
@@ -77,41 +73,21 @@ func (g Gate) AdmitIntake(ctx context.Context, tenantID, projectID string, proje
 	if g.Docs == nil || tenantID == "" || projectID == "" {
 		return orchestration.AdmitIntake(project, runner, task)
 	}
-	decision, err := g.Docs.Evaluate(ctx, tenantID, policy.KindIntake, projectID, Request{
-		TenantID: tenantID, ProjectID: projectID, Project: project, Runner: runner, Task: task,
-	})
-	// Only policy.ErrNotFound (no admission document) takes the Go default.
-	// Any other error, an unavailable document service included, refuses.
-	switch {
-	case errors.Is(err, policy.ErrNotFound):
-		if legacyErr := g.refuseLegacy(ctx, tenantID, projectID); legacyErr != nil {
-			return legacyErr
+	req := Request{TenantID: tenantID, ProjectID: projectID, Project: project, Runner: runner, Task: task}
+	for _, kind := range intakeKinds {
+		decision, err := g.Docs.Evaluate(ctx, tenantID, kind, projectID, req)
+		// Only policy.ErrNotFound (no document of this kind) goes on to the
+		// next kind and then the Go default. Any other error, an unavailable
+		// document service included, refuses.
+		switch {
+		case errors.Is(err, policy.ErrNotFound):
+			continue
+		case err != nil:
+			return fmt.Errorf("intake policy for project %s: %s/%s: %w", projectID, kind, projectID, err)
+		case !decision.Allow:
+			return &RefusedError{TenantID: tenantID, ProjectID: projectID, Reason: decision.Reason}
 		}
-		return orchestration.AdmitIntake(project, runner, task)
-	case err != nil:
-		return fmt.Errorf("admission policy for project %s: %w", projectID, err)
-	case !decision.Allow:
-		return &RefusedError{TenantID: tenantID, ProjectID: projectID, Reason: decision.Reason}
-	}
-	return nil
-}
-
-// refuseLegacy refuses the work when the project's intake document is still
-// stored under the admission kind it had before intake had its own, or when
-// the store cannot say whether one is. nil means none is stored (or the gate
-// has no Stored to ask).
-func (g Gate) refuseLegacy(ctx context.Context, tenantID, projectID string) error {
-	if g.Stored == nil {
 		return nil
 	}
-	present, err := g.Stored.Present(ctx, tenantID, policy.KindAdmission, projectID)
-	if err != nil {
-		return fmt.Errorf("admission policy for project %s: %s/%s: %w", projectID, policy.KindAdmission, projectID, err)
-	}
-	if present {
-		return &RefusedError{TenantID: tenantID, ProjectID: projectID, Reason: fmt.Sprintf(
-			"an intake document is stored under the retired kind %s/%s; put it again as kind %s",
-			policy.KindAdmission, projectID, policy.KindIntake)}
-	}
-	return nil
+	return orchestration.AdmitIntake(project, runner, task)
 }
