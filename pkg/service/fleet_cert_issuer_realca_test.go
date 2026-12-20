@@ -36,7 +36,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
@@ -103,6 +102,7 @@ func TestXKMSAgentCertIssuer_IssuesAVerifiableCertificate(t *testing.T) {
 	if leaf.Subject.CommonName != "agent-ses-7f3a91" {
 		t.Errorf("CommonName = %q", leaf.Subject.CommonName)
 	}
+	// 3433 open question 7
 	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
 		t.Errorf("OU = %v, want %q: the register handler rejects any other value",
 			leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
@@ -114,10 +114,9 @@ func TestXKMSAgentCertIssuer_IssuesAVerifiableCertificate(t *testing.T) {
 	assertHasDNSName(t, leaf, "localhost")
 	assertHasExtKeyUsage(t, leaf, x509.ExtKeyUsageClientAuth)
 
-	// The SPIFFE SAN is what makes the certificate authorizable: go-qrdb derives
-	// the identity's TENANT from it, and falls back to the first Subject OU
-	// otherwise — "agents" on every agent certificate, a tenant no enrollment
-	// can reach (go-quicbaas#901).
+	// The SPIFFE SAN is what makes the certificate authorizable: go-qrdb names
+	// the identity's TENANT only when its trust domain and the first Subject OU
+	// agree (go-quicbaas#901).
 	assertSPIFFETenant(t, leaf, testAgentTenant)
 
 	if len(issued.CAPEM) == 0 {
@@ -191,6 +190,7 @@ func TestXKMSAgentCertIssuer_AppliesDefaults(t *testing.T) {
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != testAgentTenant {
 		t.Errorf("O = %v, want the tenant default", leaf.Subject.Organization)
 	}
+	// 3433 open question 7
 	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != DefaultFleetNodeCertOU {
 		t.Errorf("OU = %v, want %q", leaf.Subject.OrganizationalUnit, DefaultFleetNodeCertOU)
 	}
@@ -436,12 +436,16 @@ func assertHasExtKeyUsage(t *testing.T, leaf *x509.Certificate, want x509.ExtKey
 func assertSPIFFETenant(t *testing.T, leaf *x509.Certificate, wantTenant string) {
 	t.Helper()
 	if len(leaf.URIs) == 0 {
-		t.Fatal("certificate carries no SPIFFE URI SAN, so go-qrdb would fall back to OU=agents — a tenant no enrollment can reach")
+		t.Fatal("certificate carries no SPIFFE URI SAN, so go-qrdb names no tenant for it")
 	}
-	if !strings.HasPrefix(leaf.URIs[0].String(), "spiffe://"+testAgentTrustDomain) {
-		t.Fatalf("URI SAN %q is not under the requested trust domain", leaf.URIs[0])
+	// The CA names the tenant as the SPIFFE trust domain and the node as a
+	// service: spiffe://<tenant>/svc/<cn>. The cluster trust domain the
+	// request names is the domain no tenant may equal.
+	want := "spiffe://" + wantTenant + "/" + qrdbsdk.SpiffeKindService + "/" + leaf.Subject.CommonName
+	if leaf.URIs[0].String() != want {
+		t.Fatalf("URI SAN %q, want %q", leaf.URIs[0], want)
 	}
-	tenant, err := qrdbsdk.TenantFromCert(leaf, "")
+	tenant, err := qrdbsdk.TenantFromClientCert(leaf, testAgentTrustDomain)
 	if err != nil {
 		t.Fatalf("go-qrdb cannot derive a tenant from the issued certificate: %v", err)
 	}

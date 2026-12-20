@@ -189,3 +189,24 @@ when the backup manager opens it; nothing in it is changed.
   `TestQRDBObjectStore_RefusesObjectsWrittenByGoObjstore` pins that the
   refusal leaves the legacy objects untouched.
 - (b) Add a one-time import from the go-objstore layout into a fresh store.
+
+## 10. Certificates the certificate service issues for the system tenant
+
+`pkg/service/certificate_service.go` `prepareTenantContext` turns the system
+tenant into an empty tenant id before it calls the CA. The pinned CA refuses
+a request that names no tenant (`ErrTenantRequired`,
+`go-xkms@v0.67.0-alpha/pkg/certsubject/subject.go:28`) and expects the system
+tenant's own certificates to name the system tenant id. So
+`CertificateService.IssueCertificate` (and the other CA calls through
+`prepareTenantContext`) fail for a system-tenant caller.
+
+Options:
+
+- (a) Pass the system tenant id through to the CA for these calls. Changes:
+  system-tenant certificates carry OU=system; every caller of
+  `prepareTenantContext` is reviewed for what an empty id meant to it.
+- (b) Keep the mapping (current): system-tenant issuance through this
+  service is refused by the CA.
+
+**Provisional: (b).** No behaviour changed. The revocation test issues as a
+tenant (`pkg/service/certificate_verify_revoked_test.go`).
