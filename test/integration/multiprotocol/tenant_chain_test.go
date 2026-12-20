@@ -168,6 +168,7 @@ func TestCrossTenantRefusal_EveryTransport(t *testing.T) {
 					stdout, stderr, err = runOther(f.operator, cross)
 					require.Error(t, err, "[%s] %s was not refused: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 					require.True(t, refusedForbidden(tr, f.name, stdout+stderr), "[%s] %s was not refused with the forbidden code: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
+					require.NotContains(t, stdout+stderr, value, "[%s] %s leaked tenant A's value: stdout=%s stderr=%s", tr, cross.Name, stdout, stderr)
 
 					// (d) Tenant A's value is unchanged.
 					stdout, stderr, err = runOwner(f.operator, get)
