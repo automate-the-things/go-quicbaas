@@ -66,7 +66,8 @@ func cliCreateRole(t *testing.T, runner *cli.TestRunner, role string, config ...
 
 // cliInitializedBarriers records the tenants whose barrier cliTenantBarrier
 // initialized: the transport subtests of one test share one tenant, and a
-// barrier is initialized once.
+// barrier is initialized once, for the life of the test process, as it stays
+// initialized on the node.
 var cliInitializedBarriers = struct {
 	sync.Mutex
 	tenants map[string]bool
@@ -96,12 +97,10 @@ func cliTenantBarrier(t *testing.T, runner *cli.TestRunner) {
 			return
 		}
 		initNoneBarrier(t, tenantID, bearer)
+		// The entry is never removed: the barrier stays initialized on the
+		// node after the transport subtest that initialized it ends, and the
+		// next transport's subtest shares the tenant.
 		cliInitializedBarriers.tenants[tenantID] = true
-		t.Cleanup(func() {
-			cliInitializedBarriers.Lock()
-			delete(cliInitializedBarriers.tenants, tenantID)
-			cliInitializedBarriers.Unlock()
-		})
 	}()
 
 	assertBarrierStatus(t, ctx, tenantID, bearer, false, true, "none")
