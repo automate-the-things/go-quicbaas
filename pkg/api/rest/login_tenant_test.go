@@ -83,7 +83,9 @@ func newDeriveTestServer(t *testing.T, trustDomain string, hrd HomeRealmResolver
 	return srv
 }
 
-func spiffeLeafCert(t *testing.T, cn, spiffeURI string) *x509.Certificate {
+// spiffeLeafCert mints a leaf with the given common name, tenant OU (none when
+// empty) and SPIFFE URI SAN (none when empty).
+func spiffeLeafCert(t *testing.T, cn, tenantOU, spiffeURI string) *x509.Certificate {
 	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{
@@ -91,6 +93,9 @@ func spiffeLeafCert(t *testing.T, cn, spiffeURI string) *x509.Certificate {
 		Subject:      pkix.Name{CommonName: cn},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
+	}
+	if tenantOU != "" {
+		tmpl.Subject.OrganizationalUnit = []string{tenantOU}
 	}
 	if spiffeURI != "" {
 		u, err := url.Parse(spiffeURI)
@@ -110,7 +115,7 @@ func spiffeLeafCert(t *testing.T, cn, spiffeURI string) *x509.Certificate {
 // Scenario (c): mTLS login resolves the tenant from the SPIFFE SAN.
 func TestDeriveLoginTenant_FromSPIFFESAN(t *testing.T) {
 	srv := newDeriveTestServer(t, "example.com", nil)
-	cert := spiffeLeafCert(t, "alice", "spiffe://example.com/tenant/tenant-acme/user/alice")
+	cert := spiffeLeafCert(t, "alice", "tenant-acme", "spiffe://tenant-acme/user/alice")
 	req := httptest.NewRequest(http.MethodPost, "/login", nil)
 
 	got, err := srv.deriveLoginTenant(context.Background(), req, cert, "")
@@ -125,7 +130,7 @@ func TestDeriveLoginTenant_FromSPIFFESAN(t *testing.T) {
 // The SO / bootstrap cert (tenant/system) resolves the system tenant.
 func TestDeriveLoginTenant_SystemBootstrap(t *testing.T) {
 	srv := newDeriveTestServer(t, "example.com", nil)
-	cert := spiffeLeafCert(t, "so", "spiffe://example.com/tenant/system/user/so")
+	cert := spiffeLeafCert(t, "so", "system", "spiffe://system/user/so")
 	req := httptest.NewRequest(http.MethodPost, "/login", nil)
 
 	got, err := srv.deriveLoginTenant(context.Background(), req, cert, "")
@@ -158,7 +163,7 @@ func TestDeriveLoginTenant_HRDBrowser(t *testing.T) {
 func TestDeriveLoginTenant_FailClosed_NoSANNoHint(t *testing.T) {
 	hrd := &fakeRealmResolver{} // empty directory
 	srv := newDeriveTestServer(t, "example.com", hrd)
-	cert := spiffeLeafCert(t, "broker", "") // no SPIFFE SAN
+	cert := spiffeLeafCert(t, "broker", "", "") // no SPIFFE SAN
 	req := httptest.NewRequest(http.MethodPost, "/login", nil)
 
 	got, err := srv.deriveLoginTenant(context.Background(), req, cert, "")
@@ -173,7 +178,7 @@ func TestDeriveLoginTenant_FailClosed_NoSANNoHint(t *testing.T) {
 // A foreign trust domain on the cert fails closed.
 func TestDeriveLoginTenant_ForeignTrustDomain_FailsClosed(t *testing.T) {
 	srv := newDeriveTestServer(t, "example.com", nil)
-	cert := spiffeLeafCert(t, "m", "spiffe://evil.example/tenant/tenant-acme/user/m")
+	cert := spiffeLeafCert(t, "m", "tenant-acme", "spiffe://evil.example/user/m")
 	req := httptest.NewRequest(http.MethodPost, "/login", nil)
 
 	if _, err := srv.deriveLoginTenant(context.Background(), req, cert, ""); err == nil {

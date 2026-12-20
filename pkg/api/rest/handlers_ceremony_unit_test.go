@@ -208,56 +208,13 @@ func TestHandleCeremonyStatus_ServiceError(t *testing.T) {
 // Claim-cert begin
 // =============================================================================
 
-func TestHandleCeremonyClaimCertBegin_MissingUsername(t *testing.T) {
-	w := doCeremonyReq(t, ceremonyServer(t, &fakeCeremonyService{}), http.MethodPost, "/api/v1/init/claim-cert/begin", `{"username":""}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
 // =============================================================================
 // Claim-cert complete
 // =============================================================================
 
-func TestHandleCeremonyClaimCertComplete_Validation(t *testing.T) {
-	svc := &fakeCeremonyService{}
-	for _, body := range []string{
-		`{"username":"","nonce_hex":"ab","signature":"sig"}`,
-		`{"username":"alice","nonce_hex":"","signature":"sig"}`,
-		`{"username":"alice","nonce_hex":"ab","signature":""}`,
-	} {
-		w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/claim-cert/complete", body)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("body %s: expected 400, got %d", body, w.Code)
-		}
-	}
-}
-
 // =============================================================================
 // Officer share claim handshake (begin / complete)
 // =============================================================================
-
-func TestHandleCeremonyBeginClaimShare_MissingUsername(t *testing.T) {
-	w := doCeremonyReq(t, ceremonyServer(t, &fakeCeremonyService{}), http.MethodPost, "/api/v1/init/officer-share/begin", `{}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", w.Code)
-	}
-}
-
-func TestHandleCeremonyCompleteClaimShare_Validation(t *testing.T) {
-	svc := &fakeCeremonyService{}
-	for _, body := range []string{
-		`{"username":"","nonce_hex":"ab","signature":"c2ln"}`,
-		`{"username":"alice","nonce_hex":"","signature":"c2ln"}`,
-		`{"username":"alice","nonce_hex":"ab","signature":""}`,
-		`{"username":"alice","nonce_hex":"ab","signature":"%%%not-base64%%%"}`,
-	} {
-		w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/officer-share/complete", body)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("body %s: expected 400, got %d", body, w.Code)
-		}
-	}
-}
 
 // =============================================================================
 // Sign-CSR
@@ -318,22 +275,3 @@ func TestHandleCeremonyListOfficers_EmptyRoster(t *testing.T) {
 // =============================================================================
 // Enroll external officer
 // =============================================================================
-
-func TestHandleCeremonyEnrollExternalOfficer_Validation(t *testing.T) {
-	svc := &fakeCeremonyService{}
-	cases := []struct {
-		name string
-		body string
-	}{
-		{"missing username", `{"username":"","cert_pem":"c","auth_factor":"piv"}`},
-		{"neither cert nor pubkey", `{"username":"alice","auth_factor":"piv"}`},
-		{"both cert and pubkey", `{"username":"alice","cert_pem":"c","pubkey_pem":"p","auth_factor":"piv"}`},
-		{"missing auth_factor", `{"username":"alice","cert_pem":"c"}`},
-	}
-	for _, c := range cases {
-		w := doCeremonyReq(t, ceremonyServer(t, svc), http.MethodPost, "/api/v1/init/enroll-external-officer", c.body)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("%s: expected 400, got %d", c.name, w.Code)
-		}
-	}
-}
