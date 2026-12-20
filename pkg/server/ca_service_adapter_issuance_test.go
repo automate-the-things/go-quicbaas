@@ -59,6 +59,7 @@ func TestCAServiceAdapter_IssueCertificate_VerifiesAgainstTheCAChain(t *testing.
 				SANs:         []string{"DNS:leaf.example.test", "IP:127.0.0.1"},
 				ValidityDays: 30,
 				Algorithm:    algorithm,
+				TenantID:     "acme",
 			})
 			if err != nil {
 				t.Fatalf("IssueCertificate(%q): %v", algorithm, err)
@@ -110,6 +111,7 @@ func TestCAServiceAdapter_IssueCertificate_LargeRSA(t *testing.T) {
 				CommonName:   "rsa-leaf.example.test",
 				ValidityDays: 30,
 				Algorithm:    algorithm,
+				TenantID:     "acme",
 			})
 			if err != nil {
 				t.Fatalf("IssueCertificate(%q): %v", algorithm, err)
@@ -195,6 +197,7 @@ func TestCAServiceAdapter_IssueCertificate_IsRepeatableForOneCommonName(t *testi
 		resp, issueErr := adapter.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
 			CommonName:   "stable-agent.example.test",
 			ValidityDays: 30,
+			TenantID:     "acme",
 		})
 		if issueErr != nil {
 			t.Fatalf("IssueCertificate: %v", issueErr)

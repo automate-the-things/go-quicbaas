@@ -42,6 +42,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -325,6 +326,7 @@ func TestIssueDeviceIdentityCert_EK_RealCA(t *testing.T) {
 	issued, err := adapter.IssueDeviceIdentityCert(context.Background(), &service.DeviceIdentityIssuance{
 		Type:     service.DeviceIdentityTypeEK,
 		DeviceID: "device-ek-0001",
+		TenantID: tenantctx.SystemTenantID,
 		EKPub:    newPKIXPublicKeyPEM(t),
 	})
 	require.NoError(t, err)
@@ -364,6 +366,7 @@ func TestIssueDeviceIdentityCert_BundleError(t *testing.T) {
 	issued, err := adapter.IssueDeviceIdentityCert(context.Background(), &service.DeviceIdentityIssuance{
 		Type:     service.DeviceIdentityTypeEK,
 		DeviceID: "device-ek-bundle-error",
+		TenantID: tenantctx.SystemTenantID,
 		EKPub:    newPKIXPublicKeyPEM(t),
 	})
 	assert.Nil(t, issued, "no certificate may be returned when the CA bundle cannot be read")
@@ -376,6 +379,7 @@ func TestIssueDeviceIdentityCert_AK_RealCA(t *testing.T) {
 	issued, err := adapter.IssueDeviceIdentityCert(context.Background(), &service.DeviceIdentityIssuance{
 		Type:     service.DeviceIdentityTypeAK,
 		DeviceID: "device-ak-0001",
+		TenantID: tenantctx.SystemTenantID,
 		AKPub:    newPKIXPublicKeyPEM(t),
 	})
 	require.NoError(t, err)
@@ -484,5 +488,6 @@ func newLeafIssueRequest(commonName string) *xkmstransport.IssueCertificateReque
 		Organization: "Automate The Things",
 		ValidityDays: 30,
 		Algorithm:    "ecdsa-p256",
+		TenantID:     "acme",
 	}
 }

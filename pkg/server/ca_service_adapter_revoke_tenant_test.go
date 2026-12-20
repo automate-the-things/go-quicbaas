@@ -179,7 +179,7 @@ func TestCAServiceAdapter_SignCSRRecordsTenantWithoutTrustDomain(t *testing.T) {
 	}{
 		{name: "tenant with a profile", tenantID: "acme", profile: "client"},
 		{name: "tenant without a profile", tenantID: "acme"},
-		{name: "no tenant", tenantID: ""},
+		{name: "system tenant", tenantID: tenantctx.SystemTenantID},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -199,6 +199,14 @@ func TestCAServiceAdapter_SignCSRRecordsTenantWithoutTrustDomain(t *testing.T) {
 				t.Fatalf("CertificateTenant = %q, want %q", got, tt.tenantID)
 			}
 		})
+	}
+
+	// The CA refuses a request that names no tenant.
+	resp, err := adapter.SignCSR(context.Background(), &xkmstransport.SignCSRRequest{
+		CSRPEM: newCSR(t, "user-no-tenant"),
+	})
+	if err == nil {
+		t.Fatalf("SignCSR(no tenant) issued serial %s, want the CA's refusal", resp.SerialNumber)
 	}
 }
 
@@ -221,9 +229,14 @@ func TestCAServiceAdapter_SignCSRPEMRecordsCallerTenant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SignCSRPEM(tenant): %v", err)
 	}
-	defaultPEM, _, err := adapter.SignCSRPEM(context.Background(), newCSR(t, "default-host"))
+	systemCtx := qrdbsdk.WithIdentity(context.Background(),
+		&qrdbsdk.Identity{Subject: "admin", TenantID: tenantctx.SystemTenantID})
+	defaultPEM, _, err := adapter.SignCSRPEM(systemCtx, newCSR(t, "default-host"))
 	if err != nil {
-		t.Fatalf("SignCSRPEM(no tenant): %v", err)
+		t.Fatalf("SignCSRPEM(system tenant): %v", err)
+	}
+	if refusedPEM, _, refuseErr := adapter.SignCSRPEM(context.Background(), newCSR(t, "no-tenant-host")); refuseErr == nil {
+		t.Fatalf("SignCSRPEM(no tenant) issued %d bytes, want the CA's refusal", len(refusedPEM))
 	}
 	leaf := parseLeaf(t, tenantPEM)
 	defaultLeaf := parseLeaf(t, defaultPEM)
