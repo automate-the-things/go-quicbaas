@@ -15,15 +15,23 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	sshscope "github.com/jeremyhahn/go-xkms/pkg/ssh/scope"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sshstore"
@@ -40,17 +48,43 @@ func newSSHStoreTestServer(t *testing.T, dataDir string, xkms config.XKMSConfig)
 }
 
 // seedLegacySSHStore writes one key into a legacy plaintext store under
-// dataDir and returns its public key line.
+// dataDir, in the pre-DAO record layout the migration reads (the record's JSON,
+// identity beside body fields, at its Kind.RecordPath), and returns its public
+// key line.
 func seedLegacySSHStore(t *testing.T, dataDir string) string {
 	t.Helper()
-	client, err := xkmsssh.NewEmbeddedFile(xkmsssh.EmbeddedFileOptions{RootDir: sshstore.LegacyDir(dataDir)})
+	backend, err := xkmssdk.NewFileStorageBackend(sshstore.LegacyDir(dataDir))
 	require.NoError(t, err)
-	key, err := client.Keys().Generate(context.Background(), xkmsssh.GenerateRequest{
-		Scope: legacyDeployKey.Scope, Owner: legacyDeployKey.Owner, Name: legacyDeployKey.Name, Algorithm: "ed25519",
+	defer func() { require.NoError(t, backend.Close()) }()
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := gossh.NewSignerFromKey(priv)
+	require.NoError(t, err)
+	block, err := gossh.MarshalPrivateKey(priv, "")
+	require.NoError(t, err)
+	line := strings.TrimSpace(string(gossh.MarshalAuthorizedKey(signer.PublicKey())))
+	value, err := json.Marshal(map[string]any{
+		"scope":   legacyDeployKey.Scope,
+		"owner":   legacyDeployKey.Owner,
+		"name":    legacyDeployKey.Name,
+		"algo":    "ed25519",
+		"fp":      gossh.FingerprintSHA256(signer.PublicKey()),
+		"created": time.Now().UTC().Truncate(time.Second),
+		"pub":     line,
+		"pem_b64": string(pem.EncodeToMemory(block)),
 	})
 	require.NoError(t, err)
-	require.NoError(t, client.Close())
-	return key.PublicKey
+	require.NoError(t, backend.Put(context.Background(), legacyDeployKeyPath(t), value))
+	return line
+}
+
+// legacyDeployKeyPath is where the legacy layout stores legacyDeployKey.
+func legacyDeployKeyPath(t *testing.T) string {
+	t.Helper()
+	path, err := sshscope.KindKeys.RecordPath(sshscope.Scope(legacyDeployKey.Scope), legacyDeployKey.Owner, legacyDeployKey.Name)
+	require.NoError(t, err)
+	return path
 }
 
 func TestBuildSSHClient_RemoteXKMSD(t *testing.T) {
@@ -74,9 +108,9 @@ func TestBuildSSHClient_UnsealedNodeFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, client, "an unsealed node must have no SSH key store")
 
-	legacy, err := xkmsssh.NewEmbeddedFile(xkmsssh.EmbeddedFileOptions{RootDir: sshstore.LegacyDir(dataDir)})
+	legacy, err := xkmssdk.NewFileStorageBackend(sshstore.LegacyDir(dataDir))
 	require.NoError(t, err)
-	_, err = legacy.Keys().Get(context.Background(), legacyDeployKey)
+	_, err = legacy.Get(context.Background(), legacyDeployKeyPath(t))
 	require.NoError(t, err, "the legacy store must not be touched on an unsealed node")
 	require.NoError(t, legacy.Close())
 }
