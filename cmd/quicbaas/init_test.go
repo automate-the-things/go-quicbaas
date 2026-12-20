@@ -48,7 +48,7 @@ type fakeCeremonyClient struct {
 
 // CeremonyInitialize records the request and delegates to the injected func.
 func (f *fakeCeremonyClient) CeremonyInitialize(ctx context.Context, req *qrdbtransport.CeremonyInitializeRequest) (*qrdbtransport.CeremonyInitializeResponse, error) {
-	f.lastInitializeReq = req
+	f.lastInitializeReq = cloneCeremonyInitializeReq(req)
 	if f.initializeFunc != nil {
 		return f.initializeFunc(ctx, req)
 	}
@@ -63,13 +63,38 @@ func (f *fakeCeremonyClient) CeremonyStatus(ctx context.Context) (*qrdbtransport
 }
 
 func (f *fakeCeremonyClient) CeremonySignCSR(ctx context.Context, req *qrdbtransport.SignCSRInitRequest) (*qrdbtransport.SignCSRInitResponse, error) {
-	f.lastSignReq = req
+	f.lastSignReq = cloneSignCSRInitReq(req)
 	if f.signCSRFunc != nil {
 		return f.signCSRFunc(ctx, req)
 	}
 	return &qrdbtransport.SignCSRInitResponse{
 		CertPEM: "-----BEGIN CERTIFICATE-----\nsigned\n-----END CERTIFICATE-----\n",
 	}, nil
+}
+
+// cloneCeremonyInitializeReq copies the request out with its PINs and
+// secret: the transport zeroes the PINs when the call returns, so a fake
+// that kept the request would assert on zeros.
+func cloneCeremonyInitializeReq(req *qrdbtransport.CeremonyInitializeRequest) *qrdbtransport.CeremonyInitializeRequest {
+	if req == nil {
+		return nil
+	}
+	out := *req
+	out.SOPin = bytes.Clone(req.SOPin)
+	out.UserPin = bytes.Clone(req.UserPin)
+	out.Secret = bytes.Clone(req.Secret)
+	return &out
+}
+
+// cloneSignCSRInitReq copies the request out with its SO PIN, which the
+// transport zeroes when the call returns.
+func cloneSignCSRInitReq(req *qrdbtransport.SignCSRInitRequest) *qrdbtransport.SignCSRInitRequest {
+	if req == nil {
+		return nil
+	}
+	out := *req
+	out.SOPin = bytes.Clone(req.SOPin)
+	return &out
 }
 
 // withFakeCeremony installs fc as the active ceremony factory and returns
