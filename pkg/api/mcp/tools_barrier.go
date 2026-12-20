@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"time"
 
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -734,9 +735,7 @@ func startBarrierEnableEncryption(ctx context.Context, svc service.BarrierServic
 	// The migration must outlive the tool call; WithoutCancel keeps the
 	// caller's principal on the context for the tenant binding.
 	go func() {
-		if opts.Credentials.Secret != nil {
-			defer opts.Credentials.Secret.Destroy()
-		}
+		defer qrdbseal.DestroyCredentials(opts.Credentials)
 		resultCh <- svc.EnableEncryption(migrationCtx, tenantID, opts)
 	}()
 

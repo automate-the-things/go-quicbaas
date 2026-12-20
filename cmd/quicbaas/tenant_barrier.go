@@ -375,10 +375,6 @@ func runTenantBarrierUnsealCommand(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// shareStdinFlag selects the standard-input path for the one share
-// 'tenant barrier unseal-share' submits.
-const shareStdinFlag = "share-stdin"
-
 // =============================================================================
 // seal
 // =============================================================================

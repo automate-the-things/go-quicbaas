@@ -54,16 +54,11 @@ import (
 
 var (
 	initServer       string
-	initSPKIPin      string
 	initUsername     string
-	initCSRKeyPath   string
 	initOutputPath   string
 	initSOPin        string
 	initCSRPath      string
 	initRole         string
-	initCertPath     string
-	initPubKeyPath   string
-	initShareIndex   int
 	initAuthFactor   string
 	initOutputFmt    string
 	validAuthFactors = map[string]struct{}{"mtls": {}, "webauthn": {}, "piv": {}}

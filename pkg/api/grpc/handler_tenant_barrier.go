@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
@@ -321,7 +322,7 @@ func (s *TenantBarrierGRPCServer) EnableEncryption(ctx context.Context, req *pb.
 		if credErr != nil {
 			return nil, status.Error(codes.Internal, credErr.Error())
 		}
-		defer creds.Secret.Destroy()
+		defer qrdbseal.DestroyCredentials(creds)
 		opts.Credentials = creds
 	}
 
