@@ -2083,6 +2083,10 @@ func (s *Server) startService() error {
 				Ceremony:   svcs.Ceremony,
 			}
 			s.publishBarrierServicer(svcs.Barrier)
+			// The native listeners serve credentials through the proxy
+			// nodeBarrierServerOptions(true) installs: publish the node's
+			// service to it, so native reads carry the lease check too.
+			s.publishCredentialServicer(svcs.Credential)
 			s.logger.Info("Node barrier/ceremony/credential services wired from qrdb node")
 		} else {
 			// Seal is disabled: the node exposes no seal-layer services and

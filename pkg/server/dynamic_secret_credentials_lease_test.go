@@ -348,6 +348,27 @@ func TestQRDBCredentialServicerProxy_ExpiredLeaseRefusesDirectReads(t *testing.T
 	requireDirectReadsFollowTheLease(t, newQRDBCredentialServicerProxy(srv), fake, leases, name)
 }
 
+
+// On a seal-enabled node the native listeners carry the credential proxy in
+// place of the node's own credential servicer, and the node's servicer is
+// published to it: a native read of a generated credential whose lease has
+// expired, but which the reaper has not deleted yet, is refused.
+func TestSealEnabledNativeCredentialReadsFollowTheLease(t *testing.T) {
+	srv := &Server{}
+	leases := newDSCLeases()
+	attachDSCLeases(srv, leases)
+	fake, name := dscDirectReadFixture(t)
+
+	require.Len(t, srv.nodeBarrierServerOptions(true), 1,
+		"the seal-enabled native listeners do not carry the credential proxy")
+	proxy := newQRDBCredentialServicerProxy(srv)
+	_, err := proxy.CredentialRetrieve(tenantctx.WithSystem(context.Background()), name)
+	require.Error(t, err, "the native proxy served a credential before the node's servicer was published")
+
+	srv.publishCredentialServicer(fake)
+	requireDirectReadsFollowTheLease(t, proxy, fake, leases, name)
+}
+
 // A credential stored before the upgrade under a name that only looks
 // generated (credential://dynamic-config) was never minted, so it resolves
 // to its stored value through credential:// and the direct read paths, while

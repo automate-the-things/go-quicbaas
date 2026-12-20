@@ -324,8 +324,8 @@ func TestQRDBBarrierServicerProxy_ConcurrentPublish(t *testing.T) {
 // node's only barrier service.
 func TestUnifiedModuleServerOptions_BarrierProxyOnlyWhenSealDisabled(t *testing.T) {
 	s := &Server{logger: buildTestLogger(t)}
-	if got := s.nodeBarrierServerOptions(true); len(got) != 0 {
-		t.Fatalf("seal enabled: expected no barrier option, got %d", len(got))
+	if got := s.nodeBarrierServerOptions(true); len(got) != 1 {
+		t.Fatalf("seal enabled: expected only the credential proxy option, got %d", len(got))
 	}
 	if got := s.nodeBarrierServerOptions(false); len(got) != 3 {
 		t.Fatalf("seal disabled: expected the barrier proxy, sealed-window probe and credential proxy options, got %d", len(got))
