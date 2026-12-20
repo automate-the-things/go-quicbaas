@@ -127,17 +127,17 @@ func TestDynamicSecrets_TenantLeasesReapedPerTenant(t *testing.T) {
 	require.True(t, f.stores.has("tenant-a", name))
 
 	waitExpired(t, resp.Lease)
-	n, _, err := f.leases.ReapExpired(context.Background())
+	n, _, err := f.leases.ReapExpired(tenantctx.WithSystem(context.Background()))
 	require.NoError(t, err)
 	require.Zero(t, n, "a reap with no tenant reached a tenant's lease")
 	require.True(t, f.stores.has("tenant-a", name))
 
-	n, err = ReapTenantLeases(context.Background(), f.leases, []string{"", "tenant-a", "tenant-b"})
+	n, err = ReapTenantLeases(tenantctx.WithSystem(context.Background()), f.leases, []string{"", "tenant-a", "tenant-b"})
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.False(t, f.stores.has("tenant-a", name), "the expired tenant credential still resolves")
 
-	exists, err := routed.storeOf("tenant-a").Exists(context.Background(), CredentialPrefix+resp.Credential.CredentialID)
+	exists, err := routed.storeOf("tenant-a").Exists(tenantctx.WithSystem(context.Background()), CredentialPrefix+resp.Credential.CredentialID)
 	require.NoError(t, err)
 	require.False(t, exists, "the credential record outlived its lease")
 
@@ -149,7 +149,7 @@ func TestDynamicSecrets_TenantLeasesReapedPerTenant(t *testing.T) {
 func TestDynamicSecrets_TTLOutsideLeaseBoundsMintsNothing(t *testing.T) {
 	f := newMaterialFixture(t)
 	for _, ttl := range []time.Duration{-time.Minute, 500 * time.Millisecond} {
-		_, err := f.svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "app-token", TTL: ttl})
+		_, err := f.svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "app-token", TTL: ttl})
 		require.Error(t, err, "ttl %v", ttl)
 		require.True(t, quicbaasErrors.Is(err, quicbaasErrors.ErrInvalidInput), "ttl %v: %v", ttl, err)
 	}
@@ -162,7 +162,7 @@ func TestDynamicSecrets_LeaseFailureDiscardsMaterial(t *testing.T) {
 	f := newMaterialFixtureOver(t, kv)
 	kv.failWritesUnder(lease.LeasePrefix, stderrors.New("lease store down"))
 
-	_, err := f.svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "app-token", TTL: time.Minute})
+	_, err := f.svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "app-token", TTL: time.Minute})
 	require.Error(t, err)
 	require.Zero(t, f.stores.materialCount(), "material outlived the failed lease")
 }
@@ -174,11 +174,11 @@ func TestDynamicSecrets_RecordFailureDiscardsMaterialAndLease(t *testing.T) {
 	f := newMaterialFixtureOver(t, kv)
 	kv.failWritesUnder(CredentialPrefix, stderrors.New("record store down"))
 
-	_, err := f.svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "app-token", TTL: time.Minute})
+	_, err := f.svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "app-token", TTL: time.Minute})
 	require.Error(t, err)
 	require.Zero(t, f.stores.materialCount(), "material outlived the failed record")
 
-	leases, err := f.leases.ListLeases(context.Background(), "")
+	leases, err := f.leases.ListLeases(tenantctx.WithSystem(context.Background()), "")
 	require.NoError(t, err)
 	require.Len(t, leases, 1)
 	require.NotNil(t, leases[0].RevokedAt, "the lease of a discarded credential is still active")
@@ -194,17 +194,17 @@ func TestDynamicSecrets_RecordFailureLeaseKeepsCleanupObligation(t *testing.T) {
 	f.stores.failNextD = 1
 	f.stores.mu.Unlock()
 
-	_, err := f.svc.GenerateCredential(context.Background(), &GenerateCredentialRequest{RoleName: "app-token", TTL: time.Second})
+	_, err := f.svc.GenerateCredential(tenantctx.WithSystem(context.Background()), &GenerateCredentialRequest{RoleName: "app-token", TTL: time.Second})
 	require.Error(t, err)
 	require.Equal(t, 1, f.stores.materialCount())
 
-	leases, err := f.leases.ListLeases(context.Background(), "")
+	leases, err := f.leases.ListLeases(tenantctx.WithSystem(context.Background()), "")
 	require.NoError(t, err)
 	require.Len(t, leases, 1)
 	require.Nil(t, leases[0].RevokedAt, "the lease holding the cleanup obligation was revoked")
 
 	waitExpired(t, leases[0])
-	n, _, err := f.leases.ReapExpired(context.Background())
+	n, _, err := f.leases.ReapExpired(tenantctx.WithSystem(context.Background()))
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.Zero(t, f.stores.materialCount(), "expiry did not discharge the cleanup obligation")
@@ -214,12 +214,12 @@ func TestDynamicSecrets_RecordFailureLeaseKeepsCleanupObligation(t *testing.T) {
 // and the stored record report: the lease's.
 func TestDynamicSecrets_ExpiryFollowsRequestedTTL(t *testing.T) {
 	f := newMaterialFixture(t)
-	resp := f.generate(t, context.Background(), time.Minute)
+	resp := f.generate(t, tenantctx.WithSystem(context.Background()), time.Minute)
 
 	require.Equal(t, resp.Lease.ExpiresAt, resp.Credential.ExpiresAt)
 	require.WithinDuration(t, time.Now().Add(time.Minute), resp.Credential.ExpiresAt, 5*time.Second)
 
-	stored, err := f.svc.loadCredential(context.Background(), resp.Credential.CredentialID)
+	stored, err := f.svc.loadCredential(tenantctx.WithSystem(context.Background()), resp.Credential.CredentialID)
 	require.NoError(t, err)
 	require.NotNil(t, stored)
 	require.True(t, stored.ExpiresAt.Equal(resp.Lease.ExpiresAt), "stored %v, lease %v", stored.ExpiresAt, resp.Lease.ExpiresAt)
@@ -231,7 +231,7 @@ func TestDynamicSecrets_ExpiryFollowsRequestedTTL(t *testing.T) {
 // succeed, the material goes on the first and stays gone, and the second run
 // neither trips over the missing credential record nor brings anything back.
 func TestDynamicSecrets_ExpireHookIdempotentUnderStaleClaimTakeover(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	f := newMaterialFixture(t)
 	resp := f.generate(t, ctx, time.Second)
 	id := resp.Credential.CredentialID

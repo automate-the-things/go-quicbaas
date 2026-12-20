@@ -45,7 +45,7 @@ func mintCleanupRecords(t *testing.T, f *materialFixture, ctx context.Context) [
 func TestMintedCleanupSurvivesLeaseAndRevokeFailure(t *testing.T) {
 	f := newMaterialFixture(t)
 	failLeases := func() context.Context {
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(tenantctx.WithSystem(context.Background()))
 		t.Cleanup(cancel)
 		f.svc.leaseManager = &failingCreateLeases{LeaseManager: f.leases, cancel: cancel}
 		return ctx
@@ -55,7 +55,7 @@ func TestMintedCleanupSurvivesLeaseAndRevokeFailure(t *testing.T) {
 	// material and its cleanup record are both gone.
 	_, err := f.svc.GenerateCredential(failLeases(), &GenerateCredentialRequest{RoleName: "app-token"})
 	require.Error(t, err)
-	require.Empty(t, mintCleanupRecords(t, f, context.Background()))
+	require.Empty(t, mintCleanupRecords(t, f, tenantctx.WithSystem(context.Background())))
 	f.stores.mu.Lock()
 	require.Equal(t, 1, f.stores.deletes[""], "the minted material was not deleted")
 	f.stores.mu.Unlock()
@@ -66,13 +66,13 @@ func TestMintedCleanupSurvivesLeaseAndRevokeFailure(t *testing.T) {
 	f.stores.mu.Unlock()
 	_, err = f.svc.GenerateCredential(failLeases(), &GenerateCredentialRequest{RoleName: "app-token"})
 	require.Error(t, err)
-	ids := mintCleanupRecords(t, f, context.Background())
+	ids := mintCleanupRecords(t, f, tenantctx.WithSystem(context.Background()))
 	require.Len(t, ids, 1)
 	name := credstore.ReferenceName(ids[0])
 	require.True(t, f.stores.has("", name), "the material is gone though its revoke failed")
 
 	// A restart retries the record: the material is deleted, then the record.
-	_, err = NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	_, err = NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             f.kv,
 		LeaseManager:      f.leases,
 		GeneratorRegistry: f.svc.generatorReg,
@@ -80,7 +80,7 @@ func TestMintedCleanupSurvivesLeaseAndRevokeFailure(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, f.stores.has("", name), "the boot retry left the minted material")
-	require.Empty(t, mintCleanupRecords(t, f, context.Background()))
+	require.Empty(t, mintCleanupRecords(t, f, tenantctx.WithSystem(context.Background())))
 }
 
 // createTenantRole creates the credstore-backed role name in ctx's tenant.
@@ -103,12 +103,12 @@ func TestDynamicRolesTenantIsolatedAndPersisted(t *testing.T) {
 	const name = "db-role"
 
 	createTenantRole(t, f.svc, ctxA, name, time.Hour)
-	exists, err := routed.storeOf("tenant-a").Exists(context.Background(), RolePrefix+name)
+	exists, err := routed.storeOf("tenant-a").Exists(tenantctx.WithSystem(context.Background()), RolePrefix+name)
 	require.NoError(t, err)
 	require.True(t, exists, "the role was not persisted in tenant-a's store")
 
 	// Neither another tenant nor the tenant-less caller sees tenant-a's role.
-	for _, ctx := range []context.Context{ctxB, context.Background()} {
+	for _, ctx := range []context.Context{ctxB, tenantctx.WithSystem(context.Background())} {
 		_, err = f.svc.GetRole(ctx, &GetCredentialRoleRequest{Name: name})
 		require.True(t, quicbaasErrors.IsNotFound(err), "tenant-a's role leaked: %v", err)
 		_, err = f.svc.GenerateCredential(ctx, &GenerateCredentialRequest{RoleName: name})
@@ -133,7 +133,7 @@ func TestDynamicRolesTenantIsolatedAndPersisted(t *testing.T) {
 	require.Equal(t, name, listed.Roles[0].Name)
 
 	// A restarted handler finds each tenant's role in that tenant's store.
-	restarted, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	restarted, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             routed,
 		LeaseManager:      f.leases,
 		GeneratorRegistry: f.svc.generatorReg,

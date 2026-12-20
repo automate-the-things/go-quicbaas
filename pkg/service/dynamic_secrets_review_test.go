@@ -33,7 +33,7 @@ func (f *materialFixture) secondNodeOver(t *testing.T, kv interfaces.KVStore) *d
 	leaseMgr, err := lease.NewManager(&lease.ManagerConfig{Store: kv, Logger: &materialLogger{log: f.log}})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = leaseMgr.Close() })
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             kv,
 		LeaseManager:      leaseMgr,
 		GeneratorRegistry: f.svc.generatorReg,
@@ -80,6 +80,37 @@ func TestDynamicSecrets_IdentityOnlyCallerIsScopedToItsTenant(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.False(t, f.stores.has("tenant-a", name), "expiry did not find the material")
+}
+
+// A call with no tenant at all, neither bound nor carried by an identity, is
+// refused at every public entry point, so it never reaches the system-scoped
+// roles and leases; a caller that binds system scope explicitly reaches them.
+func TestDynamicSecrets_UnboundCallerIsRefused(t *testing.T) {
+	f := newMaterialFixtureOver(t, newTenantRoutedDSStore())
+	unbound := context.Background()
+	var missing *tenantctx.MissingTenantError
+
+	_, err := f.svc.CreateRole(unbound, &CreateCredentialRoleRequest{
+		Name: "unbound", GeneratorType: credstore.GeneratorType, DefaultTTL: time.Minute, MaxTTL: time.Hour,
+	})
+	require.ErrorAs(t, err, &missing, "CreateRole accepted a call with no tenant")
+	_, err = f.svc.ListRoles(unbound, &ListCredentialRolesRequest{})
+	require.ErrorAs(t, err, &missing, "ListRoles accepted a call with no tenant")
+	_, err = f.svc.ListLeases(unbound, &ListLeasesRequest{})
+	require.ErrorAs(t, err, &missing, "ListLeases accepted a call with no tenant")
+	_, err = f.svc.GetRole(unbound, &GetCredentialRoleRequest{Name: "unbound"})
+	require.ErrorAs(t, err, &missing, "GetRole accepted a call with no tenant")
+	require.ErrorAs(t, f.svc.ValidateCredentialLease(unbound, "0123456789abcdef0123456789abcdef"), &missing,
+		"ValidateCredentialLease accepted a call with no tenant")
+
+	system := tenantctx.WithSystem(context.Background())
+	_, err = f.svc.CreateRole(system, &CreateCredentialRoleRequest{
+		Name: "system-role", GeneratorType: credstore.GeneratorType, DefaultTTL: time.Minute, MaxTTL: time.Hour,
+	})
+	require.NoError(t, err)
+	roles, err := f.svc.ListRoles(system, &ListCredentialRolesRequest{})
+	require.NoError(t, err)
+	require.NotEmpty(t, roles.Roles, "an explicit system caller did not see the system role")
 }
 
 // stallingLeaseKV blocks the first lease write until released: the process
@@ -132,7 +163,7 @@ func TestDynamicSecrets_CrashBetweenMintAndLeaseIsCleanedAtBoot(t *testing.T) {
 	inner := newDSStore()
 	crash := &stallingLeaseKV{KVStore: inner, stalled: make(chan struct{}), release: make(chan struct{})}
 	f := newMaterialFixtureOver(t, crash)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 
 	done := make(chan error, 1)
 	go func() {
@@ -174,7 +205,7 @@ func TestDynamicSecrets_CrashBetweenMintAndLeaseIsCleanedAtBoot(t *testing.T) {
 func TestRetryMintCleanups_StaysInTheScannedTenant(t *testing.T) {
 	routed := newTenantRoutedDSStore()
 	f := newMaterialFixtureOver(t, routed)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 	tenantA := tenantctx.WithTenant(bg, "tenant-a")
 	tenantB := tenantctx.WithTenant(bg, "tenant-b")
 
@@ -222,7 +253,7 @@ func TestRetryMintCleanups_StaysInTheScannedTenant(t *testing.T) {
 // cached it.
 func TestDynamicSecrets_RoleDeletedOnAnotherNodeStopsMinting(t *testing.T) {
 	f := newMaterialFixture(t)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 	other := f.secondNode(t)
 
 	_, err := other.GenerateCredential(bg, &GenerateCredentialRequest{RoleName: "app-token"})
@@ -240,7 +271,7 @@ func TestDynamicSecrets_RoleDeletedOnAnotherNodeStopsMinting(t *testing.T) {
 // is told the role exists, and both serve the winner's policy.
 func TestDynamicSecrets_ConcurrentRoleCreateHasOneWinner(t *testing.T) {
 	f := newMaterialFixture(t)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 	nodes := []*dynamicSecretsHandler{f.svc, f.secondNode(t)}
 	ttls := []time.Duration{time.Hour, 2 * time.Hour}
 
@@ -358,7 +389,7 @@ func TestDynamicSecrets_SlowIssuerLosesToTheCleanupClaim(t *testing.T) {
 	inner := newDSStore()
 	slow := newStallingPrefixKV(inner, CredentialPrefix)
 	f := newMaterialFixtureOver(t, slow)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 
 	done := make(chan error, 1)
 	go func() {
@@ -400,7 +431,7 @@ func TestDynamicSecrets_CleanupLeavesAnIssuanceThatRecordedItsCredential(t *test
 	// through, and the completion stalls.
 	gate.skip = 1
 	f := newMaterialFixtureOver(t, gate)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 
 	done := make(chan *GenerateCredentialResponse, 1)
 	errs := make(chan error, 1)
@@ -430,7 +461,7 @@ func TestDynamicSecrets_CleanupLeavesAnIssuanceThatRecordedItsCredential(t *test
 // a revoke against a store shutdown is about to close.
 func TestRetryMintCleanups_CancelledPassTakesNoRecord(t *testing.T) {
 	f := newMaterialFixture(t)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 	st, err := f.stores.storeFor(bg)
 	require.NoError(t, err)
 	require.NoError(t, st.Put(bg, credstore.ReferenceName("cred-c"), []byte("v")))
@@ -456,7 +487,7 @@ func TestRetryMintCleanups_CancelledPassTakesNoRecord(t *testing.T) {
 // the node's cache follows.
 func TestDynamicSecrets_ListRolesServesARoleRecreatedElsewhere(t *testing.T) {
 	f := newMaterialFixture(t)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 	other := f.secondNode(t)
 
 	listed, err := f.svc.ListRoles(bg, &ListCredentialRolesRequest{})
@@ -497,7 +528,7 @@ func TestDynamicSecrets_ListRolesServesARoleRecreatedElsewhere(t *testing.T) {
 // revoked or still being issued, is always answered on its lease.
 func TestDynamicSecrets_ValidateCredentialLeaseAnswersNeverMinted(t *testing.T) {
 	f := newMaterialFixture(t)
-	bg := context.Background()
+	bg := tenantctx.WithSystem(context.Background())
 	sys := tenantctx.WithSystem(bg)
 
 	require.ErrorIs(t, f.svc.ValidateCredentialLease(sys, "config"), ErrNotGeneratedCredential,

@@ -180,7 +180,7 @@ func newMaterialFixtureOver(t *testing.T, kv interfaces.KVStore) *materialFixtur
 	registry := credentials.NewGeneratorRegistry()
 	require.NoError(t, registry.Register(gen))
 
-	svc, err := NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+	svc, err := NewDynamicSecretsHandler(tenantctx.WithSystem(context.Background()), &DynamicSecretsConfig{
 		Store:             kv,
 		LeaseManager:      leaseMgr,
 		GeneratorRegistry: registry,
@@ -188,7 +188,7 @@ func newMaterialFixtureOver(t *testing.T, kv interfaces.KVStore) *materialFixtur
 	})
 	require.NoError(t, err)
 
-	_, err = svc.CreateRole(context.Background(), &CreateCredentialRoleRequest{
+	_, err = svc.CreateRole(tenantctx.WithSystem(context.Background()), &CreateCredentialRoleRequest{
 		Name:          "app-token",
 		GeneratorType: credstore.GeneratorType,
 		DefaultTTL:    time.Hour,
@@ -217,7 +217,7 @@ func waitExpired(t *testing.T, l *lease.Lease) {
 }
 
 func TestDynamicSecrets_MaterialNeverPersisted(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	f := newMaterialFixture(t)
 	resp := f.generate(t, ctx, 0)
 	value := resp.Credential.Data["value"]
@@ -248,7 +248,7 @@ func TestDynamicSecrets_MaterialNeverPersisted(t *testing.T) {
 }
 
 func TestDynamicSecrets_MaterialNeverLogged(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	f := newMaterialFixture(t)
 
 	revoked := f.generate(t, ctx, 0)
@@ -269,7 +269,7 @@ func TestDynamicSecrets_MaterialNeverLogged(t *testing.T) {
 }
 
 func TestDynamicSecrets_MaterialRevokeDeletesFromStore(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	f := newMaterialFixture(t)
 	resp := f.generate(t, ctx, 0)
 	name := credstore.ReferenceName(resp.Credential.CredentialID)
@@ -284,7 +284,7 @@ func TestDynamicSecrets_MaterialRevokeDeletesFromStore(t *testing.T) {
 }
 
 func TestDynamicSecrets_MaterialExpiryDeletesFromStore(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	f := newMaterialFixture(t)
 	resp := f.generate(t, ctx, time.Second)
 	name := credstore.ReferenceName(resp.Credential.CredentialID)
@@ -329,7 +329,7 @@ func TestDynamicSecrets_MaterialExpiryRefusesALeaseOfAnotherTenant(t *testing.T)
 		reaped context.Context
 		owner  string
 	}{
-		{"a tenant's lease in a system pass", tenantctx.WithTenant(context.Background(), "tenant-a"), context.Background(), "tenant-a"},
+		{"a tenant's lease in a system pass", tenantctx.WithTenant(context.Background(), "tenant-a"), tenantctx.WithSystem(context.Background()), "tenant-a"},
 		{"a tenant's lease in another tenant's pass", tenantctx.WithTenant(context.Background(), "tenant-a"), tenantctx.WithTenant(context.Background(), "tenant-b"), "tenant-a"},
 		{"a system lease in a tenant's pass", tenantctx.WithSystem(context.Background()), tenantctx.WithTenant(context.Background(), "tenant-b"), ""},
 	} {
@@ -354,7 +354,7 @@ func TestDynamicSecrets_MaterialExpiryRefusesALeaseOfAnotherTenant(t *testing.T)
 }
 
 func TestDynamicSecrets_MaterialExpiryFailureRetries(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	f := newMaterialFixture(t)
 	resp := f.generate(t, ctx, time.Second)
 	name := credstore.ReferenceName(resp.Credential.CredentialID)

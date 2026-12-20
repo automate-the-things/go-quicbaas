@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/lease"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -48,7 +49,7 @@ import (
 func TestComposeDynamicSecrets(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	handler, leaseManager, generators, err := composeDynamicSecrets(ctx, kvstore.NewMemory(), logger.NewAdapter(log))
 	require.NoError(t, err)
@@ -91,7 +92,7 @@ func TestComposeDynamicSecrets(t *testing.T) {
 func TestComposeDynamicSecrets_CredentialRoleRefusedWithoutAGenerator(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	// Register nothing, as a seal-disabled node does.
 	handler, leaseManager, generators, err := composeDynamicSecrets(ctx, kvstore.NewMemory(), logger.NewAdapter(log))
@@ -117,7 +118,7 @@ func TestComposeDynamicSecrets_CredentialRoleRefusedWithoutAGenerator(t *testing
 func TestComposeDynamicSecrets_EmptyRegistryRefusesAnUnknownGenerator(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	handler, leaseManager, _, err := composeDynamicSecrets(ctx, kvstore.NewMemory(), logger.NewAdapter(log))
 	require.NoError(t, err)

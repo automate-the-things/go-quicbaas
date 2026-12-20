@@ -37,13 +37,13 @@ func TestRetryTenantMintCleanups_RetriesALeakedTenantCredential(t *testing.T) {
 	require.True(t, f.stores.has("tenant-a", name), "the material is gone though its revoke failed")
 
 	// The tenant-less pass sees only the system store.
-	n, err := f.svc.RetryMintCleanups(context.Background())
+	n, err := f.svc.RetryMintCleanups(tenantctx.WithSystem(context.Background()))
 	require.NoError(t, err)
 	require.Zero(t, n, "a tenant-less retry reached a tenant's record")
 	require.Len(t, mintCleanupRecords(t, f, tenantCtx), 1)
 	require.True(t, f.stores.has("tenant-a", name))
 
-	n, err = RetryTenantMintCleanups(context.Background(), f.svc, []string{"", "system", "tenant-a"})
+	n, err = RetryTenantMintCleanups(tenantctx.WithSystem(context.Background()), f.svc, []string{"", "system", "tenant-a"})
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.False(t, f.stores.has("tenant-a", name), "the per-tenant retry left the minted material")

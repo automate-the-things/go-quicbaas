@@ -272,7 +272,10 @@ func (s *dynamicSecretsHandler) loadRoles(ctx context.Context) error {
 
 // CreateRole creates a new credential generation role.
 func (s *dynamicSecretsHandler) CreateRole(ctx context.Context, req *CreateCredentialRoleRequest) (*CreateCredentialRoleResponse, error) {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	start := time.Now()
 	defer func() {
 		s.metrics.opDuration.With("create_role").Observe(time.Since(start).Seconds())
@@ -392,7 +395,10 @@ func (s *dynamicSecretsHandler) CreateRole(ctx context.Context, req *CreateCrede
 
 // GetRole retrieves a credential generation role by name.
 func (s *dynamicSecretsHandler) GetRole(ctx context.Context, req *GetCredentialRoleRequest) (*GetCredentialRoleResponse, error) {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	start := time.Now()
 	defer func() {
 		s.metrics.opDuration.With("get_role").Observe(time.Since(start).Seconds())
@@ -428,7 +434,10 @@ func (s *dynamicSecretsHandler) GetRole(ctx context.Context, req *GetCredentialR
 
 // ListRoles returns all credential generation roles.
 func (s *dynamicSecretsHandler) ListRoles(ctx context.Context, req *ListCredentialRolesRequest) (*ListCredentialRolesResponse, error) {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	start := time.Now()
 	defer func() {
 		s.metrics.opDuration.With("list_roles").Observe(time.Since(start).Seconds())
@@ -481,7 +490,10 @@ func (s *dynamicSecretsHandler) ListRoles(ctx context.Context, req *ListCredenti
 
 // DeleteRole removes a credential generation role.
 func (s *dynamicSecretsHandler) DeleteRole(ctx context.Context, req *DeleteCredentialRoleRequest) (*DeleteCredentialRoleResponse, error) {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	start := time.Now()
 	defer func() {
 		s.metrics.opDuration.With("delete_role").Observe(time.Since(start).Seconds())
@@ -530,7 +542,10 @@ func (s *dynamicSecretsHandler) DeleteRole(ctx context.Context, req *DeleteCrede
 
 // GenerateCredential generates a new dynamic credential based on a role.
 func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *GenerateCredentialRequest) (*GenerateCredentialResponse, error) {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	start := time.Now()
 	defer func() {
 		s.metrics.opDuration.With("generate_credential").Observe(time.Since(start).Seconds())
@@ -710,7 +725,10 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 
 // RenewLease extends the expiration time of a credential lease.
 func (s *dynamicSecretsHandler) RenewLease(ctx context.Context, req *RenewLeaseRequest) (*RenewLeaseResponse, error) {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	start := time.Now()
 	defer func() {
 		s.metrics.opDuration.With("renew_lease").Observe(time.Since(start).Seconds())
@@ -755,7 +773,10 @@ func (s *dynamicSecretsHandler) RenewLease(ctx context.Context, req *RenewLeaseR
 
 // RevokeLease revokes a credential lease immediately.
 func (s *dynamicSecretsHandler) RevokeLease(ctx context.Context, req *RevokeLeaseRequest) (*RevokeLeaseResponse, error) {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	start := time.Now()
 	defer func() {
 		s.metrics.opDuration.With("revoke_lease").Observe(time.Since(start).Seconds())
@@ -1417,7 +1438,10 @@ func (s *dynamicSecretsHandler) loadCredential(
 // are filtered out here — callers (the dashboard's "Active Leases" panel, the
 // CLI's "lease list") present this listing as the live grants.
 func (s *dynamicSecretsHandler) ListLeases(ctx context.Context, req *ListLeasesRequest) (*ListLeasesResponse, error) {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return nil, bindErr
+	}
 	start := time.Now()
 	defer func() {
 		s.metrics.opDuration.With("list_leases").Observe(time.Since(start).Seconds())
@@ -1496,16 +1520,21 @@ type roleCreator interface {
 // the lease metadata and the tenant-routed store read only the central
 // binding (tenantctx.Lookup). Binding the resolved tenant here makes every
 // one of them, and the generator, see the same tenant. A context with no
-// tenant at all is returned unchanged; the credential generator refuses it.
-func bindCallerTenant(ctx context.Context) context.Context {
+// tenant at all is refused with the MissingTenantError at every public entry
+// point, so it never reaches the system-scoped store; a trusted system caller
+// binds system scope explicitly (tenantctx.WithSystem).
+func bindCallerTenant(ctx context.Context) (context.Context, error) {
 	if _, ok := tenantctx.Lookup(ctx); ok {
-		return ctx
+		return ctx, nil
 	}
 	tenantID, err := tenantctx.FromContext(ctx, "dynamic secrets")
-	if err != nil || tenantID == "" {
-		return ctx
+	if err != nil {
+		return ctx, err
 	}
-	return tenantctx.WithTenant(ctx, tenantID)
+	if tenantID == "" {
+		return ctx, &tenantctx.MissingTenantError{Operation: "dynamic secrets"}
+	}
+	return tenantctx.WithTenant(ctx, tenantID), nil
 }
 
 // DynamicCredentialLeaseValidator checks the lease of a generated credential.
@@ -1529,7 +1558,10 @@ var ErrNotGeneratedCredential = stderrors.New("not a generated credential")
 // has run. An ID with neither a credential nor an issuance record was never
 // minted here, and is answered with ErrNotGeneratedCredential.
 func (s *dynamicSecretsHandler) ValidateCredentialLease(ctx context.Context, credentialID string) error {
-	ctx = bindCallerTenant(ctx)
+	ctx, bindErr := bindCallerTenant(ctx)
+	if bindErr != nil {
+		return bindErr
+	}
 	if credentialID == "" {
 		return &errors.QBError{
 			Code: errors.ErrInvalidInput,
