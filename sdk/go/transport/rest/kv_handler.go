@@ -38,7 +38,6 @@ func setNamedTenant(req *http.Request) {
 	}
 }
 
-
 // namedTenantHeaders returns the X-Tenant-ID header naming the tenant bound
 // on ctx (transport.ContextWithTenant), or nil when none is bound.
 func namedTenantHeaders(ctx context.Context) map[string]string {

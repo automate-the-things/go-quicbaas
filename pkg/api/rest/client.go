@@ -119,7 +119,6 @@ func WithHTTPClient(client *http.Client) ClientOption {
 	}
 }
 
-
 // WithNamedTenant names tenantID in X-Tenant-ID on every request. The server
 // runs the request in the caller's own tenant when it names that tenant and
 // refuses any other; naming a tenant grants nothing. An empty tenantID names
@@ -130,7 +129,6 @@ func WithNamedTenant(tenantID string) ClientOption {
 		return nil
 	}
 }
-
 
 // setNamedTenant names the client's tenant (WithNamedTenant) in X-Tenant-ID.
 func (c *RESTClient) setNamedTenant(req *http.Request) {

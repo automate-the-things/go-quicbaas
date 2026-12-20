@@ -85,7 +85,6 @@ func (h *secretsRESTHandler) handleRequest(ctx context.Context, method string, r
 	}
 }
 
-
 // doJSON sends one secrets request naming the tenant bound on ctx
 // (namedTenantHeaders). The server runs it in the caller's own tenant and
 // refuses any other before the secret is read or written.

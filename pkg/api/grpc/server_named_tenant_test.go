@@ -122,7 +122,6 @@ func TestSecretsServer_NamedTenant(t *testing.T) {
 	}
 }
 
-
 // namedTenantSecretStore is a secrets service holding secret s1 in tenant-b.
 // DeleteSecret removes the secret from the tenant the call runs in; every
 // other method panics on the nil embedded service, which marks it reached.
