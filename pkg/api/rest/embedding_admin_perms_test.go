@@ -18,7 +18,6 @@ package rest
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"testing"
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
@@ -28,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
