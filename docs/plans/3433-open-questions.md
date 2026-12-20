@@ -328,6 +328,70 @@ it only from a certificate that chains to the roots the caller passes
   without it (any tenant user or service certificate) is refused as an OU-less
   one was; no public name is added in this repository.
 
+#### (e), evidence from the pinned source
+
+Pinned version: `go list -m github.com/jeremyhahn/go-qrdb` prints
+`v0.58.7-alpha` in both the root module and `sdk/go`, so the `go-qrdb`
+citations above are at the pinned version and stand. `go-xkms` is
+`v0.67.0-alpha` in both modules.
+
+- The extension. `go-xkms@v0.67.0-alpha/pkg/ca/fleet_agent.go:37`
+  `var OIDFleetAgent = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 29377, 101, 25}`:
+  a private, non-critical extension whose value is DER NULL
+  (`fleet_agent.go:27`-`36`, "the claim is the extension's presence"). It
+  carries nothing else: no tenant, no node id, no role.
+- Who may ask for it. Only an in-process Go caller of `CA.SignCSR`
+  (`pkg/ca/ca.go:1802`) that sets `SignOptions.FleetAgent`
+  (`pkg/ca/types.go:606`-`611`). The claim is stamped in `issueSignedSpec`
+  (`pkg/ca/ca.go:2179`, `:2217` `fleetAgent = opts.FleetAgent`, `:2221`
+  `stampFleetAgentClaim`). A CSR that requests it is refused
+  (`pkg/ca/ca.go:1848` `checkCSRFleetAgentClaim`, `fleet_agent.go:75`-`78`,
+  `ErrFleetAgentClaimRequested`), and `SignOptions.ExtraExtensions` carrying it
+  is refused (`fleet_agent.go:87`-`90`, `ErrFleetAgentClaimReserved`).
+  `CertificateRequest` (the `IssueCertificate` path, `ca.go:2299`) has no such
+  field. go-xkms's own REST, gRPC and MCP certificate handlers never set it;
+  they only map `ErrFleetAgentClaimRequested` to a bad request
+  (`pkg/api/rest/handlers_ca.go:97`, `pkg/api/grpc/service_ca.go:182`,
+  `pkg/api/mcp/errors_cert.go:62`).
+- What stops an ordinary tenant user or service. The authorization is the
+  code path, not a policy check: no wire request can set the flag, so a
+  certificate API caller cannot obtain it. In this repository no code sets
+  `FleetAgent` today; every place that builds sign options names the fields
+  it sets (`pkg/server/ca_service_adapter.go:284`, `:370`,
+  `pkg/api/xkmsca/servicer.go:335`, `pkg/server/node_link_credential.go:151`,
+  `pkg/service/fleet_cert_issuer.go:317`,
+  `pkg/serviceplane/grants/grants.go:318`). Under (e) only the fleet node
+  issuer (`fleet_cert_issuer.go:317`) would set it, and that issuer's own
+  authorization (who may enrol a node) becomes the whole guard: any future
+  code that copies caller input into `TrustedCASignOptions.FleetAgent` would
+  hand the claim to that caller.
+- What `VerifyFleetAgentClaim` checks (`fleet_agent.go:112`; the chain check at
+  `:142`): a non-nil
+  certificate; caller-supplied roots (`opts.Roots` required, so never the
+  system trust store); the extension present, non-critical and exactly DER
+  NULL; and the chain to those roots by `x509.Certificate.Verify` with any
+  extended key usage by default. What it does not check: revocation
+  (`x509.Verify` reads no CRL or OCSP); the tenant (the claim names none, and
+  the function reads no OU or SPIFFE SAN); which node the certificate was
+  issued to.
+- Registry lookup. Still needed under (e) for revocation (a revoked or
+  decommissioned node's certificate keeps the claim until it expires) and to
+  bind the certificate to one node record (the claim says "a fleet agent",
+  not which one).
+
+Comparison of (c) and (e) on these points:
+
+- Who can obtain the marker: (c) the registry record is written by the
+  enrolment path; (e) the extension is stamped only by an in-process
+  `SignOptions.FleetAgent`, which no wire request reaches. Both rest on the
+  enrolment path's authorization.
+- What the check proves: (c) the certificate's node is in the registry, which
+  also answers revocation and node binding; (e) the certificate was issued by
+  the platform CA as a fleet agent, with neither revocation nor node binding.
+- Lookup: (c) needs one per handshake; (e) needs one anyway for revocation and
+  node binding, so (e) adds a check in front of the lookup rather than
+  replacing it.
+
 ## 12. Email addresses and `@` names in certificate names
 
 Evidence only; the sweep is partial (what was read is listed).
