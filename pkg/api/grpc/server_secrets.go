@@ -584,10 +584,17 @@ func convertProtoSecretRotationPolicy(policy *pb.SecretRotationPolicy) *service.
 		return nil
 	}
 
+	// The wire carries an omitted next_rotation as zero. Zero is "unset",
+	// not the Unix epoch: the service then schedules the first rotation one
+	// interval out instead of a 1970 deadline that is due at once.
+	var next time.Time
+	if policy.NextRotation != 0 {
+		next = time.Unix(policy.NextRotation, 0)
+	}
 	return &service.SecretRotationPolicy{
 		Enabled:        policy.Enabled,
 		Interval:       time.Duration(policy.IntervalSeconds) * time.Second,
-		NextRotation:   time.Unix(policy.NextRotation, 0),
+		NextRotation:   next,
 		RetainVersions: int(policy.RetainVersions),
 		RotationLambda: policy.RotationLambda,
 	}

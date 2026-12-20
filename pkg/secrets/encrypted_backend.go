@@ -572,6 +572,12 @@ func (eb *EncryptedBackend) pruneVersions(ctx context.Context, path string, keep
 		return 0, &SecretsCauseError{Message: "prune versions", Cause: err}
 	}
 	if !stored {
+		if expected != nil {
+			// A conditional prune decided on a history another writer
+			// changed before the swap: the decision is stale, which the
+			// caller must tell apart from a retention already satisfied.
+			return 0, ErrWriteConflict
+		}
 		return 0, nil
 	}
 	return pruned, nil

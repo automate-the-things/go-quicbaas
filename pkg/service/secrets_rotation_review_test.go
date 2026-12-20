@@ -58,7 +58,7 @@ func TestSecretsService_SetRotationPolicyKeepsAnInterleavedUpdate(t *testing.T) 
 
 	sys := tenantctx.WithSystem(context.Background())
 	wrapped.before = func() {
-		require.NoError(t, mgr.Store(sys, path, map[string][]byte{"data": []byte("updated")}, map[string]string{}))
+		require.NoError(t, mgr.Store(sys, path, map[string][]byte{"data": []byte("updated")}, rotationSpecMetadata()))
 	}
 	_, err = svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/policy", Policy: &SecretRotationPolicy{
 		Enabled: true, Interval: time.Hour, RetainVersions: 3,
@@ -69,6 +69,30 @@ func TestSecretsService_SetRotationPolicyKeepsAnInterleavedUpdate(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, []byte("updated"), data["data"], "the interleaved update is not overwritten")
 	assert.Equal(t, "true", meta[secretRotationEnabledKey], "the policy is applied over the update")
+}
+
+
+// TestSecretsService_SetRotationPolicyRefusesNegativeRetention: a negative
+// retention count is refused before anything is written; readback would
+// otherwise report zero while pruning applied the default.
+func TestSecretsService_SetRotationPolicyRefusesNegativeRetention(t *testing.T) {
+	svc, mgr := newRotationTestService(t)
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	storeWithPolicy(t, svc, acme, "db/neg", nil)
+	const path = "tenant/acme/db/neg"
+	before, err := mgr.ListVersions(context.Background(), path)
+	require.NoError(t, err)
+
+	resp, err := svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/neg", Policy: &SecretRotationPolicy{
+		Enabled: true, Interval: time.Hour, RetainVersions: -1,
+	}})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, qberrors.ErrInvalidInput, qberrors.Code(err), "got %v", err)
+
+	after, err := mgr.ListVersions(context.Background(), path)
+	require.NoError(t, err)
+	assert.Equal(t, len(before), len(after), "a refused policy writes no version")
 }
 
 // A node with no scheduler refuses to enable a rotation policy, which it

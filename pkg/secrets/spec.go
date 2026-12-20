@@ -197,6 +197,15 @@ func specFromMetadata(metadata map[string]string) (*SecretSpec, error) {
 	return spec, nil
 }
 
+
+// RecordedSpec returns the SecretSpec recorded in a stored secret's
+// metadata: the generation policy a scheduled rotation makes the
+// replacement value with. It returns nil, nil for a secret with no
+// recorded spec, and an error for one whose spec metadata is malformed.
+func RecordedSpec(metadata map[string]string) (*SecretSpec, error) {
+	return specFromMetadata(metadata)
+}
+
 // specToMetadata merges the spec + auto-generated marker into the
 // caller-supplied metadata map (which may be nil). Returns a new map
 // that the caller should pass to Store.

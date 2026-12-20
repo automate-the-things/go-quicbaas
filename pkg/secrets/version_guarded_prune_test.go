@@ -116,6 +116,41 @@ func TestKVBackend_GuardedPruneLosesToAWriteBetweenCheckAndClaim(t *testing.T) {
 	}
 }
 
+
+// TestEncryptedBackend_GuardedPruneLosesToAWriteBeforeItsSwap: another
+// instance on the same store writes after this prune checked the record but
+// before its compare-and-swap. The swap fails, and the conditional prune
+// reports ErrWriteConflict, not a satisfied retention, and removes nothing.
+func TestEncryptedBackend_GuardedPruneLosesToAWriteBeforeItsSwap(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := newGuardedMockKV()
+	enc := newTestMockSecretsEncryptor()
+	nodeA := newGuardedEncryptedBackend(t, store, enc)
+	nodeB := newGuardedEncryptedBackend(t, store, enc)
+	const path = "nodes/encrypted-claim"
+	for i := 1; i <= 4; i++ {
+		_, err := nodeA.StoreVersion(ctx, path, map[string][]byte{"k": []byte(fmt.Sprintf("v%d", i))}, nil)
+		require.NoError(t, err)
+	}
+	written := currentRecord(t, nodeA, path)
+
+	store.onCAS = func() {
+		_, err := nodeB.StoreVersionIfCurrent(ctx, path, written, written.Data, map[string]string{"rotation_retain_versions": "10"})
+		require.NoError(t, err)
+	}
+	removed, err := nodeA.PruneVersionsIfCurrent(ctx, path, written, 1)
+	require.ErrorIs(t, err, ErrWriteConflict, "a lost conditional prune is a conflict")
+	assert.Zero(t, removed)
+	assert.Equal(t, []int{1, 2, 3, 4, 5}, listedVersions(t, nodeB, path), "the newer write's history is untouched")
+
+	// Pruning over the record that is now current does prune.
+	current := currentRecord(t, nodeA, path)
+	removed, err = nodeA.PruneVersionsIfCurrent(ctx, path, current, 1)
+	require.NoError(t, err)
+	assert.Positive(t, removed)
+}
+
 // TestKVBackend_GuardedPruneClaimTakesEffectBeforeItsDeletes: once the
 // prune's claim lands, the doomed versions read as absent on every node,
 // and a write that follows the claim keeps them absent.

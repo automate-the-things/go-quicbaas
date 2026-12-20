@@ -96,7 +96,10 @@ func (l *Lease) State() LeaseState {
 	if l.RevokedAt != nil {
 		return LeaseStateRevoked
 	}
-	if time.Now().After(l.ExpiresAt) {
+	// A durable expiry claim is the cluster's verdict that the lease lapsed:
+	// the claiming reaper is tearing it down, so a node whose clock still
+	// puts ExpiresAt in the future must not treat it as active.
+	if l.ExpiryClaimedAt != nil || time.Now().After(l.ExpiresAt) {
 		return LeaseStateExpired
 	}
 	return LeaseStateActive

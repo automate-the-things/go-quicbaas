@@ -147,6 +147,40 @@ func TestRenewRefusedWhileExpiryClaimed(t *testing.T) {
 	assert.True(t, IsLeaseRevoked(err), "got %v", err)
 }
 
+
+// TestValidateRefusesPersistedExpiryClaim: another node, whose clock ran
+// ahead, persisted an expiry claim on a lease whose ExpiresAt is still in
+// this node's future. Validation here must refuse it as expired, not
+// authorize a credential read while the claiming reaper tears it down.
+func TestValidateRefusesPersistedExpiryClaim(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemory()
+	nodeA := newTestManagerOn(t, store, 0)
+	nodeB := newTestManagerOn(t, store, 0)
+
+	claimedAt := time.Now()
+	live := &Lease{LeaseID: "lease_claimed_ahead", SecretPath: "claimed-ahead",
+		ExpiresAt: time.Now().Add(time.Hour), TTL: time.Hour, Renewable: true}
+	_, err := nodeB.Validate(ctx, live.LeaseID)
+	require.Error(t, err, "the lease does not exist yet")
+
+	live.ExpiryClaimedAt = &claimedAt
+	require.NoError(t, nodeA.storeLease(ctx, "test", live))
+
+	assert.Equal(t, LeaseStateExpired, live.State(), "a claimed lease is expired whatever the local clock says")
+	assert.False(t, live.IsValid())
+	_, err = nodeB.Validate(ctx, live.LeaseID)
+	assert.True(t, IsLeaseExpired(err), "validation of a claimed lease is refused as expired, got %v", err)
+
+	// The same lease, unclaimed, is valid on this node: the claim alone
+	// is what refuses it.
+	unclaimed := *live
+	unclaimed.ExpiryClaimedAt = nil
+	require.NoError(t, nodeA.storeLease(ctx, "test", &unclaimed))
+	_, err = nodeB.Validate(ctx, live.LeaseID)
+	require.NoError(t, err)
+}
+
 // TestRenewExpireCrossNodeRace runs one node's renewal against another node's
 // reaper over ONE shared store: the nodes share no leaseMu and no reapClaims,
 // only the store's compare-and-swap and the durable expiry claim. Each lease

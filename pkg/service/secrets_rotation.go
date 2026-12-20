@@ -82,6 +82,62 @@ func (e *SecretRotationIntervalError) Error() string {
 	return fmt.Sprintf("secret %s: rotation interval %q is not a positive duration", e.Path, e.Interval)
 }
 
+// SecretRotationNoSpecError refuses a rotation, or an enabled rotation
+// policy, for a secret that records no way to make a replacement value: a
+// secret with no SecretSpec, one whose spec metadata is malformed, or one
+// with no value field. A rotation that kept the old value would report a
+// rotation that did not happen.
+type SecretRotationNoSpecError struct {
+	Path  string
+	Cause error
+}
+
+func (e *SecretRotationNoSpecError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("secret %s: no recorded secret spec to make a rotated value: %v", e.Path, e.Cause)
+	}
+	return fmt.Sprintf("secret %s: no recorded secret spec to make a rotated value", e.Path)
+}
+
+func (e *SecretRotationNoSpecError) Unwrap() error { return e.Cause }
+
+// secretValueFields are the fields a secret keeps its value in: the one a
+// stored secret writes and the one EnsureSecret writes.
+var secretValueFields = []string{"data", secrets.EnsureSecretDataKey}
+
+// rotatedSecretData makes the replacement value of a secret from the
+// SecretSpec its metadata records. It returns a copy of data whose value
+// field holds a freshly generated value; every other field is kept.
+func rotatedSecretData(path string, data map[string][]byte, metadata map[string]string) (map[string][]byte, error) {
+	spec, err := secrets.RecordedSpec(metadata)
+	if err != nil {
+		return nil, &SecretRotationNoSpecError{Path: path, Cause: err}
+	}
+	if spec == nil {
+		return nil, &SecretRotationNoSpecError{Path: path}
+	}
+	field := ""
+	for _, f := range secretValueFields {
+		if _, ok := data[f]; ok {
+			field = f
+			break
+		}
+	}
+	if field == "" {
+		return nil, &SecretRotationNoSpecError{Path: path, Cause: stderrors.New("the secret has no value field")}
+	}
+	fresh, err := spec.Generate()
+	if err != nil {
+		return nil, &SecretRotationNoSpecError{Path: path, Cause: err}
+	}
+	next := make(map[string][]byte, len(data))
+	for k, v := range data {
+		next[k] = v
+	}
+	next[field] = fresh
+	return next, nil
+}
+
 // registerSecretsRotation registers the secrets rotation handler and its
 // system job, so a cluster performs each due rotation exactly once.
 func registerSecretsRotation(engine *scheduler.SchedulerEngine, s *secretsService, interval time.Duration) error {
@@ -240,10 +296,14 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	// recreation that lands between the read and the write wins, and the
 	// rotation stores nothing.
 	expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata}
-	// A rotation keeps the secret's value: it writes the value read as a new
-	// version, which the backend encrypts afresh. A new value comes only from
-	// RotateSecret, so a scheduled rotation never destroys a stored value.
-	newVersion, err := storer.StoreVersionIfCurrent(ctx, path, expected, data, newMetadata)
+	// A rotation writes a new value, made by the SecretSpec the secret
+	// records; the old value stays only as a retained version. A secret
+	// with no recorded spec is refused, and nothing is written.
+	rotated, err := rotatedSecretData(path, data, metadata)
+	if err != nil {
+		return err
+	}
+	newVersion, err := storer.StoreVersionIfCurrent(ctx, path, expected, rotated, newMetadata)
 	if err != nil {
 		return err
 	}
@@ -255,7 +315,7 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	// has landed since, that writer's version and retention stand, and the
 	// rotation prunes nothing. The write already holds, so a failed prune
 	// is logged and the next rotation retries it.
-	s.pruneAfterRotation(ctx, path, secrets.ReadVersion{Version: newVersion, Data: data, Metadata: newMetadata})
+	s.pruneAfterRotation(ctx, path, secrets.ReadVersion{Version: newVersion, Data: rotated, Metadata: newMetadata})
 	if s.logger != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"secret_id":     path,

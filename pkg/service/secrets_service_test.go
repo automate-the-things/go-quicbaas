@@ -1242,7 +1242,7 @@ func TestSecretsService_SetRotationPolicy_Success(t *testing.T) {
 	mockManager.secrets["test-secret-123"] = &mockSecretData{
 		path:     "test-secret-123",
 		data:     map[string][]byte{"data": []byte("data")},
-		metadata: map[string]string{},
+		metadata: rotationSpecMetadata(),
 	}
 	logger := newMockLogger()
 	svc := newSecretsService(mockManager, logger)
@@ -2577,7 +2577,7 @@ func TestSecretsService_SetRotationPolicy_ZeroRetainVersions(t *testing.T) {
 	mockManager.secrets["test-secret"] = &mockSecretData{
 		path:     "test-secret",
 		data:     map[string][]byte{"data": []byte("data")},
-		metadata: map[string]string{},
+		metadata: rotationSpecMetadata(),
 	}
 	logger := newMockLogger()
 	svc := newSecretsService(mockManager, logger)
@@ -3015,8 +3015,9 @@ func TestSecretsService_RotationPolicyLifecycle(t *testing.T) {
 
 	// Store a secret
 	storeReq := &StoreSecretRequest{
-		Name: "policy-secret",
-		Data: []byte("data"),
+		Name:     "policy-secret",
+		Data:     []byte("data"),
+		Metadata: rotationSpecMetadata(),
 	}
 	storeResp, err := svc.StoreSecret(tenantctx.WithSystem(context.Background()), storeReq)
 	require.NoError(t, err)

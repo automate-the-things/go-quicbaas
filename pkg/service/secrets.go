@@ -1391,6 +1391,16 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 				Err:  &SecretVersionNotReportedError{Operation: "rotation policy read", SecretID: req.SecretID},
 			}
 		}
+		if req.Policy.Enabled {
+			// An enabled policy promises a new value every interval: it is
+			// accepted only for a secret that records how to make one.
+			if _, rerr := rotatedSecretData(req.SecretID, data, metadata); rerr != nil {
+				if s.metrics != nil {
+					s.metrics.operationErrors.With("set_rotation_policy", "no_spec").Inc()
+				}
+				return &errors.QBError{Code: errors.ErrPreconditionFailed, Op: op, Err: rerr}
+			}
+		}
 		newMetadata := make(map[string]string, len(metadata)+5)
 		for k, v := range metadata {
 			newMetadata[k] = v
@@ -1830,7 +1840,18 @@ func (s *secretsService) validateSetRotationPolicyRequest(req *SetRotationPolicy
 		}
 	}
 
-	// The scheduled rotation re-encrypts the current value; it runs no
+	// A retention count is a number of versions kept: a negative one has
+	// no meaning, and readback would not return it.
+	if req.Policy.RetainVersions < 0 {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "secrets.validateSetRotationPolicyRequest",
+			Err:  &api.InvalidInputError{Message: "retain_versions must not be negative"},
+		}
+	}
+
+	// The scheduled rotation makes the new value from the secret's
+	// recorded SecretSpec; it runs no
 	// custom function. A policy that names one is refused rather than
 	// stored and silently not performed.
 	if req.Policy.RotationLambda != "" {
