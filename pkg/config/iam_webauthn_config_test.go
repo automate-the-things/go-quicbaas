@@ -145,6 +145,10 @@ func TestIAMWebAuthnConfig_Validate_RPIDShape(t *testing.T) {
 		"path included":   "example.com/app",
 		"port included":   "example.com:8443",
 		"single label":    "myserver",
+		// The pinned relying party refuses an IP literal as an RP ID, as
+		// browsers do: an RP ID is a bare effective domain.
+		"IPv4 literal": "192.0.2.10",
+		"IPv6 literal": "::1",
 	}
 	for name, rpID := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -153,18 +157,11 @@ func TestIAMWebAuthnConfig_Validate_RPIDShape(t *testing.T) {
 		})
 	}
 
-	// IP literals are accepted on purpose. Browsers reject them, but
-	// protocol.ValidateRPID does not, the non-browser software authenticator
-	// works with them, and iam_init.go offers an explicit rp_id as the
-	// documented escape hatch for a node whose issuer host is an IP address.
-	// Refusing them here would close that hatch.
 	valid := []string{
 		"example.com",
 		"localhost",
 		"app.example.co.uk",
 		"xn--80ak6aa92e.com",
-		"192.0.2.10",
-		"::1",
 	}
 	for _, rpID := range valid {
 		t.Run("valid/"+rpID, func(t *testing.T) {

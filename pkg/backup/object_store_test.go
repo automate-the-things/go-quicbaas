@@ -18,6 +18,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -129,12 +130,13 @@ func TestQRDBObjectStore_PutCanceledDuringReadWritesNothing(t *testing.T) {
 	assert.True(t, dberrors.IsNotFound(err), "a canceled put wrote its object: %v", err)
 }
 
-// Backups written by the earlier go-objstore backend stay readable: the
-// go-qrdb object store uses the same provider, settings and object keys.
-// testdata/legacy-local is the layout go-objstore's local backend wrote: the
-// object at <path>/<key> and its metadata sidecar at
-// <path>/<key>.metadata.json, which List must skip.
-func TestQRDBObjectStore_ReadsObjectsWrittenByGoObjstore(t *testing.T) {
+// Backups written by the earlier go-objstore backend are not opened in place:
+// the pinned go-qrdb object store keeps a versioned on-disk layout and has no
+// migration from go-objstore's. testdata/legacy-local is the layout
+// go-objstore's local backend wrote (the object at <path>/<key>, its metadata
+// sidecar at <path>/<key>.metadata.json). Opening it is refused, and the
+// refusal writes nothing: the legacy backup is left exactly as it was.
+func TestQRDBObjectStore_RefusesObjectsWrittenByGoObjstore(t *testing.T) {
 	dir := t.TempDir()
 	payload := []byte("written by go-objstore")
 	require.NoError(t, os.CopyFS(dir, os.DirFS("testdata/legacy-local")))
@@ -143,18 +145,15 @@ func TestQRDBObjectStore_ReadsObjectsWrittenByGoObjstore(t *testing.T) {
 		StorageBackend: "local",
 		StorageConfig:  map[string]string{"path": dir},
 	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.(io.Closer).Close() })
+	require.Error(t, err)
+	require.Nil(t, store)
+	assert.Contains(t, err.Error(), "qrdb-objstore-format")
 
-	ctx := context.Background()
-	rc, err := store.GetWithContext(ctx, "backups/x/data")
+	got, err := os.ReadFile(filepath.Join(dir, "backups", "x", "data"))
 	require.NoError(t, err)
-	assert.Equal(t, payload, readAllAndClose(t, rc))
-
-	keys, err := store.ListWithContext(ctx, "backups/")
-	require.NoError(t, err)
-	assert.Contains(t, keys, "backups/x/data")
-	assert.NotContains(t, keys, "backups/x/data.metadata.json")
+	assert.Equal(t, payload, got, "the refused open must leave the legacy object as it was")
+	_, err = os.Stat(filepath.Join(dir, "qrdb-objstore-format"))
+	assert.True(t, os.IsNotExist(err), "the refused open must write no format marker")
 }
 
 func TestBackupManager_LocalBackendThroughQRDB(t *testing.T) {

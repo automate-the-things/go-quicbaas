@@ -28,11 +28,9 @@ func TestNewStorageBackend_UntaggedMinIONotCompiled(t *testing.T) {
 	backend, err := NewStorageBackend(&Config{
 		StorageBackend: "minio",
 		StorageConfig: map[string]string{
-			"endpoint":   "127.0.0.1:1",
-			"bucket":     "backups",
-			"access_key": "minioadmin",
-			"secret_key": "minioadmin",
-			"use_ssl":    "false",
+			"endpoint": "127.0.0.1:1",
+			"bucket":   "backups",
+			"use_ssl":  "false",
 		},
 	})
 	require.Error(t, err)
