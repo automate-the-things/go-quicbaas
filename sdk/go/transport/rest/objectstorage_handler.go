@@ -74,7 +74,23 @@ func (t *Transport) handleObjectStorageRequest(ctx context.Context, method strin
 	// included, that would carry the session token over plaintext http.
 	// The object mark makes it refuse any hop, a redirect included, that
 	// leaves https for plaintext http, credential or not.
-	return handler(t, withObjectHop(withTenantBearerHop(ctx), method), req)
+	ctx = withObjectHop(withTenantBearerHop(ctx), method)
+	if !objectStorageReadMethods[method] {
+		return handler(t, ctx, req)
+	}
+	// Reads follow the transport's retry policy as every other verb does; a
+	// write is sent once, since a retried put would store another version
+	// and a retried delete can report a missing object it just removed.
+	return t.withRetry(ctx, func() (interface{}, error) { return handler(t, ctx, req) })
+}
+
+// objectStorageReadMethods are the ObjectStorage verbs that change nothing,
+// so a transient failure can be retried.
+var objectStorageReadMethods = map[string]bool{
+	"GetObject":    true,
+	"HeadObject":   true,
+	"ListObjects":  true,
+	"ListByTenant": true,
 }
 
 // refusePlaintextObjectRequest refuses, before anything is sent, an object

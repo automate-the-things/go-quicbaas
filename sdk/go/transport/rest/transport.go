@@ -611,6 +611,16 @@ func isKVService(service string) bool {
 
 // requestWithRetry executes a request with retry logic.
 func (t *Transport) requestWithRetry(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	return t.withRetry(ctx, func() (interface{}, error) {
+		return t.doRequest(ctx, service, method, req)
+	})
+}
+
+// withRetry runs attempt under the transport's retry policy: up to
+// MaxRetries further attempts (3 when unset) after a retryable error, with
+// exponential backoff from RetryBackoff capped at MaxRetryBackoff. A
+// non-retryable error ends it at once.
+func (t *Transport) withRetry(ctx context.Context, attempt func() (interface{}, error)) (interface{}, error) {
 	var lastErr error
 	backoff := t.cfg.RetryBackoff
 	if backoff == 0 {
@@ -622,8 +632,8 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 		maxRetries = 3
 	}
 
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if attempt > 0 {
+	for try := 0; try <= maxRetries; try++ {
+		if try > 0 {
 			select {
 			case <-ctx.Done():
 				// Name the attempt that led to this wait: without it the
@@ -635,7 +645,7 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 			}
 		}
 
-		resp, err := t.doRequest(ctx, service, method, req)
+		resp, err := attempt()
 		if err == nil {
 			return resp, nil
 		}
