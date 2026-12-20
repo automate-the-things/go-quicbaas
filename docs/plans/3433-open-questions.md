@@ -153,6 +153,69 @@ Options for the enrol and heartbeat-recover handlers:
   tests that issue through the real CA path and expect acceptance fail and
   carry a `3433 open question 7` comment.
 
+### 7, the issue-time path and where a node could be recorded
+
+The remote node certificate is issued by the CLI, not by the control plane's
+enrol handler:
+
+1. `quicbaas fleet deploy` reaches `FleetDeployService`, which asks its
+   certificate issuer (`pkg/service/fleet_deploy_service.go:551`); the CLI's
+   issuer is `sdkFleetNodeCertIssuer.IssueFleetNodeCertificate`
+   (`cmd/quicbaas/fleet_deploy_sdk_issuer.go:164`).
+2. The CLI generates the node key locally and builds the CSR: CN, the `agents`
+   OU, the node DNS names (`fleet_deploy_sdk_issuer.go:213`).
+3. It POSTs `{csr_pem, profile: FleetNodeCertProfile, validity_days,
+   tenant_id}` to `/api/v1/xkms/ca/sign` (`:225`-`:227`, request at `:297`).
+4. The route needs `certs:issue`
+   (`pkg/api/rest/routes_permissions_generated.go:655`) and is served by
+   go-xkms's `CAHandlers.HandleSignCSR` (`pkg/api/rest/handlers_xkms.go:1425`)
+   over this repository's adapter, `xkmsCAServicer.SignCSR`
+   (`pkg/api/xkmsca/servicer.go:269`).
+5. The adapter resolves the tenant against the caller's bound tenant
+   (`:278`), applies the service-kind refusal option (`:282`), builds the sign
+   options with the SPIFFE kind the profile maps to (`:285`,
+   `SPIFFEKindForProfile`, `pkg/service/certificate_service.go:637`), and
+   signs (`:287`).
+
+What the server knows at `servicer.go:287`: the authenticated caller on the
+request context (the principal the REST auth middleware put there, holder of
+`certs:issue`); the tenant (`tenantctx.Target`, the caller's own or a refused
+foreign one); the profile `FleetNodeCertProfile`, hence kind `svc`; the CSR,
+so the requested CN and DNS names and the node's public key; the validity. It
+does not know that a fleet node will use the certificate other than through
+the profile name, which any `certs:issue` holder may send.
+
+What exists for enrolment today: a node enrols on first contact with that
+certificate (the `agents` OU test, `handlers_fleet_enroll.go:445`), or with the
+legacy OAuth2 client credentials (`pkg/fleet/enrollment.go`, `/oauth2/token`
+and `/oauth2/token-mtls`). There is no join token and no operator approval
+step in the code.
+
+Options for recording the node at issue time, and what an attacker holding a
+tenant service certificate (kind `svc`, no `certs:issue`) can and cannot do
+under each:
+
+- (i) The server-side sign path writes the fleet registry record when the
+  request carries `FleetNodeCertProfile` (in the adapter after `:287`, keyed
+  by the issued certificate's thumbprint and tenant); enrol and heartbeat
+  recovery then require a registry record for the presented thumbprint.
+  Attacker: cannot enrol with their own certificate (no record for its
+  thumbprint); cannot create a record without `certs:issue`. A caller that
+  does hold `certs:issue` in the tenant can mint and record a node, as it can
+  mint any certificate today.
+- (ii) A separate pre-registration call by the operator (`RegisterFleetNode`,
+  which the orchestrator SDK already has) before the node connects, matched
+  on enrol by CN and tenant, or by thumbprint if the operator supplies it.
+  Attacker: cannot enrol under a name nobody pre-registered; if matching is by
+  CN only, a `svc` certificate whose CN equals a pre-registered node's name
+  could enrol in its place, so the match has to include the thumbprint, which
+  is only known after issue.
+- (iii) First-contact enrolment authorized by something else the node holds:
+  the code has nothing of the kind today (no join token, no approval step);
+  adding one is a new route or config key this lane does not add. Attacker:
+  depends on that secret; without it the attacker's certificate alone does
+  not enrol.
+
 ## 8. go-xkms's attestation admin routes on a composed node
 
 The pinned go-xkms module registers an attestation admin table under
@@ -618,6 +681,86 @@ Options:
   init with auth on.
 
 **Provisional: (e).**
+
+### 14, the switch to go-xkms's way laid out
+
+What go-xkms does at the pinned version (`go-xkms@v0.67.0-alpha`,
+`pkg/server.BuildFirstBootDependencies`, called by `RunFirstBoot` and
+`(*Server).runFirstBoot`):
+
+```go
+svcs := node.Services()
+if svcs == nil || svcs.Tenant == nil || svcs.User == nil || svcs.Role == nil {
+	return qrdbsdk.FirstBootDependencies{}, ErrFirstBootServicesUnavailable
+}
+deps := qrdbsdk.FirstBootDependencies{
+	Tenants: svcs.Tenant,
+	Users:   svcs.User,
+	Roles:   svcs.Role,
+	Logger:  p.Logger,
+	Binder: userCertBinder{users: svcs.User},
+	SeparationOfDuties: fips140.Enabled(),
+}
+if p.CA != nil {
+	adapter := initialize.NewCAAdapter(p.CA, p.TrustDomain)
+	deps.CA = adapter
+	deps.Signer = adapter
+}
+```
+
+and `RunFirstBoot` registers the role grants first
+(`apimodule.RegisterRoleGrants()`, "the built-in roles must be seeded with the
+definition `xkmsd run` seeds, which first boot then adopts on every later
+start instead of refusing as conflicting").
+
+Files that change here:
+
+- `pkg/server/iam_init.go` `firstBootDependencies` (`:1372`): `Tenants`,
+  `Users`, `Roles`, `RoleResolver` and `Binder` come from
+  `s.getQRDBNode().Services()` (the node is already reached this way at
+  `:298` for the tenant provisioner) instead of `qrdbadapter.WrapTenant`,
+  `WrapUser` and `WrapRole` over the identity store; `CA`, `Signer`,
+  `TrustDomain` and `SeparationOfDuties` stay as they are. The `Binder` is
+  a thumbprint binder over `svcs.User`, as go-xkms's `userCertBinder`.
+- `pkg/server/iam_init.go` `firstBootBootstrap` (`:989`, deps at `:1058`):
+  the admin lookup after first boot (`:1085` on) reads the user the node's
+  servicer created; `grantFirstBootSuperAdmin` (`:1224`) and
+  `enrollFirstBootAdminCert` (`:1592`) keep their IAM-side work.
+- `pkg/server/iam_bootstrap_system.go` (`:40`, `:78`-`:83`): unchanged code,
+  it forwards whatever deps it gets.
+- No change to `pkg/server/role_client_resolver.go`: later tenants still seed
+  their roles through it.
+
+Order of first boot after the switch:
+
+1. `initializeCA` (unchanged).
+2. The node is opened and, with seal on, unsealed by `runBootstrapSystem`'s
+   barrier step (unchanged).
+3. First boot runs on the node's own Tenant, User and Role servicers: system
+   tenant, built-in roles, administrator, administrator certificate and its
+   thumbprint binding.
+4. This server's IAM layer adds the admin assignments and login factors over
+   its own stores, as now.
+
+Authority of each step:
+
+- Steps 1 and 2: the process itself (CA keystore, seal strategy).
+- Step 3: the node's servicers sit below the authorizing embedded transport,
+  so no per-call authorization runs; the authority is the embedding host's
+  hold on the node, the same as go-xkms's. go-qrdb's grantor rule (a role's
+  creator must hold every permission it grants) is not applied, because no
+  principal is the grantor.
+- Step 4 and everything after first boot: unchanged; calls through the
+  embedded client run as the caller, or as the `quicbaas` service principal
+  at the bound call sites, with their declared grants.
+
+What stays through the embedded client: every tenant after the system tenant
+(`pkg/server/iam_tenant_provision.go:274`-`:281` and the role seeding at
+`iam_init.go:358`), all request-path IAM calls, the KV, backup, home-realm
+and workflow stores bound to the service principal. The point to check before
+switching is the one option (d) names: the system tenant's built-in role
+identifiers seeded by the node's servicer must equal the ones the role adapter
+resolves later.
 
 ## 15. A system-tenant caller acting inside a tenant
 
