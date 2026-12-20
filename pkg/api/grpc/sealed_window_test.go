@@ -134,9 +134,11 @@ func TestGRPCSealedWindowAuthBypass_Composition(t *testing.T) {
 			wantAuthz:   0,
 		},
 		{
+			// go-qrdb's qrdb.v1 allowlist no longer carries the status
+			// probes; go-quicbaas keeps them on its mirror services.
 			name:        "sealed allowlisted status admitted",
 			sealed:      true,
-			method:      "/qrdb.v1.QRDBService/BarrierStatus",
+			method:      "/quicbaas.barrier.v1.Barrier/BarrierStatus",
 			ctx:         context.Background(),
 			wantHandler: true,
 			wantCode:    codes.OK,
@@ -146,7 +148,7 @@ func TestGRPCSealedWindowAuthBypass_Composition(t *testing.T) {
 		{
 			name:        "sealed pre-operational ceremony status admitted",
 			sealed:      true,
-			method:      "/qrdb.v1.QRDBService/CeremonyStatus",
+			method:      "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus",
 			ctx:         context.Background(),
 			wantHandler: true,
 			wantCode:    codes.OK,
@@ -162,7 +164,7 @@ func TestGRPCSealedWindowAuthBypass_Composition(t *testing.T) {
 			name:        "sealed operational ceremony status Unauthenticated",
 			sealed:      true,
 			operational: true,
-			method:      "/qrdb.v1.QRDBService/CeremonyStatus",
+			method:      "/quicbaas.ceremony.v1.Ceremony/CeremonyStatus",
 			ctx:         context.Background(),
 			wantHandler: false,
 			wantCode:    codes.Unauthenticated,
