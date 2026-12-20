@@ -182,6 +182,16 @@ func (s *materialStore) Delete(_ context.Context, name string) error {
 	return nil
 }
 
+func (s *materialStore) Retrieve(_ context.Context, name string) ([]byte, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	value, ok := s.f.data[s.tenant][name]
+	if !ok {
+		return nil, qrdbsdk.ErrCredentialNotFound
+	}
+	return append([]byte(nil), value...), nil
+}
+
 type materialFixture struct {
 	svc    *dynamicSecretsHandler
 	kv     interfaces.KVStore

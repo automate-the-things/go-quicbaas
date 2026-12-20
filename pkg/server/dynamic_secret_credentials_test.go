@@ -64,6 +64,13 @@ func (s *dscTrackingSystemStore) CredentialDelete(context.Context, string) error
 	return nil
 }
 
+func (s *dscTrackingSystemStore) CredentialRetrieve(context.Context, string) ([]byte, error) {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	return nil, qrdbsdk.ErrCredentialNotFound
+}
+
 func dscRole() *credentials.Role {
 	return &credentials.Role{Name: "app-token", GeneratorType: credstore.GeneratorType, DefaultTTL: time.Hour, MaxTTL: time.Hour}
 }

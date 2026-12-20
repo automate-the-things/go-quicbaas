@@ -43,6 +43,7 @@ var errNoCredentialTenantLookup = errors.New("dynamic secrets: no tenant lookup 
 type systemCredentialStore interface {
 	CredentialStore(ctx context.Context, name string, value []byte) error
 	CredentialDelete(ctx context.Context, name string) error
+	CredentialRetrieve(ctx context.Context, name string) ([]byte, error)
 }
 
 // tenantCredentialStore writes to one tenant's barrier-backed credential
@@ -59,6 +60,10 @@ func (t tenantCredentialStore) Delete(ctx context.Context, name string) error {
 	return t.svc.DeleteCredential(ctx, name)
 }
 
+func (t tenantCredentialStore) Retrieve(ctx context.Context, name string) ([]byte, error) {
+	return t.svc.RetrieveCredential(ctx, name)
+}
+
 // systemStoreAdapter writes to the system credential service.
 type systemStoreAdapter struct {
 	svc systemCredentialStore
@@ -70,6 +75,10 @@ func (a systemStoreAdapter) Put(ctx context.Context, name string, value []byte) 
 
 func (a systemStoreAdapter) Delete(ctx context.Context, name string) error {
 	return a.svc.CredentialDelete(ctx, name)
+}
+
+func (a systemStoreAdapter) Retrieve(ctx context.Context, name string) ([]byte, error) {
+	return a.svc.CredentialRetrieve(ctx, name)
 }
 
 // dynamicCredentialStores routes the credential generator's writes the way

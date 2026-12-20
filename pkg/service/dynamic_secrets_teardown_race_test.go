@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	stderrors "errors"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -42,7 +45,8 @@ func (s *credentialReadHookStore) Get(ctx context.Context, key string) ([]byte, 
 // reads the credential record; before it revokes, a revoker tears the
 // credential down and a caller stores a replacement under the released
 // name. The slower teardown's claim on the record it read fails, so it
-// does not delete the replacement by name.
+// reports a retryable conflict and does not delete the replacement; its
+// retry finds the record gone and succeeds, still sparing the replacement.
 func TestDynamicSecrets_OverlappingTeardownSparesAReplacement(t *testing.T) {
 	ctx := tenantctx.WithSystem(context.Background())
 	kv := &credentialReadHookStore{dsGuardedStore: &dsGuardedStore{Store: kvstore.NewMemory()}}
@@ -63,8 +67,11 @@ func TestDynamicSecrets_OverlappingTeardownSparesAReplacement(t *testing.T) {
 	}
 	kv.mu.Unlock()
 
-	require.NoError(t, f.svc.destroyExpiredCredential(ctx, resp.Lease))
+	err = f.svc.destroyExpiredCredential(ctx, resp.Lease)
+	requireConflict(t, err)
 	assert.True(t, f.stores.has("", name), "the slower teardown deleted the replacement")
+	require.NoError(t, f.svc.destroyExpiredCredential(ctx, resp.Lease), "the retry finds the teardown done")
+	assert.True(t, f.stores.has("", name), "the retried teardown deleted the replacement")
 }
 
 // TestDynamicSecrets_TeardownClaimRefusesAStaleRecord drives the claim
@@ -80,12 +87,13 @@ func TestDynamicSecrets_TeardownClaimRefusesAStaleRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, raw)
 
-	claimed, err := f.svc.claimCredentialTeardown(ctx, id, raw)
+	hold, err := f.svc.claimCredentialTeardown(ctx, id, raw)
 	require.NoError(t, err)
-	require.True(t, claimed, "the record read is claimed")
-	claimed, err = f.svc.claimCredentialTeardown(ctx, id, raw)
+	require.NotNil(t, hold, "the record read is claimed")
+	assert.True(t, hold.until.After(time.Now()), "the claim holds into the future")
+	hold, err = f.svc.claimCredentialTeardown(ctx, id, raw)
 	require.NoError(t, err)
-	require.False(t, claimed, "a second teardown holding the same read loses")
+	require.Nil(t, hold, "a second teardown holding the same read loses")
 
 	record, err := f.svc.loadCredential(ctx, id)
 	require.NoError(t, err)
@@ -93,7 +101,81 @@ func TestDynamicSecrets_TeardownClaimRefusesAStaleRecord(t *testing.T) {
 	assert.Equal(t, id, record.CredentialID)
 
 	require.NoError(t, f.kv.Delete(ctx, CredentialPrefix+id))
-	claimed, err = f.svc.claimCredentialTeardown(ctx, id, raw)
+	hold, err = f.svc.claimCredentialTeardown(ctx, id, raw)
 	require.NoError(t, err)
-	assert.False(t, claimed, "a deleted record is not claimed")
+	assert.Nil(t, hold, "a deleted record is not claimed")
+}
+
+// TestDynamicSecrets_TeardownClaimIsExclusive: a second teardown that reads
+// the record after the first claimed it is refused with a retryable
+// conflict; it neither takes the claim over nor revokes the material, and
+// the lease it was revoking stays active.
+func TestDynamicSecrets_TeardownClaimIsExclusive(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	resp := f.generate(t, ctx, time.Hour)
+	id := resp.Credential.CredentialID
+	name := credstore.ReferenceName(id)
+
+	_, raw, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	hold, err := f.svc.claimCredentialTeardown(ctx, id, raw)
+	require.NoError(t, err)
+	require.NotNil(t, hold)
+
+	_, claimedRaw, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	hold, err = f.svc.claimCredentialTeardown(ctx, id, claimedRaw)
+	requireConflict(t, err)
+	assert.Nil(t, hold, "a live claim is not taken over")
+	_, after, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, claimedRaw, after, "the refused teardown left the claim as it was")
+
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	requireConflict(t, err)
+	assert.True(t, f.stores.has("", name), "the refused teardown revoked the material")
+	held, err := f.svc.leaseManager.GetLease(ctx, resp.LeaseID)
+	require.NoError(t, err)
+	assert.Nil(t, held.RevokedAt, "the lease was revoked while another teardown holds the claim")
+}
+
+// TestDynamicSecrets_LapsedTeardownClaimIsTakenOver: a claim whose holder
+// stopped is taken over once it has lapsed past the skew margin, and the
+// revoke then destroys the material and revokes the lease.
+func TestDynamicSecrets_LapsedTeardownClaimIsTakenOver(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	resp := f.generate(t, ctx, time.Hour)
+	id := resp.Credential.CredentialID
+	name := credstore.ReferenceName(id)
+
+	_, raw, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	fields := map[string]json.RawMessage{}
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	lapsed, err := json.Marshal(teardownClaim{
+		Token: "stopped",
+		Until: time.Now().Add(-credentialTeardownClaimSkew - time.Second),
+	})
+	require.NoError(t, err)
+	fields[credentialTeardownClaimField] = lapsed
+	stale, err := json.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(ctx, CredentialPrefix+id, stale))
+
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	assert.False(t, f.stores.has("", name), "the material outlived the takeover")
+	held, err := f.svc.leaseManager.GetLease(ctx, resp.LeaseID)
+	require.NoError(t, err)
+	assert.NotNil(t, held.RevokedAt)
+}
+
+func requireConflict(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	var qb *errors.QBError
+	require.True(t, stderrors.As(err, &qb), "want a QBError, got %v", err)
+	assert.Equal(t, errors.ErrConflict, qb.Code, "want a retryable conflict, got %v", err)
 }

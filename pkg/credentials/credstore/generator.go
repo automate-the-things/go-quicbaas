@@ -18,6 +18,7 @@ package credstore
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -56,6 +57,13 @@ const (
 type Store interface {
 	Put(ctx context.Context, name string, value []byte) error
 	Delete(ctx context.Context, name string) error
+}
+
+// Retriever is a Store that reads a stored value back. Revoke needs it to
+// delete a credential that names its minted value only while the store
+// still holds that value.
+type Retriever interface {
+	Retrieve(ctx context.Context, name string) ([]byte, error)
 }
 
 // StoreFor returns the Store for ctx's tenant. It fails closed: a tenant
@@ -214,6 +222,27 @@ func (g *Generator) Revoke(ctx context.Context, cred *credentials.Credential) er
 	store, err := g.storeFor(ctx)
 	if err != nil {
 		return fmt.Errorf("credstore: revoke %s: credential store: %w", id, err)
+	}
+	// A credential that names the value it minted is deleted only while the
+	// store still holds that value: a name a caller reused after this
+	// credential was destroyed holds a different value, and is left alone.
+	if minted := cred.Data["value"]; minted != "" {
+		reader, ok := store.(Retriever)
+		if !ok {
+			return fmt.Errorf("credstore: revoke %s: the credential store cannot read back the minted value", id)
+		}
+		held, err := reader.Retrieve(ctx, ReferenceName(id))
+		if err != nil {
+			if errors.Is(err, qrdbsdk.ErrCredentialNotFound) {
+				return nil
+			}
+			return fmt.Errorf("credstore: revoke %s: read back: %w", id, err)
+		}
+		same := subtle.ConstantTimeCompare(held, []byte(minted)) == 1
+		clear(held)
+		if !same {
+			return nil
+		}
 	}
 	if err := store.Delete(ctx, ReferenceName(id)); err != nil {
 		if errors.Is(err, qrdbsdk.ErrCredentialNotFound) {

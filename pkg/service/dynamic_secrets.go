@@ -936,18 +936,29 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 	// replacement under the released name, and the slower teardown's delete
 	// by name would destroy that replacement. The claim is a compare-and-swap
 	// against the exact bytes read, so the slower teardown finds the record
-	// gone (or claimed again) and leaves the material alone.
+	// gone or claimed and leaves the material alone. The generator deletes the
+	// backing credential only while it still holds the value this lease minted.
+	//
+	// A teardown that loses the claim reports a retryable conflict, never
+	// success: the lease is revoked only once the material is confirmed
+	// destroyed, and the claimer may yet fail or stop before it revokes. A
+	// retry that finds the record gone knows the claimer finished, since the
+	// record is deleted only after the material is.
+	var hold *teardownHold
 	if recorded {
-		claimed, err := s.claimCredentialTeardown(ctx, credentialID, credentialRaw)
+		hold, err = s.claimCredentialTeardown(ctx, credentialID, credentialRaw)
 		if err != nil {
 			return err
 		}
-		if !claimed {
-			return nil
+		if hold == nil {
+			return teardownInProgressError(credentialID)
 		}
 	}
 
-	if err := generator.Revoke(ctx, credential); err != nil {
+	if err := s.revokeUnderHold(ctx, generator, credential, hold); err != nil {
+		if hold != nil {
+			s.releaseCredentialTeardown(ctx, credentialID, hold)
+		}
 		return api.NewOperationFailedError("revoke generated credential", err)
 	}
 	if !recorded {
@@ -970,19 +981,23 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 	return nil
 }
 
-// issuanceOpen reports whether the issuance record of credentialID is still
-// one the issuance owns: present, and neither completed nor settled by a
-// mint cleanup.
 // claimCredentialTeardown claims the credential record of credentialID for
 // one teardown: it rewrites raw, the exact record the teardown loaded, with
-// a fresh claim token, by compare-and-swap. It reports false when the record
-// no longer holds raw: it is gone, or another teardown claimed it after
-// this one read it, and that teardown owns the revocation.
-func (s *dynamicSecretsHandler) claimCredentialTeardown(ctx context.Context, credentialID string, raw []byte) (bool, error) {
+// a fresh claim that holds until the time it returns, by compare-and-swap.
+// The claim is exclusive: a record that already carries a claim that has not
+// lapsed is refused with a retryable conflict, so a teardown that read the
+// record after another claimed it never takes the claim over. A claim lapses
+// credentialTeardownClaimTTL plus credentialTeardownClaimSkew after it was
+// taken; the claimer revokes under a deadline at the claim's end, so a
+// teardown that takes over a lapsed claim never races the one that held it.
+// It returns no hold when the record no longer holds raw: it is gone, or
+// another teardown claimed it after this one read it.
+func (s *dynamicSecretsHandler) claimCredentialTeardown(
+	ctx context.Context, credentialID string, raw []byte) (*teardownHold, error) {
 	key := CredentialPrefix + credentialID
 	cas, ok := s.store.(issuanceSwapper)
 	if !ok {
-		return false, &errors.QBError{
+		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "dynamicSecretsHandler.claimCredentialTeardown",
 			Err:  stderrors.New("dynamic secrets store offers no compare-and-swap"),
@@ -990,34 +1005,117 @@ func (s *dynamicSecretsHandler) claimCredentialTeardown(ctx context.Context, cre
 	}
 	fields := map[string]json.RawMessage{}
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return false, api.NewStorageOperationError(
+		return nil, api.NewStorageOperationError(
 			"dynamicSecretsHandler.claimCredentialTeardown", "decode credential "+credentialID, err)
+	}
+	now := time.Now().UTC()
+	if held, present := fields[credentialTeardownClaimField]; present {
+		prior := teardownClaim{}
+		if err := json.Unmarshal(held, &prior); err != nil {
+			return nil, api.NewStorageOperationError(
+				"dynamicSecretsHandler.claimCredentialTeardown",
+				"decode teardown claim of credential "+credentialID, err)
+		}
+		if now.Before(prior.Until.Add(credentialTeardownClaimSkew)) {
+			return nil, teardownInProgressError(credentialID)
+		}
 	}
 	token := make([]byte, 16)
 	if _, err := rand.Read(token); err != nil {
-		return false, fmt.Errorf("claim teardown of credential %s: draw claim token: %w", credentialID, err)
+		return nil, fmt.Errorf("claim teardown of credential %s: draw claim token: %w", credentialID, err)
 	}
-	tokenJSON, err := json.Marshal(hex.EncodeToString(token))
+	claim := teardownClaim{Token: hex.EncodeToString(token), Until: now.Add(credentialTeardownClaimTTL)}
+	claimJSON, err := json.Marshal(claim)
 	if err != nil {
-		return false, api.NewMarshalError(err)
+		return nil, api.NewMarshalError(err)
 	}
-	fields[credentialTeardownClaimField] = tokenJSON
+	fields[credentialTeardownClaimField] = claimJSON
 	next, err := json.Marshal(fields)
 	if err != nil {
-		return false, api.NewMarshalError(err)
+		return nil, api.NewMarshalError(err)
 	}
 	swapped, err := cas.CompareAndSwap(ctx, key, raw, next)
 	if err != nil {
-		return false, api.NewStorageOperationError(
+		return nil, api.NewStorageOperationError(
 			"dynamicSecretsHandler.claimCredentialTeardown", "claim credential "+credentialID, err)
 	}
-	return swapped, nil
+	if !swapped {
+		return nil, nil
+	}
+	return &teardownHold{until: claim.Until, read: raw, claimed: next}, nil
+}
+
+// releaseCredentialTeardown gives back a claim whose teardown failed before
+// the material was destroyed, so a retry can claim the record at once; it
+// swaps the claimed bytes back to the record as read. A failure to release
+// is logged: the claim then lapses on its own.
+func (s *dynamicSecretsHandler) releaseCredentialTeardown(ctx context.Context, credentialID string, hold *teardownHold) {
+	cas, ok := s.store.(issuanceSwapper)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintCleanupTimeout)
+	defer cancel()
+	if _, err := cas.CompareAndSwap(ctx, CredentialPrefix+credentialID, hold.claimed, hold.read); err != nil {
+		s.logger.WithFields(map[string]interface{}{
+			"credential_id": credentialID,
+			"error":         err.Error(),
+		}).Warn("Could not release the teardown claim of a credential; it lapses on its own")
+	}
 }
 
 // credentialTeardownClaimField is the field a teardown's claim adds to a
 // credential record; a credential decoder ignores it.
 const credentialTeardownClaimField = "teardown_claim"
 
+// credentialTeardownClaimTTL bounds how long one teardown holds a credential
+// record's claim; the claimer's revocation runs under a deadline at its end.
+const credentialTeardownClaimTTL = mintCleanupTimeout
+
+// credentialTeardownClaimSkew is the margin past a claim's end before another
+// teardown may take it over, for clock skew between nodes.
+const credentialTeardownClaimSkew = 30 * time.Second
+
+// teardownHold is a teardown's claim on a credential record: the time its
+// claim ends, the record as read and the record as claimed.
+type teardownHold struct {
+	until   time.Time
+	read    []byte
+	claimed []byte
+}
+
+// teardownClaim is the value of a credential record's teardown_claim field.
+type teardownClaim struct {
+	Token string    `json:"token"`
+	Until time.Time `json:"until"`
+}
+
+// teardownInProgressError is the retryable refusal of a teardown that finds
+// another teardown holding the credential record's claim: the lease stays
+// active until the teardown that holds the claim has destroyed the material.
+func teardownInProgressError(credentialID string) error {
+	return &errors.QBError{
+		Code: errors.ErrConflict,
+		Op:   "dynamicSecretsHandler.destroyLeasedCredential",
+		Err:  fmt.Errorf("teardown of credential %s is in progress on another worker; retry", credentialID),
+	}
+}
+
+// revokeUnderHold has the generator revoke credential, under a deadline at
+// the end of the teardown's claim when it holds one.
+func (s *dynamicSecretsHandler) revokeUnderHold(ctx context.Context,
+	generator credentials.CredentialGenerator, credential *credentials.Credential, hold *teardownHold) error {
+	if hold != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, hold.until)
+		defer cancel()
+	}
+	return generator.Revoke(ctx, credential)
+}
+
+// issuanceOpen reports whether the issuance record of credentialID is still
+// one the issuance owns: present, and neither completed nor settled by a
+// mint cleanup.
 func (s *dynamicSecretsHandler) issuanceOpen(ctx context.Context, credentialID string) (bool, error) {
 	raw, err := s.store.Get(ctx, MintCleanupPrefix+credentialID)
 	if err != nil {

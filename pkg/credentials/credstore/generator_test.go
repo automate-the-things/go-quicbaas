@@ -103,6 +103,16 @@ func (s *fakeStore) Delete(_ context.Context, name string) error {
 	return nil
 }
 
+func (s *fakeStore) Retrieve(_ context.Context, name string) ([]byte, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	v, ok := s.f.data[s.tenant][name]
+	if !ok {
+		return nil, fmt.Errorf("fake retrieve: %w", qrdbsdk.ErrCredentialNotFound)
+	}
+	return append([]byte(nil), v...), nil
+}
+
 func newTestGenerator(t *testing.T, f *fakeStores) *Generator {
 	t.Helper()
 	g, err := NewGenerator(f.storeFor)
@@ -176,6 +186,64 @@ func TestCredstore_RevokeDeletesAndIsIdempotent(t *testing.T) {
 
 	require.Error(t, g.Revoke(ctx, &credentials.Credential{}))
 	require.Error(t, g.Revoke(ctx, nil))
+}
+
+// writeOnlyStore is a credential store that cannot read a value back.
+type writeOnlyStore struct{ deletes int }
+
+func (w *writeOnlyStore) Put(context.Context, string, []byte) error { return nil }
+func (w *writeOnlyStore) Delete(context.Context, string) error {
+	w.deletes++
+	return nil
+}
+
+// TestCredstore_RevokeDeletesOnlyTheMintedValue: a name a caller reused
+// after the credential was destroyed holds another value, and the revoke of
+// the old credential leaves it alone; a store that cannot read the value
+// back is refused rather than deleted from by name, and a read-back failure
+// is reported with the credential it was for.
+func TestCredstore_RevokeDeletesOnlyTheMintedValue(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeStores()
+	g := newTestGenerator(t, f)
+	cred, err := g.Generate(ctx, testRole(nil))
+	require.NoError(t, err)
+	name := ReferenceName(cred.CredentialID)
+
+	store, err := f.storeFor(ctx)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(ctx, name, []byte("replacement")))
+	require.NoError(t, g.Revoke(ctx, cred))
+	held, ok := f.get("", name)
+	require.True(t, ok, "the revoke deleted the replacement")
+	require.Equal(t, []byte("replacement"), held)
+
+	bare := &credentials.Credential{CredentialID: cred.CredentialID}
+	require.NoError(t, g.Revoke(ctx, bare), "a credential without its value is deleted by name")
+	_, ok = f.get("", name)
+	require.False(t, ok)
+
+	w := &writeOnlyStore{}
+	blind, err := NewGenerator(func(context.Context) (Store, error) { return w, nil })
+	require.NoError(t, err)
+	err = blind.Revoke(ctx, cred)
+	require.ErrorContains(t, err, cred.CredentialID)
+	require.Zero(t, w.deletes, "a store that cannot read back was deleted from by name")
+
+	boom := errors.New("barrier sealed")
+	failing, err := NewGenerator(func(context.Context) (Store, error) { return failingReadStore{boom}, nil })
+	require.NoError(t, err)
+	err = failing.Revoke(ctx, cred)
+	require.ErrorIs(t, err, boom)
+	require.ErrorContains(t, err, cred.CredentialID)
+}
+
+type failingReadStore struct{ err error }
+
+func (s failingReadStore) Put(context.Context, string, []byte) error { return nil }
+func (s failingReadStore) Delete(context.Context, string) error      { return errors.New("deleted") }
+func (s failingReadStore) Retrieve(context.Context, string) ([]byte, error) {
+	return nil, s.err
 }
 
 func TestCredstore_TenantIsolation(t *testing.T) {
