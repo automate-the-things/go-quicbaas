@@ -183,6 +183,49 @@ func TestRemoteBackendPool_ReconnectRacingAWithdrawalIsClosed(t *testing.T) {
 	}
 }
 
+// Finding 3: a re-enrollment drops the host's backends from the pool without
+// closing them, as a live session may hold one. A later withdrawal of the CA
+// such a backend's link verified under still closes it.
+func TestRemoteBackendPool_WithdrawalClosesABackendAReEnrollmentDropped(t *testing.T) {
+	t.Parallel()
+	caA, caB := newTestCA(t, "member CA withdrawn after re-enrollment"), newTestCA(t, "member CA kept")
+	key := newNodeKey(t)
+	node := startLinkNode(t, issueNodeCert(t, caA, "agent-reenroll", key))
+	reg := linkNodeReg(t, "daemon-before", node.addr, "agent-reenroll", key)
+	again := linkNodeReg(t, "daemon-after", node.addr, "agent-reenroll", key)
+	pool := cachePool(reg, again)
+	trust := newSwitchableTrust(caA, caB)
+	trust.install(t, pool)
+	srv := &Server{}
+	srv.onNodeLinkTrustChange(pool.revalidateLinks)
+
+	held := remoteBackendOrFail(t, pool, reg, "codex")
+	t.Cleanup(func() { _ = held.CloseAll() })
+	acceptLink(t, held, "the node before its re-enrollment")
+
+	fresh := remoteBackendOrFail(t, pool, again, "codex")
+	t.Cleanup(func() { _ = fresh.CloseAll() })
+	if fresh == held {
+		t.Fatal("the re-enrollment kept the old backend pooled")
+	}
+	if !linkCarriesCalls(held) {
+		t.Fatal("the re-enrollment closed a backend a session may still hold")
+	}
+
+	trust.remove(caA)
+	srv.notifyNodeLinkTrustChange()
+
+	if linkCarriesCalls(held) {
+		t.Fatal("the dropped backend's link under the withdrawn CA still carries calls")
+	}
+	pool.mu.Lock()
+	_, tracked := pool.links[held]
+	pool.mu.Unlock()
+	if tracked {
+		t.Fatal("the closed backend is still tracked")
+	}
+}
+
 // An embedded agent's in-process link has no CA to revalidate: a change of
 // the trusted CAs neither evicts nor closes its backend.
 func TestRemoteBackendPool_TrustChangeLeavesEmbeddedLinks(t *testing.T) {

@@ -364,6 +364,13 @@ type remoteBackendPool struct {
 	// record of the CA its handshakes verified under. Guarded by mu.
 	links map[*orchestration.RemoteACPBackend]*nodeLinkRecord
 
+	// detached holds the backends a re-enrollment or replacement dropped
+	// from entries but did not close: a session may still hold one and its
+	// connection. They keep their links record, and revalidateLinks closes
+	// those whose CA left the trust, as it does the pooled ones. Guarded by
+	// mu.
+	detached map[*orchestration.RemoteACPBackend]struct{}
+
 	// linkMu orders a handshake's trust check and the write of its CA
 	// (recordingLinkTLS) with every read of a record (stillVerified): a
 	// revalidation either sees the CA the handshake records, or the
@@ -1370,7 +1377,8 @@ func (p *remoteBackendPool) embeddedHost(host string) bool {
 	return ok
 }
 
-// revalidateLinks retires, at once, every pooled node-link backend whose
+// revalidateLinks retires, at once, every node-link backend, pooled or
+// detached (forgetBackends), whose
 // link did not verify under a CA that is still trusted, and closes it: a
 // change of the trusted CAs (Server.onNodeLinkTrustChange) calls it, so a
 // long-running stream under a withdrawn CA is torn down without waiting for
@@ -1395,6 +1403,13 @@ func (p *remoteBackendPool) revalidateLinks() {
 		}
 		evicted = append(evicted, p.retainVerifiedBackends(entry)...)
 		entry.binding = binding
+	}
+	for b := range p.detached {
+		if !p.stillVerified(b) {
+			delete(p.detached, b)
+			delete(p.links, b)
+			evicted = append(evicted, b)
+		}
 	}
 }
 
@@ -1441,11 +1456,18 @@ func (p *remoteBackendPool) closeEvicted(evicted []*orchestration.RemoteACPBacke
 	}
 }
 
-// forgetBackends drops the node-link records of backends the pool no longer
-// holds. Called with mu held.
+// forgetBackends moves the backends of an entry the pool drops, but does not
+// close, to detached: their records stay, so a later withdrawal of their CA
+// still closes them (revalidateLinks). Called with mu held.
 func (p *remoteBackendPool) forgetBackends(entry *pooledDaemon) {
 	for _, b := range entry.backends {
-		delete(p.links, b)
+		if p.links[b] == nil {
+			continue
+		}
+		if p.detached == nil {
+			p.detached = map[*orchestration.RemoteACPBackend]struct{}{}
+		}
+		p.detached[b] = struct{}{}
 	}
 }
 
