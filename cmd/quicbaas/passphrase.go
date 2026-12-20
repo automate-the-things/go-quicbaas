@@ -391,6 +391,17 @@ func passphraseForStrategy(cmd *cobra.Command, strategy string, secret *secure.B
 	return nil
 }
 
+// withOptionalPassphrase calls fn with the passphrase's protected bytes, or
+// with nil when no passphrase was supplied: passphraseForStrategy returns nil
+// for a strategy that takes none, and the secure buffer refuses a borrow of a
+// nil or empty buffer. fn must not retain the slice beyond the call.
+func withOptionalPassphrase(secret *secure.Buffer, fn func([]byte) error) error {
+	if secret == nil || secret.Size() == 0 {
+		return fn(nil)
+	}
+	return secret.WithBytes(fn)
+}
+
 // trimOneTrailingNewline removes exactly one trailing line terminator,
 // "\n" or "\r\n", returning a window into b. Trimming one and only one is
 // what lets `printf '%s'` and `echo` deliver the same passphrase while a
