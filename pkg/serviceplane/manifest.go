@@ -9,6 +9,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginns"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
@@ -381,7 +382,7 @@ func (m *Manifest) Validate() error {
 		return &ManifestError{Field: "name", Reason: "is not a DNS label"}
 	case m.Namespace != "" && !dnsLabel.MatchString(m.Namespace):
 		return &ManifestError{Field: "namespace", Reason: "is not a DNS label"}
-	case reservedNamespace(m.Namespace) && !qrdbsdk.IsSystemTenant(m.Tenant):
+	case pluginns.IsReserved(pluginns.SurfaceDescriptor, m.Namespace) && !qrdbsdk.IsSystemTenant(m.Tenant):
 		return &ManifestError{Field: "namespace", Reason: "begins sys- or ext-, which a tenant's own manifest may not use"}
 	case strings.TrimSpace(m.Image.Reference) == "":
 		return &ManifestError{Field: "image.reference", Reason: "is empty"}
@@ -451,12 +452,6 @@ func (m *Manifest) NamespaceOrDefault() string {
 		return DefaultNamespace
 	}
 	return m.Namespace
-}
-
-// reservedNamespace reports whether ns begins with a prefix the platform
-// keeps: sys- for its own services, ext- for installed packages.
-func reservedNamespace(ns string) bool {
-	return strings.HasPrefix(ns, "sys-") || strings.HasPrefix(ns, "ext-")
 }
 
 func validateVolumes(vols []Volume) error {
