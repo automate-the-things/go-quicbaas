@@ -26,7 +26,7 @@ import (
 // defined in cmd/quicbaas/init.go. Per Phase 12 of the
 // seal→barrier rename plan, the single-call bootstrap form has been
 // retired; the verb set now matches xkmsctl init verb-for-verb
-// (status, claim-cert, claim-share, sign-csr, enroll-external-officer).
+// (status, sign-csr, enroll-external-officer).
 //
 // The single-call bootstrap (formerly invoked as `quicbaas init
 // --so-pin … --user-pin …`) is now driven by `quicbaasd init` on the

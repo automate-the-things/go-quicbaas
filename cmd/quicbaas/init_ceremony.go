@@ -13,10 +13,10 @@
 
 // init_ceremony.go implements the two verbs that DRIVE the initialization
 // ceremony against a running daemon: officer registration and the ceremony
-// itself. Together with the existing claim verbs they complete go-qrdb's
+// itself. Together with each officer's share claim they complete go-qrdb's
 // Security Officer distribution model (docs/seal/shamir.md):
 //
-//	register -> initialize -> claim-cert -> claim-share -> quorum unseal
+//	register -> initialize -> share claim -> quorum unseal
 //
 // None of this happens at `quicbaasd init` time. The M-of-N barrier is the
 // ceremony's job — go-qrdb's bootstrap orchestrator refuses to initialize a
@@ -106,8 +106,10 @@ func newInitInitializeCommand() *cobra.Command {
 With --threshold and one --so per officer this performs the M-of-N Shamir
 initialization: the barrier secret is split and ONE SHARE IS SEALED PER
 OFFICER into a memguard enclave inside the daemon. No share is returned by
-this call and no share is written to disk. Each officer then claims theirs
-live with 'quicbaas init claim-cert' followed by 'quicbaas init claim-share'.
+this call and no share is written to disk. Each officer then claims their
+own sealed share envelope, exactly once, over a connection that presents
+their officer certificate, by signing the claim nonce the daemon issues with
+that certificate's key.
 
 Register each officer first so their CSR is signed and bound:
   quicbaas init officer register --username alice --csr alice.csr
@@ -422,8 +424,8 @@ func formatCeremonyInitializeResponse(
 	if resp.ShareCount > 0 {
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Shares are held in memory and released ONCE, to each officer:")
-		fmt.Fprintln(w, "  quicbaas init claim-cert   --username <name> --csr-key <key> --output <cert>")
-		fmt.Fprintln(w, "  quicbaas init claim-share  --username <name> --cert <cert> --key <key>")
+		fmt.Fprintln(w, "  each officer claims their own sealed share envelope over a connection that")
+		fmt.Fprintln(w, "  presents their officer certificate, signing the claim nonce with its key.")
 	}
 	return nil
 }
