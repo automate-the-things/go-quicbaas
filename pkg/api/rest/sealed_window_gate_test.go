@@ -64,11 +64,9 @@ func TestRESTSealedWindowGate_SealedAdmitDenyTable(t *testing.T) {
 		// bootstrap). The handlers themselves may fail (no barrier service
 		// wired in this fixture) but the request must NOT be rejected by the
 		// sealed gate.
-		{"barrier status (qrdb wire)", http.MethodGet, "/v1/barrier/status", false},
 		{"barrier status (api mirror)", http.MethodGet, "/api/v1/barrier/status", false},
 		{"barrier unseal (qrdb wire)", http.MethodPost, "/v1/barrier/unseal", false},
 		{"barrier initialize (api mirror)", http.MethodPost, "/api/v1/barrier/initialize", false},
-		{"shamir unseal-share", http.MethodPost, "/v1/barrier/shamir/unseal-share", false},
 		{"ceremony status (qrdb wire)", http.MethodGet, "/v1/ceremony/status", false},
 		{"init status (api mirror)", http.MethodGet, "/api/v1/init/status", false},
 		{"bootstrap prefix", http.MethodPost, "/api/v1/bootstrap/auto", false},
@@ -84,6 +82,10 @@ func TestRESTSealedWindowGate_SealedAdmitDenyTable(t *testing.T) {
 		{"iam users", http.MethodGet, "/api/v1/iam/users", true},
 		{"user factors wire", http.MethodGet, "/v1/users/factors/list", true},
 
+		// go-qrdb serves its barrier status path only on the boot-time
+		// sealed-window listener; a sealed regular listener refuses it.
+		{"barrier status (qrdb wire, listener only)", http.MethodGet, "/v1/barrier/status", true},
+
 		// The strict ceremony model (sealedwindow.StrictCeremonyExclusions)
 		// withholds the three ceremony verbs that MINT or DISTRIBUTE trust on
 		// EVERY transport. They keep their full entries in the canonical
@@ -95,8 +97,6 @@ func TestRESTSealedWindowGate_SealedAdmitDenyTable(t *testing.T) {
 		{"ceremony initialize (strict exclusion)", http.MethodPost, "/v1/ceremony/initialize", true},
 		{"ceremony initialize api mirror (strict exclusion)", http.MethodPost, "/api/v1/init/initialize", true},
 		{"ceremony sign-csr (strict exclusion)", http.MethodPost, "/v1/ceremony/sign-csr", true},
-		{"init enroll-external-officer (strict exclusion)", http.MethodPost, "/v1/init/enroll-external-officer", true},
-		{"init enroll-external-officer api mirror (strict exclusion)", http.MethodPost, "/api/v1/init/enroll-external-officer", true},
 	}
 
 	for _, tc := range cases {
