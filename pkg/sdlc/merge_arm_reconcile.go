@@ -78,64 +78,109 @@ func (l *MergeArmingLocks) Lock(tenantID, projectID string, number int) (unlock 
 	}
 }
 
+// MergeArmingState is the shared state the poll reconciles under: the
+// factory's arming records and the per-pull-request locks the webhook
+// disarm and the arm pass hold (WebhookIngestor.ArmingLocks).
+type MergeArmingState struct {
+	TenantID string
+	Records  ArmedMergeRecords
+	Locks    *MergeArmingLocks
+}
+
 // ReconcileMergeArming is the poll side of the disarm (plan #2364 S3): it
 // needs no webhook, so a lost or late delivery, or a project with no
 // webhook at all, still has every armed pull request whose head moved
-// disarmed on the next poll. For each record it reads the pull request:
+// disarmed on the next poll. armed names the pull requests to visit; for
+// each it takes the pull request's arming lock and RE-READS the current
+// record from state.Records, so a snapshot taken before the arm pass
+// re-armed a newer head never cancels that newer arming. It then reads the
+// pull request:
 //
 //   - a head other than the armed one is disarmed, and the record dropped;
 //   - a merged, closed or vanished pull request has nothing armed to undo,
 //     and the record is dropped;
 //   - the armed head, still open, stays armed and its record is kept.
 //
-// A forge that cannot arm (ErrForgeUnsupported) or no longer has the pull
-// request (ErrNotFound) counts as disarmed. A record whose read or disarm
-// fails is kept, so the next poll tries it again, and its error is joined
-// into the result; the other records are still reconciled. still holds the
-// records that remain armed or unsettled, in input order, and disarmed the
-// numbers disarmed by this pass.
-func ReconcileMergeArming(ctx context.Context, forge ForgeBackend, binding *ProjectBinding, armed []ArmedMerge) (still []ArmedMerge, disarmed []int, err error) {
+// A pull request with no current record is skipped. A forge that cannot
+// arm (ErrForgeUnsupported) or no longer has the pull request (ErrNotFound)
+// counts as disarmed. A record whose read, disarm or forget fails is kept,
+// so the next poll tries it again, and its error is joined into the result;
+// the other records are still reconciled. Only the record version read
+// under the lock is forgotten. still holds the current records that remain
+// armed or unsettled, in input order, and disarmed the numbers disarmed by
+// this pass.
+func ReconcileMergeArming(ctx context.Context, forge ForgeBackend, binding *ProjectBinding, state MergeArmingState, armed []ArmedMerge) (still []ArmedMerge, disarmed []int, err error) {
 	if forge == nil {
 		return nil, nil, &InvalidInputError{Field: "forge", Message: "reconciling merge arming needs a forge"}
 	}
 	if binding == nil {
 		return nil, nil, &InvalidInputError{Field: "binding", Message: "reconciling merge arming needs a project binding"}
 	}
-	repo := binding.Repo()
+	if state.Records == nil || state.Locks == nil {
+		return nil, nil, &InvalidInputError{Field: "state", Message: "reconciling merge arming needs the arming records and their locks"}
+	}
 	var errs []error
-	for i, record := range armed {
+	for i, snapshot := range armed {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return append(still, armed[i:]...), disarmed, errors.Join(append(errs, ctxErr)...)
 		}
-		if record.Number <= 0 || strings.TrimSpace(record.Head) == "" {
+		if snapshot.Number <= 0 || strings.TrimSpace(snapshot.Head) == "" {
 			errs = append(errs, &InvalidInputError{Field: "armed", Message: "an armed merge names its pull request and the head it was armed on"})
 			continue
 		}
-		pull, readErr := forge.GetPullRequest(ctx, repo, record.Number)
-		switch {
-		case errors.Is(readErr, ErrNotFound):
-			continue
-		case readErr != nil:
-			errs = append(errs, readErr)
-			still = append(still, record)
-			continue
-		case pull == nil:
-			errs = append(errs, &IncompleteResponseError{Op: "GetPullRequest", Missing: "pull request"})
-			still = append(still, record)
-			continue
-		case mergeLanded(pull) || strings.EqualFold(pull.State, "closed"):
-			continue
-		case pull.HeadSHA == record.Head:
-			still = append(still, record)
-			continue
+		record, kept, done, recErr := reconcileOneArming(ctx, forge, binding, state, snapshot)
+		if recErr != nil {
+			errs = append(errs, recErr)
 		}
-		disarmErr := forge.DisarmMerge(ctx, repo, record.Number)
-		if disarmErr != nil && !errors.Is(disarmErr, ErrForgeUnsupported) && !errors.Is(disarmErr, ErrNotFound) {
-			errs = append(errs, disarmErr)
+		if kept {
 			still = append(still, record)
-			continue
 		}
-		disarmed = append(disarmed, record.Number)
+		if done {
+			disarmed = append(disarmed, record.Number)
+		}
 	}
 	return still, disarmed, errors.Join(errs...)
+}
+
+// reconcileOneArming settles one pull request under its arming lock, on the
+// record read under that lock. kept reports the record stays; done reports
+// the forge was asked to disarm and it is now undone.
+func reconcileOneArming(ctx context.Context, forge ForgeBackend, binding *ProjectBinding, state MergeArmingState, snapshot ArmedMerge) (record ArmedMerge, kept, done bool, err error) {
+	unlock := state.Locks.Lock(state.TenantID, binding.ProjectID, snapshot.Number)
+	defer unlock()
+	record, ok, err := state.Records.ArmedMerge(ctx, state.TenantID, binding.ProjectID, snapshot.Number)
+	if err != nil {
+		return snapshot, true, false, backendError("ArmedMerge", err)
+	}
+	if !ok {
+		return snapshot, false, false, nil
+	}
+	if record.Number != snapshot.Number || strings.TrimSpace(record.Head) == "" {
+		return snapshot, true, false, &IncompleteResponseError{Op: "ArmedMerge", Missing: "the armed pull request and head"}
+	}
+	forget := func(disarmedNow bool) (ArmedMerge, bool, bool, error) {
+		if forgetErr := state.Records.ForgetArmedMerge(ctx, state.TenantID, binding.ProjectID, record); forgetErr != nil {
+			return record, true, false, backendError("ForgetArmedMerge", forgetErr)
+		}
+		return record, false, disarmedNow, nil
+	}
+	repo := binding.Repo()
+	pull, readErr := forge.GetPullRequest(ctx, repo, record.Number)
+	switch {
+	case errors.Is(readErr, ErrNotFound):
+		return forget(false)
+	case readErr != nil:
+		return record, true, false, readErr
+	case pull == nil:
+		return record, true, false, &IncompleteResponseError{Op: "GetPullRequest", Missing: "pull request"}
+	case mergeLanded(pull) || strings.EqualFold(pull.State, "closed"):
+		return forget(false)
+	case pull.HeadSHA == record.Head:
+		return record, true, false, nil
+	}
+	disarmErr := forge.DisarmMerge(ctx, repo, record.Number)
+	if disarmErr != nil && !errors.Is(disarmErr, ErrForgeUnsupported) && !errors.Is(disarmErr, ErrNotFound) {
+		return record, true, false, disarmErr
+	}
+	return forget(true)
 }
