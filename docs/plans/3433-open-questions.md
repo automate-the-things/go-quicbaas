@@ -92,6 +92,67 @@ certificate that carries both OUs as separate RDNs, tenant first, which the
 handlers accept. The issuer's real-CA tests now expect the tenant OU and the
 `spiffe://<tenant>/svc/<name>` form the CA issues.
 
+### 7, evidence from the pinned source
+
+How the lower layer now marks what a certificate names:
+
+- Tenant: the subject's first OU, and only OU. Every go-xkms issuance path
+  calls `StampTenant`, which replaces the request's OUs with the tenant
+  (`github.com/jeremyhahn/go-xkms@v0.67.0-alpha/pkg/certsubject/subject.go:65`,
+  replacement at `:71`; call sites `pkg/ca/ca.go:2234`, `pkg/ca/hybrid.go:151`,
+  `pkg/ca/tcg.go:195`, `:275`, `:478`, `:511`). The CA then checks OU[0] is the
+  tenant (`go-xkms@v0.67.0-alpha/pkg/ca/owner_ou.go:74`, `:81`); only the
+  system CA, FIDO2 attestation and TCG LAK kinds are exempt (`owner_ou.go:42`).
+- Principal kind: the SPIFFE URI SAN path, `spiffe://<tenant>/<kind>/<name>`,
+  with kind `user` or `svc`
+  (`go-xkms@v0.67.0-alpha/pkg/spiffe/spiffe.go:69`, `:72`). The CA builds it
+  from `SPIFFEKind`, `user` by default, and the CN as the name
+  (`go-xkms@v0.67.0-alpha/pkg/ca/ca.go:2026`-`2039`).
+- go-qrdb reads the same two fields and nothing else:
+  `TenantFromClientCert` requires OU[0] to equal the SPIFFE trust domain
+  (`github.com/jeremyhahn/go-qrdb@v0.58.7-alpha/pkg/auth/mtls.go:276`,
+  rule at `:286`-`:308`); kinds `user` and `svc`
+  (`go-qrdb@v0.58.7-alpha/pkg/auth/spiffe/spiffe.go:102`, `:105`); issuers
+  build the SAN with `TenantPrincipalURIs` (`pkg/auth/mtls.go:325`). A
+  delegated service principal is matched on kind `svc` and the name
+  (`go-qrdb@v0.58.7-alpha/pkg/auth/delegated.go:259`). A role is not in the
+  certificate: the composing host looks the thumbprint up within the tenant
+  (`pkg/auth/mtls.go:268`-`:272`).
+- No certificate extension or OU marks a fleet node, an agent or any other
+  role.
+
+Every place in this repository that decides by an OU:
+
+- `pkg/api/rest/handlers_fleet_enroll.go:445`-`446`: enrol requires an OU equal
+  to `fleetRegistrarOU` (`agents`, `:109`).
+- `pkg/api/rest/handlers_fleet_heartbeat_recover.go:216`-`217`: the same test
+  on heartbeat recovery.
+- OU[0] as the tenant, through go-qrdb's rule:
+  `pkg/api/grpc/tenant_interceptor.go:27`, `pkg/apimodule/cert_login_tenant.go:160`,
+  `sdk/go/services_security_cert_principal.go:48`.
+- Requesting (not deciding) the `agents` OU, which the CA now replaces:
+  `pkg/service/fleet_cert_issuer.go:209`, `:252`, `:476`,
+  `pkg/server/embedded_fleet_node.go:226`, `pkg/server/mcp_preset_resolver.go:236`.
+  The issuer already asks for kind `svc` (`pkg/service/fleet_cert_issuer.go:324`).
+
+Options for the enrol and heartbeat-recover handlers:
+
+- (a) Drop the OU test; accept a verified node certificate on its EKUs and
+  go-qrdb's tenant rule. Changes: any tenant certificate with both EKUs could
+  enrol a node; no public name changes.
+- (b) Require the SPIFFE kind `svc` in place of the OU (the issuer already
+  requests it, `fleet_cert_issuer.go:324`). Changes: a `user` certificate is
+  refused as before an OU-less one was; a service certificate of the tenant
+  that is not a fleet node could enrol; no public name changes.
+- (c) Require kind `svc` and a fleet-node name form (for example a name
+  prefix the issuer sets) or a lookup of the thumbprint in the fleet node
+  registry. Changes: the issuer's name rule becomes a contract; a registry
+  lookup adds a store read on enrol.
+- (d) Keep the handlers (current, provisional): fleet enrolment and
+  heartbeat recovery refuse every certificate the pinned CA issues. The
+  tests that issue through the real CA path and expect acceptance fail and
+  carry a `3433 open question 7` comment.
+
 ## 8. go-xkms's attestation admin routes on a composed node
 
 The pinned go-xkms module registers an attestation admin table under
