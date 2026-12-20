@@ -164,3 +164,43 @@ func TestKVTools_NamedTenant(t *testing.T) {
 		})
 	}
 }
+
+// TestSecretsTools_EveryToolRefusesAForeignNamedTenant checks every secrets
+// tool beyond store and get refuses a tenant_id naming another tenant, the
+// system tenant's included, with an ErrForbidden error before the service is
+// reached: the service embeds a nil SecretsService, so reaching it panics.
+func TestSecretsTools_EveryToolRefusesAForeignNamedTenant(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
+	require.NoError(t, err)
+	registry := NewToolRegistry(&namedTenantService{mockService: &mockService{}, secrets: &namedTenantSecrets{}}, log)
+
+	tools := []string{
+		"quicbaas_secrets_ensure", "quicbaas_secrets_list", "quicbaas_secrets_delete",
+		"quicbaas_secrets_versions", "quicbaas_secrets_rollback", "quicbaas_secrets_rotate",
+		"quicbaas_secrets_set_rotation_policy", "quicbaas_secrets_get_rotation_policy",
+		"quicbaas_secrets_get_prefix", "quicbaas_secrets_watch", "quicbaas_secrets_update_status",
+	}
+	for _, pair := range [][2]string{{"tenant-b", "tenant-a"}, {"tenant-a", tenantctx.SystemTenantID}, {tenantctx.SystemTenantID, "tenant-a"}} {
+		ctx := tenantctx.WithTenant(context.Background(), pair[0])
+		for _, tool := range tools {
+			args := map[string]interface{}{
+				"tenant_id": pair[1], "name": "s1", "path": "s1", "secret_id": "s1",
+				"prefix": "s", "version": 1, "status": "disabled", "data": "dg==",
+			}
+			var callErr error
+			reached := func() (reached bool) {
+				defer func() {
+					if recover() != nil {
+						reached = true
+					}
+				}()
+				_, callErr = registry.ExecuteTool(ctx, tool, args)
+				return false
+			}()
+			require.False(t, reached, "%s (caller %s, named %s) reached the service", tool, pair[0], pair[1])
+			var qbErr *errors.QBError
+			require.True(t, stderrors.As(callErr, &qbErr), "%s: err = %v", tool, callErr)
+			assert.Equal(t, errors.ErrForbidden, qbErr.Code, tool)
+		}
+	}
+}

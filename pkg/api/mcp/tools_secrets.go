@@ -444,6 +444,10 @@ func (r *ToolRegistry) executeSecretsGet(ctx context.Context, args map[string]in
 }
 
 func (r *ToolRegistry) executeSecretsList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -477,6 +481,10 @@ func (r *ToolRegistry) executeSecretsList(ctx context.Context, args map[string]i
 }
 
 func (r *ToolRegistry) executeSecretsDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -495,6 +503,10 @@ func (r *ToolRegistry) executeSecretsDelete(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeSecretsVersions(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -518,6 +530,10 @@ func (r *ToolRegistry) executeSecretsVersions(ctx context.Context, args map[stri
 }
 
 func (r *ToolRegistry) executeSecretsRollback(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -536,6 +552,10 @@ func (r *ToolRegistry) executeSecretsRollback(ctx context.Context, args map[stri
 }
 
 func (r *ToolRegistry) executeSecretsRotate(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -572,6 +592,10 @@ func (r *ToolRegistry) executeSecretsRotate(ctx context.Context, args map[string
 }
 
 func (r *ToolRegistry) executeSecretsSetRotationPolicy(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -687,6 +711,10 @@ func decodeRotationPolicyLambda(policy *service.SecretRotationPolicy, value inte
 }
 
 func (r *ToolRegistry) executeSecretsGetRotationPolicy(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -704,6 +732,10 @@ func (r *ToolRegistry) executeSecretsGetRotationPolicy(ctx context.Context, args
 }
 
 func (r *ToolRegistry) executeSecretsGetPrefix(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -735,6 +767,10 @@ func (r *ToolRegistry) executeSecretsGetPrefix(ctx context.Context, args map[str
 }
 
 func (r *ToolRegistry) executeSecretsUpdateStatus(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -753,6 +789,10 @@ func (r *ToolRegistry) executeSecretsUpdateStatus(ctx context.Context, args map[
 }
 
 func (r *ToolRegistry) executeSecretsWatch(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, _, tenantErr := secretsNamedTenant(ctx, args)
+	if tenantErr != nil {
+		return nil, tenantErr
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
