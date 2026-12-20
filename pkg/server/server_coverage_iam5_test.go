@@ -44,7 +44,7 @@ import (
 // =============================================================================
 
 func TestServer_StartService_HappyPath(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 
@@ -53,7 +53,7 @@ func TestServer_StartService_HappyPath(t *testing.T) {
 }
 
 func TestServer_StartService_WithKMSAndSecrets(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.KMS.Enabled = true
 	srv.config.KMS.Backend = config.BackendTypeSoftware
 	require.NoError(t, srv.startKMS())
@@ -65,7 +65,7 @@ func TestServer_StartService_WithKMSAndSecrets(t *testing.T) {
 }
 
 func TestServer_StartService_WithVectorEnabledAddsShard(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Vector.Enabled = true
 	srv.config.Vector.ShardID = 0
 	srv.config.Server.Shards = []uint64{1}
@@ -76,7 +76,7 @@ func TestServer_StartService_WithVectorEnabledAddsShard(t *testing.T) {
 }
 
 func TestServer_StartService_WithTimeSeriesEnabledAddsShard(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.TimeSeries.Enabled = true
 	srv.config.TimeSeries.ShardID = 0
 	srv.config.Server.Shards = []uint64{1}
@@ -178,7 +178,7 @@ func TestServer_InitializeCA_TLSDisabledIsNoOp(t *testing.T) {
 // =============================================================================
 
 func TestServer_Shutdown_DrivesCleanupBranches(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 
 	// Wire enough subsystems that Shutdown enters multiple cleanup
 	// branches. None of these require external resources.

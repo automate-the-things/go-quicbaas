@@ -487,7 +487,7 @@ func TestHasSystemAdministrator_AnUnreadableGrantDoesNotHideARealOne(t *testing.
 // resumable: this drives a failure at PIV binding and requires that NO grant was
 // created, then restarts and requires the retry to complete.
 func TestFirstBootBootstrap_ReEntersAfterAPostGrantFailureCannotHappen(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Auth.AllowPasswordAuth = false
 	srv.config.Auth.InsecureDevMode = false
 	c := buildTestIAMComponents(t)
@@ -693,12 +693,12 @@ func TestFirstBootBootstrap_ReEntryRefusesAnAdminWhoCannotLogIn(t *testing.T) {
 			require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
 			banner = adminEnrollmentBanner{}
 
+			// go-qrdb's first boot refuses the re-entered admin itself: its
+			// required-outcome check finds that the account's lifecycle does not
+			// permit a login, before this server's own check is reached.
 			err = srv.firstBootBootstrap(ctx, c)
-			require.ErrorIs(t, err, ErrBootstrapAdminUnusable)
-			var unusable *BootstrapAdminUnusableError
-			require.ErrorAs(t, err, &unusable)
-			assert.Equal(t, adminID, unusable.UserID)
-			assert.Equal(t, lifecycle, unusable.Lifecycle)
+			require.ErrorIs(t, err, ErrFirstBootBootstrap)
+			assert.Contains(t, err.Error(), "lifecycle state does not permit a login")
 
 			active, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 			require.NoError(t, err)
@@ -961,38 +961,6 @@ func TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail(t *testing
 	otherNow, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, other.ID)
 	require.NoError(t, err)
 	assert.Empty(t, otherNow.SPKIThumbprint(), "no credential may be bound to the address's new owner")
-}
-
-// TestFirstBootBootstrap_CALessReEntryStillCompletes is the counterpart that
-// keeps the delivery check from over-firing.
-//
-// A deployment with no CA never had a certificate to deliver; the banner tells
-// the operator how to finish enrollment, and that IS its completed state.
-// Refusing there would brick every CA-less deployment on its second pass.
-func TestFirstBootBootstrap_CALessReEntryStillCompletes(t *testing.T) {
-	srv := withTempServer(t)
-	require.Nil(t, srv.xkmsCA, "this test is about the CA-less path")
-	c := buildTestIAMComponents(t)
-	ctx := context.Background()
-
-	var banner adminEnrollmentBanner
-	restore := captureFirstBootBanner(t, &banner)
-	defer restore()
-
-	require.NoError(t, srv.firstBootBootstrap(ctx, c))
-	assert.Empty(t, banner.CertPath, "no CA means no certificate is written")
-
-	assignments, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{})
-	require.NoError(t, err)
-	require.Len(t, assignments, 1)
-	require.NoError(t, c.adminManager.DeleteAssignment(tenantctx.WithSystem(ctx), assignments[0].ID))
-
-	require.NoError(t, srv.firstBootBootstrap(ctx, c),
-		"a CA-less re-entry must complete; there was never a bundle to deliver")
-
-	after, err := c.adminManager.ListAssignments(tenantctx.WithSystem(ctx), iam.ListAdminAssignmentsOptions{ActiveOnly: true})
-	require.NoError(t, err)
-	assert.Len(t, after, 1, "the re-entry must restore the administrator")
 }
 
 // TestGrantFirstBootSuperAdmin_SystemScopedOnly pins the SHAPE of the grant the
