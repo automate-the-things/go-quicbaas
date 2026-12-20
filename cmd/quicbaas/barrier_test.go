@@ -176,7 +176,7 @@ func (f *fakeBarrierClient) BarrierSeal(ctx context.Context) error {
 }
 
 func (f *fakeBarrierClient) BarrierGenerateRecoveryKeys(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
-	f.lastGenRecoveryReq = req
+	f.lastGenRecoveryReq = cloneGenRecoveryReq(req)
 	if f.genRecoveryFunc != nil {
 		return f.genRecoveryFunc(ctx, req)
 	}
@@ -818,6 +818,15 @@ func cloneBarrierUnsealReq(req *qrdbtransport.BarrierUnsealRequest) *qrdbtranspo
 	}
 	out := *req
 	out.Secret = bytes.Clone(req.Secret)
+	return &out
+}
+
+func cloneGenRecoveryReq(req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) *qrdbtransport.BarrierGenerateRecoveryKeysRequest {
+	if req == nil {
+		return nil
+	}
+	out := *req
+	out.SOPin = bytes.Clone(req.SOPin)
 	return &out
 }
 

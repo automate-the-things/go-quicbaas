@@ -77,7 +77,7 @@ func TestBarrierInit_PINsFromEnv(t *testing.T) {
 	t.Setenv(userPINEnv, "envuser")
 	fc, err := runBarrierInit(t, "", "--passphrase", "x", "--so-pin", "argv")
 	require.NoError(t, err)
-	assert.Equal(t, "envso", fc.lastInitReq.SOPin, "env wins over argv")
+	assert.Equal(t, "envso", string(fc.lastInitReq.SOPin), "env wins over argv")
 	assert.Equal(t, "envuser", string(fc.lastInitReq.UserPin))
 }
 
