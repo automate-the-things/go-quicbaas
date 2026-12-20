@@ -43,6 +43,13 @@ type objectStorageSeen struct {
 
 var osModified = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
+// osCreated carries sub-second precision, which the creation-time header
+// keeps and Last-Modified does not.
+var osCreated = time.Date(2026, 12, 1, 9, 30, 0, 123456789, time.UTC)
+
+// osServingBackend is the store the fake server reports as serving reads.
+const osServingBackend = "replica-warm"
+
 // osOwner is the owning tenant the fake server reports on get and head; the
 // requests name another tenant, so a reply carrying the requested tenant
 // instead fails.
@@ -99,6 +106,8 @@ func fakeObjectsServer(t *testing.T, seen *[]objectStorageSeen) http.HandlerFunc
 			w.Header().Set("X-Object-Version", "2")
 			w.Header().Set("X-Tenant-ID", osOwner)
 			w.Header().Set("Last-Modified", osModified.Format(http.TimeFormat))
+			w.Header().Set("X-Object-Backend", osServingBackend)
+			w.Header().Set("X-Object-Created-At", osCreated.Format(time.RFC3339Nano))
 			_, _ = w.Write([]byte("data"))
 		case r.Method == http.MethodHead:
 			w.Header().Set("Content-Type", "text/plain")
@@ -109,6 +118,8 @@ func fakeObjectsServer(t *testing.T, seen *[]objectStorageSeen) http.HandlerFunc
 			w.Header().Set("X-Replica-Count", "2")
 			w.Header().Set("X-Tenant-ID", osOwner)
 			w.Header().Set("Last-Modified", osModified.Format(http.TimeFormat))
+			w.Header().Set("X-Object-Backend", osServingBackend)
+			w.Header().Set("X-Object-Created-At", osCreated.Format(time.RFC3339Nano))
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodDelete:
 			writeOSJSON(t, w, http.StatusOK, &service.DeleteObjectResponse{Key: "docs:a/b", Success: true, Size: 4, Timestamp: 8})
@@ -161,6 +172,7 @@ func TestObjectStorageRESTRoutes(t *testing.T) {
 	check("GetObject reply", get, &objectstorage.GetObjectResponse{
 		Key: "docs:a/b", Value: []byte("data"), ContentType: "text/plain", Size: 4, Checksum: []byte{0x0a, 0x0b},
 		Version: 2, TenantID: osOwner, ModifiedAt: osModified.UnixNano(),
+		CreatedAt: osCreated.UnixNano(), Backend: osServingBackend,
 	})
 
 	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a/b", TenantID: "acme"})
@@ -182,6 +194,7 @@ func TestObjectStorageRESTRoutes(t *testing.T) {
 	check("HeadObject reply", head, &objectstorage.HeadObjectResponse{
 		Key: "docs:a/b", Exists: true, ContentType: "text/plain", Size: 4, Checksum: []byte{0x0a, 0x0b},
 		Version: 2, TenantID: osOwner, Status: "active", ModifiedAt: osModified.UnixNano(), ReplicaCount: 2,
+		CreatedAt: osCreated.UnixNano(), Backend: osServingBackend,
 	})
 
 	wantSummary := []*objectstorage.ObjectSummary{{
