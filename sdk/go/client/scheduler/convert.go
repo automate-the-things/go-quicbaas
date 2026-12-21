@@ -258,11 +258,6 @@ func JobHistoryResponseFromService(jobID uint64, resp *service.GetSchedulerJobHi
 		if exec == nil {
 			continue
 		}
-		// Older servers carry only the message; fall back to it.
-		result := exec.Result
-		if len(result) == 0 {
-			result = []byte(exec.Output)
-		}
 		out.Executions = append(out.Executions, JobExecution{
 			ExecutionID: exec.ID,
 			JobID:       exec.JobID,
@@ -272,7 +267,7 @@ func JobHistoryResponseFromService(jobID uint64, resp *service.GetSchedulerJobHi
 			Duration:    exec.Duration,
 			Error:       exec.Error,
 			Message:     exec.Output,
-			Result:      result,
+			Result:      exec.Result,
 		})
 	}
 	out.TotalCount = len(out.Executions)
