@@ -262,7 +262,41 @@ func passkeyRouter(t *testing.T, srv *Server, stub *passkeyStubModule) http.Hand
 	t.Helper()
 	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
 	require.NoError(t, err)
+	acceptPasskeyLoginFactors(t, hosted)
 	return moduleRouter(hosted)
+}
+
+// passkeyFactorCheck stands in for the node's passkey login factor check: it
+// answers err and records what it was asked about.
+type passkeyFactorCheck struct {
+	err          error
+	calls        int
+	tenantID     string
+	userID       uint64
+	credentialID []byte
+}
+
+func (c *passkeyFactorCheck) CheckActiveLoginFactor(_ context.Context, tenantID string, userID uint64, credentialID []byte) error {
+	c.calls++
+	c.tenantID, c.userID, c.credentialID = tenantID, userID, credentialID
+	return c.err
+}
+
+// usePasskeyLoginFactors makes hosted's passkey exchange ask check whether
+// the asserted credential is an active login factor.
+func usePasskeyLoginFactors(t *testing.T, hosted qrdbsdk.ServiceModule, check xkmsPasskeyLoginFactors) {
+	t.Helper()
+	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
+	require.True(t, ok, "hosted module is %T", hosted)
+	module.loginFactors = func() xkmsPasskeyLoginFactors { return check }
+}
+
+// acceptPasskeyLoginFactors makes hosted's passkey exchange treat every
+// asserted credential as an active login factor, for tests of what follows
+// the check.
+func acceptPasskeyLoginFactors(t *testing.T, hosted qrdbsdk.ServiceModule) {
+	t.Helper()
+	usePasskeyLoginFactors(t, hosted, &passkeyFactorCheck{})
 }
 
 // verifyAgainstJWKS checks that token is signed under a kid the provider's
@@ -353,6 +387,159 @@ func TestXKMSLoginPlatformToken_PasskeyLoginReturnsPlatformTokens(t *testing.T) 
 	})
 }
 
+// passkeyAssertedCredential is the credential id the test assertions name,
+// carried base64url-encoded as their id and rawId.
+var passkeyAssertedCredential = []byte("passkey-credential-test")
+
+// passkeyAssertion is a WebAuthn assertion body naming credential.
+func passkeyAssertion(credential []byte) string {
+	encoded := base64.RawURLEncoding.EncodeToString(credential)
+	return `{"id":"` + encoded + `","rawId":"` + encoded + `","type":"public-key","response":{}}`
+}
+
+// passkeyFactorRouter mounts a passkey stub that authenticates user and
+// answers body, wrapped by the exchange for srv with check as its login
+// factor check.
+func passkeyFactorRouter(t *testing.T, srv *Server, user *iam.User, body string, check xkmsPasskeyLoginFactors) http.Handler {
+	t.Helper()
+	stub := &passkeyStubModule{
+		platformTokenStubModule: platformTokenStubModule{status: http.StatusOK, body: body},
+		identity:                passkeyModuleIdentity(user.ID, "user_handle"),
+	}
+	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
+	require.NoError(t, err)
+	usePasskeyLoginFactors(t, hosted, check)
+	return moduleRouter(hosted)
+}
+
+// postPasskeyAssertion posts assertion to a passkey finish route.
+func postPasskeyAssertion(router http.Handler, path, assertion string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(assertion))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// passkeyFinishRoutes pairs each go-xkms passkey finish route with the body
+// its ceremony answers.
+var passkeyFinishRoutes = []struct{ path, body string }{
+	{passkeyLoginFinishRoute, passkeyLoginBody},
+	{passkeySDKFinishRoute, passkeySDKBody},
+}
+
+// TestXKMSLoginPlatformToken_PasskeyRevokedFactorRefused proves that on both
+// public passkey routes a passkey whose fido2 login factor was revoked gets
+// 401 and no token, though the module's ceremony accepted it (the credential
+// is still readable) and the account is active, and that the check is asked
+// about the asserted credential of the authenticated system-tenant account.
+func TestXKMSLoginPlatformToken_PasskeyRevokedFactorRefused(t *testing.T) {
+	srv, _, user := newActivePasskeyLoginNode(t)
+	for _, route := range passkeyFinishRoutes {
+		t.Run(route.path, func(t *testing.T) {
+			check := &passkeyFactorCheck{err: &iam.WebAuthnLoginFactorInactiveError{TenantID: qrdbsdk.SystemTenantID, UserID: user.ID}}
+			router := passkeyFactorRouter(t, srv, user, route.body, check)
+
+			rec := postPasskeyAssertion(router, route.path, passkeyAssertion(passkeyAssertedCredential))
+
+			assert.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "token")
+			assert.NotContains(t, rec.Body.String(), passkeyModuleToken)
+			require.Equal(t, 1, check.calls, "the exchange checks the login factor")
+			assert.Equal(t, qrdbsdk.SystemTenantID, check.tenantID)
+			assert.Equal(t, user.ID, check.userID)
+			assert.Equal(t, passkeyAssertedCredential, check.credentialID)
+		})
+	}
+}
+
+// TestXKMSLoginPlatformToken_PasskeyFactorStoreUnavailableIs503 proves an
+// unreadable factor store, and a node with no factor check bound, answer 503
+// with no token, never a login.
+func TestXKMSLoginPlatformToken_PasskeyFactorStoreUnavailableIs503(t *testing.T) {
+	srv, _, user := newActivePasskeyLoginNode(t)
+	assertion := passkeyAssertion(passkeyAssertedCredential)
+
+	t.Run("unreadable factor store", func(t *testing.T) {
+		check := &passkeyFactorCheck{err: &iam.WebAuthnLoginFactorCheckError{
+			TenantID: qrdbsdk.SystemTenantID, Cause: errors.New("qrdb down"),
+		}}
+		rec := postPasskeyAssertion(passkeyFactorRouter(t, srv, user, passkeyLoginBody, check), passkeyLoginFinishRoute, assertion)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "token")
+		assert.Equal(t, 1, check.calls)
+	})
+
+	t.Run("no factor check bound", func(t *testing.T) {
+		require.Nil(t, srv.webAuthnServiceFactory(), "the node binds no WebAuthn factory")
+		stub := &passkeyStubModule{
+			platformTokenStubModule: platformTokenStubModule{status: http.StatusOK, body: passkeyLoginBody},
+			identity:                passkeyModuleIdentity(user.ID, "user_handle"),
+		}
+		hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
+		require.NoError(t, err)
+		rec := postPasskeyAssertion(moduleRouter(hosted), passkeyLoginFinishRoute, assertion)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+		assert.NotContains(t, rec.Body.String(), "token")
+	})
+}
+
+// TestXKMSLoginPlatformToken_PasskeyActiveFactorTokensAreNotStored proves an
+// active factor lets the exchange answer with platform tokens, and that the
+// answer forbids caching (RFC 6749 5.1).
+func TestXKMSLoginPlatformToken_PasskeyActiveFactorTokensAreNotStored(t *testing.T) {
+	srv, components, user := newActivePasskeyLoginNode(t)
+	for _, route := range passkeyFinishRoutes {
+		t.Run(route.path, func(t *testing.T) {
+			check := &passkeyFactorCheck{}
+			router := passkeyFactorRouter(t, srv, user, route.body, check)
+
+			rec := postPasskeyAssertion(router, route.path, passkeyAssertion(passkeyAssertedCredential))
+
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+			assert.Equal(t, "no-cache", rec.Header().Get("Pragma"))
+			assert.Equal(t, passkeyAssertedCredential, check.credentialID)
+			assertPasskeyPlatformToken(t, components, rec.Body.String())
+		})
+	}
+}
+
+// TestXKMSAssertedCredential pins which credential id an assertion names:
+// its rawId, and none when it carries none or its id disagrees.
+func TestXKMSAssertedCredential(t *testing.T) {
+	other := base64.RawURLEncoding.EncodeToString([]byte("other-credential"))
+	raw := base64.RawURLEncoding.EncodeToString(passkeyAssertedCredential)
+	assert.Equal(t, passkeyAssertedCredential, xkmsAssertedCredential([]byte(passkeyAssertion(passkeyAssertedCredential))))
+	assert.Equal(t, passkeyAssertedCredential, xkmsAssertedCredential([]byte(`{"rawId":"`+raw+`"}`)))
+	assert.Nil(t, xkmsAssertedCredential([]byte(`{"id":"`+other+`","rawId":"`+raw+`"}`)), "id and rawId disagree")
+	assert.Nil(t, xkmsAssertedCredential([]byte(`{"id":"`+raw+`"}`)), "no rawId")
+	assert.Nil(t, xkmsAssertedCredential([]byte(`{"rawId":"!!"}`)), "rawId is not base64")
+	assert.Nil(t, xkmsAssertedCredential([]byte(`not json`)))
+	assert.Nil(t, xkmsAssertedCredential(nil))
+}
+
+// TestLogoutBearerToken proves the logout reads a token only from an
+// Authorization header of exactly a scheme and a token, and refuses any
+// other shape rather than indexing past it.
+func TestLogoutBearerToken(t *testing.T) {
+	for header, want := range map[string]string{
+		"Bearer abc":       "abc",
+		"DPoP abc":         "abc",
+		"":                 "",
+		"Bearer":           "",
+		"Bearer abc extra": "",
+	} {
+		req := httptest.NewRequest(http.MethodPost, xkmsLogoutRoute, nil)
+		if header != "" {
+			req.Header.Set("Authorization", header)
+		}
+		got, ok := logoutBearerToken(req)
+		assert.Equal(t, want != "", ok, "header %q", header)
+		assert.Equal(t, want, got, "header %q", header)
+	}
+}
+
 const lifecycleStubRefreshBody = `{"access_token":"xkms-renewed-test","refresh_token":"xkms-refresh-test-2","token_type":"Bearer","expires_in":900}`
 
 // lifecycleStubModule is passkeyStubModule plus go-xkms's session lifecycle
@@ -403,6 +590,7 @@ func lifecycleRouter(t *testing.T, srv *Server, stub *lifecycleStubModule) http.
 	t.Helper()
 	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
 	require.NoError(t, err)
+	acceptPasskeyLoginFactors(t, hosted)
 	return moduleRouter(hosted)
 }
 
@@ -551,6 +739,7 @@ func TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204(t *testing.T)
 	stub := newLifecycleStub(user.ID)
 	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
 	require.NoError(t, err)
+	acceptPasskeyLoginFactors(t, hosted)
 	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
 	require.True(t, ok, "hosted module is %T", hosted)
 	router := moduleRouter(hosted)
@@ -589,6 +778,7 @@ func TestXKMSLoginPlatformToken_RefreshStoreOutageIs503(t *testing.T) {
 	stub := newLifecycleStub(user.ID)
 	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
 	require.NoError(t, err)
+	acceptPasskeyLoginFactors(t, hosted)
 	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
 	require.True(t, ok, "hosted module is %T", hosted)
 	router := moduleRouter(hosted)
@@ -647,6 +837,7 @@ func TestXKMSLoginPlatformToken_LogoutRefusesBearerBoundToAnotherCertificate(t *
 	stub := newLifecycleStub(user.ID)
 	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
 	require.NoError(t, err)
+	acceptPasskeyLoginFactors(t, hosted)
 	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
 	require.True(t, ok, "hosted module is %T", hosted)
 
