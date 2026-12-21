@@ -397,7 +397,7 @@ func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 	require.NoError(t, hosted.Stop(context.Background()))
 	require.True(t, inner.stopped)
 
-	permissioner, ok := hosted.(qrdbsdkserver.ModuleMCPToolPermissioner)
+	permissioner, ok := hosted.(mcpToolPermissioner)
 	require.True(t, ok)
 	require.Equal(t, inner.permissions, permissioner.MCPToolPermissions())
 

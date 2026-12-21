@@ -136,12 +136,6 @@ type ModuleGRPCRegistrar = grpc.ServiceRegistrar
 // types, which a module imports directly.
 type ModuleMCPServer = mcpserver.MCPServer
 
-// ModuleMCPToolPermissions is the optional HostModule extension a module
-// implements to declare its MCP tools' permissions
-// (MCPToolPermissions() map[string]Permission). Without it, a module tool
-// registered via RegisterMCP stays fail-closed on an authenticated node.
-type ModuleMCPToolPermissions = qrdbsdkserver.ModuleMCPToolPermissioner
-
 // ModuleGRPCPublicMethods is the optional HostModule extension through which
 // a module declares which of its gRPC methods must be reachable without
 // authentication — the gRPC/unix counterpart of HandlePublic.
