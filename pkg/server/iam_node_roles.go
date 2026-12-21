@@ -35,11 +35,17 @@ func (s *Server) nodeRoleService() qrdbsdk.RoleServicer {
 }
 
 // webauthnCeremonyClient returns a client on the embedded node's own
-// stores for the WebAuthn ceremonies no caller is behind
-// (iam.WebAuthnFactoryParams.ServiceQRDB): the default database of the
-// context's tenant, as QRDBDataClient resolves it, with the node's User and
-// user auth-factor services. It is nil while the node has no data plane.
-func (s *Server) webauthnCeremonyClient() *qrdbsdk.Client {
+// stores for the WebAuthn ceremonies of tenantID no caller is behind
+// (iam.WebAuthnFactoryParams.ServiceQRDB): every data call is pinned to the
+// tenant's default database through the registry the qrdb.v1 data RPCs use
+// (QRDBDataClient), so the credentials land where the tenant's other
+// surfaces read them, and the node's User and user auth-factor services
+// place each call by the context's tenant, which the ceremony binds. It is
+// nil while the node has no data plane.
+func (s *Server) webauthnCeremonyClient(tenantID string) *qrdbsdk.Client {
+	if tenantID == "" {
+		return nil
+	}
 	node := s.getQRDBNode()
 	if node == nil {
 		return nil
@@ -49,28 +55,10 @@ func (s *Server) webauthnCeremonyClient() *qrdbsdk.Client {
 	if svcs == nil || svcs.User == nil || factors == nil {
 		return nil
 	}
-	if svcs.KV == nil || svcs.Admin == nil {
-		return nil
-	}
-	opts := []qrdbembedded.Option{
+	client, err := s.qrdbOwnClient(tenantID,
 		qrdbembedded.WithUserService(svcs.User),
 		qrdbembedded.WithUserAuthFactorService(factors),
-	}
-	if svcs.Index != nil {
-		opts = append(opts, qrdbembedded.WithIndexService(svcs.Index))
-	}
-	if svcs.Transaction != nil {
-		opts = append(opts, qrdbembedded.WithTransactionService(svcs.Transaction))
-	}
-	if svcs.Batch != nil {
-		opts = append(opts, qrdbembedded.WithBatchService(svcs.Batch))
-	}
-	tr, err := qrdbembedded.New(svcs.KV, svcs.Admin, opts...)
-	if err != nil {
-		s.logger.WithError(err).Warn("iam.webauthn: node ceremony client unavailable")
-		return nil
-	}
-	client, err := qrdbsdk.NewClient(tr)
+	)
 	if err != nil {
 		s.logger.WithError(err).Warn("iam.webauthn: node ceremony client unavailable")
 		return nil
