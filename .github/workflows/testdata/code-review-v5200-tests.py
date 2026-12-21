@@ -721,7 +721,7 @@ def claude_step(rt, lag_rt=None):
         so.bind(sp)
         lag = os.path.join(d, "lag.json")
         json.dump(lag_rt or {}, open(lag, "w"))
-        script = ('sleep() { if [ -s "$LAG" ] && [ "$(cat "$LAG")" != "{}" ]; then cp "$LAG" "$ROUTES"; fi; }\n' + CLAUDE_STEP)
+        script = ('sleep() { if [ -s "$LAG" ] && [ "$(cat "$LAG")" != "{}" ]; then cp "$LAG" "$ROUTES.next" && mv "$ROUTES.next" "$ROUTES"; fi; }\n' + CLAUDE_STEP)
         global CURL
         keep, CURL = CURL, CURL_EX
         try:
