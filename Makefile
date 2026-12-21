@@ -707,6 +707,23 @@ proto-format: ## Format proto files
 		$(BUF) format -w; \
 	fi
 
+.PHONY: proto-publish
+# The API proto artifact a release publishes (plugin-kit, #3571): api/proto and
+# the go-qrdb protos they import, at their import paths, with a descriptor set
+# and VERSION, as one tarball with its .sha256. A plugin in any language
+# compiles against it with `protoc -I <unpacked>` and needs no SDK of ours.
+# scripts/release/protopack refuses an artifact missing an imported file.
+PROTO_PUBLISH_VERSION ?= $(VERSION)
+PROTO_PUBLISH_OUT ?= go-quicbaas-protos-$(PROTO_PUBLISH_VERSION).tgz
+proto-publish: check-proto-tools ## Pack the API protos and their imports as the release proto artifact
+	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
+		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+		exit 1; \
+	fi
+	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)" -protoc $(PROTOC) \
+		-version "$(PROTO_PUBLISH_VERSION)" -out "$(PROTO_PUBLISH_OUT)"
+
 .PHONY: proto-clean
 proto-clean: ## Remove generated protobuf files
 	@echo "$(BLUE)Cleaning generated proto files...$(NC)"
@@ -5681,6 +5698,15 @@ test-sdk-go-coverage-html: test-sdk-go-coverage ## Generate HTML coverage report
 	@echo "$(GREEN)Coverage report generated: sdk/go/coverage.html$(NC)"
 
 # Note: integration-test-sdk-go is defined in the dynamic section above
+
+.PHONY: integration-test-plugin-kit
+# plugin-kit (#3571): the release proto artifact is packed from this tree and a
+# plugin proto outside the repository compiles against it alone. protoc is
+# required here; the unit run skips those tests without it.
+integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact)
+	@echo "$(BLUE)Running plugin-kit integration tests...$(NC)"
+	@PROTOPACK_REQUIRE_PROTOC=1 $(GOTEST) -count=1 ./scripts/release/protopack/...
+	@echo "$(GREEN)✓ plugin-kit integration tests passed$(NC)"
 
 .PHONY: integration-test-sdk-go-mock
 integration-test-sdk-go-mock: ## Run Go SDK mock-based tests only (no Docker required)
