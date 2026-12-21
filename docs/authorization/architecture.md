@@ -34,6 +34,8 @@ through the embedded node (`qrdbGRPCRBACAuthorizer`,
 `pkg/server/lifecycle_grpc_authz.go`); a request passes only when both allow,
 and a node that is not up refuses.
 
+Generating MFA backup codes, requesting a GDPR data export and creating a session belong to the tenant: the tenant's own admin runs them under `users:update` (`users:read` for the export request), and the system administrator naming another tenant is refused on every transport (go-quicbaas#2945).
+
 ## The ABAC policy store
 
 go-qrdb evaluates ABAC policies but does not store them per tenant. go-quicbaas
