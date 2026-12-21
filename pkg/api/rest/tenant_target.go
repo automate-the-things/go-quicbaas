@@ -104,7 +104,6 @@ func (s *Server) urlTenantData(w http.ResponseWriter, r *http.Request, op, param
 	return ctx, tenantID, true
 }
 
-
 // urlTenantDataOut is urlTenantData for the writes whose response carries a
 // tenant's secrets or data out of it: generating a user's MFA backup codes,
 // requesting a user's data export and creating a session for a user. The
