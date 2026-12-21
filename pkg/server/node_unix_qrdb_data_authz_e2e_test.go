@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -50,7 +51,8 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 	require.NoError(t, err)
 
 	// bearer creates an active system-tenant user holding only the given
-	// permissions, through a role of its own, and mints its session bearer.
+	// permissions, through a role of its own, and mints its session bearer;
+	// it returns the actor the node's decisions name the user by.
 	bearer := func(name string, perms ...string) (context.Context, string) {
 		t.Helper()
 		user, err := identities.CreateUser(ctx, qrdbsdk.SystemTenantID, iam.CreateUserOptions{
@@ -60,7 +62,7 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 		})
 		require.NoError(t, err, "create user %s", name)
 		if len(perms) > 0 {
-			role, err := identities.CreateRole(ctx, qrdbsdk.SystemTenantID, iam.CreateRoleOptions{
+			role, err := identities.CreateRole(roleWriterContext(ctx, qrdbsdk.SystemTenantID, perms...), qrdbsdk.SystemTenantID, iam.CreateRoleOptions{
 				Name:        "role-" + name,
 				Description: "grants only " + strings.Join(perms, ", "),
 				Permissions: perms,
@@ -74,7 +76,9 @@ func TestNodeUnixSocket_QRDBDataRPCsGrantOnlyTheProtoPermission_TT(t *testing.T)
 			AuthMethod: "mtls",
 		})
 		require.NoError(t, err, "issue a bearer for %s", name)
-		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), user.Username
+		// The node records a decision's actor as the identity's subject, the
+		// account's immutable id.
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), qrdbauth.UserSubject(user.ID)
 	}
 
 	// authorized counts the node's success decisions for actor on perm.
