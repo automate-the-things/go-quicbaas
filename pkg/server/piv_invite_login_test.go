@@ -4,9 +4,10 @@ package server
 
 // The PIV invite activation path end to end in process: a pending user whose
 // policy permits only piv activates through the invite, then logs in with the
-// activated certificate through go-xkms's PIV login route as the server mounts
-// it. The login checks the policy for mtls, so this proves the activation
-// records mtls beside piv (go-quicbaas#1739, CA Decision 103).
+// activated certificate through this server's PIV login, which places the
+// tenant by home-realm discovery. The activation records mtls beside piv, so
+// the same certificate also authenticates through go-qrdb's mTLS
+// authenticator (go-quicbaas#1739).
 
 import (
 	"context"
@@ -26,7 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-func TestPIVInvite_ActivatedCertLogsInThroughXKMS(t *testing.T) {
+func TestPIVInvite_ActivatedCertLogsInThroughIAMPIVLogin(t *testing.T) {
 	ctx := context.Background()
 	root, leafPEM := newPIVRootAndLeaf(t)
 	caPath := filepath.Join(t.TempDir(), "piv-ca.pem")
@@ -57,7 +58,7 @@ func TestPIVInvite_ActivatedCertLogsInThroughXKMS(t *testing.T) {
 	require.NotNil(t, block)
 	leaf, err := x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err)
-	rec := postXKMSPIVLogin(xkmsPIVLoginRouter(t, srv), leaf)
+	rec := postIAMPIVLogin(iamPIVLoginRouter(t, srv, components), leaf)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "access_token")
 }
