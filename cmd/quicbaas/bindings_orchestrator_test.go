@@ -21,6 +21,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -959,6 +960,79 @@ func TestOrchestratorBinding_SubscribeJobEvents_NilRequest(t *testing.T) {
 
 	var typed *GUIRequestRequiredError
 	assert.ErrorAs(t, err, &typed)
+}
+
+
+// Two frontend subscribers of one job share one stream, so no event reaches
+// the job's topic twice, and the stream stops only when the last of them
+// unsubscribes.
+func TestOrchestratorBinding_SubscribeJobEvents_OneStreamPerJobStoppedByTheLastUnsubscribe(t *testing.T) {
+	var opened atomic.Int32
+	streamCtxs := make(chan context.Context, 4)
+	mock := &mockOrchestratorClient{
+		subscribeJobEventsFn: func(ctx context.Context, req *orchestratorSDK.SubscribeJobEventsRequest) (<-chan *orchestratorSDK.JobEvent, error) {
+			opened.Add(1)
+			streamCtxs <- ctx
+			return make(chan *orchestratorSDK.JobEvent), nil
+		},
+	}
+	binding := newTestOrchestratorBinding(t, mock)
+	ctx, cancel := context.WithCancel(context.Background())
+	binding.ctx = ctx
+	defer cancel()
+
+	req := &orchestratorSDK.SubscribeJobEventsRequest{TenantID: "acme", JobID: "job-1"}
+	require.NoError(t, binding.SubscribeJobEvents(req))
+	require.NoError(t, binding.SubscribeJobEvents(req))
+	assert.Equal(t, int32(1), opened.Load(), "a second subscriber shares the job's stream")
+	streamCtx := <-streamCtxs
+
+	require.NoError(t, binding.UnsubscribeJobEvents(req))
+	assert.NoError(t, streamCtx.Err(), "the stream serves a remaining subscriber")
+	require.NoError(t, binding.UnsubscribeJobEvents(req))
+	select {
+	case <-streamCtx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the last unsubscribe did not stop the job's stream")
+	}
+
+	// A later subscriber gets a fresh stream.
+	require.NoError(t, binding.SubscribeJobEvents(req))
+	assert.Equal(t, int32(2), opened.Load())
+	require.NoError(t, binding.UnsubscribeJobEvents(req))
+	require.Error(t, binding.UnsubscribeJobEvents(nil))
+}
+
+// A stream the frontend abandoned never terminates a later subscriber with
+// its error: once unsubscribed, nothing it yields reaches the job's topics.
+func TestOrchestratorBinding_SubscribeJobEvents_StoppedStreamEmitsNoStaleError(t *testing.T) {
+	rec := recordGUIEmits(t)
+	streams := make(chan chan *orchestratorSDK.JobEvent, 2)
+	mock := &mockOrchestratorClient{
+		subscribeJobEventsFn: func(ctx context.Context, req *orchestratorSDK.SubscribeJobEventsRequest) (<-chan *orchestratorSDK.JobEvent, error) {
+			ch := make(chan *orchestratorSDK.JobEvent, 1)
+			streams <- ch
+			return ch, nil
+		},
+	}
+	binding := newTestOrchestratorBinding(t, mock)
+	ctx, cancel := context.WithCancel(context.Background())
+	binding.ctx = ctx
+	defer cancel()
+
+	req := &orchestratorSDK.SubscribeJobEventsRequest{TenantID: "acme", JobID: "job-1"}
+	require.NoError(t, binding.SubscribeJobEvents(req))
+	abandoned := <-streams
+	require.NoError(t, binding.UnsubscribeJobEvents(req))
+	abandoned <- &orchestratorSDK.JobEvent{JobID: "job-1", Err: errors.New("stale reset")}
+
+	require.NoError(t, binding.SubscribeJobEvents(req))
+	<-streams
+	time.Sleep(50 * time.Millisecond)
+	for _, call := range rec.snapshot() {
+		assert.NotEqual(t, "job-event:job-1:error", call.topic, "an abandoned stream emitted its error")
+	}
+	require.NoError(t, binding.UnsubscribeJobEvents(req))
 }
 
 // -----------------------------------------------------------------------------

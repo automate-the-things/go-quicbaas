@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"sync"
 
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 
@@ -35,6 +36,21 @@ type OrchestratorBinding struct {
 	logger *logger.Logger
 	conn   *ConnectionBinding
 	ctx    context.Context
+
+	// jobSubs holds the one live event stream per job. Every frontend
+	// subscriber of a job listens on the job's topic, so the binding runs a
+	// single stream for it, counts its subscribers, and stops it when the
+	// last one unsubscribes: an abandoned stream never feeds duplicate events
+	// or a stale error to a later subscriber.
+	jobSubsMu sync.Mutex
+	jobSubs   map[string]*jobSubscription
+}
+
+// jobSubscription is one job's live event stream: the cancel that stops it
+// and the number of frontend subscribers it serves.
+type jobSubscription struct {
+	cancel context.CancelFunc
+	refs   int
 }
 
 // NewOrchestratorBinding creates a new OrchestratorBinding that uses the
@@ -536,47 +552,126 @@ func (b *OrchestratorBinding) SubscribeJobEvents(req *orchestratorSDK.SubscribeJ
 	if req == nil {
 		return NewGUIRequestRequiredError("OrchestratorBinding.SubscribeJobEvents")
 	}
+
+	// A live stream for the job already feeds its topic: the new subscriber
+	// shares it rather than opening a second one that would duplicate every
+	// event on the same topic.
+	b.jobSubsMu.Lock()
+	if sub, ok := b.jobSubs[req.JobID]; ok {
+		sub.refs++
+		b.jobSubsMu.Unlock()
+		return nil
+	}
+	b.jobSubsMu.Unlock()
+
 	client, err := b.conn.loadClient()
 	if err != nil {
 		return err
 	}
 
-	events, err := client.Orchestrator().SubscribeJobEvents(b.ctx, req)
+	streamCtx, cancel := context.WithCancel(b.ctx)
+	events, err := client.Orchestrator().SubscribeJobEvents(streamCtx, req)
 	if err != nil {
+		cancel()
 		return NewGUITransportError("OrchestratorBinding.SubscribeJobEvents", err)
 	}
+
+	sub := &jobSubscription{cancel: cancel, refs: 1}
+	b.jobSubsMu.Lock()
+	if b.jobSubs == nil {
+		b.jobSubs = make(map[string]*jobSubscription)
+	}
+	if live, ok := b.jobSubs[req.JobID]; ok {
+		// A concurrent subscribe registered first: join it and drop this one.
+		live.refs++
+		b.jobSubsMu.Unlock()
+		cancel()
+		return nil
+	}
+	b.jobSubs[req.JobID] = sub
+	b.jobSubsMu.Unlock()
 
 	// Events go out on the job's own topic, and a stream failure on
 	// "<topic>:error", the same convention the session binding uses, so the
 	// desktop client's per-job listeners receive both.
-	topic := "job-event:" + req.JobID
-	go func() {
-		for {
-			select {
-			case <-b.ctx.Done():
+	go b.forwardJobEvents(streamCtx, req.JobID, sub, events)
+	return nil
+}
+
+// UnsubscribeJobEvents releases one frontend subscriber of the job's stream
+// and stops the stream when it was the last. Safe to call for a job with no
+// live stream.
+func (b *OrchestratorBinding) UnsubscribeJobEvents(req *orchestratorSDK.SubscribeJobEventsRequest) error {
+	if req == nil {
+		return NewGUIRequestRequiredError("OrchestratorBinding.UnsubscribeJobEvents")
+	}
+	b.jobSubsMu.Lock()
+	sub, ok := b.jobSubs[req.JobID]
+	if ok {
+		sub.refs--
+		if sub.refs <= 0 {
+			delete(b.jobSubs, req.JobID)
+		} else {
+			ok = false
+		}
+	}
+	b.jobSubsMu.Unlock()
+	if ok {
+		sub.cancel()
+	}
+	return nil
+}
+
+// forwardJobEvents emits sub's events on the job's topic until the stream
+// ends or is stopped. An emission happens only while sub is still the job's
+// registered stream, checked under the registry lock, so a stream that was
+// stopped never delivers an event or an error after it.
+func (b *OrchestratorBinding) forwardJobEvents(ctx context.Context, jobID string, sub *jobSubscription, events <-chan *orchestratorSDK.JobEvent) {
+	topic := "job-event:" + jobID
+	defer b.releaseJobSubscription(jobID, sub)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case event, ok := <-events:
+			if !ok {
 				return
-			case event, ok := <-events:
-				if !ok {
-					return
-				}
+			}
+			b.jobSubsMu.Lock()
+			current := b.jobSubs[jobID] == sub && ctx.Err() == nil
+			if current {
 				if event.Err != nil {
 					emitGUIEvent(b.ctx, topic+":error", map[string]interface{}{"job_id": event.JobID, "error": event.Err.Error()})
-					return
+				} else {
+					emitGUIEvent(b.ctx, topic, map[string]interface{}{
+						"job_id":    event.JobID,
+						"type":      event.Type,
+						"state":     event.State,
+						"message":   event.Message,
+						"iteration": event.Iteration,
+						"metadata":  event.Metadata,
+						"timestamp": event.Timestamp,
+					})
 				}
-				emitGUIEvent(b.ctx, topic, map[string]interface{}{
-					"job_id":    event.JobID,
-					"type":      event.Type,
-					"state":     event.State,
-					"message":   event.Message,
-					"iteration": event.Iteration,
-					"metadata":  event.Metadata,
-					"timestamp": event.Timestamp,
-				})
+			}
+			b.jobSubsMu.Unlock()
+			if !current || event.Err != nil {
+				return
 			}
 		}
-	}()
+	}
+}
 
-	return nil
+// releaseJobSubscription is the forwarder's own teardown: it stops sub and
+// forgets it only if it is still the job's registered stream, so a stream
+// that ended never removes a live replacement.
+func (b *OrchestratorBinding) releaseJobSubscription(jobID string, sub *jobSubscription) {
+	b.jobSubsMu.Lock()
+	if b.jobSubs[jobID] == sub {
+		delete(b.jobSubs, jobID)
+	}
+	b.jobSubsMu.Unlock()
+	sub.cancel()
 }
 
 // GetSpendReport returns one scope of the consumption ledger: the tokens spent
