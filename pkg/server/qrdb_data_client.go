@@ -124,6 +124,14 @@ func (r *qrdbDefaultDatabaseRegistry) LockService(tenant, _ string) (qrdbservice
 // Collection, watch, lease, lock, vector, table, sequence, privilege,
 // time-series and RAG services are not served by this client.
 func (s *Server) QRDBDataClient() (*qrdbsdk.Client, error) {
+	return s.qrdbOwnClient()
+}
+
+// qrdbOwnClient builds the client QRDBDataClient returns, with extra serving
+// further node services beside the data families. The node's servicers carry
+// no authorizer, so neither does the client: it is the node's own stores, for
+// the server's own work only.
+func (s *Server) qrdbOwnClient(extra ...qrdbembedded.Option) (*qrdbsdk.Client, error) {
 	node := s.getQRDBNode()
 	if node == nil {
 		return nil, &qrdbservice.DataPlaneRecyclingError{Service: "qrdb data client"}
@@ -149,6 +157,7 @@ func (s *Server) QRDBDataClient() (*qrdbsdk.Client, error) {
 	if svcs.Index != nil {
 		opts = append(opts, qrdbembedded.WithIndexService(svcs.Index))
 	}
+	opts = append(opts, extra...)
 	tr, err := qrdbembedded.New(svcs.KV, svcs.Admin, opts...)
 	if err != nil {
 		return nil, err

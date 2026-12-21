@@ -79,6 +79,17 @@ type WebAuthnFactoryParams struct {
 	// Required.
 	QRDB *qrdbsdk.Client
 
+	// ServiceQRDB, when set, resolves a client on the node's own stores: the
+	// same keyspace as QRDB, with no authorizer. A ceremony no caller is
+	// behind (a passkey invite activation, a login) runs on it, users,
+	// credentials and login factors alike: the server is acting for itself on
+	// a ceremony it has admitted, and no caller could make those calls
+	// through QRDB. A ceremony a caller drives runs on QRDB as that caller.
+	// The two are separate relying-party instances, so a ceremony begins and
+	// finishes on the same one. Nil, or a nil client, keeps every ceremony on
+	// QRDB.
+	ServiceQRDB func() *qrdbsdk.Client
+
 	// AttestationRecorder resolves the node's trusted-server attestation
 	// recorder for the fido2 write-through. Required: without it a completed
 	// ceremony cannot record what it proved, and the write-through fails the
@@ -262,6 +273,11 @@ type WebAuthnServiceFactory struct {
 	// ResetTenant for the ordering that guarantees it.
 	services sync.Map // map[tenantID]*xkmssdk.WebAuthnService
 
+	// ownServices caches, the same way, the per-tenant services built on
+	// params.ServiceQRDB for the ceremonies no caller is behind. Resets
+	// evict both caches together.
+	ownServices sync.Map // map[tenantID]*xkmssdk.WebAuthnService
+
 	// constructLocks serialises ServiceFor builds for the same tenant id
 	// so concurrent lookups don't construct duplicate services. The
 	// stored value is a *sync.Mutex per tenant id; the per-tenant locks
@@ -315,7 +331,8 @@ func (f *WebAuthnServiceFactory) ServiceFor(ctx context.Context, tenantID string
 	if tenantID == "" {
 		return nil, &WebAuthnFactoryConfigError{Field: "tenantID"}
 	}
-	if v, ok := f.services.Load(tenantID); ok {
+	cache, client := f.cacheFor(ctx)
+	if v, ok := cache.Load(tenantID); ok {
 		if svc, ok := v.(*xkmssdk.WebAuthnService); ok {
 			return svc, nil
 		}
@@ -329,7 +346,7 @@ func (f *WebAuthnServiceFactory) ServiceFor(ctx context.Context, tenantID string
 
 	// Re-check after acquiring the lock — another goroutine may have
 	// constructed the service while we waited.
-	if v, ok := f.services.Load(tenantID); ok {
+	if v, ok := cache.Load(tenantID); ok {
 		if svc, ok := v.(*xkmssdk.WebAuthnService); ok {
 			return svc, nil
 		}
@@ -340,17 +357,29 @@ func (f *WebAuthnServiceFactory) ServiceFor(ctx context.Context, tenantID string
 	gen := f.generation(tenantID)
 	start := gen.Load()
 
-	svc, err := f.buildService(ctx, tenantID)
+	svc, err := f.buildService(ctx, tenantID, client)
 	if err != nil {
 		return nil, err
 	}
-	f.services.Store(tenantID, svc)
+	cache.Store(tenantID, svc)
 	if gen.Load() != start {
 		// A reset raced the build, which may have read the old settings.
 		// Evict the entry, but still hand the caller the service it built.
-		f.services.CompareAndDelete(tenantID, svc)
+		cache.CompareAndDelete(tenantID, svc)
 	}
 	return svc, nil
+}
+
+// cacheFor returns the service cache and the qrdb client a ceremony on ctx
+// runs on: the node's own stores (params.ServiceQRDB) when no caller is on
+// ctx and they are up, QRDB otherwise.
+func (f *WebAuthnServiceFactory) cacheFor(ctx context.Context) (*sync.Map, *qrdbsdk.Client) {
+	if f.params.ServiceQRDB != nil && qrdbsdk.IdentityFromContext(ctx) == nil {
+		if own := f.params.ServiceQRDB(); own != nil {
+			return &f.ownServices, own
+		}
+	}
+	return &f.services, f.params.QRDB
 }
 
 // generation returns the tenant's reset counter, creating it on first use.
@@ -433,7 +462,7 @@ func xkmsWebAuthnConfig(resolved WebAuthnFactoryConfig) *xkmssdk.WebAuthnConfig 
 // see webauthn_factor_writethrough.go for the ordering and compensation
 // rationale. The same decorator revokes that factor when the credential is
 // deleted, so the pair stays consistent whichever direction the mutation runs.
-func (f *WebAuthnServiceFactory) buildService(ctx context.Context, tenantID string) (*xkmssdk.WebAuthnService, error) {
+func (f *WebAuthnServiceFactory) buildService(ctx context.Context, tenantID string, client *qrdbsdk.Client) (*xkmssdk.WebAuthnService, error) {
 	resolved, err := f.resolveConfig(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -457,12 +486,12 @@ func (f *WebAuthnServiceFactory) buildService(ctx context.Context, tenantID stri
 		Debug:                   resolved.Debug,
 		AllowPublicRegistration: &resolved.AllowPublicRegistration,
 	}
-	users, creds, err := f.tenantStores(tenantID)
+	users, creds, err := f.tenantStores(client, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	logger := f.tenantLogger(tenantID)
-	writeThrough, err := f.newFactorWriteThrough(creds, users, tenantID)
+	writeThrough, err := f.newFactorWriteThrough(client, creds, users, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -485,15 +514,16 @@ func (f *WebAuthnServiceFactory) tenantLogger(tenantID string) *slog.Logger {
 }
 
 // tenantStores builds the qrdb-backed WebAuthn user and credential store pair
-// scoped to tenantID. It is the same adapter construction go-xkms performs for
-// its own relying party, so both surfaces read and write ONE store.
-func (f *WebAuthnServiceFactory) tenantStores(tenantID string) (xkmswebauthn.UserStore, xkmssdk.WebAuthnCredentialStore, error) {
-	if f == nil || f.params.QRDB == nil {
+// scoped to tenantID on client. It is the same adapter construction go-xkms
+// performs for its own relying party, so both surfaces read and write ONE
+// store.
+func (f *WebAuthnServiceFactory) tenantStores(client *qrdbsdk.Client, tenantID string) (xkmswebauthn.UserStore, xkmssdk.WebAuthnCredentialStore, error) {
+	if f == nil || client == nil {
 		return nil, nil, &WebAuthnFactoryConfigError{Field: "QRDB"}
 	}
 	users, creds, err := xkmssdk.NewWebAuthnQRDBUserStoreAdapter(xkmssdk.WebAuthnQRDBUserStoreOptions{
-		Users:      f.params.QRDB.Users(),
-		DAOFactory: qrdbsdk.NewClientDAOFactory(f.params.QRDB),
+		Users:      client.Users(),
+		DAOFactory: qrdbsdk.NewClientDAOFactory(client),
 		TenantID:   tenantID,
 	})
 	if err != nil {
@@ -510,15 +540,16 @@ func (f *WebAuthnServiceFactory) tenantStores(tenantID string) (xkmswebauthn.Use
 // produced go-quicbaas#484 — a credential registered on one surface with no
 // login factor on the other — so there is deliberately only one.
 func (f *WebAuthnServiceFactory) newFactorWriteThrough(
+	client *qrdbsdk.Client,
 	inner xkmssdk.WebAuthnCredentialStore,
 	users xkmswebauthn.UserStore,
 	tenantID string,
 ) (*webAuthnFactorWriteThrough, error) {
-	if f == nil || f.params.QRDB == nil {
+	if f == nil || client == nil {
 		return nil, &WebAuthnFactoryConfigError{Field: "QRDB"}
 	}
 	return newWebAuthnFactorWriteThrough(
-		inner, users, f.params.QRDB.UserAuthFactors(), f.params.AttestationRecorder, tenantID, f.gate(), f.tenantLogger(tenantID))
+		inner, users, client.UserAuthFactors(), f.params.AttestationRecorder, tenantID, f.gate(), f.tenantLogger(tenantID))
 }
 
 // DecorateCredentialStore wraps inner — a WebAuthn credential store built by a
@@ -556,11 +587,11 @@ func (f *WebAuthnServiceFactory) DecorateCredentialStore(
 	// Only the user store is wanted: inner already IS the credential store
 	// the caller's relying party built over this tenant, so the adapter's own
 	// credential store would be a second handle on the same records.
-	users, _, err := f.tenantStores(tenantID)
+	users, _, err := f.tenantStores(f.params.QRDB, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	writeThrough, err := f.newFactorWriteThrough(inner, users, tenantID)
+	writeThrough, err := f.newFactorWriteThrough(f.params.QRDB, inner, users, tenantID)
 	if err != nil {
 		// Widened explicitly rather than returned through, so an error yields a
 		// genuinely nil interface. `return f.newFactorWriteThrough(...)` would
@@ -668,10 +699,12 @@ func (f *WebAuthnServiceFactory) Reset() {
 		}
 		return true
 	})
-	f.services.Range(func(k, _ any) bool {
-		f.services.Delete(k)
-		return true
-	})
+	for _, cache := range []*sync.Map{&f.services, &f.ownServices} {
+		cache.Range(func(k, _ any) bool {
+			cache.Delete(k)
+			return true
+		})
+	}
 }
 
 // ResetTenant evicts the cached service for a single tenant so the next
@@ -695,6 +728,7 @@ func (f *WebAuthnServiceFactory) Reset() {
 func (f *WebAuthnServiceFactory) ResetTenant(tenantID string) {
 	f.generation(tenantID).Add(1)
 	f.services.Delete(tenantID)
+	f.ownServices.Delete(tenantID)
 }
 
 // OnTenantSettingsChanged implements TenantSettingsObserver: it evicts the

@@ -44,11 +44,19 @@ type tenantProvisioner struct {
 	identity *iam.IdentityStore
 	invites  iam.InviteStore
 
+	// adminIdentity is the identity store the admin is created through; nil
+	// means identity (see nodeRoleCheckStorage).
+	adminIdentity *iam.IdentityStore
+
 	// signer returns the CA that signs admin CSRs, or nil when none is up.
 	signer func() qrdbsdk.CertSigner
 
 	// factors returns qrdb's user auth-factor servicer, or nil without a node.
 	factors func() qrdbsdk.UserAuthFactorServicer
+
+	// nodeRoles returns the node's own Role service, or nil while there is
+	// none; the tenant's roles are written there.
+	nodeRoles func() qrdbsdk.RoleServicer
 
 	// certLoginFactors enrolls the issued admin certificate as an mtls login
 	// factor; without it the certificate binds but cannot log in.
@@ -63,9 +71,10 @@ type tenantProvisioner struct {
 // independently of IAM initialization.
 func (s *Server) newTenantProvisioner(c *iamComponents) *tenantProvisioner {
 	return &tenantProvisioner{
-		tenants:  c.tenantManager,
-		identity: c.identityStore,
-		invites:  c.inviteStore,
+		tenants:       c.tenantManager,
+		identity:      c.identityStore,
+		adminIdentity: c.provisionIdentity,
+		invites:       c.inviteStore,
 		signer: func() qrdbsdk.CertSigner {
 			// Return a true nil, not a nil *CAAdapter inside the interface.
 			if ca := s.ceremonyCAAdapter(); ca != nil {
@@ -74,6 +83,7 @@ func (s *Server) newTenantProvisioner(c *iamComponents) *tenantProvisioner {
 			return nil
 		},
 		factors:          s.GetQRDBUserAuthFactorServicer,
+		nodeRoles:        s.nodeRoleService,
 		certLoginFactors: c.certLoginFactors,
 		trustDomain:      s.config.IAM.SPIFFETrustDomain,
 		logger:           slog.Default(),
@@ -97,7 +107,11 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	mode := req.Enrollment()
 	// users records the admin this call's create committed, the one account
 	// a failed call may roll back.
-	users := qrdbadapter.WrapUser(p.identity)
+	adminIdentity := p.adminIdentity
+	if adminIdentity == nil {
+		adminIdentity = p.identity
+	}
+	users := qrdbadapter.WrapUser(adminIdentity)
 	deps, err := p.dependencies(mode, users)
 	if err != nil {
 		return nil, err
@@ -269,7 +283,19 @@ func (p *tenantProvisioner) dependencies(mode service.IAMTenantAdminEnrollment, 
 		return qrdbsdk.BootstrapDependencies{}, provisionSeamUnavailable("identity store")
 	}
 
-	roles := qrdbadapter.WrapRole(p.identity)
+	// The tenant's roles are written and resolved on the node's own Role
+	// service, as first boot writes the system tenant's: no caller can write
+	// them through the embedded client (nodeTenantRoleSeeder). Without a node
+	// Role service the IAM role adapter serves, as before.
+	var roles interface {
+		qrdbsdk.FirstBootRoleCreator
+		qrdbsdk.RoleNameResolver
+	} = qrdbadapter.WrapRole(p.identity)
+	if p.nodeRoles != nil {
+		if nodeRoles := p.nodeRoles(); nodeRoles != nil {
+			roles = nodeRoles
+		}
+	}
 	deps := qrdbsdk.BootstrapDependencies{
 		Tenants: qrdbadapter.WrapTenant(p.tenants),
 		Roles:   roles,

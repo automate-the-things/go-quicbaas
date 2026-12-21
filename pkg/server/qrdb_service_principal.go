@@ -57,6 +57,7 @@ var qrdbServicePrincipalGrant = []qrdbsdk.Permission{
 	qrdbsdk.PermissionRolesRead,
 	qrdbsdk.PermissionRolesList,
 	"permissions:resolve",
+	"databases:create",
 }
 
 var registerQRDBServicePrincipalOnce sync.Once

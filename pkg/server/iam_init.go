@@ -50,8 +50,11 @@ import (
 )
 
 type iamComponents struct {
-	tenantManager     iam.TenantManager
-	identityStore     *iam.IdentityStore
+	tenantManager iam.TenantManager
+	identityStore *iam.IdentityStore
+	// provisionIdentity is the identity store tenant provisioning creates a
+	// tenant's admin through (nodeRoleCheckStorage).
+	provisionIdentity *iam.IdentityStore
 	policyEngine      *iam.PolicyEngine
 	appManager        *iam.AppManager
 	appStorage        iam.AppStorage
@@ -350,12 +353,26 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		Logger:      slog.Default(),
 	})
 
+	// Tenant provisioning creates a new tenant's admin through this store: the
+	// same users, tenants and role storage, except that CreateUser's check of
+	// the admin's roles reads them on the node's Role service, where they were
+	// seeded (nodeRoleCheckStorage).
+	provisionIdentity := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: userStorage,
+		RoleStorage: &nodeRoleCheckStorage{RoleStorage: roleStorage, roles: s.nodeRoleService},
+		Tenants:     tenantManager,
+		Logger:      slog.Default(),
+	})
+
 	// Seed every new tenant's built-in roles through the SAME adapter
 	// qrdbfirstboot.Initialize seeds the system tenant's roles through, so a
 	// tenant created at runtime carries the identical role set — same names,
 	// same deterministic IDs, same live permission projection. Without this a
-	// fresh tenant has zero roles and cannot hold a user at all (#269).
-	tenantManager.SetRoleSeeder(qrdbadapter.WrapRole(identityStore))
+	// fresh tenant has zero roles and cannot hold a user at all (#269). The
+	// roles are written on the node's own Role service, as first boot writes
+	// the system tenant's (nodeTenantRoleSeeder); the adapter serves only
+	// while the node has no Role service.
+	tenantManager.SetRoleSeeder(&nodeTenantRoleSeeder{roles: s.nodeRoleService, fallback: qrdbadapter.WrapRole(identityStore)})
 
 	// Copy the system prompt set into every new tenant after its roles, so a
 	// tenant's prompts are its own versioned records from the start
@@ -602,8 +619,11 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 			}
 
 			factoryParams := iam.WebAuthnFactoryParams{
-				Config:              resolvedWebAuthn,
-				QRDB:                platformQRDB,
+				Config: resolvedWebAuthn,
+				QRDB:   platformQRDB,
+				// A ceremony no caller is behind runs on the node's own
+				// stores (webauthnCeremonyClient).
+				ServiceQRDB:         s.webauthnCeremonyClient,
 				AttestationRecorder: s.qrdbAttestationRecorder,
 				Settings:            iam.NewTenantManagerWebAuthnSettings(tenantManager),
 				Assurance:           assurance,
@@ -835,6 +855,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	components := &iamComponents{
 		tenantManager:     tenantManager,
 		identityStore:     identityStore,
+		provisionIdentity: provisionIdentity,
 		policyEngine:      policyEngine,
 		appManager:        appManager,
 		appStorage:        backendStorage,

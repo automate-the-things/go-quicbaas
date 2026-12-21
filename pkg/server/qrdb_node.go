@@ -737,6 +737,12 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdkserver.ServerOpt
 		// (pkg/api/rest NewHostServer) around the resolved XKMSService when
 		// these options are supplied instead.
 		xkmssdk.WithServiceModuleQRDBClient(func() *qrdbsdk.Client { return s.GetQRDBNodeClient() }),
+		// The module's own host storage (its keyversion database and the
+		// datastores it opens on the client above) is the module's
+		// persistence, not a caller's: it runs as the node's service
+		// principal, whose grant holds exactly what that storage calls
+		// (qrdbServicePrincipalGrant).
+		xkmssdk.WithServiceModuleServiceContext(s.qrdbServiceContext),
 		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(
 			s.config.IAM.WebAuthn, s.config.IAM.SelfServiceRegistration.Enabled)),
 		xkmssdk.WithServiceModuleWebAuthnCredentialStoreDecorator(webauthnCredentialStoreDecorator),
