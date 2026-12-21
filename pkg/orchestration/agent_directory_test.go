@@ -148,6 +148,86 @@ func TestAgentDirectory_CreateAgentChecksAccounts(t *testing.T) {
 	}
 }
 
+
+// TestAgentDirectory_AgentsShareANameAndKeepTheirOwnAccountAndModel holds row
+// agents (#2471): a user creates further Agents with any name, each with its
+// account and model. Two Agents may carry one name (the ID is the reference),
+// and each is stored and read back with its own account and model.
+func TestAgentDirectory_AgentsShareANameAndKeepTheirOwnAccountAndModel(t *testing.T) {
+	ctx := context.Background()
+	dir, err := NewAgentDirectory(AgentDirectoryConfig{
+		Store:  NewInMemoryAgentCatalogStore(),
+		Models: liveModels(),
+		Accounts: stubAccounts{
+			"acct-1": AccountProviderClaude, "acct-2": AccountProviderClaude, "codex-1": AccountProviderCodex,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAgentDirectory: %v", err)
+	}
+	const name = "Mein Prüfer — Jo's reviewer"
+	want := map[string]struct{ model, account string }{
+		"reviewer-opus":  {model: "claude-opus-5-5", account: "acct-1"},
+		"reviewer-fable": {model: "claude-fable-5", account: "acct-2"},
+	}
+	for _, id := range []string{"reviewer-opus", "reviewer-fable"} {
+		agent := testAgent(id, "claude", want[id].model)
+		agent.Name = name
+		agent.Account = AgentAccountPolicy{Accounts: []string{want[id].account}}
+		if _, err := dir.CreateAgent(ctx, "acme", &agent); err != nil {
+			t.Fatalf("CreateAgent(%s) named %q: %v", id, name, err)
+		}
+	}
+	check := func(source string, agent *Agent) {
+		t.Helper()
+		expected, ok := want[agent.ID]
+		if !ok {
+			t.Fatalf("%s returned an Agent %q that was never created", source, agent.ID)
+		}
+		if agent.Name != name {
+			t.Errorf("%s: Agent %s name = %q, want %q", source, agent.ID, agent.Name, name)
+		}
+		if agent.Model != expected.model {
+			t.Errorf("%s: Agent %s model = %q, want %q", source, agent.ID, agent.Model, expected.model)
+		}
+		if len(agent.Account.Accounts) != 1 || agent.Account.Accounts[0] != expected.account {
+			t.Errorf("%s: Agent %s accounts = %v, want [%s]", source, agent.ID, agent.Account.Accounts, expected.account)
+		}
+	}
+	for id := range want {
+		agent, err := dir.GetAgent(ctx, "acme", id)
+		if err != nil {
+			t.Fatalf("GetAgent(%s): %v", id, err)
+		}
+		check("GetAgent", agent)
+	}
+	listed, err := dir.ListAgents(ctx, "acme")
+	if err != nil {
+		t.Fatalf("ListAgents: %v", err)
+	}
+	if len(listed) != len(want) {
+		t.Fatalf("ListAgents returned %d Agents, want %d", len(listed), len(want))
+	}
+	seen := map[string]bool{}
+	for _, agent := range listed {
+		check("ListAgents", agent)
+		seen[agent.ID] = true
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("ListAgents returned %v, want each of the two Agents once", seen)
+	}
+	other, err := dir.ListAgents(ctx, "other-tenant")
+	if err != nil {
+		t.Fatalf("ListAgents(other-tenant): %v", err)
+	}
+	if len(other) != 0 {
+		t.Fatalf("another tenant lists %d of acme's Agents, want none", len(other))
+	}
+	if _, err := dir.GetAgent(ctx, "other-tenant", "reviewer-opus"); err == nil {
+		t.Fatal("another tenant read acme's Agent")
+	}
+}
+
 func TestAgentDirectory_DeleteRefusesWhileReferenced(t *testing.T) {
 	ctx := context.Background()
 	dir := newTestDirectory(t)
