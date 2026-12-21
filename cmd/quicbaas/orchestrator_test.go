@@ -2035,6 +2035,28 @@ func TestLoadLocalWorkflows(t *testing.T) {
 	})
 }
 
+
+// An explicit empty environment value overrides an inherited variable, so a
+// definition carrying it is not the same workflow as one that omits it.
+func TestSameWorkflowDefinition_EmptyEnvValueIsNotInheritance(t *testing.T) {
+	withEmpty := &orchestratorSDK.WorkflowDefinition{Name: "wf", Agents: []orchestratorSDK.AgentRoleSpec{
+		{Role: "worker", Backend: "claude", Env: map[string]string{"HTTP_PROXY": ""}},
+	}}
+	omitted := &orchestratorSDK.WorkflowDefinition{Name: "wf", Agents: []orchestratorSDK.AgentRoleSpec{
+		{Role: "worker", Backend: "claude"},
+	}}
+	same, err := sameWorkflowDefinition(withEmpty, omitted)
+	require.NoError(t, err)
+	assert.False(t, same, "an empty env override compared equal to inheritance")
+
+	again := &orchestratorSDK.WorkflowDefinition{Name: "wf", Agents: []orchestratorSDK.AgentRoleSpec{
+		{Role: "worker", Backend: "claude", Env: map[string]string{"HTTP_PROXY": ""}},
+	}}
+	same, err = sameWorkflowDefinition(withEmpty, again)
+	require.NoError(t, err)
+	assert.True(t, same)
+}
+
 // =============================================================================
 // Event Streaming Tests
 // =============================================================================
