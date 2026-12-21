@@ -95,14 +95,16 @@ const (
 // grants it (an RBAC grant, or no sync has loaded policies yet).
 //
 // A caller sees the names only of its own tenant's policies; a system-tenant
-// caller sees every name. A grant by a policy of any other tenant, the
-// system tenant's platform-wide policies included, is reported as
-// systemPolicyAttribution or foreignPolicyAttribution with no rule name. A
-// caller that names no tenant is treated as a tenant caller and sees no
-// other tenant's names.
+// caller sees every name. The caller is the authenticated identity ctx
+// carries, never subject: a PEP check names the subject it asks about, and
+// that subject's tenant says nothing about who asked. A grant by a policy of
+// any other tenant, the system tenant's platform-wide policies included, is
+// reported as systemPolicyAttribution or foreignPolicyAttribution with no
+// rule name, and so is every grant when ctx carries no authenticated
+// identity bound to a tenant.
 func (a *qrdbPEPRBACAuthorizer) AllowedBy(ctx context.Context, subject *iam.Subject, resource, action string) (string, string) {
 	tenant, policy, rule := a.server.abacAllowAttribution.Load().grantedBy(ctx, subjectToABACIdentity(subject), resource, action)
-	if policy == "" || attributionVisibleTo(subject, tenant) {
+	if policy == "" || attributionVisibleTo(ctx, tenant) {
 		return policy, rule
 	}
 	if qrdbsdk.IsSystemTenant(tenant) {
@@ -111,26 +113,20 @@ func (a *qrdbPEPRBACAuthorizer) AllowedBy(ctx context.Context, subject *iam.Subj
 	return foreignPolicyAttribution, ""
 }
 
-// attributionVisibleTo reports whether subject may see the names of a
-// policy that belongs to policyTenant: a system-tenant caller may see any,
-// a tenant caller only its own tenant's. A subject with no tenant may see
-// none.
-func attributionVisibleTo(subject *iam.Subject, policyTenant string) bool {
-	if subject == nil {
+// attributionVisibleTo reports whether the authenticated caller ctx carries
+// may see the names of a policy that belongs to policyTenant: a system-tenant
+// caller may see any, a tenant caller only its own tenant's. With no
+// authenticated identity, or one bound to no tenant, it may see none.
+func attributionVisibleTo(ctx context.Context, policyTenant string) bool {
+	caller := qrdbsdk.IdentityFromContext(ctx)
+	if caller == nil || caller.TenantID == "" {
 		return false
 	}
-	caller := subject.TenantID
-	if caller == "" {
-		caller = subject.Tenant
-	}
-	if caller == "" {
-		return false
-	}
-	caller = qrdbsdk.NormalizeTenantID(caller)
-	if qrdbsdk.IsSystemTenant(caller) {
+	callerTenant := qrdbsdk.NormalizeTenantID(caller.TenantID)
+	if qrdbsdk.IsSystemTenant(callerTenant) {
 		return true
 	}
-	return caller == qrdbsdk.NormalizeTenantID(policyTenant)
+	return callerTenant == qrdbsdk.NormalizeTenantID(policyTenant)
 }
 
 // AuthorizeAttributed decides the request and names the policy behind an

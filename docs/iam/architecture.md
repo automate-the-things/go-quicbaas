@@ -165,12 +165,14 @@ row); policy distribution through the PEP has no clean-up row yet.
   authorizer above; `Subscribe` streams a snapshot plus polled changes from
   the QuicBaaS policy store to external enforcement points.
 - **Allow attribution.** An allow from `Check` names the ABAC policy and rule
-  that granted it (`matched_policy`, `matched_rule`). A caller sees the names
-  only of its own tenant's policies; a system-tenant caller sees every name. A
-  grant by a policy of another tenant, the system tenant's platform-wide
-  policies included, is reported as `(system tenant policy)` or
-  `(another tenant's policy)` with no rule name, and so is any grant to a
-  caller whose subject names no tenant. An RBAC grant names no policy.
+  that granted it (`matched_policy`, `matched_rule`). The caller is the
+  authenticated identity of the request, never the subject the check names.
+  A caller sees the names only of its own tenant's policies; a system-tenant
+  caller sees every name. A grant by a policy of another tenant, the system
+  tenant's platform-wide policies included, is reported as
+  `(system tenant policy)` or `(another tenant's policy)` with no rule name,
+  and the reason names no policy; so is every grant when the request carries
+  no authenticated caller bound to a tenant. An RBAC grant names no policy.
 
 Policy simulation (`pkg/server/abac_simulator.go`) runs a candidate policy
 through go-qrdb's ABAC decorator over a deny-all base.
