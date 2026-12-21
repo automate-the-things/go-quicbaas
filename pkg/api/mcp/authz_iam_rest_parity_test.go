@@ -89,6 +89,46 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 	}
 }
 
+// TestIAMTransportParityMCPUserDeleteAndRotateSecret pins the user delete and
+// app secret rotation tools to the grant their REST route and gRPC twin take
+// (#2865): users:delete for user delete, and tenants:create for secret
+// rotation, which tenants:update no longer opens. The resolved permission and
+// the served spec carry it.
+func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
+	want := map[string]qrdbToolResource{
+		// DELETE .../users/{user_id}; gRPC IAMService/DeleteUser.
+		"quicbaas_iam_user_delete": {"users", "delete"},
+		// POST .../apps/{client_id}/rotate-secret; gRPC RotateAppSecret.
+		"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
+	}
+	served := map[string]bool{}
+	for _, spec := range ModuleTools() {
+		expected, ok := want[spec.Name]
+		if !ok {
+			continue
+		}
+		served[spec.Name] = true
+		if spec.Public || spec.Resource != expected.resource || spec.Action != expected.action {
+			t.Errorf("served spec for %q is public=%v %s:%s, want %s:%s",
+				spec.Name, spec.Public, spec.Resource, spec.Action, expected.resource, expected.action)
+		}
+	}
+	for tool, expected := range want {
+		resource, action, ok := getToolQRDBPermission(tool)
+		if !ok || resource != expected.resource || action != expected.action {
+			t.Errorf("tool %q resolves to %s:%s (ok=%v), want %s:%s; "+
+				"the grant must not depend on which transport carried the call",
+				tool, resource, action, ok, expected.resource, expected.action)
+		}
+		if IsPublicTool(tool) {
+			t.Errorf("tool %q must not be public", tool)
+		}
+		if !served[tool] {
+			t.Errorf("tool %q not enumerated by ModuleTools", tool)
+		}
+	}
+}
+
 // TestIAMRESTParityMCPTenantScoped pins the cross-tenant guard on every
 // mapped federation, gdpr and policy tool that reads tenant_id.
 func TestIAMRESTParityMCPTenantScoped(t *testing.T) {
