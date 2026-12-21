@@ -398,6 +398,11 @@ FIPS_BUILD_TAGS := $(strip $(BUILD_TAGS))
 FIPS_BUILD_TAGS_ARG := -tags '$(strip $(FIPS_BUILD_TAGS))'
 # Integration tests need Raft (cluster mode), vector, and cloud object storage backends
 INTEGRATION_BUILD_TAGS := $(strip $(BUILD_TAGS)) raft vector qrdb_vector rag awss3 gcpstorage azureblob minio
+# The integration stack's test runner reads the default build tags from
+# QUICBAAS_BUILD_TAGS (test/integration/kubernetes_build_tag). Exporting it
+# hands it to every recipe, so each compose run, the generic integration-test
+# shard run included, passes it to the container.
+export QUICBAAS_BUILD_TAGS = $(strip $(BUILD_TAGS))
 
 # Docker - detect V2 vs V1
 DOCKER := docker
@@ -575,6 +580,30 @@ narrow_pkgs_set = want=$$($(GOCMD) list -e -tags '$(2)' -f '{{.ImportPath}}' $(1
 test_pkgs = $(call select_pkgs,$(GO_TEST_PKGS),TEST_TAGS,$(UNIT_TEST_PKGS))
 race_pkgs = $(call select_pkgs,$(GO_TEST_PKGS),BUILD_TAGS,$(RACE_PKGS))
 lint_pkgs = $(call select_pkgs,$(GO_LINT_PKGS),$(1),$(LINT_PKGS))
+
+# LINT_BASE / VET_BASE scope lint-go and vet to what a change touched (#3627):
+# scripts/lint-scope.sh names the packages BASE..TIP changed and their direct
+# importers under every tag set the gate runs, and the target re-runs itself
+# with GO_LINT_PKGS set to them. lane-verify fills BASE with the merge base and
+# TIP with the tip it checked out. Unset, each target runs as before; CI never
+# sets them.
+LINT_BASE ?=
+LINT_TIP ?= HEAD
+VET_BASE ?=
+VET_TIP ?= HEAD
+
+# scoped_make is a recipe fragment for
+# $(call scoped_make,BASE VAR,TIP VAR,TAG SETS,TARGET,RECIPE IF NONE): it runs
+# TARGET with BASE VAR cleared, over every package when the scope is ALL, over
+# the scoped packages otherwise, and RECIPE IF NONE when no Go package changed.
+scoped_make = scope=$$(sh scripts/lint-scope.sh '$($(1))' '$($(2))' $(3)) || { echo "$(RED)$@: scripts/lint-scope.sh $($(1)) $($(2)) failed$(NC)"; exit 1; }; \
+	case $$scope in \
+	ALL) echo "$(BLUE)$@: $(1)=$($(1)) changes a file every package depends on: running every package$(NC)"; \
+		exec $(MAKE) --no-print-directory $(4) $(1)= ;; \
+	'') echo "$(YELLOW)$@: $(1)=$($(1)) touches no Go package$(NC)"; $(5) ;; \
+	*) scope=$$(echo $$scope); echo "$(BLUE)$@: $(1)=$($(1)) scopes the run to: $$scope$(NC)"; \
+		exec $(MAKE) --no-print-directory $(4) $(1)= GO_LINT_PKGS="$$scope" ;; \
+	esac
 # The note names no target: `make lint` must run the very commands lint-core runs.
 no_selected_pkgs = echo "$(YELLOW)No package of $(1) is in this target's list$(NC)"
 
@@ -677,6 +706,23 @@ proto-format: ## Format proto files
 	else \
 		$(BUF) format -w; \
 	fi
+
+.PHONY: proto-publish
+# The API proto artifact a release publishes (plugin-kit, #3571): api/proto and
+# the go-qrdb protos they import, at their import paths, with a descriptor set
+# and VERSION, as one tarball with its .sha256. A plugin in any language
+# compiles against it with `protoc -I <unpacked>` and needs no SDK of ours.
+# scripts/release/protopack refuses an artifact missing an imported file.
+PROTO_PUBLISH_VERSION ?= $(VERSION)
+PROTO_PUBLISH_OUT ?= go-quicbaas-protos-$(PROTO_PUBLISH_VERSION).tgz
+proto-publish: check-proto-tools ## Pack the API protos and their imports as the release proto artifact
+	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
+		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+		exit 1; \
+	fi
+	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)" -protoc $(PROTOC) \
+		-version "$(PROTO_PUBLISH_VERSION)" -out "$(PROTO_PUBLISH_OUT)"
 
 .PHONY: proto-clean
 proto-clean: ## Remove generated protobuf files
@@ -852,7 +898,12 @@ $(SECURE_ANALYZER_SELFTEST_STAGES): secure-analyzer-self-test-%: secure-analyzer
 
 
 .PHONY: vet
-vet: ## Run go vet across every tag pass (untagged vet skips tag-gated packages)
+# VET_BASE=<sha> [VET_TIP=<sha>] scopes the three tag passes to what the
+# change touched (see LINT_BASE above); vet-integration still runs whole.
+vet: ## Run go vet across every tag pass (untagged vet skips tag-gated packages); VET_BASE=<sha> VET_TIP=<sha> scopes the three tag passes to the touched packages and their importers, vet-integration stays whole
+ifneq ($(strip $(VET_BASE)),)
+	@$(call scoped_make,VET_BASE,VET_TIP,'$(TEST_TAGS)' '$(MINIMAL_TEST_TAGS)' '$(DESKTOP_TEST_TAGS)',vet,exec $(MAKE) --no-print-directory vet-integration VET_BASE=)
+else
 	@echo "$(BLUE)Running go vet (maximal tags)...$(NC)"
 	@$(call lint_pkgs,TEST_TAGS); [ -z "$$pkgs" ] || $(GOCMD) vet -tags '$(TEST_TAGS)' $$pkgs
 	@echo "$(BLUE)Running go vet (minimal tags)...$(NC)"
@@ -860,6 +911,7 @@ vet: ## Run go vet across every tag pass (untagged vet skips tag-gated packages)
 	@echo "$(BLUE)Running go vet (desktop GUI tags)...$(NC)"
 	@$(call lint_pkgs,DESKTOP_TEST_TAGS); [ -z "$$pkgs" ] || $(GOCMD) vet -tags '$(DESKTOP_TEST_TAGS)' $$pkgs
 	@$(MAKE) --no-print-directory vet-integration
+endif
 
 ##@ Build
 
@@ -1265,7 +1317,12 @@ install: build ## Install the binary
 # TAG_GATE_EXEMPT the package stopped compiling against go-signal unnoticed
 # (#2430); a test-only tag keeps it built and tested without putting the
 # bridge in a shipped binary.
-TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal $(CONTAINER_LIB_TAGS)
+#
+# kubernetes compiles the CRI endpoint and the Kubernetes adapters
+# (pkg/kubernetes/, SPEC row kubernetes-build-tag) into the maximal pass; the
+# minimal pass, built from BUILD_TAGS, compiles their !kubernetes stubs. It is
+# off in every shipped binary by default: GO_BUILD_TAGS=kubernetes builds it in.
+TEST_EXTRA_TAGS := canary otel l2_redis rest quic mcp rag tpm_simulator quicbaas_signal kubernetes $(CONTAINER_LIB_TAGS)
 
 # Note: Go 1.25+ requires space-separated tags, not comma-separated.
 # The leading !integration is documentation: `integration` is simply absent
@@ -1555,6 +1612,20 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 	@MAKE='$(MAKE)' sh scripts/check-feature-map.sh
 	@MAKE='$(MAKE)' sh scripts/touched-features_test.sh
 	@MAKE='$(MAKE)' sh scripts/touched-packages_test.sh
+	@sh scripts/lint-scope_test.sh
+
+.PHONY: openapi check-openapi
+# SPEC row openapi-generated: api/openapi/quicbaas-v1.yaml is generated from
+# the REST route table (pkg/api/rest Routes(), the base build's routes) and is
+# never edited by hand. TestOpenAPIDocument_MatchesRouteTable, which the unit
+# test stage runs under the rest tag, fails CI when the file and the table
+# differ; check-openapi runs that test alone, and openapi rewrites the file.
+OPENAPI_TEST := -tags 'rest' -run '^TestOpenAPIDocument_MatchesRouteTable$$' ./pkg/api/rest/
+openapi: ## Regenerate api/openapi/quicbaas-v1.yaml from the REST route table
+	@$(GOTEST) $(OPENAPI_TEST) -count=1 -update-openapi
+	@echo "$(GREEN)Wrote api/openapi/quicbaas-v1.yaml$(NC)"
+check-openapi: ## Fail if api/openapi/quicbaas-v1.yaml differs from the REST route table
+	@$(GOTEST) $(OPENAPI_TEST) -count=1
 
 .PHONY: check-ci-image-cache
 # scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v6 against
@@ -1794,8 +1865,10 @@ test-fips: ## Run tests in FIPS mode
 
 # FIPS_ONLY_ENV activates the Go Cryptographic Module and puts it in the mode
 # that REFUSES every unapproved algorithm instead of merely preferring approved
-# ones. A package listed under test-fips-conformance passes here only if every
-# primitive it reaches is FIPS 140-3 approved.
+# ones. A package listed under test-fips-conformance passes here only if none
+# of the Go Cryptographic Module's operations it reaches is refused. An
+# algorithm outside that module (BLAKE2b in pkg/util/hash) is not checked, so a
+# pass is no proof that every primitive the tests exercise is approved.
 FIPS_ONLY_ENV = GOFIPS140=latest GODEBUG=fips140=only
 
 # FIPS_LOGIN_TESTS are the client-secret login paths (PBKDF2-HMAC-SHA256
@@ -1818,42 +1891,43 @@ test-fips-conformance: ## Run the FIPS conformance pass (GODEBUG=fips140=only)
 	@echo "$(YELLOW)Envelope DEK algorithm gate: $(FIPS_DEK_TESTS)$(NC)"
 	$(FIPS_ONLY_ENV) $(GOTEST) -run '$(FIPS_DEK_TESTS)' ./pkg/service/
 	@echo "$(GREEN)FIPS conformance pass complete$(NC)"
-	@echo "$(YELLOW)NOT covered: ./pkg/security (keyring at-rest encryption).$(NC)"
-	@echo "$(YELLOW)  Its AEAD comes from go-xkms pkg/crypto/aead.NewGCM, which builds$(NC)"
-	@echo "$(YELLOW)  cipher.NewGCM with a caller-supplied IV and is refused under$(NC)"
-	@echo "$(YELLOW)  fips140=only. The fix is upstream; adding the package here would$(NC)"
-	@echo "$(YELLOW)  report a go-xkms defect as a quicbaas one.$(NC)"
+	@echo "$(YELLOW)This is the curated subset. make test-fips-gate runs every package, pkg/security included (#3037),$(NC)"
+	@echo "$(YELLOW)  under fips140=only; it is not a required check and no push runs it yet (a ci.yml fips-gate job waits on #2846): nightly test-fips-shard is the full run.$(NC)"
 
-# FIPS_PKGS is the scope of the full fips140=only unit run (nightly.yml): the
-# whole root module, untagged. It is not test-fips-conformance's curated
-# subset: packages that reach an unapproved algorithm fail here.
+# FIPS_PKGS is the scope of the full fips140=only unit runs (test-fips-shard in
+# nightly.yml, test-fips-gate, for ci.yml's planned fips-gate job, #2846): the whole root
+# module, untagged, api/proto included. It is not test-fips-conformance's
+# curated subset: a test that reaches an operation the Go Cryptographic Module
+# refuses under fips140=only fails here.
 FIPS_PKGS ?= ./...
+
+# fips_packages is a recipe fragment: it sets pkgs to every package of
+# FIPS_PKGS, with no implicit filter (go_packages drops /proto$$, and
+# api/proto has handwritten tests), and exits 1, naming the target, when go
+# list fails or finds nothing.
+fips_packages = pkgs=$$(go list $(FIPS_PKGS)) || { echo "$(RED)$@: go list failed, so there is nothing to test$(NC)"; exit 1; }; \
+	if [ -z "$$pkgs" ]; then echo "$(RED)$@: go list found no package in $(FIPS_PKGS)$(NC)"; exit 1; fi
 FIPS_TIMEOUT := 15m
 
 .PHONY: test-fips-shard
 test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEBUG=fips140=only
-	@$(call go_packages,$(FIPS_PKGS),/proto$$); \
+	@$(fips_packages); \
 	$(call shard_packages,); \
 	printf "$(BLUE)FIPS shard $(SHARD) of $(SHARDS): %s packages$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)"; \
 	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
 # FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: the packages
-# that refuse under fips140=only today. One `FIPS_EXCLUDE +=` line per package,
-# with its remediation issue in the comment. The list may only shrink: an entry
-# is removed when its fix lands. test-fips-gate fails on an entry that names no
-# package, and test/buildgates checks every entry.
+# that refuse under fips140=only. It is empty: the 11 packages #3229 listed
+# had been remediated on main before it landed (#2710, #2939, #2940, #3036,
+# #3037, #3063, #3239; docs/security-hardening/engineering.md maps each), and
+# the gate passes over the whole module (#1660). One
+# `FIPS_EXCLUDE +=` line per package, with its remediation issue in the
+# comment. The list may only shrink: an entry is removed when its fix lands,
+# and adding one means a change made a compliant package refuse, so fix the
+# change instead. test-fips-gate fails on an entry that names no package, and
+# test/buildgates checks that Make evaluates the list empty and that every
+# assignment to it, in any spelling (`FIPS_EXCLUDE+=` too), cites an issue.
 FIPS_EXCLUDE :=
-FIPS_EXCLUDE += ./pkg/api/grpc            # test CSRs use RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/backup              # AES-GCM with caller-chosen nonces (#2846)
-FIPS_EXCLUDE += ./pkg/catalog             # AES-GCM with caller-chosen nonces (#2846)
-FIPS_EXCLUDE += ./pkg/iam                 # TOTP HMAC-SHA1 (#1660)
-FIPS_EXCLUDE += ./pkg/sdlc                # ed25519 test keys from a non-crypto/rand reader (#1660)
-FIPS_EXCLUDE += ./pkg/secrets             # AES-GCM with caller-chosen nonces, ChaCha20-Poly1305 (#2846)
-FIPS_EXCLUDE += ./pkg/security            # go-xkms symmetric AEAD with a caller-supplied nonce (#2846)
-FIPS_EXCLUDE += ./pkg/server              # AES-GCM with caller-chosen nonces; test RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/service             # go-xkms symmetric AEAD; test RSA keys under 2048 bits (#2846)
-FIPS_EXCLUDE += ./pkg/signalbridge        # X25519 and SHA-1 (Signal primitives) (#1660)
-FIPS_EXCLUDE += ./pkg/xkms                # X25519 ECDH-ES (#1660)
 
 .PHONY: test-fips-gate
 test-fips-gate: ## Run the scoped FIPS gate: FIPS_PKGS minus FIPS_EXCLUDE under GODEBUG=fips140=only
@@ -1861,7 +1935,7 @@ test-fips-gate: ## Run the scoped FIPS gate: FIPS_PKGS minus FIPS_EXCLUDE under 
 	if [ -n "$(strip $(FIPS_EXCLUDE))" ]; then \
 		excl=$$(go list $(FIPS_EXCLUDE)) || { echo "$(RED)$@: a FIPS_EXCLUDE entry names no package; remove or fix it$(NC)"; exit 1; }; \
 	fi; \
-	$(call go_packages,$(FIPS_PKGS),/proto$$); \
+	$(fips_packages); \
 	if [ -n "$$excl" ]; then pkgs=$$(printf '%s\n' "$$pkgs" | grep -vxF -e "$$excl"); fi; \
 	if [ -z "$$pkgs" ]; then echo "$(RED)$@: FIPS_EXCLUDE leaves no package to test$(NC)"; exit 1; fi; \
 	$(call shard_packages,); \
@@ -2019,11 +2093,11 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	cache-redis cli cluster containerruntime dataplane dek durability embedded \
 	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
-	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
+	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage
+	workerimage kubernetes-build-tag plugin-namespace
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2054,6 +2128,7 @@ FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_te
 FEATURE_PATHS_messaging         := test/integration/messaging/
 FEATURE_PATHS_multiprotocol     := test/integration/multiprotocol/
 FEATURE_PATHS_observability     := test/integration/observability/
+FEATURE_PATHS_openapi-generated := test/integration/openapi-generated/ api/openapi/ pkg/api/rest/openapi.go pkg/api/rest/openapi_test.go
 FEATURE_PATHS_orchestration     := test/integration/orchestration/
 FEATURE_PATHS_orchestration-gpu := test/integration/orchestration_gpu/
 FEATURE_PATHS_orchestrator      := test/integration/orchestrator/ test/integration/cli/orchestrator_inference*
@@ -2085,6 +2160,9 @@ FEATURE_PATHS_transactions      := test/integration/transactions/
 FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
 FEATURE_PATHS_workerimage       := test/integration/workerimage/
+FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
+FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
+	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
 # Support code every feature uses: a change here runs every feature, and its
 # own tests belong to every feature (they run in `make integration-test`).
 INTEGRATION_SHARED_PATHS := test/integration/helpers/ test/integration/certfixture/ test/integration/authzfake/
@@ -2492,6 +2570,15 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE1_HTTP_PORT=$${NODE1_HTTP##*:}; \
 	NODE2_HTTP_PORT=$${NODE2_HTTP##*:}; \
 	NODE3_HTTP_PORT=$${NODE3_HTTP##*:}; \
+	NODE1_GRPC=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 50051); \
+	NODE2_GRPC=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 50051); \
+	NODE3_GRPC=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node3 50051); \
+	NODE1_GRPC_PORT=$${NODE1_GRPC##*:}; \
+	NODE2_GRPC_PORT=$${NODE2_GRPC##*:}; \
+	NODE3_GRPC_PORT=$${NODE3_GRPC##*:}; \
+	if [ -z "$$NODE1_GRPC_PORT" ] || [ -z "$$NODE2_GRPC_PORT" ] || [ -z "$$NODE3_GRPC_PORT" ]; then \
+		echo "$(RED)Error: a cluster node published no gRPC port$(NC)"; exit 1; \
+	fi; \
 	echo "$(YELLOW)Waiting for all 3 cluster nodes to become ready (up to 120s)...$(NC)"; \
 	NODE_URLS="https://localhost:$$NODE1_HTTP_PORT https://localhost:$$NODE2_HTTP_PORT https://localhost:$$NODE3_HTTP_PORT"; \
 	WAIT_STACK_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; export WAIT_STACK_CA; \
@@ -2503,6 +2590,11 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node4; \
 	NODE4_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node4 8080); \
 	NODE4_HTTP_PORT=$${NODE4_HTTP##*:}; \
+	NODE4_GRPC=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node4 50051); \
+	NODE4_GRPC_PORT=$${NODE4_GRPC##*:}; \
+	if [ -z "$$NODE4_GRPC_PORT" ]; then \
+		echo "$(RED)Error: node4 published no gRPC port$(NC)"; exit 1; \
+	fi; \
 	echo "$(YELLOW)Adding node4 to the Raft cluster via REST AddNode API (trying all nodes to find the leader)...$(NC)"; \
 	NODE4_IDENTITY=spki:$$(openssl x509 -in $$CLUSTER_DIR/cluster-certs/node4.crt -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1); \
 	WAIT_STACK_ADMIN_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
@@ -2522,6 +2614,10 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	QUICBAAS_NODE2_URL="https://localhost:$$NODE2_HTTP_PORT" \
 	QUICBAAS_NODE3_URL="https://localhost:$$NODE3_HTTP_PORT" \
 	QUICBAAS_NODE4_URL="https://localhost:$$NODE4_HTTP_PORT" \
+	QUICBAAS_NODE1_GRPC="localhost:$$NODE1_GRPC_PORT" \
+	QUICBAAS_NODE2_GRPC="localhost:$$NODE2_GRPC_PORT" \
+	QUICBAAS_NODE3_GRPC="localhost:$$NODE3_GRPC_PORT" \
+	QUICBAAS_NODE4_GRPC="localhost:$$NODE4_GRPC_PORT" \
 	QUICBAAS_NODE1_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node1" \
 	QUICBAAS_NODE2_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node2" \
 	QUICBAAS_NODE3_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node3" \
@@ -3664,17 +3760,23 @@ lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer s
 
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
-# both ship in the devcontainer toolchain image). ACTIONLINT_FILES names
-# ci.yml alone until release.yml's shellcheck findings are fixed.
-ACTIONLINT_FILES ?= .github/workflows/ci.yml
+# both ship in the devcontainer toolchain image). ACTIONLINT_FILES names the
+# workflows held to it: ci.yml and release.yml (#3466).
+ACTIONLINT_FILES ?= .github/workflows/ci.yml .github/workflows/release.yml
 actionlint: ## Lint the GitHub Actions workflows with actionlint and shellcheck
 	@actionlint $(ACTIONLINT_FILES)
 
 .PHONY: lint-go
 # 205 s wall on the same node right after lint-pre (load average 59-65,
 # warm lint cache). A cold lint cache is far slower; see the --timeout note.
-lint-go: ## Run golangci-lint alone (the second half of `make lint`)
+# LINT_BASE=<sha> [LINT_TIP=<sha>] lints only what the change touched (see
+# LINT_BASE above); `make lint` and CI are not scoped.
+lint-go: ## Run golangci-lint alone (the second half of `make lint`); LINT_BASE=<sha> LINT_TIP=<sha> lints only the touched packages and their importers
+ifneq ($(strip $(LINT_BASE)),)
+	@$(call scoped_make,LINT_BASE,LINT_TIP,'$(LINT_BUILD_TAGS)',lint-go,exit 0)
+else
 	$(GOLANGCI_LINT_RECIPE)
+endif
 
 .PHONY: lint-core
 # #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
@@ -5521,6 +5623,21 @@ integration-test-attestation: ## Run attestation Verifier CLI integration tests 
 integration-test-account: ## Run pooled provider account CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAgentAccount ./test/integration/cli/..."
 
+# SPEC row kubernetes-build-tag is a property of the build, not of a running
+# node, so its suite drives the Go toolchain on the default tag set
+# (BUILD_TAGS, without kubernetes) and on it plus kubernetes: no k8s.io module
+# in the shipped binaries, the CRI endpoint's descriptive error without the
+# tag, and no unit, key release, policy or image package behind it. No Docker.
+.PHONY: integration-test-kubernetes-build-tag
+integration-test-kubernetes-build-tag: ## Run the kubernetes build tag integration tests (default build links no k8s.io; stub error without the tag)
+	@echo "$(BLUE)Running kubernetes build tag integration tests...$(NC)"
+	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/kubernetes_build_tag/...
+
+.PHONY: integration-test-plugin-namespace
+integration-test-plugin-namespace: ## Run the plugin namespace guard suite (guards pass on the shipped tags; a planted reserved name fails the build). No Docker.
+	@echo "$(BLUE)Running plugin namespace guard integration tests...$(NC)"
+	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_namespace/...
+
 # =============================================================================
 # KV Store Adapter Tests
 # =============================================================================
@@ -5581,6 +5698,15 @@ test-sdk-go-coverage-html: test-sdk-go-coverage ## Generate HTML coverage report
 	@echo "$(GREEN)Coverage report generated: sdk/go/coverage.html$(NC)"
 
 # Note: integration-test-sdk-go is defined in the dynamic section above
+
+.PHONY: integration-test-plugin-kit
+# plugin-kit (#3571): the release proto artifact is packed from this tree and a
+# plugin proto outside the repository compiles against it alone. protoc is
+# required here; the unit run skips those tests without it.
+integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact)
+	@echo "$(BLUE)Running plugin-kit integration tests...$(NC)"
+	@PROTOPACK_REQUIRE_PROTOC=1 $(GOTEST) -count=1 ./scripts/release/protopack/...
+	@echo "$(GREEN)✓ plugin-kit integration tests passed$(NC)"
 
 .PHONY: integration-test-sdk-go-mock
 integration-test-sdk-go-mock: ## Run Go SDK mock-based tests only (no Docker required)
@@ -6146,6 +6272,7 @@ export IT_GOCACHE_DIR
 DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 	INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' QUICBAAS_INTEGRATION_IMAGE='$(INTEGRATION_IMAGE)' \
 	INTEGRATION_BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' \
+	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' \
 	GO_VERSION='$(GO_VERSION)' GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
 	DEVCONTAINER_GOPROXY_FILE="$${devcontainer_goproxy:-/dev/null}" \
 	GOMODAUTH_ENV='$(GOMODAUTH_ENV)' RUN_UID="$$(id -u)" RUN_GID="$$(id -g)" \

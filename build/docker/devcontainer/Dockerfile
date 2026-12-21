@@ -74,8 +74,19 @@ RUN --mount=type=secret,id=goproxy \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
     done; \
     go build -ldflags "-X main.Version=${gosec_version}" -o "${GOBIN}/gosec" github.com/securego/gosec/v2/cmd/gosec; \
-    cd /; rm -rf /tmp/gosec /tmp/tools-mod; \
-    "${GOBIN}/gosec" -version
+    cd /; rm -rf /tmp/gosec; \
+    "${GOBIN}/gosec" -version; \
+    # trivy from source with the image's Go and the floors: the release binary links Go 1.27.4 and x/net v0.62.0.
+    trivy_version="$(pin TRIVY_VERSION)"; \
+    mkdir /tmp/trivy; cd /tmp/trivy; \
+    go mod init build.local/trivy; \
+    go get "github.com/aquasecurity/trivy/cmd/trivy@${trivy_version}"; \
+    for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
+        if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
+    done; \
+    go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${trivy_version#v}" -o "${GOBIN}/trivy" github.com/aquasecurity/trivy/cmd/trivy; \
+    cd /; rm -rf /tmp/trivy /tmp/tools-mod; \
+    "${GOBIN}/trivy" --version
 
 # The release binaries, each checked against the SHA-256 pinned beside its version.
 RUN set -eu; \
@@ -83,15 +94,10 @@ RUN set -eu; \
         [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
         printf '%s' "$v"; }; \
     case "$(uname -m)" in \
-        x86_64) arch=X86_64; trivy_asset=Linux-64bit; shellcheck_arch=x86_64 ;; \
-        aarch64) arch=AARCH64; trivy_asset=Linux-ARM64; shellcheck_arch=aarch64 ;; \
+        x86_64) arch=X86_64; shellcheck_arch=x86_64 ;; \
+        aarch64) arch=AARCH64; shellcheck_arch=aarch64 ;; \
         *) echo "no tool pins for $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    trivy_version="$(pin TRIVY_VERSION)"; \
-    trivy_tarball="trivy_${trivy_version#v}_${trivy_asset}.tar.gz"; \
-    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${trivy_tarball}" "https://github.com/aquasecurity/trivy/releases/download/${trivy_version}/${trivy_tarball}"; \
-    echo "$(pin TRIVY_SHA256_${arch})  /tmp/${trivy_tarball}" | sha256sum -c -; \
-    tar -xzf "/tmp/${trivy_tarball}" -C "${GOBIN}" trivy; \
     shellcheck_version="$(pin SHELLCHECK_VERSION)"; \
     shellcheck_tarball="shellcheck-${shellcheck_version}.linux.${shellcheck_arch}.tar.xz"; \
     curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${shellcheck_tarball}" "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/${shellcheck_tarball}"; \
@@ -99,7 +105,6 @@ RUN set -eu; \
     tar -xJf "/tmp/${shellcheck_tarball}" -C /tmp; \
     install -m 0755 "/tmp/shellcheck-${shellcheck_version}/shellcheck" "${GOBIN}/shellcheck"; \
     rm -rf /tmp/*.tar.* "/tmp/shellcheck-${shellcheck_version}"; \
-    "${GOBIN}/trivy" --version; \
     "${GOBIN}/shellcheck" --version
 
 FROM base AS toolchain

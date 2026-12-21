@@ -71,6 +71,10 @@ RUN apk add --no-cache \
     # git-daemon provides git-http-backend for the SDLC e2e test forge.
     git-daemon \
     openssh-keygen \
+    # openssh (sshd and the ssh client) for the fleet_enrollment SSH checkout
+    # test: its fixture forge runs on this image, so no package is fetched
+    # while the test runs (#3575).
+    openssh \
     make \
     docker-cli \
     docker-cli-compose
