@@ -18,8 +18,7 @@
 // platformctl. The builders are deliberately transport-agnostic so the
 // surrounding tests can drive them through RunForAllTransports.
 //
-// Mutation verbs (init, init-shamir, unseal, unseal-shares, seal, rekey,
-// recovery) are not safe to run against the shared integration cluster
+// Mutation verbs (unseal, seal, recovery) are not safe to run against the shared integration cluster
 // because barrier state is daemon-global — one rogue seal stops every
 // downstream subtest cold. Tests that exercise those verbs MUST spawn a
 // fresh daemon via spawnFreshBarrierDaemon and route the CommandDef
@@ -37,7 +36,6 @@ package cli
 
 import (
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -70,196 +68,6 @@ func BarrierStatusJSONCommand() CommandDef {
 		Args:           []string{"barrier", "status", "--output", "json"},
 		ExpectSuccess:  true,
 		Timeout:        15 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// =============================================================================
-// Init verb
-// =============================================================================
-
-// BarrierInitCommand builds `quicbaas barrier init` with the supplied
-// strategy. secret is omitted under "none" so callers do not need to
-// remember the per-strategy flag matrix.
-func BarrierInitCommand(strategy, secret string) CommandDef {
-	args := []string{"barrier", "init", "--barrier-strategy", strategy}
-	if secret != "" {
-		args = append(args, "--passphrase", secret)
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init %s", strategy),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitWithPINsCommand builds `quicbaas barrier init` with the
-// supplied strategy + secret + SO/User PIN pair. Used by the dual-control
-// matrix row.
-func BarrierInitWithPINsCommand(strategy, secret, soPin, userPin string) CommandDef {
-	args := []string{
-		"barrier", "init",
-		"--barrier-strategy", strategy,
-		"--passphrase", secret,
-		"--so-pin", soPin,
-		"--user-pin", userPin,
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init %s (pinned)", strategy),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitNoneRejectsPINsCommand builds the negative-path command
-// asserting that --so-pin/--user-pin are rejected under
-// --barrier-strategy=none. The test asserts ExpectSuccess=false and that
-// the PINsNotAllowedError string surfaces in stderr.
-func BarrierInitNoneRejectsPINsCommand(soPin, userPin string) CommandDef {
-	args := []string{
-		"barrier", "init",
-		"--barrier-strategy", "none",
-		"--so-pin", soPin,
-		"--user-pin", userPin,
-	}
-	return CommandDef{
-		Name:           "barrier init none rejects pins",
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"--so-pin/--user-pin are not allowed", "barrier-strategy=none"},
-		Timeout:        15 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitInvalidStrategyCommand builds the negative-path command
-// asserting an unknown --barrier-strategy is rejected with the canonical
-// validation error from cmd/quicbaas/barrier.go.
-func BarrierInitInvalidStrategyCommand() CommandDef {
-	args := []string{
-		"barrier", "init",
-		"--barrier-strategy", "bogus",
-		"--passphrase", "x",
-	}
-	return CommandDef{
-		Name:           "barrier init invalid strategy",
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"none", "passphrase", "shamir"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitMissingSecretCommand asserts the canonical "secret required
-// for passphrase/shamir" rule.
-func BarrierInitMissingSecretCommand(strategy string) CommandDef {
-	args := []string{"barrier", "init", "--barrier-strategy", strategy}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init %s missing secret", strategy),
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"--passphrase is required"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitSoloPinCommand asserts the dual-control rule: --so-pin
-// without --user-pin (or vice versa) is rejected.
-func BarrierInitSoloPinCommand(pinFlag, pinValue string) CommandDef {
-	args := []string{
-		"barrier", "init",
-		"--barrier-strategy", "passphrase",
-		"--passphrase", "pp",
-		pinFlag, pinValue,
-	}
-	missing := "--user-pin"
-	if pinFlag == "--user-pin" {
-		missing = "--so-pin"
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init solo %s requires %s", pinFlag, missing),
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"requires"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// =============================================================================
-// Init-Shamir verb
-// =============================================================================
-
-// BarrierInitShamirCommand builds `quicbaas barrier init-shamir` with the
-// supplied secret + threshold + total.
-func BarrierInitShamirCommand(secret string, threshold, total int) CommandDef {
-	return CommandDef{
-		Name: fmt.Sprintf("barrier init-shamir %d-of-%d", threshold, total),
-		Args: []string{
-			"barrier", "init-shamir",
-			"--passphrase", secret,
-			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
-		},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitShamirJSONCommand mirrors BarrierInitShamirCommand but
-// requests JSON output so the test can decode the share list directly.
-func BarrierInitShamirJSONCommand(secret string, threshold, total int) CommandDef {
-	cmd := BarrierInitShamirCommand(secret, threshold, total)
-	cmd.Args = append(cmd.Args, "--output", "json")
-	cmd.Name = cmd.Name + " (json)"
-	return cmd
-}
-
-// BarrierInitShamirMissingFlagCommand builds the required-flag negative
-// matrix used by TestBarrierInit_ShamirRequiresParams. The omitFlag
-// parameter selects which of (--passphrase, --threshold, --total) is removed.
-func BarrierInitShamirMissingFlagCommand(omitFlag string) CommandDef {
-	args := []string{"barrier", "init-shamir"}
-	if omitFlag != "--passphrase" {
-		args = append(args, "--passphrase", "test-secret")
-	}
-	if omitFlag != "--threshold" {
-		args = append(args, "--threshold", "2")
-	}
-	if omitFlag != "--total" {
-		args = append(args, "--total", "3")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init-shamir missing %s", omitFlag),
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{strings.TrimPrefix(omitFlag, "--")},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitShamirThresholdExceedsTotalCommand asserts the canonical
-// "threshold > total" validation error.
-func BarrierInitShamirThresholdExceedsTotalCommand() CommandDef {
-	return CommandDef{
-		Name: "barrier init-shamir threshold > total",
-		Args: []string{
-			"barrier", "init-shamir",
-			"--passphrase", "test",
-			"--threshold", "5",
-			"--total", "3",
-		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"--threshold cannot exceed --total"},
-		Timeout:        10 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
 }
@@ -649,32 +457,4 @@ func BarrierRecoveryRecoverNoSharesCommand() CommandDef {
 		Timeout:        10 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
-}
-
-// =============================================================================
-// Suites
-// =============================================================================
-
-// BarrierInitSuite returns an init -> status -> seal -> unseal lifecycle
-// suite for the named strategy. The lifecycle exercises the canonical
-// happy path end-to-end so a regression in any verb surfaces in the same
-// subtest pass that initialised the daemon.
-//
-// secret is required for passphrase/shamir strategies and ignored for
-// "none". soPin / userPin are forwarded under passphrase/shamir only.
-func BarrierInitSuite(strategy, secret, soPin, userPin string) []CommandDef {
-	suite := make([]CommandDef, 0, 4)
-
-	if strategy == "none" {
-		suite = append(suite, BarrierInitCommand("none", ""))
-	} else if soPin != "" && userPin != "" {
-		suite = append(suite, BarrierInitWithPINsCommand(strategy, secret, soPin, userPin))
-	} else {
-		suite = append(suite, BarrierInitCommand(strategy, secret))
-	}
-	// status MUST report the post-init strategy.
-	statusCmd := BarrierStatusCommand()
-	statusCmd.ExpectOutput = []string{strategy}
-	suite = append(suite, statusCmd)
-	return suite
 }

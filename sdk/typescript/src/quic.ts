@@ -69,14 +69,11 @@ import type {
   BarrierEnableEncryptionRequest,
   BarrierEnableEncryptionResponse,
   BarrierHasRecoveryKeysResponse,
-  BarrierInitRequest,
   BarrierRecoverWithKeysRequest,
   BarrierRecoveryKeysResponse,
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierRootTokenResponse,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
@@ -340,10 +337,8 @@ class QuicAuthClient implements AuthClient {
 // listener's frame protocol, which this SDK does not speak.
 export class QuicBarrierClient implements BarrierClient {
   async status(): Promise<BarrierStatusResponse> { return frameOnly('barrier', 'status'); }
-  async initialize(_req: BarrierInitRequest): Promise<void> { return frameOnly('barrier', 'initialize'); }
   async unseal(_req: BarrierUnsealRequest): Promise<void> { return frameOnly('barrier', 'unseal'); }
   async seal(_req?: BarrierSealRequest): Promise<void> { return frameOnly('barrier', 'seal'); }
-  async initializeShamir(_req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> { return frameOnly('barrier', 'initializeShamir'); }
   async unsealWithShare(_req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> { return frameOnly('barrier', 'unsealWithShare'); }
   async unsealWithShares(_req: BarrierUnsealSharesRequest): Promise<void> { return frameOnly('barrier', 'unsealWithShares'); }
   async rekey(_req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> { return frameOnly('barrier', 'rekey'); }

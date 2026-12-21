@@ -290,8 +290,6 @@ and are the preferred path for new integrations:
 ```
 # Barrier
 POST   /api/v1/barrier/status
-POST   /api/v1/barrier/init
-POST   /api/v1/barrier/init-shamir
 POST   /api/v1/barrier/unseal
 POST   /api/v1/barrier/unseal-share
 POST   /api/v1/barrier/unseal-shares

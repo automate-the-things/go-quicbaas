@@ -38,13 +38,9 @@ import (
 // optional; nil fields return zero-valued responses.
 type fakeBarrierClient struct {
 	statusFunc         func(ctx context.Context) (*qrdbtransport.BarrierStatusResponse, error)
-	initFunc           func(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error
-	initShamirFunc     func(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error)
 	unsealFunc         func(ctx context.Context, req *qrdbtransport.BarrierUnsealRequest) error
 	sealFunc           func(ctx context.Context) error
 	genRecoveryFunc    func(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error)
-	lastInitReq        *qrdbtransport.BarrierInitializeRequest
-	lastInitShamirReq  *qrdbtransport.BarrierInitializeShamirRequest
 	lastUnsealReq      *qrdbtransport.BarrierUnsealRequest
 	lastGenRecoveryReq *qrdbtransport.BarrierGenerateRecoveryKeysRequest
 
@@ -140,26 +136,6 @@ func (f *fakeBarrierClient) BarrierStatus(ctx context.Context) (*qrdbtransport.B
 	return &qrdbtransport.BarrierStatusResponse{Sealed: true, Strategy: "shamir"}, nil
 }
 
-func (f *fakeBarrierClient) BarrierInitialize(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error {
-	f.lastInitReq = cloneBarrierInitReq(req)
-	if f.initFunc != nil {
-		return f.initFunc(ctx, req)
-	}
-	return nil
-}
-
-func (f *fakeBarrierClient) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-	f.lastInitShamirReq = cloneBarrierInitShamirReq(req)
-	if f.initShamirFunc != nil {
-		return f.initShamirFunc(ctx, req)
-	}
-	return &qrdbtransport.BarrierInitializeShamirResponse{
-		Threshold:   req.Threshold,
-		TotalShares: req.TotalShares,
-		ShareCount:  req.TotalShares,
-	}, nil
-}
-
 func (f *fakeBarrierClient) BarrierUnseal(ctx context.Context, req *qrdbtransport.BarrierUnsealRequest) error {
 	f.lastUnsealReq = cloneBarrierUnsealReq(req)
 	if f.unsealFunc != nil {
@@ -206,7 +182,6 @@ func resetBarrierFlags() {
 	barrierStrategy = ""
 	barrierTenantID = ""
 	barrierSOPin = ""
-	barrierUserPin = ""
 }
 
 // =============================================================================
@@ -220,12 +195,10 @@ func TestNewBarrierCommand_Shape(t *testing.T) {
 	assert.Equal(t, "barrier", cmd.Use)
 
 	expected := map[string]bool{
-		"status":      false,
-		"init":        false,
-		"init-shamir": false,
-		"unseal":      false,
-		"seal":        false,
-		"recovery":    false,
+		"status":   false,
+		"unseal":   false,
+		"seal":     false,
+		"recovery": false,
 	}
 	for _, sub := range cmd.Commands() {
 		if _, ok := expected[sub.Name()]; ok {
@@ -295,199 +268,6 @@ func TestBarrierStatus_FactoryError(t *testing.T) {
 	err := cmd.Execute()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "factory failure")
-}
-
-// =============================================================================
-// init
-// =============================================================================
-
-// TestBarrierInit_StrategyValidation covers --barrier-strategy validation.
-func TestBarrierInit_StrategyValidation(t *testing.T) {
-	cases := []struct {
-		name    string
-		args    []string
-		wantErr string
-	}{
-		{
-			name:    "invalid-strategy",
-			args:    []string{"--barrier-strategy", "bogus", "--passphrase", "x"},
-			wantErr: "must be one of none, passphrase, shamir",
-		},
-		{
-			name:    "missing-secret",
-			args:    []string{"--barrier-strategy", "passphrase"},
-			wantErr: "--passphrase is required",
-		},
-		{
-			name:    "none-with-secret",
-			args:    []string{"--barrier-strategy", "none", "--passphrase", "x"},
-			wantErr: "--passphrase is not allowed when --barrier-strategy=none",
-		},
-		{
-			name:    "user-pin-without-so-pin",
-			args:    []string{"--barrier-strategy", "passphrase", "--passphrase", "x", "--user-pin", "u"},
-			wantErr: "--user-pin requires --so-pin",
-		},
-		{
-			name:    "so-pin-without-user-pin",
-			args:    []string{"--barrier-strategy", "passphrase", "--passphrase", "x", "--so-pin", "s"},
-			wantErr: "--so-pin requires --user-pin",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			defer resetBarrierFlags()
-			cmd := newBarrierInitCommand()
-			cmd.SetArgs(tc.args)
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetErr(&out)
-			err := cmd.Execute()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
-}
-
-// TestBarrierInit_NoneRejectsPINs verifies that --barrier-strategy=none
-// rejects PINs with the typed PINsNotAllowedError.
-func TestBarrierInit_NoneRejectsPINs(t *testing.T) {
-	defer resetBarrierFlags()
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{"--barrier-strategy", "none", "--so-pin", "s", "--user-pin", "u"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	var typed *PINsNotAllowedError
-	require.ErrorAs(t, err, &typed, "want typed PINsNotAllowedError, got %T", err)
-	assert.Equal(t, "none", typed.Strategy)
-	assert.Equal(t, "init", typed.Op)
-}
-
-// TestBarrierInit_Success forwards every field to the SDK.
-func TestBarrierInit_Success(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{
-		"--barrier-strategy", "passphrase",
-		"--passphrase", "topsecret",
-		"--so-pin", "SO123",
-		"--user-pin", "USR123",
-	})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "topsecret", string(fc.lastInitReq.Secret))
-	assert.Equal(t, "passphrase", fc.lastInitReq.BarrierStrategy)
-	assert.Equal(t, "SO123", string(fc.lastInitReq.SOPin))
-	assert.Equal(t, "USR123", string(fc.lastInitReq.UserPin))
-}
-
-// TestBarrierInit_NoneStrategy succeeds without --secret or PINs.
-func TestBarrierInit_NoneStrategy(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{"--barrier-strategy", "none"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "none", fc.lastInitReq.BarrierStrategy)
-	assert.Empty(t, fc.lastInitReq.Secret)
-	assert.Empty(t, fc.lastInitReq.SOPin)
-	assert.Empty(t, fc.lastInitReq.UserPin)
-}
-
-// =============================================================================
-// init-shamir
-// =============================================================================
-
-// TestBarrierInitShamir_FlagValidation covers all input-validation branches.
-// init-shamir takes no passphrase: the node generates the master secret.
-func TestBarrierInitShamir_FlagValidation(t *testing.T) {
-	cases := []struct {
-		name    string
-		args    []string
-		wantErr string
-	}{
-		{
-			name:    "missing-threshold",
-			args:    []string{"--total", "3"},
-			wantErr: "--threshold must be > 0",
-		},
-		{
-			name:    "missing-total",
-			args:    []string{"--threshold", "2"},
-			wantErr: "--total must be > 0",
-		},
-		{
-			name:    "threshold-exceeds-total",
-			args:    []string{"--threshold", "5", "--total", "3"},
-			wantErr: "--threshold cannot exceed --total",
-		},
-		{
-			name:    "user-pin-without-so-pin",
-			args:    []string{"--threshold", "2", "--total", "3", "--user-pin", "u"},
-			wantErr: "--user-pin requires --so-pin",
-		},
-		{
-			name:    "so-pin-without-user-pin",
-			args:    []string{"--threshold", "2", "--total", "3", "--so-pin", "s"},
-			wantErr: "--so-pin requires --user-pin",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			defer resetBarrierFlags()
-			cmd := newBarrierInitShamirCommand()
-			cmd.SetArgs(tc.args)
-			var out bytes.Buffer
-			cmd.SetOut(&out)
-			cmd.SetErr(&out)
-			err := cmd.Execute()
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantErr)
-		})
-	}
-}
-
-// TestBarrierInitShamir_Success verifies the SDK dispatch, including PINs.
-func TestBarrierInitShamir_Success(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitShamirCommand()
-	cmd.SetArgs([]string{
-		"--threshold", "2",
-		"--total", "3",
-		"--so-pin", "SO",
-		"--user-pin", "U",
-	})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitShamirReq)
-	assert.Equal(t, 2, fc.lastInitShamirReq.Threshold)
-	assert.Equal(t, 3, fc.lastInitShamirReq.TotalShares)
-	assert.Equal(t, "SO", string(fc.lastInitShamirReq.SOPin))
-	assert.Equal(t, "U", string(fc.lastInitShamirReq.UserPin))
 }
 
 // =============================================================================
@@ -640,18 +420,6 @@ func TestBarrierRecoveryGenerate_Success(t *testing.T) {
 // =============================================================================
 
 // =============================================================================
-// Errors
-// =============================================================================
-
-// TestPINsNotAllowedError_Message verifies the error string.
-func TestPINsNotAllowedError_Message(t *testing.T) {
-	err := &PINsNotAllowedError{Strategy: "none", Op: "init"}
-	assert.Contains(t, err.Error(), "none")
-	assert.Contains(t, err.Error(), "init")
-	assert.Contains(t, err.Error(), "--so-pin")
-}
-
-// =============================================================================
 // root-token
 // =============================================================================
 
@@ -787,27 +555,6 @@ func TestRunBarrierEnableEncryption_ValidatesLocally(t *testing.T) {
 // command returns. A double that kept the slice header would not read zeros,
 // it would fault reading an unmapped page, so everything asserted on after the
 // call has to be copied out here. go-qrdb#184 calls for exactly this.
-func cloneBarrierInitReq(req *qrdbtransport.BarrierInitializeRequest) *qrdbtransport.BarrierInitializeRequest {
-	if req == nil {
-		return nil
-	}
-	out := *req
-	out.Secret = bytes.Clone(req.Secret)
-	out.SOPin = bytes.Clone(req.SOPin)
-	out.UserPin = bytes.Clone(req.UserPin)
-	return &out
-}
-
-func cloneBarrierInitShamirReq(req *qrdbtransport.BarrierInitializeShamirRequest) *qrdbtransport.BarrierInitializeShamirRequest {
-	if req == nil {
-		return nil
-	}
-	out := *req
-	out.SOPin = bytes.Clone(req.SOPin)
-	out.UserPin = bytes.Clone(req.UserPin)
-	return &out
-}
-
 func cloneBarrierUnsealReq(req *qrdbtransport.BarrierUnsealRequest) *qrdbtransport.BarrierUnsealRequest {
 	if req == nil {
 		return nil

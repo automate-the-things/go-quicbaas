@@ -185,14 +185,3 @@ func requirePIN(buf *secure.Buffer, err error, op string, in pinInput) (*secure.
 	}
 	return buf, nil
 }
-
-// pinFlagsRequested reports whether the operator typed any PIN flag on cmd,
-// argv or file; the environment is deliberately not consulted.
-func pinFlagsRequested(cmd *cobra.Command) bool {
-	for _, name := range []string{soPINFlag, userPINFlag, soPINFileFlag, userPINFileFlag} {
-		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
-			return true
-		}
-	}
-	return false
-}

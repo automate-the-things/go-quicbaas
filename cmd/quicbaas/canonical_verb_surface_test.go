@@ -54,11 +54,11 @@ var canonicalInitOfficerVerbs = []string{"register", "list"}
 
 // canonicalBarrierVerbs is the locked `barrier` surface: the full lifecycle
 // plus enable-encryption. unseal-shares, rekey and root-token served
-// share-based operations go-qrdb removed, and left the CLI with them.
+// share-based operations go-qrdb removed, and left the CLI with them; init
+// and init-shamir left because go-qrdb brings the system barrier up only
+// through the init ceremony.
 var canonicalBarrierVerbs = []string{
 	"status",
-	"init",
-	"init-shamir",
 	"unseal",
 	"seal",
 	"recovery",

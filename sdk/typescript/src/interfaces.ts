@@ -173,11 +173,8 @@ import type {
   ListSecretVersionsResponse,
   SetDefaultKeyResponse,
   BarrierStatusResponse,
-  BarrierInitRequest,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
@@ -2372,10 +2369,6 @@ export interface BarrierClient {
   // Maps to GET /api/v1/barrier/status.
   status(): Promise<BarrierStatusResponse>;
 
-  // initialize initialises the barrier with a single master key (passphrase).
-  // Maps to POST /api/v1/barrier/initialize.
-  initialize(req: BarrierInitRequest): Promise<void>;
-
   // unseal unseals the barrier using the master key (passphrase strategy).
   // Maps to POST /api/v1/barrier/unseal.
   unseal(req: BarrierUnsealRequest): Promise<void>;
@@ -2384,10 +2377,6 @@ export interface BarrierClient {
   // when the server has a PIN backend with an SO PIN set.
   // Maps to POST /api/v1/barrier/seal.
   seal(req?: BarrierSealRequest): Promise<void>;
-
-  // initializeShamir initialises the barrier with Shamir secret sharing.
-  // Maps to POST /api/v1/barrier/shamir/initialize.
-  initializeShamir(req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse>;
 
   // unsealWithShare submits a single Shamir share toward the unseal threshold.
   // Maps to POST /api/v1/barrier/shamir/unseal-share.

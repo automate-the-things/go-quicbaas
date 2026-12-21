@@ -2559,13 +2559,6 @@ export interface BarrierStatusResponse {
 // into different bytes and is used as the credential, silently
 // (go-quicbaas#988).
 
-// BarrierInitRequest holds the secret used to initialize the barrier with
-// a single master key. Mirrors transport.BarrierInitializeRequest.
-export interface BarrierInitRequest {
-  /** Passphrase used to derive the master key. The REST client base64-encodes it. */
-  secret: Uint8Array;
-}
-
 // BarrierUnsealRequest holds the secret used to unseal the barrier.
 // Mirrors transport.BarrierUnsealRequest.
 export interface BarrierUnsealRequest {
@@ -2578,28 +2571,6 @@ export interface BarrierUnsealRequest {
 export interface BarrierSealRequest {
   /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
   so_pin?: string;
-}
-
-// BarrierShamirInitRequest initialises the barrier with Shamir secret
-// sharing. Mirrors transport.BarrierInitializeShamirRequest.
-export interface BarrierShamirInitRequest {
-  /** Optional passphrase used to derive the master key. The REST client base64-encodes it. */
-  secret: Uint8Array;
-  /** Minimum shares required to reconstruct the master key. */
-  threshold: number;
-  /** Total shares to generate. */
-  total_shares: number;
-}
-
-// BarrierShamirInitResponse is go-qrdb's share-free Shamir init result.
-// Mirrors transport.BarrierInitializeShamirResponse.
-export interface BarrierShamirInitResponse {
-  /** Threshold required for reconstruction. */
-  threshold: number;
-  /** Total shares generated. */
-  total_shares: number;
-  /** Shares go-qrdb sealed to enrolled officers; share material is never returned. */
-  share_count: number;
 }
 
 // BarrierUnsealShareRequest submits a single Shamir share toward the unseal

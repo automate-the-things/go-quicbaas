@@ -532,11 +532,8 @@ import type {
   ListSecretVersionsResponse,
   SetDefaultKeyResponse,
   BarrierStatusResponse,
-  BarrierInitRequest,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
@@ -6785,13 +6782,6 @@ export class RestBarrierClient implements BarrierClient {
     return this.http.fetchJSON<BarrierStatusResponse>('/api/v1/barrier/status');
   }
 
-  async initialize(req: BarrierInitRequest): Promise<void> {
-    await this.http.fetchVoid('/api/v1/barrier/initialize', {
-      method: 'POST',
-      body: JSON.stringify({ secret: bytesToBase64(req.secret) }),
-    });
-  }
-
   async unseal(req: BarrierUnsealRequest): Promise<void> {
     await this.http.fetchVoid('/api/v1/barrier/unseal', {
       method: 'POST',
@@ -6804,13 +6794,6 @@ export class RestBarrierClient implements BarrierClient {
     await this.http.fetchVoid('/api/v1/barrier/seal', {
       method: 'POST',
       body: JSON.stringify({ so_pin: req?.so_pin }),
-    });
-  }
-
-  async initializeShamir(req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> {
-    return this.http.fetchJSON<BarrierShamirInitResponse>('/api/v1/barrier/shamir/initialize', {
-      method: 'POST',
-      body: JSON.stringify({ ...req, secret: bytesToBase64(req.secret) }),
     });
   }
 

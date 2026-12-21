@@ -60,14 +60,12 @@ func lastJSONObject(out string) string {
 }
 
 // runCloudSealRoundTrip drives the canonical cloud-strategy lifecycle against
-// a freshly-spawned daemon and asserts the init -> seal -> unseal round-trip
-// recovers the barrier:
+// a freshly-spawned daemon and asserts the seal -> unseal round-trip recovers
+// the barrier:
 //
-//  1. barrier init   — the data-plane StorageBarrier seals a fresh root key
-//     via the configured cloud KMS strategy. The CLI requires
-//     --barrier-strategy passphrase --passphrase <x> for client-side validation;
-//     the server ignores both and uses the cloud strategy the barrier was
-//     built with (CloudKMSStrategy.SealRootKey does not consult creds).
+//  1. boot           — the daemon brings the data-plane StorageBarrier up on
+//     first boot, sealing a fresh root key via the configured cloud KMS
+//     strategy (the system barrier has no separate initialize verb).
 //  2. status         — must report unsealed + the cloud strategy + hardware.
 //  3. barrier seal   — drops the in-memory root key.
 //  4. status         — must report sealed.
@@ -91,20 +89,15 @@ func runCloudSealRoundTripWithEnv(t *testing.T, strategyID, cfgYAML string, extr
 
 	daemon := spawnSealDaemonWithEnv(t, strategyID, cfgYAML, extraEnv)
 
-	// 1. Init. The cloud strategy seals the root key via the emulator.
-	if out, err := runCLI(t, daemon,
-		"barrier", "init", "--barrier-strategy", "passphrase", "--passphrase", "cloud-seal-roundtrip",
-	); err != nil {
-		t.Fatalf("barrier init (cloud=%s) failed: %v\n%s", strategyID, err, out)
-	}
-
+	// 1. The daemon brought the barrier up on first boot; the cloud strategy
+	// sealed the root key via the emulator.
 	// 2. Status: unsealed, cloud strategy, hardware-backed.
 	got := readStatus(t, daemon)
 	if got.Sealed {
-		t.Fatalf("post-init barrier reports sealed; want unsealed: %+v", got)
+		t.Fatalf("post-boot barrier reports sealed; want unsealed: %+v", got)
 	}
 	if got.Strategy != strategyID {
-		t.Fatalf("post-init strategy=%q; want %q: %+v", got.Strategy, strategyID, got)
+		t.Fatalf("post-boot strategy=%q; want %q: %+v", got.Strategy, strategyID, got)
 	}
 	if !got.HardwareBacked {
 		t.Fatalf("cloud strategy %s must report hardware_backed=true: %+v", strategyID, got)

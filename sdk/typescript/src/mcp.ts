@@ -63,14 +63,11 @@ import type {
   BarrierEnableEncryptionRequest,
   BarrierEnableEncryptionResponse,
   BarrierHasRecoveryKeysResponse,
-  BarrierInitRequest,
   BarrierRecoverWithKeysRequest,
   BarrierRecoveryKeysResponse,
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierRootTokenResponse,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierStatusResponse,
   BarrierUnsealRequest,
   BarrierSealRequest,
@@ -909,10 +906,6 @@ export class McpBarrierClient implements BarrierClient {
     return this.session.callTool<BarrierStatusResponse>('qrdb_barrier_status', {});
   }
 
-  async initialize(req: BarrierInitRequest): Promise<void> {
-    await this.session.callTool<Record<string, unknown>>('qrdb_barrier_initialize', { secret: secretArg(req.secret) });
-  }
-
   async unseal(req: BarrierUnsealRequest): Promise<void> {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_unseal', { secret: secretArg(req.secret) });
   }
@@ -920,17 +913,6 @@ export class McpBarrierClient implements BarrierClient {
   async seal(req?: BarrierSealRequest): Promise<void> {
     requireTLSForSOPIN('mcp', this.session.endpoint, req?.so_pin);
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_seal', req?.so_pin ? { so_pin: req.so_pin } : {});
-  }
-
-  // The MCP tool never returns share material (officers claim shares through
-  // the qrdb share-claim flow), so shares is empty unless the server sends it.
-  async initializeShamir(req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> {
-    const reply = await this.session.callTool<Partial<BarrierShamirInitResponse>>('qrdb_barrier_shamir_initialize', {
-      secret: secretArg(req.secret),
-      threshold: req.threshold,
-      total_shares: req.total_shares,
-    });
-    return { threshold: reply.threshold ?? 0, total_shares: reply.total_shares ?? 0, share_count: reply.share_count ?? 0 };
   }
 
   async unsealWithShare(req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> {
@@ -941,7 +923,7 @@ export class McpBarrierClient implements BarrierClient {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
   }
 
-  // Like initializeShamir, the rekey tool reports the new quorum but no shares.
+  // The rekey tool reports the new quorum but no shares.
   async rekey(req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> {
     requireTLSForSOPIN('mcp', this.session.endpoint, req.so_pin);
     const reply = await this.session.callTool<Partial<BarrierRekeyResponse>>('qrdb_barrier_rekey', {

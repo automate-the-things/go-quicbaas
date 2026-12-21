@@ -198,15 +198,14 @@ Authentication and session management.
 
 ### Barrier
 
-The storage barrier: status, initialization, seal/unseal, rekey, recovery keys and the root token. Share material never travels in a response.
+The storage barrier: status, seal/unseal, rekey, recovery keys and the root token. Share material never travels in a response.
 
 **Source:** `Security().Barrier()`, the go-qrdb `BarrierClient` re-export; the SDK seal client was removed (#1559)
 
 | Operation | Description |
 |-----------|-------------|
 | `BarrierStatus` (status) | Returns the barrier state (fields below) |
-| `BarrierInitialize` (initialize) | Initializes a single-key (master key) barrier |
-| `BarrierInitializeShamir` (initialize-shamir) | Initializes a Shamir barrier; returns only `threshold`, `total_shares` and `share_count` |
+| `BarrierInitialize`, `BarrierInitializeShamir` | Refused with go-qrdb's not-supported error: the system barrier is brought up only by the init ceremony (`Security().Ceremony()`) |
 | `BarrierUnseal` (unseal) | Unseals a single-key barrier |
 | `BarrierUnsealWithShare` / `BarrierUnsealWithShares` (unseal-share) | Submits one or more Shamir shares toward the unseal threshold |
 | `BarrierSeal` (seal) | Seals the barrier; data is unreachable until it is unsealed |
