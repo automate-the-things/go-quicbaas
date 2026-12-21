@@ -224,6 +224,39 @@ func unverifiedTLS() *tls.Config {
 	return c
 }
 
+
+// A custom ConnDialer that builds TLS with verification switched off still
+// reports a secure transport, so the bearer would reach a peer nobody
+// verified. The backend refuses every RPC on such a connection before the
+// token is written.
+func TestRemoteACPBackend_CustomDialerUnverifiedTLSNeverCarriesTheBearer(t *testing.T) {
+	t.Parallel()
+
+	rec := &bearerRecorder{}
+	daemon := startTLSBufconnDaemon(t, rec)
+	daemon.clientTLS = unverifiedTLS()
+	backend, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+		Registration: newDaemonRegistration(),
+		Backend:      "acp",
+		Logger:       &agentTestLogger{},
+		TokenSource:  &stubTokenSource{token: &oauth2.Token{AccessToken: "secret-bearer"}},
+		ConnDialer:   daemon.dialer(),
+	})
+	if err != nil {
+		t.Fatalf("NewRemoteACPBackend: %v", err)
+	}
+	t.Cleanup(func() { _ = backend.CloseAll() })
+	if _, err := backend.ListModels(context.Background()); err == nil {
+		t.Fatal("a token-carrying backend sent an RPC to an unverified TLS peer")
+	}
+	if n := rec.calls.Load(); n != 0 {
+		t.Fatalf("the unverified peer received %d call(s), want 0", n)
+	}
+	if v := rec.seen.Load(); v != nil {
+		t.Fatalf("the unverified peer received the bearer %q", v)
+	}
+}
+
 // testDaemonTLS is the ClientTLSConfig of a test backend that dials the
 // daemon itself.
 func testDaemonTLS(t *testing.T) *tls.Config {
