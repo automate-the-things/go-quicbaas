@@ -1136,6 +1136,13 @@ func (s *IdentityStore) UpdateRole(ctx context.Context, tenantID, roleID string,
 	if err != nil {
 		return nil, err
 	}
+	// Role storage looks a role up by its global ID, so the record's owner is
+	// checked here: a role another tenant owns is not found in tenantID and is
+	// never written through it (#2866).
+	role, err = grantedRole(role, tenantID)
+	if err != nil {
+		return nil, err
+	}
 
 	if opts.Name != nil {
 		role.Name = strings.TrimSpace(*opts.Name)

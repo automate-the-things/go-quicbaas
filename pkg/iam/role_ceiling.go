@@ -230,3 +230,31 @@ func RolePermissions(ctx context.Context, lookup RoleLookup, tenantID string, ro
 	}
 	return permissions, nil
 }
+
+// roleCeilingContextKey keys the role-ceiling decider a transport binds to a
+// request context (ContextWithRoleCeiling).
+type roleCeilingContextKey struct{}
+
+// roleCeilingBinding is the authorizer and caller identity a transport bound.
+type roleCeilingBinding struct {
+	authz    qrdbsdk.Authorizer
+	identity *qrdbsdk.Identity
+}
+
+// ContextWithRoleCeiling binds the authorizer and the caller's identity the
+// role ceiling is decided by to ctx. A transport binds them before it calls a
+// shared role write (the RBAC role service) that decides the ceiling itself,
+// with RoleCeilingCheckFromContext, inside the write.
+func ContextWithRoleCeiling(ctx context.Context, authz qrdbsdk.Authorizer, identity *qrdbsdk.Identity) context.Context {
+	return context.WithValue(ctx, roleCeilingContextKey{}, roleCeilingBinding{authz: authz, identity: identity})
+}
+
+// RoleCeilingCheckFromContext returns the RoleGrantCheck of the authorizer and
+// identity bound to ctx (ContextWithRoleCeiling), decided in tenantID. Nothing
+// bound decides with neither, so a role that grants any permission is refused
+// with *RoleCeilingUnavailableError (fail closed); a role that grants nothing
+// asks nothing, as AuthorizeRoleCeiling does.
+func RoleCeilingCheckFromContext(ctx context.Context, tenantID string) RoleGrantCheck {
+	b, _ := ctx.Value(roleCeilingContextKey{}).(roleCeilingBinding)
+	return RoleCeilingCheck(ctx, b.authz, b.identity, tenantID)
+}

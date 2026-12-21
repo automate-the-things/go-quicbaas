@@ -25,6 +25,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -55,6 +57,10 @@ type Server struct {
 	shardRouter interface{ Route(string, uint64) uint64 }
 	// vectorShardID is the shard ID for vector operations, set at construction time.
 	vectorShardID uint64
+	// roleCeilingAuthz resolves go-qrdb's authorizer the role ceiling of the
+	// RBAC role writes is decided by (#2866); nil refuses any role that grants
+	// a permission.
+	roleCeilingAuthz func() qrdbsdk.Authorizer
 }
 
 // serverMetrics holds Prometheus metrics for the gRPC server.

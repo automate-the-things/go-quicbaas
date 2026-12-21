@@ -182,3 +182,66 @@ func TestAddUserRoleBindingBounded_RoleWidenedBeforeRetry(t *testing.T) {
 		t.Fatalf("swaps = %d, want 1 (the lost one; the retry is refused before a swap)", n)
 	}
 }
+
+// globalRoleLookup looks every role up in owner, ignoring the tenant asked,
+// as role storage keyed by the global role ID does.
+type globalRoleLookup struct {
+	*MemoryStorage
+	owner string
+}
+
+func (g globalRoleLookup) GetRole(ctx context.Context, _ string, roleID string) (*Role, error) {
+	return g.MemoryStorage.GetRole(ctx, g.owner, roleID)
+}
+
+// #2963 review P0 2: UpdateRole writes only a role the named tenant owns; a
+// role another tenant owns is not found and is left as it was.
+func TestUpdateRole_ForeignTenantRoleNotFound(t *testing.T) {
+	ctx := context.Background()
+	mem := NewMemoryStorage()
+	if err := mem.CreateRole(ctx, &Role{ID: "r-foreign", TenantID: "t2", Name: "other", Permissions: []string{"kv:get"}}); err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	store := NewIdentityStore(IdentityStoreOptions{UserStorage: mem, RoleStorage: globalRoleLookup{MemoryStorage: mem, owner: "t2"}})
+	widened := []string{"*:*"}
+	if _, err := store.UpdateRole(ctx, "t1", "r-foreign", UpdateRoleOptions{Permissions: &widened}); !errors.Is(err, ErrRoleNotFound) {
+		t.Fatalf("foreign role: err = %v, want ErrRoleNotFound", err)
+	}
+	got, err := mem.GetRole(ctx, "t2", "r-foreign")
+	if err != nil {
+		t.Fatalf("GetRole: %v", err)
+	}
+	if len(got.Permissions) != 1 || got.Permissions[0] != "kv:get" {
+		t.Fatalf("foreign role permissions = %v, want [kv:get] unchanged", got.Permissions)
+	}
+	if _, err := store.UpdateRole(ctx, "t2", "r-foreign", UpdateRoleOptions{Permissions: &widened}); err != nil {
+		t.Fatalf("owner tenant update: %v", err)
+	}
+}
+
+// #2963 review P0 1: the ceiling a transport binds to the context is decided
+// by the shared write; nothing bound refuses any role that grants a
+// permission and asks nothing of a role that grants none.
+func TestRoleCeilingCheckFromContext(t *testing.T) {
+	ctx := context.Background()
+	role := &Role{TenantID: "t1", Permissions: []string{"kv:get"}}
+	if err := RoleCeilingCheckFromContext(ctx, "t1")(role); !errors.As(err, new(*RoleCeilingUnavailableError)) {
+		t.Fatalf("nothing bound: err = %v, want *RoleCeilingUnavailableError", err)
+	}
+	if err := RoleCeilingCheckFromContext(ctx, "t1")(&Role{TenantID: "t1"}); err != nil {
+		t.Fatalf("empty role, nothing bound: %v", err)
+	}
+	a := &ceilingAuthorizer{held: map[string]bool{}}
+	bound := ContextWithRoleCeiling(ctx, a, nil)
+	if err := RoleCeilingCheckFromContext(bound, "t1")(role); !errors.As(err, new(*RoleCeilingUnauthenticatedError)) {
+		t.Fatalf("no identity: err = %v, want *RoleCeilingUnauthenticatedError", err)
+	}
+	bound = ContextWithRoleCeiling(ctx, a, ceilingCaller)
+	if err := RoleCeilingCheckFromContext(bound, "t1")(role); !errors.As(err, new(*RoleCeilingError)) {
+		t.Fatalf("not held: err = %v, want *RoleCeilingError", err)
+	}
+	a.held["kv:get"] = true
+	if err := RoleCeilingCheckFromContext(bound, "t1")(role); err != nil {
+		t.Fatalf("held: %v", err)
+	}
+}
