@@ -286,7 +286,7 @@ var Table = map[Verb]Names{
 		MCP:      []string{"qrdb_barrier_status"},
 	},
 	VerbBarrierInitialize: {
-		REST:     []string{"/v1/barrier/initialize", "/api/v1/barrier/initialize"},
+		REST:     []string{"/v1/barrier/initialize"},
 		GRPC:     []string{"BarrierInitialize"},
 		QUIC:     []QUICOp{{Opcode: opBarrier, SubOp: subBarrierInitialize}},
 		QRDBQUIC: []string{"barrier.Initialize"},
@@ -301,7 +301,7 @@ var Table = map[Verb]Names{
 	},
 
 	VerbShamirInitialize: {
-		REST:     []string{"/v1/barrier/shamir/initialize", "/api/v1/barrier/shamir/initialize"},
+		REST:     []string{"/v1/barrier/shamir/initialize"},
 		GRPC:     []string{"BarrierShamirInitialize"},
 		QUIC:     []QUICOp{{Opcode: opBarrier, SubOp: subBarrierShamirInitialize}},
 		QRDBQUIC: []string{"barrier.ShamirInitialize"},

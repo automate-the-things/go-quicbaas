@@ -315,12 +315,10 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "PUT", Pattern: "/api/v1/attestation/reference-values/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleAttestationPutReferenceValues }},
 		{Method: "DELETE", Pattern: "/api/v1/attestation/reference-values/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleAttestationDeleteReferenceValues }},
 		{Method: "POST", Pattern: "/api/v1/barrier/enable-encryption", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierEnableEncryption }},
-		{Method: "POST", Pattern: "/api/v1/barrier/initialize", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierInitialize }},
 		{Method: "DELETE", Pattern: "/api/v1/barrier/recovery", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierRecoveryDelete }},
 		{Method: "POST", Pattern: "/api/v1/barrier/recovery/generate", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierRecoveryGenerate }},
 		{Method: "GET", Pattern: "/api/v1/barrier/recovery/status", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierRecoveryStatus }},
 		{Method: "POST", Pattern: "/api/v1/barrier/seal", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierSeal }},
-		{Method: "POST", Pattern: "/api/v1/barrier/shamir/initialize", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierShamirInitialize }},
 		{Method: "GET", Pattern: "/api/v1/barrier/status", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierStatus }},
 		{Method: "POST", Pattern: "/api/v1/barrier/unseal", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierUnseal }},
 		{Method: "POST", Pattern: "/api/v1/batch/delete", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBatchDelete }},
@@ -809,12 +807,10 @@ func rawRouteSpecs() []RouteSpec {
 		// Load-bearing for the standalone sealed-window REST listener
 		// (pkg/server/sealed_window_rest.go); see the RouteGroup doc comment.
 		{Method: "POST", Pattern: "/v1/barrier/enable-encryption", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierWireEnableEncryption }},
-		{Method: "POST", Pattern: "/v1/barrier/initialize", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierInitialize }},
 		{Method: "DELETE", Pattern: "/v1/barrier/recovery", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierRecoveryDelete }},
 		{Method: "POST", Pattern: "/v1/barrier/recovery/generate", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierRecoveryGenerate }},
 		{Method: "GET", Pattern: "/v1/barrier/recovery/status", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierRecoveryStatus }},
 		{Method: "POST", Pattern: "/v1/barrier/seal", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierSeal }},
-		{Method: "POST", Pattern: "/v1/barrier/shamir/initialize", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierShamirInitialize }},
 		{Method: "GET", Pattern: "/v1/barrier/status", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierStatus }},
 		{Method: "POST", Pattern: "/v1/barrier/unseal", Group: GroupBarrierWire, Handler: func(s *Server) http.HandlerFunc { return s.HandleBarrierUnseal }},
 
@@ -938,12 +934,10 @@ var moduleExcludedPathPrefixes = []string{
 // /v1/ceremony/officers is quicbaas's own and stays on the module surface.
 var qrdbNativeWireRoutes = map[string]bool{
 	"POST /v1/barrier/enable-encryption": true,
-	"POST /v1/barrier/initialize":        true,
 	"DELETE /v1/barrier/recovery":        true,
 	"POST /v1/barrier/recovery/generate": true,
 	"GET /v1/barrier/recovery/status":    true,
 	"POST /v1/barrier/seal":              true,
-	"POST /v1/barrier/shamir/initialize": true,
 	"GET /v1/barrier/status":             true,
 	"POST /v1/barrier/unseal":            true,
 	"POST /v1/ceremony/initialize":       true,

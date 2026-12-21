@@ -66,10 +66,8 @@ func TestBarrierRootMount_AllVerbsRegistered(t *testing.T) {
 		method, path string
 	}{
 		{http.MethodGet, "/v1/barrier/status"},
-		{http.MethodPost, "/v1/barrier/initialize"},
 		{http.MethodPost, "/v1/barrier/unseal"},
 		{http.MethodPost, "/v1/barrier/seal"},
-		{http.MethodPost, "/v1/barrier/shamir/initialize"},
 		{http.MethodPost, "/v1/barrier/enable-encryption"},
 		{http.MethodPost, "/v1/barrier/recovery/generate"},
 		{http.MethodDelete, "/v1/barrier/recovery"},

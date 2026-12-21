@@ -153,7 +153,7 @@ func TestPlaintextCredential_FlagKeepsPinHopRefusal(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() { _ = tr.Close() })
-	err = userPINShamirInit(tr)
+	err = userPINCeremonyInit(tr)
 	var tlsErr *PINRequiresTLSError
 	if !errors.As(err, &tlsErr) {
 		t.Fatalf("err = %v, want *PINRequiresTLSError", err)

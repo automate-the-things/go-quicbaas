@@ -36,72 +36,6 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// BarrierInitializeRequest initialises the barrier with a single master key.
-type BarrierInitializeRequest struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// secret is the raw master-key material, carried as bytes end to end.
-	Secret []byte `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
-	// so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-	// bytes so the handler can wipe it.
-	SoPin []byte `protobuf:"bytes,2,opt,name=so_pin,json=soPin,proto3" json:"so_pin,omitempty"`
-	// user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-	// bytes so the handler can wipe it.
-	UserPin       []byte `protobuf:"bytes,3,opt,name=user_pin,json=userPin,proto3" json:"user_pin,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *BarrierInitializeRequest) Reset() {
-	*x = BarrierInitializeRequest{}
-	mi := &file_api_proto_barrier_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *BarrierInitializeRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*BarrierInitializeRequest) ProtoMessage() {}
-
-func (x *BarrierInitializeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use BarrierInitializeRequest.ProtoReflect.Descriptor instead.
-func (*BarrierInitializeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *BarrierInitializeRequest) GetSecret() []byte {
-	if x != nil {
-		return x.Secret
-	}
-	return nil
-}
-
-func (x *BarrierInitializeRequest) GetSoPin() []byte {
-	if x != nil {
-		return x.SoPin
-	}
-	return nil
-}
-
-func (x *BarrierInitializeRequest) GetUserPin() []byte {
-	if x != nil {
-		return x.UserPin
-	}
-	return nil
-}
-
 // BarrierUnsealRequest unseals the barrier with a master key.
 type BarrierUnsealRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -113,7 +47,7 @@ type BarrierUnsealRequest struct {
 
 func (x *BarrierUnsealRequest) Reset() {
 	*x = BarrierUnsealRequest{}
-	mi := &file_api_proto_barrier_proto_msgTypes[1]
+	mi := &file_api_proto_barrier_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -125,7 +59,7 @@ func (x *BarrierUnsealRequest) String() string {
 func (*BarrierUnsealRequest) ProtoMessage() {}
 
 func (x *BarrierUnsealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[1]
+	mi := &file_api_proto_barrier_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -138,7 +72,7 @@ func (x *BarrierUnsealRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierUnsealRequest.ProtoReflect.Descriptor instead.
 func (*BarrierUnsealRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{1}
+	return file_api_proto_barrier_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *BarrierUnsealRequest) GetSecret() []byte {
@@ -161,7 +95,7 @@ type BarrierSealRequest struct {
 
 func (x *BarrierSealRequest) Reset() {
 	*x = BarrierSealRequest{}
-	mi := &file_api_proto_barrier_proto_msgTypes[2]
+	mi := &file_api_proto_barrier_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -173,7 +107,7 @@ func (x *BarrierSealRequest) String() string {
 func (*BarrierSealRequest) ProtoMessage() {}
 
 func (x *BarrierSealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[2]
+	mi := &file_api_proto_barrier_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -186,7 +120,7 @@ func (x *BarrierSealRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierSealRequest.ProtoReflect.Descriptor instead.
 func (*BarrierSealRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{2}
+	return file_api_proto_barrier_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *BarrierSealRequest) GetSoPin() []byte {
@@ -214,7 +148,7 @@ type BarrierStatusResponse struct {
 
 func (x *BarrierStatusResponse) Reset() {
 	*x = BarrierStatusResponse{}
-	mi := &file_api_proto_barrier_proto_msgTypes[3]
+	mi := &file_api_proto_barrier_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -226,7 +160,7 @@ func (x *BarrierStatusResponse) String() string {
 func (*BarrierStatusResponse) ProtoMessage() {}
 
 func (x *BarrierStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[3]
+	mi := &file_api_proto_barrier_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -239,7 +173,7 @@ func (x *BarrierStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierStatusResponse.ProtoReflect.Descriptor instead.
 func (*BarrierStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{3}
+	return file_api_proto_barrier_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *BarrierStatusResponse) GetSealed() bool {
@@ -284,143 +218,6 @@ func (x *BarrierStatusResponse) GetShamirTotal() int32 {
 	return 0
 }
 
-// BarrierShamirInitializeRequest initialises the barrier with Shamir secret sharing.
-type BarrierShamirInitializeRequest struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	Threshold   int32                  `protobuf:"varint,2,opt,name=threshold,proto3" json:"threshold,omitempty"`
-	TotalShares int32                  `protobuf:"varint,3,opt,name=total_shares,json=totalShares,proto3" json:"total_shares,omitempty"`
-	// so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-	// bytes so the handler can wipe it.
-	SoPin []byte `protobuf:"bytes,4,opt,name=so_pin,json=soPin,proto3" json:"so_pin,omitempty"`
-	// user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-	// bytes so the handler can wipe it.
-	UserPin       []byte `protobuf:"bytes,5,opt,name=user_pin,json=userPin,proto3" json:"user_pin,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *BarrierShamirInitializeRequest) Reset() {
-	*x = BarrierShamirInitializeRequest{}
-	mi := &file_api_proto_barrier_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *BarrierShamirInitializeRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*BarrierShamirInitializeRequest) ProtoMessage() {}
-
-func (x *BarrierShamirInitializeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use BarrierShamirInitializeRequest.ProtoReflect.Descriptor instead.
-func (*BarrierShamirInitializeRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *BarrierShamirInitializeRequest) GetThreshold() int32 {
-	if x != nil {
-		return x.Threshold
-	}
-	return 0
-}
-
-func (x *BarrierShamirInitializeRequest) GetTotalShares() int32 {
-	if x != nil {
-		return x.TotalShares
-	}
-	return 0
-}
-
-func (x *BarrierShamirInitializeRequest) GetSoPin() []byte {
-	if x != nil {
-		return x.SoPin
-	}
-	return nil
-}
-
-func (x *BarrierShamirInitializeRequest) GetUserPin() []byte {
-	if x != nil {
-		return x.UserPin
-	}
-	return nil
-}
-
-// BarrierShamirInitializeResponse is go-qrdb's share-free answer: each share
-// is sealed to an enrolled officer and claimed through the share-claim flow,
-// never returned here.
-type BarrierShamirInitializeResponse struct {
-	state       protoimpl.MessageState `protogen:"open.v1"`
-	Threshold   int32                  `protobuf:"varint,2,opt,name=threshold,proto3" json:"threshold,omitempty"`
-	TotalShares int32                  `protobuf:"varint,3,opt,name=total_shares,json=totalShares,proto3" json:"total_shares,omitempty"`
-	// share_count is go-qrdb's count of shares sealed to enrolled officers.
-	ShareCount    int32 `protobuf:"varint,4,opt,name=share_count,json=shareCount,proto3" json:"share_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *BarrierShamirInitializeResponse) Reset() {
-	*x = BarrierShamirInitializeResponse{}
-	mi := &file_api_proto_barrier_proto_msgTypes[5]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *BarrierShamirInitializeResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*BarrierShamirInitializeResponse) ProtoMessage() {}
-
-func (x *BarrierShamirInitializeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[5]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use BarrierShamirInitializeResponse.ProtoReflect.Descriptor instead.
-func (*BarrierShamirInitializeResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{5}
-}
-
-func (x *BarrierShamirInitializeResponse) GetThreshold() int32 {
-	if x != nil {
-		return x.Threshold
-	}
-	return 0
-}
-
-func (x *BarrierShamirInitializeResponse) GetTotalShares() int32 {
-	if x != nil {
-		return x.TotalShares
-	}
-	return 0
-}
-
-func (x *BarrierShamirInitializeResponse) GetShareCount() int32 {
-	if x != nil {
-		return x.ShareCount
-	}
-	return 0
-}
-
 // BarrierRecoveryGenerateRequest generates recovery keys.
 type BarrierRecoveryGenerateRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -434,7 +231,7 @@ type BarrierRecoveryGenerateRequest struct {
 
 func (x *BarrierRecoveryGenerateRequest) Reset() {
 	*x = BarrierRecoveryGenerateRequest{}
-	mi := &file_api_proto_barrier_proto_msgTypes[6]
+	mi := &file_api_proto_barrier_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -446,7 +243,7 @@ func (x *BarrierRecoveryGenerateRequest) String() string {
 func (*BarrierRecoveryGenerateRequest) ProtoMessage() {}
 
 func (x *BarrierRecoveryGenerateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[6]
+	mi := &file_api_proto_barrier_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -459,7 +256,7 @@ func (x *BarrierRecoveryGenerateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierRecoveryGenerateRequest.ProtoReflect.Descriptor instead.
 func (*BarrierRecoveryGenerateRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_barrier_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *BarrierRecoveryGenerateRequest) GetThreshold() int32 {
@@ -490,7 +287,7 @@ type BarrierRecoveryKeysResponse struct {
 
 func (x *BarrierRecoveryKeysResponse) Reset() {
 	*x = BarrierRecoveryKeysResponse{}
-	mi := &file_api_proto_barrier_proto_msgTypes[7]
+	mi := &file_api_proto_barrier_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -502,7 +299,7 @@ func (x *BarrierRecoveryKeysResponse) String() string {
 func (*BarrierRecoveryKeysResponse) ProtoMessage() {}
 
 func (x *BarrierRecoveryKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[7]
+	mi := &file_api_proto_barrier_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -515,7 +312,7 @@ func (x *BarrierRecoveryKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierRecoveryKeysResponse.ProtoReflect.Descriptor instead.
 func (*BarrierRecoveryKeysResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_barrier_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *BarrierRecoveryKeysResponse) GetThreshold() int32 {
@@ -549,7 +346,7 @@ type BarrierRecoveryStatusResponse struct {
 
 func (x *BarrierRecoveryStatusResponse) Reset() {
 	*x = BarrierRecoveryStatusResponse{}
-	mi := &file_api_proto_barrier_proto_msgTypes[8]
+	mi := &file_api_proto_barrier_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -561,7 +358,7 @@ func (x *BarrierRecoveryStatusResponse) String() string {
 func (*BarrierRecoveryStatusResponse) ProtoMessage() {}
 
 func (x *BarrierRecoveryStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[8]
+	mi := &file_api_proto_barrier_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -574,7 +371,7 @@ func (x *BarrierRecoveryStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierRecoveryStatusResponse.ProtoReflect.Descriptor instead.
 func (*BarrierRecoveryStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{8}
+	return file_api_proto_barrier_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *BarrierRecoveryStatusResponse) GetHasRecoveryKeys() bool {
@@ -611,7 +408,7 @@ type BarrierEnableEncryptionRequest struct {
 
 func (x *BarrierEnableEncryptionRequest) Reset() {
 	*x = BarrierEnableEncryptionRequest{}
-	mi := &file_api_proto_barrier_proto_msgTypes[9]
+	mi := &file_api_proto_barrier_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -623,7 +420,7 @@ func (x *BarrierEnableEncryptionRequest) String() string {
 func (*BarrierEnableEncryptionRequest) ProtoMessage() {}
 
 func (x *BarrierEnableEncryptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_barrier_proto_msgTypes[9]
+	mi := &file_api_proto_barrier_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -636,7 +433,7 @@ func (x *BarrierEnableEncryptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BarrierEnableEncryptionRequest.ProtoReflect.Descriptor instead.
 func (*BarrierEnableEncryptionRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_barrier_proto_rawDescGZIP(), []int{9}
+	return file_api_proto_barrier_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *BarrierEnableEncryptionRequest) GetTargetStrategy() string {
@@ -685,11 +482,7 @@ var File_api_proto_barrier_proto protoreflect.FileDescriptor
 
 const file_api_proto_barrier_proto_rawDesc = "" +
 	"\n" +
-	"\x17api/proto/barrier.proto\x12\x13quicbaas.barrier.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x18qrdb/v1/permission.proto\"d\n" +
-	"\x18BarrierInitializeRequest\x12\x16\n" +
-	"\x06secret\x18\x01 \x01(\fR\x06secret\x12\x15\n" +
-	"\x06so_pin\x18\x02 \x01(\fR\x05soPin\x12\x19\n" +
-	"\buser_pin\x18\x03 \x01(\fR\auserPin\".\n" +
+	"\x17api/proto/barrier.proto\x12\x13quicbaas.barrier.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a\x18qrdb/v1/permission.proto\".\n" +
 	"\x14BarrierUnsealRequest\x12\x16\n" +
 	"\x06secret\x18\x01 \x01(\fR\x06secret\"+\n" +
 	"\x12BarrierSealRequest\x12\x15\n" +
@@ -700,17 +493,7 @@ const file_api_proto_barrier_proto_rawDesc = "" +
 	"\x0fhardware_backed\x18\x03 \x01(\bR\x0ehardwareBacked\x12%\n" +
 	"\x0einitialized_at\x18\x04 \x01(\tR\rinitializedAt\x12)\n" +
 	"\x10shamir_threshold\x18\x05 \x01(\x05R\x0fshamirThreshold\x12!\n" +
-	"\fshamir_total\x18\x06 \x01(\x05R\vshamirTotal\"\xa1\x01\n" +
-	"\x1eBarrierShamirInitializeRequest\x12\x1c\n" +
-	"\tthreshold\x18\x02 \x01(\x05R\tthreshold\x12!\n" +
-	"\ftotal_shares\x18\x03 \x01(\x05R\vtotalShares\x12\x15\n" +
-	"\x06so_pin\x18\x04 \x01(\fR\x05soPin\x12\x19\n" +
-	"\buser_pin\x18\x05 \x01(\fR\auserPinJ\x04\b\x01\x10\x02R\x06secret\"\x91\x01\n" +
-	"\x1fBarrierShamirInitializeResponse\x12\x1c\n" +
-	"\tthreshold\x18\x02 \x01(\x05R\tthreshold\x12!\n" +
-	"\ftotal_shares\x18\x03 \x01(\x05R\vtotalShares\x12\x1f\n" +
-	"\vshare_count\x18\x04 \x01(\x05R\n" +
-	"shareCountJ\x04\b\x01\x10\x02R\x06shares\"b\n" +
+	"\fshamir_total\x18\x06 \x01(\x05R\vshamirTotal\"b\n" +
 	"\x1eBarrierRecoveryGenerateRequest\x12\x1c\n" +
 	"\tthreshold\x18\x01 \x01(\x05R\tthreshold\x12\x15\n" +
 	"\x06so_pin\x18\x03 \x01(\fR\x05soPinJ\x04\b\x02\x10\x03R\x05total\"~\n" +
@@ -729,13 +512,11 @@ const file_api_proto_barrier_proto_rawDesc = "" +
 	"passphrase\x18\x04 \x01(\fR\n" +
 	"passphrase\x12)\n" +
 	"\x10shamir_threshold\x18\x05 \x01(\x05R\x0fshamirThreshold\x12!\n" +
-	"\fshamir_total\x18\x06 \x01(\x05R\vshamirTotal2\xe8\b\n" +
-	"\aBarrier\x12s\n" +
-	"\x11BarrierInitialize\x12-.quicbaas.barrier.v1.BarrierInitializeRequest\x1a\x16.google.protobuf.Empty\"\x17\xc2\xf3\x18\x13tenant_barrier:init\x12m\n" +
+	"\fshamir_total\x18\x06 \x01(\x05R\vshamirTotal2\xd0\x06\n" +
+	"\aBarrier\x12m\n" +
 	"\rBarrierUnseal\x12).quicbaas.barrier.v1.BarrierUnsealRequest\x1a\x16.google.protobuf.Empty\"\x19\xc2\xf3\x18\x15tenant_barrier:unseal\x12g\n" +
 	"\vBarrierSeal\x12'.quicbaas.barrier.v1.BarrierSealRequest\x1a\x16.google.protobuf.Empty\"\x17\xc2\xf3\x18\x13tenant_barrier:seal\x12n\n" +
-	"\rBarrierStatus\x12\x16.google.protobuf.Empty\x1a*.quicbaas.barrier.v1.BarrierStatusResponse\"\x19\xc2\xf3\x18\x15tenant_barrier:status\x12\xa0\x01\n" +
-	"\x17BarrierShamirInitialize\x123.quicbaas.barrier.v1.BarrierShamirInitializeRequest\x1a4.quicbaas.barrier.v1.BarrierShamirInitializeResponse\"\x1a\xc2\xf3\x18\x16seal:initialize_shamir\x12\x9c\x01\n" +
+	"\rBarrierStatus\x12\x16.google.protobuf.Empty\x1a*.quicbaas.barrier.v1.BarrierStatusResponse\"\x19\xc2\xf3\x18\x15tenant_barrier:status\x12\x9c\x01\n" +
 	"\x17BarrierRecoveryGenerate\x123.quicbaas.barrier.v1.BarrierRecoveryGenerateRequest\x1a0.quicbaas.barrier.v1.BarrierRecoveryKeysResponse\"\x1a\xc2\xf3\x18\x16seal:generate_recovery\x12c\n" +
 	"\x15BarrierRecoveryDelete\x12\x16.google.protobuf.Empty\x1a\x16.google.protobuf.Empty\"\x1a\xc2\xf3\x18\x16seal:generate_recovery\x12t\n" +
 	"\x15BarrierRecoveryStatus\x12\x16.google.protobuf.Empty\x1a2.quicbaas.barrier.v1.BarrierRecoveryStatusResponse\"\x0f\xc2\xf3\x18\vseal:status\x12\x82\x01\n" +
@@ -753,44 +534,37 @@ func file_api_proto_barrier_proto_rawDescGZIP() []byte {
 	return file_api_proto_barrier_proto_rawDescData
 }
 
-var file_api_proto_barrier_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_api_proto_barrier_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_api_proto_barrier_proto_goTypes = []any{
-	(*BarrierInitializeRequest)(nil),        // 0: quicbaas.barrier.v1.BarrierInitializeRequest
-	(*BarrierUnsealRequest)(nil),            // 1: quicbaas.barrier.v1.BarrierUnsealRequest
-	(*BarrierSealRequest)(nil),              // 2: quicbaas.barrier.v1.BarrierSealRequest
-	(*BarrierStatusResponse)(nil),           // 3: quicbaas.barrier.v1.BarrierStatusResponse
-	(*BarrierShamirInitializeRequest)(nil),  // 4: quicbaas.barrier.v1.BarrierShamirInitializeRequest
-	(*BarrierShamirInitializeResponse)(nil), // 5: quicbaas.barrier.v1.BarrierShamirInitializeResponse
-	(*BarrierRecoveryGenerateRequest)(nil),  // 6: quicbaas.barrier.v1.BarrierRecoveryGenerateRequest
-	(*BarrierRecoveryKeysResponse)(nil),     // 7: quicbaas.barrier.v1.BarrierRecoveryKeysResponse
-	(*BarrierRecoveryStatusResponse)(nil),   // 8: quicbaas.barrier.v1.BarrierRecoveryStatusResponse
-	(*BarrierEnableEncryptionRequest)(nil),  // 9: quicbaas.barrier.v1.BarrierEnableEncryptionRequest
-	(*emptypb.Empty)(nil),                   // 10: google.protobuf.Empty
+	(*BarrierUnsealRequest)(nil),           // 0: quicbaas.barrier.v1.BarrierUnsealRequest
+	(*BarrierSealRequest)(nil),             // 1: quicbaas.barrier.v1.BarrierSealRequest
+	(*BarrierStatusResponse)(nil),          // 2: quicbaas.barrier.v1.BarrierStatusResponse
+	(*BarrierRecoveryGenerateRequest)(nil), // 3: quicbaas.barrier.v1.BarrierRecoveryGenerateRequest
+	(*BarrierRecoveryKeysResponse)(nil),    // 4: quicbaas.barrier.v1.BarrierRecoveryKeysResponse
+	(*BarrierRecoveryStatusResponse)(nil),  // 5: quicbaas.barrier.v1.BarrierRecoveryStatusResponse
+	(*BarrierEnableEncryptionRequest)(nil), // 6: quicbaas.barrier.v1.BarrierEnableEncryptionRequest
+	(*emptypb.Empty)(nil),                  // 7: google.protobuf.Empty
 }
 var file_api_proto_barrier_proto_depIdxs = []int32{
-	0,  // 0: quicbaas.barrier.v1.Barrier.BarrierInitialize:input_type -> quicbaas.barrier.v1.BarrierInitializeRequest
-	1,  // 1: quicbaas.barrier.v1.Barrier.BarrierUnseal:input_type -> quicbaas.barrier.v1.BarrierUnsealRequest
-	2,  // 2: quicbaas.barrier.v1.Barrier.BarrierSeal:input_type -> quicbaas.barrier.v1.BarrierSealRequest
-	10, // 3: quicbaas.barrier.v1.Barrier.BarrierStatus:input_type -> google.protobuf.Empty
-	4,  // 4: quicbaas.barrier.v1.Barrier.BarrierShamirInitialize:input_type -> quicbaas.barrier.v1.BarrierShamirInitializeRequest
-	6,  // 5: quicbaas.barrier.v1.Barrier.BarrierRecoveryGenerate:input_type -> quicbaas.barrier.v1.BarrierRecoveryGenerateRequest
-	10, // 6: quicbaas.barrier.v1.Barrier.BarrierRecoveryDelete:input_type -> google.protobuf.Empty
-	10, // 7: quicbaas.barrier.v1.Barrier.BarrierRecoveryStatus:input_type -> google.protobuf.Empty
-	9,  // 8: quicbaas.barrier.v1.Barrier.BarrierEnableEncryption:input_type -> quicbaas.barrier.v1.BarrierEnableEncryptionRequest
-	10, // 9: quicbaas.barrier.v1.Barrier.BarrierInitialize:output_type -> google.protobuf.Empty
-	10, // 10: quicbaas.barrier.v1.Barrier.BarrierUnseal:output_type -> google.protobuf.Empty
-	10, // 11: quicbaas.barrier.v1.Barrier.BarrierSeal:output_type -> google.protobuf.Empty
-	3,  // 12: quicbaas.barrier.v1.Barrier.BarrierStatus:output_type -> quicbaas.barrier.v1.BarrierStatusResponse
-	5,  // 13: quicbaas.barrier.v1.Barrier.BarrierShamirInitialize:output_type -> quicbaas.barrier.v1.BarrierShamirInitializeResponse
-	7,  // 14: quicbaas.barrier.v1.Barrier.BarrierRecoveryGenerate:output_type -> quicbaas.barrier.v1.BarrierRecoveryKeysResponse
-	10, // 15: quicbaas.barrier.v1.Barrier.BarrierRecoveryDelete:output_type -> google.protobuf.Empty
-	8,  // 16: quicbaas.barrier.v1.Barrier.BarrierRecoveryStatus:output_type -> quicbaas.barrier.v1.BarrierRecoveryStatusResponse
-	10, // 17: quicbaas.barrier.v1.Barrier.BarrierEnableEncryption:output_type -> google.protobuf.Empty
-	9,  // [9:18] is the sub-list for method output_type
-	0,  // [0:9] is the sub-list for method input_type
-	0,  // [0:0] is the sub-list for extension type_name
-	0,  // [0:0] is the sub-list for extension extendee
-	0,  // [0:0] is the sub-list for field type_name
+	0, // 0: quicbaas.barrier.v1.Barrier.BarrierUnseal:input_type -> quicbaas.barrier.v1.BarrierUnsealRequest
+	1, // 1: quicbaas.barrier.v1.Barrier.BarrierSeal:input_type -> quicbaas.barrier.v1.BarrierSealRequest
+	7, // 2: quicbaas.barrier.v1.Barrier.BarrierStatus:input_type -> google.protobuf.Empty
+	3, // 3: quicbaas.barrier.v1.Barrier.BarrierRecoveryGenerate:input_type -> quicbaas.barrier.v1.BarrierRecoveryGenerateRequest
+	7, // 4: quicbaas.barrier.v1.Barrier.BarrierRecoveryDelete:input_type -> google.protobuf.Empty
+	7, // 5: quicbaas.barrier.v1.Barrier.BarrierRecoveryStatus:input_type -> google.protobuf.Empty
+	6, // 6: quicbaas.barrier.v1.Barrier.BarrierEnableEncryption:input_type -> quicbaas.barrier.v1.BarrierEnableEncryptionRequest
+	7, // 7: quicbaas.barrier.v1.Barrier.BarrierUnseal:output_type -> google.protobuf.Empty
+	7, // 8: quicbaas.barrier.v1.Barrier.BarrierSeal:output_type -> google.protobuf.Empty
+	2, // 9: quicbaas.barrier.v1.Barrier.BarrierStatus:output_type -> quicbaas.barrier.v1.BarrierStatusResponse
+	4, // 10: quicbaas.barrier.v1.Barrier.BarrierRecoveryGenerate:output_type -> quicbaas.barrier.v1.BarrierRecoveryKeysResponse
+	7, // 11: quicbaas.barrier.v1.Barrier.BarrierRecoveryDelete:output_type -> google.protobuf.Empty
+	5, // 12: quicbaas.barrier.v1.Barrier.BarrierRecoveryStatus:output_type -> quicbaas.barrier.v1.BarrierRecoveryStatusResponse
+	7, // 13: quicbaas.barrier.v1.Barrier.BarrierEnableEncryption:output_type -> google.protobuf.Empty
+	7, // [7:14] is the sub-list for method output_type
+	0, // [0:7] is the sub-list for method input_type
+	0, // [0:0] is the sub-list for extension type_name
+	0, // [0:0] is the sub-list for extension extendee
+	0, // [0:0] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_barrier_proto_init() }
@@ -804,7 +578,7 @@ func file_api_proto_barrier_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_barrier_proto_rawDesc), len(file_api_proto_barrier_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

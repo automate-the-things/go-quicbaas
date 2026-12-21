@@ -45,28 +45,10 @@ import (
 // Compile-time interface assertion.
 var _ qrdbtransport.BarrierClient = (*Transport)(nil)
 
-// BarrierInitialize initialises the barrier with a single-passphrase secret
-// by calling the qrdb_barrier_initialize MCP tool.
-func (t *Transport) BarrierInitialize(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error {
-	if req == nil {
-		return errors.NewInvalidInput("mcp.BarrierInitialize", "request is required")
-	}
-	args := map[string]interface{}{
-		"secret": secretArg(req.Secret),
-	}
-	if req.BarrierStrategy != "" {
-		args["barrier_strategy"] = req.BarrierStrategy
-	}
-	if len(req.SOPin) != 0 {
-		args["so_pin"] = string(req.SOPin)
-	}
-	if len(req.UserPin) != 0 {
-		args["user_pin"] = string(req.UserPin)
-	}
-	if _, err := t.callBarrier(ctx, "qrdb_barrier_initialize", args); err != nil {
-		return err
-	}
-	return nil
+// BarrierInitialize has no QuicBaaS MCP tool: the init ceremony is the only
+// system bootstrap. It refuses and sends nothing.
+func (t *Transport) BarrierInitialize(_ context.Context, _ *qrdbtransport.BarrierInitializeRequest) error {
+	return &qrdbtransport.NotImplementedError{Method: "BarrierInitialize"}
 }
 
 // BarrierUnseal unseals the barrier with the master passphrase by calling
@@ -120,41 +102,10 @@ func (t *Transport) BarrierStatus(ctx context.Context) (*qrdbtransport.BarrierSt
 	return &resp, nil
 }
 
-// BarrierInitializeShamir initialises the barrier with Shamir secret sharing
-// by calling the qrdb_barrier_shamir_initialize MCP tool.
-func (t *Transport) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-	if req == nil {
-		return nil, errors.NewInvalidInput("mcp.BarrierInitializeShamir", "request is required")
-	}
-	// The SO PIN is the request's own SOPin, or the PIN bound by
-	// qrdbsdk.WithSOPIN when the request carries none, as in go-qrdb.
-	soPIN, err := qrdbtransport.ResolveSOPIN(ctx, "BarrierInitializeShamir", req.SOPin)
-	if err != nil {
-		return nil, err
-	}
-	defer soPIN.Wipe()
-	args := map[string]interface{}{
-		"threshold":    req.Threshold,
-		"total_shares": req.TotalShares,
-	}
-	if req.Policy != "" {
-		args["policy"] = req.Policy
-	}
-	if len(soPIN) != 0 {
-		args["so_pin"] = string(soPIN)
-	}
-	if len(req.UserPin) != 0 {
-		args["user_pin"] = string(req.UserPin)
-	}
-	raw, err := t.callBarrier(ctx, "qrdb_barrier_shamir_initialize", args)
-	if err != nil {
-		return nil, err
-	}
-	var resp qrdbtransport.BarrierInitializeShamirResponse
-	if err := remarshalBarrier(raw, &resp); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.BarrierInitializeShamir", "failed to decode response")
-	}
-	return &resp, nil
+// BarrierInitializeShamir has no QuicBaaS MCP tool: the init ceremony is
+// the only system bootstrap. It refuses and sends nothing.
+func (t *Transport) BarrierInitializeShamir(_ context.Context, _ *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierInitializeShamir"}
 }
 
 // BarrierGenerateRecoveryKeys generates recovery shares for disaster recovery

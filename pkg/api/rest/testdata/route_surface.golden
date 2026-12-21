@@ -381,10 +381,8 @@ POST /api/v1/backups
 POST /api/v1/backups/{id}/restore
 POST /api/v1/backups/{id}/verify
 POST /api/v1/barrier/enable-encryption
-POST /api/v1/barrier/initialize
 POST /api/v1/barrier/recovery/generate
 POST /api/v1/barrier/seal
-POST /api/v1/barrier/shamir/initialize
 POST /api/v1/barrier/unseal
 POST /api/v1/batch/delete
 POST /api/v1/batch/execute
@@ -617,10 +615,8 @@ POST /oauth2/token
 POST /oauth2/token-mtls
 POST /ui/*
 POST /v1/barrier/enable-encryption
-POST /v1/barrier/initialize
 POST /v1/barrier/recovery/generate
 POST /v1/barrier/seal
-POST /v1/barrier/shamir/initialize
 POST /v1/barrier/unseal
 POST /v1/ceremony/initialize
 POST /v1/ceremony/sign-csr

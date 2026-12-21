@@ -517,11 +517,9 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 		"/v1/barrier/status",
 		"/api/v1/barrier/status",
 		"/v1/barrier/initialize",
-		"/api/v1/barrier/initialize",
 		"/v1/barrier/unseal",
 		"/api/v1/barrier/unseal",
 		"/v1/barrier/shamir/initialize",
-		"/api/v1/barrier/shamir/initialize",
 
 		// Officer / custodian registries.
 		"POST /v1/barrier/officers",

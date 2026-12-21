@@ -33,6 +33,13 @@ func TestUnroutedVerbsRefuseWithoutSending(t *testing.T) {
 	a, c := tr.QRDBAudit(), tr.QRDBCredentials()
 
 	calls := map[string]func() error{
+		"BarrierInitialize": func() error {
+			return tr.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{Secret: []byte("passphrase")})
+		},
+		"BarrierInitializeShamir": func() error {
+			_, err := tr.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{Threshold: 2, TotalShares: 3})
+			return err
+		},
 		"BarrierChangePassphrase": func() error {
 			return tr.BarrierChangePassphrase(ctx, &qrdbtransport.BarrierChangePassphraseRequest{})
 		},

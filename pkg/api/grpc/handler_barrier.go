@@ -132,32 +132,6 @@ func formatTime(t time.Time) string {
 // Handlers
 // ---------------------------------------------------------------------------
 
-// BarrierInitialize initialises the storage barrier with a single
-// passphrase. Returns FailedPrecondition when the barrier is already
-// initialised, propagated from the facade.
-func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierInitializeRequest) (*emptypb.Empty, error) {
-	secret := req.GetSecret()
-	defer secure.Wipe(secret)
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
-	userPIN := req.GetUserPin()
-	defer secure.Wipe(userPIN)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if err := s.barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
-		Secret:  secret,
-		SOPin:   qrdbtransport.Secret(soPIN),
-		UserPin: qrdbtransport.Secret(userPIN),
-	}); err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &emptypb.Empty{}, nil
-}
-
 // BarrierUnseal unseals the barrier with a passphrase.
 func (s *BarrierServer) BarrierUnseal(ctx context.Context, req *pb.BarrierUnsealRequest) (*emptypb.Empty, error) {
 	secret := req.GetSecret()
@@ -203,47 +177,6 @@ func (s *BarrierServer) BarrierStatus(ctx context.Context, _ *emptypb.Empty) (*p
 		InitializedAt:   info.InitializedAt,
 		ShamirThreshold: int32(info.ShamirThreshold),
 		ShamirTotal:     int32(info.ShamirTotal),
-	}, nil
-}
-
-// BarrierShamirInitialize initialises the barrier with Shamir secret
-// sharing. Threshold and total_shares must be positive and threshold must
-// not exceed total_shares, mirroring the REST validation.
-func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.BarrierShamirInitializeRequest) (*pb.BarrierShamirInitializeResponse, error) {
-	soPIN := req.GetSoPin()
-	defer secure.Wipe(soPIN)
-	userPIN := req.GetUserPin()
-	defer secure.Wipe(userPIN)
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if req.GetThreshold() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "threshold must be greater than 0")
-	}
-	if req.GetTotalShares() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "total_shares must be greater than 0")
-	}
-	if req.GetThreshold() > req.GetTotalShares() {
-		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total_shares")
-	}
-	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Threshold:   int(req.GetThreshold()),
-		TotalShares: int(req.GetTotalShares()),
-		SOPin:       qrdbtransport.Secret(soPIN),
-		UserPin:     qrdbtransport.Secret(userPIN),
-	})
-	if err != nil {
-		return nil, mapBarrierError(err)
-	}
-	// Share material is never returned (qrdb share-free contract);
-	// Security Officers claim their shares via the share-claim flow.
-	return &pb.BarrierShamirInitializeResponse{
-		Threshold:   int32(info.Threshold),
-		TotalShares: int32(info.TotalShares),
-		ShareCount:  int32(info.ShareCount),
 	}, nil
 }
 

@@ -99,12 +99,10 @@ func ToolName(name string) string {
 // standalone (non-composed) deployment.
 var qrdbNativeDuplicateTools = map[string]struct{}{
 	"qrdb_barrier_enable_encryption":   {},
-	"qrdb_barrier_initialize":          {},
 	"qrdb_barrier_recovery_delete":     {},
 	"qrdb_barrier_recovery_generate":   {},
 	"qrdb_barrier_recovery_status":     {},
 	"qrdb_barrier_seal":                {},
-	"qrdb_barrier_shamir_initialize":   {},
 	"qrdb_barrier_status":              {},
 	"qrdb_barrier_unseal":              {},
 	"qrdb_ceremony_initialize":         {},

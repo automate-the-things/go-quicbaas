@@ -186,7 +186,9 @@ import (
 // shamir/unseal-share and shamir/unseal-shares; the ceremony claim-cert and
 // officer-share begin/complete pairs and enroll-external-officer on both
 // prefixes; and the tenant barrier unseal-share.
-const baseRouteTableSize = 684
+// MINUS 4 for system barrier initialize and shamir/initialize on both
+// prefixes: the system barrier comes up only through the init ceremony.
+const baseRouteTableSize = 680
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -551,8 +553,6 @@ func TestModuleRoutes_ExcludesInitOnly(t *testing.T) {
 		"POST /api/v1/barrier/recovery/generate",
 		"GET /api/v1/barrier/recovery/status",
 		"DELETE /api/v1/barrier/recovery",
-		"POST /api/v1/barrier/initialize",
-		"POST /api/v1/barrier/shamir/initialize",
 		"POST /api/v1/barrier/enable-encryption",
 	} {
 		if _, ok := moduleSet[want]; !ok {

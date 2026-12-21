@@ -57,12 +57,13 @@ func mcpHandler(t *testing.T) http.Handler {
 	return mcpserver.NewStreamableHTTPServer(srv)
 }
 
-// redirectTool serves MCP from next, but answers a call of the Shamir
-// initialize tool with a 307 to location.
+// redirectTool serves MCP from next, but answers a call of a PIN-carrying
+// tool the hop tests drive (recovery generate, ceremony initialize) with a
+// 307 to location.
 func redirectTool(next http.Handler, location string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if bytes.Contains(body, []byte("qrdb_barrier_shamir_initialize")) {
+		if bytes.Contains(body, []byte("qrdb_barrier_recovery_generate")) || bytes.Contains(body, []byte("qrdb_ceremony_initialize")) {
 			http.Redirect(w, r, location+r.URL.Path, http.StatusTemporaryRedirect)
 			return
 		}
@@ -71,21 +72,17 @@ func redirectTool(next http.Handler, location string) http.Handler {
 	})
 }
 
-func shamirInit(ctx context.Context, tr *Transport) error {
-	_, err := tr.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2, TotalShares: 2,
-	})
+// recoveryGenerate runs BarrierGenerateRecoveryKeys with the SO PIN bound in
+// ctx.
+func recoveryGenerate(ctx context.Context, tr *Transport) error {
+	_, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
 	return err
 }
 
 // A bound SO PIN never leaves the process over plaintext http.
 func TestSOPINHop_PlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(context.Context, *Transport) error{
-		"BarrierInitializeShamir": shamirInit,
-		"BarrierGenerateRecoveryKeys": func(ctx context.Context, tr *Transport) error {
-			_, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
-			return err
-		},
+		"BarrierGenerateRecoveryKeys": recoveryGenerate,
 	}
 	for name, call := range verbs {
 		t.Run(name, func(t *testing.T) {
@@ -126,7 +123,7 @@ func TestSOPINHop_RedirectToPlainRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = shamirInit(boundSOPIN(t), tr)
+	err = recoveryGenerate(boundSOPIN(t), tr)
 	var tlsErr *qrdbtransport.SOPINRequiresTLSError
 	if !errors.As(err, &tlsErr) {
 		t.Fatalf("redirect to http: err = %v, want *SOPINRequiresTLSError", err)
@@ -151,7 +148,7 @@ func TestSOPINHop_RedirectToForeignHostRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = shamirInit(boundSOPIN(t), tr)
+	err = recoveryGenerate(boundSOPIN(t), tr)
 	var hostErr *qrdbtransport.SOPINForeignHostError
 	if !errors.As(err, &hostErr) {
 		t.Fatalf("redirect to another host: err = %v, want *SOPINForeignHostError", err)
@@ -161,11 +158,11 @@ func TestSOPINHop_RedirectToForeignHostRefused(t *testing.T) {
 	}
 }
 
-// requestShamirInit runs BarrierInitializeShamir with the SO PIN in the
-// request's own SOPin field and nothing bound in the context.
-func requestShamirInit(tr *Transport) error {
-	_, err := tr.BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
-		SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2, TotalShares: 2,
+// requestRecoveryGenerate runs BarrierGenerateRecoveryKeys with the SO PIN in
+// the request's own SOPin field and nothing bound in the context.
+func requestRecoveryGenerate(tr *Transport) error {
+	_, err := tr.BarrierGenerateRecoveryKeys(context.Background(), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
+		SOPin: qrdbtransport.Secret(testSOPIN), Threshold: 2,
 	})
 	return err
 }
@@ -175,18 +172,7 @@ func requestShamirInit(tr *Transport) error {
 // http:// endpoint.
 func TestSOPINHop_RequestPINPlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(*Transport) error{
-		"BarrierInitialize": func(tr *Transport) error {
-			return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-				SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN), Secret: []byte("pw"),
-			})
-		},
-		"BarrierInitializeShamir": requestShamirInit,
-		"BarrierGenerateRecoveryKeys": func(tr *Transport) error {
-			_, err := tr.BarrierGenerateRecoveryKeys(context.Background(), &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
-				SOPin: qrdbtransport.Secret(testSOPIN), Threshold: 2,
-			})
-			return err
-		},
+		"BarrierGenerateRecoveryKeys": requestRecoveryGenerate,
 	}
 	for name, call := range verbs {
 		t.Run(name, func(t *testing.T) {
@@ -227,7 +213,7 @@ func TestSOPINHop_RequestPINRedirectToPlainRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = requestShamirInit(tr)
+	err = requestRecoveryGenerate(tr)
 	var tlsErr *qrdbtransport.SOPINRequiresTLSError
 	if !errors.As(err, &tlsErr) {
 		t.Fatalf("redirect to http with a request PIN: err = %v, want *SOPINRequiresTLSError", err)
@@ -253,7 +239,7 @@ func TestSOPINHop_RequestPINRedirectToForeignHostRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = requestShamirInit(tr)
+	err = requestRecoveryGenerate(tr)
 	var hostErr *qrdbtransport.SOPINForeignHostError
 	if !errors.As(err, &hostErr) {
 		t.Fatalf("redirect to another host with a request PIN: err = %v, want *SOPINForeignHostError", err)
@@ -278,10 +264,10 @@ func TestSOPINHop_RequestPINReachesHTTPSEndpoint(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	if err := requestShamirInit(tr); err != nil {
-		t.Fatalf("BarrierInitializeShamir over https with a request PIN: %v", err)
+	if err := requestRecoveryGenerate(tr); err != nil {
+		t.Fatalf("BarrierGenerateRecoveryKeys over https with a request PIN: %v", err)
 	}
-	assertStringArg(t, "qrdb_barrier_shamir_initialize", got["qrdb_barrier_shamir_initialize"], "so_pin", testSOPIN)
+	assertStringArg(t, "qrdb_barrier_recovery_generate", got["qrdb_barrier_recovery_generate"], "so_pin", testSOPIN)
 }
 
 // New guards a supplied client on a copy and leaves the caller's client as
@@ -306,10 +292,10 @@ func TestSOPINHop_SuppliedClientNotMutated(t *testing.T) {
 	}
 }
 
-// userPINShamirInit sends a user PIN with no SO PIN, and nothing bound.
-func userPINShamirInit(tr *Transport) error {
-	_, err := tr.BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
-		UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2, TotalShares: 2,
+// userPINCeremonyInit sends a user PIN with no SO PIN, and nothing bound.
+func userPINCeremonyInit(tr *Transport) error {
+	_, err := tr.CeremonyInitialize(context.Background(), &qrdbtransport.CeremonyInitializeRequest{
+		UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2,
 	})
 	return err
 }
@@ -319,18 +305,7 @@ func userPINShamirInit(tr *Transport) error {
 // clear and followed redirects to plaintext and to foreign hosts.
 func TestUserPINHop_PlainEndpointRefused(t *testing.T) {
 	verbs := map[string]func(*Transport) error{
-		"BarrierInitialize": func(tr *Transport) error {
-			return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-				UserPin: qrdbtransport.Secret(testUserPIN), Secret: []byte("pw"),
-			})
-		},
-		"BarrierInitializeShamir": userPINShamirInit,
-		"CeremonyInitialize": func(tr *Transport) error {
-			_, err := tr.CeremonyInitialize(context.Background(), &qrdbtransport.CeremonyInitializeRequest{
-				UserPin: qrdbtransport.Secret(testUserPIN), Threshold: 2,
-			})
-			return err
-		},
+		"CeremonyInitialize": userPINCeremonyInit,
 	}
 	for name, call := range verbs {
 		t.Run(name, func(t *testing.T) {
@@ -369,7 +344,7 @@ func TestUserPINHop_RedirectToPlainRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = userPINShamirInit(tr)
+	err = userPINCeremonyInit(tr)
 	var tlsErr *PINRequiresTLSError
 	if !errors.As(err, &tlsErr) {
 		t.Fatalf("redirect to http with a user PIN: err = %v, want *PINRequiresTLSError", err)
@@ -393,7 +368,7 @@ func TestUserPINHop_RedirectToForeignHostRefused(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	err = userPINShamirInit(tr)
+	err = userPINCeremonyInit(tr)
 	var hostErr *PINForeignHostError
 	if !errors.As(err, &hostErr) {
 		t.Fatalf("redirect to another host with a user PIN: err = %v, want *PINForeignHostError", err)
@@ -417,13 +392,13 @@ func TestUserPINHop_ReachesHTTPSEndpointWithoutSOPINHeader(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tr.Close() })
 
-	if err := userPINShamirInit(tr); err != nil {
-		t.Fatalf("BarrierInitializeShamir over https with a user PIN: %v", err)
+	if err := userPINCeremonyInit(tr); err != nil {
+		t.Fatalf("CeremonyInitialize over https with a user PIN: %v", err)
 	}
-	args := got["qrdb_barrier_shamir_initialize"]
-	assertStringArg(t, "qrdb_barrier_shamir_initialize", args, "user_pin", testUserPIN)
+	args := got["qrdb_ceremony_initialize"]
+	assertStringArg(t, "qrdb_ceremony_initialize", args, "user_pin", testUserPIN)
 	if so, _ := args["so_pin"].(string); so != "" {
-		t.Fatalf("qrdb_barrier_shamir_initialize carried so_pin %q, want none", so)
+		t.Fatalf("qrdb_ceremony_initialize carried so_pin %q, want none", so)
 	}
 	if n := counter.soPINHeader.Load(); n != 0 {
 		t.Fatalf("server received %d requests with the %s header, want 0", n, qrdbtransport.SOPINHeader)

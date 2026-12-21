@@ -25,15 +25,16 @@ import (
 //
 // The verbs that carry a secret mark their request context with
 // withSecretHop, so the transport refuses any redirect hop and any non-https
-// hop before the secret is sent: BarrierInitialize, BarrierUnseal,
-// BarrierSeal, BarrierInitializeShamir, BarrierGenerateRecoveryKeys,
-// ShareClaimComplete and RecoveryShareClaimComplete (whose responses carry a
-// Shamir share).
+// hop before the secret is sent: BarrierUnseal, BarrierSeal,
+// BarrierGenerateRecoveryKeys, ShareClaimComplete and
+// RecoveryShareClaimComplete (whose responses carry a Shamir share).
 //
 // The quorum-round verbs (BarrierQuorumBegin, BarrierQuorumSubmit,
-// BarrierClusterUnseal, BarrierRekeyStart, BarrierOfficerRevoke) and
-// BarrierChangePassphrase have no QuicBaaS route: they refuse with
-// go-qrdb's *qrdbtransport.NotImplementedError and send nothing.
+// BarrierClusterUnseal, BarrierRekeyStart, BarrierOfficerRevoke),
+// BarrierChangePassphrase and the system barrier initialize verbs
+// (BarrierInitialize, BarrierInitializeShamir: the init ceremony is the only
+// system bootstrap) have no QuicBaaS route: they refuse with go-qrdb's
+// *qrdbtransport.NotImplementedError and send nothing.
 type BarrierClient struct {
 	t *Transport
 }
@@ -185,17 +186,10 @@ type officersWireResponse struct {
 	Officers []*qrdbtransport.OfficerStatus `json:"officers"`
 }
 
-// BarrierInitialize maps to POST /v1/barrier/initialize.
-func (b *BarrierClient) BarrierInitialize(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error {
-	ctx = withSecretHop(ctx, "BarrierInitialize")
-	ctx, soPIN, release, err := bindRequestSOPIN(ctx, "BarrierInitialize", req.SOPin)
-	if err != nil {
-		return err
-	}
-	defer release()
-	body := *req
-	body.SOPin = soPIN
-	return b.doJSONResult(ctx, "BarrierInitialize", http.MethodPost, "/v1/barrier/initialize", &body, nil)
+// BarrierInitialize has no QuicBaaS route: the init ceremony is the only
+// system bootstrap. It refuses and sends nothing.
+func (b *BarrierClient) BarrierInitialize(_ context.Context, _ *qrdbtransport.BarrierInitializeRequest) error {
+	return &qrdbtransport.NotImplementedError{Method: "BarrierInitialize"}
 }
 
 // BarrierUnseal maps to POST /v1/barrier/unseal.
@@ -240,22 +234,10 @@ func (b *BarrierClient) BarrierClusterUnseal(_ context.Context) (*qrdbtransport.
 	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierClusterUnseal"}
 }
 
-// BarrierInitializeShamir maps to POST /v1/barrier/shamir/initialize.
-func (b *BarrierClient) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-	ctx = withSecretHop(ctx, "BarrierInitializeShamir")
-	ctx, soPIN, release, err := bindRequestSOPIN(ctx, "BarrierInitializeShamir", req.SOPin)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	body := *req
-	body.SOPin = soPIN
-
-	var resp qrdbtransport.BarrierInitializeShamirResponse
-	if err := b.doJSONResult(ctx, "BarrierInitializeShamir", http.MethodPost, "/v1/barrier/shamir/initialize", &body, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+// BarrierInitializeShamir has no QuicBaaS route: the init ceremony is the
+// only system bootstrap. It refuses and sends nothing.
+func (b *BarrierClient) BarrierInitializeShamir(_ context.Context, _ *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierInitializeShamir"}
 }
 
 // BarrierEnableEncryption maps to POST /v1/barrier/enable-encryption.

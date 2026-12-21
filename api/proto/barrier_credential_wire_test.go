@@ -31,9 +31,7 @@ var retypedCredentials = []struct {
 	msg   gproto.Message
 	field protoreflect.Name
 }{
-	{&BarrierInitializeRequest{}, "secret"},
 	{&BarrierUnsealRequest{}, "secret"},
-	{&BarrierShamirInitializeRequest{}, "secret"},
 	{&BarrierEnableEncryptionRequest{}, "passphrase"},
 	{&TenantBarrierInitRequest{}, "passphrase"},
 	{&TenantBarrierEnableEncryptionRequest{}, "passphrase"},

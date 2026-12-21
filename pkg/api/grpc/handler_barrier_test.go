@@ -263,34 +263,8 @@ func TestBarrierStatus_FacadeErrorBubblesUp(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// BarrierInitialize / BarrierUnseal
+// BarrierUnseal
 // ---------------------------------------------------------------------------
-
-func TestBarrierInitialize_Success(t *testing.T) {
-	var captured string
-	mock := &mockBarrierService{
-		initFn: func(_ context.Context, secret []byte) error {
-			// Copy: the handler wipes this slice once the call returns, so a
-			// double that kept the header would assert against zeros.
-			captured = string(secret)
-			return nil
-		},
-	}
-	srv := newTestBarrierServer(mock)
-	_, err := srv.BarrierInitialize(context.Background(), &pb.BarrierInitializeRequest{Secret: []byte("topsecret")})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if captured != "topsecret" {
-		t.Fatalf("expected secret propagation, got %q", captured)
-	}
-}
-
-func TestBarrierInitialize_NilRequestRejected(t *testing.T) {
-	srv := newTestBarrierServer(&mockBarrierService{})
-	_, err := srv.BarrierInitialize(context.Background(), nil)
-	assertGRPCCode(t, err, codes.InvalidArgument)
-}
 
 func TestBarrierUnseal_NilRequestRejected(t *testing.T) {
 	srv := newTestBarrierServer(&mockBarrierService{})
@@ -380,98 +354,6 @@ func TestBarrierSeal_SOPIN(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// BarrierShamirInitialize
-// ---------------------------------------------------------------------------
-
-func TestBarrierShamirInitialize_Success(t *testing.T) {
-	mock := &mockBarrierService{
-		initShamirFn: func(_ context.Context, threshold, total int) (*transport.BarrierInitializeShamirResponse, error) {
-			return &transport.BarrierInitializeShamirResponse{
-				Threshold:   threshold,
-				TotalShares: total,
-				ShareCount:  total,
-			}, nil
-		},
-	}
-	srv := newTestBarrierServer(mock)
-	resp, err := srv.BarrierShamirInitialize(context.Background(), &pb.BarrierShamirInitializeRequest{
-		Threshold:   2,
-		TotalShares: 3,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp.GetThreshold() != 2 || resp.GetTotalShares() != 3 {
-		t.Fatalf("unexpected response: %#v", resp)
-	}
-	// go-qrdb's BarrierInitializeShamirResponse reports how many shares it
-	// sealed to officers; gRPC carries that count as REST and MCP do.
-	wire := overTheWire(t, resp)
-	if wire.GetShareCount() != 3 {
-		t.Fatalf("share_count = %d, want go-qrdb's 3", wire.GetShareCount())
-	}
-	// Share-free contract: the response declares no share field at all
-	// (api/proto TestBarrierShareFreeResponses_DeclareNoShareMaterial).
-}
-
-// pinRefusedError is the facade's refusal of a PIN-carrying initialize.
-func pinRefusedError() error {
-	return &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Initialize", Err: &service.BarrierInitializePINRefusedError{}}
-}
-
-func TestBarrierServer_InitializeForwardsPINs(t *testing.T) {
-	mock := &mockBarrierService{}
-	srv := newTestBarrierServer(mock)
-	req := &pb.BarrierInitializeRequest{
-		Secret: []byte("s"), SoPin: []byte("so-1"), UserPin: []byte("user-1"),
-	}
-	_, err := srv.BarrierInitialize(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if mock.gotInit == nil || string(mock.gotInit.SOPin) != "so-1" || string(mock.gotInit.UserPin) != "user-1" {
-		t.Fatalf("facade did not get the forwarded SO and user PINs (request seen: %v)", mock.gotInit != nil)
-	}
-	if !allZero(req.GetSoPin()) || !allZero(req.GetUserPin()) {
-		t.Fatal("request SoPin/UserPin bytes were not wiped after the call")
-	}
-
-	refusing := &mockBarrierService{initFn: func(context.Context, []byte) error { return pinRefusedError() }}
-	_, err = newTestBarrierServer(refusing).BarrierInitialize(context.Background(), &pb.BarrierInitializeRequest{
-		Secret: []byte("s"), SoPin: []byte("so-1"),
-	})
-	assertGRPCCode(t, err, codes.PermissionDenied)
-}
-
-func TestBarrierServer_ShamirInitializeForwardsPINs(t *testing.T) {
-	mock := &mockBarrierService{}
-	srv := newTestBarrierServer(mock)
-	req := &pb.BarrierShamirInitializeRequest{
-		Threshold: 2, TotalShares: 3, SoPin: []byte("so-2"), UserPin: []byte("user-2"),
-	}
-	_, err := srv.BarrierShamirInitialize(context.Background(), req)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if mock.gotInitShamir == nil || string(mock.gotInitShamir.SOPin) != "so-2" || string(mock.gotInitShamir.UserPin) != "user-2" {
-		t.Fatalf("facade did not get the forwarded SO and user PINs (request seen: %v)", mock.gotInitShamir != nil)
-	}
-	if !allZero(req.GetSoPin()) || !allZero(req.GetUserPin()) {
-		t.Fatal("request SoPin/UserPin bytes were not wiped after the call")
-	}
-
-	refusing := &mockBarrierService{
-		initShamirFn: func(context.Context, int, int) (*transport.BarrierInitializeShamirResponse, error) {
-			return nil, pinRefusedError()
-		},
-	}
-	_, err = newTestBarrierServer(refusing).BarrierShamirInitialize(context.Background(), &pb.BarrierShamirInitializeRequest{
-		Threshold: 2, TotalShares: 3, UserPin: []byte("user-2"),
-	})
-	assertGRPCCode(t, err, codes.PermissionDenied)
-}
-
 // allZero reports whether every byte of b is zero (b was wiped).
 func allZero(b []byte) bool {
 	for _, c := range b {
@@ -493,24 +375,8 @@ func TestBarrierServer_RejectedRequestsAreWiped(t *testing.T) {
 		call  func(*BarrierServer, [][]byte) error
 		wired bool
 	}
-	three := func() [][]byte {
-		return [][]byte{[]byte("secret-x"), []byte("so-pin-x"), []byte("user-pin-x")}
-	}
-	two := func() [][]byte { return [][]byte{[]byte("so-pin-x"), []byte("user-pin-x")} }
 	one := func() [][]byte { return [][]byte{[]byte("so-pin-y")} }
 	ctx := context.Background()
-	shamir := func(threshold, total int32) func(*BarrierServer, [][]byte) error {
-		return func(s *BarrierServer, b [][]byte) error {
-			_, err := s.BarrierShamirInitialize(ctx, &pb.BarrierShamirInitializeRequest{
-				SoPin: b[0], UserPin: b[1], Threshold: threshold, TotalShares: total,
-			})
-			return err
-		}
-	}
-	initialize := func(s *BarrierServer, b [][]byte) error {
-		_, err := s.BarrierInitialize(ctx, &pb.BarrierInitializeRequest{Secret: b[0], SoPin: b[1], UserPin: b[2]})
-		return err
-	}
 	recovery := func(threshold int32) func(*BarrierServer, [][]byte) error {
 		return func(s *BarrierServer, b [][]byte) error {
 			_, err := s.BarrierRecoveryGenerate(ctx, &pb.BarrierRecoveryGenerateRequest{SoPin: b[0], Threshold: threshold})
@@ -518,11 +384,7 @@ func TestBarrierServer_RejectedRequestsAreWiped(t *testing.T) {
 		}
 	}
 	cases := []rejected{
-		{name: "shamir initialize threshold 0", code: codes.InvalidArgument, bufs: two(), call: shamir(0, 3), wired: true},
-		{name: "shamir initialize threshold above total", code: codes.InvalidArgument, bufs: two(), call: shamir(3, 2), wired: true},
 		{name: "recovery generate threshold 0", code: codes.InvalidArgument, bufs: one(), call: recovery(0), wired: true},
-		{name: "initialize unwired", code: codes.Unavailable, bufs: three(), call: initialize},
-		{name: "shamir initialize unwired", code: codes.Unavailable, bufs: two(), call: shamir(2, 3)},
 		{name: "recovery generate unwired", code: codes.Unavailable, bufs: one(), call: recovery(2)},
 	}
 	for _, tc := range cases {
@@ -587,30 +449,6 @@ func TestBarrierServer_RecoveryGenerateForwardsSOPIN(t *testing.T) {
 	}
 	if !allZero(req.GetSoPin()) {
 		t.Fatal("request SoPin bytes were not wiped after the call")
-	}
-}
-
-func TestBarrierShamirInitialize_NilRequest(t *testing.T) {
-	srv := newTestBarrierServer(&mockBarrierService{})
-	_, err := srv.BarrierShamirInitialize(context.Background(), nil)
-	assertGRPCCode(t, err, codes.InvalidArgument)
-}
-
-func TestBarrierShamirInitialize_ValidationErrors(t *testing.T) {
-	srv := newTestBarrierServer(&mockBarrierService{})
-	cases := []struct {
-		name string
-		req  *pb.BarrierShamirInitializeRequest
-	}{
-		{"zero threshold", &pb.BarrierShamirInitializeRequest{Threshold: 0, TotalShares: 3}},
-		{"zero total", &pb.BarrierShamirInitializeRequest{Threshold: 2, TotalShares: 0}},
-		{"threshold > total", &pb.BarrierShamirInitializeRequest{Threshold: 4, TotalShares: 3}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			_, err := srv.BarrierShamirInitialize(context.Background(), c.req)
-			assertGRPCCode(t, err, codes.InvalidArgument)
-		})
 	}
 }
 
@@ -735,10 +573,6 @@ func TestBarrier_AllHandlersReturnUnavailableWhenUnwired(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"BarrierInitialize", func() error {
-			_, err := srv.BarrierInitialize(ctx, &pb.BarrierInitializeRequest{Secret: []byte("x")})
-			return err
-		}},
 		{"BarrierUnseal", func() error {
 			_, err := srv.BarrierUnseal(ctx, &pb.BarrierUnsealRequest{Secret: []byte("x")})
 			return err
@@ -749,10 +583,6 @@ func TestBarrier_AllHandlersReturnUnavailableWhenUnwired(t *testing.T) {
 		}},
 		{"BarrierStatus", func() error {
 			_, err := srv.BarrierStatus(ctx, &emptypb.Empty{})
-			return err
-		}},
-		{"BarrierShamirInitialize", func() error {
-			_, err := srv.BarrierShamirInitialize(ctx, &pb.BarrierShamirInitializeRequest{Threshold: 2, TotalShares: 3})
 			return err
 		}},
 		{"BarrierRecoveryGenerate", func() error {
@@ -789,36 +619,6 @@ func TestBarrier_MissingErrorFromFacadeMapsToUnavailable(t *testing.T) {
 	assertGRPCCode(t, err, codes.Unavailable)
 }
 
-// TestBarrierInitialize_WipesConvertedSecret pins the borrow contract at the
-// gRPC edge. The handler converts the protobuf string into a slice precisely
-// so the plaintext copy can be destroyed; a double that RETAINS the header
-// must therefore read back as zeros once the call returns. This goes red the
-// moment the wipe is dropped.
-func TestBarrierInitialize_WipesConvertedSecret(t *testing.T) {
-	var retained []byte
-	mock := &mockBarrierService{
-		initFn: func(_ context.Context, secret []byte) error {
-			retained = secret
-			if string(retained) != "topsecret" {
-				t.Fatalf("service saw %q, want the plaintext", retained)
-			}
-			return nil
-		},
-	}
-	srv := newTestBarrierServer(mock)
-	if _, err := srv.BarrierInitialize(context.Background(), &pb.BarrierInitializeRequest{Secret: []byte("topsecret")}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(retained) == 0 {
-		t.Fatal("the double retained nothing; the test cannot prove the wipe")
-	}
-	for i, b := range retained {
-		if b != 0 {
-			t.Fatalf("byte %d is %#x, want 0: the handler did not wipe the secret", i, b)
-		}
-	}
-}
-
 // nonUTF8Credential is a credential a proto3 `string` field could not carry.
 var nonUTF8Credential = []byte{0x00, 0xff, 0xfe, 0x80, 0x7f}
 
@@ -841,10 +641,6 @@ func TestBarrierCredentialRPCs_NonUTF8SecretReachesServiceIntact(t *testing.T) {
 	var seen [][]byte
 	record := func(secret []byte) { seen = append(seen, bytes.Clone(secret)) }
 	mock := &mockBarrierService{
-		initFn: func(_ context.Context, secret []byte) error {
-			record(secret)
-			return nil
-		},
 		unsealFn: func(_ context.Context, secret []byte) error {
 			record(secret)
 			return nil
@@ -853,15 +649,12 @@ func TestBarrierCredentialRPCs_NonUTF8SecretReachesServiceIntact(t *testing.T) {
 	srv := newTestBarrierServer(mock)
 	ctx := context.Background()
 
-	if _, err := srv.BarrierInitialize(ctx, overTheWire(t, &pb.BarrierInitializeRequest{Secret: bytes.Clone(nonUTF8Credential)})); err != nil {
-		t.Fatalf("BarrierInitialize: %v", err)
-	}
 	if _, err := srv.BarrierUnseal(ctx, overTheWire(t, &pb.BarrierUnsealRequest{Secret: bytes.Clone(nonUTF8Credential)})); err != nil {
 		t.Fatalf("BarrierUnseal: %v", err)
 	}
 
-	if len(seen) != 2 {
-		t.Fatalf("service saw %d credentials, want 2", len(seen))
+	if len(seen) != 1 {
+		t.Fatalf("service saw %d credentials, want 1", len(seen))
 	}
 	for i, got := range seen {
 		if !bytes.Equal(got, nonUTF8Credential) {

@@ -119,10 +119,8 @@ func TestBarrierToolsGranularAuthzMapping(t *testing.T) {
 	// tools. Values are copied from pkg/api/grpc/authz_mapping.go.
 	wantBarrierPerms := map[string]qrdbToolResource{
 		"qrdb_barrier_status":                   {"tenant_barrier", "status"},
-		"qrdb_barrier_initialize":               {"tenant_barrier", "init"},
 		"qrdb_barrier_unseal":                   {"tenant_barrier", "unseal"},
 		"qrdb_barrier_seal":                     {"tenant_barrier", "seal"},
-		"qrdb_barrier_shamir_initialize":        {"seal", "initialize_shamir"},
 		"qrdb_barrier_recovery_generate":        {"seal", "generate_recovery"},
 		"qrdb_barrier_recovery_delete":          {"seal", "generate_recovery"},
 		"qrdb_barrier_recovery_status":          {"seal", "status"},

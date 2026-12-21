@@ -183,10 +183,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// permission; the former "qrdb_barrier" prefix catch-all is gone so an
 	// unmapped future barrier tool is default-denied.
 	"qrdb_barrier_status":                   {"tenant_barrier", "status"},
-	"qrdb_barrier_initialize":               {"tenant_barrier", "init"},
 	"qrdb_barrier_unseal":                   {"tenant_barrier", "unseal"},
 	"qrdb_barrier_seal":                     {"tenant_barrier", "seal"},
-	"qrdb_barrier_shamir_initialize":        toolPerm(qrdbsdk.PermissionSealInitializeShamir),
 	"qrdb_barrier_recovery_generate":        toolPerm(qrdbsdk.PermissionSealGenerateRecovery),
 	"qrdb_barrier_recovery_delete":          toolPerm(qrdbsdk.PermissionSealGenerateRecovery),
 	"qrdb_barrier_recovery_status":          {"seal", "status"},
