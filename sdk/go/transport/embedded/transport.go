@@ -61,8 +61,8 @@ func WithDefaultTenant(tenantID string) Option {
 // callTenant resolves the tenant an embedded call acts for from its four
 // tenant carriers: the go-qrdb identity, the go-quicbaas subject, the go-qrdb
 // tenant binding and the SDK's tenant metadata (transport.ContextWithTenant).
-// An identity that carries no tenant is refused, and so is a subject that
-// carries none unless the call itself binds or names a tenant: neither the
+// An identity that carries no tenant is refused, and so is an authenticated
+// subject that carries none unless the call itself binds or names a tenant: neither the
 // transport's default tenant nor the platform delegation inProcessTenant
 // grants an unbound context stands in for it, and it is never run as the
 // system tenant. Any pair of carriers that name different tenants is refused
@@ -86,7 +86,7 @@ func (t *Transport) callTenant(ctx context.Context, op string) (context.Context,
 	// binds one: neither the transport's default tenant nor the platform
 	// delegation inProcessTenant grants an unbound context may stand in for
 	// the tenant its credential does not name.
-	if (identity != nil && identity.TenantID == "") || (subjectOK && subjectTenant == "" && !boundOK && named == "") {
+	if (identity != nil && identity.TenantID == "") || (subjectOK && subject.Authenticated && subjectTenant == "" && !boundOK && named == "") {
 		return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
 			Err: &tenantctx.MissingTenantError{Operation: op}}
 	}
