@@ -1226,11 +1226,13 @@ func handleOrchestratorListWorkflows(ctx context.Context, svc service.QuicBaaS, 
 	if agentSvc == nil {
 		return nil, NewUnknownMethodError("quicbaas.Orchestrator", "ListWorkflows")
 	}
-	tenantID := r.TenantID
-	if tenantID == "" {
-		tenantID = "default"
+	// The caller-tenant check Get and Update apply: a caller lists only the
+	// registry of a tenant it may act for, never another tenant's workflows
+	// and the projects they name.
+	workflowCtx, err := workflowTenantContext(ctx, "quicbaas.Orchestrator/ListWorkflows", r.TenantID)
+	if err != nil {
+		return nil, err
 	}
-	workflowCtx := orchestration.ContextWithTenant(ctx, tenantID)
 	workflows, err := agentSvc.ListWorkflowsPage(workflowCtx, &orchestration.WorkflowFilter{
 		ProjectID: r.ProjectID,
 		Mode:      orchestration.WorkflowMode(r.Mode),

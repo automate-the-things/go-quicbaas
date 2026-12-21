@@ -268,6 +268,60 @@ func TestEmbeddedOrchestrator_BindsTheStorageTenant(t *testing.T) {
 	}
 }
 
+
+func (w *tenantWitnessAgentService) ListWorkflowsPage(ctx context.Context, filter *orchestration.WorkflowFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.WorkflowDefinition], error) {
+	w.witness(ctx)
+	return w.fakeAgentService.ListWorkflowsPage(ctx, filter, page)
+}
+
+// ListWorkflows applies the caller-tenant check Get and Update apply: a caller
+// naming another tenant is refused before the registry is read, so no other
+// tenant's workflows, or the projects they name, are listed.
+func TestEmbeddedOrchestrator_ListWorkflowsChecksTheCallerTenant(t *testing.T) {
+	cases := []struct {
+		name      string
+		ctx       context.Context
+		requested string
+		want      string // "" means refused
+	}{
+		{"own tenant", tenantctx.WithTenant(context.Background(), "acme"), "acme", "acme"},
+		{"transport tenant", transport.ContextWithTenant(context.Background(), "acme"), "", "acme"},
+		{"cross-tenant refused", tenantctx.WithTenant(context.Background(), "beta"), "acme", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			witness := &tenantWitnessAgentService{
+				fakeAgentService: &fakeAgentService{},
+				log:              orchestration.NewMemorySessionEventLog(),
+			}
+			tr, err := New(&orchMock{
+				mockQuicBaaS: &mockQuicBaaS{},
+				agent:        witness,
+				proj:         &fakeProjectService{},
+				admin:        &fakeFleetAdminService{},
+			})
+			require.NoError(t, err)
+
+			_, err = tr.Request(c.ctx, "quicbaas.Orchestrator", "ListWorkflows",
+				&orchestratorSDK.ListWorkflowsRequest{TenantID: c.requested})
+			if c.want == "" {
+				require.Error(t, err)
+				var qbErr *sdkerrors.QBError
+				require.True(t, errors.As(err, &qbErr), "want a QBError, got %T: %v", err, err)
+				assert.Equal(t, sdkerrors.CodeForbidden, qbErr.Code)
+				assert.Empty(t, witness.seen, "a refused cross-tenant list reached the registry")
+				return
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, witness.seen, "the registry was never read")
+			for i := range witness.seen {
+				assert.Equal(t, c.want, witness.seen[i], "orchestration tenant, call %d", i)
+				assert.Equal(t, c.want, witness.seenStorage[i], "storage tenant, call %d", i)
+			}
+		})
+	}
+}
+
 // TestOrchestratorTenantContext_OnlyNoBindingIsSystem pins that only a context
 // with no tenant bound at all acts as the system caller: any other
 // tenant-resolution error is returned, never turned into the platform caller
