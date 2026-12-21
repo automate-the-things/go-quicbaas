@@ -750,7 +750,6 @@ func TestDynamicSecrets_ValidateCredentialLeaseSeesIssuanceCompleteBetweenReads(
 	require.NoError(t, err, "a credential whose issuance completed between the two reads was not answered on its lease")
 }
 
-
 // Two cleanup passes that scanned one cancelled issuance record past its
 // retention never both revoke: the first owns the record, revokes its
 // material and deletes it, releasing the name; a caller then stores a
