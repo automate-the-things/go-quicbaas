@@ -200,8 +200,8 @@ func TestTenantSAN_ForeignCACertNamingTenantIsRefused(t *testing.T) {
 	})
 	t.Run("REST listener handshake", func(t *testing.T) {
 		// buildRESTServer hands its own listener a copy of s.tlsConfig with
-		// this check installed.
-		err := serverHandshake(t, srv.withTenantSANIssuerCheck(cloneTLSConfig(srv.tlsConfig)), root, cert)
+		// this check installed; the check clones what it is given.
+		err := serverHandshake(t, srv.withTenantSANIssuerCheck(srv.tlsConfig), root, cert)
 		var refused *foreignTenantSANError
 		assert.ErrorAs(t, err, &refused)
 	})
