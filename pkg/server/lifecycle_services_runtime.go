@@ -37,6 +37,10 @@ type serviceContainers interface {
 	// IsRunning reports whether the container runs; a container that is
 	// gone answers orchestration.ErrContainerNotFound.
 	IsRunning(ctx context.Context, containerID string) (bool, error)
+	// ExitCode reports the container's exit code once it has exited, and
+	// exited false while it has not; a container that is gone answers
+	// orchestration.ErrContainerNotFound.
+	ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error)
 }
 
 // newServiceContainers builds the engine the configured launcher runs
@@ -560,6 +564,24 @@ func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Servi
 		return false, nil
 	}
 	return running, err
+}
+
+// Wait reads, without blocking, whether the job instance svc names has
+// exited and with what code. A container that is gone wraps
+// serviceplane.ErrInstanceGone; an instance another node owns is refused.
+func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service) (serviceplane.ExitStatus, error) {
+	engine, err := l.owner(svc, false)
+	if err != nil {
+		return serviceplane.ExitStatus{}, err
+	}
+	code, exited, err := engine.ExitCode(ctx, serviceContainerName(svc))
+	if errors.Is(err, orchestration.ErrContainerNotFound) {
+		return serviceplane.ExitStatus{}, fmt.Errorf("%w: %s/%s slot %s: %w", serviceplane.ErrInstanceGone, svc.Tenant, svc.Name, svc.Slot, err)
+	}
+	if err != nil {
+		return serviceplane.ExitStatus{}, err
+	}
+	return serviceplane.ExitStatus{Exited: exited, Code: code}, nil
 }
 
 func ignoreContainerNotFound(err error) error {
