@@ -1694,6 +1694,14 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 		return errors.Wrap(err, errors.CodeInternal, op, "internal error")
 	}
 
+	// An HTTP 401 surfaces as transport.ErrAuthorizationRequired (mcp-go
+	// v1.6.0+, via *AuthorizationRequiredError) or transport.ErrUnauthorized
+	// (older paths); both map to the SDK's unauthorized code, as on the other
+	// transports. The cause stays reachable through Unwrap.
+	if stderrors.Is(err, mcptransport.ErrAuthorizationRequired) || stderrors.Is(err, mcptransport.ErrUnauthorized) {
+		return errors.Wrap(err, errors.CodeUnauthorized, op, "unauthorized")
+	}
+
 	// Check for network errors
 	var netErr net.Error
 	if stderrors.As(err, &netErr) {
