@@ -14,7 +14,7 @@ import "google/protobuf/timestamp.proto";
 import "qrdb/v1/permission.proto";
 import "api/proto/spend.proto";
 import "api/proto/agents.proto";
-import "api/proto/sdlc.proto";
+import "api/proto/facets.proto";
 
 // =============================================================================
 // Orchestrator Service
@@ -1047,7 +1047,7 @@ message ListSessionsResponse {
 
     // facets counts, per faceted field, how many of the matched records carry
     // each value, taken before the faceted narrowings.
-    map<string, quicbaas.sdlc.v1.FacetCounts> facets = 7;
+    map<string, quicbaas.common.v1.FacetCounts> facets = 7;
 }
 
 // =============================================================================
@@ -1126,7 +1126,7 @@ message ListTasksResponse {
 
     // facets counts, per faceted field, how many of the matched records carry
     // each value, taken before the faceted narrowings.
-    map<string, quicbaas.sdlc.v1.FacetCounts> facets = 8;
+    map<string, quicbaas.common.v1.FacetCounts> facets = 8;
 }
 
 // ClaimTask
@@ -1399,7 +1399,7 @@ message OrchestratorListJobsResponse {
 
     // facets counts, per faceted field, how many of the matched records carry
     // each value, taken before the faceted narrowings.
-    map<string, quicbaas.sdlc.v1.FacetCounts> facets = 6;
+    map<string, quicbaas.common.v1.FacetCounts> facets = 6;
 }
 
 // OrchestratorJobSummary provides a summary of an orchestration job.
@@ -1627,7 +1627,7 @@ message OrchestratorListWorkflowsResponse {
 
     // facets counts, per faceted field, how many of the matched records carry
     // each value, taken before the faceted narrowings.
-    map<string, quicbaas.sdlc.v1.FacetCounts> facets = 6;
+    map<string, quicbaas.common.v1.FacetCounts> facets = 6;
 }
 
 // The definition's own name is the workflow's name; the tenant comes from
@@ -1752,7 +1752,7 @@ message ListFleetNodesResponse {
 
     // facets counts, per faceted field, how many of the matched records carry
     // each value, taken before the faceted narrowings.
-    map<string, quicbaas.sdlc.v1.FacetCounts> facets = 8;
+    map<string, quicbaas.common.v1.FacetCounts> facets = 8;
 }
 
 // RemoveFleetNode

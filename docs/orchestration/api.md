@@ -244,7 +244,7 @@ counts keep their meanings: `ListTasksResponse.total_count` equals `total`
 (the matched count), and `ListFleetNodesResponse.count` is the size of the page.
 The Go SDK gRPC transport — and the Unix transport, which delegates to it —
 sends `page.Params` and fills `page.Envelope`. The same seven responses carry
-`facets` (`map<string, quicbaas.sdlc.v1.FacetCounts>`), the counts REST
+`facets` (`map<string, quicbaas.common.v1.FacetCounts>`, from `api/proto/facets.proto`), the counts REST
 serves in its `facets` block; the SDK reads them into `page.Envelope.Facets`,
 nil when the service counted none, as over REST. The requests also carry the
 listings' narrowings, and the SDK gRPC transport sends them: `ListTasks`

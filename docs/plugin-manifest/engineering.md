@@ -1,13 +1,13 @@
 # Plugin manifest and package
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
 > Conflicts with this document are defects. Fix them here first.
 
 What a plugin is, what its package holds, the fields of its manifest and the
-names it may use. Rows `plugin-manifest`, `plugin-namespace`, `static-units`,
-`system-units`, `plugin-kinds`, `plugin-lifecycle` and `plugin-admission`
-cite it and do not restate it. go-trusted-platform's plugin rows use the same
-manifest; there is no second one.
+names it may use. Rows `plugin-manifest`, `plugin-namespace`,
+`distribution-plugins`, `static-units`, `system-units`, `plugin-kinds`,
+`plugin-lifecycle` and `plugin-admission` cite it and do not restate it.
+go-trusted-platform's plugin rows use the same manifest; there is no second one.
 
 Related contracts: the extension host and call context
 ([plugin-host/engineering.md](../plugin-host/engineering.md)); the capability
@@ -19,109 +19,185 @@ the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`
 
 ## 1. What a plugin is
 
-A plugin is a **signed package**: a manifest, one or more service descriptors
-(the unit templates of the native descriptor schema), the policy documents it
-needs and the schemas of the kinds it adds.
+A plugin is code outside the core that serves plain protobuf services and
+implements extension points under its own id, principal and grant. The
+contract is go-qrdb `plugin-contract`: the manifest `plugin.yaml`, the
+protocol `plugin.v1`, and the rule that the host serves a plugin the
+platform's ordinary public API under the plugin's own principal. There is no
+plugin-only API and no second authorization engine.
 
-- Its code runs only as units, out of process. Nothing is loaded into a
-  daemon: no shared object, no compiled-in third-party module, no in-process
-  sandbox.
-- It reaches the host through the SDK client on its unit's host socket, under
-  its own workload identity (`spiffe://<tenant>/svc/<name>.<namespace>`,
-  issued on evidence as any unit's is).
-- The host reaches it through the extension host, which proxies the contracts
-  the manifest declares. A plugin has no listener a caller can reach.
-- A managed service and a plugin are one concept. The manifest's `provides`
-  list declares one or both roles:
+A plugin is one of two kinds. Trust separates them:
 
-| Role | What it is |
-|---|---|
-| Service | Something a tenant consumes: an API under the plugin's namespace, declarative kinds, a published offering |
-| Extension | An implementation of a host extension point: a provider, MCP tools, a command table, a console panel, a network function |
+| | In process | Sandboxed |
+|---|---|---|
+| Whose code | Ours only, Go | Any publisher, any language |
+| How it arrives | Compiled in under its build tag from the distribution's lock file (`distribution-plugins`, go-qrdb `plugin-lock`) | A signed package installed by address (§2) |
+| Added and removed | At build | At run time |
+| Switched off | By configuration at start-up, never at run time | Disabled per tenant, uninstalled by the operator |
+| Runs | On go-qrdb's module seam through the in-process adapter | As units in an isolation class of its own ([capability grant](../plugin-capabilities/engineering.md) §6), started by the host |
+| Held to its grant by | Its own service principal, review, and the import guard: it imports only the contract module | The sandbox, the plugin channel and its own service principal |
 
-- go-quicbaas's and go-trusted-platform's own services outside the core are
-  plugins whose publisher is the first-party publisher, on the same path
-  (row `system-units`).
-- A plain tenant workload is a service descriptor with no plugin manifest: it
-  gets no extension point and no grant beyond its role.
+- A Go plugin written on the SDK runs in either kind from the same source.
+  Each layer re-exports the contract module in its own `sdk/go` and a plugin
+  imports its parent's only; go-quicbaas's is `sdk/go/plugin` (`plugin-kit`).
+- Nothing is loaded into a running daemon: no shared object, no Go `plugin`
+  package, no interpreter or install script, no source built on a node.
+- A sandboxed plugin reaches the host only through the plugin channel
+  ([extension host](../plugin-host/engineering.md) §3); it has no network
+  interface and no listener a caller can reach.
+- go-quicbaas's services outside the core ship a plugin manifest
+  (`system-units`). A plain tenant workload has no manifest, no extension
+  point and no grant beyond its role.
 
 ## 2. Package
 
-A package is one OCI artifact in the platform registry (row `oci-registry`).
+A sandboxed plugin is one OCI artifact in the platform registry (row
+`oci-registry`, `pkg/ociregistry`).
 
 | Part | Carried as |
 |---|---|
 | The manifest (§3) | The artifact's configuration |
-| Service descriptors, policy documents, kind schemas | Layers |
+| The descriptor set of its services, kind schemas, policy documents | Layers |
+| Its front end: the bundle and the hash list of every file in it | Layers ([extension host](../plugin-host/engineering.md) §9) |
 | Unit images | Referenced by digest, never by tag |
 | SBOM and provenance | OCI referrers of the package |
+| Signature and transparency-log entry | §5 |
 
-Layers may be encrypted as images are (row `image-encryption`) and the package
-is pulled inside the guest as any image is. A static set in a node package is
-the same manifest and the same descriptors, read from the node image instead
-of the registry (native descriptor schema §7a).
+Layers may be encrypted as images are (row `image-encryption`).
+
+Install is by address, a GitHub repository and version or an OCI reference:
+`quicbaas plugin install <address>`, served on every transport
+(`plugin-lifecycle`). The plugin manager resolves the address to one digest,
+verifies the package through go-xkms (§5), admits it against the admission
+policy ([capability grant](../plugin-capabilities/engineering.md) §7) after
+showing the operator its capabilities, egress list and isolation class,
+copies it by digest into the node's registry, records the decision in the
+store, the audit log and go-xkms's transparency log, and registers the
+permissions the plugin defines (§4). A node never builds source. Nothing runs
+until a tenant administrator enables the plugin, or the operator grants a
+plugin of scope `system`.
+
+An in-process plugin has no package on a node. Its lock entry names its
+repository, version and digest, and the importing file is generated from the
+lock. At start-up the host checks each compiled manifest (contract version,
+unique id, declared services present), refuses to start on a missing required
+dependency and turns off only the feature of a missing optional one, refuses a
+data directory written by a plugin the build lacks, registers every plugin not
+switched off, and reports the set (id, version, digest) on the version command
+and the status API (`distribution-plugins`).
+
+A static set in a node package is the same manifest type, read from the node
+image (native descriptor schema §7a, `static-units`).
 
 ## 3. Manifest
 
-The manifest is a native descriptor: the envelope of the native descriptor
-schema §1, a closed schema, an unknown field refused. Its kind name and API
-group are assigned with the other built-in kinds. Fields by meaning:
+The manifest is `plugin.yaml`: a closed schema with an `apiVersion` and a
+served-versions list, an unknown field refused. go-qrdb `plugin-contract` owns
+the schema; go-quicbaas adds the fields marked below. No field claims who
+published the package: the publisher is read from the signature (§5).
 
-| Field | Holds | Rule |
-|---|---|---|
-| identity | The plugin id, the version, the publisher key reference | The id is `<name>.<publisher domain>`: `<name>` a DNS label, the domain one the publisher's certificate names. The version is a semantic version |
-| host | Each host contract the plugin needs, with a version range | The host refuses a range it does not serve, with a typed error naming the contract and the versions |
-| units | References to the service descriptors in the package; the minimum isolation class | Every reference resolves inside the package; the class is a value of the unit template's `isolationClass` or `class` |
-| scope | `system` or `tenant` | `system`: one install serves the deployment and runs in the system tenant. `tenant`: one instance per enabling tenant, in that tenant |
-| provides | The extension points implemented, each with its contract version; kinds with their schemas and writer class; gRPC services, routes, MCP tools, commands and panels | Every method, route, tool and command names the permission it requires of a caller; one without a permission is refused at install |
-| requests | Capabilities: host API permissions, data scopes, a key ring, egress peers and ports, devices, mounts | The [capability grant](../plugin-capabilities/engineering.md) §2. Nothing is held that is not requested |
-| configuration | A schema for the plugin's configuration document | Closed schema; secrets only by reference |
-| data | What the plugin stores, its export format, its retention on uninstall | Read by export and uninstall (row `plugin-lifecycle`) |
-| metering | The usage dimensions the plugin reports | A dimension not declared is refused (row `plugin-metering`) |
-| supply chain | References to the SBOM and the provenance | Checked by admission policy (row `plugin-admission`) |
+| Field | Owner | Holds | Rule |
+|---|---|---|---|
+| `apiVersion` | go-qrdb | The schema version | One the host serves |
+| `id`, `version` | go-qrdb | The plugin id (§4) and a semantic version | The id form of §4 |
+| `contract` | go-qrdb | The range of contract versions the plugin speaks | A range the host does not serve is refused, naming the contract and the versions |
+| `runs` | go-qrdb | `in-process`, `sandboxed` or both | `in-process` only for an id of ours |
+| `services` | go-qrdb | The descriptor set path and the proto packages | Every method carries the permission option; the package is the one §4 derives |
+| `tags` | go-qrdb | The build tags an in-process plugin is compiled under | Existing tags keep their names; a build without the tag answers `extension not compiled` |
+| `requires` | go-qrdb | Each extension point or other plugin's contract the plugin needs, with a version range and whether it is optional | A required one missing refuses the install, and for an in-process plugin the start; an optional one missing turns off only that feature |
+| `permissions` | go-qrdb | `defines`: the permissions the plugin's methods require; `calls`: the host API permissions it requests | Defined ones lie under `ext.<id>.` |
+| `scope` | go-quicbaas | `tenant` or `system` | `system`: granted by the operator, acting inside a tenant only on its delegation |
+| `tenancy` | go-quicbaas | `tenant` (default) or `shared` | [Capability grant](../plugin-capabilities/engineering.md) §3 |
+| `isolation` | go-quicbaas | The minimum isolation class | Raised to the floor, never lowered |
+| `egress` | go-quicbaas | Each outside host and port | Approved by the operator at install ([extension host](../plugin-host/engineering.md) §10) |
+| `secrets` | go-quicbaas | The secret handles the plugin uses, each with the egress host it is sent to | Bound by a tenant administrator; never a value |
+| `listeners` | go-quicbaas | Each listener of a protocol that is not a platform API, with its purpose | `in-process` only; opened through the host with the host's TLS, authentication, rate limit and audit. A sandboxed plugin opens no port |
+| `frontEnd` | go-quicbaas | The bundle, its hash list and its entry file | [Extension host](../plugin-host/engineering.md) §9 |
+| `provides` | go-quicbaas | Extension points with contract versions; kinds with schemas and writer class (§6); the command table | Each command names a declared API method (`plugin-commands`) |
+| `requests` | go-quicbaas | Devices and mounts | [Capability grant](../plugin-capabilities/engineering.md) §2 |
+| `configuration` | go-quicbaas | A schema for the configuration document | Closed; secrets only by handle |
+| `data` | go-quicbaas | Export format and retention on uninstall | Read by `plugin-lifecycle` |
+| `metering` | go-quicbaas | The usage dimensions reported | An undeclared one is refused (`plugin-metering`) |
 
-A gRPC service is declared as a descriptor set whose every method carries the
-permission option the built-in services carry; the host reads the one
-declaration for every transport.
+A complete manifest of an outside publisher's plugin:
+
+```yaml
+apiVersion: plugin.automatethethings.com/v1
+id: com.example.billing
+version: 1.4.0
+contract: ">=1.0 <2.0"
+runs: [sandboxed]
+services: {descriptorSet: services.binpb, packages: [ext.com.example.billing.v1]}
+permissions:
+  defines: [{resource: ext.com.example.billing.invoices, actions: [read, write]}]
+  calls: ["users:read"]
+scope: tenant
+tenancy: tenant
+isolation: container
+egress: [{host: api.payments.example.net, port: 443}]
+secrets: [{handle: payments-api-token, egress: api.payments.example.net}]
+frontEnd: {bundle: ui.tar.gz, hashes: ui.sha256list, entry: index.html}
+provides:
+  kinds: [{name: Invoice, schema: kinds/invoice.schema.json, writerClass: api}]
+  commands: [{verb: invoices list, method: ext.com.example.billing.v1.InvoiceService/List}]
+requests: {devices: [], mounts: []}
+configuration: {schema: config.schema.json}
+data: {export: jsonl, retention: 30d}
+metering: [invoices-issued]
+```
 
 ## 4. Namespaces
 
-Every name a plugin adds lies inside a namespace derived from its plugin id,
-and no built-in name lies inside a reserved plugin namespace. Row
-`plugin-namespace` guards both directions.
+A plugin has one id on every surface, and every name it adds derives from that
+id. No built-in name lies inside a reserved plugin namespace. One reservation
+table carries both directions, read by the guard tests and by the reserved-name
+guard in `pkg/server/module_host.go` (`plugin-namespace`).
 
-| Surface | Reserved for plugins | A plugin's own |
-|---|---|---|
-| REST routes | `/api/v1/ext/` | `/api/v1/ext/<plugin id>/` |
-| gRPC packages | prefix `ext.` | `ext.<plugin id, labels reversed>.` |
-| MCP tools | prefix `ext_` | `ext_<plugin id, dots and dashes as underscores>_` |
-| Permissions | resource prefix `ext.` | resource `ext.<plugin id>.<resource>`, with an action |
-| Storage (key-value, collections, time series, vectors, objects) | prefix `ext/` | `ext/<plugin id>/` in the enabling tenant |
-| Keys | prefix `ext/` | the key ring `ext/<plugin id>/` in the enabling tenant |
-| Descriptor namespaces | prefixes `sys-` and `ext-` | `ext-<name>` for a third party's instances; `sys-<name>` for a first-party service in the system tenant |
-| Kinds | — | The API group is the publisher's domain; a kind exists in a tenant only while the plugin is enabled there |
-| Role | names beginning `ext.` | `ext.<plugin id>`, holding exactly the granted permissions |
+- Ours: `<project>.<name>` (`quicbaas.okta`). Every project name of ours is a
+  reserved first label: a package whose id begins with one and whose
+  signature is not our release signing key is refused.
+- Outside: the publisher's verified domain reversed, plus a name
+  (`com.example.billing`). The labels before the last, reversed, are the DNS
+  name the publisher certificate names.
+- Every label is a DNS label. In a proto package and every name derived from
+  it, a hyphen of the id is written as an underscore.
 
-The first-party publisher's names and the network's names are reserved plugin
-ids. A catalog shows the full id.
+| Surface | Reserved | Ours | Outside |
+|---|---|---|---|
+| Proto package | prefix `ext.` | `<id>.v1` | `ext.<id>.v1` |
+| QUIC keys, MCP tools, default REST routes | MCP prefix `ext_` | Derived from the proto package | Derived from the proto package |
+| Annotated REST paths | `/api/v1/ext/` | Never inside a built-in route or `/api/v1/ext/` | Under `/api/v1/ext/<id>/` |
+| Permissions | resource prefix `ext.` | `ext.<id>.<resource>`, with an action | the same |
+| Role | names beginning `ext.` | `ext.<id>`, holding exactly the granted permissions | the same |
+| Stored data and keys | prefix `ext/` | `ext/<id>/` in the enabling tenant; the key ring of that prefix | the same |
+| Descriptor namespaces | `sys-` and `ext-` | `sys-<name>` in the system tenant | `ext-<name>` |
+| Kinds | — | API group `<id>`; a kind exists in a tenant only while the plugin is enabled there | the same |
+| Repository | — | `plugin-<project>-<name>` | the publisher's |
+
+A catalog shows the full id.
 
 ## 5. Signature chain
 
-- The manifest's digest is signed by the publisher key. The package's layers
-  and referrers are bound by digest in the manifest, so one signature covers
-  the package.
-- The publisher key is certified by a publisher certificate for the DNS name
-  in the plugin id (go-xkms `publisher-identity`), chained to a root the
-  deployment's admission policy names.
-- Each release is an entry in go-xkms's transparency log; admission requires
-  the inclusion proof (go-xkms `package-signing`).
-- No algorithm is fixed here. The signature scheme and every digest algorithm
-  are identified parameters inside what is signed, negotiated per the
-  cryptographic agility contract; a verifier never accepts a scheme outside
-  the deployment's policy. Defaults: a DSSE envelope over an in-toto
-  statement, the form image provenance uses, and SHA-256 digests.
-- First party: the release signing key. A static set is verified against the
-  publisher key pinned in the node's measured configuration.
+go-xkms is the only verifier. go-quicbaas calls it for every check below and
+verifies no package signature, certificate or log proof itself.
+
+- The publisher certificate names a DNS name and is issued only after a
+  DNS-01 challenge for it, for a key held in a KMS backend or a hardware
+  token (go-xkms `publisher-identity`). It chains to a root the admission
+  policy names.
+- The package's manifest digest is signed by the publisher's key. Layers and
+  referrers are bound by digest, so one signature covers the package. The
+  signature and the provenance verify through the same service as an image's
+  (go-xkms `package-signing`).
+- Each release has a transparency-log entry; admission requires its inclusion
+  proof (go-xkms `transparency-log`).
+- The publisher is read from the signature: an outside id's domain equals the
+  certificate's DNS name; an id of ours chains to our release signing key.
+- No algorithm is fixed. The signature scheme and every digest algorithm are
+  identified parameters inside what is signed, per the cryptographic agility
+  contract. Defaults: a DSSE envelope over an in-toto statement, and SHA-256.
+- A static set is verified against the publisher key pinned in the node's
+  measured configuration.
 
 ## 6. Kinds a manifest declares
 
@@ -137,20 +213,25 @@ ids. A catalog shows the full id.
 
 Each is a typed error naming the manifest field:
 
-- the manifest fails its schema, or carries an unknown field;
-- a host contract range the host does not serve;
-- a method, route, tool or command without a permission;
+- the manifest fails its schema or carries an unknown field;
+- a contract range the host does not serve;
+- a method without a permission option, or a command naming no declared method;
 - a name outside the plugin's namespaces of §4, or a kind outside its group;
-- a descriptor reference that does not resolve in the package, or a unit
-  image not referenced by digest;
-- a signature that does not verify, a publisher the admission policy does not
-  allow, or a missing transparency-log proof.
+- a reserved first label not signed by us, an outside id whose domain is not
+  the certificate's DNS name, or `runs: in-process` on an id not ours;
+- a descriptor reference that does not resolve in the package, a unit image
+  not referenced by digest, or a front-end file missing from the hash list;
+- a required dependency that is not installed, naming it;
+- a signature that does not verify, a publisher the policy does not allow, a
+  missing transparency-log proof, or provenance and SBOM below policy;
+- an isolation class below the floor for the publisher class.
 
 ## 8. Versions and level
 
-The manifest schema carries an `apiVersion` with a served-versions list, as
-every descriptor does. At version 1 of the platform it is at level `preview`:
-built, tested and shipped, and free to change in a minor release with the
-change stated in the release notes. The namespace rules of §4 are `stable`.
-Levels are listed in SPEC row `public-surface-stability` and returned by the
-discovery verb.
+The manifest schema carries an `apiVersion` with a served-versions list, and
+the `contract` range names the versions of go-qrdb `plugin-contract` the
+plugin speaks. At version 1 of the platform the manifest schema, the package
+format and the signature chain are at level `preview`: built, tested and
+shipped, and free to change in a minor release with the change stated in the
+release notes. The namespace rules of §4 are `stable`. Levels are listed in
+SPEC row `public-surface-stability` and returned by the discovery verb.

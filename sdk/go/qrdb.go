@@ -615,7 +615,10 @@ func (c *client) qrdbClient() (*QRDBClient, error) {
 // Durability limit: over a network transport CreateBackup is refused with
 // Unimplemented, because every quicbaas node (standalone or clustered) builds
 // go-qrdb's backup service without a backup sink, so a backup would live in
-// memory only and not survive a restart. Use the QuicBaaS backup client
+// memory only and not survive a restart. The pinned go-qrdb has a durable
+// sink (lifecycle.Infra.BackupSink), but its sdk/go/node builders take no
+// option to set it; docs/plans/1668.md tracks the wiring that lifts this
+// refusal (#2829). Use the QuicBaaS backup client
 // (sdk/go/client/backup) for durable backups. On the embedded transport,
 // durability is that of the supplied QRDBEmbeddedServicers.Backup servicer.
 //
