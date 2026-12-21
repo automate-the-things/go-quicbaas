@@ -478,6 +478,73 @@ func TestClusterClientCAs_HandshakeDoesNotWaitOnASlowScan(t *testing.T) {
 	}
 }
 
+
+func (f *fakeClusterClientCASource) loads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.listCalls
+}
+
+// The handshake path does no replicated read (#3396): handshakes on a fresh
+// cache load no CA bundle, handshakes on a stale cache start one background
+// load between them, and a peer's rotated CA is picked up by that load.
+func TestClusterClientCAs_HandshakesLoadNoBundleAndPickUpARotation(t *testing.T) {
+	f := newClusterCAFixture(t, config.ServerModeCluster)
+	f.mustRefresh(t)
+	before := f.src.loads()
+
+	const handshakes = 10
+	for i := 0; i < handshakes; i++ {
+		if !f.accepts(t, f.peer) {
+			t.Fatalf("handshake %d: the peer client certificate was refused", i)
+		}
+	}
+	if got := f.src.loads() - before; got != 0 {
+		t.Fatalf("%d handshakes on a fresh cache loaded the CA bundles %d times, want 0", handshakes, got)
+	}
+
+	// The peer rotates its platform CA. Until the cache goes stale the
+	// handshake serves the cached set and reads nothing.
+	rotated := newTestCA(t, "rotated peer platform CA")
+	f.src.set(func(s *fakeClusterClientCASource) { s.entries["node-2"] = rotated.pem })
+	if f.accepts(t, rotated) {
+		t.Fatal("the rotated CA was trusted before any refresh read it")
+	}
+	if got := f.src.loads() - before; got != 0 {
+		t.Fatalf("a handshake on a fresh cache loaded the CA bundles %d times, want 0", got)
+	}
+
+	c := &f.server.clusterClientCAs
+	c.mu.Lock()
+	c.checked = time.Now().Add(-clusterClientCARefreshInterval)
+	c.mu.Unlock()
+	for i := 0; i < handshakes; i++ {
+		f.accepts(t, f.own)
+	}
+	deadline := time.Now().Add(clusterClientCAListTimeout)
+	for {
+		c.mu.Lock()
+		refreshing := c.refreshing
+		c.mu.Unlock()
+		if !refreshing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the background refresh did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := f.src.loads() - before; got != 1 {
+		t.Fatalf("%d handshakes on a stale cache loaded the CA bundles %d times, want 1 background load", handshakes, got)
+	}
+	if !f.accepts(t, rotated) {
+		t.Fatal("the peer's rotated CA was not picked up by the background refresh")
+	}
+	if f.accepts(t, f.peer) {
+		t.Fatal("the peer's retired CA is still trusted after the rotation was picked up")
+	}
+}
+
 func TestParseClusterClientCAKey(t *testing.T) {
 	for key, want := range map[string]uint64{"node-7": 7, clusterClientCAKey(42): 42, "node-0": 0, "node-": 0, "node-x": 0, "peer-1": 0} {
 		got, ok := parseClusterClientCAKey(key)
