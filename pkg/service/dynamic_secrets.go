@@ -1258,6 +1258,59 @@ type mintCleanup struct {
 	// name reads as not found and each cleanup pass revokes it again.
 	Cancelled   bool      `json:"cancelled,omitempty"`
 	CancelledAt time.Time `json:"cancelled_at,omitempty"`
+
+	// ReclaimingAt and ReclaimToken mark the pass that owns the record's
+	// revoke: a cleanup pass revokes the material only after it has won
+	// the record, as its scan read it, with a fresh token, so two nodes
+	// scanning one record never both revoke from their snapshots. The
+	// ownership lasts mintCleanupTimeout, the owner's own deadline; the
+	// record, and so the name, stays reserved until the owner deletes it.
+	ReclaimingAt time.Time `json:"reclaiming_at,omitempty"`
+	ReclaimToken string    `json:"reclaim_token,omitempty"`
+}
+
+// claimMintCleanupRevoke wins the cleanup record at key, as raw holds it,
+// for this pass's revoke. It reports false when another pass owns the revoke
+// now, or the record no longer holds raw (another pass settled or claimed
+// it after this scan read it).
+func (s *dynamicSecretsHandler) claimMintCleanupRevoke(ctx context.Context, key string, raw []byte, task *mintCleanup) ([]byte, bool, error) {
+	if !task.ReclaimingAt.IsZero() && time.Since(task.ReclaimingAt) < mintCleanupTimeout {
+		return nil, false, nil
+	}
+	cas, ok := s.store.(issuanceSwapper)
+	if !ok {
+		return nil, false, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "dynamicSecretsHandler.claimMintCleanupRevoke",
+			Err:  stderrors.New("dynamic secrets store offers no compare-and-swap"),
+		}
+	}
+	token := make([]byte, 16)
+	if _, err := rand.Read(token); err != nil {
+		return nil, false, api.NewOperationFailedError("claim mint cleanup", err)
+	}
+	next := *task
+	next.ReclaimingAt = time.Now().UTC()
+	next.ReclaimToken = hex.EncodeToString(token)
+	owned, err := json.Marshal(&next)
+	if err != nil {
+		return nil, false, api.NewMarshalError(err)
+	}
+	swapped, err := cas.CompareAndSwap(ctx, key, raw, owned)
+	if err != nil {
+		return nil, false, api.NewStorageOperationError("dynamicSecretsHandler.claimMintCleanupRevoke", "claim cleanup record", err)
+	}
+	return owned, swapped, nil
+}
+
+// releaseMintCleanupRevoke hands back a record this pass owns and keeps:
+// the record returns to the bytes the scan read, so the next pass may claim
+// it at once. A failed release only delays that pass until the ownership
+// lapses.
+func (s *dynamicSecretsHandler) releaseMintCleanupRevoke(ctx context.Context, key string, owned, raw []byte) {
+	if cas, ok := s.store.(issuanceSwapper); ok {
+		_, _ = cas.CompareAndSwap(ctx, key, owned, raw)
+	}
 }
 
 // errIssuanceClaimed is returned by GenerateCredential when the mint-cleanup
@@ -1561,6 +1614,8 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 
 	// claimed is set when this pass cancels a pending issuance.
 	claimed := false
+	// released is set once this pass has deleted the record it owns.
+	released := false
 	if task.Completed {
 		// The issuance won its record: only the record is left over. The
 		// issuer deletes it itself; one it left is dropped once well past
@@ -1621,6 +1676,21 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 	if err != nil {
 		return false, err
 	}
+	if !claimed {
+		// The revoke acts on this scan's snapshot: it runs only once the
+		// pass owns the record as the scan read it. A pass that lost the
+		// record to another node, or found it settled and the name
+		// released, never revokes from its snapshot.
+		owned, won, err := s.claimMintCleanupRevoke(cctx, key, raw, task)
+		if err != nil || !won {
+			return false, err
+		}
+		defer func() {
+			if !released {
+				s.releaseMintCleanupRevoke(cctx, key, owned, raw)
+			}
+		}()
+	}
 	// A scan with no tenant is the system namespace: the generator is told
 	// so explicitly, as every trusted background caller is.
 	rctx := cctx
@@ -1639,6 +1709,7 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 	if err := s.store.Delete(cctx, key); err != nil {
 		return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete cleanup record", err)
 	}
+	released = true
 	s.logger.WithFields(map[string]interface{}{
 		"credential_id": task.Credential.CredentialID,
 		"generator":     task.GeneratorType,

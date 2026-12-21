@@ -749,3 +749,66 @@ func TestDynamicSecrets_ValidateCredentialLeaseSeesIssuanceCompleteBetweenReads(
 	err = f.svc.ValidateCredentialLease(bg, id)
 	require.NoError(t, err, "a credential whose issuance completed between the two reads was not answered on its lease")
 }
+
+
+// Two cleanup passes that scanned one cancelled issuance record past its
+// retention never both revoke: the first owns the record, revokes its
+// material and deletes it, releasing the name; a caller then stores a
+// replacement under the name; the second pass, resumed from its scan
+// snapshot, finds the record gone and leaves the replacement alone.
+func TestDynamicSecrets_StaleCleanupPassSparesAReplacement(t *testing.T) {
+	bg := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	first := f.secondNode(t)
+	first.cancelledMintRetention = time.Minute
+	second := f.secondNode(t)
+	second.cancelledMintRetention = time.Minute
+	const id = "fedcba9876543210fedcba9876543210"
+	name := credstore.ReferenceName(id)
+	store, err := f.stores.storeFor(bg)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(bg, name, []byte("late material")))
+	record, err := json.Marshal(&mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id},
+		Cancelled:     true,
+		CancelledAt:   time.Now().Add(-time.Hour).UTC(),
+	})
+	require.NoError(t, err)
+	key := MintCleanupPrefix + id
+	require.NoError(t, f.kv.Put(bg, key, record))
+
+	// The second worker's scan reads the record, then pauses.
+	raw, err := f.kv.Get(bg, key)
+	require.NoError(t, err)
+	snapshot := &mintCleanup{}
+	require.NoError(t, json.Unmarshal(raw, snapshot))
+
+	settled, err := first.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	require.False(t, f.stores.has("", name), "the first pass left the cancelled issuance's material")
+	_, err = f.kv.Get(bg, key)
+	require.True(t, quicbaasErrors.IsNotFound(err), "the first pass kept the record past its retention: %v", err)
+
+	require.NoError(t, store.Put(bg, name, []byte("replacement")))
+
+	done, err := second.retryMintCleanup(bg, key, raw, snapshot)
+	require.NoError(t, err)
+	require.False(t, done, "a stale pass settled a record another pass already settled")
+	require.True(t, f.stores.has("", name), "a stale cleanup pass deleted the replacement stored under the released name")
+
+	// A pass that owns the record keeps it reserved for its revoke: a
+	// concurrent pass that reads the owned record does not revoke.
+	require.NoError(t, store.Put(bg, name, []byte("late material")))
+	require.NoError(t, f.kv.Put(bg, key, record))
+	owned, won, err := first.claimMintCleanupRevoke(bg, key, record, snapshot)
+	require.NoError(t, err)
+	require.True(t, won)
+	ownedTask := &mintCleanup{}
+	require.NoError(t, json.Unmarshal(owned, ownedTask))
+	done, err = second.retryMintCleanup(bg, key, owned, ownedTask)
+	require.NoError(t, err)
+	require.False(t, done)
+	require.True(t, f.stores.has("", name), "a pass revoked a record another pass owns")
+}
