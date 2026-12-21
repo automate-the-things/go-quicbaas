@@ -88,7 +88,7 @@ type WebAuthnFactoryParams struct {
 	// The two are separate relying-party instances, so a ceremony begins and
 	// finishes on the same one. Nil, or a nil client, keeps every ceremony on
 	// QRDB.
-	ServiceQRDB func() *qrdbsdk.Client
+	ServiceQRDB func(tenantID string) *qrdbsdk.Client
 
 	// AttestationRecorder resolves the node's trusted-server attestation
 	// recorder for the fido2 write-through. Required: without it a completed
@@ -331,7 +331,7 @@ func (f *WebAuthnServiceFactory) ServiceFor(ctx context.Context, tenantID string
 	if tenantID == "" {
 		return nil, &WebAuthnFactoryConfigError{Field: "tenantID"}
 	}
-	cache, client := f.cacheFor(ctx)
+	cache, client := f.cacheFor(ctx, tenantID)
 	if v, ok := cache.Load(tenantID); ok {
 		if svc, ok := v.(*xkmssdk.WebAuthnService); ok {
 			return svc, nil
@@ -370,12 +370,12 @@ func (f *WebAuthnServiceFactory) ServiceFor(ctx context.Context, tenantID string
 	return svc, nil
 }
 
-// cacheFor returns the service cache and the qrdb client a ceremony on ctx
-// runs on: the node's own stores (params.ServiceQRDB) when no caller is on
-// ctx and they are up, QRDB otherwise.
-func (f *WebAuthnServiceFactory) cacheFor(ctx context.Context) (*sync.Map, *qrdbsdk.Client) {
+// cacheFor returns the service cache and the qrdb client a ceremony of
+// tenantID on ctx runs on: the node's own stores (params.ServiceQRDB) when no
+// caller is on ctx and they are up, QRDB otherwise.
+func (f *WebAuthnServiceFactory) cacheFor(ctx context.Context, tenantID string) (*sync.Map, *qrdbsdk.Client) {
 	if f.params.ServiceQRDB != nil && qrdbsdk.IdentityFromContext(ctx) == nil {
-		if own := f.params.ServiceQRDB(); own != nil {
+		if own := f.params.ServiceQRDB(tenantID); own != nil {
 			return &f.ownServices, own
 		}
 	}
