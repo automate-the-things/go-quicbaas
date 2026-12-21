@@ -41,7 +41,7 @@ import (
 //
 // The surfaces below are mapped onto the SAME qrdb permission their REST and
 // gRPC siblings require, so one grant authorizes the same operation identically
-// on every transport (KMS / crypto / DEK -> keys:* + backends:read, the tenant
+// on every transport (KMS / crypto -> keys:* + backends:read, the tenant
 // secret vault -> secrets:*, messaging -> messaging:*, embedding ->
 // embedding:*, RAG -> rag:*, the go-xkms compatibility tools -> the xkmsOps
 // families, and the IAM sub-surfaces that have a REST rule).
@@ -642,20 +642,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_crypto_datakey_wrapped": {"keys", "wrap"},
 	"quicbaas_crypto_random":          {"keys", "derive"},
 
-	// Per-path DEK management -> keys. The tools stay served while the REST
-	// "/api/v1/kms/deks/" routes (pkg/api/rest/routes.go) do.
-	"quicbaas_dek_create":                    {"keys", "create"},
-	"quicbaas_dek_get":                       {"keys", "get"},
-	"quicbaas_dek_status":                    {"keys", "get"},
-	"quicbaas_dek_get_reencryption_progress": {"keys", "get"},
-	"quicbaas_dek_list":                      {"keys", "list"},
-	"quicbaas_dek_rotate":                    {"keys", "rotate"},
-	"quicbaas_dek_set_default":               {"keys", "rotate"},
-	"quicbaas_dek_set_safety":                {"keys", "rotate"},
-	"quicbaas_dek_clear_safety":              {"keys", "rotate"},
-	"quicbaas_dek_start_reencryption":        {"keys", "rotate"},
-	"quicbaas_dek_delete":                    {"keys", "delete"},
-
 	// The tenant secret vault -> secrets, taken from the
 	// quicbaas.kms.v1.SecretsManagement gRPC block verbatim
 	// (pkg/api/grpc/authz_mapping.go) and agreeing with the eight REST
@@ -832,11 +818,14 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// Provisioning creates the tenant and its first admin in one call.
 	"quicbaas_iam_tenant_provision": toolPerm(qrdbsdk.PermissionTenantsCreate),
 
-	"quicbaas_iam_app_register":      toolPerm(qrdbsdk.PermissionTenantsCreate),
-	"quicbaas_iam_app_get":           {"tenants", "read"},
-	"quicbaas_iam_app_list":          {"tenants", "list"},
-	"quicbaas_iam_app_update":        {"tenants", "update"},
-	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
+	"quicbaas_iam_app_register": toolPerm(qrdbsdk.PermissionTenantsCreate),
+	"quicbaas_iam_app_get":      {"tenants", "read"},
+	"quicbaas_iam_app_list":     {"tenants", "list"},
+	"quicbaas_iam_app_update":   {"tenants", "update"},
+	// REST POST .../apps/{client_id}/rotate-secret and gRPC RotateAppSecret
+	// take tenants:create, the stricter grant (#2865): in the built-in roles
+	// it takes effect only for the system tenant's Admin.
+	"quicbaas_iam_app_rotate_secret": toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner

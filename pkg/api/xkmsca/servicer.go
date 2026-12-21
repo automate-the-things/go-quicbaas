@@ -64,7 +64,7 @@ type xkmsCAServicer struct {
 	spiffeTrustDomain string
 
 	// refuseServiceKind refuses an issuance that would stamp a service-kind
-	// (svc) SPIFFE ID. Set by RefuseServiceKind for transports, such as MCP,
+	// (svc) SPIFFE ID. Set by RefuseServiceKind for transports, MCP and REST,
 	// that hold no permission to mint a workload identity.
 	refuseServiceKind bool
 
@@ -119,7 +119,20 @@ func RefuseServiceKind() Option {
 // checkServiceKind refuses a service-kind SPIFFE issuance when the
 // RefuseServiceKind option is set. It runs before the CA is called.
 func (a *xkmsCAServicer) checkServiceKind(op, profile, tenantID string) error {
-	if !a.refuseServiceKind || a.spiffeTrustDomain == "" || tenantID == "" {
+	if !a.refuseServiceKind || tenantID == "" {
+		return nil
+	}
+	return ServiceKindRefusal(op, a.spiffeTrustDomain, profile)
+}
+
+// ServiceKindRefusal returns an XKMSCAServiceKindRefusedError when an
+// issuance with profile would stamp a service-kind SPIFFE ID under
+// spiffeTrustDomain, and nil otherwise. An empty trust domain stamps no
+// SPIFFE ID, so nothing is refused. A transport whose error mapping cannot
+// carry the servicer's refusal (the go-xkms REST CA handlers) calls it
+// before it hands the request on, so the caller sees the same refusal.
+func ServiceKindRefusal(op, spiffeTrustDomain, profile string) error {
+	if spiffeTrustDomain == "" {
 		return nil
 	}
 	if service.SPIFFEKindForProfile(profile) == qrdbsdk.SpiffeKindService {

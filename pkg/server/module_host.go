@@ -22,12 +22,15 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"google.golang.org/grpc"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginns"
 )
 
 // This file owns the module-host seam: the ONE way a downstream host
@@ -220,6 +223,18 @@ func (e *HostModuleRouterInspectionError) Error() string {
 // Unwrap returns the underlying cause for errors.Is/As traversal.
 func (e *HostModuleRouterInspectionError) Unwrap() error { return e.Cause }
 
+// HostModuleProbeError reports that a host module panicked while its gRPC or
+// MCP registration was dry-run for the plugin namespace check at NewServer.
+type HostModuleProbeError struct {
+	Module  string
+	Surface string
+	Reason  string
+}
+
+func (e *HostModuleProbeError) Error() string {
+	return fmt.Sprintf("host module %q: %s registration failed during the namespace check: %s", e.Module, e.Surface, e.Reason)
+}
+
 // WithModule returns a ServerOption that mounts a host-supplied capability
 // module onto the unified qrdb node this server builds, alongside quicbaas's
 // own module and go-xkms's. The module's gRPC services, REST routes and MCP
@@ -390,8 +405,87 @@ func validateHostModules(modules []qrdbsdkserver.ServiceModule) error {
 			return &HostModuleNameConflictError{Name: name, Owner: owner}
 		}
 		seen[name] = "an earlier WithModule registration"
+		if err := checkHostModuleNamespaces(m); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// checkHostModuleNamespaces refuses a host module whose name, gRPC packages
+// (and so QUIC keys, which RegisterQUIC projects from the same descriptors)
+// or MCP tools fall inside a reserved plugin namespace (SPEC row
+// plugin-namespace, pkg/pluginns). Host modules are composed at run time, so
+// the check sits at NewServer: each registration is dry-run against a
+// recording registrar, as the route guard dry-runs RegisterHTTP. Its routes
+// and route permissions are checked by the route guard
+// (assertNoHostModuleRouteConflicts).
+func checkHostModuleNamespaces(m qrdbsdkserver.ServiceModule) error {
+	name := m.Name()
+	owner := "host module " + name
+	if err := pluginns.CheckCore(pluginns.SurfaceModule, name, owner); err != nil {
+		return err
+	}
+	services, err := captureModuleGRPCServices(m)
+	if err != nil {
+		return err
+	}
+	for _, svc := range services {
+		pkg := svc
+		if i := strings.LastIndexByte(svc, '.'); i >= 0 {
+			pkg = svc[:i]
+		}
+		if err := pluginns.CheckCore(pluginns.SurfaceGRPC, pkg, owner); err != nil {
+			return err
+		}
+	}
+	tools, err := captureModuleMCPTools(m)
+	if err != nil {
+		return err
+	}
+	for _, tool := range tools {
+		if err := pluginns.CheckCore(pluginns.SurfaceMCP, tool, owner); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// grpcServiceRecorder records the service names a module registers.
+type grpcServiceRecorder struct{ names []string }
+
+func (r *grpcServiceRecorder) RegisterService(desc *grpc.ServiceDesc, _ any) {
+	r.names = append(r.names, desc.ServiceName)
+}
+
+// captureModuleGRPCServices dry-runs m.RegisterGRPC and returns the full
+// service names it registers. A panic in the registration is a typed error.
+func captureModuleGRPCServices(m qrdbsdkserver.ServiceModule) (names []string, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			names, err = nil, &HostModuleProbeError{Module: m.Name(), Surface: "gRPC", Reason: fmt.Sprint(rec)}
+		}
+	}()
+	rec := &grpcServiceRecorder{}
+	m.RegisterGRPC(rec)
+	return rec.names, nil
+}
+
+// captureModuleMCPTools dry-runs m.RegisterMCP on a scratch MCP server and
+// returns the tool names it adds, sorted. A panic is a typed error.
+func captureModuleMCPTools(m qrdbsdkserver.ServiceModule) (names []string, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			names, err = nil, &HostModuleProbeError{Module: m.Name(), Surface: "MCP", Reason: fmt.Sprint(rec)}
+		}
+	}()
+	probe := mcpserver.NewMCPServer("quicbaas-module-host-probe", "0", mcpserver.WithToolCapabilities(false))
+	m.RegisterMCP(probe)
+	for tool := range probe.ListTools() {
+		names = append(names, tool)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // moduleRoute is one REST registration observed while dry-running a module.
@@ -408,6 +502,9 @@ type moduleRoute struct {
 type moduleRoutes struct {
 	declared []moduleRoute
 	bypassed []moduleRoute
+	// permissions are the permissions the declared routes carry, in
+	// registration order (public routes carry none).
+	permissions []string
 }
 
 // captureModuleRoutes dry-runs one module's RegisterHTTP and reports what it
@@ -451,8 +548,13 @@ func captureModuleRoutes(m qrdbsdkserver.ServiceModule, routesAlreadyMounted boo
 			moduleRoute{method: strings.ToUpper(method), pattern: pattern})
 	}
 	reg := qrdbsdkserver.NewModuleHTTPRegistrar(probe,
-		func(method, pattern string, _ qrdbsdk.Permission, _ http.HandlerFunc) {
+		func(method, pattern string, perm qrdbsdk.Permission, _ http.HandlerFunc) {
 			record(method, pattern)
+			// An empty permission is go-qrdb's default-deny assertion to
+			// refuse; only a stated one has a namespace to check.
+			if perm != "" {
+				out.permissions = append(out.permissions, string(perm))
+			}
 		},
 		func(method, pattern string, _ http.HandlerFunc) {
 			record(method, pattern)
@@ -740,7 +842,16 @@ func assertNoHostModuleRouteConflicts(mounted, hosts []qrdbsdkserver.ServiceModu
 				Module: name, Method: r.method, Pattern: r.pattern,
 			}
 		}
+		owner := "host module " + name
+		for _, perm := range routes.permissions {
+			if err := pluginns.CheckCore(pluginns.SurfacePermission, perm, owner); err != nil {
+				return err
+			}
+		}
 		for _, r := range routes.declared {
+			if err := pluginns.CheckCore(pluginns.SurfaceREST, r.pattern, owner); err != nil {
+				return err
+			}
 			if isReservedRoute(r.pattern) {
 				return &HostModuleReservedRouteError{
 					Module: name, Method: r.method, Pattern: r.pattern,

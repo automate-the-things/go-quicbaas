@@ -516,29 +516,6 @@ func TestToolRegistryExecuteToolRouting(t *testing.T) {
 		})
 	}
 
-	// Test DEK operation routes
-	dekTools := []string{
-		"quicbaas_dek_create",
-		"quicbaas_dek_get",
-		"quicbaas_dek_list",
-		"quicbaas_dek_rotate",
-		"quicbaas_dek_delete",
-		"quicbaas_dek_status",
-		"quicbaas_dek_set_default",
-		"quicbaas_dek_set_safety",
-		"quicbaas_dek_clear_safety",
-		"quicbaas_dek_start_reencryption",
-		"quicbaas_dek_get_reencryption_progress",
-	}
-
-	for _, tool := range dekTools {
-		t.Run(tool, func(t *testing.T) {
-			result, err := registry.ExecuteTool(ctx, tool, map[string]interface{}{})
-			assert.Error(t, err)
-			assert.Nil(t, result)
-		})
-	}
-
 	// Test secrets operation routes
 	secretsTools := []string{
 		"quicbaas_secrets_store",

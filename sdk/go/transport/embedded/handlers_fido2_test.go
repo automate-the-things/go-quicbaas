@@ -23,6 +23,8 @@ import (
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -188,6 +190,26 @@ func TestTransport_FIDO2_NoTenantInContext(t *testing.T) {
 		&xkmstransport.BeginRegistrationRequest{Email: "alice@example.com"})
 	require.NoError(t, err)
 	assert.Equal(t, "", fake.lastTenant)
+}
+
+// TestTransport_FIDO2_SubjectOnlyCallReachesTheService pins review finding 2
+// on go-quicbaas#3107: a call whose only tenant carrier is the authenticated
+// subject resolves to the subject's tenant, and the FIDO2 handlers, which read
+// only the SDK's tenant metadata, must receive that tenant, with or without a
+// configured default tenant, never an empty one.
+func TestTransport_FIDO2_SubjectOnlyCallReachesTheService(t *testing.T) {
+	for _, opts := range [][]Option{nil, {WithDefaultTenant("tenant-a")}} {
+		fake := &fakeFIDO2Service{}
+		tr, err := New(&fido2Mock{mockQuicBaaS: &mockQuicBaaS{}, fido2: fake}, opts...)
+		require.NoError(t, err)
+		ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+			ID: "alice", Username: "alice", TenantID: "tenant-a", Authenticated: true,
+		})
+		_, err = tr.Request(ctx, "quicbaas.FIDO2", "BeginRegistration",
+			&xkmstransport.BeginRegistrationRequest{Email: "alice@example.com"})
+		require.NoError(t, err)
+		assert.Equal(t, "tenant-a", fake.lastTenant, "default tenant options: %d", len(opts))
+	}
 }
 
 // TestTransport_FIDO2Operations_ServiceError verifies every FIDO2 verb

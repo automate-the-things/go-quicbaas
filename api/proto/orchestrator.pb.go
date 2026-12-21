@@ -14825,7 +14825,7 @@ var File_api_proto_orchestrator_proto protoreflect.FileDescriptor
 
 const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\n" +
-	"\x1capi/proto/orchestrator.proto\x12\x18quicbaas.orchestrator.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18qrdb/v1/permission.proto\x1a\x15api/proto/spend.proto\x1a\x16api/proto/agents.proto\x1a\x14api/proto/sdlc.proto\"\xe3\x01\n" +
+	"\x1capi/proto/orchestrator.proto\x12\x18quicbaas.orchestrator.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18qrdb/v1/permission.proto\x1a\x15api/proto/spend.proto\x1a\x16api/proto/agents.proto\x1a\x16api/proto/facets.proto\"\xe3\x01\n" +
 	"\x0fMCPServerConfig\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x10\n" +
 	"\x03url\x18\x02 \x01(\tR\x03url\x12D\n" +
@@ -15177,7 +15177,7 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x06job_id\x18\t \x01(\tR\x05jobId\x12\x16\n" +
 	"\x06runner\x18\n" +
 	" \x01(\tR\x06runner\x12\x19\n" +
-	"\bagent_id\x18\v \x01(\tR\aagentId\"\xa6\x03\n" +
+	"\bagent_id\x18\v \x01(\tR\aagentId\"\xa8\x03\n" +
 	"\x14ListSessionsResponse\x12A\n" +
 	"\bsessions\x18\x01 \x03(\v2%.quicbaas.orchestrator.v1.SessionInfoR\bsessions\x128\n" +
 	"\ttimestamp\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\ttimestamp\x12\x14\n" +
@@ -15186,10 +15186,10 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x1f\n" +
 	"\vnext_offset\x18\x06 \x01(\x05R\n" +
 	"nextOffset\x12R\n" +
-	"\x06facets\x18\a \x03(\v2:.quicbaas.orchestrator.v1.ListSessionsResponse.FacetsEntryR\x06facets\x1aX\n" +
+	"\x06facets\x18\a \x03(\v2:.quicbaas.orchestrator.v1.ListSessionsResponse.FacetsEntryR\x06facets\x1aZ\n" +
 	"\vFacetsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.quicbaas.sdlc.v1.FacetCountsR\x05value:\x028\x01\"\xc0\x05\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.quicbaas.common.v1.FacetCountsR\x05value:\x028\x01\"\xc0\x05\n" +
 	"\x11CreateTaskRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1b\n" +
 	"\tteam_name\x18\x02 \x01(\tR\bteamName\x12\x18\n" +
@@ -15230,7 +15230,7 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06offset\x18\x04 \x01(\x05R\x06offset\x12\x12\n" +
 	"\x04sort\x18\x05 \x01(\tR\x04sort\x12\f\n" +
-	"\x01q\x18\x06 \x01(\tR\x01q\"\xb4\x03\n" +
+	"\x01q\x18\x06 \x01(\tR\x01q\"\xb6\x03\n" +
 	"\x11ListTasksResponse\x124\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x1e.quicbaas.orchestrator.v1.TaskR\x05tasks\x12\x1f\n" +
 	"\vtotal_count\x18\x02 \x01(\x05R\n" +
@@ -15241,10 +15241,10 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x06offset\x18\x06 \x01(\x05R\x06offset\x12\x1f\n" +
 	"\vnext_offset\x18\a \x01(\x05R\n" +
 	"nextOffset\x12O\n" +
-	"\x06facets\x18\b \x03(\v27.quicbaas.orchestrator.v1.ListTasksResponse.FacetsEntryR\x06facets\x1aX\n" +
+	"\x06facets\x18\b \x03(\v27.quicbaas.orchestrator.v1.ListTasksResponse.FacetsEntryR\x06facets\x1aZ\n" +
 	"\vFacetsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.quicbaas.sdlc.v1.FacetCountsR\x05value:\x028\x01\"c\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.quicbaas.common.v1.FacetCountsR\x05value:\x028\x01\"c\n" +
 	"\x10ClaimTaskRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x19\n" +
@@ -15409,7 +15409,7 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\bstatuses\x18\t \x03(\tR\bstatuses\x12\x17\n" +
 	"\ajob_ids\x18\n" +
 	" \x03(\tR\x06jobIds\x12\x19\n" +
-	"\bagent_id\x18\v \x01(\tR\aagentId\"\xff\x02\n" +
+	"\bagent_id\x18\v \x01(\tR\aagentId\"\x81\x03\n" +
 	"\x1cOrchestratorListJobsResponse\x12D\n" +
 	"\x04jobs\x18\x01 \x03(\v20.quicbaas.orchestrator.v1.OrchestratorJobSummaryR\x04jobs\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x14\n" +
@@ -15417,10 +15417,10 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x06offset\x18\x04 \x01(\x05R\x06offset\x12\x1f\n" +
 	"\vnext_offset\x18\x05 \x01(\x05R\n" +
 	"nextOffset\x12Z\n" +
-	"\x06facets\x18\x06 \x03(\v2B.quicbaas.orchestrator.v1.OrchestratorListJobsResponse.FacetsEntryR\x06facets\x1aX\n" +
+	"\x06facets\x18\x06 \x03(\v2B.quicbaas.orchestrator.v1.OrchestratorListJobsResponse.FacetsEntryR\x06facets\x1aZ\n" +
 	"\vFacetsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.quicbaas.sdlc.v1.FacetCountsR\x05value:\x028\x01\"\xc0\x03\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.quicbaas.common.v1.FacetCountsR\x05value:\x028\x01\"\xc0\x03\n" +
 	"\x16OrchestratorJobSummary\x12\x15\n" +
 	"\x06job_id\x18\x01 \x01(\tR\x05jobId\x12\x14\n" +
 	"\x05state\x18\x02 \x01(\tR\x05state\x12\x1c\n" +
@@ -15576,7 +15576,7 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x12\n" +
 	"\x04sort\x18\x06 \x01(\tR\x04sort\x12\f\n" +
-	"\x01q\x18\a \x01(\tR\x01q\"\x9b\x03\n" +
+	"\x01q\x18\a \x01(\tR\x01q\"\x9d\x03\n" +
 	"!OrchestratorListWorkflowsResponse\x12V\n" +
 	"\tworkflows\x18\x01 \x03(\v28.quicbaas.orchestrator.v1.OrchestratorWorkflowDefinitionR\tworkflows\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x14\n" +
@@ -15584,10 +15584,10 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x06offset\x18\x04 \x01(\x05R\x06offset\x12\x1f\n" +
 	"\vnext_offset\x18\x05 \x01(\x05R\n" +
 	"nextOffset\x12_\n" +
-	"\x06facets\x18\x06 \x03(\v2G.quicbaas.orchestrator.v1.OrchestratorListWorkflowsResponse.FacetsEntryR\x06facets\x1aX\n" +
+	"\x06facets\x18\x06 \x03(\v2G.quicbaas.orchestrator.v1.OrchestratorListWorkflowsResponse.FacetsEntryR\x06facets\x1aZ\n" +
 	"\vFacetsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.quicbaas.sdlc.v1.FacetCountsR\x05value:\x028\x01\"\x9a\x01\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.quicbaas.common.v1.FacetCountsR\x05value:\x028\x01\"\x9a\x01\n" +
 	"!OrchestratorCreateWorkflowRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12X\n" +
 	"\n" +
@@ -15647,7 +15647,7 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x05limit\x18\x03 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06offset\x18\x04 \x01(\x05R\x06offset\x12\x12\n" +
 	"\x04sort\x18\x05 \x01(\tR\x04sort\x12\f\n" +
-	"\x01q\x18\x06 \x01(\tR\x01q\"\xb8\x03\n" +
+	"\x01q\x18\x06 \x01(\tR\x01q\"\xba\x03\n" +
 	"\x16ListFleetNodesResponse\x129\n" +
 	"\x05nodes\x18\x01 \x03(\v2#.quicbaas.orchestrator.v1.FleetNodeR\x05nodes\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\x05R\x05count\x128\n" +
@@ -15657,10 +15657,10 @@ const file_api_proto_orchestrator_proto_rawDesc = "" +
 	"\x06offset\x18\x06 \x01(\x05R\x06offset\x12\x1f\n" +
 	"\vnext_offset\x18\a \x01(\x05R\n" +
 	"nextOffset\x12T\n" +
-	"\x06facets\x18\b \x03(\v2<.quicbaas.orchestrator.v1.ListFleetNodesResponse.FacetsEntryR\x06facets\x1aX\n" +
+	"\x06facets\x18\b \x03(\v2<.quicbaas.orchestrator.v1.ListFleetNodesResponse.FacetsEntryR\x06facets\x1aZ\n" +
 	"\vFacetsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.quicbaas.sdlc.v1.FacetCountsR\x05value:\x028\x01\"N\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.quicbaas.common.v1.FacetCountsR\x05value:\x028\x01\"N\n" +
 	"\x16RemoveFleetNodeRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x17\n" +
 	"\anode_id\x18\x02 \x01(\tR\x06nodeId\"\x86\x01\n" +
@@ -16503,7 +16503,7 @@ var file_api_proto_orchestrator_proto_goTypes = []any{
 	(*AgentAttempt)(nil),          // 195: quicbaas.agents.v1.AgentAttempt
 	(*AgentRef)(nil),              // 196: quicbaas.agents.v1.AgentRef
 	(*SpendLimits)(nil),           // 197: quicbaas.spend.v1.SpendLimits
-	(*FacetCounts)(nil),           // 198: quicbaas.sdlc.v1.FacetCounts
+	(*FacetCounts)(nil),           // 198: quicbaas.common.v1.FacetCounts
 }
 var file_api_proto_orchestrator_proto_depIdxs = []int32{
 	173, // 0: quicbaas.orchestrator.v1.MCPServerConfig.env:type_name -> quicbaas.orchestrator.v1.MCPServerConfig.EnvEntry
@@ -16700,11 +16700,11 @@ var file_api_proto_orchestrator_proto_depIdxs = []int32{
 	166, // 191: quicbaas.orchestrator.v1.ListFleetPlacementConsentsResponse.requests:type_name -> quicbaas.orchestrator.v1.FleetPlacementConsentRequest
 	194, // 192: quicbaas.orchestrator.v1.FleetPlacementActuation.ordered_at:type_name -> google.protobuf.Timestamp
 	170, // 193: quicbaas.orchestrator.v1.ListFleetPlacementActuationsResponse.actuations:type_name -> quicbaas.orchestrator.v1.FleetPlacementActuation
-	198, // 194: quicbaas.orchestrator.v1.ListSessionsResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
-	198, // 195: quicbaas.orchestrator.v1.ListTasksResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
-	198, // 196: quicbaas.orchestrator.v1.OrchestratorListJobsResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
-	198, // 197: quicbaas.orchestrator.v1.OrchestratorListWorkflowsResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
-	198, // 198: quicbaas.orchestrator.v1.ListFleetNodesResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
+	198, // 194: quicbaas.orchestrator.v1.ListSessionsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
+	198, // 195: quicbaas.orchestrator.v1.ListTasksResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
+	198, // 196: quicbaas.orchestrator.v1.OrchestratorListJobsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
+	198, // 197: quicbaas.orchestrator.v1.OrchestratorListWorkflowsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
+	198, // 198: quicbaas.orchestrator.v1.ListFleetNodesResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
 	22,  // 199: quicbaas.orchestrator.v1.OrchestratorService.SpawnSession:input_type -> quicbaas.orchestrator.v1.SpawnSessionRequest
 	26,  // 200: quicbaas.orchestrator.v1.OrchestratorService.PromptSession:input_type -> quicbaas.orchestrator.v1.PromptSessionRequest
 	28,  // 201: quicbaas.orchestrator.v1.OrchestratorService.SessionStatus:input_type -> quicbaas.orchestrator.v1.SessionStatusRequest
@@ -16831,7 +16831,7 @@ func file_api_proto_orchestrator_proto_init() {
 	}
 	file_api_proto_spend_proto_init()
 	file_api_proto_agents_proto_init()
-	file_api_proto_sdlc_proto_init()
+	file_api_proto_facets_proto_init()
 	file_api_proto_orchestrator_proto_msgTypes[9].OneofWrappers = []any{}
 	file_api_proto_orchestrator_proto_msgTypes[104].OneofWrappers = []any{}
 	file_api_proto_orchestrator_proto_msgTypes[105].OneofWrappers = []any{}
