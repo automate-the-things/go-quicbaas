@@ -84,7 +84,12 @@ func newPasskeyFixture(t *testing.T) *passkeyFixture {
 	srv := withTempServer(t)
 	srv.buildLoginSessionIssuer()
 	srv.buildLoginFactorVerifiers()
-	nodeOpts := []qrdbnode.NodeOption{qrdbnode.WithSessionIssuer(srv.loginSessionIssuer)}
+	// The server's own node runs token issuance's permission resolution as its
+	// service principal, so this node carries it too.
+	nodeOpts := []qrdbnode.NodeOption{
+		qrdbnode.WithSessionIssuer(srv.loginSessionIssuer),
+		qrdbServicePrincipalOption(),
+	}
 	for _, v := range srv.loginFactorVerifiers {
 		nodeOpts = append(nodeOpts, qrdbnode.WithLoginFactorVerifier(v))
 	}
@@ -184,15 +189,16 @@ func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*se
 	if err != nil {
 		return nil, err
 	}
-	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
+	// The factor is stored by the raw credential ID, and the verifier binds it
+	// by the credential go-webauthn verified, so no credential_id travels in
+	// the metadata.
 	return login.FinishLogin(ctx, &qrdbtransport.FinishLoginRequest{
 		SessionID: begin.SessionID,
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte(credentialID),
+		LookupKey: append([]byte(nil), f.key.cred.ID...),
 		Signature: []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		MethodMetadata: map[string]string{
-			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"session_id": begin.ChallengeMetadata["session_id"],
 		},
 	})
 }
