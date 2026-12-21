@@ -1835,45 +1835,6 @@ func (e *RoleAssignmentDeniedError) ErrorCode() qberrors.ErrorCode {
 	}
 }
 
-// RoleCeilingDeniedError is returned when a role definition or a user write
-// naming roles would grant a permission the caller does not hold in the target
-// tenant (#2866). Cause is the pkg/iam role-ceiling error; its text is fixed
-// and names no permission.
-type RoleCeilingDeniedError struct {
-	Cause error
-}
-
-func (e *RoleCeilingDeniedError) Error() string {
-	if e.Cause == nil {
-		return "role ceiling denied"
-	}
-	return e.Cause.Error()
-}
-
-// Unwrap returns the pkg/iam role-ceiling error.
-func (e *RoleCeilingDeniedError) Unwrap() error { return e.Cause }
-
-// ErrorCode classifies the refusal for toolErrorCode (ClassifiedError): a
-// refusal is forbidden, no identity unauthorized, and no authorizer or one
-// that could not decide unavailable. Anything else is forbidden, so the check
-// never fails open.
-func (e *RoleCeilingDeniedError) ErrorCode() qberrors.ErrorCode {
-	var unauthenticated *iam.RoleCeilingUnauthenticatedError
-	var unavailable *iam.RoleCeilingUnavailableError
-	switch {
-	case stderrors.As(e.Cause, &unauthenticated):
-		return qberrors.ErrUnauthorized
-	case stderrors.As(e.Cause, &unavailable):
-		return qberrors.ErrUnavailable
-	case iam.RoleCeilingUndecided(e.Cause):
-		// The authorizer could not decide (RoleAssignmentDeniedError
-		// classifies its cause alike): unavailable, never forbidden.
-		return qberrors.ErrUnavailable
-	default:
-		return qberrors.ErrForbidden
-	}
-}
-
 // authorizeRoleCeiling refuses a role write whose permission set exceeds what
 // the caller holds in tenantID (#2866). iam.AuthorizeRoleCeiling decides it
 // with the caller's own identity bound to tenantID, through the same
