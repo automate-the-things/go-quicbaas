@@ -156,5 +156,12 @@ func serviceRecordToProto(rec *service.ServiceRecord) (*pb.ServiceRecord, error)
 		}
 		out.ManifestJson = raw
 	}
+	if rec.Writer != nil {
+		out.Writer = &pb.ServiceWriterRecord{
+			Class:     string(rec.Writer.Class),
+			OwnerKind: rec.Writer.Owner.Kind,
+			OwnerName: rec.Writer.Owner.Name,
+		}
+	}
 	return out, nil
 }
