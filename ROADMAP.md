@@ -74,6 +74,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **service-policy** — policy as signed data with one Go engine — DC: [#1347](../../issues/1347) — blocked: see issue
 - **node-package** — one image and unit start a node from one configuration file, serving with mTLS on the first start; the `node` module renders it — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **seed** — a signed seed brings a new cluster up with its cluster-wide settings, first tenants and automation principal — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **product-configuration** — go-quicbaas's keys declared once on its struct in the one configuration system; lower layers' keys under their owners' names; no loader, hand-bound environment name or settings store here — DC: [#3854](../../issues/3854), [docs/plans/3854.md](docs/plans/3854.md) — blocked: waits on go-xkms `product-configuration` and go-qrdb `stored-configuration`
 - **iac-contract** — create, full read-back, update, delete and lookup by name for tenant, role, assignment, policy, user and project, tested over the kind table — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **writer-class** — every object records its writer class (seed, api, descriptor, controller); a delete from another class is refused — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the version 1 freeze; the extension contracts listed at level preview or stable — DC: [docs/SPEC.md](docs/SPEC.md) — open
