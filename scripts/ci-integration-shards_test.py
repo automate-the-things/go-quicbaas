@@ -95,9 +95,9 @@ class Selection(unittest.TestCase):
         for s in ("cli-3", "core", "rest1"):
             self.assertIn(s, got)
 
-    # The cli shards split one package by file, but share its TestMain and helpers.
-    def test_a_cli_test_file_selects_every_cli_shard(self):
-        self.assertPick(["test/integration/cli/cluster_ops_test.go"], ["cli-1", "cli-2", "cli-3"])
+    # The cli shards split one package by file, but share its TestMain and
+    # helpers: TestMain reaches every cli shard (CliTestFile narrows).
+    def test_the_cli_test_main_selects_every_cli_shard(self):
         self.assertPick(["test/integration/cli/main_test.go"], ["cli-1", "cli-2", "cli-3"])
 
     def test_a_cli_non_test_file_selects_every_cli_shard(self):
@@ -183,6 +183,57 @@ class Selection(unittest.TestCase):
         drivers = ("/test/integration/cli", "/test/integration/iam", "/test/integration/kms")
         g = "\n".join(l for l in graph().splitlines() if not any(d in l.split("\t")[0] for d in drivers))
         self.assertPick(["pkg/labstrings/allowlist.go"], EVERY, g=g)
+
+
+class CliTestFile(unittest.TestCase):
+    """#3499: a changed cli test file selects the cli shard whose cli_files
+    lists it, in a fixture checkout whose cli files are named after real
+    cli_files entries."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = cls.root = cls.tmp.name
+
+        def write(path, text):
+            full = os.path.join(root, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(text)
+
+        write("go.mod", "module %s\n" % M)
+        with open(os.path.join(REPO, "test", "integration", "shard_packages.sh"), encoding="utf-8") as f:
+            write("test/integration/shard_packages.sh", f.read())
+        drive = 'package x\n\nconst cli = "QUICBAAS_CLI_PATH"\n'
+        for d in ("iam", "kms"):
+            write("test/integration/%s/x_test.go" % d, drive)
+        for d in ("cluster", "raft", "secrets", "certfixture/cmd"):
+            write("test/integration/%s/x.go" % d, "package x\n")
+        cli = 'package cli\n\nimport "testing"\n\n'
+        write("test/integration/cli/runner.go", cli + 'const binary = "QUICBAAS_CLI_PATH"\n')
+        write("test/integration/cli/backup_test.go", cli + "func TestBackupFixture(t *testing.T) { backupLocal() }\n\nfunc backupLocal() {}\n")
+        write("test/integration/cli/cache_test.go", cli + "func TestCacheFixture(t *testing.T) {}\n\nfunc cacheShared() {}\n")
+        write("test/integration/cli/barrier_test.go", cli + "func TestBarrierFixture(t *testing.T) { cacheShared() }\n")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def assertPick(self, files, want):
+        why = []
+        got = ca.select(self.root, files, graph(), why.append)
+        self.assertEqual(got, want, "files %s: got %s; why:\n%s" % (files, got, "\n".join(why)))
+
+    def test_a_cli_test_file_selects_the_cli_shard_that_lists_it(self):
+        self.assertPick(["test/integration/cli/backup_test.go"], ["cli-2"])
+        self.assertPick(["test/integration/cli/barrier_test.go"], ["cli-3"])
+        self.assertPick(["test/integration/cli/backup_test.go", "test/integration/cluster/a_test.go"], ["cli-2", "core"])
+
+    def test_a_cli_test_file_another_file_calls_selects_every_cli_shard(self):
+        self.assertPick(["test/integration/cli/cache_test.go"], ["cli-1", "cli-2", "cli-3"])
+
+    def test_a_deleted_cli_test_file_selects_every_cli_shard(self):
+        self.assertPick(["test/integration/cli/account_test.go"], ["cli-1", "cli-2", "cli-3"])
 
 
 class CommandLine(unittest.TestCase):

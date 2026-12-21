@@ -19,10 +19,14 @@
 #                                  per line
 #   shard_packages.sh --select     read repository-relative file paths on
 #                                  stdin and print, in --list order, the
-#                                  shards that run them: every file of
-#                                  test/integration/cli selects every cli
-#                                  shard, because the three share one package
-#                                  and its TestMain; a file in any
+#                                  shards that run them: a test file of
+#                                  test/integration/cli selects the one cli
+#                                  shard whose cli_files lists it when no
+#                                  other file of the package can reach what
+#                                  it declares (cli_owners); every other file
+#                                  of test/integration/cli selects every cli
+#                                  shard, because the three share one package,
+#                                  its TestMain and its helpers; a file in any
 #                                  other test/integration/ package directory
 #                                  selects that package's shard. A path outside
 #                                  test/integration/<dir>/ selects nothing
@@ -209,6 +213,70 @@ in_shard() {
 	return 1
 }
 
+# cli_owners FILE prints the cli shards a change to test/integration/cli/FILE
+# needs (#3499). It prints the one cli shard whose cli_files lists FILE when
+# FILE is there and every name it declares at top level is a `func Name(` or
+# a `type Name` that no other .go file of the package names (a comment
+# naming it counts): then only that shard's tests can reach the change. A
+# change that breaks the package's build still fails in that shard, which
+# compiles every file. It prints every cli shard when FILE is in no list or
+# in more than one, is missing (deleted), or declares a method, TestMain,
+# init, a var, a const or a type block, or a name another file names.
+cli_owners() {
+	every='cli-1 cli-2 cli-3'
+	base=$1
+	home=''
+	n=0
+	for c in $every; do
+		for x in $(cli_files "$c"); do
+			if [ "$x" = "$base" ]; then
+				home=$c
+				n=$((n + 1))
+			fi
+		done
+	done
+	cdir=$(dirname "$0")/cli
+	path=$cdir/$base
+	if [ "$n" -ne 1 ] || [ ! -f "$path" ]; then
+		echo "$every"
+		return 0
+	fi
+	# Any sed failure (an unreadable file) prints every cli shard.
+	decl=$(sed -n -e '/^func (/p' -e '/^func init(/p' -e '/^func TestMain(/p' \
+		-e '/^var/p' -e '/^const/p' -e '/^type (/p' "$path") || decl=fail
+	if [ -n "$decl" ]; then
+		echo "$every"
+		return 0
+	fi
+	names=$(sed -n -e 's/^func \([A-Za-z_][A-Za-z0-9_]*\)[[(].*/\1/p' \
+		-e 's/^type \([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$path") || {
+		echo "$every"
+		return 0
+	}
+	alt=''
+	for x in $names; do
+		alt="${alt:+$alt|}$x"
+	done
+	if [ -z "$alt" ]; then
+		echo "$home"
+		return 0
+	fi
+	set --
+	for o in "$cdir"/*.go; do
+		[ "$o" = "$path" ] || set -- "$@" "$o"
+	done
+	[ $# -gt 0 ] || {
+		echo "$home"
+		return 0
+	}
+	used=$(sed -En "/(^|[^A-Za-z0-9_])($alt)([^A-Za-z0-9_]|\$)/{p;q;}" "$@") || used=fail
+	if [ -n "$used" ]; then
+		echo "$every"
+		return 0
+	fi
+	echo "$home"
+}
+
 # --select: the shards that run each changed file
 # (scripts/ci-integration-shards.py, #3518). A testdata directory belongs to
 # the package above it.
@@ -224,7 +292,7 @@ if [ "$shard" = --select ]; then
 		*/testdata/* | */testdata) dir=${dir%%/testdata*} ;;
 		esac
 		if [ "$dir" = test/integration/cli ]; then
-			owners='cli-1 cli-2 cli-3'
+			owners=$(cli_owners "${f##*/}")
 		else
 			owners=''
 			for c in $SHARDS; do
