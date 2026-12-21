@@ -226,7 +226,7 @@ func (r *serverPermissionResolver) RBACClient() qrdbtransport.RBACClient {
 	if node == nil {
 		return nil
 	}
-	return &issuerRBACClient{RBACClient: node.RBAC(), bind: r.server.qrdbServiceContext}
+	return &issuerRBACClient{RBACClient: node.RBAC(), bind: r.server.qrdbServiceContext, nodeRoles: r.server.nodeRoleService}
 }
 
 // newIAMBackendStorage builds the persistent IAM storage the server runs on.
@@ -315,7 +315,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// the BackendStorage. This mirrors the KVStore-seam tenant routing: the
 	// IdentityStore needs no interface change, it just sees a different
 	// RoleStorage.
-	roleStorage := iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(s.qrdbClient, s.qrdbServiceContext))
+	roleResolver := newPlatformRoleClientResolver(s.qrdbClient, s.qrdbServiceContext)
+	roleResolver.nodeRoles = s.nodeRoleService
+	roleStorage := iam.NewQRDBRoleStorage(roleResolver)
 
 	// Route user persistence to qrdb's canonical UserServicer (via the embedded
 	// node) so the broker and the qrdb policy decision point share ONE user

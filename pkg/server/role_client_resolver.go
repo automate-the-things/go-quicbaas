@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -34,6 +35,10 @@ type platformRoleClientResolver struct {
 	// bind is the context a role read with no caller runs on
 	// (issuerRoleClient); nil keeps every call on the caller's context.
 	bind qrdbCallContext
+	// nodeRoles is the node's own Role service a read by id with no caller
+	// in a named tenant runs on (issuerRoleClient); nil, or a nil service,
+	// keeps it on bind.
+	nodeRoles func() qrdbsdk.RoleServicer
 }
 
 // newPlatformRoleClientResolver builds the resolver from the server's
@@ -55,7 +60,7 @@ func (r *platformRoleClientResolver) RoleClient(_ context.Context) (transport.Ro
 	if err != nil {
 		return nil, &ShardClientError{ShardID: qbshards.PlatformShardID, Cause: err}
 	}
-	return newIssuerRoleClient(client.Roles(), r.bind), nil
+	return newIssuerRoleClient(client.Roles(), r.bind, r.nodeRoles), nil
 }
 
 // Compile-time interface check.

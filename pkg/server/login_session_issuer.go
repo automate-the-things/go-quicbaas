@@ -139,6 +139,14 @@ func (i *oidcSessionIssuer) Issue(ctx context.Context, identity *qrdbsdk.Identit
 	if provider == nil {
 		return "", time.Time{}, &LoginCeremonyUnavailableError{}
 	}
+	// The session is the verified identity's, in its tenant. go-qrdb hands the
+	// login request's context here, and on the public login route that names
+	// no tenant, while the user, role and permission reads below are placed
+	// by the context's tenant: bind the identity's so they read the tenant the
+	// login resolved the factor in.
+	if identity.TenantID != "" {
+		ctx = qrdbsdk.ContextWithTenant(ctx, identity.TenantID)
+	}
 	// qrdb names a resolved account by its immutable id; the IAM join resolves
 	// a session subject by the account's tenant-unique username (its email
 	// when it has one), which AccountName returns for a resolved account and
