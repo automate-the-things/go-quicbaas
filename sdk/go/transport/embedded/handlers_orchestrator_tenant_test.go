@@ -268,7 +268,6 @@ func TestEmbeddedOrchestrator_BindsTheStorageTenant(t *testing.T) {
 	}
 }
 
-
 func (w *tenantWitnessAgentService) ListWorkflowsPage(ctx context.Context, filter *orchestration.WorkflowFilter, page *orchestration.Page) (*orchestration.PageResult[*orchestration.WorkflowDefinition], error) {
 	w.witness(ctx)
 	return w.fakeAgentService.ListWorkflowsPage(ctx, filter, page)

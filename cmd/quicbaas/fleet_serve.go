@@ -573,7 +573,6 @@ func buildFleetTLSConfig(cfg *fleet.Config) *tls.Config {
 	return tlsCfg
 }
 
-
 // buildFleetServerTLSConfig is the TLS the FleetRuntime listener serves: the
 // node certificate and key, the same pair the daemon enrolled with, which the
 // control plane verifies against the CA that issued it. A caller that

@@ -224,7 +224,6 @@ func unverifiedTLS() *tls.Config {
 	return c
 }
 
-
 // A custom ConnDialer that builds TLS with verification switched off still
 // reports a secure transport, so the bearer would reach a peer nobody
 // verified. The backend refuses every RPC on such a connection before the

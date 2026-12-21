@@ -2035,7 +2035,6 @@ func TestLoadLocalWorkflows(t *testing.T) {
 	})
 }
 
-
 // An explicit empty environment value overrides an inherited variable, so a
 // definition carrying it is not the same workflow as one that omits it.
 func TestSameWorkflowDefinition_EmptyEnvValueIsNotInheritance(t *testing.T) {

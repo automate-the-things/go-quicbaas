@@ -962,7 +962,6 @@ func TestOrchestratorBinding_SubscribeJobEvents_NilRequest(t *testing.T) {
 	assert.ErrorAs(t, err, &typed)
 }
 
-
 // Two frontend subscribers of one job share one stream, so no event reaches
 // the job's topic twice, and the stream stops only when the last of them
 // unsubscribes.
