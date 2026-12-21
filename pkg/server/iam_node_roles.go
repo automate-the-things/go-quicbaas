@@ -49,10 +49,28 @@ func (s *Server) webauthnCeremonyClient() *qrdbsdk.Client {
 	if svcs == nil || svcs.User == nil || factors == nil {
 		return nil
 	}
-	client, err := s.qrdbOwnClient(
+	if svcs.KV == nil || svcs.Admin == nil {
+		return nil
+	}
+	opts := []qrdbembedded.Option{
 		qrdbembedded.WithUserService(svcs.User),
 		qrdbembedded.WithUserAuthFactorService(factors),
-	)
+	}
+	if svcs.Index != nil {
+		opts = append(opts, qrdbembedded.WithIndexService(svcs.Index))
+	}
+	if svcs.Transaction != nil {
+		opts = append(opts, qrdbembedded.WithTransactionService(svcs.Transaction))
+	}
+	if svcs.Batch != nil {
+		opts = append(opts, qrdbembedded.WithBatchService(svcs.Batch))
+	}
+	tr, err := qrdbembedded.New(svcs.KV, svcs.Admin, opts...)
+	if err != nil {
+		s.logger.WithError(err).Warn("iam.webauthn: node ceremony client unavailable")
+		return nil
+	}
+	client, err := qrdbsdk.NewClient(tr)
 	if err != nil {
 		s.logger.WithError(err).Warn("iam.webauthn: node ceremony client unavailable")
 		return nil

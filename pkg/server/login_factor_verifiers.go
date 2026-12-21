@@ -96,6 +96,9 @@ func (v *tenantWebAuthnVerifier) tenantVerifier(ctx context.Context, tenantID st
 // metadata the client needs to drive navigator.credentials.get(). It fails
 // closed when the tenant is empty or the factory is unbound.
 func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID string, factorType qrdbtransport.FactorType, hint string) ([]byte, map[string]string, time.Time, error) {
+	// The ceremony runs in the login tenant: with no caller behind it, its
+	// reads are the node's own and are placed by the context's tenant.
+	ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	verifier, err := v.tenantVerifier(ctx, tenantID, "BeginChallenge")
 	if err != nil {
 		return nil, nil, time.Time{}, err
@@ -125,6 +128,8 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 		return &FIDO2CredentialEncodingError{}
 	}
 
+	// As BeginChallenge: the ceremony runs in the login tenant.
+	ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	verifier, err := v.tenantVerifier(ctx, tenantID, "VerifyTenant")
 	if err != nil {
 		return err
