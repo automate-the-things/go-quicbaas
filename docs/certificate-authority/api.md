@@ -144,3 +144,13 @@ subordinate CA they are issued under, are go-xkms's. `sdk/go/xkms/ca`
 re-exports their `ProfileName*` constants unchanged. See
 [Certificate Authority — API](../../../go-xkms/docs/certificate-authority/api.md)
 and [Certificate types](../../../go-xkms/docs/ca/certificate-types.md).
+
+### Service-kind SPIFFE identities
+
+The REST `POST /api/v1/xkms/ca/issue` and `POST /api/v1/xkms/ca/sign` routes
+and the MCP `xkms.ca.issueCert` and `xkms.ca.signCSR` tools need only
+`certs:generate`, which is no grant to mint a workload identity. When a SPIFFE
+trust domain is configured, a request whose profile would stamp a service-kind
+(`svc`) SPIFFE ID, such as `server`, is refused with 403 (MCP: forbidden)
+before the CA is called. User-kind (`client`) leaves still issue. Service
+identities are issued by the service plane's grant path (go-quicbaas#3108).
