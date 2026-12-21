@@ -170,15 +170,17 @@ func (f *passkeyFixture) restLogin(t *testing.T, tenantID, email string) (*servi
 	}
 	require.NoError(t, json.Unmarshal(data, &begin), string(data))
 
-	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
+	// The fido2 factor is enrolled and indexed by the raw credential ID, so
+	// that is the lookup key, as the CLI sends it; the verifier binds the
+	// factor by the credential it verified, so no credential ID travels in
+	// the metadata.
 	status, data = f.n.postJSON(t, finishPath, map[string]any{
 		"session_id": begin.SessionID,
 		"type":       string(qrdbtransport.FactorTypeFIDO2),
-		"lookup_key": []byte(credentialID),
+		"lookup_key": append([]byte(nil), f.key.cred.ID...),
 		"signature":  []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		"method_metadata": map[string]string{
-			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"session_id": begin.ChallengeMetadata["session_id"],
 		},
 	}, nil)
 	if status != http.StatusOK {
