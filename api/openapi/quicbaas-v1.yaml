@@ -1605,7 +1605,7 @@ paths:
         default:
           description: Response of POST /api/v1/cache/clear
       x-quicbaas-auth: permission
-      x-quicbaas-permission: admin:capabilities
+      x-quicbaas-permission: shared_state:manage
   /api/v1/cache/config:
     get:
       operationId: get_api_v1_cache_config
