@@ -126,12 +126,13 @@ func TestXKMSCATenant_CanonicalSignCSRRecordsCallerTenantAndTenantRevokes(t *tes
 
 	var spiffe string
 	for _, u := range leaf.URIs {
-		if strings.HasPrefix(u.String(), "spiffe://example.org/") {
+		if u.Scheme == "spiffe" {
 			spiffe = u.String()
 		}
 	}
-	require.NotEmpty(t, spiffe, "the leaf carries a SPIFFE SAN in the operator trust domain")
-	require.Contains(t, spiffe, "acme", "the SPIFFE SAN names the signing tenant")
+	require.NotEmpty(t, spiffe, "the leaf carries a tenant SPIFFE SAN")
+	require.True(t, strings.HasPrefix(spiffe, "spiffe://acme/"),
+		"the SPIFFE SAN's trust domain is the signing tenant: %s", spiffe)
 
 	globex := authenticatedTenant("globex")
 	_, err = services.callCtx(t, globex, "xkms.v1.KeystoreService", "RevokeCertificate",
@@ -156,9 +157,9 @@ func TestXKMSCATenant_CanonicalSignCSRAsSystemStaysSystemScoped(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, tenantctx.SystemTenantID, owner, "a system-signed certificate is recorded for the system tenant")
 	for _, u := range leaf.URIs {
-		if strings.Contains(u.String(), "/tenant/") {
-			require.Contains(t, u.String(), "/tenant/"+tenantctx.SystemTenantID+"/",
-				"a system-signed certificate's tenant SPIFFE SAN names the system tenant")
+		if u.Scheme == "spiffe" {
+			require.True(t, strings.HasPrefix(u.String(), "spiffe://"+tenantctx.SystemTenantID+"/"),
+				"a system-signed certificate's tenant SPIFFE SAN names the system tenant: %s", u.String())
 		}
 	}
 }

@@ -43,8 +43,9 @@ import (
 // posture: an operator-supplied server cert and CA (QUICBAAS_SECURITY_TLS_*),
 // optional mTLS, the platform xkms CA the node generates for itself, and the
 // IAM settings of newIntegrationLikeNode. It returns the server, its IAM
-// components and the operator cert, which clients pin as their root.
-func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents, *x509.Certificate) {
+// components and the operator cert, which clients pin as their root. Each
+// configure function runs before the CA and TLS are initialized.
+func newOperatorTLSIntegrationNode(t *testing.T, configure ...func(*Server)) (*Server, service.IAMComponents, *x509.Certificate) {
 	t.Helper()
 	setupOIDCTestXKMS(t)
 	srv := withTempServer(t)
@@ -55,6 +56,9 @@ func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents
 	srv.config.Security.TLSKeyFile = keyFile
 	srv.config.Security.TLSCAFile = certFile
 	srv.config.CA.KeysDir = filepath.Join(t.TempDir(), "ca-keys")
+	for _, fn := range configure {
+		fn(srv)
+	}
 	require.NoError(t, srv.initializeCA(), "initializeCA")
 	wireCAAdapter(t, srv)
 
