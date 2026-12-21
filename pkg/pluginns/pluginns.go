@@ -112,6 +112,12 @@ func Reserved(surface Surface, name string) (string, bool) {
 	return "", false
 }
 
+// IsReserved reports whether name falls in a reserved prefix on surface.
+func IsReserved(surface Surface, name string) bool {
+	_, ok := Reserved(surface, name)
+	return ok
+}
+
 // CheckCore refuses a built-in name, declared by owner, that falls inside a
 // reserved plugin namespace. An empty name is refused too: a registry that
 // cannot state a name cannot show it is outside the table.

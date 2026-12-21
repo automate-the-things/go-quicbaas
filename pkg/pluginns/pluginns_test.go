@@ -248,3 +248,13 @@ func TestCheckDeclared_RefusesUnderivedNames(t *testing.T) {
 		t.Fatalf("err = %v, want *InvalidIDError", err)
 	}
 }
+
+func TestIsReserved_DescriptorNamespaces(t *testing.T) {
+	for ns, want := range map[string]bool{
+		"sys-core": true, "ext-pkg": true, "": false, "default": false, "system": false, "extra": false,
+	} {
+		if got := pluginns.IsReserved(pluginns.SurfaceDescriptor, ns); got != want {
+			t.Errorf("IsReserved(descriptor, %q) = %v, want %v", ns, got, want)
+		}
+	}
+}
