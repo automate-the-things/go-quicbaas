@@ -26,6 +26,7 @@ interface WailsWindowStub {
       OrchestratorBinding: Record<string, ReturnType<typeof vi.fn>>;
       SessionBinding: {
         Subscribe: ReturnType<typeof vi.fn>;
+        Unsubscribe: ReturnType<typeof vi.fn>;
         GetHistory: ReturnType<typeof vi.fn>;
         Spawn: ReturnType<typeof vi.fn>;
         Prompt: ReturnType<typeof vi.fn>;
@@ -37,6 +38,23 @@ interface WailsWindowStub {
     EventsOn: ReturnType<typeof vi.fn>;
     EventsOff: ReturnType<typeof vi.fn>;
   };
+}
+
+// goSubscribe is SessionBinding.Subscribe as the Go binding declares it:
+// two positional arguments, a session ID string and a sequence number.
+function goSubscribe(...args: unknown[]): Promise<SessionEventEnvelope[]> {
+  if (args.length !== 2 || typeof args[0] !== 'string' || typeof args[1] !== 'number') {
+    return Promise.reject(new Error('SessionBinding.Subscribe takes (sessionID string, fromSeq uint64)'));
+  }
+  return Promise.resolve([]);
+}
+
+// goUnsubscribe is SessionBinding.Unsubscribe(sessionID string).
+function goUnsubscribe(...args: unknown[]): Promise<void> {
+  if (args.length !== 1 || typeof args[0] !== 'string') {
+    return Promise.reject(new Error('SessionBinding.Unsubscribe takes (sessionID string)'));
+  }
+  return Promise.resolve();
 }
 
 function makeWailsStub(): WailsWindowStub {
@@ -51,7 +69,10 @@ function makeWailsStub(): WailsWindowStub {
         },
         OrchestratorBinding: {},
         SessionBinding: {
-          Subscribe: vi.fn().mockResolvedValue([]),
+          // The Go contract: Subscribe(sessionID string, fromSeq uint64) and
+          // Unsubscribe(sessionID string). Wails rejects any other shape.
+          Subscribe: vi.fn(goSubscribe),
+          Unsubscribe: vi.fn(goUnsubscribe),
           GetHistory: vi.fn().mockResolvedValue({ events: [], next_seq: 0 }),
           Spawn: vi.fn().mockResolvedValue({ session_id: 'spawned', backend: 'claude' }),
           Prompt: vi.fn().mockResolvedValue({ session_id: 's', response: 'ok', done: true }),
@@ -115,23 +136,47 @@ describe('WailsOrchestratorClient.subscribeSession', () => {
     vi.clearAllMocks();
   });
 
-  it('yields historical events returned by SessionBinding.Subscribe', async () => {
-    const history: SessionEventEnvelope[] = [
-      { session_id: 'sess', sequence: 1, payload_json: { kind: 'output' }, timestamp: new Date().toISOString(), from_replay: true },
-      { session_id: 'sess', sequence: 2, payload_json: { kind: 'output' }, timestamp: new Date().toISOString(), from_replay: true },
-    ];
-    stub.go.main.SessionBinding.Subscribe.mockResolvedValue(history);
+  it('replays history page by page through SessionBinding.GetHistory when follow=false', async () => {
+    const ev = (sequence: number): SessionEventEnvelope => ({
+      session_id: 'sess', sequence, payload_json: { kind: 'output' }, timestamp: new Date().toISOString(), from_replay: true,
+    });
+    stub.go.main.SessionBinding.GetHistory
+      .mockResolvedValueOnce({ events: [ev(1), ev(2)], next_seq: 3 })
+      .mockResolvedValueOnce({ events: [ev(3)], next_seq: 0 });
 
     const req: SubscribeSessionEventsRequest = {
       session_id: 'sess',
+      from_sequence: 1,
       follow: false,
     };
     const events = await collectAll(client.orchestrator.subscribeSession(req));
 
-    expect(events).toHaveLength(2);
-    expect(events[0].sequence).toBe(1);
-    expect(events[1].sequence).toBe(2);
-    expect(stub.go.main.SessionBinding.Subscribe).toHaveBeenCalledWith(req);
+    expect(events.map((e) => e.sequence)).toEqual([1, 2, 3]);
+    expect(stub.go.main.SessionBinding.GetHistory).toHaveBeenNthCalledWith(1, { tenant_id: undefined, session_id: 'sess', from_sequence: 1 });
+    expect(stub.go.main.SessionBinding.GetHistory).toHaveBeenNthCalledWith(2, { tenant_id: undefined, session_id: 'sess', from_sequence: 3 });
+    // A stream that does not follow opens no live Go subscription.
+    expect(stub.go.main.SessionBinding.Subscribe).not.toHaveBeenCalled();
+  });
+
+  it('calls SessionBinding.Subscribe with the Go signature and Unsubscribe on cleanup', async () => {
+    const controller = new AbortController();
+    const req: SubscribeSessionEventsRequest = {
+      session_id: 'sess-go',
+      from_sequence: 5,
+      follow: true,
+      signal: controller.signal,
+    };
+
+    const iter = client.orchestrator.subscribeSession(req)[Symbol.asyncIterator]();
+    const first = iter.next();
+    await new Promise((r) => setTimeout(r, 0));
+    controller.abort();
+    // The stub rejects any other argument shape, so this resolves only when
+    // the call matched Subscribe(sessionID string, fromSeq uint64).
+    await expect(first).resolves.toEqual({ value: undefined, done: true });
+
+    expect(stub.go.main.SessionBinding.Subscribe).toHaveBeenCalledWith('sess-go', 5);
+    expect(stub.go.main.SessionBinding.Unsubscribe).toHaveBeenCalledWith('sess-go');
   });
 
   it('returns after replay when follow=false, no runtime listener registered', async () => {
