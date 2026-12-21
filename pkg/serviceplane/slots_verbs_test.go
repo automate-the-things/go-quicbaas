@@ -21,7 +21,7 @@ func fillRelease(version string) *Release {
 func TestRedeploy_WithoutARollerIsAConfigError(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	_, err := f.plane.Redeploy(context.Background(), "acme", &SignedRelease{})
+	_, err := f.plane.Redeploy(apiCtx(), "acme", &SignedRelease{})
 	wantErr(t, err, ErrConfig)
 }
 
@@ -31,7 +31,7 @@ func TestRedeploy_ANilReleaseIsASignatureError(t *testing.T) {
 		return "", nil
 	})
 	f := newFixture(t, func(c *Config) { c.Rollout = roller })
-	_, err := f.plane.Redeploy(context.Background(), "acme", nil)
+	_, err := f.plane.Redeploy(apiCtx(), "acme", nil)
 	wantErr(t, err, ErrSignature)
 }
 
@@ -41,7 +41,7 @@ func TestRedeploy_APlainRollerErrorIsARolloutError(t *testing.T) {
 		return "web", cause
 	})
 	f := newFixture(t, func(c *Config) { c.Rollout = roller })
-	_, err := f.plane.Redeploy(context.Background(), "acme", &SignedRelease{})
+	_, err := f.plane.Redeploy(apiCtx(), "acme", &SignedRelease{})
 	wantErr(t, err, ErrRollout)
 	wantErr(t, err, cause)
 }
@@ -51,7 +51,7 @@ func TestRedeploy_ARollerServiceErrorIsReturnedAsIs(t *testing.T) {
 		return "web", &ServiceError{Op: "rollout", Tenant: "acme", Name: "web", Sentinel: ErrFenced, Cause: errors.New("fenced")}
 	})
 	f := newFixture(t, func(c *Config) { c.Rollout = roller })
-	_, err := f.plane.Redeploy(context.Background(), "acme", &SignedRelease{})
+	_, err := f.plane.Redeploy(apiCtx(), "acme", &SignedRelease{})
 	wantErr(t, err, ErrFenced)
 	if errors.Is(err, ErrRollout) {
 		t.Fatalf("a service error from the roller was wrapped: %v", err)
@@ -62,7 +62,7 @@ func TestRedeploy_RollsThroughTheRollerAndAnswersTheService(t *testing.T) {
 	roller := RollerFunc(func(context.Context, string, *SignedRelease) (string, error) { return "web", nil })
 	f := newFixture(t, func(c *Config) { c.Rollout = roller })
 	f.deploy(t, "web")
-	svc, err := f.plane.Redeploy(context.Background(), "acme", &SignedRelease{})
+	svc, err := f.plane.Redeploy(apiCtx(), "acme", &SignedRelease{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestRedeploy_RollsThroughTheRollerAndAnswersTheService(t *testing.T) {
 // inactive slot holds the previous release; a release the scale check
 // refuses must leave it there, with its instance up.
 func TestRedeploy_ARefusedReleaseKeepsThePreviousReleaseServing(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	var f *fixture
 	roller := RollerFunc(func(c context.Context, tenant string, sr *SignedRelease) (string, error) {
 		var rel Release
@@ -154,7 +154,7 @@ func (f *fixture) signRelease(t *testing.T, version string, m *Manifest) *Signed
 // admission's ErrInvalidManifest; the same release, signed for the tenant,
 // is refused by admission before the roller is called.
 func TestRedeploy_AdmitsOnlyAVerifiedReleaseOfTheTenant(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	refusedByVerify := errors.New("the roller's verification refused the release")
 	rolled := 0
 	var f *fixture
@@ -211,7 +211,7 @@ func TestRedeploy_AdmitsOnlyAVerifiedReleaseOfTheTenant(t *testing.T) {
 func TestFillSlot_RefusesANilReleaseOrAnEmptySlot(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	wantErr(t, f.plane.FillSlot(ctx, 1, "a", nil), ErrInvalidManifest)
 	wantErr(t, f.plane.FillSlot(ctx, 1, "", fillRelease("a")), ErrInvalidManifest)
 }
@@ -219,7 +219,7 @@ func TestFillSlot_RefusesANilReleaseOrAnEmptySlot(t *testing.T) {
 func TestFillSlot_RefusesTheActiveSlot(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestFillSlot_RefusesTheActiveSlot(t *testing.T) {
 func TestFillSlot_AStaleEpochIsFenced(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 2, "a", fillRelease("a")); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestFillSlot_AStaleEpochIsFenced(t *testing.T) {
 func TestDrainSlot_RefusesTheActiveSlot(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +262,7 @@ func TestDrainSlot_RefusesTheActiveSlot(t *testing.T) {
 func TestDrainSlot_AnEmptySlotSettlesWithNoChange(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.DrainSlot(ctx, 1, "acme", "web", "b"); err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestDrainSlot_AnEmptySlotSettlesWithNoChange(t *testing.T) {
 func TestDrainSlot_DrainsAFilledSlot(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestDrainSlot_DrainsAFilledSlot(t *testing.T) {
 func TestDrainSlot_AHaltFailureIsALaunchError(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestStop_AHaltFailureIsALaunchError(t *testing.T) {
 	f.launcher.mu.Lock()
 	f.launcher.haltErr = errors.New("runtime unavailable")
 	f.launcher.mu.Unlock()
-	_, err := f.plane.Stop(context.Background(), "acme", "web")
+	_, err := f.plane.Stop(apiCtx(), "acme", "web")
 	wantErr(t, err, ErrLaunch)
 }
 
@@ -326,8 +326,8 @@ func TestUndeploy_AHaltFailureIsALaunchError(t *testing.T) {
 	f.launcher.mu.Lock()
 	f.launcher.haltErr = errors.New("runtime unavailable")
 	f.launcher.mu.Unlock()
-	wantErr(t, f.plane.Undeploy(context.Background(), "acme", "web"), ErrLaunch)
-	if _, err := f.plane.Get(context.Background(), "acme", "web"); err != nil {
+	wantErr(t, f.plane.Undeploy(apiCtx(), "acme", "web"), ErrLaunch)
+	if _, err := f.plane.Get(apiCtx(), "acme", "web"); err != nil {
 		t.Fatalf("a failed undeploy removed the record: %v", err)
 	}
 }
@@ -377,7 +377,7 @@ func TestRenewNames_DeliversRenewedCredentialsThroughTheRefresher(t *testing.T) 
 				}
 			})
 			f.deploy(t, "web")
-			out, err := f.plane.RenewNames(context.Background())
+			out, err := f.plane.RenewNames(apiCtx())
 			if tc.err == nil && err != nil {
 				t.Fatalf("renew: %v", err)
 			}
@@ -398,9 +398,9 @@ func TestRenewNames_AFailedGrantIsReportedAndTheHeldOneKept(t *testing.T) {
 	f := newFixture(t)
 	held := f.deploy(t, "web").Grants[GrantRBAC]
 	f.grants[GrantRBAC].fail = errors.New("issuer down")
-	_, err := f.plane.RenewNames(context.Background())
+	_, err := f.plane.RenewNames(apiCtx())
 	wantErr(t, err, ErrGrant)
-	svc, err := f.plane.Get(context.Background(), "acme", "web")
+	svc, err := f.plane.Get(apiCtx(), "acme", "web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +412,7 @@ func TestRenewNames_AFailedGrantIsReportedAndTheHeldOneKept(t *testing.T) {
 func TestRenewNames_RenewsTheActiveSlotsManifest(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
 		t.Fatal(err)
 	}
@@ -429,11 +429,11 @@ func TestFillSlot_RefusesANodeRelease(t *testing.T) {
 	f.deploy(t, "web")
 	rel := fillRelease("a")
 	rel.Kind = ReleaseNode
-	wantErr(t, f.plane.FillSlot(context.Background(), 1, "a", rel), ErrInvalidManifest)
+	wantErr(t, f.plane.FillSlot(apiCtx(), 1, "a", rel), ErrInvalidManifest)
 }
 
 func TestFillSlot_ClaimRefusals(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	f := newFixture(t)
 	wantErr(t, f.plane.FillSlot(ctx, 1, "a", fillRelease("a")), ErrNotFound)
 	f.deploy(t, "web")
@@ -443,7 +443,7 @@ func TestFillSlot_ClaimRefusals(t *testing.T) {
 func TestFillSlot_ALaunchFailureIsALaunchErrorAndLeavesTheSlotEmpty(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	f.launcher.mu.Lock()
 	f.launcher.launchErr = errors.New("image pull failed")
 	f.launcher.mu.Unlock()
@@ -460,7 +460,7 @@ func TestFillSlot_ALaunchFailureIsALaunchErrorAndLeavesTheSlotEmpty(t *testing.T
 func TestFillSlot_RefillingASlotWhoseHaltFailsIsALaunchError(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func failSlotHalts(f *fixture) {
 func TestStop_ASlotHaltFailureIsALaunchError(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestStop_ASlotHaltFailureIsALaunchError(t *testing.T) {
 func TestUndeploy_ASlotHaltFailureIsALaunchError(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "b", fillRelease("b")); err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +504,7 @@ func TestUndeploy_ASlotHaltFailureIsALaunchError(t *testing.T) {
 func TestUndeploy_ARevokeFailureKeepsTheRecordForARetry(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	f.grants[GrantRBAC].revoked = errors.New("issuer down")
 	wantErr(t, f.plane.Undeploy(ctx, "acme", "web"), ErrGrant)
 	svc, err := f.plane.Get(ctx, "acme", "web")
@@ -525,7 +525,7 @@ func TestPlane_TheRollerAndTheSlotContext(t *testing.T) {
 	if f.plane.Roller() == nil {
 		t.Fatal("SetRoller did not set the roller")
 	}
-	if got := SlotOf(WithSlot(context.Background(), "a")); got != "a" {
+	if got := SlotOf(WithSlot(apiCtx(), "a")); got != "a" {
 		t.Fatalf("SlotOf = %q, want a", got)
 	}
 	if SlotHost(validManifest(), "a") == SlotHost(validManifest(), "") {
@@ -536,13 +536,13 @@ func TestPlane_TheRollerAndTheSlotContext(t *testing.T) {
 func TestSwitchSlot_AnEmptySlotIsATransitionError(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	wantErr(t, f.plane.SwitchSlot(context.Background(), 1, "acme", "web", "b"), ErrTransition)
+	wantErr(t, f.plane.SwitchSlot(apiCtx(), 1, "acme", "web", "b"), ErrTransition)
 }
 
 func TestSwitchSlot_AFailedHaltOfTheDeployedInstanceIsALaunchError(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	if err := f.plane.FillSlot(ctx, 1, "a", fillRelease("a")); err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +555,7 @@ func TestSwitchSlot_AFailedHaltOfTheDeployedInstanceIsALaunchError(t *testing.T)
 func TestSwitchSlot_AGrantFailureWhoseRelaunchFailsLeavesTheServiceHalted(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	rel := fillRelease("a")
 	rel.Manifest.Role = "user"
 	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
@@ -578,7 +578,7 @@ func TestSwitchSlot_AGrantFailureWhoseRelaunchFailsLeavesTheServiceHalted(t *tes
 }
 
 func TestRestart_LaunchFailures(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	t.Run("halt", func(t *testing.T) {
 		f := newFixture(t)
 		f.deploy(t, "web")
