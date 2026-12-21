@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
@@ -86,7 +87,7 @@ func TestNewCAService_StampsTheTenantSPIFFESAN(t *testing.T) {
 
 	resp, err := svc.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
 		Profile:      "client",
-		CommonName:   "admin@fixtures.test",
+		CommonName:   "admin",
 		ValidityDays: 30,
 		TenantID:     "system",
 	})
@@ -102,7 +103,9 @@ func TestNewCAService_StampsTheTenantSPIFFESAN(t *testing.T) {
 		t.Fatalf("parse issued certificate: %v", err)
 	}
 
-	want := "spiffe://fixtures.test/tenant/system/user/admin@fixtures.test"
+	// The pinned CA names a principal spiffe://<tenant>/<kind>/<name>: the
+	// trust domain is the tenant, and the name is the subject CN.
+	want := "spiffe://system/user/admin"
 	var got []string
 	for _, u := range cert.URIs {
 		got = append(got, u.String())
@@ -112,6 +115,28 @@ func TestNewCAService_StampsTheTenantSPIFFESAN(t *testing.T) {
 	}
 	if len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
 		t.Errorf("EKU = %v, want ClientAuth only under the client profile", cert.ExtKeyUsage)
+	}
+}
+
+// A SPIFFE name is one path segment, so a CN holding '@' (an email address)
+// is refused at issuance when a tenant SPIFFE SAN is asked for, with the
+// CA's own error; the adapter passes the CN through unchanged.
+func TestNewCAService_RefusesAnEmailCNUnderASPIFFESAN(t *testing.T) {
+	svc, err := NewCAService(xkmsca.New(t, "spiffe ca service email"), "fixtures.test")
+	if err != nil {
+		t.Fatalf("NewCAService: %v", err)
+	}
+	_, err = svc.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
+		Profile:      "client",
+		CommonName:   "admin@fixtures.test",
+		ValidityDays: 30,
+		TenantID:     "system",
+	})
+	if err == nil {
+		t.Fatal("a CN holding '@' was issued under a tenant SPIFFE SAN")
+	}
+	if !strings.Contains(err.Error(), "path segments may hold only") {
+		t.Fatalf("error = %v, want the CA's SPIFFE path-segment refusal", err)
 	}
 }
 
