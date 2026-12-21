@@ -18,6 +18,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"sort"
@@ -489,6 +491,46 @@ func (r *ExecContainerRuntime) IsRunning(ctx context.Context, containerID string
 	}
 
 	return strings.TrimSpace(stdout.String()) == "true", nil
+}
+
+
+// ExitCode reports whether a container has exited and, once it has, its
+// process's exit status. A container still created, running, paused,
+// restarting or being removed has not exited. A container that is gone
+// answers ContainerNotFoundError, never exited zero, so a caller cannot
+// read a removed container as a success; a state the engine reports that
+// is neither answers a TransportError.
+func (r *ExecContainerRuntime) ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error) {
+	if containerID == "" {
+		return 0, false, &InputValidationError{Field: "containerID", Message: "cannot be empty"}
+	}
+	result, runErr := r.imageRunner()(ctx, r.command, imageCommand{
+		Args: []string{"container", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", containerID},
+	})
+	stderrStr := strings.TrimSpace(result.Stderr)
+	if runErr != nil || result.ExitCode != 0 {
+		if isNotFoundOutput(stderrStr) {
+			return 0, false, &ContainerNotFoundError{ContainerID: containerID}
+		}
+		cause := error(&CommandError{Command: r.command, Op: "inspect", Output: stderrStr})
+		if runErr != nil {
+			cause = errors.Join(runErr, cause)
+		}
+		return 0, false, &TransportError{Operation: "inspect", Cause: cause}
+	}
+	out := strings.TrimSpace(result.Stdout)
+	status, codeText, ok := strings.Cut(out, " ")
+	n, convErr := strconv.Atoi(codeText)
+	if !ok || convErr != nil {
+		return 0, false, &TransportError{Operation: "inspect", Cause: fmt.Errorf("container %s: unreadable state %q", containerID, out)}
+	}
+	switch status {
+	case "exited", "stopped", "dead":
+		return n, true, nil
+	case "created", "configured", "running", "paused", "restarting", "removing":
+		return 0, false, nil
+	}
+	return 0, false, &TransportError{Operation: "inspect", Cause: fmt.Errorf("container %s: unknown state %q", containerID, status)}
 }
 
 // IsAvailable checks if the container runtime (docker/podman) is installed.

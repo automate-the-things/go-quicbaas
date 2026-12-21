@@ -325,8 +325,12 @@ type Job struct {
 	// runID(Generation, Runs+1), so a job deployed again under the same
 	// name starts at sequence one without meeting the runs an undeploy
 	// left behind.
-	Runs      int64     `json:"runs"`
-	CreatedAt time.Time `json:"created_at"`
+	Runs int64 `json:"runs"`
+	// Grants holds, per kind, the reference the grant returned for the
+	// job's unit; UndeployJob revokes them. A job takes no name grant: it
+	// declares no ports and is never registered.
+	Grants    map[GrantKind]string `json:"grants,omitempty"`
+	CreatedAt time.Time            `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
