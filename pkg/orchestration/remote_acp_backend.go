@@ -94,8 +94,8 @@ var (
 	// a verifying ClientTLSConfig (none, or one with InsecureSkipVerify): its
 	// bearer token would cross the network in the clear, or to a peer nobody
 	// verified. A backend with its own ConnDialer is held to the same rule at
-	// every RPC, where gRPC refuses to send the token over a transport that is
-	// not secure.
+	// every RPC: the RPC is refused before the token is written unless the
+	// connection is TLS whose peer certificate verified.
 	ErrRemoteBackendInsecureTransport = errors.New("remote_acp_backend: a bearer token is sent only over verified TLS")
 
 	// ErrRemoteBackendDialerConflict is returned by NewRemoteACPBackend when
@@ -1087,8 +1087,17 @@ func (c secureOnlyConn) NewStream(ctx context.Context, desc *grpc.StreamDesc, me
 // requireSecureTransport is the call credential secureOnlyConn attaches.
 type requireSecureTransport struct{}
 
-func (requireSecureTransport) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	return nil, nil
+// GetRequestMetadata refuses the RPC unless the connection is TLS whose peer
+// certificate verified. RequireTransportSecurity alone is satisfied by TLS
+// with verification switched off, which a ConnDialer is free to build, so the
+// verified chain is checked here, for the pool's connections and a custom
+// dialer's alike, before the bearer token is written.
+func (requireSecureTransport) GetRequestMetadata(ctx context.Context, _ ...string) (map[string]string, error) {
+	ri, _ := credentials.RequestInfoFromContext(ctx)
+	if info, ok := ri.AuthInfo.(credentials.TLSInfo); ok && len(info.State.VerifiedChains) > 0 {
+		return nil, nil
+	}
+	return nil, grpcstatus.Error(codes.Unauthenticated, ErrRemoteBackendInsecureTransport.Error())
 }
 
 func (requireSecureTransport) RequireTransportSecurity() bool { return true }
