@@ -8205,7 +8205,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: users:read
   /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}:
     get:
       operationId: get_api_v1_tenants_tenant_id_users_user_id_gdpr_export_export_id
@@ -8424,7 +8424,7 @@ paths:
         default:
           description: Response of POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes
       x-quicbaas-auth: permission
-      x-quicbaas-permission: tenants:create
+      x-quicbaas-permission: users:update
   /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge:
     post:
       operationId: post_api_v1_tenants_tenant_id_users_user_id_mfa_challenge
