@@ -5694,11 +5694,15 @@ test-sdk-go-coverage-html: test-sdk-go-coverage ## Generate HTML coverage report
 
 .PHONY: integration-test-plugin-kit
 # plugin-kit (#3571): the release proto artifact is packed from this tree and a
-# plugin proto outside the repository compiles against it alone. protoc is
-# required here; the unit run skips those tests without it.
-integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact)
+# plugin proto outside the repository compiles against it alone (protoc is
+# required here; the unit run skips those tests without it), and a client built
+# by WithHostSocket from a unit's environment completes mutual TLS on a host
+# socket on the quicbaas and go-qrdb sub-clients and presents a renewed
+# certificate on its next handshake.
+integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact, host socket client)
 	@echo "$(BLUE)Running plugin-kit integration tests...$(NC)"
 	@PROTOPACK_REQUIRE_PROTOC=1 $(GOTEST) -count=1 ./scripts/release/protopack/...
+	@cd sdk/go && $(GOTEST) -race -count=1 -run 'TestWithHostSocket' .
 	@echo "$(GREEN)✓ plugin-kit integration tests passed$(NC)"
 
 .PHONY: integration-test-sdk-go-mock
