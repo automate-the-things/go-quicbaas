@@ -1,6 +1,7 @@
 package serviceplane
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -13,6 +14,8 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 func TestManifest_Validate(t *testing.T) {
@@ -177,5 +180,275 @@ func TestKeyring_RefusesTrailingData(t *testing.T) {
 	var me *ManifestError
 	if !errors.As(err, &me) || !strings.Contains(me.Reason, "trailing data") {
 		t.Fatalf("trailing data = %v", err)
+	}
+}
+
+func TestManifest_EmptyPerNodeIsEveryNode(t *testing.T) {
+	m := validManifest()
+	m.Scale = &Scale{PerNode: &[]placement.Constraint{}}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate = %v, want nil: an empty perNode matches every node", err)
+	}
+	if !m.perNode() {
+		t.Fatal("perNode() = false, want true for an empty perNode")
+	}
+	if got := m.replicas(); got != 0 {
+		t.Fatalf("replicas() = %d, want 0 for a perNode scale", got)
+	}
+
+	// The empty list survives signing: it is read back as perNode, never
+	// as one replica.
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	sm, err := Sign(m, "k1", key)
+	if err != nil {
+		t.Fatalf("Sign = %v", err)
+	}
+	if !bytes.Contains(sm.Payload, []byte(`"perNode":[]`)) {
+		t.Fatalf("signed payload %s does not keep \"perNode\":[]", sm.Payload)
+	}
+	got, err := Keyring{"k1": pub}.Verify(sm)
+	if err != nil {
+		t.Fatalf("Verify = %v", err)
+	}
+	if got.Scale == nil || got.Scale.PerNode == nil || len(*got.Scale.PerNode) != 0 || !got.perNode() {
+		t.Fatalf("verified scale = %+v, want an empty perNode", got.Scale)
+	}
+
+	// A manifest that writes "perNode": [] decodes to the same scale.
+	decoded := validManifest()
+	if err := json.Unmarshal([]byte(`{"scale":{"perNode":[]}}`), decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !decoded.perNode() {
+		t.Fatal("decoded perNode() = false, want true")
+	}
+	if err := decoded.Validate(); err != nil {
+		t.Fatalf("Validate of a decoded empty perNode = %v, want nil", err)
+	}
+
+	// A perNode scale has no count of its own: minAvailable stays bounded at 0.
+	m.Scale.MinAvailable = 1
+	var me *ManifestError
+	if err := m.Validate(); !errors.As(err, &me) || me.Field != "scale.minAvailable" {
+		t.Fatalf("Validate = %v, want a ManifestError on scale.minAvailable", err)
+	}
+}
+
+// TestSign_RefusesANilPerNodeList signs a manifest and a release whose
+// perNode points at a nil list, which would marshal as "perNode": null and
+// fail verification, and expects both signers to refuse it; the same scale
+// with an empty list signs and verifies.
+func TestSign_RefusesANilPerNodeList(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	var nilList []placement.Constraint
+	var me *ManifestError
+
+	m := validManifest()
+	m.Scale = &Scale{PerNode: &nilList}
+	if err := m.Validate(); !errors.As(err, &me) || me.Field != "scale.perNode" {
+		t.Fatalf("Validate = %v, want a ManifestError on scale.perNode", err)
+	}
+	if sm, err := Sign(m, "k1", key); !errors.As(err, &me) || me.Field != "scale.perNode" {
+		t.Fatalf("Sign = %v, %v, want a ManifestError on scale.perNode", sm, err)
+	}
+	r := validRelease()
+	r.Manifest.Scale = &Scale{PerNode: &nilList}
+	if sr, err := SignRelease(r, "k1", key); !errors.As(err, &me) || me.Field != "scale.perNode" {
+		t.Fatalf("SignRelease = %v, %v, want a ManifestError on scale.perNode", sr, err)
+	}
+
+	empty := []placement.Constraint{}
+	m.Scale = &Scale{PerNode: &empty}
+	sm, err := Sign(m, "k1", key)
+	if err != nil {
+		t.Fatalf("Sign of an empty perNode: %v", err)
+	}
+	if _, err := ring.Verify(sm); err != nil {
+		t.Fatalf("Verify of an empty perNode: %v", err)
+	}
+	r.Manifest.Scale = &Scale{PerNode: &empty}
+	sr, err := SignRelease(r, "k1", key)
+	if err != nil {
+		t.Fatalf("SignRelease of an empty perNode: %v", err)
+	}
+	if _, err := ring.VerifyRelease(sr); err != nil {
+		t.Fatalf("VerifyRelease of an empty perNode: %v", err)
+	}
+}
+
+// withScale is v's JSON with the scale (and, in a release, the manifest's
+// scale) replaced by the raw scale given.
+func withScale(t *testing.T, v any, inRelease bool, scale string) []byte {
+	t.Helper()
+	body, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !inRelease {
+		doc["scale"] = json.RawMessage(scale)
+	} else {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(doc["manifest"], &m); err != nil {
+			t.Fatal(err)
+		}
+		m["scale"] = json.RawMessage(scale)
+		if doc["manifest"], err = json.Marshal(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// TestVerify_RefusesANullPerNode signs a manifest and a release whose scale
+// writes "perNode": null, under the key spellings encoding/json matches,
+// and expects the refusal an empty perNode gets; an absent perNode still
+// verifies.
+func TestVerify_RefusesANullPerNode(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	verifyManifest := func(payload []byte) error {
+		sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+		_, err := ring.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
+		return err
+	}
+	verifyRelease := func(payload []byte) error {
+		sig := ed25519.Sign(key, append([]byte(releaseDomain), payload...))
+		_, err := ring.VerifyRelease(&SignedRelease{Payload: payload, KeyID: "k1", Signature: sig})
+		return err
+	}
+	for _, scale := range []string{`{"perNode":null}`, `{"PERNODE":null}`, `{"perNode":null,"minAvailable":0}`} {
+		var me *ManifestError
+		if err := verifyManifest(withScale(t, validManifest(), false, scale)); !errors.As(err, &me) || me.Field != "scale.perNode" {
+			t.Errorf("Verify of scale %s = %v, want a ManifestError on scale.perNode", scale, err)
+		}
+		if err := verifyRelease(withScale(t, validRelease(), true, scale)); !errors.As(err, &me) || me.Field != "scale.perNode" {
+			t.Errorf("VerifyRelease of scale %s = %v, want a ManifestError on scale.perNode", scale, err)
+		}
+	}
+	for _, scale := range []string{`{}`, `{"replicas":1}`, `null`} {
+		if err := verifyManifest(withScale(t, validManifest(), false, scale)); err != nil {
+			t.Errorf("Verify of scale %s: %v", scale, err)
+		}
+		if err := verifyRelease(withScale(t, validRelease(), true, scale)); err != nil {
+			t.Errorf("VerifyRelease of scale %s: %v", scale, err)
+		}
+	}
+}
+
+// TestVerifyJob_RefusesServiceScaleAndRollout signs job manifests that
+// carry the service-only scale or rollout and expects a refusal on that
+// field at decode; the same job without them verifies.
+func TestVerifyJob_RefusesServiceScaleAndRollout(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	verify := func(j *JobManifest) error {
+		body, err := json.Marshal(j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := ed25519.Sign(key, append([]byte(jobDomain), body...))
+		_, err = ring.VerifyJob(&SignedJob{Payload: body, KeyID: "k1", Signature: sig})
+		return err
+	}
+	if err := verify(validJob()); err != nil {
+		t.Fatalf("VerifyJob of a job without scale or rollout: %v", err)
+	}
+	cases := []struct {
+		name  string
+		edit  func(*JobManifest)
+		field string
+	}{
+		{"scale", func(j *JobManifest) { j.Scale = &Scale{Replicas: intp(1)} }, "scale"},
+		{"empty scale", func(j *JobManifest) { j.Scale = &Scale{} }, "scale"},
+		{"rollout", func(j *JobManifest) { j.Rollout = &RolloutSpec{Strategy: strategyABSwitch} }, "rollout"},
+		{"empty rollout", func(j *JobManifest) { j.Rollout = &RolloutSpec{} }, "rollout"},
+	}
+	for _, tc := range cases {
+		j := validJob()
+		tc.edit(j)
+		err := verify(j)
+		wantErr(t, err, ErrInvalidManifest)
+		var me *ManifestError
+		if !errors.As(err, &me) || me.Field != tc.field {
+			t.Errorf("%s: VerifyJob = %v, want a ManifestError on %s", tc.name, err, tc.field)
+		}
+	}
+}
+
+// TestSignJob_RefusesServiceScaleAndRollout: SignJob validates before it
+// signs, so a job carrying a service-only field is refused there, naming
+// the field, and never signed into a job VerifyJob would refuse.
+func TestSignJob_RefusesServiceScaleAndRollout(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := SignJob(validJob(), "k1", key); err != nil {
+		t.Fatalf("SignJob of a job without scale or rollout: %v", err)
+	}
+	for field, edit := range map[string]func(*JobManifest){
+		"scale":   func(j *JobManifest) { j.Scale = &Scale{Replicas: intp(1)} },
+		"rollout": func(j *JobManifest) { j.Rollout = &RolloutSpec{Strategy: strategyABSwitch} },
+	} {
+		j := validJob()
+		edit(j)
+		sj, err := SignJob(j, "k1", key)
+		var me *ManifestError
+		if sj != nil || !errors.As(err, &me) || me.Field != field {
+			t.Errorf("SignJob with %s = (signed %t, %v), want a ManifestError on %s", field, sj != nil, err, field)
+		}
+		if err := j.Validate(); !errors.As(err, &me) || me.Field != field {
+			t.Errorf("Validate with %s = %v, want a ManifestError on %s", field, err, field)
+		}
+	}
+}
+
+// TestVerifyJob_RefusesAServiceOnlyKeyEvenWhenNull signs raw job payloads
+// whose scale or rollout key is null, under the key spellings
+// encoding/json matches: null decodes as the field omitted, and the key is
+// refused all the same.
+func TestVerifyJob_RefusesAServiceOnlyKeyEvenWhenNull(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	body, err := json.Marshal(validJob())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ key, value, field string }{
+		{"scale", "null", "scale"},
+		{"SCALE", "null", "scale"},
+		{"rollout", "null", "rollout"},
+		{"Rollout", "null", "rollout"},
+		{"rollout", "{}", "rollout"},
+	} {
+		payload := append(bytes.TrimSuffix(bytes.Clone(body), []byte("}")), []byte(`,"`+c.key+`":`+c.value+`}`)...)
+		sig := ed25519.Sign(key, append([]byte(jobDomain), payload...))
+		_, err := ring.VerifyJob(&SignedJob{Payload: payload, KeyID: "k1", Signature: sig})
+		var me *ManifestError
+		if !errors.As(err, &me) || me.Field != c.field {
+			t.Errorf("VerifyJob with %q: %s = %v, want a ManifestError on %s", c.key, c.value, err, c.field)
+		}
+	}
+}
+
+func TestManifestValidate_PerNodeBoundsMinAvailable(t *testing.T) {
+	zone := []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}
+	m := validManifest()
+	m.Scale = &Scale{PerNode: &zone}
+	if err := m.Validate(); err != nil {
+		t.Fatalf("Validate of a perNode manifest: %v", err)
+	}
+	for _, n := range []int{1, 1000} {
+		m.Scale.MinAvailable = n
+		var me *ManifestError
+		if err := m.Validate(); !errors.As(err, &me) || me.Field != "scale.minAvailable" {
+			t.Fatalf("Validate with perNode and minAvailable %d = %v, want a ManifestError on scale.minAvailable", n, err)
+		}
 	}
 }

@@ -87,7 +87,7 @@ func withSecretCredential(w *SDLCWorkerImage) {
 }
 
 func TestValidateSDLCWorkerImage_NPMRegistryURLMustBeAbsoluteHTTPS(t *testing.T) {
-	for _, u := range []string{"http://registry.npmjs.org", "HTTP://127.0.0.1:4873", "/npm", "registry.npmjs.org", "https://", "https:///npm", ""} {
+	for _, u := range []string{"http://registry.npmjs.org", "HTTP://127.0.0.1:4873", "/npm", "registry.npmjs.org", "https://", "https:///npm", "https://:443", "https://:4873/npm", ""} {
 		cfg := sdlcWorkerImageConfig()
 		cfg.SDLC.WorkerImage.NPMRegistryURL = u
 		v := NewValidator()
