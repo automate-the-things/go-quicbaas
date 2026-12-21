@@ -368,7 +368,9 @@ type JobExecution struct {
 	Duration    time.Duration
 	RetryCount  int
 	Error       string
-	// Message is the run's text message; Result holds the run's output bytes.
+	// Message is the handler's text message (JobResult.Message). Result is
+	// the handler's output bytes (JobResult.Output), empty when the run
+	// produced none; it never carries the message.
 	Message string
 	Result  []byte
 }
