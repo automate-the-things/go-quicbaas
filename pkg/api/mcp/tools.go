@@ -224,7 +224,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerKMSExportTools()
 	r.registerSecretsTools()
 	r.registerCryptoTools()
-	r.registerDEKTools()
 
 	// Register time series tools
 	r.registerTimeSeriesTools()
@@ -1091,30 +1090,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeKMSExportKey(ctx, args)
 	case "quicbaas_kms_unwrap_key":
 		return r.executeKMSUnwrapKey(ctx, args)
-
-	// DEK (Data Encryption Key) Operations
-	case "quicbaas_dek_create":
-		return r.executeDEKCreate(ctx, args)
-	case "quicbaas_dek_get":
-		return r.executeDEKGet(ctx, args)
-	case "quicbaas_dek_list":
-		return r.executeDEKList(ctx, args)
-	case "quicbaas_dek_rotate":
-		return r.executeDEKRotate(ctx, args)
-	case "quicbaas_dek_delete":
-		return r.executeDEKDelete(ctx, args)
-	case "quicbaas_dek_status":
-		return r.executeDEKStatus(ctx, args)
-	case "quicbaas_dek_set_default":
-		return r.executeDEKSetDefault(ctx, args)
-	case "quicbaas_dek_set_safety":
-		return r.executeDEKSetSafety(ctx, args)
-	case "quicbaas_dek_clear_safety":
-		return r.executeDEKClearSafety(ctx, args)
-	case "quicbaas_dek_start_reencryption":
-		return r.executeDEKStartReencryption(ctx, args)
-	case "quicbaas_dek_get_reencryption_progress":
-		return r.executeDEKGetReencryptionProgress(ctx, args)
 
 	// Secrets Operations
 	case "quicbaas_secrets_store":
