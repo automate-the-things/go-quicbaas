@@ -194,7 +194,6 @@ func TestBackendFor_RebindingDuringBuildReturnsTheCurrentBinding(t *testing.T) {
 	}
 }
 
-
 // TestBackendFor_OlderSnapshotFindingTheNewerBindingCachedIsSuperseded pins
 // the ordering where B (the node's current key) is already cached when the
 // lookup for an older snapshot A runs: A is checked against the registry,

@@ -70,7 +70,6 @@ func cacheCtx() context.Context {
 	return orchestration.ContextWithTenant(context.Background(), "default")
 }
 
-
 // reRegister makes reg the registry's current record for its node id, as a
 // re-enrolment does.
 func reRegister(pool *remoteBackendPool, reg *orchestration.FleetNode) {

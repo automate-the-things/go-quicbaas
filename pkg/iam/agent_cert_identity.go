@@ -573,7 +573,6 @@ func (s *IdentityStore) convergeFleetNodeCertUser(
 	return existing, nil
 }
 
-
 // ReplaceFleetNodeCertUser writes saved back as the complete record of a fleet
 // node certificate principal: its name, roles, authentication methods,
 // lifecycle and every certificate binding with its expiry. It is the
