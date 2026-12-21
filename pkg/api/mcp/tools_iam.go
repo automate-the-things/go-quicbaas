@@ -1586,7 +1586,9 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 		}
 	}
 
-	// The caller must hold every permission the named roles grant (#2866).
+	// The caller must hold every permission the named roles grant (#2866),
+	// held from the decision until the create returns (iam.HoldRoleGrants).
+	defer iam.HoldRoleGrants(req.Roles)()
 	if err := r.authorizeRoleIDsCeiling(ctx, iamSvc, req.TenantID, req.Roles); err != nil {
 		return nil, err
 	}
@@ -1680,6 +1682,7 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 	}
 	// The caller must hold every permission the new roles grant (#2866).
 	if req.Roles != nil {
+		defer iam.HoldRoleGrants(*req.Roles)()
 		if err := r.authorizeRoleIDsCeiling(ctx, iamSvc, req.TenantID, *req.Roles); err != nil {
 			return nil, err
 		}

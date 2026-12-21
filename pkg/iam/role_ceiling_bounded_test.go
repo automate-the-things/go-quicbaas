@@ -150,9 +150,11 @@ func TestAddUserRoleBindingBounded_Ceiling(t *testing.T) {
 	}
 }
 
-// Finding 5 (#2963 review): a role widened after the first read is decided
-// again on the retried write, so the widened role is not bound.
-func TestAddUserRoleBindingBounded_RoleWidenedBeforeRetry(t *testing.T) {
+// Finding 5 (#2963 review): a lost swap re-reads the user and decides the
+// ceiling again on the retried write. A role change cannot interleave in
+// this process (role_grant_lock.go; TestAddUserRoleBindingBounded_
+// RoleChangeWaitsForGrant), so the competing write here is a user write.
+func TestAddUserRoleBindingBounded_RetryDecidesAgain(t *testing.T) {
 	ctx := context.Background()
 	mem := NewMemoryStorage()
 	users := &interleavingBindingSwapStorage{MemoryStorage: mem}
@@ -162,24 +164,27 @@ func TestAddUserRoleBindingBounded_RoleWidenedBeforeRetry(t *testing.T) {
 	authz := &ceilingAuthorizer{held: map[string]bool{}}
 	other := NewIdentityStore(IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
 	users.between = func() {
-		widened := []string{"users:delete"}
-		if _, err := other.UpdateRole(ctx, cascadeTenant, b.ID, UpdateRoleOptions{Permissions: &widened}); err != nil {
-			t.Errorf("interleaved UpdateRole: %v", err)
-		}
 		if err := other.AddUserRoleBinding(ctx, cascadeTenant, uid, bindingTo(a.ID)); err != nil {
 			t.Errorf("interleaved AddUserRoleBinding: %v", err)
 		}
 	}
-	err := store.AddUserRoleBindingBounded(ctx, cascadeTenant, uid, bindingTo(b.ID), RoleCeilingCheck(ctx, authz, ceilingCaller, cascadeTenant))
-	var ce *RoleCeilingError
-	if !errors.As(err, &ce) {
-		t.Fatalf("expected *RoleCeilingError on the retry, got %T %v", err, err)
+	ceiling := RoleCeilingCheck(ctx, authz, ceilingCaller, cascadeTenant)
+	decided := 0
+	check := func(role *Role) error {
+		decided++
+		return ceiling(role)
 	}
-	if got := storedBindings(t, mem, uid); bindsRole(got, b.ID) || !bindsRole(got, a.ID) {
-		t.Fatalf("bindings = %v, want %s kept and %s not bound", got, a.ID, b.ID)
+	if err := store.AddUserRoleBindingBounded(ctx, cascadeTenant, uid, bindingTo(b.ID), check); err != nil {
+		t.Fatalf("AddUserRoleBindingBounded: %v", err)
 	}
-	if n := users.swaps.Load(); n != 1 {
-		t.Fatalf("swaps = %d, want 1 (the lost one; the retry is refused before a swap)", n)
+	if got := storedBindings(t, mem, uid); !bindsRole(got, b.ID) || !bindsRole(got, a.ID) {
+		t.Fatalf("bindings = %v, want %s kept and %s bound", got, a.ID, b.ID)
+	}
+	if n := users.swaps.Load(); n != 2 {
+		t.Fatalf("swaps = %d, want 2 (the lost one and the retry)", n)
+	}
+	if decided != 2 {
+		t.Fatalf("ceiling decided %d times, want 2 (once per attempt)", decided)
 	}
 }
 

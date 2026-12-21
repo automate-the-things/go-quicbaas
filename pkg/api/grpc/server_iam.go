@@ -711,7 +711,9 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 		}
 	}
 
-	// The caller must hold every permission the named roles grant (#2866).
+	// The caller must hold every permission the named roles grant (#2866),
+	// held from the decision until the create returns (iam.HoldRoleGrants).
+	defer iam.HoldRoleGrants(req.Roles)()
 	if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, req.Roles); err != nil {
 		return nil, err
 	}
@@ -852,7 +854,9 @@ func (s *IAMServer) UpdateUser(ctx context.Context, req *iampb.UpdateUserRequest
 		}
 	}
 
-	// The caller must hold every permission the new roles grant (#2866).
+	// The caller must hold every permission the new roles grant (#2866),
+	// held from the decision until the update returns (iam.HoldRoleGrants).
+	defer iam.HoldRoleGrants(req.Roles)()
 	if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, req.Roles); err != nil {
 		return nil, err
 	}
@@ -1170,6 +1174,7 @@ func (s *IAMServer) AssignRole(ctx context.Context, req *iampb.AssignRoleRequest
 			return nil, grantStatus(err)
 		}
 	} else {
+		defer iam.HoldRoleGrants([]string{req.Role})()
 		if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, []string{req.Role}); err != nil {
 			return nil, err
 		}

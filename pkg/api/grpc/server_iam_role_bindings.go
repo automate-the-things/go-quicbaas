@@ -134,6 +134,7 @@ func (s *IAMServer) AddUserRoleBinding(ctx context.Context, req *iampb.AddUserRo
 		if bindingTenant == "" {
 			bindingTenant = tenant
 		}
+		defer iam.HoldRoleGrants([]string{b.RoleID})()
 		if err := s.authorizeRoleIDsCeiling(ctx, bindingTenant, []string{b.RoleID}); err != nil {
 			return nil, err
 		}

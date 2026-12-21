@@ -1041,6 +1041,9 @@ func (s *IdentityStore) CreateRole(ctx context.Context, tenantID string, opts Cr
 		role.Permissions = []string{}
 	}
 
+	// No grant decided on a deleted predecessor under this ID commits while
+	// the role is created (role_grant_lock.go).
+	defer lockRoleDefinition(roleID)()
 	if err := s.roleStorage.CreateRole(ctx, role); err != nil {
 		return nil, api.NewOperationFailedError("create role", err)
 	}
@@ -1132,6 +1135,9 @@ func (s *IdentityStore) UpdateRole(ctx context.Context, tenantID, roleID string,
 		}
 	}
 
+	// The definition read, changed and written here never changes under a
+	// grant decided on it and not yet committed (role_grant_lock.go).
+	defer lockRoleDefinition(roleID)()
 	role, err := s.roleStorage.GetRole(ctx, tenantID, roleID)
 	if err != nil {
 		return nil, err
@@ -1194,6 +1200,9 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, tenantID, roleID string)
 		return err
 	}
 
+	// No grant of the role commits between the holder sweep and the delete
+	// (role_grant_lock.go).
+	defer lockRoleDefinition(roleID)()
 	if err := s.stripRoleFromTenant(ctx, tenantID, tenantID, roleID); err != nil {
 		return err
 	}
@@ -1487,6 +1496,9 @@ func (s *IdentityStore) AssignRoleBounded(ctx context.Context, tenantID string, 
 	if check == nil {
 		return &RoleCeilingUnavailableError{}
 	}
+	// The role definition decided on cannot change before the swap commits:
+	// the grant is conditional on the role as well as the user's role list.
+	defer HoldRoleGrants([]string{roleID})()
 	return s.updateUserRoles(ctx, tenantID, userID, func(roles []string) ([]string, error) {
 		if err := s.checkGrantedRole(ctx, tenantID, roleID, check); err != nil {
 			return nil, err
