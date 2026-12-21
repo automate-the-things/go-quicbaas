@@ -2076,8 +2076,10 @@ func (s *Server) startService() error {
 		// Populate s.ceremonyServices from the node's services so that the
 		// gRPC barrier/ceremony adapters and REST /api/v1/init/* routes can
 		// resolve the barrier and ceremony service without re-building the
-		// stack.
-		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil {
+		// stack. go-qrdb builds a barrier servicer even with seal disabled,
+		// but the ceremony and credential servicers only on a sealed node, so
+		// all three must be present for the node's own stack to serve.
+		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil && svcs.Ceremony != nil && svcs.Credential != nil {
 			s.ceremonyServices = &CeremonyServices{
 				Barrier:    svcs.Barrier,
 				Credential: svcs.Credential,
