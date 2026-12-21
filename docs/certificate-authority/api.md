@@ -146,7 +146,7 @@ and [Certificate types](../../../go-xkms/docs/ca/certificate-types.md).
 
 The REST `POST /api/v1/xkms/ca/issue` and `POST /api/v1/xkms/ca/sign` routes
 and the MCP `xkms.ca.issueCert` and `xkms.ca.signCSR` tools need only
-`certs:generate`, which is no grant to mint a workload identity. When a SPIFFE
+`certs:issue`, which is no grant to mint a workload identity. When a SPIFFE
 trust domain is configured, a request whose profile would stamp a service-kind
 (`svc`) SPIFFE ID, such as `server`, is refused with 403 (MCP: forbidden)
 before the CA is called. User-kind (`client`) leaves still issue. Service
