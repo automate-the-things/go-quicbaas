@@ -665,12 +665,26 @@ class WailsOrchestratorClient {
     // the Wails event bus under the topic "session-event:<sessionID>".
     async *subscribeSession(req) {
         if (!req.follow || !window.runtime) {
-            // Fetch historical events from the Go binding. Without follow, or
-            // without a Wails runtime (e.g. a test environment without the stub),
-            // the replay is the whole stream.
-            const history = (await sessionBinding().Subscribe(req));
-            for (const h of history) {
-                yield h;
+            // Without follow, or without a Wails runtime to deliver live events,
+            // the replay is the whole stream. SessionBinding.Subscribe always
+            // follows and delivers over the event bus, so the replay is read from
+            // GetHistory instead, page by page. from_sequence 0 asks for new events
+            // only, which a stream that does not follow never has.
+            let from = req.from_sequence ?? 0;
+            while (from >= 1) {
+                if (req.signal?.aborted)
+                    return;
+                const page = (await sessionBinding().GetHistory({
+                    tenant_id: req.tenant_id,
+                    session_id: req.session_id,
+                    from_sequence: from,
+                }));
+                for (const h of page.events ?? []) {
+                    yield h;
+                }
+                if (!page.next_seq || page.next_seq <= from)
+                    return;
+                from = page.next_seq;
             }
             return;
         }
@@ -707,9 +721,10 @@ class WailsOrchestratorClient {
             r?.();
         });
         try {
-            // Fetch historical events from the Go binding, then the live events
-            // queued meanwhile.
-            const history = (await sessionBinding().Subscribe(req));
+            // The Go binding is Subscribe(sessionID string, fromSeq uint64): it
+            // replays from fromSeq and follows over the event bus, returning the
+            // (empty) slice the replay would otherwise carry.
+            const history = (await sessionBinding().Subscribe(req.session_id, req.from_sequence ?? 0));
             for (const h of history) {
                 yield h;
             }
@@ -739,6 +754,12 @@ class WailsOrchestratorClient {
         finally {
             unsub();
             unsubError();
+            // Stop the Go stream too, or it keeps forwarding to a topic nobody
+            // listens on until the next Subscribe for this session replaces it.
+            const binding = sessionBinding();
+            if (typeof binding.Unsubscribe === 'function') {
+                void Promise.resolve(binding.Unsubscribe(req.session_id)).catch(() => undefined);
+            }
         }
     }
     // inference delegates to OrchestratorBinding.Inference via Wails IPC.
