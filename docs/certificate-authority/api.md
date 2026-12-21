@@ -79,7 +79,7 @@ MCP tools: `quicbaas_trust_auto_import_aia`, `quicbaas_trust_cross_signed_root_p
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
 | `AutoImportAIA` | `POST /api/v1/trust/auto-import-aia` | yes | yes | yes | yes | `trust:write` |
-| `CrossSignedRootPool` | `GET /api/v1/trust/cross-signed-roots` | yes | yes | yes | yes | `trust:read` |
+| `CrossSignedRootPool` | `GET /api/v1/trust/cross-signed-roots` | yes | yes | yes | yes | `certs:read` |
 | `PublishDANE` | `POST /api/v1/trust/publish-dane` | yes | yes | yes | yes | `trust:write` |
 
 ### `quicbaas.Attestation` — SDK package `sdk/go/client/attestation`

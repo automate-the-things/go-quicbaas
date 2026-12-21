@@ -8992,7 +8992,7 @@ paths:
         default:
           description: Response of GET /api/v1/trust/cross-signed-roots
       x-quicbaas-auth: permission
-      x-quicbaas-permission: trust:read
+      x-quicbaas-permission: certs:read
   /api/v1/trust/publish-dane:
     post:
       operationId: post_api_v1_trust_publish_dane
