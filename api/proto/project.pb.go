@@ -2083,7 +2083,7 @@ var File_api_proto_project_proto protoreflect.FileDescriptor
 
 const file_api_proto_project_proto_rawDesc = "" +
 	"\n" +
-	"\x17api/proto/project.proto\x12\x13quicbaas.project.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\x1a\x15api/proto/spend.proto\x1a\x16api/proto/agents.proto\x1a\x14api/proto/sdlc.proto\"N\n" +
+	"\x17api/proto/project.proto\x12\x13quicbaas.project.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\x1a\x15api/proto/spend.proto\x1a\x16api/proto/agents.proto\x1a\x16api/proto/facets.proto\"N\n" +
 	"\vContextRepo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
 	"\brepo_url\x18\x02 \x01(\tR\arepoUrl\x12\x10\n" +
@@ -2288,7 +2288,7 @@ const file_api_proto_project_proto_rawDesc = "" +
 	"\x05limit\x18\x02 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06offset\x18\x03 \x01(\x05R\x06offset\x12\x12\n" +
 	"\x04sort\x18\x04 \x01(\tR\x04sort\x12\f\n" +
-	"\x01q\x18\x05 \x01(\tR\x01q\"\xfc\x02\n" +
+	"\x01q\x18\x05 \x01(\tR\x01q\"\xfe\x02\n" +
 	"\x14ListProjectsResponse\x128\n" +
 	"\bprojects\x18\x01 \x03(\v2\x1c.quicbaas.project.v1.ProjectR\bprojects\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x1c\n" +
@@ -2297,10 +2297,10 @@ const file_api_proto_project_proto_rawDesc = "" +
 	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x1f\n" +
 	"\vnext_offset\x18\x06 \x01(\x05R\n" +
 	"nextOffset\x12M\n" +
-	"\x06facets\x18\a \x03(\v25.quicbaas.project.v1.ListProjectsResponse.FacetsEntryR\x06facets\x1aX\n" +
+	"\x06facets\x18\a \x03(\v25.quicbaas.project.v1.ListProjectsResponse.FacetsEntryR\x06facets\x1aZ\n" +
 	"\vFacetsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.quicbaas.sdlc.v1.FacetCountsR\x05value:\x028\x01\"\x84\x01\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.quicbaas.common.v1.FacetCountsR\x05value:\x028\x01\"\x84\x01\n" +
 	"\x19GrantFleetNodeRoleRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
 	"\n" +
@@ -2375,7 +2375,7 @@ var file_api_proto_project_proto_goTypes = []any{
 	nil,                                 // 24: quicbaas.project.v1.ListProjectsResponse.FacetsEntry
 	(*AgentRef)(nil),                    // 25: quicbaas.agents.v1.AgentRef
 	(*SpendLimits)(nil),                 // 26: quicbaas.spend.v1.SpendLimits
-	(*FacetCounts)(nil),                 // 27: quicbaas.sdlc.v1.FacetCounts
+	(*FacetCounts)(nil),                 // 27: quicbaas.common.v1.FacetCounts
 }
 var file_api_proto_project_proto_depIdxs = []int32{
 	25, // 0: quicbaas.project.v1.Project.default_lead_agent:type_name -> quicbaas.agents.v1.AgentRef
@@ -2399,7 +2399,7 @@ var file_api_proto_project_proto_depIdxs = []int32{
 	1,  // 18: quicbaas.project.v1.UpdateProjectResponse.project:type_name -> quicbaas.project.v1.Project
 	1,  // 19: quicbaas.project.v1.ListProjectsResponse.projects:type_name -> quicbaas.project.v1.Project
 	24, // 20: quicbaas.project.v1.ListProjectsResponse.facets:type_name -> quicbaas.project.v1.ListProjectsResponse.FacetsEntry
-	27, // 21: quicbaas.project.v1.ListProjectsResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
+	27, // 21: quicbaas.project.v1.ListProjectsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
 	3,  // 22: quicbaas.project.v1.ProjectService.CreateProject:input_type -> quicbaas.project.v1.CreateProjectRequest
 	5,  // 23: quicbaas.project.v1.ProjectService.GetProject:input_type -> quicbaas.project.v1.GetProjectRequest
 	6,  // 24: quicbaas.project.v1.ProjectService.GetProjectByName:input_type -> quicbaas.project.v1.GetProjectByNameRequest
@@ -2430,7 +2430,7 @@ func file_api_proto_project_proto_init() {
 	}
 	file_api_proto_spend_proto_init()
 	file_api_proto_agents_proto_init()
-	file_api_proto_sdlc_proto_init()
+	file_api_proto_facets_proto_init()
 	file_api_proto_project_proto_msgTypes[8].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

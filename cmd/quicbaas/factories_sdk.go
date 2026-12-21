@@ -878,6 +878,10 @@ func (c *sdkOrchestratorClient) ListFleetPlacementConsents(ctx context.Context, 
 	return c.sdk.Orchestrator().ListFleetPlacementConsents(ctx, req)
 }
 
+func (c *sdkOrchestratorClient) ListFleetPlacementActuations(ctx context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error) {
+	return c.sdk.Orchestrator().ListFleetPlacementActuations(ctx, req)
+}
+
 func (c *sdkOrchestratorClient) AnswerFleetPlacementConsent(ctx context.Context, req *orchestratorSDK.AnswerFleetPlacementConsentRequest) (*orchestratorSDK.FleetPlacementConsentRequest, error) {
 	return c.sdk.Orchestrator().AnswerFleetPlacementConsent(ctx, req)
 }

@@ -107,8 +107,7 @@ func TestNewRemoteACPBackend_RequiresServedBackend(t *testing.T) {
 				Backend:      tc.backend,
 				Logger:       &agentTestLogger{},
 				TokenSource:  &stubTokenSource{},
-
-				ClientTLSConfig: testDaemonTLS(t),
+				ConnDialer:   constructionOnlyDialer,
 			})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {

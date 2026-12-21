@@ -51,13 +51,21 @@ func tenantCharter() prompt.Address {
 	return prompt.Address{TenantID: pt.Tenant, Scope: "tenant", Set: pt.Set, Name: pt.Charter}
 }
 
+// promptTenantContext is a context authenticated as pt.Author acting for pt.Tenant,
+// the tenant these tests address. The embedded transport refuses an
+// authenticated subject that names no tenant when nothing else names one, so
+// pt.Context alone no longer reaches the service.
+func promptTenantContext() context.Context {
+	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: pt.Author, TenantID: pt.Tenant, Authenticated: true})
+}
+
 // TestPromptEmbedded_RoundTripsEveryVerb drives each verb through the SDK
 // client against a real prompt service, so the converters are proven on the
 // answers the service gives rather than on hand-built values.
 func TestPromptEmbedded_RoundTripsEveryVerb(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
-	ctx := promptTenantSubject()
+	ctx := promptTenantContext()
 	addr := tenantCharter()
 
 	first, err := client.Put(ctx, &prompt.PutRequest{Address: addr, Content: "First.\nSTOP:\n", Note: "one"})
@@ -121,7 +129,7 @@ func TestPromptEmbedded_RoundTripsEveryVerb(t *testing.T) {
 func TestPromptEmbedded_KeepsTheRefusalClass(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
-	ctx := promptTenantSubject()
+	ctx := promptTenantContext()
 	addr := tenantCharter()
 
 	if _, err := client.Put(ctx, &prompt.PutRequest{Address: addr, Content: "No marker.\n", Note: "n"}); !errors.IsInvalidInput(err) {
@@ -246,7 +254,7 @@ func TestPromptEmbedded_OmittedTenantIsTheBoundOne(t *testing.T) {
 
 	// The writes landed in the bound tenant: naming it explicitly reads them.
 	named := tenantCharter()
-	history, err := client.History(promptTenantSubject(), &named)
+	history, err := client.History(promptTenantContext(), &named)
 	if err != nil || len(history.Revisions) != 4 {
 		t.Fatalf("History of the named tenant = %+v, %v", history, err)
 	}
@@ -256,14 +264,15 @@ func TestPromptEmbedded_OmittedTenantIsTheBoundOne(t *testing.T) {
 }
 
 // TestPromptEmbedded_ExplicitTenantIsHonoured proves a named tenant is
-// passed on unchanged: a call bound to no tenant whose subject belongs to the
-// named tenant writes in it, not in the system tenant.
+// passed on unchanged: a subject bound to pt.Tenant that names pt.Tenant
+// explicitly in the request writes in it, and the write is read back by a call
+// bound to that tenant that omits it.
 func TestPromptEmbedded_ExplicitTenantIsHonoured(t *testing.T) {
 	f := pt.New(t)
 	client := newPromptClient(t, f.Service)
 	addr := tenantCharter()
 
-	view, err := client.Put(promptTenantSubject(), &prompt.PutRequest{Address: addr, Content: "Named.\nSTOP:\n", Note: "named"})
+	view, err := client.Put(promptTenantContext(), &prompt.PutRequest{Address: addr, Content: "Named.\nSTOP:\n", Note: "named"})
 	if err != nil || view.TenantID != pt.Tenant {
 		t.Fatalf("Put = %+v, %v", view, err)
 	}
@@ -273,13 +282,23 @@ func TestPromptEmbedded_ExplicitTenantIsHonoured(t *testing.T) {
 	}
 }
 
-// promptTenantSubject is the prompt fixture's author authenticated in the
-// fixture's tenant. An authenticated subject without a tenant is refused by
-// the embedded transport unless the call binds one.
-func promptTenantSubject() context.Context {
-	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
-		ID: pt.Author, TenantID: pt.Tenant, Authenticated: true,
-	})
+// TestPromptEmbedded_UnboundSubjectNamingATenantIsRefused proves an
+// authenticated subject bound to no tenant is refused as forbidden even when
+// the request names a tenant: the request's own tenant field is not a tenant
+// carrier, so nothing names the call and the transport refuses it rather than
+// run it for the named tenant or the system tenant. Nothing is written.
+func TestPromptEmbedded_UnboundSubjectNamingATenantIsRefused(t *testing.T) {
+	f := pt.New(t)
+	client := newPromptClient(t, f.Service)
+	addr := tenantCharter()
+
+	view, err := client.Put(pt.Context(), &prompt.PutRequest{Address: addr, Content: "Named.\nSTOP:\n", Note: "named"})
+	if !errors.IsForbidden(err) || view != nil {
+		t.Fatalf("Put by an unbound subject = %+v, %v; want a forbidden refusal", view, err)
+	}
+	if got, err := client.Get(promptTenantContext(), &prompt.GetRequest{Address: addr}); !errors.IsNotFound(err) {
+		t.Fatalf("Get after the refused Put = %+v, %v; want not found", got, err)
+	}
 }
 
 // TestPromptTenant_RefusesAContextWithNoTenant proves the resolver refuses an

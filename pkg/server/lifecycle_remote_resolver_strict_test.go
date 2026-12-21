@@ -111,6 +111,7 @@ func newStrictTestPool(operatorMode string, agents ...*orchestration.FleetNode) 
 		hostAffinityCfg: config.SchedulerHostAffinityConfig{Mode: operatorMode},
 		logger:          strictNoopLogger{},
 		entries:         map[string]*pooledDaemon{},
+		nodeLinkTLS:     constructionNodeLinkTLS,
 	}
 }
 
@@ -359,6 +360,7 @@ func TestBackendFor_RemoteDaemon_UsesTokenSource(t *testing.T) {
 		tokenURL:    "https://127.0.0.1:19999/oauth2/token", // unreachable — construction only
 		logger:      strictNoopLogger{},
 		entries:     map[string]*pooledDaemon{},
+		nodeLinkTLS: constructionNodeLinkTLS,
 		// No embeddedDialers: this is the remote path.
 	}
 

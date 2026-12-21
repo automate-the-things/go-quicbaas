@@ -281,6 +281,7 @@ func TestProductionEnroller_ExchangeToken_BadTokenURL(t *testing.T) {
 		Role:             "agent-runtime",
 		Scopes:           []string{orchestration.AgentScopeRuntimeSpawn},
 	}
+	stampNodeKey(t, cfg, creds)
 	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("seed creds: %v", err)
 	}

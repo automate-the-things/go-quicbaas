@@ -30,6 +30,11 @@ const (
 	KindRole          Kind = "role"
 	KindLifecycle     Kind = "lifecycle"
 	KindSpend         Kind = "spend"
+	// KindWorkloadNetwork selects units by label and namespace and lists
+	// the ingress and egress peers and ports they allow
+	// (docs/service-policy/engineering.md §4). go-quicbaas signs, stores,
+	// verifies and serves it; go-trusted-platform enforces it.
+	KindWorkloadNetwork Kind = "workload-network"
 	// KindIntake decides whether a project's queue admits new work (open
 	// or closed). It is distinct from KindAdmission, which is reserved for
 	// the node agent's image launch admission decision.
@@ -262,6 +267,12 @@ func (e *Engine) Load(ctx context.Context, tenant string, sd SignedDocument) (*L
 	if err != nil {
 		return nil, err
 	}
+	// Every load path -- a put, a get, an evaluation -- refuses a spec that is
+	// not a JSON object, so a signed null or scalar spec already in storage
+	// never decodes into an evaluator's zero value (an unmetered spend limit).
+	if err := CheckSpecObject(doc.Spec); err != nil {
+		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
+	}
 	if err := ev.Validate(doc.Spec); err != nil {
 		return nil, fmt.Errorf("%w: %s/%s: %w", ErrInvalidSpec, doc.Kind, doc.Name, err)
 	}
@@ -289,4 +300,19 @@ func (e *Engine) Evaluate(ctx context.Context, l *Loaded, input any) (Decision, 
 func isIAMKind(k Kind) bool {
 	_, ok := iamKinds[Kind(strings.ToLower(string(k)))]
 	return ok
+}
+
+// CheckSpecObject refuses a spec that is not a JSON object (null, a scalar,
+// an array) with ErrInvalidDoc. Engine.Load applies it to every document it
+// loads, so a stored document is held to the rule a put is.
+func CheckSpecObject(spec json.RawMessage) error {
+	trimmed := bytes.TrimSpace(spec)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("%w: spec must be a JSON object", ErrInvalidDoc)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return fmt.Errorf("%w: spec must be a JSON object: %w", ErrInvalidDoc, err)
+	}
+	return nil
 }

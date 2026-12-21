@@ -329,8 +329,7 @@ func TestNewRemoteACPBackend_AcceptsEmbeddedKind(t *testing.T) {
 		Backend:      "acp",
 		Logger:       &agentTestLogger{},
 		TokenSource:  &stubTokenSource{},
-
-		ClientTLSConfig: testDaemonTLS(t),
+		ConnDialer:   constructionOnlyDialer,
 	})
 	if err != nil {
 		t.Fatalf("expected FleetNodeKindEmbedded to be accepted by NewRemoteACPBackend, got: %v", err)
