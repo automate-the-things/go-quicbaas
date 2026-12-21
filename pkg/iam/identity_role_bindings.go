@@ -274,6 +274,9 @@ func (s *IdentityStore) AddUserRoleBindingBounded(ctx context.Context, tenantID 
 	if err != nil {
 		return err
 	}
+	// The role definition decided on cannot change before the swap commits
+	// (role_grant_lock.go).
+	defer HoldRoleGrants([]string{resolved.RoleID})()
 	return s.updateUserRoleBindings(ctx, tenantID, userID, func(bindings []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error) {
 		if err := s.checkGrantedRole(ctx, resolved.TenantID, resolved.RoleID, check); err != nil {
 			return nil, err

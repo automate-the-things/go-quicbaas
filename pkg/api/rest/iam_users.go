@@ -214,8 +214,13 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The caller must hold every permission the named roles grant (#2866).
-	if len(req.Roles) > 0 && !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, req.Roles) {
-		return
+	// The roles are held from the decision until the create returns, so none
+	// changes between them (iam.HoldRoleGrants).
+	if len(req.Roles) > 0 {
+		defer iam.HoldRoleGrants(req.Roles)()
+		if !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, req.Roles) {
+			return
+		}
 	}
 
 	// A pending account is activated through an invite, so the invite store is
@@ -460,9 +465,13 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The caller must hold every permission the new roles grant (#2866).
-	if req.Roles != nil && !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, *req.Roles) {
-		return
+	// The caller must hold every permission the new roles grant (#2866),
+	// held from the decision until the update returns (iam.HoldRoleGrants).
+	if req.Roles != nil {
+		defer iam.HoldRoleGrants(*req.Roles)()
+		if !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, *req.Roles) {
+			return
+		}
 	}
 
 	// Update user
