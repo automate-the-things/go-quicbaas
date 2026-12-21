@@ -369,16 +369,17 @@ func TestNewRouteExcludingModule_RejectsBadInput(t *testing.T) {
 		var want *ModuleExtensionMissingError
 		require.ErrorAs(t, err, &want)
 		require.Equal(t, "bare", want.Module)
-		require.Equal(t, "ModuleAuthFallback", want.Extension)
+		require.Equal(t, "ModuleMCPToolPermissioner", want.Extension)
 	})
 }
 
 // TestRouteExcludingModule_ForwardsEveryOtherHook proves the wrapper is
 // transparent outside RegisterHTTP: name, gRPC/MCP registration, lifecycle,
-// and both optional qrdb SDK extensions reach the wrapped module.
+// and all three optional qrdb SDK extensions reach the wrapped module.
 func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 	inner := &recordingModule{
-		publicGRPC: []string{"/pkg.Service/Method"},
+		permissions: map[string]qrdbsdk.Permission{"tool": qrdbsdk.Permission("keys:read")},
+		publicGRPC:  []string{"/pkg.Service/Method"},
 	}
 	hosted, err := NewRouteExcludingModule(inner, XKMSRouteExclusions)
 	require.NoError(t, err)
@@ -395,6 +396,10 @@ func TestRouteExcludingModule_ForwardsEveryOtherHook(t *testing.T) {
 	require.True(t, inner.started)
 	require.NoError(t, hosted.Stop(context.Background()))
 	require.True(t, inner.stopped)
+
+	permissioner, ok := hosted.(qrdbsdkserver.ModuleMCPToolPermissioner)
+	require.True(t, ok)
+	require.Equal(t, inner.permissions, permissioner.MCPToolPermissions())
 
 	lister, ok := hosted.(qrdbsdkserver.ModuleGRPCPublicMethodLister)
 	require.True(t, ok)
@@ -468,7 +473,8 @@ var errRecordingAuth = errors.New("recording module: no identity")
 // recordingModule implements the full co-hosted module contract and records
 // which hooks the wrapper forwarded.
 type recordingModule struct {
-	publicGRPC []string
+	permissions map[string]qrdbsdk.Permission
+	publicGRPC  []string
 
 	quicRegistered bool
 	grpcRegistered bool
@@ -498,6 +504,9 @@ func (m *recordingModule) Start(context.Context) error { m.started = true; retur
 
 // Stop records the forwarded lifecycle stop.
 func (m *recordingModule) Stop(context.Context) error { m.stopped = true; return nil }
+
+// MCPToolPermissions returns the recorded declarations.
+func (m *recordingModule) MCPToolPermissions() map[string]qrdbsdk.Permission { return m.permissions }
 
 // PublicGRPCMethods returns the recorded declarations.
 func (m *recordingModule) PublicGRPCMethods() []string { return m.publicGRPC }

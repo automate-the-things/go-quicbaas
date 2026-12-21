@@ -135,14 +135,17 @@ type routeExcludingModule struct {
 
 	exclusions []string
 
-	authFallback qrdbsdkserver.ModuleAuthFallback
-	publicGRPC   qrdbsdkserver.ModuleGRPCPublicMethodLister
+	toolPermissions qrdbsdkserver.ModuleMCPToolPermissioner
+	authFallback    qrdbsdkserver.ModuleAuthFallback
+	publicGRPC      qrdbsdkserver.ModuleGRPCPublicMethodLister
 }
 
 // Compile-time proof the wrapper carries the full co-hosted module contract:
-// the base ServiceModule plus both optional extensions it forwards.
+// the base ServiceModule plus all three optional extensions the unified server
+// type-asserts for.
 var (
 	_ qrdbsdkserver.ServiceModule                = (*routeExcludingModule)(nil)
+	_ qrdbsdkserver.ModuleMCPToolPermissioner    = (*routeExcludingModule)(nil)
 	_ qrdbsdkserver.ModuleAuthFallback           = (*routeExcludingModule)(nil)
 	_ qrdbsdkserver.ModuleGRPCPublicMethodLister = (*routeExcludingModule)(nil)
 )
@@ -157,8 +160,8 @@ var (
 // other exclusion matches exactly one pattern, so excluding
 // "/api/v1/cluster/status" leaves "/api/v1/cluster/members" mounted.
 //
-// The wrapped module MUST implement both optional qrdb SDK extensions
-// (authentication fallback, public gRPC methods);
+// The wrapped module MUST implement all three optional qrdb SDK extensions
+// (MCP tool permissions, authentication fallback, public gRPC methods);
 // construction returns a ModuleExtensionMissingError otherwise, because the
 // wrapper's static method set would otherwise answer for an extension the
 // module never declared.
@@ -170,6 +173,10 @@ func NewRouteExcludingModule(mod qrdbsdkserver.ServiceModule, exclusions []strin
 		return nil, &EmptyRouteExclusionsError{}
 	}
 
+	toolPermissions, ok := mod.(qrdbsdkserver.ModuleMCPToolPermissioner)
+	if !ok {
+		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleMCPToolPermissioner"}
+	}
 	authFallback, ok := mod.(qrdbsdkserver.ModuleAuthFallback)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleAuthFallback"}
@@ -180,10 +187,11 @@ func NewRouteExcludingModule(mod qrdbsdkserver.ServiceModule, exclusions []strin
 	}
 
 	return &routeExcludingModule{
-		ServiceModule: mod,
-		exclusions:    append([]string(nil), exclusions...),
-		authFallback:  authFallback,
-		publicGRPC:    publicGRPC,
+		ServiceModule:   mod,
+		exclusions:      append([]string(nil), exclusions...),
+		toolPermissions: toolPermissions,
+		authFallback:    authFallback,
+		publicGRPC:      publicGRPC,
 	}, nil
 }
 
@@ -218,6 +226,12 @@ func (m *routeExcludingModule) RegisterHTTP(r *qrdbsdkserver.ModuleHTTPRegistrar
 		},
 	)
 	m.ServiceModule.RegisterHTTP(filtered)
+}
+
+// MCPToolPermissions forwards the wrapped module's tool permission
+// declarations unchanged.
+func (m *routeExcludingModule) MCPToolPermissions() map[string]qrdbsdk.Permission {
+	return m.toolPermissions.MCPToolPermissions()
 }
 
 // AuthenticateHTTP forwards the wrapped module's authentication fallback

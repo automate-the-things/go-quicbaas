@@ -379,8 +379,6 @@ type (
 	QRDBTenantQuorumSubmitRequest              = qrdbtransport.TenantQuorumSubmitRequest
 	QRDBTenantRekeyStartRequest                = qrdbtransport.TenantRekeyStartRequest
 	QRDBTenantOfficerRevokeRequest             = qrdbtransport.TenantOfficerRevokeRequest
-	QRDBTenantRegistration                     = qrdbtransport.TenantRegistration
-	QRDBSetTenantRegistrationRequest           = qrdbtransport.SetTenantRegistrationRequest
 )
 
 // =============================================================================
@@ -1572,14 +1570,6 @@ func (m preparedMVCC) Compact(ctx context.Context, revision int64) error {
 		return err
 	}
 	return m.inner.Compact(ctx, revision)
-}
-
-func (m preparedMVCC) MovePrefix(ctx context.Context, req *qrdbtransport.MovePrefixRequest) (int64, error) {
-	ctx, err := m.prepare(ctx)
-	if err != nil {
-		return 0, err
-	}
-	return m.inner.MovePrefix(ctx, req)
 }
 
 func (m preparedMVCC) CurrentRevision(ctx context.Context) (int64, error) {

@@ -185,12 +185,6 @@ func (m *mockTenantClient) CreateTenant(context.Context, *qrdbtransport.CreateTe
 func (m *mockTenantClient) GetTenant(context.Context, string) (*qrdbtransport.GetTenantResponse, error) {
 	return nil, nil
 }
-func (m *mockTenantClient) GetTenantRegistration(context.Context, string) (*qrdbtransport.TenantRegistration, error) {
-	return nil, nil
-}
-func (m *mockTenantClient) SetTenantRegistration(context.Context, *qrdbtransport.SetTenantRegistrationRequest) (*qrdbtransport.TenantRegistration, error) {
-	return nil, nil
-}
 func (m *mockTenantClient) ListTenants(context.Context, *qrdbtransport.ListTenantsRequest) (*qrdbtransport.ListTenantsResponse, error) {
 	return nil, nil
 }
