@@ -15,11 +15,12 @@ package buildgates
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -37,21 +38,54 @@ import (
 
 var protoPackageLine = regexp.MustCompile(`(?m)^package\s+([A-Za-z0-9_.]+)\s*;`)
 
-// trackedFiles lists the repository's tracked files matching pattern, so a
-// nested checkout or lane clone under the root is never read.
-func trackedFiles(t *testing.T, patterns ...string) []string {
+// sourceFiles lists the files with suffix under each of roots (relative to
+// the repository root). It walks the tree rather than asking git, because the
+// integration test runner's image is built without .git
+// (test/integration/plugin_namespace runs this gate there). A directory that
+// is hidden, named testdata or vendor, or holds its own go.mod or .git is
+// skipped, so a nested module, checkout or lane clone under a root is never
+// read. A missing root fails the gate: a scan of nothing proves nothing.
+func sourceFiles(t *testing.T, suffix string, roots ...string) []string {
 	t.Helper()
-	args := append([]string{"-C", repoRoot, "ls-files", "--"}, patterns...)
-	out, err := exec.Command("git", args...).Output()
-	if err != nil {
-		t.Fatalf("git ls-files %v: %v", patterns, err)
-	}
 	var files []string
-	for _, f := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if f != "" {
-			files = append(files, f)
+	for _, root := range roots {
+		abs := filepath.Join(repoRoot, root)
+		err := filepath.WalkDir(abs, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if path == abs {
+					return nil
+				}
+				name := d.Name()
+				if strings.HasPrefix(name, ".") || name == "testdata" || name == "vendor" {
+					return filepath.SkipDir
+				}
+				for _, marker := range []string{"go.mod", ".git"} {
+					if _, err := os.Lstat(filepath.Join(path, marker)); err == nil {
+						return filepath.SkipDir
+					} else if !errors.Is(err, fs.ErrNotExist) {
+						return fmt.Errorf("stat %s: %w", filepath.Join(path, marker), err)
+					}
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() || !strings.HasSuffix(path, suffix) {
+				return nil
+			}
+			rel, err := filepath.Rel(repoRoot, path)
+			if err != nil {
+				return fmt.Errorf("relative path of %s: %w", path, err)
+			}
+			files = append(files, filepath.ToSlash(rel))
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s for *%s: %v", root, suffix, err)
 		}
 	}
+	sort.Strings(files)
 	return files
 }
 
@@ -59,7 +93,7 @@ func trackedFiles(t *testing.T, patterns ...string) []string {
 func coreProtoPackages(t *testing.T) map[string]string {
 	t.Helper()
 	pkgs := map[string]string{}
-	for _, f := range trackedFiles(t, "api/proto/*.proto", "api/proto/**/*.proto") {
+	for _, f := range sourceFiles(t, ".proto", "api/proto") {
 		b, err := os.ReadFile(filepath.Join(repoRoot, f))
 		if err != nil {
 			t.Fatalf("read %s: %v", f, err)
@@ -168,7 +202,7 @@ func storagePrefixConsts(t *testing.T, fileList []string) []prefixConst {
 func coreGoFiles(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	for _, f := range trackedFiles(t, "pkg/*.go", "cmd/*.go", "internal/*.go") {
+	for _, f := range sourceFiles(t, ".go", "pkg", "cmd", "internal") {
 		if strings.HasSuffix(f, "_test.go") || strings.HasSuffix(f, ".pb.go") {
 			continue
 		}
