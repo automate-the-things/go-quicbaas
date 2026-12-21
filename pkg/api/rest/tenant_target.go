@@ -104,6 +104,24 @@ func (s *Server) urlTenantData(w http.ResponseWriter, r *http.Request, op, param
 	return ctx, tenantID, true
 }
 
+
+// urlTenantDataOut is urlTenantData for the writes whose response carries a
+// tenant's secrets or data out of it: generating a user's MFA backup codes,
+// requesting a user's data export and creating a session for a user. The
+// operator's reach into a tenant is provisioning only, so these resolve
+// through tenantctx.DataTarget whatever the method: a system caller that
+// names another tenant is refused 403, and the tenant's own admin, under the
+// route's users:* grant, acts in its tenant. Its results are urlTenant's.
+func (s *Server) urlTenantDataOut(w http.ResponseWriter, r *http.Request, op, param string) (context.Context, string, bool) {
+	ctx, tenantID, err := tenantctx.DataTarget(r.Context(), op, chi.URLParam(r, param))
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return nil, "", false
+	}
+	*r = *r.WithContext(ctx)
+	return ctx, tenantID, true
+}
+
 // authorizeTenantLift renders the route's own permission once more, in the
 // tenant the URL names, before a system caller acts there
 // (go-quicbaas#2212). go-qrdb authorized the route against the caller's own

@@ -491,7 +491,7 @@ func (h *IAMHandler) GenerateBackupCodes(w http.ResponseWriter, r *http.Request)
 			NewIAMAPIError(ErrBadRequest, "tenant ID and user ID are required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantDataOut(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}

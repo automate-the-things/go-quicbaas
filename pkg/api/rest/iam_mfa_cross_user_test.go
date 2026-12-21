@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -272,14 +273,15 @@ func TestCompleteMFAEnrollment_SelfPassesWithoutTenantsCreate(t *testing.T) {
 
 const crossUserSessionBody = `{"token_hash":"h","mfa_verified":true}`
 
-func TestCreateSession_WithoutTenantsCreateIsForbidden(t *testing.T) {
+func TestCreateSession_TenantAdminNeedsNoTenantsCreate(t *testing.T) {
 	for _, userID := range []string{crossUserTargetID, selfUserID()} {
 		f := newCrossUserFixture(t, true)
 		w := httptest.NewRecorder()
 		f.handler.CreateSession(w, f.request(userID, crossUserSessionBody))
 
-		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
-		assert.Empty(t, f.svc.sessions.created, "a refused session must not be persisted")
+		assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		assert.Len(t, f.svc.sessions.created, 1)
+		assert.Empty(t, f.authz.made(), "the route's users:update grant decides; the handler asks for no tenants:create")
 	}
 }
 
@@ -292,14 +294,16 @@ func TestCreateSession_WithTenantsCreatePasses(t *testing.T) {
 	assert.Len(t, f.svc.sessions.created, 1)
 }
 
-func TestCreateSession_UnwiredAuthorizerIsUnavailable(t *testing.T) {
+func TestCreateSession_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
 	f := newCrossUserFixture(t, false)
-	f.handler.server.SetBarrierScopeAuthorizer(nil)
+	req := f.request(crossUserTargetID, crossUserSessionBody)
+	req = systemAdminLiftRequest(t, req.WithContext(tenantctx.WithSystem(req.Context())), "users", "update")
 	w := httptest.NewRecorder()
-	f.handler.CreateSession(w, f.request(crossUserTargetID, crossUserSessionBody))
+	f.handler.CreateSession(w, req)
 
-	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
-	assert.Empty(t, f.svc.sessions.created)
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Empty(t, f.svc.sessions.created, "a refused session must not be persisted")
+	assert.Empty(t, f.authz.made(), "the refusal renders no decision in the named tenant")
 }
 
 func TestDisableMFA_CrossUserWithUsersDeleteOnlyIsForbidden(t *testing.T) {
