@@ -48,16 +48,18 @@ each other and the difference matters when reading a deployment's access logs.
 
 ### `/api/v1/barrier` — the canonical StorageBarrier lifecycle
 
+The system barrier has no initialize route: go-qrdb brings it up only
+through the init ceremony and refuses a separate initialize, so
+`/api/v1/barrier/initialize` and `/api/v1/barrier/shamir/initialize` are gone.
+
 | Route | Handler |
 |---|---|
 | `GET /api/v1/barrier/status` | `HandleBarrierStatus` |
-| `POST /api/v1/barrier/initialize` | `HandleBarrierInitialize` |
 | `POST /api/v1/barrier/unseal` | `HandleBarrierUnseal` |
 | `POST /api/v1/barrier/seal` | `HandleBarrierSeal` |
 | `POST /api/v1/barrier/rekey` | `HandleBarrierRekey` |
 | `POST /api/v1/barrier/root-token` | `HandleBarrierRootToken` |
 | `POST /api/v1/barrier/enable-encryption` | `HandleBarrierEnableEncryption` |
-| `POST /api/v1/barrier/shamir/initialize` | `HandleBarrierShamirInitialize` |
 | `POST /api/v1/barrier/shamir/unseal-share` | `HandleBarrierShamirUnsealShare` |
 | `POST /api/v1/barrier/shamir/unseal-shares` | `HandleBarrierShamirUnsealShares` |
 | `GET /api/v1/barrier/recovery/status` | `HandleBarrierRecoveryStatus` |
@@ -87,7 +89,7 @@ So, on every REST client including the TypeScript SDK:
 
 | Field | Type | On the wire |
 |---|---|---|
-| `secret` (initialize, unseal, shamir/initialize) | `[]byte` | base64 |
+| `secret` (unseal) | `[]byte` | base64 |
 | `passphrase` (enable-encryption, tenant barrier/init) | `[]byte` | base64 |
 | `key` (tenant barrier/unseal) | `[]byte` | base64 |
 | `share`, `shares`, `keys` | `string` | plain text — a Shamir share is already a printable encoding |
@@ -123,9 +125,9 @@ has been decoded. That is the whole of the protection, and it is narrower
 than "a raw passphrase is caught": a raw credential that happens to be valid
 base64 (any run of the base64 alphabet whose length is a multiple of four —
 `password` is one) decodes successfully into DIFFERENT bytes, and the barrier
-is then keyed on those bytes with no complaint. An `init` done that way
-succeeds and leaves a barrier whose passphrase is not the one the operator
-typed. So a client must encode its credential rather than rely on being told
+is then keyed on those bytes with no complaint. A tenant `barrier/init` done
+that way succeeds and leaves a barrier whose passphrase is not the one the
+operator typed. So a client must encode its credential rather than rely on being told
 off; `TestBarrierWire_RawCredentialThatIsValidBase64DecodesToOtherBytes` pins
 that limit so it is not mistaken for a guarantee.
 
@@ -133,8 +135,8 @@ that limit so it is not mistaken for a guarantee.
 
 The QuicBaaS-native `quicbaas.barrier.v1.Barrier` and
 `quicbaas.tenant.v1.TenantBarrier` services declare every barrier credential as
-`bytes` (go-quicbaas#962): `secret` on `BarrierInitializeRequest`,
-`BarrierUnsealRequest` and `BarrierShamirInitializeRequest`, and `passphrase` on
+`bytes` (go-quicbaas#962): `secret` on `BarrierUnsealRequest`, and
+`passphrase` on
 `BarrierEnableEncryptionRequest`, `TenantBarrierInitRequest` and
 `TenantBarrierEnableEncryptionRequest`. The handlers pass the decoded `[]byte`
 straight to the barrier service and wipe it on return. proto3 encodes `bytes`

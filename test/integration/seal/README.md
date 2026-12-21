@@ -31,11 +31,11 @@ CLI. The harness:
    `cfg.Seal.StrategyExplicit` on (`resolveBarrierStrategy` precedence) so the
    configured cloud strategy wins over the "none" init marker.
 
-The server's `BarrierInitialize(ctx, secret)` ignores the request strategy and
-the secret; it uses whatever strategy the data-plane `StorageBarrier` was
-built with (`bestStrategy()` picks the single registered cloud strategy). The
-`CloudKMSStrategy` seals/unseals the root key autonomously via the KMS — no
-passphrase.
+The system barrier has no separate initialize verb (go-qrdb brings it up only
+through the init ceremony): the daemon brings the data-plane `StorageBarrier`
+up at start with the strategy it was built with (`bestStrategy()` picks the
+single registered cloud strategy). The `CloudKMSStrategy` seals/unseals the
+root key autonomously via the KMS — no passphrase.
 
 ## Backend status
 

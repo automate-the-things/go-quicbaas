@@ -64,8 +64,9 @@ QuicBaaS supports hardware security modules for enhanced key protection:
 ### Initialize Security
 
 ```bash
-# Initialize the barrier with 3-of-5 Shamir shares
-quicbaas barrier init-shamir --total 5 --threshold 3
+# The init ceremony brings the barrier up 3-of-5 (one --so per officer)
+quicbaas init initialize --threshold 3 --so alice:alice.csr --so bob:bob.csr \
+    --so carol:carol.csr --so dave:dave.csr --so erin:erin.csr
 
 # Unseal by submitting shares (repeat --share or use --shares-file)
 quicbaas barrier unseal-shares --share "share1..." --share "share2..." --share "share3..."

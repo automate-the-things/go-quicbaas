@@ -291,8 +291,9 @@ quicbaas barrier status --output json
 ### Initialize
 
 ```bash
-# Initialize with 5 shares, threshold of 3
-quicbaas barrier init-shamir --total 5 --threshold 3
+# The init ceremony brings the barrier up; one --so per officer, threshold 3
+quicbaas init initialize --threshold 3 --so alice:alice.csr --so bob:bob.csr \
+    --so carol:carol.csr --so dave:dave.csr --so erin:erin.csr
 
 # With recovery keys (generated separately after init)
 quicbaas barrier recovery generate --total 3 --threshold 2
@@ -480,10 +481,10 @@ This page is the operator-facing migration table.
 | `quicbaas seal status` | `quicbaas barrier status` | removed |
 | `quicbaas seal unseal --share <S>` | `quicbaas barrier unseal-shares --share <S>` | removed |
 | `quicbaas seal seal` | `quicbaas barrier seal` | removed |
-| `quicbaas seal init-shamir --threshold N --total M` | `quicbaas barrier init-shamir --threshold N --total M` | removed |
+| `quicbaas seal init-shamir --threshold N --total M` | `quicbaas init initialize --threshold N --so ...` | removed |
 | `POST /api/v1/seal/status` | `GET /api/v1/barrier/status` | removed (#1559) |
 | `POST /api/v1/seal/unseal` | `POST /api/v1/barrier/unseal` | removed (#1559) |
-| `POST /api/v1/seal/init` | `POST /api/v1/barrier/initialize` | removed (#1559) |
+| `POST /api/v1/seal/init` | the init ceremony (`POST /api/v1/init/initialize`) | removed (#1559) |
 | `POST /api/v1/seal/rekey` | `POST /api/v1/barrier/rekey` | removed (#1559) |
 
 The alias surface is exhaustively listed in
@@ -554,8 +555,8 @@ incompatible on-disk format. Operators must:
 2. Stop the old daemon.
 3. Move the old data directory aside (`mv data data.legacy`).
 4. Start the new daemon against an empty data dir.
-5. Run `quicbaas barrier init-shamir --threshold 2 --total 3` (or the
-   equivalent for software/hardware strategies).
+5. Run the init ceremony (`quicbaas init initialize --threshold 2 --so ...`,
+   or `quicbaasd init` for software/hardware strategies).
 6. Run `quicbaas barrier unseal-shares --shares-file shares.txt`.
 7. Re-import data from the snapshot.
 

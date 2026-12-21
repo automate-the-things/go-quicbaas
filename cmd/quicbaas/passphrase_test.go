@@ -888,7 +888,6 @@ func TestPassphraseHelpNamesTheExposure(t *testing.T) {
 		name string
 		cmd  func() *cobra.Command
 	}{
-		{"barrier init", newBarrierInitCommand},
 		{"barrier unseal", newBarrierUnsealCommand},
 		{"barrier enable-encryption", newBarrierEnableEncryptionCommand},
 		{"tenant barrier init", newTenantBarrierInitCommand},
@@ -919,66 +918,6 @@ func TestPassphraseHelpNamesTheExposure(t *testing.T) {
 // =============================================================================
 // The other passphrase verbs
 // =============================================================================
-
-// TestBarrierInit_PassphraseFromStdin initializes with a piped passphrase.
-func TestBarrierInit_PassphraseFromStdin(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{"--barrier-strategy", "passphrase", "--passphrase-stdin"})
-	cmd.SetIn(strings.NewReader("init-from-stdin\n"))
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitReq)
-	assert.Equal(t, "init-from-stdin", string(fc.lastInitReq.Secret))
-}
-
-// TestBarrierInit_NoneIgnoresAmbientEnv guards the design choice that the
-// "--passphrase is not allowed" rejection keys off what the operator typed:
-// an exported QUICBAAS_BARRIER_PASSPHRASE left over from an unseal must not
-// break `--barrier-strategy=none`, and must not reach the server either.
-func TestBarrierInit_NoneIgnoresAmbientEnv(t *testing.T) {
-	defer resetBarrierFlags()
-	t.Setenv(barrierPassphraseEnv, "left-over")
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{"--barrier-strategy", "none"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitReq)
-	assert.Empty(t, fc.lastInitReq.Secret)
-}
-
-// TestBarrierInit_NoneRejectsStdinPassphrase keeps the explicit form of the
-// rejection: asking for a passphrase on a strategy that forbids one is an
-// operator error however the passphrase was going to arrive.
-func TestBarrierInit_NoneRejectsStdinPassphrase(t *testing.T) {
-	defer resetBarrierFlags()
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitCommand()
-	cmd.SetArgs([]string{"--barrier-strategy", "none", "--passphrase-stdin"})
-	cmd.SetIn(strings.NewReader("nope\n"))
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	err := cmd.Execute()
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not allowed when --barrier-strategy=none")
-	assert.Nil(t, fc.lastInitReq)
-}
 
 // TestBarrierEnableEncryption_PassphraseFromStdin migrates with a piped
 // passphrase.

@@ -396,7 +396,7 @@ filtered out of `tools/list` under the default-deny authorization gate, leaving
 | **Object Storage** | 34 | Objects, admin, transfers, policies |
 | **Vector** | 24 | Upsert, search, namespaces, index rebuild |
 | **Secrets** | 21 | Versioned secrets, rotation, dynamic secrets |
-| **Barrier** | 20 | System and per-tenant barrier init, seal, unseal |
+| **Barrier** | 20 | System barrier seal and unseal; per-tenant barrier init, seal, unseal |
 | **SSH** | 14 | Key and certificate operations |
 | **Crypto** | 13 | Encrypt, decrypt, sign, verify, HMAC, hash |
 | **KV + batch** | 11 | CRUD, range, batch, transactions |

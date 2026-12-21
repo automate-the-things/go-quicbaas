@@ -34,11 +34,11 @@ Neither can be swapped for the other afterwards without a rekey.
 # Where does the barrier stand?
 quicbaas barrier status
 
-# Passphrase strategy:
-quicbaas barrier init
+# The barrier is brought up by the init ceremony:
+quicbaasd init --barrier-strategy passphrase
 
-# Or split custody across officers:
-quicbaas barrier init-shamir
+# Or split custody across officers (in the sealed window):
+quicbaas init initialize --threshold 2 --so alice:alice.csr --so bob:bob.csr
 ```
 
 `status` is the verb to reach for first, every time. It answers initialised or
