@@ -16,12 +16,14 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1884,15 +1886,9 @@ func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, mgr.Close())
 
-	var files []string
-	require.NoError(t, filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			files = append(files, filepath.Base(p))
-		}
-		return err
-	}))
-	assert.Contains(t, files, "data")
-	assert.Contains(t, files, "metadata.json")
+	keys := storedObjectKeys(t, target)
+	assert.Contains(t, keys, mgr.dataKey(b.ID))
+	assert.Contains(t, keys, mgr.metadataKey(b.ID))
 
 	reopened := newLocalTestManager(t, workDir, link)
 	defer reopened.Close()
@@ -1902,6 +1898,93 @@ func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
 	rc, err := reopened.backend.GetWithContext(context.Background(), reopened.dataKey(b.ID))
 	require.NoError(t, err)
 	_ = rc.Close()
+}
+
+
+// qrdbObjstoreFormatMarker is the object go-qrdb's object-storage engine
+// writes to mark the v2 encoded object layout.
+const qrdbObjstoreFormatMarker = "qrdb-objstore-format"
+
+// storedObjectKeys walks a go-qrdb object-storage directory and returns the
+// keys of the objects stored under it. In the v2 layout an object named
+// "k/" + hex(key) (cut into 128-character segments joined by "/") + "_" is
+// decoded back to its key, "h/" (SHA-256 hashed) names cannot be decoded and
+// are skipped, and the format marker must be present. In the legacy layout
+// (no "k/" or "h/" names) the path relative to the directory is the key.
+func storedObjectKeys(t *testing.T, dir string) []string {
+	t.Helper()
+	var rels []string
+	require.NoError(t, filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(dir, p)
+		if relErr != nil {
+			return relErr
+		}
+		rels = append(rels, filepath.ToSlash(rel))
+		return nil
+	}))
+
+	v2 := false
+	for _, rel := range rels {
+		if strings.HasPrefix(rel, "k/") || strings.HasPrefix(rel, "h/") {
+			v2 = true
+			break
+		}
+	}
+	if !v2 {
+		return rels
+	}
+
+	require.Contains(t, rels, qrdbObjstoreFormatMarker, "v2 layout without its format marker")
+	var keys []string
+	for _, rel := range rels {
+		if !strings.HasPrefix(rel, "k/") {
+			continue
+		}
+		require.True(t, strings.HasSuffix(rel, "_"), "v2 key name %q lacks its trailing _", rel)
+		encoded := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(rel, "k/"), "_"), "/", "")
+		key, err := hex.DecodeString(encoded)
+		require.NoError(t, err, "decode v2 key name %q", rel)
+		keys = append(keys, string(key))
+	}
+	return keys
+}
+
+
+// TestStoredObjectKeys_DecodesV2Layout builds a go-qrdb v2 object directory
+// by hand (marker, a segmented "k/" name, an "h/" name) and checks that
+// storedObjectKeys decodes the "k/" names back to their keys.
+func TestStoredObjectKeys_DecodesV2Layout(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel string) {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o750))
+		require.NoError(t, os.WriteFile(p, []byte("x"), 0o600))
+	}
+	encode := func(key string) string {
+		h := hex.EncodeToString([]byte(key))
+		var segs []string
+		for len(h) > 128 {
+			segs = append(segs, h[:128])
+			h = h[128:]
+		}
+		segs = append(segs, h)
+		return "k/" + strings.Join(segs, "/") + "_"
+	}
+	short := "backups/b1/data"
+	long := "backups/" + strings.Repeat("a", 100) + "/metadata.json"
+	write(qrdbObjstoreFormatMarker)
+	write(encode(short))
+	write(encode(long))
+	write("h/" + strings.Repeat("0", 64))
+
+	require.Contains(t, encode(long)[2:], "/", "long key must span segments")
+	assert.ElementsMatch(t, []string{short, long}, storedObjectKeys(t, dir))
 }
 
 // cancelOnDataPutStorage cancels the caller's context during the data Put,
