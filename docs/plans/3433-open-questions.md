@@ -1,87 +1,89 @@
 # #3433 open questions
 
-Questions 1 to 23 are decided and done. This file holds the questions the
-merge of main raised.
+Questions 1 to 24 are decided. This file holds question 25, which the
+implementation of question 24 raised.
 
 ## Q24: the node in the production posture (`security.require_authz: true`)
 
-**Status: open. Provisional choice (c), marked below; no behaviour change.**
+**Status: decided, option (a), with three grants. Done.**
 
-### What main brought
+Main's login tests boot the node with `security.require_authz: true`, and
+the pinned go-qrdb authorizes every call through the embedded client. Three
+in-process flows reached it with no caller and were refused. The owner's
+decision: these flows run on the node's own services, as first boot does,
+and the node's service principal carries only what each needs.
 
-Main's #3683 boots the login tests' nodes the way the daemon boots them:
-`security.require_authz: true`, the node serving REST on its own listener
-(`startLoginNode` in `pkg/server/login_node_handler_test.go`, and the
-operator-TLS fixture `newOperatorTLSIntegrationNode` in
-`pkg/server/piv_login_tls_test.go`). Before the merge, this branch's tests
-of the same flows booted with authorization off.
+1. Tenant provisioning's role writes. A new tenant's built-in roles (the
+   tenant manager's seeder, `nodeTenantRoleSeeder`), the tenant-admin role
+   (go-qrdb's `ProvisionTenant`, given the node's Role service) and the
+   check of the admin's roles when the admin is created
+   (`nodeRoleCheckStorage`, answering only inside the target tenant) run on
+   the node's Role service, as first boot does. No grant: the principal is
+   refused role writes. Without a node Role service the IAM adapters serve,
+   as before.
+2. The WebAuthn store. A ceremony no caller is behind (a passkey invite
+   activation, a login) runs on a relying-party instance over the node's own
+   stores: the User and user auth-factor services, and the data services
+   resolved through the registry the qrdb.v1 data RPCs use, pinned to the
+   ceremony's tenant's default database. A ceremony a caller drives runs on
+   the embedded client as that caller. No grant. The login factor verifier
+   runs the ceremony in the login tenant.
+3. The go-xkms module's own host storage. It binds the service principal
+   (`WithServiceModuleServiceContext`), which gains `databases:create`,
+   `index:create`, `index:query` and `index:scan`: the module's databases
+   and the indexes of its DAOs. Its KV calls use the grant the principal
+   already held.
 
-### What fails
+Tests: the principal is refused a user read and a role write; it may create
+the module's database while an outside caller may not; an outside caller is
+refused a role write and a credential record write; the provisioning role
+check answers only inside its tenant; a ceremony with a caller never reaches
+the node's stores.
 
-With `require_authz` on, the pinned go-qrdb authorizes every call through
-the embedded client. It refuses a call with no identity. It gives a
-self-scope permission no system-tenant lift (an operator in the system
-tenant cannot act in another tenant). It lets a role's creator grant only
-permissions it holds. Several in-process calls on this branch run through
-the embedded client with no caller, so the node refuses them:
+## Q25: what remains under `require_authz` after Q24
 
-1. Tenant provisioning's role writes. `pkg/server/iam_init.go:358` seeds a
-   new tenant's built-in roles through `qrdbadapter.WrapRole(identityStore)`.
-   `pkg/server/iam_tenant_provision.go:272` creates the tenant-admin role
-   through `WrapRole(p.identity)`, and `:100` checks the admin user's roles
-   through `WrapUser(p.identity)`. All three reach the embedded role client.
-   No caller can pass: an operator has no lift into the new tenant, and the
-   new tenant has no role for an identity of its own to hold. go-qrdb's
-   tenant package documents the way (`go doc github.com/jeremyhahn/go-qrdb/pkg/tenant`,
-   EffectiveTenant): "A platform-internal flow that legitimately provisions
-   another tenant's records (e.g. seeding a new tenant's built-in roles at
-   creation) must act on a store already scoped to that tenant directly,
-   never through this function with an elevated identity."
-   Error: `iam.role.qrdb.create: ... qrdb/auth: unauthenticated` (no caller),
-   or `... self-scope permission: identity not in target tenant` (an operator).
-2. The WebAuthn credential store. `pkg/iam/webauthn_xkms_factory.go:496`
-   builds it over `qrdbsdk.NewClientDAOFactory(f.params.QRDB)`. Invite
-   activation is a public route with no caller, so the host REST surface
-   logs `WebAuthn service construction failed ... build credential store:
-   dao: failed to build the "webauthn_credentials" DAO: qrdb/auth:
-   unauthenticated`, and the passkey ceremony answers 500.
-3. The go-xkms module's host storage. The node logs `module host storage
-   unavailable module=xkms error="datastore: failed to ensure database
-   \"keyversion\": qrdb/auth: unauthenticated"`.
-4. The provisioned tenant admin's certificate login on the xkms route
-   (`/api/v1/auth/login/piv`) then answers 401 `authentication failed`. Its
-   cause was not traced past items 1 to 3.
+**Status: open. Provisional choice (c), marked below; no further change.**
 
-Failing tests (all `pkg/server`, unit and race): the four
-`TestTenantProvisioner_*Passkey*` tests (items 1 and 2), and every test
-built on `newOperatorTLSIntegrationNode` (items 1, 3 and 4):
-`TestPIVLogin_CertProvisionedTenantAdminLogsIn`,
-`TestPIVLogin_CertProvisionedTenantAdminTokenCarriesTenant`,
-`TestOperatorTLS_ProvisionedTenantAdminCertReachesLogin`,
-`TestOperatorTLS_ProvisionedTenantAdminLogsInOverTLS`,
-`TestOperatorTLS_UnknownCACertIsNotAccepted`,
-`TestInitializeCA_OperatorCert_ClientCAsTrustOperatorAndPlatform`,
-`TestTenantSAN_ForeignCACertNamingTenantIsRefused`,
-`TestTenantSAN_ForeignCACertNamingNoTenantPasses` and
-`TestTenantSAN_ClusterCACertNamingTenantPasses`.
+Of the thirteen tests named under Q24, three pass. Ten still fail, for the
+two causes below: one of the four `TestTenantProvisioner_*Passkey*` tests,
+and the nine tests built on `newOperatorTLSIntegrationNode`.
+
+1. The go-xkms module's PIV login (`/api/v1/auth/login/piv`). The module's
+   host composition resolves the certificate's user through
+   `auth.NewQRDBUserStore(hc.QRDBClient.Users())`
+   (go-xkms `pkg/api/rest/host.go`), the host's embedded client, on a public
+   route with no caller, so go-qrdb refuses the lookup and the login answers
+   401. go-xkms's own daemon resolves the same lookup on the node's own User
+   service (`auth.NewQRDBServiceUserStore`, `pkg/server/server.go`), but the
+   module offers the host no option for it, and the service principal, a
+   system-tenant identity, cannot read another tenant's users. Every test on
+   `newOperatorTLSIntegrationNode` fails here, at the fixture's probe login:
+   `TestPIVLogin_CertProvisionedTenantAdminLogsIn`,
+   `TestPIVLogin_CertProvisionedTenantAdminTokenCarriesTenant`,
+   `TestOperatorTLS_ProvisionedTenantAdminCertReachesLogin`,
+   `TestOperatorTLS_ProvisionedTenantAdminLogsInOverTLS`,
+   `TestOperatorTLS_UnknownCACertIsNotAccepted`,
+   `TestInitializeCA_OperatorCert_ClientCAsTrustOperatorAndPlatform`,
+   `TestTenantSAN_ForeignCACertNamingTenantIsRefused`,
+   `TestTenantSAN_ForeignCACertNamingNoTenantPasses`,
+   `TestTenantSAN_ClusterCACertNamingTenantPasses`.
+2. The passkey login after an invite activation.
+   `TestTenantProvisioner_InvitedAdminActivatesWithPasskey` activates the
+   admin and begins the login; `POST /api/v1/auth/login/finish` answers 401
+   because the node's login finish reports `factor not found` before the
+   factor verifier is called. The fido2 factor is written at activation
+   through the server's attestation recorder, in the tenant. Not traced
+   further.
 
 ### Options
 
-- **(a)** Platform flows act on the node's own services, as first boot
-  does: tenant provisioning's role writes (built-in roles, the admin role
-  and the admin's role checks) go to the node's Role service. The WebAuthn
-  credential store and the xkms module's host storage get a caller of
-  their own (the server's service principal with exactly the grants they
-  call, or the node's own stores). No public name. It changes behaviour:
-  these flows work under `require_authz` where they are refused today. A
-  trial of the role half (an unexported role client over the node's Role
-  service, used by the tenant manager's seeder and the provisioner's
-  bootstrap) made provisioning pass under `require_authz`. Items 2 to 4
-  remained.
-- **(b)** As (a) for provisioning only. The WebAuthn store and the xkms
-  module storage wait for go-qrdb or go-xkms to offer a host-authority seam.
-- **(c)** No production change until this is decided. Main's authz-on
-  fixtures stay, unweakened, and the tests above fail.
+- **(a)** go-xkms gives the module host a seam for its certificate user
+  store (or resolves it on the node's own User service, as its daemon does),
+  and this server wires it. Item 2 is traced separately.
+- **(b)** The host hands the module a qrdb client whose user reads with no
+  caller run on the node's own User service. go-qrdb's client exposes no
+  transport to wrap, so this needs a second embedded transport built here.
+- **(c)** No further change until this is decided. The ten tests above fail.
 
 **Provisional: (c)**, the option that adds no public name and changes no
 behaviour. Nothing in this list is skipped or weakened.
