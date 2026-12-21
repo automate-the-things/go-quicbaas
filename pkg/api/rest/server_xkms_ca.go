@@ -75,7 +75,7 @@ func (s *Server) SetCertificateAuthority(ca xkmssdk.TrustedCA) {
 	// CAService interface. go-xkms's CAHandlers then treats the adapter as a
 	// regular servicer. MCP uses the same adapter.
 	//
-	// The issue and sign routes are gated by certs:generate, which is not a
+	// The issue and sign routes are gated by certs:issue, which is not a
 	// grant to mint a workload identity: a tenant-bound request whose profile
 	// would stamp a service-kind SPIFFE ID is refused (403) before the CA is
 	// called, as on MCP (#3108). Service identities are issued only by the
@@ -103,7 +103,7 @@ func (s *Server) caHandlers() caHandlerSet {
 
 // refuseXKMSCAServiceKind answers 403 and reports true when the issue or sign
 // request in r would mint a service-kind SPIFFE identity (#3108). Those routes
-// are gated by certs:generate, which is no grant to mint a workload identity.
+// are gated by certs:issue, which is no grant to mint a workload identity.
 // The servicer refuses the same request (xkmsca.RefuseServiceKind), but
 // go-xkms's CA error mapping has no forbidden status, so the refusal is made
 // here, before the request is handed on. A request whose tenant the caller

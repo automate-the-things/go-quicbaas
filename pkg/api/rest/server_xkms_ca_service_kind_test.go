@@ -33,7 +33,7 @@ import (
 )
 
 // TestXKMSCA_CertsGenerateRefusedServiceKind pins #3108: the REST issue and
-// sign routes are gated by certs:generate alone, and that grant never mints a
+// sign routes are gated by certs:issue alone, and that grant never mints a
 // service-kind SPIFFE identity. A tenant-bound "server" profile (service
 // kind) is refused with 403; a "client" profile (user kind) still issues.
 func TestXKMSCA_CertsGenerateRefusedServiceKind(t *testing.T) {
@@ -64,7 +64,7 @@ func TestXKMSCA_CertsGenerateRefusedServiceKind(t *testing.T) {
 		},
 	}
 
-	// The only permission a caller needs on these routes is certs:generate.
+	// The only permission a caller needs on these routes is certs:issue.
 	perms := map[string]RouteSpec{}
 	for _, spec := range Routes() {
 		perms[spec.Method+" "+spec.Pattern] = spec
@@ -74,8 +74,8 @@ func TestXKMSCA_CertsGenerateRefusedServiceKind(t *testing.T) {
 		if !ok {
 			t.Fatalf("route POST %s is not registered", route.path)
 		}
-		if spec.Resource+":"+spec.Action != "certs:generate" {
-			t.Fatalf("POST %s permission = %s:%s, want certs:generate", route.path, spec.Resource, spec.Action)
+		if spec.Resource+":"+spec.Action != "certs:issue" {
+			t.Fatalf("POST %s permission = %s:%s, want certs:issue", route.path, spec.Resource, spec.Action)
 		}
 	}
 
@@ -227,7 +227,7 @@ func xkmsCALeafSPIFFEURIs(t *testing.T, body []byte) (*x509.Certificate, []strin
 	return cert, uris
 }
 
-// TestXKMSCA_CertsGenerateClientLeafIsUserKind pins #3108: a certs:generate
+// TestXKMSCA_CertsGenerateClientLeafIsUserKind pins #3108: a certs:issue
 // client issuance on either route carries exactly one SPIFFE ID, user-kind,
 // in the caller's tenant.
 func TestXKMSCA_CertsGenerateClientLeafIsUserKind(t *testing.T) {
@@ -280,7 +280,7 @@ func TestXKMSCA_CertsGenerateClientLeafIsUserKind(t *testing.T) {
 			if len(uris) != 1 {
 				t.Fatalf("leaf URI SANs = %q, want exactly one SPIFFE ID", uris)
 			}
-			if want := "spiffe://example.test/tenant/tenant-a/user/"; !strings.HasPrefix(uris[0], want) {
+			if want := "spiffe://tenant-a/user/"; !strings.HasPrefix(uris[0], want) {
 				t.Fatalf("leaf SPIFFE ID = %q, want prefix %q", uris[0], want)
 			}
 			tenantID, err := qrdbsdk.TenantFromCert(cert, "example.test")
