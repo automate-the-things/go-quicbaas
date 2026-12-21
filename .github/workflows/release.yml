@@ -140,7 +140,7 @@ jobs:
           cat CHANGELOG.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           body_path: CHANGELOG.md
           draft: false
@@ -311,7 +311,7 @@ jobs:
           ls -lh quicbaasd-* quicbaas-*
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: |
             quicbaasd-${{ needs.create-release.outputs.version }}-linux-${{ matrix.arch }}${{ matrix.variant == 'fips' && '-fips' || '' }}
@@ -394,7 +394,7 @@ jobs:
           ls -lh quicbaasd-* quicbaas-*
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: |
             quicbaasd-${{ needs.create-release.outputs.version }}-darwin-${{ matrix.arch }}
@@ -703,7 +703,7 @@ jobs:
           cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
 
@@ -728,7 +728,7 @@ jobs:
             -out "go-quicbaas-sdk-${VERSION}.tgz"
 
       - name: Upload SDK tarball
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: |
             go-quicbaas-sdk-${{ needs.create-release.outputs.version }}.tgz
@@ -768,7 +768,7 @@ jobs:
           cat checksums.txt
 
       - name: Upload master checksums to release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: checksums.txt
 

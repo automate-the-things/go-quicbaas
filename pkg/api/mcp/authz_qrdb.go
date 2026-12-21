@@ -846,11 +846,14 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// Provisioning creates the tenant and its first admin in one call.
 	"quicbaas_iam_tenant_provision": toolPerm(qrdbsdk.PermissionTenantsCreate),
 
-	"quicbaas_iam_app_register":      toolPerm(qrdbsdk.PermissionTenantsCreate),
-	"quicbaas_iam_app_get":           {"tenants", "read"},
-	"quicbaas_iam_app_list":          {"tenants", "list"},
-	"quicbaas_iam_app_update":        {"tenants", "update"},
-	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
+	"quicbaas_iam_app_register": toolPerm(qrdbsdk.PermissionTenantsCreate),
+	"quicbaas_iam_app_get":      {"tenants", "read"},
+	"quicbaas_iam_app_list":     {"tenants", "list"},
+	"quicbaas_iam_app_update":   {"tenants", "update"},
+	// REST POST .../apps/{client_id}/rotate-secret and gRPC RotateAppSecret
+	// take tenants:create, the stricter grant (#2865): in the built-in roles
+	// it takes effect only for the system tenant's Admin.
+	"quicbaas_iam_app_rotate_secret": toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner
