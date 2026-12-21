@@ -687,7 +687,6 @@ func TestDynamicSecrets_ValidateCredentialLeaseAnswersNeverMinted(t *testing.T) 
 	require.NoError(t, <-done)
 }
 
-
 // getHookKV runs onGet once, just before the first read of key, so a test
 // can complete a concurrent writer between two reads of the service.
 type getHookKV struct {
