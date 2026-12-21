@@ -66,7 +66,8 @@ type testCluster struct {
 	// asSystemAdmin and asTenantAdmin views set it.
 	bearer func(ctx context.Context) (string, error)
 	// writeBearer, when set, supplies the bearer for a POST or PUT: the GDPR
-	// and MFA writes take tenants:create, which only the system admin holds.
+	// and MFA writes take tenants:create, which only the system admin holds,
+	// except the tenant's own backup-code and export requests (isTenantDataOut).
 	writeBearer func(ctx context.Context) (string, error)
 }
 
