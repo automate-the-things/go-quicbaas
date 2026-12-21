@@ -1936,11 +1936,21 @@ func canonicalWorkflowJSON(def *orchestratorSDK.WorkflowDefinition) (interface{}
 
 // pruneEmptyJSON drops null, false, zero, empty-string, empty-array and
 // empty-object members so equivalent definitions share one form.
+//
+// An "env" map is data, not a set of optional fields: an entry with an empty
+// value overrides a variable the child would otherwise inherit, so it differs
+// from an omitted entry. Its entries are kept verbatim.
 func pruneEmptyJSON(value interface{}) interface{} {
 	switch v := value.(type) {
 	case map[string]interface{}:
 		out := make(map[string]interface{}, len(v))
 		for key, member := range v {
+			if env, ok := member.(map[string]interface{}); ok && key == "env" {
+				if len(env) > 0 {
+					out[key] = env
+				}
+				continue
+			}
 			if pruned := pruneEmptyJSON(member); pruned != nil {
 				out[key] = pruned
 			}
