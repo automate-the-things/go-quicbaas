@@ -341,6 +341,7 @@ func (l *Loader) applyEnvironmentOverrides(cfg *Config) error {
 	envString("QUICBAAS_BACKUP_DEFAULT_ENCRYPTION", &cfg.Backup.DefaultEncryption)
 	envString("QUICBAAS_OLLAMA_BASE_URL", &cfg.Ollama.BaseURL)
 	envString("QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL", &cfg.Ollama.DefaultEmbeddingModel)
+	envStringList("QUICBAAS_CA_TCG_TRUST_ANCHOR_PATHS", &cfg.CA.TCG.TrustAnchorPaths)
 
 	// Every malformed parsed value is collected, so the operator sees all of
 	// them in one failed start instead of fixing one per restart.

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -3048,6 +3049,26 @@ type CAConfig struct {
 	// secret registry after the credential store is online — so any reference
 	// scheme supported by the registry is valid here.
 	RootKeyPassword string `mapstructure:"root_key_password"`
+
+	// TCG names the trust anchors the CA verifies a TPM endorsement key (EK)
+	// certificate chain against before it issues an IAK or IDevID
+	// certificate (TCG DevID v1.10 §6.1.2 step 5b).
+	TCG CATCGConfig `mapstructure:"tcg"`
+}
+
+// CATCGConfig is the ca.tcg section: the PEM files of the TCG EK trust
+// anchors. It holds file paths only; the go-xkms TCG configuration is built
+// from them, and go-quicbaas keeps no copy of that type.
+type CATCGConfig struct {
+	// TrustAnchorPaths lists PEM files, each holding one or more CA
+	// certificates: TPM-manufacturer roots and the platform EK-issuer
+	// intermediate (TCG EK Credential Profile v2.6 §2.2). The go-quicbaas
+	// root is never an EK anchor: Validate refuses a self-signed certificate
+	// whose subject is the configured or default root subject
+	// (ca.root_common_name, ca.root_organization). Empty means no anchors:
+	// every EK chain check is refused and IAK/IDevID issuance is disabled.
+	// Environment: QUICBAAS_CA_TCG_TRUST_ANCHOR_PATHS (comma-separated).
+	TrustAnchorPaths []string `mapstructure:"trust_anchor_paths"`
 }
 
 // NetworkServing reports whether any network protocol is enabled. Network
@@ -3096,6 +3117,11 @@ func (c *Config) Clone() *Config {
 	if c.Databases.AllowedBackends != nil {
 		clone.Databases.AllowedBackends = make([]string, len(c.Databases.AllowedBackends))
 		copy(clone.Databases.AllowedBackends, c.Databases.AllowedBackends)
+	}
+
+	// Deep copy the EK trust anchor paths, so the clone does not share them.
+	if c.CA.TCG.TrustAnchorPaths != nil {
+		clone.CA.TCG.TrustAnchorPaths = slices.Clone(c.CA.TCG.TrustAnchorPaths)
 	}
 
 	// Deep copy SealConfig.PreferenceOrder slice
