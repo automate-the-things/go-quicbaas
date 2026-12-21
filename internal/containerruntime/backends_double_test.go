@@ -245,6 +245,11 @@ type fakeEngine struct {
 	// reclaimErr fails Reclaim; reclaimed records the containers reclaimed.
 	reclaimErr error
 	reclaimed  []string
+	// adopt, when set, is what Adopt does; otherwise Adopt returns a
+	// running fake process with the recorded pid. adopted records the
+	// containers adopted.
+	adopt   func(id string, pid int, startTime uint64) (containerProcess, error)
+	adopted []string
 	starts     []processSpec
 	// startConfigs are the created configurations of the started
 	// containers, in the order of starts.
@@ -371,6 +376,23 @@ func (e *fakeEngine) Reclaim(id string) error {
 	}
 	e.reclaimed = append(e.reclaimed, id)
 	return nil
+}
+
+func (e *fakeEngine) Adopt(id string, pid int, startTime uint64) (containerProcess, error) {
+	e.mu.Lock()
+	adopt := e.adopt
+	e.mu.Unlock()
+	var process containerProcess = newFakeProcess(pid)
+	if adopt != nil {
+		var err error
+		if process, err = adopt(id, pid, startTime); err != nil {
+			return nil, err
+		}
+	}
+	e.mu.Lock()
+	e.adopted = append(e.adopted, id)
+	e.mu.Unlock()
+	return process, nil
 }
 
 func (e *fakeEngine) lastProcess() *fakeProcess {

@@ -209,6 +209,193 @@ func (e *libcontainerEngine) Reclaim(id string) error {
 	return container.Destroy()
 }
 
+
+// Adopt loads a container an earlier process left in the state directory
+// and takes back its running init by pidfd. libcontainer's own record must
+// name the same init as the unit state, and the init must still run with the
+// recorded start time; the container is registered only then.
+func (e *libcontainerEngine) Adopt(id string, pid int, startTime uint64) (containerProcess, error) {
+	container, err := libcontainer.Load(e.root, id)
+	if errors.Is(err, libcontainer.ErrNotExist) {
+		return nil, newUnitAdoptError(id, ErrUnitGone, err)
+	}
+	if err != nil {
+		return nil, newUnitAdoptError(id, ErrUnitStateUnreadable, fmt.Errorf("load engine state: %w", err))
+	}
+	state, err := container.State()
+	if err != nil {
+		return nil, newUnitAdoptError(id, ErrUnitStateUnreadable, fmt.Errorf("read engine state: %w", err))
+	}
+	if state.InitProcessPid != pid || state.InitProcessStartTime != startTime {
+		return nil, newUnitAdoptError(id, ErrUnitStateUnreadable, fmt.Errorf(
+			"engine records init %d started at %d, the unit state init %d started at %d",
+			state.InitProcessPid, state.InitProcessStartTime, pid, startTime))
+	}
+
+	process, err := adoptInit(id, pid, startTime)
+	if err != nil {
+		return nil, err
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.containers[id]; ok {
+		return nil, newUnitAdoptError(id, ErrUnitStateUnreadable,
+			errors.Join(errors.New("the container is already registered in this process"), process.close()))
+	}
+	e.containers[id] = container
+	return process, nil
+}
+
+// adoptInit opens a pidfd on the init a unit state file records and checks,
+// after the open, that the pid still names that init: the process the pidfd
+// pins has the recorded start time. A pid that names no process is gone; one
+// whose process has another start time was reused, unless the pidfd shows
+// that process has exited, so the init is gone.
+func adoptInit(id string, pid int, startTime uint64) (*pidfdProcess, error) {
+	if pid <= 0 || startTime == 0 {
+		return nil, newUnitAdoptError(id, ErrUnitStateUnreadable, fmt.Errorf("init pid %d started at %d", pid, startTime))
+	}
+	fd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return nil, newUnitAdoptError(id, ErrUnitGone, fmt.Errorf("pidfd_open %d: %w", pid, err))
+	}
+	if err != nil {
+		return nil, newUnitAdoptError(id, ErrUnitStateUnreadable, fmt.Errorf("pidfd_open %d: %w", pid, err))
+	}
+	process := &pidfdProcess{pid: pid, fd: fd, exited: make(chan struct{})}
+
+	// From here the pid names the process the pidfd pins until it exits:
+	// a start time read now that is the recorded one is the unit's init.
+	actual, err := procStartTime(pid)
+	if err != nil {
+		reason := ErrUnitStateUnreadable
+		if errors.Is(err, os.ErrNotExist) {
+			reason = ErrUnitGone
+		}
+		return nil, newUnitAdoptError(id, reason, errors.Join(err, process.close()))
+	}
+	if actual != startTime {
+		reason := ErrUnitPidReused
+		if exited, pollErr := pidfdExited(fd, 0); pollErr == nil && exited {
+			reason = ErrUnitGone
+		}
+		return nil, newUnitAdoptError(id, reason, errors.Join(
+			fmt.Errorf("pid %d started at %d, the unit's init at %d", pid, actual, startTime), process.close()))
+	}
+	return process, nil
+}
+
+// pidfdExited reports whether the process of a pidfd has exited, waiting up
+// to timeout milliseconds for it (-1 waits until it does).
+func pidfdExited(fd, timeout int) (bool, error) {
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}} // #nosec G115 -- fd is an open descriptor.
+	for {
+		n, err := unix.Poll(fds, timeout)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("poll pidfd: %w", err)
+		}
+		return n > 0, nil
+	}
+}
+
+// pidfdProcess is the init of an adopted container: a process this process
+// did not start and is not the parent of, held by a pidfd so that no signal
+// reaches a process that reused its pid.
+type pidfdProcess struct {
+	pid int
+
+	// mu guards fd, which is -1 once closed.
+	mu sync.Mutex
+	fd int
+
+	waitOnce sync.Once
+	waitErr  error
+	// exited is closed once the process has exited.
+	exited chan struct{}
+}
+
+// Pid returns the init's pid, or 0 once it has exited.
+func (p *pidfdProcess) Pid() int {
+	select {
+	case <-p.exited:
+		return 0
+	default:
+		return p.pid
+	}
+}
+
+// Wait blocks until the init exits. The init is not this process's child,
+// so its exit status is not known: the code is -1.
+func (p *pidfdProcess) Wait() (int, error) {
+	p.waitOnce.Do(func() {
+		p.mu.Lock()
+		fd := p.fd
+		p.mu.Unlock()
+		if fd >= 0 {
+			// Only Wait closes the pidfd, after the poll returns.
+			_, p.waitErr = pidfdExited(fd, -1)
+		}
+		p.waitErr = errors.Join(p.waitErr, p.close())
+		close(p.exited)
+	})
+	if p.waitErr != nil {
+		return -1, p.waitErr
+	}
+	return -1, nil
+}
+
+// Signal delivers sig to the init through its pidfd. A process that has
+// exited reports os.ErrProcessDone.
+func (p *pidfdProcess) Signal(sig os.Signal) error {
+	s, ok := sig.(syscall.Signal)
+	if !ok {
+		return fmt.Errorf("signal %v is not a syscall signal", sig)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fd < 0 {
+		return os.ErrProcessDone
+	}
+	err := unix.PidfdSendSignal(p.fd, s, nil, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return os.ErrProcessDone
+	}
+	return err
+}
+
+// Console is nil: an adopted init's terminal, if it had one, belonged to
+// the process that started it.
+func (p *pidfdProcess) Console() io.ReadWriteCloser { return nil }
+
+// Release kills the init through its pidfd; the rest of the container
+// dies with its PID namespace. Its output goes to files, not to pipes
+// this process holds, so nothing else is left to close.
+func (p *pidfdProcess) Release() error {
+	if err := p.Signal(unix.SIGKILL); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
+}
+
+// close closes the pidfd once.
+func (p *pidfdProcess) close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fd < 0 {
+		return nil
+	}
+	err := unix.Close(p.fd)
+	p.fd = -1
+	if err != nil {
+		return fmt.Errorf("close pidfd: %w", err)
+	}
+	return nil
+}
+
 // container returns a registered container.
 func (e *libcontainerEngine) container(id string) (*libcontainer.Container, error) {
 	e.mu.Lock()

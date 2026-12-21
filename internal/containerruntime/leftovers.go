@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -90,20 +91,12 @@ func (r *Runtime) ListLeftovers() ([]LeftoverContainer, error) {
 		if _, ok := r.containers.Load(id); ok {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(r.bundlesDir(), id, containerRecordFile))
+		record, err := readContainerRecord(filepath.Join(r.bundlesDir(), id), id)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, &RuntimeError{Operation: "list leftover containers", Err: err}
-		}
-		var record LeftoverContainer
-		if err := json.Unmarshal(data, &record); err != nil {
-			return nil, &RuntimeError{Operation: "list leftover containers", Err: fmt.Errorf("bundle %s: %w", id, err)}
-		}
-		if record.ID != id {
-			return nil, &RuntimeError{Operation: "list leftover containers",
-				Err: fmt.Errorf("bundle %s records container %q", id, record.ID)}
 		}
 		// A unit state file that cannot be used costs the container its
 		// adoption, not its clean-up: it stays listed, with the error.
@@ -149,4 +142,124 @@ func (r *Runtime) ReclaimLeftover(id string) error {
 		return NewContainerError(id, "reclaim", err)
 	}
 	return nil
+}
+
+
+// maxBundleConfigSize bounds the bundle's config.json that AdoptLeftover
+// reads.
+const maxBundleConfigSize = 4 << 20
+
+// AdoptLeftover takes back a running container an earlier process of the
+// runtime left: its init, named by the bundle's unit state file, still runs
+// and is held by pidfd. The container is registered in this process as
+// running, as if this process had started it, and is inspected, stopped,
+// waited on and removed as one; its output still goes to the bundle's logs.
+// Its init is not this process's child, so its exit code is not known: it
+// exits with code -1. What this process does not know of it is left unset:
+// its start time, and any setting of its configuration beyond its name,
+// image and labels (an auto-remove container is not removed on exit).
+//
+// A container whose init is gone, whose pid now names another process, or
+// whose unit state, record, configuration or engine state is missing or
+// unusable is refused with a *UnitAdoptError (ErrUnitGone,
+// ErrUnitPidReused, ErrUnitStateUnreadable) and is left as it was, for
+// ReclaimLeftover. A container this process already has is refused too.
+func (r *Runtime) AdoptLeftover(id string) error {
+	if id == "" || id == "." || id == ".." || filepath.Base(id) != id {
+		return NewContainerError(id, "adopt", ErrContainerNotFound)
+	}
+	if _, ok := r.containers.Load(id); ok {
+		return NewContainerError(id, "adopt", errors.New("the container belongs to this process"))
+	}
+
+	bundleDir := filepath.Join(r.bundlesDir(), id)
+	record, err := readContainerRecord(bundleDir, id)
+	if err != nil {
+		return newUnitAdoptError(id, ErrUnitStateUnreadable, err)
+	}
+	if _, ok := r.containers.Load(record.Name); ok {
+		return NewContainerError(id, "adopt", fmt.Errorf("name %q: %w", record.Name, ErrContainerAlreadyExists))
+	}
+	unit, err := readUnitState(bundleDir, id)
+	if err != nil {
+		return newUnitAdoptError(id, ErrUnitStateUnreadable, err)
+	}
+	oci, err := readBundleConfig(bundleDir)
+	if err != nil {
+		return newUnitAdoptError(id, ErrUnitStateUnreadable, err)
+	}
+
+	process, err := r.backends.engine.Adopt(id, unit.InitPID, unit.InitStartTime)
+	if err != nil {
+		r.logger.Warn("not adopting a container left by an earlier process", "id", id, "error", err)
+		return newUnitAdoptError(id, ErrUnitStateUnreadable, err)
+	}
+
+	state := &containerState{
+		ID:        id,
+		Name:      record.Name,
+		Image:     record.Image,
+		BundleDir: bundleDir,
+		PID:       unit.InitPID,
+		State:     ContainerStateRunning,
+		CreatedAt: record.CreatedAt,
+		Config:    &ContainerConfig{Name: record.Name, Image: record.Image, Labels: record.Labels},
+		init: processSpec{
+			Args: oci.Process.Args,
+			Env:  oci.Process.Env,
+			Cwd:  oci.Process.Cwd,
+			User: oci.Process.User,
+		},
+		process: process,
+		exited:  make(chan struct{}),
+	}
+	r.containers.Store(id, state)
+	r.containers.Store(record.Name, state)
+	go r.awaitExit(state, process, nil)
+
+	r.logger.Info("adopted a container left by an earlier process", "id", id, "name", record.Name, "pid", unit.InitPID)
+	return nil
+}
+
+// readContainerRecord reads the container record in a bundle, which must
+// name the bundle's container.
+func readContainerRecord(bundleDir, id string) (LeftoverContainer, error) {
+	var record LeftoverContainer
+	data, err := os.ReadFile(filepath.Join(bundleDir, containerRecordFile)) // #nosec G304 -- the path is in the runtime's own bundle directory.
+	if err != nil {
+		return record, err
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return record, fmt.Errorf("bundle %s: %w", id, err)
+	}
+	if record.ID != id {
+		return record, fmt.Errorf("bundle %s records container %q", id, record.ID)
+	}
+	return record, nil
+}
+
+// readBundleConfig reads the OCI configuration in a bundle, which must have
+// a process. Like the unit state file it is read only as a regular file in
+// the bundle, never through a symbolic link.
+func readBundleConfig(bundleDir string) (*ociConfig, error) {
+	path := filepath.Join(bundleDir, "config.json")
+	file, err := openBundleFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxBundleConfigSize+1))
+	if err = errors.Join(err, file.Close()); err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) > maxBundleConfigSize {
+		return nil, fmt.Errorf("read %s: larger than %d bytes", path, maxBundleConfigSize)
+	}
+	var oci ociConfig
+	if err := json.Unmarshal(data, &oci); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if oci.Process == nil {
+		return nil, fmt.Errorf("parse %s: no process", path)
+	}
+	return &oci, nil
 }
