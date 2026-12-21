@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -77,12 +78,59 @@ func (a *qrdbPEPRBACAuthorizer) Authorize(ctx context.Context, subject *iam.Subj
 	return node.RBAC().Authorize(ctx, identity, resource, action)
 }
 
+// Labels AllowedBy reports in place of the policy name when the granting
+// ABAC policy belongs to a tenant other than the caller's: a tenant caller
+// learns that a policy it does not own granted the request, never that
+// policy's or rule's name.
+const (
+	// systemPolicyAttribution names a grant by a system-tenant policy.
+	systemPolicyAttribution = "(system tenant policy)"
+	// foreignPolicyAttribution names a grant by another tenant's policy.
+	foreignPolicyAttribution = "(another tenant's policy)"
+)
+
 // AllowedBy implements iam.AllowAttributor: it names the ABAC policy and
 // rule that grant subject the action on resource in ctx's tenant, from the
 // policy set the last ABAC sync loaded. Empty strings mean no ABAC rule
 // grants it (an RBAC grant, or no sync has loaded policies yet).
+//
+// A caller sees the names only of its own tenant's policies; a system-tenant
+// caller sees every name. A grant by a policy of any other tenant, the
+// system tenant's platform-wide policies included, is reported as
+// systemPolicyAttribution or foreignPolicyAttribution with no rule name. A
+// caller that names no tenant is treated as a tenant caller and sees no
+// other tenant's names.
 func (a *qrdbPEPRBACAuthorizer) AllowedBy(ctx context.Context, subject *iam.Subject, resource, action string) (string, string) {
-	return a.server.abacAllowAttribution.Load().allowedBy(ctx, subjectToABACIdentity(subject), resource, action)
+	tenant, policy, rule := a.server.abacAllowAttribution.Load().grantedBy(ctx, subjectToABACIdentity(subject), resource, action)
+	if policy == "" || attributionVisibleTo(subject, tenant) {
+		return policy, rule
+	}
+	if qrdbsdk.IsSystemTenant(tenant) {
+		return systemPolicyAttribution, ""
+	}
+	return foreignPolicyAttribution, ""
+}
+
+// attributionVisibleTo reports whether subject may see the names of a
+// policy that belongs to policyTenant: a system-tenant caller may see any,
+// a tenant caller only its own tenant's. A subject with no tenant may see
+// none.
+func attributionVisibleTo(subject *iam.Subject, policyTenant string) bool {
+	if subject == nil {
+		return false
+	}
+	caller := subject.TenantID
+	if caller == "" {
+		caller = subject.Tenant
+	}
+	if caller == "" {
+		return false
+	}
+	caller = qrdbsdk.NormalizeTenantID(caller)
+	if qrdbsdk.IsSystemTenant(caller) {
+		return true
+	}
+	return caller == qrdbsdk.NormalizeTenantID(policyTenant)
 }
 
 // AuthorizeAttributed decides the request and names the policy behind an
