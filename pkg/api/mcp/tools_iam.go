@@ -1899,6 +1899,17 @@ func (r *ToolRegistry) roleGrantCheck(ctx context.Context, tenantID string) iam.
 	return iam.RoleCeilingCheck(ctx, authz, qrdbsdk.IdentityFromContext(ctx), tenantID)
 }
 
+// withRoleCeiling binds the role ceiling to ctx for the RBAC role tools
+// (qrdb_role_create, qrdb_role_assign): the caller's identity and the
+// roles:assign authorizer. The RBAC role service decides it inside the write.
+func (r *ToolRegistry) withRoleCeiling(ctx context.Context) context.Context {
+	var authz qrdbsdk.Authorizer
+	if r.roleAssignAuthz != nil {
+		authz = r.roleAssignAuthz()
+	}
+	return iam.ContextWithRoleCeiling(ctx, authz, qrdbsdk.IdentityFromContext(ctx))
+}
+
 // isRoleCeilingResult reports whether err is one of iam's role-ceiling
 // results.
 func isRoleCeilingResult(err error) bool {

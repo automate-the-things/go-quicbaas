@@ -276,9 +276,12 @@ func (s *Server) respondRoleCeiling(w http.ResponseWriter, r *http.Request, err 
 		RespondError(w, r, http.StatusUnauthorized, &UnauthorizedError{Message: "authentication required"})
 		return
 	}
-	var unavailable *BarrierScopeAuthorizerUnavailableError
-	if errors.As(err, &unavailable) {
-		RespondError(w, r, http.StatusServiceUnavailable, unavailable)
+	// An authorizer that could not decide (its own outage, a failed
+	// stored-user lookup, a cancelled request) is not a denial: a generic 503,
+	// classified as gRPC and MCP classify it.
+	if iam.RoleCeilingUndecided(err) {
+		RespondError(w, r, http.StatusServiceUnavailable,
+			&BarrierScopeAuthorizerUnavailableError{Reason: "the role ceiling could not be decided"})
 		return
 	}
 	RespondError(w, r, http.StatusForbidden, &ForbiddenError{

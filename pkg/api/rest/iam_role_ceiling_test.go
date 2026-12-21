@@ -5,7 +5,7 @@ package rest
 import (
 	"bytes"
 	"context"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -63,7 +63,7 @@ func (a *ceilingAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Ide
 	if a.systemOnly[perm] && tenant == a.systemTenant {
 		return nil
 	}
-	return errors.New("denied")
+	return &qrdbsdk.PermissionDeniedError{}
 }
 
 func (a *ceilingAuthorizer) callersMade() []qrdbsdk.Identity {
@@ -405,6 +405,57 @@ func TestRoleCeiling_NoAuthorizerWired(t *testing.T) {
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
 	assertUserRoles(t, memStorage, []string{"role-kv"})
+}
+
+// outageAuthorizer cannot decide: every decision fails with an operational
+// error that is neither an RBAC nor an ABAC denial.
+type outageAuthorizer struct{}
+
+func (outageAuthorizer) Authorize(ctx context.Context, _ *qrdbsdk.Identity, _, _ string) error {
+	return fmt.Errorf("stored-user lookup: %w", context.Canceled)
+}
+
+// #2963 review P1: an authorizer that could not decide answers a generic 503,
+// never a 403, and writes nothing.
+func TestRoleCeiling_UndecidedIsUnavailable(t *testing.T) {
+	server, memStorage, handler := setupCeiling(t)
+	server.SetBarrierScopeAuthorizer(outageAuthorizer{})
+
+	w := httptest.NewRecorder()
+	handler.CreateRole(w, ceilingRequest(http.MethodPost, "/api/v1/tenants/tenant1/roles",
+		`{"name":"writer","permissions":["kv:get"]}`, tenantParams))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
+	assert.NotContains(t, w.Body.String(), "kv:get", "the answer must not name the permission")
+	_, err := memStorage.GetRoleByName(context.Background(), "tenant1", "writer")
+	require.Error(t, err, "nothing may be written when the ceiling is undecided")
+
+	w = httptest.NewRecorder()
+	handler.UpdateRole(w, ceilingRequest(http.MethodPut, "/api/v1/tenants/tenant1/roles/role-kv",
+		`{"permissions":["kv:get","users:delete"]}`, map[string]string{"tenant_id": "tenant1", "role_id": "role-kv"}))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
+	role, err := memStorage.GetRole(context.Background(), "tenant1", "role-kv")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kv:get"}, role.Permissions, "nothing may be written when the ceiling is undecided")
+}
+
+// #2963 review P0 2: a role another tenant owns is not found through the URL
+// tenant, even for a caller holding every permission it would grant, and is
+// left as it was.
+func TestRoleCeiling_UpdateRoleOfAnotherTenantIsNotFound(t *testing.T) {
+	server, memStorage, handler := setupCeiling(t)
+	ctx := context.Background()
+	_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant2", Name: "Tenant 2"})
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-t2", TenantID: "tenant2", Name: "t2", Permissions: []string{"kv:get"}}))
+	server.SetBarrierScopeAuthorizer(newCeilingAuthorizer("kv:get", "users:delete"))
+
+	w := httptest.NewRecorder()
+	handler.UpdateRole(w, ceilingRequest(http.MethodPut, "/api/v1/tenants/tenant1/roles/role-t2",
+		`{"permissions":["kv:get","users:delete"]}`, map[string]string{"tenant_id": "tenant1", "role_id": "role-t2"}))
+
+	assert.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
+	role, err := memStorage.GetRole(ctx, "tenant2", "role-t2")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"kv:get"}, role.Permissions)
 }
 
 // A role write that names a role that does not exist is refused as not found

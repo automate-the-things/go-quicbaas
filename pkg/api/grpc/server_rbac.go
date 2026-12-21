@@ -20,7 +20,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -53,7 +56,7 @@ func (s *Server) CreateRole(ctx context.Context, req *pb.CreateRoleRequest) (*pb
 		Permissions: protoPermissionsToStrings(req.GetPermissions()),
 	}
 
-	serviceResp, err := s.service.CreateAuthRole(ctx, serviceReq)
+	serviceResp, err := s.service.CreateAuthRole(s.withRoleCeiling(ctx), serviceReq)
 	if err != nil {
 		return nil, toProtoError(err)
 	}
@@ -61,6 +64,25 @@ func (s *Server) CreateRole(ctx context.Context, req *pb.CreateRoleRequest) (*pb
 	return &pb.CreateRoleResponse{
 		RoleName: serviceResp.RoleID,
 	}, nil
+}
+
+// SetRoleCeilingAuthorizer installs the resolver of go-qrdb's authorizer the
+// role ceiling of CreateRole and AssignRole is decided by (#2866). It is
+// resolved per call. Without it a role that grants any permission is refused.
+func (s *Server) SetRoleCeilingAuthorizer(resolve func() qrdbsdk.Authorizer) {
+	s.roleCeilingAuthz = resolve
+}
+
+// withRoleCeiling binds the role ceiling to ctx: the caller's identity
+// (callerIdentity) and the installed authorizer. The RBAC role service decides
+// it inside the write, so the caller can neither define nor assign a role that
+// grants a permission it does not hold in its tenant.
+func (s *Server) withRoleCeiling(ctx context.Context) context.Context {
+	var authz qrdbsdk.Authorizer
+	if s.roleCeilingAuthz != nil {
+		authz = s.roleCeilingAuthz()
+	}
+	return iam.ContextWithRoleCeiling(ctx, authz, callerIdentity(ctx))
 }
 
 // DeleteRole removes a role from the system.
@@ -133,7 +155,7 @@ func (s *Server) AssignRole(ctx context.Context, req *pb.AssignRoleRequest) (*pb
 		RoleName: req.GetRoleName(),
 	}
 
-	serviceResp, err := s.service.AssignRole(ctx, serviceReq)
+	serviceResp, err := s.service.AssignRole(s.withRoleCeiling(ctx), serviceReq)
 	if err != nil {
 		return nil, toProtoError(err)
 	}
