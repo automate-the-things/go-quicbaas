@@ -144,7 +144,6 @@ func (r *Runtime) ReclaimLeftover(id string) error {
 	return nil
 }
 
-
 // maxBundleConfigSize bounds the bundle's config.json that AdoptLeftover
 // reads.
 const maxBundleConfigSize = 4 << 20

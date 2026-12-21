@@ -209,7 +209,6 @@ func (e *libcontainerEngine) Reclaim(id string) error {
 	return container.Destroy()
 }
 
-
 // Adopt loads a container an earlier process left in the state directory
 // and takes back its running init by pidfd. libcontainer's own record must
 // name the same init as the unit state, and the init must still run with the

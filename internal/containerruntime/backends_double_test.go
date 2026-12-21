@@ -250,7 +250,7 @@ type fakeEngine struct {
 	// containers adopted.
 	adopt   func(id string, pid int, startTime uint64) (containerProcess, error)
 	adopted []string
-	starts     []processSpec
+	starts  []processSpec
 	// startConfigs are the created configurations of the started
 	// containers, in the order of starts.
 	startConfigs []*ociConfig
