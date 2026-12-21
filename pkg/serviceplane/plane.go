@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 // Verb is a lifecycle verb.
@@ -90,6 +92,50 @@ type Config struct {
 	// anything is granted or launched.
 	// Nil takes them from a Launcher that implements BrokerLauncher.
 	BrokerTenants []string
+	// Placer places each instance of a job run and releases it; a plane
+	// without one serves no job (ErrConfig). With one, the Launcher must
+	// implement ExitWaiter, the Verifier JobVerifier, and Node is required.
+	Placer Placer
+	// Node is the placement node this plane's launcher runs instances on:
+	// ReconcileJobs launches the instances placed on it, and no other.
+	Node string
+	// JobPoll is how often RunJob reads its run's progress and acts on it.
+	// Zero is DefaultJobPoll.
+	JobPoll time.Duration
+}
+
+// DefaultJobPoll is how often a run's controller reads its run when the
+// plane's Config sets no JobPoll.
+const DefaultJobPoll = time.Second
+
+// Placer places and releases a job run's instances: *placement.Placer
+// fills it. Both calls act in the job's tenant's placement namespace.
+type Placer interface {
+	Place(ctx context.Context, tenant string, req *placement.PlacementRequest) (*placement.PlaceResult, error)
+	Release(ctx context.Context, tenant, workloadID string) error
+}
+
+// ExitStatus is how a job instance stands: still running, or exited with
+// Code.
+type ExitStatus struct {
+	Exited bool
+	Code   int
+}
+
+// ExitWaiter is the Launcher capability a plane that runs jobs needs.
+// Wait inspects svc's instance once and answers whether it has exited and
+// its code; it does not block until the instance exits, since each node's
+// reconcile tick asks again. An instance whose container is gone answers
+// an error that wraps ErrInstanceGone; any other error is the engine being
+// unreachable, and the instance is asked again on the next tick.
+type ExitWaiter interface {
+	Wait(ctx context.Context, svc *Service) (ExitStatus, error)
+}
+
+// JobVerifier verifies a signed job manifest under the job domain; Keyring
+// fills it.
+type JobVerifier interface {
+	VerifyJob(sj *SignedJob) (*JobManifest, error)
 }
 
 // BrokerLauncher is a Launcher that enforces the broker privilege class's
@@ -115,6 +161,9 @@ type Plane struct {
 	renewClaim time.Duration
 	roller     Roller
 	brokers    map[string]bool
+	placer     Placer
+	node       string
+	jobPoll    time.Duration
 }
 
 // NewPlane checks cfg and returns the Plane.
@@ -163,7 +212,23 @@ func NewPlane(cfg Config) (*Plane, error) {
 		}
 		brokers[t] = true
 	}
-	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers}, nil
+	if cfg.Placer != nil {
+		if _, ok := cfg.Launcher.(ExitWaiter); !ok {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs a launcher that reports exits", ErrConfig)
+		}
+		if _, ok := cfg.Verifier.(JobVerifier); !ok {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs a verifier of signed jobs", ErrConfig)
+		}
+		if !keyPart(cfg.Node) {
+			return nil, fmt.Errorf("%w: a plane that runs jobs needs the name of its placement node", ErrConfig)
+		}
+	}
+	poll := cfg.JobPoll
+	if poll <= 0 {
+		poll = DefaultJobPoll
+	}
+	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers,
+		placer: cfg.Placer, node: cfg.Node, jobPoll: poll}, nil
 }
 
 // classAllowed refuses a broker-class manifest of a tenant that is not one
