@@ -298,8 +298,13 @@ func TestUnifiedServerTLSConfig_StandaloneKeepsItsOwnClientCAs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != f.base {
-		t.Fatal("standalone mode did not return the base config")
+	// Standalone keeps the base config's client CAs; the listener's copy
+	// only adds the tenant SAN issuer check.
+	if got.ClientCAs != f.base.ClientCAs {
+		t.Fatal("standalone mode did not keep the base config's client CAs")
+	}
+	if got.VerifyConnection == nil {
+		t.Fatal("the listener config does not check who may name a tenant by SAN")
 	}
 	f.server.clusterClientCAs.mu.Lock()
 	refreshing, checked := f.server.clusterClientCAs.refreshing, f.server.clusterClientCAs.checked

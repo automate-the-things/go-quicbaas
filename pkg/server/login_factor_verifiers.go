@@ -16,7 +16,6 @@ package server
 import (
 	"context"
 	"crypto/x509"
-	"encoding/base64"
 	"os"
 	"sync/atomic"
 	"time"
@@ -111,13 +110,10 @@ func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID st
 // tenant is empty or the factory is unbound, and delegates the actual
 // verification crypto (including revoked-factor rejection) to the xkms verifier.
 //
-// The stored fido2 factor's Credential is the base64url text of the credential
-// ID (the form qrdb indexes and every client looks up by). A Credential that
-// does not decode to a non-empty credential ID is refused with
-// FIDO2CredentialEncodingError before any tenant verifier is resolved. The
-// pinned xkms verifier compares the challenge's credential_id metadata (the
-// base64url text the client sends) with the factor's Credential as stored, so
-// the factor is handed to it unchanged.
+// The stored fido2 factor's Credential is the raw credential ID, the form the
+// pinned xkms verifier compares with the credential go-webauthn verified. An
+// empty Credential is refused with FIDO2CredentialEncodingError before any
+// tenant verifier is resolved; any other is handed to the verifier unchanged.
 func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID string, factor *qrdbsdk.AuthFactor, challenge qrdbtransport.VerifyChallenge) error {
 	if tenantID == "" {
 		return &EmptyLoginTenantError{Op: "VerifyTenant"}
@@ -125,14 +121,7 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 	if v.factory.Load() == nil {
 		return &UnboundWebAuthnFactoryError{}
 	}
-	if factor == nil {
-		return &FIDO2CredentialEncodingError{}
-	}
-	rawID, decErr := base64.RawURLEncoding.DecodeString(string(factor.Credential))
-	if decErr != nil {
-		return &FIDO2CredentialEncodingError{Cause: decErr}
-	}
-	if len(rawID) == 0 {
+	if factor == nil || len(factor.Credential) == 0 {
 		return &FIDO2CredentialEncodingError{}
 	}
 

@@ -183,17 +183,17 @@ func (e *NonTenantWebAuthnVerifyError) Error() string {
 }
 
 // FIDO2CredentialEncodingError is returned by the tenant-aware WebAuthn login
-// verifier when the fido2 factor's stored Credential is not the base64url
-// (unpadded, URL alphabet) text of a non-empty credential ID. The factor is
-// refused before any relying-party verifier sees it.
+// verifier when the fido2 factor's stored Credential holds no credential ID
+// (the factor stores the raw ID). The factor is refused before any
+// relying-party verifier sees it.
 type FIDO2CredentialEncodingError struct {
-	// Cause is the decode failure; nil when the text decoded to zero bytes.
+	// Cause is the underlying failure, if any; nil for an empty credential.
 	Cause error
 }
 
 // Error implements the error interface.
 func (e *FIDO2CredentialEncodingError) Error() string {
-	msg := "quicbaas/server: the fido2 factor's credential is not a base64url credential id"
+	msg := "quicbaas/server: the fido2 factor's credential holds no credential id"
 	if e.Cause != nil {
 		msg += ": " + e.Cause.Error()
 	}

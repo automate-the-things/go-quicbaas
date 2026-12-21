@@ -139,8 +139,12 @@ func (i *oidcSessionIssuer) Issue(ctx context.Context, identity *qrdbsdk.Identit
 	if provider == nil {
 		return "", time.Time{}, &LoginCeremonyUnavailableError{}
 	}
+	// qrdb names a resolved account by its immutable id; the IAM join resolves
+	// a session subject by the account's tenant-unique username (its email
+	// when it has one), which AccountName returns for a resolved account and
+	// which is the presented name otherwise.
 	session := iam.SessionIdentity{
-		Subject:     identity.Subject,
+		Subject:     identity.AccountName(),
 		TenantID:    identity.TenantID,
 		Roles:       identity.Roles,
 		MFAVerified: true,
