@@ -1178,3 +1178,39 @@ Options:
   fails under the pinned qrdb.
 
 **Provisional: (c).**
+
+## 22. No project surface carries go-qrdb's new ceremony initialize fields
+
+With system barrier initialize removed (question 18), the system barrier comes
+up only through the init ceremony. go-qrdb's ceremony initialize now takes a
+barrier secret and an admin credential (an admin CSR, an admin certificate or
+a generated admin key), and needs a ceremony CA or a server certificate. This
+project's ceremony initialize request on REST, gRPC and the CLI carries none
+of those fields, so no project surface can bring a passphrase system barrier
+up by itself; the in-process `quicbaasd init` path is the only one left.
+
+Options:
+
+- (a) Add the secret and admin credential fields to the ceremony initialize
+  request on every transport. Changes: new public request fields.
+- (b) No change (provisional): the system barrier comes up only in process.
+
+**Provisional: (b).** It adds no public name and changes no behaviour beyond
+what question 18 decided.
+
+## 23. The sealed-window table keeps the system barrier init verbs
+
+go-qrdb's sealed-window table still lists `barrier-initialize` and
+`shamir-initialize`, and its native REST, gRPC, QUIC and MCP surfaces still
+serve them (its service refuses them for the system barrier). This project's
+table mirrors go-qrdb's one-for-one.
+
+Options:
+
+- (a) Remove `VerbBarrierInitialize` and `VerbShamirInitialize` from this
+  project's table. Changes: two exported names, and the table no longer
+  matches go-qrdb's.
+- (b) Keep both verbs and drop only the `/api/v1` mirror paths this project
+  no longer serves (provisional).
+
+**Provisional: (b).**
