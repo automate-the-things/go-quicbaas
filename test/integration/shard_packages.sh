@@ -192,7 +192,7 @@ in_shard() {
 	*/test/integration/iam) owners=iam ;;
 	*/test/integration/secrets) owners=secrets ;;
 	*/test/integration/api/rest | */test/integration/batch | \
-		*/test/integration/certfixture/cmd | */test/integration/dek | \
+		*/test/integration/certfixture/cmd | \
 		*/test/integration/durability | */test/integration/embedded | \
 		*/test/integration/helpers | */test/integration/kms | \
 		*/test/integration/lifecycle | */test/integration/placement | \

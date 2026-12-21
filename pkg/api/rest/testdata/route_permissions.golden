@@ -15,7 +15,6 @@ DELETE /api/v1/entities/{type}/{id} permission kv:delete
 DELETE /api/v1/iam/audit permission audit_events:delete
 DELETE /api/v1/iam/sessions permission users:update
 DELETE /api/v1/iam/sessions/{id} permission users:update
-DELETE /api/v1/kms/deks/* permission keys:delete
 DELETE /api/v1/kms/keys/{name} permission keys:delete
 DELETE /api/v1/kms/keys/{name}/rotation-policy permission keys:delete
 DELETE /api/v1/kms/keys/{name}/safety permission keys:delete
@@ -141,8 +140,6 @@ GET /api/v1/init/officers permission ceremony:status
 GET /api/v1/init/status permission ceremony:status
 GET /api/v1/kms/algorithms permission keys:list
 GET /api/v1/kms/backend/status permission keys:get
-GET /api/v1/kms/deks/ permission keys:get
-GET /api/v1/kms/deks/* permission keys:get
 GET /api/v1/kms/keys permission keys:get
 GET /api/v1/kms/keys/{name} permission keys:get
 GET /api/v1/kms/keys/{name}/metadata permission keys:get
@@ -445,8 +442,6 @@ POST /api/v1/init/officer-share/complete permission ceremony:claim_share_complet
 POST /api/v1/init/sign-csr permission ceremony:sign_csr
 POST /api/v1/kms/backend/test permission keys:create
 POST /api/v1/kms/decrypt/{name} permission keys:create
-POST /api/v1/kms/deks/ permission keys:create
-POST /api/v1/kms/deks/* permission keys:create
 POST /api/v1/kms/encrypt/{name} permission keys:create
 POST /api/v1/kms/keys permission keys:create
 POST /api/v1/kms/keys/import permission keys:create
@@ -651,8 +646,6 @@ PUT /api/v1/embedding/providers/default permission admin:capabilities
 PUT /api/v1/embedding/providers/{name}/status permission admin:capabilities
 PUT /api/v1/entities/{type}/{id} permission kv:put
 PUT /api/v1/fleet/placements/{name} permission placement:manage
-PUT /api/v1/kms/deks/* permission keys:create
-PUT /api/v1/kms/deks/default permission keys:create
 PUT /api/v1/kms/keys/{name}/default permission keys:create
 PUT /api/v1/kms/keys/{name}/metadata permission keys:rotate
 PUT /api/v1/kms/keys/{name}/policy permission keys:create
