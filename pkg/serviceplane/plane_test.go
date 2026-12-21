@@ -12,7 +12,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
-var ctx = context.Background()
+var ctx = apiCtx()
 
 // holdsAllButName reports whether svc holds every grant kind but the name,
 // as a record does whose instance never launched: the name is registered
