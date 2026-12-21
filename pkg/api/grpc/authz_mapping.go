@@ -840,13 +840,11 @@ var grpcMethodPermissions = map[string]methodPermission{
 
 	// ---- quicbaas.barrier.v1.Barrier (system barrier lifecycle) ----
 	"/quicbaas.barrier.v1.Barrier/BarrierStatus":           {"tenant_barrier", "status"},
-	"/quicbaas.barrier.v1.Barrier/BarrierInitialize":       {"tenant_barrier", "init"},
 	"/quicbaas.barrier.v1.Barrier/BarrierUnseal":           {"tenant_barrier", "unseal"},
 	"/quicbaas.barrier.v1.Barrier/BarrierSeal":             {"tenant_barrier", "seal"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryStatus":   {"seal", "status"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate": {"seal", "generate_recovery"},
 	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete":   {"seal", "generate_recovery"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize": {"seal", "initialize_shamir"},
 	"/quicbaas.barrier.v1.Barrier/BarrierEnableEncryption": {"seal", "enable_encryption"},
 
 	// ---- quicbaas.tenant.v1.TenantBarrier (per-tenant barrier lifecycle) ----

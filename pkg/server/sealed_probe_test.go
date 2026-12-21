@@ -112,8 +112,9 @@ func TestServerSealedProbe_InitializedSealedDataPlaneBarrierReportsSealed(t *tes
 	status, statusErr := svc.BarrierStatus(ctx)
 	require.NoError(t, statusErr)
 	require.True(t, status.Sealed)
-	require.False(t, status.InitializedAt.IsZero(),
-		"a sealed-after-init barrier must retain its initialization timestamp")
+	// A sealed barrier reports only that it is sealed and initialized.
+	require.True(t, status.Initialized,
+		"a sealed-after-init barrier must report itself initialized")
 
 	assert.True(t, probe.IsSealed(),
 		"an initialized barrier that is sealed must arm the sealed window")

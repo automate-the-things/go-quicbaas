@@ -369,10 +369,8 @@ POST /api/v1/backups permission backup:create
 POST /api/v1/backups/{id}/restore permission backup:create
 POST /api/v1/backups/{id}/verify permission backup:create
 POST /api/v1/barrier/enable-encryption permission seal:enable_encryption
-POST /api/v1/barrier/initialize permission tenant_barrier:init
 POST /api/v1/barrier/recovery/generate permission seal:generate_recovery
 POST /api/v1/barrier/seal permission tenant_barrier:seal
-POST /api/v1/barrier/shamir/initialize permission seal:initialize_shamir
 POST /api/v1/barrier/unseal permission tenant_barrier:unseal
 POST /api/v1/batch/delete permission batch:execute
 POST /api/v1/batch/execute permission batch:execute
@@ -608,10 +606,8 @@ POST /oauth2/revoke public -:-
 POST /oauth2/token public -:-
 POST /oauth2/token-mtls public -:-
 POST /v1/barrier/enable-encryption session -:-
-POST /v1/barrier/initialize permission tenant_barrier:init
 POST /v1/barrier/recovery/generate permission seal:generate_recovery
 POST /v1/barrier/seal permission tenant_barrier:seal
-POST /v1/barrier/shamir/initialize permission seal:initialize_shamir
 POST /v1/barrier/unseal permission tenant_barrier:unseal
 POST /v1/ceremony/initialize permission ceremony:initialize
 POST /v1/ceremony/sign-csr permission ceremony:sign_csr

@@ -38,9 +38,6 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 		path   string
 		call   func(b *BarrierClient) error
 	}{
-		{"BarrierInitialize", http.MethodPost, "/v1/barrier/initialize", func(b *BarrierClient) error {
-			return b.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{})
-		}},
 		{"BarrierUnseal", http.MethodPost, "/v1/barrier/unseal", func(b *BarrierClient) error {
 			return b.BarrierUnseal(ctx, &qrdbtransport.BarrierUnsealRequest{})
 		}},
@@ -49,10 +46,6 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 		}},
 		{"BarrierStatus", http.MethodGet, "/v1/barrier/status", func(b *BarrierClient) error {
 			_, err := b.BarrierStatus(ctx)
-			return err
-		}},
-		{"BarrierInitializeShamir", http.MethodPost, "/v1/barrier/shamir/initialize", func(b *BarrierClient) error {
-			_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{})
 			return err
 		}},
 		{"BarrierEnableEncryption", http.MethodPost, "/v1/barrier/enable-encryption", func(b *BarrierClient) error {
@@ -167,10 +160,6 @@ func TestBarrierClient_EmptyResponseIsAnError(t *testing.T) {
 	}{
 		{"BarrierStatus", func(b *BarrierClient) error {
 			_, err := b.BarrierStatus(ctx)
-			return err
-		}},
-		{"BarrierInitializeShamir", func(b *BarrierClient) error {
-			_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{})
 			return err
 		}},
 		{"BarrierEnableEncryption", func(b *BarrierClient) error {
@@ -482,13 +471,6 @@ var requestFieldPINCalls = []struct {
 	name string
 	call func(ctx context.Context, b *BarrierClient) error
 }{
-	{"BarrierInitialize", func(ctx context.Context, b *BarrierClient) error {
-		return b.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{SOPin: qrdbtransport.Secret("123456")})
-	}},
-	{"BarrierInitializeShamir", func(ctx context.Context, b *BarrierClient) error {
-		_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{SOPin: qrdbtransport.Secret("123456")})
-		return err
-	}},
 	{"BarrierGenerateRecoveryKeys", func(ctx context.Context, b *BarrierClient) error {
 		_, err := b.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{SOPin: qrdbtransport.Secret("123456")})
 		return err
@@ -1029,7 +1011,6 @@ func TestBarrierClient_ShareClaimWire(t *testing.T) {
 // with a bound one is refused with *SOPINConflictError before anything is sent.
 func TestBarrierClient_SOPINInBodyWire(t *testing.T) {
 	const boundPIN = "so-pin-2538"
-	secret := []byte("barrier-secret")
 	cases := []struct {
 		name  string
 		path  string
@@ -1046,30 +1027,6 @@ func TestBarrierClient_SOPINInBodyWire(t *testing.T) {
 				return nil, b.BarrierSeal(ctx)
 			},
 			wantBody: map[string]any{"so_pin": boundPIN},
-		},
-		{
-			name: "BarrierInitialize", path: "/v1/barrier/initialize", reply: `{}`,
-			call: func(ctx context.Context, b *BarrierClient, pin string) (any, error) {
-				return nil, b.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
-					Secret: secret, SOPin: qrdbtransport.Secret(pin), UserPin: qrdbtransport.Secret("user-pin"),
-				})
-			},
-			wantBody: map[string]any{
-				"secret": base64.StdEncoding.EncodeToString(secret), "so_pin": boundPIN, "user_pin": "user-pin",
-			},
-		},
-		{
-			name: "BarrierInitializeShamir", path: "/v1/barrier/shamir/initialize",
-			reply: `{"threshold":2,"total_shares":3,"share_count":3}`,
-			call: func(ctx context.Context, b *BarrierClient, pin string) (any, error) {
-				return b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-					Threshold: 2, TotalShares: 3, SOPin: qrdbtransport.Secret(pin), UserPin: qrdbtransport.Secret("user-pin"),
-				})
-			},
-			wantBody: map[string]any{
-				"threshold": float64(2), "total_shares": float64(3), "so_pin": boundPIN, "user_pin": "user-pin",
-			},
-			wantResp: &qrdbtransport.BarrierInitializeShamirResponse{Threshold: 2, TotalShares: 3, ShareCount: 3},
 		},
 		{
 			name: "BarrierGenerateRecoveryKeys", path: "/v1/barrier/recovery/generate",

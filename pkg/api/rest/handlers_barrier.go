@@ -57,17 +57,9 @@ import (
 // ---------------------------------------------------------------------------
 
 type (
-	// barrierInitializeRequest is the JSON payload for
-	// POST /api/v1/barrier/initialize. Secret is base64 on the wire.
-	barrierInitializeRequest = qrdbtransport.BarrierInitializeRequest
-
 	// barrierUnsealRequest is the JSON payload for
 	// POST /api/v1/barrier/unseal. Secret is base64 on the wire.
 	barrierUnsealRequest = qrdbtransport.BarrierUnsealRequest
-
-	// barrierShamirInitializeRequest is the JSON payload for
-	// POST /api/v1/barrier/shamir/initialize. No secret travels on it.
-	barrierShamirInitializeRequest = qrdbtransport.BarrierInitializeShamirRequest
 
 	// barrierRecoveryGenerateRequest is the JSON payload for
 	// POST /api/v1/barrier/recovery/generate.
@@ -253,25 +245,6 @@ func (s *Server) HandleBarrierStatus(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusOK, info)
 }
 
-// HandleBarrierInitialize handles POST /api/v1/barrier/initialize.
-func (s *Server) HandleBarrierInitialize(w http.ResponseWriter, r *http.Request) {
-	if !s.requireBarrierService(w, r) {
-		return
-	}
-
-	var req barrierInitializeRequest
-	defer wipeCredential(&req.Secret)()
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if err := s.barrierSvc.BarrierInitialize(r.Context(), &req); err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // HandleBarrierUnseal handles POST /api/v1/barrier/unseal.
 func (s *Server) HandleBarrierUnseal(w http.ResponseWriter, r *http.Request) {
 	if !s.requireBarrierService(w, r) {
@@ -310,38 +283,6 @@ func (s *Server) HandleBarrierSeal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// HandleBarrierShamirInitialize handles POST /api/v1/barrier/shamir/initialize.
-func (s *Server) HandleBarrierShamirInitialize(w http.ResponseWriter, r *http.Request) {
-	if !s.requireBarrierService(w, r) {
-		return
-	}
-
-	var req barrierShamirInitializeRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Threshold <= 0 {
-		RespondBadRequest(w, r, "threshold must be greater than 0")
-		return
-	}
-	if req.TotalShares <= 0 {
-		RespondBadRequest(w, r, "total_shares must be greater than 0")
-		return
-	}
-	if req.Threshold > req.TotalShares {
-		RespondBadRequest(w, r, "threshold cannot exceed total_shares")
-		return
-	}
-
-	info, err := s.barrierSvc.BarrierInitializeShamir(r.Context(), &req)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, info)
 }
 
 // HandleBarrierRecoveryGenerate handles POST /api/v1/barrier/recovery/generate.

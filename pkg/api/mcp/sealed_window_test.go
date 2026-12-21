@@ -55,7 +55,6 @@ func TestSealedWindowDeniesTool_SealedAdmitDenyTable(t *testing.T) {
 		denied bool
 	}{
 		{"qrdb_barrier_status", false},
-		{"qrdb_barrier_initialize", false},
 		{"qrdb_barrier_unseal", false},
 		{"qrdb_ceremony_status", false},
 		{"quicbaas_ceremony_list_officers", false},

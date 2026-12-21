@@ -41,10 +41,8 @@ func TestBarrierRoutesAreRegistered(t *testing.T) {
 		path   string
 	}{
 		{"status", http.MethodGet, "/api/v1/barrier/status"},
-		{"initialize", http.MethodPost, "/api/v1/barrier/initialize"},
 		{"unseal", http.MethodPost, "/api/v1/barrier/unseal"},
 		{"seal", http.MethodPost, "/api/v1/barrier/seal"},
-		{"shamir/initialize", http.MethodPost, "/api/v1/barrier/shamir/initialize"},
 		{"recovery/generate", http.MethodPost, "/api/v1/barrier/recovery/generate"},
 		{"recovery (delete)", http.MethodDelete, "/api/v1/barrier/recovery"},
 		{"recovery/status", http.MethodGet, "/api/v1/barrier/recovery/status"},

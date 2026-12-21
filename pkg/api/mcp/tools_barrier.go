@@ -36,10 +36,8 @@ import (
 // transport exposes an identical barrier-lifecycle contract:
 //
 //   qrdb_barrier_status
-//   qrdb_barrier_initialize
 //   qrdb_barrier_unseal
 //   qrdb_barrier_seal
-//   qrdb_barrier_shamir_initialize
 //   qrdb_barrier_recovery_generate
 //   qrdb_barrier_recovery_delete
 //   qrdb_barrier_recovery_status
@@ -147,27 +145,6 @@ func (r *ToolRegistry) registerBarrierTools() {
 	})
 
 	r.addTool(ToolDefinition{
-		Name:        "qrdb_barrier_initialize",
-		Description: "Initialize the cryptographic barrier with a single-passphrase secret.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"secret": map[string]interface{}{
-					"type":        "string",
-					"description": "Passphrase used to seal the barrier on first initialisation.",
-				},
-				"barrier_strategy": map[string]interface{}{
-					"type":        "string",
-					"description": "Optional; must equal the node configured barrier strategy (see qrdb_barrier_status); a different value is refused.",
-				},
-				"so_pin":   barrierSOPinSchema,
-				"user_pin": barrierUserPinSchema,
-			},
-			"required": []string{"secret"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
 		Name:        "qrdb_barrier_unseal",
 		Description: "Unseal the barrier with the single-passphrase secret that initialised it.",
 		InputSchema: map[string]interface{}{
@@ -193,29 +170,6 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "Security Officer PIN. Required when a PIN backend with an SO PIN is configured.",
 				},
 			},
-		},
-	})
-
-	r.addTool(ToolDefinition{
-		Name:        "qrdb_barrier_shamir_initialize",
-		Description: "Initialise the barrier with Shamir secret sharing. Share material is never returned (qrdb share-free contract); officers claim their shares through the identity-gated claim endpoints.",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"threshold": map[string]interface{}{
-					"type":        "integer",
-					"description": "Minimum number of shares required to reconstruct the root key.",
-					"minimum":     1,
-				},
-				"total_shares": map[string]interface{}{
-					"type":        "integer",
-					"description": "Total number of Shamir shares to generate.",
-					"minimum":     1,
-				},
-				"so_pin":   barrierSOPinSchema,
-				"user_pin": barrierUserPinSchema,
-			},
-			"required": []string{"threshold", "total_shares"},
 		},
 	})
 
@@ -471,10 +425,8 @@ func (r *ToolRegistry) registerBarrierTools() {
 // the parent dispatcher.
 var barrierToolNames = map[string]struct{}{
 	"qrdb_barrier_status":                   {},
-	"qrdb_barrier_initialize":               {},
 	"qrdb_barrier_unseal":                   {},
 	"qrdb_barrier_seal":                     {},
-	"qrdb_barrier_shamir_initialize":        {},
 	"qrdb_barrier_recovery_generate":        {},
 	"qrdb_barrier_recovery_delete":          {},
 	"qrdb_barrier_recovery_status":          {},
@@ -484,19 +436,13 @@ var barrierToolNames = map[string]struct{}{
 	"qrdb_tenant_update_entitlements":       {},
 }
 
-// barrierSOPinSchema and barrierUserPinSchema declare the optional PIN
-// arguments the SDK MCP client sends on the PIN-gated barrier verbs. They
-// are forwarded unchanged into the go-qrdb request.
-var (
-	barrierSOPinSchema = map[string]interface{}{
-		"type":        "string",
-		"description": "Optional Security Officer PIN, forwarded to the barrier backend.",
-	}
-	barrierUserPinSchema = map[string]interface{}{
-		"type":        "string",
-		"description": "Optional user PIN, forwarded to the barrier backend.",
-	}
-)
+// barrierSOPinSchema declares the optional SO PIN argument the SDK MCP
+// client sends on the PIN-gated barrier verbs. It is forwarded unchanged into
+// the go-qrdb request.
+var barrierSOPinSchema = map[string]interface{}{
+	"type":        "string",
+	"description": "Optional Security Officer PIN, forwarded to the barrier backend.",
+}
 
 // isBarrierTool reports whether the given tool name belongs to the barrier
 // surface. Called from ToolRegistry.ExecuteTool's default branch.
@@ -512,10 +458,8 @@ type barrierExecutor func(context.Context, service.BarrierServicer, map[string]i
 // is O(1) and keeps executeBarrierTool free of a 17-arm switch.
 var barrierExecutors = map[string]barrierExecutor{
 	"qrdb_barrier_status":                   executeBarrierStatus,
-	"qrdb_barrier_initialize":               executeBarrierInitialize,
 	"qrdb_barrier_unseal":                   executeBarrierUnseal,
 	"qrdb_barrier_seal":                     executeBarrierSeal,
-	"qrdb_barrier_shamir_initialize":        executeBarrierShamirInitialize,
 	"qrdb_barrier_recovery_generate":        executeBarrierRecoveryGenerate,
 	"qrdb_barrier_recovery_delete":          executeBarrierRecoveryDelete,
 	"qrdb_barrier_recovery_status":          executeBarrierRecoveryStatus,
@@ -573,28 +517,6 @@ func executeBarrierStatus(ctx context.Context, svc service.BarrierServicer, _ ma
 	return info, nil
 }
 
-// executeBarrierInitialize implements qrdb_barrier_initialize.
-func executeBarrierInitialize(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
-	// The secret may be empty for the "none" barrier strategy (passthrough).
-	// Strategy-appropriate validation is the backend's responsibility, matching
-	// the gRPC/REST/QUIC transports which pass the secret through unvalidated.
-	secret := credentialArg(args, "secret")
-	defer secure.Wipe(secret)
-	soPIN := qrdbtransport.Secret(credentialArg(args, "so_pin"))
-	defer soPIN.Wipe()
-	userPIN := qrdbtransport.Secret(credentialArg(args, "user_pin"))
-	defer userPIN.Wipe()
-	if err := svc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
-		Secret:          secret,
-		BarrierStrategy: getString(args, "barrier_strategy"),
-		SOPin:           soPIN,
-		UserPin:         userPIN,
-	}); err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"status": "initialized"}, nil
-}
-
 // executeBarrierUnseal implements qrdb_barrier_unseal.
 func executeBarrierUnseal(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
 	secret := credentialArg(args, "secret")
@@ -616,29 +538,6 @@ func executeBarrierSeal(ctx context.Context, svc service.BarrierServicer, args m
 		return nil, err
 	}
 	return map[string]interface{}{"status": "sealed"}, nil
-}
-
-// executeBarrierShamirInitialize implements qrdb_barrier_shamir_initialize.
-func executeBarrierShamirInitialize(ctx context.Context, svc service.BarrierServicer, args map[string]interface{}) (interface{}, error) {
-	threshold := getInt(args, "threshold")
-	total := getInt(args, "total_shares")
-	if err := validateBarrierThreshold(threshold, total); err != nil {
-		return nil, err
-	}
-	soPIN := qrdbtransport.Secret(credentialArg(args, "so_pin"))
-	defer soPIN.Wipe()
-	userPIN := qrdbtransport.Secret(credentialArg(args, "user_pin"))
-	defer userPIN.Wipe()
-	info, err := svc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Threshold:   threshold,
-		TotalShares: total,
-		SOPin:       soPIN,
-		UserPin:     userPIN,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return info, nil
 }
 
 // executeBarrierRecoveryGenerate implements qrdb_barrier_recovery_generate.
@@ -851,21 +750,6 @@ func executeUpdateTenantEntitlements(ctx context.Context, gov mcpTenantGovernanc
 // ---------------------------------------------------------------------------
 // Helpers — argument parsing and response mapping
 // ---------------------------------------------------------------------------
-
-// validateBarrierThreshold enforces the threshold <= total invariant of the
-// shamir-initialize tool.
-func validateBarrierThreshold(threshold, total int) error {
-	if threshold <= 0 {
-		return &BarrierThresholdInvalidError{Reason: "threshold must be greater than 0"}
-	}
-	if total <= 0 {
-		return &BarrierThresholdInvalidError{Reason: "total must be greater than 0"}
-	}
-	if threshold > total {
-		return &BarrierThresholdInvalidError{Reason: "threshold cannot exceed total"}
-	}
-	return nil
-}
 
 // Every barrier tool answers with go-qrdb's transport response as it is: its
 // JSON tags are the wire shape REST and go-qrdb's own MCP tools serve, so no

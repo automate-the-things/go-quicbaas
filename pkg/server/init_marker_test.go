@@ -260,11 +260,11 @@ func TestResolveBarrierStrategy_MalformedMarkerSurfacesError(t *testing.T) {
 // TestBuildDataPlaneBarrierService_MarkerNoneRoundTrip is the end-to-end proof
 // of the fix: a data dir whose init marker says "none" (and a config whose
 // Seal.Strategy is the "passphrase" default with no explicit override) builds a
-// NoneStrategy barrier. The NoneStrategy passthrough accepts an EMPTY secret on
-// BarrierInitialize — exactly the call `barrier init --barrier-strategy none`
-// makes — and unseals. The passphrase DeferredSoftwareStrategy would reject the
-// empty secret, so a successful empty-secret init proves the none strategy is
-// the one actually wired.
+// NoneStrategy barrier. The NoneStrategy passthrough accepts an EMPTY secret
+// when the barrier is brought up — as the init ceremony brings it up, on the
+// barrier itself — and unseals. The passphrase DeferredSoftwareStrategy would
+// reject the empty secret, so a successful empty-secret init proves the none
+// strategy is the one actually wired.
 func TestBuildDataPlaneBarrierService_MarkerNoneRoundTrip(t *testing.T) {
 	cfg := config.Default()
 	cfg.Storage.DataDir = t.TempDir()
@@ -273,16 +273,17 @@ func TestBuildDataPlaneBarrierService_MarkerNoneRoundTrip(t *testing.T) {
 	cfg.Seal.StrategyExplicit = false
 	writeTestInitMarker(t, cfg.Storage.DataDir, "none", 0, 0)
 
-	svc, _, _, closer, err := buildDataPlaneBarrierService(cfg, nil)
+	svc, barrier, _, closer, err := buildDataPlaneBarrierService(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, svc)
+	require.NotNil(t, barrier)
 	require.NotNil(t, closer)
 	defer func() { require.NoError(t, closer.Close()) }()
 
 	ctx := t.Context()
 
 	// Empty-secret initialize succeeds ONLY for the none passthrough strategy.
-	require.NoError(t, svc.BarrierInitialize(ctx, nil),
+	require.NoError(t, barrier.Initialize(ctx, qrdbsdk.Credentials{}),
 		"none strategy must accept an empty secret; software would reject it")
 
 	info, statusErr := svc.BarrierStatus(ctx)
@@ -301,16 +302,17 @@ func TestBuildDataPlaneBarrierService_ExplicitOverrideBeatsMarker(t *testing.T) 
 	cfg.Seal.StrategyExplicit = true
 	writeTestInitMarker(t, cfg.Storage.DataDir, "none", 0, 0)
 
-	svc, _, _, closer, err := buildDataPlaneBarrierService(cfg, nil)
+	svc, barrier, _, closer, err := buildDataPlaneBarrierService(cfg, nil)
 	require.NoError(t, err)
 	require.NotNil(t, svc)
+	require.NotNil(t, barrier)
 	require.NotNil(t, closer)
 	defer func() { require.NoError(t, closer.Close()) }()
 
 	ctx := t.Context()
 
 	// Passphrase strategy rejects an empty secret — proves it, not none, is wired.
-	require.Error(t, svc.BarrierInitialize(ctx, nil),
+	require.Error(t, barrier.Initialize(ctx, qrdbsdk.Credentials{}),
 		"passphrase strategy must reject an empty secret")
 }
 

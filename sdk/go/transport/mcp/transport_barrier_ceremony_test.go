@@ -119,8 +119,6 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 		switch tool {
 		case "qrdb_barrier_status":
 			return map[string]interface{}{"sealed": false, "strategy": "shamir", "hardware_backed": true}
-		case "qrdb_barrier_shamir_initialize":
-			return map[string]interface{}{"threshold": 2, "total_shares": 3, "share_count": 3}
 		case "qrdb_barrier_recovery_generate":
 			return map[string]interface{}{"threshold": 2, "total": 2, "share_count": 2}
 		case "qrdb_barrier_recovery_status":
@@ -131,9 +129,6 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 	})
 	defer cleanup()
 
-	if err := tr.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{Secret: []byte("pw")}); err != nil {
-		t.Fatalf("BarrierInitialize: %v", err)
-	}
 	if err := tr.BarrierUnseal(ctx, &qrdbtransport.BarrierUnsealRequest{Secret: []byte("pw")}); err != nil {
 		t.Fatalf("BarrierUnseal: %v", err)
 	}
@@ -147,15 +142,6 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 	}
 	if status.Sealed || status.Strategy != "shamir" || !status.HardwareBacked {
 		t.Errorf("status mismatch: %+v", status)
-	}
-
-	shamir, err := tr.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
-		Threshold: 2, TotalShares: 3})
-	if err != nil {
-		t.Fatalf("BarrierInitializeShamir: %v", err)
-	}
-	if shamir.ShareCount != 3 || shamir.Threshold != 2 || shamir.TotalShares != 3 {
-		t.Errorf("shamir mismatch: %+v", shamir)
 	}
 
 	recovery, err := tr.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{Threshold: 2})
@@ -195,14 +181,8 @@ func TestBarrierNilRequestErrors(t *testing.T) {
 	defer tr.Close()
 	ctx := context.Background()
 
-	if err := tr.BarrierInitialize(ctx, nil); err == nil {
-		t.Error("BarrierInitialize(nil) must error")
-	}
 	if err := tr.BarrierUnseal(ctx, nil); err == nil {
 		t.Error("BarrierUnseal(nil) must error")
-	}
-	if _, err := tr.BarrierInitializeShamir(ctx, nil); err == nil {
-		t.Error("BarrierInitializeShamir(nil) must error")
 	}
 	if _, err := tr.BarrierGenerateRecoveryKeys(ctx, nil); err == nil {
 		t.Error("BarrierGenerateRecoveryKeys(nil) must error")
@@ -349,24 +329,16 @@ func TestBarrierCredentialsCrossAsPlaintext(t *testing.T) {
 			}
 			received[tool] = s
 		}
-		switch tool {
-		case "qrdb_barrier_shamir_initialize":
-			return map[string]interface{}{"threshold": 2, "total_shares": 3, "share_count": 3}
-		default:
-			return map[string]interface{}{"ok": true}
-		}
+		return map[string]interface{}{"ok": true}
 	})
 	defer cleanup()
 
 	const passphrase = "correct horse battery staple"
 
-	if err := tr.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{Secret: []byte(passphrase)}); err != nil {
-		t.Fatalf("BarrierInitialize: %v", err)
-	}
 	if err := tr.BarrierUnseal(ctx, &qrdbtransport.BarrierUnsealRequest{Secret: []byte(passphrase)}); err != nil {
 		t.Fatalf("BarrierUnseal: %v", err)
 	}
-	for _, tool := range []string{"qrdb_barrier_initialize", "qrdb_barrier_unseal"} {
+	for _, tool := range []string{"qrdb_barrier_unseal"} {
 		got, ok := received[tool]
 		if !ok {
 			t.Errorf("%s: no secret argument reached the server", tool)

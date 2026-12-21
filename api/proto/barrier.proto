@@ -27,14 +27,10 @@ option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 // Barrier exposes the storage-barrier (root-key) lifecycle through gRPC.
 // All RPCs delegate to the embedded go-qrdb BarrierClient at the QuicBaaS
 // service-layer facade.
+//
+// The system barrier is brought up only by the init ceremony: there is no
+// standalone initialize RPC.
 service Barrier {
-  // BarrierInitialize initializes the storage barrier with a single
-  // passphrase. Returns FailedPrecondition if the barrier is already
-  // initialized.
-  rpc BarrierInitialize(BarrierInitializeRequest) returns (google.protobuf.Empty) {
-      option (qrdb.v1.permission) = "tenant_barrier:init";
-  }
-
   // BarrierUnseal unseals the barrier using a single passphrase.
   rpc BarrierUnseal(BarrierUnsealRequest) returns (google.protobuf.Empty) {
       option (qrdb.v1.permission) = "tenant_barrier:unseal";
@@ -51,12 +47,6 @@ service Barrier {
   // sealing strategy, hardware backing, and initialization timestamp.
   rpc BarrierStatus(google.protobuf.Empty) returns (BarrierStatusResponse) {
       option (qrdb.v1.permission) = "tenant_barrier:status";
-  }
-
-  // BarrierShamirInitialize initializes the barrier with Shamir secret
-  // sharing, splitting the root key into threshold-of-total shares.
-  rpc BarrierShamirInitialize(BarrierShamirInitializeRequest) returns (BarrierShamirInitializeResponse) {
-      option (qrdb.v1.permission) = "seal:initialize_shamir";
   }
 
   // BarrierRecoveryGenerate generates a fresh set of recovery shares for
@@ -88,18 +78,6 @@ service Barrier {
 // Messages
 // =============================================================================
 
-// BarrierInitializeRequest initialises the barrier with a single master key.
-message BarrierInitializeRequest {
-  // secret is the raw master-key material, carried as bytes end to end.
-  bytes secret = 1;
-  // so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  // bytes so the handler can wipe it.
-  bytes so_pin = 2;
-  // user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  // bytes so the handler can wipe it.
-  bytes user_pin = 3;
-}
-
 // BarrierUnsealRequest unseals the barrier with a master key.
 message BarrierUnsealRequest {
   // secret is the raw master-key material, carried as bytes end to end.
@@ -125,34 +103,6 @@ message BarrierStatusResponse {
   // quorum when the barrier uses the Shamir strategy; zero otherwise.
   int32 shamir_threshold = 5;
   int32 shamir_total = 6;
-}
-
-// BarrierShamirInitializeRequest initialises the barrier with Shamir secret sharing.
-message BarrierShamirInitializeRequest {
-  // secret is gone: go-qrdb generates the root key and seals one share to
-  // each enrolled holder.
-  reserved 1;
-  reserved "secret";
-  int32 threshold = 2;
-  int32 total_shares = 3;
-  // so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  // bytes so the handler can wipe it.
-  bytes so_pin = 4;
-  // user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  // bytes so the handler can wipe it.
-  bytes user_pin = 5;
-}
-
-// BarrierShamirInitializeResponse is go-qrdb's share-free answer: each share
-// is sealed to an enrolled officer and claimed through the share-claim flow,
-// never returned here.
-message BarrierShamirInitializeResponse {
-  reserved 1;
-  reserved "shares";
-  int32 threshold = 2;
-  int32 total_shares = 3;
-  // share_count is go-qrdb's count of shares sealed to enrolled officers.
-  int32 share_count = 4;
 }
 
 // BarrierRecoveryGenerateRequest generates recovery keys.
