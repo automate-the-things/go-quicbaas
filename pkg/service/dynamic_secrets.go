@@ -1897,7 +1897,18 @@ func (s *dynamicSecretsHandler) ValidateCredentialLease(ctx context.Context, cre
 			return api.NewStorageOperationError("dynamicSecretsHandler.ValidateCredentialLease", "read issuance record", err)
 		}
 		if err != nil || len(pending) == 0 {
-			return ErrNotGeneratedCredential
+			// Issuance publishes the credential record and only then
+			// deletes the issuance record, so an issuance that completed
+			// between the two reads is seen by reading the credential
+			// record again: the name is a hand-stored credential only
+			// when it is still absent.
+			record, err = s.loadCredential(ctx, credentialID)
+			if err != nil {
+				return err
+			}
+			if record == nil {
+				return ErrNotGeneratedCredential
+			}
 		}
 	}
 	if record == nil || record.LeaseID == "" {

@@ -686,3 +686,67 @@ func TestDynamicSecrets_ValidateCredentialLeaseAnswersNeverMinted(t *testing.T) 
 	close(slow.release)
 	require.NoError(t, <-done)
 }
+
+
+// getHookKV runs onGet once, just before the first read of key, so a test
+// can complete a concurrent writer between two reads of the service.
+type getHookKV struct {
+	interfaces.KVStore
+	mu    sync.Mutex
+	key   string
+	onGet func()
+}
+
+func (k *getHookKV) Get(ctx context.Context, key string) ([]byte, error) {
+	k.mu.Lock()
+	hook := k.onGet
+	if key == k.key {
+		k.onGet = nil
+	} else {
+		hook = nil
+	}
+	k.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return k.KVStore.Get(ctx, key)
+}
+
+func (k *getHookKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.KVStore.(issuanceSwapper).CompareAndSwap(ctx, key, expected, next)
+}
+
+func (k *getHookKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return k.KVStore.(roleCreator).PutIfAbsent(ctx, key, value)
+}
+
+// An issuance that publishes its credential record and deletes its issuance
+// record between ValidateCredentialLease's two reads is still answered on
+// its lease: the service never classifies an active leased credential as
+// one stored by hand, which would let a direct write replace it.
+func TestDynamicSecrets_ValidateCredentialLeaseSeesIssuanceCompleteBetweenReads(t *testing.T) {
+	bg := tenantctx.WithSystem(context.Background())
+	kv := &getHookKV{KVStore: newDSStore()}
+	f := newMaterialFixtureOver(t, kv)
+	resp, err := f.svc.GenerateCredential(bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.NoError(t, err)
+	id := resp.Credential.CredentialID
+
+	// Back to the moment before the record is published: the issuance
+	// record is present and the credential record is not.
+	record, err := kv.KVStore.Get(bg, CredentialPrefix+id)
+	require.NoError(t, err)
+	require.NoError(t, kv.KVStore.Delete(bg, CredentialPrefix+id))
+	require.NoError(t, kv.KVStore.Put(bg, MintCleanupPrefix+id, []byte("pending")))
+
+	kv.mu.Lock()
+	kv.key = MintCleanupPrefix + id
+	kv.onGet = func() {
+		require.NoError(t, kv.KVStore.Put(bg, CredentialPrefix+id, record))
+		require.NoError(t, kv.KVStore.Delete(bg, MintCleanupPrefix+id))
+	}
+	kv.mu.Unlock()
+
+	err = f.svc.ValidateCredentialLease(bg, id)
+	require.NoError(t, err, "a credential whose issuance completed between the two reads was not answered on its lease")
+}
