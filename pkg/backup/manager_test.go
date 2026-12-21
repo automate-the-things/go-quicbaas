@@ -1900,7 +1900,6 @@ func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
 	_ = rc.Close()
 }
 
-
 // qrdbObjstoreFormatMarker is the object go-qrdb's object-storage engine
 // writes to mark the v2 encoded object layout.
 const qrdbObjstoreFormatMarker = "qrdb-objstore-format"
@@ -1954,7 +1953,6 @@ func storedObjectKeys(t *testing.T, dir string) []string {
 	}
 	return keys
 }
-
 
 // TestStoredObjectKeys_DecodesV2Layout builds a go-qrdb v2 object directory
 // by hand (marker, a segmented "k/" name, an "h/" name) and checks that
