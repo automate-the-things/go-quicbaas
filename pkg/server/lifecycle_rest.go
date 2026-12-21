@@ -132,6 +132,10 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 		}
 	}
 
+	// The operator and PIV CAs above may not name a tenant by SPIFFE SAN;
+	// only this cluster's CA may.
+	clonedTLSConfig = s.withTenantSANIssuerCheck(clonedTLSConfig)
+
 	// Create REST server configuration
 	restConfig := &restapi.Config{
 		Address:        fmt.Sprintf("%s:%d", s.config.Server.ResolveBindHost(s.config.Server.REST.BindAddress), s.config.Server.REST.Port),

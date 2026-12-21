@@ -27,6 +27,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -387,7 +388,9 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 	cert, err := x509.ParseCertificate(block.Bytes)
 	require.NoError(t, err)
 
-	// The certificate must carry a SPIFFE URI SAN in the configured trust domain.
+	// The certificate must carry the tenant SPIFFE URI SAN the CA names a
+	// principal by: the trust domain is the tenant, not the configured
+	// operator domain.
 	require.NotEmpty(t, cert.URIs,
 		"the init-issued admin certificate must carry a SPIFFE URI SAN; without one no tenant can be resolved at login")
 	var spiffeURI string
@@ -398,10 +401,10 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 		}
 	}
 	require.NotEmpty(t, spiffeURI, "expected a spiffe:// URI SAN, got %v", cert.URIs)
-	assert.Contains(t, spiffeURI, trustDomain,
-		"the SAN must be scoped to the configured trust domain")
-	assert.Contains(t, spiffeURI, qrdbsdk.SystemTenantID,
-		"the admin lives in the system tenant, so the SAN must name it")
+	assert.True(t, strings.HasPrefix(spiffeURI, "spiffe://"+qrdbsdk.SystemTenantID+"/"),
+		"the admin lives in the system tenant, so the SAN's trust domain must name it: %s", spiffeURI)
+	assert.NotContains(t, spiffeURI, trustDomain,
+		"a tenant certificate no longer carries the operator trust domain")
 
 	// The contract that actually matters: resolution with NO home-realm
 	// resolver — a freshly initialized node — must yield the system tenant.
@@ -409,34 +412,6 @@ func TestFirstBootBootstrap_AdminCertCarriesSystemTenantSPIFFESAN(t *testing.T) 
 	require.NoError(t, err,
 		"a fresh node with no HRD entries must still resolve the login tenant from the cert SAN")
 	assert.Equal(t, qrdbsdk.SystemTenantID, tenantID)
-}
-
-// TestFirstBootBootstrap_AdminCertSANPinsTrustDomain covers the negative half of
-// the pin: a certificate issued under one trust domain must NOT resolve against
-// a different configured trust domain.
-func TestFirstBootBootstrap_AdminCertSANPinsTrustDomain(t *testing.T) {
-	srv := withTempServer(t)
-	srv.xkmsCA = newFakeTrustedCA(t)
-	srv.config.IAM.SPIFFETrustDomain = "issued.example.test"
-
-	c := buildTestIAMComponents(t)
-
-	var banner adminEnrollmentBanner
-	restore := captureFirstBootBanner(t, &banner)
-	defer restore()
-
-	ctx := context.Background()
-	require.NoError(t, srv.firstBootBootstrap(ctx, c))
-
-	certPEM, err := os.ReadFile(banner.CertPath)
-	require.NoError(t, err)
-	block, _ := pem.Decode(certPEM)
-	require.NotNil(t, block)
-	cert, err := x509.ParseCertificate(block.Bytes)
-	require.NoError(t, err)
-
-	_, err = iam.TenantFromPeerCert(ctx, cert, "someone.else.test", nil, iam.RealmHints{})
-	require.Error(t, err, "a foreign trust domain must fail closed, never resolve")
 }
 
 // ---------------------------------------------------------------------------

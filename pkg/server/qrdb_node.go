@@ -555,7 +555,8 @@ func (s *Server) unifiedServerTLSConfig() *tls.Config {
 			}
 			// In cluster mode, also trust every member's published platform
 			// CA, so a principal one member enrolled logs in at any member.
-			return s.clusterClientCAConfig(cfg), nil
+			// Only this cluster's CA may name a tenant by SPIFFE SAN.
+			return s.withTenantSANIssuerCheck(s.clusterClientCAConfig(cfg)), nil
 		},
 	}
 }
@@ -1583,6 +1584,7 @@ func (s *Server) pivLoginModuleOptions() *xkmssdk.ServiceModulePIVLoginOptions {
 		Enabled:         s.pivLoginModuleEnabled(),
 		TrustedIssuers:  s.config.IAM.PIVLogin.TrustedIssuers,
 		AllowUnattested: s.config.IAM.PIVLogin.AllowUnattested,
+		TrustDomain:     s.config.IAM.SPIFFETrustDomain,
 	}
 }
 

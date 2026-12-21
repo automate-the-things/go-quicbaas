@@ -887,6 +887,9 @@ func (s *Server) bindCAToXKMSService() {
 	if s.config != nil {
 		trustDomain = s.config.IAM.SPIFFETrustDomain
 	}
+	// go-xkms stamps a login certificate's tenant SPIFFE SAN only under a
+	// configured trust domain; the operator's is the cluster's.
+	x.SetSPIFFETrustDomain(trustDomain)
 	x.SetCA(newTenantBoundXKMSCA(pc, trustDomain))
 }
 
