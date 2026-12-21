@@ -42,7 +42,8 @@ the node's stores.
 
 ## Q25: what remains under `require_authz` after Q24
 
-**Status: open. Provisional choice (c), marked below; no further change.**
+**Status: cause 2 decided and done. Cause 1 decided, option (a), and not
+reachable at the pinned versions: see Q26. The nine tests of cause 1 fail.**
 
 Of the thirteen tests named under Q24, three pass. Ten still fail, for the
 two causes below: one of the four `TestTenantProvisioner_*Passkey*` tests,
@@ -75,7 +76,43 @@ and the nine tests built on `newOperatorTLSIntegrationNode`.
    through the server's attestation recorder, in the tenant. Not traced
    further.
 
-### Options
+### Decided and done
+
+- **Cause 2, the passkey login after an invite activation: fixed here.**
+  Traced with probes on the node's own services, four steps failed in turn:
+  1. Activation writes the fido2 factor through the WebAuthn write-through
+     (`pkg/iam/webauthn_factor_writethrough.go`, `webAuthnFactorCredential`)
+     with the raw credential ID as its credential, in the tenant (`acme`).
+     go-qrdb's login finish resolves the factor on the login session's tenant
+     by the request's lookup key (go-qrdb `sdk/go/transport/embedded/login.go`,
+     `FinishLogin`). The REST login helper merged from main sent the base64url
+     text of the ID, the encoding before the bump, so the lookup missed:
+     `factor not found`. It now sends the raw ID, as the CLI does.
+  2. The session issuer then resolved the account in the system tenant:
+     go-qrdb hands it the login request's context, which names no tenant on
+     the public route, and the User service places the read by the context's
+     tenant. The issuer now binds the verified identity's tenant.
+  3. The token's role names (`issuerRoleClient.GetRole`) and 4. its effective
+     permissions (`issuerRBACClient.ListPermissions`) ran as the service
+     principal, which go-qrdb confines to the system tenant (`self-scope
+     permission: identity not in target tenant`). As Q24 decided for the other
+     no-caller flows, a no-caller role read by id in a named tenant and a
+     tenant subject's permission resolve run on the node's own Role service,
+     answering only that tenant's roles. Reads with a caller are unchanged.
+
+  `TestTenantProvisioner_InvitedAdminActivatesWithPasskey` passes.
+- **Cause 1, the go-xkms module's PIV login: decided (a), not done.** go-xkms
+  v0.69.0-alpha has `rest.HostConfig.CertUserService`, but this server
+  composes the module through `NewServiceModule`, whose self-built REST
+  surface (go-xkms `pkg/apimodule/module_host.go`, `restServer`) fills
+  `HostConfig` from the module's options, and no option sets that field
+  (`WithCeremonyUserService` sets `CeremonyUserService` only). Setting it
+  would mean building the module's REST server here (`WithRESTServer`, not
+  re-exported by the SDK) and copying the module's private host composition.
+  The pin itself does not hold either (Q26). The nine tests above still fail
+  at the PIV login.
+
+### Options (as first written)
 
 - **(a)** go-xkms gives the module host a seam for its certificate user
   store (or resolves it on the node's own User service, as its daemon does),
@@ -85,5 +122,53 @@ and the nine tests built on `newOperatorTLSIntegrationNode`.
   transport to wrap, so this needs a second embedded transport built here.
 - **(c)** No further change until this is decided. The ten tests above fail.
 
+Cause 2 was not an upstream defect; cause 1 is now Q26.
+
+## Q26: go-xkms v0.69.0-alpha needs go-qrdb v0.59.1-alpha
+
+**Status: open. Provisional choice (c), marked below: the pin is reverted and
+no behaviour changed.**
+
+go-xkms v0.69.0-alpha (and its SDK) requires go-qrdb and its SDK at
+v0.59.1-alpha; minimum version selection takes it. The API move was made in
+two commits, kept in the history and reverted after them: the CA servicer
+answers the two new offline-root methods with go-xkms's operation-not-supported
+error; the SDK's prepared and bearer MVCC clients forward `MovePrefix`; the
+tenant re-export test adds `QRDBTenantRegistration` and
+`QRDBSetTenantRegistrationRequest`; the SDK's `ModuleMCPToolPermissions` alias
+goes; the route wrappers stop requiring the MCP permission table. Both modules
+then build and vet. What does not follow as an API move:
+
+1. go-qrdb `pkg/api/rest/module_rpc_routes.go` (`registerModuleRPCRoutes`):
+   the REST server derives a route from every unary method a module registers
+   through `RegisterGRPC`, and panics at construction on one that has no
+   `(qrdb.v1.permission)` option and is not in `PublicGRPCMethods()`. 47 unary
+   methods in `api/proto` have neither, on purpose: `pkg/api/grpc/authz_mapping.go`
+   keeps them refused until a grant is decided (the first is
+   `/quicbaas.iam.v1.IAMService/CreateRole`). Every node boot panics, so all of
+   `pkg/server` fails. The same derivation adds a REST route and an MCP tool for
+   each method that does carry the option.
+2. go-qrdb `pkg/api/mcp/auth.go` (`registerPublicTools`,
+   `legacyMCPToolPermissioner`): a module's `MCPToolPermissions` table is
+   ignored, and a tool registered by hand through `RegisterMCP` is denied
+   unless `PublicMCPTools()` lists it; one the old table maps to a data
+   permission cannot be listed. Every tool this project's module registers is
+   hand-registered, so its MCP surface would answer permission denied.
+3. go-xkms's module host has no option for `CertUserService` (Q25, cause 1).
+
+### Options
+
+- **(a)** Take the pin and follow go-qrdb: decide, per method, a permission
+  option, a public declaration or no registration for the 47 methods; accept
+  the derived REST routes and MCP tools; move the hand-registered MCP tools to
+  derived ones (their names change, and the SDK's MCP transport and the CLI
+  follow) or declare them public with the module checking each call (opens
+  them at go-qrdb's gate). Large, and it changes the public surface.
+- **(b)** A go-xkms release on go-qrdb v0.58 with `CertUserService` and a
+  module option that sets it (with an SDK re-export), so cause 1 is wired here
+  in one place.
+- **(c)** Stay on go-xkms v0.67.0-alpha and go-qrdb v0.58.7-alpha until (a) or
+  (b) is decided. The nine tests of Q25 cause 1 keep failing.
+
 **Provisional: (c)**, the option that adds no public name and changes no
-behaviour. Nothing in this list is skipped or weakened.
+behaviour. Nothing is skipped or weakened.
