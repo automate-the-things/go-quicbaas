@@ -32,7 +32,7 @@ func TestServicePlaneRecovery_SettlesAnAbandonedClaim(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Now = now
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	if _, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatalf("deploy: %v", err)
 	}

@@ -199,16 +199,15 @@ ollama_test.go
 orchestrator_inference_ollama_test.go' ] ||
 	fail "--excluded printed '$(sh "$script" --excluded)'"
 
-# (xii) --select (#3518): every file of test/integration/cli selects every cli
-# shard (the three share one package, its TestMain and its helpers), a file
+# (xii) --select (#3518): a file of test/integration/cli that is not a test
+# file cli_owners can narrow selects every cli shard (the three share one
+# package, its TestMain and its helpers; (xiii) narrows), a file
 # of another integration package
 # (or its testdata) that package's shard, and a path outside
 # test/integration/<dir>/ nothing. The output is in --list order, once each.
 files() {
 	printf '%s\n' "$@" | sh "$script" --select | tr '\n' ' '
 }
-[ "$(files test/integration/cli/cluster_ops_test.go)" = 'cli-1 cli-2 cli-3 ' ] ||
-	fail "--select cli/cluster_ops_test.go printed '$(files test/integration/cli/cluster_ops_test.go)', want every cli shard"
 [ "$(files test/integration/cli/main_test.go)" = 'cli-1 cli-2 cli-3 ' ] ||
 	fail "--select cli/main_test.go printed '$(files test/integration/cli/main_test.go)', want every cli shard"
 [ "$(files test/integration/cli/runner.go)" = 'cli-1 cli-2 cli-3 ' ] ||
@@ -221,7 +220,72 @@ files() {
 	fail "--select helpers/testdata printed '$(files test/integration/helpers/testdata/a/b.json)', want rest2"
 [ -z "$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)" ] ||
 	fail "--select outside test/integration/<dir>/ printed '$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)', want nothing"
-got=$(files test/integration/raft/a_test.go test/integration/cluster/b_test.go test/integration/cli/barrier_test.go test/integration/raft/c.go)
+got=$(files test/integration/raft/a_test.go test/integration/cluster/b_test.go test/integration/cli/runner.go test/integration/raft/c.go)
 [ "$got" = 'cli-1 cli-2 cli-3 core rest1 ' ] || fail "--select mixed printed '$got', want 'cli-1 cli-2 cli-3 core rest1 '"
+
+# (xiii) --select (#3499): a changed cli test file selects only the cli shard
+# whose cli_files lists it when no other file of the package names what it
+# declares; otherwise, and for a file no list names, a deleted file, or one
+# that declares a method, TestMain, init, a var, a const or a type block,
+# every cli shard. The fixture's file names are real cli_files entries.
+mkdir "$work/fy" "$work/fy/cli"
+cp "$script" "$work/fy/shard_packages.sh"
+fy() {
+	printf 'test/integration/cli/%s\n' "$@" | sh "$work/fy/shard_packages.sh" --select | tr '\n' ' '
+}
+fyw() { # <file> <content>
+	printf 'package cli\n\nimport "testing"\n\n%s\n' "$2" >"$work/fy/cli/$1"
+}
+fyw backup_test.go 'func TestBackupFixture(t *testing.T) { backupLocal() }
+
+func backupLocal() {}
+
+type backupRow struct{}'
+fyw cache_test.go 'func TestCacheFixture(t *testing.T) {}
+
+func cacheShared() {}'
+fyw data_test.go 'func TestDataFixture(t *testing.T) { cacheShared() }'
+fyw registry_test.go 'func TestRegistryFixture(t *testing.T) {}
+
+func registryNamed() {}'
+fyw rag_test.go '// registryNamed is named here, in a comment only.
+func TestRagFixture(t *testing.T) {}'
+fyw credential_test.go 'var credentialMarker = 1
+
+func TestCredentialFixture(t *testing.T) {}'
+fyw kms_test.go 'func (k *kmsFixture) run() {}
+
+type kmsFixture struct{}
+
+func TestKMSFixture(t *testing.T) {}'
+fyw main_test.go 'func TestMain(m *testing.M) {}'
+fyw cluster_ops_test.go 'func init() {}
+
+func TestClusterOpsFixture(t *testing.T) {}'
+fyw iam_mfa_test.go 'const mfaDigits = 6
+
+func TestMFAFixture(t *testing.T) {}'
+fyw secrets_test.go 'type (
+	secretsA struct{}
+)
+
+func TestSecretsFixture(t *testing.T) {}'
+fyw unlisted_test.go 'func TestUnlistedFixture(t *testing.T) {}'
+fyw runner.go 'func cliRunnerFixture() {}'
+fyw barrier_ports_test.go 'func TestBarrierPortsFixture(t *testing.T) {}'
+every='cli-1 cli-2 cli-3 '
+for c in 'backup_test.go:cli-2 ' 'data_test.go:cli-2 ' 'rag_test.go:cli-2 ' \
+	"cache_test.go:$every" "registry_test.go:$every" "credential_test.go:$every" \
+	"kms_test.go:$every" "main_test.go:$every" "cluster_ops_test.go:$every" \
+	"iam_mfa_test.go:$every" "secrets_test.go:$every" "unlisted_test.go:$every" \
+	"account_test.go:$every" "runner.go:$every" "testdata/x.json:$every"; do
+	f=${c%%:*} want=${c#*:}
+	got=$(fy "$f")
+	[ "$got" = "$want" ] || fail "--select cli/$f printed '$got', want '$want'"
+done
+got=$(fy backup_test.go barrier_ports_test.go)
+[ "$got" = 'cli-2 cli-3 ' ] || fail "--select two narrowed cli files printed '$got', want 'cli-2 cli-3 '"
+got=$(printf '%s\n' test/integration/cli/backup_test.go test/integration/raft/a_test.go | sh "$work/fy/shard_packages.sh" --select | tr '\n' ' ')
+[ "$got" = 'cli-2 rest1 ' ] || fail "--select cli/backup_test.go and raft/ printed '$got', want 'cli-2 rest1 '"
 
 echo "shard_packages_test: ok"

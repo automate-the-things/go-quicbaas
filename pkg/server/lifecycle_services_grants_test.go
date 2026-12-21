@@ -61,7 +61,7 @@ func requireGrantsNotReady(t *testing.T, err error, missing string) {
 func TestServicePlaneGrants_AppSuppliedGrantsAreKept(t *testing.T) {
 	srv := grantsTestServer(t)
 	supplied := serviceplanetest.Grants()
-	got, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{Grants: supplied}, nil)
+	got, err := srv.servicePlaneGrants(servicesAPICtx(), service.ServicePlaneRuntime{Grants: supplied}, nil)
 	if err != nil {
 		t.Fatalf("servicePlaneGrants: %v", err)
 	}
@@ -77,14 +77,14 @@ func TestServicePlaneGrants_AppSuppliedGrantsAreKept(t *testing.T) {
 
 func TestServicePlaneGrants_NoCAIsNotReady(t *testing.T) {
 	srv := grantsTestServer(t)
-	_, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, nil)
+	_, err := srv.servicePlaneGrants(servicesAPICtx(), service.ServicePlaneRuntime{}, nil)
 	requireGrantsNotReady(t, err, "certificate authority")
 }
 
 func TestServicePlaneGrants_NoSecretsIsNotReady(t *testing.T) {
 	srv := grantsTestServer(t)
 	srv.xkmsCA = xkmsca.New(t, "service plane grants "+t.Name())
-	_, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, nil)
+	_, err := srv.servicePlaneGrants(servicesAPICtx(), service.ServicePlaneRuntime{}, nil)
 	requireGrantsNotReady(t, err, "secrets manager")
 }
 
@@ -93,11 +93,11 @@ func TestServicePlaneGrants_NoIdentityStoreIsNotReady(t *testing.T) {
 	srv.xkmsCA = xkmsca.New(t, "service plane grants "+t.Name())
 	srv.secretsManager = &secrets.Manager{}
 
-	_, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, nil)
+	_, err := srv.servicePlaneGrants(servicesAPICtx(), service.ServicePlaneRuntime{}, nil)
 	requireGrantsNotReady(t, err, "IAM identity store")
 
 	srv.iamComponents = &iamComponents{}
-	_, err = srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, nil)
+	_, err = srv.servicePlaneGrants(servicesAPICtx(), service.ServicePlaneRuntime{}, nil)
 	requireGrantsNotReady(t, err, "IAM identity store")
 }
 
@@ -106,7 +106,7 @@ func TestServicePlaneGrants_IAMNotAttachedIsNotReady(t *testing.T) {
 	srv.iamReady.Store(false)
 	srv.xkmsCA = xkmsca.New(t, "service plane grants "+t.Name())
 	srv.secretsManager = &secrets.Manager{}
-	_, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, nil)
+	_, err := srv.servicePlaneGrants(servicesAPICtx(), service.ServicePlaneRuntime{}, nil)
 	requireGrantsNotReady(t, err, "IAM identity store")
 }
 
@@ -149,7 +149,7 @@ func TestServiceGrantCA_FollowsTheCAUpdateCASwapsIn(t *testing.T) {
 
 	// The plane holds this CA from build time on, as grants.Config.CA.
 	ca := srv.serviceGrantsCA()
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	if _, err := ca.SignCSR(ctx, nil, nil); err != nil {
 		t.Fatalf("SignCSR before the swap: %v", err)
 	}
@@ -173,10 +173,10 @@ func TestServiceGrantCA_FollowsTheCAUpdateCASwapsIn(t *testing.T) {
 func TestServiceGrantCA_NoCAFailsWithoutPanic(t *testing.T) {
 	srv := grantsTestServer(t)
 	ca := srv.serviceGrantsCA()
-	if _, err := ca.SignCSR(context.Background(), nil, nil); !errors.Is(err, errServiceGrantNoCA) {
+	if _, err := ca.SignCSR(servicesAPICtx(), nil, nil); !errors.Is(err, errServiceGrantNoCA) {
 		t.Fatalf("SignCSR with no CA: err = %v, want errServiceGrantNoCA", err)
 	}
-	if err := ca.Revoke(context.Background(), big.NewInt(1), 0); !errors.Is(err, errServiceGrantNoCA) {
+	if err := ca.Revoke(servicesAPICtx(), big.NewInt(1), 0); !errors.Is(err, errServiceGrantNoCA) {
 		t.Fatalf("Revoke with no CA: err = %v, want errServiceGrantNoCA", err)
 	}
 }
@@ -212,7 +212,7 @@ func TestServiceGrantCA_RevokeReachesTheIssuerAfterUpdateCA(t *testing.T) {
 	}
 	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 
 	ref, err := id.Grant(ctx, m, "")
 	if err != nil {
@@ -252,7 +252,7 @@ func grantsRestartServer(t *testing.T, ca xkmssdk.TrustedCA, guard serviceplane.
 	}
 	srv.caAdapter = adapter
 	srv.caWired.Store(true)
-	if err := srv.attachServiceGrantIssuerStore(context.Background(), guard, kv); err != nil {
+	if err := srv.attachServiceGrantIssuerStore(servicesAPICtx(), guard, kv); err != nil {
 		t.Fatalf("attachServiceGrantIssuerStore: %v", err)
 	}
 	return srv
@@ -273,7 +273,7 @@ func TestServiceGrantCA_IssuerRecordSurvivesARestart(t *testing.T) {
 	}
 	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	ref, err := id.Grant(ctx, m, "")
 	if err != nil {
 		t.Fatalf("Grant: %v", err)
@@ -335,7 +335,7 @@ func TestServiceGrantCA_RestartAfterUpdateCALeavesTheOldCredentialToExpire(t *te
 	}
 	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	prior, err := id.Grant(ctx, m, "")
 	if err != nil {
 		t.Fatalf("Grant: %v", err)
@@ -397,7 +397,7 @@ func TestServiceGrantCA_UndeployAfterUpdateCAAndRestartFreesTheName(t *testing.T
 		t.Fatal("the runtime has no identity grant to replace")
 	}
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	if _, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
@@ -436,7 +436,7 @@ func grantsTestCert(t *testing.T, ca xkmssdk.TrustedCA) *x509.Certificate {
 	}
 	// The pinned CA signs no request that names no tenant; the grant's own
 	// issuance names the manifest's tenant the same way.
-	cert, err := ca.SignCSR(context.Background(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), &xkmssdk.TrustedCASignOptions{TenantID: "acme"})
+	cert, err := ca.SignCSR(servicesAPICtx(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), &xkmssdk.TrustedCASignOptions{TenantID: "acme"})
 	if err != nil {
 		t.Fatalf("SignCSR: %v", err)
 	}
@@ -447,10 +447,10 @@ func grantsTestCert(t *testing.T, ca xkmssdk.TrustedCA) *x509.Certificate {
 func TestServiceGrantCA_TamperedIssuerRecordIsRefused(t *testing.T) {
 	kv := kvstore.NewMemory()
 	guard := &rolloutGuard{kv: kv}
-	if _, err := guard.Create(context.Background(), serviceGrantIssuerPrefix+"00ff", []byte("not a key")); err != nil {
+	if _, err := guard.Create(servicesAPICtx(), serviceGrantIssuerPrefix+"00ff", []byte("not a key")); err != nil {
 		t.Fatal(err)
 	}
-	err := grantsTestServer(t).attachServiceGrantIssuerStore(context.Background(), guard, kv)
+	err := grantsTestServer(t).attachServiceGrantIssuerStore(servicesAPICtx(), guard, kv)
 	var rec *ServiceGrantIssuerRecordError
 	if !errors.As(err, &rec) || rec.Issuer != "00ff" {
 		t.Fatalf("err = %v, want ServiceGrantIssuerRecordError for 00ff", err)
@@ -479,19 +479,19 @@ func TestServiceGrantCA_UnsupportedCAKeyIsRefusedAtConfiguration(t *testing.T) {
 	srv := grantsTestServer(t)
 	ca := &unsupportedKeyCA{TrustedCA: xkmsca.New(t, "service grants mldsa "+t.Name())}
 	srv.xkmsCA = ca
-	_, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, nil)
+	_, err := srv.servicePlaneGrants(servicesAPICtx(), service.ServicePlaneRuntime{}, nil)
 	var keyErr *ServiceGrantCAKeyError
 	if !errors.As(err, &keyErr) {
 		t.Fatalf("servicePlaneGrants: err = %v, want ServiceGrantCAKeyError", err)
 	}
-	_, err = srv.serviceGrantsCA().SignCSR(context.Background(), []byte("csr"), nil)
+	_, err = srv.serviceGrantsCA().SignCSR(servicesAPICtx(), []byte("csr"), nil)
 	if !errors.As(err, &keyErr) {
 		t.Fatalf("SignCSR: err = %v, want ServiceGrantCAKeyError", err)
 	}
 	if ca.signs != 0 {
 		t.Fatalf("the unsupported CA signed %d CSRs", ca.signs)
 	}
-	if err := srv.RetainServiceGrantCA(context.Background(), ca); !errors.As(err, &keyErr) {
+	if err := srv.RetainServiceGrantCA(servicesAPICtx(), ca); !errors.As(err, &keyErr) {
 		t.Fatalf("RetainServiceGrantCA: err = %v, want ServiceGrantCAKeyError", err)
 	}
 }
@@ -514,7 +514,7 @@ func TestServiceGrantCA_UpdateCARefusesAnUnsupportedKey(t *testing.T) {
 		t.Fatalf("secrets.NewManager: %v", err)
 	}
 	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
-	if _, err := id.Grant(context.Background(), serviceplanetest.Manifest("acme", "web"), ""); err != nil {
+	if _, err := id.Grant(servicesAPICtx(), serviceplanetest.Manifest("acme", "web"), ""); err != nil {
 		t.Fatalf("Grant after a refused UpdateCA: %v", err)
 	}
 	if mldsa.signs != 0 {

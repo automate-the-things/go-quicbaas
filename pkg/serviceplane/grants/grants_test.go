@@ -159,7 +159,7 @@ func (e *env) grant(k serviceplane.GrantKind) serviceplane.Grant {
 
 func (e *env) kept(t *testing.T, tenant, path string) *x509.Certificate {
 	t.Helper()
-	data, _, err := e.secrets.Get(tenantctx.WithTenant(context.Background(), tenant), path)
+	data, _, err := e.secrets.Get(tenantctx.WithTenant(apiCtx(), tenant), path)
 	require.NoError(t, err)
 	var cert *x509.Certificate
 	key := false
@@ -193,7 +193,7 @@ func TestIdentity_IssuesAnX509SVIDAndRevokesIt(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantIdentity)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -233,7 +233,7 @@ func TestIdentity_ReissuesAnSVIDUnderAnotherIDAndRevokesTheOld(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantIdentity)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	first, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -252,7 +252,7 @@ func TestIdentity_ReissuesAnSVIDUnderAnotherIDAndRevokesTheOld(t *testing.T) {
 func TestGrants_RefuseAnEmptyTrustDomain(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	for name, g := range map[string]serviceplane.Grant{
 		"identity": &Identity{CA: e.ca, Secrets: e.secrets},
 		"rbac":     &RBAC{Roles: e.roles},
@@ -268,7 +268,7 @@ func TestCertificate_IssuesTheRegisteredNamesLeaf(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantCertificate)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -287,7 +287,7 @@ func TestCertificate_IssuesTheRegisteredNamesLeaf(t *testing.T) {
 func TestCertificate_OrdersTheLeafThroughACME(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	ref, err := e.grant(serviceplane.GrantCertificate).Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -310,7 +310,7 @@ func TestCertificate_ALeafForAnotherKeyIsRefusedAndRevoked(t *testing.T) {
 	e := newEnv(t)
 	e.acme.swapKey = true
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := e.grant(serviceplane.GrantCertificate).Grant(ctx, m, "")
 	var order *ACMEOrderError
@@ -325,7 +325,7 @@ func TestCertificate_AFailedOrderGrantsNothing(t *testing.T) {
 	e := newEnv(t)
 	e.acme.err = errors.New("order refused")
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := e.grant(serviceplane.GrantCertificate).Grant(ctx, m, "")
 	var order *ACMEOrderError
@@ -340,7 +340,7 @@ func TestName_RegistersInTheTenantsRegistry(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantName)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	_, err := g.Grant(ctx, m, "")
@@ -373,7 +373,7 @@ func TestName_RedeployMovesThePort(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantName)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	m.Ports = []serviceplane.Port{{Name: "https", Port: 8443, Protocol: "tcp"}}
@@ -425,7 +425,7 @@ func TestPlane_SwitchSlotMovesTheRegisteredName(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
@@ -481,7 +481,7 @@ func TestPlane_RequestRoutesToTheActiveSlotEndpoint(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
@@ -540,7 +540,7 @@ func TestName_RefusesASlotThatIsNotADNSLabel(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantName)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := g.Grant(serviceplane.WithSlot(ctx, "B_bad"), m, "")
 	var cfg *ConfigError
@@ -555,7 +555,7 @@ func TestPlane_DeployRefusesAPrefixWithExistingSecrets(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 	m := serviceplanetest.Manifest("acme", "web")
 
@@ -592,7 +592,7 @@ func TestDeploy_ExistingSecretAtCredentialPathIsRefused(t *testing.T) {
 			rt := serviceplanetest.NewRuntime(t)
 			rt.Grants = e.grants
 			plane := rt.Plane(t)
-			ctx := context.Background()
+			ctx := apiCtx()
 			acme := tenantctx.WithTenant(ctx, "acme")
 			m := serviceplanetest.Manifest("acme", "web")
 
@@ -629,7 +629,7 @@ func TestDeploy_ReservedSecretNameIsRefusedUntilTheTenantDeletesIt(t *testing.T)
 			rt := serviceplanetest.NewRuntime(t)
 			rt.Grants = e.grants
 			plane := rt.Plane(t)
-			ctx := context.Background()
+			ctx := apiCtx()
 			acme := tenantctx.WithTenant(ctx, "acme")
 			m := serviceplanetest.Manifest("acme", "web")
 			require.NoError(t, e.secrets.Store(acme, tc.path(m), map[string][]byte{"data": []byte("the tenant's own")}, nil))
@@ -658,7 +658,7 @@ func TestPlane_UndeployLeftoverSecretBlocksANewDeploy(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 	m := serviceplanetest.Manifest("acme", "web")
 
@@ -680,7 +680,7 @@ func TestPlane_RedeployKeepsItsSecretsBinding(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.RollingPlane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 	m := serviceplanetest.Manifest("acme", "web")
 
@@ -702,7 +702,7 @@ func TestName_AnExpiredLeaseIsRegisteredAgain(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantName)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 	ctx = serviceplane.WithEndpoint(ctx, "node-a.example:31001")
 
@@ -726,7 +726,7 @@ func TestName_RevokeAcceptsABareLeaseRef(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantName)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	ref, err := g.Grant(serviceplane.WithEndpoint(ctx, "node-a.example:31001"), m, "")
@@ -745,7 +745,7 @@ func TestRBAC_BindsTheBuiltInRoleToTheIdentity(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantRBAC)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := g.Grant(ctx, m, "")
 	require.Error(t, err, "no SVID yet: the principal has no login key")
@@ -783,7 +783,7 @@ func TestIdentity_RenewsAnSVIDBeforeItExpires(t *testing.T) {
 	id, ok := e.grant(serviceplane.GrantIdentity).(*Identity)
 	require.True(t, ok)
 	rbac := e.grant(serviceplane.GrantRBAC)
-	ctx := context.Background()
+	ctx := apiCtx()
 	const principal = "acme|spiffe://acme/svc/web.default"
 
 	first, err := id.Grant(ctx, m, "")
@@ -836,7 +836,7 @@ func TestSecrets_BindsTheNamespaceToTheIdentity(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantSecrets)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	ref, err := g.Grant(ctx, m, "")
@@ -858,7 +858,7 @@ func TestSecrets_BindsTheNamespaceToTheIdentity(t *testing.T) {
 func TestSecrets_ReservedNamespaceRefusesAnotherOwner(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	ref, err := e.grant(serviceplane.GrantSecrets).Grant(ctx, m, "")
@@ -896,7 +896,7 @@ func TestIdentity_NamespaceIsPartOfTheWorkloadPath(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	m.Namespace = "team-a"
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	const want = "spiffe://acme/svc/web.team-a"
@@ -991,7 +991,7 @@ func TestPlane_DeployGrantsAndUndeployRevokesThemAll(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.RollingPlane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	svc, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
@@ -1035,7 +1035,7 @@ func TestPlane_RenewNamesReRegistersAnExpiredName(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
@@ -1090,7 +1090,7 @@ func TestPlane_TwoTenantsDeployTheSameName(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
 	require.NoError(t, err)
@@ -1129,7 +1129,7 @@ func TestPlane_AFailedGrantRevokesTheOnesMade(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
@@ -1225,7 +1225,7 @@ func TestPlane_ALostDeploySettlementStillRevokesOnUndeploy(t *testing.T) {
 		Store: store, Verifier: rt.Verifier, Launcher: losingLauncher{guard: guard}, Grants: e.grants, Now: now,
 	})
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	_, err = plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
@@ -1254,7 +1254,7 @@ func TestPlane_ALostDeploySettlementStillRevokesOnUndeploy(t *testing.T) {
 func TestIdentity_RevokeTwiceSucceeds(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	for _, k := range []serviceplane.GrantKind{serviceplane.GrantIdentity, serviceplane.GrantCertificate} {
 		g := e.grant(k)
 		ref, err := g.Grant(ctx, m, "")
@@ -1268,7 +1268,7 @@ func TestSecrets_RevokeTwiceSucceeds(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantSecrets)
-	ctx := context.Background()
+	ctx := apiCtx()
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
 	require.NoError(t, g.Revoke(ctx, m, ref))
@@ -1324,7 +1324,7 @@ func TestPlane_RedeployAfterAPartialUndeployGrantsAnew(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.RollingPlane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
 	require.NoError(t, err)
@@ -1358,7 +1358,7 @@ func TestCertificate_RenewsTheLeafBeforeItExpires(t *testing.T) {
 	m := serviceplanetest.Manifest("acme", "web")
 	g, ok := e.grant(serviceplane.GrantCertificate).(*Certificate)
 	require.True(t, ok)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	first, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -1420,7 +1420,7 @@ func TestIdentity_AFailedPriorRevokeKeepsThePriorSVID(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	id := e.grant(serviceplane.GrantIdentity).(*Identity)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := id.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -1498,7 +1498,7 @@ func TestIdentity_RevokeReachesTheIssuerAfterTheCAIsReplaced(t *testing.T) {
 		revokes: map[string]int{},
 	}
 	id.CA = ca
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	ref, err := id.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -1532,7 +1532,7 @@ func TestCertificate_AFailedPriorRevokeKeepsThePriorLeaf(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
 	g := e.grant(serviceplane.GrantCertificate).(*Certificate)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -1571,7 +1571,7 @@ func TestIdentity_PriorRevokeAtAnUnknownIssuerLeavesItToExpire(t *testing.T) {
 	id := e.grant(serviceplane.GrantIdentity).(*Identity)
 	ca := goneIssuerCA(t, e)
 	id.CA = ca
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	prior, err := id.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -1600,7 +1600,7 @@ func TestCertificate_PriorRevokeAtAnUnknownIssuerLeavesItToExpire(t *testing.T) 
 	ca := goneIssuerCA(t, e)
 	g.CA = ca
 	g.ACME = &fakeACME{ca: ca}
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	prior, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -1633,7 +1633,7 @@ func TestName_AFailedReplacementKeepsThePriorName(t *testing.T) {
 	g := e.grant(serviceplane.GrantName).(*Name)
 	g.Registry = flaky
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	m.Ports = []serviceplane.Port{{Name: "https", Port: 8443, Protocol: "tcp"}}
@@ -1677,7 +1677,7 @@ func TestPlane_UndeployRetriesAfterPartialCleanup(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
@@ -1711,13 +1711,13 @@ var _ CA = xkmssdk.TrustedCA(nil)
 func TestWithdraw_RefusesAMalformedSerial(t *testing.T) {
 	e := newEnv(t)
 	var bad *RefError
-	assert.ErrorAs(t, withdraw(context.Background(), e.ca, e.secrets, "p", serviceplane.GrantCertificate, "zz"), &bad)
+	assert.ErrorAs(t, withdraw(apiCtx(), e.ca, e.secrets, "p", serviceplane.GrantCertificate, "zz"), &bad)
 }
 
 func TestIdentity_KeepsALoadableKeyPair(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := context.Background()
+	ctx := apiCtx()
 	for kind, path := range map[serviceplane.GrantKind]string{
 		serviceplane.GrantIdentity:    "tenant/acme/services/web/svid",
 		serviceplane.GrantCertificate: "tenant/acme/services/web/tls",
@@ -1748,7 +1748,7 @@ func TestPlane_RenewCredentialsBeforeExpiryAndDeliverThem(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.Plane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
 	require.NoError(t, err)
@@ -1817,7 +1817,7 @@ func TestPlane_ARolledBackRenewalRebindsTheRole(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
 	plane := rt.RollingPlane(t)
-	ctx := context.Background()
+	ctx := apiCtx()
 	sign := func(m *serviceplane.Manifest) *serviceplane.SignedManifest {
 		sm, err := serviceplane.Sign(m, serviceplanetest.KeyID, rt.Key)
 		require.NoError(t, err)
