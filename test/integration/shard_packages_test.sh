@@ -199,4 +199,29 @@ ollama_test.go
 orchestrator_inference_ollama_test.go' ] ||
 	fail "--excluded printed '$(sh "$script" --excluded)'"
 
+# (xii) --select (#3518): every file of test/integration/cli selects every cli
+# shard (the three share one package, its TestMain and its helpers), a file
+# of another integration package
+# (or its testdata) that package's shard, and a path outside
+# test/integration/<dir>/ nothing. The output is in --list order, once each.
+files() {
+	printf '%s\n' "$@" | sh "$script" --select | tr '\n' ' '
+}
+[ "$(files test/integration/cli/cluster_ops_test.go)" = 'cli-1 cli-2 cli-3 ' ] ||
+	fail "--select cli/cluster_ops_test.go printed '$(files test/integration/cli/cluster_ops_test.go)', want every cli shard"
+[ "$(files test/integration/cli/main_test.go)" = 'cli-1 cli-2 cli-3 ' ] ||
+	fail "--select cli/main_test.go printed '$(files test/integration/cli/main_test.go)', want every cli shard"
+[ "$(files test/integration/cli/runner.go)" = 'cli-1 cli-2 cli-3 ' ] ||
+	fail "--select cli/runner.go printed '$(files test/integration/cli/runner.go)', want every cli shard"
+[ "$(files test/integration/cluster/rebalance_test.go)" = 'core ' ] ||
+	fail "--select cluster/ printed '$(files test/integration/cluster/rebalance_test.go)', want core"
+[ "$(files test/integration/raft/x_test.go)" = 'rest1 ' ] ||
+	fail "--select raft/ printed '$(files test/integration/raft/x_test.go)', want rest1"
+[ "$(files test/integration/helpers/testdata/a/b.json)" = 'rest2 ' ] ||
+	fail "--select helpers/testdata printed '$(files test/integration/helpers/testdata/a/b.json)', want rest2"
+[ -z "$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)" ] ||
+	fail "--select outside test/integration/<dir>/ printed '$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)', want nothing"
+got=$(files test/integration/raft/a_test.go test/integration/cluster/b_test.go test/integration/cli/barrier_test.go test/integration/raft/c.go)
+[ "$got" = 'cli-1 cli-2 cli-3 core rest1 ' ] || fail "--select mixed printed '$got', want 'cli-1 cli-2 cli-3 core rest1 '"
+
 echo "shard_packages_test: ok"
