@@ -287,7 +287,6 @@ func TestSDKToolNameContract_NoStaleExemptions(t *testing.T) {
 	}
 }
 
-
 // discoverSDKCalls parses every SDK service client and returns the distinct
 // (service, method) pairs handed to transport.Request. RequestStream is
 // excluded: the MCP transport reports Unimplemented for streaming by design.
