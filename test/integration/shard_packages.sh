@@ -17,6 +17,17 @@
 #   shard_packages.sh --excluded   print the test files of test/integration/cli
 #                                  that no cli shard runs (cli_excluded), one
 #                                  per line
+#   shard_packages.sh --select     read repository-relative file paths on
+#                                  stdin and print, in --list order, the
+#                                  shards that run them: every file of
+#                                  test/integration/cli selects every cli
+#                                  shard, because the three share one package
+#                                  and its TestMain; a file in any
+#                                  other test/integration/ package directory
+#                                  selects that package's shard. A path outside
+#                                  test/integration/<dir>/ selects nothing
+#                                  here; scripts/ci-integration-shards.py
+#                                  decides it
 #
 # The shards split the suite so each fits its own job limit (#3002):
 #   cli-1, cli-2, cli-3  the package ending /test/integration/cli, each running
@@ -45,7 +56,7 @@ set -eu
 SHARDS='cli-1 cli-2 cli-3 iam core secrets rest1 rest2'
 
 usage() {
-	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD | shard_packages.sh --files SHARD | shard_packages.sh --excluded" >&2
+	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD | shard_packages.sh --files SHARD | shard_packages.sh --excluded | shard_packages.sh --select < files" >&2
 	echo "shards: $SHARDS (empty: every package)" >&2
 }
 
@@ -197,6 +208,43 @@ in_shard() {
 	done
 	return 1
 }
+
+# --select: the shards that run each changed file
+# (scripts/ci-integration-shards.py, #3518). A testdata directory belongs to
+# the package above it.
+if [ "$shard" = --select ]; then
+	picked=' '
+	while IFS= read -r f || [ -n "$f" ]; do
+		case "$f" in
+		test/integration/*/*) ;;
+		*) continue ;;
+		esac
+		dir=${f%/*}
+		case "$dir" in
+		*/testdata/* | */testdata) dir=${dir%%/testdata*} ;;
+		esac
+		if [ "$dir" = test/integration/cli ]; then
+			owners='cli-1 cli-2 cli-3'
+		else
+			owners=''
+			for c in $SHARDS; do
+				in_shard "x/$dir" "$c" && owners="$owners $c"
+			done
+		fi
+		for o in $owners; do
+			case "$picked" in
+			*" $o "*) ;;
+			*) picked="$picked$o " ;;
+			esac
+		done
+	done
+	for c in $SHARDS; do
+		case "$picked" in
+		*" $c "*) echo "$c" ;;
+		esac
+	done
+	exit 0
+fi
 
 case "$shard" in
 '')
