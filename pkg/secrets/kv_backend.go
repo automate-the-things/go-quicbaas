@@ -520,28 +520,40 @@ func (b *KVBackend) pruneVersions(ctx context.Context, path string, keep int, ex
 	// lifetime's records, so this prune deletes nothing. A recreation after
 	// this check replaces the records, so the scanned bytes no longer match
 	// and every delete below is refused.
-	if expected != nil {
-		// The claim: the pointer this prune checked, with every doomed
-		// version below its prune floor. From here those versions read as
-		// absent; the deletes below only reclaim their records.
-		claimed := *cur
-		if oldestRetained > claimed.PruneFloor {
-			claimed.PruneFloor = oldestRetained
-		}
-		if err := b.writeCurrent(ctx, path, &claimed, curRaw); err != nil {
-			if errors.Is(err, ErrWriteConflict) {
-				return 0, staleReadError(*expected, cur.Version, false, false)
-			}
-			return 0, err
-		}
-	} else {
-		after, err := b.loadCurrent(ctx, path)
+	//
+	// THE FLOOR IS PUBLISHED BEFORE ANY RECORD IS RECLAIMED, on every
+	// path. The deletes run newest first, so between two of them (or after
+	// a failure on one) the pointer's chain can end at a record already
+	// deleted, and committedVersions would then count a displaced
+	// reservation below it as history. The pointer this prune read, with
+	// every doomed version below its prune floor, is written before the
+	// first delete: from then on those versions read as absent, whatever
+	// the deletes have reached.
+	claimFrom, claimRaw := cur, curRaw
+	if expected == nil {
+		after, afterRaw, err := b.loadCurrentRaw(ctx, path)
 		if err != nil {
 			return 0, err
 		}
 		if after.Version == 0 || after.Generation != cur.Generation || after.Version < cur.Version {
 			return 0, nil
 		}
+		claimFrom, claimRaw = after, afterRaw
+	}
+	claimed := *claimFrom
+	if oldestRetained > claimed.PruneFloor {
+		claimed.PruneFloor = oldestRetained
+	}
+	if err := b.writeCurrent(ctx, path, &claimed, claimRaw); err != nil {
+		if !errors.Is(err, ErrWriteConflict) {
+			return 0, err
+		}
+		if expected != nil {
+			return 0, staleReadError(*expected, cur.Version, false, false)
+		}
+		// Another writer moved the pointer since it was read: this prune
+		// reclaims nothing, and the next one sees the new pointer.
+		return 0, nil
 	}
 	pruned := 0
 	for _, d := range doomed {
