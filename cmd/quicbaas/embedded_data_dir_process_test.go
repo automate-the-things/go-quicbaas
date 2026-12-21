@@ -44,16 +44,9 @@ func TestEmbeddedCLIHelperProcess(t *testing.T) {
 		os.Exit(2)
 	}
 	rootCmd.SetArgs(args)
-	code := 0
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "command failed:", err)
-		code = 1
-	}
-	if err := shutdownEmbeddedServer(); err != nil {
-		fmt.Fprintln(os.Stderr, "shutdown:", err)
-		code = 1
-	}
-	os.Exit(code)
+	// runCLI is what main runs: the process's own shutdown of the embedded
+	// node is under test, so the helper adds none of its own.
+	os.Exit(runCLI())
 }
 
 // runCLIProcess runs one CLI invocation in its own process.
