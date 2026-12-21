@@ -115,6 +115,54 @@ func TestAgent_ValidateRefusesEveryMalformedField(t *testing.T) {
 	}
 }
 
+
+// TestAgent_ValidateAcceptsAnyNonBlankName holds row agents (#2471): a user
+// names an Agent with any text. The name is a label, not a reference (the ID
+// is), so spaces, punctuation, non-ASCII text and a long name are all
+// accepted and kept as written; only a name with no visible text is refused.
+func TestAgent_ValidateAcceptsAnyNonBlankName(t *testing.T) {
+	accepted := map[string]string{
+		"spaces":      "My code reviewer",
+		"punctuation": "Jo's agent #2 (night shift) - v1.0: fast & cheap!",
+		"non-ascii":   "Größter Prüfer — 審査エージェント 🤖",
+		"surrounded":  "  padded name\t",
+		"long":        strings.Repeat("agent name ", 50),
+		"one rune":    "x",
+	}
+	for label, name := range accepted {
+		t.Run("accepts "+label, func(t *testing.T) {
+			agent := testAgent("named", "claude", "claude-opus-5-5")
+			agent.Name = name
+			if err := agent.Validate(); err != nil {
+				t.Fatalf("Validate() with name %q = %v, want nil", name, err)
+			}
+			if agent.Name != name {
+				t.Fatalf("Validate() changed the name to %q, want %q kept as written", agent.Name, name)
+			}
+		})
+	}
+	refused := map[string]string{
+		"empty":      "",
+		"spaces":     "   ",
+		"whitespace": "\t\n\r ",
+		"nbsp":       "\u00a0\u2003",
+	}
+	for label, name := range refused {
+		t.Run("refuses "+label, func(t *testing.T) {
+			agent := testAgent("named", "claude", "claude-opus-5-5")
+			agent.Name = name
+			err := agent.Validate()
+			var invalid *InputValidationError
+			if !errors.As(err, &invalid) || invalid.Field != "agent.name" {
+				t.Fatalf("Validate() with name %q = %v, want an InputValidationError on agent.name", name, err)
+			}
+			if !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("Validate() with name %q = %v, want it to unwrap to ErrInvalidInput", name, err)
+			}
+		})
+	}
+}
+
 func TestAgent_ValidateRefusesAnUnknownOrRepeatedRole(t *testing.T) {
 	agent := testAgent("a", "claude", "m", AgentRole("wizard"))
 	if err := agent.Validate(); err == nil {
