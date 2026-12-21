@@ -38,7 +38,11 @@ COPY --from=installer /root/.opencode/bin/opencode /usr/local/bin/opencode
 # gopls is optional for LSP support
 
 # The OpenAI-compatible AI SDK package the Ollama provider needs.
-RUN apk add --no-cache nodejs npm \
+# The npm cache, when the build passes it as the devcache_npm_registry secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -e; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
+    apk add --no-cache nodejs npm \
     && mkdir -p /opt/opencode-providers \
     && cd /opt/opencode-providers \
     && npm init -y > /dev/null 2>&1 \

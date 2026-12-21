@@ -4301,7 +4301,7 @@ image-build-fips: ## Build FIPS 140-3 Docker image
 ifneq ($(strip $(BUILD_TAGS)),)
 	@echo "$(YELLOW)Build tags: $(INTEGRATION_BUILD_TAGS)$(NC)"
 endif
-	$(DOCKER) buildx build --build-arg GOFIPS140=latest --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" --label $(DOCKER_RUN_LABEL) -f Dockerfile.fips -t $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG) .
+	$(DOCKER) buildx build --build-arg GOFIPS140=latest --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" --label $(DOCKER_RUN_LABEL) $(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt_proxy$(WORKER_COMMA)env=DEVCACHE_APT_PROXY) -f Dockerfile.fips -t $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG) .
 	@echo "$(GREEN)FIPS Docker image built: $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG)$(NC)"
 
 .PHONY: docker-build-devcontainer
@@ -4375,7 +4375,7 @@ WORKER_IMAGE_TAG := $(DOCKER_TAG)-cc$(CLAUDE_CODE_VERSION)-cx$(CODEX_VERSION)
 # host[:port]/owner/name. It has no default: the registry is the operator's.
 WORKER_IMAGE_REGISTRY ?=
 
-# DEVCACHE_GOPROXY / DEVCACHE_NPM_REGISTRY: the fleet's
+# DEVCACHE_GOPROXY / DEVCACHE_NPM_REGISTRY / DEVCACHE_APT_PROXY: the fleet's
 # dev caches (../handbook/software/conventions/devops.md section 2a). NEVER
 # given a value here -- an operator off the fleet leaves them unset and the
 # build behaves exactly as it always has. `export` with no value passes
@@ -4386,6 +4386,7 @@ WORKER_IMAGE_REGISTRY ?=
 # history entry.
 export DEVCACHE_GOPROXY
 export DEVCACHE_NPM_REGISTRY
+export DEVCACHE_APT_PROXY
 
 WORKER_COMMA := ,
 
@@ -4447,6 +4448,7 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg AGENT_GID=$(WORKER_IMAGE_GID) \
 		$(if $(DEVCACHE_GOPROXY),--secret id=devcache_goproxy$(WORKER_COMMA)env=DEVCACHE_GOPROXY) \
 		$(if $(DEVCACHE_NPM_REGISTRY),--secret id=devcache_npm_registry$(WORKER_COMMA)env=DEVCACHE_NPM_REGISTRY) \
+		$(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt_proxy$(WORKER_COMMA)env=DEVCACHE_APT_PROXY) \
 		-f $(WORKER_IMAGE_DIR)/Dockerfile \
 		--label $(DOCKER_RUN_LABEL) \
 		-t $(WORKER_IMAGE_REPO):$(WORKER_IMAGE_TAG) \
@@ -6275,27 +6277,34 @@ DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' \
 	GO_VERSION='$(GO_VERSION)' GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
 	DEVCONTAINER_GOPROXY_FILE="$${devcontainer_goproxy:-/dev/null}" \
+	DEVCONTAINER_APT_PROXY_FILE="$${devcontainer_apt_proxy:-/dev/null}" \
+	DEVCONTAINER_NPM_REGISTRY_FILE="$${devcontainer_npm_registry:-/dev/null}" \
 	GOMODAUTH_ENV='$(GOMODAUTH_ENV)' RUN_UID="$$(id -u)" RUN_GID="$$(id -g)" \
 	$(DOCKER) compose -f $(DEVCONTAINER_DIR)/compose.yaml
 # The plain `docker build` arguments compose.yaml's x-build gives every
 # service: the repository root as context, the Dockerfile, the build args, the
-# gomodauth secret (the included integration compose file's) and the goproxy
-# secret.
+# gomodauth secret (the included integration compose file's) and the goproxy,
+# devcache_apt_proxy and devcache_npm_registry secrets.
 DEVCONTAINER_DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build -f $(DEVCONTAINER_DIR)/Dockerfile \
 	--build-arg GO_VERSION='$(GO_VERSION)' --build-arg GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
 	--secret id=gomodauth,src='$(GOMODAUTH_ENV)' \
 	--secret id=goproxy,src="$$devcontainer_goproxy" \
+	--secret id=devcache_apt_proxy,src="$${devcontainer_apt_proxy:-/dev/null}" \
+	--secret id=devcache_npm_registry,src="$${devcontainer_npm_registry:-/dev/null}" \
 	--build-context gocache='$(IT_GOCACHE_DIR)'
 # Builds the named compose services with the module credentials staged for the
-# build only, unless CI handed them over in MODULE_ENV_FILE, and the module
-# cache's address (DEVCACHE_GOPROXY, empty when unset) in a private temporary
-# file the EXIT trap deletes. A docker without
+# build only, unless CI handed them over in MODULE_ENV_FILE, and the dev
+# caches' addresses (DEVCACHE_GOPROXY, DEVCACHE_APT_PROXY and
+# DEVCACHE_NPM_REGISTRY, each empty when unset) in private temporary files the
+# EXIT trap deletes. A docker without
 # the compose plugin (#2503) builds each service with plain `docker build`,
 # with the target, build args, secret and tag compose.yaml gives it. On both
 # paths the toolchain image is skipped when the daemon already holds its tag.
-DEVCONTAINER_BUILD = devcontainer_goproxy=$$(mktemp) || exit 1; \
-	trap 'rm -f -- "$$devcontainer_goproxy"; $(GOMODAUTH_CLEAR)' EXIT; \
+DEVCONTAINER_BUILD = devcontainer_goproxy=$$(mktemp) && devcontainer_apt_proxy=$$(mktemp) && devcontainer_npm_registry=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$devcontainer_goproxy" "$$devcontainer_apt_proxy" "$$devcontainer_npm_registry"; $(GOMODAUTH_CLEAR)' EXIT; \
 	printf '%s' "$${DEVCACHE_GOPROXY:-}" > "$$devcontainer_goproxy"; \
+	printf '%s' "$${DEVCACHE_APT_PROXY:-}" > "$$devcontainer_apt_proxy"; \
+	printf '%s' "$${DEVCACHE_NPM_REGISTRY:-}" > "$$devcontainer_npm_registry"; \
 	$(if $(strip $(MODULE_ENV_FILE)),,$(MAKE) --no-print-directory stage-gomodauth;) \
 	devcontainer_build() { \
 		svcs=; \
@@ -6364,9 +6373,11 @@ docker-build-integration-image: ## Build the integration devcontainer image, the
 .PHONY: it-image-gocache
 it-image-gocache: ## Export the integration node image build's Go build cache to IT_GOCACHE_OUT
 	@test -n '$(strip $(IT_GOCACHE_OUT))' || { echo "$(RED)Error: set IT_GOCACHE_OUT, the directory the Go build cache is exported to$(NC)" >&2; exit 2; }
-	@devcontainer_goproxy=$$(mktemp) || exit 1; \
-	trap 'rm -f -- "$$devcontainer_goproxy"; $(GOMODAUTH_CLEAR)' EXIT; \
+	@devcontainer_goproxy=$$(mktemp) && devcontainer_apt_proxy=$$(mktemp) && devcontainer_npm_registry=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$devcontainer_goproxy" "$$devcontainer_apt_proxy" "$$devcontainer_npm_registry"; $(GOMODAUTH_CLEAR)' EXIT; \
 	printf '%s' "$${DEVCACHE_GOPROXY:-}" > "$$devcontainer_goproxy"; \
+	printf '%s' "$${DEVCACHE_APT_PROXY:-}" > "$$devcontainer_apt_proxy"; \
+	printf '%s' "$${DEVCACHE_NPM_REGISTRY:-}" > "$$devcontainer_npm_registry"; \
 	$(if $(strip $(MODULE_ENV_FILE)),,$(MAKE) --no-print-directory stage-gomodauth;) \
 	$(DEVCONTAINER_DOCKER_BUILD) --target integration-gocache \
 		--build-arg BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' --build-arg COVER="$${COVER:-}" \
@@ -6511,8 +6522,10 @@ integration-test-containerruntime: ## Run in-process container runtime integrati
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@COMPOSE_FILE="test/integration/containerruntime/docker-compose.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CONTAINERRUNTIME)"; \
-	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
-	GOMODAUTH_ENV="$(GOMODAUTH_ENV)" $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE \
+	apt_proxy=$$(mktemp) || exit 1; \
+	trap 'rm -f "$$apt_proxy"; $(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	printf '%s' "$$DEVCACHE_APT_PROXY" > "$$apt_proxy"; \
+	CONTAINERRUNTIME_APT_PROXY_FILE="$$apt_proxy" GOMODAUTH_ENV="$(GOMODAUTH_ENV)" $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE \
 		up --build --abort-on-container-exit --exit-code-from test; \
 	RESULT=$$?; \
 	if [ $$RESULT -eq 0 ]; then \
