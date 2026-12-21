@@ -170,7 +170,6 @@ func TestABACAllowAttribution_EvaluatorOrder(t *testing.T) {
 	}
 }
 
-
 // attributionVisibilityServer syncs a system-tenant grant for alice and an
 // acme grant for bob, both on kv/**, with tenants acme and globex.
 func attributionVisibilityServer(t *testing.T) *Server {
