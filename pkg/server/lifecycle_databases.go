@@ -15,9 +15,13 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/database"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -55,8 +59,8 @@ func (s *Server) startDatabases() error {
 	}
 
 	// Create the qrdb database.Manager that manages tenant database
-	// lifecycle (create, open, drop, list). The Manager persists metadata
-	// in meta.json files within each database directory.
+	// lifecycle (create, open, drop, list). The Manager keeps every
+	// database's record in the catalog attached below.
 	dbManager := qrdbsdk.NewManager(
 		slog.Default(),
 		dataDir,
@@ -72,9 +76,27 @@ func (s *Server) startDatabases() error {
 	// from the moment the manager can open anything, Shutdown can close it.
 	s.databaseManager = dbManager
 
-	// Open all previously created databases from disk.
-	// Each database directory contains a meta.json that records the
-	// database configuration including tenant ownership.
+	// A database whose backend is not raft is held by the cluster member
+	// that creates it: the catalog records this member's Raft address on it,
+	// and only this member opens it. A standalone node records no owner.
+	if s.isClusterMode() && s.config.Raft.RaftAddress != "" {
+		dbManager.SetLocalNode(s.config.Raft.RaftAddress)
+	}
+
+	// The catalog every database record is kept in, replicated with the
+	// embedded node. Without a node there is no store to keep it in, and
+	// creating a database is refused.
+	catalog, catalogErr := s.newDatabaseCatalog(context.Background())
+	switch {
+	case catalogErr == nil:
+		dbManager.SetCatalog(catalog)
+	case errors.Is(catalogErr, errNodeStoreResolverUnavailable):
+		s.logger.Warn("No embedded qrdb node store: the database catalog is not attached and database creation is refused")
+	default:
+		return fmt.Errorf("database catalog: %w", catalogErr)
+	}
+
+	// Open every database the catalog records.
 	if openErr := dbManager.OpenAll(context.Background()); openErr != nil {
 		s.logger.WithError(openErr).Warn("Some databases failed to open during recovery")
 		// Non-fatal: individual database failures should not prevent
@@ -99,4 +121,62 @@ func (s *Server) startDatabases() error {
 
 	s.logger.Info("Database management subsystem initialized")
 	return nil
+}
+
+// databaseCatalogNamespace confines this server's database catalog to a
+// keyspace of its own in every store that holds it. The embedded node's own
+// database manager keeps its catalog under the same record keys, so without
+// it each manager would list, and open, the other's databases.
+const databaseCatalogNamespace = "quicbaas/databases/"
+
+// errDatabaseCatalogStoreNotAtomic reports a system store that cannot decide
+// the create of a catalog record, so two members could both create one name.
+var errDatabaseCatalogStoreNotAtomic = errors.New("database catalog: the system store cannot guard the create of a record")
+
+// newDatabaseCatalog returns the catalog over the embedded node's system
+// store, replicated with the node, as go-qrdb's own manager keeps its
+// records. An isolated tenant's records are kept in its home store, resolved
+// by the node's tenant store resolver. Records written before the catalog,
+// in meta.json files, are not imported.
+func (s *Server) newDatabaseCatalog(ctx context.Context) (database.Catalog, error) {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil, errNodeStoreResolverUnavailable
+	}
+	svcs := node.Services()
+	if svcs == nil || svcs.StoreResolver == nil {
+		return nil, errNodeStoreResolverUnavailable
+	}
+	system, err := svcs.StoreResolver.Resolve(ctx, qrdbsdk.SystemTenantID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve the system store: %w", err)
+	}
+	confined, err := kvstore.NewNamespacedKVStore(system, databaseCatalogNamespace)
+	if err != nil {
+		return nil, err
+	}
+	atomicSystem, ok := confined.(kvstore.AtomicKVStore)
+	if !ok {
+		return nil, errDatabaseCatalogStoreNotAtomic
+	}
+	var homes database.CatalogHomes
+	if h, ok := svcs.StoreResolver.(database.CatalogHomes); ok {
+		homes = namespacedCatalogHomes{CatalogHomes: h}
+	}
+	return database.NewKVCatalog(atomicSystem, homes)
+}
+
+// namespacedCatalogHomes locates an isolated tenant's home store through the
+// node's tenant store resolver and confines it to the catalog's namespace.
+type namespacedCatalogHomes struct {
+	database.CatalogHomes
+}
+
+// Resolve implements tenant.StoreResolver.
+func (h namespacedCatalogHomes) Resolve(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	home, err := h.CatalogHomes.Resolve(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return kvstore.NewNamespacedKVStore(home, databaseCatalogNamespace)
 }
