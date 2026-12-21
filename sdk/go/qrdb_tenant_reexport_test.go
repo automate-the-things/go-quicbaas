@@ -94,12 +94,6 @@ func (sdkOnlyTenantClient) TenantBarrierQuorumSubmit(context.Context, *QRDBTenan
 func (sdkOnlyTenantClient) TenantBarrierRekeyStart(context.Context, *QRDBTenantRekeyStartRequest) (*QRDBQuorumRound, error) {
 	return nil, nil
 }
-func (sdkOnlyTenantClient) GetTenantRegistration(context.Context, string) (*QRDBTenantRegistration, error) {
-	return nil, nil
-}
-func (sdkOnlyTenantClient) SetTenantRegistration(context.Context, *QRDBSetTenantRegistrationRequest) (*QRDBTenantRegistration, error) {
-	return nil, nil
-}
 func (sdkOnlyTenantClient) TenantBarrierOfficerRevoke(context.Context, *QRDBTenantOfficerRevokeRequest) (*QRDBQuorumRound, error) {
 	return nil, nil
 }

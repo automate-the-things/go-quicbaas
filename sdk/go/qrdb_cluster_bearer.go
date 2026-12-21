@@ -201,10 +201,6 @@ func (b *qrdbBearerTransport) Compact(ctx context.Context, revision int64) error
 	return b.mvcc().Compact(b.ctx(ctx), revision)
 }
 
-func (b *qrdbBearerTransport) MovePrefix(ctx context.Context, req *qrdbtransport.MovePrefixRequest) (int64, error) {
-	return b.mvcc().MovePrefix(b.ctx(ctx), req)
-}
-
 func (b *qrdbBearerTransport) CurrentRevision(ctx context.Context) (int64, error) {
 	return b.mvcc().CurrentRevision(b.ctx(ctx))
 }
