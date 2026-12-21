@@ -293,10 +293,19 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 		return formatError(hbErr)
 	}
 
+	// The control plane dials this listener over verified TLS and refuses a
+	// plaintext one, so the listener serves the node certificate the control
+	// plane's CA issued. Without it enrollment and heartbeats still succeed
+	// while every spawn, prompt and inference fails at the handshake.
+	serverTLS, stErr := buildFleetServerTLSConfig(cfg)
+	if stErr != nil {
+		return formatError(stErr)
+	}
 	spawnServer, ssErr := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:  runtime,
-		BindAddr: cfg.BindAddr,
-		Logger:   logger,
+		Runtime:         runtime,
+		BindAddr:        cfg.BindAddr,
+		Logger:          logger,
+		ServerTLSConfig: serverTLS,
 	})
 	if ssErr != nil {
 		return formatError(ssErr)
@@ -562,6 +571,37 @@ func buildFleetTLSConfig(cfg *fleet.Config) *tls.Config {
 		}
 	}
 	return tlsCfg
+}
+
+
+// buildFleetServerTLSConfig is the TLS the FleetRuntime listener serves: the
+// node certificate and key, the same pair the daemon enrolled with, which the
+// control plane verifies against the CA that issued it. A caller that
+// presents a client certificate must chain to the server CA. A key pair that
+// cannot be loaded is an error rather than a fall-back to plaintext, which
+// the control plane refuses to dial.
+func buildFleetServerTLSConfig(cfg *fleet.Config) (*tls.Config, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	if err != nil {
+		return nil, &OpError{Op: "agent serve: load the listener key pair", Cause: err}
+	}
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	}
+	if cfg.ServerCAFile != "" {
+		pemBytes, err := os.ReadFile(cfg.ServerCAFile)
+		if err != nil {
+			return nil, &OpError{Op: "agent serve: read server CA", Cause: err}
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, &MessageError{Message: fmt.Sprintf("agent serve: no PEM certificates parsed from %s", cfg.ServerCAFile)}
+		}
+		tlsCfg.ClientCAs = pool
+		tlsCfg.ClientAuth = tls.VerifyClientCertIfGiven
+	}
+	return tlsCfg, nil
 }
 
 // oauth2TokenAdapter bridges pkg/fleet.TokenSource to
