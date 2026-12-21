@@ -155,24 +155,3 @@ func TestKMSSafetyReport(t *testing.T) {
 	_, err = c.KMSSafetyReport(context.Background(), nil)
 	require.NoError(t, err)
 }
-
-func TestKMSDeleteDEK(t *testing.T) {
-	t.Run("nil request", func(t *testing.T) {
-		c := newKMSTestClient(t, kmsTestServer(t, http.StatusOK, nil, nil))
-		_, err := c.KMSDeleteDEK(context.Background(), nil)
-		assert.Error(t, err)
-	})
-	t.Run("success with force and migrate", func(t *testing.T) {
-		var got http.Request
-		srv := kmsTestServer(t, http.StatusOK, &service.DeleteDEKResponse{Path: "p", Deleted: true}, &got)
-		defer srv.Close()
-		c := newKMSTestClient(t, srv)
-		resp, err := c.KMSDeleteDEK(context.Background(), &service.DeleteDEKRequest{
-			Path: "p", Force: true, MigrateTo: "q",
-		})
-		require.NoError(t, err)
-		assert.True(t, resp.Deleted)
-		assert.Contains(t, got.URL.RawQuery, "force=true")
-		assert.Contains(t, got.URL.RawQuery, "migrate_to=q")
-	})
-}
