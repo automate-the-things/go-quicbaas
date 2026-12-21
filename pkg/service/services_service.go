@@ -61,6 +61,9 @@ type ServiceRecord struct {
 	UpdatedAt time.Time              `json:"updated_at"`
 	KeyID     string                 `json:"key_id"`
 	Manifest  *serviceplane.Manifest `json:"manifest"`
+	// Writer is the service's writer-class record (class api for a service
+	// the verbs deployed); nil only for a record stored without one.
+	Writer *writerclass.Record `json:"writer,omitempty"`
 }
 
 // ServicePlaneRuntime is what an application supplies for the service plane
@@ -236,6 +239,10 @@ func serviceRecord(svc *serviceplane.Service) *ServiceRecord {
 		UpdatedAt: svc.UpdatedAt,
 		KeyID:     svc.KeyID(),
 		Manifest:  &m,
+	}
+	if svc.Writer != (writerclass.Record{}) {
+		w := svc.Writer
+		rec.Writer = &w
 	}
 	if len(svc.Grants) > 0 {
 		rec.Grants = make(map[string]string, len(svc.Grants))
