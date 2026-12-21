@@ -35,7 +35,7 @@ var XKMSCertLoginRoutes = []string{
 // and every module extension passes through unchanged.
 type certLoginTenantModule struct {
 	qrdbsdkserver.ServiceModule
-	qrdbsdkserver.ModuleMCPToolPermissioner
+	mcpToolPermissioner
 	qrdbsdkserver.ModuleAuthFallback
 	qrdbsdkserver.ModuleGRPCPublicMethodLister
 
@@ -81,7 +81,7 @@ func NewCertLoginTenantModule(mod qrdbsdkserver.ServiceModule, trustDomain strin
 	if revocation == nil {
 		return nil, &NilRevocationCheckerError{}
 	}
-	toolPermissions, ok := mod.(qrdbsdkserver.ModuleMCPToolPermissioner)
+	toolPermissions, ok := mod.(mcpToolPermissioner)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleMCPToolPermissioner"}
 	}
@@ -100,7 +100,7 @@ func NewCertLoginTenantModule(mod qrdbsdkserver.ServiceModule, trustDomain strin
 	}
 	return &certLoginTenantModule{
 		ServiceModule:                mod,
-		ModuleMCPToolPermissioner:    toolPermissions,
+		mcpToolPermissioner:          toolPermissions,
 		ModuleAuthFallback:           authFallback,
 		ModuleGRPCPublicMethodLister: publicGRPC,
 		trustDomain:                  trustDomain,

@@ -125,6 +125,14 @@ func (e *EmptyRouteExclusionsError) Error() string {
 	return "apimodule: route-excluding wrapper requires at least one route exclusion"
 }
 
+// mcpToolPermissioner is the module's MCP tool permission table. go-qrdb
+// grants no permission from it: it reads it only to refuse a module tool
+// declared public that the table maps to a permission reaching data, so a
+// wrapper forwards it to keep that refusal.
+type mcpToolPermissioner interface {
+	MCPToolPermissions() map[string]qrdbsdk.Permission
+}
+
 // routeExcludingModule wraps a co-hosted ServiceModule and drops its HTTP
 // registrations matching the configured exclusions. Every other hook —
 // gRPC, MCP, Start/Stop — and every optional qrdb SDK extension is forwarded
@@ -135,7 +143,7 @@ type routeExcludingModule struct {
 
 	exclusions []string
 
-	toolPermissions qrdbsdkserver.ModuleMCPToolPermissioner
+	toolPermissions mcpToolPermissioner
 	authFallback    qrdbsdkserver.ModuleAuthFallback
 	publicGRPC      qrdbsdkserver.ModuleGRPCPublicMethodLister
 }
@@ -145,7 +153,7 @@ type routeExcludingModule struct {
 // type-asserts for.
 var (
 	_ qrdbsdkserver.ServiceModule                = (*routeExcludingModule)(nil)
-	_ qrdbsdkserver.ModuleMCPToolPermissioner    = (*routeExcludingModule)(nil)
+	_ mcpToolPermissioner                        = (*routeExcludingModule)(nil)
 	_ qrdbsdkserver.ModuleAuthFallback           = (*routeExcludingModule)(nil)
 	_ qrdbsdkserver.ModuleGRPCPublicMethodLister = (*routeExcludingModule)(nil)
 )
@@ -173,7 +181,7 @@ func NewRouteExcludingModule(mod qrdbsdkserver.ServiceModule, exclusions []strin
 		return nil, &EmptyRouteExclusionsError{}
 	}
 
-	toolPermissions, ok := mod.(qrdbsdkserver.ModuleMCPToolPermissioner)
+	toolPermissions, ok := mod.(mcpToolPermissioner)
 	if !ok {
 		return nil, &ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleMCPToolPermissioner"}
 	}

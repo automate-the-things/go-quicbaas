@@ -63,17 +63,10 @@ func (m *deviceModule) RegisterHTTP(r *quicbaas.ModuleHTTPRegistrar) {
 		})
 }
 
-// MCPToolPermissions declares the module's MCP tool authorization. Without it
-// a module tool stays fail-closed on an authenticated node.
-func (m *deviceModule) MCPToolPermissions() map[string]quicbaas.Permission {
-	return map[string]quicbaas.Permission{"device_list": devicePermission}
-}
-
 // Compile-time proof the host's module satisfies the seam's contracts using
 // only re-exported SDK types.
 var (
-	_ quicbaas.HostModule               = (*deviceModule)(nil)
-	_ quicbaas.ModuleMCPToolPermissions = (*deviceModule)(nil)
+	_ quicbaas.HostModule = (*deviceModule)(nil)
 )
 
 // capturedRoute is one (method, pattern) registration observed on the shared
@@ -132,8 +125,6 @@ func TestHostModule_MountsAndServes(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/devices/health", nil))
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 
-	assert.Equal(t, map[string]quicbaas.Permission{"device_list": devicePermission},
-		mod.MCPToolPermissions())
 }
 
 // The canonical mounting call: a host builds the node through
