@@ -322,9 +322,23 @@ func checkDynamicCredentialLease(
 	if !dynamic {
 		return nil
 	}
+	_, err := dynamicCredentialLease(ctx, validator, readScope, strictScope, credentialID)
+	return err
+}
+
+// dynamicCredentialLease is checkDynamicCredentialLease for the credential
+// credentialID, and also reports whether the service minted it in the
+// tenant readScope resolves: false, with a nil error, for a credential
+// stored by hand under a generated name.
+func dynamicCredentialLease(
+	ctx context.Context,
+	validator func() service.DynamicCredentialLeaseValidator,
+	readScope, strictScope func(context.Context) (string, error),
+	credentialID string,
+) (bool, error) {
 	tid, err := readScope(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var strictErr error
 	if strictScope != nil {
@@ -336,9 +350,9 @@ func checkDynamicCredentialLease(
 	}
 	if v == nil {
 		if strictErr != nil {
-			return strictErr
+			return false, strictErr
 		}
-		return errNoDynamicCredentialLeases
+		return false, errNoDynamicCredentialLeases
 	}
 	lctx := tenantctx.WithSystem(ctx)
 	if tid != "" {
@@ -346,12 +360,12 @@ func checkDynamicCredentialLease(
 	}
 	err = v.ValidateCredentialLease(lctx, credentialID)
 	if errors.Is(err, service.ErrNotGeneratedCredential) {
-		return nil
+		return false, nil
 	}
 	if strictErr != nil {
-		return strictErr
+		return false, strictErr
 	}
-	return err
+	return err == nil, err
 }
 
 // leaseGuardedCredentialServicer is the node's system credential service as
@@ -362,6 +376,9 @@ func checkDynamicCredentialLease(
 type leaseGuardedCredentialServicer struct {
 	qrdbsdk.ServiceCredentialServicer
 	validator func() service.DynamicCredentialLeaseValidator
+	// tenantStores resolves a tenant caller's barrier-backed credential
+	// store, where the credential generator wrote that tenant's credential.
+	tenantStores credstore.StoreFor
 }
 
 // guardCredentialServicer wraps cs in the lease check; nil stays nil.
@@ -372,19 +389,79 @@ func (s *Server) guardCredentialServicer(cs qrdbsdk.ServiceCredentialServicer) q
 	if _, guarded := cs.(*leaseGuardedCredentialServicer); guarded {
 		return cs
 	}
-	return &leaseGuardedCredentialServicer{ServiceCredentialServicer: cs, validator: s.dynamicCredentialLeaseValidator}
+	return &leaseGuardedCredentialServicer{
+		ServiceCredentialServicer: cs,
+		validator:                 s.dynamicCredentialLeaseValidator,
+		tenantStores:              dynamicCredentialStoresFrom(s.currentBarrierRegistry, s.currentSystemCredentialStore, credentialTenantScope),
+	}
+}
+
+// tenantCredentialVersions is the read side of a tenant's barrier-backed
+// credential store.
+type tenantCredentialVersions interface {
+	Retrieve(ctx context.Context, name string) ([]byte, error)
+	RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error)
+}
+
+// generatedCredentialReader checks name's lease in the caller's tenant and
+// returns the store the credential generator wrote it to: nil for the
+// node's own credential service (any name that is not generated, a system
+// caller, or a dynamic-<id> name the tenant's service never minted), or the
+// tenant's barrier-backed store for a tenant caller's generated credential.
+// The tenant is resolved once, as for minting and credential:// reads, and
+// the same tenant scopes the lease check and the material read.
+func (g *leaseGuardedCredentialServicer) generatedCredentialReader(ctx context.Context, name string) (tenantCredentialVersions, error) {
+	credentialID, dynamic := credstore.ParseReferenceName(name)
+	if !dynamic {
+		return nil, nil
+	}
+	tid, err := credentialReadTenantScope(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scope := func(context.Context) (string, error) { return tid, nil }
+	minted, err := dynamicCredentialLease(ctx, g.validator, scope, credentialTenantScope, credentialID)
+	if err != nil || tid == "" {
+		return nil, err
+	}
+	if !minted {
+		// The node's own service holds the value: its system lease, if
+		// the system scope minted it, still governs the read.
+		_, err := dynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, credentialID)
+		return nil, err
+	}
+	if g.tenantStores == nil {
+		return nil, errNoTenantBarrierRegistry
+	}
+	st, err := g.tenantStores(tenantctx.WithTenant(ctx, tid))
+	if err != nil {
+		return nil, err
+	}
+	r, ok := st.(tenantCredentialVersions)
+	if !ok {
+		return nil, fmt.Errorf("dynamic secrets: credential %q: the tenant credential store cannot be read", name)
+	}
+	return r, nil
 }
 
 func (g *leaseGuardedCredentialServicer) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
-	if err := checkDynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, name); err != nil {
+	r, err := g.generatedCredentialReader(ctx, name)
+	if err != nil {
 		return nil, err
+	}
+	if r != nil {
+		return r.Retrieve(ctx, name)
 	}
 	return g.ServiceCredentialServicer.CredentialRetrieve(ctx, name)
 }
 
 func (g *leaseGuardedCredentialServicer) CredentialRetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
-	if err := checkDynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, name); err != nil {
+	r, err := g.generatedCredentialReader(ctx, name)
+	if err != nil {
 		return nil, err
+	}
+	if r != nil {
+		return r.RetrieveVersion(ctx, name, version)
 	}
 	return g.ServiceCredentialServicer.CredentialRetrieveVersion(ctx, name, version)
 }
