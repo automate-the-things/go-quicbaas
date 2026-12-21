@@ -71,7 +71,9 @@ func (f *fakeKeys) EnsureKey(_ context.Context, tenant string) error {
 	return f.err
 }
 
-var testKeys = hmacKeys{"acme": []byte("acme-key"), "other": []byte("other-key")}
+// testKeys are 32 bytes each: an HMAC key under 14 bytes (112 bits) panics
+// under GODEBUG=fips140=only, and the scoped FIPS gate runs this package.
+var testKeys = hmacKeys{"acme": []byte("acme-policy-key-0123456789abcdef"), "other": []byte("other-policy-key-0123456789abcde")}
 
 func newService(t *testing.T, keys KeyProvisioner) *Service {
 	t.Helper()
