@@ -41,6 +41,58 @@ type Launcher struct {
 	at map[string]string
 	// refreshed lists tenant/name of each credential refresh delivered.
 	refreshed []string
+	// active holds each instance launched and not yet halted, by
+	// tenant/name/slot, with how often Wait read it.
+	active map[string]int
+	// maxActive is the most instances active at once.
+	maxActive int
+	// exits answers a job instance's status at a Wait.
+	exits func(svc *serviceplane.Service, waits int) serviceplane.ExitStatus
+}
+
+func instanceKey(svc *serviceplane.Service) string {
+	return svc.Tenant + "/" + svc.Name + "/" + svc.Slot
+}
+
+// Exits sets what Wait answers of an instance: fn is given the instance
+// and how many Waits read it before this one. Without Exits, an instance
+// exits zero at its first Wait.
+func (l *Launcher) Exits(fn func(svc *serviceplane.Service, waits int) serviceplane.ExitStatus) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.exits = fn
+}
+
+// Wait answers the instance's exit status as Exits sets it; an instance
+// not launched, or halted, is gone.
+func (l *Launcher) Wait(_ context.Context, svc *serviceplane.Service) (serviceplane.ExitStatus, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	key := instanceKey(svc)
+	waits, ok := l.active[key]
+	if !ok {
+		return serviceplane.ExitStatus{}, serviceplane.ErrInstanceGone
+	}
+	l.active[key] = waits + 1
+	if l.exits == nil {
+		return serviceplane.ExitStatus{Exited: true}, nil
+	}
+	return l.exits(svc, waits), nil
+}
+
+// MaxActive answers the most instances launched and not yet halted at
+// once.
+func (l *Launcher) MaxActive() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.maxActive
+}
+
+// Active answers how many instances are launched and not yet halted.
+func (l *Launcher) Active() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.active)
 }
 
 // Refresh records that renewed credentials were delivered to svc's running
@@ -85,6 +137,11 @@ func (l *Launcher) Launch(_ context.Context, svc *serviceplane.Service) error {
 		return l.fail
 	}
 	l.launched = append(l.launched, svc.Tenant+"/"+svc.Name)
+	if l.active == nil {
+		l.active = make(map[string]int)
+	}
+	l.active[instanceKey(svc)] = 0
+	l.maxActive = max(l.maxActive, len(l.active))
 	version := ""
 	if svc.Release != nil {
 		version = svc.Release.Version
@@ -117,6 +174,7 @@ func (l *Launcher) Halt(_ context.Context, svc *serviceplane.Service) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.halted = append(l.halted, svc.Tenant+"/"+svc.Name)
+	delete(l.active, instanceKey(svc))
 	delete(l.serving, serviceplane.SlotHost(&svc.Manifest, svc.Slot))
 	return nil
 }
@@ -309,19 +367,70 @@ func (r *Runtime) Plane(t testing.TB) *serviceplane.Plane {
 // of the stub, so a node's own launcher runs behind the real deploy path.
 func (r *Runtime) PlaneOn(t testing.TB, launcher serviceplane.Launcher) *serviceplane.Plane {
 	t.Helper()
-	kv := kvstore.NewMemory()
-	store, err := serviceplane.NewStore(&guard{kv: kv, land: r.landWrite}, kv)
-	if err != nil {
-		t.Fatal(err)
-	}
 	plane, err := serviceplane.NewPlane(serviceplane.Config{
-		Store: store, Verifier: r.Verifier, Launcher: launcher, Grants: r.Grants,
+		Store: r.store(t), Verifier: r.Verifier, Launcher: launcher, Grants: r.Grants,
 		Now: r.Now,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return plane
+}
+
+// store is a fresh in-memory store whose swaps land as the runtime lets
+// them.
+func (r *Runtime) store(t testing.TB) *serviceplane.Store {
+	t.Helper()
+	kv := kvstore.NewMemory()
+	store, err := serviceplane.NewStore(&guard{kv: kv, land: r.landWrite}, kv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// Store is a fresh in-memory store.
+func Store(t testing.TB) *serviceplane.Store {
+	t.Helper()
+	kv := kvstore.NewMemory()
+	store, err := serviceplane.NewStore(&guard{kv: kv}, kv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// JobPoll is how often a JobPlane's RunJob reads its run.
+const JobPoll = 5 * time.Millisecond
+
+// JobPlane builds a plane as PlaneOn does that runs jobs: it places their
+// instances through placer and launches the ones placed on node through
+// the runtime's Launcher.
+func (r *Runtime) JobPlane(t testing.TB, placer serviceplane.Placer, node string) *serviceplane.Plane {
+	t.Helper()
+	plane, err := serviceplane.NewPlane(serviceplane.Config{
+		Store: r.store(t), Verifier: r.Verifier, Launcher: r.Launcher, Grants: r.Grants,
+		Now: r.Now, Placer: placer, Node: node, JobPoll: JobPoll,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plane
+}
+
+// JobManifest is a valid job manifest for tenant/name.
+func JobManifest(tenant, name string) *serviceplane.JobManifest {
+	return &serviceplane.JobManifest{Manifest: *Manifest(tenant, name)}
+}
+
+// SignJob signs j with the runtime's key.
+func (r *Runtime) SignJob(t testing.TB, j *serviceplane.JobManifest) *serviceplane.SignedJob {
+	t.Helper()
+	sj, err := serviceplane.SignJob(j, KeyID, r.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sj
 }
 
 // SignRelease signs a service release of Manifest(tenant, name) with the
