@@ -1666,7 +1666,8 @@ func (s *Server) enrollFirstBootAdminCert(
 	if err := c.certLoginFactors.RevokeSupersededCertFactors(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, cert, adminCertBindingSourceFirstBoot); err != nil {
 		return &FirstBootBootstrapError{Op: "revoke superseded admin login factors", Cause: err}
 	}
-	// go-quicbaas#2132: the issued cert logs in only if mtls is a permitted method.
+	// go-quicbaas#2132: the issued cert logs in only if mtls (and, through
+	// go-xkms, piv) is a permitted method.
 	if _, err := c.identityStore.PermitCertificateLogin(ctx, tenantID, userID); err != nil {
 		return &FirstBootBootstrapError{Op: "permit admin certificate login", Cause: err}
 	}
@@ -1885,8 +1886,9 @@ func bindAdminPIVCert(ctx context.Context, c *iamComponents, tenantID string, us
 	}
 
 	// The certificate is how this admin logs in, so the account's
-	// permitted-method policy must say so: the certificate login checks it for
-	// mtls, and CreateUser left the webauthn default (go-quicbaas#1727).
+	// permitted-method policy must say so: certificate login checks it for
+	// mtls (go-qrdb) or piv (go-xkms), and CreateUser left the webauthn
+	// default (go-quicbaas#1727).
 	if _, err := c.identityStore.PermitCertificateLogin(ctx, tenantID, userID); err != nil {
 		return &PIVBootstrapError{Op: "permit bootstrap admin certificate login", Path: path, Cause: err}
 	}
