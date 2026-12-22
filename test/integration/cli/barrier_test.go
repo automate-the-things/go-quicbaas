@@ -30,7 +30,7 @@
 //     For the passphrase strategy init leaves an encfs-ENCRYPTED data
 //     plane, so `quicbaasd start` must boot with the matching seal
 //     posture. Two boot modes exist:
-//       - AUTO-UNSEAL (QUICBAAS_SEAL_ENABLED/STRATEGY/PASSPHRASE): the
+//       - UNSEALED (QUICBAAS_SEAL_ENABLED/STRATEGY, then unseal over the API): the
 //         daemon decrypts and boots UNSEALED; the fixture then restores
 //         the suite's SEALED precondition with a runtime `barrier seal
 //         -y` (requires the harness's insecure authz posture).

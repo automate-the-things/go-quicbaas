@@ -75,14 +75,15 @@ raft:
 storage:
   backend: pebble
 
-# Seal/barrier: enabled with passphrase strategy for at-rest encryption tests.
-# The passphrase is injected via QUICBAAS_SEAL_PASSPHRASE env var so the node
-# auto-initialises and unseals on startup without operator intervention.
-# QUICBAAS_SEAL_ENABLED / QUICBAAS_SEAL_STRATEGY env vars override these
-# values via viper bindings; they are provided here as documentation of intent.
+# Seal/barrier: enabled for at-rest encryption tests, under seal.strategy auto.
+# A node reads no seal credential (no file, no environment variable): a node
+# with a TPM unseals with no person; with none it boots sealed and is unsealed
+# over the API. QUICBAAS_SEAL_ENABLED / QUICBAAS_SEAL_STRATEGY env vars override
+# these values via viper bindings; they are provided here as documentation of
+# intent.
 seal:
   enabled: true
-  strategy: passphrase
+  strategy: auto
 
 # KMS disabled to keep the cluster startup fast and dependency-free.
 kms:

@@ -41,10 +41,10 @@ services:
       - QUICBAAS_SERVER_PORT=8080
       - QUICBAAS_SERVER_GRPC_PORT=50051
       - QUICBAAS_ENABLE_DEBUG_ROUTES=1
-      # At-rest encryption: passphrase strategy, auto-unsealed on startup.
+      # At-rest encryption under seal.strategy auto. A node reads no seal credential:
+      # with no TPM it boots sealed and is unsealed over the API.
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=cluster-integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
     volumes:
       # HOST BIND MOUNTS — the test runner walks these for at-rest encryption check.
       - ./cluster-data/node1:/data
@@ -99,8 +99,7 @@ services:
       - QUICBAAS_SERVER_GRPC_PORT=50051
       - QUICBAAS_ENABLE_DEBUG_ROUTES=1
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=cluster-integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
     volumes:
       - ./cluster-data/node2:/data
       - ./cluster-logs/node2:/var/log/quicbaas
@@ -157,8 +156,7 @@ services:
       - QUICBAAS_SERVER_GRPC_PORT=50051
       - QUICBAAS_ENABLE_DEBUG_ROUTES=1
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=cluster-integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
     volumes:
       - ./cluster-data/node3:/data
       - ./cluster-logs/node3:/var/log/quicbaas
@@ -220,8 +218,7 @@ services:
       - QUICBAAS_SERVER_GRPC_PORT=50051
       - QUICBAAS_ENABLE_DEBUG_ROUTES=1
       - QUICBAAS_SEAL_ENABLED=true
-      - QUICBAAS_SEAL_STRATEGY=passphrase
-      - QUICBAAS_SEAL_PASSPHRASE=cluster-integration-test-passphrase
+      - QUICBAAS_SEAL_STRATEGY=auto
     volumes:
       - ./cluster-data/node4:/data
       - ./cluster-logs/node4:/var/log/quicbaas

@@ -2097,7 +2097,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag plugin-namespace
+	workerimage kubernetes-build-tag plugin-namespace node-package
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2120,6 +2120,7 @@ FEATURE_PATHS_forge-gitea       := pkg/sdlc/forge_gitea_live_test.go
 FEATURE_PATHS_forge-github      := pkg/sdlc/forge_github_live_test.go
 FEATURE_PATHS_iam               := test/integration/iam/
 FEATURE_PATHS_init              := test/integration/init/
+FEATURE_PATHS_node-package      := test/integration/node-package/
 FEATURE_PATHS_kms               := test/integration/kms/
 FEATURE_PATHS_lifecycle         := test/integration/lifecycle/
 FEATURE_PATHS_login             := test/integration/login/
@@ -5291,6 +5292,24 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 	@echo "$(BLUE)Running canonical init matrix integration tests...$(NC)"
 	@INTEGRATION_TEST=1 QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
 		go test -v -tags integration -timeout 5m -count 1 ./test/integration/init/...
+
+# integration-test-node-package (#3522): the real quicbaasd starts from one
+# configuration file on an empty data directory, with no `quicbaasd init`.
+# The virtual-TPM test needs the in-process TPM simulator (tag tpm_simulator,
+# cgo); the no-hardware test uses the release build. The CLI is built without
+# the desktop GUI, so the target needs no webkit.
+NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
+.PHONY: integration-test-node-package
+integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, mTLS; all five transports)
+	@echo "$(BLUE)Running node-package first-start integration tests...$(NC)"
+	@mkdir -p $(NODE_PACKAGE_BIN_DIR)
+	CGO_ENABLED=1 $(GOBUILD) -tags '$(strip $(BUILD_TAGS)) tpm_simulator' -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim ./$(DAEMON_CMD_DIR)
+	CGO_ENABLED=0 $(GOBUILD) $(BUILD_TAGS_ARG) -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME) ./$(CMD_DIR)
+	@INTEGRATION_TEST=1 \
+		QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
+		QUICBAASD_TPMSIM_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim)" \
+		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
+		go test -v -tags integration -timeout 10m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)

@@ -124,8 +124,8 @@ services:
       - QUICBAAS_SERVER_HOST=0.0.0.0
       # Sealed-window listeners default to loopback; this opts in so remote Shamir officers can reach them.
       - QUICBAAS_SERVER_SEALED_BIND_HOST=0.0.0.0
-      # System barrier: passphrase strategy, auto-initialised and auto-unsealed at startup.
-      - QUICBAAS_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
+      # System barrier: seal.strategy auto and no seal credential; with no TPM the
+      # node boots sealed and the test harness initialises it over the API.
     volumes:
       - tenantbarrier-data:/data
       - ./quicbaas-tenantbarrier.yaml:/etc/quicbaas/quicbaas.yaml:ro
