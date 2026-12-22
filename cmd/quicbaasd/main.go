@@ -606,6 +606,7 @@ func parseSpecialEnvVars() error {
 		config.EnvBool("QUICBAAS_TIMESERIES_ENABLED", &cfg.TimeSeries.Enabled),
 		config.EnvBool("QUICBAAS_VECTOR_ENABLED", &cfg.Vector.Enabled),
 		config.EnvBool("QUICBAAS_BACKUP_ENABLED", &cfg.Backup.Enabled),
+		config.ApplyObjectStorageEnv(cfg),
 	)
 }
 

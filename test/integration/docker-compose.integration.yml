@@ -234,7 +234,7 @@ services:
       - QUICBAAS_QUIC_ADDRESS=test-node1:8080
       - QUICBAAS_MCP_ENABLED=true
       - QUICBAAS_BACKUP_ENABLED=true
-      - QUICBAAS_OBJECTSTORAGE_ENABLED=true
+      - QUICBAAS_OBJECT_STORAGE_ENABLED=true
       - QUICBAAS_OLLAMA_ENABLED=${QUICBAAS_OLLAMA_ENABLED:-true}
       - QUICBAAS_MESSAGING_ENABLED=true
       - QUICBAAS_ORCHESTRATION_ENABLED=true
@@ -449,7 +449,7 @@ services:
       - QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL=${QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL:-http://ollama:11434}
       - QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL=all-minilm
       # Enable Object Storage service
-      - QUICBAAS_OBJECTSTORAGE_ENABLED=true
+      - QUICBAAS_OBJECT_STORAGE_ENABLED=true
       # Cloud storage emulator endpoints
       - AWS_ENDPOINT_URL=http://floci:4566
       - S3_ENDPOINT=http://floci:4566
@@ -576,7 +576,7 @@ services:
       - QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL=${QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL:-http://ollama:11434}
       - QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL=all-minilm
       # Enable Object Storage service
-      - QUICBAAS_OBJECTSTORAGE_ENABLED=true
+      - QUICBAAS_OBJECT_STORAGE_ENABLED=true
       # Cloud storage emulator endpoints
       - AWS_ENDPOINT_URL=http://floci:4566
       - S3_ENDPOINT=http://floci:4566
@@ -705,7 +705,7 @@ services:
       - QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL=${QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL:-http://ollama:11434}
       - QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL=all-minilm
       # Enable Object Storage service
-      - QUICBAAS_OBJECTSTORAGE_ENABLED=true
+      - QUICBAAS_OBJECT_STORAGE_ENABLED=true
       # Cloud storage emulator endpoints
       - AWS_ENDPOINT_URL=http://floci:4566
       - S3_ENDPOINT=http://floci:4566
@@ -816,7 +816,7 @@ services:
       - QUICBAAS_OLLAMA_ENABLED=${QUICBAAS_OLLAMA_ENABLED:-true}
       - QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL=${QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL:-http://ollama:11434}
       - QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL=all-minilm
-      - QUICBAAS_OBJECTSTORAGE_ENABLED=true
+      - QUICBAAS_OBJECT_STORAGE_ENABLED=true
       - AWS_ENDPOINT_URL=http://floci:4566
       - S3_ENDPOINT=http://floci:4566
       - AWS_ACCESS_KEY_ID=test
@@ -935,7 +935,7 @@ services:
       - QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL=${QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL:-http://ollama:11434}
       - QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL=all-minilm
       # Enable Object Storage service
-      - QUICBAAS_OBJECTSTORAGE_ENABLED=true
+      - QUICBAAS_OBJECT_STORAGE_ENABLED=true
       # Cloud storage emulator endpoints
       - AWS_ENDPOINT_URL=http://floci:4566
       - S3_ENDPOINT=http://floci:4566
@@ -1052,7 +1052,7 @@ services:
       - QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL=${QUICBAAS_SERVER_EMBEDDED_AGENT_OLLAMA_URL:-http://ollama:11434}
       - QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL=all-minilm
       # Enable Object Storage service
-      - QUICBAAS_OBJECTSTORAGE_ENABLED=true
+      - QUICBAAS_OBJECT_STORAGE_ENABLED=true
       # Cloud storage emulator endpoints
       - AWS_ENDPOINT_URL=http://floci:4566
       - S3_ENDPOINT=http://floci:4566

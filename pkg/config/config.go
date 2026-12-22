@@ -411,6 +411,25 @@ func BindIAMScalarEnv(v *viper.Viper) {
 	}
 }
 
+
+// ObjectStorageEnabledEnv is the one environment variable that turns the
+// object storage service on (object_storage.enabled). Its name is the key
+// under the QUICBAAS prefix with "." replaced by "_", as for every key.
+//
+// It is read in one place, ApplyObjectStorageEnv, which both loaders of the
+// daemon call: pkg/config's Loader and quicbaasd's own global viper. Before,
+// only the Loader read it (and under another spelling,
+// QUICBAAS_OBJECTSTORAGE_ENABLED), so a node configured by environment alone
+// started with object storage off.
+const ObjectStorageEnabledEnv = "QUICBAAS_OBJECT_STORAGE_ENABLED"
+
+// ApplyObjectStorageEnv sets cfg.ObjectStorage.Enabled from
+// ObjectStorageEnabledEnv when it is set, over the configuration file. A
+// value that is not a boolean returns an InvalidEnvValueError naming it.
+func ApplyObjectStorageEnv(cfg *Config) error {
+	return EnvBool(ObjectStorageEnabledEnv, &cfg.ObjectStorage.Enabled)
+}
+
 // ConfigValidationError is a typed error for configuration validation failures.
 type ConfigValidationError struct {
 	Field   string
@@ -2061,7 +2080,8 @@ type WatchBridgeMappingConfig struct {
 // ObjectStorageConfig defines named storage backends that can be referenced by components.
 type ObjectStorageConfig struct {
 	// Enabled enables the object storage service.
-	// When enabled via environment variable without backends configured,
+	// When enabled (also by QUICBAAS_OBJECT_STORAGE_ENABLED, see
+	// ApplyObjectStorageEnv) without backends configured,
 	// a default in-memory backend named "default" is created automatically.
 	// Default: false
 	Enabled bool `mapstructure:"enabled"`

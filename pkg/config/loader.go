@@ -382,7 +382,7 @@ func (l *Loader) applyEnvironmentOverrides(cfg *Config) error {
 		EnvDuration("QUICBAAS_ORCHESTRATION_HEARTBEAT_TIMEOUT", &cfg.Orchestration.HeartbeatTimeout),
 
 		// Object storage and backup
-		EnvBool("QUICBAAS_OBJECTSTORAGE_ENABLED", &cfg.ObjectStorage.Enabled),
+		ApplyObjectStorageEnv(cfg),
 		EnvBool("QUICBAAS_BACKUP_ENABLED", &cfg.Backup.Enabled),
 		EnvDuration("QUICBAAS_BACKUP_TIMEOUT", &cfg.Backup.Timeout),
 
