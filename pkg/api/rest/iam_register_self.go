@@ -709,7 +709,8 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	attestation, err := mgr.FinishInviteRegistration(ctx, sess.tenantID, sess.email, req.Credential)
 	if err != nil {
 		h.discardRegistration(ctx, sess)
-		h.server.handleServiceError(w, r, err)
+		// The session was consumed above: a replay cannot succeed.
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
 
@@ -807,7 +808,8 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		Lifecycle: &active,
 	}); err != nil {
 		h.discardRegistration(ctx, sess)
-		h.server.handleServiceError(w, r, err)
+		// The session was consumed above: a replay cannot succeed.
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
 	// The account is active, which the sweep's discard keeps, so a failed
