@@ -393,32 +393,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestDerived(ctx, d, service, method, reqBody)
 	}
 
-	// The service registry: string-encoded lease IDs and typed results.
-	if isMCPRegistryService(service) {
-		arguments, err := registryArguments(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-		result, err := t.callTool(ctx, toolName, arguments)
-		if err != nil {
-			return nil, err
-		}
-		return registryResult(method, result)
-	}
-
-	// The service plane: signed manifests in, typed records out.
-	if isMCPServicesService(service) {
-		arguments, err := servicesArguments(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-		result, err := t.callTool(ctx, toolName, arguments)
-		if err != nil {
-			return nil, err
-		}
-		return servicesResult(method, result)
-	}
-
 	// The parameter store is served on the tools the node derives from its
 	// gRPC methods; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {

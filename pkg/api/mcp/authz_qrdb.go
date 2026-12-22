@@ -77,25 +77,10 @@ func toolPerm(p qrdbsdk.Permission) qrdbToolResource {
 // qrdbToolExactMapping maps exact MCP tool names to the qrdb permission they
 // require. Every value is a registered qrdb permission.
 var qrdbToolExactMapping = map[string]qrdbToolResource{
-	// Service registry. Its own resource family (pkg/permission): register,
-	// renew and deregister carry the write verb, resolve and the watch long
-	// poll the read verb. Values MUST match pkg/api/grpc/authz_mapping.go and
-	// the REST frozen route table.
-	"quicbaas_registry_register":   toolPerm(quicbaaspermission.ServiceRegistryRegister),
-	"quicbaas_registry_renew":      toolPerm(quicbaaspermission.ServiceRegistryRegister),
-	"quicbaas_registry_deregister": toolPerm(quicbaaspermission.ServiceRegistryRegister),
-	"quicbaas_registry_resolve":    toolPerm(quicbaaspermission.ServiceRegistryRead),
-	"quicbaas_registry_watch":      toolPerm(quicbaaspermission.ServiceRegistryRead),
-
-	// Service plane (#1687): the same services:* permissions as gRPC and
-	// the REST frozen route table.
-	"quicbaas_services_deploy":   toolPerm(quicbaaspermission.ServicesDeploy),
-	"quicbaas_services_redeploy": toolPerm(quicbaaspermission.ServicesDeploy),
-	"quicbaas_services_undeploy": toolPerm(quicbaaspermission.ServicesDeploy),
-	"quicbaas_services_start":    toolPerm(quicbaaspermission.ServicesControl),
-	"quicbaas_services_stop":     toolPerm(quicbaaspermission.ServicesControl),
-	"quicbaas_services_resume":   toolPerm(quicbaaspermission.ServicesControl),
-	"quicbaas_services_restart":  toolPerm(quicbaaspermission.ServicesControl),
+	// Service registry: the watch long poll carries the read verb of its own
+	// resource family (pkg/permission), as on gRPC and the REST frozen route
+	// table. The unary verbs are RegistryService's derived tools.
+	"quicbaas_registry_watch": toolPerm(quicbaaspermission.ServiceRegistryRead),
 
 	// KV. The quicbaas_ names here are the ones the registry actually
 	// registers; the quicbaas_get / quicbaas_put / quicbaas_set /

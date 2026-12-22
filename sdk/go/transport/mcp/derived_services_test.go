@@ -33,6 +33,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/messaging"
 	osadmin "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
+	registryclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
+	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -113,6 +115,8 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.EmbeddingService_ServiceDesc.ServiceName:      &pb.EmbeddingService_ServiceDesc,
 	pb.MessagingService_ServiceDesc.ServiceName:      &pb.MessagingService_ServiceDesc,
 	pb.ObjectStorageAdmin_ServiceDesc.ServiceName:    &pb.ObjectStorageAdmin_ServiceDesc,
+	pb.RegistryService_ServiceDesc.ServiceName:       &pb.RegistryService_ServiceDesc,
+	pb.ServicesService_ServiceDesc.ServiceName:       &pb.ServicesService_ServiceDesc,
 }
 
 // derivedVerbCase is one SDK verb of a derived service and a request it
@@ -204,6 +208,17 @@ var derivedVerbCases = []derivedVerbCase{
 	{objectStorageAdminServiceName, "GetGarbageCollectionProgress", &osadmin.GetGarbageCollectionProgressRequest{OperationID: "op"}},
 	{objectStorageAdminServiceName, "RepairObject", &osadmin.RepairObjectRequest{Key: "k"}},
 	{objectStorageAdminServiceName, "CompactBackend", &osadmin.CompactBackendRequest{Name: "b"}},
+	{registryclient.ServiceName, "Register", &registryclient.RegisterRequest{Instance: registryclient.ServiceInstance{Service: "svc"}, TTLSeconds: 30}},
+	{registryclient.ServiceName, "Renew", &registryclient.RenewRequest{LeaseID: 7}},
+	{registryclient.ServiceName, "Deregister", &registryclient.DeregisterRequest{LeaseID: 7}},
+	{registryclient.ServiceName, "Resolve", &registryclient.ResolveRequest{Service: "svc"}},
+	{servicesclient.ServiceName, "Deploy", &servicesclient.DeployRequest{Manifest: &servicesclient.SignedManifest{Payload: []byte("m"), KeyID: "k", Signature: []byte("s")}}},
+	{servicesclient.ServiceName, "Redeploy", &servicesclient.RedeployRequest{Release: &servicesclient.SignedRelease{Payload: []byte("m"), KeyID: "k", Signature: []byte("s")}}},
+	{servicesclient.ServiceName, "Undeploy", &servicesclient.NameRequest{Name: "svc"}},
+	{servicesclient.ServiceName, "Start", &servicesclient.NameRequest{Name: "svc"}},
+	{servicesclient.ServiceName, "Stop", &servicesclient.NameRequest{Name: "svc"}},
+	{servicesclient.ServiceName, "Resume", &servicesclient.NameRequest{Name: "svc"}},
+	{servicesclient.ServiceName, "Restart", &servicesclient.NameRequest{Name: "svc"}},
 }
 
 // TestDerivedServices_CasesCoverEveryVerb keeps the cases and the served
@@ -478,6 +493,43 @@ func TestDerivedServices_ObjectStorageAdminSetStatusRoundTrip(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 	if calls[0].args["name"] != "cold" || calls[0].args["enabled"] != true {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+}
+
+// TestDerivedServices_RegistryAndServicesRoundTrip asserts the registry and
+// service plane verbs are served on their derived tools: a lease ID travels
+// as the protojson decimal string and a signed manifest's bytes as base64.
+func TestDerivedServices_RegistryAndServicesRoundTrip(t *testing.T) {
+	if !isMCPRegistryService(registryclient.ServiceName) || !isMCPServicesService(servicesclient.ServiceName) {
+		t.Fatal("service declaration")
+	}
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.RegistryService_ServiceDesc, &pb.ServicesService_ServiceDesc)
+	if _, err := tr.Request(context.Background(), registryclient.ServiceName, "Renew",
+		&registryclient.RenewRequest{LeaseID: 9007199254740993}); err != nil {
+		t.Fatalf("Renew: %v", err)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.RegistryService_Renew_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["leaseId"] != "9007199254740993" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+	if _, err := tr.Request(context.Background(), servicesclient.ServiceName, "Deploy", &servicesclient.DeployRequest{
+		Manifest: &servicesclient.SignedManifest{Payload: []byte("m"), KeyID: "k", Signature: []byte("s")},
+	}); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	calls = ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.ServicesService_Deploy_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	manifest, _ := calls[0].args["manifest"].(map[string]interface{})
+	if manifest["payload"] != "bQ==" || manifest["keyId"] != "k" {
 		t.Errorf("arguments = %v", calls[0].args)
 	}
 }

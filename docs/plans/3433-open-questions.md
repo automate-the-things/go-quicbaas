@@ -320,11 +320,13 @@ Done: the parameter store, agent accounts (`AccountService`), prompt sets
 (`PromptService`), the agent catalog (`AgentCatalogService`), attestation
 (`AttestationService`), dynamic secrets (`DynamicSecretsService`),
 embedding (`EmbeddingService`), messaging (`MessagingService`), object
-storage administration (`ObjectStorageAdmin`).
+storage administration (`ObjectStorageAdmin`), the service registry's unary
+verbs (`RegistryService`; its watch stays the `quicbaas_registry_watch` long
+poll), the service plane (`ServicesService`).
 
-Object storage itself (`ObjectStorageService`) stays: the gRPC transport
-has no conversion for its verbs, so the SDK has none to run on the derived
-tools.
+Object storage itself (`ObjectStorageService`) and Ollama stay: the gRPC
+transport has no conversion for their verbs, so the SDK has none to run on
+the derived tools.
 
 Waiting on the CLI: KMS (KeyManagement) and secrets management. The CLI's
 MCP factories (`cmd/quicbaas/factories_mcp_kms.go` and its secrets twin) call
@@ -333,8 +335,7 @@ directly, including verbs the SDK's clients do not have (encrypt, decrypt,
 backend test, key safety), so those tools stay until the CLI moves to the
 derived tools or the SDK.
 
-Remaining, in this order: Ollama, orchestrator, project, RAG, registry, scheduler,
-SDLC, services, SSH, vector and its admin, federation,
+Remaining, in this order: orchestrator, project, RAG, scheduler, SDLC, SSH, vector and its admin, federation,
 session. For each, the gRPC transport's verb must call only unary methods of
 services the module registers on the node (a streaming verb keeps no MCP
 tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.
@@ -356,6 +357,13 @@ to the Verifier's list and read methods (ListEndorsements and the reference
 values) and then refused by the attestation store, which reads the node's KV
 under the caller ("cannot range on kv"), so the call answers 503 on every
 transport. The node-level check uses VerifyChain, which reads no store.
+
+Found while migrating the service registry (not changed here): a user whose
+only role grants `service_registry:read` is admitted to Resolve and then
+refused inside the registry, which reads the node's capabilities under the
+caller (`admin:capabilities`), so the call answers 503 on every transport.
+The node-level check asserts that answer for the holder, and the precondition
+answer of the service plane, which the test node does not run.
 
 Node-level check: written. It boots a network-serving node with
 RequireAuthz on and, for a method of every migrated service, asserts that a

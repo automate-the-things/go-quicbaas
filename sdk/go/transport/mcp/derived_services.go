@@ -139,6 +139,21 @@ var derivedServices = []derivedService{
 		"RepairObject":                 pb.ObjectStorageAdmin_RepairObject_FullMethodName,
 		"CompactBackend":               pb.ObjectStorageAdmin_CompactBackend_FullMethodName,
 	}},
+	{name: "registry", matches: isMCPRegistryService, methods: map[string]string{
+		"Register":   pb.RegistryService_Register_FullMethodName,
+		"Renew":      pb.RegistryService_Renew_FullMethodName,
+		"Deregister": pb.RegistryService_Deregister_FullMethodName,
+		"Resolve":    pb.RegistryService_Resolve_FullMethodName,
+	}},
+	{name: "services", matches: isMCPServicesService, methods: map[string]string{
+		"Deploy":   pb.ServicesService_Deploy_FullMethodName,
+		"Redeploy": pb.ServicesService_Redeploy_FullMethodName,
+		"Undeploy": pb.ServicesService_Undeploy_FullMethodName,
+		"Start":    pb.ServicesService_Start_FullMethodName,
+		"Stop":     pb.ServicesService_Stop_FullMethodName,
+		"Resume":   pb.ServicesService_Resume_FullMethodName,
+		"Restart":  pb.ServicesService_Restart_FullMethodName,
+	}},
 }
 
 // derivedServiceFor returns the derived service the SDK service name
