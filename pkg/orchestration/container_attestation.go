@@ -365,12 +365,24 @@ func (r *TPMAttestingRuntime) Run(ctx context.Context, spec *ContainerSpec) (str
 	if err != nil {
 		return "", err
 	}
-	id, err := r.ContainerRuntime.Run(ctx, spec)
+	// Values are read only once the launch, with its references, is
+	// measured: none enters the measurement, and one that does not resolve
+	// starts nothing.
+	launch, err := ResolveContainerConfig(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	id, err := r.ContainerRuntime.Run(ctx, launch)
 	if err == nil {
 		r.rememberLaunch(ctx, id, entry)
 	}
 	return id, err
 }
+
+// ResolvesConfigAfterMeasure reports that the measured launch resolves a
+// spec's ConfigRefs itself, after it measures the launch
+// (ConfigResolvingRuntime).
+func (r *TPMAttestingRuntime) ResolvesConfigAfterMeasure() bool { return true }
 
 // rememberLaunch binds a measured container, by its container ID, to the
 // Chain of the exact log entry its launch recorded. The entry fixes the
@@ -456,7 +468,11 @@ func (r *TPMAttestingRuntime) RunInteractive(ctx context.Context, spec *Containe
 	if err != nil {
 		return nil, err
 	}
-	p, err := r.ContainerRuntime.RunInteractive(ctx, spec)
+	launch, err := ResolveContainerConfig(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	p, err := r.ContainerRuntime.RunInteractive(ctx, launch)
 	if err == nil && p != nil {
 		r.rememberLaunch(ctx, p.ContainerID, entry)
 		r.endBindingWithProcess(ctx, p, entry)
@@ -523,7 +539,9 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 	if spec == nil {
 		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
-	if err := spec.Validate(); err != nil {
+	// The spec's configuration references are checked and measured as
+	// references; Run and RunInteractive resolve them after this returns.
+	if err := spec.validateMeasured(); err != nil {
 		return nil, err
 	}
 	if r.minLevel != TrustLevelDefault && spec.TrustLevel < r.minLevel {

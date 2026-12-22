@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package orchestration
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"testing"
+)
+
+// staticConfigResolver delivers fixed values and records what it was asked
+// and how many times the TPM had been extended when it was asked.
+type staticConfigResolver struct {
+	env     map[string]string
+	mounts  []ContainerMount
+	err     error
+	tpm     *fakeHostTPM
+	extends []int
+	asked   [][]ContainerConfigRef
+}
+
+func (r *staticConfigResolver) ResolveConfig(_ context.Context, refs []ContainerConfigRef) (*ResolvedConfig, error) {
+	if r.tpm != nil {
+		r.extends = append(r.extends, r.tpm.extendCalls)
+	}
+	r.asked = append(r.asked, refs)
+	if r.err != nil {
+		return nil, r.err
+	}
+	return &ResolvedConfig{Env: r.env, Mounts: r.mounts}, nil
+}
+
+func configRefsTestSpec(label string, resolver ConfigResolver) *ContainerSpec {
+	spec := measuredTestSpec(label)
+	spec.ConfigRefs = []ContainerConfigRef{
+		{Source: ConfigSourceParameter, Path: "/web/db-url", Env: "DB_URL"},
+		{Source: ConfigSourceParameter, Path: "/web/conf", MountPath: "/etc/web"},
+	}
+	spec.ConfigResolver = resolver
+	return spec
+}
+
+// The launch measures the references, never a value: two resolvers that
+// would deliver different values measure the same, and a changed reference
+// measures differently.
+func TestContainerConfigDigest_ConfigRefsNotValues(t *testing.T) {
+	digest := func(spec *ContainerSpec) string {
+		t.Helper()
+		d, err := ContainerConfigDigest(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	one := configRefsTestSpec("refs", &staticConfigResolver{env: map[string]string{"DB_URL": "postgres://one"}})
+	two := configRefsTestSpec("refs", &staticConfigResolver{env: map[string]string{"DB_URL": "postgres://two"}})
+	if digest(one) != digest(two) {
+		t.Fatal("the digest changed with the values a resolver delivers")
+	}
+
+	without := measuredTestSpec("refs")
+	if digest(one) == digest(without) {
+		t.Fatal("the references are not measured")
+	}
+	for name, mutate := range map[string]func(*ContainerConfigRef){
+		"source":     func(r *ContainerConfigRef) { r.Source = ConfigSourceSecret },
+		"path":       func(r *ContainerConfigRef) { r.Path = "/web/other" },
+		"version":    func(r *ContainerConfigRef) { r.Version = 3 },
+		"env":        func(r *ContainerConfigRef) { r.Env = "OTHER" },
+		"mount path": func(r *ContainerConfigRef) { r.Env, r.MountPath = "", "/etc/other" },
+	} {
+		changed := configRefsTestSpec("refs", nil)
+		mutate(&changed.ConfigRefs[0])
+		if digest(changed) == digest(one) {
+			t.Fatalf("changing the reference's %s left the digest unchanged", name)
+		}
+	}
+
+	// The resolved spec carries the value; the spec that was measured, with
+	// its references, does not change when it is resolved.
+	before := digest(one)
+	resolved, err := ResolveContainerConfig(t.Context(), one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if digest(one) != before || len(one.ConfigRefs) != 2 || one.Env["DB_URL"] != "" {
+		t.Fatal("resolving changed the measured spec")
+	}
+	if resolved.Env["DB_URL"] != "postgres://one" || resolved.ConfigRefs != nil || resolved.ConfigResolver != nil {
+		t.Fatalf("resolved spec = env %v refs %v", resolved.Env, resolved.ConfigRefs)
+	}
+}
+
+// The measured launch extends the register with the references, then
+// resolves the values, then starts the container with them; a reference that
+// does not resolve starts nothing.
+func TestMeasuredLaunch_ResolvesAfterMeasure(t *testing.T) {
+	zero := make([]byte, sha256.Size)
+	runtimeFor := func(t *testing.T, spec *ContainerSpec) (*TPMAttestingRuntime, *recordingRuntime, *fakeHostTPM) {
+		t.Helper()
+		measurement, err := LaunchMeasurement(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpm := newFakeHostTPM()
+		rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+			7:                             zero,
+			uint32(MeasurementPCRDefault): expectedExtend(zero, measurement),
+		})
+		return rt, base, tpm
+	}
+
+	t.Run("Resolved", func(t *testing.T) {
+		resolver := &staticConfigResolver{
+			env:    map[string]string{"DB_URL": "postgres://db"},
+			mounts: []ContainerMount{{Source: "/var/lib/conf/web", Target: "/etc/web", ReadOnly: true, Type: MountTypeBind}},
+		}
+		spec := configRefsTestSpec("resolve", resolver)
+		measured, err := ContainerConfigDigest(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt, base, tpm := runtimeFor(t, spec)
+		resolver.tpm = tpm
+
+		if _, err := rt.Run(t.Context(), spec); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(resolver.extends) != 1 || resolver.extends[0] != 1 {
+			t.Fatalf("resolver called at extends %v; want once, after the one extend", resolver.extends)
+		}
+		if len(base.runSpecs) != 1 {
+			t.Fatalf("runs = %d, want 1", len(base.runSpecs))
+		}
+		run := base.runSpecs[0]
+		if run.Env["DB_URL"] != "postgres://db" || run.ConfigRefs != nil {
+			t.Fatalf("started with env %v refs %v", run.Env, run.ConfigRefs)
+		}
+		if len(run.Mounts) != 1 || run.Mounts[0].Target != "/etc/web" || !run.Mounts[0].ReadOnly {
+			t.Fatalf("started with mounts %+v", run.Mounts)
+		}
+		entries := rt.MeasurementLog().Entries()
+		if len(entries) == 0 || entries[len(entries)-1].ConfigDigest != measured {
+			t.Fatalf("log ends %d entries without the launch measuring the references (%s)", len(entries), measured)
+		}
+		resolvedDigest, err := ContainerConfigDigest(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolvedDigest == measured {
+			t.Fatal("the started spec measures as the referencing one")
+		}
+	})
+
+	t.Run("UnresolvedStartsNothing", func(t *testing.T) {
+		resolver := &staticConfigResolver{err: errors.New("parameter not found")}
+		spec := configRefsTestSpec("unresolved", resolver)
+		rt, base, tpm := runtimeFor(t, spec)
+		resolver.tpm = tpm
+
+		if _, err := rt.Run(t.Context(), spec); err == nil {
+			t.Fatal("Run started a container whose reference did not resolve")
+		}
+		if len(resolver.extends) != 1 || resolver.extends[0] != 1 {
+			t.Fatalf("resolver called at extends %v; want after the measurement", resolver.extends)
+		}
+		if n := base.launchCount(); n != 0 {
+			t.Fatalf("base runtime launched %d containers", n)
+		}
+	})
+
+	t.Run("MissingValueStartsNothing", func(t *testing.T) {
+		resolver := &staticConfigResolver{env: map[string]string{}}
+		spec := configRefsTestSpec("missing", resolver)
+		rt, base, _ := runtimeFor(t, spec)
+		if _, err := rt.Run(t.Context(), spec); !errors.Is(err, ErrConfigUnresolved) {
+			t.Fatalf("Run = %v, want ErrConfigUnresolved", err)
+		}
+		if n := base.launchCount(); n != 0 {
+			t.Fatalf("base runtime launched %d containers", n)
+		}
+	})
+
+	t.Run("NoResolverMeasuresNothing", func(t *testing.T) {
+		spec := configRefsTestSpec("no-resolver", nil)
+		rt, base, tpm := runtimeFor(t, spec)
+		if _, err := rt.Run(t.Context(), spec); !errors.Is(err, ErrConfigUnresolved) {
+			t.Fatalf("Run = %v, want ErrConfigUnresolved", err)
+		}
+		if tpm.extendCalls != 0 || base.launchCount() != 0 {
+			t.Fatalf("extends = %d, runs = %d; want none", tpm.extendCalls, base.launchCount())
+		}
+	})
+}
+
+// A runtime that does not resolve references refuses a spec that carries
+// them, so nothing starts without its values.
+func TestContainerSpecValidate_RefusesUnresolvedConfigRefs(t *testing.T) {
+	spec := configRefsTestSpec("plain", &staticConfigResolver{})
+	if err := spec.Validate(); !errors.Is(err, ErrConfigUnresolved) {
+		t.Fatalf("Validate = %v, want ErrConfigUnresolved", err)
+	}
+	for name, ref := range map[string]ContainerConfigRef{
+		"unknown source": {Source: "configmap", Path: "/a", Env: "A"},
+		"empty path":     {Source: ConfigSourceParameter, Env: "A"},
+		"both targets":   {Source: ConfigSourceParameter, Path: "/a", Env: "A", MountPath: "/etc/a"},
+		"no target":      {Source: ConfigSourceParameter, Path: "/a"},
+		"bad env name":   {Source: ConfigSourceParameter, Path: "/a", Env: "A=B"},
+	} {
+		spec := configRefsTestSpec("bad", &staticConfigResolver{})
+		spec.ConfigRefs = []ContainerConfigRef{ref}
+		if err := spec.validateMeasured(); err == nil {
+			t.Fatalf("%s: a bad reference was accepted", name)
+		}
+	}
+	dup := configRefsTestSpec("dup", &staticConfigResolver{})
+	dup.Env = map[string]string{"DB_URL": "literal"}
+	if err := dup.validateMeasured(); err == nil {
+		t.Fatal("a reference to a variable the spec already sets was accepted")
+	}
+}

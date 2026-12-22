@@ -430,6 +430,21 @@ func ContainerConfigDigest(spec *ContainerSpec) (string, error) {
 		w.number("mount.tmpfs_size", m.TmpfsSizeBytes)
 	}
 
+	// Configuration references are measured as references, in declaration
+	// order: source, path, version and where each is delivered. Their
+	// values are resolved after the measurement and never hashed. Written
+	// only when set, so every spec without them keeps its digest.
+	if len(spec.ConfigRefs) > 0 {
+		w.count("config_refs", len(spec.ConfigRefs))
+		for _, ref := range spec.ConfigRefs {
+			w.field("config_ref.source", ref.Source)
+			w.field("config_ref.path", ref.Path)
+			w.number("config_ref.version", ref.Version)
+			w.field("config_ref.env", ref.Env)
+			w.field("config_ref.mount_path", ref.MountPath)
+		}
+	}
+
 	sum := sha256.Sum256(w.buf)
 	return digestPrefixSHA256 + hex.EncodeToString(sum[:]), nil
 }
