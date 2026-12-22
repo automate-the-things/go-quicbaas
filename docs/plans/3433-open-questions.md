@@ -325,7 +325,9 @@ verbs (`RegistryService`; its watch stays the `quicbaas_registry_watch` long
 poll), the service plane (`ServicesService`), projects (`ProjectService`),
 RAG query and context building (`RAGService`; the `quicbaas_rag_index_*`
 tools have no gRPC method and stay), the scheduler's jobs, remote runs and
-placement (`SchedulerService`), SDLC (`SDLCService`).
+placement (`SchedulerService`), SDLC (`SDLCService`), SSH (`SSHService`; the
+worker's git signing helper calls the derived export and sign tools, which
+the session's `keys:get` and `keys:sign` grants admit as before).
 
 Object storage itself (`ObjectStorageService`) and Ollama stay: the gRPC
 transport has no conversion for their verbs, so the SDK has none to run on
@@ -350,7 +352,7 @@ hand-registered tools (no public name added, no behaviour changed). Its
 attention verbs call `SDLCService`'s ListAttention and ResolveAttention,
 whose derived tools the node serves; they move with the orchestrator.
 
-Remaining, in this order: SSH, vector and its admin,
+Remaining, in this order: vector and its admin,
 federation, session. For each, the gRPC transport's verb must call only unary methods of
 services the module registers on the node (a streaming verb keeps no MCP
 tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.

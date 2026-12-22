@@ -239,7 +239,6 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 - `quicbaas_crypto_*` — encrypt, decrypt, sign, verify, hash, HMAC, random and
   data keys
 - `quicbaas_secrets_*` — secrets store, versions, rotation and watch
-- `quicbaas_ssh_*` — SSH keys, authorized keys and known hosts
 - `quicbaas_certificate_*` — certificate issuance, signing, revocation and
   verification
 - `quicbaas_trust_*` — trust store: AIA import, cross-signed roots, DANE
@@ -284,6 +283,7 @@ These services are reached over MCP only through their derived tools:
 - `quicbaas.rag.v1.RAGService` — RAG query and context building
 - `quicbaas.sdlc.v1.SDLCService` — forge bindings, onboarding, issues, delivery, the reviewer setting and the SDLC worker image
 - `quicbaas.scheduler.v1.SchedulerService` — scheduler jobs, remote runs, nodes and placements
+- `quicbaas.ssh.v1.SSHService` — SSH keys, authorized keys and known hosts
 - `quicbaas.registry.v1.RegistryService` — service registry: register, renew, deregister and resolve
 - `quicbaas.services.v1.ServicesService` — the service plane: deploy, redeploy, undeploy, start, stop, resume and restart a tenant's signed services
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store

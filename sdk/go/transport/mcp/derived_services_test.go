@@ -39,6 +39,7 @@ import (
 	schedclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/scheduler"
 	sdlcclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
+	sshclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -124,6 +125,7 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.RegistryService_ServiceDesc.ServiceName:       &pb.RegistryService_ServiceDesc,
 	pb.SchedulerService_ServiceDesc.ServiceName:      &pb.SchedulerService_ServiceDesc,
 	pb.SDLCService_ServiceDesc.ServiceName:           &pb.SDLCService_ServiceDesc,
+	pb.SSHService_ServiceDesc.ServiceName:            &pb.SSHService_ServiceDesc,
 	pb.ServicesService_ServiceDesc.ServiceName:       &pb.ServicesService_ServiceDesc,
 }
 
@@ -268,6 +270,20 @@ var derivedVerbCases = []derivedVerbCase{
 	{"quicbaas.SDLC", "RefreshWorkerImage", &sdlcclient.RefreshWorkerImageRequest{}},
 	{"quicbaas.SDLC", "FileIssue", &sdlcclient.FileIssueRequest{TenantID: "t1", ProjectID: "p1", Title: "t"}},
 	{"quicbaas.SDLC", "Collaborators", &sdlcclient.CollaboratorsRequest{TenantID: "t1", ProjectID: "p1"}},
+	{sshclient.ServiceName, sshclient.MethodGenerateKey, &sshclient.GenerateRequest{}},
+	{sshclient.ServiceName, sshclient.MethodImportKey, &sshclient.ImportKeyRequest{}},
+	{sshclient.ServiceName, sshclient.MethodGetKey, &sshclient.GetKeyRequest{}},
+	{sshclient.ServiceName, sshclient.MethodListKeys, &sshclient.ListKeysRequest{}},
+	{sshclient.ServiceName, sshclient.MethodDeleteKey, &sshclient.DeleteKeyRequest{}},
+	{sshclient.ServiceName, sshclient.MethodExportPublicKey, &sshclient.ExportRequest{}},
+	{sshclient.ServiceName, sshclient.MethodSignDigest, &sshclient.SignRequest{Name: "k", Digest: []byte("d")}},
+	{sshclient.ServiceName, sshclient.MethodAddKnownHost, &sshclient.AddKnownHostRequest{}},
+	{sshclient.ServiceName, sshclient.MethodListKnownHosts, &sshclient.ListKnownHostsRequest{}},
+	{sshclient.ServiceName, sshclient.MethodRemoveKnownHost, &sshclient.RemoveKnownHostRequest{}},
+	{sshclient.ServiceName, sshclient.MethodAddAuthorizedKey, &sshclient.AddAuthorizedKeyRequest{}},
+	{sshclient.ServiceName, sshclient.MethodListAuthorizedKeys, &sshclient.ListAuthorizedKeysRequest{}},
+	{sshclient.ServiceName, sshclient.MethodRemoveAuthorizedKey, &sshclient.RemoveAuthorizedKeyRequest{}},
+	{sshclient.ServiceName, sshclient.MethodEmitAuthorizedKey, &sshclient.EmitRequest{}},
 	{registryclient.ServiceName, "Register", &registryclient.RegisterRequest{Instance: registryclient.ServiceInstance{Service: "svc"}, TTLSeconds: 30}},
 	{registryclient.ServiceName, "Renew", &registryclient.RenewRequest{LeaseID: 7}},
 	{registryclient.ServiceName, "Deregister", &registryclient.DeregisterRequest{LeaseID: 7}},
@@ -732,5 +748,32 @@ func TestDerivedServices_SDLCRoundTrip(t *testing.T) {
 	}
 	if calls[0].args["projectId"] != "p1" || calls[0].args["profile"] != "strict" {
 		t.Errorf("arguments = %v", calls[0].args)
+	}
+}
+
+// TestDerivedServices_SSHSignRoundTrip asserts the SSH verbs are served on
+// their derived tools: a digest to sign crosses as the protojson base64 of
+// its bytes with its algorithm, and the signature decodes into the SDK type.
+func TestDerivedServices_SSHSignRoundTrip(t *testing.T) {
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{"format":"rsa-sha2-512","blob":"c2ln"}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.SSHService_ServiceDesc)
+	resp, err := tr.Request(context.Background(), sshclient.ServiceName, sshclient.MethodSignDigest, &sshclient.SignRequest{
+		Scope: "user", Owner: "alice", Name: "laptop", Digest: []byte("digest"), Algorithm: "rsa-sha2-512",
+	})
+	if err != nil {
+		t.Fatalf("SignDigest: %v", err)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.SSHService_SignSSHDigest_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["digest"] != "ZGlnZXN0" || calls[0].args["algorithm"] != "rsa-sha2-512" || calls[0].args["name"] != "laptop" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+	sig, ok := resp.(*sshclient.SignResponse)
+	if !ok || string(sig.Blob) != "sig" || sig.Format != "rsa-sha2-512" {
+		t.Errorf("response = %#v", resp)
 	}
 }

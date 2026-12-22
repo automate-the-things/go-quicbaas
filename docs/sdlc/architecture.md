@@ -507,8 +507,9 @@ git's `gpg.ssh.program`:
   flag is an `ErrInvalidInvocation`, and no signature is written.
 - **Where the key is.** Nowhere in the container. The helper dials quicbaas
   over MCP with the session's own client certificate
-  (`QUICBAAS_MCP_CERT`/`KEY`/`CA`) and calls `quicbaas_ssh_key_export` for the
-  public half and `quicbaas_ssh_key_sign` for each signature, naming the key
+  (`QUICBAAS_MCP_CERT`/`KEY`/`CA`) and calls the derived
+  `quicbaas_ssh_v1_SSHService_ExportSSHPublicKey` tool for the public half and
+  `quicbaas_ssh_v1_SSHService_SignSSHDigest` for each signature, naming the key
   through `QUICBAAS_GIT_SIGN_KEY_NAME` (and the optional `_SCOPE` and
   `_OWNER`) at `QUICBAAS_GIT_SIGN_MCP_URL`.
 - **Where the framing is.** In the helper. SSHSIG is a container format around

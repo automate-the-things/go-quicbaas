@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	sshclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	// The gRPC transport registers the conversions grpcverbs serves.
 	_ "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/grpc"
@@ -198,6 +199,22 @@ var derivedServices = []derivedService{
 		"RefreshWorkerImage": pb.SDLCService_RefreshWorkerImage_FullMethodName,
 		"FileIssue":          pb.SDLCService_FileIssue_FullMethodName,
 		"Collaborators":      pb.SDLCService_ListCollaborators_FullMethodName,
+	}},
+	{name: "ssh", matches: isMCPSSHService, methods: map[string]string{
+		sshclient.MethodGenerateKey:         pb.SSHService_GenerateSSHKey_FullMethodName,
+		sshclient.MethodImportKey:           pb.SSHService_ImportSSHKey_FullMethodName,
+		sshclient.MethodGetKey:              pb.SSHService_GetSSHKey_FullMethodName,
+		sshclient.MethodListKeys:            pb.SSHService_ListSSHKeys_FullMethodName,
+		sshclient.MethodDeleteKey:           pb.SSHService_DeleteSSHKey_FullMethodName,
+		sshclient.MethodExportPublicKey:     pb.SSHService_ExportSSHPublicKey_FullMethodName,
+		sshclient.MethodSignDigest:          pb.SSHService_SignSSHDigest_FullMethodName,
+		sshclient.MethodAddKnownHost:        pb.SSHService_AddSSHKnownHost_FullMethodName,
+		sshclient.MethodListKnownHosts:      pb.SSHService_ListSSHKnownHosts_FullMethodName,
+		sshclient.MethodRemoveKnownHost:     pb.SSHService_RemoveSSHKnownHost_FullMethodName,
+		sshclient.MethodAddAuthorizedKey:    pb.SSHService_AddSSHAuthorizedKey_FullMethodName,
+		sshclient.MethodListAuthorizedKeys:  pb.SSHService_ListSSHAuthorizedKeys_FullMethodName,
+		sshclient.MethodRemoveAuthorizedKey: pb.SSHService_RemoveSSHAuthorizedKey_FullMethodName,
+		sshclient.MethodEmitAuthorizedKey:   pb.SSHService_EmitSSHAuthorizedKey_FullMethodName,
 	}},
 	{name: "registry", matches: isMCPRegistryService, methods: map[string]string{
 		"Register":   pb.RegistryService_Register_FullMethodName,

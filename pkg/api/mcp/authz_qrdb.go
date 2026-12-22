@@ -288,27 +288,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_task_list_artifacts":   {"orchestrator", "artifact_read"},
 	"quicbaas_task_submit_artifacts": {"orchestrator", "artifact_submit"},
 
-	// SSH -> keys. SSH assets are cryptographic keys, so they authorize with
-	// the qrdb keys:* family — byte-for-byte the same (resource, action)
-	// pairs the REST PEP (pkg/api/rest/authz_pep_mapping.go sshOps), the gRPC
-	// map (pkg/api/grpc/authz_mapping.go), and the QUIC sub-op map
-	// (pkg/api/quic/handler_authz_qrdb.go sshSubOpPermissions) assign. One
-	// grant authorizes the same SSH verb identically on every transport.
-	"quicbaas_ssh_key_generate":      {"keys", "create"},
-	"quicbaas_ssh_key_import":        {"keys", "import"},
-	"quicbaas_ssh_key_get":           {"keys", "get"},
-	"quicbaas_ssh_key_list":          {"keys", "list"},
-	"quicbaas_ssh_key_delete":        {"keys", "delete"},
-	"quicbaas_ssh_key_export":        {"keys", "get"},
-	"quicbaas_ssh_key_sign":          {"keys", "sign"},
-	"quicbaas_ssh_known_host_add":    {"keys", "create"},
-	"quicbaas_ssh_known_host_list":   {"keys", "list"},
-	"quicbaas_ssh_known_host_remove": {"keys", "delete"},
-	"quicbaas_ssh_authorized_add":    {"keys", "create"},
-	"quicbaas_ssh_authorized_list":   {"keys", "list"},
-	"quicbaas_ssh_authorized_remove": {"keys", "delete"},
-	"quicbaas_ssh_authorized_emit":   {"keys", "get"},
-
 	// Certificate extensions -> ca / certs. The mapping MUST match the gRPC
 	// mapping (pkg/api/grpc/authz_mapping.go), the REST PEP mapping
 	// (pkg/api/rest/authz_pep_mapping.go) and the QUIC sub-op mapping
