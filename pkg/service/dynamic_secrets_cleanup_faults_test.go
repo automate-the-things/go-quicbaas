@@ -470,8 +470,10 @@ func TestDynamicSecrets_GenerateOverAStoreWithoutGuardedCreateMintsNothing(t *te
 		want  string
 	}{
 		"no compare-and-swap": {
-			store: func(_ *testing.T, f *cleanupFaultFixture) interfaces.KVStore { return noCASStore{KVStore: f.fault.inner} },
-			want:  "compare-and-swap",
+			store: func(_ *testing.T, f *cleanupFaultFixture) interfaces.KVStore {
+				return noCASStore{KVStore: f.fault.inner}
+			},
+			want: "compare-and-swap",
 		},
 		"no compare-and-delete": {store: newNoCADStore, want: "compare-and-delete"},
 	} {
