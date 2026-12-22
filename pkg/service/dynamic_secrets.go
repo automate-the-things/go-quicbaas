@@ -1331,7 +1331,6 @@ func (s *dynamicSecretsHandler) releaseMintCleanupRevoke(ctx context.Context, ke
 	}
 }
 
-
 // settledMintCleanup is the record owned, as a pass's claim wrote it, moved to
 // Settled.
 func settledMintCleanup(owned []byte) (*mintCleanup, error) {

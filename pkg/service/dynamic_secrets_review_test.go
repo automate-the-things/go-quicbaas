@@ -812,7 +812,6 @@ func TestDynamicSecrets_StaleCleanupPassSparesAReplacement(t *testing.T) {
 	require.True(t, f.stores.has("", name), "a pass revoked a record another pass owns")
 }
 
-
 // A pass whose revoke is still in flight when another pass takes its lapsed
 // ownership over leaves the record to its new owner: it neither deletes the
 // record nor hands it back, so the name stays reserved for the successor's
