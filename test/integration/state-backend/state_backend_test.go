@@ -55,25 +55,16 @@ const (
 	holdSeconds = 30
 )
 
-// restEndpoint returns the REST endpoint of node 1.
+// restEndpoint returns the REST endpoint of node 1, the one endpoint every
+// client of a test uses. The row's endpoint is one node: its states are held
+// by the deployment's configured object-storage backend, and the integration
+// cluster configures none, so each node falls back to a memory backend of its
+// own and another node does not hold node 1's state bytes.
 func restEndpoint() string {
 	if endpoint := os.Getenv("QUICBAAS_NODE1_URL"); endpoint != "" {
 		return strings.TrimRight(endpoint, "/")
 	}
 	return "https://test-node1:8080"
-}
-
-// otherEndpoint returns the REST endpoint of a node other than node 1 when
-// the cluster has one, so a second client proves the lock lives in the
-// shared store and not in one node's memory; node 1 otherwise.
-func otherEndpoint() string {
-	first := restEndpoint()
-	for _, endpoint := range helpers.GetRESTEndpoints() {
-		if endpoint = strings.TrimRight(endpoint, "/"); endpoint != first {
-			return endpoint
-		}
-	}
-	return first
 }
 
 // uniqueName returns a state or tenant name unique to this run.
@@ -402,18 +393,13 @@ func TestStateBackend_TofuApplyStoresState(t *testing.T) {
 	status, object := client.getObject(t, name, tenant.id)
 	require.Equal(t, http.StatusOK, status, "GET the object %s%s: %s", stateKeyspace, name, object)
 	assert.Equal(t, state, object, "the object store holds exactly the bytes the state route serves")
-
-	// Another node serves the same state: it lives in the shared store.
-	status, fromOther := newStateClient(t, otherEndpoint(), tenant).getState(t, name)
-	require.Equal(t, http.StatusOK, status, "GET the state on another node: %s", fromOther)
-	assert.Equal(t, state, fromOther, "another node serves the same state")
 }
 
 // TestStateBackend_ConcurrentApplyOneHoldsLock runs two applies of one state
-// at once, on two nodes: the one that takes the lock first holds it, the
-// other fails at once naming the holder's lock, and a LOCK while it holds
-// answers 423 with the same holder. Once the holder finishes the lock is
-// free again.
+// at once, from two working directories of the endpoint: the one that takes
+// the lock first holds it, the other fails at once naming the holder's lock,
+// and a LOCK while it holds answers 423 with the same holder. Once the holder
+// finishes the lock is free again.
 func TestStateBackend_ConcurrentApplyOneHoldsLock(t *testing.T) {
 	tenant := newStateTenant(t, "lock")
 	name := uniqueName("lock")
@@ -421,7 +407,7 @@ func TestStateBackend_ConcurrentApplyOneHoldsLock(t *testing.T) {
 
 	holder := newTofuWorkspace(t, restEndpoint(), name, tenant)
 	holder.initBackend(t)
-	loser := newTofuWorkspace(t, otherEndpoint(), name, tenant)
+	loser := newTofuWorkspace(t, restEndpoint(), name, tenant)
 	loser.initBackend(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), tofuTimeout)
@@ -450,7 +436,7 @@ func TestStateBackend_ConcurrentApplyOneHoldsLock(t *testing.T) {
 	}
 
 	// A LOCK while the apply holds answers 423 with the holder's lock info.
-	client := newStateClient(t, otherEndpoint(), tenant)
+	client := newStateClient(t, restEndpoint(), tenant)
 	probe := newLockInfo(uniqueName("probe"))
 	status, body := client.lock(t, name, probe)
 	require.Equal(t, http.StatusLocked, status, "LOCK while an apply holds: %s", body)
