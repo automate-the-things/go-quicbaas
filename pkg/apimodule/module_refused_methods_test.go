@@ -15,6 +15,7 @@ package apimodule
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -28,13 +29,6 @@ import (
 // permission only so the unified server can derive their REST route and MCP
 // tool, and that stay refused on every transport.
 var declaredRefusedIAMMethods = []string{
-	"/quicbaas.iam.v1.IAMService/CreateRole",
-	"/quicbaas.iam.v1.IAMService/GetRole",
-	"/quicbaas.iam.v1.IAMService/UpdateRole",
-	"/quicbaas.iam.v1.IAMService/DeleteRole",
-	"/quicbaas.iam.v1.IAMService/ListRoles",
-	"/quicbaas.iam.v1.IAMService/AssignRole",
-	"/quicbaas.iam.v1.IAMService/RevokeRole",
 	"/quicbaas.iam.v1.IAMService/CheckAdminPermission",
 	"/quicbaas.iam.v1.IAMService/EndImpersonation",
 	"/quicbaas.iam.v1.IAMService/GetActiveImpersonations",
@@ -58,6 +52,31 @@ func TestRegisterGRPC_EveryUnaryMethodDeclaresAPermissionOrIsPublic(t *testing.T
 			assert.True(t, declared || slices.Contains(publicGRPCMethods, full),
 				"%s declares no permission and is not public", full)
 		}
+	}
+}
+
+// servedRoleMethods are the IAMService role methods, each served under the
+// grant its REST twin requires, which iam.proto declares.
+var servedRoleMethods = map[string]string{
+	"/quicbaas.iam.v1.IAMService/CreateRole": "tenants:create",
+	"/quicbaas.iam.v1.IAMService/GetRole":    "tenants:read",
+	"/quicbaas.iam.v1.IAMService/UpdateRole": "tenants:create",
+	"/quicbaas.iam.v1.IAMService/DeleteRole": "tenants:delete",
+	"/quicbaas.iam.v1.IAMService/ListRoles":  "tenants:read",
+	"/quicbaas.iam.v1.IAMService/AssignRole": "roles:assign",
+	"/quicbaas.iam.v1.IAMService/RevokeRole": "roles:unassign",
+}
+
+// TestAuthorizeRequestFields_ServesTheRoleMethods pins that each role method
+// declares its REST twin's grant and that the module adds no refusal after
+// that grant passed, so the derived gRPC, REST and MCP entry points serve it.
+func TestAuthorizeRequestFields_ServesTheRoleMethods(t *testing.T) {
+	m := &Module{}
+	for full, grant := range servedRoleMethods {
+		perm, declared := authmw.LookupGRPCFromDescriptor(full)
+		assert.True(t, declared, "%s declares no permission", full)
+		assert.Equal(t, grant, fmt.Sprint(perm), "%s declares its REST twin's grant", full)
+		assert.NoError(t, m.authorizeRequestFields(context.Background(), full, nil), "%s is refused", full)
 	}
 }
 

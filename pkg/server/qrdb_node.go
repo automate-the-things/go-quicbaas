@@ -128,8 +128,9 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 
 	// ------------------------------------------------------------------ //
 	// Storage backend: translate quicbaas StorageBackend* constants to the
-	// qrdb DatabaseConfig Backend field. The Node builder reads
-	// cfg.Databases[0].Backend to select the engine.
+	// qrdb engine names. The node store's engine is qrdb's Storage.Backend,
+	// which qrdb reads as "pebble" when empty; the default database's is
+	// Databases[0].Backend. Both take the configured backend.
 	// ------------------------------------------------------------------ //
 	backend := cfg.Storage.Backend
 	if backend == "" {
@@ -146,6 +147,7 @@ func buildQRDBConfig(cfg *config.Config, clusterMode bool) (*qrdbsdk.DaemonConfi
 	if !ok {
 		qrdbBackend = "memory"
 	}
+	qcfg.Storage.Backend = qrdbBackend
 	qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Backend: qrdbBackend},
 	}
