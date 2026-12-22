@@ -136,6 +136,7 @@ func TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable(t *testing.T
 // switchableRegistrar commits registrations until err is set, standing in for
 // a fleet registry that becomes unavailable between two enrolments.
 type switchableRegistrar struct {
+	fleetNodeCertRecords
 	mu  sync.Mutex
 	err error
 }
