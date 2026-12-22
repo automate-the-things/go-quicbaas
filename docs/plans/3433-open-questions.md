@@ -224,9 +224,9 @@ unmapped.
 | ProcessDeletion | users:delete | (iii) deletion family, no REST twin | erasure processing is refused on every transport |
 | GetDeletionStatus | users:read | (i) GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} | no tenant check in the handler |
 
-No method is undecided. Opening the seven role methods at their REST twins'
-grants is the alternative left for the owner (provisional: refused, the
-option that opens nothing refused today).
+No method is undecided. The seven role methods have since been opened at
+their REST twins' grants (see Role methods below); the other nine stay
+refused.
 
 ### Derived REST routes and MCP tools
 
@@ -245,7 +245,7 @@ unary method of `grpcRegistrations`; the sixteen refused methods refuse on
 them too. No hand-written route is a duplicate of a derived one (none shares
 its pattern), so none is removed.
 
-**Module MCP tools: open.** go-qrdb gives a hand-registered tool no
+**Module MCP tools (decided (a); status below).** go-qrdb gives a hand-registered tool no
 permission and refuses every call to it unless the module declares it public;
 the module's permission table is no longer a grant. All of this project's
 module tools are hand-registered (`RegisterMCP`, from the registry in
@@ -267,31 +267,92 @@ MCP transport against a node is broken for module operations until (a) or
 
 ### Still failing at the pins (unit tier, `pkg/server` only)
 
-- The nine tests of Q25 cause one: the option go-xkms needs is above.
-- `TestIssueDeviceIdentityCert_EK_RealCA`, `_AK_RealCA`, `_BundleError`:
-  go-xkms v0.69 issues an EK certificate only from a configured TPM
-  endorsement intermediate (`ca.ErrEndorsementIssuerNotConfigured`) and an AK
-  certificate only with residency proof by credential activation against a
-  verified EK (`ca.ErrTCGAKResidencyRequired`). The node's CA configures no
-  endorsement intermediate and the device-identity path supplies no proof.
-  Open: configure an endorsement intermediate in the node CA and carry the
-  activation proof, or accept that device identity issuance is refused.
-- `TestTenantProvisioner_CertModeSignerFailureRollsBackAndARetryRecovers`,
-  `_SignerFailureWithAFailedRollbackSaysSo`,
-  `_RollbackKeepsAConcurrentProvision`, `_RollbackOutlivesACanceledRequest`:
-  go-qrdb v0.59 runs every provisioning step inside the tenant's first-admin
-  binder, and a failed binding of a tenant the call created undoes the
-  tenant. The tests pin the earlier behaviour (the tenant is kept for a
-  retry), which the lower layer removed. Open: move the tests to the undo
-  (the retry then needs a new tenant id, the undone one is retired).
-- `TestOIDCSigningStore_RotationRecoversLeftoverMetadata`,
-  `_LeftoverMetadataReplacedOnlyByBlobWriterUnderLease`,
-  `_LeftoverMetadataRecoveryIsIdempotent`: go-xkms v0.69's PKCS8 delete
-  writes a delete-intent marker and removes the record before the blob, so
-  an interrupted record delete no longer leaves a record without its blob,
-  the state these tests build. Open: rebuild the state the new order can
-  leave (a marker with no record), or retire the tests.
-- `TestWithTempServer_StartOpensNoPebbleDatabase`: the unit-tier start opens
-  a Pebble node store at `data/pebble` under go-qrdb v0.59 although the
-  fixture selects the memory engine. Not traced past go-qrdb's
-  `lifecycle.openLocalBackend`.
+- The nine tests of Q25 cause one: the option go-xkms needs is above. They
+  stay failing until a go-xkms alpha carries `WithCertUserService`.
+
+Resolved since, each by following the lower layer:
+
+- Cert-mode rollback (four tests). go-qrdb undoes a fresh tenant whose
+  provisioning fails inside its first-admin binder: the admin it created,
+  then the record, and it retires the id. The provisioner now hands go-qrdb a
+  user seam that deletes the admin the run created, so the undo completes
+  and nothing is left behind the undone tenant; an undo step that fails is a
+  `TenantProvisionRollbackError`. The tests run over go-qrdb's tenant service
+  and assert the undo, the retired id's refusal and a retry under a new id.
+  A failure after go-qrdb has provisioned (the login factor) still rolls back
+  only the call's admin and keeps the tenant.
+- OIDC leftover metadata (three tests). go-xkms v0.69 deletes with
+  compare-and-delete and replaces a delete-intent marker with
+  compare-and-swap; the key-material store inherited both unfenced from the
+  replicated store. Both are now fenced like Delete and Put. The tests build
+  the states the new order leaves (marker with record and blob; marker and a
+  blob with no record) beside the earlier order's record with no blob.
+- `TestWithTempServer_StartOpensNoPebbleDatabase`. Not a lower-layer defect:
+  go-qrdb picks the node store's engine from its own `Storage.Backend`, read
+  as pebble when empty, and the node configuration set only the default
+  database's backend. It now sets both.
+- EK and AK device identity (three tests): see Q27.
+
+### Role methods
+
+Decided and done: the seven role methods (role administration, AssignRole,
+RevokeRole) are mapped to their REST twins' grants and served; each handler
+refuses a tenant other than the caller's. The other nine of the table stay
+refused.
+
+### Module MCP tools: migration status
+
+Decided: (a). Done: the parameter store. The SDK's MCP transport calls the
+derived tool of each `quicbaas.parameterstore.v1.ParameterStore` method
+through a generated client over a derived-tool connection
+(`sdk/go/transport/mcp/derived_tools.go`); the CLI follows through the SDK
+client. The server's SDK naming contract counts those derived tools as
+registered.
+
+Remaining, in this order: (1) remove the hand-registered
+`quicbaas_parameter_*` tools from `pkg/api/mcp` (registry, `authz_qrdb.go`
+table, the messaging-tools tests that enumerate them) once their handler
+tests are matched by the gRPC server's ParameterStore tests; (2) move every
+other SDK MCP handler whose service is in `grpcRegistrations` the same way,
+service by service (account, agents, attestation, certificate extensions,
+dynamic secrets, embedding, KMS (KeyManagement), messaging, object storage and
+its admin, Ollama, orchestrator, project, prompt, RAG, registry, scheduler,
+SDLC, secrets management, services, SSH, vector and its admin, federation,
+session); (3) list the tools with no gRPC method for a decision. Services the
+module registers `grpcOnly` or `unixOnly` (Crypto, OCI registry, IAM, Audit,
+PEP, policy documents, certificate, trust, PIV) get no derived tool on the
+node's MCP server; their SDK MCP verbs have no derived tool to move to and
+are listed with (3).
+
+Node-level check (a caller without the permission refused on the derived
+REST route and MCP tool, one with it served, for a sample of every service)
+is not written: no test here yet starts a network-serving node with
+permissioned identities. It is the next slice's first item.
+
+## Q27: direct EK and AK device-identity issuance at go-xkms v0.69
+
+go-xkms issues an EK certificate only from a TPM endorsement intermediate
+and only for a request naming the TPM's manufacturer, model, firmware version
+and specification (read from a device's endorse-01 request), and signs an AK
+certificate only after credential activation against a verified EK
+(`BeginAKActivation`, `CompleteAKActivation`). `DeviceIdentityIssuance` carries
+none of these, so the direct EK and AK flavours are refused by the real CA.
+
+Options: (a) add the TPM identity fields to the request and an endorsement
+intermediate to the node CA's hierarchy, and carry AK activation as a
+two-step flow (new public names); (b) route EK and AK issuance through
+go-xkms's device enrollment only and retire the direct flavours; (c) keep the
+direct flavours and assert go-xkms's refusal.
+
+**Provisional: (c)** (adds no public name, changes no behaviour of this
+project). The tests assert the refusals against the real CA.
+
+## Q28: a concurrent provision inside a fresh tenant's binding
+
+A provision of the same id that lands while another call's fresh create is
+still binding its first admin finds the tenant record and provisions into it
+(go-qrdb's existing-tenant path); when the first call then fails, go-qrdb
+undoes the tenant, and the concurrent call's success names a tenant that no
+longer exists. Options: (a) the tenant manager hides a tenant whose first
+admin is still binding, so the concurrent call waits or is refused; (b)
+accept go-qrdb's order. **Provisional: (b)**; the test asserts it.
