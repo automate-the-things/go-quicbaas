@@ -564,7 +564,12 @@ func (s *Server) initializeCA() error {
 		BackendForStore: s.caBackendForStore(
 			xkmsBackend, s.resolveCASigningSpec(), NewBackendResolver(s.config)),
 		RevocationStore: revocationStorage,
+		// The node's CA issues with no transparency log entry until the
+		// verifiable log is connected as its issuance log: go-xkms refuses
+		// unlogged issuance unless it is stated.
+		UnloggedIssuance: true,
 	}
+	s.logger.Warn("The node CA issues certificates with no transparency log entry")
 
 	var xkmsCA xkmssdk.TrustedCA
 	if s.clusterCAConfig != nil && s.clusterCAKeyStrategy != nil {
@@ -601,6 +606,9 @@ func (s *Server) initializeCA() error {
 				return clusterBackend, nil
 			},
 			RevocationStore: clusterRevocations,
+			// No transparency log is connected to the cluster CA yet; see
+			// the node CA's params above.
+			UnloggedIssuance: true,
 		})
 	} else {
 		xkmsCA, err = newCAFn(params)
