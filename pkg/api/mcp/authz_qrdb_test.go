@@ -52,8 +52,6 @@ func TestGetToolQRDBPermission_Mapped(t *testing.T) {
 		{"quicbaas_orchestrator_cancel_job", "orchestrator", "job_cancel"},
 		{"quicbaas_scheduler_create_job", "scheduler", "create"},
 		{"quicbaas_scheduler_trigger_job", "scheduler", "trigger"},
-		{"quicbaas_dynamic_secrets_generate", "dynamic_secrets", "generate"},
-		{"quicbaas_dynamic_secrets_create_role", "dynamic_secrets", "role_create"},
 		{"project_create", "project", "create"},
 		{"project_grant_fleet_node", "project", "grant"},
 		{"quicbaas_ollama_embed", "ollama", "embed"},

@@ -682,13 +682,13 @@ same operation, on gRPC, unix and QUIC alike:
 
 | RPC | REST route | MCP tool | Permission |
 |---|---|---|---|
-| `EmbeddingGenerate` | `POST /api/v1/embedding/generate` | `quicbaas_embedding_generate` | `embedding:embed` |
-| `EmbeddingBatchGenerate` | `POST /api/v1/embedding/batch` | `quicbaas_embedding_batch` | `embedding:embed` |
-| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_cache_clear` | `embedding:embed` |
-| `EmbeddingListProviders` | `GET /api/v1/embedding/providers` | `quicbaas_embedding_list_providers` | `embedding:list_models` |
-| `EmbeddingGetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `quicbaas_embedding_get_provider` | `embedding:list_models` |
-| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_set_default` | `embedding:list_models` |
-| `EmbeddingGetCacheStats` | `GET /api/v1/embedding/cache/stats` | `quicbaas_embedding_cache_stats` | `embedding:list_models` |
+| `EmbeddingGenerate` | `POST /api/v1/embedding/generate` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGenerate` | `embedding:embed` |
+| `EmbeddingBatchGenerate` | `POST /api/v1/embedding/batch` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingBatchGenerate` | `embedding:embed` |
+| `EmbeddingClearCache` | `DELETE /api/v1/embedding/cache` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingClearCache` | `embedding:embed` |
+| `EmbeddingListProviders` | `GET /api/v1/embedding/providers` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingListProviders` | `embedding:list_models` |
+| `EmbeddingGetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGetProviderInfo` | `embedding:list_models` |
+| `EmbeddingSetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingSetDefaultProvider` | `embedding:list_models` |
+| `EmbeddingGetCacheStats` | `GET /api/v1/embedding/cache/stats` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGetCacheStats` | `embedding:list_models` |
 
 Per service:
 

@@ -367,16 +367,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_scheduler_uncordon_node":   toolPerm(quicbaaspermission.PlacementManage),
 	"quicbaas_scheduler_drain_node":      toolPerm(quicbaaspermission.PlacementManage),
 
-	// Dynamic secrets -> dynamic_secrets
-	"quicbaas_dynamic_secrets_create_role":  {"dynamic_secrets", "role_create"},
-	"quicbaas_dynamic_secrets_get_role":     {"dynamic_secrets", "role_read"},
-	"quicbaas_dynamic_secrets_list_roles":   {"dynamic_secrets", "role_list"},
-	"quicbaas_dynamic_secrets_delete_role":  {"dynamic_secrets", "role_delete"},
-	"quicbaas_dynamic_secrets_generate":     {"dynamic_secrets", "generate"},
-	"quicbaas_dynamic_secrets_renew_lease":  {"dynamic_secrets", "lease_renew"},
-	"quicbaas_dynamic_secrets_revoke_lease": {"dynamic_secrets", "lease_revoke"},
-	"quicbaas_dynamic_secrets_list_leases":  {"dynamic_secrets", "lease_list"},
-
 	// Project -> project (tools are registered without a quicbaas_ prefix)
 	"project_create":            {"project", "create"},
 	"project_get":               {"project", "read"},
@@ -668,19 +658,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_vector_search_similar":     {"vector", "search_similar"},
 	"quicbaas_vector_search_by_id":       {"vector", "search_by_id"},
 	"quicbaas_vector_rebuild_index":      {"vector", "rebuild_index"},
-
-	// Embedding -> embedding. qrdb registers embedding:embed (write) and
-	// embedding:list_models (read). The cache flush and default-provider tools
-	// change state every tenant shares, so they require admin:capabilities
-	// like their REST and gRPC siblings (#3104); the rest keep embed (generate,
-	// batch) or list_models (provider inspection, cache stats).
-	"quicbaas_embedding_generate":       {"embedding", "embed"},
-	"quicbaas_embedding_batch":          {"embedding", "embed"},
-	"quicbaas_embedding_cache_clear":    {"admin", "capabilities"},
-	"quicbaas_embedding_list_providers": {"embedding", "list_models"},
-	"quicbaas_embedding_get_provider":   {"embedding", "list_models"},
-	"quicbaas_embedding_set_default":    {"admin", "capabilities"},
-	"quicbaas_embedding_cache_stats":    {"embedding", "list_models"},
 
 	// RAG -> rag, matching the REST rules for /api/v1/rag
 	// (pkg/api/rest/authz_pep_mapping.go): retrieval and context assembly are

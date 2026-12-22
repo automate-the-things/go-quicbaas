@@ -246,17 +246,11 @@ func (r *ToolRegistry) registerTools() {
 	// Register RAG tools
 	r.registerRAGTools()
 
-	// Register Embedding tools
-	r.registerEmbeddingTools()
-
 	// Register Certificate tools
 	r.registerCertificateTools()
 	r.registerTrustTools()
 	r.registerRegistryTools()
 	r.registerServicesTools()
-
-	// Register Dynamic Secrets tools
-	r.registerDynamicSecretsTools()
 
 	// Register Project tools
 	r.registerProjectTools()
@@ -1379,11 +1373,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 			return r.executeRAGTool(ctx, name, args)
 		}
 
-		// Check if it's an Embedding tool
-		if isEmbeddingTool(name) {
-			return r.executeEmbeddingTool(ctx, name, args)
-		}
-
 		// Check if it's a Certificate tool
 		if isCertificateTool(name) {
 			return r.executeCertificateTool(ctx, name, args)
@@ -1401,11 +1390,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's a service plane tool
 		if isServicesTool(name) {
 			return r.executeServicesTool(ctx, name, args)
-		}
-
-		// Check if it's a Dynamic Secrets tool
-		if isDynamicSecretsTool(name) {
-			return r.executeDynamicSecretsTool(ctx, name, args)
 		}
 
 		// Check if it's an Object Transfer tool

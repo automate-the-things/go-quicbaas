@@ -243,7 +243,6 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 - `quicbaas_crypto_*` — encrypt, decrypt, sign, verify, hash, HMAC, random and
   data keys
 - `quicbaas_secrets_*` — secrets store, versions, rotation and watch
-- `quicbaas_dynamic_secrets_*` — dynamic secret roles and leases
 - `quicbaas_ssh_*` — SSH keys, authorized keys and known hosts
 - `quicbaas_certificate_*` — certificate issuance, signing, revocation and
   verification
@@ -258,7 +257,6 @@ served by go-xkms's module and documented there:
 ### AI and orchestration
 
 - `quicbaas_ollama_*` — Ollama health, models and embeddings
-- `quicbaas_embedding_*` — embedding providers, generation and cache
 - `quicbaas_rag_*` — RAG query, context building and indexing (see
   [RAG](../rag/api.md))
 - `quicbaas_orchestrator_*` — orchestrator jobs, workflows, sessions, tasks,
@@ -296,6 +294,8 @@ These services are reached over MCP only through their derived tools:
 - `quicbaas.account.v1.AccountService` — agent accounts and their sessions
 - `quicbaas.agents.v1.AgentCatalogService` — agent definitions and pools
 - `quicbaas.attestation.v1.AttestationService` — attestation, endorsements and reference values
+- `quicbaas.dynamicsecrets.v1.DynamicSecretsService` — dynamic secret roles and leases
+- `quicbaas.embedding.v1.EmbeddingService` — embedding providers, generation and cache
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store
 - `quicbaas.prompt.v1.PromptService` — the prompt store
 

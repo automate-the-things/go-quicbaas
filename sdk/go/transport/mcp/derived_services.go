@@ -95,6 +95,25 @@ var derivedServices = []derivedService{
 		"DeleteReferenceValues": pb.AttestationService_DeleteReferenceValues_FullMethodName,
 		"AppraiseQuote":         pb.AttestationService_AppraiseQuote_FullMethodName,
 	}},
+	{name: "dynamicsecrets", matches: isMCPDynamicSecretsService, methods: map[string]string{
+		"CreateRole":         pb.DynamicSecretsService_CreateRole_FullMethodName,
+		"GetRole":            pb.DynamicSecretsService_GetRole_FullMethodName,
+		"ListRoles":          pb.DynamicSecretsService_ListRoles_FullMethodName,
+		"DeleteRole":         pb.DynamicSecretsService_DeleteRole_FullMethodName,
+		"GenerateCredential": pb.DynamicSecretsService_GenerateCredential_FullMethodName,
+		"RenewLease":         pb.DynamicSecretsService_RenewLease_FullMethodName,
+		"RevokeLease":        pb.DynamicSecretsService_RevokeLease_FullMethodName,
+		"ListLeases":         pb.DynamicSecretsService_ListLeases_FullMethodName,
+	}},
+	{name: "embedding", matches: isMCPEmbeddingService, methods: map[string]string{
+		"GenerateEmbedding":       pb.EmbeddingService_EmbeddingGenerate_FullMethodName,
+		"BatchGenerateEmbeddings": pb.EmbeddingService_EmbeddingBatchGenerate_FullMethodName,
+		"ListProviders":           pb.EmbeddingService_EmbeddingListProviders_FullMethodName,
+		"GetProviderInfo":         pb.EmbeddingService_EmbeddingGetProviderInfo_FullMethodName,
+		"SetDefaultProvider":      pb.EmbeddingService_EmbeddingSetDefaultProvider_FullMethodName,
+		"GetCacheStats":           pb.EmbeddingService_EmbeddingGetCacheStats_FullMethodName,
+		"ClearCache":              pb.EmbeddingService_EmbeddingClearCache_FullMethodName,
+	}},
 }
 
 // derivedServiceFor returns the derived service the SDK service name

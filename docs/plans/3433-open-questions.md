@@ -318,10 +318,10 @@ naming contract and a case to the node-level check
 
 Done: the parameter store, agent accounts (`AccountService`), prompt sets
 (`PromptService`), the agent catalog (`AgentCatalogService`), attestation
-(`AttestationService`).
+(`AttestationService`), dynamic secrets (`DynamicSecretsService`),
+embedding (`EmbeddingService`).
 
-Remaining, in this order: certificate extensions,
-dynamic secrets, embedding, KMS (KeyManagement), messaging, object storage
+Remaining, in this order: KMS (KeyManagement), messaging, object storage
 and its admin, Ollama, orchestrator, project, RAG, registry, scheduler,
 SDLC, secrets management, services, SSH, vector and its admin, federation,
 session. For each, the gRPC transport's verb must call only unary methods of
@@ -329,7 +329,8 @@ services the module registers on the node (a streaming verb keeps no MCP
 tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.
 
 Services the module registers `grpcOnly` or `unixOnly` (Crypto, OCI
-registry, IAM, Audit, PEP, policy documents, certificate, trust, PIV) get no
+registry, IAM, Audit, PEP, policy documents, certificate with its
+extensions (CrossSign, Chain, IssueDeviceIdentity), trust, PIV) get no
 derived tool on the node's MCP server, so their SDK MCP verbs have none to
 move to; each needs a decision (a registration that derives tools, or no
 MCP verb), and none is invented here.

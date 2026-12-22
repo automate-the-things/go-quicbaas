@@ -46,6 +46,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -123,6 +125,23 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := tr.Request(ctx, attestation.ServiceName, "VerifyChain",
 				&attestation.VerifyChainRequest{Format: "x509", ChainPEM: [][]byte{derivedSurfaceCertPEM}})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.DynamicSecretsService_ListRoles_FullMethodName,
+		tenantOnly: true,
+		request:    &pb.DynSecretsListRolesRequest{},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := tr.Request(ctx, "quicbaas.DynamicSecrets", "ListRoles", &dynamicsecrets.ListRolesRequest{})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.EmbeddingService_EmbeddingListProviders_FullMethodName,
+		request:    &pb.EmbeddingListProvidersRequest{},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := tr.Request(ctx, "quicbaas.Embedding", "ListProviders", &embedding.ListProvidersRequest{})
 			return err
 		},
 	},
