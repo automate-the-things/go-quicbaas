@@ -162,17 +162,6 @@ var publicGRPCMethods = map[string]bool{
 // MCP tool from it and refuses one with none), so the module refuses it
 // through RequestFieldPermissions, on gRPC, REST and MCP alike.
 var iamServiceRefusedMethods = map[string]string{
-	// Role administration on IAMService.
-	"/quicbaas.iam.v1.IAMService/CreateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/GetRole":    "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/UpdateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/DeleteRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/ListRoles":  "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-
-	// Role assignment.
-	"/quicbaas.iam.v1.IAMService/AssignRole": "role assignment awaits an owner decision on its grant",
-	"/quicbaas.iam.v1.IAMService/RevokeRole": "role assignment awaits an owner decision on its grant",
-
 	// CheckAdminPermission, the parallel admin-assignment engine's check.
 	"/quicbaas.iam.v1.IAMService/CheckAdminPermission": "the parallel admin-assignment engine, which the authorization row removes",
 
@@ -425,12 +414,26 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// GetExportStatus, CancelDeletion and GetDeletionStatus stay refused as
 	// well: each handler looks its object up by ID with no tenant check, so a
 	// grant would let a caller reach another tenant's record.
-	// Role administration, AssignRole and RevokeRole stay refused pending the
-	// owner's ruling on their grant. UpdateUser is mapped below; requireUserUpdateArguments
+	// Role administration (CreateRole, GetRole, UpdateRole, DeleteRole,
+	// ListRoles), AssignRole and RevokeRole take their REST twins' grants
+	// below; each handler refuses a tenant other than the caller's
+	// (requireCallerTenant). UpdateUser is mapped below; requireUserUpdateArguments
 	// adds roles:assign/unassign for a role list, users:enable/disable for a
 	// lifecycle and tenants:create for an email or auth-method change.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
+	// Role administration mirrors REST /api/v1/tenants/{tenant_id}/roles:
+	// POST and PUT tenants:create, GET tenants:read, DELETE tenants:delete.
+	"/quicbaas.iam.v1.IAMService/CreateRole": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/GetRole":    {"tenants", "read"},
+	"/quicbaas.iam.v1.IAMService/UpdateRole": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/DeleteRole": {"tenants", "delete"},
+	"/quicbaas.iam.v1.IAMService/ListRoles":  {"tenants", "read"},
+	// Role assignment mirrors REST POST and DELETE
+	// /api/v1/tenants/{tenant_id}/users/{user_id}/roles (roles:assign,
+	// roles:unassign).
+	"/quicbaas.iam.v1.IAMService/AssignRole": {"roles", "assign"},
+	"/quicbaas.iam.v1.IAMService/RevokeRole": {"roles", "unassign"},
 	// User create and update take the grants their REST twins require
 	// (POST and PUT /api/v1/iam/users), so the roles:assign argument check
 	// in authz_interceptor.go is reached on a write that carries roles

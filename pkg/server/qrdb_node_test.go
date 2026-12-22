@@ -49,6 +49,7 @@ func TestBuildQRDBConfig_MemoryBackend(t *testing.T) {
 	assert.Equal(t, "", qcfg.Raft.DataDir, "no DataDir when storage is memory")
 	require.Len(t, qcfg.Databases, 1)
 	assert.Equal(t, "memory", qcfg.Databases[0].Backend)
+	assert.Equal(t, "memory", qcfg.Storage.Backend, "the node store is in memory too, not qrdb's pebble default")
 	assert.Equal(t, "passphrase", qcfg.Seal.Strategy, "default strategy is passphrase")
 	assert.False(t, qcfg.Seal.Enabled, "seal disabled when quicbaas seal is disabled")
 }
@@ -64,6 +65,7 @@ func TestBuildQRDBConfig_PebbleBackend(t *testing.T) {
 	assert.Equal(t, "/tmp/qrdb-test-data", qcfg.Raft.DataDir)
 	require.Len(t, qcfg.Databases, 1)
 	assert.Equal(t, "pebble", qcfg.Databases[0].Backend)
+	assert.Equal(t, "pebble", qcfg.Storage.Backend)
 }
 
 func TestBuildQRDBConfig_FileBackend(t *testing.T) {
@@ -76,6 +78,7 @@ func TestBuildQRDBConfig_FileBackend(t *testing.T) {
 	require.NotNil(t, qcfg)
 	require.Len(t, qcfg.Databases, 1)
 	assert.Equal(t, "file", qcfg.Databases[0].Backend)
+	assert.Equal(t, "file", qcfg.Storage.Backend)
 }
 
 func TestBuildQRDBConfig_UnknownBackendDefaultsToMemory(t *testing.T) {
@@ -87,6 +90,7 @@ func TestBuildQRDBConfig_UnknownBackendDefaultsToMemory(t *testing.T) {
 	require.NotNil(t, qcfg)
 	require.Len(t, qcfg.Databases, 1)
 	assert.Equal(t, "memory", qcfg.Databases[0].Backend, "unknown backend falls back to memory")
+	assert.Equal(t, "memory", qcfg.Storage.Backend, "unknown backend falls back to memory")
 }
 
 func TestBuildQRDBConfig_SealEnabled(t *testing.T) {
