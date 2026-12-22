@@ -133,6 +133,22 @@ func (f *faultDSStore) Delete(ctx context.Context, key string) error {
 	return f.inner.Delete(ctx, key)
 }
 
+// CompareAndDelete fails as Delete does, and otherwise delegates to the
+// inner store's guarded delete: cleanup and credential records are deleted
+// only as they were judged.
+func (f *faultDSStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if f.deleteErr != nil {
+		return false, f.deleteErr
+	}
+	cad, ok := f.inner.(interface {
+		CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("faultDSStore: inner store offers no compare-and-delete")
+	}
+	return cad.CompareAndDelete(ctx, key, expected)
+}
+
 func (f *faultDSStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	if f.scanErr != nil {
 		return f.scanErr

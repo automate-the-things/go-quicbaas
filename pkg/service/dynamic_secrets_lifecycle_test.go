@@ -71,6 +71,17 @@ func (r *tenantRoutedDSStore) CompareAndSwap(ctx context.Context, key string, ex
 	return cas.CompareAndSwap(ctx, key, expected, next)
 }
 
+// CompareAndDelete routes the guarded delete to the tenant's store.
+func (r *tenantRoutedDSStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	cad, ok := r.resolve(ctx).(interface {
+		CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("tenantRoutedDSStore: tenant store offers no compare-and-delete")
+	}
+	return cad.CompareAndDelete(ctx, key, expected)
+}
+
 func (r *tenantRoutedDSStore) Put(ctx context.Context, key string, value []byte) error {
 	return r.resolve(ctx).Put(ctx, key, value)
 }

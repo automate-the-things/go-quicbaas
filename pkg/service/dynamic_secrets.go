@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -970,13 +971,27 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 	if !recorded {
 		return nil
 	}
+	if hold.claim.holdsSuperseded() {
+		// A superseded claimer's revoke may still land, and deletes by
+		// name: the record keeps the name reserved, and the lease is
+		// retried until the record can go.
+		if err := s.parkCredentialTeardown(ctx, credentialID, hold); err != nil {
+			return err
+		}
+		return teardownInProgressError(credentialID)
+	}
 
-	// The record goes with the material. A credential record whose backing
-	// login no longer exists is a misleading inventory, and the lease tombstone
-	// is what remains as evidence.
-	if err := s.store.Delete(ctx, CredentialPrefix+credentialID); err != nil {
-		return api.NewStorageOperationError(
-			"dynamicSecretsHandler.destroyLeasedCredential", "delete credential", err)
+	// The record goes with the material, only as this teardown claimed it:
+	// a teardown that took the lapsed claim over keeps it. A credential
+	// record whose backing login no longer exists is a misleading
+	// inventory, and the lease tombstone is what remains as evidence.
+	deleted, err := s.deleteRecordIf(ctx, CredentialPrefix+credentialID, hold.claimed)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		s.retireCredentialTeardown(ctx, credentialID, hold.claim.Token)
+		return teardownInProgressError(credentialID)
 	}
 
 	s.logger.WithFields(map[string]interface{}{
@@ -1015,6 +1030,7 @@ func (s *dynamicSecretsHandler) claimCredentialTeardown(
 			"dynamicSecretsHandler.claimCredentialTeardown", "decode credential "+credentialID, err)
 	}
 	now := time.Now().UTC()
+	claim := teardownClaim{}
 	if held, present := fields[credentialTeardownClaimField]; present {
 		prior := teardownClaim{}
 		if err := json.Unmarshal(held, &prior); err != nil {
@@ -1022,15 +1038,23 @@ func (s *dynamicSecretsHandler) claimCredentialTeardown(
 				"dynamicSecretsHandler.claimCredentialTeardown",
 				"decode teardown claim of credential "+credentialID, err)
 		}
-		if now.Before(prior.Until.Add(credentialTeardownClaimSkew)) {
+		if (prior.Token != "" && now.Before(prior.Until.Add(credentialTeardownClaimSkew))) || prior.holdsSuperseded() {
+			// A live claim, or a superseded claimer whose revoke may yet
+			// land: the record stays as it is.
 			return nil, teardownInProgressError(credentialID)
+		}
+		claim.Superseded = prior.Superseded
+		if prior.Token != "" {
+			claim.Superseded = append(slices.Clone(prior.Superseded), prior.Token)
+			claim.SupersededAt = now
 		}
 	}
 	token := make([]byte, 16)
 	if _, err := rand.Read(token); err != nil {
 		return nil, fmt.Errorf("claim teardown of credential %s: draw claim token: %w", credentialID, err)
 	}
-	claim := teardownClaim{Token: hex.EncodeToString(token), Until: now.Add(credentialTeardownClaimTTL)}
+	claim.Token = hex.EncodeToString(token)
+	claim.Until = now.Add(credentialTeardownClaimTTL)
 	claimJSON, err := json.Marshal(claim)
 	if err != nil {
 		return nil, api.NewMarshalError(err)
@@ -1048,7 +1072,7 @@ func (s *dynamicSecretsHandler) claimCredentialTeardown(
 	if !swapped {
 		return nil, nil
 	}
-	return &teardownHold{until: claim.Until, read: raw, claimed: next}, nil
+	return &teardownHold{until: claim.Until, read: raw, claimed: next, claim: claim}, nil
 }
 
 // releaseCredentialTeardown gives back a claim whose teardown failed before
@@ -1062,12 +1086,107 @@ func (s *dynamicSecretsHandler) releaseCredentialTeardown(ctx context.Context, c
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintCleanupTimeout)
 	defer cancel()
-	if _, err := cas.CompareAndSwap(ctx, CredentialPrefix+credentialID, hold.claimed, hold.read); err != nil {
+	swapped, err := cas.CompareAndSwap(ctx, CredentialPrefix+credentialID, hold.claimed, hold.read)
+	if err != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"credential_id": credentialID,
 			"error":         err.Error(),
 		}).Warn("Could not release the teardown claim of a credential; it lapses on its own")
+		return
 	}
+	if !swapped {
+		// Another teardown took the lapsed claim over: this one's token
+		// may be among its superseded claimers.
+		s.retireCredentialTeardown(ctx, credentialID, hold.claim.Token)
+	}
+}
+
+// retireCredentialTeardown reports that the revoke of the teardown holding
+// token has returned: the token leaves the claim's superseded claimers, or,
+// where the claim was handed back with it still the claimer, the claim
+// ends. A failure leaves the record to wait out its quarantine.
+func (s *dynamicSecretsHandler) retireCredentialTeardown(ctx context.Context, credentialID, token string) {
+	cas, ok := s.store.(issuanceSwapper)
+	if !ok {
+		return
+	}
+	key := CredentialPrefix + credentialID
+	for range mintCleanupSwapAttempts {
+		raw, err := s.store.Get(ctx, key)
+		if err != nil {
+			return
+		}
+		fields := map[string]json.RawMessage{}
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return
+		}
+		held, present := fields[credentialTeardownClaimField]
+		if !present {
+			return
+		}
+		claim := teardownClaim{}
+		if err := json.Unmarshal(held, &claim); err != nil {
+			return
+		}
+		switch {
+		case slices.Contains(claim.Superseded, token):
+			claim.Superseded = slices.DeleteFunc(slices.Clone(claim.Superseded), func(t string) bool { return t == token })
+		case claim.Token == token:
+			claim.Token = ""
+			claim.Until = time.Time{}
+		default:
+			return
+		}
+		next, err := withTeardownClaim(fields, claim)
+		if err != nil {
+			return
+		}
+		if swapped, err := cas.CompareAndSwap(ctx, key, raw, next); err != nil || swapped {
+			return
+		}
+	}
+}
+
+// parkCredentialTeardown ends the claim of a teardown that destroyed the
+// material while a superseded claimer's revoke may still land: the record
+// is kept, its claim given up but its superseded claimers held, so the name
+// stays reserved and a retried teardown deletes the record once they have
+// reported or their quarantine ended.
+func (s *dynamicSecretsHandler) parkCredentialTeardown(ctx context.Context, credentialID string, hold *teardownHold) error {
+	cas, ok := s.store.(issuanceSwapper)
+	if !ok {
+		return nil
+	}
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(hold.claimed, &fields); err != nil {
+		return api.NewMarshalError(err)
+	}
+	parked := hold.claim
+	parked.Token = ""
+	parked.Until = time.Time{}
+	next, err := withTeardownClaim(fields, parked)
+	if err != nil {
+		return err
+	}
+	if _, err := cas.CompareAndSwap(ctx, CredentialPrefix+credentialID, hold.claimed, next); err != nil {
+		return api.NewStorageOperationError("dynamicSecretsHandler.parkCredentialTeardown", "park credential "+credentialID, err)
+	}
+	return nil
+}
+
+// withTeardownClaim encodes a credential record's fields with claim as its
+// teardown claim.
+func withTeardownClaim(fields map[string]json.RawMessage, claim teardownClaim) ([]byte, error) {
+	claimJSON, err := json.Marshal(claim)
+	if err != nil {
+		return nil, api.NewMarshalError(err)
+	}
+	fields[credentialTeardownClaimField] = claimJSON
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return nil, api.NewMarshalError(err)
+	}
+	return data, nil
 }
 
 // credentialTeardownClaimField is the field a teardown's claim adds to a
@@ -1088,12 +1207,26 @@ type teardownHold struct {
 	until   time.Time
 	read    []byte
 	claimed []byte
+	claim   teardownClaim
 }
 
 // teardownClaim is the value of a credential record's teardown_claim field.
 type teardownClaim struct {
 	Token string    `json:"token"`
 	Until time.Time `json:"until"`
+
+	// Superseded and SupersededAt are mintCleanup's: the tokens of earlier
+	// claimers whose claims lapsed and were taken over, whose revokes may
+	// still be in flight, and the last takeover. The record, and so the
+	// name, is not deleted while one is held.
+	Superseded   []string  `json:"superseded,omitempty"`
+	SupersededAt time.Time `json:"superseded_at,omitempty"`
+}
+
+// holdsSuperseded reports whether the record must stay for a superseded
+// claimer whose revoke may still be in flight.
+func (c *teardownClaim) holdsSuperseded() bool {
+	return len(c.Superseded) > 0 && time.Since(c.SupersededAt) < mintCleanupSupersededQuarantine
 }
 
 // teardownInProgressError is the retryable refusal of a teardown that finds
@@ -1285,6 +1418,28 @@ type mintCleanup struct {
 	// record, so a pass that took the record over meanwhile keeps it. Any
 	// pass may delete a settled record.
 	Settled bool `json:"settled,omitempty"`
+
+	// Superseded holds the tokens of earlier owners whose ownership lapsed
+	// and was taken over, and SupersededAt the last takeover. A lapsed
+	// owner's revoke may still be in flight: cancelling its context does
+	// not recall a delete already sent, and a credential store deletes by
+	// name, so a late delete would destroy a replacement stored under a
+	// released name. The record, and so the name, is therefore kept while
+	// any token is here: each owner removes its own once its revoke has
+	// returned, and only an owner that never reports (a node that died) is
+	// outwaited, for mintCleanupSupersededQuarantine after SupersededAt.
+	Superseded   []string  `json:"superseded,omitempty"`
+	SupersededAt time.Time `json:"superseded_at,omitempty"`
+}
+
+// mintCleanupSupersededQuarantine is how long a cleanup record is kept for a
+// superseded owner that never reports its revoke returned.
+const mintCleanupSupersededQuarantine = defaultCancelledMintRetention
+
+// holdsSuperseded reports whether the record must stay for a superseded
+// owner whose revoke may still be in flight.
+func (t *mintCleanup) holdsSuperseded() bool {
+	return len(t.Superseded) > 0 && time.Since(t.SupersededAt) < mintCleanupSupersededQuarantine
 }
 
 // claimMintCleanupRevoke wins the cleanup record at key, as raw holds it,
@@ -1310,6 +1465,12 @@ func (s *dynamicSecretsHandler) claimMintCleanupRevoke(ctx context.Context, key 
 	next := *task
 	next.ReclaimingAt = time.Now().UTC()
 	next.ReclaimToken = hex.EncodeToString(token)
+	if task.ReclaimToken != "" {
+		// A lapsed owner is taken over: its revoke may still be in flight,
+		// so the name stays reserved until it reports.
+		next.Superseded = append(slices.Clone(task.Superseded), task.ReclaimToken)
+		next.SupersededAt = next.ReclaimingAt
+	}
 	owned, err := json.Marshal(&next)
 	if err != nil {
 		return nil, false, api.NewMarshalError(err)
@@ -1325,21 +1486,131 @@ func (s *dynamicSecretsHandler) claimMintCleanupRevoke(ctx context.Context, key 
 // the record returns to the bytes the scan read, so the next pass may claim
 // it at once. A failed release only delays that pass until the ownership
 // lapses.
-func (s *dynamicSecretsHandler) releaseMintCleanupRevoke(ctx context.Context, key string, owned, raw []byte) {
+func (s *dynamicSecretsHandler) releaseMintCleanupRevoke(ctx context.Context, key string, owned, raw []byte, token string) {
 	if cas, ok := s.store.(issuanceSwapper); ok {
-		_, _ = cas.CompareAndSwap(ctx, key, owned, raw)
+		if swapped, err := cas.CompareAndSwap(ctx, key, owned, raw); err == nil && swapped {
+			return
+		}
+	}
+	// The record moved: another pass took it over, so this pass's token
+	// may be among its superseded owners.
+	s.retireMintCleanupRevoke(ctx, key, token)
+}
+
+// mintCleanupSwapAttempts bounds the re-reads of a record that moved under
+// a pass retiring or settling its own ownership.
+const mintCleanupSwapAttempts = 4
+
+// retireMintCleanupRevoke reports that the revoke of the pass holding token
+// has returned: the token leaves the record's superseded owners, or, where
+// the record was handed back with it still the owner, the ownership ends.
+// A failure is logged; the record then waits out its quarantine.
+func (s *dynamicSecretsHandler) retireMintCleanupRevoke(ctx context.Context, key, token string) {
+	cas, ok := s.store.(issuanceSwapper)
+	if !ok {
+		return
+	}
+	for range mintCleanupSwapAttempts {
+		raw, err := s.store.Get(ctx, key)
+		if err != nil {
+			if !errors.IsNotFound(err) {
+				s.logger.WithError(err).Warn("A cleanup pass could not report its revoke returned; the record waits out its quarantine")
+			}
+			return
+		}
+		task := &mintCleanup{}
+		if err := json.Unmarshal(raw, task); err != nil {
+			return
+		}
+		next := *task
+		switch {
+		case slices.Contains(task.Superseded, token):
+			next.Superseded = slices.DeleteFunc(slices.Clone(task.Superseded), func(t string) bool { return t == token })
+		case task.ReclaimToken == token:
+			next.ReclaimToken = ""
+			next.ReclaimingAt = time.Time{}
+		default:
+			return
+		}
+		data, err := json.Marshal(&next)
+		if err != nil {
+			return
+		}
+		if swapped, err := cas.CompareAndSwap(ctx, key, raw, data); err != nil || swapped {
+			return
+		}
 	}
 }
 
-// settledMintCleanup is the record owned, as a pass's claim wrote it, moved to
-// Settled.
-func settledMintCleanup(owned []byte) (*mintCleanup, error) {
-	task := &mintCleanup{}
-	if err := json.Unmarshal(owned, task); err != nil {
-		return nil, api.NewMarshalError(err)
+// settleMintCleanupRevoke moves the record this pass owns, under token, to
+// Settled once its revoke succeeded. A record that moved only by a
+// superseded owner's report is re-read and settled; one another pass took
+// over is left to it. It returns the settled record as stored.
+func (s *dynamicSecretsHandler) settleMintCleanupRevoke(ctx context.Context, key string, owned []byte, token string) ([]byte, *mintCleanup, error) {
+	cas, ok := s.store.(issuanceSwapper)
+	if !ok {
+		return nil, nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "dynamicSecretsHandler.settleMintCleanupRevoke",
+			Err:  stderrors.New("dynamic secrets store offers no compare-and-swap"),
+		}
 	}
-	task.Settled = true
-	return task, nil
+	current := owned
+	for range mintCleanupSwapAttempts {
+		task := &mintCleanup{}
+		if err := json.Unmarshal(current, task); err != nil {
+			return nil, nil, api.NewMarshalError(err)
+		}
+		if task.ReclaimToken != token {
+			return nil, nil, nil
+		}
+		task.Settled = true
+		data, err := json.Marshal(task)
+		if err != nil {
+			return nil, nil, api.NewMarshalError(err)
+		}
+		swapped, err := cas.CompareAndSwap(ctx, key, current, data)
+		if err != nil {
+			return nil, nil, api.NewStorageOperationError("dynamicSecretsHandler.settleMintCleanupRevoke", "settle cleanup record", err)
+		}
+		if swapped {
+			return data, task, nil
+		}
+		current, err = s.store.Get(ctx, key)
+		if err != nil {
+			if errors.IsNotFound(err) {
+				return nil, nil, nil
+			}
+			return nil, nil, api.NewStorageOperationError("dynamicSecretsHandler.settleMintCleanupRevoke", "re-read cleanup record", err)
+		}
+	}
+	return nil, nil, nil
+}
+
+// recordDeleter is the store's guarded delete: a record is removed only
+// while it still holds the exact bytes the caller judged.
+type recordDeleter interface {
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// deleteRecordIf deletes the cleanup record at key only while it still
+// holds expected, so a newer record written under the key (a delayed
+// issuance's cleanup obligation) is never erased by a pass that judged an
+// older one.
+func (s *dynamicSecretsHandler) deleteRecordIf(ctx context.Context, key string, expected []byte) (bool, error) {
+	cad, ok := s.store.(recordDeleter)
+	if !ok {
+		return false, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "dynamicSecretsHandler.deleteRecordIf",
+			Err:  stderrors.New("dynamic secrets store offers no compare-and-delete"),
+		}
+	}
+	deleted, err := cad.CompareAndDelete(ctx, key, expected)
+	if err != nil {
+		return false, api.NewStorageOperationError("dynamicSecretsHandler.deleteRecordIf", "delete cleanup record", err)
+	}
+	return deleted, nil
 }
 
 // errIssuanceClaimed is returned by GenerateCredential when the mint-cleanup
@@ -1569,9 +1840,11 @@ func (s *dynamicSecretsHandler) cleanupMinted(ctx context.Context, generator cre
 	if !recorded {
 		return
 	}
-	if err := s.store.Delete(cctx, key); err != nil {
+	if _, err := s.deleteRecordIf(cctx, key, data); err != nil {
 		// The material is gone; a retry of the leftover record revokes an
-		// absent credential, which the generators treat as done.
+		// absent credential, which the generators treat as done. A record
+		// that no longer holds what this cleanup wrote is another
+		// obligation, and is kept.
 		s.logger.WithFields(fields).WithError(err).Warn("Cleanup record of a revoked minted credential could not be deleted")
 	}
 }
@@ -1646,11 +1919,14 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 	// released is set once this pass has deleted the record it owns.
 	released := false
 	if task.Settled {
-		// The owner revoked the material; only the record is left.
-		if err := s.store.Delete(cctx, key); err != nil {
-			return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete settled record", err)
+		// The owner revoked the material; only the record is left, kept
+		// while a superseded owner's revoke may still be in flight. It is
+		// deleted only as the scan read it: a record written over it since
+		// is a newer obligation.
+		if task.holdsSuperseded() {
+			return false, nil
 		}
-		return true, nil
+		return s.deleteRecordIf(cctx, key, raw)
 	}
 	if task.Completed {
 		// The issuance won its record: only the record is left over. The
@@ -1659,10 +1935,7 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 		if time.Since(task.ReservedAt) < 2*s.pendingMintGrace {
 			return false, nil
 		}
-		if err := s.store.Delete(cctx, key); err != nil {
-			return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete issuance record", err)
-		}
-		return true, nil
+		return s.deleteRecordIf(cctx, key, raw)
 	}
 	if task.Pending {
 		if time.Since(task.ReservedAt) < s.pendingMintGrace {
@@ -1716,6 +1989,7 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 	// a time no later than the claim.
 	var owned []byte
 	var ownedAt time.Time
+	var token string
 	rctx := cctx
 	if !claimed {
 		// The revoke acts on this scan's snapshot: it runs only once the
@@ -1728,9 +2002,14 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 		if err != nil || !won {
 			return false, err
 		}
+		ownedTask := &mintCleanup{}
+		if err := json.Unmarshal(owned, ownedTask); err != nil {
+			return false, api.NewMarshalError(err)
+		}
+		token = ownedTask.ReclaimToken
 		defer func() {
 			if !released {
-				s.releaseMintCleanupRevoke(cctx, key, owned, raw)
+				s.releaseMintCleanupRevoke(cctx, key, owned, raw, token)
 			}
 		}()
 		// The revoke ends well inside the ownership, so a pass that takes
@@ -1758,26 +2037,25 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 		// revoked by the next pass, and reads of the name stay refused.
 		return claimed, nil
 	}
-	if owned != nil {
-		// The record is settled only from this pass's own claim: a pass
-		// that took it over keeps it.
-		settled, err := settledMintCleanup(owned)
-		if err != nil {
-			return false, err
-		}
-		swapped, err := s.swapIssuance(cctx, key, owned, settled)
-		if err != nil {
-			return false, err
-		}
-		if !swapped {
-			released = true
-			return false, nil
-		}
+	// The record is settled only from this pass's own claim: a pass that
+	// took it over keeps it, and this pass's token is retired on the way
+	// out.
+	settledRaw, settledTask, err := s.settleMintCleanupRevoke(cctx, key, owned, token)
+	if err != nil {
+		return false, err
 	}
-	if err := s.store.Delete(cctx, key); err != nil {
-		return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete cleanup record", err)
+	if settledTask == nil {
+		return false, nil
 	}
 	released = true
+	if settledTask.holdsSuperseded() {
+		// A superseded owner's revoke may still land: the settled record
+		// keeps the name reserved until it reports, or its quarantine ends.
+		return true, nil
+	}
+	if _, err := s.deleteRecordIf(cctx, key, settledRaw); err != nil {
+		return false, err
+	}
 	s.logger.WithFields(map[string]interface{}{
 		"credential_id": task.Credential.CredentialID,
 		"generator":     task.GeneratorType,

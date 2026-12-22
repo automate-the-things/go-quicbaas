@@ -820,9 +820,9 @@ func TestDynamicSecrets_CleanupPassKeepsARecordTakenOverDuringItsRevoke(t *testi
 	bg := tenantctx.WithSystem(context.Background())
 	f := newMaterialFixture(t)
 	first := f.secondNode(t)
-	first.cancelledMintRetention = time.Minute
+	first.cancelledMintRetention = 0
 	second := f.secondNode(t)
-	second.cancelledMintRetention = time.Minute
+	second.cancelledMintRetention = 0
 	const id = "0123456789abcdef0123456789abcdef"
 	name := credstore.ReferenceName(id)
 	store, err := f.stores.storeFor(bg)
@@ -838,10 +838,11 @@ func TestDynamicSecrets_CleanupPassKeepsARecordTakenOverDuringItsRevoke(t *testi
 	key := MintCleanupPrefix + id
 	require.NoError(t, f.kv.Put(bg, key, record))
 
-	// The first pass claims the record and stalls in its revoke; meanwhile
-	// the second pass, whose clock finds the first one's ownership lapsed,
-	// takes the record over.
-	var takenOver []byte
+	// The first pass claims the record and stalls in its revoke, before its
+	// material delete; meanwhile the second pass, whose clock finds the
+	// first one's ownership lapsed, takes the record over and runs its own
+	// revoke through to completion.
+	var firstToken string
 	f.stores.mu.Lock()
 	f.stores.onDelete = func() {
 		owned, err := f.kv.Get(bg, key)
@@ -849,11 +850,29 @@ func TestDynamicSecrets_CleanupPassKeepsARecordTakenOverDuringItsRevoke(t *testi
 		lapsed := &mintCleanup{}
 		require.NoError(t, json.Unmarshal(owned, lapsed))
 		require.NotEmpty(t, lapsed.ReclaimToken, "the first pass revoked before it owned the record")
+		firstToken = lapsed.ReclaimToken
 		lapsed.ReclaimingAt = time.Now().Add(-time.Hour).UTC()
-		mine, won, err := second.claimMintCleanupRevoke(bg, key, owned, lapsed)
+		stale, err := json.Marshal(lapsed)
 		require.NoError(t, err)
-		require.True(t, won)
-		takenOver = mine
+		require.NoError(t, f.kv.Put(bg, key, stale))
+
+		settled, err := second.RetryMintCleanups(bg)
+		require.NoError(t, err)
+		require.Equal(t, 1, settled, "the successor's revoke did not complete")
+		require.False(t, f.stores.has("", name), "the successor left the material")
+		held, err := f.kv.Get(bg, key)
+		require.NoError(t, err, "the successor released the name while the lapsed pass's revoke is in flight")
+		kept := &mintCleanup{}
+		require.NoError(t, json.Unmarshal(held, kept))
+		require.True(t, kept.Settled)
+		require.Equal(t, []string{firstToken}, kept.Superseded)
+
+		// Later passes keep the name reserved too.
+		settled, err = second.RetryMintCleanups(bg)
+		require.NoError(t, err)
+		require.Zero(t, settled)
+		_, err = f.kv.Get(bg, key)
+		require.NoError(t, err, "a pass released the name while the lapsed pass's revoke is in flight")
 	}
 	f.stores.mu.Unlock()
 
@@ -862,8 +881,112 @@ func TestDynamicSecrets_CleanupPassKeepsARecordTakenOverDuringItsRevoke(t *testi
 	done, err := first.retryMintCleanup(bg, key, record, snapshot)
 	require.NoError(t, err)
 	require.False(t, done, "a pass settled a record another pass took over during its revoke")
-	require.NotNil(t, takenOver)
+	require.NotEmpty(t, firstToken)
+
+	// The lapsed pass's revoke has returned and reported so: its token has
+	// left the record, which the next pass deletes.
 	held, err := f.kv.Get(bg, key)
-	require.NoError(t, err, "a pass deleted the record another pass owns")
-	require.Equal(t, takenOver, held, "a pass changed the record another pass owns")
+	require.NoError(t, err)
+	kept := &mintCleanup{}
+	require.NoError(t, json.Unmarshal(held, kept))
+	require.True(t, kept.Settled)
+	require.Empty(t, kept.Superseded, "the lapsed pass did not report its revoke returned")
+	settled, err := second.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	_, err = f.kv.Get(bg, key)
+	require.True(t, quicbaasErrors.IsNotFound(err), "the settled record outlived every revoke: %v", err)
+}
+
+// A superseded owner that never reports (its node died) is outwaited: the
+// settled record is kept through the quarantine and deleted after it.
+func TestDynamicSecrets_SettledRecordOutwaitsASilentSupersededOwner(t *testing.T) {
+	bg := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	cleaner := f.secondNode(t)
+	const id = "00112233445566778899aabbccddeeff"
+	key := MintCleanupPrefix + id
+	put := func(at time.Time) {
+		record, err := json.Marshal(&mintCleanup{
+			GeneratorType: credstore.GeneratorType,
+			Credential:    &credentials.Credential{CredentialID: id},
+			Settled:       true,
+			Superseded:    []string{"silent"},
+			SupersededAt:  at.UTC(),
+		})
+		require.NoError(t, err)
+		require.NoError(t, f.kv.Put(bg, key, record))
+	}
+
+	put(time.Now())
+	settled, err := cleaner.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Zero(t, settled)
+	_, err = f.kv.Get(bg, key)
+	require.NoError(t, err, "a settled record was deleted inside its quarantine")
+
+	put(time.Now().Add(-mintCleanupSupersededQuarantine - time.Second))
+	settled, err = cleaner.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	_, err = f.kv.Get(bg, key)
+	require.True(t, quicbaasErrors.IsNotFound(err), "a settled record outlived its quarantine: %v", err)
+}
+
+// A settled record is deleted only as the scan read it: a delayed
+// issuance's cleanup obligation written over it since is kept (finding:
+// settlement deletion by key).
+func TestDynamicSecrets_SettledDeletionSparesANewerCleanupRecord(t *testing.T) {
+	bg := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	cleaner := f.secondNode(t)
+	const id = "ffeeddccbbaa99887766554433221100"
+	key := MintCleanupPrefix + id
+	settledRaw, err := json.Marshal(&mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id},
+		Settled:       true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(bg, key, settledRaw))
+	snapshot := &mintCleanup{}
+	require.NoError(t, json.Unmarshal(settledRaw, snapshot))
+
+	// A delayed issuance's cleanupMinted writes its obligation under the
+	// key after the scan read the settled record.
+	obligation, err := json.Marshal(&mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(bg, key, obligation))
+
+	done, err := cleaner.retryMintCleanup(bg, key, settledRaw, snapshot)
+	require.NoError(t, err)
+	require.False(t, done)
+	held, err := f.kv.Get(bg, key)
+	require.NoError(t, err, "settling a scanned record erased a newer cleanup obligation")
+	require.Equal(t, obligation, held)
+
+	// The same holds for a pass that settles its own claim: a record
+	// rewritten between its settle and its delete is kept.
+	completed, err := json.Marshal(&mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id},
+		Completed:     true,
+		ReservedAt:    time.Now().Add(-time.Hour).UTC(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(bg, key, obligation))
+	done, err = cleaner.retryMintCleanup(bg, key, completed, &mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id},
+		Completed:     true,
+		ReservedAt:    time.Now().Add(-time.Hour).UTC(),
+	})
+	require.NoError(t, err)
+	require.False(t, done)
+	held, err = f.kv.Get(bg, key)
+	require.NoError(t, err, "dropping a completed record erased a newer cleanup obligation")
+	require.Equal(t, obligation, held)
 }

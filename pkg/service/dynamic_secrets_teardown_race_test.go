@@ -165,12 +165,59 @@ func TestDynamicSecrets_LapsedTeardownClaimIsTakenOver(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.kv.Put(ctx, CredentialPrefix+id, stale))
 
+	// The takeover destroys the material, but the stopped claimer's revoke
+	// may still land and deletes by name: the record keeps the name
+	// reserved, and the lease stays, until that claimer reports.
 	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
-	require.NoError(t, err)
+	requireConflict(t, err)
 	assert.False(t, f.stores.has("", name), "the material outlived the takeover")
+	_, err = f.kv.Get(ctx, CredentialPrefix+id)
+	require.NoError(t, err, "the takeover released the name while the lapsed claimer's revoke may land")
 	held, err := f.svc.leaseManager.GetLease(ctx, resp.LeaseID)
 	require.NoError(t, err)
+	assert.Nil(t, held.RevokedAt, "the lease was revoked while a lapsed claimer's revoke may land")
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	requireConflict(t, err)
+
+	// The stopped claimer's revoke returns and reports: the retry deletes
+	// the record and revokes the lease.
+	f.svc.retireCredentialTeardown(ctx, id, "stopped")
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	_, err = f.kv.Get(ctx, CredentialPrefix+id)
+	assert.True(t, errors.IsNotFound(err), "the record outlived every revoke: %v", err)
+	held, err = f.svc.leaseManager.GetLease(ctx, resp.LeaseID)
+	require.NoError(t, err)
 	assert.NotNil(t, held.RevokedAt)
+}
+
+// TestDynamicSecrets_LapsedTeardownClaimerIsOutwaited: a lapsed claimer
+// that never reports (its node died) is outwaited for the quarantine, after
+// which a teardown deletes the record and revokes the lease.
+func TestDynamicSecrets_LapsedTeardownClaimerIsOutwaited(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	resp := f.generate(t, ctx, time.Hour)
+	id := resp.Credential.CredentialID
+
+	_, raw, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	fields := map[string]json.RawMessage{}
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	parked, err := json.Marshal(teardownClaim{
+		Superseded:   []string{"silent"},
+		SupersededAt: time.Now().Add(-mintCleanupSupersededQuarantine - time.Second),
+	})
+	require.NoError(t, err)
+	fields[credentialTeardownClaimField] = parked
+	stale, err := json.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(ctx, CredentialPrefix+id, stale))
+
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	_, err = f.kv.Get(ctx, CredentialPrefix+id)
+	assert.True(t, errors.IsNotFound(err), "the record outlived the quarantine: %v", err)
 }
 
 // credentialPutHookStore runs hook once, right before the first write of a
