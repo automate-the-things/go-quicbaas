@@ -158,57 +158,6 @@ func TestDaemon_State_Unknown(t *testing.T) {
 }
 
 // =============================================================================
-// writeAtomic — rename failure path
-// =============================================================================
-
-// TestWriteAtomic_RenameFailure exercises the final rename failure branch by
-// making the destination directory read-only after the temp file is created.
-// We do this by writing to a path whose parent becomes read-only during
-// execution — we can't do that without a hook inside writeAtomic, so instead
-// we use a nonexistent destination directory to trigger the rename error.
-func TestWriteAtomic_RenameToNonExistentDir(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	// The temp file will be created in dir, but the destination path is in a
-	// subdirectory that doesn't exist yet — rename across directories can fail.
-	path := filepath.Join(dir, "nodir", "session.json")
-	err := writeAtomic(path, []byte(`{"test":true}`))
-	if err == nil {
-		t.Fatal("expected error renaming to non-existent directory")
-	}
-	var ioErr *PersistSessionIOError
-	if !errors.As(err, &ioErr) {
-		t.Fatalf("expected *PersistSessionIOError, got %T: %v", err, err)
-	}
-}
-
-// TestWriteAtomic_HappyPath verifies writeAtomic works end-to-end in the
-// success case and leaves no temp files behind.
-func TestWriteAtomic_HappyPath(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "session.json")
-	data := []byte(`{"session_id":"abc"}`)
-	if err := writeAtomic(path, data); err != nil {
-		t.Fatalf("writeAtomic: %v", err)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile: %v", err)
-	}
-	if string(got) != string(data) {
-		t.Errorf("content mismatch: got %q, want %q", got, data)
-	}
-	// No leftover temp files.
-	entries, _ := os.ReadDir(dir)
-	for _, e := range entries {
-		if e.Name() != "session.json" {
-			t.Errorf("leftover temp file: %s", e.Name())
-		}
-	}
-}
-
-// =============================================================================
 // auditResultForError — all three gRPC status branches
 // =============================================================================
 
@@ -342,51 +291,5 @@ func TestDaemon_Stop_OnFailedDaemon(t *testing.T) {
 	}
 	if got := d.State(); got != "stopped" {
 		t.Errorf("State after Stop(failed): got %q, want %q", got, "stopped")
-	}
-}
-
-// =============================================================================
-// loadSessionFile — corrupt plaintext paths
-// =============================================================================
-
-// TestRuntime_LoadPersistedSessions_MultipleCorruptFiles exercises the path
-// where several stored JSON files are corrupt and must all be quarantined.
-func TestRuntime_LoadPersistedSessions_MultipleCorruptFiles(t *testing.T) {
-	t.Parallel()
-
-	workDir := t.TempDir()
-	rt, err := NewRuntime(RuntimeConfig{
-		Backends: map[string]orchestration.AgentBackend{"acp": &mockBackend{}},
-		Logger:   &testLogger{t: t},
-		WorkDir:  workDir,
-	})
-	if err != nil {
-		t.Fatalf("NewRuntime: %v", err)
-	}
-
-	sessionsDir := filepath.Join(workDir, "sessions")
-	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-
-	// Write three files that are not valid JSON.
-	for i := 0; i < 3; i++ {
-		path := filepath.Join(sessionsDir, string(rune('a'+i))+"-bad.json")
-		if err := os.WriteFile(path, []byte("{not-json"), 0o600); err != nil {
-			t.Fatalf("write: %v", err)
-		}
-	}
-
-	// LoadPersistedSessions will try each file and quarantine all of them.
-	loaded, loadErr := rt.LoadPersistedSessions(context.Background())
-	var corruptErr *PersistedSessionCorruptError
-	if !errors.As(loadErr, &corruptErr) {
-		t.Fatalf("expected PersistedSessionCorruptError, got %T: %v", loadErr, loadErr)
-	}
-	if corruptErr.Count != 3 {
-		t.Errorf("corrupt count: got %d, want 3", corruptErr.Count)
-	}
-	if len(loaded) != 0 {
-		t.Fatalf("expected 0 valid sessions, got %d", len(loaded))
 	}
 }

@@ -210,23 +210,6 @@ func TestPersistSessionIOError_ErrorAndUnwrap(t *testing.T) {
 	}
 }
 
-func TestPersistSessionEncodeError_ErrorAndUnwrap(t *testing.T) {
-	t.Parallel()
-	cause := errors.New("json: unsupported value")
-	err := &PersistSessionEncodeError{SessionID: "sess-abc", Err: cause}
-
-	msg := err.Error()
-	if !strings.Contains(msg, "sess-abc") {
-		t.Errorf("Error() missing session ID: %q", msg)
-	}
-	if !strings.Contains(msg, "json: unsupported value") {
-		t.Errorf("Error() missing cause: %q", msg)
-	}
-	if !errors.Is(err, cause) {
-		t.Error("Unwrap should chain to original cause")
-	}
-}
-
 func TestPersistSessionDecodeError_ErrorAndUnwrap(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("unexpected EOF")
@@ -241,18 +224,6 @@ func TestPersistSessionDecodeError_ErrorAndUnwrap(t *testing.T) {
 	}
 	if !errors.Is(err, cause) {
 		t.Error("Unwrap should chain to original cause")
-	}
-}
-
-func TestPersistedSessionCorruptError_Error(t *testing.T) {
-	t.Parallel()
-	err := &PersistedSessionCorruptError{Count: 3}
-	msg := err.Error()
-	if !strings.Contains(msg, "3") {
-		t.Errorf("Error() missing count: %q", msg)
-	}
-	if !strings.Contains(msg, "corrupt") {
-		t.Errorf("Error() missing 'corrupt': %q", msg)
 	}
 }
 

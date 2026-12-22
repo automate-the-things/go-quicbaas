@@ -15,10 +15,8 @@ package fleet
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -67,11 +65,15 @@ type Runtime struct {
 	// a session, never a container.
 	sessionContainers sync.Map
 
-	// workDir is the parent for <workDir>/sessions. Session records are
-	// persisted as plaintext JSON; at-rest confidentiality is provided by
-	// qrdb's StorageBarrier. Tenants needing cryptographic isolation may
-	// configure a dedicated per-tenant barrier.
+	// workDir is the parent for <workDir>/sessions, the node's persisted
+	// session records: sessionRecord entities read and written through a
+	// go-qrdb GenericDAO over go-qrdb's file storage engine (session_store.go).
 	workDir string
+
+	// sessionStoreMu guards sessionStore, opened on first use so a runtime
+	// whose work directory cannot hold it still spawns.
+	sessionStoreMu sync.Mutex
+	sessionStore   *sessionStore
 
 	// sessionTenants tracks {sessionID -> tenantID} so Close can decrement the
 	// ActiveSessions gauge against the same label series Spawn incremented.
@@ -1177,48 +1179,19 @@ func (r *Runtime) RemoveWorkspace(tenantID string, ws *orchestration.SessionWork
 	return r.workspaces.RemoveSessionWorkspace(ws.TenantID, ws.ProjectID, ws.Key)
 }
 
-// LoadPersistedSessions reads every session record under <workDir>/sessions
-// and returns the decoded entries. Records that cannot be decoded are moved to
-// "<name>.corrupt" and surfaced via PersistedSessionCorruptError so an
-// operator can investigate; the scan continues with the remaining records.
+// LoadPersistedSessions returns every session record this node persisted.
+// It is a no-op when the runtime has no WorkDir. When a record cannot be
+// read it returns the readable records with *PersistSessionDecodeError, so
+// the caller learns the records are not all there.
 func (r *Runtime) LoadPersistedSessions(ctx context.Context) ([]PersistedSession, error) {
 	if r.workDir == "" {
 		return nil, nil
 	}
-	dir := filepath.Join(r.workDir, "sessions")
-	entries, err := os.ReadDir(dir)
+	store, err := r.sessionRecords()
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, &PersistSessionIOError{Op: "read-dir", Path: dir, Err: err}
+		return nil, err
 	}
-	var out []PersistedSession
-	var corruptCount int
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		sess, loadErr := r.loadSessionFile(path)
-		if loadErr != nil {
-			corruptCount++
-			r.logger.Warnf("agent runtime: load session %q: %v; moving to .corrupt", path, loadErr)
-			if mvErr := os.Rename(path, path+".corrupt"); mvErr != nil {
-				r.logger.Errorf("agent runtime: rename corrupt session %q: %v", path, mvErr)
-			}
-			continue
-		}
-		out = append(out, sess)
-	}
-	if corruptCount > 0 {
-		return out, &PersistedSessionCorruptError{Count: corruptCount}
-	}
-	return out, nil
+	return store.list(ctx)
 }
 
 // PersistedSession is a minimal, on-disk-safe record of a live session.
@@ -1249,14 +1222,29 @@ func (r *Runtime) imageFor(backendName string) (string, bool) {
 	return qualifyImage(img, r.imageRegistry), true
 }
 
-// persistSession serializes a PersistedSession and writes it to disk under
-// <workDir>/sessions/<session_id>.json. At-rest confidentiality is provided
-// by qrdb's StorageBarrier; no application-level encryption is applied here.
+// sessionRecords returns the node's session store, opening it under
+// <workDir>/sessions on first use. A failed open is not cached, so a later
+// call retries it.
+func (r *Runtime) sessionRecords() (*sessionStore, error) {
+	r.sessionStoreMu.Lock()
+	defer r.sessionStoreMu.Unlock()
+	if r.sessionStore != nil {
+		return r.sessionStore, nil
+	}
+	store, err := openSessionStore(filepath.Join(r.workDir, "sessions"))
+	if err != nil {
+		return nil, err
+	}
+	r.sessionStore = store
+	return store, nil
+}
+
+// persistSession records sess in the node's session store.
 func (r *Runtime) persistSession(tenantID, backendName string, sess *orchestration.Session) error {
 	if r.workDir == "" || sess == nil || sess.ID == "" {
 		return nil
 	}
-	record := PersistedSession{
+	record := &sessionRecord{
 		SessionID:     sess.ID,
 		TenantID:      tenantID,
 		Backend:       backendName,
@@ -1266,79 +1254,26 @@ func (r *Runtime) persistSession(tenantID, backendName string, sess *orchestrati
 	if record.CreatedAt.IsZero() {
 		record.CreatedAt = time.Now()
 	}
-	payload, err := json.Marshal(record)
+	store, err := r.sessionRecords()
 	if err != nil {
-		return &PersistSessionEncodeError{SessionID: sess.ID, Err: err}
+		return err
 	}
-	dir := filepath.Join(r.workDir, "sessions")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return &PersistSessionIOError{Op: "mkdir", Path: dir, Err: err}
-	}
-	path := filepath.Join(dir, sess.ID+".json")
-	return writeAtomic(path, payload)
+	return store.put(context.Background(), record)
 }
 
-// removePersistedSession deletes the persisted record for a session.
-// Missing files are ignored.
+// removePersistedSession deletes the persisted record for a session. A
+// failure is logged: Close has already ended the session.
 func (r *Runtime) removePersistedSession(sessionID string) {
 	if r.workDir == "" || sessionID == "" {
 		return
 	}
-	if sessionID != filepath.Base(sessionID) || sessionID == "." || sessionID == ".." || strings.ContainsRune(sessionID, 0) {
-		r.logger.Warnf("agent runtime: not removing a persisted session for invalid session ID %q", sessionID)
-		return
+	store, err := r.sessionRecords()
+	if err == nil {
+		err = store.remove(context.Background(), sessionID)
 	}
-	path := filepath.Join(r.workDir, "sessions", sessionID+".json")
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		r.logger.Warnf("agent runtime: remove persisted session %q: %v", path, err)
-	}
-}
-
-// loadSessionFile decodes a plaintext JSON session record.
-func (r *Runtime) loadSessionFile(path string) (PersistedSession, error) {
-	raw, err := os.ReadFile(path)
 	if err != nil {
-		return PersistedSession{}, &PersistSessionIOError{Op: "read", Path: path, Err: err}
+		r.logger.Warnf("agent runtime: remove persisted session %q: %v", sessionID, err)
 	}
-	if len(raw) == 0 {
-		return PersistedSession{}, &PersistSessionDecodeError{Path: path, Err: errors.New("empty file")}
-	}
-	var rec PersistedSession
-	if uErr := json.Unmarshal(raw, &rec); uErr != nil {
-		return PersistedSession{}, &PersistSessionDecodeError{Path: path, Err: uErr}
-	}
-	return rec, nil
-}
-
-// writeAtomic writes data to path via a rename from a sibling temp file so
-// readers never observe a half-written record.
-func writeAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp.*")
-	if err != nil {
-		return &PersistSessionIOError{Op: "temp-create", Path: path, Err: err}
-	}
-	tmpPath := tmp.Name()
-	// Best-effort cleanup on any pre-rename error path.
-	cleanup := func() { _ = os.Remove(tmpPath) }
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return &PersistSessionIOError{Op: "temp-write", Path: path, Err: err}
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return &PersistSessionIOError{Op: "chmod", Path: path, Err: err}
-	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return &PersistSessionIOError{Op: "temp-close", Path: path, Err: err}
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		cleanup()
-		return &PersistSessionIOError{Op: "rename", Path: path, Err: err}
-	}
-	return nil
 }
 
 // qualifyImage prefixes an image reference with registry when the image
@@ -1404,21 +1339,7 @@ func (e *PersistSessionIOError) Error() string {
 // Unwrap supports errors.Is/As traversal.
 func (e *PersistSessionIOError) Unwrap() error { return e.Err }
 
-// PersistSessionEncodeError wraps a JSON marshal failure.
-type PersistSessionEncodeError struct {
-	SessionID string
-	Err       error
-}
-
-// Error implements the error interface.
-func (e *PersistSessionEncodeError) Error() string {
-	return "agent: persist session encode " + e.SessionID + ": " + e.Err.Error()
-}
-
-// Unwrap supports errors.Is/As traversal.
-func (e *PersistSessionEncodeError) Unwrap() error { return e.Err }
-
-// PersistSessionDecodeError wraps a JSON unmarshal or plaintext-parse failure.
+// PersistSessionDecodeError wraps a failure to read the persisted session records.
 type PersistSessionDecodeError struct {
 	Path string
 	Err  error
@@ -1431,15 +1352,3 @@ func (e *PersistSessionDecodeError) Error() string {
 
 // Unwrap supports errors.Is/As traversal.
 func (e *PersistSessionDecodeError) Unwrap() error { return e.Err }
-
-// PersistedSessionCorruptError signals that one or more records on disk
-// could not be decoded and have been renamed to ".corrupt". Returned
-// alongside the successfully-decoded records so startup can continue.
-type PersistedSessionCorruptError struct {
-	Count int
-}
-
-// Error implements the error interface.
-func (e *PersistedSessionCorruptError) Error() string {
-	return fmt.Sprintf("agent: %d persisted session(s) unreadable; moved to .corrupt", e.Count)
-}
