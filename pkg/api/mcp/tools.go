@@ -945,6 +945,7 @@ const kvEntityToolPrefix = "quicbaas_kv_"
 // addKVEntityTool registers one entity KV tool definition under both its
 // qrdb_<verb> and its quicbaas_kv_<verb> name.
 func (r *ToolRegistry) addKVEntityTool(verb string, tool ToolDefinition) {
+	declareNamedTenant(tool.InputSchema)
 	tool.Name = "qrdb_" + verb
 	r.addTool(tool)
 	tool.Name = kvEntityToolPrefix + verb
@@ -1871,6 +1872,10 @@ func parseJSONObject(src map[string]interface{}, dst interface{}) error {
 // Tool execution handlers (implementation stubs - see tools_impl.go for full implementations)
 
 func (r *ToolRegistry) executePut(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1920,6 +1925,10 @@ func decodePutData(encoded string) ([]byte, error) {
 }
 
 func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1959,6 +1968,10 @@ func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface
 }
 
 func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1990,6 +2003,10 @@ func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interf
 }
 
 func (r *ToolRegistry) executeList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 

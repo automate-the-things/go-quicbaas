@@ -60,6 +60,10 @@ func (r *ToolRegistry) registerSecretsEnsureTool() {
 // call. It pre-validates the spec and then delegates to the
 // service-layer EnsureSecret, preserving typed errors.
 func (r *ToolRegistry) executeSecretsEnsure(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, tenantID, err := secretsNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	secretsSvc := r.service.Secrets()
 	if secretsSvc == nil {
 		return nil, api.NewServiceUnavailableError("secrets")
@@ -81,7 +85,7 @@ func (r *ToolRegistry) executeSecretsEnsure(ctx context.Context, args map[string
 		SecretID: path,
 		Length:   length,
 		Encoding: encoding,
-		TenantID: getString(args, "tenant_id"),
+		TenantID: tenantID,
 	}
 
 	resp, err := secretsSvc.EnsureSecret(ctx, req)
