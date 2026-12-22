@@ -387,9 +387,12 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 // IAM MFA Backup Codes Generate Tests
 // =============================================================================
 
-// TestIAMMFABackupCodesGenerate verifies that generating backup codes for
-// another user of the tenant, once MFA enrollment has begun, is refused to
-// the system admin and to the tenant admin.
+// TestIAMMFABackupCodesGenerate verifies who may generate backup codes for
+// another user of the tenant. The system admin is refused on every
+// transport, before and independently of MFA enrollment, which MCP leaves
+// unmapped. Once enrollment has begun, the tenant admin on REST, which holds
+// the tenant-admin grant (tenants:delete) in its tenant, is not refused for
+// the caller (go-quicbaas#2945, #3864).
 func TestIAMMFABackupCodesGenerate(t *testing.T) {
 	RunForTransports(t, "MFABackupCodesGenerate", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -403,6 +406,12 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
 		}()
+
+		// Another tenant's recovery codes are its own: the system admin is
+		// refused on every transport, enrolled or not.
+		genCmd := IAMMFABackupCodesGenerateCommand(tenantID, userID)
+		genCmd.ExpectSuccess = false
+		expectDataOutRefusedToSystemAdmin(t, runner, genCmd)
 
 		// Enroll user in MFA first (backup codes typically require MFA enrollment).
 		// Note: BeginEnrollment starts MFA but does not complete it. The server
@@ -419,12 +428,15 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
 		require.NoError(t, enrollErr, "MFA enrollment should succeed before generating backup codes")
 
-		// Another user's recovery codes keep the tenant-admin grant: the
-		// system admin is refused on every transport and the tenant admin on
-		// REST, enrolled or not (go-quicbaas#2945, #3864).
-		genCmd := IAMMFABackupCodesGenerateCommand(tenantID, userID)
-		genCmd.ExpectSuccess = false
-		expectDataOutRefusedForAnotherUser(t, runner, genCmd)
+		// Another user's recovery codes keep the tenant-admin grant, which the
+		// tenant admin holds: on REST it is not refused for the caller. The
+		// server may still require completed enrollment before it issues
+		// codes, so only the authorization outcome is asserted.
+		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, genCmd)
+		if ran && !runner.IsSkipped(genCmd) && err != nil {
+			assert.NotContains(t, stdout+stderr, "FORBIDDEN",
+				"[%s] the tenant admin passes the grant for another user's backup codes", runner.transport)
+		}
 	})
 }
 

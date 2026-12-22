@@ -59,26 +59,33 @@ func expectCrossTenantRefusal(t *testing.T, runner *TestRunner, cmd CommandDef, 
 // admin.
 var dataOutRefusers = []Transport{TransportREST, TransportGRPC, TransportUnix, TransportMCP}
 
-// expectDataOutRefusedForAnotherUser runs cmd, which generates backup codes
-// or requests a data export for another user of the runner's tenant, twice
-// and requires FORBIDDEN both times. First as the system admin, selected
-// explicitly, on every transport (dataOutRefusers). Then, on REST only, as
-// the tenant admin: another account's recovery codes or data export keep the
-// tenant-admin grant, tenants:create, which a tenant admin does not hold
-// (owner ruling 361c, go-quicbaas#3864). The runner must act as a tenant
-// admin.
-func expectDataOutRefusedForAnotherUser(t *testing.T, runner *TestRunner, cmd CommandDef) {
+// expectDataOutRefusedToSystemAdmin runs cmd, which generates backup codes
+// or requests a data export for a user of the runner's tenant, as the system
+// admin, selected explicitly, on every transport (dataOutRefusers), and
+// requires FORBIDDEN: another tenant's recovery codes and data export are
+// that tenant's own (go-quicbaas#2945). It runs independently of any setup
+// the transport refuses, so the refusal is asserted on every transport.
+func expectDataOutRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd CommandDef) {
 	t.Helper()
 	runner.AsSystemAdmin(func() {
 		expectCrossTenantRefusal(t, runner, cmd, dataOutRefusers...)
 	})
+}
+
+// runDataOutAsTenantAdminOnREST runs cmd on REST only, as the tenant admin
+// for every command (AsTenantAdminOnly), and returns its result for the
+// caller to assert on; ran is false on any other transport, where nothing
+// runs. Another account's recovery codes or data export keep the
+// tenant-admin grant, tenants:delete, which the tenant's own admin holds in
+// its tenant (owner ruling 361c, go-quicbaas#3864), so the tenant admin
+// passes it. The runner must act as a tenant admin.
+func runDataOutAsTenantAdminOnREST(runner *TestRunner, cmd CommandDef) (stdout, stderr string, ran bool, err error) {
+	runner.t.Helper()
 	if runner.transport != TransportREST {
-		return
+		return "", "", false, nil
 	}
 	runner.AsTenantAdminOnly(func() {
-		stdout, stderr, err := runner.Run(cmd)
-		require.Error(t, err, "[%s] %s: the tenant admin must be refused another user's account: stdout=%s stderr=%s",
-			runner.transport, cmd.Name, stdout, stderr)
-		require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s should be refused with FORBIDDEN", runner.transport, cmd.Name)
+		stdout, stderr, err = runner.Run(cmd)
 	})
+	return stdout, stderr, true, err
 }

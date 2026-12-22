@@ -44,8 +44,10 @@ func init() {
 // tenant admin even though their groups are in systemAdminCommands.
 // Generating backup codes and requesting a data export stay with their
 // groups: a test of them selects its caller explicitly with AsSystemAdmin or
-// AsTenantAdminOnly (expectDataOutRefusedForAnotherUser), because both
-// callers are refused another user's account (#2945, #3864).
+// AsTenantAdminOnly (expectDataOutRefusedToSystemAdmin,
+// runDataOutAsTenantAdminOnREST), because the two are decided differently:
+// the system admin is refused another tenant's account (#2945) and the
+// tenant admin holds the tenant-admin grant in its tenant (#3864).
 var tenantDataCommands = map[string]bool{
 	"iam gdpr consent get":        true,
 	"iam gdpr consent list":       true,

@@ -1035,7 +1035,7 @@ no TOTP factor. The routes are per user under
 | `POST …/mfa/challenge` | `BeginMFAChallenge` | → `MFAChallenge` | `users:update` |
 | `POST …/mfa/verify-challenge` | `VerifyMFAChallenge` | `MFAVerifyRequest` (`code`, `challenge_id`, `use_backup_code`) → `MFAVerifyResponse` | `users:update` |
 | `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `users:read` |
-| `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`, plus `tenants:create` for another user's account; a system caller naming another tenant is refused (#2945) |
+| `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`, plus `tenants:delete` for another user's account; a system caller naming another tenant is refused (#2945) |
 
 A route under `…/users/` takes a `users:*` grant, with the exceptions of
 owner ruling 361c: the routes that administer a credential or bulk personal
@@ -1059,12 +1059,14 @@ account needs only `users:update`. Disabling MFA (`DELETE …/mfa/`) for
 another user's account also needs `tenants:delete` in the URL tenant; a user
 disabling their own needs only `users:delete`. Generating backup codes or
 requesting a GDPR export for another user's account also needs
-`tenants:create` in the URL tenant, because the codes replace that account's
+`tenants:delete` in the URL tenant, because the codes replace that account's
 recovery codes and the export starts collecting its data; the export's
 requester is always the authenticated caller, whatever `requested_by` says.
 Admin session creation (`POST …/sessions/`, `CreateSession`) needs
-`tenants:create` in the URL tenant for every caller, because the body sets
-`mfa_verified`, device trust and expiry.
+`tenants:delete` in the URL tenant for every caller, because the body sets
+`mfa_verified`, device trust and expiry. That is the tenant-admin grant the
+tenant's own admin holds in its tenant: `tenants:create` is cross-scope in
+go-qrdb, so no tenant identity holds it (#3864).
 
 The types are in `pkg/iam/mfa_types.go`.
 

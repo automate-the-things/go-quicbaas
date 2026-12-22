@@ -347,10 +347,10 @@ func TestIAMGDPRConsentMultiplePurposes(t *testing.T) {
 // GDPR Export Tests
 // =============================================================================
 
-// TestIAMGDPRExportRequest verifies that a JSON data export request for
-// another user of the tenant is refused to the system admin on every
-// transport and to the tenant admin on REST: another account's export keeps
-// the tenant-admin grant (go-quicbaas#2945, #3864).
+// TestIAMGDPRExportRequest verifies who may request a JSON data export for
+// another user of the tenant: the system admin is refused on every
+// transport, and on REST the tenant admin, which holds the tenant-admin
+// grant (tenants:delete) in its tenant, starts it (go-quicbaas#2945, #3864).
 func TestIAMGDPRExportRequest(t *testing.T) {
 	RunForTransports(t, "GDPRExportRequest", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -362,13 +362,24 @@ func TestIAMGDPRExportRequest(t *testing.T) {
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-exp-user")
 
-		expectDataOutRefusedForAnotherUser(t, runner, IAMGDPRExportRequestCommand(tenantID, userID, "json"))
+		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "json")
+		expectDataOutRefusedToSystemAdmin(t, runner, exportCmd)
+
+		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, exportCmd)
+		if ran && !runner.IsSkipped(exportCmd) {
+			require.NoError(t, err, "[%s] the tenant admin requests another user's export: stdout=%s stderr=%s",
+				runner.transport, stdout, stderr)
+			assert.Contains(t, stdout, userID, "the export request names its user")
+			assert.NotEmpty(t, extractIDFromOutput(stdout, "id", "export_id", "Export ID"),
+				"the export request returns its ID: %s", stdout)
+		}
 	})
 }
 
 // TestIAMGDPRExportRequestCSV verifies that a CSV data export request for
-// another user is refused for the caller before its format is checked: the
-// system admin on every transport, the tenant admin on REST.
+// another user is refused: to the system admin for the caller, before its
+// format is checked, on every transport; on REST to the tenant admin, which
+// passes the grant, for its format (#1724).
 func TestIAMGDPRExportRequestCSV(t *testing.T) {
 	RunForTransports(t, "GDPRExportRequestCSV", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -382,14 +393,22 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "csv")
 		exportCmd.ExpectSuccess = false
-		expectDataOutRefusedForAnotherUser(t, runner, exportCmd)
+		expectDataOutRefusedToSystemAdmin(t, runner, exportCmd)
+
+		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, exportCmd)
+		if ran && !runner.IsSkipped(exportCmd) {
+			require.Error(t, err, "[%s] a CSV export is refused for its format: stdout=%s stderr=%s",
+				runner.transport, stdout, stderr)
+			assert.NotContains(t, stdout+stderr, "FORBIDDEN",
+				"the tenant admin passes the grant, so the refusal is the format's, not the caller's")
+		}
 	})
 }
 
-// TestIAMGDPRExportStatus verifies that no admin can start the export whose
-// status it would read: the request for another user is refused to the
-// system admin on every transport and to the tenant admin on REST, so the
-// tenant admin's status read finds no export.
+// TestIAMGDPRExportStatus verifies an export's status read: the system admin
+// is refused another user's export request on every transport, a status that
+// was never requested is not found, and on REST the tenant admin's own export
+// is found by the ID its request returned (go-quicbaas#2945, #3864).
 func TestIAMGDPRExportStatus(t *testing.T) {
 	RunForTransports(t, "GDPRExportStatus", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -401,7 +420,7 @@ func TestIAMGDPRExportStatus(t *testing.T) {
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-expst-user")
 
-		expectDataOutRefusedForAnotherUser(t, runner, IAMGDPRExportRequestCommand(tenantID, userID, "json"))
+		expectDataOutRefusedToSystemAdmin(t, runner, IAMGDPRExportRequestCommand(tenantID, userID, "json"))
 
 		statusCmd := IAMGDPRExportStatusCommand(tenantID, userID, "export-never-requested")
 		statusCmd.ExpectSuccess = false
@@ -410,6 +429,30 @@ func TestIAMGDPRExportStatus(t *testing.T) {
 			require.Error(t, err, "[%s] no export was requested, so its status must not be found: stdout=%s stderr=%s",
 				runner.transport, stdout, stderr)
 		}
+
+		// The tenant admin's own export, then its status by the returned ID.
+		adminUserID := tenantAdminUserID(t, runner, tenantID)
+		if adminUserID == "" {
+			return
+		}
+		ownExport := IAMGDPRExportRequestCommand(tenantID, adminUserID, "json")
+		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, ownExport)
+		if !ran || runner.IsSkipped(ownExport) {
+			return
+		}
+		require.NoError(t, err, "[%s] the tenant admin requests its own export: stdout=%s stderr=%s",
+			runner.transport, stdout, stderr)
+		exportID := extractIDFromOutput(stdout, "id", "export_id", "Export ID")
+		require.NotEmpty(t, exportID, "the export request returns its ID: %s", stdout)
+
+		ownStatus := IAMGDPRExportStatusCommand(tenantID, adminUserID, exportID)
+		runner.AsTenantAdminOnly(func() {
+			stdout, stderr, err = runner.Run(ownStatus)
+		})
+		require.NoError(t, err, "[%s] the tenant admin reads its export's status: stdout=%s stderr=%s",
+			runner.transport, stdout, stderr)
+		assert.Contains(t, stdout, exportID, "the status names the export")
+		assert.Contains(t, stdout, adminUserID, "the status names the tenant admin's account")
 	})
 }
 
