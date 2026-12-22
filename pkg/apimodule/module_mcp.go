@@ -37,10 +37,13 @@ import (
 //
 // Dispatch late-binds through the resolver exactly like the gRPC and HTTP
 // surfaces: until the MCP wiring composes, every tool answers a tool error.
-// Authorization is layered: qrdb's MCP middleware authorizes each tool call
-// against the permissions this module declares via MCPToolPermissions
-// (below), and the quicbaas-internal sealed-window gate runs inside
-// InvokeTool.
+//
+// go-qrdb gives a hand-registered tool no permission: its MCP server refuses
+// every call to one unless the module declares it public, and a tool that
+// reaches data is never declared public here. Every tool registered below is
+// therefore refused on the unified server; the module's operations are
+// reached over MCP through the tools go-qrdb derives from its gRPC methods
+// (RegisterGRPC), each under its method's (qrdb.v1.permission) option.
 func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 	if m.resolveMCP == nil {
 		return
@@ -59,14 +62,13 @@ func (m *Module) RegisterMCP(srv *mcpserver.MCPServer) {
 	}
 }
 
-// MCPToolPermissions declares every module tool's permission for the
-// unified server's MCP tool registry: permission-mapped tools carry their
-// qrdb-canonical resource:action, and public tools carry the identity-gated
-// sentinel (authenticated at qrdb's gate, the tool itself is harmless
-// discovery/health). Tools with no mapping in the canonical MCP
-// authorization tables (authz_qrdb.go) are OMITTED: qrdb's tool registry
-// default-denies an undeclared tool, preserving the bespoke gate's
-// fail-closed posture for unmapped tools.
+// MCPToolPermissions is the permission each module tool requires:
+// permission-mapped tools carry their qrdb-canonical resource:action, and
+// the discovery and health tools the identity-gated sentinel. Tools with no
+// mapping in the canonical MCP authorization tables (authz_qrdb.go) are
+// omitted. go-qrdb no longer grants from this table; it reads it only to
+// refuse declaring public a tool the table maps to a permission that reaches
+// data.
 func (m *Module) MCPToolPermissions() map[string]qrdbsdk.Permission {
 	specs := mcpapi.ModuleTools()
 	perms := make(map[string]qrdbsdk.Permission, len(specs))
