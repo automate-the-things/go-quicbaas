@@ -1527,7 +1527,7 @@ IAM_TEST_TAGS := $(TEST_TAGS)
 # TEST_CHECKS are the repository validations every unit-test pass runs first.
 # Both `test` and `coverage` (the CI test stage) list this one variable, so
 # CI cannot drop a check that `make test` runs.
-TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare
+TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare check-repro-putback
 
 .PHONY: test
 test: $(TEST_CHECKS) ## Run unit tests (excludes integration tests)
@@ -1673,6 +1673,25 @@ check-release-build: ## Prove scripts/release-build.sh builds a release leg as a
 check-repro-compare: ## Prove scripts/repro-compare.sh names every file two builds disagree on or leak a builder into
 	@echo "$(BLUE)Checking the build comparison names every differing file...$(NC)"
 	@bash scripts/repro-compare_test.sh
+
+.PHONY: check-repro-putback
+# scripts/repro-check_test.sh proves scripts/repro-leg.sh (one leg of the
+# double build and its builder identity) and scripts/repro-check.sh (two
+# legs from two exports of HEAD, compared) on one linux leg, and that the
+# comparison fails naming quicbaasd-<version>-linux-<arch> when BuildTime is
+# put back to the clock (SPEC row reproducible-builds).
+check-repro-putback: ## Prove a double build of HEAD compares identical and fails naming the binary when a clock stamp is put back
+	@echo "$(BLUE)Checking a double build compares identical and a clock stamp fails it...$(NC)"
+	@bash scripts/repro-check_test.sh
+
+.PHONY: repro-check
+# Every release binary target of COMMIT (default HEAD) built twice on this
+# machine from two exports, the second in another path, umask, time zone and
+# locale, then compared by scripts/repro-compare.sh: exit 1 names each file
+# that differs or holds a builder's path or host. Cross-compiles twelve
+# binaries per leg; REPRO_TARGETS and RELEASE_BUILD_CMDS narrow it.
+repro-check: ## Build every release target of COMMIT (default HEAD) twice and fail naming each file that differs
+	@sh scripts/repro-check.sh $(COMMIT)
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
