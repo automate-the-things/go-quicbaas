@@ -390,9 +390,11 @@ func (h *IAMHandler) RequestDataExport(w http.ResponseWriter, r *http.Request) {
 
 	// An export request starts collecting the account's data at once: for
 	// another account it keeps the tenant-admin grant (owner ruling 361c), so
-	// a users:read profile reader cannot start one. A user exporting their
-	// own data needs only the route's users:read.
-	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+	// a users:read profile reader cannot start one. The grant is
+	// tenants:delete, the one the tenant's own admin holds in its tenant:
+	// tenants:create is cross-scope, held by no tenant identity. A user
+	// exporting their own data needs only the route's users:read.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
 		return
 	}
 	requestedBy, ok := h.server.callerAccountID(w, r)

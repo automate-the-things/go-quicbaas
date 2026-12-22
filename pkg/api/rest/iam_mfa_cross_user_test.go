@@ -21,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/permscope"
 )
 
 // crossUserCallerID is the account of the authenticated caller; the target
@@ -279,7 +280,7 @@ func TestCompleteMFAEnrollment_SelfPassesWithoutTenantsCreate(t *testing.T) {
 
 const crossUserSessionBody = `{"token_hash":"h","mfa_verified":true}`
 
-func TestCreateSession_WithoutTenantsCreateIsForbidden(t *testing.T) {
+func TestCreateSession_WithoutTenantsDeleteIsForbidden(t *testing.T) {
 	// The route's users:update alone, which a profile editor holds, never
 	// creates a session: not for another account, nor for the caller's own,
 	// since the body sets mfa_verified, device trust and expiry (#3864).
@@ -290,7 +291,7 @@ func TestCreateSession_WithoutTenantsCreateIsForbidden(t *testing.T) {
 
 		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 		assert.Empty(t, f.svc.sessions.created, "a refused session must not be persisted")
-		requireDecision(t, f, "tenants", "create")
+		requireDecision(t, f, "tenants", "delete")
 	}
 }
 
@@ -304,7 +305,7 @@ func TestCreateSession_UnwiredAuthorizerIsUnavailable(t *testing.T) {
 	assert.Empty(t, f.svc.sessions.created)
 }
 
-func TestCreateSession_WithTenantsCreatePasses(t *testing.T) {
+func TestCreateSession_WithTenantsDeletePasses(t *testing.T) {
 	f := newCrossUserFixture(t, false)
 	w := httptest.NewRecorder()
 	f.handler.CreateSession(w, f.request(crossUserTargetID, crossUserSessionBody))
@@ -328,7 +329,7 @@ func TestCreateSession_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
 // Generating another account's backup codes replaces its recovery codes and
 // returns the new set: a users:update profile editor is refused it, and the
 // tenant-admin grant passes (owner ruling 361c, #3864).
-func TestGenerateBackupCodes_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
+func TestGenerateBackupCodes_CrossUserWithoutTenantsDeleteIsForbidden(t *testing.T) {
 	f := newCrossUserFixture(t, true)
 	w := httptest.NewRecorder()
 	f.handler.GenerateBackupCodes(w, f.request(crossUserTargetID, ""))
@@ -336,17 +337,70 @@ func TestGenerateBackupCodes_CrossUserWithoutTenantsCreateIsForbidden(t *testing
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	assert.Zero(t, f.svc.mfa.generated, "GenerateBackupCodes must not run for a refused caller")
 	assert.NotContains(t, w.Body.String(), "recovery-code")
-	requireDecision(t, f, "tenants", "create")
+	requireDecision(t, f, "tenants", "delete")
 }
 
-func TestGenerateBackupCodes_CrossUserWithTenantsCreatePasses(t *testing.T) {
+func TestGenerateBackupCodes_CrossUserWithTenantsDeletePasses(t *testing.T) {
 	f := newCrossUserFixture(t, false)
 	w := httptest.NewRecorder()
 	f.handler.GenerateBackupCodes(w, f.request(crossUserTargetID, ""))
 
 	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, 1, f.svc.mfa.generated)
-	requireDecision(t, f, "tenants", "create")
+	requireDecision(t, f, "tenants", "delete")
+}
+
+// scopeRuleAuthorizer grants a role's permissions under go-qrdb's tenancy
+// scopes, read from the SDK's own registry: a cross-scope permission is held
+// only by a system-tenant identity, whatever the role lists.
+type scopeRuleAuthorizer struct {
+	t      *testing.T
+	grants map[string]bool
+}
+
+func (a *scopeRuleAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	perm := resource + ":" + action
+	if !a.grants[perm] {
+		return &ForbiddenError{Reason: perm + " not granted"}
+	}
+	resolver, err := permscope.New()
+	require.NoError(a.t, err)
+	scope, err := resolver.Scope(ctx, qrdbsdk.Permission(perm))
+	require.NoError(a.t, err)
+	if scope == qrdbsdk.PermissionScopeCross && identity.TenantID != qrdbsdk.SystemTenantID {
+		return &ForbiddenError{Reason: perm + " is cross-scope"}
+	}
+	return nil
+}
+
+// The tenant's own administrator, holding every tenants:* and users:* grant
+// under qrdb's real scopes, generates another account's backup codes and
+// creates a session in its tenant; a profile editor (users:read,
+// users:update) is refused both (#3864).
+func TestTenantAdmin_ReachesItsTenantsDataOutUnderRealScopes(t *testing.T) {
+	admin := map[string]bool{"tenants:create": true, "tenants:delete": true, "tenants:update": true,
+		"users:read": true, "users:update": true, "users:delete": true}
+	editor := map[string]bool{"users:read": true, "users:update": true}
+
+	f := newCrossUserFixture(t, false)
+	f.handler.server.SetBarrierScopeAuthorizer(&scopeRuleAuthorizer{t: t, grants: admin})
+	w := httptest.NewRecorder()
+	f.handler.CreateSession(w, f.request(crossUserTargetID, crossUserSessionBody))
+	assert.Equal(t, http.StatusCreated, w.Code, "tenant admin session: %s", w.Body.String())
+	w = httptest.NewRecorder()
+	f.handler.GenerateBackupCodes(w, f.request(crossUserTargetID, ""))
+	assert.Equal(t, http.StatusOK, w.Code, "tenant admin backup codes: %s", w.Body.String())
+
+	f = newCrossUserFixture(t, false)
+	f.handler.server.SetBarrierScopeAuthorizer(&scopeRuleAuthorizer{t: t, grants: editor})
+	w = httptest.NewRecorder()
+	f.handler.CreateSession(w, f.request(crossUserTargetID, crossUserSessionBody))
+	assert.Equal(t, http.StatusForbidden, w.Code, "profile editor session: %s", w.Body.String())
+	w = httptest.NewRecorder()
+	f.handler.GenerateBackupCodes(w, f.request(crossUserTargetID, ""))
+	assert.Equal(t, http.StatusForbidden, w.Code, "profile editor backup codes: %s", w.Body.String())
+	assert.Empty(t, f.svc.sessions.created)
+	assert.Zero(t, f.svc.mfa.generated)
 }
 
 func TestGenerateBackupCodes_SelfPassesWithoutTenantsCreate(t *testing.T) {

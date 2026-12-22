@@ -34,7 +34,7 @@ through the embedded node (`qrdbGRPCRBACAuthorizer`,
 `pkg/server/lifecycle_grpc_authz.go`); a request passes only when both allow,
 and a node that is not up refuses.
 
-Generating MFA backup codes, requesting a GDPR data export and creating a session belong to the tenant, and the system administrator naming another tenant is refused on every transport before any decision is rendered there (go-quicbaas#2945). On REST a user's own backup codes take `users:update` and their own export request `users:read`; another account's codes or export, and every admin-created session, keep the tenant-admin grant, `tenants:create` in the URL tenant (owner ruling 361c, go-quicbaas#3864). gRPC and MCP leave the three unmapped, so they refuse every caller.
+Generating MFA backup codes, requesting a GDPR data export and creating a session belong to the tenant, and the system administrator naming another tenant is refused on every transport before any decision is rendered there (go-quicbaas#2945). On REST a user's own backup codes take `users:update` and their own export request `users:read`; another account's codes or export, and every admin-created session, keep the tenant-admin grant, `tenants:delete` in the URL tenant (owner ruling 361c, go-quicbaas#3864): `tenants:create` is cross-scope in go-qrdb, so no tenant identity holds it. gRPC and MCP leave the three unmapped, so they refuse every caller.
 
 How each is audited:
 
