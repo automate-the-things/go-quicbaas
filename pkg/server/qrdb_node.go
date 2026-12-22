@@ -534,6 +534,17 @@ func (s *Server) serverTLSConfigRef() *tls.Config {
 	return s.tlsConfig
 }
 
+// publishTLSConfig makes cfg the runtime TLS configuration under the server
+// mutex, the lock serverTLSConfigRef reads it under, so a handshake already
+// being served (the unified listeners start before initializeCA) sees either
+// the previous configuration or the completed one. initializeCA publishes
+// only once every start-up check has passed.
+func (s *Server) publishTLSConfig(cfg *tls.Config) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tlsConfig = cfg
+}
+
 // unifiedServerTLSConfig builds the TLS configuration the embedded node's
 // unified transports serve with. The material is late-bound: initializeCA
 // composes s.tlsConfig AFTER node construction, so every handshake defers to

@@ -353,7 +353,7 @@ func (s *Server) awaitUnseal() error {
 // via the SDK re-export). The Unix-over-gRPC transport shares the server,
 // so this single bring-up covers both.
 func (s *Server) startSealedGRPCServer() error {
-	creds := grpcapi.ServerTLSCredentialsFromConfig(s.tlsConfig)
+	creds := grpcapi.ServerTLSCredentialsFromConfig(s.sealedWindowTLSConfig())
 
 	allow := sealedwindow.GRPCFullMethodAllowlist()
 	probe := constantSealedProbe{}

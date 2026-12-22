@@ -230,16 +230,36 @@ func (s *Server) resolveCASigningSpec() BackendSpec {
 // other StoreType delegates to the central BackendResolver, which constructs
 // the configured backend (e.g. tpm2) or surfaces a typed BackendNotCompiledError
 // for an uncompiled one — never a silent software downgrade.
+//
+// The non-software backend is resolved once and the instance is shared by
+// every caller of the closure: the CA, and start-up's root key lookup. A
+// hardware backend (TPM2, PKCS#11) opened twice could hang on a
+// single-session device or leave a second context and its PIN behind. A
+// failed resolution is not kept, so a later call tries again.
 func (s *Server) caBackendForStore(
 	softwareBackend xkmssdk.ServiceBackend,
 	caSpec BackendSpec,
-	resolver *BackendResolver,
+	resolve func(BackendSpec) (xkmssdk.ServiceBackend, error),
 ) xkmssdk.TrustedCABackendForStoreFunc {
+	var (
+		mu       sync.Mutex
+		resolved xkmssdk.ServiceBackend
+	)
 	return func(cn string, storeType xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
 		if storeType == xkmssdk.StoreSoftware {
 			return softwareBackend, nil
 		}
-		return resolver.ServiceBackend(caSpec)
+		mu.Lock()
+		defer mu.Unlock()
+		if resolved != nil {
+			return resolved, nil
+		}
+		backend, err := resolve(caSpec)
+		if err != nil {
+			return nil, err
+		}
+		resolved = backend
+		return resolved, nil
 	}
 }
 
@@ -264,8 +284,19 @@ func (s *Server) resolveCAStoreType() (xkmssdk.StoreType, error) {
 }
 
 func (s *Server) initializeCA() error {
-	// Release the go-xkms module's resolver on every return (xkmsServiceForModule).
-	defer s.caSettled.Store(true)
+	// Release the go-xkms module's resolver on every return
+	// (xkmsServiceForModule), except while the cluster CA is deferred to the
+	// unseal: initializeDeferredClusterCA settles it once it binds the CA.
+	defer func() {
+		if !s.clusterCADeferred {
+			s.caSettled.Store(true)
+		}
+	}()
+	// A sealed node has no client to reach the replicated cluster CA shard,
+	// nor the node-backed credentials a root key password may name: its
+	// unseal listeners serve without the CA, and the cluster CA, the secret
+	// registry and the stores open once the node is unsealed.
+	sealedCluster := s.sealedClusterCANode()
 	// Build the unified secret resolver registry FIRST, before any of the
 	// CA-specific early returns below. The secrets manager is a core,
 	// always-on service: kms:// / credential:// URIs must resolve in EVERY
@@ -277,8 +308,15 @@ func (s *Server) initializeCA() error {
 	//
 	// Built lazily: a registry already injected by a caller (or test) is left
 	// intact. In production this is always a first build.
+	// A sealed cluster node defers it to the unseal on every path below
+	// (initializeDeferredSecretRegistry), not only when the internal CA is
+	// deferred: the external-CA and TLS-off returns need it too.
 	if s.secretRegistry == nil {
-		s.secretRegistry = s.buildSecretRegistry()
+		if sealedCluster {
+			s.secretRegistryDeferred = true
+		} else {
+			s.secretRegistry = s.buildSecretRegistry()
+		}
 	}
 
 	// When the caller provides an external CA, adopt it. This MUST happen
@@ -308,6 +346,10 @@ func (s *Server) initializeCA() error {
 	// supplied — there is nothing to issue a serving certificate for.
 	if !s.config.Security.TLSEnabled {
 		return nil
+	}
+
+	if sealedCluster {
+		return s.deferClusterCAUntilUnseal()
 	}
 
 	// Apply CA config defaults
@@ -558,25 +600,55 @@ func (s *Server) initializeCA() error {
 		KeyStore:      xkmsBackend,
 		CertStore:     cs,
 		BackendForStore: s.caBackendForStore(
-			xkmsBackend, s.resolveCASigningSpec(), NewBackendResolver(s.config)),
+			xkmsBackend, s.resolveCASigningSpec(), NewBackendResolver(s.config).ServiceBackend),
 		RevocationStore: revocationStorage,
 	}
 
 	var xkmsCA xkmssdk.TrustedCA
+	var store caStore
 	if s.clusterCAConfig != nil && s.clusterCAKeyStrategy != nil {
 		// Cluster-ACME mode: build the CA from the full hierarchy (root +
 		// dedicated cluster intermediate). The cluster CA key custody strategy
 		// resolves this node's runtime keystore — for the barrier strategy the
 		// first node's bootstrap key is promoted into the replicated
 		// barrier-encrypted store and every node loads it, so any node can issue.
-		// Adopt the pre-staged certificate set first so Load finds the whole
-		// hierarchy without re-running Init (which would fork a second root).
-		if adoptErr := s.adoptStagedClusterCACerts(cs); adoptErr != nil {
-			return api.NewOperationFailedError("adopt staged cluster CA certificates", adoptErr)
-		}
 		clusterBackend, resolveErr := s.resolveClusterCARuntimeBackend()
 		if resolveErr != nil {
 			return api.NewOperationFailedError("resolve cluster CA keystore", resolveErr)
+		}
+		identities := s.clusterCAConfig.Identity
+		anchors := s.enrollmentAnchors()
+		signers := caStore{identities: identities, keys: func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
+			return clusterBackend, nil
+		}}
+		verify := func(certs map[string]*x509.Certificate) error {
+			return signers.verifySigners(context.Background(), certs)
+		}
+		// Adopt the pre-staged certificate set first so Load finds the whole
+		// hierarchy without re-running Init (which would fork a second root).
+		// The whole set, its anchors, its runtime signing keys and its
+		// agreement with the certificates held are checked before the first
+		// write.
+		if adoptErr := s.adoptStagedClusterCACerts(cs, identities, anchors, verify); adoptErr != nil {
+			return fmt.Errorf("%w: the staged cluster CA hierarchy: %w", ErrCAStoreUnloadable, adoptErr)
+		}
+		// A node that joined after the first one has nothing staged: it
+		// adopts the hierarchy its go-xkms enrollment delivered, checked
+		// against its anchors, the runtime signing keys and the certificates
+		// it holds before anything is stored. The enrollment is the only
+		// delivery: the root from truststrap and the cluster intermediate
+		// from the chain of the certificate the cluster CA issued at
+		// enrollment. QuicBaaS keeps no replicated copy of the hierarchy.
+		candidates := s.clusterEnrollment.caCertificates()
+		if adopted, adoptErr := adoptEnrolledClusterCAHierarchy(identities, candidates, cs, anchors, verify); adoptErr != nil {
+			return fmt.Errorf("%w: adopt the enrolled cluster CA hierarchy: %w", ErrCAStoreUnloadable, adoptErr)
+		} else if adopted {
+			s.logger.Info("Adopted the enrolled cluster CA hierarchy into the node's certificate store")
+		}
+		// Whatever the store holds now, staged, enrolled or kept from an
+		// earlier boot, is the cluster's only if it holds an enrolled anchor.
+		if anchorErr := checkClusterCAAnchors(identities, cs, anchors); anchorErr != nil {
+			return fmt.Errorf("%w: %w", ErrCAStoreUnloadable, anchorErr)
 		}
 		clusterRevocations, revErr := s.clusterCARevocationStore()
 		if revErr != nil {
@@ -586,31 +658,35 @@ func (s *Server) initializeCA() error {
 		if serr != nil {
 			return api.NewOperationFailedError("resolve cluster CA serial store", serr)
 		}
-		xkmsCA, err = xkmssdk.NewTrustedCAFromMultiIdentityConfig(&xkmssdk.TrustedCAMultiIdentityParams{
-			Config:    s.clusterCAConfig,
-			KeyStore:  clusterBackend,
-			CertStore: cs,
-			SerialGen: xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(serialStorage)),
-			// The cluster CA keeps every key in the one runtime keystore its
-			// custody strategy resolved, whatever StoreType a key names.
-			BackendForStore: func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
-				return clusterBackend, nil
-			},
-			RevocationStore: clusterRevocations,
+		xkmsCA, store, err = newClusterCA(s.clusterCAConfig, clusterCAStores{
+			certs:       cs,
+			certIDs:     certAdapter.ListCerts,
+			keys:        clusterBackend,
+			leafKeys:    xkmsBackend,
+			serials:     serialStorage,
+			revocations: clusterRevocations,
 		})
 	} else {
 		xkmsCA, err = newCAFn(params)
+		store = caStore{
+			identities: []xkmssdk.TrustedCAIdentity{*issuingIdentity},
+			certs:      cs,
+			keys:       params.BackendForStore,
+			certIDs:    certAdapter.ListCerts,
+			localKeys:  xkmsBackend,
+		}
 	}
 	if err != nil {
 		return api.NewOperationFailedError("create certificate authority", err)
 	}
 
-	// Try Load first; if not initialized, Init instead
-	if loadErr := xkmsCA.Load(context.Background()); loadErr != nil {
-		// Load failed - try initializing from scratch
-		if initErr := xkmsCA.Init(context.Background()); initErr != nil {
-			return api.NewOperationFailedError("initialize certificate authority", initErr)
-		}
+	// Load the CA from the store. A new CA is created only when the store
+	// holds none of it; anything else refuses the start.
+	created, err := loadOrCreateCA(context.Background(), xkmsCA, store)
+	if err != nil {
+		return err
+	}
+	if created {
 		s.logger.Info("Certificate authority initialized with new keys and certificates")
 	} else {
 		s.logger.Info("Certificate authority loaded from existing files")
@@ -664,7 +740,7 @@ func (s *Server) initializeCA() error {
 		if loadErr != nil {
 			return api.NewOperationFailedError("load operator server cert/key", loadErr)
 		}
-		s.tlsConfig = &tls.Config{
+		tlsConfig := &tls.Config{
 			Certificates: []tls.Certificate{pair},
 			MinVersion:   tls.VersionTLS13,
 			NextProtos:   []string{"h2", "http/1.1"},
@@ -676,9 +752,9 @@ func (s *Server) initializeCA() error {
 			if caBytes, caErr := os.ReadFile(s.config.Security.TLSCAFile); caErr == nil {
 				pool := x509.NewCertPool()
 				if pool.AppendCertsFromPEM(caBytes) {
-					s.tlsConfig.ClientCAs = pool
+					tlsConfig.ClientCAs = pool
 					if !s.config.Security.TLSClientAuth {
-						s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+						tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
 					}
 				}
 			}
@@ -689,17 +765,18 @@ func (s *Server) initializeCA() error {
 		// clusters also require every client to present a cert
 		// (go-quicbaas#1727).
 		if s.config.Security.TLSClientAuth {
-			if err := s.appendPlatformClientCAs(s.tlsConfig); err != nil {
+			if err := s.appendPlatformClientCAs(tlsConfig); err != nil {
 				return err
 			}
 		} else {
-			if err := s.trustPlatformClientCAs(s.tlsConfig); err != nil {
+			if err := s.trustPlatformClientCAs(tlsConfig); err != nil {
 				return err
 			}
-			if s.tlsConfig.ClientCAs != nil {
-				s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+			if tlsConfig.ClientCAs != nil {
+				tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
 			}
 		}
+		s.publishTLSConfig(tlsConfig)
 		s.logger.Infof("TLS configured from operator-provided cert: %s", s.config.Security.TLSCertFile)
 		return nil
 	}
@@ -740,12 +817,13 @@ func (s *Server) initializeCA() error {
 	// Get in-memory TLS config backed by OpaqueKey. ServerTLSConfig
 	// (not bare TLSConfig) makes server intent explicit and silences
 	// the false-positive "ServerName not specified" WARN.
-	s.tlsConfig, err = xkmsCA.ServerTLSConfig(context.Background(), serverKeyAttrs, false)
+	// Composed here and published once start-up has completed (publishTLSConfig).
+	tlsConfig, err := xkmsCA.ServerTLSConfig(context.Background(), serverKeyAttrs, false)
 	if err != nil {
 		return api.NewOperationFailedError("create server TLS config", err)
 	}
 	// Enforce TLS 1.3 minimum
-	s.tlsConfig.MinVersion = tls.VersionTLS13
+	tlsConfig.MinVersion = tls.VersionTLS13
 	// Wire client-certificate verification onto the in-memory tls.Config that
 	// every public listener (REST, gRPC, QUIC, MCP) clones. The platform xkms CA
 	// bundle MUST be present in ClientCAs in BOTH postures so client certificates
@@ -761,12 +839,12 @@ func (s *Server) initializeCA() error {
 		if caBundle, caErr := xkmsCA.CABundle(); caErr == nil && len(caBundle) > 0 {
 			pool := x509.NewCertPool()
 			if pool.AppendCertsFromPEM(caBundle) {
-				s.tlsConfig.ClientCAs = pool
-				s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+				tlsConfig.ClientCAs = pool
+				tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
 				s.logger.Info("TLS configured with optional mTLS (per-route client cert validation)")
 			}
 		}
-	} else if err := s.appendPlatformClientCAs(s.tlsConfig); err != nil {
+	} else if err := s.appendPlatformClientCAs(tlsConfig); err != nil {
 		return err
 	}
 
@@ -775,7 +853,7 @@ func (s *Server) initializeCA() error {
 	// negotiate HTTP/2 cleanly. http/1.1 is appended for clients that
 	// dial the same TLS config without HTTP/2 support. The REST listener
 	// clones this config and overrides NextProtos for its own dispatch.
-	s.tlsConfig.NextProtos = []string{"h2", "http/1.1"}
+	tlsConfig.NextProtos = []string{"h2", "http/1.1"}
 
 	// Save the server cert to disk when it was issued on this boot (a kept
 	// cert is already there).
@@ -828,7 +906,54 @@ func (s *Server) initializeCA() error {
 		"certs_dir":   certsDir,
 	}).Info("TLS certificates ready")
 
+	// Every check has passed: the listeners serve the runtime configuration
+	// from here on.
+	s.publishTLSConfig(tlsConfig)
 	return nil
+}
+
+// clusterCAStores are the stores the cluster CA is built over: this node's
+// certificate store, the runtime keystore the cluster CA key custody
+// strategy resolved for the CA keys, the node-local keystore for leaf keys,
+// and the replicated serial and revocation stores.
+type clusterCAStores struct {
+	certs   xkmssdk.CertStore
+	certIDs func(context.Context) ([]string, error)
+	keys    xkmssdk.ServiceBackend
+	// leafKeys is the node-local software keystore the CA creates leaf keys
+	// in (the server's TLS serving key), the same one start-up exports the
+	// serving key from.
+	leafKeys    xkmssdk.ServiceBackend
+	serials     xkmssdk.StorageBackend
+	revocations xkmssdk.StorageBackend
+}
+
+// newClusterCA builds the cluster CA from its full hierarchy (root and
+// cluster intermediate) over its stores, and the caStore start-up inspects
+// before it loads or creates that CA.
+func newClusterCA(cfg *xkmssdk.TrustedCAMultiIdentityConfig, stores clusterCAStores) (xkmssdk.TrustedCA, caStore, error) {
+	// The cluster CA keeps every CA key in the one runtime keystore its
+	// custody strategy resolved, whatever StoreType a key names; leaf keys
+	// (the TLS serving key) are created in the node-local leaf keystore.
+	clusterKeys := func(string, xkmssdk.StoreType) (xkmssdk.ServiceBackend, error) {
+		return stores.keys, nil
+	}
+	ca, err := xkmssdk.NewTrustedCAFromMultiIdentityConfig(&xkmssdk.TrustedCAMultiIdentityParams{
+		Config:          cfg,
+		KeyStore:        stores.leafKeys,
+		CertStore:       stores.certs,
+		SerialGen:       xkmssdk.NewSerialGenerator(xkmssdk.NewBackendStorage(stores.serials)),
+		BackendForStore: clusterKeys,
+		RevocationStore: stores.revocations,
+	})
+	// The root key is looked up in the shared runtime keystore: a node whose
+	// certificate store is empty (a joiner with nothing staged) finds the
+	// cluster's established key there, and start-up refuses rather than
+	// creating a second root over it. The chain is recovered only from the
+	// staged certificate set (adoptStagedClusterCACerts) or the hierarchy the
+	// cluster published (importClusterCAHierarchy); a store that holds none
+	// of the hierarchy is refused, never initialized with the root alone.
+	return ca, caStore{identities: cfg.Identity, certs: stores.certs, certIDs: stores.certIDs, keys: clusterKeys, staged: true}, err
 }
 
 // adoptCA makes ca the node's certificate authority. The CA adapter built
