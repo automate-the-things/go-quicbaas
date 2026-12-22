@@ -300,7 +300,6 @@ func TestRetryMintCleanups_PendingRecordFailedClaimRevokesNothing(t *testing.T) 
 	require.Equal(t, raw, got)
 }
 
-
 // cleanupRecords returns the cleanup records left in the system namespace.
 func (f *cleanupFaultFixture) cleanupRecords(t *testing.T) []*mintCleanup {
 	t.Helper()
