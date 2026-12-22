@@ -30,10 +30,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-// ceremonyAccountManager is a WebAuthn manager that, like go-xkms's public
-// BeginRegistration, creates the registrant's account itself and leaves it
-// active. The finish step then has to adopt that account rather than create
-// a second one.
+// ceremonyAccountManager is a WebAuthn manager whose public BeginRegistration,
+// like go-xkms's, creates the registrant's account itself and leaves it
+// active. Self-registration must never take that path: begin creates the
+// pending account and opens the ceremony through the invite path, so the
+// ceremony has no account of its own to create, and finish completes the one
+// begin created.
 type ceremonyAccountManager struct {
 	*fakeWebAuthnManager
 	t       *testing.T
@@ -59,14 +61,27 @@ func (m *ceremonyAccountManager) ListCredentials(ctx context.Context, tenantID, 
 	return stubCredentialLister{"abc"}.ListCredentials(ctx, tenantID, email)
 }
 
-// ceremonyAccountFixture is selfRegFixture with a manager that creates the
-// registrant's account, active, at begin.
+// ceremonyAccountFixture is selfRegFixture with a manager whose public
+// ceremony would create the registrant's account, active, at begin.
 func ceremonyAccountFixture(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig) (*IAMHandler, *selfRegService, *ceremonyAccountManager) {
 	t.Helper()
 	handler, svc := selfRegFixture(t, cfg)
 	mgr := &ceremonyAccountManager{fakeWebAuthnManager: &fakeWebAuthnManager{}, t: t, store: svc.store}
 	svc.mgr = mgr
 	return handler, svc, mgr
+}
+
+// beginRegistrant runs begin and returns the one account it left for email:
+// the server's pending account, never one the public ceremony created.
+func beginRegistrant(t *testing.T, handler *IAMHandler, svc *selfRegService, mgr *ceremonyAccountManager, tenantName, tenantID, email string) (string, *iam.User) {
+	t.Helper()
+	sessionID := selfRegBegin(t, handler, tenantName, email)
+	require.Nil(t, mgr.created, "begin must not run the public ceremony, which creates an account of its own")
+	begun, err := svc.store.GetUserByEmail(context.Background(), tenantID, email)
+	require.NoError(t, err, "begin must have created the registrant's account")
+	require.Equal(t, iam.LifecyclePending, begun.Lifecycle, "begin creates the account pending")
+	require.False(t, begun.CanAuthenticate(), "the account must not authenticate before finish")
+	return sessionID, begun
 }
 
 func TestRegisterSelfFinish_AdoptsTheCeremonyAccountUnderEachGate(t *testing.T) {
@@ -90,12 +105,11 @@ func TestRegisterSelfFinish_AdoptsTheCeremonyAccountUnderEachGate(t *testing.T) 
 				DefaultIsolationMode:     config.TenantIsolationKeyspace,
 			})
 
-			sessionID := selfRegBegin(t, handler, "Gate Co", "gina@gate.example")
-			require.NotNil(t, mgr.created, "the ceremony must have created the account at begin")
-			require.Equal(t, iam.LifecycleActive, mgr.created.Lifecycle, "the ceremony leaves its account active")
+			sessionID, begun := beginRegistrant(t, handler, svc, mgr, "Gate Co", "gate-co", "gina@gate.example")
 
 			w := selfRegFinish(t, handler, sessionID)
 			require.Equal(t, http.StatusOK, w.Code, "finish body: %s", w.Body.String())
+			require.Nil(t, mgr.created, "finish must not run the public ceremony either")
 
 			var body map[string]any
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
@@ -104,14 +118,13 @@ func TestRegisterSelfFinish_AdoptsTheCeremonyAccountUnderEachGate(t *testing.T) 
 			assert.Empty(t, body["refresh_token"], "a gated registration must mint no token")
 			assert.Empty(t, w.Header().Values("Set-Cookie"), "a gated registration must set no session cookie")
 
-			// The account the passkey is bound to is the one finish completed:
+			// The account the passkey is bound to is the one begin created:
 			// same ID, no second account, and it cannot authenticate.
 			stored, err := svc.store.GetUserByEmail(ctx, "gate-co", "gina@gate.example")
 			require.NoError(t, err)
-			assert.Equal(t, mgr.created.ID, stored.ID, "finish must adopt the ceremony's account, not create another")
-			assert.Equal(t, fmt.Sprint(mgr.created.ID), fmt.Sprint(body["user_id"]), "the response must name the ceremony's account")
-			assert.Equal(t, iam.LifecycleDisabled, stored.Lifecycle,
-				"an active ceremony account cannot move to pending, so the gate must leave it disabled")
+			assert.Equal(t, begun.ID, stored.ID, "finish must complete begin's account, not create another")
+			assert.Equal(t, fmt.Sprint(begun.ID), fmt.Sprint(body["user_id"]), "the response must name begin's account")
+			assert.Equal(t, iam.LifecyclePending, stored.Lifecycle, "a gate holds the account pending")
 			assert.False(t, stored.CanAuthenticate(), "an account awaiting a gate must not authenticate")
 			assert.Equal(t, deriveHandle("gina@gate.example"), stored.Username, "finish sets the derived handle")
 			assert.Equal(t, []string{"webauthn"}, stored.AuthMethods)
@@ -134,7 +147,7 @@ func TestRegisterSelfFinish_AdoptsTheCeremonyAccountUnderEachGate(t *testing.T) 
 	}
 }
 
-// With no gate the adopted account stays active and the session names it.
+// With no gate the account begin created is activated and the session names it.
 func TestRegisterSelfFinish_AdoptsTheCeremonyAccountWithoutGates(t *testing.T) {
 	ctx := context.Background()
 	handler, svc, mgr := ceremonyAccountFixture(t, config.IAMSelfServiceRegistrationConfig{
@@ -143,20 +156,21 @@ func TestRegisterSelfFinish_AdoptsTheCeremonyAccountWithoutGates(t *testing.T) {
 		DefaultIsolationMode:  config.TenantIsolationKeyspace,
 	})
 
-	sessionID := selfRegBegin(t, handler, "Open Co", "olga@open.example")
-	require.NotNil(t, mgr.created)
+	sessionID, begun := beginRegistrant(t, handler, svc, mgr, "Open Co", "open-co", "olga@open.example")
 
 	w := selfRegFinish(t, handler, sessionID)
 	require.Equal(t, http.StatusOK, w.Code, "finish body: %s", w.Body.String())
+	require.Nil(t, mgr.created, "finish must not run the public ceremony either")
 
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal(t, "active", body["status"])
 	assert.NotEmpty(t, body["access_token"])
-	assert.Equal(t, fmt.Sprint(mgr.created.ID), fmt.Sprint(body["user_id"]))
+	assert.Equal(t, fmt.Sprint(begun.ID), fmt.Sprint(body["user_id"]))
 
 	stored, err := svc.store.GetUserByEmail(ctx, "open-co", "olga@open.example")
 	require.NoError(t, err)
-	assert.Equal(t, mgr.created.ID, stored.ID)
+	assert.Equal(t, begun.ID, stored.ID)
+	assert.Equal(t, iam.LifecycleActive, stored.Lifecycle)
 	assert.True(t, stored.CanAuthenticate())
 }

@@ -157,6 +157,10 @@ func createFleetDeployService(nodeLinkTrust []byte) (service.FleetDeployService,
 		deps.NodeLinkTrust = func() []byte { return trust }
 	}
 
+	// The configured SPIFFE trust domain: every node certificate the deploy
+	// issues carries the node's SPIFFE ID under it.
+	deps.SPIFFETrustDomain = resolveDeploySPIFFETrustDomain()
+
 	return service.NewFleetDeployService(deps), nil
 }
 
@@ -515,6 +519,11 @@ var resolveDeployMCPEndpoint = func() string { return "" }
 // them from. The desktop build overrides this seam to read the names the
 // embedded server published.
 var resolveDeployControlPlaneNames = func() []string { return nil }
+
+// resolveDeploySPIFFETrustDomain returns the control plane's configured SPIFFE
+// trust domain (iam.spiffe_trust_domain), which every deployed node's
+// certificate carries. Empty unless an embedded server published one.
+var resolveDeploySPIFFETrustDomain = func() string { return "" }
 
 // resolveDeployNodeLinkTrust returns the CA certificates (PEM) of every
 // control-plane member that may dial a deployed node's link: the platform CA

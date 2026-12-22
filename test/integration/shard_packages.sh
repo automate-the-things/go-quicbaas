@@ -17,6 +17,21 @@
 #   shard_packages.sh --excluded   print the test files of test/integration/cli
 #                                  that no cli shard runs (cli_excluded), one
 #                                  per line
+#   shard_packages.sh --select     read repository-relative file paths on
+#                                  stdin and print, in --list order, the
+#                                  shards that run them: a test file of
+#                                  test/integration/cli selects the one cli
+#                                  shard whose cli_files lists it when no
+#                                  other file of the package can reach what
+#                                  it declares (cli_owners); every other file
+#                                  of test/integration/cli selects every cli
+#                                  shard, because the three share one package,
+#                                  its TestMain and its helpers; a file in any
+#                                  other test/integration/ package directory
+#                                  selects that package's shard. A path outside
+#                                  test/integration/<dir>/ selects nothing
+#                                  here; scripts/ci-integration-shards.py
+#                                  decides it
 #
 # The shards split the suite so each fits its own job limit (#3002):
 #   cli-1, cli-2, cli-3  the package ending /test/integration/cli, each running
@@ -45,7 +60,7 @@ set -eu
 SHARDS='cli-1 cli-2 cli-3 iam core secrets rest1 rest2'
 
 usage() {
-	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD | shard_packages.sh --files SHARD | shard_packages.sh --excluded" >&2
+	echo "usage: shard_packages.sh SHARD < packages | shard_packages.sh --list | shard_packages.sh --run SHARD | shard_packages.sh --files SHARD | shard_packages.sh --excluded | shard_packages.sh --select < files" >&2
 	echo "shards: $SHARDS (empty: every package)" >&2
 }
 
@@ -75,7 +90,7 @@ cli_files() {
 			scheduler_test.go session_token_write_test.go vector_test.go
 		;;
 	cli-2)
-		echo backup_test.go cache_test.go credential_test.go data_test.go \
+		echo backup_test.go cache_test.go credential_test.go data_crosstransport_test.go data_test.go \
 			dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
 			iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
 			kms_test.go plaintext_credentials_test.go rag_test.go registry_test.go
@@ -197,6 +212,107 @@ in_shard() {
 	done
 	return 1
 }
+
+# cli_owners FILE prints the cli shards a change to test/integration/cli/FILE
+# needs (#3499). It prints the one cli shard whose cli_files lists FILE when
+# FILE is there and every name it declares at top level is a `func Name(` or
+# a `type Name` that no other .go file of the package names (a comment
+# naming it counts): then only that shard's tests can reach the change. A
+# change that breaks the package's build still fails in that shard, which
+# compiles every file. It prints every cli shard when FILE is in no list or
+# in more than one, is missing (deleted), or declares a method, TestMain,
+# init, a var, a const or a type block, or a name another file names.
+cli_owners() {
+	every='cli-1 cli-2 cli-3'
+	base=$1
+	home=''
+	n=0
+	for c in $every; do
+		for x in $(cli_files "$c"); do
+			if [ "$x" = "$base" ]; then
+				home=$c
+				n=$((n + 1))
+			fi
+		done
+	done
+	cdir=$(dirname "$0")/cli
+	path=$cdir/$base
+	if [ "$n" -ne 1 ] || [ ! -f "$path" ]; then
+		echo "$every"
+		return 0
+	fi
+	# Any sed failure (an unreadable file) prints every cli shard.
+	decl=$(sed -n -e '/^func (/p' -e '/^func init(/p' -e '/^func TestMain(/p' \
+		-e '/^var/p' -e '/^const/p' -e '/^type (/p' "$path") || decl=fail
+	if [ -n "$decl" ]; then
+		echo "$every"
+		return 0
+	fi
+	names=$(sed -n -e 's/^func \([A-Za-z_][A-Za-z0-9_]*\)[[(].*/\1/p' \
+		-e 's/^type \([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$path") || {
+		echo "$every"
+		return 0
+	}
+	alt=''
+	for x in $names; do
+		alt="${alt:+$alt|}$x"
+	done
+	if [ -z "$alt" ]; then
+		echo "$home"
+		return 0
+	fi
+	set --
+	for o in "$cdir"/*.go; do
+		[ "$o" = "$path" ] || set -- "$@" "$o"
+	done
+	[ $# -gt 0 ] || {
+		echo "$home"
+		return 0
+	}
+	used=$(sed -En "/(^|[^A-Za-z0-9_])($alt)([^A-Za-z0-9_]|\$)/{p;q;}" "$@") || used=fail
+	if [ -n "$used" ]; then
+		echo "$every"
+		return 0
+	fi
+	echo "$home"
+}
+
+# --select: the shards that run each changed file
+# (scripts/ci-integration-shards.py, #3518). A testdata directory belongs to
+# the package above it.
+if [ "$shard" = --select ]; then
+	picked=' '
+	while IFS= read -r f || [ -n "$f" ]; do
+		case "$f" in
+		test/integration/*/*) ;;
+		*) continue ;;
+		esac
+		dir=${f%/*}
+		case "$dir" in
+		*/testdata/* | */testdata) dir=${dir%%/testdata*} ;;
+		esac
+		if [ "$dir" = test/integration/cli ]; then
+			owners=$(cli_owners "${f##*/}")
+		else
+			owners=''
+			for c in $SHARDS; do
+				in_shard "x/$dir" "$c" && owners="$owners $c"
+			done
+		fi
+		for o in $owners; do
+			case "$picked" in
+			*" $o "*) ;;
+			*) picked="$picked$o " ;;
+			esac
+		done
+	done
+	for c in $SHARDS; do
+		case "$picked" in
+		*" $c "*) echo "$c" ;;
+		esac
+	done
+	exit 0
+fi
 
 case "$shard" in
 '')

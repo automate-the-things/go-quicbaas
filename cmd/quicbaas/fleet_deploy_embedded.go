@@ -57,6 +57,12 @@ var embeddedControlPlaneNamesRef atomic.Pointer[[]string]
 // each deployed node trusts every control-plane member that may dial it.
 var embeddedNodeLinkTrustRef atomic.Pointer[func(context.Context) ([]byte, error)]
 
+// embeddedSPIFFETrustDomainRef holds the embedded server's configured SPIFFE
+// trust domain, published when the server starts and cleared on Stop. The
+// agent-deploy factory reads it via the resolveDeploySPIFFETrustDomain seam
+// so each deployed node's certificate carries its SPIFFE ID.
+var embeddedSPIFFETrustDomainRef atomic.Pointer[string]
+
 // init installs the embedded cert-issuer resolver so `quicbaas fleet
 // deploy` talks to the in-process CA when the desktop build is active.
 // The CLI-only build preserves its default resolver (which returns a
@@ -67,6 +73,32 @@ func init() {
 	resolveDeployControlPlaneNames = resolveEmbeddedControlPlaneNames
 	resolveDeployNodeLinkTrust = resolveEmbeddedNodeLinkTrust
 	resolveDeployFleetNodeProfile = resolveEmbeddedFleetNodeProfile
+	resolveDeploySPIFFETrustDomain = resolveEmbeddedSPIFFETrustDomain
+}
+
+// installEmbeddedSPIFFETrustDomain publishes the embedded server's configured
+// SPIFFE trust domain into the process-wide seam. An empty one clears it.
+func installEmbeddedSPIFFETrustDomain(trustDomain string) {
+	if trustDomain == "" {
+		embeddedSPIFFETrustDomainRef.Store(nil)
+		return
+	}
+	embeddedSPIFFETrustDomainRef.Store(&trustDomain)
+}
+
+// uninstallEmbeddedSPIFFETrustDomain clears the trust-domain seam on server
+// Stop.
+func uninstallEmbeddedSPIFFETrustDomain() {
+	embeddedSPIFFETrustDomainRef.Store(nil)
+}
+
+// resolveEmbeddedSPIFFETrustDomain returns the published trust domain, or
+// empty when no server published one.
+func resolveEmbeddedSPIFFETrustDomain() string {
+	if p := embeddedSPIFFETrustDomainRef.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // installEmbeddedFleetCA publishes the running server's CA source (its

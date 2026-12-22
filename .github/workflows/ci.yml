@@ -1497,8 +1497,9 @@ jobs:
           # v1.30: proof <token>: sets PROOF to the id of the newest of this
           # workflow's last 20 successful runs whose head commit has this
           # commit's tree and whose Integration jobs all succeeded (at least
-          # one). It returns 1 when a reply is not 200, and 0 with PROOF
-          # empty when no run proves the tree.
+          # one shard of a full run, #3518: a `[selected shards]` run never
+          # proves a tree). It returns 1 when a reply is not 200, and 0 with
+          # PROOF empty when no run proves the tree.
           proof() {
             local tree id sha t
             PROOF=
@@ -1510,7 +1511,8 @@ jobs:
               t=$(jq -r '.commit.tree.sha' "$RUNNER_TEMP/c.json")
               [ "$t" = "$tree" ] || continue
               get "$1" "$REPO_API/actions/runs/$id/jobs?limit=100" "$RUNNER_TEMP/j.json" || continue
-              if jq -e '[.jobs[] | select(.name | startswith("Integration"))] | length > 0 and all(.conclusion == "success")' \
+              if jq -e '([.jobs[] | select(.name | startswith("Integration"))] | length > 0 and all(.conclusion == "success"))
+                        and ([.jobs[] | select(.name | startswith("Integration [integration image]"))] | length > 0)' \
                    "$RUNNER_TEMP/j.json" >/dev/null; then
                 PROOF=$id
                 echo "tree $tree: run $id (head $sha) has a green full tier"
@@ -1522,7 +1524,8 @@ jobs:
           # v1.72 (#3212): mgproof <token>, on github.com: sets PROOF to the
           # id of the newest successful merge_group run of this workflow on
           # this very commit whose CI Gate and Integration jobs all succeeded
-          # (at least one of each). The merge queue moves main to the commit
+          # (at least one of each; a merge_group run runs every shard). The
+          # merge queue moves main to the commit
           # its merge_group run tested, so a push run's SHA is that run's
           # head_sha. It returns 1 when a reply is not 200 or has no run
           # list, and 0 with PROOF empty when no run proves the commit.
@@ -1976,7 +1979,7 @@ jobs:
       # v1.34: the full history for the changed-files diff. No credential is
       # left in the checkout. CUSTOMIZE: scripts/docs-only.sh diffs the local
       # history, so every event takes the full history.
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         with:
           fetch-depth: 0
@@ -2155,7 +2158,7 @@ jobs:
             unit-pass=Unit tests [
             unit-passes=Unit tests [checks, Go SDK, tag passes, tooling]
             lint-gates=Lint Gates [
-            integration=Integration [
+            integration=Integration [integration image]
           # v1.86.0: <gate check key>=<job name prefix> of the job whose
           # `ci-scope` annotation says whether the pull request run tested
           # an affected-package selection. A key whose deciding job
@@ -2164,13 +2167,14 @@ jobs:
           # everything. CUSTOMIZE (go-quicbaas): the selector runs in lint,
           # integration-image and the unit shards; coverage follows the
           # shards (no threshold on a scoped run). unit-pass reads no
-          # selection (always full, so its proof stands).
+          # selection (always full, so its proof stands). #3518: the
+          # integration shards are integration-shards' selection.
           MQ_SCOPE_JOBS: |
             lint=Lint [
             unit=Unit tests -race (
             coverage=Unit tests -race (
             integration-image=Integration image [
-            integration=Integration image [
+            integration=Integration shards [
         run: |
           set -uo pipefail
           tree=$(git rev-parse 'HEAD^{tree}' 2>/dev/null) || tree=
@@ -2355,6 +2359,18 @@ jobs:
       - name: Code review workflow tests (v5.20.6)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
+      # Continuation passes repeat while each reads some of its files (code-review v5.21.1).
+      - name: Code review workflow tests (v5.21.1)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml
+      # A failed continuation pass keeps the findings of the passes before it (code-review v5.21.2).
+      - name: Code review workflow tests (v5.21.2)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml
+      # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
+      - name: Code review workflow tests (v5.22.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2386,6 +2402,15 @@ jobs:
       - name: Scoped pull request tests (v1.86.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v186-tests.py
+      # go-quicbaas (#3518): the integration shards a pull request's diff
+      # selects (scripts/ci-integration-shards.py) and the shard script's
+      # --select mode it calls.
+      - name: Integration shard selection tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I scripts/ci-integration-shards_test.py
+      - name: Integration shard script tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: sh test/integration/shard_packages_test.sh
 
       # v1.85.0: main's toolchain image for this content hash, looked up once
       # for the whole run (read-only; no Docker daemon). Every toolchain job
@@ -2443,7 +2468,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Mask the LAN addresses
         env:
@@ -2491,7 +2516,7 @@ jobs:
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "artifact=toolchain-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.save.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain/toolchain.tar
@@ -2535,7 +2560,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -2605,7 +2630,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
@@ -2689,7 +2714,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -2698,7 +2723,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -3043,7 +3068,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -3122,7 +3147,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -3131,7 +3156,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -3271,7 +3296,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -3350,7 +3375,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -3359,7 +3384,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -3538,7 +3563,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -3623,7 +3648,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -3632,7 +3657,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -3846,7 +3871,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
@@ -3924,7 +3949,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -3933,7 +3958,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -4075,7 +4100,7 @@ jobs:
 
       - name: Upload the shard's coverage profile
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.DOCS_ONLY != 'true' && steps.affected.outputs.scope != 'scoped' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.shard }}
           path: coverage-shard-${{ matrix.shard }}-of-${{ env.UNIT_SHARDS }}.out
@@ -4158,7 +4183,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -4233,7 +4258,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -4242,7 +4267,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -4306,7 +4331,7 @@ jobs:
       - name: Download the shards' coverage profiles
         id: dl_coverage
         if: ${{ env.DOCS_ONLY != 'true' && needs.unit.outputs.scope != 'scoped' }}
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -4316,7 +4341,7 @@ jobs:
       - name: Download the shards' coverage profiles, retried once (v1.86.3)
         id: dl_coverage_retry
         if: ${{ (env.DOCS_ONLY != 'true' && needs.unit.outputs.scope != 'scoped') && steps.dl_coverage.outcome != 'success' }}
-        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         with:
           pattern: coverage-shard-*
@@ -4409,7 +4434,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -4483,7 +4508,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -4492,7 +4517,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (env.DOCS_ONLY != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -4711,7 +4736,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -4802,7 +4827,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0)
         id: dl_toolchain
         if: ${{ steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -4811,7 +4836,7 @@ jobs:
       - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
         id: dl_toolchain_retry
         if: ${{ (steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -4967,7 +4992,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
@@ -5066,7 +5091,7 @@ jobs:
           { echo "id=$id"; echo "image=$IT_IMAGE"; echo "artifact=integration-image-$GITHUB_RUN_ATTEMPT"; } >> "$GITHUB_OUTPUT"
 
       - if: ${{ steps.save.outputs.artifact != '' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.save.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-it/it.tar
@@ -5125,7 +5150,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # v1.86.0: the pull request's merge commit and its base (HEAD^1),
           # the diff ci-affected.py selects from.
@@ -5227,7 +5252,7 @@ jobs:
           echo "artifact=integration-test-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - if: ${{ steps.save.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: integration-test-image-${{ github.run_attempt }}
           path: ${{ runner.temp }}/handoff-it/it-test.tar.gz
@@ -5251,42 +5276,264 @@ jobs:
   # compose stack on the runner host started by `make integration-test`. The
   # stack is named per run under the repo's prefix, the job reaps stale stacks
   # first (v1.18) and keeps its own teardown last under `if: always()`.
+  # go-quicbaas (#3518): the integration shards this run tests. A pull
+  # request without the ci:full label runs only the shards its diff needs:
+  # scripts/ci-integration-shards.py places each changed file against the
+  # package graph `go list` prints in the toolchain image, once with the
+  # Makefile's INTEGRATION_BUILD_TAGS and once with them minus rag (and
+  # gpu), as the suite's phases compile. Every other event, a ci:full pull request, and
+  # any doubt or failure here run every shard of IT_SHARDS. The job
+  # annotates `ci-scope` (`scoped <shards>` on a partial run), which the
+  # merge queue proof reads for the integration key, and a partial run's
+  # shards are named `Integration [selected shards]`, so neither the merge
+  # queue nor the guard's main-push proof ever takes it for a full run.
+  # CI Gate checks the job as `code` and Integration as `selected`.
+  integration-shards:
+    name: Integration shards [toolchain image]
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    needs: [preflight, toolchain]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    timeout-minutes: 45       # a cold toolchain image build, then one go list
+    env:
+      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
+      CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}
+      # the go list stage's cap: 8g on self-hosted runners; no cap only on a GitHub-hosted runner (the preflight runner_docker output is "ubuntu-latest").
+      IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}
+      # Only a pull request without ci:full, under the merge queue
+      # (vars.CI_MERGE_QUEUE true), with vars.CI_AFFECTED_SELECTION not off,
+      # selects; every other run tests every shard.
+      IT_SELECT: ${{ github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && vars.CI_AFFECTED_SELECTION != 'off' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+      # CUSTOMIZE: the Integration shards in `shard_packages.sh --list`
+      # order, each with its timeout: setup takes about 17 minutes, plus
+      # the shard's per-package limits in test/integration/run_packages.sh.
+      # Eight shards (#3002): cli-1..cli-3 split the cli package by test
+      # file (#3015), iam, core, secrets, and rest1 (the catch-all) and
+      # rest2 halve the rest.
+      IT_SHARDS: |
+        [
+          {"shard": "cli-1", "minutes": 90},
+          {"shard": "cli-2", "minutes": 90},
+          {"shard": "cli-3", "minutes": 90},
+          {"shard": "iam", "minutes": 60},
+          {"shard": "core", "minutes": 90},
+          {"shard": "secrets", "minutes": 60},
+          {"shard": "rest1", "minutes": 90},
+          {"shard": "rest2", "minutes": 90}
+        ]
+    permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}   # {"include": [{"shard", "minutes"}, ...]}
+      count: ${{ steps.pick.outputs.count }}     # the shards Integration runs
+      full: ${{ steps.pick.outputs.full }}       # true when that is every shard
+    steps:
+      # No credential reaches a job. A runner that injects a git credential
+      # through GIT_CONFIG_* stops the job here, before any later step can
+      # print it; only the variable names are logged.
+      - name: Refuse injected forge credentials
+        shell: bash
+        run: |
+          found=0
+          for v in $(compgen -e); do
+            case "$v" in
+              GIT_CONFIG_COUNT|GIT_CONFIG_KEY_*|GIT_CONFIG_VALUE_*)
+                echo "::error::the job environment carries $v; no credential may reach this job"
+                found=1
+                ;;
+            esac
+          done
+          exit "$found"
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # the pull request's merge commit and its base (HEAD^1), the diff
+          # the selection reads.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      # v1.53: a pool runner's LAN addresses and host names are masked
+      # before any step that builds can print one.
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
+      - name: Download the run's toolchain image (v1.85.0)
+        id: dl_toolchain
+        if: ${{ env.IT_SELECT == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: a failed try is retried once
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+      - name: Download the run's toolchain image (v1.85.0), retried once (v1.86.3)
+        id: dl_toolchain_retry
+        if: ${{ (env.IT_SELECT == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_toolchain.outcome != 'success' }}
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
+        continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
+        with:
+          name: ${{ needs.toolchain.outputs.artifact }}
+          path: ${{ runner.temp }}/handoff-toolchain
+
+      # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
+      # registry, falls through to the local build below.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ env.IT_SELECT == 'true' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+          IMAGE_TAR: ${{ (steps.dl_toolchain.outcome == 'success' || steps.dl_toolchain_retry.outcome == 'success') && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}   # v1.86.3
+          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            rm -rf "$RUNNER_TEMP/handoff-toolchain"   # the loaded tar's disk back to the job
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
+      # A failed build is no failure of the job: without the toolchain
+      # image the selection below runs every shard.
+      - name: Build the toolchain image
+        if: ${{ env.IT_SELECT == 'true' && steps.tcache.outputs.hit != 'true' }}
+        continue-on-error: true
+        env:
+          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
+        run: |
+          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
+            exit 1
+          fi
+          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
+          make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+
+      # The shards Integration runs: a selection only where IT_SELECT is
+      # true, and every shard on any step that cannot answer. go list
+      # reads the module proxy, so its stage gets the network.
+      - name: Select the integration shards
+        id: pick
+        if: ${{ !cancelled() }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -uo pipefail
+          rm -f "$RUNNER_TEMP/gomodauth.env"
+          all=$(jq -r '.[].shard' <<<"$IT_SHARDS" | tr '\n' ' ')
+          files=$RUNNER_TEMP/it-files.txt graph=$RUNNER_TEMP/it-graph.txt picked=$RUNNER_TEMP/it-picked.txt
+          why=
+          # One go list per tag set of `ci-integration-shards.py tags`, each
+          # cut at its marker and appended to $graph; gwhy names a failure.
+          list_graph() {
+            local n=0 t
+            : > "$graph" || { gwhy='the go list output could not be read'; return 1; }
+            while IFS= read -r t; do
+              [ -n "$t" ] || continue
+              n=$((n + 1))
+              if ! scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "echo @@graph && go list -e -test -tags '$t' -f '{{.ImportPath}}{{\"\\t\"}}{{.Incomplete}}{{\"\\t\"}}{{join .Deps \" \"}}' ./test/integration/... ./cmd/quicbaasd ./cmd/quicbaas" < /dev/null > "$graph.raw.$n"; then
+                gwhy='go list failed'
+                return 1
+              fi
+              if ! sed -n '/^@@graph$/,$p' "$graph.raw.$n" | tail -n +2 >> "$graph"; then
+                gwhy='the go list output could not be read'
+                return 1
+              fi
+            done <<<"$tags"
+            [ "$n" -gt 0 ] || { gwhy='the integration build tags could not be read'; return 1; }
+          }
+          gwhy=
+          if [ "$IT_SELECT" != true ]; then
+            why='not a pull request without ci:full under the merge queue with selection on'
+          elif [ -z "${TOOLCHAIN_IMAGE:-}" ]; then
+            why='no toolchain image to run go list in'
+          elif [ "$(git rev-parse -q --verify 'HEAD^2' 2>/dev/null)" != "$PR_HEAD" ]; then
+            why='the checkout is not the pull request merge commit'
+          elif ! git diff --name-only --no-renames HEAD^1 HEAD > "$files"; then
+            why="the pull request's diff could not be read"
+          elif ! it_tags=$(make -s --no-print-directory print-INTEGRATION_BUILD_TAGS GO_BUILD_TAGS="$GO_BUILD_TAGS") || [ -z "${it_tags// /}" ]; then
+            why='the Makefile printed no INTEGRATION_BUILD_TAGS'
+          elif ! tags=$(IT_BUILD_TAGS="$it_tags" python3 -I scripts/ci-integration-shards.py tags); then
+            why='the integration build tags could not be read'
+          elif ! list_graph; then
+            why=$gwhy
+          elif ! python3 -I scripts/ci-integration-shards.py integration --files "$files" --graph "$graph" > "$picked"; then
+            why='the selection failed'
+          fi
+          sel=
+          if [ -z "$why" ]; then
+            sel=$(tr '\n' ' ' < "$picked")
+            for s in $sel; do
+              case " $all" in
+                *" $s "*) ;;
+                *) why="the selection named $s, which IT_SHARDS lacks" ;;
+              esac
+            done
+          fi
+          if [ -n "$why" ]; then
+            sel=$all
+          fi
+          matrix=$(jq -c --arg sel "$sel" '{include: [.[] | select(.shard as $s | $sel | split(" ") | index($s))]}' <<<"$IT_SHARDS") || exit 1
+          count=$(jq '.include | length' <<<"$matrix") || exit 1
+          total=$(jq 'length' <<<"$IT_SHARDS") || exit 1
+          if [ "$count" = "$total" ]; then
+            full=true
+            echo "::notice title=ci-scope::full: every integration shard (${why:-the diff needs every shard})"
+          else
+            full=false
+            echo "::notice title=ci-scope::scoped ${sel:-no shard}"
+          fi
+          { echo "matrix=$matrix"; echo "count=$count"; echo "full=$full"; } >> "$GITHUB_OUTPUT"
+          echo "integration shards: ${sel:-none} ($count of $total)"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
+
   integration:
-    name: Integration [integration image] (${{ matrix.shard }})
+    name: Integration [${{ needs.integration-shards.outputs.full == 'true' && 'integration image' || 'selected shards' }}] (${{ matrix.shard }})
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     # CUSTOMIZE (go-quicbaas): the suite runs as package shards
     # (test/integration/shard_packages.sh), each on its own compose stack
     # within its own limit, and gates: CI Gate needs every shard and checks
-    # the job as `full`. v1.26: never on a draft; v1.30: only on the guard's
-    # `run`. v1.67 (Tenant Agent order 2026-12-01 18:17Z, taken here by owner
-    # decision): CI_FULL_TIER's expression, the template's: a pull request
-    # runs it only when labelled ci:full; the merge_group run always does (on
-    # a hosted runner here, #2427). A docs-only pull request still skips it.
+    # the job as `selected`. v1.26: never on a draft; v1.30: only on the
+    # guard's `run`. The merge_group run always runs every shard (on a hosted
+    # runner here, #2427). #3518: a pull request runs the shards
+    # integration-shards selects (every shard under ci:full) and skips when
+    # it selects none; a docs-only pull request still skips it. The name
+    # says which: `Integration [integration image]` on a run of every shard,
+    # `Integration [selected shards]` on a partial run, which no proof takes.
     strategy:
       fail-fast: false
       # At most four Integration shards on a self-hosted runner, where eight concurrent buildx builders with their state volumes fill the disk (#3078); all eight on GitHub-hosted runners, one VM per shard (#3199). Same hosted test as IN_IMAGE_MEMORY.
       max-parallel: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && 4 || 8 }}
-      matrix:
-        include:
-          - {shard: cli-1, minutes: 90}
-          - {shard: cli-2, minutes: 90}
-          - {shard: cli-3, minutes: 90}
-          - {shard: iam, minutes: 60}
-          - {shard: core, minutes: 90}
-          - {shard: secrets, minutes: 60}
-          - {shard: rest1, minutes: 90}
-          - {shard: rest2, minutes: 90}
-    # CUSTOMIZE: setup takes about 17 minutes, plus the shard's per-package
-    # limits in test/integration/run_packages.sh.
-    # Eight shards (#3002): cli-1..cli-3 split the cli package by test file
-    # (#3015), iam, core, secrets, and rest1 (the catch-all) and rest2 halve the
-    # rest; the test binaries are pre-built while the cluster starts.
+      # #3518: integration-shards' IT_SHARDS, every shard or the selected ones.
+      matrix: ${{ fromJSON(needs.integration-shards.outputs.matrix) }}
+    # Each shard's limit is its IT_SHARDS minutes; the test binaries are
+    # pre-built while the cluster starts.
     timeout-minutes: ${{ matrix.minutes }}
     # go-quicbaas (#3507): the test-runner image's job too. Its result is no
     # term of the condition below: when it hands nothing over, a shard builds
     # the test-runner image itself, as a pool shard does, and the CI Gate
     # fails on the job.
-    needs: [preflight, integration-image, integration-test-image]   # v1.34; v1.85.0: the run's one integration image
+    needs: [preflight, integration-shards, integration-image, integration-test-image]   # v1.34; v1.85.0: the run's one integration image; #3518: the shards
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
     # v1.84.0: integration_paths is also false on a docs-only PR and on a PR
@@ -5294,7 +5541,8 @@ jobs:
     # carries the code scope with no code_paths term of its own. v1.85.2: the
     # status function names the success of every need, so the shards never
     # skip silently on Actions' implicit success() up the needs chain.
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.integration-image.outputs.it_shards != '[]' && !cancelled() && needs.preflight.result == 'success' && needs.integration-image.result == 'success' && needs.integration-test-image.result == 'success' }}
+    # #3518: a pull request runs when integration-shards selected a shard.
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || needs.integration-shards.outputs.count != '0') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && needs.integration-image.outputs.it_shards != '[]' && !cancelled() && needs.preflight.result == 'success' && needs.integration-shards.result == 'success' && needs.integration-image.result == 'success' && needs.integration-test-image.result == 'success' }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
@@ -5321,7 +5569,7 @@ jobs:
           done
           exit "$found"
 
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # v1.53 (ruling 887; template v1.44, host names since v1.53): a pool
       # runner's environment names LAN addresses and host names; they are
@@ -5410,7 +5658,7 @@ jobs:
       - name: Download the run's integration image (v1.85.0)
         id: dl_it
         if: ${{ needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -5419,7 +5667,7 @@ jobs:
       - name: Download the run's integration image (v1.85.0), retried once (v1.86.3)
         id: dl_it_retry
         if: ${{ (needs.integration-image.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_it.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -5463,7 +5711,7 @@ jobs:
       - name: Download the run's test-runner image (#3002)
         id: dl_it_test
         if: ${{ needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: a failed try is retried once
         with:
@@ -5472,7 +5720,7 @@ jobs:
       - name: Download the run's test-runner image (#3002), retried once (v1.86.3)
         id: dl_it_test_retry
         if: ${{ (needs.integration-test-image.outputs.artifact != '' && runner.environment == 'github-hosted') && steps.dl_it_test.outcome != 'success' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10       # v1.86.2: a stalled download fails the step, not the job's ceiling
         continue-on-error: true   # v1.86.3: after a failed retry the job goes on to the registry pull
         with:
@@ -5590,7 +5838,7 @@ jobs:
       # checksums file and the release asset digest, which agree.
       GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -5673,7 +5921,8 @@ jobs:
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
     # go-quicbaas (#3507): integration-test-image builds the test-runner image.
-    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration, gitleaks]
+    # #3518: integration-shards selects the shards a pull request runs.
+    needs: [preflight, toolchain, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-shards, integration-image, integration-test-image, integration, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -5735,6 +5984,9 @@ jobs:
           # true when integration-image selected no integration shard.
           GO_SEL: ${{ needs.preflight.outputs.go_paths != 'false' }}
           IT_NONE: ${{ needs.integration-image.outputs.it_shards == '[]' }}
+          # #3518: true when integration-shards selected no shard (a
+          # `selected` job skips on it on a pull request).
+          SHARDS_NONE: ${{ needs.integration-shards.outputs.count == '0' }}
           PULL: ${{ github.event_name == 'pull_request' }}
           # v1.85.2: what a skipped `once` (toolchain) job is judged by.
           TOOLCHAIN_HIT: ${{ needs.preflight.outputs.toolchain_hit }}
@@ -5754,12 +6006,13 @@ jobs:
           # pull_request run of the same tree.
           mqproven() {
             [ "${QUEUE}" = true ] && [ -n "${MQ_PROOF}" ] || return 1
-            # go-quicbaas (#3507): integration-test-image has no proof key of
-            # its own; its if: skips it on integration-image's (with
-            # integration's), so the gate reads that key for it.
-            local key=$1
-            [ "$key" = integration-test-image ] && key=integration-image
-            case "${MQ_SKIP}" in *",$key,"*) return 0;; esac
+            # go-quicbaas (#3507, #3518): integration-test-image has no proof key; it skips, as its if: says, when integration-image and integration were both proven.
+            if [ "$1" = integration-test-image ]; then
+              case "${MQ_SKIP}" in *",integration-image,"*) ;; *) return 1;; esac
+              case "${MQ_SKIP}" in *",integration,"*) return 0;; esac
+              return 1
+            fi
+            case "${MQ_SKIP}" in *",$1,"*) return 0;; esac
             return 1
           }
           # v1.85.2: a skipped `once` job passes only where the toolchain
@@ -5774,7 +6027,7 @@ jobs:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
           }
-          check() { # <job> <result> <pr|code|scoped|full|nightly|diff|once>
+          check() { # <job> <result> <pr|code|scoped|full|selected|nightly|diff|once>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
@@ -5802,6 +6055,13 @@ jobs:
                   echo "SKIP $1 (no changed file matches INTEGRATION_PATTERN, or the diff is docs-only or misses CODE_PATTERN)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
                   echo "SKIP $1 (full tier not selected)"
+                # #3518: a `selected` job (Integration) skips only on a pull
+                # request whose diff misses INTEGRATION_PATTERN or needs no
+                # integration shard.
+                elif [ "$3" = selected ] && [ "${PULL}" = true ] && [ "${INTEGRATION_SEL}" != true ]; then
+                  echo "SKIP $1 (no changed file matches INTEGRATION_PATTERN, or the diff is docs-only or misses CODE_PATTERN)"
+                elif [ "$3" = selected ] && [ "${PULL}" = true ] && [ "${SHARDS_NONE}" = true ]; then
+                  echo "SKIP $1 (integration-shards selected no shard for this diff; the merge queue runs every shard)"
                 elif [ "$3" = nightly ] && [ "${NIGHTLY}" != true ]; then
                   echo "SKIP $1 (nightly and dispatch only)"
                 else
@@ -5830,6 +6090,8 @@ jobs:
           check lint-secure-analyzer "${{ needs.lint-secure-analyzer.result }}" pr
           check lint-vet    "${{ needs.lint-vet.result }}" pr
           check image       "${{ needs.image.result }}" code
+          # #3518: the integration shard selection.
+          check integration-shards "${{ needs.integration-shards.result }}" code
           check integration-image "${{ needs.integration-image.result }}" code
           # go-quicbaas (#3507): the test-runner image's job, scoped as integration-image.
           check integration-test-image "${{ needs.integration-test-image.result }}" code
@@ -5838,8 +6100,9 @@ jobs:
           check unit-pass   "${{ needs.unit-pass.result }}" code
           check unit-passes "${{ needs.unit-passes.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
-          # v1.67: integration is the full tier (merge_group, main, ci:full).
-          check integration "${{ needs.integration.result }}" full
+          # #3518: integration runs every shard off a pull request and on a
+          # ci:full one, and the shards integration-shards selects on the rest.
+          check integration "${{ needs.integration.result }}" selected
           # v1.80: gitleaks runs on pull_request and merge_group, so it is diff.
           check gitleaks    "${{ needs.gitleaks.result }}" diff
           exit $BAD
@@ -5924,8 +6187,9 @@ jobs:
   # kept so the file follows the template. needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    # go-quicbaas (#3507): integration-test-image is a job above.
-    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
+    # go-quicbaas (#3507): integration-test-image is a job above; (#3518)
+    # integration-shards picks the integration matrix.
+    needs: [preflight, toolchain, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration-image, integration-test-image, integration-shards, integration, gitleaks, ci-gate, queue-sweep]   # v1.86.0: queue-sweep
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

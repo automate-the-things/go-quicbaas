@@ -1481,6 +1481,13 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	if req.Backend == "" {
 		return nil, &AgentServiceError{Sentinel: ErrBackendRequired}
 	}
+	// SESSION-ONLY OPTIONS ARE APPLIED OR THE SPAWN IS REFUSED, before any
+	// side effect. The caller's request is left as it was.
+	applied, err := req.withSessionOptions()
+	if err != nil {
+		return nil, err
+	}
+	req = applied
 
 	// Thread host-affinity and GPU requirement into the context so the
 	// remote-backend resolver can filter candidate daemons accordingly.

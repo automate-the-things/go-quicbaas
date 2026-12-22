@@ -251,16 +251,32 @@ func (s *Server) configureTokenTrust(p *remoteBackendPool) {
 			}
 		}
 	}
-	// The embedded CA writes the listener's chain to Security.TLSCAFile, so
-	// that file, when set, is the chain the token endpoint is served from.
-	if ca := strings.TrimSpace(s.config.Security.TLSCAFile); ca != "" {
+	// The embedded CA writes the listener's chain to Security.TLSCAFile only
+	// when this boot defaulted that path, so only then is the file the chain
+	// the token endpoint is served from. An operator's tls_ca_file is their
+	// client trust-anchor set, which need not hold the platform CA: the
+	// token client then trusts the platform CA's own bundle instead.
+	if ca := strings.TrimSpace(s.config.Security.TLSCAFile); ca != "" && s.tlsCAFileDefaulted {
 		p.caCertPath = ca
 	}
 	// An injected CA signs the listener but is not in the system roots or,
 	// necessarily, in TLSCAFile: trust its bundle as well.
-	if s.opts.externalCA != nil {
+	switch {
+	case s.opts.externalCA != nil:
 		p.tokenCABundle = s.opts.externalCA.CABundle
+	case !s.tlsCAFileDefaulted && !s.operatorListenerCert:
+		p.tokenCABundle = s.platformCABundle
 	}
+}
+
+// platformCABundle returns the PEM chain of the CA that issues this
+// server's self-issued listener certificate.
+func (s *Server) platformCABundle() ([]byte, error) {
+	ca := s.CA()
+	if ca == nil {
+		return nil, &ServerMessageError{Message: "token client: no platform CA to trust"}
+	}
+	return ca.CABundle()
 }
 
 // =============================================================================
@@ -1707,7 +1723,7 @@ func (t *centralOAuth2TokenSource) exchangeClient() (*http.Client, error) {
 		_, _ = h.Write(filePEM)
 		copy(key.digest[:], h.Sum(nil))
 	} else {
-		ownPEM, err = readOwnCATrustPEM(t.caCertPath)
+		ownPEM, err = t.readOwnTrustPEM()
 		if err != nil {
 			return nil, &ServerCauseError{Message: "loopback token client", Cause: err}
 		}
@@ -1848,6 +1864,23 @@ func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
 }
 
 // readOwnCATrustPEM reads the CA chain the own-CA token client trusts.
+// readOwnTrustPEM returns the chain an own-CA token client trusts: the CA
+// bundle the source was given, when it was given one, and otherwise the
+// ca-chain file at caCertPath.
+func (t *centralOAuth2TokenSource) readOwnTrustPEM() ([]byte, error) {
+	if t.caBundle == nil {
+		return readOwnCATrustPEM(t.caCertPath)
+	}
+	caPEM, err := t.caBundle()
+	if err != nil {
+		return nil, &ServerCauseError{Message: "read the platform CA bundle", Cause: err}
+	}
+	if len(caPEM) == 0 {
+		return nil, &ServerMessageError{Message: "loopbackTrustedClient: the platform CA bundle is empty (QuicBaaS bans insecure TLS)"}
+	}
+	return caPEM, nil
+}
+
 func readOwnCATrustPEM(caCertPath string) ([]byte, error) {
 	if caCertPath == "" {
 		return nil, &ServerMessageError{Message: "loopbackTrustedClient: caCertPath is required (QuicBaaS bans insecure TLS)"}
