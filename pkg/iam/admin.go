@@ -194,20 +194,15 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 		return nil, err
 	}
 
-	// Mint the audit ID before the write, so an assignment never exists
-	// without the record of who granted it.
+	// The audit record is written BEFORE the grant is stored, so no
+	// assignment is ever usable without the record of who granted it
+	// (#3060, SPEC row audit-record-before-grant). A failed audit write
+	// leaves nothing behind: the grant was never stored.
 	auditID, err := generateAuditLogID()
 	if err != nil {
 		return nil, err
 	}
-
-	// Store assignment
-	if err := m.adminStorage.CreateAssignment(ctx, assignment); err != nil {
-		return nil, api.NewOperationFailedError("create assignment", err)
-	}
-
-	// Audit log. A grant with no record of who made it must not stand.
-	if err := m.logAuditEvent(ctx, &AuditEvent{
+	event := &AuditEvent{
 		ID:        auditID,
 		TenantID:  SystemTenantID, // admin assignments are control-plane records
 		Timestamp: now,
@@ -227,12 +222,20 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 			"admin_role":     string(opts.AdminRole),
 			"tenant_ids":     opts.TenantIDs,
 		},
-	}); err != nil {
-		auditErr := api.NewOperationFailedError("audit admin.assignment.create", err)
-		if rbErr := m.adminStorage.DeleteAssignment(ctx, assignment.ID); rbErr != nil {
-			return nil, errors.Join(auditErr, rbErr)
+	}
+	if err := m.logAuditEvent(ctx, event); err != nil {
+		return nil, api.NewOperationFailedError("audit admin.assignment.create", err)
+	}
+
+	// Store assignment. A failed store leaves a record of a grant that
+	// never took effect: it is corrected by a failure record naming the
+	// same assignment, so the trail reads what happened.
+	if err := m.adminStorage.CreateAssignment(ctx, assignment); err != nil {
+		storeErr := api.NewOperationFailedError("create assignment", err)
+		if auditErr := m.logAuditOutcomeFailure(ctx, event); auditErr != nil {
+			return nil, errors.Join(storeErr, auditErr)
 		}
-		return nil, auditErr
+		return nil, storeErr
 	}
 
 	return assignment, nil
@@ -887,14 +890,12 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 		AuditLogID:     auditID,
 	}
 
-	// Store session
-	if err := m.impersonationStorage.CreateImpersonationSession(ctx, session); err != nil {
-		return nil, api.NewOperationFailedError("create impersonation session", err)
-	}
-
-	// Audit log - impersonation session start. A session with no record of
-	// who opened it must not stay open.
-	if err := m.logAuditEvent(ctx, &AuditEvent{
+	// The audit record of the session start is written BEFORE the session
+	// is stored, so no impersonation session is ever usable without the
+	// record of who opened it (#3060, SPEC row audit-record-before-grant).
+	// A failed audit write leaves nothing behind: the session was never
+	// stored.
+	event := &AuditEvent{
 		ID:                     session.AuditLogID,
 		TenantID:               opts.TenantID,
 		Timestamp:              now,
@@ -919,12 +920,19 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 			"duration":        duration.String(),
 			"expires_at":      session.ExpiresAt.Format(time.RFC3339),
 		},
-	}); err != nil {
-		auditErr := api.NewOperationFailedError("audit admin.impersonation.start", err)
-		if rbErr := m.impersonationStorage.EndImpersonationSession(ctx, sessionID); rbErr != nil {
-			return nil, errors.Join(auditErr, rbErr)
+	}
+	if err := m.logAuditEvent(ctx, event); err != nil {
+		return nil, api.NewOperationFailedError("audit admin.impersonation.start", err)
+	}
+
+	// Store session. A failed store leaves a record of a session that never
+	// opened: it is corrected by a failure record naming the same session.
+	if err := m.impersonationStorage.CreateImpersonationSession(ctx, session); err != nil {
+		storeErr := api.NewOperationFailedError("create impersonation session", err)
+		if auditErr := m.logAuditOutcomeFailure(ctx, event); auditErr != nil {
+			return nil, errors.Join(storeErr, auditErr)
 		}
-		return nil, auditErr
+		return nil, storeErr
 	}
 
 	return session, nil
@@ -1202,4 +1210,32 @@ func (m *AdminManager) logAuditEvent(ctx context.Context, event *AuditEvent) err
 		return nil
 	}
 	return m.auditLogger.Log(ctx, event)
+}
+
+
+// logAuditOutcomeFailure records that the change an earlier success record
+// announced did not take effect: the same action and resource, a fresh
+// event ID, outcome failure, and a fixed reason: the store's error text
+// stays with the caller's error, out of a record a tenant may query. It is used when the audit record was
+// written first and the store then failed (#3060), so the trail never
+// shows a grant that does not exist without saying so.
+func (m *AdminManager) logAuditOutcomeFailure(ctx context.Context, recorded *AuditEvent) error {
+	id, err := generateAuditLogID()
+	if err != nil {
+		return err
+	}
+	failed := *recorded
+	failed.ID = id
+	failed.Timestamp = time.Now().UTC()
+	failed.Outcome = AuditOutcomeFailure
+	failed.Details = make(map[string]interface{}, len(recorded.Details)+2)
+	for k, v := range recorded.Details {
+		failed.Details[k] = v
+	}
+	failed.Details["corrects_event_id"] = recorded.ID
+	failed.Details["failure"] = "store failed after the audit record was written"
+	if err := m.logAuditEvent(ctx, &failed); err != nil {
+		return api.NewOperationFailedError("audit "+recorded.Action+" failure", err)
+	}
+	return nil
 }
