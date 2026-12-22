@@ -1,0 +1,224 @@
+//go:build !integration && raft && local && quic && rest && mcp && vector && timeseries && rag
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	sdkmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
+)
+
+// derivedSurfaceCase is one method of a service the SDK's MCP transport
+// serves on the node's derived tools: the gRPC method the REST route and the
+// MCP tool are derived from, the request the REST route is sent, and the SDK
+// verb that calls the derived tool through the MCP transport.
+type derivedSurfaceCase struct {
+	fullMethod string
+	// tenantOnly marks a permission go-qrdb denies to the system tenant:
+	// both callers are then users of an ordinary tenant.
+	tenantOnly bool
+	request    proto.Message
+	sdkVerb    func(ctx context.Context, tr transport.Transport) error
+}
+
+// derivedSurfaceCases holds at least one method of every service the SDK's
+// MCP transport serves on derived tools.
+var derivedSurfaceCases = []derivedSurfaceCase{
+	{
+		fullMethod: pb.AccountService_ListAccounts_FullMethodName,
+		request:    &pb.ListAccountsRequest{TenantId: qrdbsdk.SystemTenantID},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := account.NewClient(tr).List(ctx, &account.ListAccountsRequest{TenantID: qrdbsdk.SystemTenantID})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.ParameterStore_ListParameters_FullMethodName,
+		tenantOnly: true,
+		request:    &pb.ListParametersRequest{Prefix: "/derived"},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := parameterstore.NewClient(tr).ListParameters(ctx, &parameterstore.ListParametersRequest{Prefix: "/derived"})
+			return err
+		},
+	},
+}
+
+// declaredPermission returns the (qrdb.v1.permission) option of a full
+// gRPC method name.
+func declaredPermission(t *testing.T, fullMethod string) string {
+	t.Helper()
+	service, method, ok := strings.Cut(strings.TrimPrefix(fullMethod, "/"), "/")
+	require.True(t, ok, "%s is not a full method name", fullMethod)
+	d, err := protoregistry.GlobalFiles.FindDescriptorByName(protoreflect.FullName(service))
+	require.NoError(t, err)
+	md := d.(protoreflect.ServiceDescriptor).Methods().ByName(protoreflect.Name(method))
+	require.NotNil(t, md, "%s has no method %s", service, method)
+	perm, ok := proto.GetExtension(md.Options(), qrdbv1.E_Permission).(string)
+	require.True(t, ok && perm != "", "%s carries no qrdb.v1.permission option", fullMethod)
+	return perm
+}
+
+// withNodeRESTAndMCP serves REST and MCP on the node, on free loopback ports.
+func withNodeRESTAndMCP(restPort, mcpPort int) func(*Server) {
+	return func(s *Server) {
+		s.config.Server.REST.Enabled = true
+		s.config.Server.REST.Port = restPort
+		s.config.Server.MCP.Enabled = true
+		s.config.Server.MCP.Port = mcpPort
+	}
+}
+
+// TestNodeDerivedSurface_AllowsTheGrantAndRefusesOthers_TT boots a
+// network-serving node with RequireAuthz on and calls, for a method of every
+// service the SDK's MCP transport serves on derived tools, the REST route
+// and the MCP tool go-qrdb derives from it, as two callers: one whose only
+// role grants the method's declared permission, and one with no role. The
+// first is admitted on both (the handler answers), the second is refused on
+// both.
+func TestNodeDerivedSurface_AllowsTheGrantAndRefusesOthers_TT(t *testing.T) {
+	restPort, mcpPort := getFreePort(t), getFreePort(t)
+	srv := startTTNetworkNodeUnix(t, shortTTUnixSocketPath(t), withRequireAuthz, withNodeRESTAndMCP(restPort, mcpPort))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+
+	getter, ok := srv.quicBaaSService.(grpcOIDCProviderGetter)
+	require.True(t, ok, "the service facade exposes the OIDC provider")
+	provider, err := getter.GetOIDCProvider(ctx)
+	require.NoError(t, err)
+	stores, ok := srv.quicBaaSService.(interface {
+		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
+	})
+	require.True(t, ok, "the service facade exposes the identity store")
+	identities, err := stores.GetIdentityStore(ctx)
+	require.NoError(t, err)
+
+	// bearer creates an active user of tenantID holding only perms, through
+	// a role of its own, and mints its session bearer.
+	bearer := func(tenantID, name string, perms ...string) string {
+		t.Helper()
+		writer := roleWriterContext(ctx, tenantID)
+		user, err := identities.CreateUser(writer, tenantID, iam.CreateUserOptions{
+			Email:     name + "@example.com",
+			Username:  name,
+			Lifecycle: iam.LifecycleActive,
+		})
+		require.NoError(t, err, "create user %s", name)
+		if len(perms) > 0 {
+			role, err := identities.CreateRole(roleWriterContext(ctx, tenantID, perms...), tenantID, iam.CreateRoleOptions{
+				Name:        "role-" + name,
+				Description: "grants only " + strings.Join(perms, ", "),
+				Permissions: perms,
+			})
+			require.NoError(t, err, "create role for %s", name)
+			require.NoError(t, identities.AssignRole(writer, tenantID, user.ID, role.ID), "assign role to %s", name)
+		}
+		token, _, err := provider.IssueSessionToken(writer, iam.SessionIdentity{
+			Subject:    user.Username,
+			TenantID:   tenantID,
+			AuthMethod: "mtls",
+		})
+		require.NoError(t, err, "issue a bearer for %s", name)
+		return token
+	}
+
+	// An ordinary tenant for the cases whose permission is tenant-only.
+	const ordinaryTenant = "derived-surface"
+	provisionCertModeTenant(t, srv.iamComponents, ordinaryTenant)
+
+	bundle, err := srv.xkmsCA.CABundle()
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(bundle), "srv's CA bundle holds a certificate")
+	clientTLS := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: "localhost"}
+	httpClient := &http.Client{Transport: &http.Transport{TLSClientConfig: clientTLS}, Timeout: 30 * time.Second}
+	restBase := "https://localhost:" + strconv.Itoa(restPort)
+
+	// restCall posts the request's protojson form to the route derived from
+	// fullMethod and returns the HTTP status and the body.
+	restCall := func(token, fullMethod string, request proto.Message) (int, string) {
+		t.Helper()
+		body, err := protojson.Marshal(request)
+		require.NoError(t, err)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, restBase+fullMethod, bytes.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := httpClient.Do(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		answer, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, string(answer)
+	}
+
+	// mcpTransport is the SDK's MCP transport to the node as token's holder.
+	mcpTransport := func(token string) transport.Transport {
+		t.Helper()
+		tr, err := sdkmcp.New(&transport.Config{
+			Address:   "localhost:" + strconv.Itoa(mcpPort),
+			TLSConfig: clientTLS,
+			Timeout:   30 * time.Second,
+		}, sdkmcp.WithAuthToken(token))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tr.Close() })
+		return tr
+	}
+
+	for i, c := range derivedSurfaceCases {
+		tenantID := qrdbsdk.SystemTenantID
+		if c.tenantOnly {
+			tenantID = ordinaryTenant
+		}
+		perm := declaredPermission(t, c.fullMethod)
+		outsider := bearer(tenantID, "derived-norole-"+strconv.Itoa(i))
+		outsiderMCP := mcpTransport(outsider)
+		holder := bearer(tenantID, "derived-holder-"+strconv.Itoa(i), perm)
+		holderMCP := mcpTransport(holder)
+
+		got, answer := restCall(outsider, c.fullMethod, c.request)
+		require.Equal(t, http.StatusForbidden, got, "REST %s for a caller without %s: %s", c.fullMethod, perm, answer)
+		got, answer = restCall(holder, c.fullMethod, c.request)
+		require.Equal(t, http.StatusOK, got, "REST %s for a caller holding %s: %s", c.fullMethod, perm, answer)
+
+		err := c.sdkVerb(ctx, outsiderMCP)
+		require.True(t, sdkerrors.IsForbidden(err), "MCP %s for a caller without %s: %v", c.fullMethod, perm, err)
+		require.NoError(t, c.sdkVerb(ctx, holderMCP), "MCP %s for a caller holding %s", c.fullMethod, perm)
+	}
+}
