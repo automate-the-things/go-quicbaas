@@ -232,7 +232,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerObjectStorageTools()
 
 	// Register object storage admin tools
-	r.registerObjectStorageAdminTools()
 
 	// Register object transfer tools
 	r.registerObjectTransferTools()
@@ -1287,26 +1286,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeObjectBatchDelete(ctx, args)
 	case "quicbaas_object_set_tenant_quotas":
 		return r.executeObjectSetTenantQuotas(ctx, args)
-
-	// Object Storage Admin Operations
-	case "quicbaas_object_admin_create_backend":
-		return r.executeObjectAdminCreateBackend(ctx, args)
-	case "quicbaas_object_admin_update_backend":
-		return r.executeObjectAdminUpdateBackend(ctx, args)
-	case "quicbaas_object_admin_delete_backend":
-		return r.executeObjectAdminDeleteBackend(ctx, args)
-	case "quicbaas_object_admin_set_backend_status":
-		return r.executeObjectAdminSetBackendStatus(ctx, args)
-	case "quicbaas_object_admin_get_storage_stats":
-		return r.executeObjectAdminGetStorageStats(ctx, args)
-	case "quicbaas_object_admin_run_gc":
-		return r.executeObjectAdminRunGC(ctx, args)
-	case "quicbaas_object_admin_get_gc_progress":
-		return r.executeObjectAdminGetGCProgress(ctx, args)
-	case "quicbaas_object_admin_repair_object":
-		return r.executeObjectAdminRepairObject(ctx, args)
-	case "quicbaas_object_admin_compact_backend":
-		return r.executeObjectAdminCompactBackend(ctx, args)
 
 	// Object Transfer Operations
 	case "quicbaas_object_transfer_fetch":

@@ -47,7 +47,6 @@ func TestGetToolQRDBPermission_Mapped(t *testing.T) {
 		{"quicbaas_object_put", "objstore", "put"},
 		{"quicbaas_object_get", "objstore", "get"},
 		{"quicbaas_object_batch_put", "objstore", "batch"},
-		{"quicbaas_object_admin_run_gc", "objstore", "admin"},
 		{"quicbaas_orchestrator_spawn", "orchestrator", "spawn"},
 		{"quicbaas_orchestrator_cancel_job", "orchestrator", "job_cancel"},
 		{"quicbaas_scheduler_create_job", "scheduler", "create"},

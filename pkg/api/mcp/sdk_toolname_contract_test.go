@@ -47,6 +47,7 @@ var derivedToolServices = []*grpc.ServiceDesc{
 	&pb.DynamicSecretsService_ServiceDesc,
 	&pb.EmbeddingService_ServiceDesc,
 	&pb.MessagingService_ServiceDesc,
+	&pb.ObjectStorageAdmin_ServiceDesc,
 }
 
 // registeredOrDerivedToolNames is the registry's tool names plus the derived
@@ -202,8 +203,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.IAM.Policy", "GetEffectivePermissions"}: gapNoTool,
 
 	// --- Object storage ----------------------------------------------------
-	// The whole admin surface is registered under quicbaas_object_admin_*; the
-	// SDK collapses ObjectStorageAdmin to the quicbaas_object_ prefix.
 	{"quicbaas.ObjectTransfer", "FetchObject"}: gapNameDrift + "quicbaas_object_transfer_fetch",
 
 	// --- OCI registry --------------------------------------------------------

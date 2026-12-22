@@ -296,6 +296,7 @@ These services are reached over MCP only through their derived tools:
 - `quicbaas.dynamicsecrets.v1.DynamicSecretsService` — dynamic secret roles and leases
 - `quicbaas.embedding.v1.EmbeddingService` — embedding providers, generation and cache
 - `quicbaas.messaging.v1.MessagingService` — messaging channels, publish and subscribe
+- `quicbaas.objectstorage.v1.ObjectStorageAdmin` — object storage backends, garbage collection, repair and statistics
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store
 - `quicbaas.prompt.v1.PromptService` — the prompt store
 

@@ -1020,77 +1020,13 @@ message RepairObjectResponse {
 
 ## Admin MCP Tools
 
-### quicbaas_object_admin_create_backend
-
-Create a new storage backend.
-
-**Input Schema**
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "name": {"type": "string"},
-    "type": {"type": "string", "enum": ["local", "s3", "gcs", "azure", "memory"]},
-    "tier": {"type": "string", "enum": ["hot", "warm", "cold"]},
-    "config": {"type": "object"},
-    "enabled": {"type": "boolean", "default": true}
-  },
-  "required": ["name", "type", "tier"]
-}
-```
-
-### quicbaas_object_admin_run_gc
-
-Initiate garbage collection.
-
-**Input Schema**
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "backends": {"type": "array", "items": {"type": "string"}},
-    "dry_run": {"type": "boolean", "default": false},
-    "aggressive": {"type": "boolean", "default": false}
-  }
-}
-```
-
-### quicbaas_object_admin_repair_object
-
-Repair an object with inconsistent replicas.
-
-**Input Schema**
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "key": {"type": "string"},
-    "source_location": {"type": "string"},
-    "timeout_ms": {"type": "integer", "default": 30000}
-  },
-  "required": ["key"]
-}
-```
-
-### quicbaas_object_admin_compact_backend
-
-Trigger compaction on a storage backend.
-
-**Input Schema**
-
-```json
-{
-  "type": "object",
-  "properties": {
-    "name": {"type": "string"},
-    "aggressive": {"type": "boolean", "default": false}
-  },
-  "required": ["name"]
-}
-```
+The node serves the administration verbs over MCP as the tools it derives
+from the unary methods of `quicbaas.objectstorage.v1.ObjectStorageAdmin`,
+named `quicbaas_objectstorage_v1_ObjectStorageAdmin_<Method>` (for example
+`quicbaas_objectstorage_v1_ObjectStorageAdmin_CreateBackend`). A tool's
+arguments are the method's request message in protobuf JSON form, its
+result is the response message in the same form, and it requires the
+permission the method requires on gRPC.
 
 ---
 
@@ -1209,7 +1145,7 @@ rpc CreateBackend(CreateBackendRequest) returns (CreateBackendResponse);
 
 **QUIC Opcode**: `0xCF` (OpOSAdminCreateBackend)
 
-**MCP Tool**: `quicbaas_object_admin_create_backend`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_CreateBackend`
 
 #### Update Backend
 
@@ -1247,7 +1183,7 @@ rpc UpdateBackend(UpdateBackendRequest) returns (UpdateBackendResponse);
 
 **QUIC Opcode**: `0xFD` (OpOSAdminUpdateBackend)
 
-**MCP Tool**: `quicbaas_object_admin_update_backend`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_UpdateBackend`
 
 #### Delete Backend
 
@@ -1284,7 +1220,7 @@ rpc DeleteBackend(DeleteBackendRequest) returns (DeleteBackendResponse);
 
 **QUIC Opcode**: `0xFE` (OpOSAdminDeleteBackend)
 
-**MCP Tool**: `quicbaas_object_admin_delete_backend`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_DeleteBackend`
 
 #### Set Backend Status
 
@@ -1320,7 +1256,7 @@ rpc SetBackendStatus(SetBackendStatusRequest) returns (SetBackendStatusResponse)
 
 **QUIC Opcode**: `0xFF` (OpOSAdminSetBackendStatus)
 
-**MCP Tool**: `quicbaas_object_admin_set_backend_status`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_SetBackendStatus`
 
 ### Garbage Collection
 
@@ -1390,7 +1326,7 @@ rpc RunGarbageCollection(RunGarbageCollectionRequest) returns (RunGarbageCollect
 
 **QUIC Opcode**: `0xA9` (OpOSAdminRunGC)
 
-**MCP Tool**: `quicbaas_object_admin_run_gc`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_RunGarbageCollection`
 
 #### Get GC Progress
 
@@ -1432,7 +1368,7 @@ rpc GetGarbageCollectionProgress(GetGarbageCollectionProgressRequest) returns (G
 
 **QUIC Opcode**: `0xAA` (OpOSAdminGetGCProgress)
 
-**MCP Tool**: `quicbaas_object_admin_get_gc_progress`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_GetGarbageCollectionProgress`
 
 ### Object Repair
 
@@ -1480,7 +1416,7 @@ rpc RepairObject(RepairObjectRequest) returns (RepairObjectResponse);
 
 **QUIC Opcode**: `0xAB` (OpOSAdminRepairObject)
 
-**MCP Tool**: `quicbaas_object_admin_repair_object`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_RepairObject`
 
 ### Compaction
 
@@ -1531,7 +1467,7 @@ rpc CompactBackend(CompactBackendRequest) returns (CompactBackendResponse);
 
 **QUIC Opcode**: `0xAC` (OpOSAdminCompactBackend)
 
-**MCP Tool**: `quicbaas_object_admin_compact_backend`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_CompactBackend`
 
 ### Storage Statistics
 
@@ -1590,7 +1526,7 @@ rpc GetStorageStats(GetStorageStatsRequest) returns (GetStorageStatsResponse);
 
 **QUIC Opcode**: `0x8F` (OpOSAdminGetStorageStats)
 
-**MCP Tool**: `quicbaas_object_admin_get_storage_stats`
+**MCP Tool**: `quicbaas_objectstorage_v1_ObjectStorageAdmin_GetStorageStats`
 
 ### Metrics
 
