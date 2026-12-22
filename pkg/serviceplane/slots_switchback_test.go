@@ -1,7 +1,6 @@
 package serviceplane
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -13,7 +12,7 @@ import (
 // back must restore the route before it reports success, and fail, so the
 // rollout leaves the target undrained, when the route cannot be restored.
 func TestSwitchSlot_SwitchBackRestoresTheRoute(t *testing.T) {
-	c := context.Background()
+	c := apiCtx()
 	g := &leaseGrant{revoked: map[string]bool{}}
 	f := newFixture(t, withLeaseGrant(g))
 	f.deploy(t, "web")

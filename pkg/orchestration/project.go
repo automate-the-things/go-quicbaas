@@ -17,6 +17,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -126,6 +128,12 @@ type Project struct {
 
 	// UpdatedAt is the time the project was last modified.
 	UpdatedAt time.Time `json:"updated_at" yaml:"updated_at"`
+
+	// Writer is the project's writer-class record: the class that manages
+	// it (api for a project the project verbs created). The store sets it
+	// from the writing code path on create and keeps it on every later
+	// write; a value a caller puts here is never stored.
+	Writer writerclass.Record `json:"writer,omitzero" yaml:"writer,omitempty"`
 }
 
 // ProjectWorkspace describes the filesystem location of the project.
