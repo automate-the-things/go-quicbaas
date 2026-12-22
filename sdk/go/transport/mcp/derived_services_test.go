@@ -34,6 +34,7 @@ import (
 	osadmin "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
 	projectclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/project"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
+	ragclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/rag"
 	registryclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -117,6 +118,7 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.MessagingService_ServiceDesc.ServiceName:      &pb.MessagingService_ServiceDesc,
 	pb.ObjectStorageAdmin_ServiceDesc.ServiceName:    &pb.ObjectStorageAdmin_ServiceDesc,
 	pb.ProjectService_ServiceDesc.ServiceName:        &pb.ProjectService_ServiceDesc,
+	pb.RAGService_ServiceDesc.ServiceName:            &pb.RAGService_ServiceDesc,
 	pb.RegistryService_ServiceDesc.ServiceName:       &pb.RegistryService_ServiceDesc,
 	pb.ServicesService_ServiceDesc.ServiceName:       &pb.ServicesService_ServiceDesc,
 }
@@ -218,6 +220,8 @@ var derivedVerbCases = []derivedVerbCase{
 	{"quicbaas.Project", "List", &projectclient.ListProjectsRequest{TenantID: "t1"}},
 	{"quicbaas.Project", "GrantFleetNodeRole", &projectclient.GrantFleetNodeRoleRequest{TenantID: "t1", ProjectID: "p1", FleetNodeID: "n1", Role: "worker"}},
 	{"quicbaas.Project", "RevokeFleetNodeRole", &projectclient.RevokeFleetNodeRoleRequest{TenantID: "t1", ProjectID: "p1", FleetNodeID: "n1"}},
+	{"quicbaas.RAG", "Query", &ragclient.QueryRequest{Query: "q", Namespace: "code"}},
+	{"quicbaas.RAG", "BuildContext", &ragclient.BuildContextRequest{Results: []ragclient.ResultInput{{Content: "c", Score: 0.5}}}},
 	{registryclient.ServiceName, "Register", &registryclient.RegisterRequest{Instance: registryclient.ServiceInstance{Service: "svc"}, TTLSeconds: 30}},
 	{registryclient.ServiceName, "Renew", &registryclient.RenewRequest{LeaseID: 7}},
 	{registryclient.ServiceName, "Deregister", &registryclient.DeregisterRequest{LeaseID: 7}},
@@ -573,5 +577,41 @@ func TestDerivedServices_ProjectRoundTrip(t *testing.T) {
 	}
 	if got.ID != "p1" || got.TenantID != "t1" || got.Name != "web" || got.Git.RepoURL != "https://example.com/r.git" {
 		t.Errorf("project = %+v", got)
+	}
+}
+
+// TestDerivedServices_RAGQueryRoundTrip asserts RAG's Query is served on
+// its derived tool: an explicit zero threshold crosses as min_score 0 (an
+// omitted one does not cross, so the node applies its default), and the
+// answer decodes into the SDK type with its citations.
+func TestDerivedServices_RAGQueryRoundTrip(t *testing.T) {
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{"context":"the close chunk","tokens":3,"resultCount":1,"citations":[{"filePath":"close.go","startLine":3,"endLine":9,"score":0.9}]}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.RAGService_ServiceDesc)
+	client := ragclient.NewClient(tr)
+	resp, err := client.Query(context.Background(), &ragclient.QueryRequest{Query: "q", Namespace: "code", MinScoreSet: true})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.RAGService_Query_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if v, ok := calls[0].args["minScore"]; !ok || v != float64(0) {
+		t.Errorf("arguments = %v, want minScore 0", calls[0].args)
+	}
+	if resp.ResultCount != 1 || resp.Context != "the close chunk" || len(resp.Citations) != 1 || resp.Citations[0].FilePath != "close.go" {
+		t.Errorf("response = %+v", resp)
+	}
+	if _, err := client.Query(context.Background(), &ragclient.QueryRequest{Query: "q", Namespace: "code"}); err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	calls = ds.takeCalls()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if _, ok := calls[0].args["minScore"]; ok {
+		t.Errorf("arguments = %v, want no minScore", calls[0].args)
 	}
 }

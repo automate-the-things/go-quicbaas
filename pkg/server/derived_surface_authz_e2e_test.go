@@ -53,6 +53,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/project"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/rag"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -208,6 +209,14 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		request:    &pb.ListProjectsRequest{TenantId: "derived-surface"},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := project.NewClient(tr).List(ctx, &project.ListProjectsRequest{TenantID: "derived-surface"})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.RAGService_BuildContext_FullMethodName,
+		request:    &pb.RAGBuildContextRequest{Results: []*pb.RAGResultInput{{Content: "derived surface", Score: 0.9}}},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := rag.NewClient(tr).BuildContext(ctx, &rag.BuildContextRequest{Results: []rag.ResultInput{{Content: "derived surface", Score: 0.9}}})
 			return err
 		},
 	},

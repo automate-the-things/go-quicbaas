@@ -242,9 +242,6 @@ func (r *ToolRegistry) registerTools() {
 	// Register Ollama tools
 	r.registerOllamaTools()
 
-	// Register RAG tools
-	r.registerRAGTools()
-
 	// Register Certificate tools
 	r.registerCertificateTools()
 	r.registerTrustTools()
@@ -1333,11 +1330,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's an Ollama tool
 		if isOllamaTool(name) {
 			return r.executeOllamaTool(ctx, name, args)
-		}
-
-		// Check if it's a RAG tool
-		if isRAGTool(name) {
-			return r.executeRAGTool(ctx, name, args)
 		}
 
 		// Check if it's a Certificate tool

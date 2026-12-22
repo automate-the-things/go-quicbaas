@@ -612,8 +612,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// (pkg/api/rest/authz_pep_mapping.go): retrieval and context assembly are
 	// rag:query, indexing is rag:ingest, and the index-status probe is a read
 	// of the same surface (rag:query, the REST GET verb for /api/v1/rag).
-	"quicbaas_rag_query":         {"rag", "query"},
-	"quicbaas_rag_build_context": {"rag", "query"},
 	"quicbaas_rag_index_status":  {"rag", "query"},
 	"quicbaas_rag_index_file":    {"rag", "ingest"},
 	"quicbaas_rag_index_project": {"rag", "ingest"},
