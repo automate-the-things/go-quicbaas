@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -308,4 +309,47 @@ func TestSigningRelayAuditor_WithNoLoggerRecordsNothing(t *testing.T) {
 	}
 	auditor := newSigningRelayAuditor(func() iam.AuditLogger { return nil })
 	auditor.RecordSigningRelaySign(context.Background(), orchestration.SigningRelaySignEvent{TenantID: "tenant-a"})
+}
+
+// failingAuditLogger refuses every synchronous write.
+type failingAuditLogger struct{ recordingAuditLogger }
+
+func (l *failingAuditLogger) Log(context.Context, *iam.AuditEvent) error {
+	return errors.New("audit chain unavailable")
+}
+
+// A durable record is written before it returns, attributed to the named
+// operator; with no logger published, or a write that fails, it reports the
+// error a clear is refused on instead of dropping the event.
+func TestOrchestrationStoreAuditor_RecordsDurablyOrSaysItCannot(t *testing.T) {
+	event := orchestration.StoreAuditEvent{
+		TenantID:   "tenant-a",
+		Resource:   orchestration.AuditResourceTurnAdmission,
+		ResourceID: "acct-1/sess-1 held by node-a#inc/turn-1",
+		Action:     orchestration.AuditActionClearOrphan,
+		Actor:      "operator-7",
+		Success:    true,
+	}
+	logger := &recordingAuditLogger{}
+	durable, ok := newOrchestrationStoreAuditor(func() iam.AuditLogger { return logger }).(orchestration.DurableStoreAuditor)
+	if !ok {
+		t.Fatal("the server's store auditor must record durably")
+	}
+	if err := durable.RecordStoreEventDurably(context.Background(), event); err != nil {
+		t.Fatalf("durable record: %v", err)
+	}
+	recorded := logger.recorded()
+	if len(recorded) != 1 || recorded[0].Actor == nil || recorded[0].Actor.UserID != "operator-7" ||
+		recorded[0].Action != orchestration.AuditResourceTurnAdmission+":"+orchestration.AuditActionClearOrphan {
+		t.Fatalf("recorded = %+v, want the clear attributed to operator-7", recorded)
+	}
+
+	unpublished := newOrchestrationStoreAuditor(func() iam.AuditLogger { return nil }).(orchestration.DurableStoreAuditor)
+	if err := unpublished.RecordStoreEventDurably(context.Background(), event); err == nil {
+		t.Fatal("durable record with no audit logger = nil, want an error")
+	}
+	failing := newOrchestrationStoreAuditor(func() iam.AuditLogger { return &failingAuditLogger{} }).(orchestration.DurableStoreAuditor)
+	if err := failing.RecordStoreEventDurably(context.Background(), event); err == nil {
+		t.Fatal("durable record whose write failed = nil, want an error")
+	}
 }

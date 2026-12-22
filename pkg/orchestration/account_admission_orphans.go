@@ -62,9 +62,14 @@ var (
 	// ErrTurnAdmissionNotFound is a named admission that does not exist.
 	ErrTurnAdmissionNotFound = errors.New("turn admission not found")
 
-	// ErrTurnAdmissionOperatorRequired refuses a clear no authenticated
-	// operator asked for: the audit event must name one.
-	ErrTurnAdmissionOperatorRequired = errors.New("clearing a turn admission needs an authenticated operator")
+	// ErrTurnAdmissionOperatorRequired refuses a list or a clear no
+	// authenticated operator asked for: a clear's audit event must name one,
+	// and a list shows accounts, sessions and holders.
+	ErrTurnAdmissionOperatorRequired = errors.New("listing or clearing turn admissions needs an authenticated operator")
+
+	// ErrTurnAdmissionAuditUnavailable refuses a clear whose audit event
+	// cannot be recorded before the admission is deleted.
+	ErrTurnAdmissionAuditUnavailable = errors.New("turn admission clear cannot be audited")
 
 	// ErrTurnAdmissionsUnsupported is a service whose ledger keeps no turn
 	// admissions.
@@ -128,8 +133,9 @@ type TurnAdmissionOrphanService interface {
 	ListOrphanedTurnAdmissions(ctx context.Context, tenantID, accountID string) ([]OrphanedTurnAdmission, error)
 
 	// ClearOrphanedTurnAdmission deletes the named admission when its holding
-	// node is gone, and writes an audit event naming the operator and the
-	// admission. A live holder is refused with ErrTurnAdmissionHolderLive.
+	// node is gone, after recording an audit event naming the operator and
+	// the admission. A live holder is refused with ErrTurnAdmissionHolderLive,
+	// and a clear that cannot be audited with ErrTurnAdmissionAuditUnavailable.
 	ClearOrphanedTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string) (*OrphanedTurnAdmission, error)
 }
 
@@ -145,12 +151,66 @@ func TurnAdmissionOrphansFrom(svc AgentService, transport string) (TurnAdmission
 	return orphans, nil
 }
 
+// DurableStoreAuditor is a StoreAuditor that can record an event before it
+// returns, and say when it could not. An action that must not happen
+// unaudited records through it and is refused on its error.
+type DurableStoreAuditor interface {
+	StoreAuditor
+	RecordStoreEventDurably(ctx context.Context, event StoreAuditEvent) error
+}
+
 // nodePresence is a node's presence record.
 type nodePresence struct {
-	Node        string    `json:"node"`
-	Incarnation string    `json:"incarnation"`
-	BeatAt      time.Time `json:"beat_at"`
-	ExpiresAt   time.Time `json:"expires_at"`
+	Node        string `json:"node"`
+	Incarnation string `json:"incarnation"`
+	// StartedAt is when the incarnation started. A holder written before
+	// incarnations names none, and only a process that ran before this one
+	// can have written it: an admission it holds that predates StartedAt is
+	// not held by the present process.
+	StartedAt time.Time `json:"started_at"`
+	BeatAt    time.Time `json:"beat_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// errNodePresenceInvalid is a stored presence record that is not usable
+// evidence of the node it is keyed by: it is refused, never read as "gone".
+var errNodePresenceInvalid = errors.New("node presence record is invalid")
+
+// validate refuses a record that does not name node, an incarnation, and
+// heartbeat times: a decoded null or {} carries no evidence either way.
+func (p nodePresence) validate(node string) error {
+	switch {
+	case p.Node != node:
+		return fmt.Errorf("%w: names node %q, keyed by %q", errNodePresenceInvalid, p.Node, node)
+	case p.Incarnation == "":
+		return fmt.Errorf("%w: names no incarnation", errNodePresenceInvalid)
+	case p.StartedAt.IsZero() || p.BeatAt.IsZero() || p.ExpiresAt.IsZero():
+		return fmt.Errorf("%w: has no start, beat or expiry time", errNodePresenceInvalid)
+	case !p.ExpiresAt.After(p.BeatAt):
+		return fmt.Errorf("%w: expires before it beat", errNodePresenceInvalid)
+	}
+	return nil
+}
+
+// presenceContext scopes ctx to the system tenant: every node writes and
+// every operator reads presence records in that one store. A tenant-routed
+// store picks the store from the context (pkg/server tenantRoutingKVStore,
+// which honours the IAM tenant key before this package's), so the value of
+// every other key is dropped, and the caller's own tenant cannot send the
+// read to a barrier store the sweep never wrote to.
+func presenceContext(ctx context.Context) context.Context {
+	return systemScopedContext{ctx}
+}
+
+// systemScopedContext keeps ctx's deadline and cancellation and answers the
+// tenant key with the system tenant and every other key with nothing.
+type systemScopedContext struct{ context.Context }
+
+func (c systemScopedContext) Value(key any) any {
+	if _, ok := key.(tenantContextKey); ok {
+		return SystemTenantID
+	}
+	return nil
 }
 
 // newNodeIncarnation returns a random incarnation ID.
@@ -195,10 +255,12 @@ type storedTurnAdmission struct {
 
 // turnAdmissionOrphanStore is the ledger side of the operator command.
 type turnAdmissionOrphanStore interface {
-	BeatNodePresence(ctx context.Context, node, incarnation string, now time.Time, ttl time.Duration) error
+	BeatNodePresence(ctx context.Context, node, incarnation string, startedAt, now time.Time, ttl time.Duration) error
 	ReadNodePresence(ctx context.Context, node string) (nodePresence, bool, error)
 	ListTurnAdmissions(ctx context.Context, tenantID, accountID string) ([]storedTurnAdmission, error)
 	ReadTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string) (storedTurnAdmission, bool, error)
+	ClaimTurnAdmission(ctx context.Context, tenantID string, held storedTurnAdmission, operator string) (storedTurnAdmission, error)
+	RestoreTurnAdmission(ctx context.Context, tenantID string, claimed, held storedTurnAdmission) error
 	ClearTurnAdmission(ctx context.Context, tenantID string, held storedTurnAdmission) error
 }
 
@@ -211,9 +273,10 @@ func nodePresenceKey(node string) (string, error) {
 	return nodePresenceKeyspace + node, nil
 }
 
-// BeatNodePresence writes node's presence record for incarnation, live
-// until now+ttl. Only the node writes its own key.
-func (l *kvConsumptionLedger) BeatNodePresence(ctx context.Context, node, incarnation string, now time.Time, ttl time.Duration) error {
+// BeatNodePresence writes node's presence record for incarnation, started
+// at startedAt and live until now+ttl. Only the node writes its own key, and
+// every node writes it to the system tenant's store (presenceContext).
+func (l *kvConsumptionLedger) BeatNodePresence(ctx context.Context, node, incarnation string, startedAt, now time.Time, ttl time.Duration) error {
 	if l.kv == nil {
 		return &ConsumptionInvalidError{Field: "store", Message: "kv store must not be nil"}
 	}
@@ -224,22 +287,29 @@ func (l *kvConsumptionLedger) BeatNodePresence(ctx context.Context, node, incarn
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(nodePresence{
+	presence := nodePresence{
 		Node:        node,
 		Incarnation: incarnation,
+		StartedAt:   startedAt.UTC(),
 		BeatAt:      now.UTC(),
 		ExpiresAt:   now.Add(ttl).UTC(),
-	})
+	}
+	if err := presence.validate(node); err != nil {
+		return fmt.Errorf("write node presence %s: %w", key, err)
+	}
+	raw, err := json.Marshal(presence)
 	if err != nil {
 		return fmt.Errorf("encode node presence %s: %w", key, err)
 	}
-	if err := l.kv.Put(ctx, key, raw); err != nil {
+	if err := l.kv.Put(presenceContext(ctx), key, raw); err != nil {
 		return fmt.Errorf("write node presence %s: %w", key, err)
 	}
 	return nil
 }
 
-// ReadNodePresence returns node's presence record and whether one exists.
+// ReadNodePresence returns node's presence record and whether one exists,
+// read from the system tenant's store the node wrote it to. A record that is
+// not usable evidence of node (nodePresence.validate) is an error.
 func (l *kvConsumptionLedger) ReadNodePresence(ctx context.Context, node string) (nodePresence, bool, error) {
 	if l.kv == nil {
 		return nodePresence{}, false, &ConsumptionInvalidError{Field: "store", Message: "kv store must not be nil"}
@@ -248,7 +318,7 @@ func (l *kvConsumptionLedger) ReadNodePresence(ctx context.Context, node string)
 	if err != nil {
 		return nodePresence{}, false, err
 	}
-	raw, err := l.kv.Get(ctx, key)
+	raw, err := l.kv.Get(presenceContext(ctx), key)
 	if err != nil {
 		if qerrors.IsNotFound(err) {
 			return nodePresence{}, false, nil
@@ -262,6 +332,9 @@ func (l *kvConsumptionLedger) ReadNodePresence(ctx context.Context, node string)
 	var p nodePresence
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nodePresence{}, false, fmt.Errorf("decode node presence %s: %w", key, err)
+	}
+	if err := p.validate(node); err != nil {
+		return nodePresence{}, false, fmt.Errorf("read node presence %s: %w", key, err)
 	}
 	return p, true, nil
 }
@@ -337,7 +410,8 @@ func (l *kvConsumptionLedger) ReadTurnAdmission(ctx context.Context, tenantID, a
 
 // ClearTurnAdmission deletes held if the store still holds exactly it. A
 // record that carries its turn's consumption entry has the entry recorded
-// first, so clearing never drops consumption the record kept. A record that
+// first, so clearing never drops consumption the record kept: an entry the
+// ledger refuses, a conflict included, fails the clear. A record that
 // changed since it was read is errTurnAdmissionLost.
 func (l *kvConsumptionLedger) ClearTurnAdmission(ctx context.Context, tenantID string, held storedTurnAdmission) error {
 	if err := l.turnAdmissionGuard(false, true); err != nil {
@@ -347,8 +421,10 @@ func (l *kvConsumptionLedger) ClearTurnAdmission(ctx context.Context, tenantID s
 		if err := admissionEntryMatches(tenantID, held.accountID, held.rec.SessionID, held.rec.TurnID, *entry); err != nil {
 			return fmt.Errorf("record kept entry of turn admission %s: %w", held.key, err)
 		}
-		var conflict *ConsumptionConflictError
-		if err := l.Record(ctx, *entry); err != nil && !errors.As(err, &conflict) {
+		// Record is nil for an identical retry. A conflict is a ledger key
+		// holding other bytes: the kept entry is unresolved, and the record
+		// that keeps it stays for reconciliation.
+		if err := l.Record(ctx, *entry); err != nil {
 			return fmt.Errorf("record kept entry of turn admission %s: %w", held.key, err)
 		}
 	}
@@ -358,6 +434,44 @@ func (l *kvConsumptionLedger) ClearTurnAdmission(ctx context.Context, tenantID s
 	}
 	if !removed {
 		return fmt.Errorf("clear turn admission %s: %w", held.key, errTurnAdmissionLost)
+	}
+	return nil
+}
+
+// ClaimTurnAdmission marks held as being cleared by operator, by
+// compare-and-swap. From then on its holder can neither renew nor keep it:
+// each of those swaps the bytes it holds, which are gone. A record that
+// changed since it was read is errTurnAdmissionLost.
+func (l *kvConsumptionLedger) ClaimTurnAdmission(ctx context.Context, tenantID string, held storedTurnAdmission, operator string) (storedTurnAdmission, error) {
+	next, err := l.swapTurnAdmission(ctx, tenantID, held.accountID, held.rec.SessionID, held.raw, func(rec *turnAdmission) {
+		rec.ClearingBy = operator
+	})
+	if err != nil {
+		return storedTurnAdmission{}, err
+	}
+	rec, err := decodeTurnAdmission(held.key, next)
+	if err != nil {
+		return storedTurnAdmission{}, err
+	}
+	return storedTurnAdmission{accountID: held.accountID, key: held.key, raw: next, rec: rec}, nil
+}
+
+// RestoreTurnAdmission puts held back in place of claimed, the record a
+// refused clear claimed. A record that changed since the claim is
+// errTurnAdmissionLost.
+func (l *kvConsumptionLedger) RestoreTurnAdmission(ctx context.Context, tenantID string, claimed, held storedTurnAdmission) error {
+	if err := l.turnAdmissionGuard(true, false); err != nil {
+		return err
+	}
+	if claimed.key != held.key {
+		return &ConsumptionInvalidError{Field: "key", Message: "a claim is restored only to the record it claimed"}
+	}
+	swapped, err := l.swapper.CompareAndSwap(ctx, claimed.key, claimed.raw, held.raw)
+	if err != nil {
+		return fmt.Errorf("restore turn admission %s of tenant %s: %w", claimed.key, tenantID, err)
+	}
+	if !swapped {
+		return fmt.Errorf("restore turn admission %s of tenant %s: %w", claimed.key, tenantID, errTurnAdmissionLost)
 	}
 	return nil
 }
@@ -386,33 +500,42 @@ func (s *agentServiceImpl) beatNodePresence(ctx context.Context, now time.Time) 
 	if !ok || s.node == "" {
 		return nil
 	}
-	return store.BeatNodePresence(ctx, s.node, s.incarnation, now, s.nodePresenceTTL())
+	return store.BeatNodePresence(ctx, s.node, s.incarnation, s.incarnationStarted, now, s.nodePresenceTTL())
 }
 
-// orphanStore returns the ledger's admission store, refusing a caller that
-// names another tenant. The refusal reads as not found, as a session of
-// another tenant does.
-func (s *agentServiceImpl) orphanStore(ctx context.Context, tenantID, accountID, sessionID string) (turnAdmissionOrphanStore, error) {
+// orphanStore returns the ledger's admission store and the operator asking,
+// for a list and a clear alike. It refuses a request no authenticated
+// operator made, and one for a tenant that is not the operator's own; that
+// refusal reads as not found, as a session of another tenant does.
+func (s *agentServiceImpl) orphanStore(ctx context.Context, tenantID, accountID, sessionID string) (turnAdmissionOrphanStore, string, error) {
+	subject, ok := auth.SubjectFromContext(ctx)
+	if !ok || !subject.Authenticated || subject.ID == "" {
+		return nil, "", ErrTurnAdmissionOperatorRequired
+	}
 	if err := s.validateTenant(ctx); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := requireSegment("tenant_id", tenantID); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if caller := TenantFromContext(ctx); caller != "" && caller != tenantID && caller != SystemTenantID {
-		return nil, &TurnAdmissionNotFoundError{TenantID: tenantID, AccountID: accountID, SessionID: sessionID}
+	// An operator acts in its own tenant only, the system tenant's
+	// included: naming a tenant is not an authorization (tenantctx.Target).
+	// A request bound to no tenant has none to act in.
+	caller := TenantFromContext(ctx)
+	if caller != tenantID || (subject.TenantID != "" && subject.TenantID != tenantID) {
+		return nil, "", &TurnAdmissionNotFoundError{TenantID: tenantID, AccountID: accountID, SessionID: sessionID}
 	}
 	store, ok := s.ledger.(turnAdmissionOrphanStore)
 	if !ok {
-		return nil, ErrTurnAdmissionsUnsupported
+		return nil, "", ErrTurnAdmissionsUnsupported
 	}
-	return store, nil
+	return store, subject.ID, nil
 }
 
 // holderLive decides whether held's holding node is live: its record has not
 // expired, or the node incarnation that holds it is still present. A record
-// whose holder names no incarnation is live while its node is present at
-// all. A presence that cannot be read is an error, never "gone".
+// whose holder names no incarnation is live while its node is present and
+// was admitted after the present incarnation started. A presence that cannot be read is an error, never "gone".
 func holderLive(ctx context.Context, store turnAdmissionOrphanStore, held turnAdmission, now time.Time) (bool, string, error) {
 	node, incarnation := nodeOfHolder(held.Holder)
 	if !now.After(held.ExpiresAt) {
@@ -433,7 +556,16 @@ func holderLive(ctx context.Context, store turnAdmissionOrphanStore, held turnAd
 	if !found || !now.Before(presence.ExpiresAt) {
 		return false, "", nil
 	}
-	if incarnation == "" || presence.Incarnation == incarnation {
+	if incarnation == "" {
+		// Only a process older than incarnations writes a holder naming
+		// none. One admitted before the present incarnation started is its
+		// predecessor's; one admitted later is kept as live.
+		if held.AdmittedAt.Before(presence.StartedAt) {
+			return false, "", nil
+		}
+		return true, "its node is present until " + presence.ExpiresAt.Format(time.RFC3339), nil
+	}
+	if presence.Incarnation == incarnation {
 		return true, "its node is present until " + presence.ExpiresAt.Format(time.RFC3339), nil
 	}
 	return false, "", nil
@@ -457,7 +589,7 @@ func orphanOf(tenantID string, held storedTurnAdmission) OrphanedTurnAdmission {
 
 // ListOrphanedTurnAdmissions implements TurnAdmissionOrphanService.
 func (s *agentServiceImpl) ListOrphanedTurnAdmissions(ctx context.Context, tenantID, accountID string) ([]OrphanedTurnAdmission, error) {
-	store, err := s.orphanStore(ctx, tenantID, accountID, "")
+	store, _, err := s.orphanStore(ctx, tenantID, accountID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -487,13 +619,15 @@ func (s *agentServiceImpl) ListOrphanedTurnAdmissions(ctx context.Context, tenan
 
 // ClearOrphanedTurnAdmission implements TurnAdmissionOrphanService.
 func (s *agentServiceImpl) ClearOrphanedTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string) (*OrphanedTurnAdmission, error) {
-	operator := auth.PrincipalFromContext(ctx)
-	if operator == "" {
-		return nil, ErrTurnAdmissionOperatorRequired
-	}
-	store, err := s.orphanStore(ctx, tenantID, accountID, sessionID)
+	store, operator, err := s.orphanStore(ctx, tenantID, accountID, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	// The clear's audit record is part of it: without a sink that records
+	// before it returns, nothing is deleted.
+	durable, ok := s.storeAuditor().(DurableStoreAuditor)
+	if !ok || durable == nil {
+		return nil, ErrTurnAdmissionAuditUnavailable
 	}
 	held, found, err := store.ReadTurnAdmission(ctx, tenantID, accountID, sessionID)
 	if err != nil {
@@ -503,32 +637,59 @@ func (s *agentServiceImpl) ClearOrphanedTurnAdmission(ctx context.Context, tenan
 		return nil, &TurnAdmissionNotFoundError{TenantID: tenantID, AccountID: accountID, SessionID: sessionID}
 	}
 	orphan := orphanOf(tenantID, held)
-	audit := func(success bool) {
-		emitStoreAudit(ctx, s.storeAuditor(), StoreAuditEvent{
-			TenantID:   tenantID,
-			Resource:   AuditResourceTurnAdmission,
-			ResourceID: turnAdmissionAuditSubject(orphan),
-			Action:     AuditActionClearOrphan,
-			Actor:      operator,
-			Success:    success,
-		})
+	event := StoreAuditEvent{
+		TenantID:   tenantID,
+		Resource:   AuditResourceTurnAdmission,
+		ResourceID: turnAdmissionAuditSubject(orphan),
+		Action:     AuditActionClearOrphan,
+		Actor:      operator,
 	}
-	live, reason, err := holderLive(ctx, store, held.rec, s.orphanNow())
-	if err != nil {
-		audit(false)
-		return nil, fmt.Errorf("decide holder of turn admission of session %s: %w", sessionID, err)
-	}
-	if live {
-		audit(false)
-		return nil, &TurnAdmissionHolderLiveError{
-			TenantID: tenantID, AccountID: accountID, SessionID: sessionID, Node: orphan.Node, Reason: reason,
-		}
-	}
-	if err := store.ClearTurnAdmission(ctx, tenantID, held); err != nil {
-		audit(false)
+	refuse := func(err error) (*OrphanedTurnAdmission, error) {
+		event.Success = false
+		emitStoreAudit(ctx, s.storeAuditor(), event)
 		return nil, err
 	}
-	audit(true)
+	gone := func() error {
+		live, reason, err := holderLive(ctx, store, held.rec, s.orphanNow())
+		if err != nil {
+			return fmt.Errorf("decide holder of turn admission of session %s: %w", sessionID, err)
+		}
+		if live {
+			return &TurnAdmissionHolderLiveError{
+				TenantID: tenantID, AccountID: accountID, SessionID: sessionID, Node: orphan.Node, Reason: reason,
+			}
+		}
+		return nil
+	}
+	if err := gone(); err != nil {
+		return refuse(err)
+	}
+	// Claim the record, which fences its holder out, then decide again: a
+	// heartbeat that resumed between the first decision and the claim is
+	// seen here, and the claimed record is put back.
+	claimed, err := store.ClaimTurnAdmission(ctx, tenantID, held, operator)
+	if err != nil {
+		return refuse(fmt.Errorf("claim turn admission of session %s: %w", sessionID, err))
+	}
+	restore := func(cause error) (*OrphanedTurnAdmission, error) {
+		if err := store.RestoreTurnAdmission(ctx, tenantID, claimed, held); err != nil {
+			cause = errors.Join(cause, err)
+		}
+		return refuse(cause)
+	}
+	if err := gone(); err != nil {
+		return restore(err)
+	}
+	// The event is recorded before the delete, so no clear goes unrecorded,
+	// even when the process dies before it returns; a delete that then fails
+	// is recorded as a failure after it.
+	event.Success = true
+	if err := durable.RecordStoreEventDurably(ctx, event); err != nil {
+		return restore(fmt.Errorf("%w: %w", ErrTurnAdmissionAuditUnavailable, err))
+	}
+	if err := store.ClearTurnAdmission(ctx, tenantID, claimed); err != nil {
+		return restore(err)
+	}
 	return &orphan, nil
 }
 

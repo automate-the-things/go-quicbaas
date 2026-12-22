@@ -42,6 +42,7 @@ const jobConcludeTimeout = 30 * time.Second
 func (s *agentServiceImpl) SetNode(node string) {
 	s.node = node
 	s.incarnation = newNodeIncarnation()
+	s.incarnationStarted = time.Now().UTC()
 }
 
 // SetStoreAuditor routes the service's own audited actions, such as

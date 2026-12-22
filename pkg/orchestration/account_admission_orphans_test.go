@@ -14,7 +14,9 @@
 package orchestration
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -36,6 +38,7 @@ func orphanNode(t *testing.T, ledger ConsumptionLedger, node string) *agentServi
 	impl := svc.(*agentServiceImpl)
 	impl.SetConsumptionLedger(ledger)
 	impl.SetNode(node)
+	impl.SetStoreAuditor(&recordingAuditor{})
 	return impl
 }
 
@@ -179,9 +182,10 @@ func TestClearOrphanedTurnAdmission_NodeWithNoPresence(t *testing.T) {
 		t.Fatalf("orphans of acct-2 = %+v, %v; want sess-2 only", orphans, err)
 	}
 
-	// Node C is present again: its legacy record, which names no
-	// incarnation, is treated as held by it.
-	if err := ledger.(turnAdmissionOrphanStore).BeatNodePresence(ctx, "node-c", "inc-x", now.Add(time.Hour), time.Minute); err != nil {
+	// Node C is present, in an incarnation that started before the legacy
+	// record, which names no incarnation, was admitted: it is treated as
+	// held by it.
+	if err := ledger.(turnAdmissionOrphanStore).BeatNodePresence(ctx, "node-c", "inc-x", now.Add(-time.Minute), now.Add(time.Hour), time.Minute); err != nil {
 		t.Fatalf("node C presence: %v", err)
 	}
 	if _, err := nodeB.ClearOrphanedTurnAdmission(op, "tenant-a", "acct-2", "sess-2"); !errors.Is(err, ErrTurnAdmissionHolderLive) {
@@ -258,9 +262,33 @@ func TestClearOrphanedTurnAdmission_Refusals(t *testing.T) {
 	}
 	heldAdmission(t, ledger, "sess-1")
 
-	// The system tenant's operator may clear any tenant's orphan.
-	if _, err := nodeB.ClearOrphanedTurnAdmission(operatorContext(SystemTenantID, "root"), "tenant-a", "acct-1", "sess-1"); err != nil {
-		t.Fatalf("clear by the system operator: %v", err)
+	// The system tenant's operator is no exception: naming a tenant is not
+	// an authorization.
+	root := operatorContext(SystemTenantID, "root")
+	if _, err := nodeB.ClearOrphanedTurnAdmission(root, "tenant-a", "acct-1", "sess-1"); !errors.Is(err, ErrTurnAdmissionNotFound) {
+		t.Fatalf("clear by the system operator of another tenant = %v, want ErrTurnAdmissionNotFound", err)
+	}
+	if _, err := nodeB.ListOrphanedTurnAdmissions(root, "tenant-a", ""); !errors.Is(err, ErrTurnAdmissionNotFound) {
+		t.Fatalf("list by the system operator of another tenant = %v, want ErrTurnAdmissionNotFound", err)
+	}
+	// An operator whose own tenant is another, on a request bound to this
+	// one, and an operator on a request bound to no tenant, are refused too.
+	mismatched := auth.SubjectIntoContext(ContextWithTenant(context.Background(), "tenant-a"),
+		interfaces.Subject{ID: "operator-b", TenantID: "tenant-b", Authenticated: true})
+	untenanted := auth.SubjectIntoContext(context.Background(),
+		interfaces.Subject{ID: "operator-x", Authenticated: true})
+	for name, ctx := range map[string]context.Context{"another tenant's operator": mismatched, "no tenant": untenanted} {
+		if _, err := nodeB.ClearOrphanedTurnAdmission(ctx, "tenant-a", "acct-1", "sess-1"); !errors.Is(err, ErrTurnAdmissionNotFound) {
+			t.Fatalf("clear by %s = %v, want ErrTurnAdmissionNotFound", name, err)
+		}
+	}
+	// A list shows accounts, sessions and holders: it needs an operator too.
+	if _, err := nodeB.ListOrphanedTurnAdmissions(unauthenticated, "tenant-a", ""); !errors.Is(err, ErrTurnAdmissionOperatorRequired) {
+		t.Fatalf("list with no operator = %v, want ErrTurnAdmissionOperatorRequired", err)
+	}
+	heldAdmission(t, ledger, "sess-1")
+	if _, err := nodeB.ClearOrphanedTurnAdmission(op, "tenant-a", "acct-1", "sess-1"); err != nil {
+		t.Fatalf("clear by the tenant's operator: %v", err)
 	}
 
 	nodeB.SetConsumptionLedger(nil)
@@ -304,5 +332,251 @@ func TestNodeOfHolder(t *testing.T) {
 	}
 	if got := turnIDOfHolder(admissionHolder("node-a", "inc-1", "turn-1")); got != "turn-1" {
 		t.Errorf("turn of holder = %q, want turn-1", got)
+	}
+}
+
+// routingLedgerKV is tenantRoutingTaskKV with the compare-and-swap the
+// admission ledger needs, routed by the context like everything else.
+type routingLedgerKV struct{ *tenantRoutingTaskKV }
+
+func (k routingLedgerKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	store, ok := k.resolve(ctx).(guardedSwapper)
+	if !ok {
+		return false, errNoGuardedCreate
+	}
+	return store.CompareAndSwap(ctx, key, expected, next)
+}
+
+// expiredAdmission stores an admission of sess-1 on tenant-a/acct-1, held by
+// holder and admitted at now, and returns its stored bytes.
+func expiredAdmission(t *testing.T, ledger ConsumptionLedger, holder string, now time.Time) []byte {
+	t.Helper()
+	raw, err := ledger.(turnAdmissionStore).AcquireTurnAdmission(ContextWithTenant(context.Background(), "tenant-a"), "tenant-a", "acct-1", "sess-1", holder, now)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	return raw
+}
+
+// storedAdmissionBytes reads sess-1's admission bytes, failing when absent.
+func storedAdmissionBytes(t *testing.T, ledger ConsumptionLedger) []byte {
+	t.Helper()
+	held, found, err := ledger.(*kvConsumptionLedger).ReadTurnAdmission(ContextWithTenant(context.Background(), "tenant-a"), "tenant-a", "acct-1", "sess-1")
+	if err != nil || !found {
+		t.Fatalf("read admission: found %v err %v", found, err)
+	}
+	return held.raw
+}
+
+// TestClearOrphanedTurnAdmission_PresenceIsReadWhereTheSweepWroteIt runs on
+// a store routed by the context's tenant, as a barrier-isolated tenant's is:
+// the sweep beats on a context naming no tenant, the operator reads under
+// its own, and a node that is beating is still found present.
+func TestClearOrphanedTurnAdmission_PresenceIsReadWhereTheSweepWroteIt(t *testing.T) {
+	routed := routingLedgerKV{newTenantRoutingTaskKV()}
+	ledger := NewConsumptionLedger(routed)
+	nodeA := orphanNode(t, ledger, "node-a")
+	nodeB := orphanNode(t, ledger, "node-b")
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	expiredAdmission(t, ledger, admissionHolder("node-a", nodeA.incarnation, "turn-1"), now)
+	later := now.Add(time.Hour)
+	nodeB.orphanClock = func() time.Time { return later }
+	// The maintenance sweep's context names no tenant.
+	if err := nodeA.beatNodePresence(context.Background(), later); err != nil {
+		t.Fatalf("node A presence: %v", err)
+	}
+	op := operatorContext("tenant-a", "operator-7")
+	if _, err := nodeB.ClearOrphanedTurnAdmission(op, "tenant-a", "acct-1", "sess-1"); !errors.Is(err, ErrTurnAdmissionHolderLive) {
+		t.Fatalf("clear while node A beats = %v, want ErrTurnAdmissionHolderLive", err)
+	}
+	if orphans, err := nodeB.ListOrphanedTurnAdmissions(op, "tenant-a", ""); err != nil || len(orphans) != 0 {
+		t.Fatalf("orphans while node A beats = %+v, %v; want none", orphans, err)
+	}
+	if routed.addressed(SystemTenantID) == 0 || routed.addressed("") != 0 {
+		t.Fatalf("presence addressed system %d times and the unbound namespace %d times; want the system tenant's store only",
+			routed.addressed(SystemTenantID), routed.addressed(""))
+	}
+}
+
+// TestClearOrphanedTurnAdmission_LedgerConflictKeepsTheAdmission asserts a
+// kept entry the ledger holds other bytes for fails the clear and leaves the
+// admission, with its entry, for reconciliation.
+func TestClearOrphanedTurnAdmission_LedgerConflictKeepsTheAdmission(t *testing.T) {
+	ledger := NewConsumptionLedger(NewMemoryTaskKV())
+	nodeB := orphanNode(t, ledger, "node-b")
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	ctx := context.Background()
+	held := expiredAdmission(t, ledger, "node-a#inc-1/turn-1", now)
+	if _, err := ledger.(turnAdmissionStore).KeepTurnAdmission(ctx, "tenant-a", "acct-1", "sess-1", held, admissionTurnEntry(now)); err != nil {
+		t.Fatalf("keep: %v", err)
+	}
+	kept := storedAdmissionBytes(t, ledger)
+	// The ledger already holds other bytes under the turn's entry ID.
+	if err := ledger.Record(ctx, admissionTurnEntry(now.Add(-time.Minute))); err != nil {
+		t.Fatalf("record the conflicting entry: %v", err)
+	}
+	nodeB.orphanClock = func() time.Time { return now.Add(time.Hour) }
+	var conflict *ConsumptionConflictError
+	if _, err := nodeB.ClearOrphanedTurnAdmission(operatorContext("tenant-a", "op"), "tenant-a", "acct-1", "sess-1"); !errors.As(err, &conflict) {
+		t.Fatalf("clear over a ledger conflict = %v, want ConsumptionConflictError", err)
+	}
+	if got := storedAdmissionBytes(t, ledger); !bytes.Equal(got, kept) {
+		t.Fatalf("admission after the refused clear = %s, want it unchanged: %s", got, kept)
+	}
+}
+
+// plainAuditor records events but cannot say whether one was written.
+type plainAuditor struct{ events []StoreAuditEvent }
+
+func (a *plainAuditor) RecordStoreEvent(_ context.Context, event StoreAuditEvent) {
+	a.events = append(a.events, event)
+}
+
+// failingDurableAuditor's durable records all fail.
+type failingDurableAuditor struct{ recordingAuditor }
+
+func (a *failingDurableAuditor) RecordStoreEventDurably(context.Context, StoreAuditEvent) error {
+	return errors.New("audit chain unavailable")
+}
+
+// TestClearOrphanedTurnAdmission_NeedsADurableAuditRecord asserts a clear
+// that cannot record its audit event before the delete deletes nothing: no
+// auditor, one that cannot record durably, and one whose record fails.
+func TestClearOrphanedTurnAdmission_NeedsADurableAuditRecord(t *testing.T) {
+	ledger := NewConsumptionLedger(NewMemoryTaskKV())
+	nodeB := orphanNode(t, ledger, "node-b")
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	held := expiredAdmission(t, ledger, "node-a#inc-1/turn-1", now)
+	nodeB.orphanClock = func() time.Time { return now.Add(time.Hour) }
+	op := operatorContext("tenant-a", "operator-7")
+	for name, auditor := range map[string]StoreAuditor{
+		"none":            nil,
+		"not durable":     &plainAuditor{},
+		"failing durably": &failingDurableAuditor{},
+	} {
+		nodeB.SetStoreAuditor(auditor)
+		if _, err := nodeB.ClearOrphanedTurnAdmission(op, "tenant-a", "acct-1", "sess-1"); !errors.Is(err, ErrTurnAdmissionAuditUnavailable) {
+			t.Fatalf("clear with auditor %s = %v, want ErrTurnAdmissionAuditUnavailable", name, err)
+		}
+		if got := storedAdmissionBytes(t, ledger); !bytes.Equal(got, held) {
+			t.Fatalf("admission after a clear with auditor %s = %s, want it unchanged", name, got)
+		}
+	}
+	audit := &recordingAuditor{}
+	nodeB.SetStoreAuditor(audit)
+	if _, err := nodeB.ClearOrphanedTurnAdmission(op, "tenant-a", "acct-1", "sess-1"); err != nil {
+		t.Fatalf("clear with a durable auditor: %v", err)
+	}
+	if events := audit.all(); len(events) != 1 || !events[0].Success || events[0].Actor != "operator-7" {
+		t.Fatalf("audit events = %+v, want the clear recorded once", events)
+	}
+}
+
+// beatOnReadStore is the ledger, beating node's presence after the first
+// presence read: a heartbeat that resumes between the clear's check and its
+// delete.
+type beatOnReadStore struct {
+	*kvConsumptionLedger
+	reads int
+	beat  func()
+}
+
+func (s *beatOnReadStore) ReadNodePresence(ctx context.Context, node string) (nodePresence, bool, error) {
+	p, found, err := s.kvConsumptionLedger.ReadNodePresence(ctx, node)
+	s.reads++
+	if s.reads == 1 {
+		s.beat()
+	}
+	return p, found, err
+}
+
+// TestClearOrphanedTurnAdmission_HeartbeatDuringTheClearRefusesIt asserts a
+// holder whose node beats again after the clear first found it gone is
+// refused, and its admission is left exactly as it was.
+func TestClearOrphanedTurnAdmission_HeartbeatDuringTheClearRefusesIt(t *testing.T) {
+	base := NewConsumptionLedger(NewMemoryTaskKV()).(*kvConsumptionLedger)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	later := now.Add(time.Hour)
+	held := expiredAdmission(t, base, "node-a#inc-1/turn-1", now)
+	store := &beatOnReadStore{kvConsumptionLedger: base, beat: func() {
+		if err := base.BeatNodePresence(context.Background(), "node-a", "inc-1", now, later, time.Minute); err != nil {
+			t.Errorf("node A presence: %v", err)
+		}
+	}}
+	nodeB := orphanNode(t, store, "node-b")
+	nodeB.orphanClock = func() time.Time { return later }
+	if _, err := nodeB.ClearOrphanedTurnAdmission(operatorContext("tenant-a", "op"), "tenant-a", "acct-1", "sess-1"); !errors.Is(err, ErrTurnAdmissionHolderLive) {
+		t.Fatalf("clear across a resumed heartbeat = %v, want ErrTurnAdmissionHolderLive", err)
+	}
+	if got := storedAdmissionBytes(t, base); !bytes.Equal(got, held) {
+		t.Fatalf("admission after the refused clear = %s, want it unchanged: %s", got, held)
+	}
+}
+
+// TestReadNodePresence_RecordWithoutEvidenceIsAnError asserts a stored
+// presence that decodes but names no usable node, incarnation or times is
+// an error, so a clear is refused rather than reading the node as gone.
+func TestReadNodePresence_RecordWithoutEvidenceIsAnError(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	later := now.Add(time.Hour)
+	valid := nodePresence{Node: "node-a", Incarnation: "inc-1", StartedAt: now, BeatAt: later, ExpiresAt: later.Add(time.Minute)}
+	encode := func(edit func(*nodePresence)) string {
+		p := valid
+		edit(&p)
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		return string(raw)
+	}
+	for name, raw := range map[string]string{
+		"null":              "null",
+		"empty":             "{}",
+		"no incarnation":    encode(func(p *nodePresence) { p.Incarnation = "" }),
+		"another node":      encode(func(p *nodePresence) { p.Node = "node-z" }),
+		"no expiry":         encode(func(p *nodePresence) { p.ExpiresAt = time.Time{} }),
+		"no start":          encode(func(p *nodePresence) { p.StartedAt = time.Time{} }),
+		"expires before it": encode(func(p *nodePresence) { p.ExpiresAt = p.BeatAt.Add(-time.Second) }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := NewMemoryTaskKV()
+			ledger := NewConsumptionLedger(kv)
+			expiredAdmission(t, ledger, "node-a#inc-2/turn-1", now)
+			if err := kv.Put(presenceContext(context.Background()), nodePresenceKeyspace+"node-a", []byte(raw)); err != nil {
+				t.Fatalf("put presence: %v", err)
+			}
+			if _, found, err := ledger.(*kvConsumptionLedger).ReadNodePresence(context.Background(), "node-a"); !errors.Is(err, errNodePresenceInvalid) || found {
+				t.Fatalf("read presence %s = found %v err %v, want errNodePresenceInvalid", raw, found, err)
+			}
+			nodeB := orphanNode(t, ledger, "node-b")
+			nodeB.orphanClock = func() time.Time { return later }
+			if _, err := nodeB.ClearOrphanedTurnAdmission(operatorContext("tenant-a", "op"), "tenant-a", "acct-1", "sess-1"); !errors.Is(err, errNodePresenceInvalid) {
+				t.Fatalf("clear with presence %s = %v, want errNodePresenceInvalid", raw, err)
+			}
+		})
+	}
+}
+
+// TestClearOrphanedTurnAdmission_LegacyAdmissionOfARestartedNode asserts an
+// admission written before incarnations, by a node since killed and
+// restarted under its name on this version, is orphaned: it predates the
+// incarnation now beating.
+func TestClearOrphanedTurnAdmission_LegacyAdmissionOfARestartedNode(t *testing.T) {
+	ledger := NewConsumptionLedger(NewMemoryTaskKV())
+	nodeB := orphanNode(t, ledger, "node-b")
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	later := now.Add(time.Hour)
+	expiredAdmission(t, ledger, "node-c/turn-9", now)
+	if err := ledger.(turnAdmissionOrphanStore).BeatNodePresence(context.Background(), "node-c", "inc-new", now.Add(30*time.Minute), later, time.Minute); err != nil {
+		t.Fatalf("restarted node C presence: %v", err)
+	}
+	nodeB.orphanClock = func() time.Time { return later }
+	op := operatorContext("tenant-a", "op")
+	orphans, err := nodeB.ListOrphanedTurnAdmissions(op, "tenant-a", "")
+	if err != nil || len(orphans) != 1 || orphans[0].Node != "node-c" {
+		t.Fatalf("orphans = %+v, %v; want node C's legacy admission", orphans, err)
+	}
+	if _, err := nodeB.ClearOrphanedTurnAdmission(op, "tenant-a", "acct-1", "sess-1"); err != nil {
+		t.Fatalf("clear of the legacy admission: %v", err)
 	}
 }
