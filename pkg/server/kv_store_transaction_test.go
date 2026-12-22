@@ -23,7 +23,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // committer is the guarded multi-key commit a project rename discovers by
@@ -176,7 +176,7 @@ func TestTenantRoutingKVStore_CommitIfCurrentForwardsOrRefuses(t *testing.T) {
 	bare := &tenantRoutingKVStore{resolver: staticTenantResolver{store: &sdkKVStore{}}}
 	committed, err = bare.CommitIfCurrent(context.Background(),
 		map[string][]byte{"k": []byte("v")}, map[string][]byte{"k": []byte("next")})
-	if !errors.Is(err, orchestration.ErrNoTransaction) || committed {
+	if !errors.Is(err, kvstore.ErrNoTransaction) || committed {
 		t.Fatalf("commit on a store without a transaction = (%v, %v), want (false, ErrNoTransaction)", committed, err)
 	}
 }

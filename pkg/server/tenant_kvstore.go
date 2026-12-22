@@ -22,7 +22,7 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -255,17 +255,18 @@ func (s *tenantRoutingKVStore) resolve(ctx context.Context) (interfaces.KVStore,
 // tenantFromAnyContext reads the request tenant from whichever context key the
 // calling subsystem stamped.
 //
-// pkg/iam and pkg/orchestration each define their own unexported context key —
-// orchestration deliberately keeps a local one to avoid depending on the IAM
-// package — so the two are distinct keys carrying the same value. The routing
-// store sits underneath both subsystems and must honour either, otherwise an
-// orchestration request would resolve to the empty tenant and land in the
-// shared store instead of the caller's barrier.
+// A request carries its tenant under go-qrdb's central key (tenantctx); an
+// in-process subsystem that files records under a tenant it resolved itself
+// (the agent base) binds core's routing tenant instead
+// (tenantctx.WithRoutingTenant), which grants nothing. The routing store sits
+// underneath both and must honour either, otherwise such a write would resolve
+// to the empty tenant and land in the shared store instead of the tenant's
+// barrier. The central key wins when both are bound.
 func tenantFromAnyContext(ctx context.Context) string {
 	if tenantID, ok := tenantctx.Lookup(ctx); ok {
 		return tenantID
 	}
-	return orchestration.TenantFromContext(ctx)
+	return tenantctx.RoutingTenant(ctx)
 }
 
 // Put routes the write to the context tenant's store.
@@ -447,7 +448,7 @@ func (s *tenantRoutingKVStore) CompareAndSwap(ctx context.Context, key string, e
 
 // CommitIfCurrent routes a guarded multi-key commit to the context tenant's
 // store. The commit is go-qrdb's own transaction on that store; a tenant store
-// without one refuses with orchestration.ErrNoTransaction rather than having
+// without one refuses with kvstore.ErrNoTransaction rather than having
 // the commit emulated from single-key writes.
 func (s *tenantRoutingKVStore) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
 	store, err := s.resolve(ctx)
@@ -458,7 +459,7 @@ func (s *tenantRoutingKVStore) CommitIfCurrent(ctx context.Context, guards, puts
 		CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error)
 	})
 	if !ok {
-		return false, orchestration.ErrNoTransaction
+		return false, kvstore.ErrNoTransaction
 	}
 	return tx.CommitIfCurrent(ctx, guards, puts)
 }
