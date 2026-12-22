@@ -65,6 +65,8 @@ var dataOutRefusers = []Transport{TransportREST, TransportGRPC, TransportUnix, T
 // requires FORBIDDEN: another tenant's recovery codes and data export are
 // that tenant's own (go-quicbaas#2945). It runs independently of any setup
 // the transport refuses, so the refusal is asserted on every transport.
+// Backup codes use expectBackupCodesRefusedToSystemAdmin instead: a node with
+// no MFA manager answers gRPC and the Unix socket with UNIMPLEMENTED.
 func expectDataOutRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd CommandDef) {
 	t.Helper()
 	runner.AsSystemAdmin(func() {

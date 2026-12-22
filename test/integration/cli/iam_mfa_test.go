@@ -389,8 +389,9 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 
 // TestIAMMFABackupCodesGenerate verifies who may generate backup codes for
 // another user of the tenant. The system admin is refused on every
-// transport, before and independently of MFA enrollment, which MCP leaves
-// unmapped. Once enrollment has begun, the tenant admin on REST, which holds
+// transport, before and independently of MFA enrollment: REST refuses it in
+// another tenant, MCP leaves the tool unmapped, and gRPC and the Unix socket
+// refuse it too (UNIMPLEMENTED on a node with no MFA manager). Once enrollment has begun, the tenant admin on REST, which holds
 // the tenant-admin grant (tenants:delete) in its tenant, is not refused for
 // the caller (go-quicbaas#2945, #3864).
 func TestIAMMFABackupCodesGenerate(t *testing.T) {
@@ -408,10 +409,13 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		}()
 
 		// Another tenant's recovery codes are its own: the system admin is
-		// refused on every transport, enrolled or not.
+		// refused, enrolled or not. On gRPC and the Unix socket a node with no
+		// MFA manager does not serve MFAService (skipIfNoMFAService), so the
+		// call is refused there as UNIMPLEMENTED and the test ends; every
+		// other refusal must be FORBIDDEN.
 		genCmd := IAMMFABackupCodesGenerateCommand(tenantID, userID)
 		genCmd.ExpectSuccess = false
-		expectDataOutRefusedToSystemAdmin(t, runner, genCmd)
+		expectBackupCodesRefusedToSystemAdmin(t, runner, genCmd)
 
 		// Enroll user in MFA first (backup codes typically require MFA enrollment).
 		// Note: BeginEnrollment starts MFA but does not complete it. The server
@@ -564,6 +568,27 @@ func extractEnrollmentID(stdout string) string {
 // MFAService: pkg/server registers it only on nodes with an MFA manager, and
 // the integration node has none, so gRPC/unix answer UNIMPLEMENTED. Any other
 // error is left for the caller's assertions.
+// expectBackupCodesRefusedToSystemAdmin runs cmd, which generates backup codes
+// for a user of the runner's tenant, as the system admin, selected explicitly,
+// and requires it to be refused: another tenant's recovery codes are that
+// tenant's own (go-quicbaas#2945). REST and MCP refuse it with FORBIDDEN. On
+// gRPC and the Unix socket a node with no MFA manager does not serve
+// MFAService, so the refusal is UNIMPLEMENTED and skipIfNoMFAService ends the
+// test; any other gRPC refusal must be FORBIDDEN as well.
+func expectBackupCodesRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		stdout, stderr, err := runner.Run(cmd)
+		if runner.IsSkipped(cmd) {
+			return
+		}
+		require.Error(t, err, "[%s] %s: a system admin acting for another tenant must be refused: stdout=%s stderr=%s",
+			runner.transport, cmd.Name, stdout, stderr)
+		skipIfNoMFAService(t, err, stdout+stderr)
+		require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s should be refused with FORBIDDEN", runner.transport, cmd.Name)
+	})
+}
+
 func skipIfNoMFAService(t *testing.T, err error, output string) {
 	t.Helper()
 	if err == nil {
