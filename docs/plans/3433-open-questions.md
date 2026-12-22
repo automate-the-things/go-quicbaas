@@ -322,7 +322,9 @@ Done: the parameter store, agent accounts (`AccountService`), prompt sets
 embedding (`EmbeddingService`), messaging (`MessagingService`), object
 storage administration (`ObjectStorageAdmin`), the service registry's unary
 verbs (`RegistryService`; its watch stays the `quicbaas_registry_watch` long
-poll), the service plane (`ServicesService`), projects (`ProjectService`).
+poll), the service plane (`ServicesService`), projects (`ProjectService`),
+RAG query and context building (`RAGService`; the `quicbaas_rag_index_*`
+tools have no gRPC method and stay).
 
 Object storage itself (`ObjectStorageService`) and Ollama stay: the gRPC
 transport has no conversion for their verbs, so the SDK has none to run on
@@ -346,7 +348,7 @@ derived `Inference` tool. Provisional: neither; the orchestrator stays on its
 hand-registered tools (no public name added, no behaviour changed). Its
 attention verbs call `SDLCService`, so they move with SDLC.
 
-Remaining, in this order: RAG, scheduler, SDLC, SSH, vector and its admin,
+Remaining, in this order: scheduler, SDLC, SSH, vector and its admin,
 federation, session. For each, the gRPC transport's verb must call only unary methods of
 services the module registers on the node (a streaming verb keeps no MCP
 tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.

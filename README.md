@@ -432,7 +432,7 @@ filtered out of `tools/list` under the default-deny authorization gate, leaving
 {"tool": "quicbaas_vector_search", "arguments": {"namespace": "docs", "vector": [0.1, 0.2], "k": 10}}
 
 // RAG pipeline
-{"tool": "quicbaas_rag_query", "arguments": {"query": "How does Raft work?", "namespace": "docs", "top_k": 10}}
+{"tool": "quicbaas_rag_v1_RAGService_Query", "arguments": {"query": "How does Raft work?", "namespace": "docs", "topK": 10}}
 
 // KMS operations
 {"tool": "quicbaas_kms_generate_key", "arguments": {"name": "my-key", "algorithm": "AES-256-GCM"}}

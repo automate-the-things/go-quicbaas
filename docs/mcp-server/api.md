@@ -254,7 +254,7 @@ served by go-xkms's module and documented there:
 ### AI and orchestration
 
 - `quicbaas_ollama_*` — Ollama health, models and embeddings
-- `quicbaas_rag_*` — RAG query, context building and indexing (see
+- `quicbaas_rag_*` — RAG indexing (see
   [RAG](../rag/api.md))
 - `quicbaas_orchestrator_*` — orchestrator jobs, workflows, sessions, tasks,
   runners, backends and cost
@@ -293,6 +293,7 @@ These services are reached over MCP only through their derived tools:
 - `quicbaas.messaging.v1.MessagingService` — messaging channels, publish and subscribe
 - `quicbaas.objectstorage.v1.ObjectStorageAdmin` — object storage backends, garbage collection, repair and statistics
 - `quicbaas.project.v1.ProjectService` — projects and their fleet node roles
+- `quicbaas.rag.v1.RAGService` — RAG query and context building
 - `quicbaas.registry.v1.RegistryService` — service registry: register, renew, deregister and resolve
 - `quicbaas.services.v1.ServicesService` — the service plane: deploy, redeploy, undeploy, start, stop, resume and restart a tenant's signed services
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store

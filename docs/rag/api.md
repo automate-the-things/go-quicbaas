@@ -33,18 +33,17 @@ Every row below is derived from source, not from prose. The columns mean:
 
 ### `quicbaas.RAG` — SDK package `sdk/go/client/rag`
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=no; embedded routes registered: 2 (`rag` builds); MCP tools registered server-side: 2.
+Dedicated transport handlers: rest=yes, grpc=yes, mcp=derived; embedded routes registered: 2 (`rag` builds).
 
-MCP tools: `quicbaas_rag_build_context`, `quicbaas_rag_query`
+MCP tools: `quicbaas_rag_v1_RAGService_BuildContext`, `quicbaas_rag_v1_RAGService_Query` (derived from `RAGService`)
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
-| `BuildContext` | `POST /api/v1/rag/context` | yes | yes | MISSING | yes | `rag:query` |
-| `Query` | `POST /api/v1/rag/query` | yes | yes | MISSING | yes | `rag:query` |
+| `BuildContext` | `POST /api/v1/rag/context` | yes | yes | yes | yes | `rag:query` |
+| `Query` | `POST /api/v1/rag/query` | yes | yes | yes | yes | `rag:query` |
 
 One service, every transport (#1611): `pkg/rag/ragservice` holds the only
-`Query` and `BuildContext`. The REST handlers, the server-side MCP tools,
-the node's gRPC `quicbaas.rag.v1.RAGService` (`pkg/api/grpc/server_rag.go`,
+`Query` and `BuildContext`. The REST handlers, the node's gRPC `quicbaas.rag.v1.RAGService` (`pkg/api/grpc/server_rag.go`,
 registered by `registerRAGService`, authorized as `rag:query`) and the
 embedded routes `quicbaas.RAG/Query` and `quicbaas.RAG/BuildContext`
 (`sdk/go/transport/embedded/handlers_rag.go`) only convert their own types
@@ -100,276 +99,32 @@ for _, r := range resp.Results {
 }
 ```
 
-## Overview
+## MCP
 
-QuicBaaS provides 2 RAG-specific MCP tools:
+The node serves RAG over MCP on the two tools it derives from
+`quicbaas.rag.v1.RAGService`, which the SDK's MCP transport calls for
+`Query` and `BuildContext`:
 
 | Tool | Description |
 |------|-------------|
-| `quicbaas_rag_query` | All-in-one: embed → search → build context |
-| `quicbaas_rag_build_context` | Build context from user-provided results |
+| `quicbaas_rag_v1_RAGService_Query` | All-in-one: embed → search → build context |
+| `quicbaas_rag_v1_RAGService_BuildContext` | Build context from caller-provided results |
 
-## quicbaas_rag_query
-
-Performs a complete RAG pipeline: generates an embedding for the query, searches for similar vectors, and assembles the results into LLM-ready context.
-
-### Schema
-
-```json
-{
-  "name": "quicbaas_rag_query",
-  "description": "All-in-one RAG query: generates embedding, searches vectors, and assembles context for LLM consumption",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "query": {
-        "type": "string",
-        "description": "The query text to search for"
-      },
-      "namespace": {
-        "type": "string",
-        "description": "Vector namespace to search in"
-      },
-      "top_k": {
-        "type": "integer",
-        "description": "Number of results to return (default: 10)"
-      },
-      "max_tokens": {
-        "type": "integer",
-        "description": "Maximum tokens for assembled context (default: 4000)"
-      },
-      "min_score": {
-        "type": "string",
-        "description": "Minimum similarity score 0.0-1.0 (default: 0.7)"
-      },
-      "template": {
-        "type": "string",
-        "enum": ["markdown", "json", "xml", "plain"],
-        "description": "Output format template (default: markdown)"
-      },
-      "include_citations": {
-        "type": "string",
-        "enum": ["true", "false"],
-        "description": "Include source citations in context (default: true)"
-      },
-      "model": {
-        "type": "string",
-        "description": "Embedding model to use (uses default if not specified)"
-      }
-    },
-    "required": ["query", "namespace"]
-  }
-}
-```
-
-### Examples
-
-**Basic Query:**
+A tool's arguments are the gRPC request message (`RAGQueryRequest`,
+`RAGBuildContextRequest` in `api/proto/rag.proto`) in protobuf JSON form,
+and its result is the response message in the same form. Both are authorized
+as `rag:query`. As over gRPC and REST, an omitted `minScore` takes the
+server's default threshold and a sent `0` disables the filter.
 
 ```json
 {
-  "tool": "quicbaas_rag_query",
-  "arguments": {
-    "query": "How does error handling work?",
-    "namespace": "codebase"
-  }
+  "tool": "quicbaas_rag_v1_RAGService_Query",
+  "arguments": {"query": "How does Raft work?", "namespace": "docs", "topK": 10, "includeCitations": true}
 }
 ```
 
-**Advanced Query:**
-
-```json
-{
-  "tool": "quicbaas_rag_query",
-  "arguments": {
-    "query": "database connection pooling",
-    "namespace": "documentation",
-    "top_k": 15,
-    "max_tokens": 8000,
-    "min_score": "0.8",
-    "template": "json",
-    "include_citations": "true",
-    "model": "mxbai-embed-large"
-  }
-}
-```
-
-### Response
-
-```json
-{
-  "context": "## Relevant Code\n\n[1] src/db/pool.go:23-45\n```go\n// Connection pooling implementation\ntype Pool struct {...}\n```\n...",
-  "tokens": 3200,
-  "truncated": false,
-  "result_count": 12,
-  "citations": [
-    {
-      "index": 1,
-      "file_path": "src/db/pool.go",
-      "start_line": 23,
-      "end_line": 45,
-      "score": 0.94
-    },
-    {
-      "index": 2,
-      "file_path": "src/db/config.go",
-      "start_line": 10,
-      "end_line": 25,
-      "score": 0.89
-    }
-  ]
-}
-```
-
-## quicbaas_rag_build_context
-
-Assembles LLM context from user-provided search results. Use this when you want to perform the search step yourself or have results from a custom pipeline.
-
-### Schema
-
-```json
-{
-  "name": "quicbaas_rag_build_context",
-  "description": "Assemble LLM context from user-provided search results or chunks",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "results": {
-        "type": "string",
-        "description": "JSON array of result objects with content, metadata, and scores"
-      },
-      "max_tokens": {
-        "type": "integer",
-        "description": "Maximum tokens for assembled context (default: 4000)"
-      },
-      "template": {
-        "type": "string",
-        "enum": ["markdown", "json", "xml", "plain"],
-        "description": "Output format template (default: markdown)"
-      },
-      "include_citations": {
-        "type": "string",
-        "enum": ["true", "false"],
-        "description": "Include source citations in context (default: true)"
-      },
-      "truncation_strategy": {
-        "type": "string",
-        "enum": ["smart", "hard", "none"],
-        "description": "How to handle context overflow (default: smart)"
-      }
-    },
-    "required": ["results"]
-  }
-}
-```
-
-### Result Object Format
-
-Each result in the `results` array should have:
-
-```json
-{
-  "content": "The actual text content",
-  "score": 0.95,
-  "metadata": {
-    "file_path": "src/example.go",
-    "file_name": "example.go",
-    "language": "go",
-    "start_line": "10",
-    "end_line": "25"
-  }
-}
-```
-
-### Examples
-
-**Build Context from Custom Results:**
-
-```json
-{
-  "tool": "quicbaas_rag_build_context",
-  "arguments": {
-    "results": "[{\"content\": \"func main() {...}\", \"score\": 0.92, \"metadata\": {\"file_path\": \"main.go\", \"start_line\": \"1\", \"end_line\": \"20\"}}]",
-    "max_tokens": 2000,
-    "template": "markdown"
-  }
-}
-```
-
-**With Hard Truncation:**
-
-```json
-{
-  "tool": "quicbaas_rag_build_context",
-  "arguments": {
-    "results": "[...]",
-    "max_tokens": 1000,
-    "truncation_strategy": "hard",
-    "include_citations": "false"
-  }
-}
-```
-
-### Response
-
-```json
-{
-  "context": "## Context\n\n[1] main.go:1-20\n```go\nfunc main() {...}\n```",
-  "tokens": 150,
-  "truncated": false,
-  "result_count": 1,
-  "citations": [
-    {
-      "index": 1,
-      "file_path": "main.go",
-      "start_line": 1,
-      "end_line": 20,
-      "score": 0.92
-    }
-  ]
-}
-```
-
-## Error Handling
-
-Both tools return errors for invalid inputs:
-
-```json
-{
-  "error": "query is required"
-}
-```
-
-```json
-{
-  "error": "namespace is required"
-}
-```
-
-```json
-{
-  "error": "ollama service not configured"
-}
-```
-
-```json
-{
-  "error": "vector service not configured"
-}
-```
-
-## Workflow Comparison
-
-### Use quicbaas_rag_query when:
-- You want the simplest approach
-- Standard vector search meets your needs
-- You don't need custom reranking
-
-### Use quicbaas_rag_build_context when:
-- You have custom search logic (hybrid search, filters, etc.)
-- You want to rerank results before context building
-- You're integrating with an external search system
-- You need to combine results from multiple namespaces
+The indexing tools (`quicbaas_rag_index_file`, `quicbaas_rag_index_project`,
+`quicbaas_rag_index_status`) have no gRPC method and stay registered by name.
 
 ## Performance Tips
 
@@ -384,7 +139,7 @@ RAG tools work seamlessly with vector tools:
 
 ```
 1. quicbaas_vector_upsert      - Index documents with embeddings
-2. quicbaas_rag_query          - Search and build context
+2. quicbaas_rag_v1_RAGService_Query - Search and build context
 3. quicbaas_vector_get         - Retrieve specific vectors
 ```
 

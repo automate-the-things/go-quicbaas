@@ -149,6 +149,10 @@ var derivedServices = []derivedService{
 		"GrantFleetNodeRole":  pb.ProjectService_GrantFleetNodeRole_FullMethodName,
 		"RevokeFleetNodeRole": pb.ProjectService_RevokeFleetNodeRole_FullMethodName,
 	}},
+	{name: "rag", matches: isMCPRAGService, methods: map[string]string{
+		"Query":        pb.RAGService_Query_FullMethodName,
+		"BuildContext": pb.RAGService_BuildContext_FullMethodName,
+	}},
 	{name: "registry", matches: isMCPRegistryService, methods: map[string]string{
 		"Register":   pb.RegistryService_Register_FullMethodName,
 		"Renew":      pb.RegistryService_Renew_FullMethodName,

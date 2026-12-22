@@ -399,16 +399,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestParameterStore(ctx, method, reqBody)
 	}
 
-	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and
-	// typed answers.
-	if isMCPRAGService(service) {
-		verb, ok := ragVerbs[method]
-		if !ok {
-			return nil, newRAGUnsupportedError(method)
-		}
-		return t.requestToolVerb(ctx, "mcp.rag."+method, verb, reqBody)
-	}
-
 	// Policy documents are the closed quicbaas_policy_documents_* tool set.
 	if isMCPPolicyDocumentsService(service) {
 		return t.requestPolicyDocument(ctx, method, reqBody)

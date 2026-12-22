@@ -49,6 +49,7 @@ var derivedToolServices = []*grpc.ServiceDesc{
 	&pb.MessagingService_ServiceDesc,
 	&pb.ObjectStorageAdmin_ServiceDesc,
 	&pb.ProjectService_ServiceDesc,
+	&pb.RAGService_ServiceDesc,
 	&pb.RegistryService_ServiceDesc,
 	&pb.ServicesService_ServiceDesc,
 }
