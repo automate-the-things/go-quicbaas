@@ -22,8 +22,6 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -111,25 +109,15 @@ func TestGetSpendLimitsRefusesAMalformedCap(t *testing.T) {
 	}
 }
 
-// TestSpendArgumentsRefuseAFractionalSizeAndThreshold covers the two other
-// numbers the parser reads: a window size in nanoseconds and a breaker's
-// failure threshold.
-func TestSpendArgumentsRefuseAFractionalSizeAndThreshold(t *testing.T) {
+// TestSpendArgumentsRefuseAFractionalSize covers the other number the parser
+// reads: a window size in nanoseconds.
+func TestSpendArgumentsRefuseAFractionalSize(t *testing.T) {
 	_, _, err := getSpendLimits(map[string]interface{}{"spend": map[string]interface{}{"windows": []interface{}{
 		map[string]interface{}{"name": "w", "size": 1.5},
 	}}}, "spend")
 	var invalid *SpendLimitsArgumentError
 	if !errors.As(err, &invalid) || invalid.Index != 0 {
 		t.Fatalf("fractional size: err = %v, want a SpendLimitsArgumentError on windows[0]", err)
-	}
-
-	for _, threshold := range []interface{}{"3", 2.5, float64(-1), float64(1 << 40)} {
-		_, _, err := getAccountSpendPolicy(map[string]interface{}{"spend": map[string]interface{}{
-			"breaker": map[string]interface{}{"window": "1h", "cooldown": "1m", "failure_threshold": threshold},
-		}}, "spend")
-		if !errors.As(err, &invalid) || invalid.Field != "failure_threshold" {
-			t.Fatalf("threshold %v: err = %v, want a SpendLimitsArgumentError naming failure_threshold", threshold, err)
-		}
 	}
 }
 
@@ -174,62 +162,6 @@ func TestARejectedSpendUpdateLeavesTheSavedPolicyIntact(t *testing.T) {
 	}
 	if len(report.Limits.Windows) != 1 || report.Limits.Windows[0].MaxEquivalentMicros != 2_000_000_000 {
 		t.Fatalf("saved limits = %+v, want the $2,000 monthly cap intact", report.Limits)
-	}
-}
-
-// TestAMalformedAccountCapNeverReachesTheService asserts an account update
-// carrying a malformed cap is refused before the service can replace the
-// saved spend policy.
-func TestAMalformedAccountCapNeverReachesTheService(t *testing.T) {
-	called := false
-	reg := newAccountRegistry(t, &mocks.MockAccountService{
-		UpdateAccountFunc: func(_ context.Context, _ *service.UpdateAccountRequest) (*service.UpdateAccountResponse, error) {
-			called = true
-			return &service.UpdateAccountResponse{Account: mcpSampleAccount()}, nil
-		},
-	})
-	_, err := reg.ExecuteTool(tenantctx.WithSystem(context.Background()), "quicbaas_agent_account_update", map[string]interface{}{
-		"tenant_id": "t1", "account_id": "acct-1",
-		"spend": map[string]interface{}{"quota": map[string]interface{}{"windows": []interface{}{
-			map[string]interface{}{"name": "daily", "size": "24h", "max_equivalent_micros": "bad"},
-		}}},
-	})
-	var invalid *SpendLimitsArgumentError
-	if !errors.As(err, &invalid) || invalid.Field != "max_equivalent_micros" {
-		t.Fatalf("err = %v, want a SpendLimitsArgumentError naming max_equivalent_micros", err)
-	}
-	if called {
-		t.Fatal("the service was called with a malformed cap; the saved policy would be replaced")
-	}
-}
-
-func TestGetAccountSpendPolicy(t *testing.T) {
-	args := map[string]interface{}{"spend": map[string]interface{}{
-		"quota":   map[string]interface{}{"windows": []interface{}{map[string]interface{}{"name": "daily", "size": "24h", "max_tokens": float64(5)}}},
-		"breaker": map[string]interface{}{"window": "1h", "failure_threshold": float64(3), "cooldown": "30m"},
-	}}
-	policy, present, err := getAccountSpendPolicy(args, "spend")
-	if err != nil || !present {
-		t.Fatalf("getAccountSpendPolicy = %v present=%t", err, present)
-	}
-	if len(policy.Quota.Windows) != 1 || policy.Breaker == nil || policy.Breaker.Cooldown != 30*time.Minute || policy.Breaker.FailureThreshold != 3 {
-		t.Fatalf("policy = %+v", policy)
-	}
-	if got, err := optionalAccountSpendPolicy(map[string]interface{}{}, "spend"); got != nil || err != nil {
-		t.Fatalf("absent = %+v, %v; want nil", got, err)
-	}
-	for _, bad := range []interface{}{
-		"daily",
-		map[string]interface{}{"breaker": "yes"},
-		map[string]interface{}{"breaker": map[string]interface{}{"window": "soon", "cooldown": "1m"}},
-		map[string]interface{}{"breaker": map[string]interface{}{"window": "1h", "cooldown": false}},
-		map[string]interface{}{"quota": "none"},
-	} {
-		_, _, err := getAccountSpendPolicy(map[string]interface{}{"spend": bad}, "spend")
-		var invalid *SpendLimitsArgumentError
-		if !errors.As(err, &invalid) {
-			t.Fatalf("spend %+v: err = %v, want a SpendLimitsArgumentError", bad, err)
-		}
 	}
 }
 

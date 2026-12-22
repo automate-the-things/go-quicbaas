@@ -387,6 +387,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		}
 	}
 
+	// A module service served on the tools the node derives from its gRPC
+	// methods, with the gRPC transport's conversions.
+	if d, ok := derivedServiceFor(service); ok {
+		return t.requestDerived(ctx, d, service, method, reqBody)
+	}
+
 	// The Agents catalog is a closed set of tools with typed answers.
 	if isMCPAgentsService(service) {
 		return t.requestAgents(ctx, method, reqBody)
@@ -478,7 +484,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isEmbedding := isMCPEmbeddingService(service)
 	isIAM := isMCPIAMService(service)
 	isOrchestrator := isMCPOrchestratorService(service)
-	isAccount := isMCPAccountService(service)
 	isSSH := isMCPSSHService(service)
 	isProject := isMCPProjectService(service)
 	isSDLC := isMCPSDLCService(service)
@@ -713,18 +718,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return fh.transformResponse(method, result)
 	}
 
-	// Transform response for the pooled provider Account service. The
-	// generic convertToArguments path already produced the tool arguments:
-	// the SDK account request types carry the same snake_case JSON tags the
-	// tools expect, so no request transform is needed.
 	if isSSH {
 		sh := newSSHMCPHandler()
 		return sh.transformResponse(method, result)
-	}
-
-	if isAccount {
-		ah := newAccountMCPHandler()
-		return ah.transformResponse(method, result)
 	}
 
 	// Transform the DynamicSecrets result so callers receive the leaf typed
@@ -1179,6 +1175,11 @@ func ToolName(service, method string) string {
 		return method
 	}
 
+	// A module service served on its derived tools.
+	if toolName, ok := derivedToolFor(service, method); ok {
+		return toolName
+	}
+
 	// Check for IAM services first (format: quicbaas.IAM.<Subsystem>)
 	// IAM tools have non-uniform naming, so use an explicit lookup table
 	if isMCPIAMService(service) {
@@ -1198,14 +1199,6 @@ func ToolName(service, method string) string {
 	// service_method derivation below does not reach them.
 	if isMCPOrchestratorService(service) {
 		if toolName, ok := orchestratorMethodTools[method]; ok {
-			return toolName
-		}
-	}
-
-	// Pooled provider account tools are likewise named after the operation
-	// (agent_account_rotate, not _rotate_credential).
-	if isMCPAccountService(service) {
-		if toolName, ok := accountMethodTools[method]; ok {
 			return toolName
 		}
 	}

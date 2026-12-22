@@ -267,8 +267,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerSDLCTools()
 	r.registerPromptTools()
 
-	// Register pooled provider account tools
-	r.registerAccountTools()
 	r.registerCostSettingsTools()
 	r.registerAgentCatalogTools()
 	r.registerPolicyDocumentTools()
@@ -1355,12 +1353,8 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 			return r.executePromptTool(ctx, name, args)
 		}
 
-		// Check if it's a pooled provider account tool
 		if isSSHTool(name) {
 			return r.executeSSHTool(ctx, name, args)
-		}
-		if isAccountTool(name) {
-			return r.executeAccountTool(ctx, name, args)
 		}
 		if isCostSettingsTool(name) {
 			return r.executeCostSettingsTool(ctx, name, args)

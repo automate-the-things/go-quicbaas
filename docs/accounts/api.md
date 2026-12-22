@@ -17,7 +17,7 @@ Every verb on this page is served on every transport:
 | gRPC | `quicbaas.account.v1.AccountService` (`api/proto/account.proto`) and `quicbaas.orchestrator.v1.OrchestratorService` (`api/proto/orchestrator.proto`) |
 | Unix | The gRPC wire over a domain socket |
 | QUIC | The REST surface over HTTP/3 |
-| MCP | `quicbaas_agent_account_*` and `quicbaas_orchestrator_*` tools (`pkg/api/mcp`) |
+| MCP | The tools the node derives from `AccountService`'s methods (`quicbaas_account_v1_AccountService_<RPC>`) and the `quicbaas_orchestrator_*` tools (`pkg/api/mcp`) |
 | Embedded | In-process operations (`sdk/go/transport/embedded/transport.go:296-307`) |
 
 The Go SDK reaches the account verbs through `SDK().Account()`
@@ -29,31 +29,24 @@ The Go SDK reaches the account verbs through `SDK().Account()`
 
 | Verb | REST | gRPC RPC | MCP tool | Embedded op | Permission |
 | --- | --- | --- | --- | --- | --- |
-| Create | `POST /api/v1/agent-accounts/` | `CreateAccount` | `quicbaas_agent_account_create` | `quicbaas.Account/Create` | `credentials:store` |
-| List | `GET /api/v1/agent-accounts/` | `ListAccounts` | `quicbaas_agent_account_list` | `quicbaas.Account/List` | `agent_accounts:list` |
-| Get | `GET /api/v1/agent-accounts/{id}` | `GetAccount` | `quicbaas_agent_account_get` | `quicbaas.Account/Get` | `agent_accounts:read` |
-| Update | `PUT /api/v1/agent-accounts/{id}` | `UpdateAccount` | `quicbaas_agent_account_update` | `quicbaas.Account/Update` | `credentials:store` |
-| Delete | `DELETE /api/v1/agent-accounts/{id}` | `DeleteAccount` | `quicbaas_agent_account_delete` | `quicbaas.Account/Delete` | `credentials:delete` |
-| Set default | `POST /api/v1/agent-accounts/{id}/default` | `SetDefaultAccount` | `quicbaas_agent_account_set_default` | `quicbaas.Account/SetDefault` | `credentials:store` |
-| Rotate credential | `POST /api/v1/agent-accounts/{id}/rotate` | `RotateAccountCredential` | `quicbaas_agent_account_rotate` | `quicbaas.Account/RotateCredential` | `credentials:rotate` |
-| Revoke | `POST /api/v1/agent-accounts/{id}/revoke` | `RevokeAccount` | `quicbaas_agent_account_revoke` | `quicbaas.Account/Revoke` | `credentials:delete` |
-| Usage | `GET /api/v1/agent-accounts/{id}/usage` | `GetAccountUsage` | `quicbaas_agent_account_usage` | `quicbaas.Account/Usage` | `agent_accounts:read` |
-| Release | `POST /api/v1/agent-accounts/{id}/materialize` | `MaterializeAccountCredential` | `quicbaas_agent_account_materialize` | `quicbaas.Account/Materialize` | `agent_accounts:materialize` |
-| Reserve | `POST /api/v1/agent-accounts/{id}/reservations` | `ReserveAccountSession` | `quicbaas_agent_account_reserve_session` | `quicbaas.Account/ReserveSession` | `agent_accounts:materialize` |
-| Release reservation | `DELETE /api/v1/agent-accounts/{id}/reservations/{rid}` | `ReleaseAccountSession` | `quicbaas_agent_account_release_session` | `quicbaas.Account/ReleaseSession` | `agent_accounts:materialize` |
+| Create | `POST /api/v1/agent-accounts/` | `CreateAccount` | `quicbaas_account_v1_AccountService_CreateAccount` | `quicbaas.Account/Create` | `credentials:store` |
+| List | `GET /api/v1/agent-accounts/` | `ListAccounts` | `quicbaas_account_v1_AccountService_ListAccounts` | `quicbaas.Account/List` | `agent_accounts:list` |
+| Get | `GET /api/v1/agent-accounts/{id}` | `GetAccount` | `quicbaas_account_v1_AccountService_GetAccount` | `quicbaas.Account/Get` | `agent_accounts:read` |
+| Update | `PUT /api/v1/agent-accounts/{id}` | `UpdateAccount` | `quicbaas_account_v1_AccountService_UpdateAccount` | `quicbaas.Account/Update` | `credentials:store` |
+| Delete | `DELETE /api/v1/agent-accounts/{id}` | `DeleteAccount` | `quicbaas_account_v1_AccountService_DeleteAccount` | `quicbaas.Account/Delete` | `credentials:delete` |
+| Set default | `POST /api/v1/agent-accounts/{id}/default` | `SetDefaultAccount` | `quicbaas_account_v1_AccountService_SetDefaultAccount` | `quicbaas.Account/SetDefault` | `credentials:store` |
+| Rotate credential | `POST /api/v1/agent-accounts/{id}/rotate` | `RotateAccountCredential` | `quicbaas_account_v1_AccountService_RotateAccountCredential` | `quicbaas.Account/RotateCredential` | `credentials:rotate` |
+| Revoke | `POST /api/v1/agent-accounts/{id}/revoke` | `RevokeAccount` | `quicbaas_account_v1_AccountService_RevokeAccount` | `quicbaas.Account/Revoke` | `credentials:delete` |
+| Usage | `GET /api/v1/agent-accounts/{id}/usage` | `GetAccountUsage` | `quicbaas_account_v1_AccountService_GetAccountUsage` | `quicbaas.Account/Usage` | `agent_accounts:read` |
+| Release | `POST /api/v1/agent-accounts/{id}/materialize` | `MaterializeAccountCredential` | `quicbaas_account_v1_AccountService_MaterializeAccountCredential` | `quicbaas.Account/Materialize` | `agent_accounts:materialize` |
+| Reserve | `POST /api/v1/agent-accounts/{id}/reservations` | `ReserveAccountSession` | `quicbaas_account_v1_AccountService_ReserveAccountSession` | `quicbaas.Account/ReserveSession` | `agent_accounts:materialize` |
+| Release reservation | `DELETE /api/v1/agent-accounts/{id}/reservations/{rid}` | `ReleaseAccountSession` | `quicbaas_account_v1_AccountService_ReleaseAccountSession` | `quicbaas.Account/ReleaseSession` | `agent_accounts:materialize` |
 
 Routes: `pkg/api/rest/routes.go:290-301`. Permissions:
-`pkg/api/rest/testdata/route_permissions.golden`, `account.proto:37-85` and
-`pkg/api/mcp/authz_qrdb.go:404-421`. MCP tools:
-`pkg/api/mcp/account_tools.go:70-246`.
-
-The `credential` argument of `quicbaas_agent_account_create` and
-`quicbaas_agent_account_rotate` has the REST body's shape: `access_token`,
-`refresh_token`, `expires_at` (RFC 3339), `token_endpoint`, `client_id`,
-`scopes`, `access_token_env_key`, `env`, and `files`, an object mapping a path
-relative to the session home (e.g. `.codex/auth.json`) to standard base64 file
-bytes. `files` is decoded with the REST rules; a value that is not such an
-object fails with `AccountCredentialFilesError` before the service is called.
+`pkg/api/rest/testdata/route_permissions.golden` and `account.proto:37-85`;
+an MCP tool takes its method's permission. Each MCP tool's arguments are the
+RPC's request message in protobuf JSON form (`tenantId`, `accountId`, ...),
+and its result is the response message in the same form.
 
 ### Authorization
 
@@ -530,3 +523,4 @@ The response carries `credential_lease_id` 8 (`:775`), the delivery grant
 the session was served under, and `reservation_id` 10 (`:784`). The rest of
 spawn is in
 [../orchestration/architecture.md](../orchestration/architecture.md).
+
