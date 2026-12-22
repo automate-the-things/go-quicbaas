@@ -80,7 +80,7 @@ func (s *SessionServer) revokeCallerBearers(ctx context.Context, tenantID, keepS
 // CredentialRevoker ends the login credentials a subject holds in a
 // tenant. The OIDC provider implements it.
 type CredentialRevoker interface {
-	RevokeSubjectCredentials(ctx context.Context, tenantID, subject string) (int, error)
+	RevokeSubjectCredentials(ctx context.Context, tenantID string, uid uint64) (int, error)
 }
 
 // SessionService defines the interface for session operations.
@@ -282,8 +282,10 @@ func (s *SessionServer) RevokeAllSessions(ctx context.Context, req *iampb.Revoke
 	if s.credentials != nil {
 		// callerSessionScope already refused an unauthenticated caller, and the
 		// scope it resolved is the caller's own tenant and account.
-		subject, _ := auth.SubjectFromContext(ctx)
-		if _, err := s.credentials.RevokeSubjectCredentials(ctx, tenantID, subject.ID); err != nil {
+		// Credentials are owned by the account's immutable uid, which
+		// callerSessionScope resolved: the subject string differs by login
+		// method and can name another account.
+		if _, err := s.credentials.RevokeSubjectCredentials(ctx, tenantID, userID); err != nil {
 			s.logger.WithError(err).Error("Failed to revoke login credentials")
 			return nil, status.Error(codes.Internal, "failed to revoke login credentials")
 		}

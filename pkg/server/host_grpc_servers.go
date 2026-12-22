@@ -140,12 +140,12 @@ func (r oidcBearerRevoker) RevokeSubjectBearers(ctx context.Context, tenantID, s
 }
 
 // RevokeSubjectCredentials ends the subject's login credentials in tenantID.
-func (r oidcBearerRevoker) RevokeSubjectCredentials(ctx context.Context, tenantID, subject string) (int, error) {
+func (r oidcBearerRevoker) RevokeSubjectCredentials(ctx context.Context, tenantID string, uid uint64) (int, error) {
 	provider, err := r.provider(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return provider.RevokeSubjectCredentials(ctx, tenantID, subject)
+	return provider.RevokeSubjectCredentials(ctx, tenantID, uid)
 }
 
 // buildAuditServer builds the AuditService server over the IAM audit logger.

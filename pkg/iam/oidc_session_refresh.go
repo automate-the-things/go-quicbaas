@@ -423,6 +423,7 @@ func (s *TokenService) prepareRefreshCredential(opts SessionRefreshOptions, abso
 		JTI:       jti,
 		Subject:   opts.Subject,
 		TenantID:  opts.TenantID,
+		UserID:    session.UserID,
 		ClientID:  opts.ClientID,
 		Scopes:    opts.Scopes,
 		Expires:   expires,

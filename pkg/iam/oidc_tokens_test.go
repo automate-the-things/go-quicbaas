@@ -134,6 +134,16 @@ func (m *mockTokenStorage) ListTokensByUser(ctx context.Context, userID string) 
 	return result, nil
 }
 
+func (m *mockTokenStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
+	var result []*Token
+	for _, token := range m.tokens {
+		if tokenOwnedBy(token, tenantID, uid) {
+			result = append(result, token)
+		}
+	}
+	return result, nil
+}
+
 func (m *mockTokenStorage) RevokeUserTokens(ctx context.Context, userID string) error {
 	for _, token := range m.tokens {
 		if token.Subject == userID {

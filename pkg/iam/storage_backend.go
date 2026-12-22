@@ -1427,6 +1427,48 @@ func (s *BackendStorage) ListTokensByUser(ctx context.Context, userID string) ([
 	return tokens, nil
 }
 
+// ListTokensByOwner lists the tokens issued to account uid in tenantID,
+// matched on the recorded owner and not on the subject string.
+func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
+	if uid == 0 {
+		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.BackendStorage.ListTokensByOwner", "uid is required")
+	}
+	values, err := s.list(ctx, KeyPrefixIAM+"token:")
+	if err != nil {
+		return nil, err
+	}
+	tokens := make([]*Token, 0)
+	seen := make(map[string]struct{})
+	for _, data := range values {
+		var token Token
+		if err := json.Unmarshal(data, &token); err != nil {
+			continue
+		}
+		if !tokenOwnedBy(&token, tenantID, uid) {
+			continue
+		}
+		if _, dup := seen[token.JTI]; dup {
+			continue
+		}
+		seen[token.JTI] = struct{}{}
+		tokens = append(tokens, &token)
+	}
+	return tokens, nil
+}
+
+// tokenOwnedBy reports whether token was issued to account uid in tenantID.
+// A refresh token stored before Token.UserID existed carries the owner only
+// in its frozen session, so that is read as well.
+func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
+	if token == nil || token.TenantID != tenantID {
+		return false
+	}
+	if token.UserID == uid {
+		return true
+	}
+	return token.UserID == 0 && token.Session != nil && token.Session.UserID == uid
+}
+
 // RevokeUserTokens revokes all tokens for a user.
 func (s *BackendStorage) RevokeUserTokens(ctx context.Context, userID string) error {
 	tokens, err := s.ListTokensByUser(ctx, userID)
