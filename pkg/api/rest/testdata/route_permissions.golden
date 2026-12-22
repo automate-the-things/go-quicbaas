@@ -286,6 +286,7 @@ GET /api/v1/xkms/backends permission backends:list
 GET /api/v1/xkms/backends/{id} permission backends:read
 GET /api/v1/xkms/ca/bundle permission ca:read
 GET /api/v1/xkms/ca/cert permission ca:read
+GET /api/v1/xkms/ca/node-link-trust permission ca:read
 GET /api/v1/xkms/ca/revoked/{serial} permission certs:read
 GET /api/v1/xkms/certs permission certs:list
 GET /api/v1/xkms/certs/{id} permission certs:read
