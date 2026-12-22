@@ -690,13 +690,14 @@ proto-lint: ## Lint proto files
 	@echo "$(GREEN)Proto files linted successfully$(NC)"
 
 .PHONY: proto-breaking
-proto-breaking: ## Check for breaking changes in proto files
+# The gRPC protos guard of the public-surface table (#3527): fails without buf,
+# a baseline or the go-qrdb protos, never skips. PROTO_BREAKING_BASE names the
+# baseline; empty takes the merge base of HEAD and main, or a merge HEAD's first
+# parent (scripts/verifyprotobreaking).
+PROTO_BREAKING_BASE ?=
+proto-breaking: ## Check api/proto for breaking changes against main with buf (fails when buf is absent)
 	@echo "$(BLUE)Checking for breaking changes...$(NC)"
-	@if ! command -v buf > /dev/null; then \
-		echo "$(YELLOW)buf not installed, skipping breaking change detection$(NC)"; \
-	else \
-		$(BUF) breaking --against '.git#branch=main'; \
-	fi
+	@$(GOCMD) run ./scripts/verifyprotobreaking -buf '$(BUF)' -qrdb-dir '$(PROTO_QRDB_DIR)' $(if $(PROTO_BREAKING_BASE),-base '$(PROTO_BREAKING_BASE)',)
 
 .PHONY: proto-format
 proto-format: ## Format proto files
@@ -758,16 +759,10 @@ install-proto-tools: ## Install protoc and its Go plugins at the pinned versions
 	@echo "$(GREEN)Protobuf tools installed; make sure $(PROTOC_PREFIX)/bin is on PATH$(NC)"
 
 .PHONY: install-buf
-install-buf: ## Install Buf CLI tool
-	@echo "$(BLUE)Installing Buf CLI...$(NC)"
-	@if command -v buf > /dev/null; then \
-		echo "$(GREEN)Buf already installed$(NC)"; \
-	else \
-		curl -sSL "https://github.com/bufbuild/buf/releases/download/v1.28.1/buf-$$(uname -s)-$$(uname -m)" -o /tmp/buf; \
-		chmod +x /tmp/buf; \
-		sudo mv /tmp/buf /usr/local/bin/buf; \
-		echo "$(GREEN)Buf installed successfully$(NC)"; \
-	fi
+install-buf: ## Install the Buf CLI at BUF_VERSION (pkg/version/toolchain.mk) into GOBIN
+	@echo "$(BLUE)Installing Buf CLI $(BUF_VERSION)...$(NC)"
+	@$(GOCMD) install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+	@echo "$(GREEN)Buf installed; make sure $$($(GOCMD) env GOPATH)/bin or GOBIN is on PATH$(NC)"
 
 # Backward compatibility alias
 .PHONY: proto
@@ -3756,7 +3751,7 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # check-nolint about 1 s each, secure-analyzer-self-test 89 s (now three stage
 # targets; its hardware stage runs only secure-analyzer-integration). secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
-lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
+lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free verify-public-surface ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps, public-surface guards)
 
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
@@ -3782,7 +3777,7 @@ endif
 # #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
 # lint-pre run in their own jobs, so `lint-core` plus those jobs run exactly
 # the checks of `make lint`.
-lint-core: fmt-check verify-naming check-nolint actionlint check-cloud-free ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
+lint-core: fmt-check verify-naming check-nolint actionlint check-cloud-free verify-public-surface ## Run the text checks, actionlint, the public-surface guards and golangci-lint (the Lint job's part of make lint)
 	$(GOLANGCI_LINT_RECIPE)
 
 # The cgroup v2 file the lint recipe reads its memory cap from; tests point
@@ -6075,6 +6070,15 @@ verify-cli-flags: ## Diff the init flag set of xkmsctl against quicbaas (STRICT=
 verify-api-shapes: ## Diff QuicBaaS Barrier*/Ceremony*/Bootstrap* TS types against go-qrdb canonical Go types
 	@echo "$(BLUE)verify-api-shapes: comparing TypeScript types against go-qrdb canonical Go types...$(NC)"
 	@$(GOCMD) run ./scripts/verifyapishapes
+
+.PHONY: verify-public-surface
+# The public-surface table's gate (SPEC row public-surface-stability, #3527):
+# runs the guard of every surface and extension contract in pkg/publicsurface
+# (route goldens, proto-breaking, verify-api-shapes, verify-cli-flags STRICT=1).
+# A skipped guard fails; a preview contract's failing guard is reported only.
+verify-public-surface: ## Run every guard of the public-surface table (pkg/publicsurface); a skipped guard fails
+	@echo "$(BLUE)verify-public-surface: running the guard of every public surface and extension contract...$(NC)"
+	@$(GOCMD) run ./scripts/verifypublicsurface
 
 # Read a Makefile variable from a gate: `make print-DOCKER_LOCAL_IMAGES`. The
 # gates under scripts/ ask make for the variables a producer may name, because
