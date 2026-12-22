@@ -91,7 +91,6 @@ import (
 	"testing"
 	"time"
 
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
@@ -118,46 +117,30 @@ func restBaseURL() string {
 	return endpoints[0]
 }
 
-// systemBarrierPassphrase is the passphrase this suite initialises the node's
-// system barrier with over the API. A node reads no seal credential (ruling
-// 2112, node-package), so the harness — the operator here — supplies it.
-const systemBarrierPassphrase = "tenantbarrier-integration-test-passphrase"
-
-var systemBarrierOnce sync.Once
+var (
+	systemBarrierOnce sync.Once
+	systemBarrierErr  error
+)
 
 // unsealSystemBarrier leaves the node's sealed window once per run: the
-// tenantbarrier-node starts under seal.strategy auto with no TPM, so it boots
-// sealed and serves only the barrier surface until it is initialised (first
-// start) or unsealed (a restart over kept data) over REST.
+// tenantbarrier-node starts under seal.strategy auto with no TPM and reads no
+// seal credential, so it boots sealed and serves only the barrier surface
+// until the harness, acting as the operator, initialises it (first start) or
+// unseals it (a restart over kept data) over REST with the passphrase
+// helpers.SealPassphraseEnv names.
 func unsealSystemBarrier(t *testing.T) {
 	t.Helper()
 	systemBarrierOnce.Do(func() {
+		passphrase, err := helpers.SealPassphrase()
+		if err != nil {
+			systemBarrierErr = err
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		for {
-			status, body, err := doREST(ctx, http.MethodGet, "/api/v1/barrier/status", "", nil)
-			if err == nil && status == http.StatusOK {
-				var st qrdbtransport.BarrierStatusResponse
-				if json.Unmarshal(body, &st) == nil && !st.Sealed {
-					return
-				}
-				if st.InitializedAt == "" {
-					_, _, _ = doREST(ctx, http.MethodPost, "/api/v1/barrier/initialize", "", qrdbtransport.BarrierInitializeRequest{
-						Secret: []byte(systemBarrierPassphrase), BarrierStrategy: "passphrase",
-					})
-				} else {
-					_, _, _ = doREST(ctx, http.MethodPost, "/api/v1/barrier/unseal", "", qrdbtransport.BarrierUnsealRequest{
-						Secret: []byte(systemBarrierPassphrase),
-					})
-				}
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatalf("system barrier not unsealed over the API: last status=%d err=%v body=%s", status, err, body)
-			case <-time.After(time.Second):
-			}
-		}
+		systemBarrierErr = helpers.UnsealSystemBarrier(ctx, helpers.NewHTTPClient(restTimeout), restBaseURL(), passphrase)
 	})
+	require.NoError(t, systemBarrierErr, "unseal the tenantbarrier node's system barrier over the API")
 }
 
 // adminBearer acquires (and memoises) the system-admin bearer token using

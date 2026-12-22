@@ -247,8 +247,73 @@ piv_token() {
     echo "$token"
 }
 
+# barrier_status_body URL prints the JSON body of URL's
+# /api/v1/barrier/status. The sealed window serves that route to anyone; once
+# the barrier is unsealed the node boots in full and the route asks for a
+# credential, so a 401 or 403 answer returns 2: the node is unsealed. Any
+# other answer, or none in the time probe_limit allows, returns 1.
+barrier_status_body() {
+    local url=$1
+    local limit response status
+    local ca=()
+
+    limit=$(probe_limit) || return 1
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
+    response=$(curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} \
+        -w '\n%{http_code}' "${url}/api/v1/barrier/status" 2>/dev/null) || return 1
+    status=${response##*$'\n'}
+    case $status in
+    200) printf '%s' "${response%$'\n'*}" ;;
+    401 | 403) return 2 ;;
+    *) return 1 ;;
+    esac
+}
+
+# barriers_unsealed URL... succeeds when every URL's system barrier reports
+# unsealed. A node reads no seal credential (docs/SPEC.md, node-package): with
+# no TPM it starts sealed, so this gate, acting as the operator, initialises a
+# barrier that never was with WAIT_STACK_SEAL_PASSPHRASE and unseals an
+# initialised one with it, over the API. The passphrase reaches curl on stdin,
+# never on its command line.
+barriers_unsealed() {
+    local url body code secret rc
+    local ready=0
+
+    secret=$(printf '%s' "$WAIT_STACK_SEAL_PASSPHRASE" | base64 | tr -d '\n')
+    PROGRESS="barrier"
+    for url in "$@"; do
+        rc=0
+        body=$(barrier_status_body "$url") || rc=$?
+        if [ "$rc" -eq 2 ]; then
+            ready=$((ready + 1))
+            PROGRESS="${PROGRESS} ${url}=unsealed(booted)"
+            continue
+        fi
+        if [ "$rc" -ne 0 ]; then
+            PROGRESS="${PROGRESS} ${url}=no-status"
+            continue
+        fi
+        if printf '%s' "$body" | grep -q '"sealed" *: *false'; then
+            ready=$((ready + 1))
+            PROGRESS="${PROGRESS} ${url}=unsealed"
+            continue
+        fi
+        if printf '%s' "$body" | grep -q '"initialized_at" *: *"[1-9]'; then
+            code=$(printf '{"secret":"%s"}' "$secret" | http_status POST "${url}/api/v1/barrier/unseal" \
+                -H 'Content-Type: application/json' --data-binary @-)
+            PROGRESS="${PROGRESS} ${url}=unseal:${code}"
+        else
+            code=$(printf '{"secret":"%s","barrier_strategy":"passphrase"}' "$secret" | http_status POST "${url}/api/v1/barrier/initialize" \
+                -H 'Content-Type: application/json' --data-binary @-)
+            PROGRESS="${PROGRESS} ${url}=initialize:${code}"
+        fi
+    done
+    [ "$ready" -eq $# ]
+}
+
 usage() {
-    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready NAME TIMEOUT URL...|add-node TIMEOUT URL..." >&2
+    echo "usage: wait_stack.sh grpc|mcp|storage|ollama|leader|ready|unseal NAME TIMEOUT URL...|add-node TIMEOUT URL..." >&2
     exit 2
 }
 
@@ -267,6 +332,17 @@ ready)
     timeout=$2
     shift 2
     wait_for "${name} to report /api/v1/health/ready" "$timeout" 3 nodes_ready "$@"
+    ;;
+unseal)
+    [ $# -ge 3 ] || usage
+    name=$1
+    timeout=$2
+    shift 2
+    if [ -z "${WAIT_STACK_SEAL_PASSPHRASE:-}" ]; then
+        echo "✗ unseal: WAIT_STACK_SEAL_PASSPHRASE is not set (the nodes read no seal credential; the harness unseals them over the API with it)" >&2
+        exit 1
+    fi
+    wait_for "${name} to report its system barrier unsealed" "$timeout" 3 barriers_unsealed "$@"
     ;;
 add-node)
     [ $# -ge 2 ] || usage
