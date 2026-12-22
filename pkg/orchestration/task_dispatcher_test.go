@@ -209,7 +209,7 @@ func newDispatcherFixture(t *testing.T, limit int, tasks ...*Task) *dispatcherFi
 		},
 		{ID: dispatchManualProj, TenantID: dispatchTenant, Name: "operator-driven"},
 	} {
-		if err := projects.Create(ctx, p); err != nil {
+		if err := projects.Create(asAPIWriter(ctx), p); err != nil {
 			t.Fatalf("create project %s: %v", p.ID, err)
 		}
 	}
@@ -913,7 +913,7 @@ func TestTaskDispatcher_OverTheRealTaskStore(t *testing.T) {
 	t.Parallel()
 	projects := NewInMemoryProjectStore()
 	ctx := ContextWithTenant(context.Background(), dispatchTenant)
-	if err := projects.Create(ctx, &Project{
+	if err := projects.Create(asAPIWriter(ctx), &Project{
 		ID: dispatchProject, TenantID: dispatchTenant, Name: "autonomous", Autonomous: true,
 		Quotas: ProjectQuotas{MaxConcurrency: 1},
 	}); err != nil {
@@ -967,7 +967,7 @@ func TestTaskDispatcher_LeaseCountFailureSkipsTheProject(t *testing.T) {
 	t.Parallel()
 	projects := NewInMemoryProjectStore()
 	ctx := context.Background()
-	if err := projects.Create(ctx, &Project{
+	if err := projects.Create(asAPIWriter(ctx), &Project{
 		ID: dispatchProject, TenantID: dispatchTenant, Name: "autonomous", Autonomous: true,
 	}); err != nil {
 		t.Fatalf("create project: %v", err)
@@ -1285,7 +1285,7 @@ func TestTaskDispatcher_DispatchesSystemTenantTask(t *testing.T) {
 		ID: "proj-sys-auto", TenantID: SystemTenantID, Name: "system-autonomous",
 		Autonomous: true, Quotas: ProjectQuotas{MaxConcurrency: 0},
 	}
-	if err := projects.Create(ctx, project); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("create system-tenant project: %v", err)
 	}
 	task := &Task{

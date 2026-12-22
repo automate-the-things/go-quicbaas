@@ -924,6 +924,13 @@ it (`supersession.go`):
   than a claimed cancellation. A cancel that FAILS is recorded as an orphan
   too — it is never returned, because a review round must not fail on a
   courtesy call the forge refused.
+- **A merge queue run is never cancelled.** GitHub's `CancelCheckRun`
+  refuses a workflow run whose event is `merge_group`, whose head branch
+  starts with `gh-readonly-queue/`, or whose event GitHub does not name,
+  before any cancel is sent. Such a run sits on a queue commit, which is
+  never a pull request head or a branch tip, so it always looks superseded;
+  cancelling it drops the pull request from the queue (#2982). The refusal is
+  recorded as an orphan, like any other refused cancel.
 - **The guard applies to the engine.** `disposeRun` refuses to cancel a run id
   `Delivery.SupersededRun` already knows as displaced. A forge that numbers
   runs per repository rather than per commit hands the same id back on a later

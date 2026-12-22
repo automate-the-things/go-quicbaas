@@ -27,6 +27,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // Sentinels for errors.Is.
@@ -143,6 +144,25 @@ type Slots struct {
 	Releases map[Slot]serviceplane.Release `json:"releases,omitempty"`
 	// Rollout is the latest rollout; a non-terminal one holds the service.
 	Rollout *Rollout `json:"rollout,omitempty"`
+	// Writer is the record's manager: class controller, owned by the
+	// service (OwnerKind, Service). The controller stamps it on every
+	// write and refuses a record another writer holds; deleting the
+	// service deletes the record (Controller.DeleteOwned).
+	Writer writerclass.Record `json:"writer"`
+}
+
+// OwnerKind is the owner kind a slot record names: the service it holds
+// the slots of.
+const OwnerKind = "service"
+
+// ownerOf is the writer record of the controller writing the slots of
+// tenant's service: class controller, owned by the service. The record
+// lives under the tenant's key, so the owner names the service alone.
+func ownerOf(service string) writerclass.Record {
+	return writerclass.Record{
+		Class: writerclass.ClassController,
+		Owner: writerclass.OwnerReference{Kind: OwnerKind, Name: service},
+	}
 }
 
 // Current answers the release the active slot serves, or nil.
@@ -272,6 +292,13 @@ func (e *StepError) Error() string {
 // Unwrap returns the cause.
 func (e *StepError) Unwrap() error { return e.Cause }
 
+// Admission admits a verified release before a rollout of it is planned.
+// PlaneSlots is one: it runs the plane's class, scale and rollout
+// admission.
+type Admission interface {
+	AdmitRelease(tenant string, rel *serviceplane.Release) error
+}
+
 // ABSwitch fills the inactive slot, appraises it and switches the name to
 // it. The previous slot keeps its release, so the next rollout fills it.
 type ABSwitch struct {
@@ -367,6 +394,14 @@ func (s ABSwitch) Generations() Generations { return s.Services }
 func (s ABSwitch) Plan(slots *Slots, target *serviceplane.Release) (*Rollout, error) {
 	if s.Slots == nil || s.Appraiser == nil || s.Names == nil {
 		return nil, fmt.Errorf("%w: ABSwitch needs slots, an appraiser and a name switch", ErrConfig)
+	}
+	// Slots that admit releases (the plane's) refuse one here, before the
+	// rollout is recorded or any slot filled: a fill refused later would
+	// roll back by draining the inactive slot and the release it holds.
+	if a, ok := s.Slots.(Admission); ok {
+		if err := a.AdmitRelease(slots.Tenant, target); err != nil {
+			return nil, err
+		}
 	}
 	return &Rollout{
 		Tenant:   slots.Tenant,

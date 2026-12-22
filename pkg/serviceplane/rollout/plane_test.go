@@ -70,7 +70,7 @@ func newPlaneRig(t *testing.T, appraiser Appraiser) *planeRig {
 	t.Helper()
 	w := newWorld(t)
 	plane := w.rt.Plane(t)
-	if _, err := plane.Deploy(context.Background(), "acme", w.rt.Sign(t, "acme", "web")); err != nil {
+	if _, err := plane.Deploy(apiCtx(), "acme", w.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)
 	}
 	c := &Controller{
@@ -82,7 +82,7 @@ func newPlaneRig(t *testing.T, appraiser Appraiser) *planeRig {
 }
 
 func TestPlaneRoller_RollsAReleaseIntoTheInactiveSlot(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	r := newPlaneRig(t, appraisal{})
 	svc, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService))
 	if err != nil {
@@ -113,11 +113,97 @@ func TestPlaneRoller_RollsAReleaseIntoTheInactiveSlot(t *testing.T) {
 	}
 }
 
+// A release the plane's admission refuses, rolled out through the
+// controller directly (not Plane.Redeploy's preflight) with both slots
+// holding a release, is refused as the rollout is planned: no rollout is
+// recorded, nothing is launched, and the inactive slot keeps the previous
+// release, which a refused fill's rollback would drain.
+func TestPlaneRoller_AdmissionRefusesBeforeAnySlotIsTouched(t *testing.T) {
+	ctx := apiCtx()
+	r := newPlaneRig(t, appraisal{})
+	for _, v := range []string{"2.0.0", "3.0.0"} {
+		if _, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", v, serviceplane.ReleaseService)); err != nil {
+			t.Fatalf("Redeploy %s: %v", v, err)
+		}
+	}
+	before, err := r.c.Slots(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	launched := len(r.w.rt.Launcher.Launched())
+
+	cases := []struct {
+		name  string
+		edit  func(*serviceplane.Manifest)
+		field string
+	}{
+		{"replicas 2", func(m *serviceplane.Manifest) { two := 2; m.Scale = &serviceplane.Scale{Replicas: &two} }, "scale.replicas"},
+		{"rolling", func(m *serviceplane.Manifest) { m.Rollout = &serviceplane.RolloutSpec{Strategy: "rolling"} }, "rollout.strategy"},
+		{"maxSurge 2", func(m *serviceplane.Manifest) { two := 2; m.Rollout = &serviceplane.RolloutSpec{MaxSurge: &two} }, "rollout.maxSurge"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := serviceplanetest.Manifest("acme", "web")
+			tc.edit(m)
+			sr, err := serviceplane.SignRelease(&serviceplane.Release{
+				Kind:         serviceplane.ReleaseService,
+				Version:      "4.0.0",
+				Manifest:     *m,
+				PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+				Provenance:   "slsa://registry/web/4.0.0",
+			}, serviceplanetest.KeyID, r.w.rt.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.c.Roll(ctx, "acme", sr)
+			var me *serviceplane.ManifestError
+			if !errors.Is(err, serviceplane.ErrInvalidManifest) || !errors.As(err, &me) || me.Field != tc.field {
+				t.Fatalf("Roll = %v, want ErrInvalidManifest on %s", err, tc.field)
+			}
+			if errors.Is(err, ErrRolledBack) || errors.Is(err, ErrRollback) {
+				t.Fatalf("Roll = %v: the refusal rolled back a fill", err)
+			}
+			after, err := r.c.Slots(ctx, "acme", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Active != before.Active || after.Rollout == nil || after.Rollout.Epoch != before.Rollout.Epoch || after.Rollout.Phase != PhaseDone {
+				t.Fatalf("slots = %+v, want them as before the refusal: %+v", after, before)
+			}
+			if got := len(r.w.rt.Launcher.Launched()); got != launched {
+				t.Fatalf("launched %d instances after the refusal, want %d", got, launched)
+			}
+			svc, err := r.plane.Get(ctx, "acme", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held, ok := svc.Slots[string(SlotA)]; !ok || held.Version != "2.0.0" {
+				t.Fatalf("inactive slot a = %+v (%t), want release 2.0.0 kept", held, ok)
+			}
+			if held, ok := svc.Slots[string(SlotB)]; !ok || held.Version != "3.0.0" || svc.Slot != string(SlotB) {
+				t.Fatalf("active slot %s, b = %+v (%t), want release 3.0.0 active in b", svc.Slot, held, ok)
+			}
+		})
+	}
+
+	// Admission refuses a nil release and another tenant's.
+	rel := serviceplane.Release{Kind: serviceplane.ReleaseService, Manifest: *serviceplanetest.Manifest("acme", "web")}
+	if err := r.plane.AdmitRelease("acme", nil); !errors.Is(err, serviceplane.ErrInvalidManifest) {
+		t.Fatalf("AdmitRelease(nil) = %v, want ErrInvalidManifest", err)
+	}
+	if err := r.plane.AdmitRelease("other", &rel); !errors.Is(err, serviceplane.ErrInvalidManifest) {
+		t.Fatalf("AdmitRelease of another tenant's release = %v, want ErrInvalidManifest", err)
+	}
+	if err := r.plane.AdmitRelease("acme", &rel); err != nil {
+		t.Fatalf("AdmitRelease of a served release: %v", err)
+	}
+}
+
 // A release signed by a key other than the deploy manifest's is reported
 // under its own key once a rollout switches the service to it, and the
 // record keeps the signed envelope through a reload.
 func TestPlaneRoller_ASwitchedReleaseReportsTheKeyThatSignedIt(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	r := newPlaneRig(t, appraisal{})
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -156,7 +242,7 @@ func TestPlaneRoller_ASwitchedReleaseReportsTheKeyThatSignedIt(t *testing.T) {
 }
 
 func TestPlaneRoller_AnAppraisalFailureKeepsTheActiveInstance(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	r := newPlaneRig(t, appraisal{err: errors.New("evidence does not match")})
 	_, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService))
 	if !errors.Is(err, serviceplane.ErrRollout) {
@@ -217,7 +303,7 @@ func targetRelease(version string) serviceplane.Release {
 }
 
 func TestPlaneRoller_StepFailureCheckpointsRollingBack(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	r := newPlaneRig(t, appraisal{err: errors.New("evidence does not match")})
 	rec := &recordingGuard{Guard: r.c.Guard}
 	r.c.Guard = rec
@@ -248,7 +334,7 @@ func TestPlaneRoller_StepFailureCheckpointsRollingBack(t *testing.T) {
 }
 
 func TestPlaneRoller_ResumeOfRollingBackRollsBackNotForward(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	r := newPlaneRig(t, appraisal{})
 	target := targetRelease("2.0.0")
 	// A real fill of slot b, as the interrupted rollout made it.
@@ -265,7 +351,7 @@ func TestPlaneRoller_ResumeOfRollingBackRollsBackNotForward(t *testing.T) {
 		Tenant: "acme", Service: "web", Strategy: r.c.Strategy.Name(), To: SlotB, Target: target,
 		Phase: PhaseRollingBack, Failed: PhaseAppraise, Owner: "node-0", Epoch: 1, Reason: "evidence does not match",
 		Generation: deployed.Generation,
-	}})
+	}, Writer: ownerOf("web")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +386,7 @@ func TestPlaneRoller_ResumeOfRollingBackRollsBackNotForward(t *testing.T) {
 // that stopped after the fill, bound to the deployment generation.
 func seedInFlight(t *testing.T, r *planeRig) serviceplane.Release {
 	t.Helper()
-	ctx := context.Background()
+	ctx := apiCtx()
 	target := targetRelease("2.0.0")
 	if err := r.plane.FillSlot(ctx, 1, string(SlotB), &target); err != nil {
 		t.Fatal(err)
@@ -312,26 +398,50 @@ func seedInFlight(t *testing.T, r *planeRig) serviceplane.Release {
 	if deployed.Generation == "" {
 		t.Fatal("deploy stamped no generation")
 	}
-	raw, err := json.Marshal(&Slots{Tenant: "acme", Service: "web", Rollout: &Rollout{
-		Tenant: "acme", Service: "web", Strategy: r.c.Strategy.Name(), To: SlotB, Target: target,
-		Phase: PhaseAppraise, Owner: "node-0", Epoch: 1, Generation: deployed.Generation,
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := r.w.guard.Create(ctx, slotsKey("acme", "web"), raw); err != nil || !ok {
-		t.Fatalf("seed the rollout = %v, %v", ok, err)
-	}
+	seedRollout(t, r, target, deployed.Generation)
 	return target
 }
 
-func TestPlaneRoller_ResumeAllRetiresARolloutOfAnUndeployedService(t *testing.T) {
-	ctx := context.Background()
-	r := newPlaneRig(t, appraisal{})
-	seedInFlight(t, r)
+// seedRollout stores a rollout of the service that stopped after its fill,
+// bound to generation and owned by the service's controller.
+func seedRollout(t *testing.T, r *planeRig, target serviceplane.Release, generation string) {
+	t.Helper()
+	raw, err := json.Marshal(&Slots{Tenant: "acme", Service: "web", Rollout: &Rollout{
+		Tenant: "acme", Service: "web", Strategy: r.c.Strategy.Name(), To: SlotB, Target: target,
+		Phase: PhaseAppraise, Owner: "node-0", Epoch: 1, Generation: generation,
+	}, Writer: ownerOf("web")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.w.guard.Create(apiCtx(), slotsKey("acme", "web"), raw); err != nil || !ok {
+		t.Fatalf("seed the rollout = %v, %v", ok, err)
+	}
+}
+
+// undeployLeavingTheRollout undeploys the service, checks the undeploy
+// deleted its slot record, and stores the rollout again as a node that
+// stopped before that delete would have left it.
+func undeployLeavingTheRollout(t *testing.T, r *planeRig) {
+	t.Helper()
+	ctx := apiCtx()
+	deployed, err := r.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := seedInFlight(t, r)
 	if err := r.plane.Undeploy(ctx, "acme", "web"); err != nil {
 		t.Fatal(err)
 	}
+	if _, raw, err := r.c.load(ctx, "acme", "web"); err != nil || raw != nil {
+		t.Fatalf("slot record after undeploy = %q, %v, want it deleted", raw, err)
+	}
+	seedRollout(t, r, target, deployed.Generation)
+}
+
+func TestPlaneRoller_ResumeAllRetiresARolloutOfAnUndeployedService(t *testing.T) {
+	ctx := apiCtx()
+	r := newPlaneRig(t, appraisal{})
+	undeployLeavingTheRollout(t, r)
 	// The same name deployed again is a new deployment.
 	if _, err := r.plane.Deploy(ctx, "acme", r.w.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)
@@ -371,12 +481,9 @@ func TestPlaneRoller_ResumeAllRetiresARolloutOfAnUndeployedService(t *testing.T)
 }
 
 func TestPlaneRoller_ResumeAllRetiresARolloutWhoseServiceIsGone(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	r := newPlaneRig(t, appraisal{})
-	seedInFlight(t, r)
-	if err := r.plane.Undeploy(ctx, "acme", "web"); err != nil {
-		t.Fatal(err)
-	}
+	undeployLeavingTheRollout(t, r)
 	got, err := r.c.ResumeAll(ctx)
 	if err != nil {
 		t.Fatalf("ResumeAll = %v", err)
@@ -387,7 +494,7 @@ func TestPlaneRoller_ResumeAllRetiresARolloutWhoseServiceIsGone(t *testing.T) {
 }
 
 func TestPlaneRoller_ASlotChangeOfAnotherGenerationIsFenced(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	r := newPlaneRig(t, appraisal{})
 	target := targetRelease("2.0.0")
 	stale := Fence{Tenant: "acme", Service: "web", Epoch: 5, Generation: "an-undeployed-generation"}
@@ -408,7 +515,7 @@ func TestPlaneRoller_ASlotChangeOfAnotherGenerationIsFenced(t *testing.T) {
 }
 
 func TestPlaneRoller_AStaleEpochIsFenced(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	r := newPlaneRig(t, appraisal{})
 	sr := r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService)
 	if _, err := r.plane.Redeploy(ctx, "acme", sr); err != nil {
@@ -466,7 +573,7 @@ func (g *blockingName) Revoke(ctx context.Context, m *serviceplane.Manifest, ref
 }
 
 func TestPlaneRoller_ATakeoverDuringASwitchFinishesTheRollout(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	w := newWorld(t)
 	name := &blockingName{
 		stub:    serviceplanetest.Grant{GrantKind: serviceplane.GrantName},
@@ -563,7 +670,7 @@ func TestPlaneRoller_ATakeoverDuringASwitchFinishesTheRollout(t *testing.T) {
 }
 
 func TestPlaneRoller_NoRollerRefuses(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	w := newWorld(t)
 	plane := w.rt.Plane(t)
 	if _, err := plane.Deploy(ctx, "acme", w.rt.Sign(t, "acme", "web")); err != nil {

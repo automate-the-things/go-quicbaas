@@ -154,6 +154,18 @@ type agentServiceImpl struct {
 	// SetNode. Empty until the host names it.
 	node string
 
+	// incarnation is the random ID SetNode draws for this start of the
+	// node; its turn admissions and presence record name it.
+	incarnation string
+
+	// auditor records the service's own audited actions; see
+	// SetStoreAuditor. Nil disables them.
+	auditor StoreAuditor
+
+	// orphanClock is the time the orphaned-admission command judges expiry
+	// and presence by; nil is time.Now. Tests set it.
+	orphanClock func() time.Time
+
 	// jobLeases decides which node runs a job; leaseTTL is the heartbeat age
 	// past which a lease is stale. Never nil: NewAgentService installs a
 	// single-process store and a clustered host replaces it. See
@@ -1481,6 +1493,13 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	if req.Backend == "" {
 		return nil, &AgentServiceError{Sentinel: ErrBackendRequired}
 	}
+	// SESSION-ONLY OPTIONS ARE APPLIED OR THE SPAWN IS REFUSED, before any
+	// side effect. The caller's request is left as it was.
+	applied, err := req.withSessionOptions()
+	if err != nil {
+		return nil, err
+	}
+	req = applied
 
 	// Thread host-affinity and GPU requirement into the context so the
 	// remote-backend resolver can filter candidate daemons accordingly.
