@@ -811,3 +811,60 @@ func TestDynamicSecrets_StaleCleanupPassSparesAReplacement(t *testing.T) {
 	require.False(t, done)
 	require.True(t, f.stores.has("", name), "a pass revoked a record another pass owns")
 }
+
+
+// A pass whose revoke is still in flight when another pass takes its lapsed
+// ownership over leaves the record to its new owner: it neither deletes the
+// record nor hands it back, so the name stays reserved for the successor's
+// own revoke.
+func TestDynamicSecrets_CleanupPassKeepsARecordTakenOverDuringItsRevoke(t *testing.T) {
+	bg := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	first := f.secondNode(t)
+	first.cancelledMintRetention = time.Minute
+	second := f.secondNode(t)
+	second.cancelledMintRetention = time.Minute
+	const id = "0123456789abcdef0123456789abcdef"
+	name := credstore.ReferenceName(id)
+	store, err := f.stores.storeFor(bg)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(bg, name, []byte("late material")))
+	record, err := json.Marshal(&mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id},
+		Cancelled:     true,
+		CancelledAt:   time.Now().Add(-time.Hour).UTC(),
+	})
+	require.NoError(t, err)
+	key := MintCleanupPrefix + id
+	require.NoError(t, f.kv.Put(bg, key, record))
+
+	// The first pass claims the record and stalls in its revoke; meanwhile
+	// the second pass, whose clock finds the first one's ownership lapsed,
+	// takes the record over.
+	var takenOver []byte
+	f.stores.mu.Lock()
+	f.stores.onDelete = func() {
+		owned, err := f.kv.Get(bg, key)
+		require.NoError(t, err)
+		lapsed := &mintCleanup{}
+		require.NoError(t, json.Unmarshal(owned, lapsed))
+		require.NotEmpty(t, lapsed.ReclaimToken, "the first pass revoked before it owned the record")
+		lapsed.ReclaimingAt = time.Now().Add(-time.Hour).UTC()
+		mine, won, err := second.claimMintCleanupRevoke(bg, key, owned, lapsed)
+		require.NoError(t, err)
+		require.True(t, won)
+		takenOver = mine
+	}
+	f.stores.mu.Unlock()
+
+	snapshot := &mintCleanup{}
+	require.NoError(t, json.Unmarshal(record, snapshot))
+	done, err := first.retryMintCleanup(bg, key, record, snapshot)
+	require.NoError(t, err)
+	require.False(t, done, "a pass settled a record another pass took over during its revoke")
+	require.NotNil(t, takenOver)
+	held, err := f.kv.Get(bg, key)
+	require.NoError(t, err, "a pass deleted the record another pass owns")
+	require.Equal(t, takenOver, held, "a pass changed the record another pass owns")
+}

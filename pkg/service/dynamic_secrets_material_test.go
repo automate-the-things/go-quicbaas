@@ -104,6 +104,9 @@ type materialStores struct {
 	// putErr, when set, fails the next material write without storing it,
 	// as a write whose outcome the writer could not see.
 	putErr error
+	// onDelete, when set, runs once before the next material delete, as a
+	// revoke that stalls in flight.
+	onDelete func()
 }
 
 // materialPutGate holds one material write: the write stalls before it
@@ -176,6 +179,13 @@ func (s *materialStore) Put(_ context.Context, name string, value []byte) error 
 }
 
 func (s *materialStore) Delete(_ context.Context, name string) error {
+	s.f.mu.Lock()
+	hook := s.f.onDelete
+	s.f.onDelete = nil
+	s.f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	s.f.mu.Lock()
 	defer s.f.mu.Unlock()
 	s.f.deletes[s.tenant]++

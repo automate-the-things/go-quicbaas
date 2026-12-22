@@ -1230,6 +1230,18 @@ func (s *dynamicSecretsHandler) discardMinted(ctx context.Context, generator cre
 // its cleanup record.
 const mintCleanupTimeout = 30 * time.Second
 
+// mintCleanupRevokeBudget bounds the revoke of a pass that owns a cleanup
+// record: the revoke runs under this deadline from the claim, and a pass
+// whose revoke returns later does not settle the record. Its ownership lasts
+// mintCleanupTimeout, so another pass takes it over only well after the
+// owner stopped acting on it.
+const mintCleanupRevokeBudget = mintCleanupTimeout / 2
+
+// errMintCleanupOwnershipLapsed is returned by a cleanup pass whose revoke
+// outlasted mintCleanupRevokeBudget: another pass may own the record now, so
+// this one leaves it for the next pass to settle.
+var errMintCleanupOwnershipLapsed = stderrors.New("dynamic secrets: the cleanup pass's ownership of the record lapsed during its revoke")
+
 // mintCleanup is the durable record of minted material that has no lease to
 // carry its teardown. Its Credential follows the credential record's rule:
 // no Data for a generator that keeps its own material (it revokes by ID).
@@ -1267,6 +1279,12 @@ type mintCleanup struct {
 	// record, and so the name, stays reserved until the owner deletes it.
 	ReclaimingAt time.Time `json:"reclaiming_at,omitempty"`
 	ReclaimToken string    `json:"reclaim_token,omitempty"`
+
+	// Settled marks a record whose owner finished its revoke: the owner
+	// moves its own claim, token and all, to Settled before it deletes the
+	// record, so a pass that took the record over meanwhile keeps it. Any
+	// pass may delete a settled record.
+	Settled bool `json:"settled,omitempty"`
 }
 
 // claimMintCleanupRevoke wins the cleanup record at key, as raw holds it,
@@ -1311,6 +1329,18 @@ func (s *dynamicSecretsHandler) releaseMintCleanupRevoke(ctx context.Context, ke
 	if cas, ok := s.store.(issuanceSwapper); ok {
 		_, _ = cas.CompareAndSwap(ctx, key, owned, raw)
 	}
+}
+
+
+// settledMintCleanup is the record owned, as a pass's claim wrote it, moved to
+// Settled.
+func settledMintCleanup(owned []byte) (*mintCleanup, error) {
+	task := &mintCleanup{}
+	if err := json.Unmarshal(owned, task); err != nil {
+		return nil, api.NewMarshalError(err)
+	}
+	task.Settled = true
+	return task, nil
 }
 
 // errIssuanceClaimed is returned by GenerateCredential when the mint-cleanup
@@ -1616,6 +1646,13 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 	claimed := false
 	// released is set once this pass has deleted the record it owns.
 	released := false
+	if task.Settled {
+		// The owner revoked the material; only the record is left.
+		if err := s.store.Delete(cctx, key); err != nil {
+			return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete settled record", err)
+		}
+		return true, nil
+	}
 	if task.Completed {
 		// The issuance won its record: only the record is left over. The
 		// issuer deletes it itself; one it left is dropped once well past
@@ -1676,12 +1713,19 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 	if err != nil {
 		return false, err
 	}
+	// owned is the record as this pass's revoke claim wrote it, and ownedAt
+	// a time no later than the claim.
+	var owned []byte
+	var ownedAt time.Time
+	rctx := cctx
 	if !claimed {
 		// The revoke acts on this scan's snapshot: it runs only once the
 		// pass owns the record as the scan read it. A pass that lost the
 		// record to another node, or found it settled and the name
 		// released, never revokes from its snapshot.
-		owned, won, err := s.claimMintCleanupRevoke(cctx, key, raw, task)
+		ownedAt = time.Now()
+		var won bool
+		owned, won, err = s.claimMintCleanupRevoke(cctx, key, raw, task)
 		if err != nil || !won {
 			return false, err
 		}
@@ -1690,21 +1734,46 @@ func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, key string
 				s.releaseMintCleanupRevoke(cctx, key, owned, raw)
 			}
 		}()
+		// The revoke ends well inside the ownership, so a pass that takes
+		// the record over never overlaps it.
+		var cancelRevoke context.CancelFunc
+		rctx, cancelRevoke = context.WithDeadline(cctx, ownedAt.Add(mintCleanupRevokeBudget))
+		defer cancelRevoke()
 	}
 	// A scan with no tenant is the system namespace: the generator is told
 	// so explicitly, as every trusted background caller is.
-	rctx := cctx
 	if _, ok := tenantctx.Lookup(rctx); !ok {
 		rctx = tenantctx.WithSystem(rctx)
 	}
 	if err := generator.Revoke(rctx, task.Credential); err != nil {
 		return false, api.NewOperationFailedError("revoke minted credential", err)
 	}
+	if owned != nil && time.Since(ownedAt) >= mintCleanupRevokeBudget {
+		// A revoke that outlasted its budget may overlap a pass that took
+		// the record over: this pass settles nothing.
+		return false, errMintCleanupOwnershipLapsed
+	}
 	if task.Cancelled && (claimed || time.Since(task.CancelledAt) < s.cancelledMintRetention) {
 		// A cancelled issuance keeps its record past the pass that claims
 		// it, and until its retention ends: a late material write is
 		// revoked by the next pass, and reads of the name stay refused.
 		return claimed, nil
+	}
+	if owned != nil {
+		// The record is settled only from this pass's own claim: a pass
+		// that took it over keeps it.
+		settled, err := settledMintCleanup(owned)
+		if err != nil {
+			return false, err
+		}
+		swapped, err := s.swapIssuance(cctx, key, owned, settled)
+		if err != nil {
+			return false, err
+		}
+		if !swapped {
+			released = true
+			return false, nil
+		}
 	}
 	if err := s.store.Delete(cctx, key); err != nil {
 		return false, api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete cleanup record", err)
