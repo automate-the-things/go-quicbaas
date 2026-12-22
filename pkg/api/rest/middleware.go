@@ -617,7 +617,8 @@ const maxRateLimiterBuckets = 100000
 //	                           that empty bucket. One peer throttles everyone.
 //
 // So bounding is safe only where the key is the transport peer. Today that is
-// oauth2ClientAuthLimiter (remoteAddrKey) and, since #156, RateLimitMiddleware:
+// oauth2ClientAuthLimiter and selfRegistrationBeginLimiter (remoteAddrKey) and,
+// since #156, RateLimitMiddleware:
 // getClientIP no longer honours X-Forwarded-For from an arbitrary peer, so its
 // key is the transport peer or a client a configured proxy vouched for. The
 // bound and the trustworthy keying landed together, as they had to.
@@ -955,6 +956,42 @@ func RateLimitOAuth2ClientAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !oauth2ClientAuthLimiter().Allow(remoteAddrKey(r)) {
 			respondRateLimited(w, r, oauth2ClientAuthRateLimit)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// selfRegistrationBeginRateLimit is the per-source-IP rate, and burst, of
+// self-service registration begins. Each begin persists a tenant, an account
+// and an Admin grant for an unauthenticated caller, so one source is held to
+// a rate far below the global limiter's: a person registers once, and a
+// script looping on the endpoint fills storage at one record set per second
+// at most. It is a constant, not a config key, like oauth2ClientAuthRateLimit.
+const selfRegistrationBeginRateLimit = 1
+
+// selfRegistrationBeginLimiter is the limiter for RegisterSelfBegin on both
+// of its serving paths (the legacy IAMHandler.RegisterRoutes mount and the
+// live RouteSpec). It has its own bucket, apart from oauth2ClientAuthLimiter:
+// a registration is not KDF work, and sharing would let registration attempts
+// starve /oauth2/token for the same source.
+//
+// Bounded, and safe to bound because it keys on remoteAddrKey, the transport
+// peer. The email and tenant name in the request body are caller-chosen, so
+// keying on them would hand a fresh full bucket to every fresh value; see the
+// rateLimiter doc comment.
+var selfRegistrationBeginLimiter = sync.OnceValue(func() *rateLimiter {
+	return newBoundedRateLimiter(selfRegistrationBeginRateLimit, maxRateLimiterBuckets)
+})
+
+// RateLimitSelfRegistrationBegin wraps the self-service registration begin
+// handler in selfRegistrationBeginLimiter, answering 429 with Retry-After
+// when the source's bucket is empty. Each serving path wraps it exactly once,
+// so one request spends one token.
+func RateLimitSelfRegistrationBegin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !selfRegistrationBeginLimiter().Allow(remoteAddrKey(r)) {
+			respondRateLimited(w, r, selfRegistrationBeginRateLimit)
 			return
 		}
 		next(w, r)
