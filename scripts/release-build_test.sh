@@ -48,6 +48,30 @@ SOURCE_DATE_EPOCH=2026-12-22 refuses "Unix seconds" "$work/x" linux amd64
 VERSION='1.0 beta' refuses "VERSION must be" "$work/x" linux amd64
 RELEASE_BUILD_CMDS=quicbaas-agent refuses "unknown command" "$work/x" linux amd64
 
+# holds_checkout_path <file>: prints the first checkout source path <file>
+# holds and succeeds, or fails when it holds none. A build without -trimpath
+# records each compiled file as $root/<dir>/..., so the scan looks for $root
+# followed by each top-level directory of Go code. The bare $root is not the
+# probe: in CI the checkout is /src, which every release binary holds by
+# chance in the module path software.sslmate.com/src/go-pkcs12.
+holds_checkout_path() {
+  local d
+  for d in cmd pkg internal sdk; do
+    if grep -qaF -- "$root/$d/" "$1"; then
+      echo "$root/$d/"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The probe catches what a build without -trimpath records, and not the
+# chance /src of a module path.
+printf '\177ELF\000%s/cmd/quicbaasd/main.go\000' "$root" > "$work/untrimmed"
+holds_checkout_path "$work/untrimmed" > /dev/null || bad "holds_checkout_path misses $root/cmd/quicbaasd/main.go"
+printf '\177ELF\000software.sslmate.com/src/go-pkcs12/internal/rc2\000' > "$work/chance"
+root=/src holds_checkout_path "$work/chance" > /dev/null && bad "holds_checkout_path takes the module path software.sslmate.com/src/... for the checkout /src"
+
 commit=$(git -C "$root" rev-parse HEAD)
 epoch=$(git -C "$root" log -1 --format=%ct HEAD)
 want_time=$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)
@@ -89,8 +113,8 @@ for n in "${names[@]}"; do
   if grep -qE "^[[:space:]]+build[[:space:]]+GOFIPS140=" "$work/$n.m"; then
     bad "$f: the standard leg was built with GOFIPS140"
   fi
-  if grep -qaF "$root" "$work/a/$f"; then
-    bad "$f holds the checkout path $root"
+  if p=$(holds_checkout_path "$work/a/$f"); then
+    bad "$f holds the checkout path: $p"
   fi
 
   "$work/a/$f" version > "$work/$n.version" 2>&1 || bad "$f version exited non-zero: $(cat "$work/$n.version")"
