@@ -187,8 +187,9 @@ func TestSecretsService_EnsuredSecretRotatesAndReads(t *testing.T) {
 }
 
 // TestSecretsService_EnsureReadsAStoredLongSpec: a matching EnsureSecret of
-// a value whose spec is above secrets.MaxSpecLength, stored before the
-// bound, returns the stored value; generating such a value is refused.
+// a value whose spec is above secrets.MaxSpecLength returns the stored
+// value, and a first EnsureSecret of such a spec generates one: the bound is
+// the rotation job's only.
 func TestSecretsService_EnsureReadsAStoredLongSpec(t *testing.T) {
 	t.Parallel()
 	svc, mgr := newRotationTestService(t)
@@ -204,8 +205,10 @@ func TestSecretsService_EnsureReadsAStoredLongSpec(t *testing.T) {
 	assert.False(t, got.Generated)
 	assert.Equal(t, stored, got.Data)
 
-	_, err = svc.EnsureSecret(acme, &EnsureSecretRequest{SecretID: "app/long-fresh", Length: long, Encoding: secrets.EncodingHex})
-	require.ErrorIs(t, err, secrets.ErrInvalidSpec, "a long spec was generated")
+	fresh, err := svc.EnsureSecret(acme, &EnsureSecretRequest{SecretID: "app/long-fresh", Length: long, Encoding: secrets.EncodingHex})
+	require.NoError(t, err, "ordinary provisioning of a long spec is refused")
+	assert.True(t, fresh.Generated)
+	assert.Len(t, fresh.Data, 2*long)
 }
 
 func TestSecretsService_PruneAfterRotationSparesANewerPolicy(t *testing.T) {

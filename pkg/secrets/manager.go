@@ -1042,16 +1042,8 @@ func (m *Manager) ensureSecret(ctx context.Context, path string, spec *SecretSpe
 			}
 		}
 
-		// Generate a fresh value per spec and persist. Only a generation is
-		// bound by MaxSpecLength: an existing value of a longer spec, stored
-		// before the bound, is still returned above.
-		if capErr := spec.ValidateForGeneration(); capErr != nil {
-			return nil, false, &errors.QBError{
-				Code: errors.ErrInvalidInput,
-				Op:   "Manager.EnsureSecret",
-				Err:  capErr,
-			}
-		}
+		// Generate a fresh value per spec and persist. MaxSpecLength bounds
+		// only a rotation's generation, not this provisioning.
 		freshBytes, genErr := spec.Generate()
 		if genErr != nil {
 			return nil, false, &errors.QBError{

@@ -268,8 +268,9 @@ deadline one interval out; an enabled policy with no deadline at all is due on
 the next scan, which schedules one. An enabled policy is accepted only for a
 secret that records a valid spec (FailedPrecondition otherwise): a secret
 stored with an operator-chosen value has no way to make a new one. A spec
-longer than 4096 (`secrets.MaxSpecLength`) is invalid, whether it is asked
-for or read from stored metadata. The job runs no custom rotation function:
+longer than 4096 (`secrets.MaxSpecLength`) is invalid for rotation, whether it
+is asked for or read from stored metadata; ordinary provisioning
+(`EnsureSecret`) is not bound by it. The job runs no custom rotation function:
 `SetRotationPolicy` refuses a policy that names a `rotation_lambda`
 (InvalidInput) rather than store one it would not perform, and a policy stored
 with one before that refusal is reported as a failed rotation, with nothing

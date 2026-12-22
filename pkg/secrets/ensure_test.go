@@ -100,8 +100,8 @@ func TestEnsureSecret_VersionIsTheReadValues(t *testing.T) {
 }
 
 // TestEnsureSecret_LongStoredSpecStillReads: a value whose spec is above
-// MaxSpecLength, stored before the bound, is still returned to a matching
-// EnsureSecret; only generating such a value is refused.
+// MaxSpecLength is returned to a matching EnsureSecret, and a first
+// EnsureSecret of such a spec generates it: the bound is rotation's only.
 func TestEnsureSecret_LongStoredSpecStillReads(t *testing.T) {
 	m := newTestManagerForEnsure(t)
 	ctx := context.Background()
@@ -114,8 +114,8 @@ func TestEnsureSecret_LongStoredSpecStillReads(t *testing.T) {
 	if err != nil || generated || string(got) != string(stored) {
 		t.Fatalf("EnsureSecret of a stored long spec: %d bytes generated=%v, %v; want the stored value", len(got), generated, err)
 	}
-	if v, _, err := m.EnsureSecret(ctx, "ensure/long-fresh", long); !errors.Is(err, ErrInvalidSpec) || v != nil {
-		t.Fatalf("EnsureSecret generating a long spec = %d bytes, %v; want ErrInvalidSpec", len(v), err)
+	if v, generated, err := m.EnsureSecret(ctx, "ensure/long-fresh", long); err != nil || !generated || len(v) != 2*long.Length {
+		t.Fatalf("EnsureSecret generating a long spec = %d bytes generated=%v, %v; want a fresh value", len(v), generated, err)
 	}
 }
 

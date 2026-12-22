@@ -153,7 +153,7 @@ func secretRotationSpec(path string, data map[string][]byte, metadata map[string
 	if spec == nil {
 		return nil, "", &SecretRotationNoSpecError{Path: path}
 	}
-	if err := spec.ValidateForGeneration(); err != nil {
+	if err := spec.ValidateForRotation(); err != nil {
 		return nil, "", &SecretRotationNoSpecError{Path: path, Cause: err}
 	}
 	for _, f := range secretValueFields {

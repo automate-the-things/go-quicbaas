@@ -99,10 +99,11 @@ const (
 // caller's expected spec).
 var ErrSecretSpecMismatch = errors.New("secrets: stored secret spec does not match requested spec")
 
-// MaxSpecLength is the largest SecretSpec.Length: 4096 random bytes, or
-// 4096 digits for numeric. It bounds what Generate allocates and stores
-// (at most 8192 bytes, for hex) whatever length a caller or a stored
-// secret's spec_length metadata asks for.
+// MaxSpecLength is the largest SecretSpec.Length a rotation generates: 4096
+// random bytes, or 4096 digits for numeric. It bounds what the rotation job
+// allocates and stores (at most 8192 bytes, for hex) whatever length a
+// stored secret's spec_length metadata asks for. Ordinary provisioning
+// (Generate, EnsureSecret) is not bound by it.
 const MaxSpecLength = 4096
 
 // ErrInvalidSpec indicates the SecretSpec is malformed (e.g. zero
@@ -129,11 +130,11 @@ func (s *SecretSpec) Validate() error {
 	}
 }
 
-// ValidateForGeneration checks the spec as Validate does and also bounds its
-// Length by MaxSpecLength. It is the check before anything is generated from
-// a spec (Generate, a first EnsureSecret, a rotation policy), so a spec
-// stored before the bound still names its existing value.
-func (s *SecretSpec) ValidateForGeneration() error {
+// ValidateForRotation checks the spec as Validate does and also bounds its
+// Length by MaxSpecLength. It is the check before a rotation generates a
+// value from a stored spec; Generate and EnsureSecret check only Validate,
+// so ordinary provisioning accepts every spec it accepted before.
+func (s *SecretSpec) ValidateForRotation() error {
 	if err := s.Validate(); err != nil {
 		return err
 	}
@@ -160,7 +161,7 @@ func (s *SecretSpec) Equal(other *SecretSpec) bool {
 //
 // Uses crypto/rand exclusively.
 func (s *SecretSpec) Generate() ([]byte, error) {
-	if err := s.ValidateForGeneration(); err != nil {
+	if err := s.Validate(); err != nil {
 		return nil, err
 	}
 
