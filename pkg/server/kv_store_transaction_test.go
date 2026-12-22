@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -109,6 +110,37 @@ func TestGuardedSDKKVStore_CommitIfCurrentReturnsTheSDKError(t *testing.T) {
 		map[string][]byte{"k": []byte("v")}, map[string][]byte{"k": []byte("next")})
 	if !errors.Is(err, cause) || committed {
 		t.Fatalf("CommitIfCurrent = (%v, %v), want (false, the SDK's error)", committed, err)
+	}
+	if !strings.Contains(err.Error(), "guarded commit") {
+		t.Fatalf("CommitIfCurrent error %q does not name the failed operation", err)
+	}
+}
+
+// nilResponseTransactionClient answers a transaction with neither a response
+// nor an error: a broken client, never read as a commit.
+type nilResponseTransactionClient struct{}
+
+func (nilResponseTransactionClient) ExecuteTransaction(context.Context, *transport.TransactionRequest, ...transport.WriteOption) (*transport.TransactionResponse, error) {
+	return nil, nil
+}
+
+func TestGuardedSDKKVStore_CommitIfCurrentRefusesANilResponse(t *testing.T) {
+	store := &guardedSDKKVStore{tx: nilResponseTransactionClient{}}
+
+	committed, err := store.CommitIfCurrent(context.Background(),
+		map[string][]byte{"k": []byte("v")}, map[string][]byte{"k": []byte("next")})
+	if err == nil || committed {
+		t.Fatalf("CommitIfCurrent with no response = (%v, %v), want (false, an error)", committed, err)
+	}
+}
+
+func TestGuardedSDKKVStore_CommitIfCurrentRefusesWithoutATransactionClient(t *testing.T) {
+	store := &guardedSDKKVStore{}
+
+	committed, err := store.CommitIfCurrent(context.Background(),
+		map[string][]byte{"k": []byte("v")}, map[string][]byte{"k": []byte("next")})
+	if !errors.Is(err, kvstore.ErrNoTransaction) || committed {
+		t.Fatalf("CommitIfCurrent without a client = (%v, %v), want (false, ErrNoTransaction)", committed, err)
 	}
 }
 
