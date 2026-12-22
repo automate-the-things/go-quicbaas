@@ -1439,12 +1439,20 @@ func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string,
 	}
 	tokens := make([]*Token, 0)
 	seen := make(map[string]struct{})
+	sessionOwners := make(map[string]bool)
 	for _, data := range values {
 		var token Token
 		if err := json.Unmarshal(data, &token); err != nil {
 			continue
 		}
-		if !tokenOwnedBy(&token, tenantID, uid) {
+		owned := tokenOwnedBy(&token, tenantID, uid)
+		if !owned && preUpgradeSessionToken(&token, tenantID) {
+			owned, err = s.sessionOwnedBy(ctx, sessionOwners, token.SessionID, tenantID, uid)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !owned {
 			continue
 		}
 		if _, dup := seen[token.JTI]; dup {
@@ -1467,6 +1475,39 @@ func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
 		return true
 	}
 	return token.UserID == 0 && token.Session != nil && token.Session.UserID == uid
+}
+
+// preUpgradeSessionToken reports whether token is a credential of tenantID
+// stored before Token.UserID existed that records its owner nowhere but in
+// the login session it was minted for (an access token: no UserID, no frozen
+// Session, only the sid).
+func preUpgradeSessionToken(token *Token, tenantID string) bool {
+	return token != nil && token.TenantID == tenantID && token.UserID == 0 &&
+		token.Session == nil && token.SessionID != ""
+}
+
+// sessionOwnedBy reports whether the login session sessionID belongs to
+// account uid in tenantID, reading the session record. A sid with no record
+// (a login that kept none, or one already gone) attributes nothing; any other
+// read error is returned, so logout-all fails rather than reporting success
+// with the account's credentials still live. Answers are memoised in cache,
+// keyed by sid, since one login usually minted several tokens.
+func (s *BackendStorage) sessionOwnedBy(ctx context.Context, cache map[string]bool, sessionID, tenantID string, uid uint64) (bool, error) {
+	if owned, ok := cache[sessionID]; ok {
+		return owned, nil
+	}
+	sessions := &BackendSessionStorage{kv: s.kv}
+	session, err := sessions.GetSession(withTenant(ctx, tenantID), sessionID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			cache[sessionID] = false
+			return false, nil
+		}
+		return false, err
+	}
+	owned := session != nil && session.TenantID == tenantID && session.UserID == uid
+	cache[sessionID] = owned
+	return owned, nil
 }
 
 // RevokeUserTokens revokes all tokens for a user.
