@@ -693,6 +693,19 @@ func WithTimeoutContext(err error, timeoutMs uint32, elapsedMs int64) error {
 	}
 }
 
+// SecretRotationNotScheduledError is returned when a rotation policy is
+// enabled on a node that runs no scheduler: the policy would be stored and
+// never performed.
+type SecretRotationNotScheduledError struct {
+	// SecretID is the caller's (unscoped) secret identifier.
+	SecretID string
+}
+
+// Error returns a human-readable description.
+func (e *SecretRotationNotScheduledError) Error() string {
+	return fmt.Sprintf("service: no scheduler performs rotation policies, so the policy for secret %q cannot be enabled", e.SecretID)
+}
+
 // SecretVersionNotReportedError is returned when the secrets manager names
 // no version for a secret: a write that does not report the version the
 // backend assigned, or a read whose metadata carries none. Either breaks the

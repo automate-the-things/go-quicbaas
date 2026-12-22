@@ -820,10 +820,15 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 // composed list is merged into that default before the options are returned.
 // With the seal disabled the node also has no credential servicer, so the
 // credential proxy serves the bootstrap credential service startService
-// publishes.
+// publishes. With the seal enabled the credential proxy replaces the node's
+// own credential servicer on the native listeners and serves it, once
+// published, behind the dynamic-credential lease check, so a native read of
+// an expired generated credential is refused before the reaper deletes it.
 func (s *Server) nodeBarrierServerOptions(sealEnabled bool) []qrdbsdk.ServerOption {
 	if sealEnabled {
-		return nil
+		return []qrdbsdk.ServerOption{
+			qrdbserver.WithCredentialService(newQRDBCredentialServicerProxy(s)),
+		}
 	}
 	installComposedRESTSealedAllowlist()
 	installComposedGRPCSealedAllowlist()

@@ -17,8 +17,12 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -72,6 +76,159 @@ type VersionedBackend interface {
 	StoreVersion(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error)
 }
 
+// ConditionalVersionedBackend is a VersionedBackend whose write can be made
+// conditional on the version it supersedes, so a writer acting on what it
+// read (scheduled rotation) never overwrites a newer write, a policy change
+// or a delete that landed in between. It names each lifetime of a path
+// (LifetimeReader), because the condition includes the lifetime read.
+type ConditionalVersionedBackend interface {
+	VersionedBackend
+	LifetimeReader
+
+	// StoreVersionIfCurrent stores a new version only while the path's
+	// current, undeleted record is the one read: expected.Version, holding
+	// expected's data and metadata, in expected.Lifetime. Otherwise it stores nothing and returns
+	// ErrWriteConflict wrapping a *StaleVersionError.
+	StoreVersionIfCurrent(ctx context.Context, path string, expected ReadVersion, data map[string][]byte, metadata map[string]string) (int, error)
+}
+
+// VersionPruner is a backend that can bound a secret's retained history.
+type VersionPruner interface {
+	// PruneVersions keeps the newest keep version numbers of path and
+	// destroys every older version: its data and metadata are removed and
+	// its number stays retired, never reused, so a read of it returns
+	// ErrVersionNotFound or ErrVersionDestroyed. It returns how many
+	// versions it destroyed; a version already destroyed is not counted.
+	// keep must be at least 1, so the current version is never pruned.
+	PruneVersions(ctx context.Context, path string, keep int) (int, error)
+}
+
+// ConditionalVersionPruner is a VersionPruner whose prune can be made
+// conditional on the record its caller wrote, so retention computed from
+// one policy is never applied over a newer write (another node's policy
+// change): the check is part of the prune's guarded mutation.
+type ConditionalVersionPruner interface {
+	VersionPruner
+
+	// PruneVersionsIfCurrent prunes as PruneVersions does only while the
+	// path's current, undeleted record is expected (its number, data and
+	// metadata, in expected.Lifetime, so a destroyed and recreated path
+	// does not match).
+	// Otherwise it removes nothing and returns ErrWriteConflict wrapping a
+	// *StaleVersionError.
+	PruneVersionsIfCurrent(ctx context.Context, path string, expected ReadVersion, keep int) (int, error)
+}
+
+// ReadVersion is the record a conditional write supersedes, as its writer
+// read it. The version number alone does not name a record: Destroy lets a
+// path's versions restart at 1, so a secret destroyed and recreated up to
+// the same number would satisfy a number-only check with another record's
+// contents. A conditional write therefore also requires the current record
+// to hold the data and metadata read (the reported "version" key aside).
+//
+// Content does not name a lifetime either: a recreation can reach the same
+// number with identical data and metadata. Lifetime is the path's lifetime
+// as the writer observed it (LifetimeReader), read before the record, and a
+// conditional write or prune requires the path's current lifetime to be it,
+// inside the same guarded mutation.
+type ReadVersion struct {
+	Version  int
+	Data     map[string][]byte
+	Metadata map[string]string
+	Lifetime string
+
+	// absent marks the observation that the path holds no current record
+	// (never written, destroyed or soft-deleted): StoreVersionIfAbsent.
+	absent bool
+}
+
+// AbsentConditionalBackend is a backend whose first write can be made
+// conditional on the path's absence, so two writers that both observed an
+// absent path (concurrent first-time ensures on different nodes) cannot
+// both publish: the check is part of the write's guarded mutation.
+type AbsentConditionalBackend interface {
+	// StoreVersionIfAbsent stores a new version only while the path has no
+	// current, undeleted record. Otherwise it stores nothing and returns
+	// ErrWriteConflict wrapping a *StaleVersionError.
+	StoreVersionIfAbsent(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error)
+}
+
+// LifetimeReader is a backend that names each lifetime of a path: an
+// identifier drawn when the path is first written, kept by every later
+// write, soft delete, rollback and prune, and drawn afresh only when the
+// path is written again after Destroy. Records written before a backend
+// drew lifetimes report "".
+type LifetimeReader interface {
+	// CurrentLifetime returns path's current lifetime, or "" when the path
+	// holds no record. A conditional writer reads it before the record it
+	// acts on and carries it in ReadVersion.Lifetime, so a destroy and
+	// recreation after the lifetime read refuses its write.
+	CurrentLifetime(ctx context.Context, path string) (string, error)
+}
+
+// newLifetime draws a path lifetime identifier.
+func newLifetime() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", &SecretsCauseError{Message: "draw secret lifetime", Cause: err}
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// absentRead is the expectation StoreVersionIfAbsent writes under.
+func absentRead() *ReadVersion { return &ReadVersion{absent: true} }
+
+// holds reports whether a stored record has the data and metadata read.
+func (r ReadVersion) holds(data map[string][]byte, metadata map[string]string) bool {
+	if len(data) != len(r.Data) {
+		return false
+	}
+	for k, v := range r.Data {
+		stored, ok := data[k]
+		if !ok || !bytes.Equal(stored, v) {
+			return false
+		}
+	}
+	return metadataEqualIgnoringVersion(r.Metadata, metadata)
+}
+
+func metadataEqualIgnoringVersion(a, b map[string]string) bool {
+	count := func(m map[string]string) int {
+		n := len(m)
+		if _, ok := m["version"]; ok {
+			n--
+		}
+		return n
+	}
+	if count(a) != count(b) {
+		return false
+	}
+	for k, v := range a {
+		if k == "version" {
+			continue
+		}
+		if stored, ok := b[k]; !ok || stored != v {
+			return false
+		}
+	}
+	return true
+}
+
+// errUnguardedConditionalWrite refuses a conditional write on a store that
+// cannot compare-and-swap. A backend's lock covers only its own instance:
+// another instance on the same store could update, disable or delete the
+// secret between the check and an unconditional put, which would overwrite
+// that change or revive the deleted secret.
+func errUnguardedConditionalWrite() error {
+	return &SecretsSentinelCauseError{Sentinel: ErrConditionalWriteUnsupported,
+		Cause: errors.New("the backing store has no compare-and-swap to arbitrate the write")}
+}
+
+func staleReadError(expected ReadVersion, current int, deleted, replaced bool) error {
+	return &SecretsSentinelCauseError{Sentinel: ErrWriteConflict,
+		Cause: &StaleVersionError{Expected: expected.Version, Current: current, Deleted: deleted, Replaced: replaced}}
+}
+
 // SecretEntry represents a secret with its data and metadata.
 type SecretEntry struct {
 	// Path is the unique path/key for the secret.
@@ -120,6 +277,12 @@ type VersionMetadata struct {
 
 	// DeletedAt is when this version was destroyed (nil if not destroyed).
 	DeletedAt *time.Time
+
+	// Pruned marks a version retention removed: a backend keeps the
+	// earliest one as a creation-time tombstone (Deleted, no payload) for
+	// timestamp calculations only. It is never a read or rollback target,
+	// so the service leaves it out of the public version list.
+	Pruned bool
 }
 
 // Common errors returned by Backend implementations.
@@ -133,6 +296,15 @@ var (
 	// ErrVersionNotReported indicates the backend cannot report the
 	// version it assigned to a write (see VersionedBackend).
 	ErrVersionNotReported = errors.New("secrets: backend does not report the version it assigned")
+
+	// ErrConditionalWriteUnsupported indicates the backend cannot make a
+	// write conditional on the version it supersedes (see
+	// ConditionalVersionedBackend).
+	ErrConditionalWriteUnsupported = errors.New("secrets: backend cannot condition a write on the current version")
+
+	// ErrPruneUnsupported indicates the backend cannot remove old
+	// versions of a secret (see VersionPruner).
+	ErrPruneUnsupported = errors.New("secrets: backend cannot prune old versions")
 
 	// ErrVersionConflict is returned by Manager.StoreVersionIfCurrent when the
 	// secret's current version is no longer the one the caller read.
@@ -252,4 +424,34 @@ func (e *PointerConflictError) Error() string {
 		return "another writer published this path's first pointer"
 	}
 	return "another writer moved this path's pointer after it was read"
+}
+
+// StaleVersionError is the cause of the ErrWriteConflict a conditional write
+// returns when the secret is no longer at the version the writer read.
+type StaleVersionError struct {
+	// Expected is the version the writer read.
+	Expected int
+	// Current is the version the path is at now (0: absent).
+	Current int
+	// Deleted is true when the path has been deleted since.
+	Deleted bool
+	// Replaced is true when the path is at Expected again but holds another
+	// record: it was destroyed and recreated after the read.
+	Replaced bool
+}
+
+// Error implements the error interface.
+func (e *StaleVersionError) Error() string {
+	switch {
+	case e.Expected <= 0:
+		return "a conditional write needs the version it supersedes"
+	case e.Deleted:
+		return "the secret was deleted after version " + strconv.Itoa(e.Expected) + " was read"
+	case e.Replaced:
+		return "the secret was destroyed and recreated after version " + strconv.Itoa(e.Expected) + " was read"
+	case e.Current == 0:
+		return "the secret no longer exists"
+	default:
+		return "the secret moved from version " + strconv.Itoa(e.Expected) + " to " + strconv.Itoa(e.Current) + " after it was read"
+	}
 }
