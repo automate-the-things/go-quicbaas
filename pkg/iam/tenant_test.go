@@ -750,8 +750,10 @@ func TestUpdateTenant_PartialUpdate(t *testing.T) {
 }
 
 // The self-registration record is the broker's: it is written at create,
-// survives an unrelated update, and only FinishSelfRegistration removes it.
-func TestUpdateTenant_FinishSelfRegistration(t *testing.T) {
+// survives an unrelated update, and only the fenced FinishSelfRegistration
+// (tenant_claim_fence_test.go) removes it: UpdateTenant has no option that
+// does.
+func TestUpdateTenant_KeepsSelfRegistration(t *testing.T) {
 	t.Parallel()
 	mgr := newTestTenantManager()
 	ctx := context.Background()
@@ -780,26 +782,6 @@ func TestUpdateTenant_FinishSelfRegistration(t *testing.T) {
 	}
 	if renamed.SelfRegistration == nil {
 		t.Error("Expected an unrelated update to keep the self-registration record")
-	}
-
-	finished, err := mgr.UpdateTenant(ctx, "self-reg", UpdateTenantOptions{FinishSelfRegistration: true})
-	if err != nil {
-		t.Fatalf("UpdateTenant failed: %v", err)
-	}
-	if finished.SelfRegistration != nil {
-		t.Errorf("Expected FinishSelfRegistration to remove the record, got %+v", finished.SelfRegistration)
-	}
-}
-
-func TestUpdateTenant_FinishSelfRegistrationNotFound(t *testing.T) {
-	t.Parallel()
-	mgr := newTestTenantManager()
-
-	_, err := mgr.UpdateTenant(context.Background(), "nonexistent-tenant", UpdateTenantOptions{
-		FinishSelfRegistration: true,
-	})
-	if !dberrors.IsNotFound(err) {
-		t.Errorf("Expected ErrNotFound, got %v", err)
 	}
 }
 

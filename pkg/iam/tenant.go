@@ -981,10 +981,6 @@ func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts
 		tenant.Quotas = *opts.Quotas
 	}
 
-	if opts.FinishSelfRegistration {
-		tenant.SelfRegistration = nil
-	}
-
 	tenant.Updated = time.Now()
 
 	// Store updated tenant
