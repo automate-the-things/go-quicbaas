@@ -43,6 +43,10 @@ func NewSecretsServer(secretsSvc service.SecretsService, log *logger.Logger) *Se
 
 // StoreSecret stores a secret with optional metadata and encryption.
 func (s *SecretsServer) StoreSecret(ctx context.Context, req *pb.StoreSecretRequest) (*pb.StoreSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.StoreSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.Debug("Processing StoreSecret request")
 
 	if req.Name == "" {
@@ -83,6 +87,10 @@ func (s *SecretsServer) StoreSecret(ctx context.Context, req *pb.StoreSecretRequ
 
 // GetSecret retrieves the latest version of a secret.
 func (s *SecretsServer) GetSecret(ctx context.Context, req *pb.GetSecretRequest) (*pb.GetSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing GetSecret request")
 
 	if req.SecretId == "" {
@@ -111,6 +119,10 @@ func (s *SecretsServer) GetSecret(ctx context.Context, req *pb.GetSecretRequest)
 
 // ListSecrets returns all secrets accessible to the authenticated user.
 func (s *SecretsServer) ListSecrets(ctx context.Context, req *pb.ListSecretsRequest) (*pb.ListSecretsResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.ListSecrets")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.Debug("Processing ListSecrets request")
 
 	svcReq := &service.ListSecretsRequest{
@@ -148,6 +160,10 @@ func (s *SecretsServer) ListSecrets(ctx context.Context, req *pb.ListSecretsRequ
 
 // DeleteSecret permanently removes a secret and all its versions.
 func (s *SecretsServer) DeleteSecret(ctx context.Context, req *pb.DeleteSecretRequest) (*pb.DeleteSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.DeleteSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Info("Processing DeleteSecret request")
 
 	if req.SecretId == "" {
@@ -173,6 +189,10 @@ func (s *SecretsServer) DeleteSecret(ctx context.Context, req *pb.DeleteSecretRe
 
 // GetSecretVersion retrieves a specific version of a secret.
 func (s *SecretsServer) GetSecretVersion(ctx context.Context, req *pb.GetSecretVersionRequest) (*pb.GetSecretVersionResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetSecretVersion")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithFields(map[string]interface{}{"secret_id": req.SecretId, "version": req.Version}).Debug("Processing GetSecretVersion request")
 
 	if req.SecretId == "" {
@@ -202,6 +222,10 @@ func (s *SecretsServer) GetSecretVersion(ctx context.Context, req *pb.GetSecretV
 
 // ListSecretVersions returns all versions of a secret.
 func (s *SecretsServer) ListSecretVersions(ctx context.Context, req *pb.ListSecretVersionsRequest) (*pb.ListSecretVersionsResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.ListSecretVersions")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing ListSecretVersions request")
 
 	if req.SecretId == "" {
@@ -234,6 +258,10 @@ func (s *SecretsServer) ListSecretVersions(ctx context.Context, req *pb.ListSecr
 
 // RollbackSecret rolls back to a previous version of a secret.
 func (s *SecretsServer) RollbackSecret(ctx context.Context, req *pb.RollbackSecretRequest) (*pb.RollbackSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.RollbackSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithFields(map[string]interface{}{"secret_id": req.SecretId, "target_version": req.TargetVersion}).Info("Processing RollbackSecret request")
 
 	if req.SecretId == "" {
@@ -263,6 +291,10 @@ func (s *SecretsServer) RollbackSecret(ctx context.Context, req *pb.RollbackSecr
 
 // RotateSecret manually rotates a secret to a new value.
 func (s *SecretsServer) RotateSecret(ctx context.Context, req *pb.RotateSecretRequest) (*pb.RotateSecretResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.RotateSecret")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Info("Processing RotateSecret request")
 
 	if req.SecretId == "" {
@@ -294,6 +326,10 @@ func (s *SecretsServer) RotateSecret(ctx context.Context, req *pb.RotateSecretRe
 
 // SetRotationPolicy sets or updates the automatic rotation policy.
 func (s *SecretsServer) SetRotationPolicy(ctx context.Context, req *pb.SetRotationPolicyRequest) (*pb.SetRotationPolicyResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.SetRotationPolicy")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing SetRotationPolicy request")
 
 	if req.SecretId == "" {
@@ -328,6 +364,10 @@ func (s *SecretsServer) SetRotationPolicy(ctx context.Context, req *pb.SetRotati
 
 // GetRotationPolicy retrieves the current rotation policy for a secret.
 func (s *SecretsServer) GetRotationPolicy(ctx context.Context, req *pb.GetRotationPolicyRequest) (*pb.GetRotationPolicyResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetRotationPolicy")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithField("secret_id", req.SecretId).Debug("Processing GetRotationPolicy request")
 
 	if req.SecretId == "" {
@@ -357,6 +397,10 @@ func (s *SecretsServer) GetRotationPolicy(ctx context.Context, req *pb.GetRotati
 
 // UpdateSecretStatus enables or disables a secret.
 func (s *SecretsServer) UpdateSecretStatus(ctx context.Context, req *pb.UpdateSecretStatusRequest) (*pb.UpdateSecretStatusResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.UpdateSecretStatus")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithFields(map[string]interface{}{
 		"secret_id": req.SecretId,
 		"status":    req.Status.String(),
@@ -407,6 +451,10 @@ func (s *SecretsServer) UpdateSecretStatus(ctx context.Context, req *pb.UpdateSe
 
 // GetSecretsByPrefix retrieves all secrets matching a path prefix.
 func (s *SecretsServer) GetSecretsByPrefix(ctx context.Context, req *pb.GetSecretsByPrefixRequest) (*pb.GetSecretsByPrefixResponse, error) {
+	ctx, err := namedTenantContext(ctx, "grpc.GetSecretsByPrefix")
+	if err != nil {
+		return nil, err
+	}
 	s.logger.WithFields(map[string]interface{}{
 		"prefix":       req.Prefix,
 		"include_data": req.IncludeData,
@@ -456,7 +504,10 @@ func (s *SecretsServer) WatchSecretsByPrefix(req *pb.WatchSecretsRequest, stream
 		"start_version": req.StartVersion,
 	}).Info("Starting WatchSecretsByPrefix stream")
 
-	ctx := stream.Context()
+	ctx, err := namedTenantContext(stream.Context(), "grpc.WatchSecretsByPrefix")
+	if err != nil {
+		return err
+	}
 
 	svcReq := &service.WatchSecretsRequest{
 		Prefix:       req.Prefix,
