@@ -223,6 +223,12 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	}
 	t.Logf("cluster acknowledged %d writes; SIGKILL %v", len(acked), containers)
 
+	// A node reads no seal credential (docs/SPEC.md, node-package): a node
+	// with no TPM restarts sealed over its kept data, and the suite, acting as
+	// the operator, unseals it over the API with this passphrase.
+	passphrase, err := helpers.SealPassphrase()
+	require.NoError(t, err, "the passphrase the restarted nodes are unsealed with")
+
 	urlsBefore := containerRESTURLs(t, containers)
 	grpcBefore := containerGRPCEndpoints(t, containers)
 	runDocker(t, append([]string{"kill", "-s", "KILL"}, containers...)...)
@@ -237,6 +243,13 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	grpcAfter := containerGRPCEndpoints(t, containers)
 	require.NoError(t, helpers.RebindNodeGRPCEndpoints(grpcBefore, grpcAfter),
 		"rebind the suite's node gRPC endpoints to the restarted containers")
+
+	for _, u := range urlsAfter {
+		ctx, cancel := context.WithTimeout(t.Context(), sigkillRecoveryTimeout)
+		err := helpers.UnsealSystemBarrier(ctx, helpers.NewHTTPClient(pollRequestTimeout), u, passphrase)
+		cancel()
+		require.NoError(t, err, "unseal %s over the API after the restart", u)
+	}
 
 	for n, client := range clients {
 		pollUntil(t, sigkillRecoveryTimeout, fmt.Sprintf("node %d sees a leader after SIGKILL", n+1),
