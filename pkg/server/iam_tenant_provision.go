@@ -227,10 +227,18 @@ func (p *tenantProvisioner) finishCertEnrollment(ctx context.Context, certPEM []
 // It runs detached from the request's cancellation, bounded by
 // provisionRollbackTimeout: a request canceled mid-provision would otherwise
 // fail its own cleanup and strand an admin no re-run can log in as.
+//
+// An admin already gone is rolled back: go-qrdb runs the provisioning steps
+// inside the tenant's first-admin binder, and a failed binding of a tenant
+// this call created undoes the tenant, its admin with it.
 func (p *tenantProvisioner) rollback(ctx context.Context, tenantID string, adminUserID uint64) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionRollbackTimeout)
 	defer cancel()
-	return p.identity.DeleteUser(cleanupCtx, tenantID, adminUserID)
+	err := p.identity.DeleteUser(cleanupCtx, tenantID, adminUserID)
+	if dberrors.IsNotFound(err) || iam.IsUserNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // confirmExistingAdmin fills in the admin a re-run found in place, which qrdb

@@ -227,3 +227,40 @@ unmapped.
 No method is undecided. Opening the seven role methods at their REST twins'
 grants is the alternative left for the owner (provisional: refused, the
 option that opens nothing refused today).
+
+### Derived REST routes and MCP tools
+
+go-qrdb v0.59.1 derives, from every unary method of every service the module
+registers, a REST route and an MCP tool, under the method's declared
+permission (public for a method the module lists in `PublicGRPCMethods`, on
+REST only). This project's protos carry no `google.api.http` rule, so each
+route is go-qrdb's default, `POST /<package.Service>/<Method>`, and each tool
+is named `<package>_<Service>_<Method>` with dots as underscores. go-qrdb
+offers no option to suppress either (`registerModuleRPCRoutes` in its
+`pkg/api/rest`, `moduleToolRegistrar.RegisterService` in its `pkg/api/mcp`):
+a route the module registers itself on the same method and pattern takes
+precedence, and no hand-written route here uses the default pattern. The
+node's public surface therefore gains one REST route and one MCP tool per
+unary method of `grpcRegistrations`; the sixteen refused methods refuse on
+them too. No hand-written route is a duplicate of a derived one (none shares
+its pattern), so none is removed.
+
+**Module MCP tools: open.** go-qrdb gives a hand-registered tool no
+permission and refuses every call to it unless the module declares it public;
+the module's permission table is no longer a grant. All of this project's
+module tools are hand-registered (`RegisterMCP`, from the registry in
+`pkg/api/mcp`), so on the node each answers permission denied; the three that
+were identity-gated (`qrdb_health`, `quicbaas_liveness`, `quicbaas_readiness`)
+would become anonymous if declared public, which opens what is refused today,
+so they are not. Moving a tool onto go-qrdb's model means its callers (the
+SDK's MCP transport and the CLI over MCP) call the derived tool of the same
+gRPC operation, with the request message's JSON as arguments, instead of the
+registry name. That is a rewrite of the SDK MCP transport, tool by tool.
+Options: **(a)** move the SDK MCP transport and the CLI to the derived tools,
+service by service, and retire the hand-registered tool of each operation
+that has a gRPC method; tools with no gRPC method are listed for a decision.
+**(b)** go-qrdb accepts a permission for a hand-registered tool again (a
+module tool-permission seam). Provisional: the hand-registered tools stay
+registered as go-qrdb allows (refused), nothing is declared public, and the
+MCP transport against a node is broken for module operations until (a) or
+(b).
