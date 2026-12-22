@@ -135,8 +135,9 @@ services:
     networks:
       - seal-test-network
     healthcheck:
-      # Liveness: the node starts sealed (no TPM, no seal credential) and only the
-      # runner's unseal over the API makes it ready, so the runner starts on live.
+      # Liveness: the node starts sealed (no TPM, no seal credential) and serves
+      # only the barrier surface; the runner unseals it over the API and waits
+      # on that (helpers.UnsealSystemBarrier), not on this check.
       test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/live"]
       interval: 5s
       timeout: 5s
