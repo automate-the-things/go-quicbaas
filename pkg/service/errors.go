@@ -28,6 +28,7 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 )
 
 // =============================================================================
@@ -508,6 +509,12 @@ func ToGRPCError(err error) error {
 		return err
 	}
 
+	// A plugin compiled out answers Unimplemented with its id and tag,
+	// whatever wraps it (SPEC row distribution-plugins).
+	if pluginset.AsNotCompiled(err) != nil {
+		return status.Error(codes.Unimplemented, err.Error())
+	}
+
 	// Extract error code
 	var errCode dberrors.ErrorCode
 	var dErr *dberrors.QBError
@@ -539,6 +546,10 @@ func ToGRPCError(err error) error {
 func ToHTTPStatus(err error) int {
 	if err == nil {
 		return http.StatusOK
+	}
+
+	if pluginset.AsNotCompiled(err) != nil {
+		return http.StatusNotImplemented
 	}
 
 	var dErr *dberrors.QBError
