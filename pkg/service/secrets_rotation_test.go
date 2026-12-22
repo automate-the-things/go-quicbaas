@@ -413,7 +413,6 @@ func TestSecretsService_RotationPolicyWithoutDeadline(t *testing.T) {
 	assert.True(t, scheduled.After(time.Now().UTC()), "the rotation schedules the next deadline, got %s", scheduled)
 }
 
-
 // An edit that changes only retention, from a caller that names no deadline
 // (MCP declares none), keeps the stored deadline; a new interval schedules
 // afresh.

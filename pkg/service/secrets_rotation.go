@@ -53,7 +53,6 @@ func rotationKeep(metadata map[string]string) int {
 	return retain + 1
 }
 
-
 // rotationDeadlineToKeep is the deadline an enabled policy whose caller
 // named none is written with. When the stored policy is already enabled at
 // interval with a readable deadline, that deadline is kept, so an edit that
