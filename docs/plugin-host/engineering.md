@@ -44,10 +44,21 @@ the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`
 ## 2. Extension points
 
 An extension point is data registered with the host: an id, a contract (a
-proto service), a level, a scope and the publisher classes allowed (the
-classes of the [capability grant](../plugin-capabilities/engineering.md) §6).
-A consumer asks the host for the providers of a point and receives a client
-for the contract.
+proto service), a level, a scope, the publisher classes allowed (the
+classes of the [capability grant](../plugin-capabilities/engineering.md) §6)
+and where it is consumed. A consumer asks the host for the providers of a
+point and receives a client for the contract.
+
+Where a point is consumed is one of two values:
+
+- `cluster`: a control-plane service asks the host for a provider.
+- `node`: the node agent, or another unit on that node, asks, and receives
+  the provider on that same node. The call never leaves the node.
+
+A plugin is one kind of thing, installed once into the deployment. Where its
+code runs follows from the placement each of its units states
+([manifest](../plugin-manifest/engineering.md) §3) and from where the points
+it provides are consumed.
 
 | Extension point | Contract | Providers |
 |---|---|---|
@@ -96,6 +107,15 @@ A sandboxed instance has one route to anything: the plugin channel.
   and its identity. In a virtual machine a relay inside the guest carries the
   bytes over the hypervisor's private channel (go-trusted-platform
   `plugin-unit-isolation`); TLS still ends in the plugin.
+- On a node the node agent is the host. It serves the host socket, hands
+  out the providers of `node` points on that node, and passes API calls to
+  the control plane over the mutually authenticated link between nodes
+  (`orchestration`).
+- That the node agent is the host on a node that runs no control plane is
+  not settled: the candidate is that it is, and the `plugin-host` plan
+  settles it.
+- The order in which placement per unit and `node` points are built is not
+  settled: the slices are in the `plugin-host` plan.
 
 Identity:
 
