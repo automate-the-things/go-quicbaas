@@ -2092,7 +2092,7 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 # every feature.
 INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	cache-redis cli cluster containerruntime dataplane dek durability embedded \
-	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
+	fleet-enrollment fleet-runtime forge-gitea forge-github iac-contract iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
@@ -2118,6 +2118,7 @@ FEATURE_PATHS_fleet-enrollment  := test/integration/fleet_enrollment/
 FEATURE_PATHS_fleet-runtime     := test/integration/fleet_runtime/
 FEATURE_PATHS_forge-gitea       := pkg/sdlc/forge_gitea_live_test.go
 FEATURE_PATHS_forge-github      := pkg/sdlc/forge_github_live_test.go
+FEATURE_PATHS_iac-contract      := test/integration/iac-contract/
 FEATURE_PATHS_iam               := test/integration/iam/
 FEATURE_PATHS_init              := test/integration/init/
 FEATURE_PATHS_kms               := test/integration/kms/
@@ -5222,6 +5223,11 @@ integration-test-timeseries: ## Run Time Series integration tests (requires time
 integration-test-backup: ## Run Backup multi-backend integration tests
 	@echo "$(BLUE)Running Backup multi-backend integration tests...$(NC)"
 	@QUICBAAS_TEST_FILTER="./test/integration/backup/..." WITH_RAFT=1 WITH_REST=1 $(MAKE) integration-test
+
+.PHONY: integration-test-iac-contract
+integration-test-iac-contract: ## Run the iac-contract read-back table (every kind through the CLI on every transport, and sdk/go on embedded)
+	@echo "$(BLUE)Running iac-contract integration tests...$(NC)"
+	@QUICBAAS_TEST_FILTER="./test/integration/iac-contract/..." WITH_RAFT=1 WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 $(MAKE) integration-test
 
 .PHONY: integration-test-iam
 integration-test-iam: ## Run IAM integration tests
