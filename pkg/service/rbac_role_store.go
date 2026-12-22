@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	stderrors "errors"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -93,6 +94,31 @@ func findRoleIDByName(ctx context.Context, is *iam.IdentityStore, tenantID, name
 	return role.ID, nil
 }
 
+// roleWriteError classifies the error of a bounded role write. A role-ceiling
+// result keeps its class: a refusal is forbidden, an authorizer that could not
+// decide or none configured unavailable, no caller identity unauthorized. A
+// role that is missing or another tenant's is not found; anything else is
+// internal. The ceiling's text is fixed and names no permission.
+func roleWriteError(op string, err error) error {
+	code := errors.ErrInternal
+	var refused *iam.RoleCeilingError
+	var unavailable *iam.RoleCeilingUnavailableError
+	var unauthenticated *iam.RoleCeilingUnauthenticatedError
+	switch {
+	case stderrors.As(err, &unavailable):
+		code = errors.ErrUnavailable
+	case stderrors.As(err, &unauthenticated):
+		code = errors.ErrUnauthorized
+	case iam.RoleCeilingUndecided(err):
+		code = errors.ErrUnavailable
+	case stderrors.As(err, &refused):
+		code = errors.ErrForbidden
+	case iam.IsRoleNotFound(err):
+		code = errors.ErrNotFound
+	}
+	return &errors.QBError{Code: code, Op: op, Err: err}
+}
+
 // resolveUserAndRole resolves the request user (by username) and role (by name)
 // within the request tenant, returning the user ID and role ID. It fails closed
 // with typed errors when either the username or the role name does not resolve.
@@ -135,12 +161,11 @@ func (r *rbacService) AssignRole(ctx context.Context, req *AuthAssignRoleRequest
 		return nil, err
 	}
 
-	if err := is.AssignRole(ctx, tenantID, userID, roleID); err != nil {
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   op,
-			Err:  err,
-		}
+	// The caller must hold every permission the role grants (#2866): the
+	// ceiling bound to the request is decided inside the write, on the role
+	// it binds, so every transport that reaches this write is bounded alike.
+	if err := is.AssignRoleBounded(ctx, tenantID, userID, roleID, iam.RoleCeilingCheckFromContext(ctx, tenantID)); err != nil {
+		return nil, roleWriteError(op, err)
 	}
 
 	return &AuthAssignRoleResponse{
@@ -207,6 +232,12 @@ func (r *rbacService) CreateRole(ctx context.Context, req *AuthCreateRoleRequest
 		}
 	case !errors.IsNotFound(err):
 		return nil, err
+	}
+
+	// The caller must hold every permission the new role grants (#2866).
+	check := iam.RoleCeilingCheckFromContext(ctx, tenantID)
+	if err := check(&iam.Role{TenantID: tenantID, Permissions: req.Permissions}); err != nil {
+		return nil, roleWriteError(op, err)
 	}
 
 	role, err := is.CreateRole(ctx, tenantID, iam.CreateRoleOptions{

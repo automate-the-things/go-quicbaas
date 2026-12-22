@@ -48,6 +48,14 @@ func (s *argumentIAM) GetUserByUsername(context.Context, string, string) (*iam.U
 	return nil, errors.New("not found")
 }
 
+// GetRole answers the role-ceiling check, which looks up every role the
+// request assigns; the role grants only users:update, a permission every
+// caller in these tests holds, so what these tests observe is the argument
+// and request-field checks. The nil embedded interface would panic.
+func (s *argumentIAM) GetRole(_ context.Context, tenantID, roleID string) (*iam.Role, error) {
+	return &iam.Role{ID: roleID, TenantID: tenantID, Permissions: []string{"users:update"}}, nil
+}
+
 // allowAllRoleAuthorizer stands in for the platform-token validator
 // production installs with SetRoleAuthorizer (pkg/server/iam_init.go): it
 // grants every permission to the authenticated caller on ctx, so what these

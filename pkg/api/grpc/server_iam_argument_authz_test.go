@@ -41,6 +41,13 @@ func (s *argumentIAMService) UpdateUser(_ context.Context, user *iam.User) (*iam
 	return &iam.User{ID: user.ID, TenantID: user.TenantID}, nil
 }
 
+// GetRole finds every role, granting no permission, so the role ceiling a
+// user write naming roles asks decides nothing more in these tests; the nil
+// embedded interface would panic.
+func (s *argumentIAMService) GetRole(_ context.Context, tenantID, roleID string) (*iam.Role, error) {
+	return &iam.Role{ID: roleID, TenantID: tenantID}, nil
+}
+
 // GetUserByUsername finds no user, so the handler's role check matches a
 // username caller by subject; the nil embedded interface would panic.
 func (s *argumentIAMService) GetUserByUsername(context.Context, string, string) (*iam.User, error) {

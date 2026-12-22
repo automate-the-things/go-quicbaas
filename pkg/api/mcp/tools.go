@@ -2843,7 +2843,7 @@ func (r *ToolRegistry) executeRoleCreate(ctx context.Context, args map[string]in
 		RoleName:    getString(args, "roleName"),
 		Permissions: getStringSlice(args, "permissions"),
 	}
-	resp, err := r.service.CreateAuthRole(ctx, req)
+	resp, err := r.service.CreateAuthRole(r.withRoleCeiling(ctx), req)
 	if err != nil {
 		return nil, err
 	}
@@ -2875,7 +2875,7 @@ func (r *ToolRegistry) executeRoleAssign(ctx context.Context, args map[string]in
 		Username: getString(args, "username"),
 		RoleName: getString(args, "roleName"),
 	}
-	resp, err := r.service.AssignRole(ctx, req)
+	resp, err := r.service.AssignRole(r.withRoleCeiling(ctx), req)
 	if err != nil {
 		return nil, err
 	}

@@ -679,7 +679,7 @@ func (m *mockIAMService) GetRole(ctx context.Context, req *service.IAMGetRoleReq
 	if m.getRoleFunc != nil {
 		return m.getRoleFunc(ctx, req)
 	}
-	return &service.IAMGetRoleResponse{Role: &iam.Role{ID: req.RoleID, Name: "test-role"}, Timestamp: time.Now()}, nil
+	return &service.IAMGetRoleResponse{Role: &iam.Role{ID: req.RoleID, TenantID: req.TenantID, Name: "test-role"}, Timestamp: time.Now()}, nil
 }
 
 func (m *mockIAMService) UpdateRole(ctx context.Context, req *service.IAMUpdateRoleRequest) (*service.IAMUpdateRoleResponse, error) {
@@ -942,6 +942,11 @@ func TestExecuteIAMTool_Routes(t *testing.T) {
 			if _, ok := tt.args["roles"]; ok {
 				// A user write carrying roles needs an authenticated caller
 				// holding roles:assign (#2068).
+				callCtx = withCaller(ctx)
+			}
+			if _, ok := tt.args["permissions"]; ok {
+				// A role write carrying permissions needs an authenticated
+				// caller holding them, the role ceiling (#2866).
 				callCtx = withCaller(ctx)
 			}
 			result, err := reg.executeIAMTool(callCtx, tt.toolName, tt.args)

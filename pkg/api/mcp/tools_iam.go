@@ -1586,6 +1586,13 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 		}
 	}
 
+	// The caller must hold every permission the named roles grant (#2866),
+	// held from the decision until the create returns (iam.HoldRoleGrants).
+	defer iam.HoldRoleGrants(req.Roles)()
+	if err := r.authorizeRoleIDsCeiling(ctx, iamSvc, req.TenantID, req.Roles); err != nil {
+		return nil, err
+	}
+
 	resp, err := iamSvc.CreateUser(ctx, req)
 	if err != nil {
 		return nil, err
@@ -1672,6 +1679,13 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 
 	if err := r.authorizeUserUpdateArguments(ctx, req); err != nil {
 		return nil, err
+	}
+	// The caller must hold every permission the new roles grant (#2866).
+	if req.Roles != nil {
+		defer iam.HoldRoleGrants(*req.Roles)()
+		if err := r.authorizeRoleIDsCeiling(ctx, iamSvc, req.TenantID, *req.Roles); err != nil {
+			return nil, err
+		}
 	}
 
 	resp, err := iamSvc.UpdateUser(ctx, req)
@@ -1822,6 +1836,75 @@ func (e *RoleAssignmentDeniedError) ErrorCode() qberrors.ErrorCode {
 	default:
 		return qberrors.ErrUnavailable
 	}
+}
+
+// authorizeRoleCeiling refuses a role write whose permission set exceeds what
+// the caller holds in tenantID (#2866). iam.AuthorizeRoleCeiling decides it
+// with the caller's own identity bound to tenantID, through the same
+// authorizer the roles:assign check uses. An empty set asks nothing.
+func (r *ToolRegistry) authorizeRoleCeiling(ctx context.Context, tenantID string, permissions []string) error {
+	var authz qrdbsdk.Authorizer
+	if r.roleAssignAuthz != nil {
+		authz = r.roleAssignAuthz()
+	}
+	if err := iam.AuthorizeRoleCeiling(ctx, authz, qrdbsdk.IdentityFromContext(ctx), tenantID, permissions); err != nil {
+		return &RoleCeilingDeniedError{Cause: err}
+	}
+	return nil
+}
+
+// roleGrantCheck is the role ceiling a bounded grant write decides: the
+// caller's identity bound to tenantID, through the roles:assign authorizer.
+func (r *ToolRegistry) roleGrantCheck(ctx context.Context, tenantID string) iam.RoleGrantCheck {
+	var authz qrdbsdk.Authorizer
+	if r.roleAssignAuthz != nil {
+		authz = r.roleAssignAuthz()
+	}
+	return iam.RoleCeilingCheck(ctx, authz, qrdbsdk.IdentityFromContext(ctx), tenantID)
+}
+
+// withRoleCeiling binds the role ceiling to ctx for the RBAC role tools
+// (qrdb_role_create, qrdb_role_assign): the caller's identity and the
+// roles:assign authorizer. The RBAC role service decides it inside the write.
+func (r *ToolRegistry) withRoleCeiling(ctx context.Context) context.Context {
+	var authz qrdbsdk.Authorizer
+	if r.roleAssignAuthz != nil {
+		authz = r.roleAssignAuthz()
+	}
+	return iam.ContextWithRoleCeiling(ctx, authz, qrdbsdk.IdentityFromContext(ctx))
+}
+
+// isRoleCeilingResult reports whether err is one of iam's role-ceiling
+// results.
+func isRoleCeilingResult(err error) bool {
+	var refused *iam.RoleCeilingError
+	var unavailable *iam.RoleCeilingUnavailableError
+	var unauthenticated *iam.RoleCeilingUnauthenticatedError
+	return stderrors.As(err, &refused) || stderrors.As(err, &unavailable) || stderrors.As(err, &unauthenticated)
+}
+
+// authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the
+// caller's grants in tenantID. A role that does not exist is refused with the
+// lookup's own error before any ceiling is decided.
+func (r *ToolRegistry) authorizeRoleIDsCeiling(ctx context.Context, iamSvc service.IAMService, tenantID string, roleIDs []string) error {
+	if len(roleIDs) == 0 {
+		return nil
+	}
+	lookup := func(ctx context.Context, tenantID, roleID string) (*iam.Role, error) {
+		resp, err := iamSvc.GetRole(ctx, &service.IAMGetRoleRequest{TenantID: tenantID, RoleID: roleID})
+		if err != nil {
+			return nil, err
+		}
+		if resp == nil {
+			return nil, nil
+		}
+		return resp.Role, nil
+	}
+	permissions, err := iam.RolePermissions(ctx, lookup, tenantID, roleIDs)
+	if err != nil {
+		return err
+	}
+	return r.authorizeRoleCeiling(ctx, tenantID, permissions)
 }
 
 // SetRoleAssignmentAuthorizer installs the resolver of go-qrdb's RBAC
@@ -1996,6 +2079,11 @@ func (r *ToolRegistry) executeIAMRoleCreate(ctx context.Context, args map[string
 		}
 	}
 
+	// The caller must hold every permission the role grants (#2866).
+	if err := r.authorizeRoleCeiling(ctx, req.TenantID, req.Permissions); err != nil {
+		return nil, err
+	}
+
 	resp, err := iamSvc.CreateRole(ctx, req)
 	if err != nil {
 		return nil, err
@@ -2046,6 +2134,10 @@ func (r *ToolRegistry) executeIAMRoleUpdate(ctx context.Context, args map[string
 			}
 		}
 		req.Permissions = &perms
+		// The caller must hold every permission the role grants (#2866).
+		if err := r.authorizeRoleCeiling(ctx, req.TenantID, perms); err != nil {
+			return nil, err
+		}
 	}
 
 	resp, err := iamSvc.UpdateRole(ctx, req)

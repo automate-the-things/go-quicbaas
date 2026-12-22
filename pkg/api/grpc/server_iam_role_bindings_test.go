@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	stderrors "errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,21 @@ type fakeRoleBindingIAMService struct {
 
 	mu       sync.Mutex
 	bindings map[string][]qrdbsdk.RoleBinding // key: tenant/user
+	roles    map[string]*iam.Role             // the roles a binding may name
 	writes   int
+}
+
+// AddUserRoleBindingBounded reads the bound role and asks check before the
+// write, as iam.IdentityStore.AddUserRoleBindingBounded does.
+func (f *fakeRoleBindingIAMService) AddUserRoleBindingBounded(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding, check iam.RoleGrantCheck) error {
+	role, ok := f.roles[b.RoleID]
+	if !ok {
+		return iam.ErrRoleNotFound
+	}
+	if err := check(role); err != nil {
+		return err
+	}
+	return f.AddUserRoleBinding(ctx, tenantID, userID, b)
 }
 
 func bindingKey(tenantID string, userID uint64) string {
@@ -113,6 +128,10 @@ func newRoleBindingIAMServer(t *testing.T) (*IAMServer, *fakeRoleBindingIAMServi
 		bindings: map[string][]qrdbsdk.RoleBinding{
 			bindingKey("t1", 30001): {{RoleID: "viewer", TenantID: "t1"}},
 		},
+		roles: map[string]*iam.Role{
+			"viewer": {ID: "viewer", TenantID: "t1"},
+			"editor": {ID: "editor", TenantID: "t1"},
+		},
 	}
 	srv := NewIAMServer(svc, log)
 	allowArgumentWrites(srv)
@@ -154,6 +173,52 @@ func TestIAMServer_UserRoleBindings_ListAddRemove(t *testing.T) {
 	require.Len(t, list.RoleBindings, 1)
 	assert.Equal(t, "editor", list.RoleBindings[0].RoleId)
 	assert.Equal(t, 2, svc.writes)
+}
+
+// denyOnlyAuthorizer allows every decision except the permissions in deny,
+// which it refuses as go-qrdb's PDP does, and the ones in fail, which it
+// cannot decide.
+type denyOnlyAuthorizer struct {
+	deny, fail map[string]bool
+}
+
+func (a *denyOnlyAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	switch perm := resource + ":" + action; {
+	case a.deny[perm]:
+		return &qrdbsdk.PermissionDeniedError{}
+	case a.fail[perm]:
+		return stderrors.New("stored-user lookup failed")
+	}
+	return nil
+}
+
+// Findings 1 and 8 (#2963 review): binding a role is bounded by the role
+// ceiling like assigning it. A refusal is PermissionDenied, an authorizer that
+// cannot decide is Unavailable, and neither writes a binding.
+func TestIAMServer_UserRoleBindings_AddBoundedByRoleCeiling(t *testing.T) {
+	srv, svc := newRoleBindingIAMServer(t)
+	svc.roles["deleter"] = &iam.Role{ID: "deleter", TenantID: "t1", Permissions: []string{"users:delete"}}
+	ctx := rbCallerContext("t1")
+	req := &iampb.AddUserRoleBindingRequest{TenantId: "t1", UserId: "30001", RoleId: "deleter"}
+
+	srv.SetArgumentAuthorizer(func() qrdbsdk.Authorizer {
+		return &denyOnlyAuthorizer{deny: map[string]bool{"users:delete": true}}
+	})
+	_, err := srv.AddUserRoleBinding(ctx, req)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "got %v", err)
+	assert.NotContains(t, status.Convert(err).Message(), "delete", "the refusal must name no permission")
+
+	srv.SetArgumentAuthorizer(func() qrdbsdk.Authorizer {
+		return &denyOnlyAuthorizer{fail: map[string]bool{"users:delete": true}}
+	})
+	_, err = srv.AddUserRoleBinding(ctx, req)
+	assert.Equal(t, codes.Unavailable, status.Code(err), "got %v", err)
+	assert.Zero(t, svc.writes, "a refused binding was written")
+
+	allowArgumentWrites(srv)
+	_, err = srv.AddUserRoleBinding(ctx, req)
+	require.NoError(t, err)
+	assert.Equal(t, 1, svc.writes)
 }
 
 func TestIAMServer_UserRoleBindings_EmptyListIsNotAnError(t *testing.T) {

@@ -1041,6 +1041,9 @@ func (s *IdentityStore) CreateRole(ctx context.Context, tenantID string, opts Cr
 		role.Permissions = []string{}
 	}
 
+	// No grant decided on a deleted predecessor under this ID commits while
+	// the role is created (role_grant_lock.go).
+	defer lockRoleDefinition(roleID)()
 	if err := s.roleStorage.CreateRole(ctx, role); err != nil {
 		return nil, api.NewOperationFailedError("create role", err)
 	}
@@ -1132,7 +1135,17 @@ func (s *IdentityStore) UpdateRole(ctx context.Context, tenantID, roleID string,
 		}
 	}
 
+	// The definition read, changed and written here never changes under a
+	// grant decided on it and not yet committed (role_grant_lock.go).
+	defer lockRoleDefinition(roleID)()
 	role, err := s.roleStorage.GetRole(ctx, tenantID, roleID)
+	if err != nil {
+		return nil, err
+	}
+	// Role storage looks a role up by its global ID, so the record's owner is
+	// checked here: a role another tenant owns is not found in tenantID and is
+	// never written through it (#2866).
+	role, err = grantedRole(role, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -1187,6 +1200,9 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, tenantID, roleID string)
 		return err
 	}
 
+	// No grant of the role commits between the holder sweep and the delete
+	// (role_grant_lock.go).
+	defer lockRoleDefinition(roleID)()
 	if err := s.stripRoleFromTenant(ctx, tenantID, tenantID, roleID); err != nil {
 		return err
 	}
@@ -1457,6 +1473,55 @@ func (s *IdentityStore) AssignRole(ctx context.Context, tenantID string, userID 
 		}
 		return append(roles, roleID), nil
 	})
+}
+
+// AssignRoleBounded assigns roleID to the user, as AssignRole does, only when
+// check allows granting the role (the role ceiling, #2866). The role is read
+// and decided inside the write, on every attempt, after the user is read and
+// before the swap: the decision is made on the definition the assignment is
+// written against, so a role deleted and recreated under the same ID, or
+// changed, after an earlier read is decided anew and never assigned on its
+// predecessor's decision. A role that is missing or owned by another tenant is
+// ErrRoleNotFound. A nil check fails closed with *RoleCeilingUnavailableError.
+func (s *IdentityStore) AssignRoleBounded(ctx context.Context, tenantID string, userID uint64, roleID string, check RoleGrantCheck) error {
+	if err := validateTenantID(tenantID); err != nil {
+		return err
+	}
+	if err := validateUserID(userID); err != nil {
+		return err
+	}
+	if err := validateRoleID(roleID); err != nil {
+		return err
+	}
+	if check == nil {
+		return &RoleCeilingUnavailableError{}
+	}
+	// The role definition decided on cannot change before the swap commits:
+	// the grant is conditional on the role as well as the user's role list.
+	defer HoldRoleGrants([]string{roleID})()
+	return s.updateUserRoles(ctx, tenantID, userID, func(roles []string) ([]string, error) {
+		if err := s.checkGrantedRole(ctx, tenantID, roleID, check); err != nil {
+			return nil, err
+		}
+		if slices.Contains(roles, roleID) {
+			return nil, ErrRoleAlreadyAssigned
+		}
+		return append(roles, roleID), nil
+	})
+}
+
+// checkGrantedRole reads roleID in tenantID, validates it (grantedRole) and
+// asks check whether the caller may grant it.
+func (s *IdentityStore) checkGrantedRole(ctx context.Context, tenantID, roleID string, check RoleGrantCheck) error {
+	role, err := s.GetRole(ctx, tenantID, roleID)
+	if err != nil {
+		return err
+	}
+	role, err = grantedRole(role, tenantID)
+	if err != nil {
+		return err
+	}
+	return check(role)
 }
 
 // RevokeRole revokes a role from a user. Only the role list is written, so a

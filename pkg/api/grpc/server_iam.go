@@ -351,11 +351,10 @@ func (s *IAMServer) authorizeStoredPermissions(ctx context.Context, identity *qr
 		}
 	}
 	if identity == nil {
-		subj, ok := auth.SubjectFromContext(ctx)
-		if !ok || !subj.Authenticated {
+		identity = subjectIdentity(ctx)
+		if identity == nil {
 			return status.Error(codes.Unauthenticated, "authentication required")
 		}
-		identity = &qrdbsdk.Identity{Subject: subj.ID, TenantID: subj.TenantID, Roles: subj.Roles}
 	}
 	var authz qrdbsdk.Authorizer
 	if s.argumentAuthz != nil {
@@ -375,6 +374,120 @@ func (s *IAMServer) authorizeStoredPermissions(ctx context.Context, identity *qr
 		}
 	}
 	return nil
+}
+
+// subjectIdentity projects the authenticated subject the legacy path bound
+// into a go-qrdb identity. It returns nil when no authenticated subject is
+// bound.
+func subjectIdentity(ctx context.Context) *qrdbsdk.Identity {
+	subj, ok := auth.SubjectFromContext(ctx)
+	if !ok || !subj.Authenticated {
+		return nil
+	}
+	return &qrdbsdk.Identity{Subject: subj.ID, TenantID: subj.TenantID, Roles: subj.Roles}
+}
+
+// callerIdentity resolves the caller as authorizeArguments does: go-qrdb's
+// identity, or on the legacy path the projected authenticated subject. It
+// returns nil when the caller is not authenticated.
+func callerIdentity(ctx context.Context) *qrdbsdk.Identity {
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil {
+		return identity
+	}
+	return subjectIdentity(ctx)
+}
+
+// authorizeRoleCeiling refuses a role write whose permission set exceeds what
+// the caller holds in tenantID (#2866). iam.AuthorizeRoleCeiling decides it
+// with the caller's own identity bound to tenantID; this maps its typed
+// result onto gRPC codes. An empty set asks nothing.
+func (s *IAMServer) authorizeRoleCeiling(ctx context.Context, tenantID string, permissions []string) error {
+	var authz qrdbsdk.Authorizer
+	if s.argumentAuthz != nil {
+		authz = s.argumentAuthz()
+	}
+	return roleCeilingStatus(iam.AuthorizeRoleCeiling(ctx, authz, callerIdentity(ctx), tenantID, permissions))
+}
+
+// authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the
+// caller's grants in tenantID. A role that does not exist is refused through
+// convertIAMError before any ceiling is decided.
+func (s *IAMServer) authorizeRoleIDsCeiling(ctx context.Context, tenantID string, roleIDs []string) error {
+	if len(roleIDs) == 0 {
+		return nil
+	}
+	permissions, err := iam.RolePermissions(ctx, s.iamService.GetRole, tenantID, roleIDs)
+	if err != nil {
+		return convertIAMError(err)
+	}
+	return s.authorizeRoleCeiling(ctx, tenantID, permissions)
+}
+
+// roleCeilingStatus maps a role-ceiling result onto a gRPC status. Every
+// refusal text is fixed and names no permission.
+func roleCeilingStatus(err error) error {
+	if err == nil {
+		return nil
+	}
+	var unavailable *iam.RoleCeilingUnavailableError
+	if stderrors.As(err, &unavailable) {
+		return status.Error(codes.Unavailable, unavailable.Error())
+	}
+	var unauthenticated *iam.RoleCeilingUnauthenticatedError
+	if stderrors.As(err, &unauthenticated) {
+		return status.Error(codes.Unauthenticated, unauthenticated.Error())
+	}
+	var refused *iam.RoleCeilingError
+	if stderrors.As(err, &refused) {
+		// An authorizer that could not decide is not a denial: the same fixed
+		// text, classified as rbacGRPCStatus classifies the cause.
+		if iam.RoleCeilingUndecided(err) {
+			return status.Error(codes.Unavailable, refused.Error())
+		}
+		return status.Error(codes.PermissionDenied, refused.Error())
+	}
+	return status.Error(codes.PermissionDenied, "permission denied")
+}
+
+// isRoleCeilingResult reports whether err is one of iam's role-ceiling
+// results.
+func isRoleCeilingResult(err error) bool {
+	var refused *iam.RoleCeilingError
+	var unavailable *iam.RoleCeilingUnavailableError
+	var unauthenticated *iam.RoleCeilingUnauthenticatedError
+	return stderrors.As(err, &refused) || stderrors.As(err, &unavailable) || stderrors.As(err, &unauthenticated)
+}
+
+// grantStatus maps the error of a bounded grant write: a role-ceiling result
+// through roleCeilingStatus, anything else through convertIAMError.
+func grantStatus(err error) error {
+	if isRoleCeilingResult(err) {
+		return roleCeilingStatus(err)
+	}
+	return convertIAMError(err)
+}
+
+// boundedRoleAssigner is an IAM service whose role assignment decides the
+// role ceiling inside the write (iam.IdentityStore.AssignRoleBounded).
+type boundedRoleAssigner interface {
+	AssignRoleBounded(ctx context.Context, tenantID string, userID uint64, roleID string, check iam.RoleGrantCheck) error
+}
+
+// boundedRoleBinder is a role-binding service whose binding write decides the
+// role ceiling inside the write
+// (iam.IdentityStore.AddUserRoleBindingBounded).
+type boundedRoleBinder interface {
+	AddUserRoleBindingBounded(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding, check iam.RoleGrantCheck) error
+}
+
+// roleGrantCheck is the role ceiling a bounded grant write decides: the
+// caller's identity bound to tenantID, through the argument authorizer.
+func (s *IAMServer) roleGrantCheck(ctx context.Context, tenantID string) iam.RoleGrantCheck {
+	var authz qrdbsdk.Authorizer
+	if s.argumentAuthz != nil {
+		authz = s.argumentAuthz()
+	}
+	return iam.RoleCeilingCheck(ctx, authz, callerIdentity(ctx), tenantID)
 }
 
 // =============================================================================
@@ -598,6 +711,13 @@ func (s *IAMServer) CreateUser(ctx context.Context, req *iampb.CreateUserRequest
 		}
 	}
 
+	// The caller must hold every permission the named roles grant (#2866),
+	// held from the decision until the create returns (iam.HoldRoleGrants).
+	defer iam.HoldRoleGrants(req.Roles)()
+	if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, req.Roles); err != nil {
+		return nil, err
+	}
+
 	inviteTTL := time.Duration(req.InviteExpiryHours) * time.Hour
 	created, inviteToken, invite, err := s.iamService.CreateUser(ctx, user, inviteTTL)
 	if err != nil {
@@ -732,6 +852,13 @@ func (s *IAMServer) UpdateUser(ctx context.Context, req *iampb.UpdateUserRequest
 		for k, v := range req.Attributes {
 			user.Attributes[k] = v
 		}
+	}
+
+	// The caller must hold every permission the new roles grant (#2866),
+	// held from the decision until the update returns (iam.HoldRoleGrants).
+	defer iam.HoldRoleGrants(req.Roles)()
+	if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, req.Roles); err != nil {
+		return nil, err
 	}
 
 	updated, err := s.iamService.UpdateUser(ctx, user)
@@ -875,6 +1002,11 @@ func (s *IAMServer) CreateRole(ctx context.Context, req *iampb.CreateRoleRequest
 		Permissions: req.Permissions,
 	}
 
+	// The caller must hold every permission the role grants (#2866).
+	if err := s.authorizeRoleCeiling(ctx, req.TenantId, req.Permissions); err != nil {
+		return nil, err
+	}
+
 	created, err := s.iamService.CreateRole(ctx, role)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -931,6 +1063,11 @@ func (s *IAMServer) UpdateRole(ctx context.Context, req *iampb.UpdateRoleRequest
 		Name:        req.Name,
 		Description: req.Description,
 		Permissions: req.Permissions,
+	}
+
+	// The caller must hold every permission the role grants (#2866).
+	if err := s.authorizeRoleCeiling(ctx, req.TenantId, req.Permissions); err != nil {
+		return nil, err
 	}
 
 	updated, err := s.iamService.UpdateRole(ctx, role)
@@ -1029,9 +1166,21 @@ func (s *IAMServer) AssignRole(ctx context.Context, req *iampb.AssignRoleRequest
 	if err != nil {
 		return nil, err
 	}
-	err = s.iamService.AssignRole(ctx, req.TenantId, userID, req.Role)
-	if err != nil {
-		return nil, convertIAMError(err)
+	// The caller must hold every permission the role grants (#2866): a
+	// service with the bounded operation decides it inside the write, on the
+	// role it binds.
+	if bounded, ok := s.iamService.(boundedRoleAssigner); ok {
+		if err := bounded.AssignRoleBounded(ctx, req.TenantId, userID, req.Role, s.roleGrantCheck(ctx, req.TenantId)); err != nil {
+			return nil, grantStatus(err)
+		}
+	} else {
+		defer iam.HoldRoleGrants([]string{req.Role})()
+		if err := s.authorizeRoleIDsCeiling(ctx, req.TenantId, []string{req.Role}); err != nil {
+			return nil, err
+		}
+		if err := s.iamService.AssignRole(ctx, req.TenantId, userID, req.Role); err != nil {
+			return nil, convertIAMError(err)
+		}
 	}
 
 	return &iampb.AssignRoleResponse{Success: true}, nil

@@ -118,6 +118,12 @@ func toolErrorCode(err error) int {
 	if caTenantRefusal(err) {
 		return toolErrorCodeOf(qberrors.ErrNotFound)
 	}
+	// A role-ceiling result classifies itself: a storage error in its cause
+	// chain (a failed stored-user lookup) never overrides it.
+	var ceiling *RoleCeilingDeniedError
+	if stderrors.As(err, &ceiling) {
+		return toolErrorCodeOf(ceiling.ErrorCode())
+	}
 	var qbErr *qberrors.QBError
 	if qberrors.As(err, &qbErr) {
 		return toolErrorCodeOf(qbErr.Code)
