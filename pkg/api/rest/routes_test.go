@@ -188,7 +188,10 @@ import (
 // prefixes; and the tenant barrier unseal-share.
 // MINUS 4 for system barrier initialize and shamir/initialize on both
 // prefixes: the system barrier comes up only through the init ceremony.
-const baseRouteTableSize = 680
+// PLUS 5 for the OpenTofu http state backend (GET, POST, DELETE, LOCK and
+// UNLOCK /api/v1/state/{name}, stateBackendRouteSpecs, go-quicbaas#3548)
+// under objstore:get, objstore:put and objstore:delete.
+const baseRouteTableSize = 685
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

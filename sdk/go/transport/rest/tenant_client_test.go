@@ -528,7 +528,7 @@ func TestTenantClient_BearerRedirects(t *testing.T) {
 							}
 							return
 						}
-						if !stderrors.Is(err, ErrInsecureRedirect) {
+						if !stderrors.Is(err, transport.ErrInsecureRedirect) {
 							t.Errorf("err = %v, want ErrInsecureRedirect", err)
 						}
 						if got := errors.Code(err); got != errors.CodeForbidden {
@@ -567,7 +567,7 @@ func TestTenantClient_SecretHopRefusalIsForbidden(t *testing.T) {
 		if errors.IsRetryable(err) {
 			t.Errorf("refusal is retryable: %v", err)
 		}
-		if stderrors.Is(err, ErrInsecureRedirect) {
+		if stderrors.Is(err, transport.ErrInsecureRedirect) {
 			t.Errorf("err = %v, want the secret-hop refusal, not ErrInsecureRedirect", err)
 		}
 	}
