@@ -42,7 +42,7 @@ func TestDecidePassesWhenTheSubjectCarriesEveryReferenceFlag(t *testing.T) {
 func TestDecideFailsUnderStrictOnDrift(t *testing.T) {
 	// THE CASE THAT MATTERS. An operator flag on the canonical CLI that QuicBaaS
 	// omits is UX drift, and under -strict it must stop the build.
-	reference := []string{"--config", "--so-pin", "--token"}
+	reference := []string{"--config", "--quorum-size", "--token"}
 	subject := []string{"--config"}
 
 	var stdout strings.Builder
@@ -54,7 +54,7 @@ func TestDecideFailsUnderStrictOnDrift(t *testing.T) {
 	if !strings.Contains(report, "verify-cli-flags FAIL (-strict)") {
 		t.Fatalf("the failure was not reported: %s", report)
 	}
-	if !strings.Contains(report, "--so-pin") {
+	if !strings.Contains(report, "--quorum-size") {
 		t.Fatalf("the report does not name the missing flag: %s", report)
 	}
 	if strings.Contains(report, "--token") {
@@ -69,7 +69,7 @@ func TestDecideIsAdvisoryWithoutStrict(t *testing.T) {
 	// The drift is real and reported, but the gate does not block until an
 	// operator asks it to — which is the behaviour the shell gate had and CI
 	// depends on.
-	reference := []string{"--config", "--so-pin"}
+	reference := []string{"--config", "--quorum-size"}
 	subject := []string{"--config"}
 
 	var stdout strings.Builder
@@ -81,7 +81,7 @@ func TestDecideIsAdvisoryWithoutStrict(t *testing.T) {
 	if !strings.Contains(report, "verify-cli-flags WARN") {
 		t.Fatalf("the drift was not reported: %s", report)
 	}
-	if !strings.Contains(report, "--so-pin") {
+	if !strings.Contains(report, "--quorum-size") {
 		t.Fatalf("the advisory does not name the missing flag: %s", report)
 	}
 	if !strings.Contains(report, "STRICT=1") {
