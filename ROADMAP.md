@@ -17,6 +17,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **parameter-store** — tenanted configuration parameters — release 0.1.0-alpha — done
 - **service-registry** — lease-based service registry on every transport — [#1143](../../issues/1143), release 0.14.0-alpha — done
 - **signal-bridge** — the go-signal bridge — release 0.4.0-alpha — done
+- **peer-attestation-reexport** — go-xkms's attested-peer verifier re-exported by alias in `sdk/go/xkms` for go-trusted-platform — [#2611](../../issues/2611), release 0.7.0-alpha — done
 
 ## Now
 - **iam** — account administration over go-qrdb's users, roles, tenants and auth factors on six transports and the CLI: suspension and separation of duties from go-qrdb, role administration through go-qrdb's role service, own user, role and policy storage removed as each replacement is pinned, the second factor re-exported from go-xkms, the GDPR records and login routing behind go-qrdb — DC: [#1657](../../issues/1657) — blocked: #3027 (pins), row `authorization` (role and user storage), go-qrdb #2761 `abac-policy-paging-quota` (policy storage), go-xkms #3543 `second-factor` (TOTP)
@@ -30,7 +31,9 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **acme** — re-export the go-xkms ACME service; the own `/api/v1/acme/*` verbs are removed — DC: [#1662](../../issues/1662) — blocked: see issue
 - **audit-logging** — the audit signing key is held in protected memory — DC: [#23](../../issues/23) — blocked: see issue
 - **authorization** — REST permissions derive from the operation; every local role, permission and check is replaced by go-qrdb's — DC: [#338](../../issues/338) — blocked: see issue
+- **builtin-roles-reexport** — go-qrdb's `BuiltInRoles` re-exported by alias in `sdk/go`, for go-trusted-platform — DC: [#2611](../../issues/2611) — open
 - **certificate-authority** — re-export the go-xkms CA, with device identity issued by it; the CA is built by the go-xkms host entry point and kept in the database; the own certificate service is removed — DC: [#1661](../../issues/1661) — blocked: see issue
+- **ca-sign-csr-permission** — CSR signing through the CA authorized by the `ca:sign-csr` permission, tenant-scoped, on all six transports, for go-trusted-platform — DC: [#2611](../../issues/2611) — open
 - **composition** — the node starts through the go-xkms host entry point, with no node, seal, sealed window, cluster transport, CA or first boot built here; the module route-collision guard does not depend on registration order — DC: [#1648](../../issues/1648) — blocked: waits on go-xkms `host-node`
 - **oauth2-oidc** — `acr` / `amr` emitted as documented; an xkms-issued FIDO2 login token verifies against the published JWKS — DC: [#392](../../issues/392), [#486](../../issues/486) — blocked: see issue
 - **object-storage** — object storage and dynamic secrets are tenant-isolated as the compliance model claims — DC: [#32](../../issues/32) — blocked: see issue
@@ -73,6 +76,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **oci-registry** — the OCI registry re-homed as the one registry of the stack: byte-exact manifests, the referrers API, opaque layers and no layer key; mTLS and TPM-attestation authentication — DC: [#1345](../../issues/1345) — blocked: see issue
 - **service-policy** — policy as signed data with one Go engine — DC: [#1347](../../issues/1347) — blocked: see issue
 - **node-package** — one image and unit start a node from one configuration file, serving with mTLS on the first start; the `node` module renders it — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **arm64-node-roles** — every node role go-trusted-platform's Raspberry Pi node runs served by the linux/arm64 build, with arm64 release artifacts and a CI job per role — DC: [#2611](../../issues/2611) — open
 - **seed** — a signed seed brings a new cluster up with its cluster-wide settings, first tenants and automation principal — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **product-configuration** — go-quicbaas's keys declared once on its struct in the one configuration system; lower layers' keys under their owners' names; no loader, hand-bound environment name or settings store here — DC: [#3854](../../issues/3854), [docs/plans/3854.md](docs/plans/3854.md) — blocked: waits on go-xkms `product-configuration` and go-qrdb `stored-configuration`
 - **iac-contract** — create, full read-back, update, delete and lookup by name for tenant, role, assignment, policy, user and project, tested over the kind table — DC: [docs/SPEC.md](docs/SPEC.md) — open
@@ -144,6 +148,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **engine-profiles** — the engine carries profiles and the SDLC is the first; a server without it serves no SDLC surface — [#2694](../../issues/2694) — blocked: after the factory milestone
 - **ca-issuing-hierarchy** — the root signs intermediates only; a platform intermediate issues leaves and a sibling EK issuer issues EK certificates — [#3410](../../issues/3410) — blocked: waits on row `composition`
 - **vtpm-reexport** — the go-xkms vTPM verbs on the six transports; results carry the anchor class and policy can refuse the weaker ones — [#3417](../../issues/3417) — blocked: waits on the go-xkms vTPM rows
+- **dice-root-class** — an attestation result anchored by a verified DICE chain names the DICE root class, for go-trusted-platform — [#2611](../../issues/2611) — blocked: waits on the go-xkms row that adds the DICE root type
 - **failover-fencing** — after a promotion every store and unit start refuses the previous fencing epoch — [#3373](../../issues/3373) — blocked: after dev complete; waits on go-qrdb `async-replica`
 - **identity-provider** — the identity provider contract; Okta behind it, still in core — DC: [#3808](../../issues/3808), [docs/identity-provider/](docs/identity-provider/) — blocked: waits on go-qrdb `idp-role-mapping`
 - **reproducible-builds** — two builds of one commit are byte-identical; CI builds twice and compares — DC: [#3809](../../issues/3809) — open
