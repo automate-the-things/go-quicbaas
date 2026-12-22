@@ -1382,7 +1382,7 @@ func (s *secretsService) SetRotationPolicy(ctx context.Context, req *SetRotation
 		// The caller named no deadline (MCP declares none): the service
 		// schedules the first one interval from now.
 		policy := *req.Policy
-		policy.NextRotation = time.Now().UTC().Truncate(time.Second).Add(policy.Interval)
+		policy.NextRotation = time.Now().UTC().Add(policy.Interval)
 		scheduled := *req
 		scheduled.Policy = &policy
 		req = &scheduled
@@ -1463,7 +1463,7 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 		delete(newMetadata, secretVersionKey)
 		newMetadata["rotation_enabled"] = fmt.Sprintf("%t", req.Policy.Enabled)
 		newMetadata["rotation_interval"] = req.Policy.Interval.String()
-		newMetadata["rotation_next"] = req.Policy.NextRotation.Format(time.RFC3339)
+		newMetadata["rotation_next"] = req.Policy.NextRotation.Format(time.RFC3339Nano)
 		newMetadata[secretRotationRetainKey] = strconv.Itoa(req.Policy.RetainVersions)
 		newMetadata["rotation_lambda"] = req.Policy.RotationLambda
 
@@ -1563,7 +1563,7 @@ func (s *secretsService) GetRotationPolicy(ctx context.Context, req *GetRotation
 		}
 	}
 	if next, ok := metadata["rotation_next"]; ok {
-		if t, err := time.Parse(time.RFC3339, next); err == nil {
+		if t, err := time.Parse(time.RFC3339Nano, next); err == nil {
 			policy.NextRotation = t
 		}
 	}

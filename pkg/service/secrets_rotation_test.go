@@ -413,6 +413,39 @@ func TestSecretsService_RotationPolicyWithoutDeadline(t *testing.T) {
 	assert.True(t, scheduled.After(time.Now().UTC()), "the rotation schedules the next deadline, got %s", scheduled)
 }
 
+// Rotation deadlines keep their fractional seconds: the first deadline the
+// service schedules, a deadline set by the caller, and the deadline each
+// rotation advances to are all kept to the nanosecond.
+func TestSecretsService_RotationDeadlinesKeepFractionalSeconds(t *testing.T) {
+	t.Parallel()
+	svc, mgr := newRotationTestService(t)
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	const interval = 1500 * time.Millisecond
+
+	before := time.Now().UTC()
+	storeWithPolicy(t, svc, acme, "db/scheduled", &SecretRotationPolicy{Enabled: true, Interval: interval})
+	got, err := svc.GetRotationPolicy(acme, &GetRotationPolicyRequest{SecretID: "db/scheduled"})
+	require.NoError(t, err)
+	assert.False(t, got.Policy.NextRotation.Before(before.Add(interval)), "the first deadline lost its fractional seconds: %s", got.Policy.NextRotation)
+
+	deadline := time.Date(2030, 1, 2, 3, 4, 5, 123456789, time.UTC)
+	storeWithPolicy(t, svc, acme, "db/set", &SecretRotationPolicy{Enabled: true, Interval: interval, NextRotation: deadline})
+	got, err = svc.GetRotationPolicy(acme, &GetRotationPolicyRequest{SecretID: "db/set"})
+	require.NoError(t, err)
+	assert.True(t, deadline.Equal(got.Policy.NextRotation), "the stored deadline lost precision: %s", got.Policy.NextRotation)
+
+	const path = "tenant/acme/db/set"
+	sysCtx := secretsRotationWriteContext(auth.NewSystemContext(context.Background()), path)
+	now := deadline.Add(100 * time.Millisecond)
+	data, meta, err := mgr.Get(context.Background(), path)
+	require.NoError(t, err)
+	require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, now))
+	got, err = svc.GetRotationPolicy(acme, &GetRotationPolicyRequest{SecretID: "db/set"})
+	require.NoError(t, err)
+	want := nextSecretRotation(deadline, interval, now)
+	assert.True(t, want.Equal(got.Policy.NextRotation), "the advanced deadline is %s, want %s", got.Policy.NextRotation, want)
+}
+
 func TestSecretsRotationWriteContext(t *testing.T) {
 	t.Parallel()
 	tenant, ok := tenantctx.Lookup(secretsRotationWriteContext(context.Background(), "tenant/acme/db/pass"))

@@ -253,7 +253,7 @@ func secretRotationDue(metadata map[string]string, now time.Time) bool {
 	if enabled, _ := strconv.ParseBool(metadata[secretRotationEnabledKey]); !enabled {
 		return false
 	}
-	next, err := time.Parse(time.RFC3339, metadata[secretRotationNextKey])
+	next, err := time.Parse(time.RFC3339Nano, metadata[secretRotationNextKey])
 	if err != nil || next.IsZero() {
 		// An enabled policy with no deadline (one set before the service
 		// scheduled the first) is due: the rotation schedules the next.
@@ -313,7 +313,9 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	if !ok {
 		return &SecretVersionNotReportedError{Operation: "rotation write", SecretID: path}
 	}
-	previous, _ := time.Parse(time.RFC3339, metadata[secretRotationNextKey])
+	// Deadlines keep full precision: an interval below a second advances
+	// by itself, not by whole seconds.
+	previous, _ := time.Parse(time.RFC3339Nano, metadata[secretRotationNextKey])
 
 	newMetadata := make(map[string]string, len(metadata)+2)
 	for k, v := range metadata {
@@ -321,8 +323,8 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	}
 	delete(newMetadata, secretVersionKey)
 	newMetadata[secretRotationReasonKey] = secretRotationScheduled
-	newMetadata[secretRotationLastKey] = now.Format(time.RFC3339)
-	newMetadata[secretRotationNextKey] = nextSecretRotation(previous, interval, now).Format(time.RFC3339)
+	newMetadata[secretRotationLastKey] = now.Format(time.RFC3339Nano)
+	newMetadata[secretRotationNextKey] = nextSecretRotation(previous, interval, now).Format(time.RFC3339Nano)
 
 	// The write holds only while the secret is still at the version this
 	// scan read: an update, a policy change, a delete or a destroy and
