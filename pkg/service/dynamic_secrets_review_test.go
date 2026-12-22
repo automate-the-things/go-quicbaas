@@ -164,6 +164,10 @@ func (k *stallingLeaseKV) PutIfAbsent(ctx context.Context, key string, value []b
 	return k.KVStore.(roleCreator).PutIfAbsent(ctx, key, value)
 }
 
+func (k *stallingLeaseKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return k.KVStore.(recordDeleter).CompareAndDelete(ctx, key, expected)
+}
+
 // A process that stops after the credential is minted and before its lease
 // is written leaves an issuance record, written before the mint, and the
 // boot cleanup revokes the material it names.
@@ -369,6 +373,10 @@ func (k *stallingPrefixKV) CompareAndSwap(ctx context.Context, key string, expec
 func (k *stallingPrefixKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	k.stall(key)
 	return k.KVStore.(roleCreator).PutIfAbsent(ctx, key, value)
+}
+
+func (k *stallingPrefixKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return k.KVStore.(recordDeleter).CompareAndDelete(ctx, key, expected)
 }
 
 func (k *stallingPrefixKV) waitStalled(t *testing.T) {
@@ -744,6 +752,10 @@ func (k *getHookKV) CompareAndSwap(ctx context.Context, key string, expected, ne
 
 func (k *getHookKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	return k.KVStore.(roleCreator).PutIfAbsent(ctx, key, value)
+}
+
+func (k *getHookKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return k.KVStore.(recordDeleter).CompareAndDelete(ctx, key, expected)
 }
 
 // An issuance that publishes its credential record and deletes its issuance
