@@ -385,17 +385,15 @@ func rotationPolicyToProto(op string, p *secretsclient.RotationPolicy) (*pb.Secr
 	if err != nil {
 		return nil, err
 	}
-	var next int64
-	if !p.NextRotation.IsZero() {
-		next = p.NextRotation.Unix()
+	out := &pb.SecretRotationPolicy{
+		Enabled:        p.Enabled,
+		RetainVersions: retain,
+		RotationLambda: p.RotationLambda,
 	}
-	return &pb.SecretRotationPolicy{
-		Enabled:         p.Enabled,
-		IntervalSeconds: int64(p.Interval / time.Second),
-		NextRotation:    next,
-		RetainVersions:  retain,
-		RotationLambda:  p.RotationLambda,
-	}, nil
+	if err := apigrpc.SetSecretRotationTimes(out, p.NextRotation, p.Interval); err != nil {
+		return nil, errors.NewInvalidInput(op, "rotation deadline is out of range")
+	}
+	return out, nil
 }
 
 // handleGetRotationPolicy retrieves a secret's rotation policy. The SDK client
@@ -415,14 +413,12 @@ func (h *secretsHandler) handleGetRotationPolicy(ctx context.Context, req interf
 	if p == nil {
 		return nil, errors.NewNotFound("secretsHandler.handleGetRotationPolicy", "rotation policy not found")
 	}
-	out := &secretsclient.RotationPolicy{
+	next, interval := apigrpc.SecretRotationTimes(p)
+	return &secretsclient.RotationPolicy{
 		Enabled:        p.GetEnabled(),
-		Interval:       time.Duration(p.GetIntervalSeconds()) * time.Second,
+		Interval:       interval,
+		NextRotation:   next,
 		RetainVersions: int(p.GetRetainVersions()),
 		RotationLambda: p.GetRotationLambda(),
-	}
-	if p.GetNextRotation() != 0 {
-		out.NextRotation = time.Unix(p.GetNextRotation(), 0)
-	}
-	return out, nil
+	}, nil
 }
