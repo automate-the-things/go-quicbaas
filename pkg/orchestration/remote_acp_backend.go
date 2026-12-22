@@ -280,6 +280,95 @@ type RemoteACPBackend struct {
 	// relays maps session ID -> the cancel of that session's signing relay.
 	// Close cancels it; a relay the agent ends removes itself.
 	relays sync.Map
+
+	// opsMu guards activeOps and retired. An operation (an RPC, an Infer
+	// stream, a signing relay) holds the pool open while it runs; a retired
+	// instance closes its pool when the last one ends (Retire).
+	opsMu     sync.Mutex
+	activeOps int
+	retired   bool
+}
+
+// beginOp admits an operation that uses the conn pool and returns the
+// function that ends it. Ending the last operation of a retired instance
+// closes its pool.
+//
+// A retired instance admits nothing: the check and the count are taken under
+// the lock Retire takes, so no operation starts on a pool retirement has
+// closed or is about to close. The caller resolves the backend again.
+func (b *RemoteACPBackend) beginOp() (func(), error) {
+	b.opsMu.Lock()
+	if b.retired {
+		b.opsMu.Unlock()
+		return nil, errRemoteBackendRetired
+	}
+	b.activeOps++
+	b.opsMu.Unlock()
+	return b.opRelease(), nil
+}
+
+// holdOp records an operation started inside one beginOp admitted (a
+// session's signing relay, opened by its spawn), so it is never refused: the
+// pool is still open because the admitting operation holds it.
+func (b *RemoteACPBackend) holdOp() func() {
+	b.opsMu.Lock()
+	b.activeOps++
+	b.opsMu.Unlock()
+	return b.opRelease()
+}
+
+// opRelease returns the function that ends one recorded operation.
+func (b *RemoteACPBackend) opRelease() func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			b.opsMu.Lock()
+			b.activeOps--
+			closeNow := b.retired && b.activeOps == 0
+			b.opsMu.Unlock()
+			if closeNow {
+				_ = b.CloseAll()
+			}
+		})
+	}
+}
+
+// errRemoteBackendRetired is beginOp's refusal on a retired instance.
+var errRemoteBackendRetired = errors.New("remote backend retired: resolve the node's backend again")
+
+// Retire marks an instance the pool no longer hands out (its node was
+// re-enrolled or its trust changed). Its conn pool is closed as soon as no
+// operation uses it: at once when none runs, else when the last one ends.
+// Safe to call more than once.
+func (b *RemoteACPBackend) Retire() {
+	b.opsMu.Lock()
+	b.retired = true
+	closeNow := b.activeOps == 0
+	b.opsMu.Unlock()
+	if closeNow {
+		_ = b.CloseAll()
+	}
+}
+
+// isRetired reports whether Retire was called.
+func (b *RemoteACPBackend) isRetired() bool {
+	b.opsMu.Lock()
+	defer b.opsMu.Unlock()
+	return b.retired
+}
+
+// PoolClosed reports whether the instance's conn pool has been closed.
+func (b *RemoteACPBackend) PoolClosed() bool {
+	b.pool.mu.Lock()
+	defer b.pool.mu.Unlock()
+	return b.pool.closed
+}
+
+// ActiveOps reports how many operations hold the instance's pool open.
+func (b *RemoteACPBackend) ActiveOps() int {
+	b.opsMu.Lock()
+	defer b.opsMu.Unlock()
+	return b.activeOps
 }
 
 // Compile-time interface checks.
@@ -384,10 +473,22 @@ func (b *RemoteACPBackend) ResolvedAgentID() string {
 func (b *RemoteACPBackend) Close(ctx context.Context, sessionID string) error {
 	// The session's signing window closes with it, whatever the daemon says.
 	b.stopSigningRelay(sessionID)
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return err
 	}
+	return b.closeAdmitted(ctx, client, sessionID)
+}
+
+// closeAdmitted sends FleetRuntime.Close inside an operation the caller was
+// already admitted for, so a Retire since then does not refuse it: the pool
+// is open while that operation holds it.
+func (b *RemoteACPBackend) closeAdmitted(ctx context.Context, client proto.FleetRuntimeClient, sessionID string) error {
 	rpcCtx, err := b.authCtx(ctx)
 	if err != nil {
 		return err
@@ -413,6 +514,11 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 	if req == nil {
 		return nil, &InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -540,7 +646,10 @@ func (b *RemoteACPBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 	// fails the spawn, and the session it was for is closed.
 	if relaySpec != nil {
 		if relayErr := b.openSigningRelay(ctx, client, resp.GetSessionId(), relaySocket, relaySpec.GetPublicKeys()); relayErr != nil {
-			if closeErr := b.Close(context.WithoutCancel(ctx), resp.GetSessionId()); closeErr != nil {
+			// Closed inside the spawn's own operation: a Retire meanwhile
+			// must not leave the session running without its relay.
+			b.stopSigningRelay(resp.GetSessionId())
+			if closeErr := b.closeAdmitted(context.WithoutCancel(ctx), client, resp.GetSessionId()); closeErr != nil {
 				b.logger.Warnf("remote_acp_backend: close session %s after its relay failed: %v", resp.GetSessionId(), closeErr)
 			}
 			return nil, relayErr
@@ -640,6 +749,11 @@ func (b *RemoteACPBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 	if req == nil {
 		return nil, &InputValidationError{Field: "request", Message: "cannot be nil"}
 	}
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -770,6 +884,16 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 		return nil, &RemoteBackendMismatchError{Op: "Infer", Bound: b.backend, Requested: req.Backend}
 	}
 
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			release()
+		}
+	}()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -797,7 +921,9 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 	}
 
 	ch := make(chan *InferChunk, 32)
+	handedOff = true
 	go func() {
+		defer release()
 		defer close(ch)
 		gotChunk := false
 		for {
@@ -853,6 +979,11 @@ func (b *RemoteACPBackend) Infer(ctx context.Context, req *InferRequest) (<-chan
 // translated back into the package's own typed error here, at the seam that
 // knows it came off the wire.
 func (b *RemoteACPBackend) Status(ctx context.Context, sessionID string) (*SessionStatus, error) {
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -891,6 +1022,11 @@ func (b *RemoteACPBackend) ExecInSession(ctx context.Context, sessionID string, 
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return nil, err
@@ -940,6 +1076,11 @@ func (b *RemoteACPBackend) RemoveWorkspace(ctx context.Context, ws *SessionWorks
 	if ws.TenantID != b.registration.TenantID {
 		return false, &SessionWorkspaceTenantError{SpawnTenant: b.registration.TenantID, WorkspaceTenant: ws.TenantID}
 	}
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return false, opErr
+	}
+	defer release()
 	client, err := b.client(ctx)
 	if err != nil {
 		return false, err
@@ -991,6 +1132,11 @@ func (b *RemoteACPBackend) ToolGuidance() string { return "" }
 //
 // Implements orchestration.ModelLister.
 func (b *RemoteACPBackend) ListModels(ctx context.Context) ([]string, error) {
+	release, opErr := b.beginOp()
+	if opErr != nil {
+		return nil, opErr
+	}
+	defer release()
 	cl, err := b.client(ctx)
 	if err != nil {
 		return nil, b.routingError("ListModels", &RemoteBackendDialError{Host: b.registration.Host, Err: err})

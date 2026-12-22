@@ -315,6 +315,10 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// service (503 until it can be built).
 	s.wireOCIRegistry(restServer)
 
+	// Serve the OpenTofu http state backend at /api/v1/state/{name} over
+	// the object-storage service and its catalog's KV (503 until both run).
+	s.wireStateBackend(restServer)
+
 	// Keep the module's qrdb ModuleAuthFallback seam wired for compatibility
 	// with qrdb's module extension contract. The node-level authenticator is the
 	// normal platform-bearer path for every transport; this fallback remains a

@@ -59,7 +59,7 @@ func TestRemoteBackendPool_RetainedBackendReconnectsUnderANewlyTrustedCA(t *test
 	acceptLink(t, b, "the node under the CA trusted at build")
 
 	trust.add(caB)
-	if got, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != b {
+	if got, _, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != b {
 		t.Fatal("the backend verified under a CA still trusted left the pool when another CA joined")
 	}
 	reissued := issueNodeCert(t, caB, "agent-reissued", key)
@@ -255,7 +255,7 @@ func TestRemoteBackendPool_TrustChangeLeavesEmbeddedLinks(t *testing.T) {
 
 	trust.remove(caA)
 	pool.revalidateLinks()
-	if got, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != b {
+	if got, _, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != b {
 		t.Fatal("a trust change dropped the embedded agent's backend")
 	}
 	acceptLink(t, b, "the embedded agent after a trust change")

@@ -303,10 +303,10 @@ func TestRemoteBackendPool_TrustGenerationIsPerHost(t *testing.T) {
 
 	// Host A's CA leaves the trust, which moves the whole generation.
 	trust.remove(caA)
-	if got, _, ok := pool.cachedBackend(regB, "codex"); !ok || got != first[regB.Host] {
+	if got, _, _, ok := pool.cachedBackend(regB, "codex"); !ok || got != first[regB.Host] {
 		t.Fatal("a change of host A's trust retired host B's pooled backend")
 	}
-	if _, _, ok := pool.cachedBackend(regA, "codex"); ok {
+	if _, _, _, ok := pool.cachedBackend(regA, "codex"); ok {
 		t.Fatal("host A's pooled backend outlived the CA its chain was verified under")
 	}
 
@@ -348,10 +348,10 @@ func TestRemoteBackendPool_TrustIsRecordedPerBackend(t *testing.T) {
 	refuseLink(t, codex, "a certificate for another key", handshakeRefusedText)
 
 	trust.remove(caA)
-	if _, _, ok := pool.cachedBackend(reg, "claude"); ok {
+	if _, _, _, ok := pool.cachedBackend(reg, "claude"); ok {
 		t.Fatal("the backend verified under the removed CA is still pooled")
 	}
-	if got, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != codex {
+	if got, _, _, ok := pool.cachedBackend(reg, "codex"); !ok || got != codex {
 		t.Fatal("the backend verified under the still-trusted CA was retired")
 	}
 }
@@ -419,7 +419,7 @@ func TestRemoteBackendPool_EvictedBackendIsClosed(t *testing.T) {
 	acceptLink(t, b, "the node under the CA about to be withdrawn")
 
 	trust.remove(caA)
-	if _, _, ok := pool.cachedBackend(reg, "codex"); ok {
+	if _, _, _, ok := pool.cachedBackend(reg, "codex"); ok {
 		t.Fatal("the backend verified under the withdrawn CA is still pooled")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

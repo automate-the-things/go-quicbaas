@@ -869,6 +869,10 @@ func rawRouteSpecs() []RouteSpec {
 	// RAG surface: contributed by the rag build-tag variant.
 	specs = append(specs, ragRouteSpecs()...)
 
+	// OpenTofu http state backend: permission routes like the object
+	// routes above, listed method by method (stateBackendRouteSpecs).
+	specs = append(specs, stateBackendRouteSpecs()...)
+
 	// Module-only surfaces (routes_iam.go) that DO derive their Auth from the
 	// PEP mapper the same way the surfaces above do: every one of these chi
 	// mounts is wrapped in useAPIAuthzMiddleware on the legacy listener, so
@@ -928,6 +932,26 @@ func ociRegistryRouteSpecs() []RouteSpec {
 		{Method: "PUT", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
 		{Method: "PATCH", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
 		{Method: "DELETE", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+	}
+}
+
+// stateBackendRouteSpecs is the OpenTofu http state backend at
+// /api/v1/state/{name}: one route per method the protocol uses, listed one
+// by one rather than with Handle, which would admit every method. They are
+// upload routes (a state can be large) and permission routes, stamped from
+// the frozen table (routes_permissions_generated.go): GET reads with
+// objstore:get, POST writes with objstore:put, DELETE removes with
+// objstore:delete, and LOCK and UNLOCK, which change what may write the
+// state, take objstore:put.
+func stateBackendRouteSpecs() []RouteSpec {
+	state := func(s *Server) http.HandlerFunc { return s.HandleStateBackend }
+	const pattern = "/api/v1/state/{" + stateBackendNameParam + "}"
+	return []RouteSpec{
+		{Method: http.MethodDelete, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: http.MethodGet, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: MethodLock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: http.MethodPost, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: MethodUnlock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
 	}
 }
 

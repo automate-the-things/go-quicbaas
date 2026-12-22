@@ -371,6 +371,10 @@ type Server struct {
 
 	// Object storage catalog components
 	catalogManager catalog.CatalogManager
+	// catalogKV is the KV catalogManager's storage runs on. The state
+	// backend keeps its locks in it (lifecycle_statebackend.go), so that a
+	// state write's catalog transaction can be conditional on its lock.
+	catalogKV      catalog.KV
 	backendManager catalog.BackendManager
 	workerManager  *catalog.WorkerManager
 
