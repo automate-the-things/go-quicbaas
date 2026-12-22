@@ -32,15 +32,16 @@ const claimRaceTenant = "acme-inc"
 
 // claimFor takes a claim on the begun registration the way a finish or a
 // cleanup on another node would.
-func claimFor(t *testing.T, svc *selfRegService, state, holder string, now time.Time) {
+func claimFor(t *testing.T, svc *selfRegService, state, holder string, now time.Time) iam.SelfRegistrationFence {
 	t.Helper()
-	_, err := svc.tenants.ClaimSelfRegistration(context.Background(), claimRaceTenant, iam.SelfRegistrationClaim{
+	tenant, err := svc.tenants.ClaimSelfRegistration(context.Background(), claimRaceTenant, iam.SelfRegistrationClaim{
 		State:  state,
 		Holder: holder,
 		Lease:  registrationClaimLease,
 		Now:    now,
 	})
 	require.NoError(t, err)
+	return iam.SelfRegistrationFenceOf(tenant)
 }
 
 func boundCount(c *xkmsCeremony) int {
@@ -61,7 +62,7 @@ func TestRegistrationClaim_CleanupAfterFinishCompletedKeepsTenant(t *testing.T) 
 	require.Len(t, users, 1)
 
 	// The finish claims the registration on one node...
-	claimFor(t, svc, iam.SelfRegistrationFinishing, "finish-A", time.Time{})
+	fence := claimFor(t, svc, iam.SelfRegistrationFinishing, "finish-A", time.Time{})
 
 	// ...cleanup on another node reaches it before the finish completes...
 	err := discardUnfinishedTenant(ctx, svc.tenants, svc.store, claimRaceTenant, "")
@@ -72,7 +73,7 @@ func TestRegistrationClaim_CleanupAfterFinishCompletedKeepsTenant(t *testing.T) 
 	active := iam.LifecycleActive
 	_, err = svc.store.UpdateUser(ctx, claimRaceTenant, users[0].ID, iam.UpdateUserOptions{Lifecycle: &active})
 	require.NoError(t, err)
-	_, err = svc.tenants.UpdateTenant(ctx, claimRaceTenant, iam.UpdateTenantOptions{FinishSelfRegistration: true})
+	_, err = svc.tenants.FinishSelfRegistration(ctx, claimRaceTenant, fence)
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{claimRaceTenant}, tenantIDs(t, handler), "the finished tenant is kept")
