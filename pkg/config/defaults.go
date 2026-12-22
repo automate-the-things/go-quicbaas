@@ -266,6 +266,7 @@ func DefaultConfig() *Config {
 				NPMRegistryURL:  "https://registry.npmjs.org",
 				RefreshInterval: 24 * time.Hour,
 				PassTimeout:     time.Hour,
+				SmokeBackend:    "claude",
 				SmokeModel:      "claude-opus-5-5",
 			},
 			// The inference providers and model families the factory runs
