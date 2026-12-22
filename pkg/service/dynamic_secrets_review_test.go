@@ -687,6 +687,34 @@ func TestDynamicSecrets_ValidateCredentialLeaseAnswersNeverMinted(t *testing.T) 
 	require.NoError(t, <-done)
 }
 
+
+// A destroyed credential's name is never released: once its lease is
+// revoked and every record of it is gone, ValidateCredentialLease still
+// answers the ID as minted here, so the direct credential API keeps refusing
+// to store under the name, and a superseded revoke whose delete by name
+// lands after the records are gone finds nothing but the minted value's
+// absence, never a replacement.
+func TestDynamicSecrets_DestroyedCredentialNameStaysReserved(t *testing.T) {
+	f := newMaterialFixture(t)
+	sys := tenantctx.WithSystem(context.Background())
+	resp := f.generate(t, sys, 0)
+	id := resp.Credential.CredentialID
+
+	_, err := f.svc.RevokeLease(sys, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	require.False(t, f.stores.has("", credstore.ReferenceName(id)), "the revoke left the material")
+	record, err := f.svc.loadCredential(sys, id)
+	require.NoError(t, err)
+	require.Nil(t, record, "the revoke left the credential record")
+	pending, err := f.kv.Get(sys, MintCleanupPrefix+id)
+	require.True(t, err != nil || len(pending) == 0, "the revoke left the issuance record")
+
+	err = f.svc.ValidateCredentialLease(sys, id)
+	require.Error(t, err, "a destroyed credential was valid")
+	require.NotErrorIs(t, err, ErrNotGeneratedCredential,
+		"a destroyed credential's name was released as one stored by hand, so a replacement could be stored where a late revoke deletes by name")
+}
+
 // getHookKV runs onGet once, just before the first read of key, so a test
 // can complete a concurrent writer between two reads of the service.
 type getHookKV struct {

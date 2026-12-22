@@ -47,6 +47,14 @@ const (
 	// only once the material is revoked; a leftover is retried at boot.
 	MintCleanupPrefix = "/_mint_cleanup/"
 
+	// MintedNamePrefix keys the permanent marker of a credential ID this
+	// service minted under. It is written before the issuance record and
+	// never deleted, so a destroyed credential's name is never answered as
+	// one stored by hand: the direct credential API keeps refusing to write
+	// it, and a revoke whose delete by name lands late, after every record
+	// of the credential is gone, can never reach a replacement.
+	MintedNamePrefix = "/_minted_names/"
+
 	// leaseMetaRole, leaseMetaCredentialID and leaseMetaGenerator are the
 	// metadata keys GenerateCredential writes on a credential's lease.
 	//
@@ -1428,6 +1436,9 @@ type mintCleanup struct {
 	// any token is here: each owner removes its own once its revoke has
 	// returned, and only an owner that never reports (a node that died) is
 	// outwaited, for mintCleanupSupersededQuarantine after SupersededAt.
+	// Past it the record goes, but the name does not: its MintedNamePrefix
+	// marker keeps it the service's, so no replacement is ever stored
+	// under it for an outwaited delete to reach.
 	Superseded   []string  `json:"superseded,omitempty"`
 	SupersededAt time.Time `json:"superseded_at,omitempty"`
 }
@@ -1730,6 +1741,10 @@ func (s *dynamicSecretsHandler) writeIssuanceRecord(ctx context.Context, generat
 	data, err := json.Marshal(task)
 	if err != nil {
 		return "", nil, api.NewMarshalError(err)
+	}
+	// The name is reserved for good before anything can be minted under it.
+	if err := s.store.Put(ctx, MintedNamePrefix+credential.CredentialID, []byte(generatorType)); err != nil {
+		return "", nil, api.NewStorageOperationError("dynamicSecretsHandler.reserveMint", "reserve credential name", err)
 	}
 	key := MintCleanupPrefix + credential.CredentialID
 	if err := s.store.Put(ctx, key, data); err != nil {
@@ -2286,8 +2301,9 @@ var ErrNotGeneratedCredential = stderrors.New("not a generated credential")
 // ValidateCredentialLease returns nil only while the credential's lease is
 // active: a credential still being issued, with no lease, or with a lease
 // that is revoked or past its ExpiresAt is refused, whether or not the reaper
-// has run. An ID with neither a credential nor an issuance record was never
-// minted here, and is answered with ErrNotGeneratedCredential.
+// has run. An ID with no credential record, no issuance record and no
+// minted-name marker was never minted here, and is answered with
+// ErrNotGeneratedCredential; a destroyed credential's ID is not found.
 func (s *dynamicSecretsHandler) ValidateCredentialLease(ctx context.Context, credentialID string) error {
 	ctx, bindErr := bindCallerTenant(ctx)
 	if bindErr != nil {
@@ -2324,7 +2340,17 @@ func (s *dynamicSecretsHandler) ValidateCredentialLease(ctx context.Context, cre
 				return err
 			}
 			if record == nil {
-				return ErrNotGeneratedCredential
+				// A credential whose records are all gone was destroyed,
+				// and its name stays the service's: only a name with no
+				// minted marker either is one stored by hand.
+				minted, err := s.store.Get(ctx, MintedNamePrefix+credentialID)
+				if err != nil && !errors.IsNotFound(err) {
+					return api.NewStorageOperationError("dynamicSecretsHandler.ValidateCredentialLease", "read minted name", err)
+				}
+				if err != nil || len(minted) == 0 {
+					return ErrNotGeneratedCredential
+				}
+				return api.NewNotFoundByNameError("dynamicSecretsHandler.ValidateCredentialLease", "credential", credentialID)
 			}
 		}
 	}
