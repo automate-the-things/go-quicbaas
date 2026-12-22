@@ -267,8 +267,9 @@ MCP transport against a node is broken for module operations until (a) or
 
 ### Still failing at the pins (unit tier, `pkg/server` only)
 
-- The nine tests of Q25 cause one: the option go-xkms needs is above. They
-  stay failing until a go-xkms alpha carries `WithCertUserService`.
+- None of the earlier list. The nine tests of Q25 cause one pass at go-xkms
+  v0.70.0-alpha: the node passes its own user service to the module's PIV
+  certificate lookup (`WithServiceModuleCertUserService`).
 
 Resolved since, each by following the lower layer:
 
@@ -302,32 +303,47 @@ refused.
 
 ### Module MCP tools: migration status
 
-Decided: (a). Done: the parameter store. The SDK's MCP transport calls the
-derived tool of each `quicbaas.parameterstore.v1.ParameterStore` method
-through a generated client over a derived-tool connection
-(`sdk/go/transport/mcp/derived_tools.go`); the CLI follows through the SDK
-client. The server's SDK naming contract counts those derived tools as
-registered.
+Decided: (a). The SDK's MCP transport serves a migrated service through the
+gRPC transport's own per-service conversion, run on a client connection
+whose unary calls are the node's derived tools: the gRPC transport registers
+its dispatcher with `sdk/go/transport/internal/grpcverbs`, and
+`sdk/go/transport/mcp/derived_services.go` lists, per migrated service, the
+gRPC method each SDK verb calls (which is also what `ToolName` answers). A
+service moves by adding its table, removing the transport's hand-named
+handler, removing the server's hand-registered tools (registry,
+`authz_qrdb.go` entries, their tests, after checking the gRPC servicer's
+tests cover what they asserted), and adding the service's descriptor to the
+naming contract and a case to the node-level check
+(`pkg/server/derived_surface_authz_e2e_test.go`).
 
-Remaining, in this order: (1) remove the hand-registered
-`quicbaas_parameter_*` tools from `pkg/api/mcp` (registry, `authz_qrdb.go`
-table, the messaging-tools tests that enumerate them) once their handler
-tests are matched by the gRPC server's ParameterStore tests; (2) move every
-other SDK MCP handler whose service is in `grpcRegistrations` the same way,
-service by service (account, agents, attestation, certificate extensions,
-dynamic secrets, embedding, KMS (KeyManagement), messaging, object storage and
-its admin, Ollama, orchestrator, project, prompt, RAG, registry, scheduler,
+Done: the parameter store, agent accounts (`AccountService`), prompt sets
+(`PromptService`).
+
+Remaining, in this order: agents, attestation, certificate extensions,
+dynamic secrets, embedding, KMS (KeyManagement), messaging, object storage
+and its admin, Ollama, orchestrator, project, RAG, registry, scheduler,
 SDLC, secrets management, services, SSH, vector and its admin, federation,
-session); (3) list the tools with no gRPC method for a decision. Services the
-module registers `grpcOnly` or `unixOnly` (Crypto, OCI registry, IAM, Audit,
-PEP, policy documents, certificate, trust, PIV) get no derived tool on the
-node's MCP server; their SDK MCP verbs have no derived tool to move to and
-are listed with (3).
+session. For each, the gRPC transport's verb must call only unary methods of
+services the module registers on the node (a streaming verb keeps no MCP
+tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.
 
-Node-level check (a caller without the permission refused on the derived
-REST route and MCP tool, one with it served, for a sample of every service)
-is not written: no test here yet starts a network-serving node with
-permissioned identities. It is the next slice's first item.
+Services the module registers `grpcOnly` or `unixOnly` (Crypto, OCI
+registry, IAM, Audit, PEP, policy documents, certificate, trust, PIV) get no
+derived tool on the node's MCP server, so their SDK MCP verbs have none to
+move to; each needs a decision (a registration that derives tools, or no
+MCP verb), and none is invented here.
+
+The TypeScript SDK (`sdk/typescript`) still calls the removed
+`quicbaas_agent_account_*`, `quicbaas_parameter_*` and `prompt_*` tools over
+MCP; it follows in its own change.
+
+Node-level check: written. It boots a network-serving node with
+RequireAuthz on and, for a method of every migrated service, asserts that a
+user whose only role grants the declared permission is admitted on the
+derived REST route (200) and through the SDK verb over MCP, and that a user
+with no role is refused on both (403, forbidden). go-qrdb denies the
+tenant-only `parameters` family to the system tenant, so that case's callers
+belong to a provisioned ordinary tenant.
 
 ## Q27: direct EK and AK device-identity issuance at go-xkms v0.69
 
