@@ -678,7 +678,7 @@ proto-gen: check-proto-tools ## Generate protobuf code from .proto files
 		--go_out=. --go_opt=paths=source_relative \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		--go-grpc_opt=require_unimplemented_servers=false \
-		$(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto
+		$(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto $(PROTO_DIR)/idp/*.proto
 	@echo "$(GREEN)Protobuf code generated successfully$(NC)"
 
 .PHONY: proto-lint
@@ -686,7 +686,7 @@ proto-lint: ## Lint proto files
 	@echo "$(BLUE)Linting proto files...$(NC)"
 	@if ! command -v buf > /dev/null; then \
 		echo "$(YELLOW)buf not installed, using protoc lint...$(NC)"; \
-		$(PROTOC) --descriptor_set_out=/dev/null $(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto; \
+		$(PROTOC) --descriptor_set_out=/dev/null $(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto $(PROTO_DIR)/idp/*.proto; \
 	else \
 		$(BUF) lint; \
 	fi
@@ -2121,7 +2121,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag plugin-namespace
+	workerimage kubernetes-build-tag plugin-namespace plugin-ingress
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2187,6 +2187,7 @@ FEATURE_PATHS_workerimage       := test/integration/workerimage/
 FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
 FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
 	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
+FEATURE_PATHS_plugin-ingress    := test/integration/plugin_ingress/ pkg/pluginingress/
 # Support code every feature uses: a change here runs every feature, and its
 # own tests belong to every feature (they run in `make integration-test`).
 INTEGRATION_SHARED_PATHS := test/integration/helpers/ test/integration/certfixture/ test/integration/authzfake/
@@ -3785,8 +3786,9 @@ lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer s
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
 # both ship in the devcontainer toolchain image). ACTIONLINT_FILES names the
-# workflows held to it: ci.yml and release.yml (#3466).
-ACTIONLINT_FILES ?= .github/workflows/ci.yml .github/workflows/release.yml
+# workflows held to it: ci.yml, release.yml (#3466) and release-on-push.yml
+# (#3846).
+ACTIONLINT_FILES ?= .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/release-on-push.yml
 actionlint: ## Lint the GitHub Actions workflows with actionlint and shellcheck
 	@actionlint $(ACTIONLINT_FILES)
 
@@ -5661,6 +5663,11 @@ integration-test-kubernetes-build-tag: ## Run the kubernetes build tag integrati
 integration-test-plugin-namespace: ## Run the plugin namespace guard suite (guards pass on the shipped tags; a planted reserved name fails the build). No Docker.
 	@echo "$(BLUE)Running plugin namespace guard integration tests...$(NC)"
 	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_namespace/...
+
+.PHONY: integration-test-plugin-ingress
+integration-test-plugin-ingress: ## Run the plugin ingress host listener suite (TCP and UDP on loopback: client address delivered, rate limit, removed port). No Docker.
+	@echo "$(BLUE)Running plugin ingress host listener integration tests...$(NC)"
+	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 10m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_ingress/...
 
 # =============================================================================
 # KV Store Adapter Tests
