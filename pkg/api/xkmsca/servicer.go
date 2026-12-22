@@ -618,6 +618,19 @@ func (a *xkmsCAServicer) IsRevoked(_ context.Context, req *xkmstransport.IsRevok
 	return resp, nil
 }
 
+// OfflineSigningRequests refuses with go-xkms's operation-not-supported
+// error: the embedded CA keeps its root key on the node, so it never stands
+// under an offline root and has no signing request waiting.
+func (a *xkmsCAServicer) OfflineSigningRequests(_ context.Context, _ *xkmstransport.OfflineSigningRequestsRequest) (*xkmstransport.OfflineSigningRequestsResponse, error) {
+	return nil, xkmssdk.ServiceErrOperationNotSupported
+}
+
+// ImportIssuedCA refuses with go-xkms's operation-not-supported error, for
+// the reason OfflineSigningRequests gives; nothing is stored.
+func (a *xkmsCAServicer) ImportIssuedCA(_ context.Context, _ *xkmstransport.ImportIssuedCARequest) (*xkmstransport.ImportIssuedCAResponse, error) {
+	return nil, xkmssdk.ServiceErrOperationNotSupported
+}
+
 // parseSANs splits prefixed SAN strings ("DNS:x", "IP:y", "Email:z",
 // "URI:u") into a TrustedCASubjectAlternativeNames struct. Entries with
 // no prefix default to DNS, matching the go-xkms behaviour.

@@ -222,7 +222,7 @@ func TestNewCertLoginTenantModule_RejectsBadInput(t *testing.T) {
 		require.Nil(t, got)
 		var want *ModuleExtensionMissingError
 		require.ErrorAs(t, err, &want)
-		require.Equal(t, "ModuleMCPToolPermissioner", want.Extension)
+		require.Equal(t, "ModuleAuthFallback", want.Extension)
 	})
 }
 

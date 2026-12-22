@@ -308,6 +308,17 @@ func (s *CAService) IsRevoked(ctx context.Context, req *xkmstransport.IsRevokedR
 	return &xkmstransport.IsRevokedResponse{Revoked: revoked}, nil
 }
 
+// OfflineSigningRequests refuses as the production servicer does: the test
+// CA never stands under an offline root.
+func (s *CAService) OfflineSigningRequests(_ context.Context, _ *xkmstransport.OfflineSigningRequestsRequest) (*xkmstransport.OfflineSigningRequestsResponse, error) {
+	return nil, xkmssdk.ServiceErrOperationNotSupported
+}
+
+// ImportIssuedCA refuses as the production servicer does.
+func (s *CAService) ImportIssuedCA(_ context.Context, _ *xkmstransport.ImportIssuedCARequest) (*xkmstransport.ImportIssuedCAResponse, error) {
+	return nil, xkmssdk.ServiceErrOperationNotSupported
+}
+
 // bundle returns the CA certificate PEM, or nil when the CA cannot produce one.
 func (s *CAService) bundle() []byte {
 	s.t.Helper()
