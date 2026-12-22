@@ -23,6 +23,7 @@ DELETE /api/v1/kv/{type}/{key} permission kv:delete
 DELETE /api/v1/messaging/channels/{name} permission messaging:channel_delete
 DELETE /api/v1/messaging/subscribe/{id} permission messaging:unsubscribe
 DELETE /api/v1/objects/* permission objstore:delete
+DELETE /api/v1/state/{name} permission objstore:delete
 DELETE /api/v1/fleet/placements/{name} permission placement:manage
 DELETE /api/v1/fleet/{nodeID} permission orchestrator:close
 DELETE /api/v1/orchestrator/jobs/{jobID} permission orchestrator:close
@@ -165,6 +166,7 @@ GET /api/v1/object-backends permission objstore:read_backend
 GET /api/v1/object-backends/{name}/health permission objstore:read_backend
 GET /api/v1/objects/ permission objstore:list
 GET /api/v1/objects/* permission objstore:get
+GET /api/v1/state/{name} permission objstore:get
 GET /api/v1/objects/by-tag permission objstore:get
 GET /api/v1/objects/by-tenant/{tenant} permission objstore:get
 GET /api/v1/ollama/health permission ollama:health
@@ -318,6 +320,7 @@ GET /v2/* public -:-
 HEAD /acme/directory public -:-
 HEAD /acme/new-nonce public -:-
 HEAD /api/v1/objects/* permission objstore:head
+LOCK /api/v1/state/{name} permission objstore:put
 HEAD /api/v1/xkms/certs/{id} permission certs:read
 HEAD /v2 public -:-
 HEAD /v2/* public -:-
@@ -463,6 +466,7 @@ POST /api/v1/messaging/watch permission messaging:watch
 POST /api/v1/object-transfer/fetch permission objstore:get
 POST /api/v1/object-transfer/stream-fetch permission objstore:get
 POST /api/v1/objects/* permission objstore:put
+POST /api/v1/state/{name} permission objstore:put
 POST /api/v1/objects/batch permission objstore:batch
 POST /api/v1/objects/batch/delete permission objstore:batch
 POST /api/v1/objects/batch/get permission objstore:batch
@@ -703,3 +707,4 @@ GET /api/v1/scheduler/placements/{id} permission placement:read
 DELETE /api/v1/scheduler/placements/{id} permission placement:place
 GET /api/v1/scheduler/remote-runs permission scheduler:read
 POST /api/v1/scheduler/remote-runs/complete permission scheduler:trigger
+UNLOCK /api/v1/state/{name} permission objstore:put
