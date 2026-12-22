@@ -220,7 +220,10 @@ func TestTable_RolesAreStored(t *testing.T) {
 			t.Fatalf("role %q is the tenant %q's", u.Role, r.TenantID)
 		}
 		ids[u.Role] = r.ID
-		if _, err := roles.GetRoleByName(ctx, &qrdbtransport.GetRoleByNameRequest{TenantID: "acme", Name: u.Role}); !isRoleNotFound(err) {
+		// go-qrdb confines a role read to the caller's tenant, so the read
+		// in acme is made in acme.
+		acme := qrdbsdk.ContextWithTenant(ctx, "acme")
+		if _, err := roles.GetRoleByName(acme, &qrdbtransport.GetRoleByNameRequest{TenantID: "acme", Name: u.Role}); !isRoleNotFound(err) {
 			t.Fatalf("role %q in tenant acme: %v, want not found", u.Role, err)
 		}
 	}
@@ -314,6 +317,11 @@ func newNodeRoles(t *testing.T) qrdbtransport.RoleClient {
 	cfg := &qrdbsdk.DaemonConfig{}
 	cfg.Raft.DataDir = t.TempDir()
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "memory"}}
+	// The node answers the embedded client with no caller, as a node with
+	// security.require_authz off does (buildQRDBConfig maps it to
+	// auth.enabled): StoreRoles is checked against the role store, not the
+	// caller's grant.
+	cfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 	node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("start an embedded node: %v", err)
