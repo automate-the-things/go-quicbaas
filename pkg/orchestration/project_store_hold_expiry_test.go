@@ -40,7 +40,7 @@ func newHoldExpiryFixture(t *testing.T) *holdExpiryFixture {
 	f.clock = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	f.store.now = func() time.Time { return f.clock }
 	f.q = newTestProject("proj-other", settleTenant, "other")
-	if err := f.store.Create(f.ctx, f.q); err != nil {
+	if err := f.store.Create(asAPIWriter(f.ctx), f.q); err != nil {
 		t.Fatalf("Create q: %v", err)
 	}
 	return f
@@ -74,7 +74,7 @@ func (f *holdExpiryFixture) renameTo(t *testing.T, projectID, name string) error
 	}
 	renamed := *read
 	renamed.Name = name
-	return f.store.Update(f.ctx, &renamed)
+	return f.store.Update(asAPIWriter(f.ctx), &renamed)
 }
 
 func (f *holdExpiryFixture) expire() {
@@ -132,7 +132,7 @@ func TestProjectStore_ExpiredPendingHoldIsClearedByTheStartupPass(t *testing.T) 
 	if raw, err := f.inner.Get(f.ctx, f.nameKey(t, "target")); err == nil && raw != nil {
 		t.Fatalf("name key still holds %q after the pass", raw)
 	}
-	if err := f.store.Create(f.ctx, newTestProject("proj-new", settleTenant, "target")); err != nil {
+	if err := f.store.Create(asAPIWriter(f.ctx), newTestProject("proj-new", settleTenant, "target")); err != nil {
 		t.Fatalf("Create a project named target after the pass: %v", err)
 	}
 }
@@ -250,7 +250,7 @@ func TestProjectStore_StalledRenameLosesAnExpiredHold(t *testing.T) {
 	}
 	renamed := *read
 	renamed.Name = "target"
-	err = stalled.Update(f.ctx, &renamed)
+	err = stalled.Update(asAPIWriter(f.ctx), &renamed)
 	var exists *ProjectAlreadyExistsError
 	if !errors.As(err, &exists) {
 		t.Fatalf("stalled rename = %v; want ProjectAlreadyExistsError", err)
