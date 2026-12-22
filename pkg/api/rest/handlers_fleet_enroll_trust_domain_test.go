@@ -43,11 +43,13 @@ func trustDomainTestLeaf(t *testing.T, san string) *x509.Certificate {
 }
 
 // Enrollment and heartbeat recovery refuse a trusted certificate whose
-// service SAN names another SPIFFE trust domain than the configured one.
+// service SAN names a SPIFFE trust domain that is neither its tenant's (each
+// tenant is its own trust domain, named by the certificate's OU) nor the
+// configured cluster's.
 func TestAssertCertAuthenticatesInto_RefusesAForeignTrustDomain(t *testing.T) {
 	const configured = "quicbaas.test"
-	own := trustDomainTestLeaf(t, "spiffe://quicbaas.test/tenant/acme/svc/agent-1")
-	foreign := trustDomainTestLeaf(t, "spiffe://elsewhere.test/tenant/acme/svc/agent-1")
+	own := trustDomainTestLeaf(t, "spiffe://acme/svc/agent-1")
+	foreign := trustDomainTestLeaf(t, "spiffe://elsewhere.test/svc/agent-1")
 
 	if err := assertCertAuthenticatesInto(own, "acme", configured); err != nil {
 		t.Fatalf("certificate from the configured domain: %v", err)

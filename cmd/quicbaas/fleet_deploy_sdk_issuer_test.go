@@ -429,7 +429,7 @@ func serviceLeafPEMForTest(t *testing.T, tenant string) []byte {
 		Subject:   pkix.Name{CommonName: "leaf", OrganizationalUnit: []string{tenant}},
 		NotBefore: time.Now().Add(-time.Hour),
 		NotAfter:  time.Now().Add(time.Hour),
-		URIs:      []*url.URL{{Scheme: "spiffe", Host: "quicbaas.test", Path: "/tenant/" + tenant + "/svc/leaf"}},
+		URIs:      []*url.URL{{Scheme: "spiffe", Host: tenant, Path: "/svc/leaf"}},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
 	require.NoError(t, err)

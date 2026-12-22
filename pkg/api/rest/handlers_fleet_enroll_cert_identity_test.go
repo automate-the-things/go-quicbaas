@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -138,16 +139,19 @@ func TestHandleAgentRegister_RefusesACertificateThatAuthenticatesElsewhere(t *te
 }
 
 // The agent role is the SPIFFE SAN's kind (#1388, ruling 62(a)): a user's
-// certificate for the registering tenant cannot register a fleet node.
+// certificate for the registering tenant cannot register a fleet node, even
+// one the CA recorded. It names no service principal, so it is refused before
+// the request is read, as invalid_client.
 func TestHandleAgentRegister_RefusesAUserKindCertificate(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 
-	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-05")
-	cert.URIs[0].Path = "/tenant/" + agentOAuthTestTenant + "/user/agent-agent-05"
+	cert := caSignedFleetNodeCertOfKind(t, agentOAuthTestTenant,
+		xkmssdk.TrustedCASubject{CommonName: "agent-agent-05", Organization: agentOAuthTestTenant}, qrdbsdk.SpiffeKindUser)
+	recordTestFleetNodeCert(agentOAuthTestTenant, cert)
 
 	w := f.postRegister(t, cert)
-	require.Equal(t, http.StatusForbidden, w.Code, "register body: %s", w.Body.String())
-	require.Contains(t, w.Body.String(), `kind \"user\"`)
+	require.Equal(t, http.StatusUnauthorized, w.Code, "register body: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), "not a fleet node certificate")
 
 	users, err := f.identity.ListUsers(context.Background(), agentOAuthTestTenant, iam.ListOptions{})
 	require.NoError(t, err)
@@ -159,7 +163,10 @@ func TestHandleAgentRegister_RefusesAUserKindCertificate(t *testing.T) {
 func TestHandleAgentRegister_RefusesTheOldAgentsOU(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 
-	cert := agentSPIFFEPeerCert(t, "agents", agentOAuthTestTenant, "agent-agent-06")
+	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-06")
+	// The CA stamps the tenant as the OU whatever the request asks for, so
+	// the old stamp is put on the parsed certificate the handler reads.
+	cert.Subject.OrganizationalUnit = []string{"agents"}
 
 	w := f.postRegister(t, cert)
 	require.Equal(t, http.StatusForbidden, w.Code, "register body: %s", w.Body.String())

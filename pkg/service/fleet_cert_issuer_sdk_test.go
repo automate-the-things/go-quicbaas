@@ -592,7 +592,7 @@ func TestCheckFleetNodeCertIdentity(t *testing.T) {
 		{
 			name: "another tenant",
 			leaf: func(t *testing.T) *x509.Certificate {
-				return selfSignedSPIFFELeaf(t, "spiffe://quicbaas.test/tenant/other/svc/agent-1")
+				return selfSignedSPIFFELeaf(t, "spiffe://other/svc/agent-1")
 			},
 			wantTenant: "other",
 		},
