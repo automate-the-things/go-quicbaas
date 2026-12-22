@@ -68,6 +68,11 @@ const oidcSigningKeysPrefix = "oidc-signing-keys/"
 // blob at xkmsstorage.KeyPath(key ID).
 const oidcKeyMetadataPrefix = "meta/"
 
+// oidcKeyDeleteIntentPrefix is where go-xkms's PKCS8 backend keeps a key's
+// delete-intent marker: "deleting/" + the key ID, a copy of the metadata
+// record written before DeleteKey removes anything and removed after it.
+const oidcKeyDeleteIntentPrefix = "deleting/"
+
 // newOIDCKeyMaterialStore returns the key storage of oidc-replicated: the
 // oidcSigningKeysPrefix of kv, with every write of key material gated by the
 // rotation fence the context carries, whichever entry point started it.
@@ -1012,12 +1017,15 @@ var oidcKeyBlobPrefix, oidcKeyBlobSuffix, _ = strings.Cut(xkmsstorage.KeyPath("\
 // tenant ID before them.
 const oidcSystemKeyIDSegments = 4
 
-// ownsMaterial reports whether key, a key-material name, is a blob or
-// metadata record of the key this fence rotates: a version of f.cn owned
+// ownsMaterial reports whether key, a key-material name, is a blob,
+// metadata record or delete-intent marker of the key this fence rotates: a version of f.cn owned
 // by f.tenant. Every other name, another tenant's key above all, is
 // outside the fence.
 func (f *oidcVersionFence) ownsMaterial(key string) bool {
 	id, ok := strings.CutPrefix(key, oidcKeyMetadataPrefix)
+	if !ok {
+		id, ok = strings.CutPrefix(key, oidcKeyDeleteIntentPrefix)
+	}
 	if !ok {
 		rest, blob := strings.CutPrefix(key, oidcKeyBlobPrefix)
 		if !blob {
