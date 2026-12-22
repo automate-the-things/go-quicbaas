@@ -57,8 +57,7 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A session is the tenant's credential: the system admin may not create
-	// one in another tenant, and the tenant's own admin creates it under the
-	// route's users:update grant.
+	// one in another tenant.
 	ctx, tenantID, ok := h.server.urlTenantDataOut(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
@@ -66,6 +65,13 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	// An admin-created session carries mfa_verified, device trust and expiry
+	// straight from the request body: it keeps the tenant-admin grant for
+	// every caller (owner ruling 361c), so the route's users:update alone,
+	// which a profile editor holds, never creates one.
+	if !h.server.authorizePermissionInTenant(w, r, tenantID, "tenants", "create") {
 		return
 	}
 

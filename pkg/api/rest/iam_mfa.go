@@ -507,6 +507,13 @@ func (h *IAMHandler) GenerateBackupCodes(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Generating another account's backup codes replaces its recovery codes
+	// and hands the new set to the caller: that keeps the tenant-admin grant
+	// (owner ruling 361c), so a users:update profile editor cannot reach it.
+	// A user acting on their own account needs only the route's users:update.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+		return
+	}
 	codes, err := mfaMgr.GenerateBackupCodes(ctx, userID, tenantID)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)

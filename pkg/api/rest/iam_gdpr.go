@@ -356,16 +356,15 @@ func (h *IAMHandler) RequestDataExport(w http.ResponseWriter, r *http.Request) {
 		req.Format = iam.DataExportFormatJSON
 	}
 
-	// Default requested_by to user if not specified
-	requestedBy := userID
+	// A present requested_by must still be a user id, but it never names
+	// the requester: that is the authenticated caller, resolved below, and
+	// the GDPR manager records it as the actor of the export's audit events.
 	if req.RequestedBy != "" {
-		id, err := parseUserIDParam(req.RequestedBy)
-		if err != nil {
+		if _, err := parseUserIDParam(req.RequestedBy); err != nil {
 			RespondIAMError(w, r, http.StatusBadRequest,
 				NewIAMAPIError(ErrBadRequest, err.Error()))
 			return
 		}
-		requestedBy = id
 	}
 
 	// Get GDPR manager
@@ -386,6 +385,18 @@ func (h *IAMHandler) RequestDataExport(w http.ResponseWriter, r *http.Request) {
 	if manager == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "GDPR manager not initialized"))
+		return
+	}
+
+	// An export request starts collecting the account's data at once: for
+	// another account it keeps the tenant-admin grant (owner ruling 361c), so
+	// a users:read profile reader cannot start one. A user exporting their
+	// own data needs only the route's users:read.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+		return
+	}
+	requestedBy, ok := h.server.callerAccountID(w, r)
+	if !ok {
 		return
 	}
 

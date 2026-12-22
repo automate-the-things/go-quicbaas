@@ -20,27 +20,65 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // The operations whose response carries a tenant's secrets or data out of it
 // (generating a user's backup codes, requesting a user's data export) belong
-// to the tenant: its own admin runs them under the route's users:* grant, and
-// the system administrator naming the tenant in the URL is refused before any
-// decision is rendered there (go-quicbaas#2945). Session creation is covered
+// to the tenant: the system administrator naming the tenant in the URL is
+// refused before any decision is rendered there (go-quicbaas#2945). For
+// another user's account they keep the tenant-admin grant, tenants:create in
+// the URL tenant (owner ruling 361c), so the route's users:* grant alone
+// never reaches them (#3864). Session creation and the self cases are covered
 // in iam_mfa_cross_user_test.go.
 
-// tenantAdminDataOutRequest is a request of tenant's own admin naming tenant.
+// tenantAdminAccount is the account ID of the tenant admin in these tests.
+const tenantAdminAccount uint64 = 9
+
+// tenantAdminDataOutRequest is a request of tenant's own admin, account
+// tenantAdminAccount, naming tenant and user.
 func tenantAdminDataOutRequest(tenant, user string, body []byte) *http.Request {
 	req := httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader(body))
 	ctx := qrdbsdk.WithIdentity(req.Context(), &qrdbsdk.Identity{Subject: "admin", TenantID: tenant})
+	ctx = auth.SubjectIntoContext(ctx, interfaces.Subject{
+		ID:            "admin",
+		Authenticated: true,
+		UserID:        tenantAdminAccount,
+		IDKind:        interfaces.SubjectIDUserID,
+	})
 	return withChiParams(req.WithContext(ctx), map[string]string{"tenant_id": tenant, "user_id": user})
+}
+
+// assertDecided fails t unless authz rendered resource:action in tenant.
+func assertDecided(t *testing.T, authz *scopeAuthorizerStub, tenant, resource, action string) {
+	t.Helper()
+	for _, d := range authz.made() {
+		if d.tenant == tenant && d.resource == resource && d.action == action {
+			return
+		}
+	}
+	t.Fatalf("decisions = %+v, want %s:%s in %s", authz.made(), resource, action, tenant)
+}
+
+// gdprExports lists the export requests recorded for gdprUser.
+func gdprExports(t *testing.T, exports *iam.MemoryDataExportStorage) []*iam.DataExportRequest {
+	t.Helper()
+	listed, err := exports.ListExportRequests(context.Background(), iam.ListExportRequestsOptions{TenantID: gdprTenant, UserID: 71})
+	require.NoError(t, err)
+	return listed
 }
 
 // systemDataOutRequest is the system administrator's request naming tenant,
@@ -50,6 +88,60 @@ func systemDataOutRequest(t *testing.T, tenant, user string, body []byte, resour
 	req := tenantAdminDataOutRequest(tenant, user, body)
 	req = req.WithContext(tenantctx.WithSystem(req.Context()))
 	return systemAdminLiftRequest(t, req, resource, action)
+}
+
+// gdprAuditRecorder records the GDPR manager's audit events.
+type gdprAuditRecorder struct {
+	mu     sync.Mutex
+	actors map[string][]string // action -> actor user IDs
+}
+
+func (a *gdprAuditRecorder) LogGDPREvent(_ context.Context, _, userID, action string, _ map[string]interface{}) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.actors == nil {
+		a.actors = map[string][]string{}
+	}
+	a.actors[action] = append(a.actors[action], userID)
+	return nil
+}
+
+func (a *gdprAuditRecorder) actorsOf(action string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.actors[action]...)
+}
+
+// setupAuditedGDPRHandler is setupGDPRDownloadHandler with the GDPR manager's
+// audit events recorded.
+func setupAuditedGDPRHandler(t *testing.T) (*IAMHandler, *iam.MemoryDataExportStorage, *gdprAuditRecorder) {
+	t.Helper()
+	memStorage := iam.NewMemoryStorage()
+	exportStore := iam.NewMemoryDataExportStorage()
+	audit := &gdprAuditRecorder{}
+	manager, err := iam.NewGDPRManager(iam.GDPRManagerDependencies{
+		ConsentStorage:    iam.NewMemoryConsentStorage(),
+		DataExportStorage: exportStore,
+		DeletionStorage:   iam.NewMemoryDeletionStorage(),
+		UserStorage:       memStorage,
+		AuditLogger:       audit,
+	})
+	require.NoError(t, err)
+	require.NoError(t, memStorage.CreateUser(context.Background(), &iam.User{
+		ID: 71, TenantID: gdprTenant, Email: "gdpr@example.com",
+	}))
+
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	mockSvc := &gdprDownloadService{MockQuicBaaS: testutil.NewMockQuicBaaS(), manager: manager}
+	cfg := DefaultConfig()
+	cfg.Address = ":0"
+	server, err := NewServer(mockSvc.MockQuicBaaS, cfg, log)
+	require.NoError(t, err)
+	t.Cleanup(func() { server.Close() })
+	server.service = mockSvc
+	server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
+	return NewIAMHandler(IAMHandlerDependencies{Server: server}), exportStore, audit
 }
 
 func TestGenerateBackupCodes_TenantAdminSucceeds(t *testing.T) {
@@ -62,7 +154,7 @@ func TestGenerateBackupCodes_TenantAdminSucceeds(t *testing.T) {
 	handler.GenerateBackupCodes(w, tenantAdminDataOutRequest(mfaTenant, mfaUser, nil))
 
 	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-	assert.Empty(t, authz.made(), "the tenant's own admin is decided by the route grant alone")
+	assertDecided(t, authz, mfaTenant, "tenants", "create")
 }
 
 func TestGenerateBackupCodes_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
@@ -82,14 +174,53 @@ func TestGenerateBackupCodes_SystemCallerInAnotherTenantIsRefused(t *testing.T) 
 func TestRequestDataExport_TenantAdminSucceeds(t *testing.T) {
 	handler, exports, cleanup := setupGDPRDownloadHandler(t)
 	defer cleanup()
+	authz := &scopeAuthorizerStub{}
+	handler.server.SetBarrierScopeAuthorizer(authz)
 
 	w := httptest.NewRecorder()
 	handler.RequestDataExport(w, tenantAdminDataOutRequest(gdprTenant, gdprUser, []byte(`{"format":"json"}`)))
 
 	assert.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
-	listed, err := exports.ListExportRequests(context.Background(), iam.ListExportRequestsOptions{TenantID: gdprTenant, UserID: 71})
-	assert.NoError(t, err)
-	assert.Len(t, listed, 1, "the tenant admin's export is recorded in its tenant")
+	assert.Len(t, gdprExports(t, exports), 1, "the tenant admin's export is recorded in its tenant")
+	assertDecided(t, authz, gdprTenant, "tenants", "create")
+}
+
+func TestRequestDataExport_UsersReadOnlyCallerIsRefused(t *testing.T) {
+	handler, exports, cleanup := setupGDPRDownloadHandler(t)
+	defer cleanup()
+	authz := &scopeAuthorizerStub{err: &ForbiddenError{Reason: "tenants:create denied"}}
+	handler.server.SetBarrierScopeAuthorizer(authz)
+
+	w := httptest.NewRecorder()
+	handler.RequestDataExport(w, tenantAdminDataOutRequest(gdprTenant, gdprUser, []byte(`{"format":"json"}`)))
+
+	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	assert.Empty(t, gdprExports(t, exports), "a caller holding only users:read leaves no export request")
+	assertDecided(t, authz, gdprTenant, "tenants", "create")
+}
+
+// The export's requester, which the GDPR manager records and names as the
+// actor of data_export.requested and data_export.completed, is the
+// authenticated caller whatever requested_by says (#3864).
+func TestRequestDataExport_RequestedByIsTheCaller(t *testing.T) {
+	for name, body := range map[string]string{
+		"omitted":     `{"format":"json"}`,
+		"conflicting": `{"format":"json","requested_by":"71"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler, exports, audit := setupAuditedGDPRHandler(t)
+
+			w := httptest.NewRecorder()
+			handler.RequestDataExport(w, tenantAdminDataOutRequest(gdprTenant, gdprUser, []byte(body)))
+
+			require.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
+			listed := gdprExports(t, exports)
+			require.Len(t, listed, 1)
+			assert.Equal(t, tenantAdminAccount, listed[0].RequestedBy)
+			assert.Equal(t, []string{strconv.FormatUint(tenantAdminAccount, 10)}, audit.actorsOf("data_export.requested"),
+				"the audit event names the authenticated requester")
+		})
+	}
 }
 
 func TestRequestDataExport_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
@@ -102,8 +233,6 @@ func TestRequestDataExport_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
 	handler.RequestDataExport(w, systemDataOutRequest(t, gdprTenant, gdprUser, []byte(`{"format":"json"}`), "users", "read"))
 
 	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-	listed, err := exports.ListExportRequests(context.Background(), iam.ListExportRequestsOptions{TenantID: gdprTenant, UserID: 71})
-	assert.NoError(t, err)
-	assert.Empty(t, listed, "a refused export request records nothing")
+	assert.Empty(t, gdprExports(t, exports), "a refused export request records nothing")
 	assert.Empty(t, authz.made(), "the refusal renders no decision in the named tenant")
 }
