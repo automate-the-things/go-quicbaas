@@ -70,8 +70,11 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	// An admin-created session carries mfa_verified, device trust and expiry
 	// straight from the request body: it keeps the tenant-admin grant for
 	// every caller (owner ruling 361c), so the route's users:update alone,
-	// which a profile editor holds, never creates one.
-	if !h.server.authorizePermissionInTenant(w, r, tenantID, "tenants", "create") {
+	// which a profile editor holds, never creates one. The grant is
+	// tenants:delete, the one the tenant's own admin holds in its tenant:
+	// tenants:create is cross-scope, held by no tenant identity, and the
+	// system caller is refused above.
+	if !h.server.authorizePermissionInTenant(w, r, tenantID, "tenants", "delete") {
 		return
 	}
 

@@ -41,7 +41,7 @@ import (
 // (generating a user's backup codes, requesting a user's data export) belong
 // to the tenant: the system administrator naming the tenant in the URL is
 // refused before any decision is rendered there (go-quicbaas#2945). For
-// another user's account they keep the tenant-admin grant, tenants:create in
+// another user's account they keep the tenant-admin grant, tenants:delete in
 // the URL tenant (owner ruling 361c), so the route's users:* grant alone
 // never reaches them (#3864). Session creation and the self cases are covered
 // in iam_mfa_cross_user_test.go.
@@ -155,7 +155,7 @@ func TestGenerateBackupCodes_TenantAdminSucceeds(t *testing.T) {
 	handler.GenerateBackupCodes(w, tenantAdminDataOutRequest(mfaTenant, mfaUser, nil))
 
 	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-	assertDecided(t, authz, mfaTenant, "tenants", "create")
+	assertDecided(t, authz, mfaTenant, "tenants", "delete")
 }
 
 func TestGenerateBackupCodes_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
@@ -183,13 +183,13 @@ func TestRequestDataExport_TenantAdminSucceeds(t *testing.T) {
 
 	assert.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
 	assert.Len(t, gdprExports(t, exports), 1, "the tenant admin's export is recorded in its tenant")
-	assertDecided(t, authz, gdprTenant, "tenants", "create")
+	assertDecided(t, authz, gdprTenant, "tenants", "delete")
 }
 
 func TestRequestDataExport_UsersReadOnlyCallerIsRefused(t *testing.T) {
 	handler, exports, cleanup := setupGDPRDownloadHandler(t)
 	defer cleanup()
-	authz := &scopeAuthorizerStub{err: &ForbiddenError{Reason: "tenants:create denied"}}
+	authz := &scopeAuthorizerStub{err: &ForbiddenError{Reason: "tenants:delete denied"}}
 	handler.server.SetBarrierScopeAuthorizer(authz)
 
 	w := httptest.NewRecorder()
@@ -197,7 +197,7 @@ func TestRequestDataExport_UsersReadOnlyCallerIsRefused(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
 	assert.Empty(t, gdprExports(t, exports), "a caller holding only users:read leaves no export request")
-	assertDecided(t, authz, gdprTenant, "tenants", "create")
+	assertDecided(t, authz, gdprTenant, "tenants", "delete")
 }
 
 // The export's requester, which the GDPR manager records and names as the
