@@ -52,6 +52,7 @@ Policies are written in YAML format and can be tested before applying.`,
 
 	// Add subcommands
 	cmd.AddCommand(newIAMPolicyApplyCommand())
+	cmd.AddCommand(newIAMPolicyUpdateCommand())
 	cmd.AddCommand(newIAMPolicyGetCommand())
 	cmd.AddCommand(newIAMPolicyDeleteCommand())
 	cmd.AddCommand(newIAMPolicyListCommand())
@@ -193,6 +194,120 @@ func buildPolicyRequest(policyData map[string]interface{}, name string, rawYAML 
 	}
 
 	return req
+}
+
+// newIAMPolicyUpdateCommand creates the policy update command.
+func newIAMPolicyUpdateCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "update",
+		Short: "Replace a stored policy from file",
+		Long: `Replace a stored ABAC policy from a YAML file.
+
+The file has the same form as for apply. metadata.name and metadata.tenant
+select the stored policy; the file's spec replaces the stored spec, and its
+metadata.description, metadata.labels and metadata.priority replace the
+stored values when set.
+
+Examples:
+  quicbaas iam policy update -f policy.yaml --output json`,
+		RunE: runIAMPolicyUpdateCommand,
+	}
+
+	cmd.Flags().StringVarP(&iamPolicyFile, "file", "f", "", "Policy file path (required)")
+	cmd.MarkFlagRequired("file")
+
+	return cmd
+}
+
+// runIAMPolicyUpdateCommand executes the policy update command.
+func runIAMPolicyUpdateCommand(cmd *cobra.Command, args []string) error {
+	data, err := os.ReadFile(iamPolicyFile)
+	if err != nil {
+		return errors.Wrapf(err, errors.ErrInvalidInput, "iam.policy.update", "failed to read policy file")
+	}
+	var policyData map[string]interface{}
+	if err := yaml.Unmarshal(data, &policyData); err != nil {
+		return errors.Wrapf(err, errors.ErrInvalidInput, "iam.policy.update", "failed to parse policy YAML")
+	}
+	metadata, ok := policyData["metadata"].(map[string]interface{})
+	if !ok {
+		return errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "policy must have metadata section")
+	}
+	policyName, ok := metadata["name"].(string)
+	if !ok || policyName == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "policy must have metadata.name")
+	}
+	tenantID, ok := metadata["tenant"].(string)
+	if !ok || tenantID == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "policy must have metadata.tenant")
+	}
+	updateReq, err := buildPolicyUpdateRequest(metadata, data)
+	if err != nil {
+		return err
+	}
+
+	iamClient, err := createIAMClient()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	log.Infof("Updating policy: %s in tenant: %s", policyName, tenantID)
+	updated, err := iamClient.Policy().Update(ctx, tenantID, policyName, updateReq)
+	if err != nil {
+		return formatError(err)
+	}
+
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+	switch format {
+	case cli.OutputFormatJSON:
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(updated)
+	default:
+		fmt.Println("Policy updated successfully:")
+		fmt.Printf("  Name: %s\n", updated.Name)
+		fmt.Printf("  Tenant: %s\n", updated.TenantID)
+		fmt.Printf("  Rules: %d\n", len(updated.Rules))
+	}
+	return nil
+}
+
+// buildPolicyUpdateRequest builds an UpdatePolicyRequest from a policy
+// file. The raw file replaces the stored spec. The servers take a policy's
+// description, labels and priority from the request fields on update, not
+// from the document, so the file's metadata values are carried there.
+func buildPolicyUpdateRequest(metadata map[string]interface{}, rawYAML []byte) (*iam.UpdatePolicyRequest, error) {
+	req := &iam.UpdatePolicyRequest{SpecYAML: rawYAML}
+	if desc, ok := metadata["description"].(string); ok && desc != "" {
+		req.Description = &desc
+	}
+	if raw, ok := metadata["priority"]; ok {
+		priority, ok := raw.(int)
+		if !ok {
+			return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.priority must be an integer")
+		}
+		req.Priority = &priority
+	}
+	if raw, ok := metadata["labels"]; ok {
+		labelMap, ok := raw.(map[string]interface{})
+		if !ok {
+			return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.labels must be a map")
+		}
+		req.Labels = make(map[string]string, len(labelMap))
+		for k, v := range labelMap {
+			str, ok := v.(string)
+			if !ok {
+				return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.labels.%s must be a string", k)
+			}
+			req.Labels[k] = str
+		}
+	}
+	return req, nil
 }
 
 // newIAMPolicyGetCommand creates the policy get command.

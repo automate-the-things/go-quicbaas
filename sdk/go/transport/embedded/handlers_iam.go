@@ -908,6 +908,10 @@ func sdkPolicyFromInternal(p *iam.Policy) iamsdk.Policy {
 		CreatedAt:   p.Metadata.Created,
 		UpdatedAt:   p.Metadata.Updated,
 		Labels:      p.Metadata.Labels,
+		Rules:       sdkRulesFromInternal(p.Spec.Rules),
+		// The engine stores no enabled flag: a policy that loaded is in
+		// force, as the other transports report.
+		Enabled: p.LoadError == nil,
 	}
 	if p.LoadError != nil {
 		out.LoadError = &iamsdk.PolicyLoadError{
@@ -1058,6 +1062,30 @@ func checkNoUntranslatableFields(req *iamsdk.CreatePolicyRequest) error {
 
 // iamRulesFromSDK maps SDK rules into the engine's rules: the SDK matcher
 // objects become the engine's flat pattern slices.
+// sdkRulesFromInternal maps the engine's stored rules to the SDK model, as
+// the REST, gRPC and MCP transports read them back: name, effect, priority
+// and the action and resource patterns. It returns nil for no rules.
+func sdkRulesFromInternal(rules []iam.Rule) []iamsdk.Rule {
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]iamsdk.Rule, 0, len(rules))
+	for _, r := range rules {
+		rule := iamsdk.Rule{Name: r.Name, Priority: r.Priority, Effect: iamsdk.EffectDeny}
+		if r.Effect == iam.EffectAllow {
+			rule.Effect = iamsdk.EffectAllow
+		}
+		for _, a := range r.Actions {
+			rule.Actions = append(rule.Actions, iamsdk.ActionMatcher{Pattern: a})
+		}
+		for _, res := range r.Resources {
+			rule.Resources = append(rule.Resources, iamsdk.ResourceMatcher{Pattern: res})
+		}
+		out = append(out, rule)
+	}
+	return out
+}
+
 func iamRulesFromSDK(sdkRules []iamsdk.Rule) []iam.Rule {
 	rules := make([]iam.Rule, 0, len(sdkRules))
 	for _, r := range sdkRules {
