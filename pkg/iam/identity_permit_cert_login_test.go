@@ -34,6 +34,7 @@ func seedWebAuthnUser(t *testing.T, store *IdentityStore) *User {
 }
 
 func TestPermitCertificateLogin_AddsMTLSAndPIV(t *testing.T) {
+	t.Parallel()
 	store := newTestIdentityStore()
 	ctx := context.Background()
 	user := seedWebAuthnUser(t, store)
@@ -57,6 +58,7 @@ func TestPermitCertificateLogin_AddsMTLSAndPIV(t *testing.T) {
 }
 
 func TestPermitCertificateLogin_IsIdempotent(t *testing.T) {
+	t.Parallel()
 	store := newTestIdentityStore()
 	ctx := context.Background()
 	user := seedWebAuthnUser(t, store)
@@ -77,6 +79,7 @@ func TestPermitCertificateLogin_IsIdempotent(t *testing.T) {
 // An empty policy already permits every method, so adding mtls and piv would
 // narrow it.
 func TestPermitCertificateLogin_LeavesEmptyPolicyAlone(t *testing.T) {
+	t.Parallel()
 	store := newTestIdentityStore()
 	ctx := context.Background()
 	user := seedWebAuthnUser(t, store)
@@ -95,6 +98,7 @@ func TestPermitCertificateLogin_LeavesEmptyPolicyAlone(t *testing.T) {
 }
 
 func TestPermitCertificateLogin_RefusesBadInput(t *testing.T) {
+	t.Parallel()
 	store := newTestIdentityStore()
 	ctx := context.Background()
 	user := seedWebAuthnUser(t, store)

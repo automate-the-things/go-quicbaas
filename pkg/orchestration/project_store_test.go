@@ -28,6 +28,7 @@ import (
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // newTestProject builds a minimal valid Project for use in store tests.
@@ -327,7 +328,7 @@ func TestProjectStore_Create_SetsTimestamps(t *testing.T) {
 	p.UpdatedAt = time.Time{}
 
 	before := time.Now().UTC()
-	if err := store.Create(ctx, p); err != nil {
+	if err := store.Create(asAPIWriter(ctx), p); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
@@ -351,7 +352,7 @@ func TestProjectStore_Create_PreservesSuppliedCreatedAt(t *testing.T) {
 	p := newTestProject("id-1", "tenant-1", "preserved")
 	p.CreatedAt = created
 
-	if err := store.Create(ctx, p); err != nil {
+	if err := store.Create(asAPIWriter(ctx), p); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	got, err := store.Get(ctx, "tenant-1", "id-1")
@@ -368,12 +369,12 @@ func TestProjectStore_Create_DuplicateName(t *testing.T) {
 	ctx := context.Background()
 
 	p1 := newTestProject("id-1", "tenant-1", "dup")
-	if err := store.Create(ctx, p1); err != nil {
+	if err := store.Create(asAPIWriter(ctx), p1); err != nil {
 		t.Fatalf("unexpected error creating first: %v", err)
 	}
 
 	p2 := newTestProject("id-2", "tenant-1", "dup")
-	err := store.Create(ctx, p2)
+	err := store.Create(asAPIWriter(ctx), p2)
 	if err == nil {
 		t.Fatal("expected error for duplicate name, got nil")
 	}
@@ -391,10 +392,10 @@ func TestProjectStore_Create_DuplicateID(t *testing.T) {
 	store := NewInMemoryProjectStore()
 	ctx := context.Background()
 
-	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "first")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "first")); err != nil {
 		t.Fatalf("create first: %v", err)
 	}
-	err := store.Create(ctx, newTestProject("id-1", "tenant-1", "second"))
+	err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "second"))
 	if !errors.Is(err, ErrProjectAlreadyExists) {
 		t.Fatalf("want ErrProjectAlreadyExists for duplicate ID, got %v", err)
 	}
@@ -421,7 +422,7 @@ func TestProjectStore_NilAndNotFoundErrors(t *testing.T) {
 		want error
 	}{
 		{"Create nil project", func(s ProjectStore) error {
-			return s.Create(ctx, nil)
+			return s.Create(asAPIWriter(ctx), nil)
 		}, ErrProjectInvalid},
 		{"Get not found", func(s ProjectStore) error {
 			_, err := s.Get(ctx, "tenant-1", "missing-id")
@@ -432,13 +433,13 @@ func TestProjectStore_NilAndNotFoundErrors(t *testing.T) {
 			return err
 		}, ErrProjectNotFound},
 		{"Update not found", func(s ProjectStore) error {
-			return s.Update(ctx, newTestProject("ghost", "tenant-1", "ghost"))
+			return s.Update(asAPIWriter(ctx), newTestProject("ghost", "tenant-1", "ghost"))
 		}, ErrProjectNotFound},
 		{"Update nil project", func(s ProjectStore) error {
-			return s.Update(ctx, nil)
+			return s.Update(asAPIWriter(ctx), nil)
 		}, ErrProjectInvalid},
 		{"Delete not found", func(s ProjectStore) error {
-			return s.Delete(ctx, "tenant-1", "ghost")
+			return s.Delete(asAPIWriter(ctx), "tenant-1", "ghost")
 		}, ErrProjectNotFound},
 	}
 	for _, tt := range tests {
@@ -478,7 +479,7 @@ func TestProjectStore_CorruptRecord(t *testing.T) {
 			kv := newFakeTransactionKV()
 			store := NewProjectStore(kv)
 
-			if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "named")); err != nil {
+			if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "named")); err != nil {
 				t.Fatalf("create: %v", err)
 			}
 			key, err := projectRecordKey("tenant-1", "id-1")
@@ -532,7 +533,7 @@ func TestProjectStore_Update_PreservesCreatedAtAndBumpsUpdatedAt(t *testing.T) {
 	ctx := context.Background()
 
 	p := newTestProject("id-1", "tenant-1", "stamped")
-	if err := store.Create(ctx, p); err != nil {
+	if err := store.Create(asAPIWriter(ctx), p); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	stored, err := store.Get(ctx, "tenant-1", "id-1")
@@ -544,7 +545,7 @@ func TestProjectStore_Update_PreservesCreatedAtAndBumpsUpdatedAt(t *testing.T) {
 	update := newTestProject("id-1", "tenant-1", "stamped")
 	update.CreatedAt = time.Time{}
 	update.Description = "changed"
-	if err := store.Update(ctx, update); err != nil {
+	if err := store.Update(asAPIWriter(ctx), update); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
@@ -569,13 +570,13 @@ func TestProjectStore_Update_EmptyNameKeepsCurrentName(t *testing.T) {
 	store := NewInMemoryProjectStore()
 	ctx := context.Background()
 
-	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "keeper")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "keeper")); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 
 	update := newTestProject("id-1", "tenant-1", "")
 	update.Description = "no rename"
-	if err := store.Update(ctx, update); err != nil {
+	if err := store.Update(asAPIWriter(ctx), update); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
@@ -600,11 +601,11 @@ func TestProjectStore_Delete_HappyPath(t *testing.T) {
 	ctx := context.Background()
 
 	p := newTestProject("id-1", "tenant-1", "to-delete")
-	if err := store.Create(ctx, p); err != nil {
+	if err := store.Create(asAPIWriter(ctx), p); err != nil {
 		t.Fatalf("create failed: %v", err)
 	}
 
-	if err := store.Delete(ctx, "tenant-1", "id-1"); err != nil {
+	if err := store.Delete(asAPIWriter(ctx), "tenant-1", "id-1"); err != nil {
 		t.Fatalf("delete failed: %v", err)
 	}
 
@@ -614,7 +615,7 @@ func TestProjectStore_Delete_HappyPath(t *testing.T) {
 	}
 
 	// The name must be free for reuse.
-	if err := store.Create(ctx, newTestProject("id-2", "tenant-1", "to-delete")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "to-delete")); err != nil {
 		t.Fatalf("name must be released by delete: %v", err)
 	}
 }
@@ -674,7 +675,7 @@ func TestProjectStore_CRUDRoundTrip(t *testing.T) {
 			run: func(t *testing.T, ctx context.Context, store ProjectStore) {
 				p := newTestProject("id-1", "tenant-1", "alpha")
 				p.Description = "first"
-				if err := store.Create(ctx, p); err != nil {
+				if err := store.Create(asAPIWriter(ctx), p); err != nil {
 					t.Fatalf("create: %v", err)
 				}
 				got, err := store.Get(ctx, "tenant-1", "id-1")
@@ -702,7 +703,7 @@ func TestProjectStore_CRUDRoundTrip(t *testing.T) {
 			name: "update renames",
 			run: func(t *testing.T, ctx context.Context, store ProjectStore) {
 				p := newTestProject("id-1", "tenant-1", "beta")
-				if err := store.Update(ctx, p); err != nil {
+				if err := store.Update(asAPIWriter(ctx), p); err != nil {
 					t.Fatalf("update: %v", err)
 				}
 				if _, err := store.GetByName(ctx, "tenant-1", "beta"); err != nil {
@@ -716,7 +717,7 @@ func TestProjectStore_CRUDRoundTrip(t *testing.T) {
 		{
 			name: "list by tenant",
 			run: func(t *testing.T, ctx context.Context, store ProjectStore) {
-				if err := store.Create(ctx, newTestProject("id-2", "tenant-1", "gamma")); err != nil {
+				if err := store.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "gamma")); err != nil {
 					t.Fatalf("create second: %v", err)
 				}
 				projects, err := store.ListByTenant(ctx, "tenant-1")
@@ -731,7 +732,7 @@ func TestProjectStore_CRUDRoundTrip(t *testing.T) {
 		{
 			name: "delete",
 			run: func(t *testing.T, ctx context.Context, store ProjectStore) {
-				if err := store.Delete(ctx, "tenant-1", "id-1"); err != nil {
+				if err := store.Delete(asAPIWriter(ctx), "tenant-1", "id-1"); err != nil {
 					t.Fatalf("delete: %v", err)
 				}
 				if _, err := store.Get(ctx, "tenant-1", "id-1"); !errors.Is(err, ErrProjectNotFound) {
@@ -796,7 +797,7 @@ func TestProjectStore_RestartDurability(t *testing.T) {
 	writer := NewProjectStore(kv)
 	for _, p := range seed {
 		p.Description = "desc-" + p.ID
-		if err := writer.Create(ctx, p); err != nil {
+		if err := writer.Create(asAPIWriter(ctx), p); err != nil {
 			t.Fatalf("create %s: %v", p.ID, err)
 		}
 	}
@@ -874,7 +875,7 @@ func TestProjectStore_TenantIsolation(t *testing.T) {
 			ownA := newTestProject("a-1", tc.tenantA, "shared-name")
 			ownB := newTestProject("b-1", tc.tenantB, "b-name")
 			for _, p := range []*Project{ownA, ownB} {
-				if err := store.Create(ctx, p); err != nil {
+				if err := store.Create(asAPIWriter(ctx), p); err != nil {
 					t.Fatalf("create %s: %v", p.ID, err)
 				}
 			}
@@ -889,11 +890,11 @@ func TestProjectStore_TenantIsolation(t *testing.T) {
 			}
 			// Cross-tenant update.
 			hijack := newTestProject(ownB.ID, tc.tenantA, "hijacked")
-			if err := store.Update(ctx, hijack); !errors.Is(err, ErrProjectNotFound) {
+			if err := store.Update(asAPIWriter(ctx), hijack); !errors.Is(err, ErrProjectNotFound) {
 				t.Errorf("Update across tenants was accepted: %v", err)
 			}
 			// Cross-tenant delete.
-			if err := store.Delete(ctx, tc.tenantA, ownB.ID); !errors.Is(err, ErrProjectNotFound) {
+			if err := store.Delete(asAPIWriter(ctx), tc.tenantA, ownB.ID); !errors.Is(err, ErrProjectNotFound) {
 				t.Errorf("Delete across tenants was accepted: %v", err)
 			}
 
@@ -923,7 +924,7 @@ func TestProjectStore_TenantIsolation(t *testing.T) {
 			}
 
 			// The same project name in two tenants is not a conflict.
-			if err := store.Create(ctx, newTestProject("b-2", tc.tenantB, "shared-name")); err != nil {
+			if err := store.Create(asAPIWriter(ctx), newTestProject("b-2", tc.tenantB, "shared-name")); err != nil {
 				t.Fatalf("same name in another tenant must be allowed: %v", err)
 			}
 		})
@@ -978,37 +979,37 @@ func TestProjectStore_KeySegmentRejection(t *testing.T) {
 		{
 			name: "create tenant with separator",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("id-1", "tenant/evil", "n"))
+				return s.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant/evil", "n"))
 			},
 		},
 		{
 			name: "create empty tenant",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("id-1", "", "n"))
+				return s.Create(asAPIWriter(ctx), newTestProject("id-1", "", "n"))
 			},
 		},
 		{
 			name: "create id with separator",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("tenant-b/id-1", "tenant-a", "n"))
+				return s.Create(asAPIWriter(ctx), newTestProject("tenant-b/id-1", "tenant-a", "n"))
 			},
 		},
 		{
 			name: "create empty id",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("", "tenant-a", "n"))
+				return s.Create(asAPIWriter(ctx), newTestProject("", "tenant-a", "n"))
 			},
 		},
 		{
 			name: "create name with separator",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("id-1", "tenant-a", "bad/name"))
+				return s.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-a", "bad/name"))
 			},
 		},
 		{
 			name: "create empty name",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("id-1", "tenant-a", ""))
+				return s.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-a", ""))
 			},
 		},
 		{
@@ -1042,31 +1043,31 @@ func TestProjectStore_KeySegmentRejection(t *testing.T) {
 		{
 			name: "update tenant with separator",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Update(ctx, newTestProject("id-1", "tenant/evil", "n"))
+				return s.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant/evil", "n"))
 			},
 		},
 		{
 			name: "update empty id",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Update(ctx, newTestProject("", "tenant-a", "n"))
+				return s.Update(asAPIWriter(ctx), newTestProject("", "tenant-a", "n"))
 			},
 		},
 		{
 			name: "update name with separator",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Update(ctx, newTestProject("id-1", "tenant-a", "bad/name"))
+				return s.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-a", "bad/name"))
 			},
 		},
 		{
 			name: "delete id with separator",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Delete(ctx, "tenant-a", "tenant-b/id-1")
+				return s.Delete(asAPIWriter(ctx), "tenant-a", "tenant-b/id-1")
 			},
 		},
 		{
 			name: "delete empty id",
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Delete(ctx, "tenant-a", "")
+				return s.Delete(asAPIWriter(ctx), "tenant-a", "")
 			},
 		},
 		{
@@ -1090,7 +1091,7 @@ func TestProjectStore_KeySegmentRejection(t *testing.T) {
 			ctx := context.Background()
 			store := NewProjectStore(newFakeTransactionKV())
 			// Seed a project the rename cases can find.
-			if err := store.Create(ctx, newTestProject("id-1", "tenant-a", "seed")); err != nil {
+			if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-a", "seed")); err != nil {
 				t.Fatalf("seed: %v", err)
 			}
 
@@ -1154,14 +1155,14 @@ func TestProjectStore_Audit_Mutations(t *testing.T) {
 	store := NewProjectStore(newFakeTransactionKV(), WithStoreAuditor(auditor))
 
 	p := newTestProject("id-1", "tenant-1", "audited")
-	if err := store.Create(ctx, p); err != nil {
+	if err := store.Create(asAPIWriter(ctx), p); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	p.Name = "audited-renamed"
-	if err := store.Update(ctx, p); err != nil {
+	if err := store.Update(asAPIWriter(ctx), p); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if err := store.Delete(ctx, "tenant-1", "id-1"); err != nil {
+	if err := store.Delete(asAPIWriter(ctx), "tenant-1", "id-1"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 
@@ -1188,7 +1189,7 @@ func TestProjectStore_Audit_ReadsAndFailures(t *testing.T) {
 	auditor := &projectAuditRecorder{}
 	store := NewProjectStore(newFakeTransactionKV(), WithStoreAuditor(auditor))
 
-	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "audited")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "audited")); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	if _, err := store.Get(ctx, "tenant-1", "id-1"); err != nil {
@@ -1206,7 +1207,7 @@ func TestProjectStore_Audit_ReadsAndFailures(t *testing.T) {
 	}
 
 	// A duplicate-name create is a denied change and must be recorded.
-	if err := store.Create(ctx, newTestProject("id-2", "tenant-1", "audited")); !errors.Is(err, ErrProjectAlreadyExists) {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "audited")); !errors.Is(err, ErrProjectAlreadyExists) {
 		t.Fatalf("want ErrProjectAlreadyExists, got %v", err)
 	}
 	got := auditor.snapshot()
@@ -1224,7 +1225,7 @@ func TestProjectStore_Audit_ReadsAndFailures(t *testing.T) {
 // construction stays usable.
 func TestProjectStore_Audit_NilAuditorIsInert(t *testing.T) {
 	store := NewProjectStore(newFakeTransactionKV(), WithStoreAuditor(nil))
-	if err := store.Create(context.Background(), newTestProject("id-1", "tenant-1", "quiet")); err != nil {
+	if err := store.Create(asAPIWriter(context.Background()), newTestProject("id-1", "tenant-1", "quiet")); err != nil {
 		t.Fatalf("create with nil auditor: %v", err)
 	}
 }
@@ -1252,7 +1253,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 			name: "create name index read fails",
 			verb: projectVerbGet,
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("id-2", "tenant-1", "seed"))
+				return s.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "seed"))
 			},
 		},
 		{
@@ -1260,7 +1261,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 			verb:      projectVerbPut,
 			keyPrefix: projectNameKeyspace,
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("id-2", "tenant-1", "new"))
+				return s.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "new"))
 			},
 		},
 		{
@@ -1268,7 +1269,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 			verb:      projectVerbPut,
 			keyPrefix: projectKeyspace,
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Create(ctx, newTestProject("id-2", "tenant-1", "new"))
+				return s.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "new"))
 			},
 		},
 		{
@@ -1292,7 +1293,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 			verb:      projectVerbPut,
 			keyPrefix: projectKeyspace,
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Update(ctx, newTestProject("id-1", "tenant-1", "seed"))
+				return s.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "seed"))
 			},
 		},
 		{
@@ -1300,7 +1301,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 			verb:      projectVerbPut,
 			keyPrefix: projectNameKeyspace,
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Update(ctx, newTestProject("id-1", "tenant-1", "renamed"))
+				return s.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "renamed"))
 			},
 		},
 		{
@@ -1308,7 +1309,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 			verb:      projectVerbDelete,
 			keyPrefix: projectNameKeyspace,
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Update(ctx, newTestProject("id-1", "tenant-1", "renamed"))
+				return s.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "renamed"))
 			},
 		},
 		{
@@ -1316,7 +1317,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 			verb:      projectVerbDelete,
 			keyPrefix: projectKeyspace,
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Delete(ctx, "tenant-1", "id-1")
+				return s.Delete(asAPIWriter(ctx), "tenant-1", "id-1")
 			},
 		},
 		{
@@ -1324,7 +1325,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 			verb:      projectVerbDelete,
 			keyPrefix: projectNameKeyspace,
 			call: func(ctx context.Context, s ProjectStore) error {
-				return s.Delete(ctx, "tenant-1", "id-1")
+				return s.Delete(asAPIWriter(ctx), "tenant-1", "id-1")
 			},
 		},
 		{
@@ -1344,7 +1345,7 @@ func TestProjectStore_KVFailures(t *testing.T) {
 
 			// Seed through a healthy store so the failure is isolated to the
 			// call under test.
-			if err := NewProjectStore(kv).Create(ctx, newTestProject("id-1", "tenant-1", "seed")); err != nil {
+			if err := NewProjectStore(kv).Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "seed")); err != nil {
 				t.Fatalf("seed: %v", err)
 			}
 
@@ -1371,7 +1372,7 @@ func TestProjectStore_Create_RollsBackNameOnRecordFailure(t *testing.T) {
 	kv := newFakeTransactionKV()
 
 	failing := newProjectFailingKV(kv, projectVerbPut, projectKeyspace)
-	if err := NewProjectStore(failing).Create(ctx, newTestProject("id-1", "tenant-1", "doomed")); err == nil {
+	if err := NewProjectStore(failing).Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "doomed")); err == nil {
 		t.Fatal("expected record write failure")
 	}
 
@@ -1379,7 +1380,7 @@ func TestProjectStore_Create_RollsBackNameOnRecordFailure(t *testing.T) {
 	if _, err := healthy.GetByName(ctx, "tenant-1", "doomed"); !errors.Is(err, ErrProjectNotFound) {
 		t.Fatalf("name reservation was not rolled back: %v", err)
 	}
-	if err := healthy.Create(ctx, newTestProject("id-2", "tenant-1", "doomed")); err != nil {
+	if err := healthy.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "doomed")); err != nil {
 		t.Fatalf("name must be reusable after rollback: %v", err)
 	}
 }
@@ -1391,7 +1392,7 @@ func TestProjectStore_NilKVStore(t *testing.T) {
 	store := NewProjectStore(nil)
 
 	calls := map[string]func() error{
-		"create": func() error { return store.Create(ctx, newTestProject("id-1", "tenant-1", "n")) },
+		"create": func() error { return store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "n")) },
 		"get": func() error {
 			_, err := store.Get(ctx, "tenant-1", "id-1")
 			return err
@@ -1400,8 +1401,8 @@ func TestProjectStore_NilKVStore(t *testing.T) {
 			_, err := store.GetByName(ctx, "tenant-1", "n")
 			return err
 		},
-		"update": func() error { return store.Update(ctx, newTestProject("id-1", "tenant-1", "n")) },
-		"delete": func() error { return store.Delete(ctx, "tenant-1", "id-1") },
+		"update": func() error { return store.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "n")) },
+		"delete": func() error { return store.Delete(asAPIWriter(ctx), "tenant-1", "id-1") },
 		"list": func() error {
 			_, err := store.ListByTenant(ctx, "tenant-1")
 			return err
@@ -1426,7 +1427,7 @@ func TestProjectStore_CancelledContext(t *testing.T) {
 	cancel()
 
 	calls := map[string]func() error{
-		"create": func() error { return store.Create(ctx, newTestProject("id-1", "tenant-1", "n")) },
+		"create": func() error { return store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "n")) },
 		"get": func() error {
 			_, err := store.Get(ctx, "tenant-1", "id-1")
 			return err
@@ -1435,8 +1436,8 @@ func TestProjectStore_CancelledContext(t *testing.T) {
 			_, err := store.GetByName(ctx, "tenant-1", "n")
 			return err
 		},
-		"update": func() error { return store.Update(ctx, newTestProject("id-1", "tenant-1", "n")) },
-		"delete": func() error { return store.Delete(ctx, "tenant-1", "id-1") },
+		"update": func() error { return store.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "n")) },
+		"delete": func() error { return store.Delete(asAPIWriter(ctx), "tenant-1", "id-1") },
 		"list": func() error {
 			_, err := store.ListByTenant(ctx, "tenant-1")
 			return err
@@ -1470,7 +1471,7 @@ func TestProjectStore_Create_RollbackFailureIsReported(t *testing.T) {
 		},
 	}
 
-	err := NewProjectStore(failing).Create(ctx, newTestProject("id-1", "tenant-1", "doomed"))
+	err := NewProjectStore(failing).Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "doomed"))
 	var storeErr *ProjectStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("want *ProjectStoreError, got %T: %v", err, err)
@@ -1487,12 +1488,12 @@ func TestProjectStore_Create_RollbackFailureIsReported(t *testing.T) {
 func TestProjectStore_Update_FailedRenameTransactionWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	kv := newFakeTransactionKV()
-	if err := NewProjectStore(kv).Create(ctx, newTestProject("id-1", "tenant-1", "seed")); err != nil {
+	if err := NewProjectStore(kv).Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "seed")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	failing := &commitFailingKV{fakeTransactionKV: kv}
-	err := NewProjectStore(failing).Update(ctx, newTestProject("id-1", "tenant-1", "renamed"))
+	err := NewProjectStore(failing).Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "renamed"))
 	var storeErr *ProjectStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("want *ProjectStoreError, got %T: %v", err, err)
@@ -1537,11 +1538,11 @@ func (k *commitFailingKV) CommitIfCurrent(context.Context, map[string][]byte, ma
 func TestProjectStore_RenameOnAStoreWithoutTransactionIsRefused(t *testing.T) {
 	ctx := context.Background()
 	store := NewProjectStore(NewMemoryTaskKV())
-	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "seed")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "seed")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
-	err := store.Update(ctx, newTestProject("id-1", "tenant-1", "renamed"))
+	err := store.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "renamed"))
 	if !errors.Is(err, ErrNoTransaction) {
 		t.Fatalf("rename on a store without a transaction = %v; want ErrNoTransaction", err)
 	}
@@ -1593,14 +1594,14 @@ func TestProjectStore_Update_RenameConflict(t *testing.T) {
 	ctx := context.Background()
 	store := NewProjectStore(newFakeTransactionKV())
 
-	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "alpha")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "alpha")); err != nil {
 		t.Fatalf("create alpha: %v", err)
 	}
-	if err := store.Create(ctx, newTestProject("id-2", "tenant-1", "beta")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "beta")); err != nil {
 		t.Fatalf("create beta: %v", err)
 	}
 
-	err := store.Update(ctx, newTestProject("id-2", "tenant-1", "alpha"))
+	err := store.Update(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "alpha"))
 	if !errors.Is(err, ErrProjectAlreadyExists) {
 		t.Fatalf("want ErrProjectAlreadyExists, got %T: %v", err, err)
 	}
@@ -1629,7 +1630,7 @@ func TestProjectStore_Update_ReclaimsOwnDanglingName(t *testing.T) {
 	kv := newFakeTransactionKV()
 	store := NewProjectStore(kv)
 
-	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "alpha")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "alpha")); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	// Point the target name at this same project, as a half-applied rename
@@ -1642,7 +1643,7 @@ func TestProjectStore_Update_ReclaimsOwnDanglingName(t *testing.T) {
 		t.Fatalf("seed name index: %v", err)
 	}
 
-	if err := store.Update(ctx, newTestProject("id-1", "tenant-1", "beta")); err != nil {
+	if err := store.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "beta")); err != nil {
 		t.Fatalf("rename onto its own reservation: %v", err)
 	}
 	got, err := store.GetByName(ctx, "tenant-1", "beta")
@@ -1664,6 +1665,7 @@ func TestProjectStore_UnindexableStoredName(t *testing.T) {
 		t.Helper()
 		kv := newFakeTransactionKV()
 		corrupt := newTestProject("id-1", "tenant-1", "bad/name")
+		corrupt.Writer = writerclass.Record{Class: writerclass.ClassAPI}
 		data, err := marshalProject(corrupt)
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
@@ -1680,7 +1682,7 @@ func TestProjectStore_UnindexableStoredName(t *testing.T) {
 
 	t.Run("rename", func(t *testing.T) {
 		_, store := seed(t)
-		if err := store.Update(ctx, newTestProject("id-1", "tenant-1", "good-name")); err != nil {
+		if err := store.Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "good-name")); err != nil {
 			t.Fatalf("rename: %v", err)
 		}
 		got, err := store.GetByName(ctx, "tenant-1", "good-name")
@@ -1694,7 +1696,7 @@ func TestProjectStore_UnindexableStoredName(t *testing.T) {
 
 	t.Run("delete", func(t *testing.T) {
 		_, store := seed(t)
-		if err := store.Delete(ctx, "tenant-1", "id-1"); err != nil {
+		if err := store.Delete(asAPIWriter(ctx), "tenant-1", "id-1"); err != nil {
 			t.Fatalf("delete: %v", err)
 		}
 		if _, err := store.Get(ctx, "tenant-1", "id-1"); !errors.Is(err, ErrProjectNotFound) {
@@ -1731,12 +1733,12 @@ func TestProjectStore_Update_RenameRollsBackOnRecordFailure(t *testing.T) {
 	ctx := context.Background()
 	kv := newFakeTransactionKV()
 
-	if err := NewProjectStore(kv).Create(ctx, newTestProject("id-1", "tenant-1", "seed")); err != nil {
+	if err := NewProjectStore(kv).Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "seed")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	failing := newProjectFailingKV(kv, projectVerbPut, projectKeyspace)
-	err := NewProjectStore(failing).Update(ctx, newTestProject("id-1", "tenant-1", "renamed"))
+	err := NewProjectStore(failing).Update(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "renamed"))
 	var storeErr *ProjectStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("want *ProjectStoreError, got %T: %v", err, err)
@@ -1768,7 +1770,7 @@ func TestProjectStore_ConcurrentCreate(t *testing.T) {
 		go func(n int) {
 			id := "id-" + string(rune('a'+n))
 			name := "proj-" + string(rune('a'+n))
-			errs <- store.Create(ctx, newTestProject(id, "tenant-1", name))
+			errs <- store.Create(asAPIWriter(ctx), newTestProject(id, "tenant-1", name))
 		}(i)
 	}
 
@@ -1800,7 +1802,7 @@ func TestProjectStore_ConcurrentCreate_SameName(t *testing.T) {
 	for i := 0; i < writers; i++ {
 		go func(n int) {
 			start.Wait()
-			errs <- store.Create(ctx, newTestProject("id-"+string(rune('a'+n)), "tenant-1", "contested"))
+			errs <- store.Create(asAPIWriter(ctx), newTestProject("id-"+string(rune('a'+n)), "tenant-1", "contested"))
 		}(i)
 	}
 	start.Done()
@@ -1889,7 +1891,7 @@ func TestProjectStore_Create_NineNodesOneNameProduceOneProject(t *testing.T) {
 			defer wg.Done()
 			store := NewProjectStore(shared)
 			<-start
-			errs[node] = store.Create(ctx, newTestProject("id-"+strconv.Itoa(node), "tenant-1", "contested"))
+			errs[node] = store.Create(asAPIWriter(ctx), newTestProject("id-"+strconv.Itoa(node), "tenant-1", "contested"))
 		}(i)
 	}
 	close(start)
@@ -1952,7 +1954,7 @@ func TestProjectStore_Create_SlowCreatorWithdrawsWhenItLosesTheName(t *testing.T
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		slowErr = NewProjectStore(held).Create(ctx, newTestProject("id-slow", "tenant-1", "contested"))
+		slowErr = NewProjectStore(held).Create(asAPIWriter(ctx), newTestProject("id-slow", "tenant-1", "contested"))
 	}()
 
 	select {
@@ -1961,7 +1963,7 @@ func TestProjectStore_Create_SlowCreatorWithdrawsWhenItLosesTheName(t *testing.T
 		t.Fatal("the slow node never reached its record write")
 	}
 
-	if err := NewProjectStore(shared).Create(ctx, newTestProject("id-fast", "tenant-1", "contested")); err != nil {
+	if err := NewProjectStore(shared).Create(asAPIWriter(ctx), newTestProject("id-fast", "tenant-1", "contested")); err != nil {
 		t.Fatalf("the fast node could not create an uncontested name: %v", err)
 	}
 
@@ -2013,14 +2015,14 @@ func TestProjectStore_Create_ReclaimsAReservationWhoseProjectIsGone(t *testing.T
 	kv := newFakeTransactionKV()
 	healthy := NewProjectStore(kv)
 
-	if err := healthy.Create(ctx, newTestProject("id-gone", "tenant-1", "taken")); err != nil {
+	if err := healthy.Create(asAPIWriter(ctx), newTestProject("id-gone", "tenant-1", "taken")); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 
 	// A Delete that cannot release the name: the record goes, the reservation
 	// stays.
 	crashing := NewProjectStore(newProjectFailingKV(kv, projectVerbDelete, projectNameKeyspace))
-	if err := crashing.Delete(ctx, "tenant-1", "id-gone"); err == nil {
+	if err := crashing.Delete(asAPIWriter(ctx), "tenant-1", "id-gone"); err == nil {
 		t.Fatal("the name release was supposed to fail, leaving the reservation behind")
 	}
 
@@ -2033,7 +2035,7 @@ func TestProjectStore_Create_ReclaimsAReservationWhoseProjectIsGone(t *testing.T
 		t.Fatalf("want the reservation still naming id-gone, got %q (err %v)", string(stranded), err)
 	}
 
-	if err := healthy.Create(ctx, newTestProject("id-new", "tenant-1", "taken")); err != nil {
+	if err := healthy.Create(asAPIWriter(ctx), newTestProject("id-new", "tenant-1", "taken")); err != nil {
 		t.Fatalf("a name whose project is gone must be reclaimable: %v", err)
 	}
 
@@ -2130,7 +2132,7 @@ func TestProjectStore_Create_LiveCreatorKeepsItsReservation(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		holderErr = NewProjectStore(held).Create(ctx, newTestProject("id-holder", "tenant-1", "contested"))
+		holderErr = NewProjectStore(held).Create(asAPIWriter(ctx), newTestProject("id-holder", "tenant-1", "contested"))
 	}()
 
 	select {
@@ -2139,7 +2141,7 @@ func TestProjectStore_Create_LiveCreatorKeepsItsReservation(t *testing.T) {
 		t.Fatal("the holding node never published its reservation")
 	}
 
-	rivalErr := NewProjectStore(shared).Create(ctx, newTestProject("id-rival", "tenant-1", "contested"))
+	rivalErr := NewProjectStore(shared).Create(asAPIWriter(ctx), newTestProject("id-rival", "tenant-1", "contested"))
 
 	close(held.release)
 	wg.Wait()
@@ -2261,7 +2263,7 @@ func TestProjectStore_Create_TwoNodesCannotBothWinOneName(t *testing.T) {
 	)
 	go func() {
 		defer close(holderDone)
-		holderErr = NewProjectStore(holderKV).Create(ctx, newTestProject("id-holder", "tenant-1", "contested"))
+		holderErr = NewProjectStore(holderKV).Create(asAPIWriter(ctx), newTestProject("id-holder", "tenant-1", "contested"))
 	}()
 
 	// t1.
@@ -2273,7 +2275,7 @@ func TestProjectStore_Create_TwoNodesCannotBothWinOneName(t *testing.T) {
 
 	go func() {
 		defer close(rivalDone)
-		rivalErr = NewProjectStore(rivalKV).Create(ctx, newTestProject("id-rival", "tenant-1", "contested"))
+		rivalErr = NewProjectStore(rivalKV).Create(asAPIWriter(ctx), newTestProject("id-rival", "tenant-1", "contested"))
 	}()
 
 	// t2.
@@ -2343,7 +2345,7 @@ func TestProjectStore_Create_DoesNotHealARenameInFlight(t *testing.T) {
 	store := NewProjectStore(shared)
 
 	// A live project under its current name.
-	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "old-name")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("id-1", "tenant-1", "old-name")); err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
 
@@ -2357,7 +2359,7 @@ func TestProjectStore_Create_DoesNotHealARenameInFlight(t *testing.T) {
 		t.Fatalf("Put(newNameKey) error = %v", err)
 	}
 
-	err = store.Create(ctx, newTestProject("id-2", "tenant-1", "new-name"))
+	err = store.Create(asAPIWriter(ctx), newTestProject("id-2", "tenant-1", "new-name"))
 	if !errors.Is(err, ErrProjectAlreadyExists) {
 		t.Fatalf("a create healed a reservation held by a LIVE project: err = %T: %v; "+
 			"that state is indistinguishable from a rename in flight, and healing it "+
@@ -2441,7 +2443,7 @@ func TestProjectStore_Delete_DoesNotReleaseAReservationItNoLongerHolds(t *testin
 	ctx := context.Background()
 	shared := newFakeTransactionKV()
 
-	if err := NewProjectStore(shared).Create(ctx, newTestProject("id-A", "tenant-1", "contested")); err != nil {
+	if err := NewProjectStore(shared).Create(asAPIWriter(ctx), newTestProject("id-A", "tenant-1", "contested")); err != nil {
 		t.Fatalf("seed Create() error = %v", err)
 	}
 
@@ -2462,7 +2464,7 @@ func TestProjectStore_Delete_DoesNotReleaseAReservationItNoLongerHolds(t *testin
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		deleteErr = NewProjectStore(held).Delete(ctx, "tenant-1", "id-A")
+		deleteErr = NewProjectStore(held).Delete(asAPIWriter(ctx), "tenant-1", "id-A")
 	}()
 
 	select {
@@ -2471,7 +2473,7 @@ func TestProjectStore_Delete_DoesNotReleaseAReservationItNoLongerHolds(t *testin
 		t.Fatal("the Delete never removed its record")
 	}
 
-	createErr := NewProjectStore(shared).Create(ctx, newTestProject("id-B", "tenant-1", "contested"))
+	createErr := NewProjectStore(shared).Create(asAPIWriter(ctx), newTestProject("id-B", "tenant-1", "contested"))
 
 	close(held.release)
 	wg.Wait()

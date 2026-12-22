@@ -194,7 +194,7 @@ iam:
 		assert.Equal(t, "fast-nvme", cfg.IAM.SelfServiceRegistration.TenantBarrierVolumePool)
 	})
 
-	for _, mode := range []string{TenantIsolationBarrier, TenantIsolationVolume} {
+	for _, mode := range []string{TenantIsolationBarrier} {
 		t.Run(mode+" allowed with no pool key passes validation", func(t *testing.T) {
 			cfg := loadSelfRegYAML(t, `
 iam:

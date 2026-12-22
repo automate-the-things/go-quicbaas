@@ -162,3 +162,23 @@ func TestSDLCServer_BindAndUnbindUnderAHeldLeaseAreFailedPrecondition(t *testing
 
 	require.NoError(t, store.ReleaseBindLease(ctx, "tenant-a", "p1", token))
 }
+
+// TestSDLCServer_OpenPRCapSurvivesARebindAndIsChecked: a bind with no open
+// PR cap is refused naming open_pr_cap, and a bind with one stores it, read
+// back through GetBinding (the SDLC derived tools call these methods).
+func TestSDLCServer_OpenPRCapSurvivesARebindAndIsChecked(t *testing.T) {
+	server, _, binding := newBindRig(t)
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	binding.OpenPrCap = 0
+	_, err := server.BindProject(ctx, &pb.BindProjectRequest{TenantId: "tenant-a", Binding: binding})
+	require.Equal(t, codes.InvalidArgument, status.Code(err), "a bind without a cap: %v", err)
+	assert.Contains(t, status.Convert(err).Message(), "open_pr_cap")
+
+	binding.OpenPrCap = 3
+	_, err = server.BindProject(ctx, &pb.BindProjectRequest{TenantId: "tenant-a", Binding: binding})
+	require.NoError(t, err, "a bind with a cap")
+	read, err := server.GetBinding(ctx, &pb.GetBindingRequest{TenantId: "tenant-a", ProjectId: "p1"})
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), read.GetBinding().GetOpenPrCap())
+}

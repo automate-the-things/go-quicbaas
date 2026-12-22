@@ -344,10 +344,9 @@ func TestHeartbeat_RejectsUnknownIDWithWrongTenant(t *testing.T) {
 	}
 }
 
-// TestHeartbeat_RejectsUnknownIDWithMissingOU asserts a cert that does
-// not carry the canonical OU=agents stamp is refused even when the
-// (tenant, CN) would otherwise derive a matching agentID. This blocks
-// any cert minted for a different role from driving recovery.
+// TestHeartbeat_RejectsUnknownIDWithMissingOU asserts a cert whose subject
+// OU carries no tenant (#1388) is refused even when the (tenant, CN) would
+// otherwise derive a matching agentID.
 func TestHeartbeat_RejectsUnknownIDWithMissingOU(t *testing.T) {
 	const tenantID = "acme"
 	const cn = "198.51.100.91"
@@ -356,7 +355,7 @@ func TestHeartbeat_RejectsUnknownIDWithMissingOU(t *testing.T) {
 		Subject: pkix.Name{
 			CommonName:   cn,
 			Organization: []string{tenantID},
-			// No OU stamp.
+			// No OU: no tenant.
 		},
 	}
 	asFleetNodeCert(cert)
@@ -369,7 +368,28 @@ func TestHeartbeat_RejectsUnknownIDWithMissingOU(t *testing.T) {
 		t.Fatalf("expected 404 on missing OU, got %d", rec.Code)
 	}
 	if calls := registrar.snapshot(); len(calls) != 0 {
-		t.Errorf("registrar must not be called without OU=agents")
+		t.Errorf("registrar must not be called without a tenant OU")
+	}
+}
+
+// TestHeartbeat_RejectsUnknownIDWithoutSPIFFESAN pins that recovery refuses
+// a certificate with no tenant SPIFFE SAN, as enrollment does. On BASE the
+// recoverer tolerated it and re-registered the node.
+func TestHeartbeat_RejectsUnknownIDWithoutSPIFFESAN(t *testing.T) {
+	const tenantID = "acme"
+	const cn = "198.51.100.91"
+	cert := recoverPeerCert(t, tenantID, cn)
+	cert.URIs = nil
+	agentID := iam.FleetNodeAppName(tenantID, cn)
+
+	srv, _, registrar := newRecoveryTestServer(t, 100)
+	rec := makeHeartbeatRequest(t, srv, tenantID, agentID, cert)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 without a tenant SPIFFE SAN, got %d", rec.Code)
+	}
+	if calls := registrar.snapshot(); len(calls) != 0 {
+		t.Errorf("registrar must not be called without a tenant SPIFFE SAN")
 	}
 }
 

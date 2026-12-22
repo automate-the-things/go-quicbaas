@@ -23,10 +23,10 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -52,7 +52,7 @@ func TestHandleAgentRegister_NoPeerCert(t *testing.T) {
 
 func TestHandleAgentRegister_InvalidOU(t *testing.T) {
 	srv := newFleetEnrollTestServer(t, "")
-	// Cert without the OU=agents stamp.
+	// Cert without an OU, so without the tenant (#1388).
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "agent01", Organization: []string{"acme"}},
@@ -93,12 +93,22 @@ func TestHandleAgentRegister_TenantMismatch(t *testing.T) {
 
 func TestHandleAgentRegister_CertMissingTenant(t *testing.T) {
 	srv := newFleetEnrollTestServer(t, "")
-	// Cert has the EKUs but no Organization -> tenant
-	// claim missing -> 401.
-	cert := caSignedFleetNodeCert(t, "acme", xkmssdk.TrustedCASubject{CommonName: "agent01"})
+	// A service-principal certificate with the EKUs and an Organization but
+	// no OU -> tenant claim missing -> 401. The CA always stamps the tenant
+	// as the OU, so only a certificate it did not sign can lack one.
+	san, err := url.Parse("spiffe://acme/svc/agent01")
+	require.NoError(t, err)
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "agent01", Organization: []string{"acme"}},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         []*url.URL{san},
+	}
+	asFleetNodeCert(cert)
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":"acme"}`, cert))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Contains(t, w.Body.String(), "tenant claim")
 }
 
 // fakeFleetRegistrar captures the publish request.
