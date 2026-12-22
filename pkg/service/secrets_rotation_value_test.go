@@ -222,11 +222,11 @@ func TestSecretsService_PruneAfterRotationSparesANewerPolicy(t *testing.T) {
 	const path = "tenant/acme/db/policy"
 	sysCtx := secretsRotationWriteContext(auth.NewSystemContext(context.Background()), path)
 	for i := 0; i < 4; i++ {
-		data, meta, err := mgr.Get(context.Background(), path)
+		data, meta, lifetime, err := svc.readSecretForWrite(context.Background(), path)
 		require.NoError(t, err)
-		require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, start.Add(time.Duration(i)*time.Hour)))
+		require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, lifetime, start.Add(time.Duration(i)*time.Hour)))
 	}
-	written, writtenMeta, err := mgr.Get(context.Background(), path)
+	written, writtenMeta, writtenLifetime, err := svc.readSecretForWrite(context.Background(), path)
 	require.NoError(t, err)
 	version, err := strconv.Atoi(writtenMeta["version"])
 	require.NoError(t, err)
@@ -243,6 +243,6 @@ func TestSecretsService_PruneAfterRotationSparesANewerPolicy(t *testing.T) {
 	}
 	before := listed()
 
-	svc.pruneAfterRotation(sysCtx, path, secrets.ReadVersion{Version: version, Data: written, Metadata: writtenMeta})
+	svc.pruneAfterRotation(sysCtx, path, secrets.ReadVersion{Version: version, Data: written, Metadata: writtenMeta, Lifetime: writtenLifetime})
 	assert.Equal(t, before, listed(), "the stale rotation's prune removes nothing")
 }

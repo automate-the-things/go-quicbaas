@@ -27,11 +27,12 @@ import (
 // readCurrent returns path's current record as a conditional caller read it.
 func currentRecord(t *testing.T, b Backend, path string) ReadVersion {
 	t.Helper()
+	lifetime := lifetimeOf(t, b, path)
 	data, meta, err := b.Get(context.Background(), path)
 	require.NoError(t, err)
 	v, err := strconv.Atoi(meta["version"])
 	require.NoError(t, err)
-	return ReadVersion{Version: v, Data: data, Metadata: meta}
+	return ReadVersion{Version: v, Data: data, Metadata: meta, Lifetime: lifetime}
 }
 
 // listedVersions is every version number ListVersions reports.

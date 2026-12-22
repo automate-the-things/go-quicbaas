@@ -364,6 +364,28 @@ func validateStoreArgs(ctx context.Context, op, path string, data map[string][]b
 	return nil
 }
 
+// CurrentLifetime returns path's current lifetime (LifetimeReader), or ""
+// when the path holds no record or the backend names no lifetimes. A
+// conditional writer reads it before the record it acts on and carries it
+// in ReadVersion.Lifetime.
+func (m *Manager) CurrentLifetime(ctx context.Context, path string) (string, error) {
+	if path == "" {
+		return "", &errors.QBError{Code: errors.ErrInvalidInput, Op: "Manager.CurrentLifetime", Err: ErrInvalidPath}
+	}
+	if ctx.Err() != nil {
+		return "", &errors.QBError{Code: errors.ErrTimeout, Op: "Manager.CurrentLifetime", Err: ctx.Err()}
+	}
+	reader, ok := m.backend.(LifetimeReader)
+	if !ok {
+		return "", nil
+	}
+	lifetime, err := reader.CurrentLifetime(ctx, path)
+	if err != nil {
+		return "", &errors.QBError{Code: errors.ErrInternal, Op: "Manager.CurrentLifetime", Err: err}
+	}
+	return lifetime, nil
+}
+
 // Get retrieves a secret from the specified path.
 func (m *Manager) Get(ctx context.Context, path string) (map[string][]byte, map[string]string, error) {
 	if path == "" {

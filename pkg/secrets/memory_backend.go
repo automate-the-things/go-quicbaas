@@ -40,6 +40,9 @@ type secretStore struct {
 	// drops versions from versions, so a version number is not a slice
 	// position.
 	latest int
+	// lifetime names this store (LifetimeReader): drawn when the path is
+	// first written, gone with the store when Destroy removes it.
+	lifetime string
 }
 
 // find returns the entry numbered version, or nil when it was dropped.
@@ -123,6 +126,9 @@ func (mb *MemoryBackend) storeVersion(ctx context.Context, path string, expected
 		if current != expected.Version || deleted {
 			return 0, staleReadError(*expected, current, deleted, false)
 		}
+		if s.lifetime != expected.Lifetime {
+			return 0, staleReadError(*expected, current, false, true)
+		}
 		// Destroy restarts the count: the record at the number must be the
 		// one read, not a recreation's.
 		if last := s.versions[len(s.versions)-1]; last.Deleted || !expected.holds(last.Data, last.Metadata) {
@@ -150,8 +156,13 @@ func (mb *MemoryBackend) storeVersion(ctx context.Context, path string, expected
 	now := time.Now()
 	store, exists := mb.secrets[path]
 	if !exists {
+		lifetime, err := newLifetime()
+		if err != nil {
+			return 0, err
+		}
 		store = &secretStore{
 			versions: make([]*SecretEntry, 0, 1),
+			lifetime: lifetime,
 		}
 		mb.secrets[path] = store
 	}
@@ -174,6 +185,23 @@ func (mb *MemoryBackend) storeVersion(ctx context.Context, path string, expected
 	store.deleted = false
 
 	return newVersion, nil
+}
+
+// CurrentLifetime returns the lifetime of path's store (LifetimeReader), or
+// "" when the path has none.
+func (mb *MemoryBackend) CurrentLifetime(ctx context.Context, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if path == "" {
+		return "", ErrInvalidPath
+	}
+	mb.mu.RLock()
+	defer mb.mu.RUnlock()
+	if store, ok := mb.secrets[path]; ok {
+		return store.lifetime, nil
+	}
+	return "", nil
 }
 
 // PruneVersions destroys every version of path except the newest keep
@@ -216,6 +244,9 @@ func (mb *MemoryBackend) pruneVersions(ctx context.Context, path string, keep in
 		last := store.versions[len(store.versions)-1]
 		if store.latest != expected.Version || store.deleted {
 			return 0, staleReadError(*expected, store.latest, store.deleted, false)
+		}
+		if store.lifetime != expected.Lifetime {
+			return 0, staleReadError(*expected, store.latest, false, true)
 		}
 		if last.Deleted || !expected.holds(last.Data, last.Metadata) {
 			return 0, staleReadError(*expected, store.latest, false, true)

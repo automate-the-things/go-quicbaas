@@ -19,6 +19,8 @@ package secrets
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"strconv"
 	"time"
@@ -77,13 +79,15 @@ type VersionedBackend interface {
 // ConditionalVersionedBackend is a VersionedBackend whose write can be made
 // conditional on the version it supersedes, so a writer acting on what it
 // read (scheduled rotation) never overwrites a newer write, a policy change
-// or a delete that landed in between.
+// or a delete that landed in between. It names each lifetime of a path
+// (LifetimeReader), because the condition includes the lifetime read.
 type ConditionalVersionedBackend interface {
 	VersionedBackend
+	LifetimeReader
 
 	// StoreVersionIfCurrent stores a new version only while the path's
 	// current, undeleted record is the one read: expected.Version, holding
-	// expected's data and metadata. Otherwise it stores nothing and returns
+	// expected's data and metadata, in expected.Lifetime. Otherwise it stores nothing and returns
 	// ErrWriteConflict wrapping a *StaleVersionError.
 	StoreVersionIfCurrent(ctx context.Context, path string, expected ReadVersion, data map[string][]byte, metadata map[string]string) (int, error)
 }
@@ -108,7 +112,8 @@ type ConditionalVersionPruner interface {
 
 	// PruneVersionsIfCurrent prunes as PruneVersions does only while the
 	// path's current, undeleted record is expected (its number, data and
-	// metadata, so a destroyed and recreated lifetime does not match).
+	// metadata, in expected.Lifetime, so a destroyed and recreated path
+	// does not match).
 	// Otherwise it removes nothing and returns ErrWriteConflict wrapping a
 	// *StaleVersionError.
 	PruneVersionsIfCurrent(ctx context.Context, path string, expected ReadVersion, keep int) (int, error)
@@ -120,10 +125,17 @@ type ConditionalVersionPruner interface {
 // the same number would satisfy a number-only check with another record's
 // contents. A conditional write therefore also requires the current record
 // to hold the data and metadata read (the reported "version" key aside).
+//
+// Content does not name a lifetime either: a recreation can reach the same
+// number with identical data and metadata. Lifetime is the path's lifetime
+// as the writer observed it (LifetimeReader), read before the record, and a
+// conditional write or prune requires the path's current lifetime to be it,
+// inside the same guarded mutation.
 type ReadVersion struct {
 	Version  int
 	Data     map[string][]byte
 	Metadata map[string]string
+	Lifetime string
 
 	// absent marks the observation that the path holds no current record
 	// (never written, destroyed or soft-deleted): StoreVersionIfAbsent.
@@ -139,6 +151,28 @@ type AbsentConditionalBackend interface {
 	// current, undeleted record. Otherwise it stores nothing and returns
 	// ErrWriteConflict wrapping a *StaleVersionError.
 	StoreVersionIfAbsent(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error)
+}
+
+// LifetimeReader is a backend that names each lifetime of a path: an
+// identifier drawn when the path is first written, kept by every later
+// write, soft delete, rollback and prune, and drawn afresh only when the
+// path is written again after Destroy. Records written before a backend
+// drew lifetimes report "".
+type LifetimeReader interface {
+	// CurrentLifetime returns path's current lifetime, or "" when the path
+	// holds no record. A conditional writer reads it before the record it
+	// acts on and carries it in ReadVersion.Lifetime, so a destroy and
+	// recreation after the lifetime read refuses its write.
+	CurrentLifetime(ctx context.Context, path string) (string, error)
+}
+
+// newLifetime draws a path lifetime identifier.
+func newLifetime() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", &SecretsCauseError{Message: "draw secret lifetime", Cause: err}
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // absentRead is the expectation StoreVersionIfAbsent writes under.

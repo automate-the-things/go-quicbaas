@@ -185,9 +185,11 @@ func TestManager_StoreVersionIfCurrent_Conflict(t *testing.T) {
 
 	v1, err := mgr.StoreVersion(ctx, "p", map[string][]byte{"data": []byte("a")}, nil)
 	require.NoError(t, err)
+	lifetime, err := mgr.CurrentLifetime(ctx, "p")
+	require.NoError(t, err)
 	data, md, err := mgr.Get(ctx, "p")
 	require.NoError(t, err)
-	stale := secrets.ReadVersion{Version: v1, Data: data, Metadata: md}
+	stale := secrets.ReadVersion{Version: v1, Data: data, Metadata: md, Lifetime: lifetime}
 	_, err = mgr.StoreVersion(ctx, "p", map[string][]byte{"data": []byte("b")}, nil)
 	require.NoError(t, err)
 
@@ -196,7 +198,7 @@ func TestManager_StoreVersionIfCurrent_Conflict(t *testing.T) {
 
 	data, md, err = mgr.Get(ctx, "p")
 	require.NoError(t, err)
-	current := secrets.ReadVersion{Version: v1 + 1, Data: data, Metadata: md}
+	current := secrets.ReadVersion{Version: v1 + 1, Data: data, Metadata: md, Lifetime: lifetime}
 	v3, err := mgr.StoreVersionIfCurrent(ctx, "p", current, map[string][]byte{"data": []byte("c")}, nil)
 	require.NoError(t, err)
 	require.Equal(t, v1+2, v3)

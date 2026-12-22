@@ -147,9 +147,9 @@ func TestSecretsService_RepeatedRotationsStayBounded(t *testing.T) {
 			require.NoError(t, err)
 			const rotations = 25
 			for i := 0; i < rotations; i++ {
-				data, meta, err := mgr.Get(context.Background(), path)
+				data, meta, lifetime, err := svc.readSecretForWrite(context.Background(), path)
 				require.NoError(t, err)
-				require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, start.Add(time.Duration(i)*time.Hour)), "rotation %d", i+1)
+				require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, lifetime, start.Add(time.Duration(i)*time.Hour)), "rotation %d", i+1)
 			}
 
 			versions, err := mgr.ListVersions(context.Background(), path)
@@ -418,7 +418,7 @@ func TestSecretsService_RotationPolicyWithoutDeadline(t *testing.T) {
 // rotation advances to are all kept to the nanosecond.
 func TestSecretsService_RotationDeadlinesKeepFractionalSeconds(t *testing.T) {
 	t.Parallel()
-	svc, mgr := newRotationTestService(t)
+	svc, _ := newRotationTestService(t)
 	acme := tenantctx.WithTenant(context.Background(), "acme")
 	const interval = 1500 * time.Millisecond
 
@@ -437,9 +437,9 @@ func TestSecretsService_RotationDeadlinesKeepFractionalSeconds(t *testing.T) {
 	const path = "tenant/acme/db/set"
 	sysCtx := secretsRotationWriteContext(auth.NewSystemContext(context.Background()), path)
 	now := deadline.Add(100 * time.Millisecond)
-	data, meta, err := mgr.Get(context.Background(), path)
+	data, meta, lifetime, err := svc.readSecretForWrite(context.Background(), path)
 	require.NoError(t, err)
-	require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, now))
+	require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, lifetime, now))
 	got, err = svc.GetRotationPolicy(acme, &GetRotationPolicyRequest{SecretID: "db/set"})
 	require.NoError(t, err)
 	want := nextSecretRotation(deadline, interval, now)
@@ -487,9 +487,9 @@ func TestSecretsService_RotationPolicyRoundTripKeepsRetention(t *testing.T) {
 	const path = "tenant/acme/db/kept"
 	sysCtx := secretsRotationWriteContext(auth.NewSystemContext(context.Background()), path)
 	for i := 0; i < 5; i++ {
-		data, meta, err := mgr.Get(context.Background(), path)
+		data, meta, lifetime, err := svc.readSecretForWrite(context.Background(), path)
 		require.NoError(t, err)
-		require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, start.Add(time.Duration(i)*2*time.Hour)), "rotation %d", i+1)
+		require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, lifetime, start.Add(time.Duration(i)*2*time.Hour)), "rotation %d", i+1)
 	}
 	versions, err := mgr.ListVersions(context.Background(), path)
 	require.NoError(t, err)
@@ -553,7 +553,7 @@ func TestSecretsService_StoredLambdaPolicyIsNotRotated(t *testing.T) {
 	assert.Equal(t, next, got["rotation_next"], "the deadline was advanced")
 
 	var lambdaErr *SecretRotationLambdaError
-	require.ErrorAs(t, svc.rotateDueSecret(sys, path, data, got, time.Now().UTC()), &lambdaErr)
+	require.ErrorAs(t, svc.rotateDueSecret(sys, path, data, got, "", time.Now().UTC()), &lambdaErr)
 	assert.Equal(t, meta["rotation_lambda"], lambdaErr.Lambda)
 
 	// Replacing the policy clears the function, and the secret rotates.

@@ -220,10 +220,10 @@ func TestSecretsService_RotationPruneSkippedAfterAnInterleavedWrite(t *testing.T
 				}
 			}
 
-			data, meta, err := mgr.Get(context.Background(), path)
+			data, meta, lifetime, err := svc.readSecretForWrite(context.Background(), path)
 			require.NoError(t, err)
 			sysCtx := secretsRotationWriteContext(auth.NewSystemContext(context.Background()), path)
-			require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, start))
+			require.NoError(t, svc.rotateDueSecret(sysCtx, path, data, meta, lifetime, start))
 
 			versions, err := mgr.ListVersions(context.Background(), path)
 			require.NoError(t, err)

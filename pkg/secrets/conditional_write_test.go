@@ -99,9 +99,21 @@ func (k *guardedMockKV) CompareAndSwap(_ context.Context, key string, expected, 
 // readCurrent returns the record a conditional writer read at path.
 func readCurrent(t *testing.T, b ConditionalVersionedBackend, path string, version int) ReadVersion {
 	t.Helper()
+	lifetime := lifetimeOf(t, b, path)
 	data, metadata, err := b.Get(context.Background(), path)
 	require.NoError(t, err)
-	return ReadVersion{Version: version, Data: data, Metadata: metadata}
+	return ReadVersion{Version: version, Data: data, Metadata: metadata, Lifetime: lifetime}
+}
+
+// lifetimeOf is the lifetime of the secret at path, read before its record
+// the way a conditional caller reads it.
+func lifetimeOf(t *testing.T, b Backend, path string) string {
+	t.Helper()
+	reader, ok := b.(LifetimeReader)
+	require.True(t, ok, "%T reports a secret's lifetime", b)
+	lifetime, err := reader.CurrentLifetime(context.Background(), path)
+	require.NoError(t, err)
+	return lifetime
 }
 
 func requireStale(t *testing.T, err error) *StaleVersionError {
@@ -247,4 +259,50 @@ func TestEncryptedBackend_ConditionalWriteKeepsTheRecordsKey(t *testing.T) {
 	data, _, err := eb.Get(ctx, "app/s")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("v"), data["k"])
+}
+
+// TestConditionalWrites_RefuseARecreatedSecret: a conditional writer reads a
+// secret, the secret is destroyed and recreated to the same version with the
+// same value and metadata, and only then does the writer's write or prune
+// land. Both refuse: the read names the secret's lifetime, and the recreated
+// secret is a new lifetime. The recreated secret's history is untouched.
+func TestConditionalWrites_RefuseARecreatedSecret(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for name, b := range conditionalBackends(t) {
+		t.Run(name, func(t *testing.T) {
+			const path = "app/recreated"
+			write := func() {
+				for _, v := range []string{"a", "b"} {
+					_, err := b.StoreVersion(ctx, path, map[string][]byte{"k": []byte(v)}, map[string]string{"owner": "a"})
+					require.NoError(t, err)
+				}
+			}
+			write()
+			read := readCurrent(t, b, path, 2)
+			require.NotEmpty(t, read.Lifetime)
+
+			require.NoError(t, b.Destroy(ctx, path))
+			write()
+			again := readCurrent(t, b, path, 2)
+			require.True(t, read.holds(again.Data, again.Metadata), "the recreated record reads the same as the one read")
+			require.NotEqual(t, read.Lifetime, again.Lifetime)
+
+			_, err := b.StoreVersionIfCurrent(ctx, path, read, map[string][]byte{"k": []byte("stale")}, map[string]string{"owner": "a"})
+			requireStale(t, err)
+			pruner, ok := b.(ConditionalVersionPruner)
+			require.True(t, ok)
+			removed, err := pruner.PruneVersionsIfCurrent(ctx, path, read, 1)
+			require.ErrorIs(t, err, ErrWriteConflict)
+			assert.Zero(t, removed)
+
+			data, _, err := b.Get(ctx, path)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("b"), data["k"], "the recreated secret keeps its value")
+			for v := 1; v <= 2; v++ {
+				_, _, err := b.GetVersion(ctx, path, v)
+				require.NoError(t, err, "version %d of the recreated secret is kept", v)
+			}
+		})
+	}
 }

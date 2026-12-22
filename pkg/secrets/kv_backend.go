@@ -311,6 +311,11 @@ func (b *KVBackend) storeVersion(ctx context.Context, path string, expected *Rea
 		if cur.Version != expected.Version || cur.Deleted {
 			return 0, staleReadError(*expected, cur.Version, cur.Deleted, false)
 		}
+		// The lifetime must be the one the writer observed: a destroy and
+		// recreation renews it, and the pointer CAS below holds it.
+		if cur.Generation != expected.Lifetime {
+			return 0, staleReadError(*expected, cur.Version, false, true)
+		}
 		// The number matched; the record must be the one read. A destroyed
 		// and recreated path restarts its numbering, and only the content
 		// tells the two records apart here. The pointer's generation, which
@@ -433,6 +438,11 @@ func (b *KVBackend) pruneVersions(ctx context.Context, path string, keep int, ex
 	if expected != nil {
 		if cur.Version != expected.Version || cur.Deleted {
 			return 0, staleReadError(*expected, cur.Version, cur.Deleted, false)
+		}
+		// A recreated path has another lifetime, held by the pointer CAS
+		// that claims the pruned versions.
+		if cur.Generation != expected.Lifetime {
+			return 0, staleReadError(*expected, cur.Version, false, true)
 		}
 		storedData, storedMetadata, getErr := b.getVersion(ctx, path, cur.Version)
 		if getErr != nil {
@@ -1187,6 +1197,20 @@ func (b *KVBackend) Rollback(ctx context.Context, path string, version int) erro
 
 // Type returns the backend type identifier.
 func (b *KVBackend) Type() string { return kvBackendType }
+
+// CurrentLifetime returns the generation of path's current pointer
+// (LifetimeReader): drawn when the pointer is first published, renewed only
+// by a write after Destroy. A path with no pointer reports "".
+func (b *KVBackend) CurrentLifetime(ctx context.Context, path string) (string, error) {
+	if path == "" {
+		return "", ErrInvalidPath
+	}
+	cur, err := b.loadCurrent(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	return cur.Generation, nil
+}
 
 // Close is a no-op; the underlying KV store's lifecycle is owned by the caller.
 func (b *KVBackend) Close() error { return nil }

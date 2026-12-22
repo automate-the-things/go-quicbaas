@@ -1280,7 +1280,7 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 		}
 	}
 	for attempt := 0; attempt < manualRotationWriteAttempts; attempt++ {
-		data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("rotate", "not_found").Inc()
@@ -1305,7 +1305,7 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 		}
 		delete(newMetadata, secretVersionKey)
 
-		expected := secrets.ReadVersion{Version: int(oldVersion), Data: data, Metadata: metadata}
+		expected := secrets.ReadVersion{Version: int(oldVersion), Data: data, Metadata: metadata, Lifetime: lifetime}
 		version, err := storer.StoreVersionIfCurrent(ctx, scopedID, expected, map[string][]byte{"data": req.NewData}, newMetadata)
 		if err != nil && stderrors.Is(err, secrets.ErrWriteConflict) {
 			continue
@@ -1427,7 +1427,7 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 		}
 	}
 	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
-		data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "not_found").Inc()
@@ -1467,7 +1467,7 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 		newMetadata[secretRotationRetainKey] = strconv.Itoa(req.Policy.RetainVersions)
 		newMetadata["rotation_lambda"] = req.Policy.RotationLambda
 
-		expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata}
+		expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata, Lifetime: lifetime}
 		_, err = storer.StoreVersionIfCurrent(ctx, scopedID, expected, data, newMetadata)
 		if err != nil && stderrors.Is(err, secrets.ErrWriteConflict) {
 			continue
@@ -1664,7 +1664,7 @@ func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecre
 		}
 	}
 	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
-		data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("update_status", "not_found").Inc()
@@ -1695,7 +1695,7 @@ func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecre
 		newMetadata["status"] = string(req.Status)
 		newMetadata["status_updated_at"] = time.Now().Format(time.RFC3339)
 
-		expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata}
+		expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata, Lifetime: lifetime}
 		_, err = storer.StoreVersionIfCurrent(ctx, scopedID, expected, data, newMetadata)
 		if err != nil && stderrors.Is(err, secrets.ErrWriteConflict) {
 			continue

@@ -163,6 +163,11 @@ type secretVersions struct {
 	// position; a record written before Latest existed has 0 here and its
 	// version numbers are list positions.
 	Latest int `json:"latest,omitempty"`
+	// Lifetime names this history (LifetimeReader): drawn when the path is
+	// first written and kept until Destroy removes the history, so a
+	// recreation that reaches the same version with the same content is
+	// still another lifetime. A history written before it existed has "".
+	Lifetime string `json:"lifetime,omitempty"`
 }
 
 // latest returns the last version number issued in this lifetime.
@@ -404,8 +409,13 @@ func (eb *EncryptedBackend) storeVersion(ctx context.Context, path string, expec
 			return 0, &SecretsSentinelCauseError{Sentinel: ErrEncryptionFailed, Cause: err}
 		}
 		if versions == nil {
+			lifetime, err := newLifetime()
+			if err != nil {
+				return 0, err
+			}
 			versions = &secretVersions{
 				Versions: make([]*encryptedEntry, 0, 1),
+				Lifetime: lifetime,
 			}
 		}
 
@@ -950,6 +960,25 @@ func unmarshalWiped(buf []byte, dst any) error {
 	return json.Unmarshal(buf, dst)
 }
 
+// CurrentLifetime returns the lifetime of path's history (LifetimeReader),
+// or "" when the path has none.
+func (eb *EncryptedBackend) CurrentLifetime(ctx context.Context, path string) (string, error) {
+	if path == "" {
+		return "", ErrInvalidPath
+	}
+	versions, err := eb.loadVersions(ctx, path)
+	if err != nil {
+		if errors.Is(err, ErrSecretNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	if versions == nil {
+		return "", nil
+	}
+	return versions.Lifetime, nil
+}
+
 // loadVersions loads all versions of a secret from storage.
 func (eb *EncryptedBackend) loadVersions(ctx context.Context, path string) (*secretVersions, error) {
 	versions, _, err := eb.loadVersionsRaw(ctx, path)
@@ -973,6 +1002,9 @@ func (eb *EncryptedBackend) checkReadVersion(ctx context.Context, versions *secr
 	last := versions.Versions[len(versions.Versions)-1]
 	if current != expected.Version || versions.Deleted || last.Deleted {
 		return staleReadError(expected, current, versions.Deleted || last.Deleted, false)
+	}
+	if versions.Lifetime != expected.Lifetime {
+		return staleReadError(expected, current, false, true)
 	}
 	data, err := eb.decryptEntry(ctx, last)
 	if err != nil {

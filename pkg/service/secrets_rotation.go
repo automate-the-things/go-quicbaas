@@ -195,7 +195,7 @@ func (s *secretsService) RotateDueSecrets(ctx context.Context) (*schedulerhandle
 	now := time.Now().UTC()
 	result := &schedulerhandlers.SecretsRotationResult{}
 	for _, path := range paths {
-		data, metadata, err := s.secretsManager.Get(sysCtx, path)
+		data, metadata, lifetime, err := s.readSecretForWrite(sysCtx, path)
 		if err != nil {
 			// A secret deleted since the list is not due. Any other
 			// failure leaves its rotation unknown: count it and say which.
@@ -220,7 +220,7 @@ func (s *secretsService) RotateDueSecrets(ctx context.Context) (*schedulerhandle
 			continue
 		}
 		result.Due++
-		if err := s.rotateDueSecret(secretsRotationWriteContext(sysCtx, path), path, data, metadata, now); err != nil {
+		if err := s.rotateDueSecret(secretsRotationWriteContext(sysCtx, path), path, data, metadata, lifetime, now); err != nil {
 			// A concurrent update, disable or delete won the race: the
 			// secret as read is no longer current, so this is not a
 			// failure. The next scan re-reads it.
@@ -293,7 +293,9 @@ func nextSecretRotation(previous time.Time, interval time.Duration, now time.Tim
 	return next
 }
 
-func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, now time.Time) error {
+// rotateDueSecret rotates the secret at path as the scan read it: data and
+// metadata, under lifetime, the path's lifetime read before them.
+func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data map[string][]byte, metadata map[string]string, lifetime string, now time.Time) error {
 	interval, err := time.ParseDuration(metadata[secretRotationIntervalKey])
 	if err != nil || interval <= 0 {
 		return &SecretRotationIntervalError{Path: path, Interval: metadata[secretRotationIntervalKey]}
@@ -330,7 +332,7 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	// scan read: an update, a policy change, a delete or a destroy and
 	// recreation that lands between the read and the write wins, and the
 	// rotation stores nothing.
-	expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata}
+	expected := secrets.ReadVersion{Version: read, Data: data, Metadata: metadata, Lifetime: lifetime}
 	// A rotation writes a new value, made by the SecretSpec the secret
 	// records; the old value stays only as a retained version. A secret
 	// with no recorded spec is refused, and nothing is written.
@@ -350,7 +352,7 @@ func (s *secretsService) rotateDueSecret(ctx context.Context, path string, data 
 	// has landed since, that writer's version and retention stand, and the
 	// rotation prunes nothing. The write already holds, so a failed prune
 	// is logged and the next rotation retries it.
-	s.pruneAfterRotation(ctx, path, secrets.ReadVersion{Version: newVersion, Data: rotated, Metadata: newMetadata})
+	s.pruneAfterRotation(ctx, path, secrets.ReadVersion{Version: newVersion, Data: rotated, Metadata: newMetadata, Lifetime: lifetime})
 	if s.logger != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"secret_id":     path,
@@ -393,6 +395,33 @@ func (s *secretsService) pruneAfterRotation(ctx context.Context, path string, wr
 			}).Warn("Rotated secret's old versions not pruned")
 		}
 	}
+}
+
+// secretsLifetimeReader is the secrets manager's report of a path's lifetime
+// (secrets.Manager.CurrentLifetime).
+type secretsLifetimeReader interface {
+	CurrentLifetime(ctx context.Context, path string) (string, error)
+}
+
+// readSecretForWrite reads path as a conditional writer acts on it: the
+// path's lifetime first, then the record. The write carries both, so a
+// destroy and recreation that lands after the lifetime read refuses it,
+// even when the recreation reaches the same version with the same data and
+// metadata. A manager that names no lifetimes reports "".
+func (s *secretsService) readSecretForWrite(ctx context.Context, path string) (map[string][]byte, map[string]string, string, error) {
+	var lifetime string
+	if reader, ok := s.secretsManager.(secretsLifetimeReader); ok {
+		l, err := reader.CurrentLifetime(ctx, path)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		lifetime = l
+	}
+	data, metadata, err := s.secretsManager.Get(ctx, path)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return data, metadata, lifetime, nil
 }
 
 // secretsConditionalStorer is the secrets manager's write conditional on
