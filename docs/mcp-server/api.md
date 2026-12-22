@@ -260,17 +260,6 @@ served by go-xkms's module and documented there:
 - `quicbaas_task_*` — task artifacts
 - `quicbaas_policy_documents_*` — a tenant's signed policy documents (put, get)
 
-### Projects and SDLC
-
-- `sdlc_forges`, `sdlc_bind`, `sdlc_unbind`, `sdlc_binding`,
-  `sdlc_onboard`, `sdlc_project_onboard` — forge bindings and onboarding
-- `sdlc_issue_create`, `sdlc_adopt_issue`, `sdlc_open_work`,
-  `sdlc_delivery`, `sdlc_conformance`, `sdlc_collaborators` — issues,
-  work and delivery
-- `sdlc_reviewer`, `sdlc_reviewer_set`, `sdlc_reviewer_clear` — the
-  reviewer setting
-- `quicbaas_sdlc_*` — the SDLC worker image
-
 ## Derived Tools
 
 The node also serves one tool for every unary gRPC method of the services its
@@ -293,6 +282,7 @@ These services are reached over MCP only through their derived tools:
 - `quicbaas.objectstorage.v1.ObjectStorageAdmin` — object storage backends, garbage collection, repair and statistics
 - `quicbaas.project.v1.ProjectService` — projects and their fleet node roles
 - `quicbaas.rag.v1.RAGService` — RAG query and context building
+- `quicbaas.sdlc.v1.SDLCService` — forge bindings, onboarding, issues, delivery, the reviewer setting and the SDLC worker image
 - `quicbaas.scheduler.v1.SchedulerService` — scheduler jobs, remote runs, nodes and placements
 - `quicbaas.registry.v1.RegistryService` — service registry: register, renew, deregister and resolve
 - `quicbaas.services.v1.ServicesService` — the service plane: deploy, redeploy, undeploy, start, stop, resume and restart a tenant's signed services

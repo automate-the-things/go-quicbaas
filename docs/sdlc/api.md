@@ -99,7 +99,7 @@ A bind switches the project's autonomy on. `?paused=true` binds without doing
 so, and never switches it off; the flag belongs to the request and is not
 stored on the binding. It parses as a boolean, and any other value is a `400`
 that binds nothing. gRPC carries it as `BindProjectRequest.paused` (field 3),
-MCP as the `sdlc_bind` boolean argument `paused`, and the SDKs as
+MCP as the same field of the derived `BindProject` tool, and the SDKs as
 `BindRequest.Paused` (Go) and `bind(..., paused?)` (TypeScript).
 
 ```json
@@ -332,8 +332,8 @@ delivery verification. The call returns when the job ends.
   switches autonomy off.
 
 Without `preflight` the step is not reported. gRPC carries it as
-`OnboardRepoRequest.preflight` (field 6), MCP as the `sdlc_project_onboard`
-boolean argument `preflight`, and the Go SDK as `RepoOnboardRequest.Preflight`.
+`OnboardRepoRequest.preflight` (field 6), MCP as the same field of the derived
+`OnboardRepo` tool, and the Go SDK as `RepoOnboardRequest.Preflight`.
 
 A report with findings is still a `200`: the report is the answer. A missing
 `like`, a `repo` that differs from the path, or one that is the template's own
@@ -420,7 +420,7 @@ BUILD capability, not tenant data, so no tenant is derived and the request
 carries no field on any transport. It is still gated on the module running: a
 node without it answers `503` / `Unavailable`, which is deliberately distinct
 from a `200` listing nothing. Wired on **every** transport (#606) — REST,
-gRPC, Unix, QUIC, MCP (`sdlc_forges`) and the embedded transport — plus the Go
+gRPC, Unix, QUIC, MCP (the derived `ListForges` tool) and the embedded transport — plus the Go
 SDK (`client.SDLC().ListForges`).
 
 The webhook responds `202 {"accepted":true,"nudged":true}`; every
@@ -441,12 +441,12 @@ gRPC verbatim. A node with the module disabled answers `Unavailable`.
 
 ### MCP
 
-Tools `sdlc_bind`, `sdlc_unbind`, `sdlc_binding`, `sdlc_delivery`,
-`sdlc_forges`, `sdlc_onboard`, `sdlc_project_onboard`, `sdlc_conformance`, `sdlc_open_work`, `sdlc_reviewer`,
-`sdlc_reviewer_set`, `sdlc_reviewer_clear`, `sdlc_issue_create`,
-`sdlc_collaborators`, `quicbaas_sdlc_worker_image`,
-`quicbaas_sdlc_worker_image_refresh`, `sdlc_adopt_issue`, mapped to the same
-permissions.
+The node serves one tool per `SDLCService` method, derived from the method
+(`quicbaas_sdlc_v1_SDLCService_<Method>`, for example
+`quicbaas_sdlc_v1_SDLCService_BindProject`). A tool's arguments are the gRPC
+request message in protobuf JSON form, its result the response message, and
+it is authorized by the method's declared permission, as on gRPC. The SDK's
+MCP transport calls these tools for every SDLC verb.
 
 ### Go SDK
 

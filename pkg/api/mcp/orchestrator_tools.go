@@ -3802,3 +3802,12 @@ func getOptionalBool(args map[string]interface{}, key string) *bool {
 	}
 	return &v
 }
+
+// getSDLCService resolves the module's binding service.
+func (r *ToolRegistry) getSDLCService() (*service.SDLCService, error) {
+	svc := r.service.SDLC()
+	if svc == nil {
+		return nil, api.NewServiceUnavailableError("sdlc")
+	}
+	return svc, nil
+}

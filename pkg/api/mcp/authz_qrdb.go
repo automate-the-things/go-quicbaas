@@ -309,41 +309,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_ssh_authorized_remove": {"keys", "delete"},
 	"quicbaas_ssh_authorized_emit":   {"keys", "get"},
 
-	// SDLC module -> sdlc (tools are registered without a quicbaas_ prefix).
-	// Mirrors the REST rules for /api/v1/sdlc/projects/{projectID}/binding,
-	// /api/v1/sdlc/tasks/{taskID}/delivery and /api/v1/sdlc/forges.
-	"sdlc_bind":     toolPerm(quicbaaspermission.SDLCBind),
-	"sdlc_unbind":   toolPerm(quicbaaspermission.SDLCUnbind),
-	"sdlc_binding":  toolPerm(quicbaaspermission.SDLCRead),
-	"sdlc_delivery": toolPerm(quicbaaspermission.SDLCRead),
-	"sdlc_forges":   toolPerm(quicbaaspermission.SDLCRead),
-	// sdlc_onboard WRITES to the forge, so it carries the same bind
-	// permission as PUT .../binding; sdlc_conformance only reads. The split
-	// is the point: a reader may ask what state a repository is in without
-	// being able to change it.
-	"sdlc_onboard":         toolPerm(quicbaaspermission.SDLCBind),
-	"sdlc_project_onboard": toolPerm(quicbaaspermission.SDLCBind),
-	"sdlc_conformance":     toolPerm(quicbaaspermission.SDLCRead),
-	"sdlc_open_work":       toolPerm(quicbaaspermission.SDLCRead),
-	// Choosing which reviewer judges a pull request is a decision about the
-	// project's review: writing an override carries sdlc:bind like the
-	// binding it refines, reading one sdlc:read.
-	"sdlc_reviewer":       toolPerm(quicbaaspermission.SDLCRead),
-	"sdlc_reviewer_set":   toolPerm(quicbaaspermission.SDLCBind),
-	"sdlc_reviewer_clear": toolPerm(quicbaaspermission.SDLCBind),
-	// Filing an issue on the bound forge is an audited operator write with
-	// its own action, as POST .../issues is; the collaborator listing reads.
-	"sdlc_issue_create":  toolPerm(quicbaaspermission.SDLCIssueCreate),
-	"sdlc_collaborators": toolPerm(quicbaaspermission.SDLCRead),
-	// Adopting an issue creates its task, and is gated as task creation is,
-	// mirroring POST /api/v1/sdlc/projects/{projectID}/adopt.
-	"sdlc_adopt_issue": {"orchestrator", "task_create"},
-	// The worker image refresh: a host verb over every tenant's bindings,
-	// gated on the cross-tenant worker_images:* family exactly as
-	// GET /api/v1/sdlc/worker-image and POST .../refresh are.
-	"quicbaas_sdlc_worker_image":         toolPerm(quicbaaspermission.WorkerImageRead),
-	"quicbaas_sdlc_worker_image_refresh": toolPerm(quicbaaspermission.WorkerImageRefresh),
-
 	// Certificate extensions -> ca / certs. The mapping MUST match the gRPC
 	// mapping (pkg/api/grpc/authz_mapping.go), the REST PEP mapping
 	// (pkg/api/rest/authz_pep_mapping.go) and the QUIC sub-op mapping

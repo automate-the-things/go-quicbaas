@@ -246,7 +246,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerCertificateTools()
 	r.registerTrustTools()
 	r.registerRegistryTools()
-	r.registerSDLCTools()
 
 	r.registerCostSettingsTools()
 	r.registerPolicyDocumentTools()
@@ -1291,11 +1290,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's a Vector Database tool
 		if isVectorTool(name) {
 			return r.executeVectorTool(ctx, name, args)
-		}
-
-		// SDLC module: forge bindings and deliveries
-		if isSDLCTool(name) {
-			return r.executeSDLCTool(ctx, name, args)
 		}
 
 		if isSSHTool(name) {

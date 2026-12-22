@@ -17,7 +17,6 @@ package mcp
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,39 +74,4 @@ func TestOrchestratorTools_WithoutPromptAppendCarryNone(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, creator.got.PromptAppend)
-}
-
-// TestSDLCBindingSchema_DescribesEverySlotsAppendAndItsAgent keeps the bind
-// tool's schema on the Agent model: slots name Agents, and each carries its
-// own run-time prompt material.
-func TestSDLCBindingSchema_DescribesEverySlotsAppendAndItsAgent(t *testing.T) {
-	properties := sdlcBindingSchema["properties"].(map[string]interface{})
-	for _, key := range []string{"worker_prompt_append", "triage_prompt_append", "worker", "triage"} {
-		if _, ok := properties[key]; !ok {
-			t.Fatalf("the binding schema lacks %q", key)
-		}
-	}
-	worker := properties["worker"].(map[string]interface{})["properties"].(map[string]interface{})
-	if _, ok := worker["agent_id"]; !ok {
-		t.Fatal("the worker slot must be described as an Agent reference")
-	}
-	seat := sdlcReviewerSchema["properties"].(map[string]interface{})
-	for _, key := range []string{"agent_id", "prompt_append"} {
-		if _, ok := seat[key]; !ok {
-			t.Fatalf("the reviewer seat schema lacks %q", key)
-		}
-	}
-	if _, ok := seat["backend"]; ok {
-		t.Fatal("a reviewer seat names an Agent, not a backend")
-	}
-}
-
-func TestSDLCReviewerSetTool_SaysItNeverCancels(t *testing.T) {
-	for _, tool := range newSDLCToolRegistry(t, true).ListTools() {
-		if tool.Name == "sdlc_reviewer_set" {
-			assert.True(t, strings.Contains(tool.Description, "never cancels"), tool.Description)
-			return
-		}
-	}
-	t.Fatal("sdlc_reviewer_set is not registered")
 }

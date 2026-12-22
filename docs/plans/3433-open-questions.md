@@ -325,7 +325,7 @@ verbs (`RegistryService`; its watch stays the `quicbaas_registry_watch` long
 poll), the service plane (`ServicesService`), projects (`ProjectService`),
 RAG query and context building (`RAGService`; the `quicbaas_rag_index_*`
 tools have no gRPC method and stay), the scheduler's jobs, remote runs and
-placement (`SchedulerService`).
+placement (`SchedulerService`), SDLC (`SDLCService`).
 
 Object storage itself (`ObjectStorageService`) and Ollama stay: the gRPC
 transport has no conversion for their verbs, so the SDK has none to run on
@@ -347,9 +347,10 @@ options are (a) migrate the SDK verbs and keep `quicbaas_orchestrator_inference`
 as the agent's tool, or (b) migrate all and move the agent sessions to the
 derived `Inference` tool. Provisional: neither; the orchestrator stays on its
 hand-registered tools (no public name added, no behaviour changed). Its
-attention verbs call `SDLCService`, so they move with SDLC.
+attention verbs call `SDLCService`'s ListAttention and ResolveAttention,
+whose derived tools the node serves; they move with the orchestrator.
 
-Remaining, in this order: SDLC, SSH, vector and its admin,
+Remaining, in this order: SSH, vector and its admin,
 federation, session. For each, the gRPC transport's verb must call only unary methods of
 services the module registers on the node (a streaming verb keeps no MCP
 tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.
@@ -363,7 +364,9 @@ MCP verb), and none is invented here.
 
 The TypeScript SDK (`sdk/typescript`) still calls the removed
 `quicbaas_agent_account_*`, `quicbaas_parameter_*`, `prompt_*`,
-`quicbaas_agents_*` and `quicbaas_agent_pools_*` tools over MCP; it follows in its own change.
+`quicbaas_agents_*`, `quicbaas_agent_pools_*`, `project_*`, `sdlc_*`,
+`quicbaas_sdlc_worker_image*`, `quicbaas_scheduler_*` and the RAG query tools
+over MCP; it follows in its own change.
 
 Found while migrating attestation (not changed here): on a node with
 RequireAuthz, a user whose only role grants `attestation:verify` is admitted

@@ -37,6 +37,7 @@ import (
 	ragclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/rag"
 	registryclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
 	schedclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/scheduler"
+	sdlcclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -122,6 +123,7 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.RAGService_ServiceDesc.ServiceName:            &pb.RAGService_ServiceDesc,
 	pb.RegistryService_ServiceDesc.ServiceName:       &pb.RegistryService_ServiceDesc,
 	pb.SchedulerService_ServiceDesc.ServiceName:      &pb.SchedulerService_ServiceDesc,
+	pb.SDLCService_ServiceDesc.ServiceName:           &pb.SDLCService_ServiceDesc,
 	pb.ServicesService_ServiceDesc.ServiceName:       &pb.ServicesService_ServiceDesc,
 }
 
@@ -249,6 +251,23 @@ var derivedVerbCases = []derivedVerbCase{
 	{schedclient.ServiceName, "Release", &schedclient.WorkloadRequest{WorkloadID: "w1"}},
 	{schedclient.ServiceName, "GetPlacement", &schedclient.WorkloadRequest{WorkloadID: "w1"}},
 	{schedclient.ServiceName, "ListPlacements", &schedclient.PlacementFilter{}},
+	{"quicbaas.SDLC", "Bind", &sdlcclient.BindRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.SDLC", "Unbind", &sdlcclient.UnbindRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.SDLC", "Binding", &sdlcclient.GetBindingRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.SDLC", "Delivery", &sdlcclient.GetDeliveryRequest{TenantID: "t1", TaskID: "task-1"}},
+	{"quicbaas.SDLC", "ListForges", &sdlcclient.ListForgesRequest{}},
+	{"quicbaas.SDLC", "Onboard", &sdlcclient.OnboardRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.SDLC", "OnboardRepo", &sdlcclient.RepoOnboardRequest{Repo: "o/r", Like: "p1"}},
+	{"quicbaas.SDLC", "Conformance", &sdlcclient.ConformanceRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.SDLC", "OpenWork", &sdlcclient.OpenWorkRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.SDLC", "Reviewer", &sdlcclient.ReviewerRequest{TenantID: "t1", ProjectID: "p1", PullRequest: 3}},
+	{"quicbaas.SDLC", "SetReviewer", &sdlcclient.SetReviewerRequest{TenantID: "t1", ProjectID: "p1", PullRequest: 3, Profile: "strict"}},
+	{"quicbaas.SDLC", "ClearReviewer", &sdlcclient.ReviewerRequest{TenantID: "t1", ProjectID: "p1", PullRequest: 3}},
+	{"quicbaas.SDLC", "AdoptIssue", &sdlcclient.AdoptIssueRequest{TenantID: "t1", ProjectID: "p1", Issue: 5}},
+	{"quicbaas.SDLC", "WorkerImageStatus", &sdlcclient.WorkerImageStatusRequest{}},
+	{"quicbaas.SDLC", "RefreshWorkerImage", &sdlcclient.RefreshWorkerImageRequest{}},
+	{"quicbaas.SDLC", "FileIssue", &sdlcclient.FileIssueRequest{TenantID: "t1", ProjectID: "p1", Title: "t"}},
+	{"quicbaas.SDLC", "Collaborators", &sdlcclient.CollaboratorsRequest{TenantID: "t1", ProjectID: "p1"}},
 	{registryclient.ServiceName, "Register", &registryclient.RegisterRequest{Instance: registryclient.ServiceInstance{Service: "svc"}, TTLSeconds: 30}},
 	{registryclient.ServiceName, "Renew", &registryclient.RenewRequest{LeaseID: 7}},
 	{registryclient.ServiceName, "Deregister", &registryclient.DeregisterRequest{LeaseID: 7}},
@@ -677,5 +696,41 @@ func TestDerivedServices_SchedulerRoundTrip(t *testing.T) {
 	calls = ds.takeCalls()
 	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.SchedulerService_CordonNode_FullMethodName) || calls[0].args["nodeId"] != "n1" {
 		t.Errorf("calls = %+v", calls)
+	}
+}
+
+// TestDerivedServices_SDLCRoundTrip asserts the SDLC verbs are served on
+// their derived tools: the forge listing decodes into the SDK envelope in the
+// node's order, and a reviewer override crosses as the request message.
+func TestDerivedServices_SDLCRoundTrip(t *testing.T) {
+	answer := func(tool string) *mcpgo.CallToolResult {
+		if tool == derivedToolName(pb.SDLCService_ListForges_FullMethodName) {
+			return mcpgo.NewToolResultText(`{"forges":["gitea","github"]}`)
+		}
+		return mcpgo.NewToolResultText(`{}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.SDLCService_ServiceDesc)
+	resp, err := tr.Request(context.Background(), "quicbaas.SDLC", "ListForges", &sdlcclient.ListForgesRequest{})
+	if err != nil {
+		t.Fatalf("ListForges: %v", err)
+	}
+	forges, ok := resp.(*sdlcclient.ListForgesResponse)
+	if !ok || len(forges.Forges) != 2 || forges.Forges[0] != "gitea" || forges.Forges[1] != "github" {
+		t.Errorf("forges = %#v", resp)
+	}
+	if calls := ds.takeCalls(); len(calls) != 1 || calls[0].tool != derivedToolName(pb.SDLCService_ListForges_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if _, err := tr.Request(context.Background(), "quicbaas.SDLC", "SetReviewer", &sdlcclient.SetReviewerRequest{
+		TenantID: "t1", ProjectID: "p1", PullRequest: 3, Profile: "strict",
+	}); err != nil {
+		t.Fatalf("SetReviewer: %v", err)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.SDLCService_SetReviewerOverride_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["projectId"] != "p1" || calls[0].args["profile"] != "strict" {
+		t.Errorf("arguments = %v", calls[0].args)
 	}
 }

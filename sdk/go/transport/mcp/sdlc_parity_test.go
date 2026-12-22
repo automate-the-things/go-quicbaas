@@ -1,5 +1,5 @@
-// Copyright (c) 2026 Jeremy Hahn
-// Copyright (c) 2026 Automate The Things, LLC
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
 //
 // This file is part of go-quicbaas.
 //
@@ -33,26 +33,20 @@ func sdlcClientVerbs() []string {
 	return verbs
 }
 
-// TestSDLCMCPHandler_CarriesEveryVerb covers BOTH halves of the MCP mapping:
-// the tool a verb calls and the transform that decodes its result. A verb
-// with a tool and no transform reaches the server and then fails on the way
-// back, which is a harder failure to read than not being wired at all.
+// TestSDLCMCPHandler_CarriesEveryVerb asserts every verb of the SDLC client
+// is served on a derived tool of the node, and that the transport serves no
+// verb the client does not declare.
 func TestSDLCMCPHandler_CarriesEveryVerb(t *testing.T) {
 	for _, verb := range sdlcClientVerbs() {
-		tool, ok := sdlcToolName(verb)
-		if !ok {
-			t.Errorf("the MCP transport maps no tool for sdlc.%s", verb)
-			continue
-		}
-		if tool == "" {
-			t.Errorf("sdlc.%s maps to an empty tool name", verb)
-		}
-		if _, ok := sdlcMCPTransforms[verb]; !ok {
-			t.Errorf("sdlc.%s calls tool %q and has no response transform", verb, tool)
+		if _, ok := derivedToolFor("quicbaas.SDLC", verb); !ok {
+			t.Errorf("the MCP transport serves no derived tool for sdlc.%s", verb)
 		}
 	}
-	if len(sdlcMethodTools) != len(sdlcClientVerbs()) {
-		t.Errorf("the MCP transport maps %d tools, the SDK declares %d verbs",
-			len(sdlcMethodTools), len(sdlcClientVerbs()))
+	d, ok := derivedServiceFor("quicbaas.SDLC")
+	if !ok {
+		t.Fatal("the SDLC service is not served on derived tools")
+	}
+	if len(d.methods) != len(sdlcClientVerbs()) {
+		t.Errorf("the MCP transport serves %d verbs, the SDK declares %d", len(d.methods), len(sdlcClientVerbs()))
 	}
 }
