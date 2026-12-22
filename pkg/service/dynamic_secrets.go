@@ -643,6 +643,13 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 	// between the mint and the end of this call leaves that record, and the
 	// mint-cleanup retry revokes the material it names unless the issuance
 	// completed.
+	// A credential is issued only over a store that can also tear it down:
+	// the issuance and its teardown are guarded by compare-and-swap, and the
+	// teardown ends with a compare-and-delete of the record.
+	if err := s.requireGuardedStore("dynamicSecretsHandler.GenerateCredential"); err != nil {
+		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
+		return nil, err
+	}
 	reservedID, pendingKey, pendingRaw, err := s.reserveMint(ctx, role.GeneratorType)
 	if err != nil {
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
@@ -901,6 +908,11 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 	generatorType := held.Metadata[leaseMetaGenerator]
 	if credentialID == "" || generatorType == "" {
 		return nil
+	}
+	// A teardown that could destroy the material but not settle the record
+	// is refused before it destroys anything.
+	if err := s.requireGuardedStore("dynamicSecretsHandler.destroyLeasedCredential"); err != nil {
+		return err
 	}
 
 	credential, credentialRaw, err := s.loadCredentialRaw(ctx, credentialID)
@@ -1616,6 +1628,29 @@ type recordDeleter interface {
 // holds expected, so a newer record written under the key (a delayed
 // issuance's cleanup obligation) is never erased by a pass that judged an
 // older one.
+// requireGuardedStore refuses, before anything is minted or destroyed, a
+// store that lacks a guarded operation issuance or teardown needs: the
+// compare-and-swap that claims and settles a record, and the
+// compare-and-delete that removes it. Over such a store a credential could
+// be issued whose teardown destroys the material and then cannot finish.
+func (s *dynamicSecretsHandler) requireGuardedStore(op string) error {
+	if _, ok := s.store.(issuanceSwapper); !ok {
+		return &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   op,
+			Err:  stderrors.New("dynamic secrets store offers no compare-and-swap"),
+		}
+	}
+	if _, ok := s.store.(recordDeleter); !ok {
+		return &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   op,
+			Err:  stderrors.New("dynamic secrets store offers no compare-and-delete"),
+		}
+	}
+	return nil
+}
+
 func (s *dynamicSecretsHandler) deleteRecordIf(ctx context.Context, key string, expected []byte) (bool, error) {
 	cad, ok := s.store.(recordDeleter)
 	if !ok {
@@ -1880,6 +1915,9 @@ func (s *dynamicSecretsHandler) RetryMintCleanups(ctx context.Context) (int, err
 	// A record is settled only in the tenant whose namespace holds it: the
 	// scan's tenant, never the one the record names. A record naming another
 	// tenant, or a credential other than its key's, is left alone.
+	if err := s.requireGuardedStore("dynamicSecretsHandler.RetryMintCleanups"); err != nil {
+		return 0, err
+	}
 	scanned, _ := tenantctx.Lookup(ctx)
 	scanTenant := mintScopeTenant(scanned)
 	type scannedTask struct {

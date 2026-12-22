@@ -460,17 +460,113 @@ func TestDynamicSecrets_RevokeOverAStoreWithoutCompareAndSwapIsRefused(t *testin
 	require.NotNil(t, record)
 }
 
-// An issuance over a store without a guarded create is refused before it
-// mints anything.
+// An issuance over a store without a guarded operation its teardown needs
+// (compare-and-swap, or compare-and-delete on its own) is refused before it
+// mints anything: the generator is never called, no material is written and
+// no issuance record is reserved (findings 7 and 8 of #3126).
 func TestDynamicSecrets_GenerateOverAStoreWithoutGuardedCreateMintsNothing(t *testing.T) {
-	f := newCleanupFaultFixture(t)
-	svc := f.overNoCAS(t)
+	for name, c := range map[string]struct {
+		store func(t *testing.T, f *cleanupFaultFixture) interfaces.KVStore
+		want  string
+	}{
+		"no compare-and-swap": {
+			store: func(_ *testing.T, f *cleanupFaultFixture) interfaces.KVStore { return noCASStore{KVStore: f.fault.inner} },
+			want:  "compare-and-swap",
+		},
+		"no compare-and-delete": {store: newNoCADStore, want: "compare-and-delete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCleanupFaultFixture(t)
+			svc, generates := f.overStore(t, c.store(t, f))
+			f.stores.mu.Lock()
+			puts := f.stores.puts
+			f.stores.mu.Unlock()
 
-	_, err := svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
-	require.Error(t, err)
-	f.stores.mu.Lock()
-	defer f.stores.mu.Unlock()
-	require.Empty(t, f.stores.data[""])
+			_, err := svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
+			require.ErrorContains(t, err, c.want)
+			require.Zero(t, generates.Load(), "the generator was called")
+			require.Empty(t, f.cleanupRecords(t), "an issuance record was reserved")
+			f.stores.mu.Lock()
+			defer f.stores.mu.Unlock()
+			require.Equal(t, puts, f.stores.puts, "material was written")
+			require.Empty(t, f.stores.data[""])
+		})
+	}
+}
+
+// A lease revoke, or a cleanup pass, over a store with compare-and-swap but
+// no compare-and-delete is refused before it claims or destroys anything:
+// the material and its record stay, the record unclaimed (finding 7 of
+// #3126).
+func TestDynamicSecrets_TeardownOverAStoreWithoutCompareAndDeleteIsRefused(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	resp := f.generate(t, f.bg, time.Hour)
+	id := resp.Credential.CredentialID
+	svc, _ := f.overStore(t, newNoCADStore(t, f))
+
+	_, err := svc.RevokeLease(f.bg, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.ErrorContains(t, err, "compare-and-delete")
+	require.True(t, f.hasMaterial(id), "the refused revoke destroyed the material")
+	_, raw, err := f.svc.loadCredentialRaw(f.bg, id)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), credentialTeardownClaimField, "the refused revoke claimed the record")
+
+	f.seed(t, "cred-1", &mintCleanup{})
+	settled, err := svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "compare-and-delete")
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"), "the refused cleanup pass destroyed the material")
+	require.NotNil(t, f.record(t, "cred-1"))
+}
+
+// noCADStore offers compare-and-swap but no compare-and-delete.
+type noCADStore struct {
+	interfaces.KVStore
+	cas issuanceSwapper
+}
+
+func (s noCADStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return s.cas.CompareAndSwap(ctx, key, expected, next)
+}
+
+func newNoCADStore(t *testing.T, f *cleanupFaultFixture) interfaces.KVStore {
+	t.Helper()
+	cas, ok := f.fault.inner.(issuanceSwapper)
+	require.True(t, ok, "the fixture's store offers compare-and-swap")
+	return noCADStore{KVStore: f.fault.inner, cas: cas}
+}
+
+// countingGenerator counts the Generate calls of the generator it wraps.
+type countingGenerator struct {
+	credentials.CredentialGenerator
+	credentials.MaterialKeeper
+	generates *atomic.Int32
+}
+
+func (g countingGenerator) Generate(ctx context.Context, role *credentials.Role) (*credentials.Credential, error) {
+	g.generates.Add(1)
+	return g.CredentialGenerator.Generate(ctx, role)
+}
+
+// overStore builds a handler over store, its lease manager over the
+// fixture's own store, with the fixture's generator counting its mints.
+func (f *cleanupFaultFixture) overStore(t *testing.T, store interfaces.KVStore) (*dynamicSecretsHandler, *atomic.Int32) {
+	t.Helper()
+	gen, err := f.svc.generatorReg.Get(credstore.GeneratorType)
+	require.NoError(t, err)
+	keeper, ok := gen.(credentials.MaterialKeeper)
+	require.True(t, ok)
+	generates := &atomic.Int32{}
+	registry := credentials.NewGeneratorRegistry()
+	require.NoError(t, registry.Register(countingGenerator{CredentialGenerator: gen, MaterialKeeper: keeper, generates: generates}))
+	svc, err := NewDynamicSecretsHandler(f.bg, &DynamicSecretsConfig{
+		Store:             store,
+		LeaseManager:      f.leases,
+		GeneratorRegistry: registry,
+		Logger:            &materialLogger{log: f.log},
+	})
+	require.NoError(t, err)
+	return svc, generates
 }
 
 // A revoke that finds the credential record undecodable is refused: the

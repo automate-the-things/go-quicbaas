@@ -107,6 +107,8 @@ type materialStores struct {
 	// onDelete, when set, runs once before the next material delete, as a
 	// revoke that stalls in flight.
 	onDelete func()
+	// puts counts the material writes attempted.
+	puts int
 }
 
 // materialPutGate holds one material write: the write stalls before it
@@ -153,6 +155,7 @@ type materialStore struct {
 
 func (s *materialStore) Put(_ context.Context, name string, value []byte) error {
 	s.f.mu.Lock()
+	s.f.puts++
 	gate := s.f.putGate
 	s.f.putGate = nil
 	putErr := s.f.putErr
