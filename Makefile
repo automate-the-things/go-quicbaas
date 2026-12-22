@@ -10,8 +10,11 @@ SHELL := /bin/bash
 # Variables
 APP_NAME := quicbaas
 VERSION := $(shell cat VERSION 2>/dev/null | tr -d '\n' || git describe --tags --always --dirty 2>/dev/null || echo "0.1.0-dev")
-BUILD_TIME := $(shell date -u '+%Y-%m-%d_%H:%M:%S')
-GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+# The stamps are the commit's, never the clock's (SPEC row reproducible-builds):
+# the full commit hash, and as BUILD_TIME the commit time in UTC, the values
+# scripts/release-build.sh stamps on the release binaries.
+GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
+BUILD_TIME := $(shell TZ=UTC0 git log -1 --date=format-local:'%Y-%m-%dT%H:%M:%SZ' --format=%cd 2>/dev/null || echo "unknown")
 # The toolchain pins (GO_VERSION, GOLANGCI_VERSION, GOSEC_VERSION,
 # GOVULNCHECK_VERSION, SERENA_VERSION, GOPLS_VERSION) live in ONE file that both
 # this Makefile and the Go binaries read — see pkg/version/toolchain.mk for why.
@@ -1524,7 +1527,7 @@ IAM_TEST_TAGS := $(TEST_TAGS)
 # TEST_CHECKS are the repository validations every unit-test pass runs first.
 # Both `test` and `coverage` (the CI test stage) list this one variable, so
 # CI cannot drop a check that `make test` runs.
-TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map
+TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare
 
 .PHONY: test
 test: $(TEST_CHECKS) ## Run unit tests (excludes integration tests)
@@ -1649,6 +1652,27 @@ check-ci-image-cache: ## Prove ci-image-cache.sh v9's ghcr.io pull/publish and f
 	@bash scripts/ci-buildx-builder_test.sh
 	@bash scripts/ci-image-history_test.sh
 	@bash scripts/ci-image-history.sh --tree .
+
+.PHONY: check-release-build
+# scripts/release-build_test.sh proves scripts/release-build.sh, the one build
+# of the release binaries (SPEC row reproducible-builds): bad legs and stamps
+# are refused, two builds of one leg from this commit in another directory,
+# time zone, umask and locale are byte-identical, the binaries carry
+# -trimpath, -buildvcs=false and CGO_ENABLED=0 and no checkout path, and
+# `version` reports the commit's full hash and time.
+check-release-build: ## Prove scripts/release-build.sh builds a release leg as a function of the commit alone
+	@echo "$(BLUE)Checking two release builds of one commit are identical...$(NC)"
+	@bash scripts/release-build_test.sh
+
+.PHONY: check-repro-compare
+# scripts/repro-compare_test.sh proves scripts/repro-compare.sh, the comparison
+# of two builds of one commit (SPEC row reproducible-builds): identical builds
+# pass; a changed byte, a missing file and an extra file each fail naming the
+# file, all of them in one run; a file holding a builder's checkout path, user
+# or host name fails naming the file; an input it cannot stand on is refused.
+check-repro-compare: ## Prove scripts/repro-compare.sh names every file two builds disagree on or leak a builder into
+	@echo "$(BLUE)Checking the build comparison names every differing file...$(NC)"
+	@bash scripts/repro-compare_test.sh
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
