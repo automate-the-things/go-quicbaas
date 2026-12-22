@@ -687,7 +687,6 @@ func TestDynamicSecrets_ValidateCredentialLeaseAnswersNeverMinted(t *testing.T) 
 	require.NoError(t, <-done)
 }
 
-
 // A destroyed credential's name is never released: once its lease is
 // revoked and every record of it is gone, ValidateCredentialLease still
 // answers the ID as minted here, so the direct credential API keeps refusing
