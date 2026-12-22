@@ -212,7 +212,7 @@ func (i *sdkFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 
 	signedCert, chainPEM, err := i.signCSR(ctx, &xkmsSignCSRRequest{
 		CSRPEM:       csrPEM,
-		Profile:      service.FleetNodeCertProfile,
+		Profile:      "client",
 		ValidityDays: ttl,
 		TenantID:     req.TenantID,
 	})
