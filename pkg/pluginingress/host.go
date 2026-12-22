@@ -201,16 +201,26 @@ func (h *Host) openListener(ep Endpoint) (*listener, error) {
 		if err != nil {
 			return nil, bindError(ep, err)
 		}
+		addr, ok := ln.Addr().(*net.TCPAddr)
+		if !ok {
+			_ = ln.Close()
+			return nil, fmt.Errorf("%w: open %s: bound address %T is not TCP", ErrListen, ep, ln.Addr())
+		}
 		l.tcp = ln
-		l.bound = ln.Addr().(*net.TCPAddr).AddrPort()
+		l.bound = addr.AddrPort()
 		l.lim = newLimiter(h.cfg.ConnRate, h.cfg.ConnBurst, h.cfg.MaxClients, h.now)
 	case UDP:
 		pc, err := net.ListenUDP(ep.network(), net.UDPAddrFromAddrPort(ep.Addr))
 		if err != nil {
 			return nil, bindError(ep, err)
 		}
+		addr, ok := pc.LocalAddr().(*net.UDPAddr)
+		if !ok {
+			_ = pc.Close()
+			return nil, fmt.Errorf("%w: open %s: bound address %T is not UDP", ErrListen, ep, pc.LocalAddr())
+		}
 		l.udp = pc
-		l.bound = pc.LocalAddr().(*net.UDPAddr).AddrPort()
+		l.bound = addr.AddrPort()
 		l.lim = newLimiter(h.cfg.DatagramRate, h.cfg.DatagramBurst, h.cfg.MaxClients, h.now)
 		l.inflight = make(chan struct{}, h.cfg.MaxInflightDatagrams)
 	default:
