@@ -50,7 +50,6 @@ func TestHandleVersion_ReturnsBuildInfo(t *testing.T) {
 	}
 }
 
-
 // TestHandleVersion_ReportsTheCommitStamps pins the release stamps of SPEC row
 // reproducible-builds on the wire: scripts/release-build.sh stamps
 // pkg/version with the full commit hash and the commit time in UTC, and GET
