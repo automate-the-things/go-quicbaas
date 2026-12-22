@@ -76,6 +76,7 @@ func TestNodeUnixSocket_AuditQueryConfinedToCallerTenant_TT(t *testing.T) {
 	require.NoError(t, identities.AssignRole(ctx, tenantA, user.ID, role.ID))
 	token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
 		Subject:    user.Username,
+		UserID:     user.ID,
 		TenantID:   tenantA,
 		AuthMethod: "mtls",
 	})
