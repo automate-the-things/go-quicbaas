@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	xkmsresolver "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/resolver"
 )
 
@@ -99,13 +100,6 @@ const MinBootstrapPasswordLength = 12
 // IAMMTLSConfig holds operator-provided configuration for RFC 8705 mTLS client
 // authentication pools that are loaded at daemon startup.
 type IAMMTLSConfig struct {
-	// TLSClientAuthCAFile is the path to a PEM bundle of trusted CA certificates
-	// for tls_client_auth clients (RFC 8705 §2.1). When set, only certs that
-	// chain to this pool are accepted for PKI-based client authentication.
-	// If empty, tls_client_auth is unavailable; clients must use
-	// self_signed_tls_client_auth instead.
-	TLSClientAuthCAFile string `mapstructure:"tls_client_auth_ca_file"`
-
 	// TPMEKRootsFile is the path to a PEM bundle of trusted TPM Endorsement Key
 	// root CAs. When a client certificate chains to one of these roots the issued
 	// access_token receives amr:["mtls","hwk"] and attest_method:"tpm".
@@ -125,14 +119,12 @@ type IAMPIVLoginConfig struct {
 	// Default: false.
 	Enabled bool `mapstructure:"enabled"`
 
-	// CAFile is the path to a PEM bundle of trusted CA roots for PIV cert chain
-	// verification (e.g., government PIV-I root bundle, internal PKI). Required
-	// when Enabled is true. The pool is appended to tlsConfig.ClientCAs so that
-	// PIV-issuing CAs are trusted at the TLS layer in addition to any mTLS CA.
-	CAFile string `mapstructure:"ca_file"`
+	// PIV login certificates chain to security.tls_ca_file, the one client
+	// trust-anchor set the TLS handshake verifies against; an operator CA that
+	// issues PIV login certificates belongs in that file.
 
 	// TrustedIssuers is an optional list of Subject DN strings that the PIV cert
-	// issuer must match. When empty, any cert that chains to the configured CA pool
+	// issuer must match. When empty, any cert that chains to security.tls_ca_file
 	// is accepted; the deeper identity check occurs in the handler via thumbprint lookup.
 	//
 	// It is a NAME comparison and therefore not evidence of anything: a
@@ -242,6 +234,9 @@ type IAMSelfServiceRegistrationConfig struct {
 
 	// AllowedIsolationModes lists the tenant isolation modes the operator
 	// permits registrants to choose from. Accepted values: "keyspace", "barrier".
+	// "volume" and "raft" are refused: registration begin is anonymous and
+	// provisions the tenant before the ceremony, and those modes provision
+	// dedicated storage or a dedicated raft group.
 	// When empty, defaults to ["keyspace"].
 	AllowedIsolationModes []string `mapstructure:"allowed_isolation_modes"`
 
@@ -333,9 +328,14 @@ func (c *IAMSelfServiceRegistrationConfig) Validate() error {
 	}
 	modeSet := make(map[string]struct{}, len(modes))
 	for _, m := range modes {
-		switch m {
-		case TenantIsolationKeyspace, TenantIsolationBarrier, TenantIsolationVolume, TenantIsolationRaft:
+		switch {
+		case SelfRegistrationIsolationModeOffered(m):
 			// valid
+		case m == TenantIsolationVolume || m == TenantIsolationRaft:
+			return &ConfigValidationError{
+				Field:   "iam.self_service_registration.allowed_isolation_modes",
+				Message: "isolation mode " + m + " provisions dedicated storage and is not offered to an anonymous registrant; allow keyspace or barrier",
+			}
 		default:
 			return &ConfigValidationError{
 				Field:   "iam.self_service_registration.allowed_isolation_modes",
@@ -350,15 +350,22 @@ func (c *IAMSelfServiceRegistrationConfig) Validate() error {
 			Message: "default_isolation_mode must be one of allowed_isolation_modes",
 		}
 	}
-	_, barrierAllowed := modeSet[TenantIsolationBarrier]
-	_, volumeAllowed := modeSet[TenantIsolationVolume]
-	if (barrierAllowed || volumeAllowed) && c.TenantBarrierVolumePool == "" {
+	if _, barrierAllowed := modeSet[TenantIsolationBarrier]; barrierAllowed && c.TenantBarrierVolumePool == "" {
 		return &ConfigValidationError{
 			Field:   "iam.self_service_registration.tenant_barrier_volume_pool",
-			Message: "must be non-empty when barrier or volume isolation mode is allowed",
+			Message: "must be non-empty when barrier isolation mode is allowed",
 		}
 	}
 	return nil
+}
+
+// SelfRegistrationIsolationModeOffered reports whether self-service
+// registration may provision a tenant with the isolation mode: keyspace and
+// barrier only. Begin is anonymous and provisions the tenant before the
+// ceremony, so the modes that provision dedicated storage or a dedicated raft
+// group (volume, raft) are never offered, whatever the configuration says.
+func SelfRegistrationIsolationModeOffered(mode string) bool {
+	return mode == TenantIsolationKeyspace || mode == TenantIsolationBarrier
 }
 
 // IAMSelfServiceRegistrationKeys are the self-service registration keys,
@@ -387,11 +394,21 @@ func BindIAMSelfServiceRegistrationEnv(v *viper.Viper) {
 	}
 }
 
-// BindIAMTrustDomainEnv binds iam.spiffe_trust_domain to
-// QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN, so a deployment can supply the
-// operator's trust domain without writing it into a shared config file.
-func BindIAMTrustDomainEnv(v *viper.Viper) {
-	_ = v.BindEnv("iam.spiffe_trust_domain")
+// IAMScalarEnvKeys are the scalar iam keys an environment-only deployment
+// sets. Viper's Unmarshal discovers an environment variable only for a key
+// it knows, so each is bound explicitly.
+var IAMScalarEnvKeys = []string{
+	"iam.spiffe_trust_domain",
+	"iam.login_rate_per_min",
+}
+
+// BindIAMScalarEnv binds the IAMScalarEnvKeys to their environment variables
+// (QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN, QUICBAAS_IAM_LOGIN_RATE_PER_MIN), so a
+// deployment can supply them without writing them into a shared config file.
+func BindIAMScalarEnv(v *viper.Viper) {
+	for _, key := range IAMScalarEnvKeys {
+		_ = v.BindEnv(key)
+	}
 }
 
 // ConfigValidationError is a typed error for configuration validation failures.
@@ -434,6 +451,11 @@ type IAMConfig struct {
 	// on home-realm discovery. This value is also propagated to the embedded
 	// qrdb mTLS authenticator and the xkms CA at startup.
 	SPIFFETrustDomain string `mapstructure:"spiffe_trust_domain"`
+
+	// LoginRatePerMin caps per-client login and refresh attempts per minute
+	// on the hosted xkms login plane. Zero keeps the module default; a
+	// negative value is refused at boot.
+	LoginRatePerMin int `mapstructure:"login_rate_per_min"`
 
 	// GDPR holds the data-subject-request settings.
 	GDPR IAMGDPRConfig `mapstructure:"gdpr"`
@@ -496,6 +518,11 @@ type Config struct {
 	Databases     DatabasesConfig     `mapstructure:"databases"`
 	XKMS          XKMSConfig          `mapstructure:"xkms"`
 	Crypto        CryptoConfig        `mapstructure:"crypto"`
+	// Bootstrap names the signed seed a new cluster starts from and the
+	// public key its signature is checked against. It is the top-level
+	// `bootstrap` block, distinct from the join-side bootstrap block
+	// (RaftBootstrapConfig), which a joining node uses to fetch its bundle.
+	Bootstrap BootstrapConfig `mapstructure:"bootstrap"`
 	// Trust configures quicbaasd's outbound trust resolver used when dialing
 	// upstream TLS endpoints during bootstrap and inter-node communication.
 	// When non-nil, the config is validated at startup via Trust.Validate().
@@ -1350,7 +1377,15 @@ var RemovedKeys = map[string]string{
 	"sdlc.worktree_root": workerClonesItsOwnWorkspace,
 	"sdlc.verification_commands": "orchestration.verification_commands for the command allowlist; " +
 		"the project binding's verification list for the commands a project runs",
+	// One client trust-anchor set (go-quicbaas#1318): the handshake, the
+	// tls_client_auth authenticator and PIV login all trust tls_ca_file.
+	"iam.piv_login.ca_file":            clientTrustAnchorsKey,
+	"iam.mtls.tls_client_auth_ca_file": clientTrustAnchorsKey,
 }
+
+// clientTrustAnchorsKey is where every client-certificate CA setting went:
+// the one client trust-anchor set.
+const clientTrustAnchorsKey = "security.tls_ca_file"
 
 // agentReplacesTuple is where a backend/model tuple went: a reference to a
 // tenant Agent or pool, which carries the backend, the model and the image.
@@ -2572,6 +2607,56 @@ type RaftBootstrapConfig struct {
 	DirectURL string `mapstructure:"direct_url"`
 }
 
+// Typed errors of the bootstrap block. They are seedguard's, so a caller
+// matches them with errors.Is whichever path refused the block.
+var (
+	errSeedWithoutTrust      = seedguard.ErrSeedWithoutTrust
+	errSeedTrustNotPublicKey = seedguard.ErrSeedTrustNotPublicKey
+	errSeedBlank             = seedguard.ErrSeedBlank
+	errSeedNotApplied        = seedguard.ErrSeedNotApplied
+)
+
+// BootstrapConfig is the top-level `bootstrap` block of a node's
+// configuration: the signed seed a new cluster starts from and the public
+// key pinned to verify it.
+type BootstrapConfig struct {
+	// Seed is the path of the signed seed applied at first boot. Nil means
+	// the key is absent and the node starts without a seed. A pointer keeps
+	// the key's presence through decoding: `seed: ""` (or a bare `seed:`)
+	// decodes to a non-nil empty path, which validate refuses as blank
+	// rather than reading it as "no seed".
+	Seed *string `mapstructure:"seed" json:"seed,omitempty" yaml:"seed,omitempty"`
+
+	// SeedTrust is the PEM-encoded public key ("PUBLIC KEY" block) the
+	// seed's signature is checked against. It is required when Seed is set.
+	// Nil means the key is absent; a supplied value, a blank one included,
+	// must hold exactly one public key, so a pointer keeps a blank pin
+	// distinct from no pin.
+	SeedTrust *string `mapstructure:"seed_trust" json:"seed_trust,omitempty" yaml:"seed_trust,omitempty"`
+}
+
+// validate checks the bootstrap block (seedguard.Validate). A block without
+// a seed key is valid: the node starts without a seed.
+func (b BootstrapConfig) validate() error {
+	return seedguard.Validate(b.Seed, b.SeedTrust)
+}
+
+// checkStartup is the start-up guard on the block (seedguard.CheckStartup):
+// validate's errors, and errSeedNotApplied for any configured seed.
+func (b BootstrapConfig) checkStartup() error {
+	return seedguard.CheckStartup(b.Seed, b.SeedTrust)
+}
+
+// seedTrustKey returns the DER bytes of the pinned public key, or
+// errSeedTrustNotPublicKey when seed_trust is not exactly one PEM
+// "PUBLIC KEY" block (seedguard.TrustKey).
+func (b BootstrapConfig) seedTrustKey() ([]byte, error) {
+	if b.SeedTrust == nil {
+		return nil, errSeedTrustNotPublicKey
+	}
+	return seedguard.TrustKey(*b.SeedTrust)
+}
+
 // StorageConfig contains storage engine configuration.
 type StorageConfig struct {
 	// Backend specifies the storage backend type.
@@ -3029,6 +3114,7 @@ func (c *Config) Clone() *Config {
 		CA:         c.CA,
 		Crypto:     c.Crypto,
 		Databases:  c.Databases,
+		Bootstrap:  c.Bootstrap,
 	}
 
 	// Deep copy DatabasesConfig slices
@@ -3045,6 +3131,17 @@ func (c *Config) Clone() *Config {
 	if c.Seal.PreferenceOrder != nil {
 		clone.Seal.PreferenceOrder = make([]string, len(c.Seal.PreferenceOrder))
 		copy(clone.Seal.PreferenceOrder, c.Seal.PreferenceOrder)
+	}
+
+	// Deep copy the seed path and pinned key, so the clone does not share
+	// them.
+	if c.Bootstrap.Seed != nil {
+		seed := *c.Bootstrap.Seed
+		clone.Bootstrap.Seed = &seed
+	}
+	if c.Bootstrap.SeedTrust != nil {
+		trust := *c.Bootstrap.SeedTrust
+		clone.Bootstrap.SeedTrust = &trust
 	}
 
 	return clone

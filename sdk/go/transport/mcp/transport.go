@@ -314,6 +314,11 @@ func canceledDuringRetryMessage(lastErr error) string {
 	return "request canceled during retry; last attempt: " + lastErr.Error()
 }
 
+// isMCPSecretsService reports whether service is the static secrets service.
+func isMCPSecretsService(service string) bool {
+	return service == "quicbaas.Secrets" || service == "Secrets"
+}
+
 // doRequest executes a single MCP request via JSON-RPC.
 // applyTenantFromContext stamps the caller's tenant onto tool arguments that
 // do not already carry one.
@@ -682,7 +687,14 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 			return nil, err
 		}
 	} else if isMCPKVService(service) {
-		arguments = t.kvArguments(method, reqBody)
+		// The named tenant travels as tenant_id; the server refuses any
+		// tenant but the caller's own.
+		arguments = applyTenantFromContext(ctx, t.kvArguments(method, reqBody))
+	} else if isMCPSecretsService(service) {
+		// The secrets tools take the named tenant as tenant_id, like KV; the
+		// server refuses any tenant but the caller's own. Without it a
+		// WithTenant client would run every call in its own tenant silently.
+		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
 	} else {
 		// Convert request to tool arguments using generic conversion
 		arguments = t.convertToArguments(reqBody)

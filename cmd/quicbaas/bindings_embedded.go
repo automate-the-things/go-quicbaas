@@ -160,6 +160,7 @@ func (b *EmbeddedServerBinding) Start(opts EmbeddedStartOptions) error {
 	installEmbeddedMCPEndpoint(embeddedMCPEndpoint(cfg))
 	installEmbeddedControlPlaneNames(controlPlaneNames)
 	installEmbeddedNodeLinkTrust(srv.NodeLinkTrustBundle)
+	installEmbeddedSPIFFETrustDomain(cfg.IAM.SPIFFETrustDomain)
 
 	b.logger.Infof("embedded quicbaasd started at %s", b.bindAddr)
 	return nil
@@ -194,6 +195,7 @@ func (b *EmbeddedServerBinding) Stop() error {
 	uninstallEmbeddedMCPEndpoint()
 	uninstallEmbeddedControlPlaneNames()
 	uninstallEmbeddedNodeLinkTrust()
+	uninstallEmbeddedSPIFFETrustDomain()
 	b.server = nil
 	b.tempDir = ""
 	b.bindAddr = ""

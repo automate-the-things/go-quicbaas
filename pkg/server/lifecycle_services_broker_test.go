@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -34,7 +33,7 @@ func TestServicePlane_BrokerClassThroughTheNodeLauncher(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
 	rt := serviceplanetest.NewRuntime(t)
 	plane := rt.PlaneOn(t, testLauncher(t, fake))
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 	system := tenantctx.SystemTenantID
 
 	svc, err := plane.Deploy(ctx, system, brokerManifest(t, rt, system, "netboot"))
@@ -73,7 +72,7 @@ func TestServicePlane_BrokerClassRefusedForATenant(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	plane := rt.PlaneOn(t, testLauncher(t, fake))
 
-	_, err := plane.Deploy(context.Background(), "acme", brokerManifest(t, rt, "acme", "netboot"))
+	_, err := plane.Deploy(servicesAPICtx(), "acme", brokerManifest(t, rt, "acme", "netboot"))
 	if !errors.Is(err, serviceplane.ErrBrokerClass) {
 		t.Fatalf("deploy: %v, want ErrBrokerClass", err)
 	}

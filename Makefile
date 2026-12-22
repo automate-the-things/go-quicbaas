@@ -707,6 +707,23 @@ proto-format: ## Format proto files
 		$(BUF) format -w; \
 	fi
 
+.PHONY: proto-publish
+# The API proto artifact a release publishes (plugin-kit, #3571): api/proto and
+# the go-qrdb protos they import, at their import paths, with a descriptor set
+# and VERSION, as one tarball with its .sha256. A plugin in any language
+# compiles against it with `protoc -I <unpacked>` and needs no SDK of ours.
+# scripts/release/protopack refuses an artifact missing an imported file.
+PROTO_PUBLISH_VERSION ?= $(VERSION)
+PROTO_PUBLISH_OUT ?= go-quicbaas-protos-$(PROTO_PUBLISH_VERSION).tgz
+proto-publish: check-proto-tools ## Pack the API protos and their imports as the release proto artifact
+	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
+		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+		exit 1; \
+	fi
+	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)" -protoc $(PROTOC) \
+		-version "$(PROTO_PUBLISH_VERSION)" -out "$(PROTO_PUBLISH_OUT)"
+
 .PHONY: proto-clean
 proto-clean: ## Remove generated protobuf files
 	@echo "$(BLUE)Cleaning generated proto files...$(NC)"
@@ -2080,7 +2097,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag
+	workerimage kubernetes-build-tag plugin-namespace
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2118,7 +2135,7 @@ FEATURE_PATHS_orchestrator      := test/integration/orchestrator/ test/integrati
 FEATURE_PATHS_parameter_store   := test/integration/parameter_store/
 FEATURE_PATHS_placement         := test/integration/placement/ pkg/scheduler/placement/
 FEATURE_PATHS_project           := test/integration/project/
-FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go
+FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go cmd/quicbaasd/sdlc_loop_e2e_armmerge_test.go
 FEATURE_PATHS_raft              := test/integration/raft/
 FEATURE_PATHS_rag               := test/integration/rag/
 FEATURE_PATHS_registry          := test/integration/cli/registry_test.go pkg/registry/ sdk/go/client/registry/
@@ -2144,6 +2161,8 @@ FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
 FEATURE_PATHS_workerimage       := test/integration/workerimage/
 FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
+FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
+	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
 # Support code every feature uses: a change here runs every feature, and its
 # own tests belong to every feature (they run in `make integration-test`).
 INTEGRATION_SHARED_PATHS := test/integration/helpers/ test/integration/certfixture/ test/integration/authzfake/
@@ -5080,11 +5099,11 @@ integration-bench: ## Run integration benchmarks
 # IAM is always compiled (no build tag), so these targets use the standard
 # test tag set.
 .PHONY: test-iam
-# pkg/iam's secret tests each derive PBKDF2-SHA256 at the production 600,000
-# iterations, which the race detector slows down a lot. Most of them run in
-# parallel, but on a small runner the package can still pass go test's
-# default 10m timeout.
-IAM_RACE_TIMEOUT := 30m
+# pkg/iam's test binary issues and verifies client secrets at a lowered
+# PBKDF2 work factor (secret_kdf_workfactor_test.go, #721); only the tests
+# about the production factor pay 600,000 iterations. The race pass took
+# 48s on 2026-11-13 (570s before), so it runs in go test's ordinary 10m.
+IAM_RACE_TIMEOUT := 10m
 
 test-iam: ## Run IAM unit tests
 	go test -v -race -count=1 -timeout=$(IAM_RACE_TIMEOUT) -tags '$(IAM_TEST_TAGS)' ./pkg/iam/...
@@ -5614,6 +5633,11 @@ integration-test-kubernetes-build-tag: ## Run the kubernetes build tag integrati
 	@echo "$(BLUE)Running kubernetes build tag integration tests...$(NC)"
 	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/kubernetes_build_tag/...
 
+.PHONY: integration-test-plugin-namespace
+integration-test-plugin-namespace: ## Run the plugin namespace guard suite (guards pass on the shipped tags; a planted reserved name fails the build). No Docker.
+	@echo "$(BLUE)Running plugin namespace guard integration tests...$(NC)"
+	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_namespace/...
+
 # =============================================================================
 # KV Store Adapter Tests
 # =============================================================================
@@ -5674,6 +5698,15 @@ test-sdk-go-coverage-html: test-sdk-go-coverage ## Generate HTML coverage report
 	@echo "$(GREEN)Coverage report generated: sdk/go/coverage.html$(NC)"
 
 # Note: integration-test-sdk-go is defined in the dynamic section above
+
+.PHONY: integration-test-plugin-kit
+# plugin-kit (#3571): the release proto artifact is packed from this tree and a
+# plugin proto outside the repository compiles against it alone. protoc is
+# required here; the unit run skips those tests without it.
+integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact)
+	@echo "$(BLUE)Running plugin-kit integration tests...$(NC)"
+	@PROTOPACK_REQUIRE_PROTOC=1 $(GOTEST) -count=1 ./scripts/release/protopack/...
+	@echo "$(GREEN)✓ plugin-kit integration tests passed$(NC)"
 
 .PHONY: integration-test-sdk-go-mock
 integration-test-sdk-go-mock: ## Run Go SDK mock-based tests only (no Docker required)
