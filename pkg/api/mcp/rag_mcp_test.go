@@ -436,27 +436,6 @@ func TestIsObjectTransferTool_AllBranches(t *testing.T) {
 	assert.False(t, isObjectTransferTool(""))
 }
 
-func TestIsDynamicSecretsTool_AllBranches(t *testing.T) {
-	dynamicTools := []string{
-		"quicbaas_dynamic_secrets_create_role",
-		"quicbaas_dynamic_secrets_get_role",
-		"quicbaas_dynamic_secrets_list_roles",
-		"quicbaas_dynamic_secrets_delete_role",
-		"quicbaas_dynamic_secrets_generate",
-		"quicbaas_dynamic_secrets_renew_lease",
-		"quicbaas_dynamic_secrets_revoke_lease",
-		"quicbaas_dynamic_secrets_list_leases",
-	}
-
-	for _, name := range dynamicTools {
-		assert.True(t, isDynamicSecretsTool(name), "expected %s to be dynamic secrets tool", name)
-	}
-
-	assert.False(t, isDynamicSecretsTool("quicbaas_kms_encrypt"))
-	assert.False(t, isDynamicSecretsTool("qrdb_put"))
-	assert.False(t, isDynamicSecretsTool(""))
-}
-
 func TestIsIAMTool_AllBranches(t *testing.T) {
 	iamTools := []string{
 		"quicbaas_iam_whoami",

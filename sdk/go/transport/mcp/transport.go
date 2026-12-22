@@ -471,7 +471,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isAuth := isMCPAuthService(service)
 	isTimeseries := isMCPTimeseriesService(service)
 	isCluster := isMCPClusterService(service)
-	isEmbedding := isMCPEmbeddingService(service)
 	isIAM := isMCPIAMService(service)
 	isOrchestrator := isMCPOrchestratorService(service)
 	isSSH := isMCPSSHService(service)
@@ -481,7 +480,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isMessaging := isMCPMessagingService(service)
 	isObjectStorage := isMCPObjectStorageService(service)
 	isObjectStorageAdmin := isMCPObjectStorageAdminService(service)
-	isDynamicSecrets := isMCPDynamicSecretsService(service)
 	isPIV := isMCPPIVService(service)
 	isFIDO2 := isMCPFIDO2Service(service)
 
@@ -513,15 +511,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isSDLC {
 		if _, ok := sdlcToolName(method); !ok {
 			return nil, newSDLCUnsupportedError(method)
-		}
-	}
-
-	// The DynamicSecrets surface is a closed set of eight tools; fail fast on
-	// a method the server does not register rather than calling a tool that
-	// does not exist.
-	if isDynamicSecrets {
-		if _, ok := dynamicSecretsToolName(method); !ok {
-			return nil, newDynamicSecretsUnsupportedError(method)
 		}
 	}
 
@@ -564,13 +553,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if method == "Query" || method == "TSQuery" {
 			toolName = timeseriesQueryTool(arguments)
 		}
-	} else if isEmbedding {
-		// Use embedding handler to transform SDK request to MCP arguments
-		eh := newEmbeddingHandler()
-		arguments, err = eh.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
 	} else if isIAM {
 		// Use IAM handler to flatten nested SDK request structs and
 		// apply field name transformations for MCP tool handlers
@@ -608,15 +590,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	} else if isObjectStorage {
 		oh := newObjectStorageHandler(t)
 		arguments, err = oh.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-	} else if isDynamicSecrets {
-		// The dynamic secrets tool schema is string-typed: durations travel as
-		// Go duration strings and the generator config as a JSON string, so
-		// the generic argument conversion would send the wrong shapes.
-		dh := newDynamicSecretsHandler()
-		arguments, err = dh.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
 		}
@@ -696,13 +669,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return sh.transformResponse(method, result)
 	}
 
-	// Transform the DynamicSecrets result so callers receive the leaf typed
-	// response every other transport returns instead of a raw map.
-	if isDynamicSecrets {
-		dh := newDynamicSecretsHandler()
-		return dh.transformResponse(method, result)
-	}
-
 	// Transform response for the Project service. The project tools return the
 	// pkg/service response envelopes, which do not match the flat SDK types.
 	if isProject {
@@ -734,12 +700,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Transform response for Cluster service
 	if isCluster {
 		return transformClusterResponse(method, result)
-	}
-
-	// Transform response for Embedding service
-	if isEmbedding {
-		eh := newEmbeddingHandler()
-		return eh.transformResponse(method, result)
 	}
 
 	// Transform response for IAM service
@@ -1185,15 +1145,6 @@ func ToolName(service, method string) string {
 		}
 	}
 
-	// Dynamic secrets tools are registered under quicbaas_dynamic_secrets_*;
-	// the generic derivation collapses the service name to "dynamicsecrets"
-	// and would never reach them.
-	if isMCPDynamicSecretsService(service) {
-		if toolName, ok := dynamicSecretsToolName(method); ok {
-			return toolName
-		}
-	}
-
 	// PIV tools are the xkms compatibility set (xkms.piv.*) — dotted names
 	// the generic quicbaas_* derivation would never produce.
 	if isMCPPIVService(service) {
@@ -1408,35 +1359,10 @@ func ToolName(service, method string) string {
 		return objectStorageAdminToolName(method)
 	case "Scheduler":
 		return "quicbaas_scheduler_" + camelToSnake(method)
-	case "Embedding":
-		// Embedding tools: quicbaas_embedding_<operation>
-		// Maps SDK method names to MCP tool names
-		return mapEmbeddingMethodToTool(method)
 	default:
 		// Default: quicbaas_<service>_<method>
 		return "quicbaas_" + strings.ToLower(serviceName) + "_" + camelToSnake(method)
 	}
-}
-
-// mapEmbeddingMethodToTool maps Embedding SDK method names to MCP tool names.
-// SDK methods use CamelCase while MCP tools use snake_case with simplified names.
-func mapEmbeddingMethodToTool(method string) string {
-	embeddingToolMap := map[string]string{
-		"GenerateEmbedding":       "quicbaas_embedding_generate",
-		"BatchGenerateEmbeddings": "quicbaas_embedding_batch",
-		"ListProviders":           "quicbaas_embedding_list_providers",
-		"GetProviderInfo":         "quicbaas_embedding_get_provider",
-		"SetDefaultProvider":      "quicbaas_embedding_set_default",
-		"GetCacheStats":           "quicbaas_embedding_cache_stats",
-		"ClearCache":              "quicbaas_embedding_cache_clear",
-	}
-
-	if toolName, ok := embeddingToolMap[method]; ok {
-		return toolName
-	}
-
-	// Fallback for unknown methods
-	return "quicbaas_embedding_" + camelToSnake(method)
 }
 
 // mapVectorMethodToTool maps Vector SDK method names to MCP tool names. Methods

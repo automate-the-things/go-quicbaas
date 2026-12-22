@@ -34,9 +34,9 @@ Every row below is derived from source, not from prose. The columns mean:
 
 ### `quicbaas.Embedding` — SDK package `sdk/go/client/embedding`
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 7.
+Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 0.
 
-MCP tools: `quicbaas_embedding_batch`, `quicbaas_embedding_cache_clear`, `quicbaas_embedding_cache_stats`, `quicbaas_embedding_generate`, `quicbaas_embedding_get_provider`, `quicbaas_embedding_list_providers`, `quicbaas_embedding_set_default`
+MCP tools: the tools the node derives from `quicbaas.embedding.v1.EmbeddingService`, `quicbaas_embedding_v1_EmbeddingService_*`
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|

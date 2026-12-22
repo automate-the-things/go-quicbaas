@@ -280,54 +280,6 @@ func TestSchedulerToolDispatch_UnknownTool(t *testing.T) {
 }
 
 // =============================================================================
-// Dynamic Secrets Tool Error Path Tests
-// =============================================================================
-
-func TestDynamicSecretsServiceNotConfigured(t *testing.T) {
-	svc := &extendedMockService{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	registry := NewToolRegistry(svc, log)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "quicbaas_dynamic_secrets_create_role", map[string]interface{}{
-		"name": "test-role",
-		"type": "database",
-	})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "dynamic secrets service not configured")
-}
-
-func TestIsDynamicSecretsTool_Exhaustive(t *testing.T) {
-	validTools := []string{
-		"quicbaas_dynamic_secrets_create_role",
-		"quicbaas_dynamic_secrets_get_role",
-		"quicbaas_dynamic_secrets_list_roles",
-		"quicbaas_dynamic_secrets_delete_role",
-		"quicbaas_dynamic_secrets_generate",
-		"quicbaas_dynamic_secrets_renew_lease",
-		"quicbaas_dynamic_secrets_revoke_lease",
-		"quicbaas_dynamic_secrets_list_leases",
-	}
-
-	for _, tool := range validTools {
-		assert.True(t, isDynamicSecretsTool(tool), "expected %s to be dynamic secrets tool", tool)
-	}
-
-	invalidTools := []string{
-		"quicbaas_dynamic_secrets_unknown",
-		"quicbaas_kms_encrypt",
-		"qrdb_put",
-		"",
-		"quicbaas_dynamic_secrets",
-	}
-
-	for _, tool := range invalidTools {
-		assert.False(t, isDynamicSecretsTool(tool), "expected %s to NOT be dynamic secrets tool", tool)
-	}
-}
-
-// =============================================================================
 // Certificate Tool Error Path Tests
 // =============================================================================
 

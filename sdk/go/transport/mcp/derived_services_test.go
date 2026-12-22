@@ -28,6 +28,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
+	dsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -101,10 +103,12 @@ func (ds *derivedToolServer) takeCalls() []derivedToolCall {
 // derivedServiceDescs are the gRPC services whose tools the node derives,
 // by service name, for the services this transport serves on them.
 var derivedServiceDescs = map[string]*grpc.ServiceDesc{
-	pb.AccountService_ServiceDesc.ServiceName:      &pb.AccountService_ServiceDesc,
-	pb.PromptService_ServiceDesc.ServiceName:       &pb.PromptService_ServiceDesc,
-	pb.AgentCatalogService_ServiceDesc.ServiceName: &pb.AgentCatalogService_ServiceDesc,
-	pb.AttestationService_ServiceDesc.ServiceName:  &pb.AttestationService_ServiceDesc,
+	pb.AccountService_ServiceDesc.ServiceName:        &pb.AccountService_ServiceDesc,
+	pb.PromptService_ServiceDesc.ServiceName:         &pb.PromptService_ServiceDesc,
+	pb.AgentCatalogService_ServiceDesc.ServiceName:   &pb.AgentCatalogService_ServiceDesc,
+	pb.AttestationService_ServiceDesc.ServiceName:    &pb.AttestationService_ServiceDesc,
+	pb.DynamicSecretsService_ServiceDesc.ServiceName: &pb.DynamicSecretsService_ServiceDesc,
+	pb.EmbeddingService_ServiceDesc.ServiceName:      &pb.EmbeddingService_ServiceDesc,
 }
 
 // derivedVerbCase is one SDK verb of a derived service and a request it
@@ -160,6 +164,21 @@ var derivedVerbCases = []derivedVerbCase{
 	{attestation.ServiceName, "ListReferenceValues", nil},
 	{attestation.ServiceName, "DeleteReferenceValues", &attestation.NameRequest{Name: "golden"}},
 	{attestation.ServiceName, "AppraiseQuote", &attestation.AppraiseQuoteRequest{Quote: []byte{1}}},
+	{dynamicSecretsServiceName, "CreateRole", &dsclient.CreateRoleRequest{Name: "r", GeneratorType: "postgres", DefaultTTL: time.Hour, MaxTTL: time.Hour}},
+	{dynamicSecretsServiceName, "GetRole", &dsclient.GetRoleRequest{Name: "r"}},
+	{dynamicSecretsServiceName, "ListRoles", &dsclient.ListRolesRequest{Prefix: "db"}},
+	{dynamicSecretsServiceName, "DeleteRole", &dsclient.DeleteRoleRequest{Name: "r"}},
+	{dynamicSecretsServiceName, "GenerateCredential", &dsclient.GenerateCredentialRequest{RoleName: "r"}},
+	{dynamicSecretsServiceName, "RenewLease", &dsclient.RenewLeaseRequest{LeaseID: "l", Increment: time.Hour}},
+	{dynamicSecretsServiceName, "RevokeLease", &dsclient.RevokeLeaseRequest{LeaseID: "l"}},
+	{dynamicSecretsServiceName, "ListLeases", &dsclient.ListLeasesRequest{}},
+	{embeddingServiceName, "GenerateEmbedding", &embedding.GenerateEmbeddingRequest{Text: "t"}},
+	{embeddingServiceName, "BatchGenerateEmbeddings", &embedding.BatchGenerateEmbeddingsRequest{Items: []*embedding.BatchEmbeddingItem{{ID: "1", Text: "t"}}}},
+	{embeddingServiceName, "ListProviders", &embedding.ListProvidersRequest{}},
+	{embeddingServiceName, "GetProviderInfo", &embedding.GetProviderInfoRequest{Provider: embedding.ProviderOllama}},
+	{embeddingServiceName, "SetDefaultProvider", &embedding.SetDefaultProviderRequest{Provider: embedding.ProviderOllama}},
+	{embeddingServiceName, "GetCacheStats", &embedding.GetEmbeddingCacheStatsRequest{}},
+	{embeddingServiceName, "ClearCache", &embedding.ClearEmbeddingCacheRequest{}},
 }
 
 // TestDerivedServices_CasesCoverEveryVerb keeps the cases and the served
@@ -321,6 +340,71 @@ func TestDerivedServices_AttestationVerifyRoundTrip(t *testing.T) {
 	}
 	chain, _ := calls[0].args["chainPem"].([]interface{})
 	if calls[0].args["format"] != "tpm2" || len(chain) != 1 || chain[0] != "cGVt" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+}
+
+// TestDerivedServices_DynamicSecretsGenerateRoundTrip asserts the dynamic
+// secrets verbs are served on their derived tools: the TTL travels as the
+// request message's protojson duration and the tool's answer decodes into
+// the SDK response.
+func TestDerivedServices_DynamicSecretsGenerateRoundTrip(t *testing.T) {
+	if !isMCPDynamicSecretsService(dynamicSecretsServiceName) || isMCPDynamicSecretsService("quicbaas.Secrets") {
+		t.Fatal("service declaration")
+	}
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{"leaseId":"l-1"}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.DynamicSecretsService_ServiceDesc)
+	out, err := tr.Request(context.Background(), dynamicSecretsServiceName, "GenerateCredential",
+		&dsclient.GenerateCredentialRequest{RoleName: "r", TTL: 30 * time.Minute})
+	if err != nil {
+		t.Fatalf("GenerateCredential: %v", err)
+	}
+	got, ok := out.(*dsclient.GenerateCredentialResponse)
+	if !ok {
+		t.Fatalf("response type = %T", out)
+	}
+	if got.LeaseID != "l-1" {
+		t.Errorf("response = %+v", got)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.DynamicSecretsService_GenerateCredential_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["roleName"] != "r" || calls[0].args["ttl"] != "1800s" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+}
+
+// TestDerivedServices_EmbeddingGenerateRoundTrip asserts the embedding verbs
+// are served on their derived tools and the vector decodes into the SDK
+// response.
+func TestDerivedServices_EmbeddingGenerateRoundTrip(t *testing.T) {
+	if !isMCPEmbeddingService(embeddingServiceName) || isMCPEmbeddingService("quicbaas.EmbeddingService") {
+		t.Fatal("service declaration")
+	}
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{"embedding":[0.5,1.5]}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.EmbeddingService_ServiceDesc)
+	out, err := tr.Request(context.Background(), embeddingServiceName, "GenerateEmbedding",
+		&embedding.GenerateEmbeddingRequest{Text: "hello"})
+	if err != nil {
+		t.Fatalf("GenerateEmbedding: %v", err)
+	}
+	got, ok := out.(*embedding.GenerateEmbeddingResponse)
+	if !ok {
+		t.Fatalf("response type = %T", out)
+	}
+	if len(got.Embedding) != 2 || got.Embedding[0] != 0.5 || got.Embedding[1] != 1.5 {
+		t.Errorf("response = %+v", got)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.EmbeddingService_EmbeddingGenerate_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["text"] != "hello" {
 		t.Errorf("arguments = %v", calls[0].args)
 	}
 }

@@ -83,9 +83,7 @@ var secretsVaultMCPGrants = map[string]qrdbToolResource{
 	"quicbaas_secrets_delete":              {"secrets", "delete"},
 }
 
-// secretsVaultToolPrefix is the tool-name prefix of the vault surface. The
-// dynamic-secrets tools (quicbaas_dynamic_secrets_*) do NOT share it and keep
-// their own dynamic_secrets:* family, which is a different, correct store.
+// secretsVaultToolPrefix is the tool-name prefix of the vault surface.
 const secretsVaultToolPrefix = "quicbaas_secrets_"
 
 // TestSecretsVaultMCPPermissions pins the MCP gate to the canonical grants, in
