@@ -212,7 +212,7 @@ func (s *Server) startEmbeddedFleetNode() error {
 		if issueErr == nil {
 			// The embedded node is reached in-process, never at an address,
 			// so its certificate names only its identity: this host's names
-			// are the control plane's.
+			// are the control plane's. Its OU is the tenant (#1388).
 			cn := "agent-" + nodeID
 			reserved, reservedErr := s.nodeCertReservedNames(context.Background(), embeddedFleetNodeTenantID, cn)
 			var issued *service.IssuedFleetNodeCertificate

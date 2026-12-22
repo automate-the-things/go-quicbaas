@@ -109,6 +109,7 @@ published the package: the publisher is read from the signature (§5).
 | `scope` | go-quicbaas | `tenant` or `system` | `system`: granted by the operator, acting inside a tenant only on its delegation |
 | `tenancy` | go-quicbaas | `tenant` (default) or `shared` | [Capability grant](../plugin-capabilities/engineering.md) §3 |
 | `isolation` | go-quicbaas | The minimum isolation class | Raised to the floor, never lowered |
+| `units` | go-quicbaas | The service descriptors of the units the package runs (native descriptor schema §3 and §7a) | Each unit states its placement in its descriptor's `scale`, the terms of `service-scale`: a service, the default (`scale.replicas`), or one per node matching a node selector (`scale.perNode`). A unit placed one per node is scope `system` only ([capability grant](../plugin-capabilities/engineering.md) §1) |
 | `egress` | go-quicbaas | Each outside host and port | Approved by the operator at install ([extension host](../plugin-host/engineering.md) §10) |
 | `secrets` | go-quicbaas | The secret handles the plugin uses, each with the egress host it is sent to | Bound by a tenant administrator; never a value |
 | `listeners` | go-quicbaas | Each listener of a protocol that is not a platform API, with its purpose | `in-process` only; opened through the host with the host's TLS, authentication, rate limit and audit. A sandboxed plugin opens no port |
@@ -118,6 +119,10 @@ published the package: the publisher is read from the signature (§5).
 | `configuration` | go-quicbaas | A schema for the configuration document | Closed; secrets only by handle |
 | `data` | go-quicbaas | Export format and retention on uninstall | Read by `plugin-lifecycle` |
 | `metering` | go-quicbaas | The usage dimensions reported | An undeclared one is refused (`plugin-metering`) |
+
+- The form of the `units` field is not settled: the candidate is a list of
+  paths to service descriptors in the package, and the `plugin-host` plan
+  settles it with the slices that build placement per unit.
 
 A complete manifest of an outside publisher's plugin:
 
@@ -134,6 +139,7 @@ permissions:
 scope: tenant
 tenancy: tenant
 isolation: container
+units: [units/billing.yaml]
 egress: [{host: api.payments.example.net, port: 443}]
 secrets: [{handle: payments-api-token, egress: api.payments.example.net}]
 frontEnd: {bundle: ui.tar.gz, hashes: ui.sha256list, entry: index.html}
@@ -154,13 +160,14 @@ table carries both directions, read by the guard tests and by the reserved-name
 guard in `pkg/server/module_host.go` (`plugin-namespace`).
 
 - Ours: `<project>.<name>` (`quicbaas.okta`). Every project name of ours is a
-  reserved first label: a package whose id begins with one and whose
+  reserved first component: a package whose id begins with one and whose
   signature is not our release signing key is refused.
 - Outside: the publisher's verified domain reversed, plus a name
-  (`com.example.billing`). The labels before the last, reversed, are the DNS
-  name the publisher certificate names.
-- Every label is a DNS label. In a proto package and every name derived from
-  it, a hyphen of the id is written as an underscore.
+  (`com.example.billing`). The components before the last, reversed, are the
+  DNS name the publisher certificate names.
+- Every component of an id has the form of a domain component. In a proto
+  package and every name derived from it, a hyphen of the id is written as an
+  underscore.
 
 | Surface | Reserved | Ours | Outside |
 |---|---|---|---|
@@ -217,7 +224,7 @@ Each is a typed error naming the manifest field:
 - a contract range the host does not serve;
 - a method without a permission option, or a command naming no declared method;
 - a name outside the plugin's namespaces of §4, or a kind outside its group;
-- a reserved first label not signed by us, an outside id whose domain is not
+- a reserved first component not signed by us, an outside id whose domain is not
   the certificate's DNS name, or `runs: in-process` on an id not ours;
 - a descriptor reference that does not resolve in the package, a unit image
   not referenced by digest, or a front-end file missing from the hash list;

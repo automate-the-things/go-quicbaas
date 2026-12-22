@@ -64,8 +64,9 @@ func TestXKMSAgentCertIssuer_IssuesAVerifiableCertificate(t *testing.T) {
 		TenantID: testAgentTenant,
 		Hostname: "agent-04",
 		Subject: FleetNodeCertificateSubject{
-			CommonName:   "agent-ses-7f3a91",
-			Organization: testAgentTenant,
+			CommonName:         "agent-ses-7f3a91",
+			Organization:       testAgentTenant,
+			OrganizationalUnit: testAgentTenant,
 		},
 		ExtraDNSNames:     []string{"localhost"},
 		ValidityDays:      1,
@@ -469,6 +470,7 @@ func TestXKMSAgentCertIssuer_FallsBackToTheCACertificate(t *testing.T) {
 	issued, err := issuer.IssueFleetNodeCertificate(context.Background(), &FleetNodeCertificateRequest{
 		TenantID: testAgentTenant,
 		Hostname: "agent-04",
+		Subject:  FleetNodeCertificateSubject{OrganizationalUnit: testAgentTenant},
 	})
 	if err != nil {
 		t.Fatalf("IssueFleetNodeCertificate: %v", err)

@@ -80,6 +80,7 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 	adminActor := qrdbauth.UserSubject(admin.ID)
 	token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
 		Subject:    admin.Username,
+		UserID:     admin.ID,
 		TenantID:   qrdbsdk.SystemTenantID,
 		AuthMethod: "mtls",
 	})
@@ -129,6 +130,7 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 	require.NoError(t, err, "a plain user with no roles is created in the system tenant")
 	plainToken, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
 		Subject:    plain.Username,
+		UserID:     plain.ID,
 		TenantID:   qrdbsdk.SystemTenantID,
 		AuthMethod: "mtls",
 	})

@@ -89,26 +89,24 @@ func (ca foreignCA) issue(t *testing.T, tenant string) tls.Certificate {
 }
 
 // newForeignCATrustingNode is newOperatorTLSIntegrationNode with ca trusted as
-// a client CA beside the operator's own, and as the PIV login CA.
+// a client CA beside the operator's own (PIV login certificates chain to the
+// same security.tls_ca_file).
 func newForeignCATrustingNode(t *testing.T, ca foreignCA) (*Server, *x509.Certificate) {
 	t.Helper()
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.cert.Raw})
-	caFile := filepath.Join(t.TempDir(), "foreign-ca.pem")
-	require.NoError(t, os.WriteFile(caFile, caPEM, 0o600))
 	srv, _, root := newOperatorTLSIntegrationNode(t, func(s *Server) {
 		operatorPEM, err := os.ReadFile(s.config.Security.TLSCAFile)
 		require.NoError(t, err)
 		bundle := filepath.Join(t.TempDir(), "client-cas.pem")
 		require.NoError(t, os.WriteFile(bundle, append(operatorPEM, caPEM...), 0o600))
 		s.config.Security.TLSCAFile = bundle
-		s.config.IAM.PIVLogin.CAFile = caFile
 	})
 	return srv, root
 }
 
-// serverHandshake completes one TLS handshake against cfg presenting
+// tenantSANHandshake completes one TLS handshake against cfg presenting
 // clientCert and returns the server side's verdict.
-func serverHandshake(t *testing.T, cfg *tls.Config, root *x509.Certificate, clientCert tls.Certificate) error {
+func tenantSANHandshake(t *testing.T, cfg *tls.Config, root *x509.Certificate, clientCert tls.Certificate) error {
 	t.Helper()
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
 	require.NoError(t, err)
@@ -193,7 +191,7 @@ func TestTenantSAN_ForeignCACertNamingTenantIsRefused(t *testing.T) {
 	cert := ca.issue(t, "acme")
 
 	t.Run("unified handshake (gRPC, QUIC, MCP, Unix)", func(t *testing.T) {
-		err := serverHandshake(t, srv.unifiedServerTLSConfig(), root, cert)
+		err := tenantSANHandshake(t, srv.unifiedServerTLSConfig(), root, cert)
 		require.Error(t, err)
 		var refused *foreignTenantSANError
 		assert.ErrorAs(t, err, &refused)
@@ -201,7 +199,7 @@ func TestTenantSAN_ForeignCACertNamingTenantIsRefused(t *testing.T) {
 	t.Run("REST listener handshake", func(t *testing.T) {
 		// buildRESTServer hands its own listener a copy of s.tlsConfig with
 		// this check installed; the check clones what it is given.
-		err := serverHandshake(t, srv.withTenantSANIssuerCheck(srv.tlsConfig), root, cert)
+		err := tenantSANHandshake(t, srv.withTenantSANIssuerCheck(srv.tlsConfig), root, cert)
 		var refused *foreignTenantSANError
 		assert.ErrorAs(t, err, &refused)
 	})
@@ -226,7 +224,7 @@ func TestTenantSAN_ForeignCACertNamingNoTenantPasses(t *testing.T) {
 	ca := newForeignCA(t)
 	srv, root := newForeignCATrustingNode(t, ca)
 
-	require.NoError(t, serverHandshake(t, srv.unifiedServerTLSConfig(), root, ca.issue(t, "")))
+	require.NoError(t, tenantSANHandshake(t, srv.unifiedServerTLSConfig(), root, ca.issue(t, "")))
 }
 
 // TestTenantSAN_ClusterCACertNamingTenantPasses: a certificate this cluster's
@@ -235,5 +233,5 @@ func TestTenantSAN_ClusterCACertNamingTenantPasses(t *testing.T) {
 	srv, components, root := newOperatorTLSIntegrationNode(t)
 	adminCert := provisionCertModeTenant(t, components, "acme")
 
-	require.NoError(t, serverHandshake(t, srv.unifiedServerTLSConfig(), root, adminCert))
+	require.NoError(t, tenantSANHandshake(t, srv.unifiedServerTLSConfig(), root, adminCert))
 }
