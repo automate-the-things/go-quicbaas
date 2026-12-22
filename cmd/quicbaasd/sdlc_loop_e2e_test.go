@@ -1537,7 +1537,7 @@ func registerFactoryProject(t *testing.T, srv *server.Server, backend *e2eAgentB
 		Worker:       workerRef,
 		Verification: []string{"test -f WORK.md"},
 		Review: sdlc.ReviewPolicy{RequiredApprovals: 1, RequireIndependentReviewer: true, RequireGreenChecks: true,
-			Reviewers: map[string]string{"codex": sdlc.ModelFamilyOpenAI}},
+			Reviewers: map[string]string{"codex": "openai"}},
 		MaxReviewRounds: 3,
 		OpenPRCap:       3,
 	}, service.BindOptions{})
