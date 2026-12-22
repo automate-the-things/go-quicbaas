@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/require"
@@ -60,13 +61,13 @@ type countingRetriever struct {
 	reads  int
 }
 
-func (c *countingRetriever) CredentialRetrieve(_ context.Context, name string) ([]byte, error) {
+func (c *countingRetriever) CredentialRetrieveBuffer(_ context.Context, name string) (*qrdbsecure.Buffer, error) {
 	c.reads++
 	v, ok := c.values[name]
 	if !ok {
 		return nil, errors.New("not found")
 	}
-	return v, nil
+	return dscBuffer(v, nil)
 }
 
 // With no barrier registry, a tenant caller's credential:// read is refused
@@ -97,7 +98,7 @@ func TestResolveCredentialRead_NoBarrierRegistryScopesStoreAndLeaseTogether(t *t
 	leases.mu.Lock()
 	leases.active[""][dscCredID] = true
 	leases.mu.Unlock()
-	v, err := read(sys, name)
+	v, err := copyOutCredential(read(sys, name))
 	require.NoError(t, err)
 	require.Equal(t, []byte("system-value"), v)
 }

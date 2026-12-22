@@ -313,7 +313,7 @@ func newNodeRoles(t *testing.T) qrdbtransport.RoleClient {
 	t.Helper()
 	cfg := &qrdbsdk.DaemonConfig{}
 	cfg.Raft.DataDir = t.TempDir()
-	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Engine: "mvcc", Backend: "memory"}}
+	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "memory"}}
 	node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil)
 	if err != nil {
 		t.Fatalf("start an embedded node: %v", err)
