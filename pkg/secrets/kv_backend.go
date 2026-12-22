@@ -675,7 +675,31 @@ func (b *KVBackend) versionVisible(ctx context.Context, path string, cur *kvCurr
 	if err != nil {
 		return false, &SecretsCauseError{Message: "enumerate version history", Cause: err}
 	}
+	if err := b.pointerStill(ctx, path, cur); err != nil {
+		return false, err
+	}
 	return committedVersions(records, cur.Version)[version], nil
+}
+
+// errHistoryMoved reports that the pointer a history read was judged against
+// moved while the read scanned the records.
+var errHistoryMoved = errors.New("secrets: the current pointer moved during a version history scan")
+
+// pointerStill reports errHistoryMoved unless the pointer at path still
+// holds cur's version, lifetime, deletion and prune floor. A prune publishes
+// its floor before it reclaims any record, so a history scan made between
+// two loads of an unchanged pointer saw every record the pointer's chain
+// needs; a scan the pointer moved under may lack a record a concurrent prune
+// reclaimed, the evidence that tells a stranded reservation from history.
+func (b *KVBackend) pointerStill(ctx context.Context, path string, cur *kvCurrentEntry) error {
+	now, err := b.loadCurrent(ctx, path)
+	if err != nil {
+		return err
+	}
+	if now.Version != cur.Version || now.Generation != cur.Generation || now.Deleted != cur.Deleted || now.PruneFloor != cur.PruneFloor {
+		return errHistoryMoved
+	}
+	return nil
 }
 
 // scanVersionRecords enumerates the version records that exist for path,
@@ -814,24 +838,31 @@ func (b *KVBackend) GetVersion(ctx context.Context, path string, version int) (m
 	// Only committed history is readable by number: a reservation above or
 	// beside the pointer's chain, or a version a guarded prune claimed, is
 	// absent even while its record remains.
-	cur, err := b.loadCurrent(ctx, path)
-	if err != nil {
-		return nil, nil, err
+	// A pointer that moves while the history is scanned is loaded again.
+	for attempt := 0; attempt < currentReadAttempts; attempt++ {
+		cur, err := b.loadCurrent(ctx, path)
+		if err != nil {
+			return nil, nil, err
+		}
+		// With no pointer nothing is published: a first writer persists
+		// its record before it publishes the pointer, and a writer that
+		// dies in between leaves a record that never commits.
+		if cur.Version == 0 {
+			return nil, nil, ErrVersionNotFound
+		}
+		visible, err := b.versionVisible(ctx, path, cur, version)
+		if errors.Is(err, errHistoryMoved) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if !visible {
+			return nil, nil, ErrVersionNotFound
+		}
+		return b.getVersion(ctx, path, version)
 	}
-	// With no pointer nothing is published: a first writer persists its
-	// record before it publishes the pointer, and a writer that dies in
-	// between leaves a record that never commits.
-	if cur.Version == 0 {
-		return nil, nil, ErrVersionNotFound
-	}
-	visible, err := b.versionVisible(ctx, path, cur, version)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !visible {
-		return nil, nil, ErrVersionNotFound
-	}
-	return b.getVersion(ctx, path, version)
+	return nil, nil, &SecretsSentinelCauseError{Sentinel: ErrWriteConflict, Cause: errHistoryMoved}
 }
 
 // List returns all secret paths matching the prefix.
@@ -989,22 +1020,40 @@ func (b *KVBackend) ListVersions(ctx context.Context, path string) ([]*VersionMe
 	if path == "" {
 		return nil, ErrInvalidPath
 	}
-	cur, err := b.loadCurrent(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	if cur.Version == 0 {
-		return nil, ErrSecretNotFound
-	}
 	// The surviving records are enumerated, not every number up to the
 	// pointer: retention deletes retired versions, and probing each one
 	// would make every read cost the path's lifetime write count. Pruned
 	// and destroyed versions leave gaps; absence is ordinary here. An
 	// OUTAGE is not a gap: a failed scan is returned, never a truncated
-	// history presented as complete (the #109 class, at this seam).
-	records, err := b.scanVersionRecords(ctx, path, cur.Version)
-	if err != nil {
-		return nil, &SecretsCauseError{Message: "list version entry", Cause: err}
+	// history presented as complete (the #109 class, at this seam). The
+	// scan is judged against a pointer that held across it, loaded again
+	// when it moved.
+	var cur *kvCurrentEntry
+	var records []kvVersionRecord
+	for attempt := 0; ; attempt++ {
+		if attempt == currentReadAttempts {
+			return nil, &SecretsSentinelCauseError{Sentinel: ErrWriteConflict, Cause: errHistoryMoved}
+		}
+		var err error
+		cur, err = b.loadCurrent(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		if cur.Version == 0 {
+			return nil, ErrSecretNotFound
+		}
+		records, err = b.scanVersionRecords(ctx, path, cur.Version)
+		if err != nil {
+			return nil, &SecretsCauseError{Message: "list version entry", Cause: err}
+		}
+		err = b.pointerStill(ctx, path, cur)
+		if errors.Is(err, errHistoryMoved) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		break
 	}
 	// The listing is the committed history: a reservation that has not
 	// become (or never will become) the pointer's version is no version of
@@ -1064,7 +1113,11 @@ func (b *KVBackend) Rollback(ctx context.Context, path string, version int) erro
 	if version > cur.Version {
 		return ErrVersionNotFound
 	}
-	if visible, err := b.versionVisible(ctx, path, cur, version); err != nil {
+	if visible, err := b.versionVisible(ctx, path, cur, version); errors.Is(err, errHistoryMoved) {
+		// The rollback publishes conditionally on the pointer it read,
+		// which has moved: it would lose that swap.
+		return &SecretsSentinelCauseError{Sentinel: ErrWriteConflict, Cause: err}
+	} else if err != nil {
 		return err
 	} else if !visible {
 		return ErrVersionNotFound

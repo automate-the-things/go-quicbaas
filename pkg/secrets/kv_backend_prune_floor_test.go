@@ -75,3 +75,69 @@ func TestKVBackend_InterruptedPruneNeverExposesAStrandedReservation(t *testing.T
 	require.NoError(t, err)
 	require.Equal(t, []byte("v4"), data["k"])
 }
+
+// pruneDuringScanKV runs a prune, once, when a version-history scan of path
+// begins: the prune then lands between a reader's pointer load and its scan.
+type pruneDuringScanKV struct {
+	*failingCompareDeleteKV
+	prefix string
+	prune  func()
+}
+
+func (p *pruneDuringScanKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	if prefix == p.prefix && p.prune != nil {
+		prune := p.prune
+		p.prune = nil
+		prune()
+	}
+	return p.failingCompareDeleteKV.Scan(ctx, prefix, fn)
+}
+
+// A version read whose pointer a concurrent prune moves between the load
+// and the history scan answers from the moved pointer: the prune reclaimed
+// version 3, which was the only evidence that version 2 is a stranded
+// reservation, so the read must not judge version 2 by the floor it loaded
+// before the prune.
+func TestKVBackend_VersionReadRevalidatesThePointerAfterAConcurrentPrune(t *testing.T) {
+	reads := map[string]func(t *testing.T, b *KVBackend, path string){
+		"GetVersion": func(t *testing.T, b *KVBackend, path string) {
+			_, _, err := b.GetVersion(context.Background(), path, 2)
+			require.ErrorIs(t, err, ErrVersionNotFound, "a read raced by a prune exposed the losing writer's version")
+		},
+		"ListVersions": func(t *testing.T, b *KVBackend, path string) {
+			versions, err := b.ListVersions(context.Background(), path)
+			require.NoError(t, err)
+			for _, v := range versions {
+				require.NotEqual(t, 2, v.Version, "a listing raced by a prune listed the losing writer's version")
+			}
+		},
+	}
+	for name, read := range reads {
+		t.Run(name, func(t *testing.T) { versionReadRacedByPrune(t, read) })
+	}
+}
+
+func versionReadRacedByPrune(t *testing.T, read func(t *testing.T, b *KVBackend, path string)) {
+	ctx := context.Background()
+	const path = "app/pruned-concurrently"
+	base := newInMemKV()
+	kv := &pruneDuringScanKV{failingCompareDeleteKV: &failingCompareDeleteKV{inMemKV: base}, prefix: kvBackendKeyPrefix + path + "/v/"}
+	b := NewKVBackend(kv)
+
+	require.NoError(t, b.Store(ctx, path, map[string][]byte{"k": []byte("v1")}, nil))
+	pointerAtOne := mustRawGet(t, base, currentKey(path))
+	require.NoError(t, b.Store(ctx, path, map[string][]byte{"k": []byte("loser")}, nil))
+	require.NoError(t, base.Put(ctx, currentKey(path), pointerAtOne))
+	require.NoError(t, b.Store(ctx, path, map[string][]byte{"k": []byte("v3")}, nil))
+	require.NoError(t, b.Store(ctx, path, map[string][]byte{"k": []byte("v4")}, nil))
+
+	pruner := NewKVBackend(kv)
+	kv.prune = func() {
+		kv.failKey = versionKey(path, 2)
+		_, err := pruner.PruneVersions(ctx, path, 1)
+		require.ErrorIs(t, err, errPruneDeleteInjected)
+		kv.failKey = ""
+	}
+	read(t, b, path)
+	require.Nil(t, kv.prune, "the prune did not run during the read's scan")
+}
