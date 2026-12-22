@@ -317,9 +317,9 @@ naming contract and a case to the node-level check
 (`pkg/server/derived_surface_authz_e2e_test.go`).
 
 Done: the parameter store, agent accounts (`AccountService`), prompt sets
-(`PromptService`).
+(`PromptService`), the agent catalog (`AgentCatalogService`).
 
-Remaining, in this order: agents, attestation, certificate extensions,
+Remaining, in this order: attestation, certificate extensions,
 dynamic secrets, embedding, KMS (KeyManagement), messaging, object storage
 and its admin, Ollama, orchestrator, project, RAG, registry, scheduler,
 SDLC, secrets management, services, SSH, vector and its admin, federation,
@@ -334,8 +334,8 @@ move to; each needs a decision (a registration that derives tools, or no
 MCP verb), and none is invented here.
 
 The TypeScript SDK (`sdk/typescript`) still calls the removed
-`quicbaas_agent_account_*`, `quicbaas_parameter_*` and `prompt_*` tools over
-MCP; it follows in its own change.
+`quicbaas_agent_account_*`, `quicbaas_parameter_*`, `prompt_*`,
+`quicbaas_agents_*` and `quicbaas_agent_pools_*` tools over MCP; it follows in its own change.
 
 Node-level check: written. It boots a network-serving node with
 RequireAuthz on and, for a method of every migrated service, asserts that a

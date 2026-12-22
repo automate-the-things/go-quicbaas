@@ -264,7 +264,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerSDLCTools()
 
 	r.registerCostSettingsTools()
-	r.registerAgentCatalogTools()
 	r.registerPolicyDocumentTools()
 	r.registerSSHTools()
 
@@ -1351,9 +1350,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		}
 		if isCostSettingsTool(name) {
 			return r.executeCostSettingsTool(ctx, name, args)
-		}
-		if isAgentCatalogTool(name) {
-			return r.executeAgentCatalogTool(ctx, name, args)
 		}
 		if isPolicyDocumentTool(name) {
 			return r.executePolicyDocumentTool(ctx, name, args)

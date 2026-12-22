@@ -393,11 +393,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestDerived(ctx, d, service, method, reqBody)
 	}
 
-	// The Agents catalog is a closed set of tools with typed answers.
-	if isMCPAgentsService(service) {
-		return t.requestAgents(ctx, method, reqBody)
-	}
-
 	// The service registry: string-encoded lease IDs and typed results.
 	if isMCPRegistryService(service) {
 		arguments, err := registryArguments(method, reqBody)
@@ -1242,11 +1237,6 @@ func ToolName(service, method string) string {
 	}
 	if isMCPSDLCService(service) {
 		if toolName, ok := sdlcToolName(method); ok {
-			return toolName
-		}
-	}
-	if isMCPAgentsService(service) {
-		if toolName, ok := agentsToolName(method); ok {
 			return toolName
 		}
 	}

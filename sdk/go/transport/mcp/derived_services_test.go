@@ -26,6 +26,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -99,8 +100,9 @@ func (ds *derivedToolServer) takeCalls() []derivedToolCall {
 // derivedServiceDescs are the gRPC services whose tools the node derives,
 // by service name, for the services this transport serves on them.
 var derivedServiceDescs = map[string]*grpc.ServiceDesc{
-	pb.AccountService_ServiceDesc.ServiceName: &pb.AccountService_ServiceDesc,
-	pb.PromptService_ServiceDesc.ServiceName:  &pb.PromptService_ServiceDesc,
+	pb.AccountService_ServiceDesc.ServiceName:      &pb.AccountService_ServiceDesc,
+	pb.PromptService_ServiceDesc.ServiceName:       &pb.PromptService_ServiceDesc,
+	pb.AgentCatalogService_ServiceDesc.ServiceName: &pb.AgentCatalogService_ServiceDesc,
 }
 
 // derivedVerbCase is one SDK verb of a derived service and a request it
@@ -133,6 +135,18 @@ var derivedVerbCases = []derivedVerbCase{
 	{"quicbaas.Prompts", "Put", &prompt.PutRequest{Address: prompt.Address{TenantID: "t1", Set: "s", Name: "n"}, Content: "c"}},
 	{"quicbaas.Prompts", "Rollback", &prompt.RollbackRequest{Address: prompt.Address{TenantID: "t1", Set: "s", Name: "n"}, ToVersion: 1}},
 	{"quicbaas.Prompts", "Reset", &prompt.ResetRequest{Address: prompt.Address{TenantID: "t1", Set: "s", Name: "n"}}},
+	{agents.ServiceName, "ListAgents", &agents.ListAgentsRequest{TenantID: "t1"}},
+	{agents.ServiceName, "GetAgent", &agents.AgentRequest{TenantID: "t1", AgentID: "a-1"}},
+	{agents.ServiceName, "CreateAgent", &agents.SaveAgentRequest{TenantID: "t1", Agent: &agents.Agent{}}},
+	{agents.ServiceName, "UpdateAgent", &agents.SaveAgentRequest{TenantID: "t1", AgentID: "a-1", Agent: &agents.Agent{}}},
+	{agents.ServiceName, "DeleteAgent", &agents.AgentRequest{TenantID: "t1", AgentID: "a-1"}},
+	{agents.ServiceName, "AgentUsedBy", &agents.AgentRequest{TenantID: "t1", AgentID: "a-1"}},
+	{agents.ServiceName, "ListPools", &agents.ListPoolsRequest{TenantID: "t1"}},
+	{agents.ServiceName, "GetPool", &agents.PoolRequest{TenantID: "t1", PoolID: "p-1"}},
+	{agents.ServiceName, "CreatePool", &agents.SavePoolRequest{TenantID: "t1", Pool: &agents.Pool{}}},
+	{agents.ServiceName, "UpdatePool", &agents.SavePoolRequest{TenantID: "t1", PoolID: "p-1", Pool: &agents.Pool{}}},
+	{agents.ServiceName, "DeletePool", &agents.PoolRequest{TenantID: "t1", PoolID: "p-1"}},
+	{agents.ServiceName, "PoolUsedBy", &agents.PoolRequest{TenantID: "t1", PoolID: "p-1"}},
 }
 
 // TestDerivedServices_CasesCoverEveryVerb keeps the cases and the served
@@ -240,5 +254,25 @@ func TestDerivedServices_AccountGetRoundTrip(t *testing.T) {
 	}
 	if calls[0].args["tenantId"] != "t1" || calls[0].args["accountId"] != "acct-1" {
 		t.Errorf("arguments = %v", calls[0].args)
+	}
+}
+
+// TestDerivedServices_AgentsAnswerOfTheWrongShapeFails asserts the Agents
+// service is declared and served on its derived tools, and that a tool
+// answer the response message cannot hold is a failure.
+func TestDerivedServices_AgentsAnswerOfTheWrongShapeFails(t *testing.T) {
+	if !(&Transport{}).SupportsAgents() || !isMCPAgentsService(agents.ServiceName) || isMCPAgentsService("quicbaas.Fleet") {
+		t.Fatal("service declaration")
+	}
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{"agent":{"model":7}}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.AgentCatalogService_ServiceDesc)
+	if _, err := agents.NewClient(tr).GetAgent(context.Background(), "t1", "a-1"); err == nil {
+		t.Fatal("an answer of the wrong shape must be a failure")
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != "quicbaas_agents_v1_AgentCatalogService_GetAgent" {
+		t.Errorf("calls = %+v", calls)
 	}
 }

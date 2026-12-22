@@ -38,6 +38,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -74,6 +75,14 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		request:    &pb.ListPromptsRequest{TenantId: qrdbsdk.SystemTenantID, Scope: "tenant", Set: "workflow"},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := prompt.NewClient(tr).List(ctx, &prompt.ListRequest{TenantID: qrdbsdk.SystemTenantID, Scope: "tenant", Set: "workflow"})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.AgentCatalogService_ListAgents_FullMethodName,
+		request:    &pb.ListCatalogAgentsRequest{TenantId: qrdbsdk.SystemTenantID},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := agents.NewClient(tr).ListAgents(ctx, qrdbsdk.SystemTenantID)
 			return err
 		},
 	},
