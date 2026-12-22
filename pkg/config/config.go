@@ -411,7 +411,6 @@ func BindIAMScalarEnv(v *viper.Viper) {
 	}
 }
 
-
 // ObjectStorageEnabledEnv is the one environment variable that turns the
 // object storage service on (object_storage.enabled). Its name is the key
 // under the QUICBAAS prefix with "." replaced by "_", as for every key.
