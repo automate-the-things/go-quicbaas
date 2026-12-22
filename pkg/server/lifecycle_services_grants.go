@@ -65,7 +65,7 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 	if !s.iamReady.Load() {
 		return nil, &ServicePlaneGrantsError{Missing: "IAM identity store"}
 	}
-	if s.xkmsCA == nil {
+	if s.clientCASnapshot().ca == nil {
 		return nil, &ServicePlaneGrantsError{Missing: "certificate authority"}
 	}
 	// A CA whose key the grants cannot verify (ML-DSA) is refused here,
