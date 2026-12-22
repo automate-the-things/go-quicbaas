@@ -642,7 +642,7 @@ func runShamirInit(ctx context.Context, binary string, dataDir string) (string, 
 // startDaemonWithConfig.
 func startDaemon(t *testing.T, binary string, dataDir string, strategy string, transport string, ports PortBundle) *DaemonProcess {
 	t.Helper()
-	return startDaemonWithConfig(t, binary, dataDir, "", strategy, transport, ports, "")
+	return startDaemonWithConfig(t, binary, dataDir, "", strategy, transport, ports)
 }
 
 // unknownTransportError reports a transport the harness cannot start.
@@ -681,14 +681,13 @@ func daemonStartArgs(dataDir, cfgPath, transport string, ports PortBundle) ([]st
 }
 
 // startDaemonWithConfig is startDaemon with an optional config file: a
-// non-empty cfgPath is handed to `quicbaasd start --config`. For the
-// passphrase strategy, sealPassphrase is the passphrase init sealed with;
-// start auto-unseals with it.
+// non-empty cfgPath is handed to `quicbaasd start --config`. A passphrase
+// daemon reads no seal passphrase: it boots sealed and is unsealed over the
+// API (unsealOverAPI).
 func startDaemonWithConfig(
 	t *testing.T,
 	binary, dataDir, cfgPath, strategy, transport string,
 	ports PortBundle,
-	sealPassphrase string,
 ) *DaemonProcess {
 	t.Helper()
 
@@ -707,18 +706,14 @@ func startDaemonWithConfig(
 		"HOME=" + dataDir,
 	}
 	if strategy == "passphrase" {
-		if sealPassphrase == "" {
-			t.Fatalf("startDaemon: the passphrase strategy needs the passphrase init sealed with")
-		}
 		// Init ran with seal enabled and an initialized passphrase barrier,
 		// so the data plane on disk is encrypted (encfs over the barrier
-		// KEK). Start must boot with the SAME seal posture and auto-unseal
-		// with the admin passphrase — there is no deployment-derived
-		// default (security hardening).
+		// KEK). Start must boot with the SAME seal posture. No passphrase
+		// reaches the daemon (a node reads no seal credential, docs/SPEC.md
+		// node-package), so it boots sealed until unsealOverAPI.
 		env = append(env,
 			"QUICBAAS_SEAL_ENABLED=true",
 			"QUICBAAS_SEAL_STRATEGY=passphrase",
-			"QUICBAAS_SEAL_PASSPHRASE="+sealPassphrase,
 		)
 	}
 	if transport == "mcp" {
@@ -739,6 +734,47 @@ func startDaemonWithConfig(
 		"QUICBAAS_ENABLE_SCHEDULER=false",
 	)
 	return spawnDaemon(t, binary, dataDir, args, env)
+}
+
+
+// unsealOverAPI unseals a passphrase daemon that booted sealed, the way an
+// operator does: `quicbaas barrier unseal --passphrase` over REST, which the
+// sealed window serves. It retries until the sealed window answers (its CA
+// chain lands on disk first) and fails fast when the daemon exits. The full
+// boot then runs; waitForTransportReady waits for it.
+func unsealOverAPI(ctx context.Context, t *testing.T, cliBinary string, d *DaemonProcess, ports PortBundle, dataDir, passphrase string) {
+	t.Helper()
+	deadline, cancel := context.WithTimeout(ctx, daemonStartTimeout)
+	defer cancel()
+
+	ticker := time.NewTicker(transportProbeInterval)
+	defer ticker.Stop()
+
+	var lastOut string
+	var lastErr error
+	for {
+		select {
+		case <-deadline.Done():
+			t.Fatalf("barrier unseal over REST never succeeded within %s: %v\noutput:\n%s", daemonStartTimeout, lastErr, lastOut)
+		case <-d.Done():
+			t.Fatalf("daemon exited before it was unsealed: wait_err=%v", d.WaitErr())
+		case <-ticker.C:
+			if _, err := os.Stat(caChainPath(dataDir)); err != nil {
+				continue
+			}
+			cmd := exec.CommandContext(deadline, cliBinary, // #nosec G204 - test-controlled
+				"--transport", "rest",
+				"--address", fmt.Sprintf("https://127.0.0.1:%d", ports.REST),
+				"--tls-ca", caChainPath(dataDir),
+				"barrier", "unseal", "--passphrase", passphrase)
+			cmd.Env = append(os.Environ(), "HOME="+dataDir)
+			out, err := cmd.CombinedOutput()
+			if err == nil {
+				return
+			}
+			lastOut, lastErr = string(out), err
+		}
+	}
 }
 
 // waitForTransportReady blocks until both readiness gates fire or the
