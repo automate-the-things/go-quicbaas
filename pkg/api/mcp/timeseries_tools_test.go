@@ -5,7 +5,6 @@ package mcp
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -675,90 +674,4 @@ func TestParseTagsJSON(t *testing.T) {
 			}
 		})
 	}
-}
-
-// =============================================================================
-// Scheduler Job History Tests - with executions
-// =============================================================================
-
-func TestSchedulerJobHistory_WithExecutions(t *testing.T) {
-	svc := &extendedMockService{
-		schedulerSvc: &mockSchedulerService{
-			historyFunc: func(ctx context.Context, req *service.GetSchedulerJobHistoryRequest) (*service.GetSchedulerJobHistoryResponse, error) {
-				return &service.GetSchedulerJobHistoryResponse{
-					Executions: []*service.SchedulerJobExecution{
-						{
-							ID:        1,
-							JobID:     req.JobID,
-							Status:    service.SchedulerJobStatusCompleted,
-							StartedAt: time.Now().Add(-time.Hour),
-							EndedAt:   time.Now().Add(-30 * time.Minute),
-						},
-						{
-							ID:        2,
-							JobID:     req.JobID,
-							Status:    service.SchedulerJobStatusFailed,
-							StartedAt: time.Now().Add(-2 * time.Hour),
-							EndedAt:   time.Now().Add(-90 * time.Minute),
-							Error:     "timeout exceeded",
-						},
-					},
-					HasMore:    true,
-					NextCursor: "cursor-456",
-					Timestamp:  time.Now(),
-				}, nil
-			},
-		},
-	}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	registry := NewToolRegistry(svc, log)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "quicbaas_scheduler_job_history", map[string]interface{}{
-		"job_id": float64(123),
-		"limit":  float64(10),
-		"cursor": "prev-cursor",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, true, resultMap["has_more"])
-	assert.Equal(t, "cursor-456", resultMap["next_cursor"])
-}
-
-// =============================================================================
-// Scheduler Status with Stats Tests
-// =============================================================================
-
-func TestSchedulerStatus_WithStats(t *testing.T) {
-	svc := &extendedMockService{
-		schedulerSvc: &mockSchedulerService{
-			statusFunc: func(ctx context.Context) (*service.GetSchedulerStatusResponse, error) {
-				return &service.GetSchedulerStatusResponse{
-					Running: true,
-					Stats: &service.SchedulerStats{
-						JobCount:     100,
-						RunningJobs:  10,
-						SuccessCount: 85,
-						FailureCount: 5,
-						StartedAt:    time.Now().Add(-24 * time.Hour),
-					},
-					Timestamp: time.Now(),
-				}, nil
-			},
-		},
-	}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	registry := NewToolRegistry(svc, log)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "quicbaas_scheduler_status", map[string]interface{}{})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-
-	resultMap, ok := result.(map[string]interface{})
-	require.True(t, ok)
-	assert.Equal(t, true, resultMap["running"])
 }

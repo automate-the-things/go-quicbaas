@@ -55,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/rag"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -217,6 +218,15 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		request:    &pb.RAGBuildContextRequest{Results: []*pb.RAGResultInput{{Content: "derived surface", Score: 0.9}}},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := rag.NewClient(tr).BuildContext(ctx, &rag.BuildContextRequest{Results: []rag.ResultInput{{Content: "derived surface", Score: 0.9}}})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.SchedulerService_GetSchedulerStatus_FullMethodName,
+		tenantOnly: true,
+		request:    &pb.GetSchedulerStatusRequest{},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := scheduler.NewClient(tr).GetStatus(ctx)
 			return err
 		},
 	},

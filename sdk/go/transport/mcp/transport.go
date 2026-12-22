@@ -431,7 +431,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 
 	// Check if this is a service that needs special handling
 	isVector := isMCPVectorService(service)
-	isScheduler := isMCPSchedulerService(service)
 	isAuth := isMCPAuthService(service)
 	isTimeseries := isMCPTimeseriesService(service)
 	isCluster := isMCPClusterService(service)
@@ -485,17 +484,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
-	} else if isScheduler {
-		// Use scheduler handler to transform SDK request to MCP arguments
-		sh := newSchedulerHandler()
-		arguments, err = sh.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-		// Inject tenant_id from context if not already present in arguments.
-		// The SDK scheduler client methods don't accept tenant as a parameter,
-		// so the caller enriches context via transport.ContextWithTenant.
-		arguments = applyTenantFromContext(ctx, arguments)
 	} else if isTimeseries {
 		// Use timeseries handler to transform SDK request to MCP arguments
 		th := newTimeseriesHandler(t)
@@ -613,12 +601,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 
 	if isSDLC {
 		return transformSDLCResponse(method, result)
-	}
-
-	// Transform response for Scheduler service
-	if isScheduler {
-		sh := newSchedulerHandler()
-		return sh.transformResponse(method, reqBody, result)
 	}
 
 	// Transform response for TimeSeries service

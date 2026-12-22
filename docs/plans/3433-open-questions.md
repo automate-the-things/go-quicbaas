@@ -324,7 +324,8 @@ storage administration (`ObjectStorageAdmin`), the service registry's unary
 verbs (`RegistryService`; its watch stays the `quicbaas_registry_watch` long
 poll), the service plane (`ServicesService`), projects (`ProjectService`),
 RAG query and context building (`RAGService`; the `quicbaas_rag_index_*`
-tools have no gRPC method and stay).
+tools have no gRPC method and stay), the scheduler's jobs, remote runs and
+placement (`SchedulerService`).
 
 Object storage itself (`ObjectStorageService`) and Ollama stay: the gRPC
 transport has no conversion for their verbs, so the SDK has none to run on
@@ -348,7 +349,7 @@ derived `Inference` tool. Provisional: neither; the orchestrator stays on its
 hand-registered tools (no public name added, no behaviour changed). Its
 attention verbs call `SDLCService`, so they move with SDLC.
 
-Remaining, in this order: scheduler, SDLC, SSH, vector and its admin,
+Remaining, in this order: SDLC, SSH, vector and its admin,
 federation, session. For each, the gRPC transport's verb must call only unary methods of
 services the module registers on the node (a streaming verb keeps no MCP
 tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.
@@ -377,6 +378,13 @@ refused inside the registry, which reads the node's capabilities under the
 caller (`admin:capabilities`), so the call answers 503 on every transport.
 The node-level check asserts that answer for the holder, and the precondition
 answer of the service plane, which the test node does not run.
+
+Found while migrating the scheduler (not changed here): a user whose only
+role grants `placement:read` is admitted to ListNodes and then refused inside
+the placement store, which scans the node's KV under the caller ("cannot
+range on kv"), so the call answers 500 on REST and MCP alike. The node-level
+check uses GetSchedulerStatus; go-qrdb denies the `scheduler` family to the
+system tenant, as it does `parameters` and `project`.
 
 Node-level check: written. It boots a network-serving node with
 RequireAuthz on and, for a method of every migrated service, asserts that a

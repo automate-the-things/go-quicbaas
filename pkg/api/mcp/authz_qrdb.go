@@ -309,38 +309,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_ssh_authorized_remove": {"keys", "delete"},
 	"quicbaas_ssh_authorized_emit":   {"keys", "get"},
 
-	// Scheduler -> scheduler
-	"quicbaas_scheduler_create_job":  {"scheduler", "create"},
-	"quicbaas_scheduler_get_job":     {"scheduler", "read"},
-	"quicbaas_scheduler_list_jobs":   {"scheduler", "list"},
-	"quicbaas_scheduler_update_job":  {"scheduler", "update"},
-	"quicbaas_scheduler_delete_job":  {"scheduler", "delete"},
-	"quicbaas_scheduler_trigger_job": {"scheduler", "trigger"},
-	"quicbaas_scheduler_pause_job":   {"scheduler", "pause"},
-	"quicbaas_scheduler_resume_job":  {"scheduler", "resume"},
-	"quicbaas_scheduler_cancel_job":  {"scheduler", "cancel"},
-	"quicbaas_scheduler_job_history": {"scheduler", "history"},
-	"quicbaas_scheduler_status":      {"scheduler", "status"},
-
-	"quicbaas_scheduler_list_remote_runs":    {"scheduler", "read"},
-	"quicbaas_scheduler_complete_remote_run": {"scheduler", "trigger"},
-
-	// Workload placement carries its own "placement" family (qrdb owns
-	// "scheduler"), with the same read / place / manage split as the gRPC
-	// and REST tables.
-	"quicbaas_scheduler_get_node":        toolPerm(quicbaaspermission.PlacementRead),
-	"quicbaas_scheduler_list_nodes":      toolPerm(quicbaaspermission.PlacementRead),
-	"quicbaas_scheduler_get_placement":   toolPerm(quicbaaspermission.PlacementRead),
-	"quicbaas_scheduler_list_placements": toolPerm(quicbaaspermission.PlacementRead),
-	"quicbaas_scheduler_place":           toolPerm(quicbaaspermission.PlacementPlace),
-	"quicbaas_scheduler_release":         toolPerm(quicbaaspermission.PlacementPlace),
-	"quicbaas_scheduler_register_node":   toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_renew_node":      toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_deregister_node": toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_cordon_node":     toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_uncordon_node":   toolPerm(quicbaaspermission.PlacementManage),
-	"quicbaas_scheduler_drain_node":      toolPerm(quicbaaspermission.PlacementManage),
-
 	// SDLC module -> sdlc (tools are registered without a quicbaas_ prefix).
 	// Mirrors the REST rules for /api/v1/sdlc/projects/{projectID}/binding,
 	// /api/v1/sdlc/tasks/{taskID}/delivery and /api/v1/sdlc/forges.

@@ -447,7 +447,7 @@ filtered out of `tools/list` under the default-deny authorization gate, leaving
 {"tool": "quicbaas_iam_admin_check_permission", "arguments": {"user_id": "usr-1", "permission": "user:create"}}
 
 // Scheduler
-{"tool": "quicbaas_scheduler_create_job", "arguments": {"name": "backup", "type": "recurring", "schedule": "0 2 * * *", "handler": "backup"}}
+{"tool": "quicbaas_scheduler_v1_SchedulerService_CreateJob", "arguments": {"name": "backup", "type": "JOB_TYPE_RECURRING", "schedule": "0 2 * * *", "handler": "backup"}}
 ```
 
 ## Performance
