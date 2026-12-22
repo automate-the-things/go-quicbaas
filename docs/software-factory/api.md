@@ -136,14 +136,14 @@ transport calls `service.PromptService` in process. The CLI is
 
 | Verb | REST route | gRPC | MCP | SDK | CLI | Permission |
 |---|---|---|---|---|---|---|
-| List | `GET /api/v1/prompts/{set}` | `ListPrompts` | `prompt_list` | `List` | `list <set>` | `prompts:read` |
-| Get (`?version=N`) | `GET /api/v1/prompts/{set}/{name}` | `GetPrompt` | `prompt_get` | `Get` | `get <set> <name>` | `prompts:read` |
-| Effective | `GET /api/v1/prompts/{set}/{name}/effective` | `GetEffectivePrompt` | `prompt_effective` | `Effective` | `effective <set> <name>` | `prompts:read` |
-| Diff | `GET /api/v1/prompts/{set}/{name}/diff` | `DiffPrompt` | `prompt_diff` | `Diff` | `diff <set> <name>` | `prompts:read` |
-| History | `GET /api/v1/prompts/{set}/{name}/history` | `GetPromptHistory` | `prompt_history` | `History` | `history <set> <name>` | `prompts:history` |
-| Put | `PUT /api/v1/prompts/{set}/{name}` | `PutPrompt` | `prompt_put` | `Put` | `put <set> <name> -f FILE` | `prompts:write` |
-| Rollback | `POST /api/v1/prompts/{set}/{name}/rollback` | `RollbackPrompt` | `prompt_rollback` | `Rollback` | `rollback <set> <name> --version N` | `prompts:write` |
-| Reset | `DELETE /api/v1/prompts/{set}/{name}` | `ResetPrompt` | `prompt_reset` | `Reset` | `reset <set> <name>` | `prompts:write` |
+| List | `GET /api/v1/prompts/{set}` | `ListPrompts` | `quicbaas_prompt_v1_PromptService_ListPrompts` | `List` | `list <set>` | `prompts:read` |
+| Get (`?version=N`) | `GET /api/v1/prompts/{set}/{name}` | `GetPrompt` | `quicbaas_prompt_v1_PromptService_GetPrompt` | `Get` | `get <set> <name>` | `prompts:read` |
+| Effective | `GET /api/v1/prompts/{set}/{name}/effective` | `GetEffectivePrompt` | `quicbaas_prompt_v1_PromptService_GetEffectivePrompt` | `Effective` | `effective <set> <name>` | `prompts:read` |
+| Diff | `GET /api/v1/prompts/{set}/{name}/diff` | `DiffPrompt` | `quicbaas_prompt_v1_PromptService_DiffPrompt` | `Diff` | `diff <set> <name>` | `prompts:read` |
+| History | `GET /api/v1/prompts/{set}/{name}/history` | `GetPromptHistory` | `quicbaas_prompt_v1_PromptService_GetPromptHistory` | `History` | `history <set> <name>` | `prompts:history` |
+| Put | `PUT /api/v1/prompts/{set}/{name}` | `PutPrompt` | `quicbaas_prompt_v1_PromptService_PutPrompt` | `Put` | `put <set> <name> -f FILE` | `prompts:write` |
+| Rollback | `POST /api/v1/prompts/{set}/{name}/rollback` | `RollbackPrompt` | `quicbaas_prompt_v1_PromptService_RollbackPrompt` | `Rollback` | `rollback <set> <name> --version N` | `prompts:write` |
+| Reset | `DELETE /api/v1/prompts/{set}/{name}` | `ResetPrompt` | `quicbaas_prompt_v1_PromptService_ResetPrompt` | `Reset` | `reset <set> <name>` | `prompts:write` |
 
 Put takes `content`, `note` (required) and `expected_version` (0 when
 nothing is overridden at that scope). Rollback takes `to_version`, `note` and

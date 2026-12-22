@@ -427,17 +427,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// its own action, as POST .../issues is; the collaborator listing reads.
 	"sdlc_issue_create":  toolPerm(quicbaaspermission.SDLCIssueCreate),
 	"sdlc_collaborators": toolPerm(quicbaaspermission.SDLCRead),
-	// Prompt sets carry the permissions the REST routes and the gRPC
-	// PromptService declare: reads prompts:read, the revision listing
-	// prompts:history, and every change prompts:write.
-	"prompt_list":      toolPerm(quicbaaspermission.PromptsRead),
-	"prompt_get":       toolPerm(quicbaaspermission.PromptsRead),
-	"prompt_effective": toolPerm(quicbaaspermission.PromptsRead),
-	"prompt_diff":      toolPerm(quicbaaspermission.PromptsRead),
-	"prompt_history":   toolPerm(quicbaaspermission.PromptsHistory),
-	"prompt_put":       toolPerm(quicbaaspermission.PromptsWrite),
-	"prompt_rollback":  toolPerm(quicbaaspermission.PromptsWrite),
-	"prompt_reset":     toolPerm(quicbaaspermission.PromptsWrite),
 	// Adopting an issue creates its task, and is gated as task creation is,
 	// mirroring POST /api/v1/sdlc/projects/{projectID}/adopt.
 	"sdlc_adopt_issue": {"orchestrator", "task_create"},

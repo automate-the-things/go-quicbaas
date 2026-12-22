@@ -440,11 +440,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.rag."+method, verb, reqBody)
 	}
 
-	// The Prompts surface is the closed prompt_* tool set with typed answers.
-	if isMCPPromptsService(service) {
-		return t.requestPrompt(ctx, method, reqBody)
-	}
-
 	// Policy documents are the closed quicbaas_policy_documents_* tool set.
 	if isMCPPolicyDocumentsService(service) {
 		return t.requestPolicyDocument(ctx, method, reqBody)
@@ -1271,11 +1266,6 @@ func ToolName(service, method string) string {
 	}
 	if isMCPHealthService(service) {
 		if verb, ok := healthVerbs[method]; ok {
-			return verb.tool
-		}
-	}
-	if isMCPPromptsService(service) {
-		if verb, ok := promptVerbs[method]; ok {
 			return verb.tool
 		}
 	}

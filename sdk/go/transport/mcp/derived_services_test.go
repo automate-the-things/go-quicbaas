@@ -26,6 +26,7 @@ import (
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -99,6 +100,7 @@ func (ds *derivedToolServer) takeCalls() []derivedToolCall {
 // by service name, for the services this transport serves on them.
 var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.AccountService_ServiceDesc.ServiceName: &pb.AccountService_ServiceDesc,
+	pb.PromptService_ServiceDesc.ServiceName:  &pb.PromptService_ServiceDesc,
 }
 
 // derivedVerbCase is one SDK verb of a derived service and a request it
@@ -123,6 +125,14 @@ var derivedVerbCases = []derivedVerbCase{
 	{"quicbaas.Account", "Materialize", &account.MaterializeCredentialRequest{TenantID: "t1", AccountID: "acct-1"}},
 	{"quicbaas.Account", "ReserveSession", &account.ReserveSessionRequest{TenantID: "t1", AccountID: "acct-1"}},
 	{"quicbaas.Account", "ReleaseSession", &account.ReleaseSessionRequest{TenantID: "t1", AccountID: "acct-1", ReservationID: "r-1"}},
+	{"quicbaas.Prompts", "List", &prompt.ListRequest{TenantID: "t1"}},
+	{"quicbaas.Prompts", "Get", &prompt.GetRequest{Address: prompt.Address{TenantID: "t1", Set: "s", Name: "n"}}},
+	{"quicbaas.Prompts", "Effective", &prompt.Address{TenantID: "t1", Set: "s", Name: "n"}},
+	{"quicbaas.Prompts", "Diff", &prompt.Address{TenantID: "t1", Set: "s", Name: "n"}},
+	{"quicbaas.Prompts", "History", &prompt.Address{TenantID: "t1", Set: "s", Name: "n"}},
+	{"quicbaas.Prompts", "Put", &prompt.PutRequest{Address: prompt.Address{TenantID: "t1", Set: "s", Name: "n"}, Content: "c"}},
+	{"quicbaas.Prompts", "Rollback", &prompt.RollbackRequest{Address: prompt.Address{TenantID: "t1", Set: "s", Name: "n"}, ToVersion: 1}},
+	{"quicbaas.Prompts", "Reset", &prompt.ResetRequest{Address: prompt.Address{TenantID: "t1", Set: "s", Name: "n"}}},
 }
 
 // TestDerivedServices_CasesCoverEveryVerb keeps the cases and the served

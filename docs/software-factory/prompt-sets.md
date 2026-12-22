@@ -414,14 +414,14 @@ read-only.
 
 | verb | REST | gRPC (`quicbaas.prompt.v1.PromptService`) | MCP | SDK `Prompts()` / CLI `quicbaas prompts` | permission |
 |---|---|---|---|---|---|
-| List | `GET /api/v1/prompts/{set}` | `ListPrompts` | `prompt_list` | `List` / `list <set>` | `prompts:read` |
-| Get (`?version=N`) | `GET /api/v1/prompts/{set}/{name}` | `GetPrompt` | `prompt_get` | `Get` / `get` | `prompts:read` |
-| Effective, with its chain | `GET …/{name}/effective` | `GetEffectivePrompt` | `prompt_effective` | `Effective` / `effective` | `prompts:read` |
-| Diff against the parent | `GET …/{name}/diff` | `DiffPrompt` | `prompt_diff` | `Diff` / `diff` | `prompts:read` |
-| History | `GET …/{name}/history` | `GetPromptHistory` | `prompt_history` | `History` / `history` | `prompts:history` |
-| Put (compare-and-swap on `expected_version`, note required) | `PUT …/{name}` | `PutPrompt` | `prompt_put` | `Put` / `put -f FILE --note` | `prompts:write` |
-| Rollback | `POST …/{name}/rollback` | `RollbackPrompt` | `prompt_rollback` | `Rollback` / `rollback --version N` | `prompts:write` |
-| Reset to the parent | `DELETE …/{name}` | `ResetPrompt` | `prompt_reset` | `Reset` / `reset` | `prompts:write` |
+| List | `GET /api/v1/prompts/{set}` | `ListPrompts` | `quicbaas_prompt_v1_PromptService_ListPrompts` | `List` / `list <set>` | `prompts:read` |
+| Get (`?version=N`) | `GET /api/v1/prompts/{set}/{name}` | `GetPrompt` | `quicbaas_prompt_v1_PromptService_GetPrompt` | `Get` / `get` | `prompts:read` |
+| Effective, with its chain | `GET …/{name}/effective` | `GetEffectivePrompt` | `quicbaas_prompt_v1_PromptService_GetEffectivePrompt` | `Effective` / `effective` | `prompts:read` |
+| Diff against the parent | `GET …/{name}/diff` | `DiffPrompt` | `quicbaas_prompt_v1_PromptService_DiffPrompt` | `Diff` / `diff` | `prompts:read` |
+| History | `GET …/{name}/history` | `GetPromptHistory` | `quicbaas_prompt_v1_PromptService_GetPromptHistory` | `History` / `history` | `prompts:history` |
+| Put (compare-and-swap on `expected_version`, note required) | `PUT …/{name}` | `PutPrompt` | `quicbaas_prompt_v1_PromptService_PutPrompt` | `Put` / `put -f FILE --note` | `prompts:write` |
+| Rollback | `POST …/{name}/rollback` | `RollbackPrompt` | `quicbaas_prompt_v1_PromptService_RollbackPrompt` | `Rollback` / `rollback --version N` | `prompts:write` |
+| Reset to the parent | `DELETE …/{name}` | `ResetPrompt` | `quicbaas_prompt_v1_PromptService_ResetPrompt` | `Reset` / `reset` | `prompts:write` |
 
 Status mapping: not found is `404` / `NotFound`; a version conflict is `409` /
 `Aborted`; a missing marker, an unknown set or name, or a system-scope write is
