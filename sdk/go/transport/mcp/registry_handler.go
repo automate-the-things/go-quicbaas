@@ -16,7 +16,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,8 +24,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
-// The service registry over MCP. The unary verbs are the
-// quicbaas_registry_{register,renew,deregister,resolve} tools; the watch is the
+// The service registry over MCP. The unary verbs are served on the node's
+// derived tools (derived_services.go); the watch is the
 // quicbaas_registry_watch long poll, which this transport turns into a
 // transport.Stream by polling from a revision cursor. Lease IDs cross MCP as
 // decimal strings so no JSON number decoder rounds them.
@@ -44,77 +43,6 @@ const (
 // registry.
 func isMCPRegistryService(service string) bool {
 	return strings.HasPrefix(service, registryclient.ServiceName)
-}
-
-// registryRequestTransforms build each unary verb's tool arguments.
-var registryRequestTransforms = map[string]func(interface{}) (map[string]interface{}, error){
-	"Register": func(req interface{}) (map[string]interface{}, error) {
-		r, ok := req.(*registryclient.RegisterRequest)
-		if !ok || r == nil {
-			return nil, errors.NewInvalidInput("mcp.registry.Register", "invalid request type, expected *registry.RegisterRequest")
-		}
-		args := map[string]interface{}{
-			"service":     r.Instance.Service,
-			"id":          r.Instance.ID,
-			"address":     r.Instance.Address,
-			"ttl_seconds": r.TTLSeconds,
-		}
-		if len(r.Instance.Metadata) > 0 {
-			args["metadata"] = r.Instance.Metadata
-		}
-		return args, nil
-	},
-	"Renew": func(req interface{}) (map[string]interface{}, error) {
-		r, ok := req.(*registryclient.RenewRequest)
-		if !ok || r == nil {
-			return nil, errors.NewInvalidInput("mcp.registry.Renew", "invalid request type, expected *registry.RenewRequest")
-		}
-		return map[string]interface{}{"lease_id": strconv.FormatInt(r.LeaseID, 10)}, nil
-	},
-	"Deregister": func(req interface{}) (map[string]interface{}, error) {
-		r, ok := req.(*registryclient.DeregisterRequest)
-		if !ok || r == nil {
-			return nil, errors.NewInvalidInput("mcp.registry.Deregister", "invalid request type, expected *registry.DeregisterRequest")
-		}
-		return map[string]interface{}{"lease_id": strconv.FormatInt(r.LeaseID, 10)}, nil
-	},
-	"Resolve": func(req interface{}) (map[string]interface{}, error) {
-		r, ok := req.(*registryclient.ResolveRequest)
-		if !ok || r == nil {
-			return nil, errors.NewInvalidInput("mcp.registry.Resolve", "invalid request type, expected *registry.ResolveRequest")
-		}
-		return map[string]interface{}{"service": r.Service}, nil
-	},
-}
-
-// registryResponseTypes allocate each unary verb's typed result. Deregister
-// has none.
-var registryResponseTypes = map[string]func() interface{}{
-	"Register": func() interface{} { return &registryclient.RegisterResponse{} },
-	"Renew":    func() interface{} { return &registryclient.RenewResponse{} },
-	"Resolve":  func() interface{} { return &registryclient.ResolveResponse{} },
-}
-
-// registryArguments converts a unary registry request into tool arguments.
-func registryArguments(method string, req interface{}) (map[string]interface{}, error) {
-	transform, ok := registryRequestTransforms[method]
-	if !ok {
-		return nil, errors.NewUnimplemented("mcp.registry."+method, "method not exposed by the registry MCP tool set")
-	}
-	return transform(req)
-}
-
-// registryResult decodes a unary tool result into the SDK response type.
-func registryResult(method string, result interface{}) (interface{}, error) {
-	newResponse, ok := registryResponseTypes[method]
-	if !ok {
-		return nil, nil
-	}
-	out := newResponse()
-	if err := remarshal(result, out); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.registry."+method, "failed to decode tool result")
-	}
-	return out, nil
 }
 
 // remarshal decodes a JSON-shaped value (the decoded tool result) into a

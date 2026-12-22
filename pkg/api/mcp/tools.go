@@ -249,7 +249,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerCertificateTools()
 	r.registerTrustTools()
 	r.registerRegistryTools()
-	r.registerServicesTools()
 
 	// Register Project tools
 	r.registerProjectTools()
@@ -1362,10 +1361,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's a service registry tool
 		if isRegistryTool(name) {
 			return r.executeRegistryTool(ctx, name, args)
-		}
-		// Check if it's a service plane tool
-		if isServicesTool(name) {
-			return r.executeServicesTool(ctx, name, args)
 		}
 
 		// Check if it's an Object Transfer tool

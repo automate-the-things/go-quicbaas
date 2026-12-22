@@ -52,6 +52,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	sdkmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
@@ -66,12 +68,13 @@ type derivedSurfaceCase struct {
 	// tenantOnly marks a permission go-qrdb denies to the system tenant:
 	// both callers are then users of an ordinary tenant.
 	tenantOnly bool
-	// notServed marks a service this node does not run: the holder is
-	// admitted past authorization and the node answers that the service is
-	// not enabled (503 on REST, unavailable over MCP).
-	notServed bool
-	request   proto.Message
-	sdkVerb   func(ctx context.Context, tr transport.Transport) error
+	// holderStatus, when set, is the REST status the holder is answered after
+	// authorization admits it (a service this node does not run answers 503,
+	// an unknown resource 404), and holderErr the matching SDK error over MCP.
+	holderStatus int
+	holderErr    func(error) bool
+	request      proto.Message
+	sdkVerb      func(ctx context.Context, tr transport.Transport) error
 }
 
 // derivedSurfaceCases holds at least one method of every service the SDK's
@@ -161,12 +164,40 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		},
 	},
 	{
-		fullMethod: pb.ObjectStorageAdmin_GetStorageStats_FullMethodName,
-		tenantOnly: true,
-		notServed:  true,
-		request:    &pb.GetStorageStatsRequest{},
+		fullMethod:   pb.ObjectStorageAdmin_GetStorageStats_FullMethodName,
+		tenantOnly:   true,
+		holderStatus: http.StatusServiceUnavailable,
+		holderErr:    sdkerrors.IsUnavailable,
+		request:      &pb.GetStorageStatsRequest{},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := tr.Request(ctx, "quicbaas.ObjectStorageAdmin", "GetStorageStats", &objectstorageadmin.GetStorageStatsRequest{})
+			return err
+		},
+	},
+	{
+		// The registry reads the node's capabilities under the caller, which a
+		// holder of service_registry:read alone may not, so the admitted call
+		// answers unavailable (recorded in the plan).
+		fullMethod:   pb.RegistryService_Resolve_FullMethodName,
+		request:      &pb.ResolveServiceRequest{Service: "derived-surface"},
+		holderStatus: http.StatusServiceUnavailable,
+		holderErr:    sdkerrors.IsUnavailable,
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := tr.Request(ctx, registry.ServiceName, "Resolve", &registry.ResolveRequest{Service: "derived-surface"})
+			return err
+		},
+	},
+	{
+		// The test node runs no service plane (no launcher, grants or
+		// manifest keyring): the admitted call fails its precondition.
+		fullMethod:   pb.ServicesService_Start_FullMethodName,
+		request:      &pb.ServiceNameRequest{Name: "derived-surface"},
+		holderStatus: http.StatusConflict,
+		holderErr: func(err error) bool {
+			return sdkerrors.Code(err) == sdkerrors.CodePreconditionFailed
+		},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := tr.Request(ctx, services.ServiceName, "Start", &services.NameRequest{Name: "derived-surface"})
 			return err
 		},
 	},
@@ -317,17 +348,17 @@ func TestNodeDerivedSurface_AllowsTheGrantAndRefusesOthers_TT(t *testing.T) {
 		got, answer := restCall(outsider, c.fullMethod, c.request)
 		require.Equal(t, http.StatusForbidden, got, "REST %s for a caller without %s: %s", c.fullMethod, perm, answer)
 		got, answer = restCall(holder, c.fullMethod, c.request)
-		if c.notServed {
-			require.Equal(t, http.StatusServiceUnavailable, got, "REST %s for a caller holding %s: %s", c.fullMethod, perm, answer)
+		if c.holderStatus != 0 {
+			require.Equal(t, c.holderStatus, got, "REST %s for a caller holding %s: %s", c.fullMethod, perm, answer)
 		} else {
 			require.Equal(t, http.StatusOK, got, "REST %s for a caller holding %s: %s", c.fullMethod, perm, answer)
 		}
 
 		err := c.sdkVerb(ctx, outsiderMCP)
 		require.True(t, sdkerrors.IsForbidden(err), "MCP %s for a caller without %s: %v", c.fullMethod, perm, err)
-		if c.notServed {
+		if c.holderErr != nil {
 			err = c.sdkVerb(ctx, holderMCP)
-			require.True(t, sdkerrors.IsUnavailable(err), "MCP %s for a caller holding %s: %v", c.fullMethod, perm, err)
+			require.True(t, c.holderErr(err), "MCP %s for a caller holding %s: %v", c.fullMethod, perm, err)
 			continue
 		}
 		require.NoError(t, c.sdkVerb(ctx, holderMCP), "MCP %s for a caller holding %s", c.fullMethod, perm)
