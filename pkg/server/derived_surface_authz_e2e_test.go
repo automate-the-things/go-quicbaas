@@ -18,9 +18,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -61,6 +68,30 @@ type derivedSurfaceCase struct {
 
 // derivedSurfaceCases holds at least one method of every service the SDK's
 // MCP transport serves on derived tools.
+// derivedSurfaceCertPEM is a self-signed certificate the attestation case
+// asks the node to verify as a chain. The node answers a well-formed chain
+// whether or not it is anchored.
+var derivedSurfaceCertPEM = selfSignedCertPEM()
+
+// selfSignedCertPEM returns a fresh self-signed certificate in PEM.
+func selfSignedCertPEM() []byte {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "derived-surface"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
 var derivedSurfaceCases = []derivedSurfaceCase{
 	{
 		fullMethod: pb.AccountService_ListAccounts_FullMethodName,
@@ -83,6 +114,15 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		request:    &pb.ListCatalogAgentsRequest{TenantId: qrdbsdk.SystemTenantID},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := agents.NewClient(tr).ListAgents(ctx, qrdbsdk.SystemTenantID)
+			return err
+		},
+	},
+	{
+		fullMethod: pb.AttestationService_VerifyChain_FullMethodName,
+		request:    &pb.VerifyAttestationChainRequest{Format: "x509", ChainPem: [][]byte{derivedSurfaceCertPEM}},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := tr.Request(ctx, attestation.ServiceName, "VerifyChain",
+				&attestation.VerifyChainRequest{Format: "x509", ChainPEM: [][]byte{derivedSurfaceCertPEM}})
 			return err
 		},
 	},

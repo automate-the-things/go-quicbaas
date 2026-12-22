@@ -82,6 +82,19 @@ var derivedServices = []derivedService{
 		"DeletePool":  pb.AgentCatalogService_DeleteAgentPool_FullMethodName,
 		"PoolUsedBy":  pb.AgentCatalogService_AgentPoolUsedBy_FullMethodName,
 	}},
+	{name: "attestation", matches: isMCPAttestationService, methods: map[string]string{
+		"Verify":                pb.AttestationService_Verify_FullMethodName,
+		"VerifyChain":           pb.AttestationService_VerifyChain_FullMethodName,
+		"AttestContainer":       pb.AttestationService_AttestContainer_FullMethodName,
+		"PutEndorsement":        pb.AttestationService_PutEndorsement_FullMethodName,
+		"ListEndorsements":      pb.AttestationService_ListEndorsements_FullMethodName,
+		"DeleteEndorsement":     pb.AttestationService_DeleteEndorsement_FullMethodName,
+		"PutReferenceValues":    pb.AttestationService_PutReferenceValues_FullMethodName,
+		"GetReferenceValues":    pb.AttestationService_GetReferenceValues_FullMethodName,
+		"ListReferenceValues":   pb.AttestationService_ListReferenceValues_FullMethodName,
+		"DeleteReferenceValues": pb.AttestationService_DeleteReferenceValues_FullMethodName,
+		"AppraiseQuote":         pb.AttestationService_AppraiseQuote_FullMethodName,
+	}},
 }
 
 // derivedServiceFor returns the derived service the SDK service name

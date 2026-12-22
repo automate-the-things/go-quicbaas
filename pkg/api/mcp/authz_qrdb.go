@@ -891,25 +891,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 // consulted after the exact map; the most specific surfaces are listed.
 var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	// Trust -> certs
-	// Attestation gets its own resource vocabulary rather than borrowing
-	// certs:*. The verbs answer "is this host and this workload in the
-	// state we approved?", and driving a TPM quote is not a certificate
-	// operation. Values MUST match pkg/api/grpc/authz_mapping.go and
-	// pkg/api/quic/handler_authz_qrdb.go.
-	"quicbaas_attestation_verify":           toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_verify_chain":     toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_attest_container": toolPerm(quicbaaspermission.AttestationAttest),
-	// The Verifier: provision (Admin) manages what it trusts; verify reads
-	// those records and appraises evidence against them.
-	"quicbaas_attestation_put_endorsement":         toolPerm(quicbaaspermission.AttestationProvision),
-	"quicbaas_attestation_list_endorsements":       toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_delete_endorsement":      toolPerm(quicbaaspermission.AttestationProvision),
-	"quicbaas_attestation_put_reference_values":    toolPerm(quicbaaspermission.AttestationProvision),
-	"quicbaas_attestation_get_reference_values":    toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_list_reference_values":   toolPerm(quicbaaspermission.AttestationVerify),
-	"quicbaas_attestation_delete_reference_values": toolPerm(quicbaaspermission.AttestationProvision),
-	"quicbaas_attestation_appraise_quote":          toolPerm(quicbaaspermission.AttestationVerify),
-
 	"quicbaas_trust_cross_signed_root_pool": {"certs", "read"},
 	"quicbaas_trust_auto_import_aia":        {"certs", "issue"},
 	"quicbaas_trust_publish_dane":           {"certs", "issue"},
