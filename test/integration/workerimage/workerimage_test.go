@@ -206,7 +206,7 @@ func TestE2E_RunImageReportsTheExitAndWritesAsTheSpawnUID(t *testing.T) {
 // npmDouble answers GET /<package>/latest.
 func npmDouble(t *testing.T, claude, codex, gemini string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		version := map[string]string{
 			"/@anthropic-ai%2Fclaude-code/latest": claude,
 			"/@openai%2Fcodex/latest":             codex,
@@ -336,13 +336,14 @@ func TestE2E_ACandidateThatFailsItsProbesIsNeverPromoted(t *testing.T) {
 	})
 	removeImages(t, stale, candidate)
 
-	versions, err := workerimage.NewNPMRegistry(npmDouble(t, "9.9.9", "9.9.9", "9.9.9").URL, nil)
+	npm := npmDouble(t, "9.9.9", "9.9.9", "9.9.9")
+	versions, err := workerimage.NewNPMRegistry(npm.URL, npm.Client())
 	require.NoError(t, err)
 	agents := &agentsDouble{agent: orchestration.Agent{
 		ID: "claude-coder", Name: "claude-coder", Roles: []orchestration.AgentRole{orchestration.AgentRoleCoding},
 		Backend: "claude", Model: "claude-opus-5-5", Image: stale,
 	}}
-	bindings := &bindingsDouble{binding: &sdlc.ProjectBinding{ProjectID: "p1", Worker: orchestration.AgentRefTo(agents.agent.ID)}}
+	bindings := &bindingsDouble{binding: &sdlc.ProjectBinding{ProjectID: "p1", OpenPRCap: 3, Worker: orchestration.AgentRefTo(agents.agent.ID)}}
 	smoker := &smokeNever{}
 	audit := &auditLog{}
 	seen := &outcomes{}

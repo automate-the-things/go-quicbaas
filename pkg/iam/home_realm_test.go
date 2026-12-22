@@ -26,7 +26,7 @@ import (
 // resolution has no chicken-and-egg dependency on the target tenant's barrier.
 func TestHomeRealm_DomainResolvesBrowserLogin(t *testing.T) {
 	t.Parallel()
-	shared := newMockKVStore() // stands in for the shared/system control-plane store
+	shared := newHRDStore() // stands in for the shared/system control-plane store
 	dir, err := NewHomeRealmDirectory(shared)
 	if err != nil {
 		t.Fatalf("NewHomeRealmDirectory: %v", err)
@@ -58,7 +58,7 @@ func TestHomeRealm_DomainResolvesBrowserLogin(t *testing.T) {
 // registered parent domain.
 func TestHomeRealm_HostAndSubdomain(t *testing.T) {
 	t.Parallel()
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	dir, _ := NewHomeRealmDirectory(shared)
 	ctx := context.Background()
 
@@ -84,7 +84,7 @@ func TestHomeRealm_HostAndSubdomain(t *testing.T) {
 // Fail-closed: an unregistered login resolves to no tenant.
 func TestHomeRealm_FailClosed(t *testing.T) {
 	t.Parallel()
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	dir, _ := NewHomeRealmDirectory(shared)
 	ctx := context.Background()
 
@@ -98,7 +98,7 @@ func TestHomeRealm_FailClosed(t *testing.T) {
 // a caller cannot assert an arbitrary tenant.
 func TestHomeRealm_ExplicitHintMustMatchRegistration(t *testing.T) {
 	t.Parallel()
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	dir, _ := NewHomeRealmDirectory(shared)
 	ctx := context.Background()
 
@@ -124,7 +124,7 @@ func TestHomeRealm_ExplicitHintMustMatchRegistration(t *testing.T) {
 // Registering a domain already owned by another tenant is rejected.
 func TestHomeRealm_DomainConflict(t *testing.T) {
 	t.Parallel()
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	dir, _ := NewHomeRealmDirectory(shared)
 	ctx := context.Background()
 
@@ -145,7 +145,7 @@ func TestHomeRealm_DomainConflict(t *testing.T) {
 // Unregister is owner-gated.
 func TestHomeRealm_UnregisterOwnerGated(t *testing.T) {
 	t.Parallel()
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	dir, _ := NewHomeRealmDirectory(shared)
 	ctx := context.Background()
 

@@ -193,7 +193,7 @@ func TestSessionOwnership_RevokeOtherSessions(t *testing.T) {
 // keptBearerRevoker records the kept session and revokes no bearer.
 type keptBearerRevoker struct{ keep string }
 
-func (k *keptBearerRevoker) RevokeSubjectBearers(_ context.Context, _, _, keepSessionID string) (int, error) {
+func (k *keptBearerRevoker) RevokeOwnerBearers(_ context.Context, _ string, _ uint64, keepSessionID string) (int, error) {
 	k.keep = keepSessionID
 	return 0, nil
 }

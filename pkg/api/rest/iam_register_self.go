@@ -23,8 +23,10 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -194,6 +196,11 @@ type registrationSession struct {
 	// userID is the pending account begin created for the ceremony to enrol.
 	userID uint64
 
+	// registrationID names this registration on its tenant's record, so a
+	// claim or cleanup made for it never acts on a later registration that
+	// reused the tenant ID.
+	registrationID string
+
 	// reaper discards the tenant and account when the session expires
 	// unfinished; a finish that takes the session stops it.
 	reaper *time.Timer
@@ -214,6 +221,44 @@ type registrationSession struct {
 // Concurrent-safe via sync.Map.
 type registrationSessionStore struct {
 	sessions sync.Map // key: string → *registrationSession
+
+	// pending counts the registrations this process holds open: begin
+	// reserves one slot before it provisions anything, and the slot is
+	// released when the registration leaves the store (taken by a finish or
+	// the reaper, or deleted) or when its begin fails before storing it.
+	pending atomic.Int64
+}
+
+// selfRegistrationPendingCap bounds the registrations this process holds
+// open at once, across every source. Begin is anonymous and provisions a
+// tenant, a pending account and its role grants before the ceremony, so the
+// per-peer limit alone lets a caller with many addresses provision tenants
+// faster than the reaper removes them. A var, not a const, so a test can
+// lower it.
+var selfRegistrationPendingCap int64 = 256
+
+// selfRegistrationCapRetryAfter is the Retry-After, in whole seconds, of a
+// begin refused at the pending cap: a slot frees at the latest when the
+// oldest pending registration expires.
+var selfRegistrationCapRetryAfter = strconv.Itoa(int(selfRegistrationSessionTTL / time.Second))
+
+// reserve takes one pending-registration slot, or reports false when the
+// store already holds limit registrations.
+func (s *registrationSessionStore) reserve(limit int64) bool {
+	for {
+		n := s.pending.Load()
+		if n >= limit {
+			return false
+		}
+		if s.pending.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+// release returns one pending-registration slot.
+func (s *registrationSessionStore) release() {
+	s.pending.Add(-1)
 }
 
 var globalRegSessionStore = &registrationSessionStore{}
@@ -232,7 +277,8 @@ func (s *registrationSessionStore) get(sessionID string) (*registrationSession, 
 		return nil, false
 	}
 	if time.Now().After(sess.expiresAt) {
-		s.sessions.Delete(sessionID)
+		// Left in place: its reaper takes it, discards its tenant and
+		// releases its slot.
 		return nil, false
 	}
 	return sess, true
@@ -246,6 +292,7 @@ func (s *registrationSessionStore) take(sessionID string) (*registrationSession,
 	if !ok {
 		return nil, false
 	}
+	s.release()
 	sess, ok := v.(*registrationSession)
 	if !ok {
 		return nil, false
@@ -257,7 +304,9 @@ func (s *registrationSessionStore) take(sessionID string) (*registrationSession,
 }
 
 func (s *registrationSessionStore) delete(sessionID string) {
-	s.sessions.Delete(sessionID)
+	if _, ok := s.sessions.LoadAndDelete(sessionID); ok {
+		s.release()
+	}
 }
 
 // holdsTenant reports whether a session begun by this process registers the
@@ -465,7 +514,7 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 			isolationMode = config.TenantIsolationKeyspace
 		}
 	}
-	if !stringInSlice(isolationMode, allowedModes) {
+	if !stringInSlice(isolationMode, allowedModes) || !config.SelfRegistrationIsolationModeOffered(isolationMode) {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrIsolationModeNotAllowed,
 				"isolation_mode not permitted by server configuration"))
@@ -546,6 +595,22 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 		expiresAt:     time.Now().Add(selfRegistrationSessionTTL),
 	}
 
+	// A slot is reserved before anything is provisioned and is held until the
+	// registration leaves the store, so the registrations open at once are
+	// bounded across every source, not only per peer.
+	if !globalRegSessionStore.reserve(selfRegistrationPendingCap) {
+		w.Header().Set("Retry-After", selfRegistrationCapRetryAfter)
+		RespondIAMError(w, r, http.StatusTooManyRequests,
+			NewIAMAPIError(ErrRateLimited, "too many registrations are pending; try again later"))
+		return
+	}
+	stored := false
+	defer func() {
+		if !stored {
+			globalRegSessionStore.release()
+		}
+	}()
+
 	// The BROKER creates the account; the ceremony only binds a credential to
 	// it (ruling 189, #482). The ceremony used to be asked to create the
 	// account itself — go-xkms's public-registration path, which files the
@@ -580,6 +645,7 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 		h.reapRegistration(context.WithoutCancel(ctx), sessionID)
 	})
 	globalRegSessionStore.put(sessionID, sess)
+	stored = true
 
 	RespondJSON(w, r, http.StatusOK, &SelfRegisterBeginResponse{
 		PublicKeyCredentialCreationOptions: options,
@@ -812,22 +878,17 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
-	// The account is active, which the sweep's discard keeps, so a failed
-	// re-read removes it directly: this finish holds the registration claim
-	// and the record is not yet cleared, so the account and tenant are this
-	// ceremony's own. It moves its own claim to discarding first, so a finish
-	// whose claim was taken over removes nothing. removeRegistration runs on
-	// a live context.
-	createdUser, ok := reread(func() {
-		fence, err := claimRegistration(ctx, tenantMgr, sess.tenantID, iam.SelfRegistrationDiscarding, sess.claimHolder)
-		if err == nil {
-			err = removeRegistration(ctx, tenantMgr, identityStore, sess, fence)
-		}
-		if err != nil {
-			h.server.logger.WithError(err).Error("iam.self_registration: discarding an incomplete registration failed")
-		}
-	})
-	if !ok {
+	// The account is active. A failed re-read does not show the tenant is
+	// safe to remove, so nothing is deleted: the registrant is told to retry
+	// sign-in, and the sweep, finding the recorded registrant active under a
+	// registration record not yet cleared, clears the record (the activation
+	// is reconciled from the store, not from this read).
+	createdUser, err := identityStore.GetUser(ctx, sess.tenantID, sess.userID)
+	if err != nil || createdUser == nil {
+		h.server.logger.WithError(err).Error("iam.self_registration: re-read after activation failed; the account is kept")
+		w.Header().Set("Retry-After", "1")
+		RespondIAMError(w, r, http.StatusServiceUnavailable,
+			NewIAMAPIError(ErrInternalError, "registration completed but the account could not be read back; sign in to continue"))
 		return
 	}
 	// The account is active now, so a failed record write is not a reason to
@@ -1228,6 +1289,26 @@ func grantBuiltInRole(
 	return nil
 }
 
+// selfRegistrationIsolationType maps an accepted self-registration isolation
+// mode (config.TenantIsolation*) to the qrdb engine's isolation type. The
+// keyspace mode is qrdb's prefix isolation; barrier, volume and raft carry
+// their engine names. Begin admits only configured modes, so an unknown one
+// never reaches here; it maps to empty, qrdb's default.
+func selfRegistrationIsolationType(mode string) qrdbsdk.TenantIsolationType {
+	switch mode {
+	case config.TenantIsolationKeyspace:
+		return qrdbsdk.TenantIsolationPrefix
+	case config.TenantIsolationBarrier:
+		return qrdbsdk.TenantIsolationBarrier
+	case config.TenantIsolationVolume:
+		return qrdbsdk.TenantIsolationVolume
+	case config.TenantIsolationRaft:
+		return qrdbsdk.TenantIsolationRaft
+	default:
+		return ""
+	}
+}
+
 // selfRegistrationSessionTTL bounds a begin→finish ceremony. A begin that is
 // not finished within it is discarded.
 const selfRegistrationSessionTTL = 5 * time.Minute
@@ -1239,17 +1320,19 @@ const selfRegistrationSessionTTL = 5 * time.Minute
 // it. The handle is DERIVED, not the email address — a username may not
 // contain "@" (iam.validateUsername). A failure leaves nothing behind.
 func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession, defaultRole string) error {
-	// The isolation mode is recorded in the attributes; qrdb's per-tenant
-	// barrier path is assigned internally by Phase 2.5b. The tenant carries
+	// The accepted isolation mode reaches the engine as its isolation type,
+	// and is recorded in the attributes too. The tenant carries
 	// the broker's record of the unfinished registration, so a restart that
 	// loses the session still finds the tenant to discard at its expiry.
+	sess.registrationID = newRegistrationClaimHolder()
 	if _, err := tenants.CreateTenant(ctx, iam.CreateTenantOptions{
-		ID:   sess.tenantID,
-		Name: sess.tenantName,
+		ID:            sess.tenantID,
+		Name:          sess.tenantName,
+		IsolationType: selfRegistrationIsolationType(sess.isolationMode),
 		Settings: &iam.TenantSettings{
 			DisplayName: sess.tenantName,
 		},
-		SelfRegistration: &iam.TenantSelfRegistration{Expires: sess.expiresAt},
+		SelfRegistration: &iam.TenantSelfRegistration{Expires: sess.expiresAt, ID: sess.registrationID},
 	}); err != nil {
 		return err
 	}
@@ -1271,6 +1354,19 @@ func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.Tena
 		return err
 	}
 	sess.userID = user.ID
+
+	// The tenant record names the account this registration created, so
+	// cleanup removes no tenant that holds any other account. It fails
+	// closed: a registration whose account is not recorded is discarded.
+	recorder, ok := tenants.(iam.SelfRegistrationFencer)
+	if !ok {
+		h.discardRegistration(ctx, sess)
+		return &iam.SelfRegistrationClaimError{TenantID: sess.tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
+	}
+	if err := recorder.RecordSelfRegistrant(context.WithoutCancel(ctx), sess.tenantID, sess.registrationID, sess.userID); err != nil {
+		h.discardRegistration(ctx, sess)
+		return err
+	}
 
 	// Grant roles: Admin@<their-tenant> always, plus the configured
 	// default_role. They are granted HERE, before the ceremony opens, because
@@ -1336,24 +1432,40 @@ func (h *IAMHandler) discardRegistrationTenant(ctx context.Context, tenants iam.
 	}
 	// The session's own holder, so a finish that claimed the registration
 	// moves its claim to discarding rather than being refused by itself.
-	return discardUnfinishedTenant(ctx, tenants, store, sess.tenantID, sess.claimHolder)
+	return discardUnfinishedTenant(ctx, tenants, store, unfinishedRegistration{
+		tenantID:       sess.tenantID,
+		registrationID: sess.registrationID,
+		registrantID:   sess.userID,
+		holder:         sess.claimHolder,
+	})
 }
 
 // removeRegistration deletes the registration's account and tenant, and
 // returns what failed.
 func removeRegistration(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession, fence iam.SelfRegistrationFence) error {
 	ctx = context.WithoutCancel(ctx)
+	// A server without a tenant manager provisioned no tenant and holds no
+	// fence, so it only removes the account.
+	if tenants == nil {
+		if sess.userID != 0 && store != nil {
+			return store.DeleteUser(ctx, sess.tenantID, sess.userID)
+		}
+		return nil
+	}
+	// The discard is committed under the caller's claim before anything is
+	// deleted, so a cleanup whose claim was taken over deletes nothing.
+	fencer, ok := tenants.(iam.SelfRegistrationFencer)
+	if !ok {
+		return &iam.SelfRegistrationClaimError{TenantID: sess.tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
+	}
+	if err := fencer.CommitSelfRegistrationDiscard(ctx, sess.tenantID, fence); err != nil {
+		return err
+	}
 	var err error
 	if sess.userID != 0 && store != nil {
 		err = store.DeleteUser(ctx, sess.tenantID, sess.userID)
 	}
-	// A server without a tenant manager provisioned no tenant to remove. The
-	// tenant goes only while the record still carries the caller's discard
-	// claim, so a cleanup whose claim was taken over deletes nothing.
-	if tenants != nil {
-		err = errors.Join(err, discardRegistrationRecord(ctx, tenants, sess.tenantID, fence))
-	}
-	return err
+	return errors.Join(err, discardRegistrationRecord(ctx, tenants, sess.tenantID, fence))
 }
 
 // reapRegistration discards a registration whose session expired unfinished.

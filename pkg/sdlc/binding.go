@@ -76,10 +76,6 @@ const (
 	// one pull request covers both, and the issue it names in its comment
 	// carries the work.
 	LabelClustered = "clustered"
-
-	// LabelTrainEjected marks a pull request the merge train ejected: its
-	// change failed on top of the target, or no longer merged into it.
-	LabelTrainEjected = "train_ejected"
 )
 
 // ForgeConfig names the repository a project delivers to and how the module
@@ -112,6 +108,12 @@ type ForgeConfig struct {
 
 	// TokenSecretRef names the tenant secret holding the forge API token.
 	TokenSecretRef string `json:"token_secret_ref,omitempty"`
+
+	// ReviewerIdentity is set only by ReviewerConfig.ForgeConfigFor. The
+	// token resolver then reads TokenSecretRef even when the node has a token
+	// command for this forge type, because the reviewer must act as its own
+	// forge account, not the node's. It is never stored.
+	ReviewerIdentity bool `json:"-"`
 
 	// SSHHostKey pins the forge's SSH host public key: one OpenSSH
 	// public-key line, "<type> <base64> [comment]", as `ssh-keyscan` prints
@@ -441,10 +443,14 @@ type ProjectBinding struct {
 	// nothing about onboarding still onboards correctly.
 	Onboarding OnboardingConfig `json:"onboarding,omitempty"`
 
-	// MergeTrain decides whether approved pull requests land through the
-	// project's merge train rather than one at a time. The zero value is ON
-	// with DefaultMergeTrainMaxSize; see MergeTrainPolicy and TrainEnabled.
-	MergeTrain MergeTrainPolicy `json:"merge_train,omitempty"`
+	// ProvisionedWebhookURL is the exact delivery URL onboarding last
+	// provisioned on the forge for this binding, and the only one offboarding
+	// deletes. Empty means this binding provisioned nothing, so offboarding
+	// deletes nothing: a hook whose path merely names the project may belong
+	// to another deployment of the same project. Set by onboarding and kept by
+	// the service across a rebind to the same repository; a value sent in by
+	// a caller is ignored.
+	ProvisionedWebhookURL string `json:"provisioned_webhook_url,omitempty"`
 
 	// Clustering decides whether triage adopts related ready issues as one
 	// task and one pull request. The zero value is ON with
@@ -460,6 +466,23 @@ type ProjectBinding struct {
 	// login that cannot see the repository is nobody the owner delegated to.
 	Rulers []string `json:"rulers,omitempty"`
 
+	// Profile is the SDLC profile the binding is held to; empty is the
+	// standard profile. See profile.go. A bind replaces the whole record, so
+	// every transport carries this field: one that dropped it would drop the
+	// profile on a rebind.
+	Profile SDLCProfile `json:"profile,omitempty"`
+
+	// OpenPRCap is the largest number of open, non-draft pull requests the
+	// repository may hold (SF-TR-01): a pull request opened or marked ready
+	// at the cap stays draft, and verified work waits in its branch. See
+	// OpenPRCapPolicy.
+	//
+	// REQUIRED, AND THERE IS NO DEFAULT. The number is the repository's own
+	// decision, so Validate refuses a binding without a positive cap rather
+	// than guessing one, and a binding stored before the field existed is
+	// refused on its next write until it names its cap.
+	OpenPRCap int `json:"open_pr_cap"`
+
 	// Epoch identifies this binding of the project: the store draws it at
 	// random when the project is bound, keeps it across updates, and draws a
 	// new one when the project is bound again after an unbind. A reviewer
@@ -467,6 +490,13 @@ type ProjectBinding struct {
 	// the binding still carries it. Set by the store; a value sent in is
 	// ignored.
 	Epoch string `json:"epoch,omitempty"`
+
+	// WriteToken identifies the PutBinding that wrote this record: the store
+	// draws a fresh one on every put. A bind that must withdraw its write
+	// (Store.WithdrawBinding) withdraws only the record still carrying its
+	// token, so a binding another bind wrote since is never undone. Set by
+	// the store; a value sent in is ignored.
+	WriteToken string `json:"write_token,omitempty"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -544,13 +574,16 @@ func (b *ProjectBinding) Validate() error {
 	if err := b.Onboarding.Validate(); err != nil {
 		return err
 	}
-	if err := b.MergeTrain.Validate(); err != nil {
-		return err
-	}
 	if err := b.Clustering.Validate(); err != nil {
 		return err
 	}
+	if err := b.OpenPRCapPolicy().Validate(); err != nil {
+		return err
+	}
 	if err := validateRulerList("rulers", b.Rulers); err != nil {
+		return err
+	}
+	if err := b.validateProfile(); err != nil {
 		return err
 	}
 	return b.Ranking.Validate()

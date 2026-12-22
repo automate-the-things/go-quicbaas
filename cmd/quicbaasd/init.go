@@ -32,6 +32,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/initmarker"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
@@ -231,6 +232,15 @@ type initDoneMarker = initmarker.Marker
 // init after an interrupted run will see the marker is absent and proceed
 // (the embedded Server's firstBootBootstrap is itself idempotent).
 func runInlineInit(cmd *cobra.Command, f *inlineInitFlags) error {
+	// The loaded bootstrap block is checked first, before init creates a
+	// directory or writes state, on every strategy: shamir starts no server
+	// but still writes the init-done marker (#3736).
+	if cfg != nil {
+		if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
+			return &OpError{Op: "init: check bootstrap", Cause: err}
+		}
+	}
+
 	if err := validateInlineInitFlags(f); err != nil {
 		return err
 	}
@@ -461,8 +471,19 @@ func buildInitConfig(dataDir string, f *inlineInitFlags, barrierEnabled bool) *c
 	if operatorCfg != nil && operatorCfg.IAM.SPIFFETrustDomain != "" {
 		cfg.IAM.SPIFFETrustDomain = operatorCfg.IAM.SPIFFETrustDomain
 	}
+	// A retried init must still sign the operator's CSR: dropping the path
+	// would make the node generate (and write) the admin's private key.
+	if operatorCfg != nil && operatorCfg.Auth.BootstrapAdminCSRPath != "" {
+		cfg.Auth.BootstrapAdminCSRPath = operatorCfg.Auth.BootstrapAdminCSRPath
+	}
 	if f.hostname != "" {
 		cfg.Server.Host = f.hostname
+	}
+	// The operator's bootstrap block (signed seed and its pinned key) is
+	// the first-boot input this run applies, so it is carried, not dropped:
+	// the embedded server's construction guard then sees it too.
+	if operatorCfg != nil {
+		cfg.Bootstrap = operatorCfg.Clone().Bootstrap
 	}
 
 	// Disable optional subsystems so init runs without external deps.

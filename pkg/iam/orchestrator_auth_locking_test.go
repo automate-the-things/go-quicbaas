@@ -183,7 +183,7 @@ func TestUpdateServiceAccount_NotFoundAndMutateError(t *testing.T) {
 	store := NewInMemoryServiceAccountStore()
 	ctx := context.Background()
 
-	_, err := store.UpdateServiceAccount(ctx, "missing", func(*ServiceAccount) error { return nil })
+	_, err := atomicOf(t, store).UpdateServiceAccount(ctx, "missing", func(*ServiceAccount) error { return nil })
 	if !errors.Is(err, ErrServiceAccountNotFound) {
 		t.Errorf("missing account: got %v", err)
 	}
@@ -192,7 +192,7 @@ func TestUpdateServiceAccount_NotFoundAndMutateError(t *testing.T) {
 		t.Fatalf("PutServiceAccount: %v", err)
 	}
 	refused := errors.New("refused")
-	_, err = store.UpdateServiceAccount(ctx, "a1", func(a *ServiceAccount) error {
+	_, err = atomicOf(t, store).UpdateServiceAccount(ctx, "a1", func(a *ServiceAccount) error {
 		a.Name = "changed"
 		return refused
 	})
@@ -206,13 +206,13 @@ func TestUpdateServiceAccount_NotFoundAndMutateError(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := store.UpdateServiceAccount(cancelled, "a1", func(*ServiceAccount) error { return nil }); !errors.Is(err, context.Canceled) {
+	if _, err := atomicOf(t, store).UpdateServiceAccount(cancelled, "a1", func(*ServiceAccount) error { return nil }); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled context: got %v", err)
 	}
-	if err := store.InsertServiceAccount(cancelled, &ServiceAccount{ID: "a2"}); !errors.Is(err, context.Canceled) {
+	if err := atomicOf(t, store).InsertServiceAccount(cancelled, &ServiceAccount{ID: "a2"}); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled insert: got %v", err)
 	}
-	if err := store.InsertServiceAccount(ctx, nil); !errors.Is(err, ErrServiceAccountRequired) {
+	if err := atomicOf(t, store).InsertServiceAccount(ctx, nil); !errors.Is(err, ErrServiceAccountRequired) {
 		t.Errorf("nil insert: got %v", err)
 	}
 }

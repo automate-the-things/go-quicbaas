@@ -231,8 +231,9 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 		// runtime condition — the original 404 path remains as a
 		// safety net.
 		recoverer, recErr := restapi.NewIAMHeartbeatRecoverer(restapi.IAMHeartbeatRecovererDeps{
-			Registrar: registrar,
-			Logger:    s.logger,
+			Registrar:   registrar,
+			Logger:      s.logger,
+			TrustDomain: s.config.IAM.SPIFFETrustDomain,
 		})
 		if recErr != nil {
 			s.logger.Warnf("agent heartbeat recoverer disabled: %v", recErr)
@@ -250,7 +251,7 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// skips event forwarding rather than dialing the wrong port.
 	if s.config.Server.GRPC.Enabled && s.config.Server.GRPC.Port > 0 {
 		restServer.SetEventIngestURL(formatEventIngestURL(
-			s.config.Server.Host, s.config.Server.GRPC.Port))
+			eventIngestHost(s.config), s.config.Server.GRPC.Port))
 	}
 
 	// Wire the embedded TrustedCA into the REST server so the
@@ -289,6 +290,8 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// use, keeping barrier/ceremony behaviour symmetric across every
 	// transport.
 	barrierSvc, ceremonySvc := s.buildBarrierCeremonyServices()
+	// Signed policy documents: the same service gRPC and MCP serve.
+	restServer.SetPolicyDocumentService(s.policyDocuments())
 	restServer.SetBarrierService(barrierSvc)
 	restServer.SetCeremonyService(ceremonySvc)
 	restServer.SetTenantBarrierService(s.buildTenantBarrierService())
@@ -305,6 +308,10 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// needs no CA handle, so it is always wired.
 	restServer.SetBootstrapService(service.NewBootstrapService(nil))
 	s.logger.Info("Bootstrap service wired into REST server")
+
+	// Serve the OCI distribution registry at /v2 over the object-storage
+	// service (503 until it can be built).
+	s.wireOCIRegistry(restServer)
 
 	// Keep the module's qrdb ModuleAuthFallback seam wired for compatibility
 	// with qrdb's module extension contract. The node-level authenticator is the
@@ -406,14 +413,4 @@ func (s *Server) stopRESTServer(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// formatEventIngestURL builds the "https://host:port" URL the REST
-// agent-register handler advertises to enrolling daemons as the gRPC
-// PushEvents target. The host is the configured listener host
-// verbatim; if it is a wildcard (0.0.0.0 / ::) the handler rewrites
-// it per-request to the agent's view of the daemon (the request's
-// Host header) so the daemon dials a target it can reach.
-func formatEventIngestURL(host string, port int) string {
-	return fmt.Sprintf("https://%s:%d", host, port)
 }

@@ -27,6 +27,8 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 
 	"github.com/google/uuid"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // Email validation regex (RFC 5322 simplified).
@@ -630,6 +632,14 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 			}
 		}
 	}
+	// Role bindings are resolved the same way, each in its own tenant.
+	var roleBindings []qrdbsdk.RoleBinding
+	if opts.RoleBindings != nil {
+		roleBindings, err = s.resolveRoleBindings(ctx, tenantID, *opts.RoleBindings)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Get existing user
 	user, err := s.userStorage.GetUser(ctx, tenantID, userID)
 	if err != nil {
@@ -645,8 +655,13 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	previousEmail := ""
 	pendingEmail := ""
 
+	// fields names what this call changes, so a store that can write fields
+	// alone does not write back the rest of the copy read above.
+	var fields UserFields
+
 	// Apply updates
 	if opts.Email != nil {
+		fields |= UserFieldEmail
 		newEmail := strings.ToLower(strings.TrimSpace(*opts.Email))
 
 		// Check email uniqueness if changing
@@ -670,13 +685,16 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	// assignment and ceremony subject resolves through, and a caller who sent
 	// both had one of them dropped without being told.
 	if opts.Name != nil {
+		fields |= UserFieldName
 		user.Name = strings.TrimSpace(*opts.Name)
 	}
 	if opts.Username != nil {
+		fields |= UserFieldUsername
 		user.Username = strings.TrimSpace(*opts.Username)
 	}
 
 	if opts.Attributes != nil {
+		fields |= UserFieldAttributes
 		user.Attributes = *opts.Attributes
 	}
 
@@ -685,6 +703,7 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	// disabled, and enabling moves it to active. Writing a derived field
 	// directly is how a record ends up claiming to be locked and active at once.
 	if opts.Enabled != nil {
+		fields |= UserFieldLifecycle
 		if *opts.Enabled {
 			user.Lifecycle = LifecycleActive
 		} else {
@@ -693,27 +712,38 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	}
 
 	if opts.Roles != nil {
+		fields |= UserFieldRoles
 		user.Roles = *opts.Roles
+	}
+
+	if opts.RoleBindings != nil {
+		fields |= UserFieldRoleBindings
+		user.RoleBindings = roleBindings
 	}
 
 	// An explicit lifecycle wins over the Enabled shorthand: a caller that
 	// named the state meant that state — provided it is one this surface may
 	// assert at all.
 	if opts.Lifecycle != nil {
+		fields |= UserFieldLifecycle
 		user.Lifecycle = *opts.Lifecycle
 	}
 
 	if opts.AuthMethods != nil {
+		fields |= UserFieldAuthMethods
 		user.AuthMethods = authMethods
 	}
 
 	if opts.PIVCertThumbprints != nil {
+		fields |= UserFieldCertBindings
 		user.SetPIVThumbprints(*opts.PIVCertThumbprints...)
 	} else if opts.PIVCertThumbprint != nil {
+		fields |= UserFieldCertBindings
 		user.SetPIVThumbprint(*opts.PIVCertThumbprint)
 	}
 
 	if opts.SPKICertThumbprint != nil {
+		fields |= UserFieldCertBindings
 		user.SetSPKIThumbprint(*opts.SPKICertThumbprint)
 	}
 
@@ -735,8 +765,20 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 		user.Email = pendingEmail
 	}
 
-	if err := s.userStorage.UpdateUser(ctx, user); err != nil {
-		return nil, api.NewOperationFailedError("update user", err)
+	var writeErr error
+	if p, ok := s.userStorage.(PartialUserUpdater); ok {
+		if fields != 0 {
+			var committed *User
+			committed, writeErr = p.UpdateUserFields(ctx, user, fields)
+			if writeErr == nil && committed != nil {
+				user = committed
+			}
+		}
+	} else {
+		writeErr = s.userStorage.UpdateUser(ctx, user)
+	}
+	if writeErr != nil {
+		return nil, api.NewOperationFailedError("update user", writeErr)
 	}
 
 	if previousEmail != "" {
@@ -1017,20 +1059,22 @@ func (s *IdentityStore) GetRole(ctx context.Context, tenantID, roleID string) (*
 	return role, nil
 }
 
-// RoleNames returns the names of the roles user is bound to, in assignment
-// order and without repeats. It is what the OIDC `groups` claim carries: the
-// account record holds no group list of its own, so the groups a token states
-// are the roles the identity store binds the user to.
+// RoleNames returns the names of the roles user holds in their own tenant,
+// through the legacy role list or a role binding (see EffectiveRoleIDs), in
+// that order and without repeats. It is what the OIDC `groups` claim carries:
+// the account record holds no group list of its own, so the groups a token
+// states are the roles the identity store binds the user to.
 //
 // A bound role that no longer exists is skipped — it grants nothing, so it
 // names nothing. Any other lookup failure is returned, because a claim built
 // from a partial read would under-state the account without saying so.
 func (s *IdentityStore) RoleNames(ctx context.Context, user *User) ([]string, error) {
-	if user == nil || len(user.Roles) == 0 {
+	roleIDs := EffectiveRoleIDs(user)
+	if len(roleIDs) == 0 {
 		return nil, nil
 	}
-	names := make([]string, 0, len(user.Roles))
-	for _, roleID := range user.Roles {
+	names := make([]string, 0, len(roleIDs))
+	for _, roleID := range roleIDs {
 		role, err := s.GetRole(ctx, user.TenantID, roleID)
 		if err != nil {
 			if dberrors.IsNotFound(err) {
@@ -1116,8 +1160,15 @@ const deleteRoleCascadePage = 256
 // DeleteRole deletes a role from the tenant.
 //
 // Before the role is deleted, it is stripped from every holder the user
-// store lists, page by page. A failure partway, listing or updating, returns
-// at once and leaves the role in place, so a retry re-runs the cascade.
+// store lists, page by page: from the legacy role list of the tenant's users,
+// and from every binding to it in that tenant, held by the tenant's users or
+// by system-tenant users (who can hold bindings into other tenants). So a role
+// recreated later with the same ID grants nothing. A failure partway, listing
+// or updating, returns at once and leaves the role in place, so a retry
+// re-runs the cascade. The one exception is a caller that go-qrdb refuses the
+// system tenant's user list (a tenant admin): that caller can write no
+// system-tenant user, so the system-tenant sweep is skipped and only the
+// tenant's own users are stripped.
 //
 // Known gap (go-quicbaas#435): a role deleted through the embedded qrdb
 // node's own role surface never reaches this method, so holders keep the
@@ -1130,6 +1181,25 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, tenantID, roleID string)
 		return err
 	}
 
+	if err := s.stripRoleFromTenant(ctx, tenantID, tenantID, roleID); err != nil {
+		return err
+	}
+	if !strings.EqualFold(tenantID, SystemTenantID) {
+		if err := s.stripRoleFromTenant(ctx, SystemTenantID, tenantID, roleID); err != nil {
+			return err
+		}
+	}
+
+	if err := s.roleStorage.DeleteRole(ctx, tenantID, roleID); err != nil {
+		return api.NewOperationFailedError("delete role", err)
+	}
+
+	return nil
+}
+
+// stripRoleFromTenant strips roleID of roleTenantID from every user listed in
+// listTenantID, page by page.
+func (s *IdentityStore) stripRoleFromTenant(ctx context.Context, listTenantID, roleTenantID, roleID string) error {
 	// Strip the role from every holder before deleting it. Stripping a role
 	// leaves the user in the listing, so the offset must advance past each
 	// page; DeleteTenant keeps Offset at 0 only because it deletes the users
@@ -1144,54 +1214,93 @@ func (s *IdentityStore) DeleteRole(ctx context.Context, tenantID, roleID string)
 	// and are passed over without a write.
 	offset, anchor := 0, uint64(0)
 	for {
-		users, err := s.userStorage.ListUsers(ctx, tenantID, ListOptions{
+		users, err := s.userStorage.ListUsers(ctx, listTenantID, ListOptions{
 			Limit:  deleteRoleCascadePage,
 			Offset: offset,
 		})
 		if err != nil {
+			if offset == 0 && !strings.EqualFold(listTenantID, roleTenantID) && isCrossTenantRefusal(err) {
+				// The caller cannot see listTenantID's users at all (a
+				// tenant admin's principal is refused the system tenant), so
+				// it cannot write their bindings either: there is nothing
+				// this caller can strip there. The role's own tenant is
+				// never skipped this way.
+				return nil
+			}
 			return api.NewOperationFailedError("list users at offset "+strconv.Itoa(offset), err)
 		}
 		if anchor != 0 && (len(users) == 0 || users[0].ID != anchor) {
 			offset, anchor = 0, 0
 			continue
 		}
-		if err := s.stripRoleFromUsers(ctx, users, roleID); err != nil {
+		if err := s.stripRoleFromUsers(ctx, users, roleTenantID, roleID); err != nil {
 			return err
 		}
 		if len(users) < deleteRoleCascadePage {
-			break
+			return nil
 		}
 		offset += len(users) - 1
 		anchor = users[len(users)-1].ID
 	}
+}
 
-	if err := s.roleStorage.DeleteRole(ctx, tenantID, roleID); err != nil {
-		return api.NewOperationFailedError("delete role", err)
+// stripRoleFromUsers removes roleID of roleTenantID from each listed user
+// that holds it and saves the change. The legacy role list names roles of the
+// user's own tenant, so it is stripped only for users of roleTenantID; the
+// bindings stripped are those naming roleID in roleTenantID. Users that hold
+// neither are left untouched.
+//
+// A user whose legacy list changes is written whole, with the matching
+// bindings removed from the same copy so the write cannot put them back. A
+// user whose bindings alone match is written through updateUserRoleBindings,
+// which re-reads the bindings and writes only over what it read.
+func (s *IdentityStore) stripRoleFromUsers(ctx context.Context, users []*User, roleTenantID, roleID string) error {
+	for _, user := range users {
+		matches := func(b qrdbsdk.RoleBinding) bool {
+			return b.RoleID == roleID && strings.EqualFold(roleBindingTenant(b, user.TenantID), roleTenantID)
+		}
+		inList := strings.EqualFold(user.TenantID, roleTenantID) && slices.Contains(user.Roles, roleID)
+		inBindings := slices.ContainsFunc(user.RoleBindings, matches)
+		switch {
+		case inList:
+			user.Roles = slices.DeleteFunc(slices.Clone(user.Roles), func(rid string) bool { return rid == roleID })
+			user.RoleBindings = slices.DeleteFunc(slices.Clone(user.RoleBindings), matches)
+			user.Updated = time.Now().UTC()
+			if err := s.userStorage.UpdateUser(ctx, user); err != nil {
+				return api.NewOperationFailedError("update user "+strconv.FormatUint(user.ID, 10), err)
+			}
+		case inBindings:
+			err := s.updateUserRoleBindings(ctx, user.TenantID, user.ID, func(bindings []qrdbsdk.RoleBinding) ([]qrdbsdk.RoleBinding, error) {
+				return slices.DeleteFunc(bindings, matches), nil
+			})
+			if err != nil {
+				return api.NewOperationFailedError("update user "+strconv.FormatUint(user.ID, 10), err)
+			}
+		}
 	}
-
 	return nil
 }
 
-// stripRoleFromUsers removes roleID from each user that holds it and saves
-// the change. Users that do not hold the role are left untouched.
-func (s *IdentityStore) stripRoleFromUsers(ctx context.Context, users []*User, roleID string) error {
-	for _, user := range users {
-		if !slices.Contains(user.Roles, roleID) {
-			continue
-		}
-		newRoleIDs := make([]string, 0, len(user.Roles)-1)
-		for _, rid := range user.Roles {
-			if rid != roleID {
-				newRoleIDs = append(newRoleIDs, rid)
-			}
-		}
-		user.Roles = newRoleIDs
-		user.Updated = time.Now().UTC()
-		if err := s.userStorage.UpdateUser(ctx, user); err != nil {
-			return api.NewOperationFailedError("update user "+strconv.FormatUint(user.ID, 10), err)
+// isCrossTenantRefusal reports whether go-qrdb refused err as a cross-tenant
+// access anywhere in its chain. go-qrdb's IAM routing refuses a caller acting
+// in one tenant that names another with *tenant.CrossTenantDeniedError (the
+// user list of a role delete made in a tenant's context, when it reaches the
+// system tenant), and other paths with the CrossTenantAccess code.
+// qrdbsdk.IsCrossTenantAccess alone looks only at the first QRDBError it
+// finds and knows nothing of CrossTenantDeniedError, and the storage adapters
+// wrap go-qrdb's refusal in one of their own (an internal error), so the
+// whole chain is checked for both.
+func isCrossTenantRefusal(err error) bool {
+	var denied *qrdbtenant.CrossTenantDeniedError
+	if errors.As(err, &denied) {
+		return true
+	}
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if qrdbsdk.IsCrossTenantAccess(e) {
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 // ListRoles returns a list of roles in the tenant.
@@ -1246,7 +1355,75 @@ func (s *IdentityStore) ReconcileBuiltInRoles(ctx context.Context, tenantID stri
 	return report, nil
 }
 
-// AssignRole assigns a role to a user.
+// roleSwapAttempts bounds how many times AssignRole and RevokeRole re-read and
+// retry a role-list swap another writer got to first.
+const roleSwapAttempts = 8
+
+// errRoleListContended is the cause when every swap attempt lost to a
+// concurrent role-list change. The caller may simply retry.
+var errRoleListContended = &dberrors.QBError{
+	Code: dberrors.ErrAborted,
+	Op:   "iam.user.roles",
+	Err:  &IAMMessageError{Message: "role list changed concurrently; retry"},
+}
+
+// writeUserRoles writes user's role list unconditionally. It is the path for a
+// store that does not implement UserRolesSwapper (updateUserRoles prefers the
+// swap). A store that implements PartialUserUpdater writes only that field, so
+// a disable, or an attribute or cert-binding change, made since user was read
+// is kept; but two concurrent role-list changes on such a store race and the
+// later write's list wins.
+func (s *IdentityStore) writeUserRoles(ctx context.Context, user *User) error {
+	if p, ok := s.userStorage.(PartialUserUpdater); ok {
+		_, err := p.UpdateUserFields(ctx, user, UserFieldRoles)
+		return err
+	}
+	return s.userStorage.UpdateUser(ctx, user)
+}
+
+// updateUserRoles reads the user, computes the new role list with edit, and
+// writes it. On a UserRolesSwapper store the write is conditional on the list
+// that was read: a lost swap re-reads and calls edit again on the fresh list
+// (so edit's already-assigned / not-assigned verdict is always made on what
+// is stored), up to roleSwapAttempts times. An error from edit is returned
+// as is; a write failure is wrapped as an "update user" operation failure.
+func (s *IdentityStore) updateUserRoles(ctx context.Context, tenantID string, userID uint64, edit func(roles []string) ([]string, error)) error {
+	swapper, canSwap := s.userStorage.(UserRolesSwapper)
+	for attempt := 1; ; attempt++ {
+		user, err := s.userStorage.GetUser(ctx, tenantID, userID)
+		if err != nil {
+			return err
+		}
+		prev := slices.Clone(user.Roles)
+		next, err := edit(slices.Clone(user.Roles))
+		if err != nil {
+			return err
+		}
+
+		if !canSwap {
+			user.Roles = next
+			user.Updated = time.Now().UTC()
+			if err := s.writeUserRoles(ctx, user); err != nil {
+				return api.NewOperationFailedError("update user", err)
+			}
+			return nil
+		}
+
+		swapped, err := swapper.SwapUserRoles(ctx, tenantID, userID, prev, next)
+		if err != nil {
+			return api.NewOperationFailedError("update user", err)
+		}
+		if swapped {
+			return nil
+		}
+		if attempt >= roleSwapAttempts {
+			return api.NewOperationFailedError("update user", errRoleListContended)
+		}
+	}
+}
+
+// AssignRole assigns a role to a user. Only the role list is written, so a
+// disable, or an attribute or binding change, made since the read is kept.
 func (s *IdentityStore) AssignRole(ctx context.Context, tenantID string, userID uint64, roleID string) error {
 	if err := validateTenantID(tenantID); err != nil {
 		return err
@@ -1258,35 +1435,26 @@ func (s *IdentityStore) AssignRole(ctx context.Context, tenantID string, userID 
 		return err
 	}
 
-	// Verify user and role exist
-	user, err := s.userStorage.GetUser(ctx, tenantID, userID)
-	if err != nil {
-		return err
-	}
-
-	if _, err := s.roleStorage.GetRole(ctx, tenantID, roleID); err != nil {
-		return err
-	}
-
-	// Check if role is already assigned
-	for _, rid := range user.Roles {
-		if rid == roleID {
-			return ErrRoleAlreadyAssigned
+	roleChecked := false
+	return s.updateUserRoles(ctx, tenantID, userID, func(roles []string) ([]string, error) {
+		// Verify the role exists (once: the user was just read).
+		if !roleChecked {
+			if _, err := s.roleStorage.GetRole(ctx, tenantID, roleID); err != nil {
+				return nil, err
+			}
+			roleChecked = true
 		}
-	}
-
-	// Assign role
-	user.Roles = append(user.Roles, roleID)
-	user.Updated = time.Now().UTC()
-
-	if err := s.userStorage.UpdateUser(ctx, user); err != nil {
-		return api.NewOperationFailedError("update user", err)
-	}
-
-	return nil
+		// Decided on the list just read, so a retry after a lost swap sees
+		// an assign that landed meanwhile.
+		if slices.Contains(roles, roleID) {
+			return nil, ErrRoleAlreadyAssigned
+		}
+		return append(roles, roleID), nil
+	})
 }
 
-// RevokeRole revokes a role from a user.
+// RevokeRole revokes a role from a user. Only the role list is written, so a
+// disable, or an attribute or binding change, made since the read is kept.
 func (s *IdentityStore) RevokeRole(ctx context.Context, tenantID string, userID uint64, roleID string) error {
 	if err := validateTenantID(tenantID); err != nil {
 		return err
@@ -1298,35 +1466,14 @@ func (s *IdentityStore) RevokeRole(ctx context.Context, tenantID string, userID 
 		return err
 	}
 
-	user, err := s.userStorage.GetUser(ctx, tenantID, userID)
-	if err != nil {
-		return err
-	}
-
-	// Check if role is assigned
-	found := false
-	newRoleIDs := make([]string, 0, len(user.Roles))
-	for _, rid := range user.Roles {
-		if rid == roleID {
-			found = true
-		} else {
-			newRoleIDs = append(newRoleIDs, rid)
+	return s.updateUserRoles(ctx, tenantID, userID, func(roles []string) ([]string, error) {
+		// Decided on the list just read, so a retry after a lost swap sees
+		// a revoke that landed meanwhile.
+		if !slices.Contains(roles, roleID) {
+			return nil, ErrRoleNotAssigned
 		}
-	}
-
-	if !found {
-		return ErrRoleNotAssigned
-	}
-
-	// Revoke role
-	user.Roles = newRoleIDs
-	user.Updated = time.Now().UTC()
-
-	if err := s.userStorage.UpdateUser(ctx, user); err != nil {
-		return api.NewOperationFailedError("update user", err)
-	}
-
-	return nil
+		return slices.DeleteFunc(roles, func(rid string) bool { return rid == roleID }), nil
+	})
 }
 
 // GetUserRoles retrieves all roles assigned to a user.

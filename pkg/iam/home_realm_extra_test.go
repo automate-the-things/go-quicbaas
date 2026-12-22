@@ -36,7 +36,7 @@ func TestHomeRealm_NilStore(t *testing.T) {
 // RegisterHost validates input and UnregisterHost is owner-gated.
 func TestHomeRealm_HostRegisterUnregister(t *testing.T) {
 	t.Parallel()
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	dir, _ := NewHomeRealmDirectory(shared)
 	ctx := context.Background()
 
@@ -76,7 +76,7 @@ func TestHomeRealm_HostRegisterUnregister(t *testing.T) {
 // An explicit tenant hint validated against a registered host entry resolves.
 func TestHomeRealm_HintMatchesHostEntry(t *testing.T) {
 	t.Parallel()
-	shared := newMockKVStore()
+	shared := newHRDStore()
 	dir, _ := NewHomeRealmDirectory(shared)
 	ctx := context.Background()
 

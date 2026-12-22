@@ -266,6 +266,10 @@ type SelfRegistrationClaim struct {
 	Holder string        // unique per finish or cleanup attempt
 	Lease  time.Duration // how long the claim holds without renewal
 	Now    time.Time     // the claim's clock; zero means time.Now()
+	// RegistrationID, when set, binds the claim to one registration: a
+	// record carrying another registration's ID (a later registration that
+	// reused the tenant ID) refuses it as finished.
+	RegistrationID string
 }
 
 // SelfRegistrationClaimer takes a durable, conditional claim on a tenant's
@@ -339,6 +343,10 @@ func decideSelfRegistrationClaim(t *Tenant, claim SelfRegistrationClaim) (*Tenan
 	if t.SelfRegistration == nil {
 		return nil, &SelfRegistrationClaimError{TenantID: t.ID, Reason: SelfRegistrationClaimFinished}
 	}
+	if claim.RegistrationID != "" && t.SelfRegistration.ID != claim.RegistrationID {
+		// The registration the caller means is gone; this record is another's.
+		return nil, &SelfRegistrationClaimError{TenantID: t.ID, Reason: SelfRegistrationClaimFinished}
+	}
 	now := claim.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -378,6 +386,12 @@ const SelfRegistrationDiscarded = "discarded"
 type SelfRegistrationFence struct {
 	Holder     string
 	LeaseUntil time.Time
+	// RegistrationID is the registration the claim was taken on. A record
+	// carrying another registration's ID refuses the fence.
+	RegistrationID string
+	// RegistrantID is the pending account the registration recorded at
+	// begin; zero when none was recorded.
+	RegistrantID uint64
 }
 
 // SelfRegistrationFenceOf returns the fence of the claim t carries, as
@@ -386,7 +400,12 @@ func SelfRegistrationFenceOf(t *Tenant) SelfRegistrationFence {
 	if t == nil || t.SelfRegistration == nil {
 		return SelfRegistrationFence{}
 	}
-	return SelfRegistrationFence{Holder: t.SelfRegistration.Holder, LeaseUntil: t.SelfRegistration.LeaseUntil}
+	return SelfRegistrationFence{
+		Holder:         t.SelfRegistration.Holder,
+		LeaseUntil:     t.SelfRegistration.LeaseUntil,
+		RegistrationID: t.SelfRegistration.ID,
+		RegistrantID:   t.SelfRegistration.RegistrantID,
+	}
 }
 
 // SelfRegistrationFencer finishes or discards a self-registration only while
@@ -396,13 +415,39 @@ func SelfRegistrationFenceOf(t *Tenant) SelfRegistrationFence {
 type SelfRegistrationFencer interface {
 	FinishSelfRegistration(ctx context.Context, tenantID string, fence SelfRegistrationFence) (*Tenant, error)
 	DiscardSelfRegistration(ctx context.Context, tenantID string, fence SelfRegistrationFence) error
+	// CommitSelfRegistrationDiscard records the discard under the fence
+	// without removing the tenant, so a cleanup can prove it still holds
+	// its claim before it deletes anything.
+	CommitSelfRegistrationDiscard(ctx context.Context, tenantID string, fence SelfRegistrationFence) error
+	// RecordSelfRegistrant writes the registration's pending account into
+	// the record of registration registrationID, once, by a conditional
+	// write. Cleanup removes no tenant holding any other account.
+	RecordSelfRegistrant(ctx context.Context, tenantID, registrationID string, userID uint64) error
+}
+
+// SelfRegistrationTenantHoldsDataError refuses the removal of a registration's
+// tenant that holds records the registration did not create.
+type SelfRegistrationTenantHoldsDataError struct {
+	TenantID string
+	// What names the kind of record found: "users" or "applications".
+	What string
+}
+
+// Error implements the error interface.
+func (e *SelfRegistrationTenantHoldsDataError) Error() string {
+	return "iam: tenant " + e.TenantID + " holds " + e.What + " its self-registration did not create; it is not discarded"
 }
 
 // selfRegistrationFenceStorage is the storage half of SelfRegistrationFencer:
-// it applies next to the stored tenant only while fence is the record's claim
-// in one of states, atomically with that check.
+// it applies next to the stored tenant only while check accepts the stored
+// record, atomically with that check.
 type selfRegistrationFenceStorage interface {
-	swapSelfRegistration(ctx context.Context, tenantID string, fence SelfRegistrationFence, states []string, next func(Tenant) Tenant) (*Tenant, error)
+	swapSelfRegistration(ctx context.Context, tenantID string, check func(*Tenant) error, next func(Tenant) Tenant) (*Tenant, error)
+}
+
+// fenceCheck accepts a record whose claim is still fence's, in one of states.
+func fenceCheck(fence SelfRegistrationFence, states ...string) func(*Tenant) error {
+	return func(t *Tenant) error { return checkSelfRegistrationFence(t, fence, states) }
 }
 
 var _ SelfRegistrationFencer = (*DefaultTenantManager)(nil)
@@ -423,7 +468,8 @@ func checkSelfRegistrationFence(t *Tenant, fence SelfRegistrationFence, states [
 			break
 		}
 	}
-	if fence.Holder == "" || cur.Holder != fence.Holder || !cur.LeaseUntil.Equal(fence.LeaseUntil) || !stateOK {
+	if fence.Holder == "" || cur.Holder != fence.Holder || !cur.LeaseUntil.Equal(fence.LeaseUntil) || !stateOK ||
+		(fence.RegistrationID != "" && cur.ID != fence.RegistrationID) {
 		return &SelfRegistrationClaimError{TenantID: t.ID, Reason: SelfRegistrationClaimLost, HeldBy: cur.State, LeaseUntil: cur.LeaseUntil}
 	}
 	return nil
@@ -440,7 +486,7 @@ func copySelfRegTenant(t *Tenant) *Tenant {
 
 // swapSelfRegistration applies next under the fence while holding the
 // storage lock.
-func (m *MemoryStorage) swapSelfRegistration(_ context.Context, tenantID string, fence SelfRegistrationFence, states []string, next func(Tenant) Tenant) (*Tenant, error) {
+func (m *MemoryStorage) swapSelfRegistration(_ context.Context, tenantID string, check func(*Tenant) error, next func(Tenant) Tenant) (*Tenant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -448,7 +494,7 @@ func (m *MemoryStorage) swapSelfRegistration(_ context.Context, tenantID string,
 	if !exists {
 		return nil, &SelfRegistrationClaimError{TenantID: tenantID, Reason: SelfRegistrationClaimFinished}
 	}
-	if err := checkSelfRegistrationFence(cur, fence, states); err != nil {
+	if err := check(copySelfRegTenant(cur)); err != nil {
 		return nil, err
 	}
 	updated := next(*copySelfRegTenant(cur))
@@ -459,13 +505,14 @@ func (m *MemoryStorage) swapSelfRegistration(_ context.Context, tenantID string,
 // swapSelfRegistration applies next under the fence by compare-and-swap on
 // the stored bytes, so a claim taken between the read and the write makes
 // the write fail and the re-read refuse.
-func (s *BackendStorage) swapSelfRegistration(ctx context.Context, tenantID string, fence SelfRegistrationFence, states []string, next func(Tenant) Tenant) (*Tenant, error) {
+func (s *BackendStorage) swapSelfRegistration(ctx context.Context, tenantID string, check func(*Tenant) error, next func(Tenant) Tenant) (*Tenant, error) {
 	const op = "iam.tenant.fence_self_registration"
 	cas, ok := s.kv.(compareAndSwapKV)
 	if !ok {
 		return nil, &SelfRegistrationClaimError{TenantID: tenantID, Reason: SelfRegistrationClaimUnsupported}
 	}
 	key := tenantKey(tenantID)
+	ctx = tenantCatalogContext(ctx)
 	for range selfRegistrationClaimAttempts {
 		raw, err := s.get(ctx, key)
 		if err != nil {
@@ -478,7 +525,7 @@ func (s *BackendStorage) swapSelfRegistration(ctx context.Context, tenantID stri
 		if err := json.Unmarshal(raw, &cur); err != nil {
 			return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 		}
-		if err := checkSelfRegistrationFence(&cur, fence, states); err != nil {
+		if err := check(&cur); err != nil {
 			return nil, err
 		}
 		updated := next(cur)
@@ -517,7 +564,7 @@ func (m *DefaultTenantManager) FinishSelfRegistration(ctx context.Context, tenan
 		return nil, err
 	}
 	now := time.Now()
-	tenant, err := fencer.swapSelfRegistration(ctx, tenantID, fence, []string{SelfRegistrationFinishing}, func(t Tenant) Tenant {
+	tenant, err := fencer.swapSelfRegistration(ctx, tenantID, fenceCheck(fence, SelfRegistrationFinishing), func(t Tenant) Tenant {
 		t.SelfRegistration = nil
 		t.Updated = now
 		return t
@@ -538,20 +585,169 @@ func (m *DefaultTenantManager) FinishSelfRegistration(ctx context.Context, tenan
 // then removes anything. A discard whose lease was taken over gets
 // SelfRegistrationClaimLost and removes nothing.
 func (m *DefaultTenantManager) DiscardSelfRegistration(ctx context.Context, tenantID string, fence SelfRegistrationFence) error {
+	if err := m.CommitSelfRegistrationDiscard(ctx, tenantID, fence); err != nil {
+		return err
+	}
+	if err := m.checkSelfRegistrationResidue(ctx, tenantID); err != nil {
+		return err
+	}
+	// The committed discard fences new users, roles and applications
+	// (CheckQuota), and the residue is checked again just before anything is
+	// destroyed. The registrant is already gone, so no user is swept: a user
+	// that appeared after the check refuses the removal instead.
+	return m.deprovisionTenantWith(ctx, tenantID, deprovisionOptions{
+		beforeDestroy: func() error { return m.checkSelfRegistrationResidue(ctx, tenantID) },
+	})
+}
+
+// checkSelfRegistrationResidue refuses the removal of a registration's tenant
+// while it holds any user or application. The caller has already removed the
+// registrant, which is the only account a registration creates, and a
+// registration creates no application, so anything found is someone else's.
+// The discard is committed before this check, so no finish can activate the
+// registration under it.
+func (m *DefaultTenantManager) checkSelfRegistrationResidue(ctx context.Context, tenantID string) error {
+	var users interface {
+		ListUsers(ctx context.Context, tenantID string, opts ListOptions) ([]*User, error)
+	}
+	if m.userStorage != nil {
+		users = m.userStorage
+	} else if us, ok := m.storage.(interface {
+		ListUsers(ctx context.Context, tenantID string, opts ListOptions) ([]*User, error)
+	}); ok {
+		users = us
+	}
+	if users != nil {
+		list, err := users.ListUsers(ctx, tenantID, ListOptions{Limit: 1})
+		if err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DiscardSelfRegistration", "failed to list tenant users")
+		}
+		if len(list) > 0 {
+			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "users"}
+		}
+	}
+	if idx, ok := m.storage.(tenantAppIndexCounter); ok {
+		// The raw index, not ListApps: a listing skips a record it cannot
+		// read, and a live application must never pass as absent.
+		n, err := idx.CountTenantAppIndex(ctx, tenantID)
+		if err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DiscardSelfRegistration", "failed to read tenant application index")
+		}
+		if n > 0 {
+			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "applications"}
+		}
+	} else if apps, ok := m.storage.(interface {
+		ListApps(ctx context.Context, tenantID string, opts ListOptions) ([]*Application, error)
+	}); ok {
+		list, err := apps.ListApps(ctx, tenantID, ListOptions{Limit: 1})
+		if err != nil && !dberrors.IsNotFound(err) {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DiscardSelfRegistration", "failed to list tenant applications")
+		}
+		if len(list) > 0 {
+			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "applications"}
+		}
+	}
+	// A registration creates no policy, so any policy, even one stored
+	// in a form that no longer decodes, is someone else's.
+	if pols, ok := m.storage.(interface {
+		ListPolicies(ctx context.Context, tenantID string, opts ListOptions) ([]*Policy, error)
+	}); ok {
+		list, err := pols.ListPolicies(ctx, tenantID, ListOptions{Limit: 1})
+		if err != nil && !dberrors.IsNotFound(err) {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DiscardSelfRegistration", "failed to list tenant policies")
+		}
+		if len(list) > 0 {
+			return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "policies"}
+		}
+	}
+	return m.checkTenantDatabaseEmpty(ctx, tenantID)
+}
+
+// TenantDataProber reports whether a tenant's databases hold any
+// application rows. A database.TenantProvisioner implements it so that a
+// self-registration discard can tell an empty tenant database from one that
+// someone has written to.
+type TenantDataProber interface {
+	TenantHoldsData(ctx context.Context, tenantID string) (bool, error)
+}
+
+// checkTenantDatabaseEmpty refuses the removal while the tenant's databases
+// hold application rows. A registration writes none, so any row is someone
+// else's. A provisioner that cannot answer, or a probe that fails, refuses
+// too: the tenant is kept rather than destroyed unseen.
+func (m *DefaultTenantManager) checkTenantDatabaseEmpty(ctx context.Context, tenantID string) error {
+	if m.provisioner == nil {
+		return nil
+	}
+	prober, ok := m.provisioner.(TenantDataProber)
+	if !ok {
+		return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "unverifiable tenant database"}
+	}
+	holds, err := prober.TenantHoldsData(ctx, tenantID)
+	if err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DiscardSelfRegistration", "failed to probe tenant database")
+	}
+	if holds {
+		return &SelfRegistrationTenantHoldsDataError{TenantID: tenantID, What: "database rows"}
+	}
+	return nil
+}
+
+// tenantAppIndexCounter counts a tenant's application index entries,
+// including any whose record cannot be read.
+type tenantAppIndexCounter interface {
+	CountTenantAppIndex(ctx context.Context, tenantID string) (int, error)
+}
+
+// RecordSelfRegistrant writes userID as the registrant of registration
+// registrationID. It is refused when the record carries another registration,
+// a claim, or a different registrant.
+func (m *DefaultTenantManager) RecordSelfRegistrant(ctx context.Context, tenantID, registrationID string, userID uint64) error {
 	fencer, err := m.selfRegistrationFencer(tenantID)
 	if err != nil {
 		return err
 	}
-	_, err = fencer.swapSelfRegistration(ctx, tenantID, fence, []string{SelfRegistrationDiscarding, SelfRegistrationDiscarded}, func(t Tenant) Tenant {
+	_, err = fencer.swapSelfRegistration(ctx, tenantID, registrantCheck(registrationID, userID), func(t Tenant) Tenant {
+		reg := *t.SelfRegistration
+		reg.RegistrantID = userID
+		t.SelfRegistration = &reg
+		return t
+	})
+	return err
+}
+
+// registrantCheck accepts an unclaimed record of registration registrationID
+// that records no registrant, or already records userID.
+func registrantCheck(registrationID string, userID uint64) func(*Tenant) error {
+	return func(t *Tenant) error {
+		cur := t.SelfRegistration
+		if cur == nil || registrationID == "" || cur.ID != registrationID {
+			return &SelfRegistrationClaimError{TenantID: t.ID, Reason: SelfRegistrationClaimFinished}
+		}
+		if cur.State != "" || (cur.RegistrantID != 0 && cur.RegistrantID != userID) {
+			return &SelfRegistrationClaimError{TenantID: t.ID, Reason: SelfRegistrationClaimLost, HeldBy: cur.State, LeaseUntil: cur.LeaseUntil}
+		}
+		return nil
+	}
+}
+
+// CommitSelfRegistrationDiscard records the registration as discarded under
+// the caller's fence and removes nothing. It changes only the state, so the
+// fence stays valid and the discard can be committed again by the same
+// holder; a fence whose claim was taken over is refused with
+// SelfRegistrationClaimLost.
+func (m *DefaultTenantManager) CommitSelfRegistrationDiscard(ctx context.Context, tenantID string, fence SelfRegistrationFence) error {
+	fencer, err := m.selfRegistrationFencer(tenantID)
+	if err != nil {
+		return err
+	}
+	_, err = fencer.swapSelfRegistration(ctx, tenantID, fenceCheck(fence, SelfRegistrationDiscarding, SelfRegistrationDiscarded), func(t Tenant) Tenant {
 		reg := *t.SelfRegistration
 		reg.State = SelfRegistrationDiscarded
 		t.SelfRegistration = &reg
 		return t
 	})
-	if err != nil {
-		return err
-	}
-	return m.deprovisionTenant(ctx, tenantID)
+	return err
 }
 
 // AddSettingsObserver registers an observer notified after each successful
@@ -573,7 +769,9 @@ func NewDefaultTenantManager(storage TenantStorage) *DefaultTenantManager {
 
 // CreateTenant creates a new tenant with the specified options.
 // It validates the tenant ID, generates one if not provided, and initializes
-// default settings and quotas.
+// default settings and quotas. The existence check is only a fast path: the
+// stored create is decided once by the store, so of concurrent creates of
+// one id exactly one succeeds and every other caller gets ErrAlreadyExists.
 func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTenantOptions) (*Tenant, error) {
 	// Validate required fields
 	if opts.Name == "" {
@@ -605,14 +803,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to check tenant existence")
 	}
 	if exists {
-		return nil, &dberrors.QBError{
-			Code: dberrors.ErrAlreadyExists,
-			Op:   "iam.CreateTenant",
-			Err:  &IAMMessageError{Message: "tenant already exists: " + tenantID},
-			Context: map[string]interface{}{
-				"tenant_id": tenantID,
-			},
-		}
+		return nil, tenantAlreadyExistsError(tenantID)
 	}
 
 	// Initialize default settings if not provided
@@ -681,6 +872,13 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
 		return m.storage.CreateTenant(ctx, tenant)
 	}); err != nil {
+		// Another caller created this id between the check above and this
+		// create, and the store's create decided for it. The engine-side
+		// tenant is that caller's, so it is left in place.
+		var qe *dberrors.QBError
+		if errors.As(err, &qe) && qe.Code == dberrors.ErrAlreadyExists {
+			return nil, tenantAlreadyExistsError(tenantID)
+		}
 		// Roll back the engine-side tenant creation on BaaS storage failure.
 		rbCtx, cancel := rollbackContext(ctx)
 		defer cancel()
@@ -769,6 +967,19 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	}
 
 	return tenant, nil
+}
+
+// tenantAlreadyExistsError is the error CreateTenant returns when tenantID
+// is taken, whether its existence check or the stored create found it.
+func tenantAlreadyExistsError(tenantID string) error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrAlreadyExists,
+		Op:   "iam.CreateTenant",
+		Err:  &IAMMessageError{Message: "tenant already exists: " + tenantID},
+		Context: map[string]interface{}{
+			"tenant_id": tenantID,
+		},
+	}
 }
 
 // rollbackCreate undoes every provisioning step CreateTenant took before a
@@ -1014,6 +1225,21 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 // engine-side tenant, in that order. DeleteTenant and the fenced
 // DiscardSelfRegistration share it.
 func (m *DefaultTenantManager) deprovisionTenant(ctx context.Context, id string) error {
+	return m.deprovisionTenantWith(ctx, id, deprovisionOptions{sweepUsers: true})
+}
+
+// deprovisionOptions shapes one tenant removal.
+type deprovisionOptions struct {
+	// sweepUsers deprovisions every user the tenant holds first. The
+	// self-registration discard leaves it off: it removed its one account
+	// itself and must never remove anyone else's.
+	sweepUsers bool
+	// beforeDestroy, when set, runs after the users step and before the
+	// first destructive step; an error stops the removal unchanged.
+	beforeDestroy func() error
+}
+
+func (m *DefaultTenantManager) deprovisionTenantWith(ctx context.Context, id string, opts deprovisionOptions) error {
 	// Deprovision the tenant's users through the routed (qrdb-backed) user
 	// store so each user's broker profile and IDMap
 	// records are purged — state the legacy BackendStorage cascade no longer
@@ -1021,7 +1247,7 @@ func (m *DefaultTenantManager) deprovisionTenant(ctx context.Context, id string)
 	// empty page signals the end) rather than assuming a single page. Fail the
 	// tenant delete on any per-user deprovision error (fail-closed, consistent
 	// with the DEK / database / engine steps below).
-	if m.userStorage != nil {
+	if opts.sweepUsers && m.userStorage != nil {
 		const userPage = 1000
 		for {
 			users, listErr := m.userStorage.ListUsers(ctx, id, ListOptions{Limit: userPage})
@@ -1040,6 +1266,12 @@ func (m *DefaultTenantManager) deprovisionTenant(ctx context.Context, id string)
 			if len(users) < userPage {
 				break
 			}
+		}
+	}
+
+	if opts.beforeDestroy != nil {
+		if err := opts.beforeDestroy(); err != nil {
+			return err
 		}
 	}
 
@@ -1158,9 +1390,49 @@ func (m *DefaultTenantManager) ListTenants(ctx context.Context, opts ListOptions
 	return tenants, nil
 }
 
+// checkTenantNotDiscarding refuses a write into a tenant whose unfinished
+// self-registration cleanup has claimed or committed its discard. Every
+// user, role and application create passes CheckQuota, so nothing new lands
+// in a tenant that cleanup is about to remove.
+//
+// A tenant with no catalog record has no self-registration to discard: the
+// engine-provisioned system tenant is one, and its first application (the
+// orchestrator's own client) is created at boot before any record exists.
+// The quota read below already answers such a tenant with no limit.
+func (m *DefaultTenantManager) checkTenantNotDiscarding(ctx context.Context, tenantID string) error {
+	tenant, err := m.storage.GetTenant(ctx, tenantID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil
+		}
+		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CheckQuota", "failed to get tenant")
+	}
+	if reg := tenant.SelfRegistration; reg != nil {
+		switch reg.State {
+		case SelfRegistrationDiscarding, SelfRegistrationDiscarded:
+			return &TenantDiscardingError{TenantID: tenantID}
+		}
+	}
+	return nil
+}
+
+// TenantDiscardingError refuses a write into a tenant whose unfinished
+// self-registration is being discarded: cleanup removes the tenant and
+// everything in it.
+type TenantDiscardingError struct {
+	TenantID string
+}
+
+func (e *TenantDiscardingError) Error() string {
+	return fmt.Sprintf("tenant %q is being removed: its self-registration was abandoned", e.TenantID)
+}
+
 // CheckQuota verifies that a resource increment would not exceed quota limits.
 func (m *DefaultTenantManager) CheckQuota(ctx context.Context, tenantID string, resource string) error {
 	if err := validateTenantIDPattern(tenantID); err != nil {
+		return err
+	}
+	if err := m.checkTenantNotDiscarding(ctx, tenantID); err != nil {
 		return err
 	}
 

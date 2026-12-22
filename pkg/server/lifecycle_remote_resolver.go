@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -22,10 +23,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,6 +77,7 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 	adapter := logger.NewAdapter(s.logger)
 	caCertPath := filepath.Join(s.config.Storage.DataDir, "certs", "ca-chain.crt")
 	pool := newRemoteBackendPool(s.fleetRegistry, s.orchestratorDaemonClient, s.centralTokenEndpoint(), caCertPath, s.config.Orchestration.HostAffinity, adapter)
+	s.configureTokenTrust(pool)
 	// A daemon silent past the heartbeat bound is not dispatched to, and a
 	// spawn that mounts this daemon's signing socket is placed only on an agent
 	// that proved it can reach this daemon's sockets root (go-quicbaas#981).
@@ -98,6 +102,12 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 		s.embeddedDialerRegistry = NewEmbeddedDialerRegistry()
 	}
 	pool.embeddedDialers = s.embeddedDialerRegistry
+
+	// A fleet node is dialed with mutual TLS: this server's node-link client
+	// credential, read at each handshake so a renewed one is presented, and
+	// the CAs that sign fleet node certificates.
+	pool.nodeLinkTLS = s.nodeLinkClientTLS
+	pool.trustGeneration = s.nodeLinkTrustGeneration
 
 	// The embedded agent heartbeats nothing, so placement samples this host
 	// for it. Without a sampler it stays unmeasured and admission refuses it.
@@ -130,11 +140,12 @@ func (s *Server) embeddedHostMetricsSampler(log interfaces.Logger) (fleet.HostMe
 
 // centralTokenEndpoint returns the fully-qualified /oauth2/token URL for this
 // server. The resolver uses it to mint JWTs for outbound daemon calls using
-// the orchestrator's client_credentials app. Falls back to 127.0.0.1 when
-// Server.Host is 0.0.0.0 since the central dials itself.
+// the orchestrator's client_credentials app. The host is the one the node's
+// listeners actually bind (ownListenHost); only when that is a wildcard does
+// the central dial itself on 127.0.0.1. An IPv6 host is bracketed.
 func (s *Server) centralTokenEndpoint() string {
-	host := s.config.Server.Host
-	if host == "" || host == "0.0.0.0" {
+	host, wildcard := ownListenHost(&s.config.Server)
+	if wildcard {
 		host = "127.0.0.1"
 	}
 	port := s.config.Server.REST.Port
@@ -143,7 +154,121 @@ func (s *Server) centralTokenEndpoint() string {
 		// reach the OIDC provider which is registered on both transports.
 		port = s.config.Server.GRPC.Port
 	}
-	return fmt.Sprintf("https://%s:%d/oauth2/token", host, port)
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/oauth2/token"
+}
+
+// ownListenHost returns the host this server's listeners actually bind: the
+// enabled listeners' shared bind_address (NodeListenHost), or server.host when
+// none is set. On a conflict the boot already refuses (buildQRDBConfig), so
+// server.host is only a fallback here. wildcard reports an empty or
+// unspecified address, which is not dialable as such.
+func ownListenHost(cfg *config.ServerConfig) (host string, wildcard bool) {
+	h := cfg.Host
+	if resolved, _, ok := cfg.NodeListenHost(); ok {
+		h = resolved
+	}
+	h = strings.TrimSpace(h)
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		h = h[1 : len(h)-1]
+	}
+	if h == "" {
+		return "", true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsUnspecified() {
+		return h, true
+	}
+	return h, false
+}
+
+// nodeLinkClientTLS returns the mutual TLS this server dials a fleet node's
+// runtime link with: its node-link client credential
+// (nodeLinkClientCredential), which the node accepts as the control
+// plane's, and only the CAs that sign fleet node certificates
+// (nodeLinkRootCAs): the platform CA, with every member's in cluster mode.
+// The listener's certificate is never presented: it may serve TLS only, and
+// what it names does not make it the control plane's. Nil while the platform
+// CA is not ready, its bundle cannot be read or the credential cannot be
+// issued; orchestration.NewRemoteACPBackend then refuses the dial.
+func (s *Server) nodeLinkClientTLS() *tls.Config {
+	roots := s.nodeLinkRootCAs()
+	if roots == nil {
+		return nil
+	}
+	if _, err := s.nodeLinkClientCredential(context.Background()); err != nil {
+		if s.logger != nil {
+			s.logger.Warnf("Fleet node link unavailable: %v", err)
+		}
+		return nil
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    roots,
+		// Read at each handshake, so a renewed credential is the one
+		// presented by a backend built before the renewal.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return s.nodeLinkClientCredential(context.Background())
+		},
+	}
+}
+
+// newTokenSource builds the central token source for a remote backend. When
+// the pool's token URL is this server's own endpoint, the source trusts this
+// server's CA chain (ownCA); any other URL keeps the system roots.
+func (p *remoteBackendPool) newTokenSource() *centralOAuth2TokenSource {
+	ts := newCentralOAuth2TokenSource(p.centralCred, p.tokenURL, p.caCertPath)
+	ts.ownCA = p.tokenURLIsOwn
+	ts.operatorCert = p.tokenOperatorCert
+	ts.operatorCAFile = p.tokenOperatorCAFile
+	ts.caBundle = p.tokenCABundle
+	ts.serverName = p.tokenServerName
+	return ts
+}
+
+// configureTokenTrust marks the pool's token URL as this server's own
+// endpoint, so trust follows the certificate its listener serves: this
+// server's CA chain for a self-issued certificate, the system roots plus the
+// operator's CA file for an operator-provided one.
+func (s *Server) configureTokenTrust(p *remoteBackendPool) {
+	p.tokenURLIsOwn = true
+	p.tokenOperatorCert = s.operatorListenerCert
+	p.tokenOperatorCAFile = s.operatorListenerCAFile
+	// The token URL dials ownListenHost, an IP when the node binds one, while
+	// an operator listener certificate names the configured DNS server.host:
+	// verify that name so the handshake does not fail on the IP.
+	p.tokenServerName = ""
+	if s.operatorListenerCert {
+		if name := configuredPublicName(s.config); name != "" {
+			if host, _ := ownListenHost(&s.config.Server); host != name {
+				p.tokenServerName = name
+			}
+		}
+	}
+	// The embedded CA writes the listener's chain to Security.TLSCAFile only
+	// when this boot defaulted that path, so only then is the file the chain
+	// the token endpoint is served from. An operator's tls_ca_file is their
+	// client trust-anchor set, which need not hold the platform CA: the
+	// token client then trusts the platform CA's own bundle instead.
+	if ca := strings.TrimSpace(s.config.Security.TLSCAFile); ca != "" && s.tlsCAFileDefaulted {
+		p.caCertPath = ca
+	}
+	// An injected CA signs the listener but is not in the system roots or,
+	// necessarily, in TLSCAFile: trust its bundle as well.
+	switch {
+	case s.opts.externalCA != nil:
+		p.tokenCABundle = s.opts.externalCA.CABundle
+	case !s.tlsCAFileDefaulted && !s.operatorListenerCert:
+		p.tokenCABundle = s.platformCABundle
+	}
+}
+
+// platformCABundle returns the PEM chain of the CA that issues this
+// server's self-issued listener certificate.
+func (s *Server) platformCABundle() ([]byte, error) {
+	ca := s.CA()
+	if ca == nil {
+		return nil, &ServerMessageError{Message: "token client: no platform CA to trust"}
+	}
+	return ca.CABundle()
 }
 
 // =============================================================================
@@ -163,6 +288,24 @@ type remoteBackendPool struct {
 	tokenURL    string
 	caCertPath  string
 	logger      interfaces.Logger
+
+	// tokenURLIsOwn is set when tokenURL is this server's own token endpoint
+	// (centralTokenEndpoint), so the exchange trusts this server's CA chain.
+	tokenURLIsOwn bool
+
+	// tokenOperatorCert is set when the token URL's listener serves an
+	// operator certificate, so the exchange keeps the system roots plus the
+	// operator's CA file (tokenOperatorCAFile, empty when none), not this
+	// server's CA chain.
+	tokenOperatorCert   bool
+	tokenOperatorCAFile string
+	// tokenCABundle returns the PEM bundle of a CA injected with WithCA,
+	// which signs the listener; nil when the server runs its own CA.
+	tokenCABundle func() ([]byte, error)
+	// tokenServerName is the TLS server name checked against the operator
+	// listener certificate when the token URL dials an IP the certificate
+	// does not name (configureTokenTrust). Empty verifies the URL's host.
+	tokenServerName string
 
 	// hostAffinityCfg carries the operator-level enforcement default for
 	// host_affinity hints. Per-request HostAffinityStrict overrides via
@@ -198,6 +341,17 @@ type remoteBackendPool struct {
 	// signingAudit records every signature relayed to a fleet node.
 	signingAudit orchestration.SigningRelayAuditor
 
+	// nodeLinkTLS returns the mutual TLS a fleet node is dialed with (the
+	// control plane's certificate and the cluster CA). Nil, or a nil answer,
+	// leaves a node reachable only through an embedded dialer:
+	// orchestration.NewRemoteACPBackend refuses a dial without TLS.
+	nodeLinkTLS func() *tls.Config
+
+	// trustGeneration names the CAs nodeLinkTLS verifies nodes against
+	// (Server.nodeLinkTrustGeneration). A change retires every pooled
+	// backend dialed under the old trust. Nil is a trust that never changes.
+	trustGeneration func() string
+
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
 	// admission refuses.
@@ -221,12 +375,14 @@ type remoteBackendPool struct {
 // pooledDaemon holds every backend instance constructed for one daemon host.
 //
 // THE HOST IS THE INVALIDATION UNIT, THE BACKEND NAME IS THE CACHE AXIS. A
-// daemon replaced at the same address (new registration id) invalidates all of
-// its backends at once, which a flat map keyed by host+backend could only do by
+// daemon replaced at the same address, re-enrolled under another principal or
+// key, or verified under another trust (a new binding) invalidates all of its
+// backends at once, which a flat map keyed by host+backend could only do by
 // scanning; a lookup for a second backend on a live daemon adds an instance
 // beside the first rather than replacing it.
 type pooledDaemon struct {
-	registrationID string
+	// binding is what the backends were dialed against (backendBinding).
+	binding string
 	// backends maps the REQUESTED backend name -> the instance that serves it.
 	backends map[string]*orchestration.RemoteACPBackend
 }
@@ -899,10 +1055,63 @@ func (p *remoteBackendPool) backendFor(
 	reg *orchestration.FleetNode,
 	backend string,
 ) (orchestration.AgentBackend, bool) {
-	if cached, ok := p.cachedBackend(reg, backend); ok {
-		return cached, true
+	// The binding a backend is built for and the pool entry it is filed
+	// under are read together (cachedBackend) and checked together
+	// (storeBackend): a re-binding in between, such as a change of trust,
+	// discards the instance built for the old binding and builds again.
+	for attempt := 0; attempt < remoteBackendBindAttempts; attempt++ {
+		cached, binding, ok := p.cachedBackend(reg, backend)
+		if ok {
+			return cached, true
+		}
+		built, err := p.buildBackend(reg, backend)
+		if err != nil {
+			p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",
+				reg.Host, backend, err)
+			// A refusal the caller can act on travels as it is. Any other
+			// failure towards the node the spawn was placed on (its link
+			// TLS, its credential, the construction) ends the spawn: it
+			// never falls through to a local backend.
+			var noMatch *orchestration.NoMatchingFleetNodeError
+			if errors.As(err, &noMatch) {
+				orchestration.StashResolveError(ctx, noMatch)
+			} else {
+				orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+					NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: err,
+				})
+			}
+			return nil, false
+		}
+		stored, ok := p.storeBackend(reg, backend, binding, built)
+		if !ok {
+			_ = built.CloseAll()
+			continue
+		}
+		p.logger.Infof("remote resolver: routed backend=%q tenant=%s → daemon=%s host=%s primary=%q",
+			backend, reg.TenantID, reg.Name, reg.Host, reg.Backend)
+		return stored, true
 	}
+	p.logger.Warnf("remote resolver: binding kept changing: host=%s backend=%s", reg.Host, backend)
+	orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+		NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: errRemoteBindingChanged,
+	})
+	return nil, false
+}
 
+// remoteBackendBindAttempts bounds how often backendFor rebuilds a backend
+// because the node's binding changed while it was being built.
+const remoteBackendBindAttempts = 3
+
+// errRemoteBindingChanged is the cause recorded when a node's binding kept
+// changing while its backend was being built.
+var errRemoteBindingChanged = errors.New("the node's binding changed while its backend was being built")
+
+// buildBackend constructs the *RemoteACPBackend for the (daemon, backend)
+// pair.
+func (p *remoteBackendPool) buildBackend(
+	reg *orchestration.FleetNode,
+	backend string,
+) (*orchestration.RemoteACPBackend, error) {
 	// For embedded agents, use the bufconn dialer so RPCs stay in-process.
 	// The dialer is keyed by Host, which is the logical agent name set at
 	// registration time (e.g. the hostname or host-affinity tag) — the backend
@@ -924,42 +1133,50 @@ func (p *remoteBackendPool) backendFor(
 	// client tries to hit /oauth2/token. Skip the token source for embedded
 	// agents; only remote daemon backends need OAuth2 bearer tokens.
 	var tokenSource orchestration.RemoteTokenSource
+	var linkTLS *tls.Config
 	if !isEmbedded {
-		tokenSource = newCentralOAuth2TokenSource(p.centralCred, p.tokenURL, p.caCertPath)
-	}
-
-	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      backend,
-		TokenSource:  tokenSource,
-		ConnDialer:   connDialer,
-		Logger:       p.logger,
-		Auditor:      p.auditor,
-		SigningTrait: p.localSigningTrait,
-		SigningAudit: p.signingAudit,
-	})
-	if err != nil {
-		p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",
-			reg.Host, backend, err)
-		// A refusal the caller can act on travels; a construction fault does
-		// not become a silent fall-through to some other backend.
-		var noMatch *orchestration.NoMatchingFleetNodeError
-		if errors.As(err, &noMatch) {
-			orchestration.StashResolveError(ctx, noMatch)
+		tokenSource = p.newTokenSource()
+		if p.nodeLinkTLS != nil {
+			linkTLS = p.nodeLinkTLS()
 		}
-		return nil, false
 	}
 
-	stored := p.storeBackend(reg, backend, built)
-	p.logger.Infof("remote resolver: routed backend=%q tenant=%s → daemon=%s host=%s primary=%q",
-		backend, reg.TenantID, reg.Name, reg.Host, reg.Backend)
-	return stored, true
+	return orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
+		Registration:    reg,
+		Backend:         backend,
+		TokenSource:     tokenSource,
+		ClientTLSConfig: linkTLS,
+		ConnDialer:      connDialer,
+		Logger:          p.logger,
+		Auditor:         p.auditor,
+		SigningTrait:    p.localSigningTrait,
+		SigningAudit:    p.signingAudit,
+	})
+}
+
+// backendBinding names what a backend for reg is dialed against: the
+// registration id, the principal and key it records (which the dial's TLS
+// check pins) and the trust generation the node's chain verifies under. A
+// re-enrolment that changes the key, or a change of trust, makes a new
+// binding, so a backend whose TLS check pins the old key or roots is never
+// reused.
+func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
+	key := ""
+	if reg.Metadata != nil {
+		key = reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey]
+	}
+	trust := ""
+	if p.trustGeneration != nil {
+		trust = p.trustGeneration()
+	}
+	return strings.Join([]string{reg.ID, orchestration.FleetNodePrincipal(reg), key, trust}, "\x00")
 }
 
 // cachedBackend returns the pooled instance for the (daemon, backend) pair.
-// A registration id that no longer matches means the daemon at this host was
-// replaced, so EVERY backend cached for the host is dropped — invalidation is
-// per daemon even though lookup is per backend.
+// A binding that no longer matches (backendBinding) means the daemon at this
+// host was replaced, re-enrolled or is verified under other trust, so EVERY
+// backend cached for the host is dropped — invalidation is per daemon even
+// though lookup is per backend.
 //
 // The dropped instances are not closed here: a session spawned before the
 // replacement still holds its instance and its conn, and closing the pool
@@ -968,44 +1185,54 @@ func (p *remoteBackendPool) backendFor(
 func (p *remoteBackendPool) cachedBackend(
 	reg *orchestration.FleetNode,
 	backend string,
-) (*orchestration.RemoteACPBackend, bool) {
+) (*orchestration.RemoteACPBackend, string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	binding := p.backendBinding(reg)
 	entry, ok := p.entries[reg.Host]
 	if !ok {
-		return nil, false
+		return nil, binding, false
 	}
-	if entry.registrationID != reg.ID {
+	if entry.binding != binding {
 		delete(p.entries, reg.Host)
-		return nil, false
+		return nil, binding, false
 	}
 	cached, ok := entry.backends[backend]
-	return cached, ok
+	return cached, binding, ok
 }
 
-// storeBackend records a freshly constructed instance and returns the one the
-// pool now holds. A concurrent caller that constructed the same pair first
-// wins, so every caller for one (daemon, backend) shares a single conn pool.
+// storeBackend records a freshly constructed instance, built for binding
+// (the binding cachedBackend read), and returns the one the pool now holds. A
+// concurrent caller that constructed the same pair first wins, so every
+// caller for one (daemon, backend) shares a single conn pool.
+//
+// The binding is read again under the same lock as the pool entry: when it
+// is no longer the node's binding, built was made for the old one and is
+// neither stored nor returned (false), and the caller builds again.
 func (p *remoteBackendPool) storeBackend(
 	reg *orchestration.FleetNode,
 	backend string,
+	binding string,
 	built *orchestration.RemoteACPBackend,
-) *orchestration.RemoteACPBackend {
+) (*orchestration.RemoteACPBackend, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.backendBinding(reg) != binding {
+		return nil, false
+	}
 	entry, ok := p.entries[reg.Host]
-	if !ok || entry.registrationID != reg.ID {
+	if !ok || entry.binding != binding {
 		entry = &pooledDaemon{
-			registrationID: reg.ID,
-			backends:       map[string]*orchestration.RemoteACPBackend{},
+			binding:  binding,
+			backends: map[string]*orchestration.RemoteACPBackend{},
 		}
 		p.entries[reg.Host] = entry
 	}
 	if existing, ok := entry.backends[backend]; ok {
-		return existing
+		return existing, true
 	}
 	entry.backends[backend] = built
-	return built
+	return built, true
 }
 
 // =============================================================================
@@ -1025,6 +1252,20 @@ type centralOAuth2TokenSource struct {
 	tokenURL   string
 	loopback   bool
 	caCertPath string
+	// ownCA is set when tokenURL is this server's own token endpoint, so its
+	// certificate comes from this server's CA chain.
+	ownCA bool
+	// operatorCert is set when the token endpoint's listener serves an
+	// operator-provided certificate; the exchange then trusts the system
+	// roots plus operatorCAFile (empty when the operator configured none).
+	operatorCert   bool
+	operatorCAFile string
+	// caBundle, when set, returns the PEM bundle of a CA injected with
+	// WithCA; the operator exchange trusts it as well.
+	caBundle func() ([]byte, error)
+	// serverName, when set, is the name verified against the operator
+	// certificate in place of the token URL's host.
+	serverName string
 
 	// mu guards cached and flight and is never held across the network
 	// call: a caller that finds a fetch in flight waits on it outside the
@@ -1032,6 +1273,10 @@ type centralOAuth2TokenSource struct {
 	mu     sync.Mutex
 	cached *oauth2.Token
 	flight *centralTokenFetch
+	// trusted is the operator or own-CA exchange client, built once and
+	// reused (trustedKey records the trust it was built for); guarded by mu.
+	trusted    *http.Client
+	trustedKey tokenTrustKey
 }
 
 // centralTokenFetch is one token exchange in flight, shared by every caller
@@ -1048,10 +1293,11 @@ const centralTokenExpiryLeeway = 5 * time.Second
 
 // newCentralOAuth2TokenSource constructs the source. The http.Client is the
 // default client — we rely on the central's cert being self-trusted via the
-// system trust store. For loopback-local token endpoint calls (central
-// talking to itself on 127.0.0.1) we build a dedicated http.Client that
-// trusts the daemon's on-disk ca-chain.crt, since the cert was issued by
-// the daemon's own CA and is not in the system trust store.
+// system trust store. For calls to this server's own token endpoint,
+// loopback or not (a loopback URL, or ownCA set by the pool for the URL it
+// derived for itself), we build a dedicated http.Client that trusts the
+// daemon's on-disk ca-chain.crt, since the cert was issued by the daemon's
+// own CA and is not in the system trust store.
 func newCentralOAuth2TokenSource(cred *OrchestratorDaemonClient, tokenURL, caCertPath string) *centralOAuth2TokenSource {
 	return &centralOAuth2TokenSource{
 		client:     &http.Client{Timeout: 15 * time.Second},
@@ -1107,6 +1353,88 @@ func (t *centralOAuth2TokenSource) fetch(ctx context.Context, f *centralTokenFet
 // refresh performs the client_credentials exchange. Uses HTTP Basic auth per
 // RFC 6749 §2.3.1 since that is the form pkg/api/rest/iam_oidc.go's Token
 // handler prefers.
+// exchangeClient returns the HTTP client for the token exchange. A trusted
+// client (operator or own-CA) is built once per token source and reused,
+// so its Transport and connections survive across refreshes; a build error
+// is returned and not cached, so the next refresh tries again.
+func (t *centralOAuth2TokenSource) exchangeClient() (*http.Client, error) {
+	mode := tokenTrustDefault
+	switch {
+	case t.operatorCert:
+		mode = tokenTrustOperator
+	case t.loopback || t.ownCA:
+		mode = tokenTrustOwnCA
+	}
+	if mode == tokenTrustDefault {
+		return t.client, nil
+	}
+	// The trust PEM is read on every exchange, outside the lock, so a CA
+	// file replaced at the same path or a changed injected bundle is
+	// followed: the cached client is reused only while its PEM is unchanged.
+	var (
+		ownPEM, bundlePEM, filePEM []byte
+		err                        error
+	)
+	key := tokenTrustKey{mode: mode}
+	if mode == tokenTrustOperator {
+		bundlePEM, filePEM, err = readOperatorTrustPEM(t.operatorCAFile, t.caBundle)
+		if err != nil {
+			return nil, &ServerCauseError{Message: "operator token client", Cause: err}
+		}
+		h := sha256.New()
+		_, _ = h.Write(bundlePEM)
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(filePEM)
+		copy(key.digest[:], h.Sum(nil))
+	} else {
+		ownPEM, err = t.readOwnTrustPEM()
+		if err != nil {
+			return nil, &ServerCauseError{Message: "loopback token client", Cause: err}
+		}
+		key.digest = sha256.Sum256(ownPEM)
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.trusted != nil && t.trustedKey == key {
+		return t.trusted, nil
+	}
+	var client *http.Client
+	if mode == tokenTrustOperator {
+		client, err = operatorTrustedClientFromPEM(t.operatorCAFile, bundlePEM, filePEM, t.serverName)
+		if err != nil {
+			return nil, &ServerCauseError{Message: "operator token client", Cause: err}
+		}
+	} else {
+		client, err = loopbackTrustedClientFromPEM(t.caCertPath, ownPEM)
+		if err != nil {
+			return nil, &ServerCauseError{Message: "loopback token client", Cause: err}
+		}
+	}
+	if t.trusted != nil {
+		t.trusted.CloseIdleConnections()
+	}
+	t.trusted, t.trustedKey = client, key
+	return client, nil
+}
+
+// tokenTrustKey identifies the trust a cached exchange client was built
+// for; a change of mode or CA file builds a new client.
+type tokenTrustKey struct {
+	mode tokenTrustMode
+	// digest is the sha256 of the trust PEM the client was built from.
+	digest [32]byte
+}
+
+// tokenTrustMode names which trust a token source's exchange client uses.
+type tokenTrustMode int
+
+const (
+	tokenTrustDefault tokenTrustMode = iota
+	tokenTrustOperator
+	tokenTrustOwnCA
+)
+
 func (t *centralOAuth2TokenSource) refresh(ctx context.Context) (*oauth2.Token, error) {
 	body := url.Values{}
 	body.Set("grant_type", "client_credentials")
@@ -1120,13 +1448,9 @@ func (t *centralOAuth2TokenSource) refresh(ctx context.Context) (*oauth2.Token, 
 	req.Header.Set("Accept", "application/json")
 	req.SetBasicAuth(t.cred.ClientID, t.cred.ClientSecret)
 
-	client := t.client
-	if t.loopback {
-		lbClient, lbErr := loopbackTrustedClient(t.caCertPath)
-		if lbErr != nil {
-			return nil, &ServerCauseError{Message: "loopback token client", Cause: lbErr}
-		}
-		client = lbClient
+	client, err := t.exchangeClient()
+	if err != nil {
+		return nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -1185,14 +1509,43 @@ func isLoopback(rawURL string) bool {
 }
 
 // loopbackTrustedClient returns an http.Client that trusts the daemon's own
-// CA chain from disk. Used when the central is talking to itself on 127.0.0.1
-// (the cert is issued by the daemon's CA). QuicBaaS bans insecure TLS, so we
+// CA chain from disk. Used when the central is talking to its own token
+// endpoint, loopback or not (the cert is issued by the daemon's CA). It only
+// replaces the system roots with this server's CA chain; the hostname is
+// still verified. QuicBaaS bans insecure TLS, so we
 // load the on-disk ca-chain.crt explicitly rather than skip verification.
 //
 // The caCertPath is set on the remoteBackendPool at construction time from
-// the server config's data-dir/certs/ca-chain.crt. Empty path returns an
+// the server config's Security.TLSCAFile (data-dir/certs/ca-chain.crt when
+// unset; see configureTokenTrust). Empty path returns an
 // error — there is no fallback to insecure mode.
 func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
+	caPEM, err := readOwnCATrustPEM(caCertPath)
+	if err != nil {
+		return nil, err
+	}
+	return loopbackTrustedClientFromPEM(caCertPath, caPEM)
+}
+
+// readOwnCATrustPEM reads the CA chain the own-CA token client trusts.
+// readOwnTrustPEM returns the chain an own-CA token client trusts: the CA
+// bundle the source was given, when it was given one, and otherwise the
+// ca-chain file at caCertPath.
+func (t *centralOAuth2TokenSource) readOwnTrustPEM() ([]byte, error) {
+	if t.caBundle == nil {
+		return readOwnCATrustPEM(t.caCertPath)
+	}
+	caPEM, err := t.caBundle()
+	if err != nil {
+		return nil, &ServerCauseError{Message: "read the platform CA bundle", Cause: err}
+	}
+	if len(caPEM) == 0 {
+		return nil, &ServerMessageError{Message: "loopbackTrustedClient: the platform CA bundle is empty (QuicBaaS bans insecure TLS)"}
+	}
+	return caPEM, nil
+}
+
+func readOwnCATrustPEM(caCertPath string) ([]byte, error) {
 	if caCertPath == "" {
 		return nil, &ServerMessageError{Message: "loopbackTrustedClient: caCertPath is required (QuicBaaS bans insecure TLS)"}
 	}
@@ -1200,6 +1553,12 @@ func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
 	if err != nil {
 		return nil, &ServerCauseError{Message: fmt.Sprintf("read ca-chain %s", caCertPath), Cause: err}
 	}
+	return caPEM, nil
+}
+
+// loopbackTrustedClientFromPEM builds a client that trusts only the CA chain
+// in caPEM, read from caCertPath.
+func loopbackTrustedClientFromPEM(caCertPath string, caPEM []byte) (*http.Client, error) {
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, &ServerMessageError{Message: fmt.Sprintf("no PEM certs in ca-chain %s", caCertPath)}
@@ -1212,5 +1571,58 @@ func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
 				MinVersion: tls.VersionTLS13,
 			},
 		},
+	}, nil
+}
+
+// readOperatorTrustPEM reads the injected CA bundle (when caBundle is set)
+// and the operator CA file (when caFile is set). A nil result means that
+// source is not configured.
+func readOperatorTrustPEM(caFile string, caBundle func() ([]byte, error)) (bundlePEM, filePEM []byte, err error) {
+	if caBundle != nil {
+		bundlePEM, err = caBundle()
+		if err != nil {
+			return nil, nil, &ServerCauseError{Message: "read injected CA bundle", Cause: err}
+		}
+		if bundlePEM == nil {
+			bundlePEM = []byte{}
+		}
+	}
+	if caFile != "" {
+		filePEM, err = os.ReadFile(caFile)
+		if err != nil {
+			return nil, nil, &ServerCauseError{Message: fmt.Sprintf("read operator CA %s", caFile), Cause: err}
+		}
+		if filePEM == nil {
+			filePEM = []byte{}
+		}
+	}
+	return bundlePEM, filePEM, nil
+}
+
+// operatorTrustedClientFromPEM builds a client that trusts the system roots
+// plus the injected bundle and the operator CA file's PEM, each when set.
+func operatorTrustedClientFromPEM(caFile string, bundlePEM, filePEM []byte, serverName string) (*http.Client, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if bundlePEM != nil && !pool.AppendCertsFromPEM(bundlePEM) {
+		return nil, &ServerMessageError{Message: "no PEM certs in injected CA bundle"}
+	}
+	if filePEM != nil && !pool.AppendCertsFromPEM(filePEM) {
+		return nil, &ServerMessageError{Message: fmt.Sprintf("no PEM certs in operator CA %s", caFile)}
+	}
+	tlsCfg := &tls.Config{
+		RootCAs:    pool,
+		MinVersion: tls.VersionTLS13,
+	}
+	// The operator certificate names the node's DNS name; when the token URL
+	// dials an IP, verify that name rather than the IP.
+	if serverName != "" {
+		tlsCfg.ServerName = serverName
+	}
+	return &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: tlsCfg},
 	}, nil
 }

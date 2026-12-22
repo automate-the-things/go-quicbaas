@@ -65,6 +65,12 @@ func (h *IAMHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An admin-created session carries mfa_verified, device trust and expiry
+	// straight from the request body: it keeps the tenant-admin grant for
+	// every caller (owner ruling 361c).
+	if !h.server.authorizePermissionInTenant(w, r, tenantID, "tenants", "create") {
+		return
+	}
 
 	// Read request body
 	body, err := io.ReadAll(r.Body)
@@ -567,10 +573,11 @@ func (h *IAMHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 
 // revokeCallerCredentials ends the access and refresh credentials the
 // caller's account (qrdb user id callerID) holds in tenantID, through the
-// OIDC provider that stored them. It writes the error response and returns
-// false when the provider is unavailable (503) or a credential could not be
-// revoked (500): a logout that left a credential usable must not report
-// success.
+// OIDC provider that stored them. Only credentials whose recorded owner is
+// callerID are revoked: a subject string can name another account or
+// principal, so no pass selects by subject. It writes the error response and returns false when the provider is
+// unavailable (503) or a credential could not be revoked (500): a logout that
+// left a credential usable must not report success.
 func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Request, tenantID string, callerID uint64) bool {
 	oidcProvider, ok := h.server.service.(interface {
 		GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
@@ -590,6 +597,7 @@ func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Requ
 	// resolved: the subject string differs by login method and can name
 	// another account.
 	if _, err := provider.RevokeSubjectCredentials(r.Context(), tenantID, callerID); err != nil {
+		h.server.logger.WithError(err).Error("iam.sessions: failed to revoke login credentials")
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "failed to revoke login credentials"))
 		return false

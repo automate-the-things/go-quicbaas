@@ -620,7 +620,7 @@ func TestInvalidateLegacySecretHashes_RejectsBadInput(t *testing.T) {
 // failingStore wraps a ServiceAccountStore and fails the operations the
 // migration path depends on, so their error branches are exercised.
 type failingStore struct {
-	ServiceAccountStore
+	fullServiceAccountStore
 	listErr  error
 	putErr   error
 	clearErr error
@@ -630,21 +630,21 @@ func (s *failingStore) ListServiceAccountsIncludingRevoked(ctx context.Context, 
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
-	return s.ServiceAccountStore.ListServiceAccountsIncludingRevoked(ctx, tenantID)
+	return s.fullServiceAccountStore.ListServiceAccountsIncludingRevoked(ctx, tenantID)
 }
 
 func (s *failingStore) PutServiceAccount(ctx context.Context, account *ServiceAccount) error {
 	if s.putErr != nil {
 		return s.putErr
 	}
-	return s.ServiceAccountStore.PutServiceAccount(ctx, account)
+	return s.fullServiceAccountStore.PutServiceAccount(ctx, account)
 }
 
 func (s *failingStore) ClearSecretHashIfUnchanged(ctx context.Context, accountID, expected string) (bool, error) {
 	if s.clearErr != nil {
 		return false, s.clearErr
 	}
-	return s.ServiceAccountStore.ClearSecretHashIfUnchanged(ctx, accountID, expected)
+	return s.fullServiceAccountStore.ClearSecretHashIfUnchanged(ctx, accountID, expected)
 }
 
 func TestInvalidateLegacySecretHashes_PropagatesStoreErrors(t *testing.T) {
@@ -655,7 +655,7 @@ func TestInvalidateLegacySecretHashes_PropagatesStoreErrors(t *testing.T) {
 	clearErr := errors.New("clear failed")
 
 	// The listing failure aborts before any account is inspected.
-	store := &failingStore{ServiceAccountStore: NewInMemoryServiceAccountStore(), listErr: listErr}
+	store := &failingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore(), listErr: listErr}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -669,7 +669,7 @@ func TestInvalidateLegacySecretHashes_PropagatesStoreErrors(t *testing.T) {
 	}
 
 	// A write failure stops the sweep and reports what was already cleared.
-	writeStore := &failingStore{ServiceAccountStore: NewInMemoryServiceAccountStore()}
+	writeStore := &failingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore()}
 	writeSvc, err := NewOrchestratorAuthService(writeStore, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -700,7 +700,7 @@ func TestInvalidateLegacySecretHashes_PropagatesStoreErrors(t *testing.T) {
 // which is exactly the window where a concurrent writer would be lost. It makes
 // the race deterministic rather than hoping the scheduler reproduces it.
 type interleavingStore struct {
-	ServiceAccountStore
+	fullServiceAccountStore
 	beforeClear func()
 }
 
@@ -710,7 +710,7 @@ func (s *interleavingStore) ClearSecretHashIfUnchanged(ctx context.Context, acco
 		s.beforeClear = nil // fire once, so the hook's own writes are not re-entered
 		hook()
 	}
-	return s.ServiceAccountStore.ClearSecretHashIfUnchanged(ctx, accountID, expected)
+	return s.fullServiceAccountStore.ClearSecretHashIfUnchanged(ctx, accountID, expected)
 }
 
 func TestInvalidateLegacySecretHashes_DoesNotClobberAConcurrentRotation(t *testing.T) {
@@ -720,7 +720,7 @@ func TestInvalidateLegacySecretHashes_DoesNotClobberAConcurrentRotation(t *testi
 	// wrote back unconditionally, a secret issued in that window would be
 	// wiped and the operator would be holding credentials that never worked.
 	ctx := context.Background()
-	store := &interleavingStore{ServiceAccountStore: NewInMemoryServiceAccountStore()}
+	store := &interleavingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore()}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -775,7 +775,7 @@ func TestInvalidateLegacySecretHashes_DoesNotResurrectAConcurrentRevocation(t *t
 	// unconditional write-back would restore Revoked=false and bring an
 	// account somebody had just shut off back to life.
 	ctx := context.Background()
-	store := &interleavingStore{ServiceAccountStore: NewInMemoryServiceAccountStore()}
+	store := &interleavingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore()}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -810,7 +810,7 @@ func TestInvalidateLegacySecretHashes_DoesNotResurrectAConcurrentDeletion(t *tes
 	// write would be undone by the store that follows, bringing back a record
 	// deletion had already reported gone.
 	ctx := context.Background()
-	store := &interleavingStore{ServiceAccountStore: NewInMemoryServiceAccountStore()}
+	store := &interleavingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore()}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -937,7 +937,7 @@ func TestAuthenticateServiceAccount_SurfacesStoreFailures(t *testing.T) {
 	ctx := context.Background()
 	outage := errors.New("store unavailable")
 
-	store := &lookupFailingStore{ServiceAccountStore: NewInMemoryServiceAccountStore(), lookupErr: outage}
+	store := &lookupFailingStore{fullServiceAccountStore: newFullInMemoryServiceAccountStore(), lookupErr: outage}
 	svc, err := NewOrchestratorAuthService(store, &orchestratorTestLogger{})
 	if err != nil {
 		t.Fatalf("NewOrchestratorAuthService: %v", err)
@@ -953,8 +953,8 @@ func TestAuthenticateServiceAccount_SurfacesStoreFailures(t *testing.T) {
 
 	// A missing record still fails closed and opaquely.
 	notFound := &lookupFailingStore{
-		ServiceAccountStore: NewInMemoryServiceAccountStore(),
-		lookupErr:           &ServiceAccountNotFoundError{AccountID: "client_id=client-id"},
+		fullServiceAccountStore: newFullInMemoryServiceAccountStore(),
+		lookupErr:               &ServiceAccountNotFoundError{AccountID: "client_id=client-id"},
 	}
 	notFoundSvc, err := NewOrchestratorAuthService(notFound, &orchestratorTestLogger{})
 	if err != nil {
@@ -968,7 +968,7 @@ func TestAuthenticateServiceAccount_SurfacesStoreFailures(t *testing.T) {
 
 // lookupFailingStore fails only the client-ID lookup.
 type lookupFailingStore struct {
-	ServiceAccountStore
+	fullServiceAccountStore
 	lookupErr error
 }
 
@@ -976,7 +976,7 @@ func (s *lookupFailingStore) GetServiceAccountByClientID(ctx context.Context, cl
 	if s.lookupErr != nil {
 		return nil, s.lookupErr
 	}
-	return s.ServiceAccountStore.GetServiceAccountByClientID(ctx, clientID)
+	return s.fullServiceAccountStore.GetServiceAccountByClientID(ctx, clientID)
 }
 
 func TestInvalidateLegacySecretHashes_ClearsRevokedRecords(t *testing.T) {

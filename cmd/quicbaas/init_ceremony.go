@@ -114,8 +114,8 @@ Register each officer first so their CSR is signed and bound:
 
 Example:
   quicbaas init initialize \
-      --so-pin "$SO_PIN" \
-      --user-pin "$USER_PIN" \
+      --so-pin-file /run/secrets/so-pin \
+      --user-pin-file /run/secrets/user-pin \
       --threshold 2 \
       --so alice:alice.csr \
       --so bob:bob.csr \
@@ -124,10 +124,7 @@ Example:
 	}
 	cmd.Flags().StringVar(&initServer, "server", "",
 		"Override the global --address for this call (optional)")
-	cmd.Flags().StringVar(&initSOPin, "so-pin", "",
-		"Security Officer PIN (required)")
-	cmd.Flags().StringVar(&initUserPin, "user-pin", "",
-		"User PIN (required)")
+	addPINFlags(cmd, "required; ", soPINInput(&initSOPin), userPINInput(&initUserPin))
 	cmd.Flags().IntVar(&initThreshold, "threshold", 0,
 		"Shamir M-of-N threshold. Omit or set below 2 for single-admin mode")
 	cmd.Flags().StringSliceVar(&initOfficerSpec, "so", nil,
@@ -143,11 +140,19 @@ Example:
 
 // runInitInitializeCommand executes 'init initialize'.
 func runInitInitializeCommand(cmd *cobra.Command, _ []string) error {
-	if initSOPin == "" {
-		return errors.Newf(errors.ErrInvalidInput, "init.initialize", "--so-pin is required")
+	pins, release, err := resolvePINs(cmd, "init.initialize",
+		soPINInput(&initSOPin), userPINInput(&initUserPin))
+	if err != nil {
+		return formatError(err)
 	}
-	if initUserPin == "" {
-		return errors.Newf(errors.ErrInvalidInput, "init.initialize", "--user-pin is required")
+	defer release()
+	if !pins.has(0) {
+		return errors.Newf(errors.ErrInvalidInput, "init.initialize",
+			"--so-pin is required (or --so-pin-file, or set "+soPINEnv+")")
+	}
+	if !pins.has(1) {
+		return errors.Newf(errors.ErrInvalidInput, "init.initialize",
+			"--user-pin is required (or --user-pin-file, or set "+userPINEnv+")")
 	}
 
 	officers, err := parseCeremonyOfficers(initOfficerSpec)
@@ -168,9 +173,12 @@ func runInitInitializeCommand(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
 
+	// The SO PIN travels in the request's SOPin field only; the transport
+	// scopes it to this one ceremony call. Binding it to ctx would also put
+	// it on the handshake and login requests the transport makes first.
 	resp, err := client.CeremonyInitialize(ctx, &qrdbtransport.CeremonyInitializeRequest{
-		SOPin:                  initSOPin,
-		UserPin:                initUserPin,
+		SOPin:                  pins.field(0),
+		UserPin:                pins.field(1),
 		CredentialSealStrategy: initCredSeal,
 		Threshold:              initThreshold,
 		Officers:               officers,
@@ -389,6 +397,31 @@ func runInitOfficerStatusCommand(cmd *cobra.Command, _ []string) error {
 // count is reported so the operator can confirm the split happened, but the
 // shares themselves are not here and never will be — they are held in the
 // daemon until each officer claims theirs.
+// ceremonyInitializeSummary is the public view of a ceremony result that
+// --output json prints. It is an explicit allow-list: the raw
+// CeremonyInitializeResponse is never encoded, so a secret field go-qrdb adds
+// to it (the generated administrator's private key, Codex 7595 P1 1, #1927)
+// cannot reach stdout, where bootstrap and CI logs capture it. A field is
+// added here only when it is safe to print.
+type ceremonyInitializeSummary struct {
+	SPKIPin    string `json:"spki_pin"`
+	CACertPEM  string `json:"ca_cert_pem"`
+	TLSCertPEM string `json:"tls_cert_pem"`
+	State      string `json:"state"`
+	ShareCount int    `json:"share_count"`
+}
+
+// newCeremonyInitializeSummary copies the public fields of resp.
+func newCeremonyInitializeSummary(resp *qrdbtransport.CeremonyInitializeResponse) ceremonyInitializeSummary {
+	return ceremonyInitializeSummary{
+		SPKIPin:    resp.SPKIPin,
+		CACertPEM:  resp.CACertPEM,
+		TLSCertPEM: resp.TLSCertPEM,
+		State:      resp.State,
+		ShareCount: resp.ShareCount,
+	}
+}
+
 func formatCeremonyInitializeResponse(
 	resp *qrdbtransport.CeremonyInitializeResponse,
 	format string,
@@ -404,7 +437,7 @@ func formatCeremonyInitializeResponse(
 	if outputFormat == cli.OutputFormatJSON {
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
-		return encoder.Encode(resp)
+		return encoder.Encode(newCeremonyInitializeSummary(resp))
 	}
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)

@@ -109,8 +109,8 @@ type recoveryServer struct {
 func (m *recoveryServer) Agent() orchestration.AgentService { return m.agentService }
 
 // recoverPeerCert mints a self-signed certificate carrying the OU=tenant
-// (#1388) + ClientAuth EKU + tenant-scoped svc SPIFFE SAN the recoverer
-// validates.
+// (#1388), clientAuth and serverAuth EKUs, the CN as a name, and the
+// tenant-scoped svc SPIFFE SAN the recoverer validates.
 func recoverPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
 	t.Helper()
 	tmpl := &x509.Certificate{
@@ -123,7 +123,7 @@ func recoverPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		URIs:        []*url.URL{fleetNodeSPIFFEURI(t, tenantID, cn)},
 	}
-	return tmpl
+	return asFleetNodeCert(tmpl)
 }
 
 // newRecoveryTestServer wires a Server with a heartbeat-mock agent
@@ -354,10 +354,9 @@ func TestHeartbeat_RejectsUnknownIDWithWrongTenant(t *testing.T) {
 	}
 }
 
-// TestHeartbeat_RejectsUnknownIDWithMissingOU asserts a cert that does
-// not carry the canonical OU=agents stamp is refused even when the
-// (tenant, CN) would otherwise derive a matching agentID. This blocks
-// any cert minted for a different role from driving recovery.
+// TestHeartbeat_RejectsUnknownIDWithMissingOU asserts a cert whose subject
+// OU carries no tenant (#1388) is refused even when the (tenant, CN) would
+// otherwise derive a matching agentID.
 func TestHeartbeat_RejectsUnknownIDWithMissingOU(t *testing.T) {
 	const tenantID = "acme"
 	const cn = "198.51.100.91"
@@ -366,10 +365,10 @@ func TestHeartbeat_RejectsUnknownIDWithMissingOU(t *testing.T) {
 		Subject: pkix.Name{
 			CommonName:   cn,
 			Organization: []string{tenantID},
-			// No OU stamp.
+			// No OU: no tenant.
 		},
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
+	asFleetNodeCert(cert)
 	agentID := iam.FleetNodeAppName(tenantID, cn)
 
 	srv, _, registrar := newRecoveryTestServer(t, 100)
@@ -379,7 +378,7 @@ func TestHeartbeat_RejectsUnknownIDWithMissingOU(t *testing.T) {
 		t.Fatalf("expected 404 on missing OU, got %d", rec.Code)
 	}
 	if calls := registrar.snapshot(); len(calls) != 0 {
-		t.Errorf("registrar must not be called without OU=agents")
+		t.Errorf("registrar must not be called without a tenant OU")
 	}
 }
 

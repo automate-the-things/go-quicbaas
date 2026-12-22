@@ -43,6 +43,8 @@ type hostTestRoute struct {
 	method  string
 	pattern string
 	public  bool
+	// perm is the route's permission; empty means "device:read".
+	perm string
 }
 
 func (m *hostTestModule) Name() string { return m.name }
@@ -54,7 +56,11 @@ func (m *hostTestModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 			r.HandlePublic(rt.method, rt.pattern, h)
 			continue
 		}
-		r.Handle(rt.method, rt.pattern, qrdbsdk.Permission("device:read"), h)
+		perm := rt.perm
+		if perm == "" {
+			perm = "device:read"
+		}
+		r.Handle(rt.method, rt.pattern, qrdbsdk.Permission(perm), h)
 	}
 }
 

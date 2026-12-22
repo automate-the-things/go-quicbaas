@@ -93,17 +93,6 @@ type HooksConfig struct {
 
 	// Surfacing bounds the Blocked hook's post to the issue.
 	Surfacing SurfacePolicy
-
-	// Trains is the merge train's queue. Nil builds a hook set that cannot
-	// train: a project whose binding enables the train is then refused at
-	// the moment its change would have been queued, rather than merged one at
-	// a time behind the operator's back.
-	Trains TrainStore
-
-	// TrainNudger wakes the project's train when a change is queued. Required
-	// when Trains is set: a change queued with nothing to wake the train waits
-	// for the backstop sweep.
-	TrainNudger TrainNudger
 }
 
 // Hooks is the module's orchestration.JobLifecycleHooks.
@@ -117,9 +106,6 @@ type Hooks struct {
 	waiter     RetryWaiter
 	surfacing  SurfacePolicy
 	now        func() time.Time
-
-	trains      TrainStore
-	trainNudger TrainNudger
 }
 
 var _ orchestration.JobLifecycleHooks = (*Hooks)(nil)
@@ -139,8 +125,6 @@ func NewHooks(cfg HooksConfig) (*Hooks, error) {
 		return nil, &InvalidInputError{Field: "forges", Message: "pull requests and labels are written through the forge adapter"}
 	case cfg.MergeAttempts < 0:
 		return nil, &InvalidInputError{Field: "merge_attempts", Message: "must not be negative"}
-	case cfg.Trains != nil && cfg.TrainNudger == nil:
-		return nil, &InvalidInputError{Field: "train_nudger", Message: "a change queued for a train has to wake the train"}
 	}
 	if err := cfg.Surfacing.Validate(); err != nil {
 		return nil, err
@@ -157,7 +141,6 @@ func NewHooks(cfg HooksConfig) (*Hooks, error) {
 		projects: cfg.Projects, bindings: cfg.Bindings, deliveries: cfg.Deliveries, tasks: cfg.Tasks,
 		forges: cfg.Forges, attempts: attempts, waiter: waiter,
 		surfacing: cfg.Surfacing.Resolved(), now: func() time.Time { return time.Now().UTC() },
-		trains: cfg.Trains, trainNudger: cfg.TrainNudger,
 	}, nil
 }
 
@@ -266,6 +249,12 @@ func branchPlanFor(a *attempt, issue *ForgeIssue) (BranchPlan, error) {
 	if err != nil {
 		return BranchPlan{}, err
 	}
+	// THE AI-NATIVE PROFILE HAS NO CARVE-OUT. Its chain promises a pull
+	// request, review, checks and train for every change, so a strategy's
+	// direct-push exemption does not apply under it.
+	if a.binding.Profile == ProfileAINative {
+		plan.RequiresPullRequest = true
+	}
 	return pinnedBranch(plan, a.task).Resolve(a.project.Git.DefaultBranch), nil
 }
 
@@ -285,8 +274,11 @@ func (h *Hooks) loadIssue(ctx context.Context, a *attempt) (*ForgeIssue, error) 
 // Prepare
 // =============================================================================
 
-// Prepare implements orchestration.JobLifecycleHooks: the attempt's branch
-// is planned, the Delivery records it, and the issue is labelled in
+// Prepare implements orchestration.JobLifecycleHooks. It runs the launch
+// gates first: the lane launches on its issue's open pull request branch
+// (the epic PR branch), a lane that is not a main fix is refused while the
+// base is red (*LaneRefusedError), and at the open-PR cap the pull request
+// is held draft. Then the attempt's branch is planned, the Delivery records it, and the issue is labelled in
 // progress. NOTHING is materialised on the daemon's filesystem.
 //
 // The empty work directory is deliberate and is the whole point of the
@@ -314,6 +306,23 @@ func (h *Hooks) Prepare(ctx context.Context, job *orchestration.JobContext) (str
 	if err != nil {
 		return "", err
 	}
+	pulls, err := a.forge.ListOpenPullRequests(ctx, a.repo)
+	if err != nil {
+		return "", err
+	}
+	// An adopted pull request pins its own branch; every other lane
+	// launches on its issue's open pull request when there is one, found by
+	// the issue number so a renamed issue keeps its pull request.
+	if strings.TrimSpace(a.task.Metadata[MetadataPullRequestBranch]) == "" {
+		branch, err := laneLaunchBranch(a.repo, &IssueRef{Number: a.issue, Title: a.task.Subject}, plan.Branch, pulls)
+		if err != nil {
+			return "", err
+		}
+		if branch != plan.Branch {
+			plan.Branch = branch
+			plan.RequiresPullRequest = true
+		}
+	}
 	prior, err := h.deliveries.GetDelivery(ctx, job.TenantID, job.TaskID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return "", err
@@ -328,12 +337,28 @@ func (h *Hooks) Prepare(ctx context.Context, job *orchestration.JobContext) (str
 	if prior != nil && prior.Attempt == job.Attempt && prior.Branch == plan.Branch {
 		return "", h.moveLabelsOn(ctx, a, issue, LabelInProgress)
 	}
+	// A NEW LAUNCH PASSES THE LAUNCH GATES FIRST: a lane that is not a main
+	// fix is refused while the base is red, and at the open-PR cap its pull
+	// request is opened draft. A refused lane writes no Delivery and moves
+	// no label.
+	base, err := readBaseState(ctx, a.forge, a.repo, a.project.Git.DefaultBranch, h.now())
+	if err != nil {
+		return "", err
+	}
+	decision, err := laneLaunchGate(base, issue.Labels, a.binding.OpenPRCapPolicy(), pulls)
+	if err != nil {
+		return "", err
+	}
+	if !decision.admit {
+		return "", &LaneRefusedError{Issue: a.issue, Reason: decision.reason}
+	}
 	// A later attempt continues the branch an earlier one pushed, so the
 	// pull request and its reviews carry over.
 	delivery := &Delivery{
 		TaskID: job.TaskID, ProjectID: job.ProjectID, Attempt: job.Attempt,
 		Branch: plan.Branch, Base: plan.Base, Target: plan.Target,
 		RequiresPullRequest: plan.RequiresPullRequest, DeleteAfterMerge: plan.DeleteAfterMerge,
+		HoldDraft: decision.holdDraft,
 	}
 	// The no-change turn carries over REGARDLESS of the branch, because it
 	// is a fact about the task's last attempt rather than about the branch
@@ -401,6 +426,7 @@ func (h *Hooks) Reviewable(ctx context.Context, job *orchestration.JobContext) e
 			Body:    pullRequestBody(a, job),
 			HeadRef: delivery.Branch,
 			BaseRef: delivery.Target,
+			Draft:   delivery.HoldDraft,
 		})
 	}
 	if err != nil {
@@ -617,18 +643,12 @@ func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) err
 	if pr == nil {
 		return &NotFoundError{Entity: "pull request", TenantID: job.TenantID, ID: subject}
 	}
-	landed, err := h.trainLanding(ctx, job, delivery)
-	if err != nil {
-		return err
-	}
-	if landed != nil {
-		if err := h.closeLanded(ctx, a, pr, landed); err != nil {
+	switch {
+	case pr.Merged:
+		if err := h.confirmClosed(ctx, a, pr.Number, pr.MergeSHA); err != nil {
 			return err
 		}
-		if err := h.deleteLandedBranch(ctx, a, delivery); err != nil {
-			return err
-		}
-	} else if !pr.Merged {
+	default:
 		if delivery.HeadSHA == "" {
 			return &HeadMovedError{Subject: subject, Reviewed: "", Current: pr.HeadSHA}
 		}
@@ -656,6 +676,17 @@ func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) err
 		if err := h.merge(ctx, a.forge, a.repo, pr.Number, spec, delivery.HeadSHA); err != nil {
 			return err
 		}
+		merged, err := a.forge.GetPullRequest(ctx, a.repo, pr.Number)
+		if err != nil {
+			return err
+		}
+		mergeSHA := ""
+		if merged != nil {
+			mergeSHA = merged.MergeSHA
+		}
+		if err := h.confirmClosed(ctx, a, pr.Number, mergeSHA); err != nil {
+			return err
+		}
 	}
 	if err := h.updateDelivery(ctx, job, delivery, func(d *Delivery) {
 		d.PullRequest.State = PullRequestMerged
@@ -671,13 +702,69 @@ func (h *Hooks) Complete(ctx context.Context, job *orchestration.JobContext) err
 	if err := h.moveMemberLabels(ctx, a, LabelMerged); err != nil {
 		return err
 	}
-	if landed != nil {
-		// THE ENTRY'S WORK IS DONE: the delivery now records the landing
-		// itself. Removed last, so a Complete that fails above finds the
-		// entry again on its retry and finishes the same way.
-		return h.trains.DeleteTrainEntry(ctx, job.TenantID, job.ProjectID, job.TaskID)
+	return nil
+}
+
+// issueClosedMarker tags the comment confirmClosed leaves on an issue it
+// closes itself, so a retried Complete finds it and does not post again.
+const issueClosedMarker = "quicbaas-sdlc:issue-closed"
+
+// confirmClosed reads back every issue the landed change closes and closes
+// any the forge left open.
+//
+// THE CLOSING KEYWORDS ARE A REQUEST, NOT A GUARANTEE: a forge ignores them
+// for a non-default target branch, under a project setting, or when it drops
+// the squash body that carried them. The issue is read back after the merge,
+// and one still open is closed with a comment saying where its change landed.
+// pr is the pull request that landed the change, and mergeSHA the commit on the target, empty when unknown.
+//
+// IDEMPOTENT: a closed issue is skipped, and the comment is posted once per
+// pull request, so a retried Complete neither comments nor closes twice.
+func (h *Hooks) confirmClosed(ctx context.Context, a *attempt, pr int, mergeSHA string) error {
+	marker := issueClosedMarker + " pr=" + strconv.Itoa(pr)
+	for _, number := range a.closes() {
+		issue, err := a.forge.GetIssue(ctx, a.repo, number)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return &NotFoundError{Entity: "issue", ID: IssueRefString(a.repo, number)}
+		}
+		if strings.EqualFold(issue.State, "closed") {
+			continue
+		}
+		comments, err := a.forge.ListIssueComments(ctx, a.repo, number)
+		if err != nil {
+			return err
+		}
+		posted := false
+		for _, comment := range comments {
+			if strings.Contains(comment.Body, marker) {
+				posted = true
+				break
+			}
+		}
+		if !posted {
+			if _, err := a.forge.CommentOnIssue(ctx, a.repo, number, issueClosedComment(pr, mergeSHA)); err != nil {
+				return err
+			}
+		}
+		if err := a.forge.CloseIssue(ctx, a.repo, number); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// issueClosedComment is the comment confirmClosed leaves on an issue the
+// forge did not close.
+func issueClosedComment(pr int, mergeSHA string) string {
+	line := "The change landed in #" + strconv.Itoa(pr)
+	if mergeSHA != "" {
+		line += " at " + shortSHA(mergeSHA)
+	}
+	return "<!-- " + issueClosedMarker + " pr=" + strconv.Itoa(pr) + " -->\n" +
+		line + ", and the forge left this issue open, so it is closed here.\n"
 }
 
 // merge issues the merge, retrying only while the forge reports itself

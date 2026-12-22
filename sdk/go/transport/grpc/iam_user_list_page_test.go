@@ -55,9 +55,10 @@ func (p *userPagingIAMServer) ListUsers(_ context.Context, req *iampb.ListUsersR
 	return &iampb.ListUsersResponse{Users: pagingWindow(req.Offset, req.Limit), Total: userPagingTotal}, nil
 }
 
-// rowCountIAMServer is the production shape: it serves the same 150-user
-// window but reports as Total only the rows it returned, exactly as
-// pkg/api/grpc's IAMServiceAdapter does.
+// rowCountIAMServer serves the same 150-user window but reports as Total
+// only the rows it returned. The production IAMServiceAdapter counts the
+// whole listing instead; this shape pins that the SDK pages by its
+// lookahead row and reports whatever total the server sent.
 type rowCountIAMServer struct {
 	iampb.UnimplementedIAMServiceServer
 	gotLimit int32
@@ -159,8 +160,8 @@ func TestIAMService_ListUsers_PagesWhenTotalIsRowCount(t *testing.T) {
 		t.Fatalf("first page: %d users, HasMore %v, token %q; want 100, true, \"100\"",
 			len(first.Users), first.Pagination.HasMore, first.Pagination.NextPageToken)
 	}
-	if first.Pagination.TotalCount != 100 {
-		t.Fatalf("first page: TotalCount %d, want 100", first.Pagination.TotalCount)
+	if first.Pagination.TotalCount != 101 {
+		t.Fatalf("first page: TotalCount %d, want the server's 101", first.Pagination.TotalCount)
 	}
 
 	last, err := listUsersAt(t, h, first.Pagination.NextPageToken)
@@ -173,6 +174,44 @@ func TestIAMService_ListUsers_PagesWhenTotalIsRowCount(t *testing.T) {
 	}
 	if last.Pagination.TotalCount != 50 {
 		t.Fatalf("last page: TotalCount %d, want 50", last.Pagination.TotalCount)
+	}
+}
+
+// boundaryIAMServer serves a 101-user tenant and reports the whole listing's
+// total, as the production IAMServiceAdapter does.
+type boundaryIAMServer struct {
+	iampb.UnimplementedIAMServiceServer
+}
+
+func (b *boundaryIAMServer) ListUsers(_ context.Context, req *iampb.ListUsersRequest) (*iampb.ListUsersResponse, error) {
+	const total = 101
+	n := int(req.Limit)
+	if rest := total - int(req.Offset); n > rest {
+		n = rest
+	}
+	users := make([]*iampb.User, 0, n)
+	for i := 0; i < n; i++ {
+		users = append(users, sampleUser())
+	}
+	return &iampb.ListUsersResponse{Users: users, Total: total}, nil
+}
+
+// TestIAMService_ListUsers_KeepsTheServerTotalAtTheLookaheadBoundary pins
+// review finding 18: with 101 matching users and a page of 100 the lookahead
+// result's length equals the server's total, which is still the real count.
+func TestIAMService_ListUsers_KeepsTheServerTotalAtTheLookaheadBoundary(t *testing.T) {
+	h := newFakeIAMHandler(t, &boundaryIAMServer{})
+
+	first, err := listUsersAt(t, h, "")
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if len(first.Users) != 100 || !first.Pagination.HasMore || first.Pagination.NextPageToken != "100" {
+		t.Fatalf("first page: %d users, HasMore %v, token %q; want 100, true, \"100\"",
+			len(first.Users), first.Pagination.HasMore, first.Pagination.NextPageToken)
+	}
+	if first.Pagination.TotalCount != 101 {
+		t.Fatalf("first page: TotalCount %d, want the server's 101", first.Pagination.TotalCount)
 	}
 }
 

@@ -123,7 +123,7 @@ func (p *OIDCProvider) IssueSessionToken(ctx context.Context, identity SessionId
 		JTI:          jti,
 		TenantID:     identity.TenantID,
 		UserID:       user.ID,
-		Roles:        user.Roles,
+		Roles:        EffectiveRoleIDs(user),
 		Groups:       groups,
 		Email:        user.Email,
 		Name:         user.Name,
@@ -270,23 +270,25 @@ func (p *OIDCProvider) RevokeSessionToken(ctx context.Context, token string) err
 	return p.tokenService.RevokeToken(ctx, token)
 }
 
-// RevokeSubjectBearers revokes the subject's unrevoked access and refresh
-// tokens in tenantID, except those minted for keepSessionID (none kept when
-// it is empty), and returns how many it revoked. The first revoke error is
-// returned.
-func (p *OIDCProvider) RevokeSubjectBearers(ctx context.Context, tenantID, subject, keepSessionID string) (int, error) {
-	if tenantID == "" || subject == "" {
-		return 0, errors.New("iam.OIDCProvider.RevokeSubjectBearers: tenant and subject are required")
+// RevokeOwnerBearers revokes the unrevoked access and refresh tokens owned by
+// account uid in tenantID, except those minted for keepSessionID (none kept
+// when it is empty), and returns how many it revoked. Tokens are matched on
+// their recorded owner (see tokenOwner), never on the subject string, which
+// differs by login method and can name another account or principal. The
+// first revoke error is returned.
+func (p *OIDCProvider) RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
+	if tenantID == "" || uid == 0 {
+		return 0, errors.New("iam.OIDCProvider.RevokeOwnerBearers: tenant and account are required")
 	}
 	ctx = withTokenTenant(ctx, tenantID)
 	storage := p.tokenService.storage
-	tokens, err := storage.ListTokensByUser(ctx, subject)
+	tokens, err := storage.ListTokensByOwner(ctx, tenantID, uid)
 	if err != nil {
 		return 0, err
 	}
 	revoked := 0
 	for _, token := range tokens {
-		if token == nil || token.Revoked || token.TenantID != tenantID || token.Subject != subject {
+		if token == nil || token.Revoked || !tokenOwnedBy(token, tenantID, uid) {
 			continue
 		}
 		sid := token.SessionID

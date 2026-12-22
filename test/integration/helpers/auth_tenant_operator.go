@@ -42,6 +42,18 @@ func TenantOperatorGRPCCredentials(t *testing.T) credentials.PerRPCCredentials {
 	return tenantOperatorAuth.grpcCredentials(t)
 }
 
+// TenantOperatorGRPCCredentialsAt is TenantOperatorGRPCCredentials with every
+// bearer logged in at loginURL, the REST endpoint of the node the client
+// calls.
+func TenantOperatorGRPCCredentialsAt(t *testing.T, loginURL string) credentials.PerRPCCredentials {
+	t.Helper()
+	creds, err := tenantOperatorAuth.newGRPCCredentialsAt(context.Background(), loginURL)
+	if err != nil {
+		t.Fatalf("%s gRPC credentials at %s: %v", tenantOperatorAuth.name, loginURL, err)
+	}
+	return creds
+}
+
 // NewTenantOperatorHTTPClient returns NewHTTPClient's client with every
 // request carrying the tenant operator's bearer of the first REST endpoint's
 // cluster.
@@ -89,7 +101,7 @@ func enrollTenantOperator(ctx context.Context, baseURL string) (*enrolledPrincip
 	// The tenant is fresh, so its Operator role carries the identifier go-qrdb
 	// seeds it under. The user is created holding it.
 	operatorRoleID := qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator)
-	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, operatorRoleID, systemBearer)
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, operatorRoleID, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}

@@ -17,8 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,18 +28,8 @@ import (
 func setupTestManager(t *testing.T) (CatalogManager, func()) {
 	t.Helper()
 
-	tmpDir, err := os.MkdirTemp("", "catalog-manager-test-*")
+	storage, err := NewKVStorage(NewMemoryKV())
 	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-
-	dbPath := filepath.Join(tmpDir, "testdb")
-	storage, err := NewPebbleStorage(&PebbleStorageConfig{
-		Path:       dbPath,
-		SyncWrites: false, // Faster for tests
-	})
-	if err != nil {
-		os.RemoveAll(tmpDir)
 		t.Fatalf("failed to create storage: %v", err)
 	}
 
@@ -49,13 +38,11 @@ func setupTestManager(t *testing.T) (CatalogManager, func()) {
 	})
 	if err != nil {
 		storage.Close()
-		os.RemoveAll(tmpDir)
 		t.Fatalf("failed to create manager: %v", err)
 	}
 
 	cleanup := func() {
 		manager.Close()
-		os.RemoveAll(tmpDir)
 	}
 
 	return manager, cleanup
@@ -71,6 +58,61 @@ func createTestEntry(key string) *CatalogEntry {
 	}
 	entry.TenantID = "tenant-1"
 	return entry
+}
+
+// TestManager_PutWaitsForInFlightUpdate checks that a Put cannot land
+// between an Update's read and write, where the Update's stale entry would
+// overwrite the replacement.
+func TestManager_PutWaitsForInFlightUpdate(t *testing.T) {
+	manager, cleanup := setupTestManager(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	const key = "ns1:put-waits-for-update.txt"
+	if err := manager.Put(ctx, createTestEntry(key)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	updateDone := make(chan error, 1)
+	go func() {
+		updateDone <- manager.Update(ctx, key, func(e *CatalogEntry) error {
+			close(entered)
+			<-release
+			e.LastAccessAt = time.Now().UnixNano()
+			return nil
+		})
+	}()
+	<-entered
+
+	replacement := createTestEntry(key)
+	replacement.PrimaryStore.ObjectRef = "bucket/replacement/" + key
+	putDone := make(chan error, 1)
+	go func() { putDone <- manager.Put(ctx, replacement) }()
+
+	select {
+	case err := <-putDone:
+		close(release)
+		t.Fatalf("Put returned (%v) while an Update was in flight", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+
+	if err := <-updateDone; err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if err := <-putDone; err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	got, err := manager.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.PrimaryStore.ObjectRef != replacement.PrimaryStore.ObjectRef {
+		t.Fatalf("ObjectRef = %q, want the Put's %q", got.PrimaryStore.ObjectRef, replacement.PrimaryStore.ObjectRef)
+	}
 }
 
 func TestNewCatalogManager(t *testing.T) {
@@ -1302,6 +1344,75 @@ func TestManagerListByPrefix(t *testing.T) {
 		}
 		if !result.HasMore {
 			t.Error("expected HasMore to be true")
+		}
+	})
+
+	t.Run("pages follow the cursor", func(t *testing.T) {
+		var keys []string
+		cursor := ""
+		for pages := 0; pages < 10; pages++ {
+			result, err := manager.ListByPrefix(ctx, "ns-prefix:", &ListOptions{Limit: 2, Cursor: cursor})
+			if err != nil {
+				t.Fatalf("ListByPrefix failed: %v", err)
+			}
+			keys = append(keys, result.Keys...)
+			if !result.HasMore {
+				if result.NextCursor != "" {
+					t.Errorf("last page NextCursor = %q, want empty", result.NextCursor)
+				}
+				break
+			}
+			if result.NextCursor == "" {
+				t.Fatal("HasMore without a NextCursor")
+			}
+			cursor = result.NextCursor
+		}
+		want := []string{"ns-prefix:dir/file-a.txt", "ns-prefix:dir/file-b.txt", "ns-prefix:dir/file-c.txt"}
+		if strings.Join(keys, ",") != strings.Join(want, ",") {
+			t.Errorf("paged keys = %v, want %v", keys, want)
+		}
+	})
+
+	t.Run("pages with a cursor", func(t *testing.T) {
+		want := make([]string, 0, 5)
+		for i := 0; i < 5; i++ {
+			key := "ns-paged:dir/file-" + string(rune('a'+i)) + ".txt"
+			if err := manager.Put(ctx, createTestEntry(key)); err != nil {
+				t.Fatalf("Put failed: %v", err)
+			}
+			want = append(want, key)
+		}
+
+		var got []string
+		cursor := ""
+		for pages := 0; ; pages++ {
+			if pages > 5 {
+				t.Fatal("paging did not terminate")
+			}
+			result, err := manager.ListByPrefix(ctx, "ns-paged:", &ListOptions{Limit: 2, Cursor: cursor})
+			if err != nil {
+				t.Fatalf("ListByPrefix failed: %v", err)
+			}
+			got = append(got, result.Keys...)
+			if !result.HasMore {
+				if result.NextCursor != "" {
+					t.Errorf("last page NextCursor = %q, want empty", result.NextCursor)
+				}
+				break
+			}
+			if result.NextCursor == "" {
+				t.Fatal("HasMore page has no NextCursor")
+			}
+			cursor = result.NextCursor
+		}
+
+		if len(got) != len(want) {
+			t.Fatalf("got keys %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("key %d = %q, want %q", i, got[i], want[i])
+			}
 		}
 	})
 }

@@ -296,10 +296,20 @@ gets when the registrant does not choose one. It must be one of
 `allowed_isolation_modes` (which defaults to `[keyspace]`); an explicit empty
 value fails validation.
 
+`allowed_isolation_modes` accepts `keyspace` and `barrier` only. `volume` and
+`raft` fail validation: registration begin is anonymous and provisions the
+tenant before the ceremony, and those modes provision dedicated storage or a
+dedicated raft group.
+
 `tenant_barrier_volume_pool` defaults to `default`: the volume pool used for
-tenants created with `barrier` or `volume` isolation. Allowing either mode
-without naming a pool therefore validates; an explicit empty pool with either
-mode allowed fails validation.
+tenants created with `barrier` isolation. Allowing `barrier` without naming a
+pool therefore validates; an explicit empty pool with `barrier` allowed fails
+validation.
+
+At most 256 registrations are pending on a node at once, across every source.
+A begin over that cap answers `429` with a `Retry-After` of the registration
+lifetime (300 seconds), before anything is provisioned; a slot frees when a
+registration finishes or expires.
 
 These checks run in the boot-time config validator, and only when `enabled`
 is `true`: `quicbaasd` refuses to start on an invalid enabled section, naming
@@ -2593,9 +2603,9 @@ Users can request deletion of their personal data with a configurable grace peri
 #### Deletion Flow
 
 1. **Request Deletion**: User initiates deletion request
-2. **Grace Period**: Configurable waiting period of 1 to 90 days. A request that asks for 0 days or fewer gets the server default (`iam.gdpr.deletion_grace_period_days`, 30 when unset), and a request for more than 90 days is refused as invalid input. The request records the authenticated caller as `requested_by`, and a cancellation records it as `cancelled_by`
+2. **Grace Period**: Configurable waiting period of 1 to 90 days. A request that omits the value or asks for 0 days gets the configured server default (`iam.gdpr.deletion_grace_period_days`, 30 when unset) over every transport: gRPC and MCP pass 0 through to the GDPR manager, which alone applies the default. Over REST a negative value also gets the default; over gRPC and MCP a negative value is refused as invalid input. A request for more than 90 days is refused as invalid input. The request records the authenticated caller as `requested_by`, and a cancellation records it as `cancelled_by`
 3. **Cancellation Window**: User can cancel during grace period
-4. **Processing**: After grace period, deletion is executed
+4. **Processing**: After the grace period, the server processes the request on its next hourly pass; a request the pass could not move out of pending is retried on the next pass, and a request whose erasure failed is marked failed and is not re-run. Each request stores, in the same write that creates it, an authorization record of who asked, for whom, in which tenant and under which grant (the subject itself, or `tenants:delete` for another user). A request without that record, or with one that does not match it (one filed before the record existed, or written by any other path), is refused, marked failed and never erased
 5. **Completion**: Summary of deleted data provided
 
 #### Deletion Categories
@@ -2700,6 +2710,7 @@ All GDPR operations are logged to the audit system:
 | `data_deletion.requested` | Deletion request created |
 | `data_deletion.cancelled` | Deletion request cancelled |
 | `data_deletion.completed` | Deletion executed |
+| `data_deletion.failed` | Processing an expired deletion request failed |
 
 ### Protocol Support
 
@@ -2867,6 +2878,8 @@ iam:
 ```
 
 When configured, MCP clients authenticate with the external IdP, and QuicBaaS validates tokens via JWKS.
+
+A federated subject's external index is reserved with a guarded create (put-if-absent) before the link record is written, so two concurrent links of one subject cannot both succeed; a failed link releases the index only while it still names that link.
 
 ### JWT Signing
 

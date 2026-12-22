@@ -93,7 +93,7 @@ func (m *mockKMSManager) GenerateKey(ctx context.Context, attrs *xkmssdk.KeyAttr
 	return m.keys[keyID], nil
 }
 
-func (m *mockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+func (m *mockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, _ bool) (interface{}, error) {
 	if m.importKeyFn != nil {
 		return m.importKeyFn(ctx, keyID, material, algorithm)
 	}
@@ -124,7 +124,8 @@ func (m *mockKMSManager) GetKey(ctx context.Context, keyID string) (interface{},
 			Updated:   key.createdAt,
 		}, nil
 	}
-	return nil, stderrors.New("key not found")
+	// The real manager's shape for a missing key.
+	return nil, &quicbaasErrors.QBError{Code: quicbaasErrors.ErrNotFound, Err: kms.ErrKeyNotFound}
 }
 
 func (m *mockKMSManager) UpdateStoredMetadata(metadata interface{}) error {
@@ -469,6 +470,36 @@ func TestKMSService_ImportKey_Success(t *testing.T) {
 	assert.Equal(t, KeyStatusEnabled, resp.Key.Status)
 }
 
+// TestKMSService_ImportKey_NilKeyAttributesRefusedWithoutPanic pins that an
+// import request without attributes is refused through ImportKey itself,
+// without a panic, and never reaches the KMS manager.
+func TestKMSService_ImportKey_NilKeyAttributesRefusedWithoutPanic(t *testing.T) {
+	mockManager := newMockKMSManager()
+	managerCalled := false
+	mockManager.importKeyFn = func(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+		managerCalled = true
+		t.Errorf("the KMS manager must not be called for a request without attributes")
+		return nil, stderrors.New("unexpected import")
+	}
+	svc := newKMSService(mockManager, newMockLogger())
+
+	var (
+		resp *ImportKeyResponse
+		err  error
+	)
+	require.NotPanics(t, func() {
+		resp, err = svc.ImportKey(systemTenantCtx(), &ImportKeyRequest{
+			Name:          "nil-attrs-key",
+			KeyMaterial:   make([]byte, 32),
+			KeyAttributes: nil,
+		})
+	})
+	require.Nil(t, resp)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "algorithm is required")
+	require.False(t, managerCalled, "the KMS manager was called")
+}
+
 func TestKMSService_ImportKey_NilRequest(t *testing.T) {
 	mockManager := newMockKMSManager()
 	logger := newMockLogger()
@@ -665,6 +696,75 @@ func TestKMSService_GetKey_NotFound(t *testing.T) {
 	if errors.As(err, &dErr) {
 		assert.Equal(t, quicbaasErrors.ErrNotFound, dErr.Code)
 	}
+}
+
+// kmsLookupTestCalls runs each key-lookup operation against svc for keyID.
+func kmsLookupTestCalls(svc KMSService, keyID string) map[string]func() error {
+	return map[string]func() error{
+		"GetKey": func() error {
+			_, err := svc.GetKey(systemTenantCtx(), &GetKeyRequest{KeyID: keyID})
+			return err
+		},
+		"GetPublicKey": func() error {
+			_, err := svc.GetPublicKey(systemTenantCtx(), &GetPublicKeyRequest{KeyID: keyID})
+			return err
+		},
+		"GetKeyMetadata": func() error {
+			_, err := svc.GetKeyMetadata(systemTenantCtx(), &GetKeyMetadataRequest{KeyID: keyID})
+			return err
+		},
+	}
+}
+
+// assertKMSLookupCode runs every key lookup with the manager's GetKey
+// failing with lookupErr and checks the code each reports.
+func assertKMSLookupCode(t *testing.T, lookupErr error, want quicbaasErrors.ErrorCode) {
+	t.Helper()
+	mockMgr := newMockKMSManager()
+	// The key exists for the manager's GetPublicKey; only GetKey fails.
+	mockMgr.keys["lookup-key"] = &mockKeyData{
+		keyID:     "lookup-key",
+		algorithm: "ECDSA-P256",
+		version:   1,
+		status:    "enabled",
+		createdAt: time.Now(),
+	}
+	mockMgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
+		return nil, lookupErr
+	}
+	svc := newKMSService(mockMgr, newMockLogger())
+	for op, call := range kmsLookupTestCalls(svc, "lookup-key") {
+		t.Run(op, func(t *testing.T) {
+			err := call()
+			require.Error(t, err)
+			var dErr *quicbaasErrors.QBError
+			require.True(t, errors.As(err, &dErr), "want a QBError, got %T", err)
+			assert.Equal(t, want, dErr.Code)
+		})
+	}
+}
+
+// TestKMSService_GetKey_LookupFailureIsNotNotFound checks that a lookup
+// that did not complete does not read as a missing key.
+func TestKMSService_GetKey_LookupFailureIsNotNotFound(t *testing.T) {
+	assertKMSLookupCode(t, stderrors.New("backend unreachable"), quicbaasErrors.ErrInternal)
+}
+
+// TestKMSService_GetKey_ClassifiedFailureKeepsCode checks that a lookup
+// failure the manager classified keeps its code.
+func TestKMSService_GetKey_ClassifiedFailureKeepsCode(t *testing.T) {
+	assertKMSLookupCode(t, &quicbaasErrors.QBError{Code: quicbaasErrors.ErrTimeout, Err: stderrors.New("deadline")}, quicbaasErrors.ErrTimeout)
+}
+
+// TestKMSService_GetKey_MissingKeyIsNotFound checks that a key the
+// manager reports missing, wrapped or bare, answers not-found.
+func TestKMSService_GetKey_MissingKeyIsNotFound(t *testing.T) {
+	t.Run("wrapped", func(t *testing.T) {
+		assertKMSLookupCode(t, &quicbaasErrors.QBError{Code: quicbaasErrors.ErrNotFound, Err: kms.ErrKeyNotFound}, quicbaasErrors.ErrNotFound)
+	})
+	t.Run("bare", func(t *testing.T) {
+		assertKMSLookupCode(t, kms.ErrKeyNotFound, quicbaasErrors.ErrNotFound)
+	})
 }
 
 // =============================================================================
@@ -2334,7 +2434,7 @@ func TestKMSService_ClearKeySafety_EmptyKeyID(t *testing.T) {
 // Re-encryption Operations Tests
 // =============================================================================
 
-func TestKMSService_StartReencryption_Success(t *testing.T) {
+func TestKMSService_StartReencryption_NotImplemented(t *testing.T) {
 	mockMgr := newMockKMSManager()
 	logger := newMockLogger()
 
@@ -2349,11 +2449,11 @@ func TestKMSService_StartReencryption_Success(t *testing.T) {
 	}
 
 	resp, err := svc.StartReencryption(ctx, req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	assert.NotEmpty(t, resp.OperationID)
-	assert.False(t, resp.StartedAt.IsZero())
+	assert.Nil(t, resp)
+	require.Error(t, err)
+	var qbErr *quicbaasErrors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "error %v is not a QBError", err)
+	assert.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
 }
 
 func TestKMSService_GetReencryptionProgress_Success(t *testing.T) {
@@ -3030,7 +3130,12 @@ func TestKMSService_GetPublicKey_GetKeyMetadataError(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "key not found")
+	// A metadata lookup that failed is not a missing key.
+	assert.Contains(t, err.Error(), "failed to get key")
+	assert.NotContains(t, err.Error(), "key not found")
+	var dErr *quicbaasErrors.QBError
+	require.True(t, errors.As(err, &dErr))
+	assert.Equal(t, quicbaasErrors.ErrInternal, dErr.Code)
 }
 
 func TestKMSService_GetPublicKey_ServiceKeyMetadataType(t *testing.T) {
@@ -3062,7 +3167,17 @@ func TestKMSService_GetPublicKey_ServiceKeyMetadataType(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, KeyAlgECDSAP256, resp.Algorithm)
-	assert.Equal(t, uint64(3), resp.Version)
+	// An unversioned request returns the base key, labelled version 1.
+	assert.Equal(t, uint64(1), resp.Version)
+
+	// The current version (3) still comes from the service metadata: a
+	// version beyond it is not found.
+	_, err = svc.GetPublicKey(systemTenantCtx(), &GetPublicKeyRequest{
+		KeyID:   "svc-meta-key",
+		Version: 4,
+	})
+	require.Error(t, err)
+	assert.True(t, IsNotFound(err), "got %v", err)
 }
 
 func TestKMSService_BackendStatus_UnavailableBackendPath(t *testing.T) {
@@ -3291,6 +3406,77 @@ func TestGetCompletedGracePeriodVersions_FiltersByKeyID(t *testing.T) {
 	assert.True(t, found)
 }
 
+// The grace-history lookup reads every page: a matching job on the second
+// page is found, and an error on a later page is returned.
+func TestGetCompletedGracePeriodVersions_ReadsEveryPage(t *testing.T) {
+	now := time.Now()
+	other, _ := json.Marshal(gracePeriodPayload{KeyID: "key-other", Version: 1})
+	match, _ := json.Marshal(gracePeriodPayload{KeyID: "key-a", Version: 7})
+	all := make([]*scheduler.Job, 0, 151)
+	for i := 0; i < 150; i++ {
+		all = append(all, &scheduler.Job{ID: uint64(i + 1), Payload: other, LastRun: now})
+	}
+	all = append(all, &scheduler.Job{ID: 151, Payload: match, LastRun: now})
+
+	page := func(failSecond bool) func(context.Context, *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+		return func(_ context.Context, query *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			require.Equal(t, 100, query.Limit)
+			if query.Cursor == "" {
+				return all[:100], "page-2", nil
+			}
+			require.Equal(t, "page-2", query.Cursor)
+			if failSecond {
+				return nil, "", stderrors.New("page read failed")
+			}
+			return all[100:], "", nil
+		}
+	}
+
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{listJobsFn: page(false)}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.NoError(t, err)
+	_, found := result[7]
+	assert.True(t, found, "the version on the second page must be found")
+
+	adapter = &SchedulerAdapter{scheduler: &covMockSchedulerEngine{listJobsFn: page(true)}}
+	_, err = adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+}
+
+// A scheduler that answers the same next cursor again must not loop: the
+// lookup fails closed so RSA-PSS signing refuses instead of hanging.
+func TestGetCompletedGracePeriodVersions_RepeatedCursorFailsClosed(t *testing.T) {
+	match, _ := json.Marshal(gracePeriodPayload{KeyID: "key-a", Version: 7})
+	calls := 0
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{
+		listJobsFn: func(_ context.Context, _ *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			calls++
+			return []*scheduler.Job{{ID: uint64(calls), Payload: match, LastRun: time.Now()}}, "page-2", nil
+		},
+	}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "page-2")
+	assert.Nil(t, result, "pages read before the error are discarded")
+	assert.LessOrEqual(t, calls, 3)
+}
+
+// A scheduler that answers a fresh cursor forever stops at the page cap.
+func TestGetCompletedGracePeriodVersions_EndlessCursorStopsAtPageCap(t *testing.T) {
+	other, _ := json.Marshal(gracePeriodPayload{KeyID: "key-other", Version: 1})
+	calls := 0
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{
+		listJobsFn: func(_ context.Context, _ *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			calls++
+			return []*scheduler.Job{{ID: uint64(calls), Payload: other}}, fmt.Sprintf("page-%d", calls+1), nil
+		},
+	}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.Equal(t, maxGracePeriodVersionPages, calls)
+}
+
 func TestDEKStore_Operations(t *testing.T) {
 	t.Run("get returns false for missing entry", func(t *testing.T) {
 		store := newDEKStore()
@@ -3395,7 +3581,7 @@ func TestKMSService_SetVersionStatus(t *testing.T) {
 		disabledAt := time.Now()
 
 		// Set version status
-		svc.setVersionStatus(keyID, version, KeyStatusDisabled, &disabledAt)
+		require.NoError(t, svc.setVersionStatus(keyID, version, KeyStatusDisabled, &disabledAt))
 
 		// Get version status
 		status, disabledTime := svc.getVersionStatus(systemTenantCtx(), keyID, version)
@@ -3414,7 +3600,7 @@ func TestKMSService_SetVersionStatus(t *testing.T) {
 		keyID := "test-key-456"
 		version := uint64(1)
 
-		svc.setVersionStatus(keyID, version, KeyStatusEnabled, nil)
+		require.NoError(t, svc.setVersionStatus(keyID, version, KeyStatusEnabled, nil))
 
 		status, disabledTime := svc.getVersionStatus(systemTenantCtx(), keyID, version)
 		assert.Equal(t, KeyStatusEnabled, status)
@@ -5040,7 +5226,7 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
 		// Set version as disabled
-		k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil)
+		require.NoError(t, k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil))
 
 		status, disabledAt := k.getVersionStatus(nil, "test-key", 1)
 		assert.Equal(t, KeyStatusDisabled, status)
@@ -5050,8 +5236,8 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 	t.Run("different versions have independent statuses", func(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
-		k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil)
-		k.setVersionStatus("test-key", 2, KeyStatusEnabled, nil)
+		require.NoError(t, k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil))
+		require.NoError(t, k.setVersionStatus("test-key", 2, KeyStatusEnabled, nil))
 
 		status1, _ := k.getVersionStatus(nil, "test-key", 1)
 		status2, _ := k.getVersionStatus(nil, "test-key", 2)
@@ -5063,8 +5249,8 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 	t.Run("different keys have independent statuses", func(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
-		k.setVersionStatus("key-a", 1, KeyStatusDisabled, nil)
-		k.setVersionStatus("key-b", 1, KeyStatusEnabled, nil)
+		require.NoError(t, k.setVersionStatus("key-a", 1, KeyStatusDisabled, nil))
+		require.NoError(t, k.setVersionStatus("key-b", 1, KeyStatusEnabled, nil))
 
 		statusA, _ := k.getVersionStatus(nil, "key-a", 1)
 		statusB, _ := k.getVersionStatus(nil, "key-b", 1)

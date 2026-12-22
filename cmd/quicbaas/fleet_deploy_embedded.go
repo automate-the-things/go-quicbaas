@@ -42,6 +42,24 @@ var embeddedFleetCARef atomic.Pointer[xkmssdk.TrustedCA]
 // embedded server has MCP disabled or no reachable host could be derived.
 var embeddedMCPEndpointRef atomic.Pointer[string]
 
+// embeddedControlPlaneNamesRef holds the names on the embedded server's
+// certificate, published when the server starts and cleared on Stop. The
+// agent-deploy factory reads them via the resolveDeployControlPlaneNames seam
+// so no deployed node's certificate carries one.
+var embeddedControlPlaneNamesRef atomic.Pointer[[]string]
+
+// embeddedNodeLinkTrustRef holds the embedded server's node-link trust
+// source, published when the server starts and cleared on Stop. The
+// agent-deploy factory reads it via the resolveDeployNodeLinkTrust seam so
+// each deployed node trusts every control-plane member that may dial it.
+var embeddedNodeLinkTrustRef atomic.Pointer[func() []byte]
+
+// embeddedSPIFFETrustDomainRef holds the embedded server's configured SPIFFE
+// trust domain, published when the server starts and cleared on Stop. The
+// agent-deploy factory reads it via the resolveDeploySPIFFETrustDomain seam
+// so each deployed node's certificate carries its SPIFFE ID.
+var embeddedSPIFFETrustDomainRef atomic.Pointer[string]
+
 // init installs the embedded cert-issuer resolver so `quicbaas fleet
 // deploy` talks to the in-process CA when the desktop build is active.
 // The CLI-only build preserves its default resolver (which returns a
@@ -49,6 +67,34 @@ var embeddedMCPEndpointRef atomic.Pointer[string]
 func init() {
 	resolveFleetNodeCertIssuer = resolveEmbeddedFleetNodeCertIssuer
 	resolveDeployMCPEndpoint = resolveEmbeddedDeployMCPEndpoint
+	resolveDeployControlPlaneNames = resolveEmbeddedControlPlaneNames
+	resolveDeployNodeLinkTrust = resolveEmbeddedNodeLinkTrust
+	resolveDeploySPIFFETrustDomain = resolveEmbeddedSPIFFETrustDomain
+}
+
+// installEmbeddedSPIFFETrustDomain publishes the embedded server's configured
+// SPIFFE trust domain into the process-wide seam. An empty one clears it.
+func installEmbeddedSPIFFETrustDomain(trustDomain string) {
+	if trustDomain == "" {
+		embeddedSPIFFETrustDomainRef.Store(nil)
+		return
+	}
+	embeddedSPIFFETrustDomainRef.Store(&trustDomain)
+}
+
+// uninstallEmbeddedSPIFFETrustDomain clears the trust-domain seam on server
+// Stop.
+func uninstallEmbeddedSPIFFETrustDomain() {
+	embeddedSPIFFETrustDomainRef.Store(nil)
+}
+
+// resolveEmbeddedSPIFFETrustDomain returns the published trust domain, or
+// empty when no server published one.
+func resolveEmbeddedSPIFFETrustDomain() string {
+	if p := embeddedSPIFFETrustDomainRef.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // installEmbeddedFleetCA publishes the running server's CA into the
@@ -90,6 +136,52 @@ func resolveEmbeddedDeployMCPEndpoint() string {
 		return *p
 	}
 	return ""
+}
+
+// installEmbeddedControlPlaneNames publishes the names on the embedded
+// server's certificate into the process-wide seam.
+func installEmbeddedControlPlaneNames(names []string) {
+	published := append([]string(nil), names...)
+	embeddedControlPlaneNamesRef.Store(&published)
+}
+
+// uninstallEmbeddedControlPlaneNames clears the names seam on server Stop.
+func uninstallEmbeddedControlPlaneNames() {
+	embeddedControlPlaneNamesRef.Store(nil)
+}
+
+// resolveEmbeddedControlPlaneNames returns the published names on the
+// embedded server's certificate, or none when no server published them.
+func resolveEmbeddedControlPlaneNames() []string {
+	if p := embeddedControlPlaneNamesRef.Load(); p != nil {
+		return append([]string(nil), (*p)...)
+	}
+	return nil
+}
+
+// installEmbeddedNodeLinkTrust publishes the embedded server's node-link
+// trust source into the process-wide seam. A nil source clears it.
+func installEmbeddedNodeLinkTrust(trust func() []byte) {
+	if trust == nil {
+		embeddedNodeLinkTrustRef.Store(nil)
+		return
+	}
+	embeddedNodeLinkTrustRef.Store(&trust)
+}
+
+// uninstallEmbeddedNodeLinkTrust clears the node-link trust seam on server
+// Stop.
+func uninstallEmbeddedNodeLinkTrust() {
+	embeddedNodeLinkTrustRef.Store(nil)
+}
+
+// resolveEmbeddedNodeLinkTrust returns the embedded server's current
+// node-link trust bundle, or none when no server published a source.
+func resolveEmbeddedNodeLinkTrust() []byte {
+	if p := embeddedNodeLinkTrustRef.Load(); p != nil && *p != nil {
+		return (*p)()
+	}
+	return nil
 }
 
 // resolveEmbeddedFleetNodeCertIssuer wraps the currently-installed embedded

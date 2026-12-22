@@ -17,9 +17,11 @@
 package iam
 
 import (
+	"context"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
 // Lifecycle is the canonical account state, owned by go-qrdb and re-exported
@@ -114,6 +116,13 @@ type TenantSelfRegistration struct {
 	// LeaseUntil is when a held State lapses, so a holder that died does not
 	// pin the registration for ever.
 	LeaseUntil time.Time `json:"lease_until,omitzero"`
+	// ID names this one registration. It is random, written at begin and
+	// never changed, so a claim, finish or cleanup bound to it is refused by
+	// a later registration that reuses the tenant ID.
+	ID string `json:"id,omitempty"`
+	// RegistrantID is the pending account begin created for this
+	// registration. Cleanup removes no tenant that holds any other account.
+	RegistrantID uint64 `json:"registrant_id,omitempty"`
 }
 
 // The states of TenantSelfRegistration.State.
@@ -318,6 +327,12 @@ type User struct {
 	// (e.g. a renewed or additional PIV card). Empty unless the user has bound at
 	// least one certificate.
 	CertBindings []qrdbsdk.CertBinding `json:"cert_bindings,omitempty" yaml:"cert_bindings,omitempty"`
+
+	// RoleBindings holds go-qrdb's tenant-scoped role grants for this user.
+	// They are additive to Roles. Whether a binding may name a tenant other
+	// than the user's own is the store's rule (go-qrdb refuses it for a
+	// non-system user), not restated here.
+	RoleBindings []qrdbsdk.RoleBinding `json:"role_bindings,omitempty" yaml:"role_bindings,omitempty"`
 }
 
 // CanAuthenticate reports whether this account's state permits authentication.
@@ -370,42 +385,19 @@ type Role struct {
 	Updated time.Time `json:"updated" yaml:"updated"`
 }
 
-// RoleReconcileResult records what reconciling one built-in role changed.
-// Only roles that changed are reported, so a zero-valued result never
-// appears in a report.
-type RoleReconcileResult struct {
-	// RoleID is the reconciled role's identifier.
-	RoleID string `json:"role_id" yaml:"role_id"`
+// RoleReconcileResult records what reconciling one built-in role changed. It
+// is go-qrdb's type, re-exported here so this package names it without
+// redefining it. Only changed roles are reported.
+type RoleReconcileResult = qrdbtransport.RoleReconcileResult
 
-	// Name is the built-in role's name (admin, operator, ...).
-	Name string `json:"name" yaml:"name"`
+// RoleReconcileReport is one tenant's reconciliation outcome: go-qrdb's
+// reconcile response, re-exported. An empty Roles slice means the tenant
+// already agreed with the build and nothing was written.
+type RoleReconcileReport = qrdbtransport.ReconcileRolesResponse
 
-	// Created is true when the built-in was absent from the tenant and was
-	// seeded. Added then carries its whole permission set.
-	Created bool `json:"created,omitempty" yaml:"created,omitempty"`
-
-	// Added lists the permissions the build grants that the stored role did
-	// not carry, sorted.
-	Added []string `json:"added,omitempty" yaml:"added,omitempty"`
-
-	// Removed lists the permissions the stored role carried that the build no
-	// longer grants, sorted.
-	Removed []string `json:"removed,omitempty" yaml:"removed,omitempty"`
-}
-
-// RoleReconcileReport is one tenant's reconciliation outcome. An empty Roles
-// slice means the tenant already agreed with the build and nothing was
-// written.
-type RoleReconcileReport struct {
-	// TenantID is the reconciled tenant.
-	TenantID string `json:"tenant_id" yaml:"tenant_id"`
-
-	// Roles carries one entry per built-in role that changed.
-	Roles []RoleReconcileResult `json:"roles,omitempty" yaml:"roles,omitempty"`
-}
-
-// Changed reports whether reconciliation altered anything in the tenant.
-func (r *RoleReconcileReport) Changed() bool {
+// RoleReconcileChanged reports whether reconciliation altered anything in the
+// tenant. A nil report changed nothing.
+func RoleReconcileChanged(r *RoleReconcileReport) bool {
 	return r != nil && len(r.Roles) > 0
 }
 
@@ -582,6 +574,33 @@ type Token struct {
 	// access token minted from it, so a renewal can never silently downgrade
 	// assurance (acr/amr/mfa) or drop the sender-constraint (cnf.jkt).
 	Session *TokenSessionContext `json:"session,omitempty" yaml:"session,omitempty"`
+
+	// RevocationGeneration is the owning account's revocation generation when
+	// the token was minted. Logging the account out everywhere moves the
+	// generation on before it sweeps, so a token minted from an older
+	// generation is refused even when a racing mint escaped the sweep. Nil for
+	// a record written before generations existed, which reads as zero.
+	RevocationGeneration *uint64 `json:"rgen,omitempty" yaml:"rgen,omitempty"`
+}
+
+// AccountRevocationGenerations keeps a durable per-account revocation
+// generation. A token store implements it so that logout-all can fence
+// credentials minted concurrently with its sweep.
+type AccountRevocationGenerations interface {
+	// AccountRevocationGeneration returns the account's current generation;
+	// zero when the account was never logged out everywhere.
+	AccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error)
+	// BumpAccountRevocationGeneration moves the account's generation on and
+	// returns the new value.
+	BumpAccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error)
+}
+
+// tokenGeneration returns the generation a token record was stamped with.
+func tokenGeneration(t *Token) uint64 {
+	if t == nil || t.RevocationGeneration == nil {
+		return 0
+	}
+	return *t.RevocationGeneration
 }
 
 // TokenSessionContext is the frozen authentication context of a login session.
@@ -1248,6 +1267,12 @@ func (t *Token) IsExpired() bool {
 	return time.Now().After(t.Expires)
 }
 
+// PolicyQuotaChecker is the tenant manager's write gate a policy create
+// passes before it is stored.
+type PolicyQuotaChecker interface {
+	CheckQuota(ctx context.Context, tenantID, resourceType string) error
+}
+
 // PolicyEngineOptions configures the policy engine.
 type PolicyEngineOptions struct {
 	Storage       PolicyStorage
@@ -1280,4 +1305,10 @@ type PolicyEngineOptions struct {
 	// enforcement state. Nil disables SimulatePolicy (returns
 	// ErrSimulatorUnavailable).
 	Simulator PolicySimulator
+
+	// Quota gates policy creates through the tenant manager's CheckQuota,
+	// which applies the tenant's policy limit and refuses writes into a
+	// tenant whose abandoned self-registration is being discarded. Nil
+	// disables the gate (embedded/test contexts with no tenant manager).
+	Quota PolicyQuotaChecker
 }

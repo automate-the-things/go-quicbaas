@@ -155,9 +155,16 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 // take) on a real gRPC server and returns a client for it.
 func serveQuicBaaSQRDBOverTCP(t *testing.T, srv *Server) qrdbv1.QRDBServiceClient {
 	t.Helper()
+	return serveQuicBaaSQRDBOverTCPWith(t, srv)
+}
+
+// serveQuicBaaSQRDBOverTCPWith is serveQuicBaaSQRDBOverTCP with the unary
+// interceptors chained in order ahead of the QRDBService handlers.
+func serveQuicBaaSQRDBOverTCPWith(t *testing.T, srv *Server, unary ...ggrpc.UnaryServerInterceptor) qrdbv1.QRDBServiceClient {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	gs := ggrpc.NewServer()
+	gs := ggrpc.NewServer(ggrpc.ChainUnaryInterceptor(unary...))
 	srv.registerQRDBService(gs)
 	served := make(chan error, 1)
 	go func() { served <- gs.Serve(listener) }()
