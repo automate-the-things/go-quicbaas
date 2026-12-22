@@ -36,8 +36,8 @@ require (
 	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.1-alpha
 	github.com/jeremyhahn/go-quicbaas/sdk/go v0.16.0-alpha
 	github.com/jeremyhahn/go-signal v0.2.3-alpha
-	github.com/jeremyhahn/go-xkms v0.69.0-alpha
-	github.com/jeremyhahn/go-xkms/sdk/go v0.69.0-alpha
+	github.com/jeremyhahn/go-xkms v0.70.0-alpha
+	github.com/jeremyhahn/go-xkms/sdk/go v0.70.0-alpha
 	github.com/klauspost/compress v1.21.0
 	github.com/lestrrat-go/jwx/v2 v2.1.7
 	github.com/mark3labs/mcp-go v1.9.0
