@@ -44,7 +44,7 @@ import (
 // allowed and that has adopted first.
 func newRESTCAUpdateTestServer(t *testing.T, first xkmssdk.TrustedCA) *Server {
 	t.Helper()
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	s.caWired.Store(true)
 	s.quicBaaSService = testutil.NewMockQuicBaaS()
 	s.iamReady.Store(true)

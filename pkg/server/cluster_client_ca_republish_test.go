@@ -50,7 +50,7 @@ func TestUpdateCA_RepublishesForAPeerDeploy(t *testing.T) {
 		leader:  1,
 	}}
 
-	member := newClientCATestServer(t, true)
+	member := newClientCATestServer(t, true, "")
 	member.caWired.Store(true)
 	member.config.Server.Mode = config.ServerModeCluster
 	member.config.Raft.NodeID = 1
@@ -129,7 +129,7 @@ func (g *gatedPublishSource) publish(ctx context.Context, key string, bundle []b
 
 func newPublishTestMember(t *testing.T, store clusterClientCASource) *Server {
 	t.Helper()
-	member := newClientCATestServer(t, true)
+	member := newClientCATestServer(t, true, "")
 	member.config.Server.Mode = config.ServerModeCluster
 	member.config.Raft.NodeID = 1
 	member.clusterClientCAs.source = store
@@ -206,7 +206,7 @@ func TestRepublishClusterClientCA_CoalescesIntoOneWorker(t *testing.T) {
 // change of the node-link trust (the pool revalidates its links on it); a
 // refresh that reads the same set does not.
 func TestNodeLinkTrustChange_AnnouncedOnUpdateCAAndMemberChange(t *testing.T) {
-	member := newClientCATestServer(t, true)
+	member := newClientCATestServer(t, true, "")
 	member.caWired.Store(true)
 	var announced atomic.Int32
 	member.onNodeLinkTrustChange(func() { announced.Add(1) })

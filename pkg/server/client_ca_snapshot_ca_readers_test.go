@@ -32,7 +32,7 @@ import (
 // reads the CA only through clientCASnapshot, and that after the last
 // UpdateCA every getter returns the last CA.
 func TestClientCASnapshot_CAReadersRacingUpdateCA(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	if s.caAdapter == nil {
 		t.Fatal("the test server has no CA adapter")
 	}
@@ -95,7 +95,7 @@ func TestClientCASnapshot_CAReadersRacingUpdateCA(t *testing.T) {
 // UpdateCA replaces the CA. Run under -race it checks that each builder reads
 // the CA once, through clientCASnapshot.
 func TestClientCASnapshot_LazyBuildersRacingUpdateCA(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	s.caWired.Store(true)
 	s.quicBaaSService = testutil.NewMockQuicBaaS()
 
