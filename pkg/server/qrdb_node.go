@@ -756,6 +756,11 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdkserver.ServerOpt
 		// requires hardware has exactly one PIV path, the quicbaas handler at
 		// /api/v1/iam/login/piv. See pivLoginModuleOptions.
 		xkmssdk.WithServiceModulePIVLogin(s.pivLoginModuleOptions()),
+		// The PIV login's certificate user lookup runs before its caller is
+		// authenticated, so it resolves on the node's own user service, not
+		// on the client above (which has no caller there and is refused on
+		// a node that requires authorization).
+		xkmssdk.WithServiceModuleCertUserService(s.certUserResolver),
 	)
 	if err != nil {
 		return nil, &QRDBNodeError{Stage: "new xkms module", Cause: err}

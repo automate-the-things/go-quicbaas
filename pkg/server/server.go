@@ -2316,6 +2316,20 @@ func (s *Server) GetQRDBUserServicer() qrdbsdk.UserServicer {
 	return node.UserService()
 }
 
+// certUserResolver returns the embedded node's user service for the xkms
+// module's certificate user lookup, or nil while the node is absent.
+func (s *Server) certUserResolver() xkmssdk.ServiceModuleCertUserResolver {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svc := node.UserService()
+	if svc == nil {
+		return nil
+	}
+	return svc
+}
+
 // GetQRDBUserAuthFactorServicer returns the UserAuthFactor service INSTANCE
 // the embedded node's unified-login ceremony resolves against. Wiring this
 // exact instance into the SDK's embedded qrdb transport guarantees factor
