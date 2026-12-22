@@ -51,3 +51,34 @@ func expectCrossTenantRefusal(t *testing.T, runner *TestRunner, cmd CommandDef, 
 	require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s should be refused with FORBIDDEN", runner.transport, cmd.Name)
 	return true
 }
+
+// dataOutRefusers lists every transport the IAM suites run on. Generating
+// backup codes and requesting a data export are the tenant's own: REST
+// refuses them to a system caller in another tenant (go-quicbaas#2945), and
+// gRPC and MCP leave them unmapped, so every transport refuses the system
+// admin.
+var dataOutRefusers = []Transport{TransportREST, TransportGRPC, TransportUnix, TransportMCP}
+
+// expectDataOutRefusedForAnotherUser runs cmd, which generates backup codes
+// or requests a data export for another user of the runner's tenant, twice
+// and requires FORBIDDEN both times. First as the system admin, selected
+// explicitly, on every transport (dataOutRefusers). Then, on REST only, as
+// the tenant admin: another account's recovery codes or data export keep the
+// tenant-admin grant, tenants:create, which a tenant admin does not hold
+// (owner ruling 361c, go-quicbaas#3864). The runner must act as a tenant
+// admin.
+func expectDataOutRefusedForAnotherUser(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		expectCrossTenantRefusal(t, runner, cmd, dataOutRefusers...)
+	})
+	if runner.transport != TransportREST {
+		return
+	}
+	runner.AsTenantAdminOnly(func() {
+		stdout, stderr, err := runner.Run(cmd)
+		require.Error(t, err, "[%s] %s: the tenant admin must be refused another user's account: stdout=%s stderr=%s",
+			runner.transport, cmd.Name, stdout, stderr)
+		require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s should be refused with FORBIDDEN", runner.transport, cmd.Name)
+	})
+}

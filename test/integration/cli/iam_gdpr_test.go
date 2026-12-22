@@ -347,8 +347,10 @@ func TestIAMGDPRConsentMultiplePurposes(t *testing.T) {
 // GDPR Export Tests
 // =============================================================================
 
-// TestIAMGDPRExportRequest tests requesting a JSON data export and verifying
-// an export ID is returned.
+// TestIAMGDPRExportRequest verifies that a JSON data export request for
+// another user of the tenant is refused to the system admin on every
+// transport and to the tenant admin on REST: another account's export keeps
+// the tenant-admin grant (go-quicbaas#2945, #3864).
 func TestIAMGDPRExportRequest(t *testing.T) {
 	RunForTransports(t, "GDPRExportRequest", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -360,25 +362,13 @@ func TestIAMGDPRExportRequest(t *testing.T) {
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-exp-user")
 
-		// Request JSON export
-		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "json")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, exportCmd) {
-			return
-		}
-		stdout, _, err := runner.Run(exportCmd)
-		if !runner.IsSkipped(exportCmd) {
-			require.NoError(t, err, "export request should succeed")
-			assert.Contains(t, stdout, userID,
-				"export request output should contain the user ID")
-			// Verify some form of export ID or confirmation is returned
-			assert.NotEmpty(t, strings.TrimSpace(stdout),
-				"export request should return non-empty output with export ID")
-		}
+		expectDataOutRefusedForAnotherUser(t, runner, IAMGDPRExportRequestCommand(tenantID, userID, "json"))
 	})
 }
 
-// TestIAMGDPRExportRequestCSV tests requesting a CSV format data export.
+// TestIAMGDPRExportRequestCSV verifies that a CSV data export request for
+// another user is refused for the caller before its format is checked: the
+// system admin on every transport, the tenant admin on REST.
 func TestIAMGDPRExportRequestCSV(t *testing.T) {
 	RunForTransports(t, "GDPRExportRequestCSV", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -390,26 +380,16 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-csv-user")
 
-		// Request CSV export
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "csv")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, exportCmd) {
-			return
-		}
-		// A data export request accepts JSON only, so a CSV request is refused as invalid input.
 		exportCmd.ExpectSuccess = false
-		stdout, stderr, err := runner.Run(exportCmd)
-		if !runner.IsSkipped(exportCmd) {
-			require.Error(t, err, "a CSV export request must be refused: %s", stdout)
-			assert.Contains(t, stderr, "INVALID_INPUT",
-				"the CSV export refusal should be INVALID_INPUT: %s", stderr)
-			assert.Contains(t, stderr, "only json is supported",
-				"the CSV export refusal should name the supported format: %s", stderr)
-		}
+		expectDataOutRefusedForAnotherUser(t, runner, exportCmd)
 	})
 }
 
-// TestIAMGDPRExportStatus tests requesting an export and then checking its status.
+// TestIAMGDPRExportStatus verifies that no admin can start the export whose
+// status it would read: the request for another user is refused to the
+// system admin on every transport and to the tenant admin on REST, so the
+// tenant admin's status read finds no export.
 func TestIAMGDPRExportStatus(t *testing.T) {
 	RunForTransports(t, "GDPRExportStatus", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -421,32 +401,14 @@ func TestIAMGDPRExportStatus(t *testing.T) {
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-expst-user")
 
-		// Request export to get an export ID
-		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "json")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, exportCmd) {
-			return
-		}
-		stdout, _, err := runner.Run(exportCmd)
-		if runner.IsSkipped(exportCmd) {
-			return
-		}
-		require.NoError(t, err, "export request should succeed")
+		expectDataOutRefusedForAnotherUser(t, runner, IAMGDPRExportRequestCommand(tenantID, userID, "json"))
 
-		// Extract export ID from output. The export request should return
-		// an identifier we can use to check status. Try JSON parsing first,
-		// then fall back to searching the output for a recognizable ID.
-		exportID := extractIDFromOutput(stdout, "export_id", "exportId", "export-id", "Export ID", "id")
-		require.NotEmpty(t, exportID,
-			"should be able to extract an export ID from output: %s", stdout)
-
-		// Check export status
-		statusCmd := IAMGDPRExportStatusCommand(tenantID, userID, exportID)
-		stdout, _, err = runner.Run(statusCmd)
+		statusCmd := IAMGDPRExportStatusCommand(tenantID, userID, "export-never-requested")
+		statusCmd.ExpectSuccess = false
+		stdout, stderr, err := runner.Run(statusCmd)
 		if !runner.IsSkipped(statusCmd) {
-			require.NoError(t, err, "export status check should succeed")
-			assert.Contains(t, stdout, exportID,
-				"export status should contain the export ID")
+			require.Error(t, err, "[%s] no export was requested, so its status must not be found: stdout=%s stderr=%s",
+				runner.transport, stdout, stderr)
 		}
 	})
 }
