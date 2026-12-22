@@ -1212,7 +1212,6 @@ func (m *AdminManager) logAuditEvent(ctx context.Context, event *AuditEvent) err
 	return m.auditLogger.Log(ctx, event)
 }
 
-
 // logAuditOutcomeFailure records that the change an earlier success record
 // announced did not take effect: the same action and resource, a fresh
 // event ID, outcome failure, and a fixed reason: the store's error text
