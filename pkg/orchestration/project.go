@@ -17,6 +17,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -56,6 +58,12 @@ type Project struct {
 	// this project when the job names no lead of its own. Its Agents must
 	// declare the lead role.
 	DefaultLeadAgent AgentRef `json:"default_lead_agent,omitempty" yaml:"default_lead_agent,omitempty"`
+
+	// Agents are the agents chosen for this project at create, each with the
+	// accounts it uses for the project and the strategy that rotates between
+	// them; see project_agents.go. A project-specific Agent is named here by
+	// its ID. Empty leaves the project on the tenant's catalog as before.
+	Agents []ProjectAgent `json:"agents,omitempty" yaml:"agents,omitempty"`
 
 	// DefaultWorkflow names the tenant-scoped workflow a Task created under
 	// this project is auto-spawned into. Empty means a Task is never
@@ -120,6 +128,12 @@ type Project struct {
 
 	// UpdatedAt is the time the project was last modified.
 	UpdatedAt time.Time `json:"updated_at" yaml:"updated_at"`
+
+	// Writer is the project's writer-class record: the class that manages
+	// it (api for a project the project verbs created). The store sets it
+	// from the writing code path on create and keeps it on every later
+	// write; a value a caller puts here is never stored.
+	Writer writerclass.Record `json:"writer,omitzero" yaml:"writer,omitempty"`
 }
 
 // ProjectWorkspace describes the filesystem location of the project.
@@ -174,6 +188,12 @@ const (
 	// ProvisioningStateFailed means provisioning failed; see
 	// ProjectProvisioning.Error for the reason.
 	ProvisioningStateFailed ProjectProvisioningState = "failed"
+
+	// ProvisioningStateDeleting means a delete has begun tearing the
+	// workspace down. The record refuses every update from here, so a
+	// change cannot land on a project whose workspace is going; a retried
+	// delete proceeds from this state.
+	ProvisioningStateDeleting ProjectProvisioningState = "deleting"
 )
 
 // ProjectProvisioning tracks server-managed workspace provisioning on a

@@ -99,7 +99,7 @@ func (s *Server) wireIAMMTLSAuthenticators() error {
 	// the operator's security.tls_ca_file anchors.
 	var pkiAuth iam.MTLSClientAuthenticator
 	if pool := s.applicationClientTrustPool(); pool != nil {
-		pkiAuth = iam.NewPKIClientAuth(pool, appStorage)
+		pkiAuth = iam.NewPKIClientAuthFromSource(pool, s.applicationClientTrustPool, appStorage)
 		s.logger.Info("iam.mtls: tls_client_auth authenticator wired to the client trust set")
 	}
 

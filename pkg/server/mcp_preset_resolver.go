@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetcertreq"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -223,17 +224,23 @@ func (r *AgentMCPPresetResolver) Resolve(ctx context.Context, sessionID, tenantI
 		return "", nil, nil, &MCPPresetResolveError{Op: "resolve identity store", Cause: ErrMCPPresetResolverNoIdentityStore}
 	}
 
-	issued, err := r.issuer.IssueFleetNodeCertificate(ctx, &service.FleetNodeCertificateRequest{
+	// The session certificate is for client authentication only: it carries
+	// no DNS name and cannot serve TLS, so it never answers for a name the
+	// control plane or a registered node answers to.
+	certReq := &service.FleetNodeCertificateRequest{
 		TenantID: tenant,
-		Hostname: r.hostname,
+		Hostname: cn,
 		Subject: service.FleetNodeCertificateSubject{
 			CommonName:   cn,
 			Organization: tenant,
 		},
-		ExtraDNSNames:     []string{"localhost"},
 		ValidityDays:      ephemeralAgentCertValidityDays,
 		SPIFFETrustDomain: r.spiffeTrustDomain,
-	})
+	}
+	if !fleetcertreq.MarkClientAuthOnly(certReq) {
+		return "", nil, nil, &MCPPresetResolveError{Op: "issue ephemeral agent certificate", Cause: errors.New("the certificate request cannot be limited to client authentication")}
+	}
+	issued, err := r.issuer.IssueFleetNodeCertificate(ctx, certReq)
 	if err != nil {
 		return "", nil, nil, &MCPPresetResolveError{Op: "issue ephemeral agent certificate", Cause: err}
 	}

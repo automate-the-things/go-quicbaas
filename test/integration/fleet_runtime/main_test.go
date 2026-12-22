@@ -17,6 +17,8 @@ package fleet_runtime_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net/http"
 	"os"
@@ -73,14 +75,20 @@ func TestMain(m *testing.M) {
 		ollamaModel: getEnvOrDefault("OLLAMA_MODEL", defaultOllamaModel),
 	}
 
-	if waitForHTTP(env.centralURL+"/api/v1/health/ready", serviceReadyTimeout) {
+	centralClient, err := centralHTTPClient(os.Getenv("QUICBAAS_CA_FILE"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[agent_runtime] FATAL: central CA: %v\n", err)
+		os.Exit(1)
+	}
+
+	if waitForHTTP(centralClient, env.centralURL+"/api/v1/health/ready", serviceReadyTimeout) {
 		env.centralAvail = true
 		fmt.Printf("[agent_runtime] central QuicBaaS available at %s\n", env.centralURL)
 	} else {
 		fmt.Fprintf(os.Stderr, "[agent_runtime] WARNING: central QuicBaaS not available at %s — daemon lifecycle tests will use in-process mock server\n", env.centralURL)
 	}
 
-	if waitForHTTP(env.ollamaURL+"/api/tags", serviceReadyTimeout) {
+	if waitForHTTP(&http.Client{Timeout: 5 * time.Second}, env.ollamaURL+"/api/tags", serviceReadyTimeout) {
 		env.ollamaAvail = true
 		fmt.Printf("[agent_runtime] Ollama available at %s (model=%s)\n", env.ollamaURL, env.ollamaModel)
 	} else {
@@ -92,9 +100,7 @@ func TestMain(m *testing.M) {
 
 // waitForHTTP polls url until it returns HTTP 200 or the deadline expires.
 // Uses channels+select to avoid time.Sleep (per project conventions).
-func waitForHTTP(url string, timeout time.Duration) bool {
-	client := &http.Client{Timeout: 5 * time.Second}
-
+func waitForHTTP(client *http.Client, url string, timeout time.Duration) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
@@ -119,6 +125,31 @@ func waitForHTTP(url string, timeout time.Duration) bool {
 			}
 		}
 	}
+}
+
+// centralHTTPClient builds the client that probes central. With caFile
+// empty it is a plain client (system roots); otherwise it trusts only the
+// PEM certificates in caFile, so central's HTTPS listener is verified
+// against the CA chain the daemon wrote. A caFile that cannot be read or
+// holds no certificate is an error: the probe never skips verification.
+func centralHTTPClient(caFile string) (*http.Client, error) {
+	if caFile == "" {
+		return &http.Client{Timeout: 5 * time.Second}, nil
+	}
+	pemBytes, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read QUICBAAS_CA_FILE %s: %w", caFile, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		return nil, fmt.Errorf("QUICBAAS_CA_FILE %s holds no PEM certificate", caFile)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = &tls.Config{
+		RootCAs:    pool,
+		MinVersion: tls.VersionTLS12,
+	}
+	return &http.Client{Timeout: 5 * time.Second, Transport: transport}, nil
 }
 
 // getEnvOrDefault returns the environment variable value or defaultVal.

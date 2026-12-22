@@ -30,11 +30,13 @@ package server
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -126,6 +128,23 @@ func (ea *embeddedFleetNode) stop(ctx context.Context) error {
 // Stored as a field added below via the embedding approach.
 // We use a sync.Mutex-guarded pointer to keep the zero value safe.
 
+// embeddedMeasuredLaunchRuntime returns the measured-launch runtime the
+// service built (WithMeasuredLaunch) as the embedded node's container
+// runtime, or nil when there is none. The service's own instance is used,
+// not a fresh wrapper: AttestContainer reads the launch bindings recorded
+// on it.
+func (s *Server) embeddedMeasuredLaunchRuntime() orchestration.ContainerRuntime {
+	provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
+	if !ok {
+		return nil
+	}
+	rt := provider.MeasuredLaunchRuntime()
+	if rt == nil {
+		return nil
+	}
+	return rt
+}
+
 // startEmbeddedFleetNode initialises and starts the in-process fleet node runtime.
 // Call order requirements (all enforced by the caller in lifecycle order):
 //  1. s.xkmsCA must be initialized (CA up, TLS enabled)
@@ -191,16 +210,24 @@ func (s *Server) startEmbeddedFleetNode() error {
 	if s.xkmsCA != nil {
 		issuer, issueErr := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
 		if issueErr == nil {
-			req := &service.FleetNodeCertificateRequest{
-				TenantID: embeddedFleetNodeTenantID,
-				Hostname: hostname,
-				Subject: service.FleetNodeCertificateSubject{
-					CommonName: "agent-" + nodeID,
-				},
-				ExtraDNSNames: []string{"localhost"},
-				ValidityDays:  service.DefaultFleetNodeCertValidityDays,
+			// The embedded node is reached in-process, never at an address,
+			// so its certificate names only its identity: this host's names
+			// are the control plane's. Its OU is the tenant (#1388).
+			cn := "agent-" + nodeID
+			reserved, reservedErr := s.nodeCertReservedNames(context.Background(), embeddedFleetNodeTenantID, cn)
+			var issued *service.IssuedFleetNodeCertificate
+			certErr := reservedErr
+			if reservedErr == nil {
+				issued, certErr = issuer.IssueFleetNodeCertificate(context.Background(), &service.FleetNodeCertificateRequest{
+					TenantID: embeddedFleetNodeTenantID,
+					Hostname: cn,
+					Subject: service.FleetNodeCertificateSubject{
+						CommonName: cn,
+					},
+					ValidityDays:  service.DefaultFleetNodeCertValidityDays,
+					ReservedNames: reserved,
+				})
 			}
-			issued, certErr := issuer.IssueFleetNodeCertificate(context.Background(), req)
 			if certErr != nil {
 				log.Warnf("Embedded agent: mTLS cert issuance failed (running without mTLS identity): %v", certErr)
 			} else {
@@ -261,8 +288,14 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// sessions in containers this node keeps only the backends that spawn
 	// nothing, leaving the rest to that agent, and with nothing to sandbox it
 	// runs opt-in. An explicit Required spawn placed here still fails closed.
+	//
+	// The exception is a measured launch (WithMeasuredLaunch): the service
+	// built that runtime itself, and only launches through that instance are
+	// recorded where AttestContainer looks. This node then launches through
+	// it and keeps every backend and the configured policy.
+	measuredRuntime := s.embeddedMeasuredLaunchRuntime()
 	kinds := cfg.Backends
-	if sandboxPolicy != orchestration.SandboxPolicyOptIn {
+	if sandboxPolicy != orchestration.SandboxPolicyOptIn && measuredRuntime == nil {
 		kinds = containerFreeEmbeddedBackends(kinds)
 		if len(kinds) == 0 {
 			if err := s.removeStaleEmbeddedRegistration(context.Background(), nodeID); err != nil {
@@ -303,13 +336,14 @@ func (s *Server) startEmbeddedFleetNode() error {
 
 	// Construct fleet node Runtime.
 	runtime, rtErr := fleet.NewRuntime(fleet.RuntimeConfig{
-		Backends:      backends,
-		SandboxPolicy: sandboxPolicy,
-		ImageMap:      imageMap,
-		ImageRegistry: cfg.ImageRegistry,
-		AutoPull:      cfg.AutoPull,
-		Logger:        log,
-		WorkDir:       cfg.DataDir,
+		Backends:         backends,
+		ContainerRuntime: measuredRuntime,
+		SandboxPolicy:    sandboxPolicy,
+		ImageMap:         imageMap,
+		ImageRegistry:    cfg.ImageRegistry,
+		AutoPull:         cfg.AutoPull,
+		Logger:           log,
+		WorkDir:          cfg.DataDir,
 		// The embedded fleet node shares this host with the orchestrator, so it
 		// enforces the SAME bind-mount policy the orchestrator does: the
 		// managed projects root (tenant-scoped) plus the operator's allowlist.
@@ -360,14 +394,13 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// the conn dialer registered below dials it without going through the OS.
 	bufListener := bufconn.Listen(embeddedFleetNodeBufConnSize)
 
-	// Construct the GRPCSpawnServer backed by the bufconn listener. No TLS
-	// is needed — the bufconn itself is in-process and not reachable from
-	// outside the process. The registered mTLS identity is recorded in the
-	// fleet entry metadata for auditability, not for transport-layer auth.
+	// Construct the GRPCSpawnServer backed by the bufconn listener: the one
+	// node link without TLS, because the in-process listener is not
+	// reachable from outside the process.
 	spawnServer, ssErr := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
-		Runtime:          runtime,
-		ListenerOverride: bufListener,
-		Logger:           log,
+		Runtime:           runtime,
+		InProcessListener: bufListener,
+		Logger:            log,
 		// No TLS config on the server side: bufconn is in-process only.
 		// The embedded fleet node's mTLS identity is carried in registration
 		// metadata for auditability; transport security is provided by
@@ -528,6 +561,61 @@ func (s *Server) removeStaleEmbeddedRegistration(ctx context.Context, nodeID str
 	return nil
 }
 
+// nodeCertReservedNames returns the names a node certificate issued in tenant
+// for the identity self must not carry: the names on the control plane's
+// server certificate and the host and identity of every other node
+// registered in tenant.
+func (s *Server) nodeCertReservedNames(ctx context.Context, tenant, self string) ([]string, error) {
+	controlPlane, err := s.controlPlaneCertNames()
+	if err != nil {
+		return nil, err
+	}
+	var nodes []service.RegisteredFleetNodeName
+	if s.fleetRegistry != nil {
+		registered, listErr := s.fleetRegistry.ListFleetNodes(ctx, tenant, nil)
+		if listErr != nil {
+			return nil, &service.FleetNodeReservedNamesError{Tenant: tenant, Cause: listErr}
+		}
+		for _, node := range registered {
+			if node == nil {
+				continue
+			}
+			nodes = append(nodes, service.RegisteredFleetNodeName{
+				Host:     node.Host,
+				Identity: orchestration.FleetNodePrincipal(node),
+			})
+		}
+	}
+	return service.FleetNodeReservedNames(controlPlane, self, nodes), nil
+}
+
+// ControlPlaneCertNames returns the names on the certificate the control
+// plane serves (its subject common name and DNS names), or none when it
+// serves no TLS. No node certificate may carry one of them.
+func (s *Server) ControlPlaneCertNames() ([]string, error) {
+	return s.controlPlaneCertNames()
+}
+
+// controlPlaneCertNames returns the names on the certificate the control
+// plane serves, or none when it serves no TLS.
+func (s *Server) controlPlaneCertNames() ([]string, error) {
+	if s.tlsConfig == nil || len(s.tlsConfig.Certificates) == 0 {
+		return nil, nil
+	}
+	cert := s.tlsConfig.Certificates[0]
+	if cert.Leaf != nil {
+		return service.CertificateNames(cert.Leaf), nil
+	}
+	if len(cert.Certificate) == 0 {
+		return nil, nil
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, &ServerCauseError{Message: "parse the control plane's server certificate", Cause: err}
+	}
+	return service.CertificateNames(leaf), nil
+}
+
 // installEmbeddedBackendDialer registers the embedded fleet node's bufconn dialer
 // with the remote backend pool so the orchestrator dispatches RPCs in-process.
 // The registration is identified by nodeID and keyed to the bufListener.
@@ -567,6 +655,28 @@ func embeddedFleetNodeID(hostname string) string {
 	return fmt.Sprintf("embedded-%s", hostname)
 }
 
+// fleetNodeMCPEndpoint returns the node's own MCP endpoint for a listener
+// bound on host. A wildcard bind is reached on the loopback of its own
+// address family, and an IPv6 host is bracketed.
+func fleetNodeMCPEndpoint(host string, port int) string {
+	host = strings.TrimSpace(host)
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/mcp"
+}
+
+// embeddedFleetNodeMCPEndpoint returns the embedded fleet node's MCP
+// endpoint on the MCP listener's host: server.mcp.bind_address, or
+// server.host when it is unset.
+func embeddedFleetNodeMCPEndpoint(sc *config.ServerConfig) string {
+	return fleetNodeMCPEndpoint(sc.ResolveBindHost(strings.TrimSpace(sc.MCP.BindAddress)), sc.MCP.Port)
+}
+
 // buildEmbeddedFleetNodeMCPResolver constructs the QuicBaaS MCP preset resolver for
 // the embedded fleet node, or returns nil when MCP resolution is not available (MCP
 // disabled in config, the CA is down so no cert can be issued, or no SPIFFE
@@ -588,15 +698,7 @@ func (s *Server) buildEmbeddedFleetNodeMCPResolver(hostname string, log interfac
 		return nil
 	}
 
-	host := strings.TrimSpace(s.config.Server.MCP.BindAddress)
-	if host == "" {
-		host = strings.TrimSpace(s.config.Server.Host)
-	}
-	switch host {
-	case "", "0.0.0.0", "::", "[::]":
-		host = "127.0.0.1"
-	}
-	endpoint := fmt.Sprintf("https://%s:%d/mcp", host, s.config.Server.MCP.Port)
+	endpoint := embeddedFleetNodeMCPEndpoint(&s.config.Server)
 
 	issuer, err := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
 	if err != nil {

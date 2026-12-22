@@ -1,4 +1,4 @@
-//go:build !integration
+//go:build rest && !integration
 
 package server
 
@@ -14,7 +14,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"math/big"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -26,9 +32,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -47,32 +52,13 @@ var passkeyAAGUID = []byte{
 	0x8f, 0x13, 0x77, 0xa1, 0x06, 0xc2, 0xd4, 0x58,
 }
 
-// nodeUserServicer resolves the embedded node's user service, so invited
-// admins are qrdb users exactly as in production and the WebAuthn relying
-// party (which reads qrdb's user store) sees them.
-type nodeUserServicer struct {
-	svc qrdbsdk.UserServicer
-}
-
-func (r nodeUserServicer) UserServicer(context.Context) (qrdbsdk.UserServicer, error) {
-	return r.svc, nil
-}
-
-// nodeRoleClient resolves the embedded node's role client, so tenant roles
-// live where the node's RBAC reads their grants, as in production.
-type nodeRoleClient struct {
-	rc qrdbtransport.RoleClient
-}
-
-func (r nodeRoleClient) RoleClient(context.Context) (qrdbtransport.RoleClient, error) {
-	return r.rc, nil
-}
-
 // passkeyFixture composes the invite-mode provisioner, the WebAuthn invite
-// activation and the login ceremony over one in-process qrdb node, wired as
-// iam_init.go and initStandaloneQRDBNode wire them.
+// activation and the login ceremony on a node booted the way the daemon boots
+// (startLoginNode): require_authz on, the relying party configured as an
+// operator configures it, and the ceremony's REST routes served by the node.
 type passkeyFixture struct {
 	srv  *Server
+	n    *startedLoginNode
 	node *qrdbnode.Node
 	c    *iamComponents
 	p    *tenantProvisioner
@@ -81,88 +67,128 @@ type passkeyFixture struct {
 
 func newPasskeyFixture(t *testing.T) *passkeyFixture {
 	t.Helper()
-	srv := withTempServer(t)
-	srv.buildLoginSessionIssuer()
-	srv.buildLoginFactorVerifiers()
-	nodeOpts := []qrdbnode.NodeOption{qrdbnode.WithSessionIssuer(srv.loginSessionIssuer)}
-	for _, v := range srv.loginFactorVerifiers {
-		nodeOpts = append(nodeOpts, qrdbnode.WithLoginFactorVerifier(v))
-	}
-	node := buildMemoryStandaloneNode(t, nodeOpts...)
-	t.Cleanup(func() { require.NoError(t, node.Close()) })
-	srv.qrdbNode = node
-	// Production hands the issuer the node's factor client once the node is
-	// up (lifecycle.go), so a passkey login resolves the user go-qrdb bound
-	// to the factor (ruling 254 option 1).
-	issuer, ok := srv.loginSessionIssuer.(*oidcSessionIssuer)
-	require.True(t, ok)
-	issuer.SetAuthFactorClient(node.Client().UserAuthFactors())
-
-	storage := iam.NewMemoryStorage()
-	users := qrdbadapter.NewQRDBUserStorage(nodeUserServicer{svc: node.UserService()})
-	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
-	c, _ := buildTestIAMComponentsOver(t, storage, users, roles)
-	auditLogger, err := iam.NewAuditLogger()
-	require.NoError(t, err)
-	c.auditLogger = auditLogger
-
 	key, root := newPasskeyAuthenticator(t)
-	roots, err := iam.NewWebAuthnAttestationRoots(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))
-	require.NoError(t, err)
-	factory, err := iam.NewWebAuthnServiceFactory(iam.WebAuthnFactoryParams{
-		Config: iam.WebAuthnFactoryConfig{
-			RPID:          passkeyRPID,
-			RPDisplayName: "QuicBaaS Test",
-			RPOrigins:     []string{passkeyOrigin},
-			Timeout:       time.Minute,
-		},
-		QRDB:                node.Client(),
-		AttestationRecorder: srv.qrdbAttestationRecorder,
-		Assurance:           iam.WebAuthnAssuranceHardware,
-		AAGUIDAllowlist:     iam.NewAAGUIDAllowlist([]string{hex.EncodeToString(passkeyAAGUID)}, iam.AAGUIDPolicyStrict),
-		Admins:              iam.NewWebAuthnAdminResolver(users, qrdbadapter.WrapRole(c.identityStore)),
-		AttestationRoots:    roots,
-	})
-	require.NoError(t, err)
-	mgr, err := iam.NewXKMSWebAuthnManager(factory)
-	require.NoError(t, err)
-	mgr.SetUserResolver(users)
-	c.webauthnManager = mgr
-	c.oidcProvider = newPasskeyOIDCProvider(t, srv, c.identityStore)
-	srv.bindLoginCeremonyProvider(c)
+	dir := t.TempDir()
+	rootsFile := filepath.Join(dir, "fido-roots.pem")
+	require.NoError(t, os.WriteFile(rootsFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0o600))
+	allowlistFile := filepath.Join(dir, "aaguid-allowlist.json")
+	require.NoError(t, os.WriteFile(allowlistFile,
+		[]byte(`[{"aaguid": "`+hex.EncodeToString(passkeyAAGUID)+`", "name": "Test Authenticator"}]`), 0o600))
 
-	return &passkeyFixture{srv: srv, node: node, c: c, p: srv.newTenantProvisioner(c), key: key}
+	n := startLoginNode(t, func(cfg *config.Config) {
+		cfg.IAM.WebAuthn.RPID = passkeyRPID
+		cfg.IAM.WebAuthn.RPDisplayName = "QuicBaaS Test"
+		cfg.IAM.WebAuthn.RPOrigins = []string{passkeyOrigin}
+		cfg.IAM.WebAuthn.Timeout = "1m"
+		cfg.IAM.WebAuthn.AttestationRootsFile = rootsFile
+		cfg.IAM.WebAuthn.Assurance = "hardware"
+		cfg.IAM.AAGUID.Mode = "enforce"
+		cfg.IAM.AAGUID.AllowlistFile = allowlistFile
+	})
+	c, ok := n.srv.iamComponents.(*iamComponents)
+	require.True(t, ok, "the node attached its IAM components")
+	return &passkeyFixture{srv: n.srv, n: n, node: n.srv.qrdbNode, c: c, p: n.srv.newTenantProvisioner(c), key: key}
 }
 
-// newPasskeyOIDCProvider builds the session authority as iam_init.go does:
-// token scopes come from the node's RBAC through serverPermissionResolver.
-func newPasskeyOIDCProvider(t *testing.T, srv *Server, identity *iam.IdentityStore) *iam.OIDCProvider {
+// restActivation drives the invite activation ceremony through the REST
+// routes the node serves (POST /api/v1/iam/{tenant_id}/invites/{token}/
+// activate/fido2/begin and /finish), as the invited admin's browser does.
+func (f *passkeyFixture) restActivation(t *testing.T) restInviteActivation {
 	t.Helper()
-	setupOIDCTestXKMS(t)
-	keys, err := iam.NewSigningKeyManagerFromXKMS("passkey-admin-test", "")
-	require.NoError(t, err)
-	backend := iam.NewBackendStorage(kvstore.NewMemory())
-	provider, err := iam.NewOIDCProvider(
-		&iam.OIDCConfig{
-			Issuer:            "https://issuer.test",
-			SigningAlgorithm:  iam.SigningAlgorithmES256,
-			SigningKeyManager: keys,
-			AccessTokenTTL:    15 * time.Minute,
-			RefreshTokenTTL:   24 * time.Hour,
-			IDTokenTTL:        time.Hour,
-			AuthCodeTTL:       10 * time.Minute,
-			PKCERequired:      true,
-			AllowedMethods:    []string{"S256"},
+	return restInviteActivation{t: t, n: f.n}
+}
+
+// restInviteActivation is the REST client side of the invite activation.
+type restInviteActivation struct {
+	t *testing.T
+	n *startedLoginNode
+}
+
+// restCallError is a non-200 answer from the node, with its status and body.
+type restCallError struct {
+	Path   string
+	Status int
+	Body   string
+}
+
+func (e *restCallError) Error() string {
+	return fmt.Sprintf("POST %s answered %d: %s", e.Path, e.Status, e.Body)
+}
+
+func (a restInviteActivation) post(tenantID, token, step string, body any) ([]byte, error) {
+	a.t.Helper()
+	path := "/api/v1/iam/" + url.PathEscape(tenantID) + "/invites/" + url.PathEscape(token) + "/activate/fido2/" + step
+	status, data := a.n.postJSON(a.t, path, body, nil)
+	if status != http.StatusOK {
+		return nil, &restCallError{Path: path, Status: status, Body: string(data)}
+	}
+	return data, nil
+}
+
+func (a restInviteActivation) ActivateFIDO2Begin(_ context.Context, tenantID, token string) (map[string]interface{}, error) {
+	a.t.Helper()
+	data, err := a.post(tenantID, token, "begin", nil)
+	if err != nil {
+		return nil, err
+	}
+	var options map[string]interface{}
+	require.NoError(a.t, json.Unmarshal(data, &options), string(data))
+	return options, nil
+}
+
+func (a restInviteActivation) ActivateFIDO2Finish(_ context.Context, tenantID, token string, credential map[string]interface{}) (*service.InviteActivation, error) {
+	a.t.Helper()
+	data, err := a.post(tenantID, token, "finish", map[string]any{"credential": credential})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		UserID uint64 `json:"user_id,string"`
+	}
+	require.NoError(a.t, json.Unmarshal(data, &resp), string(data))
+	return &service.InviteActivation{UserID: resp.UserID}, nil
+}
+
+// restLogin runs the unified login ceremony through the REST routes the node
+// serves, POST /api/v1/auth/login/begin and /finish: qrdb opens the WebAuthn
+// challenge through the tenant's relying party, the passkey asserts, and qrdb
+// verifies it and mints the session bearer.
+func (f *passkeyFixture) restLogin(t *testing.T, tenantID, email string) (*service.FinishLoginResult, error) {
+	t.Helper()
+	const beginPath, finishPath = "/api/v1/auth/login/begin", "/api/v1/auth/login/finish"
+	status, data := f.n.postJSON(t, beginPath, map[string]string{
+		"type":      string(qrdbtransport.FactorTypeFIDO2),
+		"hint":      email,
+		"tenant_id": tenantID,
+	}, nil)
+	if status != http.StatusOK {
+		return nil, &restCallError{Path: beginPath, Status: status, Body: string(data)}
+	}
+	var begin struct {
+		SessionID         string            `json:"session_id"`
+		ChallengeMetadata map[string]string `json:"challenge_metadata"`
+	}
+	require.NoError(t, json.Unmarshal(data, &begin), string(data))
+
+	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
+	status, data = f.n.postJSON(t, finishPath, map[string]any{
+		"session_id": begin.SessionID,
+		"type":       string(qrdbtransport.FactorTypeFIDO2),
+		"lookup_key": []byte(credentialID),
+		"signature":  []byte(f.key.assert(begin.ChallengeMetadata["options"])),
+		"method_metadata": map[string]string{
+			"session_id":    begin.ChallengeMetadata["session_id"],
+			"credential_id": credentialID,
 		},
-		iam.OIDCDependencies{
-			IdentityStore:      identity,
-			AppStorage:         backend,
-			TokenStorage:       backend,
-			PermissionResolver: &serverPermissionResolver{server: srv},
-		},
-	)
-	require.NoError(t, err)
-	return provider
+	}, nil)
+	if status != http.StatusOK {
+		return nil, &restCallError{Path: finishPath, Status: status, Body: string(data)}
+	}
+	var finish struct {
+		Bearer string `json:"bearer"`
+	}
+	require.NoError(t, json.Unmarshal(data, &finish), string(data))
+	return &service.FinishLoginResult{FinishLoginResponse: &qrdbtransport.FinishLoginResponse{Bearer: finish.Bearer}}, nil
 }
 
 // deleteUsers asks the policy enforcement point whether a principal may
@@ -365,7 +391,7 @@ func TestTenantProvisioner_InvitedAdminActivatesWithPasskey(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, resp.AdminPending)
 
-	activation := f.activation()
+	activation := f.restActivation(t)
 	options, err := activation.ActivateFIDO2Begin(ctx, provisionTenantID, resp.InviteToken)
 	require.NoError(t, err, "the invited admin starts the passkey ceremony")
 	activated, err := activation.ActivateFIDO2Finish(ctx, provisionTenantID, resp.InviteToken, f.key.register(options))
@@ -377,7 +403,7 @@ func TestTenantProvisioner_InvitedAdminActivatesWithPasskey(t *testing.T) {
 	assert.Equal(t, iam.LifecycleActive, admin.Lifecycle)
 	assert.Contains(t, admin.Roles, resp.AdminRoleID)
 
-	session, err := f.login(ctx, provisionTenantID, admin.Email)
+	session, err := f.restLogin(t, provisionTenantID, admin.Email)
 	require.NoError(t, err, "the activated admin signs in with the passkey")
 	claims, err := f.c.oidcProvider.ValidateAccessToken(ctx, session.Bearer)
 	require.NoError(t, err)
@@ -402,6 +428,23 @@ func TestTenantProvisioner_InvitedAdminActivatesWithPasskey(t *testing.T) {
 		"the session's Admin role grants nothing in another tenant")
 	require.Error(t, f.deleteUsers(ctx, other.TenantID, claims.Subject, other.TenantID, claims.Roles),
 		"nor does claiming the other tenant with this tenant's Admin role")
+
+	// The node itself honours the bearer: through its listener the session
+	// lists its own tenant's users, an Admin operation (users:list), and the
+	// same operation on the other tenant is refused.
+	status, body := f.n.getWithBearer(t, tenantUsersPath(provisionTenantID), session.Bearer)
+	require.Equal(t, http.StatusOK, status, "the bearer lists its own tenant's users: %s", body)
+	assert.Contains(t, string(body), admin.Email, "the listing is the session's tenant")
+	status, body = f.n.getWithBearer(t, tenantUsersPath(other.TenantID), session.Bearer)
+	require.Equal(t, http.StatusForbidden, status,
+		"the bearer lists no user of another tenant: %s", body)
+	assert.NotContains(t, string(body), admin.Email)
+}
+
+// tenantUsersPath is the users collection of tenantID on the node's REST
+// listener, GET of which takes users:list.
+func tenantUsersPath(tenantID string) string {
+	return "/api/v1/tenants/" + url.PathEscape(tenantID) + "/users/"
 }
 
 func TestTenantProvisioner_PasskeyInviteRefusesExpiredToken(t *testing.T) {
@@ -411,18 +454,24 @@ func TestTenantProvisioner_PasskeyInviteRefusesExpiredToken(t *testing.T) {
 	require.NoError(t, err)
 
 	// The same pending admin, invited by a token whose lifetime has run out.
-	expired, _, err := f.c.inviteStore.Create(ctx, provisionTenantID, resp.AdminUserID, -time.Minute)
+	// The node's invite store refuses a lifetime that is already over, so the
+	// token is minted with a short one and the test waits it out.
+	expired, _, err := f.c.inviteStore.Create(ctx, provisionTenantID, resp.AdminUserID, time.Second)
 	require.NoError(t, err)
+	awaitCond(t, "the short-lived invite to expire", func() bool {
+		_, lookupErr := f.c.inviteStore.Lookup(ctx, provisionTenantID, expired)
+		return inviteUnusableReason(lookupErr) == iam.InviteExpired
+	})
 
 	activation := f.activation()
 	_, err = activation.ActivateFIDO2Begin(ctx, provisionTenantID, expired)
-	require.ErrorIs(t, err, iam.ErrInviteExpired, "an expired invite opens no ceremony")
+	require.Equal(t, iam.InviteExpired, inviteUnusableReason(err), "an expired invite opens no ceremony: %v", err)
 
 	// A ceremony opened by the live invite cannot be closed with the expired one.
 	options, err := activation.ActivateFIDO2Begin(ctx, provisionTenantID, resp.InviteToken)
 	require.NoError(t, err)
 	_, err = activation.ActivateFIDO2Finish(ctx, provisionTenantID, expired, f.key.register(options))
-	require.ErrorIs(t, err, iam.ErrInviteExpired, "an expired invite activates nothing")
+	require.Equal(t, iam.InviteExpired, inviteUnusableReason(err), "an expired invite activates nothing: %v", err)
 	f.requirePending(ctx, t, resp)
 }
 
@@ -439,9 +488,9 @@ func TestTenantProvisioner_PasskeyInviteRefusesReplayedToken(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = activation.ActivateFIDO2Begin(ctx, provisionTenantID, resp.InviteToken)
-	require.ErrorIs(t, err, iam.ErrInviteUsed, "a redeemed invite opens no second ceremony")
+	require.Equal(t, iam.InviteRedeemed, inviteUnusableReason(err), "a redeemed invite opens no second ceremony: %v", err)
 	_, err = activation.ActivateFIDO2Finish(ctx, provisionTenantID, resp.InviteToken, f.key.register(options))
-	require.ErrorIs(t, err, iam.ErrInviteUsed, "a redeemed invite cannot be replayed to enroll again")
+	require.Equal(t, iam.InviteRedeemed, inviteUnusableReason(err), "a redeemed invite cannot be replayed to enroll again: %v", err)
 }
 
 func TestTenantProvisioner_PasskeyInviteUnfinishedLeavesAdminPending(t *testing.T) {
@@ -477,11 +526,13 @@ func TestTenantProvisioner_PasskeyInviteUnfinishedLeavesAdminPending(t *testing.
 		// Attested by a vendor root the deployment does not trust, so it is
 		// not proven hardware and cannot become an administrative credential.
 		untrusted, _ := newPasskeyAuthenticator(t)
-		activation := f.activation()
+		activation := f.restActivation(t)
 		options, err := activation.ActivateFIDO2Begin(ctx, provisionTenantID, resp.InviteToken)
 		require.NoError(t, err)
 		_, err = activation.ActivateFIDO2Finish(ctx, provisionTenantID, resp.InviteToken, untrusted.register(options))
-		require.Error(t, err)
+		var refused *restCallError
+		require.ErrorAs(t, err, &refused, "the node answers the refusal")
+		require.Equal(t, http.StatusForbidden, refused.Status, refused.Body)
 		f.requirePending(ctx, t, resp)
 	})
 }
@@ -495,4 +546,13 @@ func (f *passkeyFixture) requirePending(ctx context.Context, t *testing.T, resp 
 	assert.Equal(t, iam.LifecyclePending, admin.Lifecycle, "the admin stays pending")
 	_, err = f.c.inviteStore.Lookup(ctx, provisionTenantID, resp.InviteToken)
 	require.NoError(t, err, "the invite stays redeemable")
+}
+
+// inviteUnusableReason returns the reason an invite error names, or "" when err is not an unusable-invite error.
+func inviteUnusableReason(err error) iam.InviteUnusableReason {
+	var target *iam.InviteUnusableError
+	if errors.As(err, &target) {
+		return target.Reason
+	}
+	return ""
 }

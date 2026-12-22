@@ -15,7 +15,9 @@ package service
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -29,6 +31,8 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
 )
@@ -195,6 +199,27 @@ type fleetDeployService struct {
 	// omitted and behavior is unchanged.
 	mcpEndpoint string
 
+	// controlPlaneNames are the names on the control plane's server
+	// certificate. A node certificate never carries one of them, nor the
+	// host or identity of another registered node.
+	controlPlaneNames []string
+
+	// nodeLinkTrust returns the CA certificates (PEM) of every control-plane
+	// member that may dial the node link. Deploy writes them to
+	// server-ca.crt beside the issuing CA's chain, so the node accepts a
+	// member other than the one that issued its certificate. Nil trusts the
+	// issuing CA's chain only.
+	nodeLinkTrust func() []byte
+
+	// spiffeTrustDomain is the configured SPIFFE trust domain each node
+	// certificate request carries. Empty requests no SPIFFE ID.
+	spiffeTrustDomain string
+
+	// registered lists the registered nodes whose hosts and identities a
+	// node certificate is refused. NewFleetDeployService wires the fleet
+	// node lister; nil reserves the control plane's names only.
+	registered FleetNodeLister
+
 	// resolveHome resolves the remote login user's $HOME on a connected
 	// session. Production wires the real SSH-exec implementation; tests
 	// substitute a deterministic value so the fake session need not
@@ -246,6 +271,27 @@ type FleetDeployServiceDeps struct {
 	// MCP endpoint with the long-lived mTLS identity this deploy uploads. When
 	// empty the daemon command line is unchanged (no behavior change).
 	MCPEndpoint string
+
+	// ControlPlaneNames are the names on the control plane's server
+	// certificate (CertificateNames). Every node certificate the deploy
+	// issues is refused one of these names, and the hosts and identities of
+	// the other nodes FleetNodeLister lists, so no node can answer the node
+	// link, or the control plane's address, as another party.
+	ControlPlaneNames []string
+
+	// NodeLinkTrust returns the CA certificates (PEM) of every control-plane
+	// member that may dial the node link: the platform CA and the client
+	// CAs the cluster's members published. Deploy writes them to
+	// server-ca.crt with the issuing CA's chain. Optional: when nil the node
+	// trusts the issuing CA's chain only, which serves a single-member
+	// control plane.
+	NodeLinkTrust func() []byte
+
+	// SPIFFETrustDomain is the operator-configured SPIFFE trust domain
+	// (config iam.spiffe_trust_domain). Every node certificate the deploy
+	// issues carries the node's SPIFFE ID in it, as the other issuance
+	// paths do. Empty issues the certificate with no SPIFFE ID.
+	SPIFFETrustDomain string
 }
 
 // NewFleetDeployService wires the default SSH/SFTP/systemd primitives
@@ -270,6 +316,11 @@ func NewFleetDeployService(deps FleetDeployServiceDeps) FleetDeployService {
 		resolveHome: defaultResolveRemoteHome,
 		mcpEndpoint: deps.MCPEndpoint,
 		localTarget: newLocalTarget,
+
+		controlPlaneNames: deps.ControlPlaneNames,
+		nodeLinkTrust:     deps.NodeLinkTrust,
+		spiffeTrustDomain: deps.SPIFFETrustDomain,
+		registered:        deps.FleetNodeLister,
 	}
 }
 
@@ -313,6 +364,11 @@ func (s *fleetDeployService) Deploy(ctx context.Context, spec *deploy.Spec) (*de
 	// bytes, even on error paths below. Declare the cleanup here so it
 	// runs via defer regardless of how the function exits.
 	defer issued.PrivateKey.Destroy()
+
+	// Nothing is installed from a certificate the node link cannot use.
+	if err := checkNodeCert(spec, issued); err != nil {
+		return nil, err
+	}
 
 	result, err := s.install(ctx, spec, issued)
 	if err != nil {
@@ -493,11 +549,78 @@ func sshAuthConflict(spec *deploy.Spec) error {
 // The caller owns the returned *secure.Buffer and MUST Destroy() it on
 // every exit path. Deploy() does this via defer.
 func (s *fleetDeployService) issueNodeCert(ctx context.Context, spec *deploy.Spec) (*IssuedFleetNodeCertificate, error) {
+	hostname := hostnameForCert(spec.Host)
+	reserved, err := s.reservedNodeCertNames(ctx, spec.Tenant, nodeCertIdentity(spec))
+	if err != nil {
+		return nil, err
+	}
 	req := &FleetNodeCertificateRequest{
-		TenantID: spec.Tenant,
-		Hostname: hostnameForCert(spec.Host),
+		TenantID:          spec.Tenant,
+		Hostname:          hostname,
+		ReservedNames:     reserved,
+		SPIFFETrustDomain: s.spiffeTrustDomain,
 	}
 	return s.certIssuer.IssueFleetNodeCertificate(ctx, req)
+}
+
+// nodeCertIdentity returns the identity the certificate of the node spec
+// deploys must carry as its common name: "agent-" and the spec's hostname,
+// the name the issuer gives a request without a subject.
+func nodeCertIdentity(spec *deploy.Spec) string {
+	return "agent-" + hostnameForCert(spec.Host)
+}
+
+// checkNodeCert checks the issued certificate before deploy installs it: its
+// extended key usages carry clientAuth (the node enrols with it) and
+// serverAuth (the node serves the node link with it), and it names the node
+// identity of spec as the node-link handshake verifies it, by the one check
+// that handshake's names follow (fleetnodecert.FleetNodeCertificateMisses). A
+// miss returns *FleetNodeCertCheckError naming each missing item.
+func checkNodeCert(spec *deploy.Spec, issued *IssuedFleetNodeCertificate) error {
+	identity := nodeCertIdentity(spec)
+	var cert *x509.Certificate
+	if issued != nil {
+		cert = issued.ParsedCert
+	}
+	if missing := fleetnodecert.FleetNodeCertificateMisses(cert, identity); len(missing) > 0 {
+		return &FleetNodeCertCheckError{Identity: identity, Missing: missing}
+	}
+	return nil
+}
+
+// reservedNodeCertNames returns the names the certificate of the node
+// identity self must not carry: the control plane's names and the host and
+// identity of every other node registered in tenant. With no fleet node
+// lister only the control plane's names are reserved; a listing that fails
+// stops the deploy before a certificate is issued.
+func (s *fleetDeployService) reservedNodeCertNames(ctx context.Context, tenant, self string) ([]string, error) {
+	var nodes []RegisteredFleetNodeName
+	if s.registered != nil {
+		req := &orchestratorSDK.ListFleetNodesRequest{TenantID: tenant}
+		for {
+			resp, err := s.registered.ListFleetNodes(ctx, req)
+			if err != nil {
+				return nil, &FleetNodeReservedNamesError{Tenant: tenant, Cause: err}
+			}
+			if resp == nil {
+				break
+			}
+			for _, node := range resp.Nodes {
+				if node == nil {
+					continue
+				}
+				nodes = append(nodes, RegisteredFleetNodeName{
+					Host:     node.Host,
+					Identity: node.Metadata[orchestration.FleetNodePrincipalMetadataKey],
+				})
+			}
+			if resp.NextOffset <= req.Offset {
+				break
+			}
+			req.Offset = resp.NextOffset
+		}
+	}
+	return FleetNodeReservedNames(s.controlPlaneNames, self, nodes), nil
 }
 
 // uploadNodeIdentity writes the daemon's mTLS materials into DataDir
@@ -505,7 +628,14 @@ func (s *fleetDeployService) issueNodeCert(ctx context.Context, spec *deploy.Spe
 //
 //	fleet node.crt     0644 - public certificate, safe for world-readable
 //	fleet node.key     0600 - private key, owner-only
-//	server-ca.crt 0644 - trust anchor, safe for world-readable
+//	server-ca.crt 0644 - trust anchors, safe for world-readable: the
+//	                    issuing CA's chain and every control-plane
+//	                    member's CA (nodeLinkTrust), since the node
+//	                    verifies the member that dials it against this file
+//	member-ca.crt 0644 - every control-plane member's CA (nodeLinkTrust),
+//	                    the issuing CA's chain when none is published; the
+//	                    daemon's --member-ca, which alone verifies a
+//	                    runtime caller
 //
 // The caller retains ownership of issued.PrivateKey; this function
 // only reads its bytes. Destruction happens in Deploy via defer.
@@ -525,10 +655,51 @@ func (s *fleetDeployService) uploadNodeIdentity(
 		return &FleetNodeIdentityUploadError{File: deploy.NodeKeyFilename, Cause: err}
 	}
 
-	if err := s.files.WriteRemoteFile(ctx, sess, path.Join(dataDir, deploy.ServerCAFilename), issued.CAPEM, 0o644); err != nil {
+	var memberTrust []byte
+	if s.nodeLinkTrust != nil {
+		memberTrust = s.nodeLinkTrust()
+	}
+	trust := MergeCertificatePEM(issued.CAPEM, memberTrust)
+	if err := s.files.WriteRemoteFile(ctx, sess, path.Join(dataDir, deploy.ServerCAFilename), trust, 0o644); err != nil {
 		return &FleetNodeIdentityUploadError{File: deploy.ServerCAFilename, Cause: err}
 	}
+
+	// The node verifies the member that dials its runtime link against
+	// member-ca.crt alone, so the file holds the member trust and nothing
+	// of the server-ca.crt roots beyond it. Without published member
+	// trust the issuing CA's chain stands for the single member.
+	members := MergeCertificatePEM(memberTrust)
+	if len(members) == 0 {
+		members = MergeCertificatePEM(issued.CAPEM)
+	}
+	if err := s.files.WriteRemoteFile(ctx, sess, path.Join(dataDir, fleetnodecert.MemberCAFilename), members, 0o644); err != nil {
+		return &FleetNodeIdentityUploadError{File: fleetnodecert.MemberCAFilename, Cause: err}
+	}
 	return nil
+}
+
+// MergeCertificatePEM joins the CERTIFICATE blocks of the bundles in order,
+// each certificate once. Blocks of any other type, and text between blocks,
+// are dropped.
+func MergeCertificatePEM(bundles ...[]byte) []byte {
+	var out []byte
+	seen := map[string]bool{}
+	for _, bundle := range bundles {
+		rest := bundle
+		for {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			if block.Type != "CERTIFICATE" || seen[string(block.Bytes)] {
+				continue
+			}
+			seen[string(block.Bytes)] = true
+			out = append(out, pem.EncodeToMemory(&pem.Block{Type: block.Type, Bytes: block.Bytes})...)
+		}
+	}
+	return out
 }
 
 // startDaemon installs and starts the daemon. It prefers systemd when
@@ -927,6 +1098,23 @@ func (e *FleetNodeIdentityUploadError) Error() string {
 
 // Unwrap returns the wrapped cause.
 func (e *FleetNodeIdentityUploadError) Unwrap() error { return e.Cause }
+
+// FleetNodeCertCheckError reports an issued node certificate deploy refuses
+// to install: it lacks the clientAuth or serverAuth extended key usage, or
+// its common name is not the node identity the spec asks for. Nothing is
+// installed on the node.
+type FleetNodeCertCheckError struct {
+	// Identity is the node identity the certificate must carry.
+	Identity string
+	// Missing names each item the certificate lacks: "common name
+	// <identity>", "clientAuth", "serverAuth", or "node identity <identity>".
+	Missing []string
+}
+
+// Error implements the error interface.
+func (e *FleetNodeCertCheckError) Error() string {
+	return "agent deploy: the issued node certificate lacks " + strings.Join(e.Missing, ", ") + ": " + fleetnodecert.Remedy
+}
 
 // FleetNodeConfigUploadError wraps a failure while writing the rendered daemon
 // config file onto the node.

@@ -1212,6 +1212,188 @@ func TestMergePullRequest_SendsTheApprovedHeadAsTheForgeSideGuard(t *testing.T) 
 	}
 }
 
+// giteaProtectionsPath is the branch protection listing ArmMerge's
+// stale-approval guard reads.
+const giteaProtectionsPath = "GET /api/v1/repos/jeremyhahn/go-quicbaas/branch_protections"
+
+// giteaGuardRule is one Gitea branch protection rule.
+func giteaGuardRule(name string, approvals int, dismissStale bool) map[string]any {
+	return map[string]any{"rule_name": name, "required_approvals": approvals, "dismiss_stale_approvals": dismissStale}
+}
+
+// TestGiteaArmMerge_RefusesABaseThatKeepsStaleApprovals proves nothing is
+// scheduled unless every protection rule matching the base requires an
+// approval and dismisses stale approvals, a glob rule included.
+func TestGiteaArmMerge_RefusesABaseThatKeepsStaleApprovals(t *testing.T) {
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cases := map[string]struct {
+		status int
+		rules  []map[string]any
+		armed  bool
+	}{
+		"no rule":                         {http.StatusOK, []map[string]any{}, false},
+		"only another branch's rule":      {http.StatusOK, []map[string]any{giteaGuardRule("release/*", 1, true)}, false},
+		"rule keeps stale approvals":      {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, false)}, false},
+		"rule requires no approval":       {http.StatusOK, []map[string]any{giteaGuardRule("main", 0, true)}, false},
+		"a second matching rule lacks it": {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("ma*", 1, false)}, false},
+		"protections forbidden":           {http.StatusForbidden, nil, false},
+		"glob rule guards the base":       {http.StatusOK, []map[string]any{giteaGuardRule("ma*", 2, true)}, true},
+		"legacy branch-name rule":         {http.StatusOK, []map[string]any{{"branch_name": "main", "required_approvals": 1, "dismiss_stale_approvals": true}}, true},
+		// Gitea glob syntax path.Match reads otherwise fails closed: an
+		// unguarded rule that may apply makes the base unguarded, and a
+		// guarded one vouches for nothing.
+		"unguarded double-star rule":   {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("**", 1, false)}, false},
+		"unguarded brace rule":         {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("{main,dev}", 0, true)}, false},
+		"unguarded class rule":         {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("[m]ain", 1, false)}, false},
+		"guarded brace rule alone":     {http.StatusOK, []map[string]any{giteaGuardRule("{main,dev}", 1, true)}, false},
+		"guarded brace rule beside it": {http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true), giteaGuardRule("{main,dev}", 1, true)}, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			backend, fixture := newGiteaFixture(t)
+			fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+				pullPayload(41, "issue/32-slug", "main", head, "open", false))
+			if tc.rules != nil {
+				fixture.respondJSON(giteaProtectionsPath, tc.status, tc.rules)
+			} else {
+				fixture.respondJSON(giteaProtectionsPath, tc.status, map[string]string{"message": "forbidden"})
+			}
+			fixture.respondJSON("POST /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41/merge", http.StatusOK, nil)
+			err := backend.ArmMerge(context.Background(), testRepo, 41, MergeSpec{Method: "squash"}, head)
+			writes := 0
+			for _, req := range fixture.requests {
+				if req.Method != http.MethodGet {
+					writes++
+				}
+			}
+			if tc.armed {
+				if err != nil || writes != 1 {
+					t.Fatalf("err = %v with %d writes, want scheduled once", err, writes)
+				}
+				return
+			}
+			if !errors.Is(err, ErrForgeUnsupported) {
+				t.Errorf("err = %v, want ErrForgeUnsupported", err)
+			}
+			if writes != 0 {
+				t.Errorf("writes = %d, want none", writes)
+			}
+		})
+	}
+}
+
+// TestGiteaArmMerge_PinsHeadAndSchedules proves ArmMerge schedules the merge
+// for when checks succeed, pinned to the reviewed head, never asking Gitea
+// to delete the branch; and that a moved head schedules nothing.
+func TestGiteaArmMerge_PinsHeadAndSchedules(t *testing.T) {
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const mergePath = "POST /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41/merge"
+	backend, fixture := newGiteaFixture(t)
+	fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+		pullPayload(41, "issue/32-slug", "main", head, "open", false))
+	fixture.respondJSON(giteaProtectionsPath, http.StatusOK, []map[string]any{giteaGuardRule("main", 1, true)})
+	fixture.respondJSON(mergePath, http.StatusOK, nil)
+
+	spec := MergeSpec{Method: "squash", CommitTitle: "fix the thing", ExpectSourceDeleted: true}
+	if err := backend.ArmMerge(context.Background(), testRepo, 41, spec, head); err != nil {
+		t.Fatalf("ArmMerge: %v", err)
+	}
+	var bodies []string
+	for _, req := range fixture.requests {
+		if req.Method+" "+req.Path == mergePath {
+			bodies = append(bodies, req.Body)
+		}
+	}
+	if len(bodies) != 1 {
+		t.Fatalf("schedules = %d, want 1", len(bodies))
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(bodies[0]), &body); err != nil {
+		t.Fatalf("body %q: %v", bodies[0], err)
+	}
+	if body["head_commit_id"] != head || body["merge_when_checks_succeed"] != true || body["do"] != "squash" {
+		t.Errorf("body = %v, want the pinned head scheduled for when checks succeed", body)
+	}
+	if body["delete_branch_after_merge"] != false {
+		t.Errorf("delete_branch_after_merge = %v, want false whatever the spec says", body["delete_branch_after_merge"])
+	}
+
+	moved, movedFixture := newGiteaFixture(t)
+	movedFixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+		pullPayload(41, "issue/32-slug", "main", "9999999999999999999999999999999999999999", "open", false))
+	err := moved.ArmMerge(context.Background(), testRepo, 41, spec, head)
+	if !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("moved err = %v, want ErrHeadMoved", err)
+	}
+	for _, req := range movedFixture.requests {
+		if req.Method != http.MethodGet {
+			t.Errorf("moved head sent %s %s", req.Method, req.Path)
+		}
+	}
+
+	if err := backend.ArmMerge(context.Background(), testRepo, 41, MergeSpec{Method: "octopus"}, head); !errors.Is(err, ErrForgeUnsupported) {
+		t.Errorf("method err = %v, want ErrForgeUnsupported", err)
+	}
+	if err := backend.ArmMerge(context.Background(), testRepo, 41, spec, ""); !errors.Is(err, ErrInvalidInput) {
+		t.Errorf("no head err = %v, want ErrInvalidInput", err)
+	}
+}
+
+// TestGiteaDisarmMerge_Idempotent proves DisarmMerge cancels the scheduled
+// merge and that a second call, answered 404, is already disarmed.
+func TestGiteaDisarmMerge_Idempotent(t *testing.T) {
+	const cancelPath = "DELETE /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41/merge"
+	backend, fixture := newGiteaFixture(t)
+	fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+		pullPayload(41, "issue/32-slug", "main", "abc123", "open", false))
+	fixture.respondJSON(cancelPath, http.StatusNoContent, nil)
+	if err := backend.DisarmMerge(context.Background(), testRepo, 41); err != nil {
+		t.Fatalf("DisarmMerge: %v", err)
+	}
+	fixture.respondJSON(cancelPath, http.StatusNotFound, map[string]string{"message": "not found"})
+	if err := backend.DisarmMerge(context.Background(), testRepo, 41); err != nil {
+		t.Fatalf("second DisarmMerge: %v", err)
+	}
+	cancels := 0
+	for _, req := range fixture.requests {
+		if req.Method+" "+req.Path == cancelPath {
+			cancels++
+		}
+	}
+	if cancels != 2 {
+		t.Errorf("cancels = %d, want 2", cancels)
+	}
+
+	missing, _ := newGiteaFixture(t)
+	if err := missing.DisarmMerge(context.Background(), testRepo, 41); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing pull err = %v, want ErrNotFound", err)
+	}
+}
+
+// TestGiteaDisarmMerge_UnansweredCancelIsNotResent proves a cancel the
+// forge did not answer is sent once and reported unconfirmed: a resend
+// would skip the ownership check and could cancel an arming a maintainer
+// set after the first cancel landed.
+func TestGiteaDisarmMerge_UnansweredCancelIsNotResent(t *testing.T) {
+	const cancelPath = "DELETE /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41/merge"
+	backend, fixture := newGiteaFixture(t)
+	fixture.respondJSON("GET /api/v1/repos/jeremyhahn/go-quicbaas/pulls/41", http.StatusOK,
+		pullPayload(41, "issue/32-slug", "main", "abc123", "open", false))
+	fixture.respondJSON(cancelPath, http.StatusBadGateway, nil)
+	if err := backend.DisarmMerge(context.Background(), testRepo, 41); !errors.Is(err, ErrForgeWriteUnconfirmed) {
+		t.Fatalf("DisarmMerge = %v, want ErrForgeWriteUnconfirmed", err)
+	}
+	cancels := 0
+	for _, req := range fixture.requests {
+		if req.Method+" "+req.Path == cancelPath {
+			cancels++
+		}
+	}
+	if cancels != 1 {
+		t.Errorf("cancels = %d, want 1: an unanswered cancel was resent", cancels)
+	}
+}
+
 // TestMergePullRequest_RefusesAMethodGiteaDoesNotHave proves a merge is never
 // substituted.
 //
@@ -1481,6 +1663,75 @@ func TestVerifyWebhook_NeverQuotesTheUnverifiedPayload(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), marker) {
 		t.Error("the unverified payload was quoted into an error message")
+	}
+}
+
+// shortSecret is a 48-bit signing secret, below the 112-bit HMAC key floor.
+// shortSecretPayload is the delivery signed under it.
+const (
+	shortSecret        = "s3cret"
+	shortSecretPayload = `{"action":"opened"}`
+)
+
+// rawHMACSHA256 is HMAC-SHA256 (RFC 2104) built on crypto/sha256 alone, so a
+// test can sign under a key that crypto/hmac refuses in FIPS 140-only mode.
+func rawHMACSHA256(payload, key []byte) string {
+	const block = sha256.BlockSize
+	if len(key) > block {
+		sum := sha256.Sum256(key)
+		key = sum[:]
+	}
+	ipad := make([]byte, block)
+	opad := make([]byte, block)
+	copy(ipad, key)
+	copy(opad, key)
+	for i := range block {
+		ipad[i] ^= 0x36
+		opad[i] ^= 0x5c
+	}
+	inner := sha256.Sum256(append(ipad, payload...))
+	outer := sha256.Sum256(append(opad, inner[:]...))
+	return hex.EncodeToString(outer[:])
+}
+
+func TestRawHMACSHA256_MatchesCryptoHMAC(t *testing.T) {
+	payload := []byte(shortSecretPayload)
+	secret := []byte(strings.Repeat("k", MinWebhookSecretBytes))
+	if got, want := rawHMACSHA256(payload, secret), signGitea(t, payload, secret); got != want {
+		t.Fatalf("rawHMACSHA256 = %s, want %s", got, want)
+	}
+}
+
+// A secret below the HMAC key floor is refused, not used: under fips140=only
+// crypto/hmac panics on it, and a delivery must fail closed in every mode.
+func TestVerifyWebhook_RefusesASecretShorterThan112Bits(t *testing.T) {
+	backend, _ := newGiteaFixture(t)
+
+	payload, secret := []byte(shortSecretPayload), []byte(shortSecret)
+	err := backend.VerifyWebhook(payload, rawHMACSHA256(payload, secret), secret)
+	if !errors.Is(err, ErrWebhookUnverified) {
+		t.Fatalf("error = %v, want ErrWebhookUnverified", err)
+	}
+}
+
+func TestVerifyWebhook_AcceptsASecretAtTheFloor(t *testing.T) {
+	backend, _ := newGiteaFixture(t)
+	payload := []byte(shortSecretPayload)
+	secret := []byte(strings.Repeat("k", MinWebhookSecretBytes))
+
+	if err := backend.VerifyWebhook(payload, signGitea(t, payload, secret), secret); err != nil {
+		t.Fatalf("a secret of exactly %d bytes was rejected: %v", MinWebhookSecretBytes, err)
+	}
+}
+
+func TestEnsureWebhook_RefusesASecretShorterThan112Bits(t *testing.T) {
+	backend, _ := newGiteaFixture(t)
+
+	err := backend.EnsureWebhook(context.Background(), testRepo,
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte(shortSecret))
+	var invalid *InvalidInputError
+	if !errors.As(err, &invalid) || invalid.Field != "secret" {
+		t.Fatalf("error = %v, want InvalidInputError on secret", err)
 	}
 }
 
@@ -1760,7 +2011,7 @@ func TestEnsureWebhook_CreatesThenVerifiesByReadBack(t *testing.T) {
 	}
 
 	if err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret")); err != nil {
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value")); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -1772,7 +2023,7 @@ func TestEnsureWebhook_ReportsADeliveryThatNeverAppeared(t *testing.T) {
 	fixture.respondJSON("POST /api/v1/repos/jeremyhahn/go-quicbaas/hooks", http.StatusCreated, nil)
 
 	err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret"))
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value"))
 	if !errors.Is(err, ErrForgeWriteNotApplied) {
 		t.Fatalf("error = %v, want ErrForgeWriteNotApplied", err)
 	}
@@ -1887,7 +2138,7 @@ func TestEnsureWebhook_UpdatesTheExistingDeliveryRatherThanAddingASecond(t *test
 	}
 
 	if err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues", "pull_request"}}, []byte("s3cret")); err != nil {
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues", "pull_request"}}, []byte("s3cret-hook-value")); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for _, req := range fixture.requests {
@@ -1910,7 +2161,7 @@ func TestEnsureWebhook_ReportsADeliveryLeftInactive(t *testing.T) {
 	fixture.respondJSON("PATCH /api/v1/repos/jeremyhahn/go-quicbaas/hooks/9", http.StatusOK, nil)
 
 	err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret"))
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value"))
 	if !errors.Is(err, ErrForgeWriteNotApplied) {
 		t.Fatalf("error = %v, want ErrForgeWriteNotApplied", err)
 	}
@@ -2133,7 +2384,7 @@ func TestEnsureWebhook_RejectsASubscriptionNobodyAskedFor(t *testing.T) {
 	fixture.respondJSON("PATCH /api/v1/repos/jeremyhahn/go-quicbaas/hooks/9", http.StatusOK, nil)
 
 	err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret"))
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value"))
 	if !errors.Is(err, ErrForgeWriteNotApplied) {
 		t.Fatalf("error = %v, want ErrForgeWriteNotApplied", err)
 	}
@@ -2158,7 +2409,7 @@ func TestEnsureWebhook_AcceptsGiteaSOwnFamilyExpansion(t *testing.T) {
 	fixture.respondJSON("PATCH /api/v1/repos/jeremyhahn/go-quicbaas/hooks/9", http.StatusOK, nil)
 
 	if err := backend.EnsureWebhook(context.Background(), testRepo,
-		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret")); err != nil {
+		WebhookSpec{URL: "http://module/hook", Events: []string{"issues"}}, []byte("s3cret-hook-value")); err != nil {
 		t.Fatalf("gitea's own expansion was reported as a failed write: %v", err)
 	}
 }

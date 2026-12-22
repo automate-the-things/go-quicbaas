@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -253,11 +255,51 @@ func (a *IAMServiceAdapter) DeleteTenant(ctx context.Context, id string) error {
 	return a.tenantManager.DeleteTenant(ctx, id)
 }
 
-// ListTenants lists all tenants with pagination. The total is a continuation
-// bound: it exceeds offset plus the page length exactly when more tenants follow.
+// listCountPageSize is the page size countListing reads a listing in. It
+// is never 0: a limit of 0 is not "everything" for every storage (qrdb
+// answers one page at its own default size).
+const listCountPageSize = 500
+
+// countListing returns how many items a listing holds, paging it from
+// offset 0 with pageSize until a page comes back shorter than pageSize.
+// fetch returns the length of the page at (limit, offset). The first fetch
+// error is returned with a count of 0.
+func countListing(pageSize int, fetch func(limit, offset int) (int, error)) (int, error) {
+	total := 0
+	for offset := 0; ; offset += pageSize {
+		n, err := fetch(pageSize, offset)
+		if err != nil {
+			return 0, err
+		}
+		total += n
+		if n != pageSize {
+			return total, nil
+		}
+	}
+}
+
+// scanListing pages through a listing from offset 0 until a short page and
+// returns every item, so a caller can take both a page and the total from the
+// same scan.
+func scanListing[T any](pageSize int, fetch func(limit, offset int) ([]T, error)) ([]T, error) {
+	var all []T
+	for offset := 0; ; offset += pageSize {
+		items, err := fetch(pageSize, offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items...)
+		if len(items) != pageSize {
+			return all, nil
+		}
+	}
+}
+
+// ListTenants lists one page of tenants; total is the number of tenants in
+// the whole listing, not the length of the page.
 func (a *IAMServiceAdapter) ListTenants(ctx context.Context, limit, offset int) ([]*iam.Tenant, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
+		Limit:  limit,
 		Offset: offset,
 	}
 
@@ -266,7 +308,16 @@ func (a *IAMServiceAdapter) ListTenants(ctx context.Context, limit, offset int) 
 		return nil, 0, err
 	}
 
-	tenants, total := trimLookahead(tenants, limit, offset)
+	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
+		page := opts
+		page.Limit, page.Offset = limit, offset
+		items, err := a.tenantManager.ListTenants(ctx, page)
+		return len(items), err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
 	return tenants, total, nil
 }
 
@@ -365,47 +416,20 @@ func (a *IAMServiceAdapter) UpdateUser(ctx context.Context, user *iam.User) (*ia
 	if user.Lifecycle != "" {
 		opts.Lifecycle = &user.Lifecycle
 	}
-
-	updated, err := a.identityStore.UpdateUser(ctx, user.TenantID, user.ID, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	// Update roles if provided - get current roles first
-	currentUser, err := a.identityStore.GetUser(ctx, user.TenantID, user.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Simple update: if roles are different, update them
+	// Roles are replaced in the same single write as every other field, the
+	// path REST uses. IdentityStore.UpdateUser resolves every requested role
+	// before it writes anything, so a nonexistent role fails with the stored
+	// roles untouched. A read followed by separate revokes and assigns let two
+	// concurrent replacements interleave and leave a union neither asked for.
+	// An empty list sends no Roles option: the roles are left as they are.
 	if len(user.Roles) > 0 {
-		// Remove old roles not in new set
-		roleMap := make(map[string]bool)
-		for _, r := range user.Roles {
-			roleMap[r] = true
-		}
-		for _, oldRole := range currentUser.Roles {
-			if !roleMap[oldRole] {
-				if err := a.identityStore.RevokeRole(ctx, user.TenantID, user.ID, oldRole); err != nil {
-					return nil, err
-				}
-			}
-		}
-		// Add new roles not in old set
-		oldRoleMap := make(map[string]bool)
-		for _, r := range currentUser.Roles {
-			oldRoleMap[r] = true
-		}
-		for _, newRole := range user.Roles {
-			if !oldRoleMap[newRole] {
-				if err := a.identityStore.AssignRole(ctx, user.TenantID, user.ID, newRole); err != nil {
-					return nil, err
-				}
-			}
-		}
+		roles := append([]string(nil), user.Roles...)
+		opts.Roles = &roles
 	}
 
-	return updated, nil
+	// The returned user is the record that was written, so it carries the
+	// persisted roles.
+	return a.identityStore.UpdateUser(ctx, user.TenantID, user.ID, opts)
 }
 
 // ApproveUser moves a pending user to active through the identity store,
@@ -438,12 +462,11 @@ func (a *IAMServiceAdapter) DeleteUser(ctx context.Context, tenantID, userID str
 	return a.identityStore.DeleteUser(ctx, tenantID, id)
 }
 
-// ListUsers lists users with pagination and optional filters. The total is a
-// continuation bound: it exceeds offset plus the page length exactly when more
-// users follow.
+// ListUsers lists one page of users with optional filters; total is the
+// number of users matching the filters, not the length of the page.
 func (a *IAMServiceAdapter) ListUsers(ctx context.Context, tenantID string, limit, offset int, filters map[string]string) ([]*iam.User, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
+		Limit:  limit,
 		Offset: offset,
 		Filter: make(map[string]interface{}),
 	}
@@ -456,13 +479,47 @@ func (a *IAMServiceAdapter) ListUsers(ctx context.Context, tenantID string, limi
 		opts.Filter["role"] = role
 	}
 
+	if len(opts.Filter) > 0 {
+		return a.listFilteredUsers(ctx, tenantID, opts)
+	}
+
 	users, err := a.identityStore.ListUsers(ctx, tenantID, opts)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	users, total := trimLookahead(users, limit, offset)
+	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
+		page := opts
+		page.Limit, page.Offset = limit, offset
+		items, err := a.identityStore.ListUsers(ctx, tenantID, page)
+		return len(items), err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
 	return users, total, nil
+}
+
+// listFilteredUsers answers a filtered user listing and its total from one
+// traversal. The store matches a filter by scanning the whole tenant, so
+// paging the count as countListing does would rescan it once per page:
+// instead every match is read once (Offset 0, Limit 0 is "all matches" in
+// every user storage) and the requested [offset, offset+limit) window is
+// cut from it, limit <= 0 meaning the rest.
+func (a *IAMServiceAdapter) listFilteredUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, int, error) {
+	all := opts
+	all.Limit, all.Offset = 0, 0
+	matches, err := a.identityStore.ListUsers(ctx, tenantID, all)
+	if err != nil {
+		return nil, 0, err
+	}
+	start := min(max(opts.Offset, 0), len(matches))
+	end := len(matches)
+	if opts.Limit > 0 {
+		end = min(start+opts.Limit, len(matches))
+	}
+	return matches[start:end], len(matches), nil
 }
 
 // =============================================================================
@@ -510,11 +567,11 @@ func (a *IAMServiceAdapter) DeleteRole(ctx context.Context, tenantID, roleID str
 	return a.identityStore.DeleteRole(ctx, tenantID, roleID)
 }
 
-// ListRoles lists roles with pagination. The total is a continuation bound: it
-// exceeds offset plus the page length exactly when more roles follow.
+// ListRoles lists one page of roles; total is the number of roles in the
+// tenant, not the length of the page.
 func (a *IAMServiceAdapter) ListRoles(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Role, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
+		Limit:  limit,
 		Offset: offset,
 	}
 
@@ -523,28 +580,17 @@ func (a *IAMServiceAdapter) ListRoles(ctx context.Context, tenantID string, limi
 		return nil, 0, err
 	}
 
-	roles, total := trimLookahead(roles, limit, offset)
+	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
+		page := opts
+		page.Limit, page.Offset = limit, offset
+		items, err := a.identityStore.ListRoles(ctx, tenantID, page)
+		return len(items), err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
 	return roles, total, nil
-}
-
-// lookaheadLimit asks the store for one item past the page, so the caller
-// learns whether another page exists. A limit of 0 lists everything.
-func lookaheadLimit(limit int) int {
-	if limit > 0 {
-		return limit + 1
-	}
-	return limit
-}
-
-// trimLookahead cuts a lookahead result to the page and returns the total
-// the IAM list RPCs report: larger than offset plus the page length exactly
-// when more items follow, which is how a client knows to ask for the next
-// page. It is a lower bound on the item count, not an exact count.
-func trimLookahead[T any](items []T, limit, offset int) ([]T, int) {
-	if limit > 0 && len(items) > limit {
-		return items[:limit], offset + limit + 1
-	}
-	return items, offset + len(items)
 }
 
 // AssignRole assigns a role to a user.
@@ -555,6 +601,21 @@ func (a *IAMServiceAdapter) AssignRole(ctx context.Context, tenantID string, use
 // RevokeRole revokes a role from a user.
 func (a *IAMServiceAdapter) RevokeRole(ctx context.Context, tenantID string, userID uint64, role string) error {
 	return a.identityStore.RevokeRole(ctx, tenantID, userID, role)
+}
+
+// ListUserRoleBindings returns the user's go-qrdb role bindings.
+func (a *IAMServiceAdapter) ListUserRoleBindings(ctx context.Context, tenantID string, userID uint64) ([]qrdbsdk.RoleBinding, error) {
+	return a.identityStore.ListUserRoleBindings(ctx, tenantID, userID)
+}
+
+// AddUserRoleBinding binds b to the user.
+func (a *IAMServiceAdapter) AddUserRoleBinding(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
+	return a.identityStore.AddUserRoleBinding(ctx, tenantID, userID, b)
+}
+
+// RemoveUserRoleBinding unbinds b from the user.
+func (a *IAMServiceAdapter) RemoveUserRoleBinding(ctx context.Context, tenantID string, userID uint64, b qrdbsdk.RoleBinding) error {
+	return a.identityStore.RemoveUserRoleBinding(ctx, tenantID, userID, b)
 }
 
 // ReconcileBuiltInRoles converges a tenant's stored built-in roles onto the
@@ -602,22 +663,30 @@ func (a *IAMServiceAdapter) DeleteApp(ctx context.Context, tenantID, clientID st
 	return a.appManager.DeleteAppInTenant(ctx, tenantID, clientID)
 }
 
-// ListApps lists applications with pagination. The total is a continuation
-// bound: it exceeds offset plus the page length exactly when more
-// applications follow.
+// ListApps lists one page of applications; total is the number of
+// applications in the tenant, not the length of the page.
 func (a *IAMServiceAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Application, int, error) {
-	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
-		Offset: offset,
-	}
-
-	apps, err := a.appManager.ListApps(ctx, tenantID, opts)
+	// One scan gives both the page and the total, so they agree and a
+	// listing costs one storage scan instead of two.
+	all, err := scanListing(listCountPageSize, func(limit, offset int) ([]*iam.Application, error) {
+		return a.appManager.ListApps(ctx, tenantID, iam.ListOptions{Limit: limit, Offset: offset})
+	})
 	if err != nil {
 		return nil, 0, err
 	}
+	total := len(all)
 
-	apps, total := trimLookahead(apps, limit, offset)
-	return apps, total, nil
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		return []*iam.Application{}, total, nil
+	}
+	end := total
+	if limit > 0 && offset+limit < total {
+		end = offset + limit
+	}
+	return all[offset:end], total, nil
 }
 
 // RotateAppSecret rotates an application's client secret.
@@ -671,12 +740,11 @@ func (a *IAMServiceAdapter) DeletePolicy(ctx context.Context, tenantID, policyNa
 	return a.policyEngine.DeletePolicy(ctx, tenantID, policyName)
 }
 
-// ListPolicies lists policies with pagination. The total is a continuation
-// bound: it exceeds offset plus the page length exactly when more policies
-// follow.
+// ListPolicies lists one page of policies; total is the number of policies
+// in the tenant, not the length of the page.
 func (a *IAMServiceAdapter) ListPolicies(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Policy, int, error) {
 	opts := iam.ListOptions{
-		Limit:  lookaheadLimit(limit),
+		Limit:  limit,
 		Offset: offset,
 	}
 
@@ -685,7 +753,16 @@ func (a *IAMServiceAdapter) ListPolicies(ctx context.Context, tenantID string, l
 		return nil, 0, err
 	}
 
-	policies, total := trimLookahead(policies, limit, offset)
+	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
+		page := opts
+		page.Limit, page.Offset = limit, offset
+		items, err := a.policyEngine.ListPolicies(ctx, tenantID, page)
+		return len(items), err
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+
 	return policies, total, nil
 }
 
@@ -765,7 +842,7 @@ func (a *IAMServiceAdapter) ListAdminAssignments(ctx context.Context, opts iam.L
 	if a.adminManager == nil {
 		return nil, api.NewServiceNotConfiguredError("admin manager")
 	}
-	return a.adminManager.ListAssignments(ctx, opts)
+	return a.adminManager.ListAssignmentsForCaller(ctx, opts)
 }
 
 // CheckAdminPermission checks if an admin has a specific permission.

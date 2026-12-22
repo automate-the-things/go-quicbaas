@@ -111,7 +111,7 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 	}
 	endpoint := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
 	var body []byte
-	err = retryUnavailable(ctx, func() error {
+	_, err = retryUnavailable(ctx, "provision", func() error {
 		var postErr error
 		body, postErr = postJSON(ctx, endpoint, systemBearer, reqBody)
 		return postErr
@@ -133,7 +133,7 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 
 	certPEM := []byte(resp.AdminCertPEM)
 	var bearer string
-	err = retryUnavailable(ctx, func() error {
+	_, err = retryUnavailable(ctx, "admin PIV login", func() error {
 		var loginErr error
 		bearer, loginErr = LoginWithCert(ctx, baseURL, certPEM, keyPEM)
 		return loginErr

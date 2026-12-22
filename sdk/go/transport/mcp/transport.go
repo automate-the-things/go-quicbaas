@@ -57,10 +57,12 @@ type Transport struct {
 	// baseTransport is the *http.Transport under client's SO PIN guard;
 	// Close closes its idle connections.
 	baseTransport *http.Transport
-	baseURL       string
-	endpoint      string
-	headers       map[string]string
-	closed        atomic.Bool
+	// insecurePlaintextCredentials allows credential headers over plaintext http (#3200).
+	insecurePlaintextCredentials bool
+	baseURL                      string
+	endpoint                     string
+	headers                      map[string]string
+	closed                       atomic.Bool
 
 	lastHealth atomic.Int64
 	requestID  atomic.Uint64
@@ -163,7 +165,18 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// inner pinHopRoundTripper on the same hops, without the PIN ever going
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
+	// A credential header never goes out over plaintext http unless the
+	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
+	// beneath the PIN guards, which keep their typed refusals first.
+	if !t.insecurePlaintextCredentials {
+		base = plaintextCredentialRoundTripper{base: base}
+	}
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
+	// A request carrying a credential header (the bearer from
+	// WithAuthToken or login, or one set through SetHeader) never follows
+	// a redirect to http or to another host:port. c is the built client or
+	// the shallow copy, so the caller's client is never mutated.
+	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
 	t.client = c
 
 	// Mark as healthy initially
@@ -322,9 +335,40 @@ func applyTenantFromContext(ctx context.Context, arguments map[string]interface{
 	return arguments
 }
 
+// preserveEnvArgument puts the request's env map back into args with its keys
+// exactly as the caller gave them. The generic argument conversion rewrites
+// every nested map key to snake_case, which would turn an environment
+// variable FOO into foo; env keys are data, not field names. A request
+// without an env field, or with an empty one, leaves args unchanged.
+func preserveEnvArgument(reqBody interface{}, args map[string]interface{}) {
+	if reqBody == nil || args == nil {
+		return
+	}
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return
+	}
+	var carrier struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &carrier); err != nil || len(carrier.Env) == 0 {
+		return
+	}
+	env := make(map[string]interface{}, len(carrier.Env))
+	for k, v := range carrier.Env {
+		env[k] = v
+	}
+	args["env"] = env
+}
+
 func (t *Transport) doRequest(ctx context.Context, service, method string, reqBody interface{}) (interface{}, error) {
 	if t.closed.Load() {
 		return nil, errors.NewConnection("mcp.doRequest", "transport is closed")
+	}
+
+	// No MCP tool serves the TPM-policy verbs; refuse before any round trip.
+	if isMCPTPMPolicyService(service) {
+		return nil, newTPMPolicyUnsupportedError(method)
 	}
 
 	// Ensure MCP session is initialized
@@ -361,6 +405,19 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return registryResult(method, result)
 	}
 
+	// The service plane: signed manifests in, typed records out.
+	if isMCPServicesService(service) {
+		arguments, err := servicesArguments(method, reqBody)
+		if err != nil {
+			return nil, err
+		}
+		result, err := t.callTool(ctx, toolName, arguments)
+		if err != nil {
+			return nil, err
+		}
+		return servicesResult(method, result)
+	}
+
 	// The parameter store is a closed set of string-typed tools with typed
 	// answers; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {
@@ -371,15 +428,40 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.parameterstore."+method, verb, reqBody)
 	}
 
+	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and
+	// typed answers.
+	if isMCPRAGService(service) {
+		verb, ok := ragVerbs[method]
+		if !ok {
+			return nil, newRAGUnsupportedError(method)
+		}
+		return t.requestToolVerb(ctx, "mcp.rag."+method, verb, reqBody)
+	}
+
 	// The Prompts surface is the closed prompt_* tool set with typed answers.
 	if isMCPPromptsService(service) {
 		return t.requestPrompt(ctx, method, reqBody)
+	}
+
+	// Policy documents are the closed quicbaas_policy_documents_* tool set.
+	if isMCPPolicyDocumentsService(service) {
+		return t.requestPolicyDocument(ctx, method, reqBody)
 	}
 
 	// Ollama's verbs decode into the client types; EmbedWithModel keeps the
 	// generic path below.
 	if verb, ok := ollamaVerbs[method]; ok && isMCPOllamaService(service) {
 		return t.requestToolVerb(ctx, "mcp.ollama."+method, verb, reqBody)
+	}
+	// Health probes decode into the health client's response type.
+	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
+		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
+	}
+
+	// Batch Execute decodes into the client type; the rest keep the generic
+	// path below.
+	if verb, ok := batchVerbs[method]; ok && isMCPBatchService(service) {
+		return t.requestToolVerb(ctx, "mcp.batch."+method, verb, reqBody)
 	}
 
 	// These KMS verbs decode into the client types; the rest keep the
@@ -585,6 +667,14 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// that could never succeed -- a filtered listing came back as a
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
+		preserveEnvArgument(reqBody, arguments)
+	} else if isCluster {
+		// The membership tools read camelCase arguments (shardID, nodeID)
+		// the generic snake_case conversion does not produce.
+		arguments, err = clusterArguments(method, reqBody, t.convertToArguments)
+		if err != nil {
+			return nil, err
+		}
 	} else if isMCPKVService(service) {
 		arguments = t.kvArguments(method, reqBody)
 	} else {
@@ -595,7 +685,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Call the tool via JSON-RPC. Entity KV results carry uint64 IDs, so
 	// their numbers keep their exact tokens.
 	call := t.callTool
-	if isMCPKVService(service) {
+	if isMCPKVService(service) || (isOrchestrator && method == "GetJobStatus") {
 		call = t.callToolExact
 	}
 	result, err := call(ctx, toolName, arguments)
@@ -1182,8 +1272,18 @@ func ToolName(service, method string) string {
 			return verb.tool
 		}
 	}
+	if isMCPHealthService(service) {
+		if verb, ok := healthVerbs[method]; ok {
+			return verb.tool
+		}
+	}
 	if isMCPPromptsService(service) {
 		if verb, ok := promptVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPPolicyDocumentsService(service) {
+		if verb, ok := policyDocumentVerbs[method]; ok {
 			return verb.tool
 		}
 	}
@@ -1225,7 +1325,13 @@ func ToolName(service, method string) string {
 			return "quicbaas_health_" + camelToSnake(method)
 		}
 	case "Cluster":
+		// The cluster client's Nodes is served from the status tool, as
+		// the gRPC transport serves it; node membership tools carry no
+		// "cluster" segment (pkg/api/mcp/tools.go).
 		clusterToolMap := map[string]string{
+			"Nodes":              "quicbaas_cluster_status",
+			"AddNode":            "quicbaas_add_node",
+			"RemoveNode":         "quicbaas_remove_node",
 			"Rebalance":          "quicbaas_rebalance_cluster",
 			"GetRebalanceStatus": "quicbaas_rebalance_status",
 		}
@@ -1295,6 +1401,9 @@ func ToolName(service, method string) string {
 		}
 		return "quicbaas_rbac_" + camelToSnake(method)
 	case "Auth":
+		if toolName, ok := authSessionTools[method]; ok {
+			return toolName
+		}
 		switch method {
 		case "BeginLogin":
 			return "quicbaas_login_begin"

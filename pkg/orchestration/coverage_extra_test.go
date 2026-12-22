@@ -58,13 +58,13 @@ func TestProjectStore_BadInput(t *testing.T) {
 			return err
 		}, "tenant_id"},
 		{"Update/cancelled", func(s ProjectStore) error {
-			return s.Update(cancelled, newTestProject("p1", "tenant-1", "n"))
+			return s.Update(asAPIWriter(cancelled), newTestProject("p1", "tenant-1", "n"))
 		}, ""},
 		{"Update/empty id", func(s ProjectStore) error {
-			return s.Update(bg, &Project{TenantID: "tenant-1"})
+			return s.Update(asAPIWriter(bg), &Project{TenantID: "tenant-1"})
 		}, "id"},
 		{"Update/empty tenant", func(s ProjectStore) error {
-			return s.Update(bg, &Project{ID: "p1"})
+			return s.Update(asAPIWriter(bg), &Project{ID: "p1"})
 		}, "tenant_id"},
 		{"ListByTenant/cancelled", func(s ProjectStore) error {
 			_, err := s.ListByTenant(cancelled, "tenant-1")
@@ -92,18 +92,18 @@ func TestProjectStore_BadInput(t *testing.T) {
 // renaming a project to a name already held by a sibling project in the same
 // tenant must surface ProjectAlreadyExistsError and must not mutate state.
 func TestProjectStore_Update_NameConflict(t *testing.T) {
-	store := NewInMemoryProjectStore()
+	store := NewProjectStore(newFakeTransactionKV())
 	ctx := context.Background()
-	if err := store.Create(ctx, newTestProject("p1", "tenant-1", "alpha")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("p1", "tenant-1", "alpha")); err != nil {
 		t.Fatalf("create alpha: %v", err)
 	}
-	if err := store.Create(ctx, newTestProject("p2", "tenant-1", "beta")); err != nil {
+	if err := store.Create(asAPIWriter(ctx), newTestProject("p2", "tenant-1", "beta")); err != nil {
 		t.Fatalf("create beta: %v", err)
 	}
 
 	// Attempt to rename p2 -> "alpha" (already taken by p1).
 	rename := newTestProject("p2", "tenant-1", "alpha")
-	err := store.Update(ctx, rename)
+	err := store.Update(asAPIWriter(ctx), rename)
 	if !errors.Is(err, ErrProjectAlreadyExists) {
 		t.Fatalf("want ErrProjectAlreadyExists, got %v", err)
 	}
@@ -318,17 +318,6 @@ func TestNewInMemoryTaskStoreWithKV_DefaultLimit(t *testing.T) {
 	if int64(len(atLimit.Content)) != InlineLimit {
 		t.Fatalf("inline content = %d bytes, want %d", len(atLimit.Content), InlineLimit)
 	}
-	atLimitKey, err := taskArtifactKey(tenantID, taskID, "at-limit")
-	if err != nil {
-		t.Fatalf("taskArtifactKey(at-limit): %v", err)
-	}
-	offloaded, err := kv.Exists(ctx, atLimitKey)
-	if err != nil {
-		t.Fatalf("kv.Exists(at-limit): %v", err)
-	}
-	if offloaded {
-		t.Fatal("artifact at the default limit must not be written to its own key")
-	}
 
 	// One byte over: offloaded to its own key, referenced from the record.
 	overLimit := byName["over-limit"]
@@ -339,15 +328,29 @@ func TestNewInMemoryTaskStoreWithKV_DefaultLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("taskArtifactKey(over-limit): %v", err)
 	}
-	if overLimit.Ref.Path != overLimitKey {
-		t.Fatalf("ref path = %q, want %q", overLimit.Ref.Path, overLimitKey)
+	if !strings.HasPrefix(overLimit.Ref.Path, overLimitKey+".") {
+		t.Fatalf("ref path = %q, want the per-submission key under %q", overLimit.Ref.Path, overLimitKey+".")
 	}
-	payload, err := kv.Get(ctx, overLimitKey)
+	payload, err := kv.Get(ctx, overLimit.Ref.Path)
 	if err != nil {
 		t.Fatalf("kv.Get(over-limit): %v", err)
 	}
 	if int64(len(payload)) != InlineLimit+1 {
 		t.Fatalf("offloaded payload = %d bytes, want %d", len(payload), InlineLimit+1)
+	}
+
+	// Only the over-limit artifact has a payload key: the at-limit one stays
+	// inside the task record.
+	prefix, err := taskArtifactPrefix(tenantID, taskID)
+	if err != nil {
+		t.Fatalf("taskArtifactPrefix: %v", err)
+	}
+	keys, err := kv.List(ctx, prefix)
+	if err != nil {
+		t.Fatalf("kv.List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != overLimit.Ref.Path {
+		t.Fatalf("payload keys = %v, want only the over-limit %q", keys, overLimit.Ref.Path)
 	}
 }
 

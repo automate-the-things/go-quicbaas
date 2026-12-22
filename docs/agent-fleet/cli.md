@@ -7,6 +7,8 @@
 ```
 quicbaas fleet register|list|status|remove|heartbeat   registry operations
 quicbaas fleet placement declare|get|list|withdraw|drift   placement specs
+quicbaas fleet placement consent list|answer           per-move consent requests
+quicbaas fleet placement actuations [spec]             the actuator's ledger
 quicbaas fleet serve                                   run the node daemon
 quicbaas fleet deploy|stop|start|undeploy              manage a node over SSH (deploy --local: this host)
 ```
@@ -33,8 +35,11 @@ tenant flag. `fleet` has the persistent flag `--output json|yaml|table`.
 
 Placement specs say where a role's work may run across the fleet's hosts
 (go-quicbaas#1681; [api.md](api.md#placement-specs), design in
-[docs/scheduler/](../scheduler/)). Every verb takes the spec's name except
-`list`; the tenant is `--tenant`.
+[docs/scheduler/](../scheduler/)). `get`, `withdraw`, `drift` and
+`declare` take the spec's name; `consent answer` takes a request id; `list` and
+`consent list` take none; `actuations` takes an optional spec name and the
+shared list flags (`--limit`, `--offset`, `--sort id|ordered_at[:desc]`,
+`--search`, `--all`). The tenant is `--tenant`.
 
 | Verb | Flags | Notes |
 |---|---|---|
@@ -43,10 +48,16 @@ Placement specs say where a role's work may run across the fleet's hosts
 | `fleet placement list` | | The tenant's specs. |
 | `fleet placement withdraw <name>` | | Removes the spec. |
 | `fleet placement drift <name>` | | The read-only drift report: work on hosts the spec does not admit, each with its remedy. |
+| `fleet placement consent list` | `--state pending\|granted\|refused` | The tenant's per-move consent requests (all states when `--state` is empty). The table shows ID, state, spec, generation, class, work, source host and the subject that answered. |
+| `fleet placement consent answer <id>` | `--grant` or `--refuse` (exactly one), `--reason` | Answers a pending request. The CLI sends no decider: the server records the authenticated subject as `by`. Both or neither of `--grant`/`--refuse` is refused before any call. |
+| `fleet placement actuations [name]` | | The actuator's ledger, of one spec when named. The table shows ID, outcome, spec, generation, role, work, from and to host, when it was ordered (empty when unset) and the tenant-safe reason. Paged: `--limit`, `--offset`, `--sort`, `--search`, `--all`. |
 
 ```sh
 quicbaas fleet placement declare agents --role agent --hosts h1,h2 --tenant acme
 quicbaas fleet placement drift agents --tenant acme --output json
+quicbaas fleet placement consent list --state pending --tenant acme
+quicbaas fleet placement consent answer CONSENT_ID --grant --reason "maintenance window" --tenant acme
+quicbaas fleet placement actuations agents --tenant acme
 ```
 
 ## fleet serve
@@ -124,6 +135,26 @@ lingering, or the nohup launcher; close SSH; wait until the registry shows
 the node `running`, `idle` or `ready` **and** the runtime port accepts a
 connection (polled every 2s). The preflight checks and their typed errors are
 in [user.md](user.md#preflight).
+
+The node certificate is signed by the control plane's own (in-server) issuer
+under the fleet-node profile, for client and server authentication: the node
+presents it when it enrols and when the control plane dials its node link.
+The in-server issuer signs node certificates until the key service offers a
+TLS peer profile that signs for both ends. Before anything is uploaded, deploy
+checks the issued certificate: it must carry the `clientAuth` and `serverAuth`
+extended key usages and the node identity (common name `agent-<host>`). A
+certificate that misses any of them stops the deploy with
+`FleetNodeCertCheckError`, which names what is missing, and nothing is
+installed on the node.
+
+Registration refuses a node whose certificate names the control plane or a
+name another registered node of the tenant holds (its certificate's names or
+the host it is dialed at): the enrolment answers `409 agent_name_conflict`
+(`orchestration.ErrFleetNodeNameTaken`). The same node enrolling again keeps
+its own names. A node enrolled before the node link used mutual TLS holds a
+certificate without `serverAuth`; deploy it again with `quicbaas fleet deploy`,
+or enrol it again with a certificate from the fleet-node profile, and it
+registers with the certificate the control plane dials.
 
 `--binary` is the linux agent from `make build-agent` (cgo, statically
 linked; `make build-agent-fips` for FIPS; see

@@ -18,7 +18,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -222,22 +224,6 @@ type ServiceAccountStore interface {
 	// PutServiceAccount persists a service account.
 	PutServiceAccount(ctx context.Context, account *ServiceAccount) error
 
-	// InsertServiceAccount stores a new account, refusing it with
-	// *ServiceAccountExistsError when a live account in the tenant already
-	// has its name, or *DeviceCertAlreadyBoundError when another account
-	// holds its device certificate. Implementations MUST make the checks
-	// and the write one step against their other writers (#46): checked
-	// apart, two concurrent creates both pass and both land.
-	InsertServiceAccount(ctx context.Context, account *ServiceAccount) error
-
-	// UpdateServiceAccount applies mutate to a copy of the stored account
-	// and stores the copy, atomically against the other writers, returning
-	// the stored copy. A mutate error is returned and nothing is stored.
-	// A device certificate held by another account is refused with
-	// *DeviceCertAlreadyBoundError. Records already handed out are never
-	// edited in place (#43): readers holding one see it unchanged.
-	UpdateServiceAccount(ctx context.Context, accountID string, mutate func(*ServiceAccount) error) (*ServiceAccount, error)
-
 	// GetServiceAccount retrieves a service account by ID.
 	GetServiceAccount(ctx context.Context, accountID string) (*ServiceAccount, error)
 
@@ -277,6 +263,53 @@ type ServiceAccountStore interface {
 
 	// GetServiceAccountByName retrieves a service account by tenant and name.
 	GetServiceAccountByName(ctx context.Context, tenantID, name string) (*ServiceAccount, error)
+}
+
+// AtomicServiceAccountStore is the optional capability of a
+// ServiceAccountStore whose checked writes are one step against its other
+// writers. OrchestratorAuthService writes only through it: a store without it
+// is refused with *ServiceAccountAtomicWritesUnsupportedError rather than
+// written with a check-then-put two concurrent writers could both pass (#43,
+// #46). It is a separate interface so a ServiceAccountStore written before it
+// existed still compiles.
+type AtomicServiceAccountStore interface {
+	// InsertServiceAccount stores a new account, refusing it with
+	// *ServiceAccountExistsError when a live account in the tenant already
+	// has its name, or *DeviceCertAlreadyBoundError when another account
+	// holds its device certificate. Implementations MUST make the checks
+	// and the write one step against their other writers (#46): checked
+	// apart, two concurrent creates both pass and both land. The store keeps
+	// its own copy; later changes to account do not reach it.
+	InsertServiceAccount(ctx context.Context, account *ServiceAccount) error
+
+	// UpdateServiceAccount applies mutate to a copy of the stored account
+	// and stores the copy, atomically against the other writers, returning
+	// a copy of what it stored. A mutate error is returned and nothing is
+	// stored. A device certificate held by another account is refused with
+	// *DeviceCertAlreadyBoundError. Records already handed out are never
+	// edited in place (#43): readers holding one see it unchanged.
+	UpdateServiceAccount(ctx context.Context, accountID string, mutate func(*ServiceAccount) error) (*ServiceAccount, error)
+}
+
+// ServiceAccountAtomicWritesUnsupportedError reports a ServiceAccountStore
+// that does not implement AtomicServiceAccountStore, so a service-account
+// write cannot be made safe against concurrent writers.
+type ServiceAccountAtomicWritesUnsupportedError struct {
+	// Op names the refused operation.
+	Op string
+}
+
+func (e *ServiceAccountAtomicWritesUnsupportedError) Error() string {
+	return "service account " + e.Op + " refused: the service account store has no atomic insert and update (AtomicServiceAccountStore)"
+}
+
+// atomicStore returns the store's atomic-write capability, or the refusal for op.
+func (s *OrchestratorAuthService) atomicStore(op string) (AtomicServiceAccountStore, error) {
+	atomic, ok := s.store.(AtomicServiceAccountStore)
+	if !ok {
+		return nil, &ServiceAccountAtomicWritesUnsupportedError{Op: op}
+	}
+	return atomic, nil
 }
 
 // OrchestratorAuthService manages service accounts for LLM agents.
@@ -403,8 +436,12 @@ func (s *OrchestratorAuthService) CreateServiceAccount(
 	// repeats them under its write lock, which is what makes them hold
 	// against a concurrent create (#46). It keeps its own copy, so the
 	// caller's record is never one the store hands out to readers.
-	stored := *account
-	if err := s.store.InsertServiceAccount(ctx, &stored); err != nil {
+	atomic, err := s.atomicStore("create")
+	if err != nil {
+		return nil, nil, err
+	}
+	stored := cloneServiceAccount(account)
+	if err := atomic.InsertServiceAccount(ctx, &stored); err != nil {
 		return nil, nil, err
 	}
 
@@ -449,7 +486,11 @@ func (s *OrchestratorAuthService) RotateCredentials(ctx context.Context, account
 		return nil, err
 	}
 
-	account, err := s.store.UpdateServiceAccount(ctx, accountID, func(a *ServiceAccount) error {
+	atomic, err := s.atomicStore("credential rotation")
+	if err != nil {
+		return nil, err
+	}
+	account, err := atomic.UpdateServiceAccount(ctx, accountID, func(a *ServiceAccount) error {
 		if a.Revoked {
 			return &ServiceAccountNotFoundError{AccountID: accountID}
 		}
@@ -478,7 +519,11 @@ func (s *OrchestratorAuthService) RevokeServiceAccount(ctx context.Context, acco
 		return &ServiceAccountRequiredError{Field: "account_id"}
 	}
 
-	account, err := s.store.UpdateServiceAccount(ctx, accountID, func(a *ServiceAccount) error {
+	atomic, err := s.atomicStore("revocation")
+	if err != nil {
+		return err
+	}
+	account, err := atomic.UpdateServiceAccount(ctx, accountID, func(a *ServiceAccount) error {
 		a.Revoked = true
 		return nil
 	})
@@ -515,7 +560,11 @@ func (s *OrchestratorAuthService) BindDeviceCertificate(ctx context.Context, acc
 
 	// The check above fails fast; the store repeats it under its write lock,
 	// so two accounts racing for one certificate cannot both bind it (#46).
-	if _, err := s.store.UpdateServiceAccount(ctx, accountID, func(a *ServiceAccount) error {
+	atomic, err := s.atomicStore("device certificate binding")
+	if err != nil {
+		return err
+	}
+	if _, err := atomic.UpdateServiceAccount(ctx, accountID, func(a *ServiceAccount) error {
 		a.DeviceCert = certCN
 		return nil
 	}); err != nil {
@@ -842,7 +891,8 @@ func (s *inMemoryServiceAccountStore) GetServiceAccount(ctx context.Context, acc
 	if !ok {
 		return nil, &ServiceAccountNotFoundError{AccountID: accountID}
 	}
-	return account, nil
+	out := cloneServiceAccount(account)
+	return &out, nil
 }
 
 // DeleteServiceAccount removes a service account.
@@ -895,8 +945,22 @@ func (s *inMemoryServiceAccountStore) InsertServiceAccount(ctx context.Context, 
 	if conflict != nil {
 		return conflict
 	}
-	s.accounts.Store(account.ID, account)
+	stored := cloneServiceAccount(account)
+	s.accounts.Store(account.ID, &stored)
 	return nil
+}
+
+// cloneServiceAccount copies an account with its own scopes, metadata and
+// expiry, so a mutate callback that fails leaves the stored record untouched.
+func cloneServiceAccount(a *ServiceAccount) ServiceAccount {
+	out := *a
+	out.Scopes = slices.Clone(a.Scopes)
+	out.Metadata = maps.Clone(a.Metadata)
+	if a.ExpiresAt != nil {
+		exp := *a.ExpiresAt
+		out.ExpiresAt = &exp
+	}
+	return out
 }
 
 // UpdateServiceAccount runs mutate on a copy of the stored account and stores
@@ -921,7 +985,7 @@ func (s *inMemoryServiceAccountStore) UpdateServiceAccount(
 		return nil, &ServiceAccountNotFoundError{AccountID: accountID}
 	}
 
-	updated := *current
+	updated := cloneServiceAccount(current)
 	if err := mutate(&updated); err != nil {
 		return nil, err
 	}
@@ -942,7 +1006,8 @@ func (s *inMemoryServiceAccountStore) UpdateServiceAccount(
 	}
 
 	s.accounts.Store(accountID, &updated)
-	return &updated, nil
+	out := cloneServiceAccount(&updated)
+	return &out, nil
 }
 
 // ListServiceAccountsIncludingRevoked returns every service account for a
@@ -968,7 +1033,8 @@ func (s *inMemoryServiceAccountStore) listByTenant(ctx context.Context, tenantID
 			return true
 		}
 		if account.TenantID == tenantID && (includeRevoked || !account.Revoked) {
-			result = append(result, account)
+			out := cloneServiceAccount(account)
+			result = append(result, &out)
 		}
 		return true
 	})
@@ -995,7 +1061,8 @@ func (s *inMemoryServiceAccountStore) GetServiceAccountByClientID(ctx context.Co
 	if found == nil {
 		return nil, &ServiceAccountNotFoundError{AccountID: "client_id=" + clientID}
 	}
-	return found, nil
+	out := cloneServiceAccount(found)
+	return &out, nil
 }
 
 // GetServiceAccountByDeviceCert retrieves a service account by device certificate CN.
@@ -1018,7 +1085,8 @@ func (s *inMemoryServiceAccountStore) GetServiceAccountByDeviceCert(ctx context.
 	if found == nil {
 		return nil, &ServiceAccountNotFoundError{AccountID: "cert_cn=" + certCN}
 	}
-	return found, nil
+	out := cloneServiceAccount(found)
+	return &out, nil
 }
 
 // GetServiceAccountByName retrieves a service account by tenant and name.
@@ -1041,7 +1109,8 @@ func (s *inMemoryServiceAccountStore) GetServiceAccountByName(ctx context.Contex
 	if found == nil {
 		return nil, &ServiceAccountNotFoundError{AccountID: "tenant=" + tenantID + " name=" + name}
 	}
-	return found, nil
+	out := cloneServiceAccount(found)
+	return &out, nil
 }
 
 // Compile-time interface satisfaction checks.

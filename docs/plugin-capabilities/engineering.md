@@ -1,0 +1,187 @@
+# Capability grant
+
+> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
+> Conflicts with this document are defects. Fix them here first.
+
+What a plugin may ask for, who approves it, how the approval is bound, and the
+isolation a publisher class needs. Rows `plugin-capabilities`,
+`plugin-call-context`, `plugin-data`, `plugin-secrets`, `plugin-egress`,
+`plugin-admission` and `plugin-revocation` cite it and do not restate it.
+
+Related contracts: the plugin manifest
+([plugin-manifest/engineering.md](../plugin-manifest/engineering.md)); the
+extension host and call context
+([plugin-host/engineering.md](../plugin-host/engineering.md)); the policy
+model ([service-policy/engineering.md](../service-policy/engineering.md)); the
+cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+
+## 1. Model
+
+- Capability-based and default deny. A plugin holds nothing its manifest did
+  not request and nothing that was not approved.
+- Install and enable are separate acts. An operator installs a package into
+  the deployment; admission (§7) decides it. A tenant administrator enables
+  an installed plugin for their tenant and approves its permission list, and
+  can disable it for that tenant at any time.
+- A plugin of scope `system` is granted by the operator. It acts inside a
+  tenant only on that tenant's delegation, which the tenant can narrow and
+  revoke.
+- A unit placed one per node ([manifest](../plugin-manifest/engineering.md)
+  §3) is scope `system` only and is granted by the operator: a tenant cannot
+  enable code onto every node. The operator's grant may narrow the unit's
+  node selector, never widen it. The floors of §6 hold.
+- Every request is shown in full to the one who approves it before anything
+  runs.
+- Tenants are go-qrdb's tenants. The host keeps no tenant model of its own.
+
+## 2. Request
+
+The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
+`tenancy` and `units` fields name what the plugin asks for
+([manifest](../plugin-manifest/engineering.md) §3):
+
+| Class | Named as | Default when not requested | Approved by |
+|---|---|---|---|
+| Host API permissions | `resource:action`, in the permission vocabulary of the stack | none | tenant administrator at enable; operator for scope `system` |
+| Own permissions | `ext.<id>.<resource>:<action>`, defined by the plugin for its methods | none; registered at install | operator at install |
+| Data | the plugin's own prefix `ext/<id>/` | that prefix only; there is no request for any other prefix | implied by enable |
+| Core data | a host API permission that reads or writes it | none | as host API permissions |
+| Key ring | the tenant's key ring `ext/<id>/` | none | tenant administrator at enable |
+| Secrets | handles, by name | none | tenant administrator, by binding a stored secret |
+| Egress | host and port | none: default deny | operator at install |
+| Devices | device classes | none | operator at install |
+| Mounts | paths and modes | none | operator at install |
+| Isolation | a minimum isolation class | the floor of §6 | operator; never below the floor |
+| Tenancy | `tenancy: shared` | one instance per enabling tenant | operator policy; a strict tenant never shares |
+| Placement | a unit's `scale.perNode`: one instance per node matching a node selector | a service | operator, for scope `system` only; the grant may narrow the node selector, never widen it |
+
+## 3. Grant record
+
+Each enable writes one grant record: by the tenant administrator for scope
+`tenant`, by the operator for scope `system`. The record is stored, signed and
+audited:
+
+| Field | Holds |
+|---|---|
+| plugin | The plugin id and the package digest the request was shown for |
+| scope, tenant | `system`, or the enabling tenant |
+| capabilities | The approved subset, by the classes of §2 |
+| isolation | The class the instance runs in: the manifest's minimum, raised by the operator or by the admission floor |
+| tenancy | `tenant`, or `shared` where the operator's policy allows it |
+| placement | For a unit placed one per node, the node selector granted: the manifest's or a narrower one |
+| grantor | The subject that approved, and the time |
+| signature | The grantor's signature over the record |
+
+- No algorithm is fixed: the record's signature scheme is an identified
+  parameter inside what is signed, per the cryptographic agility contract;
+  default envelope: DSSE.
+- A wider request in a new version waits for a new approval by whoever
+  approved that class; the upgrade is held until then.
+
+## 4. Binding
+
+| Part of the grant | Bound as | Decided by |
+|---|---|---|
+| Host API and own permissions | The role `ext.<id>` holding exactly the approved permissions, bound to the plugin's service principal | go-qrdb's decision point (go-qrdb `permission-namespaces`) |
+| Acting inside a tenant (scope `system`) | That tenant's delegation to the plugin's principal: it only narrows, the tenant revokes it, and calls land in the tenant's audit trail | go-qrdb `delegation-principals`, `tenant-delegation` |
+| Data | The role confined to the prefix `ext/<id>/` in the enabling tenant's store and object storage | go-qrdb `namespace-scoped-grants` |
+| Key ring | Keys under `ext/<id>/` in the tenant's key ring, usable only by the plugin's principal | go-xkms `key-ring-namespaces` |
+| Secrets | A binding of a stored secret to the plugin; the plugin holds the handle | the host ([extension host](../plugin-host/engineering.md) §10) |
+| Egress, mounts, devices, isolation class | Signed policy documents of the kinds `workload-network`, `mount` and `admission`, and the unit template's isolation class; default deny | the policy engine (`service-policy`), at its enforcement points |
+
+- A plugin has no call that writes a role, a grant or a delegation.
+- The plugin's permissions are ordinary permissions with the ordinary rate
+  limits and audit. Platform authorization is not a policy kind, and there is
+  no second authorization engine.
+- An in-process plugin calls under its own service principal and is held to
+  its grant in the same way.
+- Revoking the role, the delegation or a policy document refuses the next
+  call or launch.
+
+## 5. Acting for a caller
+
+- A call the host forwards to a plugin carries a call context
+  ([extension host](../plugin-host/engineering.md) §5).
+- A host API call the plugin makes with that context passes only when the
+  plugin's grant and the caller's own permissions both allow it. The host
+  resolves the caller's permissions itself.
+- A call on a tenant handle runs with the grant alone, in that tenant, and is
+  audited as the plugin's own act. A handle is issued only while that
+  tenant's enablement stands.
+- Both principals are in every audit record.
+
+## 6. Publisher classes and isolation floors
+
+| Publisher class | Who |
+|---|---|
+| Ours | Signed by our release key; id `<project>.<name>` |
+| Verified | An outside publisher whose identity is proven by certificate, whose account was admitted with a hardware authenticator, and whose package passed the conformance run (`plugin-conformance`) |
+| Any outside | A publisher certificate for a DNS name the publisher controls (go-xkms `publisher-identity`) |
+
+Floors, defaults an operator's policy may raise and never lowers:
+
+- `container` for every publisher, ours included. No plugin runs as a bare
+  process.
+- `confidential-vm` for an outside publisher's plugin of scope `system` on
+  shared nodes.
+
+The plugin declares a minimum; the operator may raise it. Verified status
+states who the publisher is, never that the code is safe.
+
+What each class shares with the node:
+
+| Class | Supplied by | Shares | Worst case |
+|---|---|---|---|
+| `container` | go-quicbaas, on its own container runtime (`internal/containerruntime`) | The kernel, behind namespaces, seccomp and no network interface | Its grant; a kernel defect gives it the node |
+| `vm` | go-trusted-platform `plugin-unit-isolation` | The hypervisor interface | Its grant; a hypervisor defect gives it the node |
+| `confidential-vm` | go-trusted-platform `plugin-unit-isolation` | The hypervisor interface | Its grant; its own memory is closed to the host |
+
+- In every class a plugin's worst case through the API is its grant.
+- An in-process plugin is ours only, comes from the lock file and has no
+  isolation class; review and an import guard hold it
+  ([manifest](../plugin-manifest/engineering.md) §1).
+
+## 7. Admission policy
+
+The `plugin-admission` policy kind decides whether a package may be installed
+and whether its units may launch; it is evaluated at install and at every
+launch. Admission is the operator's act. Each refusal is typed.
+
+| Field | Decides |
+|---|---|
+| publishers | Allowed publishers, by certificate or by class, and the roots their chains end in |
+| transparency | Whether the release must be in the transparency log (go-xkms `transparency-log`) |
+| provenance, SBOM | The provenance level and whether an SBOM is required |
+| isolation | The floor per publisher class (§6), raised only |
+| ceiling | The capabilities no grant may exceed |
+| scope | Whether `system`, `tenant` or both are allowed |
+| tenancy | Whether `tenancy: shared` is allowed |
+| egress | The hosts and ports approved for the package |
+| attestation | Whether instances must run on an attested node; a tenant's policy may require it for every plugin it enables |
+| launch set | Optionally, the set of plugins that may have launched on a node since boot; a key-release policy may require it |
+
+Every plugin unit launch is in the node measurement log with the package
+digest and the manifest digest (`measured-launch`).
+
+## 8. Revocation
+
+- A signed deny list in the store names publisher certificates, package
+  digests and version ranges. A revoked publisher certificate refuses every
+  package it signed from that time (go-xkms `publisher-identity`).
+- The node agent refuses a denied launch, a running instance is stopped by
+  policy, and the host stops serving its surface at once.
+- One verb disables a plugin fleet-wide, for the operator.
+- A tenant can always disable a plugin in its own tenant. Its surface then
+  answers `extension disabled` for that tenant, no tenant handle is issued,
+  and its data stays until uninstall.
+
+## 9. Quotas
+
+cgroup limits from the unit template; API rate limits per plugin principal;
+storage, key and object quotas per prefix; object counts per kind.
+
+## 10. Level
+
+At version 1 of the platform the grant record and the `plugin-admission` and
+`plugin-grant` policy kinds are at level `preview`; the permission vocabulary
+a manifest requests is `stable` (SPEC row `public-surface-stability`).

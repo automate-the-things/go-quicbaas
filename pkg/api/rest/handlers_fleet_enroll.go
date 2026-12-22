@@ -31,6 +31,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -183,7 +184,7 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// mismatch: it authenticates into no tenant, and the issuer never mints
 	// one, so enrolling it would hand credentials to an identity nothing can
 	// authorize.
-	if err := assertCertAuthenticatesInto(peer, req.TenantID); err != nil {
+	if err := assertCertAuthenticatesInto(peer, req.TenantID, s.config.SPIFFETrustDomain); err != nil {
 		respondFleetEnrollError(w, r, http.StatusForbidden, "tenant_mismatch", err.Error())
 		return
 	}
@@ -200,6 +201,59 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		respondFleetEnrollError(w, r, http.StatusUnprocessableEntity, code, err.Error())
 		return
 	}
+
+	// The registration is described before anything is written, and the
+	// names on the certificate are reserved first: an enrolment refused for a
+	// name the control plane or another node holds writes no application,
+	// grant, client or certificate identity.
+	commonName := peer.Subject.CommonName
+	appName := iam.FleetNodeAppName(req.TenantID, commonName)
+	registrar, hasRegistrar := s.fleetRegistrar.(iam.FleetRegistrar)
+	hasRegistrar = hasRegistrar && registrar != nil
+	var regReq *iam.FleetRegistrarRequest
+	var release func(context.Context) error
+	enrolled := false
+	if hasRegistrar {
+		regReq = &iam.FleetRegistrarRequest{
+			NodeID:   appName,
+			TenantID: req.TenantID,
+			Name:     appName,
+			Host:     dialHost,
+			// Set only when the node declared it; Host is then the same.
+			AdvertisedAddress: strings.TrimSpace(req.AdvertiseAddr),
+			Reachability:      string(reachability),
+			Backends:          backendsFromRegisterMetadata(req.Metadata),
+			NodeType:          "agent-runtime",
+			Kind:              "daemon",
+			Metadata:          mergeRegisterMetadata(&req, peer),
+		}
+		if reserver, ok := registrar.(fleetNameReserver); ok {
+			reserved, err := reserver.ReserveFleetNodeNames(ctx, regReq)
+			if err != nil {
+				if status, code, refused := fleetRegistrarRefusal(err); refused {
+					respondFleetEnrollError(w, r, status, code, err.Error())
+					return
+				}
+				// A reservation that could not be checked refuses the
+				// enrolment before anything is written: the names may be
+				// another node's or the control plane's.
+				s.logger.Warnf("agent register: name reservation failed for agent_id=%s: %v", appName, err)
+				respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "server_error", "the names on the certificate could not be reserved")
+				return
+			}
+			release = reserved
+		}
+	}
+	// An enrolment that fails after the reservation frees the names it
+	// reserved, so they stay free for the next enrolment.
+	defer func() {
+		if enrolled || release == nil {
+			return
+		}
+		if err := release(context.WithoutCancel(ctx)); err != nil {
+			s.logger.Warnf("agent register: releasing the names reserved for agent_id=%s: %v", appName, err)
+		}
+	}()
 
 	accessor, ok := s.service.(fleetAppManagerAccessor)
 	if !ok {
@@ -231,8 +285,6 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// register response advertised these entitlements long before anything
 	// conferred them, so an enrolled fleet node authenticated fine and was then
 	// refused 403 on every heartbeat (go-quicbaas#653).
-	commonName := peer.Subject.CommonName
-	appName := iam.FleetNodeAppName(req.TenantID, commonName)
 	app, err := appManager.RegisterAgentApp(ctx, req.TenantID, commonName, iam.RegisterAppOptions{
 		Name:           appName,
 		GrantTypes:     []string{iam.GrantTypeClientCredentials},
@@ -277,26 +329,13 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// are logged but do NOT roll back the OAuth2 app — the daemon
 	// already has credentials it will use, and a failed register can
 	// recover on the next heartbeat.
-	if registrar, ok := s.fleetRegistrar.(iam.FleetRegistrar); ok && registrar != nil {
-		regMeta := mergeRegisterMetadata(&req, peer)
+	if hasRegistrar {
+		regMeta := regReq.Metadata
 		// Stamp OAuth2 client IDs into the registration record so that
 		// DisableFleetNode can revoke them at the IAM layer without a separate lookup.
 		regMeta["oauth2_client_id"] = app.ClientID
 		if mtlsClientID != "" {
 			regMeta["mtls_client_id"] = mtlsClientID
-		}
-		regReq := &iam.FleetRegistrarRequest{
-			NodeID:   appName,
-			TenantID: req.TenantID,
-			Name:     appName,
-			Host:     dialHost,
-			// Set only when the node declared it; Host is then the same.
-			AdvertisedAddress: strings.TrimSpace(req.AdvertiseAddr),
-			Reachability:      string(reachability),
-			Backends:          backendsFromRegisterMetadata(req.Metadata),
-			NodeType:          "agent-runtime",
-			Kind:              "daemon",
-			Metadata:          regMeta,
 		}
 		// A daemon already in the registry is REFRESHED by this call rather
 		// than refused (pkg/server fleetRegistrarAdapter), so the failures
@@ -326,6 +365,7 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// dialable target from the fleet node's perspective).
 	ingestAddr := dialableEventIngestAddr(s.eventIngestAddr(), r)
 
+	enrolled = true
 	RespondJSON(w, r, http.StatusCreated, &fleetEnrollResponse{
 		ClientID:         app.ClientID,
 		ClientSecret:     app.ClientSecret, // plaintext — only returned here
@@ -373,8 +413,8 @@ func (s *Server) fleetNodeDialAddress(ctx context.Context, req *fleetEnrollReque
 }
 
 // extractFleetNodePeerCertificate pulls the mTLS peer certificate from the
-// request's TLS state and asserts the cert carries the required OU and
-// EKU stamps. Any missing/invalid value is surfaced as a typed error.
+// request's TLS state and asserts the cert carries the required OU stamp
+// and is a fleet node certificate (fleetnodecert.Check). Any missing/invalid value is surfaced as a typed error.
 func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error) {
 	if r.TLS == nil {
 		return nil, errMissingPeerCertificate
@@ -390,16 +430,10 @@ func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error)
 	// The subject OU carries the tenant (#1388), not a role stamp: the agent
 	// role is the SPIFFE SAN's kind, checked by assertCertAuthenticatesInto.
 
-	// Require ClientAuth EKU.
-	hasClientAuth := false
-	for _, usage := range peer.ExtKeyUsage {
-		if usage == x509.ExtKeyUsageClientAuth {
-			hasClientAuth = true
-			break
-		}
-	}
-	if !hasClientAuth {
-		return nil, errInvalidPeerEKU
+	// The certificate a deploy issued the node: its own common name as a
+	// name it verifies for, clientAuth and serverAuth.
+	if err := fleetnodecert.Check(peer, peer.Subject.CommonName); err != nil {
+		return nil, fmt.Errorf("agent register: %w", err)
 	}
 	return peer, nil
 }
@@ -460,17 +494,50 @@ func backendsFromRegisterMetadata(meta map[string]string) []string {
 // certificate CommonName (iam.SanitizeAppName folds space, slash, colon and
 // backslash to "-"), so two distinct subjects can address one record -- and an
 // fleet node an operator disabled must not re-enroll its way back into service.
+// A certificate naming the control plane or a name another registered node
+// holds is refused too (orchestration.ErrFleetNodeNameTaken): the node link
+// verifies a dialed node by name, so a colliding name would let one node
+// answer for another.
 //
 // Everything else is operational and stays non-fatal to the registration.
 func fleetRegistrarRefusal(err error) (status int, code string, refused bool) {
 	switch {
 	case errors.Is(err, orchestration.ErrFleetNodePrincipalMismatch):
 		return http.StatusConflict, "agent_id_conflict", true
+	case errors.Is(err, orchestration.ErrFleetNodeNameTaken):
+		return http.StatusConflict, "agent_name_conflict", true
 	case errors.Is(err, orchestration.ErrFleetNodeDisabled):
 		return http.StatusForbidden, "agent_disabled", true
 	default:
 		return 0, "", false
 	}
+}
+
+// fleetNodeCertAltNames returns the DNS names and IP addresses of cert,
+// joined by commas.
+// fleetNameReserver is a registrar that reserves the names on an enrolling
+// node's certificate ahead of its registration (pkg/server
+// fleetRegistrarAdapter), so HandleFleetEnroll refuses a taken name before
+// it writes anything to IAM. The release it returns frees the names the
+// call reserved; HandleFleetEnroll runs it when the enrolment fails after
+// the reservation.
+type fleetNameReserver interface {
+	ReserveFleetNodeNames(ctx context.Context, req *iam.FleetRegistrarRequest) (release func(context.Context) error, err error)
+}
+
+func fleetNodeCertAltNames(cert *x509.Certificate) string {
+	names := make([]string, 0, len(cert.DNSNames)+len(cert.IPAddresses))
+	for _, name := range cert.DNSNames {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	for _, ip := range cert.IPAddresses {
+		if ip != nil {
+			names = append(names, ip.String())
+		}
+	}
+	return strings.Join(names, ",")
 }
 
 // mergeRegisterMetadata produces the registry metadata we stamp on the
@@ -499,8 +566,16 @@ func mergeRegisterMetadata(req *fleetEnrollRequest, cert *x509.Certificate) map[
 		// exactly why EnrollFleetNodeCertIdentity re-pins the binding instead of
 		// checking it.
 		out[orchestration.FleetNodePrincipalKeyMetadataKey] = qrdbsdk.ComputeSPKIThumbprint(cert)
+		// The other names the certificate answers to. Registration refuses a
+		// certificate naming the control plane or another node
+		// (orchestration.ErrFleetNodeNameTaken).
+		if names := fleetNodeCertAltNames(cert); names != "" {
+			out[orchestration.FleetNodeCertNamesMetadataKey] = names
+		}
 	}
-	for k, v := range req.Metadata {
+	// The cert_ keys are the certificate's to fill: a body never sets one,
+	// also when the certificate has no value for it.
+	for k, v := range fleetnodecert.CallerMetadata(req.Metadata) {
 		if _, exists := out[k]; !exists {
 			out[k] = v
 		}
@@ -574,8 +649,11 @@ func registerMTLSApp(ctx context.Context, log interface {
 // conditions refuse the certificate.
 //
 // A malformed SAN fails closed, exactly as qrdb's authenticator does with it.
-func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID string) error {
-	id, err := qrdbsdk.TenantFromCert(peer, "")
+//
+// trustDomain is the operator's configured SPIFFE trust domain: a service SAN
+// from any other domain is refused, as normal authentication refuses it.
+func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID, trustDomain string) error {
+	id, err := qrdbsdk.TenantFromCert(peer, trustDomain)
 	switch {
 	case err == nil:
 		if id.TenantID != tenantID {
@@ -713,10 +791,6 @@ var (
 	// errMissingPeerCertificate indicates the TLS handshake did not
 	// present a peer certificate. Surfaced to operators as 401.
 	errMissingPeerCertificate = errors.New("agent register: missing mTLS peer certificate")
-
-	// errInvalidPeerEKU indicates the peer certificate does not carry
-	// the ClientAuth Extended Key Usage.
-	errInvalidPeerEKU = errors.New("agent register: peer certificate missing ClientAuth EKU")
 )
 
 // dialableFleetNodeHost returns a "host:port" string the orchestrator can

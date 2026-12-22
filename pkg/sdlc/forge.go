@@ -199,14 +199,21 @@ type ForgeCapabilities struct {
 	// requests and verify them together on its own — GitHub's merge queue,
 	// GitLab's merge trains (a paid tier).
 	//
-	// NOTHING READS IT YET, and that is deliberate rather than unfinished.
-	// Every project is trained by quicbaas's own merge train
-	// (merge_train.go), which needs nothing a forge does not already offer
-	// — branches, pull requests, check runs, commit statuses and a merge
-	// call — and so behaves identically on every platform. The flag exists
-	// so a later change can hand a project's queue to the platform where one
-	// exists without first having to discover which platforms have one.
-	// Gitea has none.
+	// NOTHING READS IT YET. quicbaas's own merge train is retired
+	// (SF-TR-01): an epic's verified lanes land on the epic's one pull
+	// request, and arming the platform's queue on that pull request is
+	// #2364's. The flag exists so that step need not first discover which
+	// platforms have a queue. Gitea has none.
+	//
+	// IT SAYS THE PLATFORM HAS A QUEUE, NOT THAT A GIVEN BASE MAY USE IT.
+	// GitHub's flag turned true with ArmMerge's GraphQL path (#2364 S3).
+	// ArmMerge still refuses, with ErrForgeUnsupported, a base whose
+	// protection does not withdraw a stale approval from a rule nobody may
+	// bypass. A consumer that defers to the forge's queue when this flag is
+	// set HOLDS the pull request on that refusal and reports the missing
+	// protection the error names; it never merges the pull request through
+	// the factory's own gate instead, because the merge is the forge's
+	// (SF-MR-02, SF-D-33) and the base lacks what makes arming safe.
 	NativeMergeQueue bool `json:"native_merge_queue"`
 }
 
@@ -755,11 +762,10 @@ type ForgeBackend interface {
 	// ClosePullRequest closes one pull request WITHOUT merging it, verified
 	// by read-back.
 	//
-	// THE MERGE TRAIN IS ITS CALLER. A change the train landed arrives on the
-	// target inside the train's own pull request, so the pull request it was
-	// offered in is closed with a comment naming where it landed rather than
-	// merged a second time. So are the train's own probe pull requests once
-	// their verdict is read. Closing a pull request that is already closed or
+	// THE MEMBER FOLD IS ITS CALLER (FoldMemberPR). A member pull request
+	// found beside its epic's pull request is merged into the epic branch, so
+	// it is closed with a comment pointing to the epic pull request rather
+	// than merged a second time. Closing a pull request that is already closed or
 	// merged is not an error: a pass that crashed after the close must be
 	// able to finish.
 	ClosePullRequest(ctx context.Context, repo RepoRef, number int) error
@@ -797,6 +803,34 @@ type ForgeBackend interface {
 	// platform lacks spec.Method — landing a merge the wrong way is not a
 	// degraded success.
 	MergePullRequest(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error
+
+	// ArmMerge hands a pull request to the forge to merge once its checks
+	// pass (plan #2364 S3, SF-D-26): on a base branch with a merge queue the
+	// pull request is enqueued, otherwise auto-merge is enabled. The pin to
+	// expectedHead holds AT ARM TIME: a head already past expectedHead is
+	// HeadMovedError and nothing is armed. After that the forge itself must
+	// refuse an unreviewed head, so ArmMerge first verifies that the base
+	// branch requires an approval and withdraws it when a commit is pushed
+	// (stale approvals dismissed, or approval of the latest push required);
+	// a base without that guard is ForgeUnsupportedError naming the base,
+	// nothing is armed, and the caller holds the pull request and reports
+	// the missing protection rather than merging it another way. A pushed
+	// head then waits for review instead of merging. On top of that guard
+	// the webhook disarm and ReconcileMergeArming undo an arming whose head
+	// moved; both are library steps the arm pass (#2364 S4) wires in, and no
+	// production path calls them yet. ArmMerge never merges itself and never asks the forge to delete
+	// the source branch, whatever spec.ExpectSourceDeleted says: the branch
+	// goes only after the lost-work check. A pull request already merged is
+	// nil; a closed one is InvalidInputError. A forge that cannot pin the
+	// head refuses with ForgeUnsupportedError: nothing is armed unpinned.
+	ArmMerge(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error
+
+	// DisarmMerge undoes ArmMerge: it dequeues the pull request or disables
+	// its auto-merge (plan #2364 S3, SF-D-26). It is idempotent: a pull
+	// request with nothing armed is left alone and the call is nil. On
+	// GitHub, which names who armed, an arming another actor holds is left
+	// alone too.
+	DisarmMerge(ctx context.Context, repo RepoRef, number int) error
 
 	// ListReviews returns EVERY review on one pull request, oldest first.
 	//
@@ -929,6 +963,16 @@ type ForgeBackend interface {
 	ForgeCollaborators
 }
 
+// staleApprovalUnguarded is the refusal ArmMerge gives on a base branch
+// whose protection does not withdraw an approval when a commit is pushed:
+// arming there would let the forge land a head nobody reviewed.
+func staleApprovalUnguarded(forge ForgeType, base string) error {
+	return &ForgeUnsupportedError{
+		Type:       forge,
+		Capability: "arming a merge on " + base + ", whose protection does not require an approval that a push withdraws",
+	}
+}
+
 // =============================================================================
 // Registry
 // =============================================================================
@@ -962,8 +1006,16 @@ type ForgeFactory func(cfg ForgeConfig, creds ForgeCredentials, transport ForgeT
 // This mirrors the GitCredentials factoring on the git side: same problem,
 // forge half.
 type ForgeCredentials struct {
-	// Token authenticates workflow calls. Required.
+	// Token authenticates workflow calls. Required unless TokenFunc is set.
 	Token string
+
+	// TokenFunc, when set, is asked for the token on EVERY API request and
+	// Token is ignored. It is how an adapter built on a token that expires
+	// (the node's forge token command) stays usable past that expiry: a
+	// caller holding the adapter across a long wait, such as a review
+	// polling a pull request, sends the current token rather than the one
+	// the adapter was built with.
+	TokenFunc ForgeTokenFunc
 
 	// Custody is the password-equivalent used to mint and revoke tokens.
 	//

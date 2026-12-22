@@ -48,6 +48,14 @@ func AuthDataPlane(t *testing.T, baseURL string) string {
 	return dataPlaneAuth.mustBearer(t, baseURL)
 }
 
+// DataPlaneTenantID is the tenant the data-plane principal of baseURL's
+// cluster belongs to, enrolling the principal first if no test has yet.
+func DataPlaneTenantID(t *testing.T, baseURL string) string {
+	t.Helper()
+	dataPlaneAuth.mustBearer(t, baseURL)
+	return dataPlaneAuth.tenantID(baseURL)
+}
+
 // ReleaseDataPlaneTenants deletes the tenants AuthDataPlane,
 // AuthTenantPrincipal and the named tenant principals provisioned for each cluster this process used. The
 // tenants outlive every test, so no t.Cleanup can delete them: a package that
@@ -109,7 +117,7 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "create role", TenantID: tenantID, Cause: err}
 	}
 
-	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, roleID, systemBearer)
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantAdminPrincipal, roleID, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}

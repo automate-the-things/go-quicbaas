@@ -86,9 +86,14 @@ func webauthnLoginIdentity(factorID string) *qrdbauth.Identity {
 func TestOIDCSessionIssuer_WebAuthnLoginReplaysEnrolledAttestation(t *testing.T) {
 	provider, users := newTestOIDCProviderWithUsers(t)
 	seedSessionUser(t, users, "acme", "user-42", []string{"admin"})
+	owner, err := users.GetUserByUsername(context.Background(), "acme", "user-42")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
+	}
 
 	factors := &enrolledFactorClient{
 		wantFactorID: "factor-1",
+		userID:       owner.ID,
 		metadata: map[string]string{
 			iam.AuthFactorMetadataAttestLevel:  string(iam.AttestLevelHardware),
 			iam.AuthFactorMetadataAttestAAGUID: "aaguid-abc",
@@ -256,11 +261,15 @@ func TestOIDCSessionIssuer_ReplaysWhateverWasEnrolled(t *testing.T) {
 
 			issuer := newOIDCSessionIssuer()
 			issuer.SetProvider(provider)
+			ctx := context.Background()
+			owner, err := users.GetUserByUsername(ctx, "acme", "user-42")
+			if err != nil {
+				t.Fatalf("GetUserByUsername: %v", err)
+			}
 			issuer.SetAuthFactorClient(&enrolledFactorClient{
-				wantFactorID: "factor-1", metadata: tc.enrolled,
+				wantFactorID: "factor-1", metadata: tc.enrolled, userID: owner.ID,
 			})
 
-			ctx := context.Background()
 			token, _, err := issuer.Issue(ctx, webauthnLoginIdentity("factor-1"))
 			if err != nil {
 				t.Fatalf("Issue: %v", err)
@@ -276,11 +285,38 @@ func TestOIDCSessionIssuer_ReplaysWhateverWasEnrolled(t *testing.T) {
 	}
 }
 
-// TestOIDCSessionIssuer_AttestationFailuresUnderstateNeverOverstate covers every
-// way the replay can come up empty. Each must issue a session that claims LESS
-// than the credential proved, and none may fail the login: a transient
-// factor-store failure must not become an outage for every hardware user, to
-// protect a claim whose absence already denies.
+// TestOIDCSessionIssuer_FactorOwnerUnresolvedRefusesTheLogin pins review
+// finding 3: a login naming a factor whose owner cannot be read (the lookup
+// fails, or the record names no account) is refused with
+// FactorOwnerUnresolvedError, even when its subject is an email that would
+// resolve an account by name.
+func TestOIDCSessionIssuer_FactorOwnerUnresolvedRefusesTheLogin(t *testing.T) {
+	for name, factors := range map[string]qrdbtransport.UserAuthFactorClient{
+		"lookup fails":            &enrolledFactorClient{wantFactorID: "factor-1", err: errors.New("factor store unavailable")},
+		"record names no account": &enrolledFactorClient{wantFactorID: "factor-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider, users := newTestOIDCProviderWithUsers(t)
+			seedSessionUser(t, users, "acme", "user-42", []string{"admin"})
+
+			issuer := newOIDCSessionIssuer()
+			issuer.SetProvider(provider)
+			issuer.SetAuthFactorClient(factors)
+
+			_, _, err := issuer.Issue(context.Background(), webauthnLoginIdentity("factor-1"))
+			var unresolved *FactorOwnerUnresolvedError
+			if !errors.As(err, &unresolved) {
+				t.Fatalf("Issue = %v, want FactorOwnerUnresolvedError", err)
+			}
+		})
+	}
+}
+
+// TestOIDCSessionIssuer_AttestationFailuresUnderstateNeverOverstate covers
+// every way the replay has nothing to read. Each must issue a session that
+// claims LESS than the credential proved, and none may fail the login. A
+// factor whose owner cannot be read is refused instead (see
+// TestOIDCSessionIssuer_FactorOwnerUnresolvedRefusesTheLogin).
 func TestOIDCSessionIssuer_AttestationFailuresUnderstateNeverOverstate(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -291,12 +327,6 @@ func TestOIDCSessionIssuer_AttestationFailuresUnderstateNeverOverstate(t *testin
 		{
 			name: "no factor client wired",
 			id:   webauthnLoginIdentity("factor-1"),
-		},
-		{
-			name:    "lookup fails",
-			factors: &enrolledFactorClient{wantFactorID: "factor-1", err: errors.New("factor store unavailable")},
-			id:      webauthnLoginIdentity("factor-1"),
-			wire:    true,
 		},
 		{
 			name:    "identity carries no factor id",

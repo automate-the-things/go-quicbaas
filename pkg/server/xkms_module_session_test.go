@@ -55,7 +55,19 @@ func TestXKMSModuleSessionOptions_FromConfig(t *testing.T) {
 		require.NotNil(t, opts)
 		assert.Equal(t, issuerURLFromConfig(s.config), opts.Issuer)
 		assert.Equal(t, config.DefaultOIDCAccessTokenTTL, opts.AccessTTL)
-		assert.Equal(t, config.DefaultOIDCRefreshTokenTTL, opts.RefreshTTL)
+		// The seven-day OIDC refresh default is over the module's cap.
+		require.Greater(t, config.DefaultOIDCRefreshTokenTTL, xkmsModuleMaxRefreshTTL)
+		assert.Equal(t, xkmsModuleMaxRefreshTTL, opts.RefreshTTL)
 		assert.Equal(t, 0, opts.LoginRatePerMin)
+	})
+
+	t.Run("a refresh lifetime over the module's cap takes the cap", func(t *testing.T) {
+		s := newTestServer(t)
+		s.config = &config.Config{}
+		s.config.Auth.RefreshTokenTTL = xkmsModuleMaxRefreshTTL + time.Hour
+
+		opts := s.xkmsModuleSessionOptions()
+		require.NotNil(t, opts)
+		assert.Equal(t, xkmsModuleMaxRefreshTTL, opts.RefreshTTL)
 	})
 }

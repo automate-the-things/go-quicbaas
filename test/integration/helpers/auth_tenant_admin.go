@@ -118,20 +118,48 @@ func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTe
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
 
+	tenant, err := ProvisionTenantLogged(ctx, baseURL, tenantID, t.Logf)
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { deleteTestTenant(t, baseURL, tenantID) })
+	return tenant, nil
+}
+
+// WithTenantSetupLog returns ctx carrying logf (a test's t.Logf) as the
+// retry logger of tenantID's setup: every 503 that retryUnavailable retries,
+// and every leader-election 503 that LeaderRetryTransport resends below it,
+// is logged as "tenant <tenantID>: <step>: ..." with the server's reason. A
+// fixture that provisions or deletes a tenant with its own context attaches
+// the logger with it (or calls ProvisionTenantLogged, which does).
+func WithTenantSetupLog(ctx context.Context, tenantID string, logf func(format string, args ...any)) context.Context {
+	return withRetryLog(ctx, func(format string, args ...any) {
+		logf("tenant %s: "+format, append([]any{tenantID}, args...)...)
+	})
+}
+
+// ProvisionTenantLogged has the system admin log in and provision tenantID
+// (AuthSystemAdminContext, then ProvisionTenant), with logf attached by
+// WithTenantSetupLog: it logs how long each step took and every 503 either
+// step retried. It is the setup path of every test-owned tenant fixture:
+// TenantAdmin, ProvisionTestTenant and the packages' shared tenants. ctx
+// bounds the whole setup.
+func ProvisionTenantLogged(ctx context.Context, baseURL, tenantID string, logf func(format string, args ...any)) (*ProvisionedTenant, error) {
+	ctx = WithTenantSetupLog(ctx, tenantID, logf)
+
 	start := time.Now()
 	systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
-	t.Logf("tenant %s: system admin login took %s", tenantID, time.Since(start))
+	logf("tenant %s: system admin login took %s", tenantID, time.Since(start))
 
 	start = time.Now()
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
 		return nil, err
 	}
-	t.Logf("tenant %s: provision and first admin login took %s", tenantID, time.Since(start))
-	t.Cleanup(func() { deleteTestTenant(t, baseURL, tenantID) })
+	logf("tenant %s: provision and first admin login took %s", tenantID, time.Since(start))
 	return tenant, nil
 }
 
@@ -141,6 +169,7 @@ func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTe
 func deleteTestTenant(t *testing.T, baseURL, tenantID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
+	ctx = WithTenantSetupLog(ctx, tenantID, t.Logf)
 
 	start := time.Now()
 	if err := deleteTenantAsSystemAdmin(ctx, baseURL, tenantID); err != nil {
@@ -166,15 +195,15 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 // since go-quicbaas#2342 a system caller acts in the tenant the URL names,
 // re-authorized there through the tenant lift. The user is created holding
 // roleID, the role the principal is for: user create refuses a user with no role.
-func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
-	certPEM, keyPEM, err = IssueTenantClientCert(ctx, tenantID)
+func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
+	certPEM, keyPEM, err = issueTenantClientCertAs(ctx, tenantID, principal)
 	if err != nil {
 		return "", nil, nil, &TenantAdminCertError{TenantID: tenantID, Cause: err}
 	}
 
 	// The create-user response carries the one-time invite_token.
-	email := fmt.Sprintf("tenant-admin-%s@integration.test", sanitizeTenantID(tenantID))
-	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, email, roleID, adminBearer)
+	email := fmt.Sprintf("%s-%s@integration.test", principal, sanitizeTenantID(tenantID))
+	userID, inviteToken, err := createTenantAdminUser(ctx, baseURL, tenantID, principal, email, roleID, adminBearer)
 	if err != nil {
 		return "", nil, nil, &TenantProvisionError{Step: "create user", TenantID: tenantID, Cause: err}
 	}
@@ -231,6 +260,25 @@ func (e *MissingResponseFieldError) Error() string {
 }
 
 func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPEM []byte, err error) {
+	return issueTenantClientCertAs(ctx, tenantID, tenantAdminPrincipal)
+}
+
+// tenantAdminPrincipal and tenantOperatorPrincipal are the name prefixes of
+// the PIV identities the helpers enrol: the tenant admin's certificate
+// CommonName is "tenant-admin@<tenant>"; any other principal's CommonName is
+// its username "<principal>-<tenant>", because qrdb resolves an mTLS caller's
+// account by CommonName == username. The email is
+// "<principal>-<tenant>@integration.test" and the username
+// "<principal>-<tenant>". A tenant operator enrolled in a
+// tenant that already has its tenant admin must not reuse the admin's names.
+const (
+	tenantAdminPrincipal    = "tenant-admin"
+	tenantOperatorPrincipal = "tenant-operator"
+)
+
+// issueTenantClientCertAs issues a client certificate for the named principal
+// in the tenant.
+func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (certPEM, keyPEM []byte, err error) {
 	// Verify the fixture trust anchor is loadable before continuing, so a
 	// missing container mount fails here rather than at TLS handshake time.
 	if _, err := IntegrationCertPool(); err != nil {
@@ -243,9 +291,14 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 	}
 
 	sanitized := sanitizeTenantID(tenantID)
+	commonName := principal + "@" + tenantID
+	if principal != tenantAdminPrincipal {
+		// The username createTenantAdminUser gives this principal.
+		commonName = principal + "-" + sanitized
+	}
 	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
-		CommonName:   "tenant-admin@" + tenantID,
-		Email:        fmt.Sprintf("tenant-admin-%s@integration.test", sanitized),
+		CommonName:   commonName,
+		Email:        fmt.Sprintf("%s-%s@integration.test", principal, sanitized),
 		TenantID:     sanitized,
 		ValidityDays: 1,
 	})
@@ -259,11 +312,15 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 // tenant admin's bearer and returns the user ID and the one-time invite token.
 // The user is provisioned with auth_methods=["piv"] so the PIV activation
 // path is expected.
-func createTenantAdminUser(ctx context.Context, baseURL, tenantID, email, roleID, adminBearer string) (userID, inviteToken string, err error) {
+func createTenantAdminUser(ctx context.Context, baseURL, tenantID, principal, email, roleID, adminBearer string) (userID, inviteToken string, err error) {
+	displayName := "Tenant Admin (" + tenantID + ")"
+	if principal != tenantAdminPrincipal {
+		displayName = principal + " (" + tenantID + ")"
+	}
 	reqBody := map[string]interface{}{
 		"email":        email,
-		"username":     "tenant-admin-" + sanitizeTenantID(tenantID),
-		"name":         "Tenant Admin (" + tenantID + ")",
+		"username":     principal + "-" + sanitizeTenantID(tenantID),
+		"name":         displayName,
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
 		"roles":        []string{roleID},
@@ -355,6 +412,10 @@ func postLoginWithCert(ctx context.Context, baseURL string, certPEM, keyPEM []by
 		},
 	}
 
+	// A tenant-scoped cert login is served by quicbaas's OIDC-session
+	// PIVLogin at /api/v1/iam/login/piv (pkg/api/rest/routes_iam.go). On a
+	// composed node /api/v1/auth/login/piv belongs to xkms's module, which
+	// does not resolve a tenant-scoped user and rejects it with 401.
 	endpoint := baseURL + "/api/v1/iam/login/piv"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
@@ -427,6 +488,26 @@ func postJSON(ctx context.Context, rawURL, bearer string, body interface{}) ([]b
 	return respBody, nil
 }
 
+// CreateTenantRole creates the role roleID, named name, in tenantID through
+// REST (POST /api/v1/tenants/{tenant}/roles) with the given bearer token. It
+// returns an error unless the server answers 2xx.
+func CreateTenantRole(ctx context.Context, baseURL, tenantID, roleID, name, bearer string) error {
+	role := map[string]interface{}{
+		"id":   roleID,
+		"name": name,
+	}
+	_, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+url.PathEscape(tenantID)+"/roles", bearer, role)
+	return err
+}
+
+// withRetryLog returns ctx carrying logf, which retryUnavailable calls once
+// for each 503 it retries and LeaderRetryTransport once for each
+// leader-election 503 it resends, so a slow tenant setup names the call that
+// got the 503 and the server's reason. A test passes t.Logf.
+func withRetryLog(ctx context.Context, logf func(format string, args ...any)) context.Context {
+	return context.WithValue(ctx, retryLogKey{}, logf)
+}
+
 // retryUnavailable calls op and, while it fails with an *AuthBadStatusError
 // carrying 503, waits and calls it again. A 503 is the server's retryable
 // "store unavailable" answer: a check that could not reach the store (for
@@ -434,22 +515,32 @@ func postJSON(ctx context.Context, rawURL, bearer string, body interface{}) ([]b
 // saying anything about the caller. The wait starts at 250ms and doubles up to
 // 2s; retrying stops when ctx is done, and the last error is returned.
 //
+// step names the call (for example "provision") in the line each retried
+// attempt logs through the logger withRetryLog put in ctx: the attempt, the
+// status and the body the server answered with. It returns the number of
+// attempts op was called.
+//
 // Any other error, or nil, returns at once. A 500, a timeout or a transport
 // error is never retried: provisioning a tenant is not idempotent.
-func retryUnavailable(ctx context.Context, op func() error) error {
+func retryUnavailable(ctx context.Context, step string, op func() error) (int, error) {
 	const maxBackoff = 2 * time.Second
+	logf := retryLogf(ctx)
 	backoff := 250 * time.Millisecond
-	for {
+	for attempt := 1; ; attempt++ {
 		err := op()
 		var bad *AuthBadStatusError
 		if err == nil || !errors.As(err, &bad) || bad.Status != http.StatusServiceUnavailable {
-			return err
+			return attempt, err
+		}
+		if logf != nil {
+			logf("%s: attempt %d got %d, retrying in %s: %s",
+				step, attempt, bad.Status, backoff, strings.TrimSpace(bad.Body))
 		}
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return err
+			return attempt, err
 		case <-timer.C:
 		}
 		backoff *= 2

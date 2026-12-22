@@ -312,6 +312,7 @@ func goldenReasonOn(t *testing.T, condition UnblockCondition, detail string) str
 // goldenBinding is a binding with the labels a transition line needs.
 func goldenBinding() *ProjectBinding {
 	return &ProjectBinding{
+		OpenPRCap: 3,
 		Forge: ForgeConfig{
 			TriggerLabel: "task:ready",
 			Labels: map[string]string{

@@ -3240,49 +3240,6 @@ func createCoverageTestLogger(t *testing.T) *logger.Logger {
 	return log
 }
 
-// TestRESTClient_KMSDeleteDEK_Errors tests error paths for KMS delete DEK.
-func TestRESTClient_KMSDeleteDEK_Errors(t *testing.T) {
-	t.Parallel()
-
-	t.Run("server returns not found", func(t *testing.T) {
-		testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(ErrorResponse{Error: "DEK not found"})
-		}))
-		defer testServer.Close()
-
-		log := createCoverageTestLogger(t)
-		client, err := NewRESTClient(testServer.URL, log)
-		require.NoError(t, err)
-		defer client.Close()
-
-		_, err = client.KMSDeleteDEK(context.Background(), &service.DeleteDEKRequest{
-			Path: "/deks/nonexistent",
-		})
-
-		assert.Error(t, err)
-	})
-
-	t.Run("server returns error", func(t *testing.T) {
-		testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(ErrorResponse{Error: "internal error"})
-		}))
-		defer testServer.Close()
-
-		log := createCoverageTestLogger(t)
-		client, err := NewRESTClient(testServer.URL, log)
-		require.NoError(t, err)
-		defer client.Close()
-
-		_, err = client.KMSDeleteDEK(context.Background(), &service.DeleteDEKRequest{
-			Path: "/deks/test",
-		})
-
-		assert.Error(t, err)
-	})
-}
-
 // TestRESTClient_WatchSecretsByPrefix_Errors tests error paths for watch secrets.
 func TestRESTClient_WatchSecretsByPrefix_Errors(t *testing.T) {
 	t.Parallel()
@@ -6009,7 +5966,7 @@ func TestRemaining91_HandleGetIndexProgress_NilVectorService(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.HandleGetIndexProgress(w, req)
 
-	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleGetGlobalStats_NilVectorService(t *testing.T) {
@@ -6032,7 +5989,7 @@ func TestRemaining91_HandleCompactNamespace_NilVectorService(t *testing.T) {
 	w := httptest.NewRecorder()
 	server.HandleCompactNamespace(w, req)
 
-	assert.Equal(t, http.StatusAccepted, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleGetCompactionProgress_NilVectorService(t *testing.T) {
@@ -6043,7 +6000,7 @@ func TestRemaining91_HandleGetCompactionProgress_NilVectorService(t *testing.T) 
 	w := httptest.NewRecorder()
 	server.HandleGetCompactionProgress(w, req)
 
-	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 func TestRemaining91_HandleUpdateMetadata_NilVectorService(t *testing.T) {

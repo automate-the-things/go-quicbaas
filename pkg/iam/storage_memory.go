@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
@@ -29,6 +31,10 @@ import (
 // This implementation is thread-safe and suitable for testing.
 type MemoryStorage struct {
 	mu sync.RWMutex
+
+	// revocationGenerations holds each account's revocation generation,
+	// keyed by tenant and uid.
+	revocationGenerations map[string]uint64
 
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
@@ -123,8 +129,9 @@ func (m *MemoryStorage) CreateTenant(ctx context.Context, tenant *Tenant) error 
 	}
 
 	// Create a copy to avoid external modifications
-	t := *tenant
-	m.tenants[tenant.ID] = &t
+	// Store a copy that shares no pointer with the caller's tenant, so the
+	// caller cannot change the stored registration claim outside the lock.
+	m.tenants[tenant.ID] = copySelfRegTenant(tenant)
 
 	// Initialize BaaS-layer IAM quotas (0 means unlimited).
 	// Engine-level quotas (users, roles, storage) are owned by qrdb TenantServicer.
@@ -146,21 +153,24 @@ func (m *MemoryStorage) GetTenant(ctx context.Context, id string) (*Tenant, erro
 		return nil, NewTenantNotFoundError(id)
 	}
 
-	// Return a copy
-	t := *tenant
-	return &t, nil
+	// Return a copy that shares no pointer with the stored record.
+	return copySelfRegTenant(tenant), nil
 }
 
 func (m *MemoryStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, exists := m.tenants[tenant.ID]; !exists {
+	cur, exists := m.tenants[tenant.ID]
+	if !exists {
 		return NewTenantNotFoundError(tenant.ID)
 	}
 
-	// Create a copy
+	// Store a copy that keeps the stored SelfRegistration: only the fenced
+	// Claim/Finish/DiscardSelfRegistration writers change it, so a caller's
+	// stale read copy can never undo a committed finish or discard.
 	t := *tenant
+	t.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
 	t.Updated = time.Now()
 	m.tenants[tenant.ID] = &t
 
@@ -219,11 +229,13 @@ func (m *MemoryStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*T
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	// Each listed tenant is a copy that shares no pointer with the stored
+	// record, and the list is in ID order so offset pages are stable.
 	var result []*Tenant
 	for _, tenant := range m.tenants {
-		t := *tenant
-		result = append(result, &t)
+		result = append(result, copySelfRegTenant(tenant))
 	}
+	slices.SortFunc(result, func(a, b *Tenant) int { return cmp.Compare(a.ID, b.ID) })
 
 	// Apply pagination
 	start := opts.Offset
@@ -619,6 +631,69 @@ func (m *MemoryStorage) UpdateUser(ctx context.Context, user *User) error {
 	return nil
 }
 
+// SwapUserRoles implements UserRolesSwapper: under the store lock it replaces
+// the user's role list with next only when the stored list equals prev.
+func (m *MemoryStorage) SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := userKey{tenantID: tenantID, id: userID}
+	oldUser, exists := m.users[key]
+	if !exists {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.user.update"}
+	}
+	if !slices.Equal(oldUser.Roles, prev) {
+		return false, nil
+	}
+
+	// Replace the record with a copy so a reader holding the old pointer
+	// never sees the list change under it. The secondary indexes point at
+	// the record, so they move to the copy too.
+	u := *oldUser
+	u.Roles = slices.Clone(next)
+	u.Updated = time.Now()
+	m.users[key] = &u
+	if u.Email != "" {
+		m.usersByEmail[makeKey(u.TenantID, u.Email)] = &u
+	}
+	for _, tp := range u.PIVThumbprints() {
+		m.usersByPIVThumbprint[tp] = &u
+	}
+	return true, nil
+}
+
+// SwapUserRoleBindings implements UserRoleBindingsSwapper: under the store
+// lock it replaces the user's role bindings with next only when the stored
+// bindings equal prev.
+func (m *MemoryStorage) SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := userKey{tenantID: tenantID, id: userID}
+	oldUser, exists := m.users[key]
+	if !exists {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.user.update"}
+	}
+	if !slices.Equal(oldUser.RoleBindings, prev) {
+		return false, nil
+	}
+
+	// Replace the record with a copy so a reader holding the old pointer
+	// never sees the bindings change under it. The secondary indexes point
+	// at the record, so they move to the copy too.
+	u := *oldUser
+	u.RoleBindings = slices.Clone(next)
+	u.Updated = time.Now()
+	m.users[key] = &u
+	if u.Email != "" {
+		m.usersByEmail[makeKey(u.TenantID, u.Email)] = &u
+	}
+	for _, tp := range u.PIVThumbprints() {
+		m.usersByPIVThumbprint[tp] = &u
+	}
+	return true, nil
+}
+
 // MarkUserDeleting claims the record for deletion. Marking an already-marked
 // record is a no-op, which is what makes a retried deletion resumable.
 func (m *MemoryStorage) MarkUserDeleting(ctx context.Context, tenantID string, userID uint64) error {
@@ -660,13 +735,46 @@ func (m *MemoryStorage) DeleteUser(ctx context.Context, tenantID string, userID 
 	return nil
 }
 
+func errMemoryUnsupportedUserListFilter() error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.user.memory.list",
+		Err:  &IAMMessageError{Message: "unsupported user list filter"},
+	}
+}
+
 func (m *MemoryStorage) ListUsers(ctx context.Context, tenantID string, opts ListOptions) ([]*User, error) {
+	// The same filter contract as the qrdb store: only string-valued "email"
+	// and "role" keys, applied before pagination so every page holds matches.
+	var email, role string
+	var hasEmail, hasRole bool
+	for key, value := range opts.Filter {
+		s, ok := value.(string)
+		if !ok {
+			return nil, errMemoryUnsupportedUserListFilter()
+		}
+		switch key {
+		case "email":
+			email, hasEmail = s, true
+		case "role":
+			role, hasRole = s, true
+		default:
+			return nil, errMemoryUnsupportedUserListFilter()
+		}
+	}
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	var result []*User
 	for key, user := range m.users {
 		if key.tenantID == tenantID {
+			if hasEmail && user.Email != email {
+				continue
+			}
+			if hasRole && !slices.Contains(user.Roles, role) {
+				continue
+			}
 			u := *user
 			result = append(result, &u)
 		}
@@ -905,6 +1013,10 @@ func (m *MemoryStorage) ListPolicies(ctx context.Context, tenantID string, opts 
 		}
 	}
 
+	// Map iteration order is random; sort by name, unique within the
+	// tenant, so offset pages list every policy exactly once.
+	slices.SortFunc(result, func(a, b *Policy) int { return cmp.Compare(a.Metadata.Name, b.Metadata.Name) })
+
 	// Apply pagination
 	start := opts.Offset
 	if start >= len(result) {
@@ -1001,6 +1113,9 @@ func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts List
 			result = append(result, &a)
 		}
 	}
+	// Map iteration order is random: pages come from one stable order, so
+	// consecutive pages neither repeat nor skip an app.
+	slices.SortFunc(result, func(a, b *Application) int { return cmp.Compare(a.ClientID, b.ClientID) })
 
 	// Apply pagination
 	start := opts.Offset
@@ -1098,6 +1213,22 @@ func (m *MemoryStorage) DeleteAuthCode(ctx context.Context, code string) error {
 	return nil
 }
 
+// TakeAuthCode removes an authorization code and returns it under the store's
+// lock, so of concurrent takes of one code exactly one gets it.
+func (m *MemoryStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	authCode, exists := m.authCodes[code]
+	if !exists {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.authcode.take"}
+	}
+	delete(m.authCodes, code)
+
+	c := *authCode
+	return &c, nil
+}
+
 func (m *MemoryStorage) StoreToken(ctx context.Context, token *Token) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1157,6 +1288,22 @@ func (m *MemoryStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
+// ConsumeRefreshToken revokes the credential jti only if it is still live,
+// as one check-and-set under m.mu, and reports whether this call revoked it:
+// of concurrent redemptions of one refresh credential exactly one wins.
+func (m *MemoryStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	token, ok := m.tokens[jti]
+	if !ok || m.revokedTokens[jti] || token.Revoked {
+		return false, nil
+	}
+	m.revokedTokens[jti] = true
+	token.Revoked = true
+	return true, nil
+}
+
 func (m *MemoryStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1197,7 +1344,28 @@ func (m *MemoryStorage) ListTokensByUser(ctx context.Context, userID string) ([]
 	return result, nil
 }
 
-// ListTokensByOwner lists the tokens issued to account uid in tenantID.
+// AccountRevocationGeneration returns the account's revocation generation.
+func (m *MemoryStorage) AccountRevocationGeneration(_ context.Context, tenantID string, uid uint64) (uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.revocationGenerations[revocationGenerationKey(tenantID, uid)], nil
+}
+
+// BumpAccountRevocationGeneration moves the account's revocation generation on.
+func (m *MemoryStorage) BumpAccountRevocationGeneration(_ context.Context, tenantID string, uid uint64) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.revocationGenerations == nil {
+		m.revocationGenerations = make(map[string]uint64)
+	}
+	key := revocationGenerationKey(tenantID, uid)
+	m.revocationGenerations[key]++
+	return m.revocationGenerations[key], nil
+}
+
+// ListTokensByOwner lists the tokens issued to account uid in tenantID,
+// matched on the recorded owner (see tokenOwner). A token with no owner,
+// such as a service-account token, is never listed for any account.
 func (m *MemoryStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
 	if uid == 0 {
 		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.MemoryStorage.ListTokensByOwner", "uid is required")

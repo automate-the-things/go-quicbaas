@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -31,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
 
@@ -56,6 +58,7 @@ type agentServiceImpl struct {
 	kvStore          interfaces.KVStore // KV store for job persistence
 	workflowLoader   *WorkflowLoader    // workflow loader for job resumption
 	promptResolver   PromptResolver     // where a job's prompt set is resolved; nil = embedded
+	intakePolicy     IntakePolicy       // the intake decision through the policy engine; nil = Go default
 	logger           interfaces.Logger
 	eventSubscribers sync.Map // map[string]*subscriberList keyed by tenantID/jobID
 	sandboxPolicy    SandboxPolicy
@@ -218,6 +221,16 @@ type TenantTrustPolicyProvider interface {
 	// TrustPolicy returns the tenant's trust policy override if one is
 	// configured, or nil to defer to the server-level policy.
 	TrustPolicy(tenantID string) *TrustPolicy
+}
+
+// TenantPolicyLookup is the context-aware, fallible form of TenantPolicyProvider
+// and TenantTrustPolicyProvider. When the registered provider implements it,
+// the orchestrator asks it instead of those methods, and a lookup error
+// refuses the spawn: a tenant override that cannot be read or verified is never
+// treated as no override. A nil policy with a nil error defers to the server.
+type TenantPolicyLookup interface {
+	LookupSandboxPolicy(ctx context.Context, tenantID string) (*SandboxPolicy, error)
+	LookupTrustPolicy(ctx context.Context, tenantID string) (*TrustPolicy, error)
 }
 
 // RemoteBackendResolver lets the BackendDispatcher route a backend name to a
@@ -911,7 +924,8 @@ func (s *agentServiceImpl) SetSandboxPolicy(policy SandboxPolicy) {
 }
 
 // SetTenantPolicyProvider registers a resolver for per-tenant SandboxPolicy
-// overrides. Passing nil removes the provider.
+// overrides. Passing nil removes the provider. A provider that also implements
+// TenantPolicyLookup is asked through it.
 func (s *agentServiceImpl) SetTenantPolicyProvider(p TenantPolicyProvider) {
 	s.tenantPolicies = p
 }
@@ -1128,7 +1142,13 @@ func (s *agentServiceImpl) resolveSandboxMode(
 	backendHasRuntime bool,
 ) (SandboxMode, error) {
 	var tenantOverride *SandboxPolicy
-	if s.tenantPolicies != nil {
+	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
+		p, err := lookup.LookupSandboxPolicy(ctx, TenantFromContext(ctx))
+		if err != nil {
+			return SandboxModeDefault, fmt.Errorf("orchestration: tenant sandbox policy: %w", err)
+		}
+		tenantOverride = p
+	} else if s.tenantPolicies != nil {
 		tenantOverride = s.tenantPolicies.SandboxPolicy(TenantFromContext(ctx))
 	}
 	hasRuntime := backendHasRuntime ||
@@ -1148,7 +1168,13 @@ func (s *agentServiceImpl) resolveTrustLevel(
 	backend AgentBackend,
 ) (TrustLevel, error) {
 	var tenantOverride *TrustPolicy
-	if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
+	if lookup, ok := s.tenantPolicies.(TenantPolicyLookup); ok {
+		p, err := lookup.LookupTrustPolicy(ctx, TenantFromContext(ctx))
+		if err != nil {
+			return TrustLevelDefault, fmt.Errorf("orchestration: tenant trust policy: %w", err)
+		}
+		tenantOverride = p
+	} else if provider, ok := s.tenantPolicies.(TenantTrustPolicyProvider); ok {
 		tenantOverride = provider.TrustPolicy(TenantFromContext(ctx))
 	}
 	return ResolveTrustLevel(requested, s.trustPolicy, tenantOverride, s.trustCapabilities(backend))
@@ -1455,6 +1481,13 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	if req.Backend == "" {
 		return nil, &AgentServiceError{Sentinel: ErrBackendRequired}
 	}
+	// SESSION-ONLY OPTIONS ARE APPLIED OR THE SPAWN IS REFUSED, before any
+	// side effect. The caller's request is left as it was.
+	applied, err := req.withSessionOptions()
+	if err != nil {
+		return nil, err
+	}
+	req = applied
 
 	// Thread host-affinity and GPU requirement into the context so the
 	// remote-backend resolver can filter candidate daemons accordingly.
@@ -4271,7 +4304,7 @@ func (s *agentServiceImpl) ListTasks(ctx context.Context, tenantID string, filte
 // ProjectAuthz helper is configured, the claiming agent must hold at least
 // the worker role in that project. Agents with the denied or observer role,
 // or agents absent from a scoped project's role matrix, are rejected with
-// ProjectAccessDeniedError. Empty FleetNodeRoles (legacy unscoped project) allows all.
+// ProjectAccessDeniedError. Empty FleetNodeRoles admits no agent.
 func (s *agentServiceImpl) ClaimTask(ctx context.Context, tenantID, taskID, agentID string) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err
@@ -5237,6 +5270,12 @@ func (s *agentServiceImpl) resolveBackendForSpawn(ctx context.Context, name, pro
 		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &refused) {
 			return nil, false, refused
 		}
+		// The node the spawn was placed on could not be used: the spawn
+		// fails rather than run somewhere it was not placed.
+		var unusable *RemoteNodeUnusableError
+		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &unusable) {
+			return nil, false, unusable
+		}
 		if err := strictAffinityRefusal(ctx, name); err != nil {
 			return nil, false, err
 		}
@@ -5602,7 +5641,9 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		Capabilities: req.Capabilities,
 		WorkDir:      req.WorkDir,
 		Status:       FleetNodeStatusRegistered,
-		Metadata:     req.Metadata,
+		// The cert_ keys are the enrolling certificate's to fill; a caller
+		// never sets one.
+		Metadata: fleetnodecert.CallerMetadata(req.Metadata),
 	}
 
 	if err := s.fleetRegistry.RegisterFleetNode(ctx, agent); err != nil {
@@ -5807,6 +5848,12 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 			return nil, &AgentServiceError{
 				Sentinel: ErrInvalidInput,
 				Message:  "invalid poll interval: " + parseErr.Error(),
+			}
+		}
+		if pollInterval < 0 {
+			return nil, &AgentServiceError{
+				Sentinel: ErrInvalidInput,
+				Message:  "invalid poll interval: must not be negative",
 			}
 		}
 	}

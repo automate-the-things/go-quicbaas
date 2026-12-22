@@ -81,6 +81,9 @@ func (c *sdkCryptoClient) KMSSign(ctx context.Context, req *service.SignRequest)
 	if !ok {
 		return nil, sdkerrors.NewInternal("sdkCryptoClient.KMSSign", "unexpected response type")
 	}
+	if err := checkPSSReply("sdkCryptoClient.KMSSign", req, result); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 
@@ -860,6 +863,10 @@ func (c *sdkOrchestratorClient) ListFleetPlacementConsents(ctx context.Context, 
 	return c.sdk.Orchestrator().ListFleetPlacementConsents(ctx, req)
 }
 
+func (c *sdkOrchestratorClient) ListFleetPlacementActuations(ctx context.Context, req *orchestratorSDK.ListFleetPlacementActuationsRequest) (*orchestratorSDK.ListFleetPlacementActuationsResponse, error) {
+	return c.sdk.Orchestrator().ListFleetPlacementActuations(ctx, req)
+}
+
 func (c *sdkOrchestratorClient) AnswerFleetPlacementConsent(ctx context.Context, req *orchestratorSDK.AnswerFleetPlacementConsentRequest) (*orchestratorSDK.FleetPlacementConsentRequest, error) {
 	return c.sdk.Orchestrator().AnswerFleetPlacementConsent(ctx, req)
 }
@@ -887,7 +894,7 @@ func (c *sdkOrchestratorClient) Close() error {
 // sdkOperationsClient implements the OperationsClient interface using the
 // SDK transport. Every method delegates to sdk.Operations(), which routes
 // the request through the active transport (rest / grpc / quic / mcp /
-// unix / embedded) so the migrate / node / upgrade verbs are no longer
+// unix / embedded) so the node / upgrade verbs are no longer
 // pinned to a hardcoded gRPC connection.
 type sdkOperationsClient struct {
 	sdk quicbaas.Client

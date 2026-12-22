@@ -561,11 +561,14 @@ func TestRegistrationSweeper_KeepsATenantInUse(t *testing.T) {
 			users: 2,
 		},
 		{
-			name: "the registrant activated",
+			// The sole account is pending, but it is not the account the
+			// registration recorded: it is someone else's, and is kept.
+			name: "a sole pending account that is not the registrant",
 			after: func(t *testing.T, svc *selfRegService, registrant *iam.User) {
-				active := iam.LifecycleActive
-				_, err := svc.store.UpdateUser(context.Background(), "acme-inc", registrant.ID,
-					iam.UpdateUserOptions{Lifecycle: &active})
+				require.NoError(t, svc.store.DeleteUser(context.Background(), "acme-inc", registrant.ID))
+				_, err := svc.store.CreateUser(context.Background(), "acme-inc", iam.CreateUserOptions{
+					Email: "bob@acme.example", Username: "bob", Name: "Bob", Lifecycle: iam.LifecyclePending,
+				})
 				require.NoError(t, err)
 			},
 			users: 1,
@@ -926,13 +929,16 @@ func TestRegistrationSweeper_KeepsARegistrantActivatedBeforeACrash(t *testing.T)
 	restart(t, sessionID)
 	sweeper, _ := newTestSweeper(handler, &testClock{at: afterExpiry()})
 
-	err = sweeper.sweep(context.Background())
+	// The finish activated the registrant and crashed before clearing the
+	// record: the sweep reconciles the activation from the store, clearing
+	// the record and deleting nothing.
+	require.NoError(t, sweeper.sweep(context.Background()))
 
-	var inUse *SelfRegistrationTenantInUseError
-	require.ErrorAs(t, err, &inUse)
-	assert.Equal(t, "acme-inc", inUse.TenantID)
 	assert.Equal(t, []string{"acme-inc"}, tenantIDs(t, handler))
 	users = usersIn(t, handler, "acme-inc")
 	require.Len(t, users, 1)
 	assert.Equal(t, iam.LifecycleActive, users[0].Lifecycle)
+	tenant, err := svc.tenants.GetTenant(context.Background(), "acme-inc")
+	require.NoError(t, err)
+	assert.Nil(t, tenant.SelfRegistration, "the reconciled registration's record is cleared")
 }

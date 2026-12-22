@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,17 +86,40 @@ const (
 type BackendStorage struct {
 	kv interfaces.KVStore
 
+	// creator is kv's guarded create, or nil when kv cannot decide a
+	// conditional create. Tenant creation needs it and refuses without it.
+	creator tenantCreator
+
+	// deleter is kv's guarded delete, or nil when kv has none. Taking a
+	// one-time record needs it and refuses without it.
+	deleter linkIndexConditionalDeleter
+
 	// logger receives operator-facing events; nil means they are dropped.
 	logger storageLogger
+}
+
+// tenantCreator is a store that decides a conditional create itself:
+// PutIfAbsent stores value only when key is absent and reports whether it
+// did, so of two concurrent creates of one key exactly one stores.
+type tenantCreator interface {
+	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
 }
 
 // NewBackendStorage creates a new IAM storage backed by a KVStore.
 // The KVStore abstracts the underlying storage (memory, PebbleDB, Raft).
 func NewBackendStorage(kv interfaces.KVStore, opts ...StorageOption) *BackendStorage {
 	o := applyStorageOptions(opts)
+	// The guarded create is a capability of the store, asserted once here
+	// and never emulated: a read followed by a write cannot decide a create.
+	creator, _ := kv.(tenantCreator)
+	// The guarded delete is asserted the same way: a read followed by a
+	// plain delete cannot decide which caller took a one-time record.
+	deleter, _ := kv.(linkIndexConditionalDeleter)
 	return &BackendStorage{
-		kv:     kv,
-		logger: o.logger,
+		kv:      kv,
+		creator: creator,
+		deleter: deleter,
+		logger:  o.logger,
 	}
 }
 
@@ -210,9 +234,10 @@ func tokenKey(tenantID, jti string) string {
 	return KeyPrefixIAM + "token:" + tenantID + ":" + jti
 }
 
-// legacyTokenKey returns the pre-tenant-scoping global token key (dual-read).
-func legacyTokenKey(jti string) string {
-	return KeyPrefixIAM + "token:" + jti
+// revocationGenerationKey returns the key of an account's revocation
+// generation.
+func revocationGenerationKey(tenantID string, uid uint64) string {
+	return KeyPrefixIAM + "revgen:" + tenantID + ":" + strconv.FormatUint(uid, 10)
 }
 
 // tokenValueKey returns the key for token lookup by value.
@@ -368,24 +393,39 @@ func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix st
 // TenantStorage implementation
 // -----------------------------------------------------------------------------
 
-// CreateTenant stores a new tenant.
+// CreateTenant stores a new tenant. The record is created atomically with
+// the kv's PutIfAbsent, so two creates of one ID cannot both write (the
+// second would overwrite the first's SelfRegistration); a kv without
+// PutIfAbsent is refused rather than raced with a get-then-put.
 func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error {
-	key := tenantKey(tenant.ID)
-	ctx = tenantCatalogContext(ctx)
-
-	// Check if tenant already exists
-	_, err := s.get(ctx, key)
-	if err == nil {
-		return ErrAlreadyExists
-	}
-
 	data, err := json.Marshal(tenant)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.create", Err: err}
 	}
 
-	return s.put(ctx, key, data)
+	if s.creator == nil {
+		return &dberrors.QBError{
+			Code: dberrors.ErrInternal,
+			Op:   "iam.tenant.create",
+			Err:  errTenantCreateUnsupported,
+		}
+	}
+
+	// The store decides the create once: of two concurrent creates of one
+	// id, exactly one stores and the other is told the id is taken.
+	stored, err := s.creator.PutIfAbsent(tenantCatalogContext(ctx), tenantKey(tenant.ID), data)
+	if err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrStorage, Op: "iam.tenant.create", Err: err}
+	}
+	if !stored {
+		return ErrAlreadyExists
+	}
+	return nil
 }
+
+// errTenantCreateUnsupported is CreateTenant's answer on a kv that cannot
+// create a record only when its key is absent.
+var errTenantCreateUnsupported = errors.New("iam: tenant storage cannot create a tenant record atomically")
 
 // GetTenant retrieves a tenant by ID.
 func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, error) {
@@ -404,21 +444,43 @@ func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, err
 
 // UpdateTenant updates an existing tenant.
 func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
+	const op = "iam.tenant.update"
 	key := tenantKey(tenant.ID)
 	ctx = tenantCatalogContext(ctx)
 
-	// Verify tenant exists
-	_, err := s.get(ctx, key)
-	if err != nil {
-		return err
+	// The record's SelfRegistration is owned by the fenced
+	// Claim/Finish/DiscardSelfRegistration writers: an update writes the
+	// caller's record with the stored SelfRegistration, swapped against the
+	// bytes it read, so a stale read copy never undoes a committed finish or
+	// discard. Without CompareAndSwap the update is refused, never put.
+	cas, ok := s.kv.(compareAndSwapKV)
+	if !ok {
+		return &SelfRegistrationClaimError{TenantID: tenant.ID, Reason: SelfRegistrationClaimUnsupported}
 	}
-
-	data, err := json.Marshal(tenant)
-	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.update", Err: err}
+	for range selfRegistrationClaimAttempts {
+		raw, err := s.get(ctx, key)
+		if err != nil {
+			return err
+		}
+		var cur Tenant
+		if err := json.Unmarshal(raw, &cur); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		next := *tenant
+		next.SelfRegistration = cur.SelfRegistration
+		data, err := json.Marshal(&next)
+		if err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		swapped, err := cas.CompareAndSwap(ctx, key, raw, data)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
 	}
-
-	return s.put(ctx, key, data)
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: fmt.Errorf("tenant %s changed during update", tenant.ID)}
 }
 
 // DeleteTenant removes a tenant and all associated BaaS-owned data (cascade
@@ -509,7 +571,7 @@ func (s *BackendStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*
 	// colon-separated segments. Sub-resource keys like settings, quotas, users
 	// and roles all contain additional ":" separators after the tenant ID.
 	var tenants []*Tenant
-	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+	err := s.kv.Scan(tenantCatalogContext(ctx), prefix, func(key string, value []byte) error {
 		// Extract the portion after the prefix (the tenant ID portion)
 		suffix := strings.TrimPrefix(key, prefix)
 
@@ -1070,6 +1132,22 @@ func (s *BackendStorage) ListApps(ctx context.Context, tenantID string, opts Lis
 	return apps, nil
 }
 
+// CountTenantAppIndex counts the tenant's application index entries,
+// including any whose record cannot be read, which ListApps skips. The
+// self-registration discard reads it so a live application never passes
+// as absent.
+func (s *BackendStorage) CountTenantAppIndex(ctx context.Context, tenantID string) (int, error) {
+	appCtx := appTenantContext(ctx, tenantID)
+	values, err := s.list(appCtx, KeyPrefixTenant+tenantID+KeyPrefixApp)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return len(values), nil
+}
+
 // ValidateClientSecret validates a client secret against the stored digest.
 //
 // Only the current PBKDF2-HMAC-SHA256 form is verified; a pre-#37 bcrypt
@@ -1193,14 +1271,38 @@ func (s *BackendStorage) warnClientAuthTenantMismatch(clientID, ctxTenant, appTe
 // TokenStorage implementation
 // -----------------------------------------------------------------------------
 
-// StoreAuthCode stores an authorization code.
+// StoreAuthCode stores an authorization code with a guarded create when the
+// store has one. A store without a guarded delete refuses it, and so does a
+// router whose resolved store lacks guarded writes: a code it holds could
+// never be consumed.
 func (s *BackendStorage) StoreAuthCode(ctx context.Context, code *AuthCodeData) error {
+	const op = "iam.authcode.store"
+	// A code is issued only where it can be consumed: without a guarded
+	// delete every exchange refuses the take and leaves the record behind
+	// for good, so the store refuses the issuance before writing anything.
+	if s.deleter == nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
 	data, err := json.Marshal(code)
 	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.authcode.store", Err: err}
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
 	}
-
-	return s.put(ctx, authCodeKey(code.Code), data)
+	if s.creator == nil {
+		return s.put(ctx, authCodeKey(code.Code), data)
+	}
+	// The issuance is itself a guarded write. A tenant router has the guarded
+	// verbs whatever store it resolves, so the outer capability proves
+	// nothing about the tenant's store; its guarded create resolves that
+	// store and refuses one without guarded writes, so a code the exchange
+	// could not take is never handed out (#3671).
+	stored, err := s.creator.PutIfAbsent(ctx, authCodeKey(code.Code), data)
+	if err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !stored {
+		return &dberrors.QBError{Code: dberrors.ErrAlreadyExists, Op: op}
+	}
+	return nil
 }
 
 // GetAuthCode retrieves an authorization code.
@@ -1223,8 +1325,45 @@ func (s *BackendStorage) DeleteAuthCode(ctx context.Context, code string) error 
 	return s.delete(ctx, authCodeKey(code))
 }
 
+// TakeAuthCode reads an authorization code and removes it with a guarded
+// delete of the bytes it read. Only the caller whose delete removes the code
+// gets it; every other caller gets a not-found error. A store without a
+// guarded delete refuses the take.
+func (s *BackendStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
+	const op = "iam.authcode.take"
+	if s.deleter == nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
+	key := authCodeKey(code)
+	data, err := s.get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	deleted, err := s.deleter.CompareAndDelete(ctx, key, data)
+	if err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !deleted {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: op}
+	}
+
+	var authCode AuthCodeData
+	if err := json.Unmarshal(data, &authCode); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	return &authCode, nil
+}
+
 // StoreToken stores a token.
 func (s *BackendStorage) StoreToken(ctx context.Context, token *Token) error {
+	if token.UserID == 0 {
+		// A pre-owner record that is written again gets its owner filled in.
+		if owner := tokenOwner(token); owner != 0 {
+			owned := *token
+			owned.UserID = owner
+			token = &owned
+		}
+	}
 	data, err := json.Marshal(token)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.store", Err: err}
@@ -1233,8 +1372,6 @@ func (s *BackendStorage) StoreToken(ctx context.Context, token *Token) error {
 	if err := s.put(ctx, tokenKey(token.TenantID, token.JTI), data); err != nil {
 		return err
 	}
-	// Dual-write the legacy global token record during the migration window.
-	_ = s.put(ctx, legacyTokenKey(token.JTI), data)
 
 	// Create the token value index for opaque (refresh) tokens. The index is
 	// keyed by the SHA-256 of the token's VALUE — the secret the client
@@ -1270,15 +1407,14 @@ func (s *BackendStorage) GetToken(ctx context.Context, jti string) (*Token, erro
 	// Resolve via the tenant-scoped key (tenant from context, set by the
 	// handler from the JWT tenant_id claim) with a legacy global fallback.
 	tenantID := contextTenant(ctx)
-	// Always attempt the tenant-scoped key first (an empty tenant still has a
-	// distinct scoped key, e.g. "__iam:token::<jti>"), then fall back to the
-	// legacy un-scoped global key (dual-read shim).
+	// The token lives under its tenant-scoped key (an empty tenant still has
+	// a distinct scoped key, e.g. "__iam:token::<jti>").
 	data, err := s.get(ctx, tokenKey(tenantID, jti))
+	if dberrors.IsNotFound(err) {
+		return s.getLegacyToken(ctx, tenantID, jti, err)
+	}
 	if err != nil {
-		data, err = s.get(ctx, legacyTokenKey(jti))
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 
 	var token Token
@@ -1286,6 +1422,35 @@ func (s *BackendStorage) GetToken(ctx context.Context, jti string) (*Token, erro
 		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.get", Err: err}
 	}
 
+	return &token, nil
+}
+
+// legacyTokenKey returns the global key a token record had before records
+// were scoped by tenant.
+func legacyTokenKey(jti string) string {
+	return KeyPrefixIAM + "token:" + jti
+}
+
+// getLegacyToken reads a token record still stored under its pre-tenant
+// global key. Such a row keeps its revoked flag: without this read, a
+// revoked, unexpired legacy token would read as absent, and absent means
+// not revoked. The row is used only when it belongs to tenantID; otherwise
+// notFound is returned, so another tenant's row never answers.
+func (s *BackendStorage) getLegacyToken(ctx context.Context, tenantID, jti string, notFound error) (*Token, error) {
+	data, err := s.get(ctx, legacyTokenKey(jti))
+	if dberrors.IsNotFound(err) {
+		return nil, notFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var token Token
+	if err := json.Unmarshal(data, &token); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.get", Err: err}
+	}
+	if token.TenantID != tenantID {
+		return nil, notFound
+	}
 	return &token, nil
 }
 
@@ -1339,7 +1504,8 @@ func (s *BackendStorage) GetTokenByValue(ctx context.Context, tokenValue string)
 	return token, nil
 }
 
-// RevokeToken marks a token as revoked.
+// RevokeToken marks a token as revoked under its own tenant-scoped key, the
+// only copy of the record, and returns that write's error.
 func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 	token, err := s.GetToken(ctx, jti)
 	if err != nil {
@@ -1353,16 +1519,58 @@ func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.revoke", Err: err}
 	}
 
-	// Persist under the token's own (authoritative) tenant-scoped key, and
-	// clear any legacy global entry so the revocation is observed regardless
-	// of which key a future read resolves.
-	if err := s.put(ctx, tokenKey(token.TenantID, jti), data); err != nil {
-		return err
+	return s.put(ctx, tokenKey(token.TenantID, jti), data)
+}
+
+// ConsumeRefreshToken revokes the credential jti only if it is still live and
+// reports whether this call revoked it: a compare-and-swap from the record's
+// current unrevoked bytes to the same record marked revoked, on the key
+// tenant-scoped key of the context's tenant. It returns false when the
+// record is already revoked or the swap is lost, so of concurrent
+// redemptions of one refresh credential exactly one wins. A kv without
+// CompareAndSwap is refused, never written unconditionally. When the token's
+// own tenant-scoped key differs from the one swapped, it is written revoked
+// too and that write's error is returned.
+func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	const op = "iam.token.consume_refresh"
+	cas, ok := s.kv.(compareAndSwapKV)
+	if !ok {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: errRefreshConsumeUnsupported}
 	}
-	// Keep the legacy global record in sync during the migration window so a
-	// legacy-path read observes the revocation too.
-	_ = s.put(ctx, legacyTokenKey(jti), data)
-	return nil
+	key := tokenKey(contextTenant(ctx), jti)
+	raw, err := s.get(ctx, key)
+	if err != nil {
+		// A credential with no record under its tenant's key (one written
+		// only under the retired global key, or none at all) cannot be
+		// consumed atomically, so it is not live: the refresh is refused as
+		// an invalid grant, not answered with a server error.
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	var token Token
+	if err := json.Unmarshal(raw, &token); err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	if token.Revoked {
+		return false, nil
+	}
+	token.Revoked = true
+	data, err := json.Marshal(&token)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	swapped, err := cas.CompareAndSwap(ctx, key, raw, data)
+	if err != nil || !swapped {
+		return false, err
+	}
+	if scoped := tokenKey(token.TenantID, jti); scoped != key {
+		if err := s.put(ctx, scoped, data); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // IsTokenRevoked checks if a token is revoked.
@@ -1381,20 +1589,33 @@ func (s *BackendStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, 
 // DeleteExpiredTokens removes expired tokens.
 func (s *BackendStorage) DeleteExpiredTokens(ctx context.Context) error {
 	prefix := KeyPrefixIAM + "token:"
-	values, err := s.list(ctx, prefix)
-	if err != nil {
+	type scanned struct {
+		key  string
+		data []byte
+	}
+	var entries []scanned
+	if err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+		entries = append(entries, scanned{key: key, data: append([]byte(nil), value...)})
+		return nil
+	}); err != nil {
 		return err
 	}
 
 	now := time.Now()
-	for _, data := range values {
+	for _, entry := range entries {
 		var token Token
-		if err := json.Unmarshal(data, &token); err != nil {
+		if err := json.Unmarshal(entry.data, &token); err != nil {
 			continue
 		}
 		if token.Expires.Before(now) {
-			_ = s.delete(ctx, tokenKey(token.TenantID, token.JTI))
-			_ = s.delete(ctx, legacyTokenKey(token.JTI))
+			// Delete the row the scan found, which for a record written
+			// before the upgrade is its legacy global key, as well as the
+			// tenant-scoped key; deleting only the latter left every expired
+			// legacy row to be scanned again on each run.
+			_ = s.delete(ctx, entry.key)
+			if scoped := tokenKey(token.TenantID, token.JTI); scoped != entry.key {
+				_ = s.delete(ctx, scoped)
+			}
 			// Also clean up the value index for refresh tokens. It is keyed by
 			// the token's ValueHash — deleting tokenValueKey(JTI), as this once
 			// did, matched nothing and leaked an entry per expired token. BOTH
@@ -1420,9 +1641,8 @@ func (s *BackendStorage) ListTokensByUser(ctx context.Context, userID string) ([
 		return nil, err
 	}
 
-	// The migration shim dual-writes each token under both its tenant-scoped
-	// key and the legacy global key, so the prefix scan can return two copies
-	// of the same token. De-duplicate by JTI.
+	// The prefix scan spans every tenant's token keys; de-duplicate by JTI so
+	// a token is listed once.
 	tokens := make([]*Token, 0)
 	seen := make(map[string]struct{})
 	for _, data := range values {
@@ -1443,8 +1663,84 @@ func (s *BackendStorage) ListTokensByUser(ctx context.Context, userID string) ([
 	return tokens, nil
 }
 
+// AccountRevocationGeneration returns the account's revocation generation;
+// zero when none was ever recorded.
+func (s *BackendStorage) AccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error) {
+	data, err := s.get(ctx, revocationGenerationKey(tenantID, uid))
+	if dberrors.IsNotFound(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	gen, err := strconv.ParseUint(string(data), 10, 64)
+	if err != nil {
+		return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.revocationGeneration.get", Err: err}
+	}
+	return gen, nil
+}
+
+// maxRevocationGenerationBumpAttempts bounds the retries of one generation
+// bump that keeps losing its conditional write to concurrent bumps.
+const maxRevocationGenerationBumpAttempts = 32
+
+// errRevocationGenerationUnsupported refuses a kv that cannot write the
+// generation conditionally.
+var errRevocationGenerationUnsupported = errors.New("iam: token storage cannot move a revocation generation atomically")
+
+// errRevocationGenerationContended is returned when every attempt of a bump
+// lost its conditional write.
+var errRevocationGenerationContended = errors.New("iam: revocation generation bump lost every conditional write")
+
+// BumpAccountRevocationGeneration moves the account's revocation generation
+// on by one with a conditional write: the first bump creates the generation
+// with PutIfAbsent, every later one swaps the value it read for the next one
+// with CompareAndSwap, and a bump that loses to a concurrent one reads again
+// and retries. So every bump lands on its own value, and a token minted from
+// a generation between two concurrent bumps is older than the second one. A
+// kv without both conditional writes is refused, never written blindly.
+func (s *BackendStorage) BumpAccountRevocationGeneration(ctx context.Context, tenantID string, uid uint64) (uint64, error) {
+	const op = "iam.revocationGeneration.bump"
+	cas, ok := s.kv.(compareAndSwapKV)
+	if !ok || s.creator == nil {
+		return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: errRevocationGenerationUnsupported}
+	}
+	key := revocationGenerationKey(tenantID, uid)
+	for range maxRevocationGenerationBumpAttempts {
+		raw, err := s.get(ctx, key)
+		if dberrors.IsNotFound(err) {
+			stored, err := s.creator.PutIfAbsent(ctx, key, []byte("1"))
+			if err != nil {
+				return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+			}
+			if stored {
+				return 1, nil
+			}
+			continue
+		}
+		if err != nil {
+			return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		cur, err := strconv.ParseUint(string(raw), 10, 64)
+		if err != nil {
+			return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		next := cur + 1
+		swapped, err := cas.CompareAndSwap(ctx, key, raw, []byte(strconv.FormatUint(next, 10)))
+		if err != nil {
+			return 0, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		if swapped {
+			return next, nil
+		}
+	}
+	return 0, &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: errRevocationGenerationContended}
+}
+
 // ListTokensByOwner lists the tokens issued to account uid in tenantID,
-// matched on the recorded owner and not on the subject string.
+// matched on the recorded owner (Token.UserID) and not on the subject
+// string. A token with no recorded owner, such as a service-account token,
+// is never listed for any account.
 func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
 	if uid == 0 {
 		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.BackendStorage.ListTokensByOwner", "uid is required")
@@ -1455,20 +1751,12 @@ func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string,
 	}
 	tokens := make([]*Token, 0)
 	seen := make(map[string]struct{})
-	sessionOwners := make(map[string]bool)
 	for _, data := range values {
 		var token Token
 		if err := json.Unmarshal(data, &token); err != nil {
 			continue
 		}
-		owned := tokenOwnedBy(&token, tenantID, uid)
-		if !owned && preUpgradeSessionToken(&token, tenantID) {
-			owned, err = s.sessionOwnedBy(ctx, sessionOwners, token.SessionID, tenantID, uid)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if !owned {
+		if !tokenOwnedBy(&token, tenantID, uid) {
 			continue
 		}
 		if _, dup := seen[token.JTI]; dup {
@@ -1480,50 +1768,31 @@ func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string,
 	return tokens, nil
 }
 
-// tokenOwnedBy reports whether token was issued to account uid in tenantID.
-// A refresh token stored before Token.UserID existed carries the owner only
-// in its frozen session, so that is read as well.
+// tokenOwnedBy reports whether token was issued to account uid in tenantID,
+// by its recorded owner (see tokenOwner). A token with no owner, such as a
+// service-account token, is never attributed to an account.
 func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
-	if token == nil || token.TenantID != tenantID {
-		return false
-	}
-	if token.UserID == uid {
-		return true
-	}
-	return token.UserID == 0 && token.Session != nil && token.Session.UserID == uid
+	return token != nil && uid != 0 && token.TenantID == tenantID && tokenOwner(token) == uid
 }
 
-// preUpgradeSessionToken reports whether token is a credential of tenantID
-// stored before Token.UserID existed that records its owner nowhere but in
-// the login session it was minted for (an access token: no UserID, no frozen
-// Session, only the sid).
-func preUpgradeSessionToken(token *Token, tenantID string) bool {
-	return token != nil && token.TenantID == tenantID && token.UserID == 0 &&
-		token.Session == nil && token.SessionID != ""
-}
-
-// sessionOwnedBy reports whether the login session sessionID belongs to
-// account uid in tenantID, reading the session record. A sid with no record
-// (a login that kept none, or one already gone) attributes nothing; any other
-// read error is returned, so logout-all fails rather than reporting success
-// with the account's credentials still live. Answers are memoised in cache,
-// keyed by sid, since one login usually minted several tokens.
-func (s *BackendStorage) sessionOwnedBy(ctx context.Context, cache map[string]bool, sessionID, tenantID string, uid uint64) (bool, error) {
-	if owned, ok := cache[sessionID]; ok {
-		return owned, nil
+// tokenOwner returns the account uid a token was issued to. Token.UserID is
+// the owner record. A refresh token written before that field existed
+// carries its owner only in the login session it renews: when the frozen
+// session names an account, that account owns it, as
+// prepareRefreshCredential would have recorded, whether or not the session
+// also names a login (its sid): renewal accepts both shapes. Zero means no
+// owner.
+func tokenOwner(token *Token) uint64 {
+	if token.UserID != 0 {
+		return token.UserID
 	}
-	sessions := &BackendSessionStorage{kv: s.kv}
-	session, err := sessions.GetSession(withTenant(ctx, tenantID), sessionID)
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			cache[sessionID] = false
-			return false, nil
-		}
-		return false, err
+	if token.TokenType != TokenTypeRefresh {
+		return 0
 	}
-	owned := session != nil && session.TenantID == tenantID && session.UserID == uid
-	cache[sessionID] = owned
-	return owned, nil
+	if sess := token.Session; sess != nil {
+		return sess.UserID
+	}
+	return 0
 }
 
 // RevokeUserTokens revokes all tokens for a user.

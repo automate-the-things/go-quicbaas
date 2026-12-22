@@ -130,6 +130,11 @@ type QuicBaaS interface {
 	// configured; a store that cannot be reached is reported per call.
 	Registry() RegistryService
 
+	// Services returns the service plane: signed service manifests and the
+	// seven lifecycle verbs. It is always non-nil; a node with no
+	// ServicePlaneRuntime answers ErrServicePlaneNotConfigured per call.
+	Services() ServicesService
+
 	// PIV returns the backend-scoped PIV composition service surfaced
 	// under Security().Auth().PIV(). Always configured: every verb
 	// delegates to the composed go-xkms service, whose typed errors
@@ -398,6 +403,16 @@ type BatchService interface {
 	//   - BatchDeleteResponse: Contains responses for each operation
 	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
 	BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*BatchDeleteResponse, error)
+
+	// BatchExecute commits a mixed batch of puts and deletes atomically, as
+	// one Raft proposal at a single revision.
+	// Parameters:
+	//   - ctx: Request context with timeout and metadata
+	//   - req: Batch of put and delete operations
+	// Returns:
+	//   - BatchExecuteResponse: One result per operation
+	//   - error: ErrInvalidInput, ErrForbidden, ErrRaft
+	BatchExecute(ctx context.Context, req *BatchExecuteRequest) (*BatchExecuteResponse, error)
 }
 
 // =============================================================================
@@ -413,7 +428,9 @@ type TransactionService interface {
 	//   - ctx: Request context with timeout and metadata
 	//   - req: Transaction request with compare conditions and operations
 	// Returns:
-	//   - TransactionResponse: Contains succeeded flag and operation responses
+	//   - TransactionResponse: Contains succeeded flag, the commit revision and
+	//     operation responses; a committed put's response carries the key's
+	//     stored version at that revision
 	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
 	Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error)
 }
@@ -1039,6 +1056,41 @@ type (
 		Responses []*DeleteResponse
 		Timestamp int64
 	}
+	// BatchExecuteRequest is a mixed batch of puts and deletes committed
+	// together as one atomic Raft proposal on ShardID (shard 1 when zero).
+	BatchExecuteRequest struct {
+		Operations []*BatchExecuteOperation
+		ShardID    uint64
+	}
+	// BatchExecuteOperation is one put or delete in a BatchExecuteRequest.
+	// Key names the entry within the keyspace of EntityType.
+	BatchExecuteOperation struct {
+		Type       BatchExecuteOpType
+		EntityType string
+		Key        string
+		Value      []byte
+	}
+	// BatchExecuteResponse carries one result per operation, in request
+	// order.
+	BatchExecuteResponse struct {
+		Results []*BatchExecuteResult
+	}
+	// BatchExecuteResult is the outcome of one BatchExecuteOperation.
+	BatchExecuteResult struct {
+		Succeeded bool
+	}
+)
+
+// BatchExecuteOpType names the kind of a BatchExecuteOperation. The zero
+// value is not a valid operation, so an unset type is refused rather than
+// read as a put.
+type BatchExecuteOpType int
+
+const (
+	// BatchExecutePut writes Value at Key.
+	BatchExecutePut BatchExecuteOpType = iota + 1
+	// BatchExecuteDelete removes Key.
+	BatchExecuteDelete
 )
 
 // =============================================================================
@@ -1728,10 +1780,24 @@ type ServiceBuilder interface {
 	// returns a typed not-configured error.
 	WithContainerAttestor(attestor ContainerAttestor) ServiceBuilder
 
+	// WithServicePlane sets the resolver of the node's service plane. When
+	// unset, every Services() verb answers ErrServicePlaneNotConfigured.
+	WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder
+
+	// WithMeasuredLaunch fills the container attestor seam with the
+	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
+	// Verifier's own store, extending through the host's HostTPM. It and
+	// WithContainerAttestor are exclusive.
+	WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBuilder
+
 	// WithAttestationTrustAnchors sets the root certificates every
 	// attestation verification is anchored against. When unset, only the
 	// per-request anchors supplied in the verify options apply.
 	WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder
+
+	// WithAttestationVerifier sets the Verifier the attestation service's
+	// Verifier verbs delegate to. When nil, the in-tree appraisal answers.
+	WithAttestationVerifier(v AttestationVerifier) ServiceBuilder
 
 	// WithACMEService sets the composed ACME (RFC 8555) servicer that backs
 	// Security().ACME(). The servicer is built in pkg/server where the CA,
@@ -1811,7 +1877,10 @@ type serviceBuilder struct {
 	caService                 interface{}
 	danePublisher             DANEPublisher
 	containerAttestor         ContainerAttestor
+	servicePlane              ServicePlaneResolver
+	measuredLaunch            *MeasuredLaunchConfig
 	attestationTrustAnchors   []*x509.Certificate
+	attestationVerifier       AttestationVerifier
 	acmeService               ACMEServicer
 	catalogManager            catalog.CatalogManager
 	backendManager            catalog.BackendManager
@@ -1915,13 +1984,28 @@ func (b *serviceBuilder) WithDANEPublisher(publisher DANEPublisher) ServiceBuild
 	return b
 }
 
+func (b *serviceBuilder) WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder {
+	b.servicePlane = resolve
+	return b
+}
+
 func (b *serviceBuilder) WithContainerAttestor(attestor ContainerAttestor) ServiceBuilder {
 	b.containerAttestor = attestor
 	return b
 }
 
+func (b *serviceBuilder) WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBuilder {
+	b.measuredLaunch = &cfg
+	return b
+}
+
 func (b *serviceBuilder) WithAttestationTrustAnchors(anchors []*x509.Certificate) ServiceBuilder {
 	b.attestationTrustAnchors = anchors
+	return b
+}
+
+func (b *serviceBuilder) WithAttestationVerifier(v AttestationVerifier) ServiceBuilder {
+	b.attestationVerifier = v
 	return b
 }
 

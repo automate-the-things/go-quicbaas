@@ -68,6 +68,9 @@ func (s *Server) buildHostGRPCServers() *apimodule.HostGRPCServers {
 		built.Audit = s.buildAuditServer(getter)
 		built.PEP = s.buildPEPServer(getter)
 	}
+	// The documents service needs no IAM components: it is served whenever
+	// the host is, and answers Unavailable while it has no key manager.
+	built.PolicyDocuments = grpcapi.NewPolicyDocumentServer(s.policyDocuments(), s.logger)
 	return built
 }
 
@@ -131,12 +134,14 @@ func (r oidcBearerRevoker) provider(ctx context.Context) (*iam.OIDCProvider, err
 	return provider, nil
 }
 
-func (r oidcBearerRevoker) RevokeSubjectBearers(ctx context.Context, tenantID, subject, keepSessionID string) (int, error) {
+// RevokeOwnerBearers ends the login bearers owned by account uid in tenantID,
+// except those of keepSessionID.
+func (r oidcBearerRevoker) RevokeOwnerBearers(ctx context.Context, tenantID string, uid uint64, keepSessionID string) (int, error) {
 	provider, err := r.provider(ctx)
 	if err != nil {
 		return 0, err
 	}
-	return provider.RevokeSubjectBearers(ctx, tenantID, subject, keepSessionID)
+	return provider.RevokeOwnerBearers(ctx, tenantID, uid, keepSessionID)
 }
 
 // RevokeSubjectCredentials ends the subject's login credentials in tenantID.
