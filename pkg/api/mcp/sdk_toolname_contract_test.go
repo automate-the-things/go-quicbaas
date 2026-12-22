@@ -46,6 +46,7 @@ var derivedToolServices = []*grpc.ServiceDesc{
 	&pb.AttestationService_ServiceDesc,
 	&pb.DynamicSecretsService_ServiceDesc,
 	&pb.EmbeddingService_ServiceDesc,
+	&pb.MessagingService_ServiceDesc,
 }
 
 // registeredOrDerivedToolNames is the registry's tool names plus the derived

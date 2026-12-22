@@ -48,6 +48,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/messaging"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -142,6 +143,15 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		request:    &pb.EmbeddingListProvidersRequest{},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := tr.Request(ctx, "quicbaas.Embedding", "ListProviders", &embedding.ListProvidersRequest{})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.MessagingService_ListChannels_FullMethodName,
+		tenantOnly: true,
+		request:    &pb.MessagingListChannelsRequest{},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := tr.Request(ctx, "quicbaas.Messaging", "ListChannels", &messaging.ListChannelsRequest{})
 			return err
 		},
 	},

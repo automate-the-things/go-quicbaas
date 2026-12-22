@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 	dsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/messaging"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -109,6 +110,7 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.AttestationService_ServiceDesc.ServiceName:    &pb.AttestationService_ServiceDesc,
 	pb.DynamicSecretsService_ServiceDesc.ServiceName: &pb.DynamicSecretsService_ServiceDesc,
 	pb.EmbeddingService_ServiceDesc.ServiceName:      &pb.EmbeddingService_ServiceDesc,
+	pb.MessagingService_ServiceDesc.ServiceName:      &pb.MessagingService_ServiceDesc,
 }
 
 // derivedVerbCase is one SDK verb of a derived service and a request it
@@ -179,6 +181,18 @@ var derivedVerbCases = []derivedVerbCase{
 	{embeddingServiceName, "SetDefaultProvider", &embedding.SetDefaultProviderRequest{Provider: embedding.ProviderOllama}},
 	{embeddingServiceName, "GetCacheStats", &embedding.GetEmbeddingCacheStatsRequest{}},
 	{embeddingServiceName, "ClearCache", &embedding.ClearEmbeddingCacheRequest{}},
+	{messagingServiceName, "CreateChannel", &messaging.CreateChannelRequest{Name: "c"}},
+	{messagingServiceName, "DeleteChannel", &messaging.DeleteChannelRequest{Name: "c"}},
+	{messagingServiceName, "GetChannel", &messaging.GetChannelRequest{Name: "c"}},
+	{messagingServiceName, "ListChannels", &messaging.ListChannelsRequest{}},
+	{messagingServiceName, "Subscribe", &messaging.SubscribeRequest{Channel: "c"}},
+	{messagingServiceName, "Unsubscribe", &messaging.UnsubscribeRequest{SubscriptionID: "s"}},
+	{messagingServiceName, "Publish", &messaging.PublishRequest{Channel: "c", Payload: []byte("p")}},
+	{messagingServiceName, "PublishDelta", &messaging.PublishDeltaRequest{Channel: "c", Old: 1, New: 2}},
+	{messagingServiceName, "WatchChannel", &messaging.WatchChannelRequest{KeyPrefix: "k"}},
+	{messagingServiceName, "GetStats", nil},
+	{messagingServiceName, "GetDedupStats", &messaging.GetDedupStatsRequest{Channel: "c"}},
+	{messagingServiceName, "GetChannelStats", &messaging.GetChannelStatsRequest{Channel: "c"}},
 }
 
 // TestDerivedServices_CasesCoverEveryVerb keeps the cases and the served
@@ -405,6 +419,31 @@ func TestDerivedServices_EmbeddingGenerateRoundTrip(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 	if calls[0].args["text"] != "hello" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+}
+
+// TestDerivedServices_MessagingPublishRoundTrip asserts the messaging verbs
+// are served on their derived tools: the payload travels as the request
+// message's protojson (base64) and a void verb answers nil.
+func TestDerivedServices_MessagingPublishRoundTrip(t *testing.T) {
+	if !isMCPMessagingService(messagingServiceName) || isMCPMessagingService("quicbaas.MessagingAdmin") {
+		t.Fatal("service declaration")
+	}
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.MessagingService_ServiceDesc)
+	if err := messaging.NewClient(tr).Publish(context.Background(), &messaging.PublishRequest{
+		Channel: "events", Payload: []byte("hi"),
+	}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.MessagingService_Publish_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["channel"] != "events" || calls[0].args["payload"] != "aGk=" {
 		t.Errorf("arguments = %v", calls[0].args)
 	}
 }
