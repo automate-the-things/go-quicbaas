@@ -639,6 +639,14 @@ func TestRegistrationSweeper_ReturnsAUserListFailure(t *testing.T) {
 // unavailableTenants is a tenant manager whose tenants cannot be read.
 type unavailableTenants struct{ *testTenantManager }
 
+// tenantManagerDown is a self-registration service whose tenant manager
+// cannot be reached.
+type tenantManagerDown struct{ *selfRegService }
+
+func (tenantManagerDown) GetTenantManager(context.Context) (iam.TenantManager, error) {
+	return nil, &ceremonyRefusedError{reason: "tenant manager unavailable"}
+}
+
 func (unavailableTenants) ListTenants(context.Context, iam.ListOptions) ([]*iam.Tenant, error) {
 	return nil, &ceremonyRefusedError{reason: "tenant list unavailable"}
 }
@@ -704,15 +712,78 @@ func TestRegistrationSweeper_TimerKeepsATenantItCannotRead(t *testing.T) {
 	svc := handler.server.service.(*selfRegService)
 	newXKMSCeremony(svc, true)
 	restart(t, selfRegBegin(t, handler, "Acme Inc", "jane@acme.example"))
-	sweeper, timers := newTestSweeper(handler, &testClock{at: time.Now()})
+	clock := &testClock{at: time.Now()}
+	sweeper, timers := newTestSweeper(handler, clock)
 	require.NoError(t, sweeper.sweep(context.Background()))
 	require.Len(t, timers.all(), 1)
 
+	// The storage fails at expiry: the tenant stays, and a retry is armed
+	// with the base backoff.
+	healthy := sweeper.tenants
 	sweeper.tenants = unavailableTenants{svc.tenants}
+	clock.at = afterExpiry()
 	timers.all()[0].fire()
 
 	assert.Equal(t, []string{"acme-inc"}, tenantIDs(t, handler))
-	assert.Len(t, timers.all(), 1, "a failed read arms no timer")
+	require.Len(t, timers.all(), 2, "a failed read arms a retry")
+	assert.Equal(t, registrationRetryBase, timers.all()[1].wait)
+
+	// A second failure doubles the backoff.
+	timers.all()[1].fire()
+	require.Len(t, timers.all(), 3)
+	assert.Equal(t, 2*registrationRetryBase, timers.all()[2].wait)
+
+	// The storage recovers: the retry discards the expired registration and
+	// arms nothing further.
+	sweeper.tenants = healthy
+	timers.all()[2].fire()
+	assert.Empty(t, tenantIDs(t, handler), "the retry discards the registration once storage recovers")
+	assert.Len(t, timers.all(), 3)
+	_, failing := sweeper.failures.Load("acme-inc")
+	assert.False(t, failing, "a successful discard resets the backoff")
+}
+
+func TestRegistrationRetryDelay_DoublesUpToTheCap(t *testing.T) {
+	assert.Equal(t, registrationRetryBase, registrationRetryDelay(1))
+	assert.Equal(t, 2*registrationRetryBase, registrationRetryDelay(2))
+	assert.Equal(t, 4*registrationRetryBase, registrationRetryDelay(3))
+	assert.Equal(t, registrationRetryMax, registrationRetryDelay(64))
+}
+
+func TestRegistrationSweeper_RetryLeavesATenantInUse(t *testing.T) {
+	handler := setupSelfRegHandler(t, brokerSelfRegConfig())
+	sweeper, timers := newTestSweeper(handler, &testClock{at: time.Now()})
+	sweeper.failures.Store("acme-inc", 3)
+
+	sweeper.retry(context.Background(), "acme-inc", &SelfRegistrationTenantInUseError{TenantID: "acme-inc"})
+
+	assert.Empty(t, timers.all(), "a tenant in use is not an unfinished registration")
+	_, failing := sweeper.failures.Load("acme-inc")
+	assert.False(t, failing)
+}
+
+// TestDiscardRegistration_HandsAFailureToTheSweeper: a session's own discard
+// spends the session, so a storage failure hands the tenant to the sweeper,
+// which retries it with backoff.
+func TestDiscardRegistration_HandsAFailureToTheSweeper(t *testing.T) {
+	handler := setupSelfRegHandler(t, brokerSelfRegConfig())
+	svc := handler.server.service.(*selfRegService)
+	newXKMSCeremony(svc, true)
+	restart(t, selfRegBegin(t, handler, "Acme Inc", "jane@acme.example"))
+	sweeper, timers := newTestSweeper(handler, &testClock{at: afterExpiry()})
+	handler.server.registrationSweeper = sweeper
+	t.Cleanup(func() { handler.server.registrationSweeper = nil })
+
+	handler.server.service = tenantManagerDown{svc}
+	handler.discardRegistration(context.Background(), &registrationSession{tenantID: "acme-inc"})
+	handler.server.service = svc
+
+	require.Len(t, timers.all(), 1, "the failed discard is requeued")
+	assert.Equal(t, registrationRetryBase, timers.all()[0].wait)
+	assert.Equal(t, []string{"acme-inc"}, tenantIDs(t, handler))
+
+	timers.all()[0].fire()
+	assert.Empty(t, tenantIDs(t, handler), "the sweeper's retry discards it")
 }
 
 // The production sweeper arms real timers, which fire their callback.

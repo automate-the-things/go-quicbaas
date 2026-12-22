@@ -67,9 +67,17 @@ type registrationSweeper struct {
 	now       func() time.Time
 	afterFunc func(time.Duration, func()) registrationTimer
 
-	timers  sync.Map // tenant ID -> registrationTimer
-	stopped atomic.Bool
+	timers   sync.Map // tenant ID -> registrationTimer
+	failures sync.Map // tenant ID -> consecutive failed discards (int)
+	stopped  atomic.Bool
 }
+
+const (
+	// registrationRetryBase is the wait before the first retry of a failed
+	// discard; each further failure doubles it up to registrationRetryMax.
+	registrationRetryBase = 5 * time.Second
+	registrationRetryMax  = 5 * time.Minute
+)
 
 // newRegistrationSweeper builds a sweeper over the resolved stores, on the
 // wall clock.
@@ -104,6 +112,7 @@ func (s *registrationSweeper) sweep(ctx context.Context) error {
 		}
 		if err := s.settle(ctx, tenant); err != nil {
 			errs = append(errs, err)
+			s.retry(ctx, tenant.ID, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -146,7 +155,10 @@ func (s *registrationSweeper) arm(ctx context.Context, tenantID string, wait tim
 		s.timers.Delete(tenantID)
 		if err := s.expire(ctx, tenantID); err != nil {
 			s.logger.WithError(err).Error("iam.self_registration: discarding an expired registration failed")
+			s.retry(ctx, tenantID, err)
+			return
 		}
+		s.failures.Delete(tenantID)
 	})
 	if previous, loaded := s.timers.Swap(tenantID, timer); loaded {
 		if prev, ok := previous.(registrationTimer); ok {
@@ -156,6 +168,41 @@ func (s *registrationSweeper) arm(ctx context.Context, tenantID string, wait tim
 	if s.stopped.Load() && s.timers.CompareAndDelete(tenantID, timer) {
 		timer.Stop()
 	}
+}
+
+// retry rearms the discard of tenantID after it failed with err, with a
+// backoff that doubles per consecutive failure from registrationRetryBase up
+// to registrationRetryMax, so a transient storage failure at expiry never
+// leaves the pending account and its tenant behind. A tenant another account
+// now uses is not retried: it is no longer an unfinished registration.
+func (s *registrationSweeper) retry(ctx context.Context, tenantID string, err error) {
+	var inUse *SelfRegistrationTenantInUseError
+	if errors.As(err, &inUse) || s.stopped.Load() {
+		s.failures.Delete(tenantID)
+		return
+	}
+	attempt := 1
+	if v, ok := s.failures.Load(tenantID); ok {
+		if n, isInt := v.(int); isInt {
+			attempt = n + 1
+		}
+	}
+	s.failures.Store(tenantID, attempt)
+	s.arm(ctx, tenantID, registrationRetryDelay(attempt))
+}
+
+// registrationRetryDelay is the wait before the attempt-th retry of a failed
+// discard: registrationRetryBase doubled per earlier attempt, capped at
+// registrationRetryMax.
+func registrationRetryDelay(attempt int) time.Duration {
+	delay := registrationRetryBase
+	for i := 1; i < attempt && delay < registrationRetryMax; i++ {
+		delay *= 2
+	}
+	if delay > registrationRetryMax {
+		delay = registrationRetryMax
+	}
+	return delay
 }
 
 // expire settles the tenant when its timer fires. It re-reads the tenant
