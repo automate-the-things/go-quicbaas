@@ -381,16 +381,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_scheduler_uncordon_node":   toolPerm(quicbaaspermission.PlacementManage),
 	"quicbaas_scheduler_drain_node":      toolPerm(quicbaaspermission.PlacementManage),
 
-	// Parameter store -> parameters
-	"quicbaas_parameter_get":          {"parameters", "read"},
-	"quicbaas_parameter_set":          {"parameters", "write"},
-	"quicbaas_parameter_delete":       {"parameters", "delete"},
-	"quicbaas_parameter_list":         {"parameters", "list"},
-	"quicbaas_parameter_batch_get":    {"parameters", "read"},
-	"quicbaas_parameter_batch_set":    {"parameters", "write"},
-	"quicbaas_parameter_batch_delete": {"parameters", "delete"},
-	"quicbaas_parameter_search":       {"parameters", "search"},
-
 	// Dynamic secrets -> dynamic_secrets
 	"quicbaas_dynamic_secrets_create_role":  {"dynamic_secrets", "role_create"},
 	"quicbaas_dynamic_secrets_get_role":     {"dynamic_secrets", "role_read"},
