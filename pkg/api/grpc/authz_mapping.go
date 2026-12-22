@@ -1087,8 +1087,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 
 	// ---- quicbaas.agents.v1.AgentCatalogService ----
 	// A tenant's AI agent definitions and pools, mirroring GET/POST/PUT/DELETE
-	// /api/v1/agents and /api/v1/agent-pools and the MCP quicbaas_agents_* /
-	// quicbaas_agent_pools_* tools. Reads are agents:read; every change —
+	// /api/v1/agents and /api/v1/agent-pools; MCP serves it on its derived
+	// tools. Reads are agents:read; every change —
 	// including a delete, which the catalog refuses while anything uses the
 	// Agent — is agents:write.
 	"/quicbaas.agents.v1.AgentCatalogService/ListAgents":      {"agents", "read"},

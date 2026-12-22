@@ -265,8 +265,6 @@ served by go-xkms's module and documented there:
 - `quicbaas_orchestrator_*` — orchestrator jobs, workflows, sessions, tasks,
   runners, backends and cost
 - `quicbaas_task_*` — task artifacts
-- `quicbaas_agents_*` — agent definitions
-- `quicbaas_agent_pools_*` — agent pools
 - `quicbaas_policy_documents_*` — a tenant's signed policy documents (put, get)
 
 ### Projects and SDLC
@@ -297,6 +295,7 @@ the method is on gRPC.
 These services are reached over MCP only through their derived tools:
 
 - `quicbaas.account.v1.AccountService` — agent accounts and their sessions
+- `quicbaas.agents.v1.AgentCatalogService` — agent definitions and pools
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store
 - `quicbaas.prompt.v1.PromptService` — the prompt store
 

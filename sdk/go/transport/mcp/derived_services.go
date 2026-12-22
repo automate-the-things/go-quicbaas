@@ -68,6 +68,20 @@ var derivedServices = []derivedService{
 		"Rollback":  pb.PromptService_RollbackPrompt_FullMethodName,
 		"Reset":     pb.PromptService_ResetPrompt_FullMethodName,
 	}},
+	{name: "agents", matches: isMCPAgentsService, methods: map[string]string{
+		"ListAgents":  pb.AgentCatalogService_ListAgents_FullMethodName,
+		"GetAgent":    pb.AgentCatalogService_GetAgent_FullMethodName,
+		"CreateAgent": pb.AgentCatalogService_CreateAgent_FullMethodName,
+		"UpdateAgent": pb.AgentCatalogService_UpdateAgent_FullMethodName,
+		"DeleteAgent": pb.AgentCatalogService_DeleteAgent_FullMethodName,
+		"AgentUsedBy": pb.AgentCatalogService_AgentUsedBy_FullMethodName,
+		"ListPools":   pb.AgentCatalogService_ListAgentPools_FullMethodName,
+		"GetPool":     pb.AgentCatalogService_GetAgentPool_FullMethodName,
+		"CreatePool":  pb.AgentCatalogService_CreateAgentPool_FullMethodName,
+		"UpdatePool":  pb.AgentCatalogService_UpdateAgentPool_FullMethodName,
+		"DeletePool":  pb.AgentCatalogService_DeleteAgentPool_FullMethodName,
+		"PoolUsedBy":  pb.AgentCatalogService_AgentPoolUsedBy_FullMethodName,
+	}},
 }
 
 // derivedServiceFor returns the derived service the SDK service name

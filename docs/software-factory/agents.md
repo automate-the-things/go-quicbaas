@@ -270,7 +270,7 @@ embedded, both SDKs and the CLI).
 |---|---|
 | REST | `/api/v1/agents`, `/api/v1/agents/{id}`, `…/{id}/used-by`; `/api/v1/agent-pools` and the same under it. `?tenant_id=` targets a tenant; `agents:read` / `agents:write` |
 | gRPC / Unix | `quicbaas.agents.v1.AgentCatalogService` (12 RPCs) |
-| MCP | `quicbaas_agents_{list,get,create,update,delete,used_by}`, `quicbaas_agent_pools_{…}` |
+| MCP | the derived tools `quicbaas_agents_v1_AgentCatalogService_<RPC>` (one per RPC) |
 | Go SDK | `client.Agents()` (`sdk/go/client/agents`); QUIC and embedded carry it too |
 | TypeScript | `client.agents` (REST), `parseAgentRef` / `formatAgentRef` |
 | CLI | `quicbaas agents list\|get\|create -f\|update <id> -f\|delete\|used-by`, `quicbaas agents pools …` |
