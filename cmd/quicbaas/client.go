@@ -108,6 +108,19 @@ func buildSDKClientOptions() ([]quicbaas.Option, error) {
 	return buildSDKClientOptionsWithToken(loadStoredAuthToken())
 }
 
+// sdkClientTenantID returns the tenant the CLI configures with the SDK's
+// WithTenant for transportName. A network transport gets the named tenant
+// only (namedTenantID), so --tenant left at its system default names no
+// tenant on the wire. The embedded transport keeps --tenant as is, its
+// in-process default: it names nothing on a wire, and its DEK and data
+// clients need a tenant to bind.
+func sdkClientTenantID(transportName string) string {
+	if transportName == "embedded" {
+		return globalTenantID
+	}
+	return namedTenantID()
+}
+
 // buildSDKClientOptionsWithToken builds the SDK client options with an
 // explicitly supplied bearer. An empty token yields an unauthenticated client,
 // which is what the session-renewal path needs (the refresh endpoint is public,
@@ -119,15 +132,16 @@ func buildSDKClientOptionsWithToken(authToken string) ([]quicbaas.Option, error)
 	// WebAuthn ceremony is mounted per tenant and its handler reads the tenant
 	// from the transport. Until this was wired, `auth factor add --tenant X`
 	// failed with "tenant is required; configure rest.WithDefaultTenant" — the
-	// flag was parsed and then had nowhere to go.
-	if globalTenantID != "" {
-		opts = append(opts, quicbaas.WithTenant(globalTenantID))
-	}
-
+	// flag was parsed and then had nowhere to go. --tenant left at its system
+	// default names no tenant (namedTenantID).
 	// Settle the transport from --transport and --address (selectTransport),
 	// and the address it dials: quic:// and mcp:// name the transport and are
 	// dropped here, before NewClient(address, ...) dials.
 	transport, address = selectTransport()
+
+	if tenantID := sdkClientTenantID(transport); tenantID != "" {
+		opts = append(opts, quicbaas.WithTenant(tenantID))
+	}
 
 	// Configure transport type
 	switch transport {
