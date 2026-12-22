@@ -187,7 +187,8 @@ func (s *Server) currentSystemCredentialRetriever() qrdbsecret.CredentialRetriev
 // The node's credential service reads the store of the tenant bound on the
 // request context (go-qrdb's tenantctx binding), so a tenant caller's read is
 // made with its tenant bound and a system caller's with none. A tenant read
-// while there is no barrier registry is refused, never served from the
+// while there is no barrier registry, or for a tenant with no barrier in it,
+// is refused, never served from the
 // system store. A call made while there is no system credential service
 // answers qrdbsecret.ErrNilSystemCredentialService.
 func credentialRetrieveFrom(
@@ -209,6 +210,12 @@ func credentialRetrieveFrom(
 			}
 			if br == nil {
 				return nil, fmt.Errorf("%w: tenant %q, credential %q", errTenantCredentialStoreUnavailable, tid, name)
+			}
+			// A tenant with no barrier of its own has no store, as the
+			// credential generator finds: it is refused here, before the
+			// node's credential service is asked.
+			if _, err := br.GetTenant(tid); err != nil {
+				return nil, fmt.Errorf("%w: tenant %q, credential %q: %w", errTenantCredentialStoreUnavailable, tid, name, err)
 			}
 			ctx = tenantctx.WithTenant(ctx, tid)
 		}

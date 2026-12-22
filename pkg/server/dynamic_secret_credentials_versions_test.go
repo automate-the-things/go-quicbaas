@@ -20,6 +20,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 )
@@ -30,7 +31,7 @@ type dscPlainSystemStore struct{}
 
 func (dscPlainSystemStore) CredentialStore(context.Context, string, []byte) error { return nil }
 func (dscPlainSystemStore) CredentialDelete(context.Context, string) error        { return nil }
-func (dscPlainSystemStore) CredentialRetrieve(context.Context, string) ([]byte, error) {
+func (dscPlainSystemStore) CredentialRetrieveBuffer(context.Context, string) (*qrdbsecure.Buffer, error) {
 	return nil, qrdbsdk.ErrCredentialNotFound
 }
 
@@ -51,12 +52,12 @@ func (s *dscVersionedSystemStore) CredentialListVersions(_ context.Context, name
 	return []qrdbsdk.CredentialVersion{{Version: 1}, {Version: 2}}, nil
 }
 
-func (s *dscVersionedSystemStore) CredentialRetrieveVersion(_ context.Context, name string, version uint64) ([]byte, error) {
+func (s *dscVersionedSystemStore) CredentialRetrieveVersionBuffer(_ context.Context, name string, version uint64) (*qrdbsecure.Buffer, error) {
 	s.name, s.version = name, version
 	if s.err != nil {
 		return nil, s.err
 	}
-	return []byte("v1"), nil
+	return dscBuffer([]byte("v1"), nil)
 }
 
 // The system adapter reads a credential's retained versions through the

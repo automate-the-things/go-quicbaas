@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/require"
@@ -277,6 +278,14 @@ func (m *dscMapCredentials) CredentialRetrieveVersion(_ context.Context, name st
 	return append([]byte(nil), vs[version-1]...), nil
 }
 
+func (m *dscMapCredentials) CredentialRetrieveBuffer(ctx context.Context, name string) (*qrdbsecure.Buffer, error) {
+	return dscBuffer(m.CredentialRetrieve(ctx, name))
+}
+
+func (m *dscMapCredentials) CredentialRetrieveVersionBuffer(ctx context.Context, name string, version uint64) (*qrdbsecure.Buffer, error) {
+	return dscBuffer(m.CredentialRetrieveVersion(ctx, name, version))
+}
+
 // dscDirectReadFixture is a credential service holding a generated
 // credential at two versions and a static credential.
 func dscDirectReadFixture(t *testing.T) (*dscMapCredentials, string) {
@@ -299,23 +308,23 @@ func requireDirectReadsFollowTheLease(t *testing.T, cs qrdbsdk.ServiceCredential
 	ctx := tenantctx.WithSystem(context.Background())
 
 	leases.activate(dscCredID)
-	v, err := cs.CredentialRetrieve(ctx, name)
+	v, err := dscRetrieve(ctx, cs, name)
 	require.NoError(t, err)
 	require.Equal(t, []byte("second"), v)
-	v, err = cs.CredentialRetrieveVersion(ctx, name, 1)
+	v, err = dscRetrieveVersion(ctx, cs, name, 1)
 	require.NoError(t, err)
 	require.Equal(t, []byte("first"), v)
 
 	leases.expire(dscCredID)
 	before := fake.callCount()
-	_, err = cs.CredentialRetrieve(ctx, name)
+	_, err = dscRetrieve(ctx, cs, name)
 	require.Error(t, err, "a direct read answered after the lease expired")
-	_, err = cs.CredentialRetrieveVersion(ctx, name, 2)
+	_, err = dscRetrieveVersion(ctx, cs, name, 2)
 	require.Error(t, err, "a direct version read answered after the lease expired")
 	require.Equal(t, before, fake.callCount(), "a read of an expired credential reached the store")
 	require.True(t, fake.holds(name), "the fixture lost the material the lease check must hide")
 
-	v, err = cs.CredentialRetrieve(ctx, "static-secret")
+	v, err = dscRetrieve(ctx, cs, "static-secret")
 	require.NoError(t, err, "a static credential read was gated on a lease")
 	require.Equal(t, []byte("static"), v)
 }
@@ -361,7 +370,7 @@ func TestSealEnabledNativeCredentialReadsFollowTheLease(t *testing.T) {
 	require.Len(t, srv.nodeBarrierServerOptions(true), 1,
 		"the seal-enabled native listeners do not carry the credential proxy")
 	proxy := newQRDBCredentialServicerProxy(srv)
-	_, err := proxy.CredentialRetrieve(tenantctx.WithSystem(context.Background()), name)
+	_, err := dscRetrieve(tenantctx.WithSystem(context.Background()), proxy, name)
 	require.Error(t, err, "the native proxy served a credential before the node's servicer was published")
 
 	srv.publishCredentialServicer(fake)
@@ -392,24 +401,24 @@ func TestDynamicSecretCredentials_PreUpgradeStaticDynamicNameResolves(t *testing
 	require.NoError(t, err, "a pre-upgrade credential under a dynamic-* name stopped resolving")
 	require.Equal(t, []byte("stored"), v)
 	registry := qrdbsecret.NewResolverRegistry()
-	registry.Register(qrdbsecret.NewCredentialResolver(retrieve))
+	registry.Register(qrdbsecret.NewCredentialResolver(dscBufferRetrieve(retrieve)))
 	require.True(t, dscResolvesTo(t, func() (*qrdbsecret.SecretValue, error) {
 		return registry.Resolve(ctx, "credential://dynamic-config")
 	}, "stored"), "credential://dynamic-config did not resolve to its stored value")
 
 	guarded := srv.guardCredentialServicer(fake)
-	v, err = guarded.CredentialRetrieve(ctx, static)
+	v, err = dscRetrieve(ctx, guarded, static)
 	require.NoError(t, err)
 	require.Equal(t, []byte("stored"), v)
-	v, err = guarded.CredentialRetrieveVersion(ctx, static, 1)
+	v, err = dscRetrieveVersion(ctx, guarded, static, 1)
 	require.NoError(t, err)
 	require.Equal(t, []byte("stored"), v)
 
 	_, err = retrieve(ctx, minted)
 	require.Error(t, err, "a minted credential with an expired lease resolved")
-	_, err = guarded.CredentialRetrieve(ctx, minted)
+	_, err = dscRetrieve(ctx, guarded, minted)
 	require.Error(t, err, "a minted credential with an expired lease was read directly")
-	_, err = guarded.CredentialRetrieveVersion(ctx, minted, 1)
+	_, err = dscRetrieveVersion(ctx, guarded, minted, 1)
 	require.Error(t, err, "a minted credential's version was read directly after its lease expired")
 }
 
@@ -438,7 +447,7 @@ func TestCredentialRetrieveFrom_MintAndResolveAcrossAGraphReplacement(t *testing
 	leases := newDSCLeases()
 	resolve := enforceDynamicCredentialLease(
 		func() service.DynamicCredentialLeaseValidator { return leases },
-		credentialRetrieveFrom(
+		dscBytesRetrieve(credentialRetrieveFrom(
 			func() *qrdbsdk.BarrierRegistry {
 				mu.Lock()
 				defer mu.Unlock()
@@ -453,7 +462,7 @@ func TestCredentialRetrieveFrom_MintAndResolveAcrossAGraphReplacement(t *testing
 				}
 				return current
 			},
-		),
+		)),
 	)
 
 	system := tenantctx.WithSystem(context.Background())
@@ -564,12 +573,12 @@ func TestDynamicSecretCredentials_ProxyFollowsANodeGraphReplacement(t *testing.T
 
 	require.NoError(t, before.CredentialStore(ctx, "proxy-static", []byte("before")))
 	require.NoError(t, after.CredentialStore(ctx, "proxy-static", []byte("after")))
-	v, err := proxy.CredentialRetrieve(ctx, "proxy-static")
+	v, err := dscRetrieve(ctx, proxy, "proxy-static")
 	require.NoError(t, err)
 	require.Equal(t, []byte("before"), v)
 
 	srv.setQRDBNode(replacement.getQRDBNode())
-	v, err = proxy.CredentialRetrieve(ctx, "proxy-static")
+	v, err = dscRetrieve(ctx, proxy, "proxy-static")
 	require.NoError(t, err)
 	require.Equal(t, []byte("after"), v, "a direct read reached the replaced credential service")
 	require.True(t, dscResolvesTo(t, func() (*qrdbsecret.SecretValue, error) {
@@ -577,9 +586,9 @@ func TestDynamicSecretCredentials_ProxyFollowsANodeGraphReplacement(t *testing.T
 	}, "after"), "a credential:// read reached the replaced credential service")
 
 	require.NoError(t, proxy.CredentialStore(ctx, "proxy-direct", []byte("written")))
-	v, err = after.CredentialRetrieve(ctx, "proxy-direct")
+	v, err = dscRetrieve(ctx, after, "proxy-direct")
 	require.NoError(t, err)
 	require.Equal(t, []byte("written"), v)
-	_, err = before.CredentialRetrieve(ctx, "proxy-direct")
+	_, err = dscRetrieve(ctx, before, "proxy-direct")
 	require.Error(t, err, "a direct write reached the replaced credential service")
 }
