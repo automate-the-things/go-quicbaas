@@ -1035,7 +1035,7 @@ no TOTP factor. The routes are per user under
 | `POST …/mfa/challenge` | `BeginMFAChallenge` | → `MFAChallenge` | `users:update` |
 | `POST …/mfa/verify-challenge` | `VerifyMFAChallenge` | `MFAVerifyRequest` (`code`, `challenge_id`, `use_backup_code`) → `MFAVerifyResponse` | `users:update` |
 | `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `users:read` |
-| `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`; a system caller naming another tenant is refused (#2945) |
+| `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update`, plus `tenants:create` for another user's account; a system caller naming another tenant is refused (#2945) |
 
 A route under `…/users/` takes a `users:*` grant, with the exceptions of
 owner ruling 361c: the routes that administer a credential or bulk personal
@@ -1045,17 +1045,26 @@ cannot reach them. They are account-link creation (`POST …/links/`,
 `tenants:read`). `TestTenantUserRoutesNeverTakeATenantPermission` holds every
 other route there to the `users:*` rule (#341). Backup-code generation
 (`POST …/mfa/backup-codes`, `users:update`), GDPR export requests
-(`POST …/gdpr/export`, `users:read`) and admin session creation belong to the
-tenant: its own admin runs them, and a system caller naming another tenant is
-refused 403 (#2945).
+(`POST …/gdpr/export`, `users:read`) and admin session creation
+(`POST …/sessions/`, `users:update`) belong to the tenant: a system caller
+naming another tenant is refused 403 (#2945). The route grant covers only a
+user acting on their own account; the handlers keep the tenant-admin grant
+for the rest (#3864).
 
-The MFA enrollment and disable handlers also check a tenant grant beyond the route's. Enrolling
+Five handlers also check a tenant grant beyond the route's. Enrolling
 (`POST …/mfa/enroll`) or verifying (`POST …/mfa/verify`) a second factor for
 another user's account also needs `tenants:create` in the URL tenant, because
 enrollment hands out that account's TOTP secret; a user acting on their own
 account needs only `users:update`. Disabling MFA (`DELETE …/mfa/`) for
 another user's account also needs `tenants:delete` in the URL tenant; a user
-disabling their own needs only `users:delete`.
+disabling their own needs only `users:delete`. Generating backup codes or
+requesting a GDPR export for another user's account also needs
+`tenants:create` in the URL tenant, because the codes replace that account's
+recovery codes and the export starts collecting its data; the export's
+requester is always the authenticated caller, whatever `requested_by` says.
+Admin session creation (`POST …/sessions/`, `CreateSession`) needs
+`tenants:create` in the URL tenant for every caller, because the body sets
+`mfa_verified`, device trust and expiry.
 
 The types are in `pkg/iam/mfa_types.go`.
 

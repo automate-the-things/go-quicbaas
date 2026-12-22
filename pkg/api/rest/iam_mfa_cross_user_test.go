@@ -38,6 +38,12 @@ type crossUserMFAManager struct {
 	cancelled int
 	started   int
 	verified  int
+	generated int
+}
+
+func (m *crossUserMFAManager) GenerateBackupCodes(_ context.Context, _ uint64, _ string) ([]string, error) {
+	m.generated++
+	return []string{"recovery-code-1", "recovery-code-2"}, nil
 }
 
 func (m *crossUserMFAManager) CancelEnrollment(_ context.Context, _ uint64, _, _ string) error {
@@ -273,16 +279,29 @@ func TestCompleteMFAEnrollment_SelfPassesWithoutTenantsCreate(t *testing.T) {
 
 const crossUserSessionBody = `{"token_hash":"h","mfa_verified":true}`
 
-func TestCreateSession_TenantAdminNeedsNoTenantsCreate(t *testing.T) {
+func TestCreateSession_WithoutTenantsCreateIsForbidden(t *testing.T) {
+	// The route's users:update alone, which a profile editor holds, never
+	// creates a session: not for another account, nor for the caller's own,
+	// since the body sets mfa_verified, device trust and expiry (#3864).
 	for _, userID := range []string{crossUserTargetID, selfUserID()} {
 		f := newCrossUserFixture(t, true)
 		w := httptest.NewRecorder()
 		f.handler.CreateSession(w, f.request(userID, crossUserSessionBody))
 
-		assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-		assert.Len(t, f.svc.sessions.created, 1)
-		assert.Empty(t, f.authz.made(), "the route's users:update grant decides; the handler asks for no tenants:create")
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Empty(t, f.svc.sessions.created, "a refused session must not be persisted")
+		requireDecision(t, f, "tenants", "create")
 	}
+}
+
+func TestCreateSession_UnwiredAuthorizerIsUnavailable(t *testing.T) {
+	f := newCrossUserFixture(t, false)
+	f.handler.server.SetBarrierScopeAuthorizer(nil)
+	w := httptest.NewRecorder()
+	f.handler.CreateSession(w, f.request(crossUserTargetID, crossUserSessionBody))
+
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Empty(t, f.svc.sessions.created)
 }
 
 func TestCreateSession_WithTenantsCreatePasses(t *testing.T) {
@@ -304,6 +323,40 @@ func TestCreateSession_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	assert.Empty(t, f.svc.sessions.created, "a refused session must not be persisted")
 	assert.Empty(t, f.authz.made(), "the refusal renders no decision in the named tenant")
+}
+
+// Generating another account's backup codes replaces its recovery codes and
+// returns the new set: a users:update profile editor is refused it, and the
+// tenant-admin grant passes (owner ruling 361c, #3864).
+func TestGenerateBackupCodes_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.GenerateBackupCodes(w, f.request(crossUserTargetID, ""))
+
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Zero(t, f.svc.mfa.generated, "GenerateBackupCodes must not run for a refused caller")
+	assert.NotContains(t, w.Body.String(), "recovery-code")
+	requireDecision(t, f, "tenants", "create")
+}
+
+func TestGenerateBackupCodes_CrossUserWithTenantsCreatePasses(t *testing.T) {
+	f := newCrossUserFixture(t, false)
+	w := httptest.NewRecorder()
+	f.handler.GenerateBackupCodes(w, f.request(crossUserTargetID, ""))
+
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.generated)
+	requireDecision(t, f, "tenants", "create")
+}
+
+func TestGenerateBackupCodes_SelfPassesWithoutTenantsCreate(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.GenerateBackupCodes(w, f.request(selfUserID(), ""))
+
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.generated)
+	assert.Empty(t, f.authz.made(), "a user's own codes take only the route's users:update")
 }
 
 func TestDisableMFA_CrossUserWithUsersDeleteOnlyIsForbidden(t *testing.T) {
