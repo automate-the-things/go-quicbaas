@@ -705,6 +705,23 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"qrdb_vector_get_namespace_info": {"vector", "namespace_info"},
 	"qrdb_vector_search_by_id":       {"vector", "search_by_id"},
 
+	// quicbaas_vector_<verb> twins of the qrdb_vector_<verb> tools
+	// (quicbaasVectorTwinVerbs): the SDK's MCP transport calls these, since
+	// go-qrdb owns qrdb_vector_<verb> on a full node. Each carries the SAME
+	// permission as its qrdb_vector_<verb> twin; exact entries keep e.g.
+	// quicbaas_vector_get_namespace_info off the quicbaas_vector_get prefix.
+	"quicbaas_vector_create_namespace":   {"vector", "namespace_create"},
+	"quicbaas_vector_delete_namespace":   {"vector", "namespace_delete"},
+	"quicbaas_vector_list_namespaces":    {"vector", "namespace_list"},
+	"quicbaas_vector_get_namespace_info": {"vector", "namespace_info"},
+	"quicbaas_vector_batch_upsert":       {"vector", "batch_upsert"},
+	"quicbaas_vector_update_metadata":    {"vector", "update_metadata"},
+	"quicbaas_vector_batch_delete":       {"vector", "batch_delete"},
+	"quicbaas_vector_list":               {"vector", "list"},
+	"quicbaas_vector_search_similar":     {"vector", "search_similar"},
+	"quicbaas_vector_search_by_id":       {"vector", "search_by_id"},
+	"quicbaas_vector_rebuild_index":      {"vector", "rebuild_index"},
+
 	// Embedding -> embedding. qrdb registers embedding:embed (write) and
 	// embedding:list_models (read); the REST surface
 	// (pkg/api/rest/authz_pep_mapping.go "/api/v1/embedding") assigns exactly
@@ -745,7 +762,8 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	//                                    target tenant, as REST and embedded
 	//                                    do) / audit:read;
 	//   delegated-admin assignments   -> roles:read / list / assign / unassign;
-	//   permission checks             -> permissions:resolve.
+	//   permission checks             -> permissions:resolve;
+	//   federation, gdpr and policies -> exactly their REST route's grant.
 	"quicbaas_iam_user_create":      {"users", "create"},
 	"quicbaas_iam_user_get":         {"users", "read"},
 	"quicbaas_iam_user_list":        {"users", "list"},
@@ -790,6 +808,34 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_app_update":        {"tenants", "update"},
 	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
+
+	// Federation provider and account-link, gdpr and policy tools. By owner
+	// ruling each takes exactly its REST route's grant
+	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. The
+	// federated login handshake and the erasure processing and export
+	// generation tools stay dead (authz_qrdb_unmapped.go), and so do the gdpr
+	// export-status, deletion-cancel and deletion-status tools: their handlers
+	// look the record up by ID with no tenant check. The provider create and
+	// update tools stay dead as well: they accept provider settings the REST
+	// route never sets (#2863).
+	"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
+	"quicbaas_iam_federation_listproviders":  {"tenants", "read"},
+	"quicbaas_iam_federation_deleteprovider": {"tenants", "delete"},
+	"quicbaas_iam_federation_linkaccount":    {"tenants", "create"},
+	"quicbaas_iam_federation_getuserlinks":   {"tenants", "read"},
+	"quicbaas_iam_federation_unlinkaccount":  {"tenants", "delete"},
+	"quicbaas_iam_gdpr_consent_grant":        {"tenants", "create"},
+	"quicbaas_iam_gdpr_consent_withdraw":     {"tenants", "create"},
+	"quicbaas_iam_gdpr_consent_get":          {"tenants", "read"},
+	"quicbaas_iam_gdpr_consent_list":         {"tenants", "read"},
+	"quicbaas_iam_gdpr_deletion_request":     {"tenants", "create"},
+	"quicbaas_iam_policy_create":             {"tenants", "create"},
+	"quicbaas_iam_policy_get":                {"tenants", "read"},
+	"quicbaas_iam_policy_list":               {"tenants", "read"},
+	"quicbaas_iam_policy_update":             {"tenants", "create"},
+	"quicbaas_iam_policy_delete":             {"tenants", "delete"},
+	"quicbaas_iam_policy_test":               {"tenants", "create"},
+	"quicbaas_iam_policy_validate":           {"tenants", "create"},
 
 	"quicbaas_iam_session_get":             {"users", "read"},
 	"quicbaas_iam_session_list":            {"users", "read"},

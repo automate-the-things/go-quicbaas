@@ -1,4 +1,4 @@
-# automerge v13: a PR merges itself once CI is green; a `code-review` PR also needs one approval from the reviewer list by someone other than its author.
+# automerge v13.3: a PR merges itself once CI is green; a `code-review` PR also needs one approval from the reviewer list by someone other than its author.
 name: Auto Merge
 
 on:
@@ -63,10 +63,11 @@ jobs:
           [ -n "${BOT:-}" ] || {
             echo "::error::AGENT_TOKEN is not set on this repository; the merge is made as the project agent."
             exit 1; }
-          # v13: fail closed without the domain or any reviewer list.
-          [ -n "${AGENT_DOMAIN:-}" ] && { [ -n "${APPROVERS:-}" ] || [ -n "${APPROVERS_ONLY:-}" ]; } || {
-            echo "::error::AGENT_DOMAIN and AUTOMERGE_APPROVERS (or AUTOMERGE_APPROVERS_ONLY) must be set as repository variables (automerge v13)."
-            exit 1; }
+          # v13.1: fail closed without the domain or any reviewer list.
+          if [ -z "${AGENT_DOMAIN:-}" ] || { [ -z "${APPROVERS:-}" ] && [ -z "${APPROVERS_ONLY:-}" ]; }; then
+            echo "::error::AGENT_DOMAIN and AUTOMERGE_APPROVERS (or AUTOMERGE_APPROVERS_ONLY) must be set as repository variables (automerge v13.3)."
+            exit 1
+          fi
           APPROVERS=${APPROVERS:-[]}
           me="${AGENT_LOGIN:-agent-${REPOSITORY#*/}}"
           me_email="$me@$AGENT_DOMAIN"
@@ -76,17 +77,19 @@ jobs:
               ${3:+-d "$3"} "$REPO_API$2"
           }
           die() { echo "::error::$*" >&2; exit 1; }
-          # EFFECTIVE_APPROVERS is APPROVERS_ONLY when set and valid, else APPROVERS.
-          EFFECTIVE_APPROVERS=$(jq -nc --argjson base "$APPROVERS" --arg only "${APPROVERS_ONLY:-}" '
+          # EFFECTIVE_APPROVERS is APPROVERS_ONLY when set, else APPROVERS; the selected list must be a non-empty JSON array of strings or the job fails closed.
+          EFFECTIVE_APPROVERS=$(jq -nc --arg base "$APPROVERS" --arg only "${APPROVERS_ONLY:-}" '
               def parsed: if . == "" then "__unset__" else (try fromjson catch "__invalid__") end;
+              def checked:
+                if type != "array" then "__invalid__"
+                elif length == 0 then "__invalid__"
+                elif any(.[]; type != "string") then "__invalid__"
+                else unique end;
               ($only | parsed) as $o
-              | if $o == "__unset__" then $base
-                elif ($o | type) != "array" then "__invalid__"
-                elif ($o | length) == 0 then "__invalid__"
-                elif any($o[]; type != "string") then "__invalid__"
-                else ($o | unique) end')
+              | if $o == "__unset__" then ($base | parsed | checked)
+                else ($o | checked) end')
           [ "$EFFECTIVE_APPROVERS" != '"__invalid__"' ] ||
-            die "AUTOMERGE_APPROVERS_ONLY is set and not a non-empty JSON array of strings: ${APPROVERS_ONLY:-}"
+            die "the selected approver list (AUTOMERGE_APPROVERS_ONLY when set, else AUTOMERGE_APPROVERS) is not a non-empty JSON array of strings"
           paged() { # path out -> every page of a JSON-array endpoint, concatenated
             echo '[]' > "$2"
             local page=1 sep='?'

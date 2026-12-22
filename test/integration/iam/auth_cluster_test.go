@@ -38,17 +38,34 @@ func (tc *testCluster) asSystemAdmin() *testCluster {
 }
 
 // asTenantAdmin returns a view of tc whose HTTP helpers send the bearer of
-// tenantID's own admin. The first call for a tenant has the system admin
-// provision it and deletes it when t ends (helpers.TenantAdmin), so the test
-// does not create or delete that tenant itself. The bearer is bound to
-// tenantID and is renewed with the admin certificate when it nears expiry.
-// The view shares tc's HTTP client and holds no gRPC connection, so closing
-// it is a no-op.
+// tenantID's own admin. A shared tenant (shared_tenant_test.go) uses its
+// package-owned admin session and is deleted only after m.Run. For any other
+// tenant, the first call has the system admin provision it and deletes it
+// when t ends (helpers.TenantAdmin), so the test does not create or delete
+// that tenant itself. The bearer is bound to tenantID and is renewed with the
+// admin certificate when it nears expiry. The view shares tc's HTTP client
+// and holds no gRPC connection, so closing it is a no-op.
 func (tc *testCluster) asTenantAdmin(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
-	session := helpers.TenantAdmin(t, tc.httpEndpoint, tenantID)
+	session := sharedTenantAdmin(tenantID)
+	if session == nil {
+		session = helpers.TenantAdmin(t, tc.httpEndpoint, tenantID)
+	}
 	view := *tc
 	view.grpcConn = nil
 	view.bearer = session.Bearer
 	return &view
+}
+
+// asGDPRCaller returns the asTenantAdmin view of tc for tenantID whose POST
+// and PUT requests carry the system admin's bearer instead. Reads run as the
+// tenant's admin (the system principal is refused a tenant's records); POST
+// and PUT run as the system admin (tenants:create is system-tenant only).
+func (tc *testCluster) asGDPRCaller(t *testing.T, tenantID string) *testCluster {
+	t.Helper()
+	view := tc.asTenantAdmin(t, tenantID)
+	view.writeBearer = func(ctx context.Context) (string, error) {
+		return helpers.AuthSystemAdminContext(ctx, tc.httpEndpoint)
+	}
+	return view
 }

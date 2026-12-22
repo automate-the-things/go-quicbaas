@@ -28,6 +28,7 @@ import (
 
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/policyloaderror"
 )
 
@@ -1104,13 +1105,14 @@ func (h *iamRESTHandler) handleGDPRRequest(ctx context.Context, method string, r
 			body = reqMap
 		}
 		// The typed SDK sends ScheduledFor (absolute time); the server's
-		// REST handler reads grace_period_days. Translate so the server
-		// applies the operator's grace window instead of triggering
-		// immediate async deletion (gracePeriodDays==0).
+		// REST handler reads grace_period_days. Translate it to whole days,
+		// rounded up so the window never ends before the requested time. A
+		// time not in the future sends nothing, and the server applies its
+		// default window.
 		if _, hasGrace := body["grace_period_days"]; !hasGrace {
 			if scheduledStr := getString(body, "scheduled_for"); scheduledStr != "" {
 				if t, perr := time.Parse(time.RFC3339Nano, scheduledStr); perr == nil {
-					if days := int(time.Until(t).Hours() / 24); days > 0 {
+					if days := graceperiod.DaysUntil(t, time.Now()); days > 0 {
 						body["grace_period_days"] = days
 					}
 				}
