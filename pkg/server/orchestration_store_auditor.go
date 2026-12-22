@@ -93,6 +93,11 @@ func (a *orchestrationStoreAuditor) RecordStoreEvent(ctx context.Context, event 
 	if actor := auditActorFromContext(ctx); actor != nil {
 		auditEvent.Actor = actor
 	}
+	if event.Actor != "" {
+		// The store named the operator it acted for: that name, not only
+		// whatever the context carries, is what the trail must attribute.
+		auditEvent.Actor = &iam.AuditActor{UserID: event.Actor}
+	}
 
 	logger.LogAsync(auditEvent)
 }
