@@ -48,11 +48,13 @@ type SessionListResponse struct {
 	Sessions []map[string]interface{} `json:"sessions"`
 }
 
-// setupUserForSessionTests creates a test tenant and user for session tests.
-// Both calls go as the system admin: the tenant create is a system-tenant
-// route and the user create reaches the new tenant by the tenant lift.
+// setupUserForSessionTests provisions a test tenant with its admin
+// (asTenantAdmin, which deletes the tenant when t ends) and creates a user in
+// it as the system admin, which reaches the tenant by the tenant lift. The
+// tenant admin is the one createMockSession runs as.
 func setupUserForSessionTests(t *testing.T, cluster *testCluster) (string, string) {
-	tenantID := createSessionTenant(t, cluster)
+	tenantID := generateUniqueTenantID()
+	cluster.asTenantAdmin(t, tenantID)
 	return tenantID, createSessionUser(t, cluster, tenantID)
 }
 
@@ -66,12 +68,11 @@ func sharedUserForSessionTests(t *testing.T, cluster *testCluster) (string, stri
 }
 
 // sharedSessionTenantID returns the shared session tenant, created with
-// createSessionTenant on first use and deleted after m.Run.
+// its admin on first use (provisionSharedTenant), so createMockSession runs
+// as that admin, and deleted after m.Run.
 func sharedSessionTenantID(t *testing.T, cluster *testCluster) string {
 	t.Helper()
-	return sharedTenantFor(t, cluster.httpEndpoint, "session", func(t *testing.T) string {
-		return createSessionTenant(t, cluster)
-	}).id
+	return provisionSharedTenant(t, cluster.httpEndpoint, "session", generateUniqueTenantID).id
 }
 
 // createSessionTenant creates a session test tenant as the fixture system
@@ -144,29 +145,14 @@ func createMockSession(t *testing.T, cluster *testCluster, tenantID, userID stri
 		},
 	}
 
-	// Try to create session via REST API (if endpoint exists)
-	// Otherwise, return a mock session for testing purposes. The create needs
-	// tenants:create: the system admin, by the tenant lift.
+	// An admin-created session keeps the tenant-admin grant (tenants:delete
+	// in the tenant) and the system admin is refused it
+	// (TestSessionCreateRefusesSystemAdmin), so the tenant's own admin creates
+	// it. Setup must succeed: a session the server never stored proves nothing.
 	var session SessionResponse
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
-
-	if err != nil {
-		// If session creation endpoint doesn't exist, return mock data
-		// This allows tests to verify endpoint behavior even if session creation is not exposed
-		t.Logf("Session creation endpoint not available: %v", err)
-		return &SessionResponse{
-			ID:          sessionID,
-			UserID:      userID,
-			TenantID:    tenantID,
-			MFAVerified: false,
-			IPAddress:   "192.0.2.100",
-			UserAgent:   "Mozilla/5.0 (Test)",
-			Created:     time.Now().Format(time.RFC3339),
-			LastActive:  time.Now().Format(time.RFC3339),
-			ExpiresAt:   time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		}
-	}
-
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	require.NoError(t, err, "tenant admin creates a session for user %s in tenant %s", userID, tenantID)
+	require.NotEmpty(t, session.ID, "created session has an ID")
 	return &session
 }
 
@@ -220,6 +206,36 @@ func TestSessionCreate(t *testing.T) {
 	assert.Equal(t, tenantID, session.TenantID, "Tenant ID should match")
 	assert.NotEmpty(t, session.Created, "Created timestamp should be set")
 	assert.NotEmpty(t, session.ExpiresAt, "Expiration should be set")
+}
+
+// TestSessionCreateRefusesSystemAdmin shows the system admin is refused an
+// admin-created session in another tenant: a session is the tenant's own
+// credential, so only its admin (createMockSession) creates one, and no
+// session is stored for the user.
+func TestSessionCreateRefusesSystemAdmin(t *testing.T) {
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+
+	tenantID, userID := sharedUserForSessionTests(t, cluster)
+
+	sessionReq := map[string]interface{}{
+		"id":         uuid.New().String(),
+		"user_id":    userID,
+		"tenant_id":  tenantID,
+		"token_hash": hex.EncodeToString(make([]byte, sha256.Size)),
+		"ip_address": "192.0.2.100",
+		"user_agent": "Mozilla/5.0 (Test)",
+	}
+	path := fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID)
+	var session SessionResponse
+	err := cluster.asSystemAdmin().postJSON(path, sessionReq, &session)
+	require.Error(t, err, "system admin must be refused a session in tenant %s", tenantID)
+	assert.Contains(t, err.Error(), "HTTP 403", "the refusal is a 403")
+	assert.Empty(t, session.ID, "no session is returned to the refused caller")
+
+	var sessions SessionListResponse
+	require.NoError(t, cluster.asTenantAdmin(t, tenantID).getJSON(path, &sessions))
+	assert.Empty(t, sessions.Sessions, "the refused create stored no session for the user")
 }
 
 // TestSessionListAfterCreate tests listing sessions after creating one.
@@ -454,12 +470,8 @@ func TestSessionExpiration(t *testing.T) {
 	}
 
 	var session SessionResponse
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
-
-	if err != nil {
-		t.Logf("Session creation with expiration not supported: %v", err)
-		return
-	}
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	require.NoError(t, err, "tenant admin creates an already-expired session")
 
 	// Try to get expired session
 	var retrievedSession SessionResponse
@@ -476,10 +488,8 @@ func TestSessionTenantIsolation(t *testing.T) {
 
 	// Create two separate tenants and users
 	tenant1ID, user1ID := setupUserForSessionTests(t, cluster)
-	defer cleanupSessionTests(cluster, tenant1ID)
 
 	tenant2ID, user2ID := setupUserForSessionTests(t, cluster)
-	defer cleanupSessionTests(cluster, tenant2ID)
 
 	// Create session for user in tenant 1
 	session1 := createMockSession(t, cluster, tenant1ID, user1ID)
