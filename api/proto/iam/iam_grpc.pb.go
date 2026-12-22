@@ -137,11 +137,10 @@ type IAMServiceClient interface {
 	ActivateFIDO2Begin(ctx context.Context, in *ActivateInviteRequest, opts ...grpc.CallOption) (*ActivateFIDO2BeginResponse, error)
 	ActivateFIDO2Finish(ctx context.Context, in *ActivateFIDO2FinishRequest, opts ...grpc.CallOption) (*ActivateInviteResponse, error)
 	ActivatePIV(ctx context.Context, in *ActivatePIVRequest, opts ...grpc.CallOption) (*ActivateInviteResponse, error)
-	// Role management. Each verb declares the grant its REST twin under
-	// /api/v1/tenants/{tenant_id}/roles/ (and, for assignment,
-	// /api/v1/tenants/{tenant_id}/users/{user_id}/roles) requires, and is
-	// refused on every transport until a gRPC grant for role administration
-	// is decided.
+	// Role management. Each verb declares, and is served under, the grant its
+	// REST twin under /api/v1/tenants/{tenant_id}/roles/ (and, for
+	// assignment, /api/v1/tenants/{tenant_id}/users/{user_id}/roles)
+	// requires; a tenant other than the caller's is refused.
 	// CreateRole mirrors REST POST /api/v1/tenants/{tenant_id}/roles/ and declares its tenants:create grant.
 	CreateRole(ctx context.Context, in *CreateRoleRequest, opts ...grpc.CallOption) (*Role, error)
 	// GetRole mirrors REST GET /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:read grant.
@@ -971,11 +970,10 @@ type IAMServiceServer interface {
 	ActivateFIDO2Begin(context.Context, *ActivateInviteRequest) (*ActivateFIDO2BeginResponse, error)
 	ActivateFIDO2Finish(context.Context, *ActivateFIDO2FinishRequest) (*ActivateInviteResponse, error)
 	ActivatePIV(context.Context, *ActivatePIVRequest) (*ActivateInviteResponse, error)
-	// Role management. Each verb declares the grant its REST twin under
-	// /api/v1/tenants/{tenant_id}/roles/ (and, for assignment,
-	// /api/v1/tenants/{tenant_id}/users/{user_id}/roles) requires, and is
-	// refused on every transport until a gRPC grant for role administration
-	// is decided.
+	// Role management. Each verb declares, and is served under, the grant its
+	// REST twin under /api/v1/tenants/{tenant_id}/roles/ (and, for
+	// assignment, /api/v1/tenants/{tenant_id}/users/{user_id}/roles)
+	// requires; a tenant other than the caller's is refused.
 	// CreateRole mirrors REST POST /api/v1/tenants/{tenant_id}/roles/ and declares its tenants:create grant.
 	CreateRole(context.Context, *CreateRoleRequest) (*Role, error)
 	// GetRole mirrors REST GET /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:read grant.
