@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -72,6 +73,12 @@ func (r *ToolRegistry) gdprCallerAccountID(ctx context.Context, op string) (uint
 	subject, ok := auth.SubjectFromContext(ctx)
 	if !ok || !subject.Authenticated || subject.ID == "" {
 		return 0, api.NewTokenRequiredError(op)
+	}
+	// A service token names no account: its subject may equal a username or
+	// email in the tenant, and resolving it would record that user as the
+	// actor of what the service did.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return 0, api.NewInsufficientPermissionsError(op)
 	}
 	resolver, ok := r.service.(service.CallerAccountResolver)
 	if !ok {
@@ -535,7 +542,13 @@ func (r *ToolRegistry) executeIAMGDPRExportRequest(ctx context.Context, args map
 	if err != nil {
 		return nil, err
 	}
-	requestedBy, err := getUserIDArg(args, "requested_by")
+	// A requested_by argument is not the requester: that is the
+	// authenticated caller, recorded as the actor of the export's audit
+	// events whatever the arguments name. The argument must still be a user id.
+	if _, err := getUserIDArg(args, "requested_by"); err != nil {
+		return nil, err
+	}
+	requestedBy, err := r.gdprCallerAccountID(ctx, "mcp.iam.gdpr.export_request")
 	if err != nil {
 		return nil, err
 	}

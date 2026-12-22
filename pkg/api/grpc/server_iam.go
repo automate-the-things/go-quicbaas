@@ -265,6 +265,12 @@ func (s *IAMServer) callerAccountID(ctx context.Context) (uint64, error) {
 	if !ok || !subject.Authenticated || subject.ID == "" {
 		return 0, status.Error(codes.Unauthenticated, "caller is not authenticated")
 	}
+	// A service token names no account: its subject may equal a username or
+	// email in the tenant, and resolving it would record that user as the
+	// actor of what the service did.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return 0, status.Error(codes.PermissionDenied, "caller is not a user")
+	}
 	if s.callers == nil {
 		return 0, status.Error(codes.Internal, "caller account resolution not available")
 	}
@@ -2099,7 +2105,13 @@ func (s *IAMServer) RequestExport(ctx context.Context, req *iampb.RequestExportR
 	if err != nil {
 		return nil, err
 	}
-	requestedBy, err := parseUserID("requested_by", req.RequestedBy)
+	// requested_by must still be a user id, but it never names the
+	// requester: that is the authenticated caller, recorded as the actor of
+	// the export's audit events.
+	if _, err := parseUserID("requested_by", req.RequestedBy); err != nil {
+		return nil, err
+	}
+	requestedBy, err := s.callerAccountID(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -16,12 +16,14 @@ package grpc
 import (
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -66,6 +68,7 @@ func TestGRPCRequestExport_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
 	srv := NewIAMServer(createTestIAMAdapter91(t), log)
+	srv.SetCallerAccounts(userIDCallerAccounts{})
 	req := &iampb.RequestExportRequest{
 		TenantId: "tenant-1", UserId: "10001", RequestedBy: "30021",
 		Format: iampb.DataExportFormat_DATA_EXPORT_FORMAT_JSON,
@@ -75,7 +78,26 @@ func TestGRPCRequestExport_SystemCallerInAnotherTenantIsRefused(t *testing.T) {
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "error: %v", err)
 	assert.Nil(t, resp, "a refused caller receives no export record")
 
-	resp, err = srv.RequestExport(callerContext("tenant-1"), req)
+	resp, err = srv.RequestExport(sessionOwnerContext("tenant-1", 30021), req)
 	require.NoError(t, err, "the tenant's own caller is served")
 	assert.NotEmpty(t, resp.GetId())
+}
+
+// A service token carries no verified uid, so it names no account even when
+// its subject equals a user's username: the export is refused rather than
+// recorded under that user.
+func TestGRPCRequestExport_UnboundServiceTokenIsNotAUser(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	srv := NewIAMServer(createTestIAMAdapter91(t), log)
+	srv.SetCallerAccounts(fakeCallerAccounts{"tenant-1/svc-export": 30021})
+	ctx := qrdbsdk.WithIdentity(sessionCallerContext("tenant-1", "svc-export"),
+		auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "svc-export", TenantID: "tenant-1"}, 0))
+
+	resp, err := srv.RequestExport(ctx, &iampb.RequestExportRequest{
+		TenantId: "tenant-1", UserId: "10001", RequestedBy: "30021",
+		Format: iampb.DataExportFormat_DATA_EXPORT_FORMAT_JSON,
+	})
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "error: %v", err)
+	assert.Nil(t, resp)
 }
