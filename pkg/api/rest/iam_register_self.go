@@ -1029,16 +1029,6 @@ func requireCeremonyAccount(
 	return nil
 }
 
-// enrolledCredentialID is the base64url id of the credential a finish request
-// enrolls: rawId, else id. It is empty when neither is a string.
-func enrolledCredentialID(credential map[string]interface{}) string {
-	if id, ok := credential["rawId"].(string); ok && id != "" {
-		return id
-	}
-	id, _ := credential["id"].(string)
-	return id
-}
-
 // adoptionLifecycle is the state an adopted account moves to when the
 // registration requires `want`. It never asks for a move the lifecycle table
 // rejects when `want` is a held state: an account that cannot reach `want`
