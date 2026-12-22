@@ -37,22 +37,22 @@ func init() {
 	}
 }
 
-// tenantDataCommands holds the GDPR and MFA commands that act on a tenant's
-// own records, keyed by their args joined with " " up to and including the
-// verb. A GDPR or MFA read resolves its tenant through urlTenantData (#2927),
-// and generating backup codes or requesting a data export through
-// urlTenantDataOut under users:update and users:read (#2945); both refuse a
-// system principal in another tenant, so these run as the tenant admin even
-// though their groups are in systemAdminCommands.
+// tenantDataCommands holds the GDPR and MFA read commands, keyed by their
+// args joined with " " up to and including the verb. A GDPR or MFA read
+// resolves its tenant through urlTenantData (#2927), which refuses a
+// system-principal read of another tenant's records, so these run as the
+// tenant admin even though their groups are in systemAdminCommands.
+// Generating backup codes and requesting a data export stay with their
+// groups: a test of them selects its caller explicitly with AsSystemAdmin or
+// AsTenantAdminOnly (expectDataOutRefusedForAnotherUser), because both
+// callers are refused another user's account (#2945, #3864).
 var tenantDataCommands = map[string]bool{
-	"iam gdpr consent get":          true,
-	"iam gdpr consent list":         true,
-	"iam gdpr export status":        true,
-	"iam gdpr export request":       true,
-	"iam gdpr deletion status":      true,
-	"iam mfa status":                true,
-	"iam mfa backup-codes status":   true,
-	"iam mfa backup-codes generate": true,
+	"iam gdpr consent get":        true,
+	"iam gdpr consent list":       true,
+	"iam gdpr export status":      true,
+	"iam gdpr deletion status":    true,
+	"iam mfa status":              true,
+	"iam mfa backup-codes status": true,
 }
 
 // isTenantDataCommand reports whether args start with a tenantDataCommands prefix.

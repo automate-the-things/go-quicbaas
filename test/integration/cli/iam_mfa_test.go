@@ -387,8 +387,9 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 // IAM MFA Backup Codes Generate Tests
 // =============================================================================
 
-// TestIAMMFABackupCodesGenerate verifies that generating backup codes for a
-// user succeeds and returns code data in the output.
+// TestIAMMFABackupCodesGenerate verifies that generating backup codes for
+// another user of the tenant, once MFA enrollment has begun, is refused to
+// the system admin and to the tenant admin.
 func TestIAMMFABackupCodesGenerate(t *testing.T) {
 	RunForTransports(t, "MFABackupCodesGenerate", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -418,32 +419,12 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
 		require.NoError(t, enrollErr, "MFA enrollment should succeed before generating backup codes")
 
+		// Another user's recovery codes keep the tenant-admin grant: the
+		// system admin is refused on every transport and the tenant admin on
+		// REST, enrolled or not (go-quicbaas#2945, #3864).
 		genCmd := IAMMFABackupCodesGenerateCommand(tenantID, userID)
-		genCmd.ExpectSuccess = false // May fail if enrollment is not completed
-		stdout, stderr, err := runner.Run(genCmd)
-		if runner.IsSkipped(genCmd) {
-			return
-		}
-
-		combined := stdout + stderr
-		if err != nil {
-			// Enrollment was begun but not completed; "not enrolled" is acceptable.
-			combinedLower := strings.ToLower(combined)
-			assert.True(t,
-				strings.Contains(combinedLower, "not enrolled") ||
-					strings.Contains(combinedLower, "not found") ||
-					strings.Contains(combinedLower, "not enabled"),
-				"backup codes generate error should indicate MFA not enrolled, got: %s", combined)
-		} else {
-			// Backup codes generation should return codes or a confirmation
-			hasCodeData := strings.Contains(combined, "code") ||
-				strings.Contains(combined, "Code") ||
-				strings.Contains(combined, "generated") ||
-				strings.Contains(combined, "Generated") ||
-				strings.Contains(combined, userID)
-			assert.True(t, hasCodeData,
-				"backup codes generate should return code data or confirmation, got: %s", combined)
-		}
+		genCmd.ExpectSuccess = false
+		expectDataOutRefusedForAnotherUser(t, runner, genCmd)
 	})
 }
 

@@ -160,6 +160,10 @@ type TestRunner struct {
 	// tenantAdmin, once ActAsTenantAdmin has run, carries the tenant admin's
 	// credentials every tenant-scoped command runs under.
 	tenantAdmin *tenantAdminSession
+
+	// tenantAdminForAll, set inside AsTenantAdminOnly, sends even a
+	// system-admin command with the tenant admin's credentials.
+	tenantAdminForAll bool
 }
 
 // NewTestRunner creates a new test runner.
@@ -326,7 +330,7 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 		}
 	}
 
-	actsAsTenantAdmin := r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
+	actsAsTenantAdmin := r.tenantAdmin != nil && (r.tenantAdminForAll || !isSystemAdminCommand(cmd.Args))
 	if r.tenantAdmin != nil {
 		if err := r.tenantAdmin.prepare(r.t); err != nil {
 			r.t.Fatalf("[%s] %v", r.transport, err)
