@@ -26,7 +26,6 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 )
 
 // =============================================================================
@@ -63,47 +62,6 @@ func mcpPagedProjectService(projects []*orchestration.Project, captured **servic
 			}
 			return &service.ListProjectsResponse{
 				Projects:   page.Items,
-				Total:      page.Total,
-				Limit:      page.Limit,
-				Offset:     page.Offset,
-				NextOffset: page.NextOffset,
-				Timestamp:  time.Now().UTC(),
-			}, nil
-		},
-	}
-}
-
-// mcpPagedAccounts builds n accounts, oldest first.
-func mcpPagedAccounts(n int) []*orchestration.Account {
-	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	accounts := make([]*orchestration.Account, 0, n)
-	for i := range n {
-		accounts = append(accounts, &orchestration.Account{
-			ID:          "acct-" + strconv.Itoa(i),
-			TenantID:    "tenant-1",
-			DisplayName: "alice-" + strconv.Itoa(i),
-			Provider:    orchestration.AccountProviderClaude,
-			Status:      orchestration.AccountStatusActive,
-			CreatedAt:   created.Add(time.Duration(i) * time.Hour),
-		})
-	}
-	return accounts
-}
-
-// mcpPagedAccountService pages canned accounts with the real page helper and
-// records the request the tool built.
-func mcpPagedAccountService(accounts []*orchestration.Account, captured **service.ListAccountsRequest) *mocks.MockAccountService {
-	return &mocks.MockAccountService{
-		ListAccountsFunc: func(_ context.Context, req *service.ListAccountsRequest) (*service.ListAccountsResponse, error) {
-			if captured != nil {
-				*captured = req
-			}
-			page, err := orchestration.ApplyPage(accounts, req.Page, orchestration.AccountPageSpec())
-			if err != nil {
-				return nil, err
-			}
-			return &service.ListAccountsResponse{
-				Accounts:   page.Items,
 				Total:      page.Total,
 				Limit:      page.Limit,
 				Offset:     page.Offset,
@@ -238,95 +196,6 @@ func TestMCPProjectList_DeclaresThePagingArguments(t *testing.T) {
 
 	properties := toolSchemaProperties(t, reg, "project_list")
 	for _, name := range []string{"tenant_id", "limit", "offset", "sort", "q"} {
-		require.Contains(t, properties, name)
-	}
-}
-
-// =============================================================================
-// quicbaas_agent_account_list
-// =============================================================================
-
-func listAccountsTool(t *testing.T, svc service.AccountService, args map[string]interface{}) map[string]interface{} {
-	t.Helper()
-
-	reg := newAccountRegistry(t, svc)
-	result, err := reg.ExecuteTool(context.Background(), "quicbaas_agent_account_list", args)
-	require.NoError(t, err)
-	return decodedToolResult(t, result)
-}
-
-// TestMCPAccountList_DefaultPageAndOffsetWalk proves an argument-free call
-// answers with the default page of 25 and the matching total, and that
-// offset walks to the last page.
-func TestMCPAccountList_DefaultPageAndOffsetWalk(t *testing.T) {
-	var captured *service.ListAccountsRequest
-	svc := mcpPagedAccountService(mcpPagedAccounts(30), &captured)
-
-	first := listAccountsTool(t, svc, map[string]interface{}{"tenant_id": "tenant-1"})
-
-	require.NotNil(t, captured.Page, "the tool must pass a non-nil page")
-	ids := pageItemIDs(t, first, "accounts")
-	require.Len(t, ids, 25)
-	require.Equal(t, "acct-29", ids[0], "newest first")
-	require.Equal(t, float64(30), first["total"])
-	require.Equal(t, float64(25), first["limit"])
-	require.Equal(t, float64(0), first["offset"])
-	require.Equal(t, float64(25), first["next_offset"])
-	require.Contains(t, first, "timestamp")
-
-	last := listAccountsTool(t, svc, map[string]interface{}{"tenant_id": "tenant-1", "offset": 25})
-
-	ids = pageItemIDs(t, last, "accounts")
-	require.Len(t, ids, 5)
-	require.Equal(t, "acct-4", ids[0])
-	require.NotContains(t, last, "next_offset", "the last page must carry no next offset")
-}
-
-// TestMCPAccountList_SortsOnAllowListedFieldAndRefusesOthers proves sort
-// reaches the service and an unknown field is refused with a typed error.
-func TestMCPAccountList_SortsOnAllowListedFieldAndRefusesOthers(t *testing.T) {
-	svc := mcpPagedAccountService(mcpPagedAccounts(3), nil)
-
-	sorted := listAccountsTool(t, svc, map[string]interface{}{"tenant_id": "tenant-1", "sort": "display_name:desc"})
-	require.Equal(t, []string{"acct-2", "acct-1", "acct-0"}, pageItemIDs(t, sorted, "accounts"))
-
-	reg := newAccountRegistry(t, svc)
-	_, err := reg.ExecuteTool(context.Background(), "quicbaas_agent_account_list",
-		map[string]interface{}{"tenant_id": "tenant-1", "sort": "secret"})
-
-	require.Error(t, err)
-	var unknown *orchestration.UnknownSortFieldError
-	require.True(t, errors.As(err, &unknown), "error = %v, want *UnknownSortFieldError", err)
-	require.Equal(t, "secret", unknown.Field)
-}
-
-// TestMCPAccountList_SearchComposesWithTheFilters proves q narrows the page
-// and reaches the service beside the provider and project filters.
-func TestMCPAccountList_SearchComposesWithTheFilters(t *testing.T) {
-	var captured *service.ListAccountsRequest
-	svc := mcpPagedAccountService(mcpPagedAccounts(4), &captured)
-
-	decoded := listAccountsTool(t, svc, map[string]interface{}{
-		"tenant_id":  "tenant-1",
-		"provider":   "claude",
-		"project_id": "proj-1",
-		"q":          "alice-2",
-	})
-
-	require.Equal(t, []string{"acct-2"}, pageItemIDs(t, decoded, "accounts"))
-	require.Equal(t, float64(1), decoded["total"])
-	require.Equal(t, orchestration.AccountProviderClaude, captured.Provider)
-	require.Equal(t, "proj-1", captured.ProjectID)
-	require.Equal(t, "alice-2", captured.Page.Query)
-}
-
-// TestMCPAccountList_DeclaresThePagingArguments proves the schema offers the
-// shared paging parameters.
-func TestMCPAccountList_DeclaresThePagingArguments(t *testing.T) {
-	reg := newAccountRegistry(t, &mocks.MockAccountService{})
-
-	properties := toolSchemaProperties(t, reg, "quicbaas_agent_account_list")
-	for _, name := range []string{"tenant_id", "provider", "project_id", "limit", "offset", "sort", "q"} {
 		require.Contains(t, properties, name)
 	}
 }

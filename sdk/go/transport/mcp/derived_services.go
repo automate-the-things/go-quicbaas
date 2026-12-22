@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// derived_services.go serves a module service's SDK verbs on the MCP tools
+// the node derives from the service's unary gRPC methods. The request is
+// converted exactly as the gRPC transport converts it (grpcverbs): the gRPC
+// transport's per-service conversion runs on a client connection whose
+// unary calls are the derived tools (derivedConn), so both transports send
+// the same request messages and read the same responses.
+
+package mcp
+
+import (
+	"context"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	// The gRPC transport registers the conversions grpcverbs serves.
+	_ "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/grpc"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/grpcverbs"
+)
+
+// derivedService is one module service whose SDK verbs are served on the
+// node's derived tools: the predicate on the SDK service name, and the full
+// gRPC method each SDK verb calls.
+type derivedService struct {
+	name    string
+	matches func(service string) bool
+	methods map[string]string
+}
+
+// derivedServices are the module services served on derived tools.
+var derivedServices = []derivedService{
+	{name: "account", matches: isMCPAccountService, methods: map[string]string{
+		"Create":           pb.AccountService_CreateAccount_FullMethodName,
+		"Get":              pb.AccountService_GetAccount_FullMethodName,
+		"List":             pb.AccountService_ListAccounts_FullMethodName,
+		"Update":           pb.AccountService_UpdateAccount_FullMethodName,
+		"Delete":           pb.AccountService_DeleteAccount_FullMethodName,
+		"RotateCredential": pb.AccountService_RotateAccountCredential_FullMethodName,
+		"Revoke":           pb.AccountService_RevokeAccount_FullMethodName,
+		"SetDefault":       pb.AccountService_SetDefaultAccount_FullMethodName,
+		"Usage":            pb.AccountService_GetAccountUsage_FullMethodName,
+		"Materialize":      pb.AccountService_MaterializeAccountCredential_FullMethodName,
+		"ReserveSession":   pb.AccountService_ReserveAccountSession_FullMethodName,
+		"ReleaseSession":   pb.AccountService_ReleaseAccountSession_FullMethodName,
+	}},
+}
+
+// derivedServiceFor returns the derived service the SDK service name
+// targets.
+func derivedServiceFor(service string) (derivedService, bool) {
+	for _, d := range derivedServices {
+		if d.matches(service) {
+			return d, true
+		}
+	}
+	return derivedService{}, false
+}
+
+// derivedToolFor returns the derived tool an SDK verb calls.
+func derivedToolFor(service, method string) (string, bool) {
+	d, ok := derivedServiceFor(service)
+	if !ok {
+		return "", false
+	}
+	fullMethod, ok := d.methods[method]
+	if !ok {
+		return "", false
+	}
+	return derivedToolName(fullMethod), true
+}
+
+// derivedGRPCConn returns a client connection whose unary calls are the
+// derived tools of t. It never dials: its interceptors answer every call
+// without invoking the connection.
+func (t *Transport) derivedGRPCConn() (*grpc.ClientConn, error) {
+	conn := t.derivedConn()
+	return grpc.NewClient("passthrough:///quicbaas-mcp-derived-tools",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithUnaryInterceptor(func(ctx context.Context, method string, req, reply any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			return conn.Invoke(ctx, method, req, reply, opts...)
+		}),
+		grpc.WithStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, _ *grpc.ClientConn, method string, _ grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+			return conn.NewStream(ctx, desc, method, opts...)
+		}),
+	)
+}
+
+// requestDerived serves one SDK verb of d on its derived tool. A verb with
+// no derived tool fails fast, before any round trip.
+func (t *Transport) requestDerived(ctx context.Context, d derivedService, service, method string, req interface{}) (interface{}, error) {
+	op := "mcp." + d.name + "." + method
+	if _, ok := d.methods[method]; !ok {
+		return nil, errors.NewUnimplemented(op, "method not exposed by the "+d.name+" MCP tool set")
+	}
+	conn, err := t.derivedGRPCConn()
+	if err != nil {
+		return nil, errors.NewInternal(op, "derived tool connection: "+err.Error())
+	}
+	defer func() { _ = conn.Close() }()
+	return grpcverbs.Serve(ctx, conn, service, method, req)
+}

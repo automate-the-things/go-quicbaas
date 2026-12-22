@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/grpcverbs"
 )
 
 // Transport implements the transport.Transport interface for gRPC.
@@ -251,7 +252,27 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 			defer cancel()
 		}
 	}
+	return dispatch(ctx, conn, service, method, req)
+}
 
+func init() {
+	grpcverbs.Register(serveVerb)
+}
+
+// serveVerb serves one SDK request on conn through dispatch, with the error
+// typing Request applies. Another transport that calls the same gRPC methods
+// over a connection of its own serves through it (see grpcverbs).
+func serveVerb(ctx context.Context, conn *grpc.ClientConn, service, method string, req interface{}) (interface{}, error) {
+	resp, err := dispatch(ctx, conn, service, method, req)
+	if err != nil {
+		return nil, typedError(err)
+	}
+	return resp, nil
+}
+
+// dispatch converts one SDK request to the gRPC call of its service on conn
+// and the reply back to the SDK type.
+func dispatch(ctx context.Context, conn *grpc.ClientConn, service, method string, req interface{}) (interface{}, error) {
 	// Check if this is an Auth service request and route through Auth handler.
 	// Auth services use plain Go structs which don't implement proto.Message,
 	// so we need to convert them to protobuf types before calling gRPC.
@@ -570,8 +591,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 
 	// Execute the call for other services.
 	var resp interface{}
-	err = conn.Invoke(ctx, fullMethod, req, &resp)
-	if err != nil {
+	if err := conn.Invoke(ctx, fullMethod, req, &resp); err != nil {
 		return nil, convertGRPCError(err, "grpc.Request")
 	}
 
@@ -789,6 +809,12 @@ func apiStatusError(apiErr *qberrors.QBError) error {
 func convertGRPCError(err error, op string) error {
 	if err == nil {
 		return nil
+	}
+	// An SDK error already carries its code: a connection whose calls are
+	// served by another transport (grpcverbs) answers with one.
+	var qbErr *errors.QBError
+	if stderrors.As(err, &qbErr) {
+		return err
 	}
 
 	st, ok := status.FromError(err)

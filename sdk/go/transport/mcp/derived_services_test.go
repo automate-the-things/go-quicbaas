@@ -1,0 +1,234 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package mcp
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/mark3labs/mcp-go/server/servertest"
+	"google.golang.org/grpc"
+
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+)
+
+// derivedToolCall is one call the derived-tool server answered.
+type derivedToolCall struct {
+	tool string
+	args map[string]interface{}
+}
+
+// derivedToolServer is an in-process MCP server that registers every tool
+// the node derives from the unary methods of its service descriptors, named
+// as go-qrdb names them, and records each call.
+type derivedToolServer struct {
+	mu     sync.Mutex
+	calls  []derivedToolCall
+	answer func(tool string) *mcpgo.CallToolResult
+}
+
+// refuseDerivedTool answers a derived tool with the node's permission
+// refusal.
+func refuseDerivedTool(string) *mcpgo.CallToolResult {
+	result := mcpgo.NewToolResultError("permission denied")
+	result.StructuredContent = map[string]interface{}{"code": MCPPermissionDenied}
+	return result
+}
+
+// newDerivedToolServer starts the server and returns a transport wired to
+// it. answer, when nil, refuses every call.
+func newDerivedToolServer(t *testing.T, answer func(tool string) *mcpgo.CallToolResult, descs ...*grpc.ServiceDesc) (*Transport, *derivedToolServer) {
+	t.Helper()
+	if answer == nil {
+		answer = refuseDerivedTool
+	}
+	ds := &derivedToolServer{answer: answer}
+	srv := mcpserver.NewMCPServer("DerivedToolServer", "1.0.0")
+	for _, desc := range descs {
+		for _, md := range desc.Methods {
+			name := derivedToolName("/" + desc.ServiceName + "/" + md.MethodName)
+			srv.AddTool(mcpgo.NewTool(name), func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+				ds.mu.Lock()
+				ds.calls = append(ds.calls, derivedToolCall{tool: req.Params.Name, args: req.GetArguments()})
+				ds.mu.Unlock()
+				return ds.answer(req.Params.Name), nil
+			})
+		}
+	}
+	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
+	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	if err != nil {
+		httpSrv.Close()
+		t.Fatalf("new transport: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = tr.Close()
+		httpSrv.Close()
+	})
+	return tr, ds
+}
+
+// takeCalls returns the calls recorded so far and forgets them.
+func (ds *derivedToolServer) takeCalls() []derivedToolCall {
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	calls := ds.calls
+	ds.calls = nil
+	return calls
+}
+
+// derivedServiceDescs are the gRPC services whose tools the node derives,
+// by service name, for the services this transport serves on them.
+var derivedServiceDescs = map[string]*grpc.ServiceDesc{
+	pb.AccountService_ServiceDesc.ServiceName: &pb.AccountService_ServiceDesc,
+}
+
+// derivedVerbCase is one SDK verb of a derived service and a request it
+// accepts.
+type derivedVerbCase struct {
+	service string
+	method  string
+	req     interface{}
+}
+
+// derivedVerbCases holds one case for every verb of every derived service.
+var derivedVerbCases = []derivedVerbCase{
+	{"quicbaas.Account", "Create", &account.CreateAccountRequest{TenantID: "t1", Provider: "anthropic", DisplayName: "a"}},
+	{"quicbaas.Account", "Get", &account.GetAccountRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "List", &account.ListAccountsRequest{TenantID: "t1"}},
+	{"quicbaas.Account", "Update", &account.UpdateAccountRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "Delete", &account.DeleteAccountRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "RotateCredential", &account.RotateCredentialRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "Revoke", &account.RevokeAccountRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "SetDefault", &account.SetDefaultAccountRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "Usage", &account.GetAccountUsageRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "Materialize", &account.MaterializeCredentialRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "ReserveSession", &account.ReserveSessionRequest{TenantID: "t1", AccountID: "acct-1"}},
+	{"quicbaas.Account", "ReleaseSession", &account.ReleaseSessionRequest{TenantID: "t1", AccountID: "acct-1", ReservationID: "r-1"}},
+}
+
+// TestDerivedServices_CasesCoverEveryVerb keeps the cases and the served
+// verbs in step, and pins every served verb to a unary method of a service
+// whose tools the node derives.
+func TestDerivedServices_CasesCoverEveryVerb(t *testing.T) {
+	covered := make(map[string]map[string]bool)
+	for _, c := range derivedVerbCases {
+		d, ok := derivedServiceFor(c.service)
+		if !ok {
+			t.Fatalf("case %s.%s names no derived service", c.service, c.method)
+		}
+		if covered[d.name] == nil {
+			covered[d.name] = make(map[string]bool)
+		}
+		covered[d.name][c.method] = true
+	}
+	for _, d := range derivedServices {
+		for method, fullMethod := range d.methods {
+			if !covered[d.name][method] {
+				t.Errorf("%s.%s has no case", d.name, method)
+			}
+			if !isDerivedUnaryMethod(fullMethod) {
+				t.Errorf("%s.%s calls %s, which is not a unary method of a derived service", d.name, method, fullMethod)
+			}
+		}
+		if len(covered[d.name]) != len(d.methods) {
+			t.Errorf("%s: %d cases for %d verbs", d.name, len(covered[d.name]), len(d.methods))
+		}
+	}
+}
+
+// isDerivedUnaryMethod reports whether fullMethod is a unary method of a
+// service in derivedServiceDescs.
+func isDerivedUnaryMethod(fullMethod string) bool {
+	for _, desc := range derivedServiceDescs {
+		for _, md := range desc.Methods {
+			if "/"+desc.ServiceName+"/"+md.MethodName == fullMethod {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestDerivedServices_EveryVerbCallsItsDerivedTool drives every verb through
+// the transport and asserts it calls exactly the derived tool ToolName
+// names, and that the node's refusal reaches the caller as forbidden.
+func TestDerivedServices_EveryVerbCallsItsDerivedTool(t *testing.T) {
+	descs := make([]*grpc.ServiceDesc, 0, len(derivedServiceDescs))
+	for _, desc := range derivedServiceDescs {
+		descs = append(descs, desc)
+	}
+	tr, ds := newDerivedToolServer(t, nil, descs...)
+	for _, c := range derivedVerbCases {
+		t.Run(c.service+"."+c.method, func(t *testing.T) {
+			d, _ := derivedServiceFor(c.service)
+			want := derivedToolName(d.methods[c.method])
+			if got := ToolName(c.service, c.method); got != want {
+				t.Errorf("ToolName = %q, want %q", got, want)
+			}
+			_, err := tr.Request(context.Background(), c.service, c.method, c.req)
+			if !errors.IsForbidden(err) {
+				t.Errorf("error = %v, want the node's refusal as forbidden", err)
+			}
+			calls := ds.takeCalls()
+			if len(calls) != 1 || calls[0].tool != want {
+				t.Fatalf("calls = %+v, want one call to %s", calls, want)
+			}
+		})
+	}
+}
+
+// TestDerivedServices_UnservedVerbFailsFast asserts a verb with no derived
+// tool is refused before any round trip.
+func TestDerivedServices_UnservedVerbFailsFast(t *testing.T) {
+	tr, ds := newDerivedToolServer(t, nil, &pb.AccountService_ServiceDesc)
+	_, err := tr.Request(context.Background(), "quicbaas.Account", "NoSuchVerb", &account.GetAccountRequest{})
+	if !errors.IsUnimplemented(err) {
+		t.Errorf("error = %v, want unimplemented", err)
+	}
+	if calls := ds.takeCalls(); len(calls) != 0 {
+		t.Errorf("calls = %+v, want none", calls)
+	}
+}
+
+// TestDerivedServices_AccountGetRoundTrip sends the request message's
+// protojson form as the tool's arguments and decodes the tool's protojson
+// result into the SDK type.
+func TestDerivedServices_AccountGetRoundTrip(t *testing.T) {
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{"account":{"id":"acct-1","tenantId":"t1","provider":"anthropic","displayName":"Main","isDefault":true}}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.AccountService_ServiceDesc)
+	got, err := account.NewClient(tr).Get(context.Background(), "t1", "acct-1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.ID != "acct-1" || got.TenantID != "t1" || got.DisplayName != "Main" || !got.Default || got.Provider != "anthropic" {
+		t.Errorf("account = %+v", got)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["tenantId"] != "t1" || calls[0].args["accountId"] != "acct-1" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+}

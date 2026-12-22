@@ -267,7 +267,6 @@ served by go-xkms's module and documented there:
   runners, backends and cost
 - `quicbaas_task_*` — task artifacts
 - `quicbaas_agents_*` — agent definitions
-- `quicbaas_agent_account_*` — agent accounts and their sessions
 - `quicbaas_agent_pools_*` — agent pools
 - `quicbaas_policy_documents_*` — a tenant's signed policy documents (put, get)
 - `prompt_get`, `prompt_put`, `prompt_list`, `prompt_history`, `prompt_diff`,
@@ -286,6 +285,23 @@ served by go-xkms's module and documented there:
 - `sdlc_reviewer`, `sdlc_reviewer_set`, `sdlc_reviewer_clear` — the
   reviewer setting
 - `quicbaas_sdlc_*` — the SDLC worker image
+
+## Derived Tools
+
+The node also serves one tool for every unary gRPC method of the services its
+module registers, derived by go-qrdb from the method. The tool's name is the
+full method name with its leading `/` dropped and every `.` and `/` written
+as `_` (`/quicbaas.account.v1.AccountService/GetAccount` is
+`quicbaas_account_v1_AccountService_GetAccount`). Its arguments are the
+request message in protobuf JSON form, its result is the response message in
+the same form, and it is authorized by the method's declared permission, as
+the method is on gRPC.
+
+These services are reached over MCP only through their derived tools:
+
+- `quicbaas.account.v1.AccountService` — agent accounts and their sessions
+- `quicbaas.parameterstore.v1.ParameterStore` — the parameter store (the
+  `quicbaas_parameter_*` tools above serve it too)
 
 ## Examples
 

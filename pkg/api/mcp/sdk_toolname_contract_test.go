@@ -38,7 +38,10 @@ import (
 // tools the node derives from their unary gRPC methods (go-qrdb's module
 // tool registrar). Those tools are registered by derivation, not in this
 // package's registry.
-var derivedToolServices = []*grpc.ServiceDesc{&pb.ParameterStore_ServiceDesc}
+var derivedToolServices = []*grpc.ServiceDesc{
+	&pb.ParameterStore_ServiceDesc,
+	&pb.AccountService_ServiceDesc,
+}
 
 // registeredOrDerivedToolNames is the registry's tool names plus the derived
 // tools of derivedToolServices, named as go-qrdb names them.

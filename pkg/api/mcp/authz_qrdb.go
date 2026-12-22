@@ -457,31 +457,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_sdlc_worker_image":         toolPerm(quicbaaspermission.WorkerImageRead),
 	"quicbaas_sdlc_worker_image_refresh": toolPerm(quicbaaspermission.WorkerImageRefresh),
 
-	// Pooled provider accounts -> agent_accounts. Every account is tenant
-	// data in the caller's own orchestration keyspace, so the surface takes
-	// QuicBaaS's tenant-scoped agent_accounts family (pkg/permission) rather
-	// than qrdb's ScopeCross credentials:*, which no tenant principal may hold
-	// (go-quicbaas#1355). This matches the REST PEP map and the gRPC method
-	// options (api/proto/account.proto) exactly.
-	"quicbaas_agent_account_create": toolPerm(quicbaaspermission.AgentAccountWrite),
-	"quicbaas_agent_account_get":    toolPerm(quicbaaspermission.AgentAccountRead),
-	"quicbaas_agent_account_list":   toolPerm(quicbaaspermission.AgentAccountList),
-	"quicbaas_agent_account_update": toolPerm(quicbaaspermission.AgentAccountWrite),
-	"quicbaas_agent_account_delete": toolPerm(quicbaaspermission.AgentAccountDelete),
-	"quicbaas_agent_account_rotate": toolPerm(quicbaaspermission.AgentAccountRotate),
-	// Materializing RELEASES the envelope, so it takes QuicBaaS's own
-	// agent_accounts:materialize rather than a credentials:* grant — which is
-	// registered ScopeCross (system tenant only) and would deny the
-	// tenant-scoped fleet node daemon this verb exists for.
-	"quicbaas_agent_account_materialize": toolPerm(quicbaaspermission.AgentAccountMaterialize),
-	// The session reservation is the release's companion; see
-	// pkg/api/grpc/authz_mapping.go.
-	"quicbaas_agent_account_reserve_session": toolPerm(quicbaaspermission.AgentAccountMaterialize),
-	"quicbaas_agent_account_release_session": toolPerm(quicbaaspermission.AgentAccountMaterialize),
-	"quicbaas_agent_account_revoke":          toolPerm(quicbaaspermission.AgentAccountWrite),
-	"quicbaas_agent_account_set_default":     toolPerm(quicbaaspermission.AgentAccountWrite),
-	"quicbaas_agent_account_usage":           toolPerm(quicbaaspermission.AgentAccountRead),
-
 	// Certificate extensions -> ca / certs. The mapping MUST match the gRPC
 	// mapping (pkg/api/grpc/authz_mapping.go), the REST PEP mapping
 	// (pkg/api/rest/authz_pep_mapping.go) and the QUIC sub-op mapping
