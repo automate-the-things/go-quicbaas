@@ -67,7 +67,7 @@ func tpmPolicyHandler(method string) handlerFunc {
 		if svc == nil {
 			return nil, errors.NewUnavailable(tpmPolicyOp(method), "the go-xkms service is not initialized")
 		}
-		callerCtx, err := tpmPolicyCaller(ctx, method)
+		callerCtx, err := tpmPolicyCaller(ctx, method, req)
 		if err != nil {
 			return nil, err
 		}
@@ -83,14 +83,78 @@ func tpmPolicyHandler(method string) handlerFunc {
 // kept; otherwise the in-process caller is bound as an identity of the
 // tenantctx tenant, so go-xkms scopes it to that tenant; and a context with
 // neither is refused as unauthenticated, never sent to go-xkms.
-func tpmPolicyCaller(ctx context.Context, method string) (context.Context, error) {
+// tpmPolicyCaller returns the context the TPM-policy verbs pass to go-xkms.
+// go-xkms reads the caller only from the go-qrdb identity
+// (qrdbsdk.IdentityFromContext), never from the tenantctx tenant the
+// embedded transport binds, and treats a context with no identity as
+// platform scope (or dereferences it). So an existing go-qrdb identity is
+// kept; otherwise the in-process caller is bound as an identity of the
+// tenantctx tenant, so go-xkms scopes it to that tenant; and a context with
+// neither is refused as unauthenticated, never sent to go-xkms.
+//
+// The in-process system caller is not bound to a tenant. go-xkms binds every
+// policy verb to the caller's own tenant, the system tenant's included
+// (auth.OwnTenant), so a system caller whose policy request names a tenant
+// is bound as an identity of that tenant: it acts in the tenant it named,
+// as tenantctx.AdminTarget lets the system caller do, and as the in-process
+// caller already could by naming the tenant with transport.ContextWithTenant.
+// The tenant TPM-mode and vTPM verbs name no policy tenant and keep the
+// system identity go-xkms requires of them. A tenant caller is never lifted:
+// it stays bound to its own tenant, and go-xkms refuses another.
+func tpmPolicyCaller(ctx context.Context, method string, req interface{}) (context.Context, error) {
 	if qrdbsdk.IdentityFromContext(ctx) != nil {
 		return ctx, nil
 	}
-	if tenantID, ok := tenantctx.Lookup(ctx); ok && tenantID != "" {
-		return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: inProcessPrincipalID, TenantID: tenantID}), nil
+	tenantID, ok := tenantctx.Lookup(ctx)
+	if !ok || tenantID == "" {
+		return nil, errors.NewUnauthorized(tpmPolicyOp(method), "the caller has no authenticated identity")
 	}
-	return nil, errors.NewUnauthorized(tpmPolicyOp(method), "the caller has no authenticated identity")
+	if target := tpmPolicyTargetTenant(req); tenantctx.IsSystem(tenantID) && !tenantctx.IsSystem(target) {
+		tenantID = target
+	}
+	return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: inProcessPrincipalID, TenantID: tenantID}), nil
+}
+
+// tpmPolicyTargetTenant returns the tenant a TPM-policy request names, or ""
+// for a request that names none (the tenant TPM-mode and vTPM verbs, which
+// act from the system scope, and a request of the wrong type, which the
+// router refuses).
+func tpmPolicyTargetTenant(req interface{}) string {
+	switch r := req.(type) {
+	case *xkmstransport.TPMPolicyCreateRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	case *xkmstransport.TPMPolicyRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	case *xkmstransport.TPMPolicyListRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	case *xkmstransport.TPMPolicyDeleteRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	case *xkmstransport.TPMPolicyAutoUnsealRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	case *xkmstransport.TPMPolicyDescriptionRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	case *xkmstransport.TPMObjectPolicyRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	case *xkmstransport.TPMAuthorityRotateRequest:
+		if r != nil {
+			return r.TenantID
+		}
+	}
+	return ""
 }
 
 func routeTPMPolicy(ctx context.Context, svc xkmstransport.TPMPolicyService, method string, req interface{}) (interface{}, error) {
