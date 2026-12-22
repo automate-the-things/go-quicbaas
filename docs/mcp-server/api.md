@@ -248,7 +248,6 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 - `quicbaas_certificate_*` — certificate issuance, signing, revocation and
   verification
 - `quicbaas_trust_*` — trust store: AIA import, cross-signed roots, DANE
-- `quicbaas_attestation_*` — attestation, endorsements and reference values
 - `xkms_ca_*` — the embedded CA: bundle, certificate, sign CSR, issue,
   revoke, CRL and revocation check
 
@@ -296,6 +295,7 @@ These services are reached over MCP only through their derived tools:
 
 - `quicbaas.account.v1.AccountService` — agent accounts and their sessions
 - `quicbaas.agents.v1.AgentCatalogService` — agent definitions and pools
+- `quicbaas.attestation.v1.AttestationService` — attestation, endorsements and reference values
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store
 - `quicbaas.prompt.v1.PromptService` — the prompt store
 

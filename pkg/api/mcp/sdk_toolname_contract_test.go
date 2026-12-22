@@ -43,6 +43,7 @@ var derivedToolServices = []*grpc.ServiceDesc{
 	&pb.AccountService_ServiceDesc,
 	&pb.PromptService_ServiceDesc,
 	&pb.AgentCatalogService_ServiceDesc,
+	&pb.AttestationService_ServiceDesc,
 }
 
 // registeredOrDerivedToolNames is the registry's tool names plus the derived

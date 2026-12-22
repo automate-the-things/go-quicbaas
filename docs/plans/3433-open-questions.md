@@ -317,9 +317,10 @@ naming contract and a case to the node-level check
 (`pkg/server/derived_surface_authz_e2e_test.go`).
 
 Done: the parameter store, agent accounts (`AccountService`), prompt sets
-(`PromptService`), the agent catalog (`AgentCatalogService`).
+(`PromptService`), the agent catalog (`AgentCatalogService`), attestation
+(`AttestationService`).
 
-Remaining, in this order: attestation, certificate extensions,
+Remaining, in this order: certificate extensions,
 dynamic secrets, embedding, KMS (KeyManagement), messaging, object storage
 and its admin, Ollama, orchestrator, project, RAG, registry, scheduler,
 SDLC, secrets management, services, SSH, vector and its admin, federation,
@@ -336,6 +337,13 @@ MCP verb), and none is invented here.
 The TypeScript SDK (`sdk/typescript`) still calls the removed
 `quicbaas_agent_account_*`, `quicbaas_parameter_*`, `prompt_*`,
 `quicbaas_agents_*` and `quicbaas_agent_pools_*` tools over MCP; it follows in its own change.
+
+Found while migrating attestation (not changed here): on a node with
+RequireAuthz, a user whose only role grants `attestation:verify` is admitted
+to the Verifier's list and read methods (ListEndorsements and the reference
+values) and then refused by the attestation store, which reads the node's KV
+under the caller ("cannot range on kv"), so the call answers 503 on every
+transport. The node-level check uses VerifyChain, which reads no store.
 
 Node-level check: written. It boots a network-serving node with
 RequireAuthz on and, for a method of every migrated service, asserts that a

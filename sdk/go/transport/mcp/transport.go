@@ -481,7 +481,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isMessaging := isMCPMessagingService(service)
 	isObjectStorage := isMCPObjectStorageService(service)
 	isObjectStorageAdmin := isMCPObjectStorageAdminService(service)
-	isAttestation := isMCPAttestationService(service)
 	isDynamicSecrets := isMCPDynamicSecretsService(service)
 	isPIV := isMCPPIVService(service)
 	isFIDO2 := isMCPFIDO2Service(service)
@@ -621,15 +620,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if err != nil {
 			return nil, err
 		}
-	} else if isAttestation {
-		// Attestation carries binary evidence and a certificate chain; the
-		// MCP tool schema is string-typed, so the handler base64-encodes
-		// the former and concatenates the latter into one PEM bundle.
-		ah := newAttestationHandler()
-		arguments, err = ah.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
 	} else if isPIV {
 		// PIV requests are the go-xkms transport structs; their JSON tags
 		// are the tool argument names, so the transform is a round-trip.
@@ -688,13 +678,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isVector {
 		vh := newVectorHandler(t)
 		return vh.transformResponse(method, result)
-	}
-
-	// Transform response for the Attestation service so callers receive the
-	// leaf typed response every other transport returns instead of a map.
-	if isAttestation {
-		ah := newAttestationHandler()
-		return ah.transformResponse(method, result)
 	}
 
 	// Transform PIV and FIDO2 results into the go-xkms transport response

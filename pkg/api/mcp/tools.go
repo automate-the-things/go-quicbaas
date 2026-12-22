@@ -252,7 +252,6 @@ func (r *ToolRegistry) registerTools() {
 	// Register Certificate tools
 	r.registerCertificateTools()
 	r.registerTrustTools()
-	r.registerAttestationTools()
 	r.registerRegistryTools()
 	r.registerServicesTools()
 
@@ -1393,12 +1392,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's a Trust tool (cross-sign / AIA composition)
 		if isTrustTool(name) {
 			return r.executeTrustTool(ctx, name, args)
-		}
-
-		// Check if it's an Attestation tool (xkms statement/chain
-		// verification + the container attestation seam)
-		if isAttestationTool(name) {
-			return r.executeAttestationTool(ctx, name, args)
 		}
 
 		// Check if it's a service registry tool

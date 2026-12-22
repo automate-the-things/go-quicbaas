@@ -27,6 +27,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/agents"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -103,6 +104,7 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.AccountService_ServiceDesc.ServiceName:      &pb.AccountService_ServiceDesc,
 	pb.PromptService_ServiceDesc.ServiceName:       &pb.PromptService_ServiceDesc,
 	pb.AgentCatalogService_ServiceDesc.ServiceName: &pb.AgentCatalogService_ServiceDesc,
+	pb.AttestationService_ServiceDesc.ServiceName:  &pb.AttestationService_ServiceDesc,
 }
 
 // derivedVerbCase is one SDK verb of a derived service and a request it
@@ -147,6 +149,17 @@ var derivedVerbCases = []derivedVerbCase{
 	{agents.ServiceName, "UpdatePool", &agents.SavePoolRequest{TenantID: "t1", PoolID: "p-1", Pool: &agents.Pool{}}},
 	{agents.ServiceName, "DeletePool", &agents.PoolRequest{TenantID: "t1", PoolID: "p-1"}},
 	{agents.ServiceName, "PoolUsedBy", &agents.PoolRequest{TenantID: "t1", PoolID: "p-1"}},
+	{attestation.ServiceName, "Verify", &attestation.VerifyRequest{Format: "tpm2", ChainPEM: [][]byte{[]byte("pem")}}},
+	{attestation.ServiceName, "VerifyChain", &attestation.VerifyChainRequest{ChainPEM: [][]byte{[]byte("pem")}}},
+	{attestation.ServiceName, "AttestContainer", &attestation.AttestContainerRequest{Image: "registry.test/app:1"}},
+	{attestation.ServiceName, "PutEndorsement", &attestation.PutEndorsementRequest{Name: "e", Kind: "ak-root"}},
+	{attestation.ServiceName, "ListEndorsements", &attestation.ListEndorsementsRequest{Kind: "ak-root"}},
+	{attestation.ServiceName, "DeleteEndorsement", &attestation.NameRequest{Name: "e"}},
+	{attestation.ServiceName, "PutReferenceValues", &attestation.PutReferenceValuesRequest{Name: "golden", SignedCoRIM: []byte{0xd2}}},
+	{attestation.ServiceName, "GetReferenceValues", &attestation.NameRequest{Name: "golden"}},
+	{attestation.ServiceName, "ListReferenceValues", nil},
+	{attestation.ServiceName, "DeleteReferenceValues", &attestation.NameRequest{Name: "golden"}},
+	{attestation.ServiceName, "AppraiseQuote", &attestation.AppraiseQuoteRequest{Quote: []byte{1}}},
 }
 
 // TestDerivedServices_CasesCoverEveryVerb keeps the cases and the served
@@ -274,5 +287,40 @@ func TestDerivedServices_AgentsAnswerOfTheWrongShapeFails(t *testing.T) {
 	calls := ds.takeCalls()
 	if len(calls) != 1 || calls[0].tool != "quicbaas_agents_v1_AgentCatalogService_GetAgent" {
 		t.Errorf("calls = %+v", calls)
+	}
+}
+
+// TestDerivedServices_AttestationVerifyRoundTrip asserts the attestation
+// verbs are served on their derived tools: the binary chain travels as the
+// request message's protojson (base64) and the tool's protojson answer
+// decodes into the SDK response.
+func TestDerivedServices_AttestationVerifyRoundTrip(t *testing.T) {
+	if !isMCPAttestationService(attestation.ServiceName) || isMCPAttestationService("quicbaas.Fleet") {
+		t.Fatal("service declaration")
+	}
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{"valid":true,"format":"tpm2","chainValid":true,"reason":"ok"}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.AttestationService_ServiceDesc)
+	out, err := tr.Request(context.Background(), attestation.ServiceName, "Verify", &attestation.VerifyRequest{
+		Format: "tpm2", ChainPEM: [][]byte{[]byte("pem")},
+	})
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	got, ok := out.(*attestation.VerifyResponse)
+	if !ok {
+		t.Fatalf("response type = %T", out)
+	}
+	if !got.Valid || got.Format != "tpm2" || !got.ChainValid || got.Reason != "ok" {
+		t.Errorf("response = %+v", got)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != "quicbaas_attestation_v1_AttestationService_Verify" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	chain, _ := calls[0].args["chainPem"].([]interface{})
+	if calls[0].args["format"] != "tpm2" || len(chain) != 1 || chain[0] != "cGVt" {
+		t.Errorf("arguments = %v", calls[0].args)
 	}
 }
