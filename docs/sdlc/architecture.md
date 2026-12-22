@@ -153,7 +153,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    with the findings in job memory. The binding's `max_review_rounds` rounds
    exhausted → `escalating` → the Blocked hook.
 
-   **A settled red is classified before anyone is woken.** `pkg/cifault` reads
+   **A settled red is classified before anyone is woken.** `pkg/sdlc/cifault` reads
    each failed check's log and answers `genuine`, `void` (a runner died, a
    status write raced shutdown, the runner failed tearing down a job whose
    steps all passed — re-run it through the forge, at most
@@ -163,7 +163,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    operator). Only `genuine` re-delegates, and a step that ended `Process
    completed with exit code N` is always `genuine`. The runner's own error
    lines (job-container teardown, runner lost) are one table in
-   `pkg/cifault/infra.go`. See
+   `pkg/sdlc/cifault/infra.go`. See
    [ci-failure-classification.md](ci-failure-classification.md).
    **The round bound terminates, and that is the point of it.** `nextRound`
    answers `escalating` on every call once the bound is crossed, so a run can

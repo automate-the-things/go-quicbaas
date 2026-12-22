@@ -207,8 +207,8 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// issuer path is unavailable; the embedded fleet node still starts but without
 	// a hardware-bound identity (acceptable for non-TLS dev deployments).
 	var issuedCertPEM []byte
-	if s.xkmsCA != nil {
-		issuer, issueErr := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
+	if ca := s.clientCASnapshot().ca; ca != nil {
+		issuer, issueErr := service.NewXKMSFleetNodeCertIssuer(ca)
 		if issueErr == nil {
 			// The embedded node is reached in-process, never at an address,
 			// so its certificate names only its identity: this host's names
@@ -693,14 +693,15 @@ func (s *Server) buildEmbeddedFleetNodeMCPResolver(hostname string, log interfac
 		log.Debug("Embedded agent: MCP disabled; quicbaas MCP preset will not be resolved")
 		return nil
 	}
-	if s.xkmsCA == nil {
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
 		log.Warn("Embedded agent: CA unavailable; quicbaas MCP preset will not be resolved (no agent cert)")
 		return nil
 	}
 
 	endpoint := embeddedFleetNodeMCPEndpoint(&s.config.Server)
 
-	issuer, err := service.NewXKMSFleetNodeCertIssuer(s.xkmsCA)
+	issuer, err := service.NewXKMSFleetNodeCertIssuer(ca)
 	if err != nil {
 		log.Warnf("Embedded agent: MCP preset resolver disabled (cert issuer init failed): %v", err)
 		return nil

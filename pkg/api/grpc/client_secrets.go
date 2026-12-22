@@ -326,17 +326,15 @@ func clientSecretRotationPolicy(policy *service.SecretRotationPolicy) (*pb.Secre
 	}
 	// A zero NextRotation is "not scheduled", 0 on the wire; its Unix()
 	// would be a large negative timestamp.
-	var nextRotation int64
-	if !policy.NextRotation.IsZero() {
-		nextRotation = policy.NextRotation.Unix()
+	out := &pb.SecretRotationPolicy{
+		Enabled:        policy.Enabled,
+		RetainVersions: retainVersions,
+		RotationLambda: policy.RotationLambda,
 	}
-	return &pb.SecretRotationPolicy{
-		Enabled:         policy.Enabled,
-		IntervalSeconds: int64(policy.Interval / time.Second),
-		NextRotation:    nextRotation,
-		RetainVersions:  retainVersions,
-		RotationLambda:  policy.RotationLambda,
-	}, nil
+	if err := SetSecretRotationTimes(out, policy.NextRotation, policy.Interval); err != nil {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "Client.SetRotationPolicy", Err: err}
+	}
+	return out, nil
 }
 
 // RollbackSecret rolls back to a previous version.
