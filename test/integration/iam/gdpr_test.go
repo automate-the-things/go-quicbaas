@@ -703,15 +703,19 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
 	// Writes run as the system admin, reads as the tenant's admin.
+	sys := cluster
 	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	for _, format := range []string{"csv", "xml"} {
 		t.Run(format+"_refused", func(t *testing.T) {
+			// The format is checked after the caller (go-quicbaas#2945): the
+			// tenant admin's own export request is refused for its format.
+			caller, callerTenant, userID := ownExportCaller(t, sys)
 			body, err := json.Marshal(ExportRequest{Format: format})
 			require.NoError(t, err)
 
-			resp, err := cluster.rawPost(
-				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+generateGDPRUserID()+"/gdpr/export",
+			resp, err := caller.rawPost(
+				caller.httpEndpoint+"/api/v1/tenants/"+callerTenant+"/users/"+userID+"/gdpr/export",
 				"application/json",
 				bytes.NewReader(body),
 			)
@@ -724,7 +728,6 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 
 	// Another account's export request is refused to the tenant's admin
 	// and to the system admin alike (go-quicbaas#2945).
-	sys := setupGDPRCluster(t)
 	for name, caller := range map[string]*testCluster{"tenant_admin": cluster, "system_admin": sys} {
 		t.Run("another_account_refused_"+name, func(t *testing.T) {
 			body, err := json.Marshal(ExportRequest{Format: "json"})
@@ -2063,23 +2066,16 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 
 // TestGDPR_ExportFormats tests that only JSON exports are accepted (#1724).
 func TestGDPR_ExportFormats(t *testing.T) {
-	cluster := setupGDPRCluster(t)
-	defer cluster.Close()
-
-	tenantID := sharedGDPRTenantID(t, cluster)
-	// Writes run as the system admin, reads as the tenant's admin.
-	sys := cluster
-	cluster = cluster.asGDPRCaller(t, tenantID)
+	sys := setupGDPRCluster(t)
+	defer sys.Close()
 
 	formats := []string{"json", "csv", "xml"}
 
 	for _, format := range formats {
-		// A format other than JSON is refused before the caller is checked;
-		// a JSON export is the tenant admin's own (ownExportCaller).
-		caller, callerTenant, userID := cluster, tenantID, createTestUser(t, sys, tenantID, generateGDPRUserID())
-		if format == "json" {
-			caller, callerTenant, userID = ownExportCaller(t, sys)
-		}
+		// The format is checked after the caller (go-quicbaas#2945), so every
+		// format is the tenant admin's own export (ownExportCaller): a CSV or
+		// XML request is then refused for its format alone.
+		caller, callerTenant, userID := ownExportCaller(t, sys)
 
 		exportReq := ExportRequest{
 			Format: format,
