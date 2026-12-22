@@ -46,7 +46,7 @@ func newQuotaService(t *testing.T, limit int) (*agentServiceImpl, *mockTaskStore
 	impl.SetTaskStore(tasks)
 
 	projects := NewInMemoryProjectStore()
-	if err := projects.Create(context.Background(), &Project{
+	if err := projects.Create(asAPIWriter(context.Background()), &Project{
 		ID: testProjectID, TenantID: quotaTenant, Name: "capped",
 		Quotas: ProjectQuotas{MaxConcurrency: limit},
 	}); err != nil {

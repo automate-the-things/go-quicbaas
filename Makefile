@@ -675,7 +675,7 @@ proto-gen: check-proto-tools ## Generate protobuf code from .proto files
 		--go_out=. --go_opt=paths=source_relative \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		--go-grpc_opt=require_unimplemented_servers=false \
-		$(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto
+		$(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto $(PROTO_DIR)/idp/*.proto
 	@echo "$(GREEN)Protobuf code generated successfully$(NC)"
 
 .PHONY: proto-lint
@@ -683,7 +683,7 @@ proto-lint: ## Lint proto files
 	@echo "$(BLUE)Linting proto files...$(NC)"
 	@if ! command -v buf > /dev/null; then \
 		echo "$(YELLOW)buf not installed, using protoc lint...$(NC)"; \
-		$(PROTOC) --descriptor_set_out=/dev/null $(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto; \
+		$(PROTOC) --descriptor_set_out=/dev/null $(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto $(PROTO_DIR)/idp/*.proto; \
 	else \
 		$(BUF) lint; \
 	fi
@@ -2135,7 +2135,7 @@ FEATURE_PATHS_orchestrator      := test/integration/orchestrator/ test/integrati
 FEATURE_PATHS_parameter_store   := test/integration/parameter_store/
 FEATURE_PATHS_placement         := test/integration/placement/ pkg/scheduler/placement/
 FEATURE_PATHS_project           := test/integration/project/
-FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go
+FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go cmd/quicbaasd/sdlc_loop_e2e_armmerge_test.go
 FEATURE_PATHS_raft              := test/integration/raft/
 FEATURE_PATHS_rag               := test/integration/rag/
 FEATURE_PATHS_registry          := test/integration/cli/registry_test.go pkg/registry/ sdk/go/client/registry/
@@ -5099,11 +5099,11 @@ integration-bench: ## Run integration benchmarks
 # IAM is always compiled (no build tag), so these targets use the standard
 # test tag set.
 .PHONY: test-iam
-# pkg/iam's secret tests each derive PBKDF2-SHA256 at the production 600,000
-# iterations, which the race detector slows down a lot. Most of them run in
-# parallel, but on a small runner the package can still pass go test's
-# default 10m timeout.
-IAM_RACE_TIMEOUT := 30m
+# pkg/iam's test binary issues and verifies client secrets at a lowered
+# PBKDF2 work factor (secret_kdf_workfactor_test.go, #721); only the tests
+# about the production factor pay 600,000 iterations. The race pass took
+# 48s on 2026-11-13 (570s before), so it runs in go test's ordinary 10m.
+IAM_RACE_TIMEOUT := 10m
 
 test-iam: ## Run IAM unit tests
 	go test -v -race -count=1 -timeout=$(IAM_RACE_TIMEOUT) -tags '$(IAM_TEST_TAGS)' ./pkg/iam/...

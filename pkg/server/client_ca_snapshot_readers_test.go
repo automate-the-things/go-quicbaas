@@ -37,7 +37,7 @@ import (
 // only through clientCASnapshot, and that the cached cluster configuration is
 // the one built from the last member set.
 func TestClientCASnapshot_CeremonyAndClusterConfigRacingUpdateCA(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	if s.caAdapter == nil {
 		t.Fatal("the test server has no CA adapter")
 	}

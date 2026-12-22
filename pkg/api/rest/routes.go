@@ -640,14 +640,14 @@ func rawRouteSpecs() []RouteSpec {
 		// (handlers_sdlc_worker_image.go).
 		{Method: "GET", Pattern: "/api/v1/sdlc/worker-image", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSDLCWorkerImage }},
 		{Method: "POST", Pattern: "/api/v1/sdlc/worker-image/refresh", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRefreshSDLCWorkerImage }},
-		{Method: "GET", Pattern: "/api/v1/secrets-prefix/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSecretsByPrefix }},
-		{Method: "GET", Pattern: "/api/v1/secrets-versions/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListSecretVersions }},
-		{Method: "GET", Pattern: "/api/v1/secrets-watch/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleWatchSecrets }},
-		{Method: "GET", Pattern: "/api/v1/secrets/", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListSecrets }},
-		{Method: "DELETE", Pattern: "/api/v1/secrets/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleDeleteSecret }},
-		{Method: "GET", Pattern: "/api/v1/secrets/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetSecretOrVersions }},
-		{Method: "POST", Pattern: "/api/v1/secrets/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.handleSecretsPostAction }},
-		{Method: "PUT", Pattern: "/api/v1/secrets/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.handleSecretsPutAction }},
+		{Method: "GET", Pattern: "/api/v1/secrets-prefix/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleGetSecretsByPrefix) }},
+		{Method: "GET", Pattern: "/api/v1/secrets-versions/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleListSecretVersions) }},
+		{Method: "GET", Pattern: "/api/v1/secrets-watch/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleWatchSecrets) }},
+		{Method: "GET", Pattern: "/api/v1/secrets/", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleListSecrets) }},
+		{Method: "DELETE", Pattern: "/api/v1/secrets/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleDeleteSecret) }},
+		{Method: "GET", Pattern: "/api/v1/secrets/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.HandleGetSecretOrVersions) }},
+		{Method: "POST", Pattern: "/api/v1/secrets/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.handleSecretsPostAction) }},
+		{Method: "PUT", Pattern: "/api/v1/secrets/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return withNamedTenant("rest.Secrets", s.handleSecretsPutAction) }},
 		{Method: "POST", Pattern: "/api/v1/secrets/dynamic/credentials/{role}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGenerateDynamicCredential }},
 		{Method: "GET", Pattern: "/api/v1/secrets/dynamic/leases", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListDynamicSecretLeases }},
 		{Method: "DELETE", Pattern: "/api/v1/secrets/dynamic/leases/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRevokeDynamicSecretLease }},
@@ -868,6 +868,10 @@ func rawRouteSpecs() []RouteSpec {
 	// RAG surface: contributed by the rag build-tag variant.
 	specs = append(specs, ragRouteSpecs()...)
 
+	// OpenTofu http state backend: permission routes like the object
+	// routes above, listed method by method (stateBackendRouteSpecs).
+	specs = append(specs, stateBackendRouteSpecs()...)
+
 	// Module-only surfaces (routes_iam.go) that DO derive their Auth from the
 	// PEP mapper the same way the surfaces above do: every one of these chi
 	// mounts is wrapped in useAPIAuthzMiddleware on the legacy listener, so
@@ -927,6 +931,26 @@ func ociRegistryRouteSpecs() []RouteSpec {
 		{Method: "PUT", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
 		{Method: "PATCH", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
 		{Method: "DELETE", Pattern: "/v2/*", Group: GroupOCIRegistry, Auth: RouteAuthPublic, Handler: oci},
+	}
+}
+
+// stateBackendRouteSpecs is the OpenTofu http state backend at
+// /api/v1/state/{name}: one route per method the protocol uses, listed one
+// by one rather than with Handle, which would admit every method. They are
+// upload routes (a state can be large) and permission routes, stamped from
+// the frozen table (routes_permissions_generated.go): GET reads with
+// objstore:get, POST writes with objstore:put, DELETE removes with
+// objstore:delete, and LOCK and UNLOCK, which change what may write the
+// state, take objstore:put.
+func stateBackendRouteSpecs() []RouteSpec {
+	state := func(s *Server) http.HandlerFunc { return s.HandleStateBackend }
+	const pattern = "/api/v1/state/{" + stateBackendNameParam + "}"
+	return []RouteSpec{
+		{Method: http.MethodDelete, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: http.MethodGet, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: MethodLock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: http.MethodPost, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
+		{Method: MethodUnlock, Pattern: pattern, Group: GroupAPIUpload, Handler: state},
 	}
 }
 
