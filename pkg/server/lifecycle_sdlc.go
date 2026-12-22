@@ -516,14 +516,16 @@ func (s *Server) startSDLC() error {
 	s.migrateBindingAgents(migrateCtx, store)
 	migrateCancel()
 
-	// The attention inbox's barrier_sealed reader, built from the SAME
-	// broker-side TenantBarrierServicer facade every transport shares (see
-	// pkg/server/tenant_barrier_wiring.go). nil before the embedded qrdb
-	// node's tenant service is reachable — an honest "not yet available",
-	// not a reason to refuse the module (same pattern as Accounts below).
+	// The attention inbox's barrier_sealed reader: go-qrdb's public tenant
+	// barrier status read, served by the SAME broker-side
+	// TenantBarrierServicer facade every transport shares (see
+	// pkg/server/tenant_barrier_wiring.go), which applies the tenant read
+	// binding. nil before the embedded qrdb node's tenant service is
+	// reachable — an honest "not yet available", not a reason to refuse the
+	// module (same pattern as Accounts below).
 	var barrierReader sdlc.AttentionBarrierReader
 	if barrierSvc := s.buildTenantBarrierService(); barrierSvc != nil {
-		barrierReader = newTenantBarrierAttentionReader(barrierSvc)
+		barrierReader = service.NewTenantBarrierStatusClient(barrierSvc)
 	}
 
 	// The tenant SSH key store, read by OnboardRepo to check a repository's
