@@ -135,8 +135,9 @@ services:
     networks:
       - seal-test-network
     healthcheck:
-      # Readiness, including the seal auto-unseal, so the runner never races the barrier.
-      test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/ready"]
+      # Liveness: the node starts sealed (no TPM, no seal credential) and only the
+      # runner's unseal over the API makes it ready, so the runner starts on live.
+      test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/live"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -166,6 +167,9 @@ services:
       # The single seal-enabled node; NODE2 and NODE3 unset make a one-node deployment.
       - QUICBAAS_NODE1_URL=https://test-node1:8080
       - QUICBAAS_NODE1_GRPC=test-node1:50051
+      # The passphrase the harness initialises and unseals the node's system
+      # barrier with over the API (helpers.SealPassphraseEnv); the node reads none.
+      - QUICBAAS_TEST_SEAL_PASSPHRASE=tenantbarrier-integration-test-passphrase
     volumes:
       # PIV and mTLS fixture bundle, with the fixture CA under ca-keystore/.
       - ./certs:/etc/quicbaas/certs
