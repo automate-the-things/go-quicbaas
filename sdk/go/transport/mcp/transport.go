@@ -477,7 +477,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isProject := isMCPProjectService(service)
 	isSDLC := isMCPSDLCService(service)
 	isCertificate := isMCPCertificateService(service)
-	isMessaging := isMCPMessagingService(service)
 	isObjectStorage := isMCPObjectStorageService(service)
 	isObjectStorageAdmin := isMCPObjectStorageAdminService(service)
 	isPIV := isMCPPIVService(service)
@@ -573,12 +572,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	} else if isCertificate {
 		ch := newCertificateHandler(t)
 		arguments, err = ch.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-	} else if isMessaging {
-		mh := newMessagingHandler(t)
-		arguments, err = mh.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
 		}
@@ -720,12 +713,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isCertificate {
 		ch := newCertificateHandler(t)
 		return ch.transformResponse(method, reqBody, result)
-	}
-
-	// Transform response for Messaging service.
-	if isMessaging {
-		mh := newMessagingHandler(t)
-		return mh.transformResponse(method, result)
 	}
 
 	// Transform response for ObjectStorage service.
@@ -1345,11 +1332,6 @@ func ToolName(service, method string) string {
 			return toolName
 		}
 		return "quicbaas_certificate_" + camelToSnake(method)
-	case "Messaging":
-		if toolName, ok := mapMessagingMethodToTool(method); ok {
-			return toolName
-		}
-		return "quicbaas_msg_" + camelToSnake(method)
 	case "ObjectStorage":
 		if toolName, ok := mapObjectStorageMethodToTool(method); ok {
 			return toolName

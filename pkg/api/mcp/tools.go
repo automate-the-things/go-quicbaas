@@ -264,9 +264,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerSchedulerTools()
 	r.registerPlacementTools()
 
-	// Register Messaging tools
-	r.registerMsgTools()
-
 	// Register Vector Database tools
 	r.registerVectorTools()
 
@@ -1395,11 +1392,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's an Object Transfer tool
 		if isObjectTransferTool(name) {
 			return r.executeObjectTransferTool(ctx, name, args)
-		}
-
-		// Check if it is a Messaging tool
-		if isMsgTool(name) {
-			return r.executeMsgTool(ctx, name, args)
 		}
 
 		// Check if it is an XKMS-compatible tool

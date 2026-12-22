@@ -491,30 +491,6 @@ func TestIsCertificateTool_AllBranches(t *testing.T) {
 	assert.False(t, isCertificateTool(""))
 }
 
-func TestIsMsgTool_AllBranches(t *testing.T) {
-	msgTools := []string{
-		"quicbaas_msg_create_channel",
-		"quicbaas_msg_delete_channel",
-		"quicbaas_msg_get_channel",
-		"quicbaas_msg_list_channels",
-		"quicbaas_msg_publish",
-		"quicbaas_msg_subscribe",
-		"quicbaas_msg_unsubscribe",
-		"quicbaas_msg_stats",
-		"quicbaas_msg_publish_delta",
-		"quicbaas_msg_channel_stats",
-		"quicbaas_msg_dedup_stats",
-	}
-
-	for _, name := range msgTools {
-		assert.True(t, isMsgTool(name), "expected %s to be messaging tool", name)
-	}
-
-	assert.False(t, isMsgTool("quicbaas_kms_encrypt"))
-	assert.False(t, isMsgTool("qrdb_put"))
-	assert.False(t, isMsgTool(""))
-}
-
 // =============================================================================
 // RAG Build Context Tests (handleRAGBuildContext at 0% coverage)
 // =============================================================================

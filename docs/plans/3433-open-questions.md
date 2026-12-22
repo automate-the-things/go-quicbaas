@@ -319,11 +319,18 @@ naming contract and a case to the node-level check
 Done: the parameter store, agent accounts (`AccountService`), prompt sets
 (`PromptService`), the agent catalog (`AgentCatalogService`), attestation
 (`AttestationService`), dynamic secrets (`DynamicSecretsService`),
-embedding (`EmbeddingService`).
+embedding (`EmbeddingService`), messaging (`MessagingService`).
 
-Remaining, in this order: KMS (KeyManagement), messaging, object storage
+Waiting on the CLI: KMS (KeyManagement) and secrets management. The CLI's
+MCP factories (`cmd/quicbaas/factories_mcp_kms.go` and its secrets twin) call
+the hand-registered `quicbaas_kms_*` and `quicbaas_secrets_*` tools
+directly, including verbs the SDK's clients do not have (encrypt, decrypt,
+backend test, key safety), so those tools stay until the CLI moves to the
+derived tools or the SDK.
+
+Remaining, in this order: object storage
 and its admin, Ollama, orchestrator, project, RAG, registry, scheduler,
-SDLC, secrets management, services, SSH, vector and its admin, federation,
+SDLC, services, SSH, vector and its admin, federation,
 session. For each, the gRPC transport's verb must call only unary methods of
 services the module registers on the node (a streaming verb keeps no MCP
 tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.

@@ -191,7 +191,6 @@ arguments are in its `inputSchema` from `tools/list`.
 - `quicbaas_vector_*` — vector search, statistics, health and administration
 - `quicbaas_object_*` — object storage, backends, policies, quotas and
   administration
-- `quicbaas_msg_*` — messaging channels, publish and subscribe
 
 The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicbaas_kv_delete`) take an optional `expectedVersion`. When it is given, the write is applied only if the key's current version equals it; a key that does not exist has version 0, so `expectedVersion` 0 means create-only. On a mismatch the call fails with a resource-conflict tool error and nothing changes. When it is omitted, the write is unconditional. The get tool (`qrdb_get` / `quicbaas_kv_get`) returns the key's current version, read together with the value, so a caller can read a key and pass that version back as `expectedVersion`. A successful conditional put returns the new version, `expectedVersion` + 1.
 
@@ -296,6 +295,7 @@ These services are reached over MCP only through their derived tools:
 - `quicbaas.attestation.v1.AttestationService` — attestation, endorsements and reference values
 - `quicbaas.dynamicsecrets.v1.DynamicSecretsService` — dynamic secret roles and leases
 - `quicbaas.embedding.v1.EmbeddingService` — embedding providers, generation and cache
+- `quicbaas.messaging.v1.MessagingService` — messaging channels, publish and subscribe
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store
 - `quicbaas.prompt.v1.PromptService` — the prompt store
 

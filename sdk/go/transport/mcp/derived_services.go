@@ -114,6 +114,20 @@ var derivedServices = []derivedService{
 		"GetCacheStats":           pb.EmbeddingService_EmbeddingGetCacheStats_FullMethodName,
 		"ClearCache":              pb.EmbeddingService_EmbeddingClearCache_FullMethodName,
 	}},
+	{name: "messaging", matches: isMCPMessagingService, methods: map[string]string{
+		"CreateChannel":   pb.MessagingService_CreateChannel_FullMethodName,
+		"DeleteChannel":   pb.MessagingService_DeleteChannel_FullMethodName,
+		"GetChannel":      pb.MessagingService_GetChannel_FullMethodName,
+		"ListChannels":    pb.MessagingService_ListChannels_FullMethodName,
+		"Subscribe":       pb.MessagingService_Subscribe_FullMethodName,
+		"Unsubscribe":     pb.MessagingService_Unsubscribe_FullMethodName,
+		"Publish":         pb.MessagingService_Publish_FullMethodName,
+		"PublishDelta":    pb.MessagingService_PublishDelta_FullMethodName,
+		"WatchChannel":    pb.MessagingService_WatchChannel_FullMethodName,
+		"GetStats":        pb.MessagingService_GetStats_FullMethodName,
+		"GetDedupStats":   pb.MessagingService_GetDedupStats_FullMethodName,
+		"GetChannelStats": pb.MessagingService_GetChannelStats_FullMethodName,
+	}},
 }
 
 // derivedServiceFor returns the derived service the SDK service name

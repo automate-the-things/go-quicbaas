@@ -604,21 +604,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_secrets_update_status":       {"secrets", "write"},
 	"quicbaas_secrets_delete":              {"secrets", "delete"},
 
-	// Messaging -> messaging, taken from the
-	// quicbaas.messaging.v1.MessagingService gRPC block verbatim.
-	"quicbaas_msg_create_channel": {"messaging", "channel_create"},
-	"quicbaas_msg_get_channel":    {"messaging", "channel_read"},
-	"quicbaas_msg_list_channels":  {"messaging", "channel_list"},
-	"quicbaas_msg_delete_channel": {"messaging", "channel_delete"},
-	"quicbaas_msg_publish":        {"messaging", "publish"},
-	"quicbaas_msg_publish_delta":  {"messaging", "publish"},
-	"quicbaas_msg_subscribe":      {"messaging", "subscribe"},
-	"quicbaas_msg_watch_channel":  {"messaging", "watch"},
-	"quicbaas_msg_unsubscribe":    {"messaging", "unsubscribe"},
-	"quicbaas_msg_stats":          {"messaging", "stats"},
-	"quicbaas_msg_channel_stats":  {"messaging", "stats"},
-	"quicbaas_msg_dedup_stats":    {"messaging", "stats"},
-
 	// Vector index administration and the namespace / stats verbs that the
 	// prefix table would otherwise resolve too coarsely. Values come from the
 	// quicbaas.vector.v1.VectorAdmin and VectorDB gRPC blocks verbatim, so a
