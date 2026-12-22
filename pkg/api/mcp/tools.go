@@ -249,9 +249,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerCertificateTools()
 	r.registerTrustTools()
 	r.registerRegistryTools()
-
-	// Register Project tools
-	r.registerProjectTools()
 	r.registerSDLCTools()
 
 	r.registerCostSettingsTools()
@@ -1301,11 +1298,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's a Vector Database tool
 		if isVectorTool(name) {
 			return r.executeVectorTool(ctx, name, args)
-		}
-
-		// Check if it's a Project tool
-		if isProjectTool(name) {
-			return r.executeProjectTool(ctx, name, args)
 		}
 
 		// SDLC module: forge bindings and deliveries

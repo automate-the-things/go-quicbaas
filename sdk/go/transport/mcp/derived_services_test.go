@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/messaging"
 	osadmin "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
+	projectclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/project"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	registryclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
@@ -115,6 +116,7 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.EmbeddingService_ServiceDesc.ServiceName:      &pb.EmbeddingService_ServiceDesc,
 	pb.MessagingService_ServiceDesc.ServiceName:      &pb.MessagingService_ServiceDesc,
 	pb.ObjectStorageAdmin_ServiceDesc.ServiceName:    &pb.ObjectStorageAdmin_ServiceDesc,
+	pb.ProjectService_ServiceDesc.ServiceName:        &pb.ProjectService_ServiceDesc,
 	pb.RegistryService_ServiceDesc.ServiceName:       &pb.RegistryService_ServiceDesc,
 	pb.ServicesService_ServiceDesc.ServiceName:       &pb.ServicesService_ServiceDesc,
 }
@@ -208,6 +210,14 @@ var derivedVerbCases = []derivedVerbCase{
 	{objectStorageAdminServiceName, "GetGarbageCollectionProgress", &osadmin.GetGarbageCollectionProgressRequest{OperationID: "op"}},
 	{objectStorageAdminServiceName, "RepairObject", &osadmin.RepairObjectRequest{Key: "k"}},
 	{objectStorageAdminServiceName, "CompactBackend", &osadmin.CompactBackendRequest{Name: "b"}},
+	{"quicbaas.Project", "Create", &projectclient.CreateProjectRequest{TenantID: "t1", Name: "web"}},
+	{"quicbaas.Project", "Get", &projectclient.GetProjectRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.Project", "GetByName", &projectclient.GetProjectByNameRequest{TenantID: "t1", Name: "web"}},
+	{"quicbaas.Project", "Update", &projectclient.UpdateProjectRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.Project", "Delete", &projectclient.DeleteProjectRequest{TenantID: "t1", ProjectID: "p1"}},
+	{"quicbaas.Project", "List", &projectclient.ListProjectsRequest{TenantID: "t1"}},
+	{"quicbaas.Project", "GrantFleetNodeRole", &projectclient.GrantFleetNodeRoleRequest{TenantID: "t1", ProjectID: "p1", FleetNodeID: "n1", Role: "worker"}},
+	{"quicbaas.Project", "RevokeFleetNodeRole", &projectclient.RevokeFleetNodeRoleRequest{TenantID: "t1", ProjectID: "p1", FleetNodeID: "n1"}},
 	{registryclient.ServiceName, "Register", &registryclient.RegisterRequest{Instance: registryclient.ServiceInstance{Service: "svc"}, TTLSeconds: 30}},
 	{registryclient.ServiceName, "Renew", &registryclient.RenewRequest{LeaseID: 7}},
 	{registryclient.ServiceName, "Deregister", &registryclient.DeregisterRequest{LeaseID: 7}},
@@ -531,5 +541,37 @@ func TestDerivedServices_RegistryAndServicesRoundTrip(t *testing.T) {
 	manifest, _ := calls[0].args["manifest"].(map[string]interface{})
 	if manifest["payload"] != "bQ==" || manifest["keyId"] != "k" {
 		t.Errorf("arguments = %v", calls[0].args)
+	}
+}
+
+// TestDerivedServices_ProjectRoundTrip asserts the Project verbs are served
+// on their derived tools: a role grant crosses as the request message's
+// protojson form, and a project read decodes into the SDK type.
+func TestDerivedServices_ProjectRoundTrip(t *testing.T) {
+	answer := func(tool string) *mcpgo.CallToolResult {
+		if tool == derivedToolName(pb.ProjectService_GetProject_FullMethodName) {
+			return mcpgo.NewToolResultText(`{"project":{"id":"p1","tenantId":"t1","name":"web","gitRepoUrl":"https://example.com/r.git"}}`)
+		}
+		return mcpgo.NewToolResultText(`{}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.ProjectService_ServiceDesc)
+	if _, err := projectclient.NewClient(tr).GrantFleetNodeRole(context.Background(), &projectclient.GrantFleetNodeRoleRequest{
+		TenantID: "t1", ProjectID: "p1", FleetNodeID: "n1", Role: projectclient.ProjectRoleWorker,
+	}); err != nil {
+		t.Fatalf("GrantFleetNodeRole: %v", err)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.ProjectService_GrantFleetNodeRole_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["projectId"] != "p1" || calls[0].args["nodeId"] != "n1" || calls[0].args["role"] != "worker" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+	got, err := projectclient.NewClient(tr).Get(context.Background(), "t1", "p1")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.ID != "p1" || got.TenantID != "t1" || got.Name != "web" || got.Git.RepoURL != "https://example.com/r.git" {
+		t.Errorf("project = %+v", got)
 	}
 }

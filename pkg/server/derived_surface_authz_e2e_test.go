@@ -51,6 +51,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/messaging"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/project"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
@@ -198,6 +199,15 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := tr.Request(ctx, services.ServiceName, "Start", &services.NameRequest{Name: "derived-surface"})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.ProjectService_ListProjects_FullMethodName,
+		tenantOnly: true,
+		request:    &pb.ListProjectsRequest{TenantId: "derived-surface"},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := project.NewClient(tr).List(ctx, &project.ListProjectsRequest{TenantID: "derived-surface"})
 			return err
 		},
 	},

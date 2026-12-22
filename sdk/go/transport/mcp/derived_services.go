@@ -139,6 +139,16 @@ var derivedServices = []derivedService{
 		"RepairObject":                 pb.ObjectStorageAdmin_RepairObject_FullMethodName,
 		"CompactBackend":               pb.ObjectStorageAdmin_CompactBackend_FullMethodName,
 	}},
+	{name: "project", matches: isMCPProjectService, methods: map[string]string{
+		"Create":              pb.ProjectService_CreateProject_FullMethodName,
+		"Get":                 pb.ProjectService_GetProject_FullMethodName,
+		"GetByName":           pb.ProjectService_GetProjectByName_FullMethodName,
+		"Update":              pb.ProjectService_UpdateProject_FullMethodName,
+		"Delete":              pb.ProjectService_DeleteProject_FullMethodName,
+		"List":                pb.ProjectService_ListProjects_FullMethodName,
+		"GrantFleetNodeRole":  pb.ProjectService_GrantFleetNodeRole_FullMethodName,
+		"RevokeFleetNodeRole": pb.ProjectService_RevokeFleetNodeRole_FullMethodName,
+	}},
 	{name: "registry", matches: isMCPRegistryService, methods: map[string]string{
 		"Register":   pb.RegistryService_Register_FullMethodName,
 		"Renew":      pb.RegistryService_Renew_FullMethodName,

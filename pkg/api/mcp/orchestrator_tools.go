@@ -3792,3 +3792,13 @@ func (r *ToolRegistry) executeOrchestratorInference(ctx context.Context, args ma
 	}
 	return string(raw), nil
 }
+
+// getOptionalBool returns the boolean argument when present, or nil when the
+// caller did not supply it — so an update can tell "unchanged" from "off".
+func getOptionalBool(args map[string]interface{}, key string) *bool {
+	v, ok := args[key].(bool)
+	if !ok {
+		return nil
+	}
+	return &v
+}

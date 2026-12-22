@@ -263,9 +263,6 @@ served by go-xkms's module and documented there:
 
 ### Projects and SDLC
 
-- `project_create`, `project_get`, `project_get_by_name`, `project_list`,
-  `project_update`, `project_delete`, `project_grant_fleet_node`,
-  `project_revoke_fleet_node` — projects and their fleet nodes
 - `sdlc_forges`, `sdlc_bind`, `sdlc_unbind`, `sdlc_binding`,
   `sdlc_onboard`, `sdlc_project_onboard` — forge bindings and onboarding
 - `sdlc_issue_create`, `sdlc_adopt_issue`, `sdlc_open_work`,
@@ -295,6 +292,7 @@ These services are reached over MCP only through their derived tools:
 - `quicbaas.embedding.v1.EmbeddingService` — embedding providers, generation and cache
 - `quicbaas.messaging.v1.MessagingService` — messaging channels, publish and subscribe
 - `quicbaas.objectstorage.v1.ObjectStorageAdmin` — object storage backends, garbage collection, repair and statistics
+- `quicbaas.project.v1.ProjectService` — projects and their fleet node roles
 - `quicbaas.registry.v1.RegistryService` — service registry: register, renew, deregister and resolve
 - `quicbaas.services.v1.ServicesService` — the service plane: deploy, redeploy, undeploy, start, stop, resume and restart a tenant's signed services
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store
