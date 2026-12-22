@@ -1,0 +1,397 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
+	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
+	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+// cleanupFaultFixture is a material fixture over a fault-injecting store,
+// with one minted credential and its cleanup record seeded in the system
+// namespace.
+type cleanupFaultFixture struct {
+	*materialFixture
+	fault *faultDSStore
+	bg    context.Context
+}
+
+func newCleanupFaultFixture(t *testing.T) *cleanupFaultFixture {
+	t.Helper()
+	fault := newFaultDSStore()
+	return &cleanupFaultFixture{
+		materialFixture: newMaterialFixtureOver(t, fault),
+		fault:           fault,
+		bg:              tenantctx.WithSystem(context.Background()),
+	}
+}
+
+// seed stores material under id and writes task as its cleanup record,
+// returning the record's bytes.
+func (f *cleanupFaultFixture) seed(t *testing.T, id string, task *mintCleanup) []byte {
+	t.Helper()
+	st, err := f.stores.storeFor(f.bg)
+	require.NoError(t, err)
+	require.NoError(t, st.Put(f.bg, credstore.ReferenceName(id), []byte("v")))
+	if task.GeneratorType == "" {
+		task.GeneratorType = credstore.GeneratorType
+	}
+	task.Credential = &credentials.Credential{CredentialID: id}
+	raw, err := json.Marshal(task)
+	require.NoError(t, err)
+	require.NoError(t, f.fault.inner.Put(f.bg, MintCleanupPrefix+id, raw))
+	return raw
+}
+
+// record reads the cleanup record of id, or nil when it is gone.
+func (f *cleanupFaultFixture) record(t *testing.T, id string) *mintCleanup {
+	t.Helper()
+	raw, err := f.fault.inner.Get(f.bg, MintCleanupPrefix+id)
+	if err != nil {
+		return nil
+	}
+	task := &mintCleanup{}
+	require.NoError(t, json.Unmarshal(raw, task))
+	return task
+}
+
+// failCleanupWritesFrom fails every write to a cleanup record from the n-th
+// one on (1-based); earlier writes land.
+func (f *cleanupFaultFixture) failCleanupWritesFrom(n int32, err error) {
+	var writes atomic.Int32
+	f.fault.putErr = func(key string) error {
+		if !strings.HasPrefix(key, MintCleanupPrefix) {
+			return nil
+		}
+		if writes.Add(1) >= n {
+			return err
+		}
+		return nil
+	}
+}
+
+func (f *cleanupFaultFixture) hasMaterial(id string) bool {
+	return f.stores.has("", credstore.ReferenceName(id))
+}
+
+// A record the scan cannot decode, or one with no credential, is skipped:
+// nothing is settled and the record stays for an operator.
+func TestRetryMintCleanups_SkipsAnUndecodableRecord(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	require.NoError(t, f.fault.inner.Put(f.bg, MintCleanupPrefix+"garbled", []byte("{not json")))
+	noCred, err := json.Marshal(&mintCleanup{GeneratorType: credstore.GeneratorType})
+	require.NoError(t, err)
+	require.NoError(t, f.fault.inner.Put(f.bg, MintCleanupPrefix+"nocred", noCred))
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.NoError(t, err)
+	require.Zero(t, settled)
+	for _, key := range []string{"garbled", "nocred"} {
+		_, err := f.fault.inner.Get(f.bg, MintCleanupPrefix+key)
+		require.NoError(t, err, "record %s was removed", key)
+	}
+}
+
+// A scan the store fails is an error, never a pass that found nothing.
+func TestRetryMintCleanups_ScanFailureIsAnError(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.seed(t, "cred-1", &mintCleanup{})
+	f.fault.scanErr = errors.New("scan unavailable")
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "scan unavailable")
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"))
+}
+
+// A record naming a generator this node does not have revokes nothing and
+// is kept.
+func TestRetryMintCleanups_UnknownGeneratorKeepsTheRecord(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.seed(t, "cred-1", &mintCleanup{GeneratorType: "no-such-generator"})
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "cred-1")
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"))
+	require.NotNil(t, f.record(t, "cred-1"))
+}
+
+// A claim the store fails revokes nothing: the material and the record stay
+// as the scan read them.
+func TestRetryMintCleanups_FailedClaimRevokesNothing(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	raw := f.seed(t, "cred-1", &mintCleanup{})
+	f.failCleanupWritesFrom(1, errors.New("write unavailable"))
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "write unavailable")
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"), "a pass that never owned the record revoked it")
+	got, err := f.fault.inner.Get(f.bg, MintCleanupPrefix+"cred-1")
+	require.NoError(t, err)
+	require.Equal(t, raw, got)
+}
+
+// A record another pass owns, its ownership still live, is left to it.
+func TestRetryMintCleanups_LiveOwnerIsLeftAlone(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.seed(t, "cred-1", &mintCleanup{ReclaimingAt: time.Now().UTC(), ReclaimToken: "other"})
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.NoError(t, err)
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"))
+	require.Equal(t, "other", f.record(t, "cred-1").ReclaimToken)
+}
+
+// A revoke the credential store fails hands the record back as the scan
+// read it, so the next pass may claim it at once.
+func TestRetryMintCleanups_FailedRevokeHandsTheRecordBack(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	raw := f.seed(t, "cred-1", &mintCleanup{})
+	f.stores.mu.Lock()
+	f.stores.failNextD = 1
+	f.stores.mu.Unlock()
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "revoke minted credential")
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"))
+	got, err := f.fault.inner.Get(f.bg, MintCleanupPrefix+"cred-1")
+	require.NoError(t, err)
+	require.Equal(t, raw, got, "the failed pass kept its ownership")
+
+	// The next pass claims it and settles it.
+	settled, err = f.svc.RetryMintCleanups(f.bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	require.False(t, f.hasMaterial("cred-1"))
+	require.Nil(t, f.record(t, "cred-1"))
+}
+
+// A settle the store fails after the revoke is an error, and the record is
+// handed back, never deleted.
+func TestRetryMintCleanups_FailedSettleKeepsTheRecord(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	raw := f.seed(t, "cred-1", &mintCleanup{})
+	// Write 1 is the claim, 2 the settle; the release lands.
+	var writes atomic.Int32
+	f.fault.putErr = func(key string) error {
+		if strings.HasPrefix(key, MintCleanupPrefix) && writes.Add(1) == 2 {
+			return errors.New("settle unavailable")
+		}
+		return nil
+	}
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "settle unavailable")
+	require.Zero(t, settled)
+	require.False(t, f.hasMaterial("cred-1"), "the revoke did not run")
+	got, err := f.fault.inner.Get(f.bg, MintCleanupPrefix+"cred-1")
+	require.NoError(t, err)
+	require.Equal(t, raw, got, "the record was not handed back")
+}
+
+// When the settle, the hand-back and the report that the revoke returned
+// all fail, the claim is left to lapse: a pass while it is live leaves the
+// record alone.
+func TestRetryMintCleanups_FailedHandBackLeavesTheOwnershipToLapse(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.seed(t, "cred-1", &mintCleanup{})
+	f.failCleanupWritesFrom(2, errors.New("write unavailable"))
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "write unavailable")
+	require.Zero(t, settled)
+	task := f.record(t, "cred-1")
+	require.NotNil(t, task)
+	require.NotEmpty(t, task.ReclaimToken, "the claim was not left to lapse")
+	require.False(t, task.Settled)
+
+	// A pass while the ownership is live leaves the record alone.
+	f.fault.putErr = nil
+	settled, err = f.svc.RetryMintCleanups(f.bg)
+	require.NoError(t, err)
+	require.Zero(t, settled)
+	require.NotNil(t, f.record(t, "cred-1"))
+}
+
+// A settled record is deleted by the next pass, unless the delete fails, which
+// is an error that keeps it.
+func TestRetryMintCleanups_SettledRecordIsDeleted(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.seed(t, "cred-1", &mintCleanup{Settled: true})
+	f.fault.deleteErr = errors.New("delete unavailable")
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "delete unavailable")
+	require.Zero(t, settled)
+	require.NotNil(t, f.record(t, "cred-1"))
+
+	f.fault.deleteErr = nil
+	settled, err = f.svc.RetryMintCleanups(f.bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	require.Nil(t, f.record(t, "cred-1"))
+	require.True(t, f.hasMaterial("cred-1"), "a settled record's pass revoked again")
+}
+
+// A completed record is left for its issuer within twice the grace, and
+// dropped once past it without revoking the material its lease governs.
+func TestRetryMintCleanups_CompletedRecordIsDroppedPastTheGrace(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.seed(t, "cred-1", &mintCleanup{Completed: true, ReservedAt: time.Now().UTC()})
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.NoError(t, err)
+	require.Zero(t, settled)
+	require.NotNil(t, f.record(t, "cred-1"))
+
+	f.svc.pendingMintGrace = 0
+	settled, err = f.svc.RetryMintCleanups(f.bg)
+	require.NoError(t, err)
+	require.Equal(t, 1, settled)
+	require.Nil(t, f.record(t, "cred-1"))
+	require.True(t, f.hasMaterial("cred-1"), "a completed issuance's material was revoked")
+}
+
+// A pending record past the grace whose credential record cannot be read is
+// an error: the issuance is neither completed nor cancelled.
+func TestRetryMintCleanups_PendingRecordUnreadableCredentialIsAnError(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	raw := f.seed(t, "cred-1", &mintCleanup{Pending: true, ReservedAt: time.Now().UTC().Add(-time.Hour)})
+	f.svc.pendingMintGrace = 0
+	f.fault.getErr = errors.New("read unavailable")
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "read unavailable")
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"))
+	got, err := f.fault.inner.Get(f.bg, MintCleanupPrefix+"cred-1")
+	require.NoError(t, err)
+	require.Equal(t, raw, got)
+}
+
+// A pending record past the grace whose claim the store fails revokes
+// nothing.
+func TestRetryMintCleanups_PendingRecordFailedClaimRevokesNothing(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	raw := f.seed(t, "cred-1", &mintCleanup{Pending: true, ReservedAt: time.Now().UTC().Add(-time.Hour)})
+	f.svc.pendingMintGrace = 0
+	f.failCleanupWritesFrom(1, errors.New("write unavailable"))
+
+	settled, err := f.svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "write unavailable")
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"))
+	got, err := f.fault.inner.Get(f.bg, MintCleanupPrefix+"cred-1")
+	require.NoError(t, err)
+	require.Equal(t, raw, got)
+}
+
+
+// cleanupRecords returns the cleanup records left in the system namespace.
+func (f *cleanupFaultFixture) cleanupRecords(t *testing.T) []*mintCleanup {
+	t.Helper()
+	var out []*mintCleanup
+	require.NoError(t, f.fault.inner.Scan(f.bg, MintCleanupPrefix, func(_ string, value []byte) error {
+		task := &mintCleanup{}
+		require.NoError(t, json.Unmarshal(value, task))
+		out = append(out, task)
+		return nil
+	}))
+	return out
+}
+
+// A role the store cannot read is an error, and nothing is minted.
+func TestDynamicSecrets_GenerateRoleReadFailureMintsNothing(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.fault.getErr = errors.New("read unavailable")
+
+	_, err := f.svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.ErrorContains(t, err, "read unavailable")
+	f.stores.mu.Lock()
+	defer f.stores.mu.Unlock()
+	require.Empty(t, f.stores.data[""])
+}
+
+// A role record that does not decode is refused, never read as no role.
+func TestDynamicSecrets_GenerateUndecodableRoleIsRefused(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	require.NoError(t, f.fault.inner.Put(f.bg, RolePrefix+"app-token", []byte("{not json")))
+
+	_, err := f.svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.Error(t, err)
+	require.False(t, quicbaasErrors.IsNotFound(err), "an undecodable role read as no role: %v", err)
+	f.stores.mu.Lock()
+	defer f.stores.mu.Unlock()
+	require.Empty(t, f.stores.data[""])
+}
+
+// An issuance whose record cannot be reserved mints nothing.
+func TestDynamicSecrets_GenerateReserveFailureMintsNothing(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.fault.failWritesUnder(MintCleanupPrefix, errors.New("write unavailable"))
+
+	_, err := f.svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.ErrorContains(t, err, "write unavailable")
+	f.stores.mu.Lock()
+	defer f.stores.mu.Unlock()
+	require.Empty(t, f.stores.data[""])
+	require.Empty(t, f.cleanupRecords(t))
+}
+
+// A failed mint whose record cannot be cancelled leaves it pending, for the
+// cleanup to claim.
+func TestDynamicSecrets_FailedMintUncancelledRecordStaysPending(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.stores.mu.Lock()
+	f.stores.putErr = errors.New("mint unavailable")
+	f.stores.mu.Unlock()
+	f.failCleanupWritesFrom(2, errors.New("write unavailable"))
+
+	_, err := f.svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.ErrorContains(t, err, "mint unavailable")
+	records := f.cleanupRecords(t)
+	require.Len(t, records, 1)
+	require.True(t, records[0].Pending)
+	require.False(t, records[0].Cancelled)
+}
+
+// A failed mint whose revoke fails keeps its cancelled record, so the
+// cleanup revokes a late write.
+func TestDynamicSecrets_FailedMintUnrevokedKeepsItsCancelledRecord(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.stores.mu.Lock()
+	f.stores.putErr = errors.New("mint unavailable")
+	f.stores.failNextD = 1
+	f.stores.mu.Unlock()
+
+	_, err := f.svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.ErrorContains(t, err, "mint unavailable")
+	records := f.cleanupRecords(t)
+	require.Len(t, records, 1)
+	require.True(t, records[0].Cancelled)
+	require.False(t, records[0].Pending)
+}
+
+// With no pending grace the issuer's mint runs on the caller's context and
+// the issuance completes.
+func TestDynamicSecrets_GenerateWithNoPendingGrace(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.svc.pendingMintGrace = 0
+
+	resp := f.generate(t, f.bg, time.Hour)
+	require.True(t, f.hasMaterial(resp.Credential.CredentialID))
+}
