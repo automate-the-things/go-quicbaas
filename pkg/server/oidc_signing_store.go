@@ -199,6 +199,42 @@ func (s *oidcKeyMaterialStore) Delete(ctx context.Context, key string) error {
 	return fence.deleteMaterial(ctx, s.tx, key, oidcSigningKeysPrefix+key)
 }
 
+// CompareAndDelete removes key material only while it holds expected. go-xkms
+// removes a key's record, blob and delete-intent marker with it, so it is
+// fenced as Delete is: one transaction with the lease and the version
+// record, refused without the fence or outside the key it rotates. Material
+// that does not hold expected under a held lease is reported as not deleted.
+// It shadows the embedded store's unfenced verb.
+func (s *oidcKeyMaterialStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	fence, ok := oidcFenceFrom(ctx)
+	if !ok {
+		return false, &OIDCRotationUnfencedError{Key: key, Op: "delete"}
+	}
+	if !fence.ownsMaterial(key) {
+		return false, &OIDCRotationFencedError{Key: key}
+	}
+	if err := oidcMaterialDeleteHook(key); err != nil {
+		return false, err
+	}
+	return fence.compareDeleteMaterial(ctx, s.tx, key, oidcSigningKeysPrefix+key, expected)
+}
+
+// CompareAndSwap replaces key material only while it holds expected. go-xkms
+// replaces an earlier generation's delete-intent marker with it, so it is
+// fenced as Put is: one transaction with the lease, refused without the
+// fence or outside the key it rotates. It shadows the embedded store's
+// unfenced verb.
+func (s *oidcKeyMaterialStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, []byte, error) {
+	fence, ok := oidcFenceFrom(ctx)
+	if !ok {
+		return false, nil, &OIDCRotationUnfencedError{Key: key, Op: "swap"}
+	}
+	if !fence.ownsMaterial(key) {
+		return false, nil, &OIDCRotationFencedError{Key: key}
+	}
+	return fence.swapMaterial(ctx, s.tx, key, oidcSigningKeysPrefix+key, expected, next)
+}
+
 // oidcMaterialDeleteHook runs before each fenced delete of key material;
 // tests fail it to interrupt a multi-call delete part way.
 var oidcMaterialDeleteHook = func(string) error { return nil }
@@ -1128,8 +1164,8 @@ func (f *oidcVersionFence) putMaterial(ctx context.Context, tx transport.Transac
 	defer f.materialMu.Unlock()
 	known := f.material[key]
 	if !known.present && f.wroteBlobOf(key) {
-		// go-xkms deletes a key's blob and then its metadata in two calls,
-		// so an interrupted delete leaves metadata without a blob. This
+		// An earlier go-xkms deleted a key's blob and then its metadata in
+		// two calls, so a store it wrote can hold metadata without a blob. This
 		// holder has written the key's blob in this rotation, so it may
 		// replace that leftover: the write compares the value the store
 		// holds now, read under the lease, as well as the lease itself.
@@ -1226,6 +1262,66 @@ func (f *oidcVersionFence) deleteMaterial(ctx context.Context, tx transport.Tran
 		return &OIDCRotationFencedError{Key: key}
 	}
 	f.material[key] = oidcMaterial{written: known.written}
+	return nil
+}
+
+// compareDeleteMaterial removes key, stored as storeKey, in one transaction
+// that holds only while the lease is still this holder's, the version record
+// still holds the value this fence expects (or is still absent), and key
+// still holds expected. Under a held lease, key holding other bytes or none
+// is reported as not deleted; a lease lost is fenced.
+func (f *oidcVersionFence) compareDeleteMaterial(ctx context.Context, tx transport.TransactionClient, key, storeKey string, expected []byte) (bool, error) {
+	f.materialMu.Lock()
+	defer f.materialMu.Unlock()
+	f.mu.Lock()
+	committed, err := f.leasedWrite(ctx, tx,
+		transport.Op{Type: transport.OpDelete, Key: []byte(storeKey)},
+		f.recordCompare(),
+		oidcKeyCompare(storeKey, expected, true))
+	f.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	if !committed {
+		return false, f.refusalOf(ctx, tx, key)
+	}
+	if known, ok := f.material[key]; ok {
+		f.material[key] = oidcMaterial{written: known.written}
+	}
+	return true, nil
+}
+
+// swapMaterial writes next under key, stored as storeKey, in one transaction
+// that holds only while the lease is still this holder's and key still holds
+// expected. Under a held lease, key holding other bytes or none is reported
+// as not swapped; a lease lost is fenced.
+func (f *oidcVersionFence) swapMaterial(ctx context.Context, tx transport.TransactionClient, key, storeKey string, expected, next []byte) (bool, []byte, error) {
+	f.materialMu.Lock()
+	defer f.materialMu.Unlock()
+	committed, err := f.leasedWrite(ctx, tx,
+		transport.Op{Type: transport.OpPut, Key: []byte(storeKey), Value: next},
+		oidcKeyCompare(storeKey, expected, true))
+	if err != nil {
+		return false, nil, err
+	}
+	if !committed {
+		return false, nil, f.refusalOf(ctx, tx, key)
+	}
+	f.wroteMaterial(key, next)
+	return true, nil, nil
+}
+
+// refusalOf is refusal for a write of key material: nil while the lease is
+// still this holder's, and *OIDCRotationFencedError naming key once it is
+// lost.
+func (f *oidcVersionFence) refusalOf(ctx context.Context, tx transport.TransactionClient, key string) error {
+	held, err := f.holdsLease(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return &OIDCRotationFencedError{Key: key}
+	}
 	return nil
 }
 
