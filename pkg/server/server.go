@@ -512,6 +512,10 @@ type Server struct {
 	// started by startOrchestration and stopped at shutdown.
 	orchSweeps *orchestrationSweeps
 
+	// orchSweepStarting, when set, is called with the sweeper just before
+	// its goroutine starts. Tests set it to see what the first sweep sees.
+	orchSweepStarting func(sweeper jobSweeper)
+
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
