@@ -52,7 +52,7 @@ func startScopedTimeSeriesNode(t *testing.T) *qrdbnode.Node {
 	t.Cleanup(func() { _ = node.Close() })
 
 	for _, id := range []string{"acme", "globex"} {
-		_, err := node.Services().Tenant.CreateTenant(ctx, id, id, tenant.IsolationPrefix)
+		_, err := node.Services().Tenant.CreateTenant(ctx, id, id, tenant.IsolationPrefix, fixtureFirstAdmin())
 		require.NoError(t, err, "create tenant %s", id)
 	}
 	return node

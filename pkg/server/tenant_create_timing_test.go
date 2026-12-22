@@ -109,7 +109,10 @@ func TestTenantCreateTiming_Standalone(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	start := time.Now()
-	_, err := tm.CreateTenant(ctx, iam.CreateTenantOptions{ID: "timing-tenant", Name: "timing tenant"})
+	_, err := tm.CreateTenant(ctx, iam.CreateTenantOptions{
+		ID: "timing-tenant", Name: "timing tenant",
+		EngineOptions: []qrdbsdk.CreateTenantOption{fixtureFirstAdmin()},
+	})
 	total := time.Since(start)
 	require.NoError(t, err)
 
