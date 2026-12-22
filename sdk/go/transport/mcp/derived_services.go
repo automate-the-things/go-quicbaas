@@ -58,6 +58,16 @@ var derivedServices = []derivedService{
 		"ReserveSession":   pb.AccountService_ReserveAccountSession_FullMethodName,
 		"ReleaseSession":   pb.AccountService_ReleaseAccountSession_FullMethodName,
 	}},
+	{name: "prompt", matches: isMCPPromptsService, methods: map[string]string{
+		"List":      pb.PromptService_ListPrompts_FullMethodName,
+		"Get":       pb.PromptService_GetPrompt_FullMethodName,
+		"Effective": pb.PromptService_GetEffectivePrompt_FullMethodName,
+		"Diff":      pb.PromptService_DiffPrompt_FullMethodName,
+		"History":   pb.PromptService_GetPromptHistory_FullMethodName,
+		"Put":       pb.PromptService_PutPrompt_FullMethodName,
+		"Rollback":  pb.PromptService_RollbackPrompt_FullMethodName,
+		"Reset":     pb.PromptService_ResetPrompt_FullMethodName,
+	}},
 }
 
 // derivedServiceFor returns the derived service the SDK service name

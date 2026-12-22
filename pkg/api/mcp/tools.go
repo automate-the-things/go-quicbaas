@@ -262,7 +262,6 @@ func (r *ToolRegistry) registerTools() {
 	// Register Project tools
 	r.registerProjectTools()
 	r.registerSDLCTools()
-	r.registerPromptTools()
 
 	r.registerCostSettingsTools()
 	r.registerAgentCatalogTools()
@@ -1345,9 +1344,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// SDLC module: forge bindings and deliveries
 		if isSDLCTool(name) {
 			return r.executeSDLCTool(ctx, name, args)
-		}
-		if isPromptTool(name) {
-			return r.executePromptTool(ctx, name, args)
 		}
 
 		if isSSHTool(name) {
