@@ -4800,8 +4800,13 @@ type SecretRotationPolicy struct {
 	NextRotation    int64                  `protobuf:"varint,3,opt,name=next_rotation,json=nextRotation,proto3" json:"next_rotation,omitempty"` // Unix timestamp
 	RetainVersions  int32                  `protobuf:"varint,4,opt,name=retain_versions,json=retainVersions,proto3" json:"retain_versions,omitempty"`
 	RotationLambda  string                 `protobuf:"bytes,5,opt,name=rotation_lambda,json=rotationLambda,proto3" json:"rotation_lambda,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The sub-second parts of next_rotation and interval_seconds, 0 to
+	// 999999999: a policy read and written back keeps its deadline and interval
+	// to the nanosecond.
+	NextRotationNanos int32 `protobuf:"varint,6,opt,name=next_rotation_nanos,json=nextRotationNanos,proto3" json:"next_rotation_nanos,omitempty"`
+	IntervalNanos     int32 `protobuf:"varint,7,opt,name=interval_nanos,json=intervalNanos,proto3" json:"interval_nanos,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SecretRotationPolicy) Reset() {
@@ -4867,6 +4872,20 @@ func (x *SecretRotationPolicy) GetRotationLambda() string {
 		return x.RotationLambda
 	}
 	return ""
+}
+
+func (x *SecretRotationPolicy) GetNextRotationNanos() int32 {
+	if x != nil {
+		return x.NextRotationNanos
+	}
+	return 0
+}
+
+func (x *SecretRotationPolicy) GetIntervalNanos() int32 {
+	if x != nil {
+		return x.IntervalNanos
+	}
+	return 0
 }
 
 type StoreSecretRequest struct {
@@ -9110,13 +9129,15 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"expires_at\x18\a \x01(\x03R\texpiresAt\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd2\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa9\x02\n" +
 	"\x14SecretRotationPolicy\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12)\n" +
 	"\x10interval_seconds\x18\x02 \x01(\x03R\x0fintervalSeconds\x12#\n" +
 	"\rnext_rotation\x18\x03 \x01(\x03R\fnextRotation\x12'\n" +
 	"\x0fretain_versions\x18\x04 \x01(\x05R\x0eretainVersions\x12'\n" +
-	"\x0frotation_lambda\x18\x05 \x01(\tR\x0erotationLambda\"\xf4\x03\n" +
+	"\x0frotation_lambda\x18\x05 \x01(\tR\x0erotationLambda\x12.\n" +
+	"\x13next_rotation_nanos\x18\x06 \x01(\x05R\x11nextRotationNanos\x12%\n" +
+	"\x0einterval_nanos\x18\a \x01(\x05R\rintervalNanos\"\xf4\x03\n" +
 	"\x12StoreSecretRequest\x12\x1b\n" +
 	"\tsecret_id\x18\x01 \x01(\tR\bsecretId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +

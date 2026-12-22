@@ -302,6 +302,12 @@ type Server struct {
 	// way, so a node without the registry answers 503 rather than 404.
 	ociRegistryHandler http.Handler
 
+	// stateBackendHandler serves the OpenTofu http state backend at
+	// /api/v1/state/{name}. Nil until the node injects it; the routes are
+	// registered either way, so a node without it answers 503 rather than
+	// 404.
+	stateBackendHandler http.Handler
+
 	// tenantWebAuthnWarned is the one-per-episode flag behind the tenant
 	// WebAuthn ceremony's unavailability warning. It lives on the server
 	// rather than in the handler closure because the module route table binds

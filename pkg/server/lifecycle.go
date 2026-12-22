@@ -1380,6 +1380,9 @@ func (s *Server) startSecrets() error {
 		Backend: backend,
 		Logger:  logAdapter,
 		Locker:  nil,
+		// Bounds the versions each secret keeps; scheduled rotations
+		// write a version per interval, so without it they grow forever.
+		MaxVersions: secretsMaxVersions(s.config),
 	})
 	if err != nil {
 		return api.NewOperationFailedError("create secrets manager", err)
@@ -1389,6 +1392,17 @@ func (s *Server) startSecrets() error {
 	s.logger.Info("Secrets manager initialized")
 
 	return nil
+}
+
+// secretsMaxVersions is the secrets.versioning.max_versions bound the
+// Manager prunes to; 0 (keep every version) when it is unset or the
+// configuration is absent. The backends version every write whatever
+// versioning.enabled says, so the bound applies either way.
+func secretsMaxVersions(cfg *config.Config) int {
+	if cfg == nil || cfg.Secrets.Versioning.MaxVersions < 0 {
+		return 0
+	}
+	return cfg.Secrets.Versioning.MaxVersions
 }
 
 // startCatalogManager initializes the catalog manager, backend manager, and background workers
@@ -1469,6 +1483,7 @@ func (s *Server) startCatalogManager() error {
 	}
 
 	s.catalogManager = catalogMgr
+	s.catalogKV = catalogKV
 	s.logger.Info("Catalog manager initialized")
 
 	// Create backend manager for storage backends
@@ -1679,6 +1694,7 @@ func (s *Server) stopCatalogManager() error {
 	}
 
 	s.catalogManager = nil
+	s.catalogKV = nil
 	s.logger.Debug("Catalog manager closed")
 	return nil
 }
@@ -2115,7 +2131,7 @@ func (s *Server) startService() error {
 		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil && svcs.Ceremony != nil && svcs.Credential != nil {
 			s.ceremonyServices = &CeremonyServices{
 				Barrier:    svcs.Barrier,
-				Credential: svcs.Credential,
+				Credential: s.guardCredentialServicer(svcs.Credential),
 				Ceremony:   svcs.Ceremony,
 			}
 			s.publishBarrierServicer(svcs.Barrier)
@@ -2124,6 +2140,10 @@ func (s *Server) startService() error {
 			// initDataPlaneEncryptor loaded from the data dir (nil when there
 			// is none) and end the probe's fail-closed wait for it.
 			s.publishDataPlaneBarrier(s.dataPlaneBarrier.Load())
+			// The native listeners serve credentials through the proxy
+			// nodeBarrierServerOptions(true) installs: publish the node's
+			// service to it, so native reads carry the lease check too.
+			s.publishCredentialServicer(svcs.Credential)
 			s.logger.Info("Node barrier/ceremony/credential services wired from qrdb node")
 		} else {
 			// Seal is disabled: the node exposes no seal-layer services and
@@ -2188,6 +2208,8 @@ func (s *Server) startService() error {
 				}
 			}
 
+			// Every direct credential read checks a generated credential's lease.
+			bootstrapServices.Credential = s.guardCredentialServicer(bootstrapServices.Credential)
 			bootstrapClient, clientErr := newBootstrapCeremonyClient(
 				s.GetQRDBKVServicer(), s.GetQRDBAdminServicer(), bootstrapServices, s.pinBackend)
 			if clientErr != nil {
