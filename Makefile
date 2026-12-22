@@ -1527,7 +1527,7 @@ IAM_TEST_TAGS := $(TEST_TAGS)
 # TEST_CHECKS are the repository validations every unit-test pass runs first.
 # Both `test` and `coverage` (the CI test stage) list this one variable, so
 # CI cannot drop a check that `make test` runs.
-TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build
+TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare
 
 .PHONY: test
 test: $(TEST_CHECKS) ## Run unit tests (excludes integration tests)
@@ -1663,6 +1663,16 @@ check-ci-image-cache: ## Prove ci-image-cache.sh v9's ghcr.io pull/publish and f
 check-release-build: ## Prove scripts/release-build.sh builds a release leg as a function of the commit alone
 	@echo "$(BLUE)Checking two release builds of one commit are identical...$(NC)"
 	@bash scripts/release-build_test.sh
+
+.PHONY: check-repro-compare
+# scripts/repro-compare_test.sh proves scripts/repro-compare.sh, the comparison
+# of two builds of one commit (SPEC row reproducible-builds): identical builds
+# pass; a changed byte, a missing file and an extra file each fail naming the
+# file, all of them in one run; a file holding a builder's checkout path, user
+# or host name fails naming the file; an input it cannot stand on is refused.
+check-repro-compare: ## Prove scripts/repro-compare.sh names every file two builds disagree on or leak a builder into
+	@echo "$(BLUE)Checking the build comparison names every differing file...$(NC)"
+	@bash scripts/repro-compare_test.sh
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
