@@ -35,6 +35,10 @@ server:
 # plain HTTP. The Raft inter-node transport still uses mTLS (required by quicraft).
 security:
   tls_enabled: false
+  # The client trust-anchor set: PIV login verifies the fixture admin
+  # certificate against the cluster CA (cluster-certs, mounted at
+  # /etc/quicbaas/certs).
+  tls_ca_file: /etc/quicbaas/certs/ca.crt
 
 # Auth disabled: tests hit KV API without bearer tokens, but may log in as the fixture admin.
 auth:
