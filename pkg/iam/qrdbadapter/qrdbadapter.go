@@ -77,10 +77,11 @@ func WrapTenant(m iam.TenantManager) *TenantAdapter { return &TenantAdapter{mana
 // ErrSystemTenantMustBePrefix. Returns qrdb.tenant.ErrTenantAlreadyExists
 // when the underlying store reports a duplicate so qrdbfirstboot's
 // idempotent re-run path triggers.
-// The variadic opts match qrdb's firstboot.TenantCreator seam; this
-// adapter translates to quicbaas's own iam.CreateTenantOptions and does
-// not forward them (first-boot does not pass any).
-func (a *TenantAdapter) CreateTenant(ctx context.Context, id, displayName string, isolation qrdbsdk.TenantIsolationType, _ ...qrdbsdk.CreateTenantOption) (*qrdbsdk.ServiceTenantInfo, error) {
+// The variadic opts match qrdb's firstboot.TenantCreator seam and reach the
+// engine's CreateTenant as given (iam.CreateTenantOptions.EngineOptions):
+// qrdb's tenant provisioning names the first-admin binder there, and the
+// engine refuses a tenant created without one.
+func (a *TenantAdapter) CreateTenant(ctx context.Context, id, displayName string, isolation qrdbsdk.TenantIsolationType, engineOpts ...qrdbsdk.CreateTenantOption) (*qrdbsdk.ServiceTenantInfo, error) {
 	if a == nil || a.manager == nil {
 		return nil, &NilDependencyError{Name: "TenantManager"}
 	}
@@ -93,6 +94,7 @@ func (a *TenantAdapter) CreateTenant(ctx context.Context, id, displayName string
 		ID:            id,
 		Name:          displayName,
 		IsolationType: isolation,
+		EngineOptions: engineOpts,
 	}
 	_, err := a.manager.CreateTenant(ctx, opts)
 	if err != nil {

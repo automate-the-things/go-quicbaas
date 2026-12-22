@@ -48,8 +48,10 @@ type QRDBTenantProvisioner interface {
 	// isolation strategy: tenant.IsolationBarrier gives the tenant its own
 	// DEK and dedicated "{tenantID}/" namespace; an empty string defers to
 	// the engine default (prefix). The reserved system tenant must use
-	// prefix isolation.
-	CreateTenant(ctx context.Context, id, name, isolationType string) error
+	// prefix isolation. opts are the engine's own create options, forwarded
+	// as given: the engine refuses a tenant whose first admin no
+	// tenant.WithFirstAdmin binder names.
+	CreateTenant(ctx context.Context, id, name, isolationType string, opts ...qrdbsdk.CreateTenantOption) error
 
 	// DeleteTenant removes the tenant from the qrdb engine, destroying the
 	// per-tenant barrier and purging its DEK.
@@ -346,7 +348,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// so the per-tenant barrier, DEK, and quota are initialised before any
 	// BaaS-layer state is written. On failure the entire creation is aborted.
 	if m.qrdbProvisioner != nil {
-		if err := m.qrdbProvisioner.CreateTenant(ctx, tenantID, opts.Name, string(opts.IsolationType)); err != nil {
+		if err := m.qrdbProvisioner.CreateTenant(ctx, tenantID, opts.Name, string(opts.IsolationType), opts.EngineOptions...); err != nil {
 			return nil, mapQRDBTenantError("iam.CreateTenant.provision", err)
 		}
 

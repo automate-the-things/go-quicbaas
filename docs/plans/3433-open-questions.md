@@ -109,8 +109,21 @@ and the nine tests built on `newOperatorTLSIntegrationNode`.
   (`WithCeremonyUserService` sets `CeremonyUserService` only). Setting it
   would mean building the module's REST server here (`WithRESTServer`, not
   re-exported by the SDK) and copying the module's private host composition.
-  The pin itself does not hold either (Q26). The nine tests above still fail
-  at the PIV login.
+  The nine tests above still fail at the PIV login.
+
+  **The option go-xkms needs** (checked at v0.69.0-alpha, with the pin taken):
+  `func WithCertUserService(resolve func() auth.CertUserResolver) Option` in
+  go-xkms `pkg/apimodule`, where `auth` is go-xkms `pkg/auth` and
+  `CertUserResolver` is its interface
+  `UserByCertThumbprint(ctx, thumbprint) (*qrdbsdk.User, error)`. It is read
+  in `(*Module).restServer` (`pkg/apimodule/module_host.go`), which fills
+  `rest.HostConfig`: beside `hc.CeremonyUserService = m.ceremonyUserService`,
+  `hc.CertUserService = m.certUserService`. The SDK re-exports it beside
+  `WithCeremonyUserService` (go-xkms `sdk/go`, the module option set this
+  project composes through). This server then passes the embedded node's
+  own user service (`Node.UserService`), read at each lookup, as go-xkms's
+  daemon does with `auth.NewNodeServiceUserStore`. A go-xkms change follows
+  separately; no other supported way sets the field.
 
 ### Options (as first written)
 
@@ -126,8 +139,7 @@ Cause 2 was not an upstream defect; cause 1 is now Q26.
 
 ## Q26: go-xkms v0.69.0-alpha needs go-qrdb v0.59.1-alpha
 
-**Status: open. Provisional choice (c), marked below: the pin is reverted and
-no behaviour changed.**
+**Status: decided, option (a). The pins are taken; see the table below.**
 
 go-xkms v0.69.0-alpha (and its SDK) requires go-qrdb and its SDK at
 v0.59.1-alpha; minimum version selection takes it. The API move was made in
@@ -170,5 +182,48 @@ then build and vet. What does not follow as an API move:
 - **(c)** Stay on go-xkms v0.67.0-alpha and go-qrdb v0.58.7-alpha until (a) or
   (b) is decided. The nine tests of Q25 cause 1 keep failing.
 
-**Provisional: (c)**, the option that adds no public name and changes no
-behaviour. Nothing is skipped or weakened.
+**Decided: (a).** The project takes go-xkms v0.69.0-alpha and go-qrdb
+v0.59.1-alpha and adopts go-qrdb's module model; an unmapped method failing
+closed is the intended posture. The earlier provisional (c) is withdrawn.
+
+### Method permissions at the pinned versions
+
+Counted against the services the module registers through `RegisterGRPC`
+(`grpcRegistrations`), sixteen unary methods declared no permission and were
+not public, all on `IAMService`. The other methods of `iam.proto` with no
+option are not derived by go-qrdb and keep their posture: `PEPService/Subscribe`
+is a server stream (no REST route or MCP tool is derived from a stream), and
+`MFAService` and `FleetRuntime` are served on their own servers, not through
+the module.
+
+Rule applied, in order: (i) the grant the same operation takes on its REST
+route; (ii) public, only where the REST route is public today; (iii) the
+narrowest existing grant of the family. None of the sixteen is opened: each
+was refused on every transport before the bump, and stays refused. The
+declaration is what go-qrdb needs to build the node; the module refuses each
+method after the declared grant passed (`RequestFieldPermissions`, read for
+every derived gRPC, REST and MCP entry point), and the legacy gate keeps it
+unmapped.
+
+| Method (`quicbaas.iam.v1.IAMService/`) | Declares | Rule | Why it stays refused |
+|---|---|---|---|
+| CreateRole | tenants:create | (i) POST /api/v1/tenants/{tenant_id}/roles/ | a gRPC grant for role administration awaits an owner decision |
+| GetRole | tenants:read | (i) GET /api/v1/tenants/{tenant_id}/roles/{role_id} | as CreateRole |
+| UpdateRole | tenants:create | (i) PUT /api/v1/tenants/{tenant_id}/roles/{role_id} | as CreateRole |
+| DeleteRole | tenants:delete | (i) DELETE /api/v1/tenants/{tenant_id}/roles/{role_id} | as CreateRole |
+| ListRoles | tenants:read | (i) GET /api/v1/tenants/{tenant_id}/roles/ | as CreateRole |
+| AssignRole | roles:assign | (i) POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles | role assignment's gRPC grant awaits an owner decision |
+| RevokeRole | roles:unassign | (i) DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role} | as AssignRole |
+| CheckAdminPermission | roles:read | (iii) admin-assignment family, no REST twin | the handler reads the assignment by ID with no tenant check |
+| EndImpersonation | users:update | (i) POST /api/v1/admin/impersonation/{session_id}/end | no tenant check in the handler |
+| GetActiveImpersonations | users:read | (i) GET /api/v1/admin/users/{user_id}/impersonations | no tenant check in the handler |
+| RequestExport | tenants:create | (i) POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export | starts export generation with no further check |
+| GetExportStatus | tenants:read | (i) GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} | no tenant check in the handler |
+| GenerateExport | tenants:create | (iii) export family, no REST twin | export generation is refused on every transport |
+| CancelDeletion | users:delete | (i) DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} | no tenant check in the handler |
+| ProcessDeletion | users:delete | (iii) deletion family, no REST twin | erasure processing is refused on every transport |
+| GetDeletionStatus | users:read | (i) GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} | no tenant check in the handler |
+
+No method is undecided. Opening the seven role methods at their REST twins'
+grants is the alternative left for the owner (provisional: refused, the
+option that opens nothing refused today).

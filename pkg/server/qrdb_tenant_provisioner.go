@@ -42,9 +42,10 @@ func newQRDBTenantProvisionerAdapter(svc qrdbsdk.ServiceTenantServicer) iam.QRDB
 // CreateTenant calls the qrdb engine's TenantServicer.CreateTenant,
 // initialising the per-tenant barrier, DEK, and quota in the engine.
 // isolationType is cast to tenant.IsolationType; an empty string uses the
-// engine default (IsolationBarrier).
-func (a *qrdbTenantProvisionerAdapter) CreateTenant(ctx context.Context, id, name, isolationType string) error {
-	_, err := a.svc.CreateTenant(ctx, id, name, qrdbsdk.TenantIsolationType(isolationType))
+// engine default (IsolationBarrier). opts, the first-admin binder among
+// them, reach the engine as given.
+func (a *qrdbTenantProvisionerAdapter) CreateTenant(ctx context.Context, id, name, isolationType string, opts ...qrdbsdk.CreateTenantOption) error {
+	_, err := a.svc.CreateTenant(ctx, id, name, qrdbsdk.TenantIsolationType(isolationType), opts...)
 	return err
 }
 

@@ -332,6 +332,13 @@ type CreateTenantOptions struct {
 	// ErrSystemTenantMustBePrefix.
 	IsolationType qrdbsdk.TenantIsolationType
 
+	// EngineOptions are qrdb's own create options, forwarded to the
+	// engine's CreateTenant as given (QRDBTenantProvisioner). qrdb creates
+	// a tenant only with its first admin bound, so a create that is not
+	// qrdb's provisioning path, which carries the tenant.WithFirstAdmin
+	// binder here, is refused by the engine.
+	EngineOptions []qrdbsdk.CreateTenantOption
+
 	// Settings contains tenant settings
 	Settings *TenantSettings
 
