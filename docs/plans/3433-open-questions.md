@@ -264,3 +264,34 @@ module tool-permission seam). Provisional: the hand-registered tools stay
 registered as go-qrdb allows (refused), nothing is declared public, and the
 MCP transport against a node is broken for module operations until (a) or
 (b).
+
+### Still failing at the pins (unit tier, `pkg/server` only)
+
+- The nine tests of Q25 cause one: the option go-xkms needs is above.
+- `TestIssueDeviceIdentityCert_EK_RealCA`, `_AK_RealCA`, `_BundleError`:
+  go-xkms v0.69 issues an EK certificate only from a configured TPM
+  endorsement intermediate (`ca.ErrEndorsementIssuerNotConfigured`) and an AK
+  certificate only with residency proof by credential activation against a
+  verified EK (`ca.ErrTCGAKResidencyRequired`). The node's CA configures no
+  endorsement intermediate and the device-identity path supplies no proof.
+  Open: configure an endorsement intermediate in the node CA and carry the
+  activation proof, or accept that device identity issuance is refused.
+- `TestTenantProvisioner_CertModeSignerFailureRollsBackAndARetryRecovers`,
+  `_SignerFailureWithAFailedRollbackSaysSo`,
+  `_RollbackKeepsAConcurrentProvision`, `_RollbackOutlivesACanceledRequest`:
+  go-qrdb v0.59 runs every provisioning step inside the tenant's first-admin
+  binder, and a failed binding of a tenant the call created undoes the
+  tenant. The tests pin the earlier behaviour (the tenant is kept for a
+  retry), which the lower layer removed. Open: move the tests to the undo
+  (the retry then needs a new tenant id, the undone one is retired).
+- `TestOIDCSigningStore_RotationRecoversLeftoverMetadata`,
+  `_LeftoverMetadataReplacedOnlyByBlobWriterUnderLease`,
+  `_LeftoverMetadataRecoveryIsIdempotent`: go-xkms v0.69's PKCS8 delete
+  writes a delete-intent marker and removes the record before the blob, so
+  an interrupted record delete no longer leaves a record without its blob,
+  the state these tests build. Open: rebuild the state the new order can
+  leave (a marker with no record), or retire the tests.
+- `TestWithTempServer_StartOpensNoPebbleDatabase`: the unit-tier start opens
+  a Pebble node store at `data/pebble` under go-qrdb v0.59 although the
+  fixture selects the memory engine. Not traced past go-qrdb's
+  `lifecycle.openLocalBackend`.
