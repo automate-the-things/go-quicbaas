@@ -158,9 +158,12 @@ func TestRegisterSelfBegin_RoleGrantFailureRefusesRegistration(t *testing.T) {
 		"the account must be deleted when its roles cannot be granted, got %v", err)
 }
 
-// rereadFaultUserStorage fails the first user read after a role grant has
-// been written, which is RegisterSelfFinish's post-grant re-read when the only
-// grant is Admin. It records the context state of the cleanup's writes.
+// rereadFaultUserStorage fails the first user read after finish's final write:
+// the write that activates an account already holding its roles. Begin grants
+// the roles while the account is still pending, and the ceremony reads the
+// account before finish activates it, so arming on the activating write is
+// what makes the failed read RegisterSelfFinish's re-read on the ungated path.
+// It records the context state of the cleanup's writes.
 type rereadFaultUserStorage struct {
 	iam.UserStorage
 	mu             sync.Mutex
@@ -173,7 +176,7 @@ func (s *rereadFaultUserStorage) UpdateUser(ctx context.Context, user *iam.User)
 	if err := s.UserStorage.UpdateUser(ctx, user); err != nil {
 		return err
 	}
-	if len(user.Roles) > 0 {
+	if len(user.Roles) > 0 && user.Lifecycle == iam.LifecycleActive {
 		s.mu.Lock()
 		s.armed = true
 		s.mu.Unlock()
