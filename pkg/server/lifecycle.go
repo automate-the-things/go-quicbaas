@@ -1460,6 +1460,7 @@ func (s *Server) startCatalogManager() error {
 	}
 
 	s.catalogManager = catalogMgr
+	s.catalogKV = catalogKV
 	s.logger.Info("Catalog manager initialized")
 
 	// Create backend manager for storage backends
@@ -1670,6 +1671,7 @@ func (s *Server) stopCatalogManager() error {
 	}
 
 	s.catalogManager = nil
+	s.catalogKV = nil
 	s.logger.Debug("Catalog manager closed")
 	return nil
 }
