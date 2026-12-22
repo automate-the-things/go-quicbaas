@@ -378,7 +378,7 @@ through REST). TypeScript SDK: `client.orchestrator.getWorkerImageStatus()` /
 |---|---|---|
 | REST / QUIC | `GET /api/v1/sdlc/worker-image` | `POST /api/v1/sdlc/worker-image/refresh` (202) |
 | gRPC / Unix | `SDLCService/GetWorkerImageStatus` | `SDLCService/RefreshWorkerImage` |
-| MCP | `quicbaas_sdlc_worker_image` | `quicbaas_sdlc_worker_image_refresh` |
+| MCP | `quicbaas_sdlc_v1_SDLCService_GetWorkerImageStatus` | `quicbaas_sdlc_v1_SDLCService_RefreshWorkerImage` |
 | Go SDK | `client.SDLC().WorkerImageStatus(ctx)` | `client.SDLC().RefreshWorkerImage(ctx)` |
 
 These are **host verbs**: no tenant, and the cross-tenant permissions

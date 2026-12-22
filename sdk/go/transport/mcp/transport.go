@@ -437,7 +437,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isIAM := isMCPIAMService(service)
 	isOrchestrator := isMCPOrchestratorService(service)
 	isSSH := isMCPSSHService(service)
-	isSDLC := isMCPSDLCService(service)
 	isCertificate := isMCPCertificateService(service)
 	isObjectStorage := isMCPObjectStorageService(service)
 	isPIV := isMCPPIVService(service)
@@ -457,12 +456,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if _, ok := fido2ToolName(method); !ok {
 			return nil, errors.NewUnimplemented("mcp.fido2."+method,
 				"method not exposed by the FIDO2 MCP tool set")
-		}
-	}
-
-	if isSDLC {
-		if _, ok := sdlcToolName(method); !ok {
-			return nil, newSDLCUnsupportedError(method)
 		}
 	}
 
@@ -597,10 +590,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isSSH {
 		sh := newSSHMCPHandler()
 		return sh.transformResponse(method, result)
-	}
-
-	if isSDLC {
-		return transformSDLCResponse(method, result)
 	}
 
 	// Transform response for TimeSeries service
@@ -1066,12 +1055,6 @@ func ToolName(service, method string) string {
 	// (xkms_fido2_*).
 	if isMCPFIDO2Service(service) {
 		if toolName, ok := fido2ToolName(method); ok {
-			return toolName
-		}
-	}
-
-	if isMCPSDLCService(service) {
-		if toolName, ok := sdlcToolName(method); ok {
 			return toolName
 		}
 	}

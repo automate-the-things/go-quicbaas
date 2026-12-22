@@ -56,6 +56,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/rag"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/scheduler"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -227,6 +228,18 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		request:    &pb.GetSchedulerStatusRequest{},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := scheduler.NewClient(tr).GetStatus(ctx)
+			return err
+		},
+	},
+	{
+		// The test node runs no SDLC module: the admitted call answers
+		// unavailable.
+		fullMethod:   pb.SDLCService_ListForges_FullMethodName,
+		request:      &pb.ListForgesRequest{},
+		holderStatus: http.StatusServiceUnavailable,
+		holderErr:    sdkerrors.IsUnavailable,
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := tr.Request(ctx, "quicbaas.SDLC", "ListForges", &sdlc.ListForgesRequest{})
 			return err
 		},
 	},

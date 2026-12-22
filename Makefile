@@ -1450,7 +1450,7 @@ DESKTOP_TEST_TAGS := !integration $(strip $(BUILD_TAGS)) $(TEST_EXTRA_TAGS) desk
 # It exists because three constraints in the tree are satisfied by no other
 # pass, and `make check-build-tags` can now prove it:
 #
-#	mcp && !rag		pkg/api/mcp/rag_mcp_stub.go, rag_index_tools_stub.go
+#	mcp && !rag		pkg/api/mcp/rag_index_tools_stub.go
 #	rest && !otel		pkg/api/rest/tracing_noop.go
 #	rest && !timeseries	pkg/api/rest/timeseries_handlers_noop.go + its test
 #
