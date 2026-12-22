@@ -1112,8 +1112,14 @@ type SDLCWorkerImage struct {
 	// Default: workerimage.DefaultPassTimeout (1h). Zero takes the default.
 	PassTimeout time.Duration `mapstructure:"pass_timeout"`
 
-	// SmokeModel is the Claude model the gate always proves the new image can
-	// run, whatever the bindings name.
+	// SmokeBackend is the agent backend the gate's default smoke runs on,
+	// whatever the bindings name. The factory names no backend of its own.
+	//
+	// Default: claude.
+	SmokeBackend string `mapstructure:"smoke_backend"`
+
+	// SmokeModel is the model the gate always proves the new image can run on
+	// SmokeBackend, whatever the bindings name.
 	//
 	// Default: claude-opus-5-5.
 	SmokeModel string `mapstructure:"smoke_model"`
@@ -1389,6 +1395,7 @@ var SDLCWorkerImageKeys = []string{
 	"sdlc.worker_image.npm_registry_url",
 	"sdlc.worker_image.refresh_interval",
 	"sdlc.worker_image.pass_timeout",
+	"sdlc.worker_image.smoke_backend",
 	"sdlc.worker_image.smoke_model",
 	"sdlc.worker_image.smoke_host",
 }
