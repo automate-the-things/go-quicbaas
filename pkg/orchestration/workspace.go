@@ -170,7 +170,7 @@ func (m *WorkspaceManager) Provision(tenantID, projectID string) (string, error)
 	projectDir := filepath.Dir(workspace)
 	tenantDir := filepath.Dir(projectDir)
 	for _, dir := range []string{tenantDir, projectDir, workspace} {
-		if chErr := os.Chmod(dir, workspaceDirPerm); chErr != nil {
+		if chErr := os.Chmod(dir, workspaceDirPerm); chErr != nil { // #nosec G302 -- a directory needs the execute bit to be traversable; 0700 is owner-only.
 			return "", &WorkspaceIOError{Op: "provision", Path: dir, Err: chErr}
 		}
 	}

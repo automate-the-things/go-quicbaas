@@ -2767,24 +2767,23 @@ func main() {
 
 ### CLI Integration
 
-The `dragonctl` CLI uses Unix socket for local operations:
+The `quicbaas` CLI uses the Unix socket for local operations:
 
 ```bash
 # List pending jobs
-dragonctl scheduler jobs list --status pending
+quicbaas scheduler job list --status pending
 
 # Create a job
-dragonctl scheduler jobs create \
-  --name "daily-backup" \
+quicbaas scheduler job create daily-backup \
   --type recurring \
   --schedule "0 2 * * *" \
   --handler backup.full
 
 # Trigger immediate execution
-dragonctl scheduler jobs trigger 12345
+quicbaas scheduler job trigger 12345
 
 # Get scheduler status
-dragonctl scheduler status
+quicbaas scheduler status
 ```
 
 ### Protocol Limits

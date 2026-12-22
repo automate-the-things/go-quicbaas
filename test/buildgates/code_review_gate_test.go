@@ -49,15 +49,18 @@ const (
 	// so a skipped (draft) gate never posts the required context.
 	// v5.13.0: on GitHub a fork head only (the review job carries the name
 	// for a head in this repository); v5.14.0: never on merge_group (the
-	// queue job carries it there). The name's condition is the if's
-	// without always().
+	// queue job carries it there). v5.15.2: on every `unlabeled` event too
+	// (v5.14.7 skipped every removal but `needs-owner`, so the newest suite
+	// lost the required check). The name's condition is the if's without
+	// always().
 	gateCond     = "github.event_name != 'merge_group' && github.event.pull_request.draft != true && (github.server_url != 'https://github.com' || github.event.pull_request.head.repo.full_name != github.repository)"
 	gateNameExpr = "${{ " + gateCond + " && '" + codexGateName + "' || 'Code Review (not requested)' }}"
 	gateIfExpr   = "always() && " + gateCond
 	// reviewNameExpr is the review job's name (v5.13.0): the required name
 	// on GitHub for a non-draft head in this repository, the complement of
 	// the gate's there; reviewIfPrefix makes that job run on every such
-	// event that is not cancelled.
+	// event that is not cancelled. v5.15.2: every `unlabeled` event too, in
+	// both (only the guard step's if keeps v5.14.7's removal clause).
 	reviewNameExpr = "${{ github.server_url == 'https://github.com' && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && '" + codexGateName + "' || 'Codex review' }}"
 	reviewIfPrefix = "!cancelled() && github.event.pull_request.draft != true && github.event.pull_request.head.repo.full_name == github.repository && (github.server_url == 'https://github.com' || "
 	// queueNameExpr and queueIf are the queue job's (v5.14.0): the required
@@ -415,14 +418,19 @@ func TestCodeReviewGateTwin(t *testing.T) {
 				review: "APPROVED",
 				later:  []gateReview{{state: "CHANGES_REQUESTED", at: "2026-11-02T00:00:00Z", dismissed: true}},
 			},
-			wantCode: 0, wantText: gateReviewer + " approved " + gateHeadSHA,
+			// code-review v5.16.0 (handbook suite case 22b): the
+			// same login's later dismissed review revives no earlier approval.
+			wantCode: 3, wantText: "no " + gateReviewer + " approval of " + gateHeadSHA, notText: gateReviewer + " approved",
 		},
 		"changes requested, then a dismissed approval": {
 			tc: gateCase{
 				review: "CHANGES_REQUESTED",
 				later:  []gateReview{{state: "APPROVED", at: "2026-11-02T00:00:00Z", dismissed: true}},
 			},
-			wantCode: 3, wantText: gateReviewer + " requested changes on " + gateHeadSHA,
+			// code-review v5.16.0: the login's latest decisive
+			// review is the dismissed one, so no change request stands and no
+			// approval counts; the gate fails for want of an approval.
+			wantCode: 3, wantText: "no " + gateReviewer + " approval of " + gateHeadSHA, notText: gateReviewer + " approved",
 		},
 		"approved, then commented": {
 			tc: gateCase{
@@ -597,10 +605,14 @@ func TestCodeReviewGateHandsOffToTheTwin(t *testing.T) {
 
 func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 	body := readFile(t, codeReviewWorkflowPath)
+	// unlabeled is v5.14.7's removal clause, gone from these jobs in v5.15.2.
+	unlabeled := "      && (github.event.action != 'unlabeled' || github.event.label.name == 'needs-owner')\n"
+	draftLine := "      && github.event.pull_request.draft != true\n"
 	gateName := "    name: >-\n      ${{ github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
 		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n" +
 		"      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n"
-	needs := "    needs: [scope, review]\n"
+	needs := "    needs: [scope, review]\n    # v5.14.7 ran it on an `unlabeled` event only when `needs-owner` came\n" +
+		"    # off; since v5.15.2 (go-xkms #2518) every removal keeps the required\n    # check here.\n"
 	gateIf := "    if: >-\n      always() && github.event_name != 'merge_group'\n      && github.event.pull_request.draft != true\n" +
 		"      && (github.server_url != 'https://github.com'\n      || github.event.pull_request.head.repo.full_name != github.repository)\n"
 	gateHead := gateName + needs + gateIf
@@ -656,6 +668,24 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 		"name for a head in this repository": {
 			old: gateHead, new: nameAs("full_name != github.repository", "full_name == github.repository") + needs + gateIf,
 			want: "gate name is neither the literal",
+		},
+		// v5.15.2: every label removal keeps the required check, so
+		// v5.14.7's removal clause back in any of these drops it.
+		"name skips label removals": {
+			old: gateHead, new: nameAs(draftLine, draftLine+unlabeled) + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"if skips label removals": {
+			old: gateHead, new: gateName + needs + strings.Replace(gateIf, draftLine, draftLine+unlabeled, 1),
+			want: "gate if is not always()",
+		},
+		"review not named on label removals": {
+			old: reviewName, new: strings.Replace(reviewName, "github.repository\n", "github.repository\n"+unlabeled, 1),
+			want: "review job name is not Codex review",
+		},
+		"review skips label removals": {
+			old: reviewIf, new: reviewIf + unlabeled,
+			want: "review if does not run the job",
 		},
 		"second job of the name": {
 			old: "\n  gate:\n", new: "\n  gate2:\n    name: Code Review (codex)\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'true'\n  gate:\n",
