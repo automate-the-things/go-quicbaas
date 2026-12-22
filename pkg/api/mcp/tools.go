@@ -259,9 +259,6 @@ func (r *ToolRegistry) registerTools() {
 	// Register Dynamic Secrets tools
 	r.registerDynamicSecretsTools()
 
-	// Register Parameter Store tools
-	r.registerParameterTools()
-
 	// Register Project tools
 	r.registerProjectTools()
 	r.registerSDLCTools()
@@ -1424,11 +1421,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		// Check if it's a Dynamic Secrets tool
 		if isDynamicSecretsTool(name) {
 			return r.executeDynamicSecretsTool(ctx, name, args)
-		}
-
-		// Check if it's a Parameter Store tool
-		if isParameterTool(name) {
-			return r.executeParameterTool(ctx, name, args)
 		}
 
 		// Check if it's an Object Transfer tool
