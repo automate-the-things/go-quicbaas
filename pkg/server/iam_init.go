@@ -771,7 +771,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// at login time. A misconfigured CA bundle fails startup (fail closed),
 	// mirroring the PIV login TLS pool behavior in lifecycle_rest.go.
 	var pivActivator *iam.PIVActivator
-	if roots := s.clientTrustAnchors.certPool(); s.config.IAM.PIVLogin.Enabled && roots != nil {
+	if roots := s.applicationClientTrustPool(); s.config.IAM.PIVLogin.Enabled && roots != nil {
 		activationClaims, claimsErr := s.buildUserActivationClaims()
 		if claimsErr != nil {
 			return nil, &IAMComponentInitError{Component: "user activation claims", Cause: claimsErr}
