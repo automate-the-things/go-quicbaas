@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -95,6 +96,17 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 			return s.secretsManager
 		},
 		credentialRoot: filepath.Join(dataDir, "services", "identity"),
+		parameters: func() serviceParameterReader {
+			if s.quicBaaSService == nil {
+				return nil
+			}
+			if store := s.quicBaaSService.ParameterStoreService(); store != nil {
+				return store
+			}
+			return nil
+		},
+		authorizer: newQRDBPEPRBACAuthorizer(s),
+		configRoot: filepath.Join(dataDir, "services", "config"),
 	}
 	return &rt, nil
 }
@@ -119,6 +131,17 @@ type containerLauncher struct {
 	// "udp"), or reports that want, when non-zero, is free by answering
 	// it. Nil uses the host's own allocator (freeHostPort).
 	freePort func(proto string, want int) (int, error)
+	// parameters answers the parameter store the service's parameter
+	// references are read from, in the service's tenant. It is resolved per
+	// launch; nil, or a nil store, refuses a launch that references one.
+	parameters func() serviceParameterReader
+	// authorizer decides whether the service's role may read parameters;
+	// nil refuses a launch that references one.
+	authorizer iam.RBACAuthorizer
+	// configRoot is the host directory each instance's parameter files are
+	// written under, one private directory per instance, each file mounted
+	// read-only at its volume's mount path.
+	configRoot string
 }
 
 // hostPort picks the host port an instance's port is published at: want,
@@ -404,26 +427,41 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err := l.deliverIdentity(ctx, svc, spec); err != nil {
 		return err
 	}
-	image := m.Image.Reference + "@" + m.Image.Digest
-	if err := engine.Pull(ctx, image); err != nil {
+	// Parameter references ride the spec as references: a measuring engine
+	// resolves them after it measures the launch, any other engine has them
+	// resolved here, before it is touched. One that does not resolve starts
+	// nothing.
+	cfg, err := l.deliverConfig(svc, spec)
+	if err != nil {
 		return err
 	}
+	launch := spec
+	if !orchestration.ResolvesConfig(engine) {
+		if launch, err = orchestration.ResolveContainerConfig(ctx, spec); err != nil {
+			return errors.Join(err, cfg.cleanup())
+		}
+	}
+	image := m.Image.Reference + "@" + m.Image.Digest
+	if err := engine.Pull(ctx, image); err != nil {
+		return errors.Join(err, cfg.cleanup())
+	}
 	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
-		return err
+		return errors.Join(err, cfg.cleanup())
 	}
 	// Run can start a container and still fail: the engine verifies the
 	// pinned image after a detached start and reports the started ID with
 	// the error. That container is removed here, so a rejected image never
 	// keeps running while the plane records a failed launch.
-	id, err := engine.Run(ctx, spec)
+	id, err := engine.Run(ctx, launch)
 	if err == nil {
 		svc.Endpoint = endpoint
+		svc.Config = cfg.resolutions()
 		return nil
 	}
 	if id == "" {
 		id = name
 	}
-	return errors.Join(err, ignoreContainerNotFound(engine.Remove(ctx, id)))
+	return errors.Join(err, ignoreContainerNotFound(engine.Remove(ctx, id)), cfg.cleanup())
 }
 
 // errServiceUnenforceable is returned when a service's signed manifest
@@ -483,18 +521,23 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		// The broker reaches its go-blockstore volumes as block devices.
 		fsType = ""
 	}
-	// This node does not deliver environment variables or parameter and
-	// secret volumes yet (row unit-config resolves them at launch): a
+	// Literal environment variables and parameter references are delivered
+	// by deliverConfig. This node does not deliver secret references yet: a
 	// launch that dropped them would start the service without its values.
-	if len(m.Env) > 0 {
-		return fmt.Errorf("%w: %d environment variable(s) cannot be delivered", errServiceUnenforceable, len(m.Env))
-	}
-	for _, v := range m.Volumes {
-		if v.Secret != nil || v.Parameters != nil {
-			return fmt.Errorf("%w: volume %q references a secret or parameters, which cannot be delivered", errServiceUnenforceable, v.Name)
+	for _, e := range m.Env {
+		if e.ValueFrom != nil && e.ValueFrom.SecretRef != nil {
+			return fmt.Errorf("%w: environment variable %q references a secret, which cannot be delivered", errServiceUnenforceable, e.Name)
 		}
 	}
 	for _, v := range m.Volumes {
+		if v.Secret != nil {
+			return fmt.Errorf("%w: volume %q references a secret, which cannot be delivered", errServiceUnenforceable, v.Name)
+		}
+	}
+	for _, v := range m.Volumes {
+		if v.Parameters != nil {
+			continue
+		}
 		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
 			Name:      v.Name,
 			SizeBytes: v.SizeBytes,
@@ -549,7 +592,13 @@ func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service)
 	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
 		return err
 	}
-	// The halted instance's delivered credentials go with it.
+	// The halted instance's delivered credentials and parameter files go
+	// with it.
+	if l.configRoot != "" {
+		if err := os.RemoveAll(l.configDir(svc)); err != nil {
+			return err
+		}
+	}
 	if l.credentialRoot == "" {
 		return nil
 	}

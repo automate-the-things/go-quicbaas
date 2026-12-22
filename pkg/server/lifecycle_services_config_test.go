@@ -1,0 +1,312 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+const (
+	configTestPrincipal = "spiffe://example.test/tenant/acme/svc/web.default"
+	configTestDBURL     = "postgres://db.acme.internal/web"
+	configTestConf      = "listen = 8080\n"
+)
+
+var configTestUpdated = time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)
+
+// fakeParameterReader answers parameters stored per tenant, reading the
+// tenant from the context as the parameter store does.
+type fakeParameterReader struct {
+	values map[string][]byte // "<tenant>:<path>"
+	reads  []string
+}
+
+func (f *fakeParameterReader) GetParameter(ctx context.Context, req *interfaces.GetParameterRequest) (*interfaces.GetParameterResponse, error) {
+	tenant, err := tenantctx.FromContext(ctx, "test.GetParameter")
+	if err != nil {
+		return nil, err
+	}
+	key := tenant + ":" + req.Path
+	f.reads = append(f.reads, key)
+	v, ok := f.values[key]
+	if !ok {
+		return nil, errors.New("parameter not found")
+	}
+	return &interfaces.GetParameterResponse{Parameter: &interfaces.ParameterValue{Path: req.Path, Value: v, UpdatedAt: configTestUpdated}}, nil
+}
+
+// fakeRoleAuthorizer permits the parameters read permission to the
+// "<tenant>:<role>" pairs allow names, in that tenant only.
+type fakeRoleAuthorizer struct {
+	allow    map[string]bool
+	subjects []iam.Subject
+}
+
+func (a *fakeRoleAuthorizer) Authorize(ctx context.Context, subject *iam.Subject, resource, action string) error {
+	a.subjects = append(a.subjects, *subject)
+	tenant, _ := tenantctx.Lookup(ctx)
+	if resource != serviceConfigResource || action != serviceConfigAction || tenant != subject.TenantID {
+		return errors.New("permission denied")
+	}
+	for _, r := range subject.Roles {
+		if a.allow[tenant+":"+r] {
+			return nil
+		}
+	}
+	return errors.New("permission denied")
+}
+
+func configTestLauncher(t *testing.T, engine serviceContainers, reader *fakeParameterReader, authz *fakeRoleAuthorizer) *containerLauncher {
+	t.Helper()
+	l := testLauncher(t, engine)
+	l.parameters = func() serviceParameterReader { return reader }
+	l.authorizer = authz
+	l.configRoot = t.TempDir()
+	return l
+}
+
+func configTestReader() *fakeParameterReader {
+	return &fakeParameterReader{values: map[string][]byte{
+		"acme:/web/db-url": []byte(configTestDBURL),
+		"acme:/web/conf":   []byte(configTestConf),
+	}}
+}
+
+func configTestAuthorizer() *fakeRoleAuthorizer {
+	return &fakeRoleAuthorizer{allow: map[string]bool{"acme:reader": true}}
+}
+
+func configTestService() *serviceplane.Service {
+	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
+	svc.Manifest.Tenant = "acme"
+	svc.Manifest.Name = "web"
+	svc.Manifest.Role = "reader"
+	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
+	svc.Manifest.Resources = serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20}
+	svc.Grants = map[serviceplane.GrantKind]string{serviceplane.GrantRBAC: "reader@" + configTestPrincipal}
+	return svc
+}
+
+func withParameterEnv(svc *serviceplane.Service) *serviceplane.Service {
+	level := "info"
+	svc.Manifest.Env = []serviceplane.EnvVar{
+		{Name: "LOG_LEVEL", Value: &level},
+		{Name: "DB_URL", ValueFrom: &serviceplane.ValueSource{ParameterRef: &serviceplane.ParameterRef{Path: "/web/db-url"}}},
+	}
+	return svc
+}
+
+func withParameterVolume(svc *serviceplane.Service) *serviceplane.Service {
+	svc.Manifest.Volumes = []serviceplane.Volume{
+		{Name: "data", MountPath: "/var/lib/web", SizeBytes: 1 << 20},
+		{Name: "conf", MountPath: "/etc/web", Parameters: &serviceplane.ParameterRef{Path: "/web/conf"}},
+	}
+	return svc
+}
+
+func assertConfigRecorded(t *testing.T, svc *serviceplane.Service, path string) {
+	t.Helper()
+	want := []serviceplane.ConfigResolution{{Kind: orchestration.ConfigSourceParameter, Path: path, Version: configTestUpdated.Format(time.RFC3339Nano)}}
+	if len(svc.Config) != 1 || svc.Config[0] != want[0] {
+		t.Fatalf("Config = %+v, want %+v", svc.Config, want)
+	}
+	raw, err := json.Marshal(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), configTestDBURL) || strings.Contains(string(raw), "listen = 8080") {
+		t.Fatalf("the service record carries a resolved value: %s", raw)
+	}
+}
+
+func TestContainerLauncher_Launch_ParameterEnv(t *testing.T) {
+	fake := &fakeServiceContainers{missing: true}
+	reader, authz := configTestReader(), configTestAuthorizer()
+	l := configTestLauncher(t, fake, reader, authz)
+	svc := withParameterEnv(configTestService())
+	if err := l.Launch(context.Background(), svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if len(fake.runs) != 1 {
+		t.Fatalf("runs = %d, want 1", len(fake.runs))
+	}
+	run := fake.runs[0]
+	if run.Env["DB_URL"] != configTestDBURL || run.Env["LOG_LEVEL"] != "info" {
+		t.Fatalf("env = %v, want the parameter and the literal", run.Env)
+	}
+	if run.Env[serviceEnvSVID] == "" {
+		t.Fatal("the identity environment was dropped")
+	}
+	if len(run.ConfigRefs) != 0 || run.ConfigResolver != nil {
+		t.Fatalf("the engine was handed unresolved references: %+v", run.ConfigRefs)
+	}
+	if len(reader.reads) != 1 || reader.reads[0] != "acme:/web/db-url" {
+		t.Fatalf("reads = %v, want the service tenant's parameter", reader.reads)
+	}
+	if len(authz.subjects) != 1 || authz.subjects[0].ID != configTestPrincipal || authz.subjects[0].TenantID != "acme" ||
+		len(authz.subjects[0].Roles) != 1 || authz.subjects[0].Roles[0] != "reader" {
+		t.Fatalf("authorized subjects = %+v, want the service's bound role", authz.subjects)
+	}
+	assertConfigRecorded(t, svc, "/web/db-url")
+}
+
+func TestContainerLauncher_Launch_ParameterFiles(t *testing.T) {
+	fake := &fakeServiceContainers{missing: true}
+	l := configTestLauncher(t, fake, configTestReader(), configTestAuthorizer())
+	svc := withParameterVolume(configTestService())
+	if err := l.Launch(context.Background(), svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	run := fake.runs[0]
+	if len(run.Volumes) != 1 || run.Volumes[0].Name != "data" {
+		t.Fatalf("volumes = %+v, want only the data volume claimed", run.Volumes)
+	}
+	var mount *orchestration.ContainerMount
+	for i := range run.Mounts {
+		if run.Mounts[i].Target == "/etc/web" {
+			mount = &run.Mounts[i]
+		}
+	}
+	if mount == nil || !mount.ReadOnly || mount.Type != orchestration.MountTypeBind {
+		t.Fatalf("mounts = %+v, want /etc/web bound read-only", run.Mounts)
+	}
+	if !strings.HasPrefix(mount.Source, l.configDir(svc)+string(filepath.Separator)) {
+		t.Fatalf("mount source %s outside the instance's config directory", mount.Source)
+	}
+	file := filepath.Join(mount.Source, "conf")
+	data, err := os.ReadFile(file)
+	if err != nil || string(data) != configTestConf {
+		t.Fatalf("parameter file = %q, %v", data, err)
+	}
+	info, err := os.Stat(file)
+	if err != nil || info.Mode().Perm() != 0o400 {
+		t.Fatalf("parameter file mode = %v, %v; want 0400", info.Mode().Perm(), err)
+	}
+	dirInfo, err := os.Stat(l.configDir(svc))
+	if err != nil || dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("config directory mode = %v, %v; want 0700", dirInfo.Mode().Perm(), err)
+	}
+	assertConfigRecorded(t, svc, "/web/conf")
+
+	if err := l.Halt(context.Background(), svc); err != nil {
+		t.Fatalf("Halt: %v", err)
+	}
+	if _, err := os.Stat(l.configDir(svc)); !os.IsNotExist(err) {
+		t.Fatalf("config directory after halt: %v, want removed", err)
+	}
+}
+
+func TestContainerLauncher_Launch_UnresolvedParameterStartsNothing(t *testing.T) {
+	cases := map[string]struct {
+		mutate func(*containerLauncher, *serviceplane.Service, *fakeParameterReader, *fakeRoleAuthorizer)
+	}{
+		"missing parameter": {func(_ *containerLauncher, _ *serviceplane.Service, r *fakeParameterReader, _ *fakeRoleAuthorizer) {
+			delete(r.values, "acme:/web/conf")
+		}},
+		"another tenant's parameter": {func(_ *containerLauncher, _ *serviceplane.Service, r *fakeParameterReader, _ *fakeRoleAuthorizer) {
+			r.values["globex:/web/conf"] = r.values["acme:/web/conf"]
+			delete(r.values, "acme:/web/conf")
+		}},
+		"role not granted": {func(_ *containerLauncher, _ *serviceplane.Service, _ *fakeParameterReader, a *fakeRoleAuthorizer) {
+			a.allow = map[string]bool{"globex:reader": true}
+		}},
+		"role not bound": {func(_ *containerLauncher, s *serviceplane.Service, _ *fakeParameterReader, _ *fakeRoleAuthorizer) {
+			s.Grants = nil
+		}},
+		"bound to another role": {func(_ *containerLauncher, s *serviceplane.Service, _ *fakeParameterReader, _ *fakeRoleAuthorizer) {
+			s.Grants[serviceplane.GrantRBAC] = "admin@" + configTestPrincipal
+		}},
+		"no parameter store": {func(l *containerLauncher, _ *serviceplane.Service, _ *fakeParameterReader, _ *fakeRoleAuthorizer) {
+			l.parameters = func() serviceParameterReader { return (*fakeParameterReader)(nil) }
+		}},
+		"no authorizer": {func(l *containerLauncher, _ *serviceplane.Service, _ *fakeParameterReader, _ *fakeRoleAuthorizer) {
+			l.authorizer = nil
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeServiceContainers{missing: true}
+			reader, authz := configTestReader(), configTestAuthorizer()
+			l := configTestLauncher(t, fake, reader, authz)
+			svc := withParameterVolume(withParameterEnv(configTestService()))
+			svc.Endpoint = "prior:1"
+			tc.mutate(l, svc, reader, authz)
+			err := l.Launch(context.Background(), svc)
+			if !errors.Is(err, orchestration.ErrConfigUnresolved) {
+				t.Fatalf("Launch = %v, want ErrConfigUnresolved", err)
+			}
+			var unresolved *ConfigUnresolvedError
+			if !errors.As(err, &unresolved) || unresolved.Tenant != "acme" || unresolved.Service != "web" {
+				t.Fatalf("Launch = %v, want a ConfigUnresolvedError naming acme/web", err)
+			}
+			if len(fake.pulled) != 0 || len(fake.runs) != 0 || len(fake.removed) != 0 {
+				t.Fatalf("engine touched: pulled %v runs %d removed %v", fake.pulled, len(fake.runs), fake.removed)
+			}
+			if _, err := os.Stat(l.configDir(svc)); !os.IsNotExist(err) {
+				t.Fatalf("config directory left behind: %v", err)
+			}
+			if svc.Config != nil || svc.Endpoint != "prior:1" {
+				t.Fatalf("a failed launch recorded config %+v endpoint %q", svc.Config, svc.Endpoint)
+			}
+			for _, read := range reader.reads {
+				if !strings.HasPrefix(read, "acme:") {
+					t.Fatalf("read %s outside the service's tenant", read)
+				}
+			}
+		})
+	}
+}
+
+// measuringServiceContainers resolves references itself, as the attesting
+// runtime does after it measures: it records the spec as handed to it.
+type measuringServiceContainers struct {
+	fakeServiceContainers
+	handed []*orchestration.ContainerSpec
+}
+
+func (m *measuringServiceContainers) ResolvesConfigAfterMeasure() bool { return true }
+
+func (m *measuringServiceContainers) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+	m.handed = append(m.handed, spec)
+	launch, err := orchestration.ResolveContainerConfig(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	return m.fakeServiceContainers.Run(ctx, launch)
+}
+
+func TestContainerLauncher_Launch_MeasuringEngineResolves(t *testing.T) {
+	engine := &measuringServiceContainers{fakeServiceContainers: fakeServiceContainers{missing: true}}
+	reader := configTestReader()
+	l := configTestLauncher(t, engine, reader, configTestAuthorizer())
+	svc := withParameterEnv(configTestService())
+	if err := l.Launch(context.Background(), svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if len(engine.handed) != 1 {
+		t.Fatalf("handed = %d, want 1", len(engine.handed))
+	}
+	handed := engine.handed[0]
+	if len(handed.ConfigRefs) != 1 || handed.ConfigRefs[0].Path != "/web/db-url" || handed.ConfigRefs[0].Env != "DB_URL" {
+		t.Fatalf("handed refs = %+v, want the reference unresolved", handed.ConfigRefs)
+	}
+	if _, ok := handed.Env["DB_URL"]; ok {
+		t.Fatal("the launcher resolved before the measuring engine")
+	}
+	if engine.runs[0].Env["DB_URL"] != configTestDBURL {
+		t.Fatalf("started env = %v, want the resolved parameter", engine.runs[0].Env)
+	}
+	assertConfigRecorded(t, svc, "/web/db-url")
+}

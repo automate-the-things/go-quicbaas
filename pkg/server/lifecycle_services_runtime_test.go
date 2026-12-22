@@ -250,18 +250,18 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 		"network":  func(s *serviceplane.Service) { s.Manifest.Policy.Network = "egress-allowlist" },
 		"no cpu":   func(s *serviceplane.Service) { s.Manifest.Resources.MilliCPU = 0 },
 		"no other": func(s *serviceplane.Service) { s.Manifest.Policy.Network = "" },
-		"env reference": func(s *serviceplane.Service) {
-			s.Manifest.Env = []serviceplane.EnvVar{{Name: "DB_URL", ValueFrom: &serviceplane.ValueSource{ParameterRef: &serviceplane.ParameterRef{Path: "/web/db-url"}}}}
+		"secret env reference": func(s *serviceplane.Service) {
+			s.Manifest.Env = []serviceplane.EnvVar{{Name: "DB_PASSWORD", ValueFrom: &serviceplane.ValueSource{SecretRef: &serviceplane.SecretRef{Path: "/web/db"}}}}
 		},
-		"env literal": func(s *serviceplane.Service) {
-			v := "info"
-			s.Manifest.Env = []serviceplane.EnvVar{{Name: "LOG_LEVEL", Value: &v}}
+		"platform env name": func(s *serviceplane.Service) {
+			v := "/tmp/forged.pem"
+			s.Manifest.Env = []serviceplane.EnvVar{{Name: serviceEnvSVID, Value: &v}}
+		},
+		"env without value": func(s *serviceplane.Service) {
+			s.Manifest.Env = []serviceplane.EnvVar{{Name: "LOG_LEVEL"}}
 		},
 		"secret volume": func(s *serviceplane.Service) {
 			s.Manifest.Volumes = []serviceplane.Volume{{Name: "tls", MountPath: "/etc/tls", Secret: &serviceplane.SecretRef{Path: "/web/tls"}}}
-		},
-		"parameters volume": func(s *serviceplane.Service) {
-			s.Manifest.Volumes = []serviceplane.Volume{{Name: "conf", MountPath: "/etc/web", Parameters: &serviceplane.ParameterRef{Path: "/web/conf"}}}
 		},
 	}
 	for name, mutate := range cases {

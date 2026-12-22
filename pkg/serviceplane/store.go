@@ -94,6 +94,10 @@ type Service struct {
 	// name grant registers it only once the instance runs, and for a slot
 	// only at the switch.
 	Endpoint string `json:"endpoint,omitempty"`
+	// Config lists, for each configuration reference the launcher resolved
+	// at the running instance's launch, its kind, path and the version it
+	// read: never the value.
+	Config []ConfigResolution `json:"config,omitempty"`
 	// SlotEndpoints is the endpoint each filled slot's instance is
 	// published at, until a switch makes it the Endpoint.
 	SlotEndpoints map[string]string `json:"slot_endpoints,omitempty"`
@@ -113,6 +117,15 @@ type Service struct {
 	// verb must come from the same writer, and a status write the platform
 	// makes keeps it; a record with none is refused every class write.
 	Writer writerclass.Record `json:"writer"`
+}
+
+// ConfigResolution records one configuration reference resolved at a
+// launch: the kind (parameter or secret), the path and the version read.
+// It never carries the value.
+type ConfigResolution struct {
+	Kind    string `json:"kind"`
+	Path    string `json:"path"`
+	Version string `json:"version"`
 }
 
 // Guard arbitrates writes: Create writes only an absent key, Swap replaces
