@@ -94,8 +94,16 @@ func newABACAllowAttribution(policies []*qrdbsdk.ABACPolicy) *abacAllowAttributi
 // tenant, or empty strings when no
 // ABAC rule grants it (an RBAC allow).
 func (a *abacAllowAttribution) allowedBy(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) (string, string) {
+	_, policy, rule := a.grantedBy(ctx, identity, resource, action)
+	return policy, rule
+}
+
+// grantedBy is allowedBy that also returns the tenant the granting policy
+// belongs to (empty when no ABAC rule grants the request), so the caller
+// can withhold another tenant's policy names.
+func (a *abacAllowAttribution) grantedBy(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) (string, string, string) {
 	if a == nil {
-		return "", ""
+		return "", "", ""
 	}
 	// The evaluator consults the request's target tenant (an unbound or
 	// empty tenant is the system tenant) before the system tenant's
@@ -113,9 +121,9 @@ func (a *abacAllowAttribution) allowedBy(ctx context.Context, identity *qrdbsdk.
 				continue
 			}
 			if candidate.authorizer.Authorize(ctx, identity, resource, action) == nil {
-				return candidate.policy, candidate.rule
+				return candidate.tenant, candidate.policy, candidate.rule
 			}
 		}
 	}
-	return "", ""
+	return "", "", ""
 }
