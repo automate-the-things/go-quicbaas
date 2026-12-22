@@ -341,16 +341,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_scheduler_uncordon_node":   toolPerm(quicbaaspermission.PlacementManage),
 	"quicbaas_scheduler_drain_node":      toolPerm(quicbaaspermission.PlacementManage),
 
-	// Project -> project (tools are registered without a quicbaas_ prefix)
-	"project_create":            {"project", "create"},
-	"project_get":               {"project", "read"},
-	"project_get_by_name":       {"project", "read"},
-	"project_list":              {"project", "list"},
-	"project_update":            {"project", "update"},
-	"project_delete":            {"project", "delete"},
-	"project_grant_fleet_node":  {"project", "grant"},
-	"project_revoke_fleet_node": {"project", "revoke"},
-
 	// SDLC module -> sdlc (tools are registered without a quicbaas_ prefix).
 	// Mirrors the REST rules for /api/v1/sdlc/projects/{projectID}/binding,
 	// /api/v1/sdlc/tasks/{taskID}/delivery and /api/v1/sdlc/forges.

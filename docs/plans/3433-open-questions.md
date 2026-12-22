@@ -322,7 +322,7 @@ Done: the parameter store, agent accounts (`AccountService`), prompt sets
 embedding (`EmbeddingService`), messaging (`MessagingService`), object
 storage administration (`ObjectStorageAdmin`), the service registry's unary
 verbs (`RegistryService`; its watch stays the `quicbaas_registry_watch` long
-poll), the service plane (`ServicesService`).
+poll), the service plane (`ServicesService`), projects (`ProjectService`).
 
 Object storage itself (`ObjectStorageService`) and Ollama stay: the gRPC
 transport has no conversion for their verbs, so the SDK has none to run on
@@ -335,8 +335,19 @@ directly, including verbs the SDK's clients do not have (encrypt, decrypt,
 backend test, key safety), so those tools stay until the CLI moves to the
 derived tools or the SDK.
 
-Remaining, in this order: orchestrator, project, RAG, scheduler, SDLC, SSH, vector and its admin, federation,
-session. For each, the gRPC transport's verb must call only unary methods of
+Waiting on a decision: the orchestrator (`OrchestratorService`). A spawned
+agent session's identity is granted the permission of the hand-registered
+`quicbaas_orchestrator_inference` tool, named in `pkg/iam/agent_cert_identity.go`
+and `pkg/orchestration/agent_identity.go`, and the session reaches inference
+through that tool. Removing it changes the tool a running agent calls; the
+options are (a) migrate the SDK verbs and keep `quicbaas_orchestrator_inference`
+as the agent's tool, or (b) migrate all and move the agent sessions to the
+derived `Inference` tool. Provisional: neither; the orchestrator stays on its
+hand-registered tools (no public name added, no behaviour changed). Its
+attention verbs call `SDLCService`, so they move with SDLC.
+
+Remaining, in this order: RAG, scheduler, SDLC, SSH, vector and its admin,
+federation, session. For each, the gRPC transport's verb must call only unary methods of
 services the module registers on the node (a streaming verb keeps no MCP
 tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.
 

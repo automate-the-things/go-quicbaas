@@ -456,7 +456,7 @@ aliases for the retired names.
 | Node spec | `node_bind`, and the `node:` section |
 | REST | `/api/v1/fleet`, `/api/v1/fleet/{nodeID}[/heartbeat\|disable\|enable\|backends/{backend}/models]`; the mTLS enrollment is `POST /api/v1/fleet/enroll` |
 | gRPC | `OrchestratorService/{Register,Get,List,Remove}FleetNode`, `FleetNodeHeartbeat`; the node's own service is `quicbaas.fleet.runtime.v1.FleetRuntime`; events ingest on `OrchestratorService/PushEvents` |
-| MCP | `quicbaas_fleet_{register,list,status,remove,heartbeat,disable,enable}`, `project_grant_fleet_node`, `project_revoke_fleet_node` |
+| MCP | `quicbaas_fleet_{register,list,status,remove,heartbeat,disable,enable}`, `quicbaas_project_v1_ProjectService_GrantFleetNodeRole`, `quicbaas_project_v1_ProjectService_RevokeFleetNodeRole` |
 | quicbaasd | `server.embedded_fleet_node` and `--embedded-fleet-node*` |
 | UI | **Fleet** at `#/fleet`, a node at `#/fleet/{id}` |
 

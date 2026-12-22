@@ -67,7 +67,9 @@ wires them in `pkg/server/lifecycle_project_workspaces.go`
 `sdk/go/client/project` is the `quicbaas.Project` client: `Create`, `Get`,
 `GetByName`, `Update`, `Delete`, `List`, `GrantFleetNodeRole`,
 `RevokeFleetNodeRole`. Per-transport handlers live in
-`sdk/go/transport/{rest,grpc,mcp}/project_handler.go`; the QUIC transport
+`sdk/go/transport/{rest,grpc}/project_handler.go`, and the MCP transport runs
+the gRPC transport's conversion on the derived tools
+(`sdk/go/transport/mcp/derived_services.go`); the QUIC transport
 delegates to the REST transport (`sdk/go/transport/quic/transport.go`) and Unix
 is gRPC over a domain socket. The CLI is `cmd/quicbaas/project.go`
 ([cli.md](cli.md)); the desktop and web form is
@@ -191,7 +193,7 @@ Unit tests run in memory: `make test-orchestration`, `make test-service`,
 | Service validation | `pkg/service/project_service_test.go`, `…_workflow_test.go`, `…_references_test.go`, `…_storage_test.go`, `…_session_rotation_test.go`, `…_autonomy_test.go`, `…_quota_test.go`, `…_tenant_store_test.go` |
 | Managed workspace | `pkg/service/project_provisioner_test.go` |
 | Delete fence, bind lease, write settlement | `pkg/sdlc/store_delete_fence_test.go`, `store_delete_test.go`, `store_bind_lease_test.go`, `store_settle_test.go`, `store_withdraw_test.go`, `pkg/orchestration/project_store_settle_delete_test.go`, `pkg/service/project_delete_fence_test.go`, `project_delete_bound_test.go`, `sdlc_bind_lease_test.go`, `sdlc_bind_settle_test.go`; transport mapping in `pkg/api/rest/handlers_project_errors_cover_test.go`, `handlers_sdlc_adopt_test.go`, `pkg/api/grpc/server_project_unit_test.go`, `pkg/api/mcp/tool_error_test.go` |
-| MCP | `pkg/api/mcp/project_fleet_admin_tools_test.go`, `project_storage_tools_test.go`, `project_session_rotation_tools_test.go`, `project_account_page_test.go` |
-| SDK transports | `sdk/go/transport/{rest,grpc,mcp}/project_handler_test.go` and the `project_storage_test.go` / `project_session_rotation_test.go` siblings |
+| MCP | `sdk/go/transport/mcp/derived_services_test.go`, `pkg/server/derived_surface_authz_e2e_test.go` |
+| SDK transports | `sdk/go/transport/{rest,grpc}/project_handler_test.go` and the `project_storage_test.go` / `project_session_rotation_test.go` siblings |
 | Cross-transport parity | `pkg/apimodule/module_project_parity_test.go` (create, get, get by name, update, list, delete), `module_sdlc_parity_test.go` (the SDLC binding, reviewer and conformance verbs) |
 | Frontend | `cmd/quicbaas/frontend/test/projectForm.test.ts` (hydrates from a verbatim `GET /api/v1/projects/{id}` body), `test/e2e/projects.spec.ts` |

@@ -51,8 +51,6 @@ func TestGetToolQRDBPermission_Mapped(t *testing.T) {
 		{"quicbaas_orchestrator_cancel_job", "orchestrator", "job_cancel"},
 		{"quicbaas_scheduler_create_job", "scheduler", "create"},
 		{"quicbaas_scheduler_trigger_job", "scheduler", "trigger"},
-		{"project_create", "project", "create"},
-		{"project_grant_fleet_node", "project", "grant"},
 		{"quicbaas_ollama_embed", "ollama", "embed"},
 		{"quicbaas_ollama_model_info", "ollama", "model_info"},
 		// Per-tenant barrier tools (qrdb_tenant_barrier_* prefix).

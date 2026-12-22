@@ -448,7 +448,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isIAM := isMCPIAMService(service)
 	isOrchestrator := isMCPOrchestratorService(service)
 	isSSH := isMCPSSHService(service)
-	isProject := isMCPProjectService(service)
 	isSDLC := isMCPSDLCService(service)
 	isCertificate := isMCPCertificateService(service)
 	isObjectStorage := isMCPObjectStorageService(service)
@@ -472,14 +471,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		}
 	}
 
-	// The Project surface is a closed set of tools. A method with no tool
-	// fails fast with a typed Unimplemented naming the transport
-	// rather than asking the server for a tool it does not register.
-	if isProject {
-		if _, ok := projectToolName(method); !ok {
-			return nil, newProjectUnsupportedError(method)
-		}
-	}
 	if isSDLC {
 		if _, ok := sdlcToolName(method); !ok {
 			return nil, newSDLCUnsupportedError(method)
@@ -630,12 +621,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return sh.transformResponse(method, result)
 	}
 
-	// Transform response for the Project service. The project tools return the
-	// pkg/service response envelopes, which do not match the flat SDK types.
-	if isProject {
-		ph := newProjectMCPHandler()
-		return ph.transformResponse(method, result)
-	}
 	if isSDLC {
 		return transformSDLCResponse(method, result)
 	}
@@ -1113,14 +1098,6 @@ func ToolName(service, method string) string {
 		}
 	}
 
-	// Project tools are named after the resource and operation (project_create,
-	// project_grant_fleet_node), not the RPC, and carry no quicbaas_ prefix, so the
-	// generic derivation below would never reach them.
-	if isMCPProjectService(service) {
-		if toolName, ok := projectToolName(method); ok {
-			return toolName
-		}
-	}
 	if isMCPSDLCService(service) {
 		if toolName, ok := sdlcToolName(method); ok {
 			return toolName
