@@ -1018,7 +1018,6 @@ func TestDynamicSecrets_SettledDeletionSparesANewerCleanupRecord(t *testing.T) {
 	require.Equal(t, obligation, held)
 }
 
-
 // settleHookStore runs hook once, right after the compare-and-swap that
 // settles the cleanup record at key lands, so a test can rewrite the record
 // between a pass's settlement and its delete.
