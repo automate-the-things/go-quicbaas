@@ -371,6 +371,10 @@ type Server struct {
 
 	// Object storage catalog components
 	catalogManager catalog.CatalogManager
+	// catalogKV is the KV catalogManager's storage runs on. The state
+	// backend keeps its locks in it (lifecycle_statebackend.go), so that a
+	// state write's catalog transaction can be conditional on its lock.
+	catalogKV      catalog.KV
 	backendManager catalog.BackendManager
 	workerManager  *catalog.WorkerManager
 
@@ -822,6 +826,15 @@ type Server struct {
 	// through the same one, so both are visible to the same ListLeases and
 	// revocable by the same RevokeLease. Nil until startDynamicSecrets runs.
 	leaseManager lease.LeaseManager
+
+	// stopTenantLeaseReaper stops the per-tenant lease expiry pass that
+	// startDynamicSecrets runs beside the lease manager's own loop.
+	stopTenantLeaseReaper func()
+
+	// dynamicCredentialLeases checks a generated credential's lease on every
+	// credential:// read of it. Nil until startDynamicSecrets runs, and a
+	// dynamic credential read is refused while it is nil.
+	dynamicCredentialLeases service.DynamicCredentialLeaseValidator
 
 	// generatorRegistry holds the dynamic secrets credential generators.
 	// Nil until startDynamicSecrets runs.
