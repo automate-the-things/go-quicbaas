@@ -249,7 +249,6 @@ func (r *ToolRegistry) registerTools() {
 
 	r.registerCostSettingsTools()
 	r.registerPolicyDocumentTools()
-	r.registerSSHTools()
 
 	// Register Vector Database tools
 	r.registerVectorTools()
@@ -1292,9 +1291,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 			return r.executeVectorTool(ctx, name, args)
 		}
 
-		if isSSHTool(name) {
-			return r.executeSSHTool(ctx, name, args)
-		}
 		if isCostSettingsTool(name) {
 			return r.executeCostSettingsTool(ctx, name, args)
 		}

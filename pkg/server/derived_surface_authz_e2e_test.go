@@ -58,6 +58,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
+	sshclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/ssh"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	sdkmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
@@ -240,6 +241,18 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		holderErr:    sdkerrors.IsUnavailable,
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := tr.Request(ctx, "quicbaas.SDLC", "ListForges", &sdlc.ListForgesRequest{})
+			return err
+		},
+	},
+	{
+		// The test node configures no SSH service: the admitted call
+		// answers unavailable.
+		fullMethod:   pb.SSHService_ListSSHKeys_FullMethodName,
+		request:      &pb.SSHListKeysRequest{},
+		holderStatus: http.StatusServiceUnavailable,
+		holderErr:    sdkerrors.IsUnavailable,
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := sshclient.NewClient(tr).Keys().List(ctx, sshclient.ListKeysRequest{})
 			return err
 		},
 	},

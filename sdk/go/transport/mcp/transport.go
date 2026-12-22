@@ -436,7 +436,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isCluster := isMCPClusterService(service)
 	isIAM := isMCPIAMService(service)
 	isOrchestrator := isMCPOrchestratorService(service)
-	isSSH := isMCPSSHService(service)
 	isCertificate := isMCPCertificateService(service)
 	isObjectStorage := isMCPObjectStorageService(service)
 	isPIV := isMCPPIVService(service)
@@ -456,14 +455,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		if _, ok := fido2ToolName(method); !ok {
 			return nil, errors.NewUnimplemented("mcp.fido2."+method,
 				"method not exposed by the FIDO2 MCP tool set")
-		}
-	}
-
-	// The SSH surface is likewise a closed set of tools; fail fast on a
-	// method the server does not register.
-	if isSSH {
-		if _, ok := sshToolName(method); !ok {
-			return nil, newSSHUnsupportedError(method)
 		}
 	}
 
@@ -492,15 +483,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// apply field name transformations for MCP tool handlers
 		ih := newIAMHandler(t)
 		arguments, err = ih.transformRequest(service, method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-	} else if isSSH {
-		// SSH ships two binary-bearing verbs (import PEM, sign digest) whose
-		// tool arguments are base64 under _b64 names; the rest pass through
-		// their JSON tags unchanged.
-		sh := newSSHMCPHandler()
-		arguments, err = sh.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
 		}
@@ -585,11 +567,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isFIDO2 {
 		fh := newFIDO2MCPHandler()
 		return fh.transformResponse(method, result)
-	}
-
-	if isSSH {
-		sh := newSSHMCPHandler()
-		return sh.transformResponse(method, result)
 	}
 
 	// Transform response for TimeSeries service
@@ -1030,15 +1007,6 @@ func ToolName(service, method string) string {
 	// service_method derivation below does not reach them.
 	if isMCPOrchestratorService(service) {
 		if toolName, ok := orchestratorMethodTools[method]; ok {
-			return toolName
-		}
-	}
-
-	// SSH tools are named after the resource and operation (ssh_key_generate,
-	// not _generate_key), so the generic derivation below would never reach
-	// them.
-	if isMCPSSHService(service) {
-		if toolName, ok := sshToolName(method); ok {
 			return toolName
 		}
 	}
