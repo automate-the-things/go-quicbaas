@@ -137,13 +137,24 @@ type IAMServiceClient interface {
 	ActivateFIDO2Begin(ctx context.Context, in *ActivateInviteRequest, opts ...grpc.CallOption) (*ActivateFIDO2BeginResponse, error)
 	ActivateFIDO2Finish(ctx context.Context, in *ActivateFIDO2FinishRequest, opts ...grpc.CallOption) (*ActivateInviteResponse, error)
 	ActivatePIV(ctx context.Context, in *ActivatePIVRequest, opts ...grpc.CallOption) (*ActivateInviteResponse, error)
-	// Role management
+	// Role management. Each verb declares the grant its REST twin under
+	// /api/v1/tenants/{tenant_id}/roles/ (and, for assignment,
+	// /api/v1/tenants/{tenant_id}/users/{user_id}/roles) requires, and is
+	// refused on every transport until a gRPC grant for role administration
+	// is decided.
+	// CreateRole mirrors REST POST /api/v1/tenants/{tenant_id}/roles/ and declares its tenants:create grant.
 	CreateRole(ctx context.Context, in *CreateRoleRequest, opts ...grpc.CallOption) (*Role, error)
+	// GetRole mirrors REST GET /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:read grant.
 	GetRole(ctx context.Context, in *GetRoleRequest, opts ...grpc.CallOption) (*Role, error)
+	// UpdateRole mirrors REST PUT /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:create grant.
 	UpdateRole(ctx context.Context, in *UpdateRoleRequest, opts ...grpc.CallOption) (*Role, error)
+	// DeleteRole mirrors REST DELETE /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:delete grant.
 	DeleteRole(ctx context.Context, in *DeleteRoleRequest, opts ...grpc.CallOption) (*DeleteRoleResponse, error)
+	// ListRoles mirrors REST GET /api/v1/tenants/{tenant_id}/roles/ and declares its tenants:read grant.
 	ListRoles(ctx context.Context, in *ListRolesRequest, opts ...grpc.CallOption) (*ListRolesResponse, error)
+	// AssignRole mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles and declares its roles:assign grant.
 	AssignRole(ctx context.Context, in *AssignRoleRequest, opts ...grpc.CallOption) (*AssignRoleResponse, error)
+	// RevokeRole mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role} and declares its roles:unassign grant.
 	RevokeRole(ctx context.Context, in *RevokeRoleRequest, opts ...grpc.CallOption) (*RevokeRoleResponse, error)
 	// A user's tenant-scoped go-qrdb role bindings, served on all six
 	// transports (docs/SPEC.md, go-sdk). Listing them is a user read and
@@ -201,13 +212,21 @@ type IAMServiceClient interface {
 	DeleteAdminAssignment(ctx context.Context, in *DeleteAdminAssignmentRequest, opts ...grpc.CallOption) (*DeleteAdminAssignmentResponse, error)
 	// ListAdminAssignments mirrors REST GET /api/v1/admin/assignments/ and takes its roles:list grant.
 	ListAdminAssignments(ctx context.Context, in *ListAdminAssignmentsRequest, opts ...grpc.CallOption) (*AdminAssignmentList, error)
-	// CheckAdminPermission carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// CheckAdminPermission declares roles:read, the narrowest grant of the
+	// admin-assignment family, and is refused on every transport: its handler
+	// looks the assignment up by ID with no tenant check.
 	CheckAdminPermission(ctx context.Context, in *CheckAdminPermissionRequest, opts ...grpc.CallOption) (*CheckAdminPermissionResponse, error)
 	// StartImpersonation mirrors REST POST /api/v1/admin/impersonation/start and takes its users:update grant.
 	StartImpersonation(ctx context.Context, in *StartImpersonationRequest, opts ...grpc.CallOption) (*ImpersonationSession, error)
-	// EndImpersonation carries no permission option: its handler looks the impersonation session up by ID with no tenant check, so it stays default-denied.
+	// EndImpersonation declares users:update, the grant of REST
+	// POST /api/v1/admin/impersonation/{session_id}/end, and is refused on
+	// every transport: its handler looks the impersonation session up by ID
+	// with no tenant check.
 	EndImpersonation(ctx context.Context, in *EndImpersonationRequest, opts ...grpc.CallOption) (*EndImpersonationResponse, error)
-	// GetActiveImpersonations carries no permission option: its handler looks the target user's sessions up by ID with no tenant check, so it stays default-denied.
+	// GetActiveImpersonations declares users:read, the grant of REST
+	// GET /api/v1/admin/users/{user_id}/impersonations, and is refused on every
+	// transport: its handler looks the target user's sessions up by ID with no
+	// tenant check.
 	GetActiveImpersonations(ctx context.Context, in *GetActiveImpersonationsRequest, opts ...grpc.CallOption) (*ImpersonationSessionList, error)
 	// GDPR Consent Management
 	// GrantConsent mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent and takes its users:update grant.
@@ -219,18 +238,36 @@ type IAMServiceClient interface {
 	// ListUserConsents mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents and takes its users:read grant.
 	ListUserConsents(ctx context.Context, in *ListUserConsentsRequest, opts ...grpc.CallOption) (*ConsentList, error)
 	// GDPR Data Export
-	// RequestExport carries no permission option: it starts export generation in the background with no further check, so it stays default-denied.
+	// RequestExport declares tenants:create, the grant of REST
+	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export, and is
+	// refused on every transport: it starts export generation in the
+	// background with no further check.
 	RequestExport(ctx context.Context, in *RequestExportRequest, opts ...grpc.CallOption) (*DataExportRequest, error)
-	// GetExportStatus carries no permission option: its handler looks the export request up by ID with no tenant check, so it stays default-denied.
+	// GetExportStatus declares tenants:read, the grant of REST
+	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id},
+	// and is refused on every transport: its handler looks the export request
+	// up by ID with no tenant check.
 	GetExportStatus(ctx context.Context, in *GetExportStatusRequest, opts ...grpc.CallOption) (*DataExportRequest, error)
+	// GenerateExport declares tenants:create, the grant that requests an
+	// export, and is refused on every transport: export generation is refused
+	// everywhere.
 	GenerateExport(ctx context.Context, in *GenerateExportRequest, opts ...grpc.CallOption) (*UserDataExport, error)
 	// GDPR Data Deletion
 	// RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its users:delete grant.
 	RequestDeletion(ctx context.Context, in *RequestDeletionRequest, opts ...grpc.CallOption) (*DataDeletionRequest, error)
-	// CancelDeletion carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
+	// CancelDeletion declares users:delete, the grant of REST
+	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
+	// and is refused on every transport: its handler looks the deletion request
+	// up by ID with no tenant check.
 	CancelDeletion(ctx context.Context, in *CancelDeletionRequest, opts ...grpc.CallOption) (*CancelDeletionResponse, error)
+	// ProcessDeletion declares users:delete, the grant that requests a
+	// deletion, and is refused on every transport: erasure processing is
+	// refused everywhere.
 	ProcessDeletion(ctx context.Context, in *ProcessDeletionRequest, opts ...grpc.CallOption) (*DeletionSummary, error)
-	// GetDeletionStatus carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
+	// GetDeletionStatus declares users:read, the grant of REST
+	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
+	// and is refused on every transport: its handler looks the deletion request
+	// up by ID with no tenant check.
 	GetDeletionStatus(ctx context.Context, in *GetDeletionStatusRequest, opts ...grpc.CallOption) (*DataDeletionRequest, error)
 }
 
@@ -934,13 +971,24 @@ type IAMServiceServer interface {
 	ActivateFIDO2Begin(context.Context, *ActivateInviteRequest) (*ActivateFIDO2BeginResponse, error)
 	ActivateFIDO2Finish(context.Context, *ActivateFIDO2FinishRequest) (*ActivateInviteResponse, error)
 	ActivatePIV(context.Context, *ActivatePIVRequest) (*ActivateInviteResponse, error)
-	// Role management
+	// Role management. Each verb declares the grant its REST twin under
+	// /api/v1/tenants/{tenant_id}/roles/ (and, for assignment,
+	// /api/v1/tenants/{tenant_id}/users/{user_id}/roles) requires, and is
+	// refused on every transport until a gRPC grant for role administration
+	// is decided.
+	// CreateRole mirrors REST POST /api/v1/tenants/{tenant_id}/roles/ and declares its tenants:create grant.
 	CreateRole(context.Context, *CreateRoleRequest) (*Role, error)
+	// GetRole mirrors REST GET /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:read grant.
 	GetRole(context.Context, *GetRoleRequest) (*Role, error)
+	// UpdateRole mirrors REST PUT /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:create grant.
 	UpdateRole(context.Context, *UpdateRoleRequest) (*Role, error)
+	// DeleteRole mirrors REST DELETE /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:delete grant.
 	DeleteRole(context.Context, *DeleteRoleRequest) (*DeleteRoleResponse, error)
+	// ListRoles mirrors REST GET /api/v1/tenants/{tenant_id}/roles/ and declares its tenants:read grant.
 	ListRoles(context.Context, *ListRolesRequest) (*ListRolesResponse, error)
+	// AssignRole mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles and declares its roles:assign grant.
 	AssignRole(context.Context, *AssignRoleRequest) (*AssignRoleResponse, error)
+	// RevokeRole mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role} and declares its roles:unassign grant.
 	RevokeRole(context.Context, *RevokeRoleRequest) (*RevokeRoleResponse, error)
 	// A user's tenant-scoped go-qrdb role bindings, served on all six
 	// transports (docs/SPEC.md, go-sdk). Listing them is a user read and
@@ -998,13 +1046,21 @@ type IAMServiceServer interface {
 	DeleteAdminAssignment(context.Context, *DeleteAdminAssignmentRequest) (*DeleteAdminAssignmentResponse, error)
 	// ListAdminAssignments mirrors REST GET /api/v1/admin/assignments/ and takes its roles:list grant.
 	ListAdminAssignments(context.Context, *ListAdminAssignmentsRequest) (*AdminAssignmentList, error)
-	// CheckAdminPermission carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
+	// CheckAdminPermission declares roles:read, the narrowest grant of the
+	// admin-assignment family, and is refused on every transport: its handler
+	// looks the assignment up by ID with no tenant check.
 	CheckAdminPermission(context.Context, *CheckAdminPermissionRequest) (*CheckAdminPermissionResponse, error)
 	// StartImpersonation mirrors REST POST /api/v1/admin/impersonation/start and takes its users:update grant.
 	StartImpersonation(context.Context, *StartImpersonationRequest) (*ImpersonationSession, error)
-	// EndImpersonation carries no permission option: its handler looks the impersonation session up by ID with no tenant check, so it stays default-denied.
+	// EndImpersonation declares users:update, the grant of REST
+	// POST /api/v1/admin/impersonation/{session_id}/end, and is refused on
+	// every transport: its handler looks the impersonation session up by ID
+	// with no tenant check.
 	EndImpersonation(context.Context, *EndImpersonationRequest) (*EndImpersonationResponse, error)
-	// GetActiveImpersonations carries no permission option: its handler looks the target user's sessions up by ID with no tenant check, so it stays default-denied.
+	// GetActiveImpersonations declares users:read, the grant of REST
+	// GET /api/v1/admin/users/{user_id}/impersonations, and is refused on every
+	// transport: its handler looks the target user's sessions up by ID with no
+	// tenant check.
 	GetActiveImpersonations(context.Context, *GetActiveImpersonationsRequest) (*ImpersonationSessionList, error)
 	// GDPR Consent Management
 	// GrantConsent mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent and takes its users:update grant.
@@ -1016,18 +1072,36 @@ type IAMServiceServer interface {
 	// ListUserConsents mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents and takes its users:read grant.
 	ListUserConsents(context.Context, *ListUserConsentsRequest) (*ConsentList, error)
 	// GDPR Data Export
-	// RequestExport carries no permission option: it starts export generation in the background with no further check, so it stays default-denied.
+	// RequestExport declares tenants:create, the grant of REST
+	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export, and is
+	// refused on every transport: it starts export generation in the
+	// background with no further check.
 	RequestExport(context.Context, *RequestExportRequest) (*DataExportRequest, error)
-	// GetExportStatus carries no permission option: its handler looks the export request up by ID with no tenant check, so it stays default-denied.
+	// GetExportStatus declares tenants:read, the grant of REST
+	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id},
+	// and is refused on every transport: its handler looks the export request
+	// up by ID with no tenant check.
 	GetExportStatus(context.Context, *GetExportStatusRequest) (*DataExportRequest, error)
+	// GenerateExport declares tenants:create, the grant that requests an
+	// export, and is refused on every transport: export generation is refused
+	// everywhere.
 	GenerateExport(context.Context, *GenerateExportRequest) (*UserDataExport, error)
 	// GDPR Data Deletion
 	// RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its users:delete grant.
 	RequestDeletion(context.Context, *RequestDeletionRequest) (*DataDeletionRequest, error)
-	// CancelDeletion carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
+	// CancelDeletion declares users:delete, the grant of REST
+	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
+	// and is refused on every transport: its handler looks the deletion request
+	// up by ID with no tenant check.
 	CancelDeletion(context.Context, *CancelDeletionRequest) (*CancelDeletionResponse, error)
+	// ProcessDeletion declares users:delete, the grant that requests a
+	// deletion, and is refused on every transport: erasure processing is
+	// refused everywhere.
 	ProcessDeletion(context.Context, *ProcessDeletionRequest) (*DeletionSummary, error)
-	// GetDeletionStatus carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
+	// GetDeletionStatus declares users:read, the grant of REST
+	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
+	// and is refused on every transport: its handler looks the deletion request
+	// up by ID with no tenant check.
 	GetDeletionStatus(context.Context, *GetDeletionStatusRequest) (*DataDeletionRequest, error)
 }
 

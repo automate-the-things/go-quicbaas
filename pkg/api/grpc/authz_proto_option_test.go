@@ -92,6 +92,10 @@ func protoPermissionOption(t *testing.T, m protoreflect.MethodDescriptor) (strin
 //     public (publicGRPCMethods, mirroring qrdb's own posture where
 //     Health-style RPCs carry no option) or intentionally unmapped and
 //     therefore DEFAULT-DENY on both enforcement paths.
+//   - a refused method (iamServiceRefusedMethods) may carry an annotation
+//     with no table entry: it declares the permission the unified server
+//     derives its REST route and MCP tool under, and RequestFieldPermissions
+//     refuses it on every transport.
 //
 // The contrapositive of the second bullet also guards the forward direction:
 // every table entry that names a real RPC is annotated. The 15 dead vector
@@ -108,6 +112,14 @@ func TestGRPCPermissions_ProtoOptionMatchesAuthzMapping(t *testing.T) {
 	quicbaasMethodDescriptors(t, func(full string, m protoreflect.MethodDescriptor) {
 		perm, hasOption := protoPermissionOption(t, m)
 		want, mapped := grpcMethodPermissions[full]
+		if _, refused := iamServiceRefusedMethods[full]; refused && hasOption {
+			// Declared for the unified server's derived REST route and MCP
+			// tool, and refused on every transport: no grant admits it.
+			assert.False(t, mapped, "refused method %q has a grpcMethodPermissions entry", full)
+			_, _, err := RequestFieldPermissions(full, nil)
+			assert.Error(t, err, "refused method %q is not refused by RequestFieldPermissions", full)
+			return
+		}
 		if hasOption {
 			annotated++
 			require.True(t, mapped,

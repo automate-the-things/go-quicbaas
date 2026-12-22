@@ -156,8 +156,11 @@ var publicGRPCMethods = map[string]bool{
 // stays refused. A method is moved out of this list only by mapping it in
 // grpcMethodPermissions or making it public in publicGRPCMethods; the
 // classification test fails on an iam.proto method that is in none, or more
-// than one, of the three lists. Nothing outside the
-// tests reads this map: refusal comes from the method being unmapped.
+// than one, of the three lists. The legacy gate refuses these methods because
+// they are unmapped. On the unified server a method the module registers
+// declares a permission in iam.proto (the server derives a REST route and an
+// MCP tool from it and refuses one with none), so the module refuses it
+// through RequestFieldPermissions, on gRPC, REST and MCP alike.
 var iamServiceRefusedMethods = map[string]string{
 	// Role administration on IAMService.
 	"/quicbaas.iam.v1.IAMService/CreateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
@@ -308,10 +311,14 @@ var federationLinkingPermission = methodPermission{"federation_linking", "manage
 // RequestFieldPermissions returns the further "resource:action" permissions
 // req's own fields demand for fullMethod (grpcArgumentPermissions), on top of
 // the method's own grant. ok is false when fullMethod has no entry. A non-nil
-// error means req is not the type the entry reads; the caller refuses the call.
+// error means req is not the type the entry reads, or fullMethod is refused on
+// every transport (iamServiceRefusedMethods); the caller refuses the call.
 // The unified server's module (pkg/apimodule) applies the same table the
 // legacy interceptor does (authorizeGRPCArguments).
 func RequestFieldPermissions(fullMethod string, req interface{}) (perms []string, ok bool, err error) {
+	if _, refused := iamServiceRefusedMethods[fullMethod]; refused {
+		return nil, true, &UnmappedMethodError{Method: fullMethod}
+	}
 	if _, ok := grpcArgumentPermissions[fullMethod]; !ok {
 		return nil, false, nil
 	}
@@ -404,18 +411,22 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// each taking the grant its REST twin requires (go-quicbaas#1624).
 	//
 	// A method is mapped only by REST parity, taking exactly its REST twin's
-	// grant; every other IAMService method stays unmapped and default-denied.
-	// GenerateExport and ProcessDeletion stay unmapped by owner ruling: export
+	// grant; every other IAMService method stays unmapped, and is refused
+	// (iamServiceRefusedMethods). Those methods still declare a permission
+	// in iam.proto, because the unified server derives a REST route and an
+	// MCP tool from every module method and refuses to build one that
+	// declares none; the module refuses each of them on every transport
+	// (RequestFieldPermissions).
+	// GenerateExport and ProcessDeletion stay refused by owner ruling: export
 	// generation and erasure processing are refused on every transport.
-	// RequestExport stays unmapped with them: the request starts export
+	// RequestExport stays refused with them: the request starts export
 	// generation in the background with no further check.
 	// CheckAdminPermission, EndImpersonation, GetActiveImpersonations,
-	// GetExportStatus, CancelDeletion and GetDeletionStatus stay unmapped as
-	// well: each handler
-	// looks its object up by ID with no tenant check, so a grant would let a
-	// caller reach another tenant's record.
-	// AssignRole and RevokeRole stay unmapped pending the owner's ruling on
-	// their grant. UpdateUser is mapped below; requireUserUpdateArguments
+	// GetExportStatus, CancelDeletion and GetDeletionStatus stay refused as
+	// well: each handler looks its object up by ID with no tenant check, so a
+	// grant would let a caller reach another tenant's record.
+	// Role administration, AssignRole and RevokeRole stay refused pending the
+	// owner's ruling on their grant. UpdateUser is mapped below; requireUserUpdateArguments
 	// adds roles:assign/unassign for a role list, users:enable/disable for a
 	// lifecycle and tenants:create for an email or auth-method change.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
@@ -1382,6 +1393,13 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/CredentialRotationPolicy":           {"credentials", "rotate"},
 	"/qrdb.v1.QRDBService/CredentialMigrationConflicts":       {"credentials", "list"},
 	"/qrdb.v1.QRDBService/CredentialResolveMigrationConflict": {"credentials", "rotate"},
+	// Soft delete, undelete, version destruction, metadata and describe,
+	// under the permission qrdb.proto declares in each method's option.
+	"/qrdb.v1.QRDBService/CredentialSoftDelete":      {"credentials", "delete"},
+	"/qrdb.v1.QRDBService/CredentialUndelete":        {"credentials", "delete"},
+	"/qrdb.v1.QRDBService/CredentialDestroyVersions": {"credentials", "delete"},
+	"/qrdb.v1.QRDBService/CredentialSetMetadata":     {"credentials", "store"},
+	"/qrdb.v1.QRDBService/CredentialDescribe":        {"credentials", "list_versions"},
 
 	// ---- qrdb.v1.QRDBService: user management ----
 	// Backs the qrdb SDK's Security().Auth().Factors() subject resolution

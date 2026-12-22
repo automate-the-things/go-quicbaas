@@ -145,6 +145,8 @@ func Build(cfg Config) (xkmssdk.TrustedCA, error) {
 			return backend, nil
 		},
 		RevocationStore: revocationStorage,
+		// A test CA keeps no transparency log.
+		UnloggedIssuance: true,
 	})
 }
 

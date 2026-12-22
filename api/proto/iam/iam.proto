@@ -93,14 +93,39 @@ service IAMService {
   rpc ActivateFIDO2Finish(ActivateFIDO2FinishRequest) returns (ActivateInviteResponse);
   rpc ActivatePIV(ActivatePIVRequest) returns (ActivateInviteResponse);
 
-  // Role management
-  rpc CreateRole(CreateRoleRequest) returns (Role);
-  rpc GetRole(GetRoleRequest) returns (Role);
-  rpc UpdateRole(UpdateRoleRequest) returns (Role);
-  rpc DeleteRole(DeleteRoleRequest) returns (DeleteRoleResponse);
-  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
-  rpc AssignRole(AssignRoleRequest) returns (AssignRoleResponse);
-  rpc RevokeRole(RevokeRoleRequest) returns (RevokeRoleResponse);
+  // Role management. Each verb declares the grant its REST twin under
+  // /api/v1/tenants/{tenant_id}/roles/ (and, for assignment,
+  // /api/v1/tenants/{tenant_id}/users/{user_id}/roles) requires, and is
+  // refused on every transport until a gRPC grant for role administration
+  // is decided.
+  // CreateRole mirrors REST POST /api/v1/tenants/{tenant_id}/roles/ and declares its tenants:create grant.
+  rpc CreateRole(CreateRoleRequest) returns (Role) {
+      option (qrdb.v1.permission) = "tenants:create";
+  }
+  // GetRole mirrors REST GET /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:read grant.
+  rpc GetRole(GetRoleRequest) returns (Role) {
+      option (qrdb.v1.permission) = "tenants:read";
+  }
+  // UpdateRole mirrors REST PUT /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:create grant.
+  rpc UpdateRole(UpdateRoleRequest) returns (Role) {
+      option (qrdb.v1.permission) = "tenants:create";
+  }
+  // DeleteRole mirrors REST DELETE /api/v1/tenants/{tenant_id}/roles/{role_id} and declares its tenants:delete grant.
+  rpc DeleteRole(DeleteRoleRequest) returns (DeleteRoleResponse) {
+      option (qrdb.v1.permission) = "tenants:delete";
+  }
+  // ListRoles mirrors REST GET /api/v1/tenants/{tenant_id}/roles/ and declares its tenants:read grant.
+  rpc ListRoles(ListRolesRequest) returns (ListRolesResponse) {
+      option (qrdb.v1.permission) = "tenants:read";
+  }
+  // AssignRole mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles and declares its roles:assign grant.
+  rpc AssignRole(AssignRoleRequest) returns (AssignRoleResponse) {
+      option (qrdb.v1.permission) = "roles:assign";
+  }
+  // RevokeRole mirrors REST DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role} and declares its roles:unassign grant.
+  rpc RevokeRole(RevokeRoleRequest) returns (RevokeRoleResponse) {
+      option (qrdb.v1.permission) = "roles:unassign";
+  }
   // A user's tenant-scoped go-qrdb role bindings, served on all six
   // transports (docs/SPEC.md, go-sdk). Listing them is a user read and
   // carries users:read, as GetUser does. Adding and removing a binding carry
@@ -204,16 +229,30 @@ service IAMService {
   rpc ListAdminAssignments(ListAdminAssignmentsRequest) returns (AdminAssignmentList) {
       option (qrdb.v1.permission) = "roles:list";
   }
-  // CheckAdminPermission carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
-  rpc CheckAdminPermission(CheckAdminPermissionRequest) returns (CheckAdminPermissionResponse);
+  // CheckAdminPermission declares roles:read, the narrowest grant of the
+  // admin-assignment family, and is refused on every transport: its handler
+  // looks the assignment up by ID with no tenant check.
+  rpc CheckAdminPermission(CheckAdminPermissionRequest) returns (CheckAdminPermissionResponse) {
+      option (qrdb.v1.permission) = "roles:read";
+  }
   // StartImpersonation mirrors REST POST /api/v1/admin/impersonation/start and takes its users:update grant.
   rpc StartImpersonation(StartImpersonationRequest) returns (ImpersonationSession) {
       option (qrdb.v1.permission) = "users:update";
   }
-  // EndImpersonation carries no permission option: its handler looks the impersonation session up by ID with no tenant check, so it stays default-denied.
-  rpc EndImpersonation(EndImpersonationRequest) returns (EndImpersonationResponse);
-  // GetActiveImpersonations carries no permission option: its handler looks the target user's sessions up by ID with no tenant check, so it stays default-denied.
-  rpc GetActiveImpersonations(GetActiveImpersonationsRequest) returns (ImpersonationSessionList);
+  // EndImpersonation declares users:update, the grant of REST
+  // POST /api/v1/admin/impersonation/{session_id}/end, and is refused on
+  // every transport: its handler looks the impersonation session up by ID
+  // with no tenant check.
+  rpc EndImpersonation(EndImpersonationRequest) returns (EndImpersonationResponse) {
+      option (qrdb.v1.permission) = "users:update";
+  }
+  // GetActiveImpersonations declares users:read, the grant of REST
+  // GET /api/v1/admin/users/{user_id}/impersonations, and is refused on every
+  // transport: its handler looks the target user's sessions up by ID with no
+  // tenant check.
+  rpc GetActiveImpersonations(GetActiveImpersonationsRequest) returns (ImpersonationSessionList) {
+      option (qrdb.v1.permission) = "users:read";
+  }
 
   // GDPR Consent Management
   // GrantConsent mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent and takes its users:update grant.
@@ -234,22 +273,52 @@ service IAMService {
   }
 
   // GDPR Data Export
-  // RequestExport carries no permission option: it starts export generation in the background with no further check, so it stays default-denied.
-  rpc RequestExport(RequestExportRequest) returns (DataExportRequest);
-  // GetExportStatus carries no permission option: its handler looks the export request up by ID with no tenant check, so it stays default-denied.
-  rpc GetExportStatus(GetExportStatusRequest) returns (DataExportRequest);
-  rpc GenerateExport(GenerateExportRequest) returns (UserDataExport);
+  // RequestExport declares tenants:create, the grant of REST
+  // POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export, and is
+  // refused on every transport: it starts export generation in the
+  // background with no further check.
+  rpc RequestExport(RequestExportRequest) returns (DataExportRequest) {
+      option (qrdb.v1.permission) = "tenants:create";
+  }
+  // GetExportStatus declares tenants:read, the grant of REST
+  // GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id},
+  // and is refused on every transport: its handler looks the export request
+  // up by ID with no tenant check.
+  rpc GetExportStatus(GetExportStatusRequest) returns (DataExportRequest) {
+      option (qrdb.v1.permission) = "tenants:read";
+  }
+  // GenerateExport declares tenants:create, the grant that requests an
+  // export, and is refused on every transport: export generation is refused
+  // everywhere.
+  rpc GenerateExport(GenerateExportRequest) returns (UserDataExport) {
+      option (qrdb.v1.permission) = "tenants:create";
+  }
 
   // GDPR Data Deletion
   // RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its users:delete grant.
   rpc RequestDeletion(RequestDeletionRequest) returns (DataDeletionRequest) {
       option (qrdb.v1.permission) = "users:delete";
   }
-  // CancelDeletion carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
-  rpc CancelDeletion(CancelDeletionRequest) returns (CancelDeletionResponse);
-  rpc ProcessDeletion(ProcessDeletionRequest) returns (DeletionSummary);
-  // GetDeletionStatus carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
-  rpc GetDeletionStatus(GetDeletionStatusRequest) returns (DataDeletionRequest);
+  // CancelDeletion declares users:delete, the grant of REST
+  // DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
+  // and is refused on every transport: its handler looks the deletion request
+  // up by ID with no tenant check.
+  rpc CancelDeletion(CancelDeletionRequest) returns (CancelDeletionResponse) {
+      option (qrdb.v1.permission) = "users:delete";
+  }
+  // ProcessDeletion declares users:delete, the grant that requests a
+  // deletion, and is refused on every transport: erasure processing is
+  // refused everywhere.
+  rpc ProcessDeletion(ProcessDeletionRequest) returns (DeletionSummary) {
+      option (qrdb.v1.permission) = "users:delete";
+  }
+  // GetDeletionStatus declares users:read, the grant of REST
+  // GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id},
+  // and is refused on every transport: its handler looks the deletion request
+  // up by ID with no tenant check.
+  rpc GetDeletionStatus(GetDeletionStatusRequest) returns (DataDeletionRequest) {
+      option (qrdb.v1.permission) = "users:read";
+  }
 }
 
 // Policy Enforcement Point Service
