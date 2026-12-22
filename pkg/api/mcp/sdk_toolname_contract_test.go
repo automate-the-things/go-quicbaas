@@ -28,9 +28,33 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	sdkmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
+
+// derivedToolServices are the module services whose SDK verbs call the MCP
+// tools the node derives from their unary gRPC methods (go-qrdb's module
+// tool registrar). Those tools are registered by derivation, not in this
+// package's registry.
+var derivedToolServices = []*grpc.ServiceDesc{&pb.ParameterStore_ServiceDesc}
+
+// registeredOrDerivedToolNames is the registry's tool names plus the derived
+// tools of derivedToolServices, named as go-qrdb names them.
+func registeredOrDerivedToolNames(t *testing.T) map[string]struct{} {
+	t.Helper()
+	names := make(map[string]struct{})
+	for _, name := range registeredToolNames(t) {
+		names[name] = struct{}{}
+	}
+	for _, desc := range derivedToolServices {
+		for _, md := range desc.Methods {
+			names[strings.NewReplacer(".", "_").Replace(desc.ServiceName)+"_"+md.MethodName] = struct{}{}
+		}
+	}
+	return names
+}
 
 // sdkClientRoot is the directory holding every SDK service client. Every call
 // those clients make to transport.Request(ctx, service, method, req) becomes an
@@ -215,10 +239,7 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 // from a hand-maintained table, so a new SDK verb is covered the moment it is
 // written.
 func TestSDKToolNameContract(t *testing.T) {
-	registered := make(map[string]struct{})
-	for _, name := range registeredToolNames(t) {
-		registered[name] = struct{}{}
-	}
+	registered := registeredOrDerivedToolNames(t)
 
 	calls := discoverSDKCalls(t)
 	require.NotEmpty(t, calls, "no SDK transport calls discovered - the AST scan is broken, not the SDK")
@@ -254,10 +275,7 @@ func TestSDKToolNameContract(t *testing.T) {
 // TestSDKToolNameContract_NoStaleExemptions keeps the exemption list honest:
 // an entry must name a real SDK call that really has no registered tool.
 func TestSDKToolNameContract_NoStaleExemptions(t *testing.T) {
-	registered := make(map[string]struct{})
-	for _, name := range registeredToolNames(t) {
-		registered[name] = struct{}{}
-	}
+	registered := registeredOrDerivedToolNames(t)
 
 	known := make(map[sdkCall]struct{})
 	for _, call := range discoverSDKCalls(t) {
