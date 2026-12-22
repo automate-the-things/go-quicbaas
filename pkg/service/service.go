@@ -428,7 +428,9 @@ type TransactionService interface {
 	//   - ctx: Request context with timeout and metadata
 	//   - req: Transaction request with compare conditions and operations
 	// Returns:
-	//   - TransactionResponse: Contains succeeded flag and operation responses
+	//   - TransactionResponse: Contains succeeded flag, the commit revision and
+	//     operation responses; a committed put's response carries the key's
+	//     stored version at that revision
 	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
 	Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error)
 }
