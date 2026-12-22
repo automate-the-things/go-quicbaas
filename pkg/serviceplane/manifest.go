@@ -27,8 +27,12 @@ type Manifest struct {
 	// DNS label; empty is DefaultNamespace. A tenant's own manifest may not
 	// use a namespace beginning sys- or ext-.
 	Namespace string `json:"namespace,omitempty"`
-	// Image is the image the service runs, pinned by digest.
-	Image Image `json:"image"`
+	// Containers are the containers of the service's unit, each with a role
+	// (docs/native-descriptor/engineering.md §4.1): at least one main, every
+	// name a DNS label unique in the list. Init containers run in list order,
+	// each to completion, before the main and sidecar containers start in
+	// the unit's one sandbox (row unit-composition).
+	Containers []Container `json:"containers"`
 	// Policy names the sandbox, mount and network policies.
 	Policy PolicyRefs `json:"policy"`
 	// Resources bounds what the service may use.
@@ -73,6 +77,49 @@ type Image struct {
 	Digest string `json:"digest"`
 	// Provenance references the image's provenance attestation.
 	Provenance string `json:"provenance"`
+}
+
+// ContainerRole is the part a container plays in its unit.
+type ContainerRole string
+
+const (
+	// RoleMain is the unit's workload: the role of a container that names
+	// none.
+	RoleMain ContainerRole = "main"
+	// RoleInit runs, in list order, to completion before any main or
+	// sidecar container starts.
+	RoleInit ContainerRole = "init"
+	// RoleSidecar starts with the main containers and stops after them.
+	RoleSidecar ContainerRole = "sidecar"
+)
+
+// Container is one container of a service's unit.
+type Container struct {
+	// Name is the container's name: a DNS label unique in the unit.
+	Name string `json:"name"`
+	// Role is main, init or sidecar; empty is main.
+	Role ContainerRole `json:"role,omitempty"`
+	// Image is the image the container runs, pinned by digest.
+	Image Image `json:"image"`
+}
+
+// RoleOrMain is the container's role, main when it names none.
+func (c *Container) RoleOrMain() ContainerRole {
+	if c.Role == "" {
+		return RoleMain
+	}
+	return c.Role
+}
+
+// MainContainer is the first container of the unit whose role is main, and
+// false when the unit has none.
+func (m *Manifest) MainContainer() (Container, bool) {
+	for _, c := range m.Containers {
+		if c.RoleOrMain() == RoleMain {
+			return c, true
+		}
+	}
+	return Container{}, false
 }
 
 // PolicyRefs names the policies the service runs under.
@@ -384,10 +431,6 @@ func (m *Manifest) Validate() error {
 		return &ManifestError{Field: "namespace", Reason: "is not a DNS label"}
 	case pluginns.IsReserved(pluginns.SurfaceDescriptor, m.Namespace) && !qrdbsdk.IsSystemTenant(m.Tenant):
 		return &ManifestError{Field: "namespace", Reason: "begins sys- or ext-, which a tenant's own manifest may not use"}
-	case strings.TrimSpace(m.Image.Reference) == "":
-		return &ManifestError{Field: "image.reference", Reason: "is empty"}
-	case strings.TrimSpace(m.Image.Provenance) == "":
-		return &ManifestError{Field: "image.provenance", Reason: "is empty"}
 	case m.Policy.Sandbox == "" || m.Policy.Mount == "" || m.Policy.Network == "":
 		return &ManifestError{Field: "policy", Reason: "sandbox, mount and network policies are all required"}
 	case m.Resources.MilliCPU <= 0:
@@ -397,7 +440,7 @@ func (m *Manifest) Validate() error {
 	case m.Class != "" && m.Class != ClassStandard && m.Class != ClassBroker:
 		return &ManifestError{Field: "class", Reason: "must be standard or broker"}
 	}
-	if err := validateDigest(m.Image.Digest); err != nil {
+	if err := validateContainers(m.Containers); err != nil {
 		return err
 	}
 	if err := validateRole(m.Role); err != nil {
@@ -419,11 +462,54 @@ func (m *Manifest) Validate() error {
 	return err
 }
 
-func validateDigest(d string) error {
+// validateContainers refuses a unit with no main container, a container
+// whose name is not a DNS label or repeats another's, a role other than
+// main, init or sidecar (empty is main), and an image without a reference,
+// a provenance or a digest. Each refusal names the container's field.
+func validateContainers(cs []Container) error {
+	if len(cs) == 0 {
+		return &ManifestError{Field: "containers", Reason: "is empty: a unit needs one main container"}
+	}
+	seen := make(map[string]int, len(cs))
+	hasMain := false
+	for i := range cs {
+		c := &cs[i]
+		field := "containers[" + strconv.Itoa(i) + "]"
+		if !dnsLabel.MatchString(c.Name) {
+			return &ManifestError{Field: field + ".name", Reason: "is not a DNS label"}
+		}
+		if j, dup := seen[c.Name]; dup {
+			return &ManifestError{Field: field + ".name", Reason: "repeats containers[" + strconv.Itoa(j) + "].name " + strconv.Quote(c.Name)}
+		}
+		seen[c.Name] = i
+		switch c.RoleOrMain() {
+		case RoleMain:
+			hasMain = true
+		case RoleInit, RoleSidecar:
+		default:
+			return &ManifestError{Field: field + ".role", Reason: "must be main, init or sidecar"}
+		}
+		switch {
+		case strings.TrimSpace(c.Image.Reference) == "":
+			return &ManifestError{Field: field + ".image.reference", Reason: "is empty"}
+		case strings.TrimSpace(c.Image.Provenance) == "":
+			return &ManifestError{Field: field + ".image.provenance", Reason: "is empty"}
+		}
+		if err := validateDigest(field+".image.digest", c.Image.Digest); err != nil {
+			return err
+		}
+	}
+	if !hasMain {
+		return &ManifestError{Field: "containers", Reason: "has no main container"}
+	}
+	return nil
+}
+
+func validateDigest(field, d string) error {
 	alg, hex, ok := strings.Cut(d, ":")
 	want, known := digests[alg]
 	if !ok || !known || len(hex) != want || !hexLower.MatchString(hex) {
-		return &ManifestError{Field: "image.digest", Reason: "is not a sha256, sha384 or sha512 digest"}
+		return &ManifestError{Field: field, Reason: "is not a sha256, sha384 or sha512 digest"}
 	}
 	return nil
 }
