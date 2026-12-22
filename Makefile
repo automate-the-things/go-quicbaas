@@ -2096,7 +2096,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
-	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
+	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage kubernetes-build-tag plugin-namespace
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
@@ -2152,6 +2152,7 @@ FEATURE_PATHS_services          := test/integration/services/
 FEATURE_PATHS_session-attach    := test/integration/session_attach/
 FEATURE_PATHS_signalbridge      := test/integration/signalbridge/ pkg/signalbridge/
 FEATURE_PATHS_standalone        := test/integration/standalone/
+FEATURE_PATHS_state-backend     := test/integration/state-backend/
 FEATURE_PATHS_storage           := test/integration/storage/
 FEATURE_PATHS_storage-file      := pkg/storage/file/integration_test.go
 FEATURE_PATHS_tenantbarrier     := test/integration/tenantbarrier/
@@ -5217,6 +5218,11 @@ integration-test-rag: ## Run RAG integration tests (Ollama via local CPU contain
 integration-test-timeseries: ## Run Time Series integration tests (requires timeseries build tag)
 	@echo "$(BLUE)Running Time Series integration tests...$(NC)"
 	@QUICBAAS_TEST_FILTER="./test/integration/timeseries/..." WITH_RAFT=1 WITH_REST=1 WITH_TIMESERIES=1 $(MAKE) integration-test
+
+.PHONY: integration-test-state-backend
+integration-test-state-backend: ## Run the OpenTofu http state backend E2E (stock tofu over REST with mTLS: apply, lock contention, delete, refusals)
+	@echo "$(BLUE)Running state backend integration tests...$(NC)"
+	@QUICBAAS_TEST_FILTER="./test/integration/state-backend/..." WITH_RAFT=1 WITH_REST=1 $(MAKE) integration-test
 
 .PHONY: integration-test-backup
 integration-test-backup: ## Run Backup multi-backend integration tests

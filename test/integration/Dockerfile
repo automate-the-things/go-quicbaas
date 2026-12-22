@@ -84,6 +84,30 @@ RUN apk add --no-cache \
 # two minutes of every CI run's image build (the toolchain image carries it).
 RUN go install gotest.tools/gotestsum@v1.13.0
 
+# OpenTofu for the state-backend tests (#3548): the stock release binary,
+# pinned and checked against the release's SHA256 sums, so the tests drive the
+# http backend exactly as an operator's tofu does.
+ARG TARGETARCH
+ARG TOFU_VERSION=1.13.13
+ARG TOFU_SHA256_amd64=a3abfbe70027d0fe860b3c47d8fb4cdc7c306a74cc7ffaf1761cd7a99234088f
+ARG TOFU_SHA256_arm64=379df860e3b0961bb78d25762a6ef2b670a461cf40df4da9684221b4d9625a8e
+RUN set -eu; \
+    arch="${TARGETARCH:-}"; \
+    if [ -z "$arch" ]; then \
+        case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) arch="$(uname -m)" ;; esac; \
+    fi; \
+    case "$arch" in \
+        amd64) sum="$TOFU_SHA256_amd64" ;; \
+        arm64) sum="$TOFU_SHA256_arm64" ;; \
+        *) echo "no pinned tofu checksum for $arch" >&2; exit 1 ;; \
+    esac; \
+    tarball="tofu_${TOFU_VERSION}_linux_${arch}.tar.gz"; \
+    curl -fsSL -o "/tmp/$tarball" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/$tarball"; \
+    echo "$sum  /tmp/$tarball" | sha256sum -c -; \
+    tar -xzf "/tmp/$tarball" -C /usr/local/bin tofu; \
+    rm "/tmp/$tarball"; \
+    tofu version
+
 WORKDIR /workspace/go-quicbaas
 
 # The tests compile in this stage, so its module cache is filled here.

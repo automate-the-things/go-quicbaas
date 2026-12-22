@@ -202,7 +202,8 @@ in_shard() {
 		*/test/integration/lifecycle | */test/integration/placement | \
 		*/test/integration/routing | */test/integration/server | \
 		*/test/integration/multiprotocol | \
-		*/test/integration/session_attach | */test/integration/storage/object | \
+		*/test/integration/session_attach | */test/integration/state-backend | \
+		*/test/integration/storage/object | \
 		*/test/integration/transactions | */test/integration/vector | \
 		*/test/integration/vector/grpcauthz | */test/integration/workerimage) owners=rest2 ;;
 	*) owners=rest1 ;;
