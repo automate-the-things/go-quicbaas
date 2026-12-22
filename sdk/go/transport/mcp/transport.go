@@ -478,7 +478,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isSDLC := isMCPSDLCService(service)
 	isCertificate := isMCPCertificateService(service)
 	isObjectStorage := isMCPObjectStorageService(service)
-	isObjectStorageAdmin := isMCPObjectStorageAdminService(service)
 	isPIV := isMCPPIVService(service)
 	isFIDO2 := isMCPFIDO2Service(service)
 
@@ -572,11 +571,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	} else if isCertificate {
 		ch := newCertificateHandler(t)
 		arguments, err = ch.transformRequest(method, reqBody)
-		if err != nil {
-			return nil, err
-		}
-	} else if isObjectStorageAdmin {
-		arguments, err = objectStorageAdminArguments(method, reqBody)
 		if err != nil {
 			return nil, err
 		}
@@ -719,9 +713,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isObjectStorage {
 		oh := newObjectStorageHandler(t)
 		return oh.transformResponse(method, result)
-	}
-	if isObjectStorageAdmin {
-		return objectStorageAdminResponse(method, result)
 	}
 
 	// Decode the DEK progress verbs into the service responses the DEK
@@ -1337,8 +1328,6 @@ func ToolName(service, method string) string {
 			return toolName
 		}
 		return "quicbaas_object_" + camelToSnake(method)
-	case "ObjectStorageAdmin":
-		return objectStorageAdminToolName(method)
 	case "Scheduler":
 		return "quicbaas_scheduler_" + camelToSnake(method)
 	default:

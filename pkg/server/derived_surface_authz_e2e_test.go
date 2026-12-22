@@ -49,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/messaging"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -65,8 +66,12 @@ type derivedSurfaceCase struct {
 	// tenantOnly marks a permission go-qrdb denies to the system tenant:
 	// both callers are then users of an ordinary tenant.
 	tenantOnly bool
-	request    proto.Message
-	sdkVerb    func(ctx context.Context, tr transport.Transport) error
+	// notServed marks a service this node does not run: the holder is
+	// admitted past authorization and the node answers that the service is
+	// not enabled (503 on REST, unavailable over MCP).
+	notServed bool
+	request   proto.Message
+	sdkVerb   func(ctx context.Context, tr transport.Transport) error
 }
 
 // derivedSurfaceCases holds at least one method of every service the SDK's
@@ -152,6 +157,16 @@ var derivedSurfaceCases = []derivedSurfaceCase{
 		request:    &pb.MessagingListChannelsRequest{},
 		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
 			_, err := tr.Request(ctx, "quicbaas.Messaging", "ListChannels", &messaging.ListChannelsRequest{})
+			return err
+		},
+	},
+	{
+		fullMethod: pb.ObjectStorageAdmin_GetStorageStats_FullMethodName,
+		tenantOnly: true,
+		notServed:  true,
+		request:    &pb.GetStorageStatsRequest{},
+		sdkVerb: func(ctx context.Context, tr transport.Transport) error {
+			_, err := tr.Request(ctx, "quicbaas.ObjectStorageAdmin", "GetStorageStats", &objectstorageadmin.GetStorageStatsRequest{})
 			return err
 		},
 	},
@@ -302,10 +317,19 @@ func TestNodeDerivedSurface_AllowsTheGrantAndRefusesOthers_TT(t *testing.T) {
 		got, answer := restCall(outsider, c.fullMethod, c.request)
 		require.Equal(t, http.StatusForbidden, got, "REST %s for a caller without %s: %s", c.fullMethod, perm, answer)
 		got, answer = restCall(holder, c.fullMethod, c.request)
-		require.Equal(t, http.StatusOK, got, "REST %s for a caller holding %s: %s", c.fullMethod, perm, answer)
+		if c.notServed {
+			require.Equal(t, http.StatusServiceUnavailable, got, "REST %s for a caller holding %s: %s", c.fullMethod, perm, answer)
+		} else {
+			require.Equal(t, http.StatusOK, got, "REST %s for a caller holding %s: %s", c.fullMethod, perm, answer)
+		}
 
 		err := c.sdkVerb(ctx, outsiderMCP)
 		require.True(t, sdkerrors.IsForbidden(err), "MCP %s for a caller without %s: %v", c.fullMethod, perm, err)
+		if c.notServed {
+			err = c.sdkVerb(ctx, holderMCP)
+			require.True(t, sdkerrors.IsUnavailable(err), "MCP %s for a caller holding %s: %v", c.fullMethod, perm, err)
+			continue
+		}
 		require.NoError(t, c.sdkVerb(ctx, holderMCP), "MCP %s for a caller holding %s", c.fullMethod, perm)
 	}
 }

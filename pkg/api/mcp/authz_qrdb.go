@@ -234,17 +234,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_object_transfer_fetch":        {"objstore", "get"},
 	"quicbaas_object_transfer_stream_fetch": {"objstore", "get"},
 
-	// Object storage admin -> objstore
-	"quicbaas_object_admin_create_backend":     {"objstore", "admin"},
-	"quicbaas_object_admin_update_backend":     {"objstore", "admin"},
-	"quicbaas_object_admin_delete_backend":     {"objstore", "admin"},
-	"quicbaas_object_admin_set_backend_status": {"objstore", "admin"},
-	"quicbaas_object_admin_get_storage_stats":  {"objstore", "read_stats"},
-	"quicbaas_object_admin_run_gc":             {"objstore", "admin"},
-	"quicbaas_object_admin_get_gc_progress":    {"objstore", "admin"},
-	"quicbaas_object_admin_repair_object":      {"objstore", "admin"},
-	"quicbaas_object_admin_compact_backend":    {"objstore", "admin"},
-
 	// Orchestrator -> orchestrator
 	"quicbaas_orchestrator_spawn":                {"orchestrator", "spawn"},
 	"quicbaas_orchestrator_prompt":               {"orchestrator", "prompt"},

@@ -31,6 +31,7 @@ import (
 	dsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/embedding"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/messaging"
+	osadmin "github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -111,6 +112,7 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.DynamicSecretsService_ServiceDesc.ServiceName: &pb.DynamicSecretsService_ServiceDesc,
 	pb.EmbeddingService_ServiceDesc.ServiceName:      &pb.EmbeddingService_ServiceDesc,
 	pb.MessagingService_ServiceDesc.ServiceName:      &pb.MessagingService_ServiceDesc,
+	pb.ObjectStorageAdmin_ServiceDesc.ServiceName:    &pb.ObjectStorageAdmin_ServiceDesc,
 }
 
 // derivedVerbCase is one SDK verb of a derived service and a request it
@@ -193,6 +195,15 @@ var derivedVerbCases = []derivedVerbCase{
 	{messagingServiceName, "GetStats", nil},
 	{messagingServiceName, "GetDedupStats", &messaging.GetDedupStatsRequest{Channel: "c"}},
 	{messagingServiceName, "GetChannelStats", &messaging.GetChannelStatsRequest{Channel: "c"}},
+	{objectStorageAdminServiceName, "CreateBackend", &osadmin.CreateBackendRequest{Name: "b"}},
+	{objectStorageAdminServiceName, "UpdateBackend", &osadmin.UpdateBackendRequest{Name: "b"}},
+	{objectStorageAdminServiceName, "DeleteBackend", &osadmin.DeleteBackendRequest{Name: "b"}},
+	{objectStorageAdminServiceName, "SetBackendStatus", &osadmin.SetBackendStatusRequest{Name: "b", Enabled: true}},
+	{objectStorageAdminServiceName, "GetStorageStats", &osadmin.GetStorageStatsRequest{IncludeBackends: true}},
+	{objectStorageAdminServiceName, "RunGarbageCollection", &osadmin.RunGarbageCollectionRequest{DryRun: true}},
+	{objectStorageAdminServiceName, "GetGarbageCollectionProgress", &osadmin.GetGarbageCollectionProgressRequest{OperationID: "op"}},
+	{objectStorageAdminServiceName, "RepairObject", &osadmin.RepairObjectRequest{Key: "k"}},
+	{objectStorageAdminServiceName, "CompactBackend", &osadmin.CompactBackendRequest{Name: "b"}},
 }
 
 // TestDerivedServices_CasesCoverEveryVerb keeps the cases and the served
@@ -444,6 +455,29 @@ func TestDerivedServices_MessagingPublishRoundTrip(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 	if calls[0].args["channel"] != "events" || calls[0].args["payload"] != "aGk=" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+}
+
+// TestDerivedServices_ObjectStorageAdminSetStatusRoundTrip asserts the object
+// storage administration verbs are served on their derived tools.
+func TestDerivedServices_ObjectStorageAdminSetStatusRoundTrip(t *testing.T) {
+	if !isMCPObjectStorageAdminService(objectStorageAdminServiceName) || isMCPObjectStorageAdminService("quicbaas.ObjectStorage") {
+		t.Fatal("service declaration")
+	}
+	answer := func(string) *mcpgo.CallToolResult {
+		return mcpgo.NewToolResultText(`{"success":true}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.ObjectStorageAdmin_ServiceDesc)
+	if _, err := tr.Request(context.Background(), objectStorageAdminServiceName, "SetBackendStatus",
+		&osadmin.SetBackendStatusRequest{Name: "cold", Enabled: true}); err != nil {
+		t.Fatalf("SetBackendStatus: %v", err)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.ObjectStorageAdmin_SetBackendStatus_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["name"] != "cold" || calls[0].args["enabled"] != true {
 		t.Errorf("arguments = %v", calls[0].args)
 	}
 }

@@ -128,6 +128,17 @@ var derivedServices = []derivedService{
 		"GetDedupStats":   pb.MessagingService_GetDedupStats_FullMethodName,
 		"GetChannelStats": pb.MessagingService_GetChannelStats_FullMethodName,
 	}},
+	{name: "objectstorageadmin", matches: isMCPObjectStorageAdminService, methods: map[string]string{
+		"CreateBackend":                pb.ObjectStorageAdmin_CreateBackend_FullMethodName,
+		"UpdateBackend":                pb.ObjectStorageAdmin_UpdateBackend_FullMethodName,
+		"DeleteBackend":                pb.ObjectStorageAdmin_DeleteBackend_FullMethodName,
+		"SetBackendStatus":             pb.ObjectStorageAdmin_SetBackendStatus_FullMethodName,
+		"GetStorageStats":              pb.ObjectStorageAdmin_GetStorageStats_FullMethodName,
+		"RunGarbageCollection":         pb.ObjectStorageAdmin_RunGarbageCollection_FullMethodName,
+		"GetGarbageCollectionProgress": pb.ObjectStorageAdmin_GetGarbageCollectionProgress_FullMethodName,
+		"RepairObject":                 pb.ObjectStorageAdmin_RepairObject_FullMethodName,
+		"CompactBackend":               pb.ObjectStorageAdmin_CompactBackend_FullMethodName,
+	}},
 }
 
 // derivedServiceFor returns the derived service the SDK service name
