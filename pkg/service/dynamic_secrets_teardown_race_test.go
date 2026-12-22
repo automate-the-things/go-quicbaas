@@ -223,6 +223,101 @@ func TestDynamicSecrets_LapsedTeardownClaimerIsOutwaited(t *testing.T) {
 // credentialPutHookStore runs hook once, right before the first write of a
 // credential record, so a test can land a teardown between the issuer's
 // lease creation and its credential record write.
+// parkHookStore runs hook once, right before the compare-and-swap that
+// parks a teardown (the claim given up, its superseded claimers kept), so a
+// test can move the record between the teardown's claim and its parking.
+type parkHookStore struct {
+	*dsGuardedStore
+	mu   sync.Mutex
+	hook func()
+}
+
+func (s *parkHookStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.mu.Lock()
+	hook := s.hook
+	fire := hook != nil && parksATeardown(next)
+	if fire {
+		s.hook = nil
+	}
+	s.mu.Unlock()
+	if fire {
+		hook()
+	}
+	return s.dsGuardedStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// parksATeardown reports whether record carries a teardown claim with no
+// claimer and superseded claimers held: a parked teardown.
+func parksATeardown(record []byte) bool {
+	fields := map[string]json.RawMessage{}
+	if json.Unmarshal(record, &fields) != nil {
+		return false
+	}
+	claim := teardownClaim{}
+	held, ok := fields[credentialTeardownClaimField]
+	if !ok || json.Unmarshal(held, &claim) != nil {
+		return false
+	}
+	return claim.Token == "" && len(claim.Superseded) > 0
+}
+
+// TestDynamicSecrets_LostParkingGivesUpTheClaim (finding 6 of #3126): a
+// teardown that took a lapsed claim over destroys the material and parks
+// the record, but the stopped claimer reports first, so the parking
+// compare-and-swap loses. The teardown re-reads the record and gives up its
+// claim anyway, keeping the report: the retry, with no claimer and no
+// superseded claimer left, deletes the record and revokes the lease at once
+// instead of waiting out a finished teardown's claim.
+func TestDynamicSecrets_LostParkingGivesUpTheClaim(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	kv := &parkHookStore{dsGuardedStore: &dsGuardedStore{Store: kvstore.NewMemory()}}
+	f := newMaterialFixtureOver(t, kv)
+	resp := f.generate(t, ctx, time.Hour)
+	id := resp.Credential.CredentialID
+
+	_, raw, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	fields := map[string]json.RawMessage{}
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	lapsed, err := json.Marshal(teardownClaim{
+		Token: "stopped",
+		Until: time.Now().Add(-credentialTeardownClaimSkew - time.Second),
+	})
+	require.NoError(t, err)
+	fields[credentialTeardownClaimField] = lapsed
+	stale, err := json.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(ctx, CredentialPrefix+id, stale))
+
+	kv.mu.Lock()
+	kv.hook = func() { f.svc.retireCredentialTeardown(ctx, id, "stopped") }
+	kv.mu.Unlock()
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	requireConflict(t, err)
+	kv.mu.Lock()
+	require.Nil(t, kv.hook, "the teardown never parked the record")
+	kv.mu.Unlock()
+
+	_, after, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	claim := teardownClaim{}
+	require.NoError(t, json.Unmarshal(mustFields(t, after)[credentialTeardownClaimField], &claim))
+	assert.Empty(t, claim.Token, "the finished teardown still holds the claim")
+	assert.Empty(t, claim.Superseded, "the stopped claimer's report was lost")
+
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	_, err = f.kv.Get(ctx, CredentialPrefix+id)
+	assert.True(t, errors.IsNotFound(err), "the record outlived every revoke: %v", err)
+}
+
+func mustFields(t *testing.T, record []byte) map[string]json.RawMessage {
+	t.Helper()
+	fields := map[string]json.RawMessage{}
+	require.NoError(t, json.Unmarshal(record, &fields))
+	return fields
+}
+
 type credentialPutHookStore struct {
 	*dsGuardedStore
 	mu   sync.Mutex

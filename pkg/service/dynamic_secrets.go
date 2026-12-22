@@ -1176,8 +1176,16 @@ func (s *dynamicSecretsHandler) parkCredentialTeardown(ctx context.Context, cred
 	if err != nil {
 		return err
 	}
-	if _, err := cas.CompareAndSwap(ctx, CredentialPrefix+credentialID, hold.claimed, next); err != nil {
+	swapped, err := cas.CompareAndSwap(ctx, CredentialPrefix+credentialID, hold.claimed, next)
+	if err != nil {
 		return api.NewStorageOperationError("dynamicSecretsHandler.parkCredentialTeardown", "park credential "+credentialID, err)
+	}
+	if !swapped {
+		// The record moved since it was claimed: a superseded claimer
+		// reported, or a successor took the lapsed claim over. Re-read it
+		// and give up this teardown's claim, or retire its token from the
+		// successor's superseded claimers, keeping what the others wrote.
+		s.retireCredentialTeardown(ctx, credentialID, hold.claim.Token)
 	}
 	return nil
 }
