@@ -184,9 +184,9 @@ func TestRemoteBackendPool_ReconnectRacingAWithdrawalIsClosed(t *testing.T) {
 	}
 }
 
-// Finding 3: a re-enrollment drops the host's backends from the pool without
-// closing them, as a live session may hold one. A later withdrawal of the CA
-// such a backend's link verified under still closes it.
+// Finding 3: a re-enrollment retires the host's backends, and one an
+// operation still uses keeps its pool open until it ends. A withdrawal of the
+// CA such a backend's link verified under closes it at once.
 func TestRemoteBackendPool_WithdrawalClosesABackendAReEnrollmentDropped(t *testing.T) {
 	t.Parallel()
 	caA, caB := newTestCA(t, "member CA withdrawn after re-enrollment"), newTestCA(t, "member CA kept")
@@ -204,20 +204,42 @@ func TestRemoteBackendPool_WithdrawalClosesABackendAReEnrollmentDropped(t *testi
 	t.Cleanup(func() { _ = held.CloseAll() })
 	acceptLink(t, held, "the node before its re-enrollment")
 
+	// An operation on the backend is in flight across the re-enrollment:
+	// the replaced backend is retired, and keeps its pool open for it.
+	node.holding.Store(true)
+	inFlight := make(chan error, 1)
+	go func() {
+		_, err := held.ListModels(context.Background())
+		inFlight <- err
+	}()
+	select {
+	case <-node.calls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the operation on the held backend never reached the node")
+	}
+
 	fresh := remoteBackendOrFail(t, pool, again, "codex")
 	t.Cleanup(func() { _ = fresh.CloseAll() })
 	if fresh == held {
 		t.Fatal("the re-enrollment kept the old backend pooled")
 	}
-	if !linkCarriesCalls(held) {
-		t.Fatal("the re-enrollment closed a backend a session may still hold")
+	if held.PoolClosed() {
+		t.Fatal("the re-enrollment closed a backend an operation still uses")
 	}
 
 	trust.remove(caA)
 	srv.notifyNodeLinkTrustChange()
 
-	if linkCarriesCalls(held) {
-		t.Fatal("the dropped backend's link under the withdrawn CA still carries calls")
+	if !held.PoolClosed() {
+		t.Fatal("the dropped backend's link under the withdrawn CA is still open")
+	}
+	select {
+	case err := <-inFlight:
+		if err == nil {
+			t.Fatal("the operation under the withdrawn CA succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the operation under the withdrawn CA was not ended")
 	}
 	pool.mu.Lock()
 	_, tracked := pool.links[held]

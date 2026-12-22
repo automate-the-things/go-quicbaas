@@ -1477,7 +1477,7 @@ func nodeLinkClientTLS(reg *FleetNode, base *tls.Config, current func() *x509.Ce
 }
 
 // verifyNodeLinkChain verifies a fleet node's certificate chain as the TLS
-// handshake would, against cfg's root CAs for server authentication at cfg's
+// handshake would, against roots for server authentication at cfg's
 // time, without checking a name: the caller checks the registered identity.
 func verifyNodeLinkChain(cfg *tls.Config, roots *x509.CertPool, certs []*x509.Certificate) ([][]*x509.Certificate, error) {
 	if len(certs) == 0 {

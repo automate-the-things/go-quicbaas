@@ -332,7 +332,7 @@ func TestRemoteBackend_UntrustedIssuerGetsNothing(t *testing.T) {
 	if !strings.Contains(spawnErr.Error(), "unknown authority") {
 		t.Errorf("Spawn error = %v, want the handshake's unknown-authority refusal", spawnErr)
 	}
-	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, []*x509.Certificate{foreign.Leaf})
+	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, pool, []*x509.Certificate{foreign.Leaf})
 	var unknown x509.UnknownAuthorityError
 	if !errors.As(err, &unknown) {
 		t.Fatalf("verifyNodeLinkChain err = %v, want x509.UnknownAuthorityError", err)
@@ -353,7 +353,7 @@ func TestRemoteBackend_NodeWithoutServerAuthGetsNothing(t *testing.T) {
 	if !strings.Contains(spawnErr.Error(), "key usage") {
 		t.Errorf("Spawn error = %v, want the handshake's key-usage refusal", spawnErr)
 	}
-	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, []*x509.Certificate{clientOnly.Leaf})
+	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, pool, []*x509.Certificate{clientOnly.Leaf})
 	var invalid x509.CertificateInvalidError
 	if !errors.As(err, &invalid) || invalid.Reason != x509.IncompatibleUsage {
 		t.Fatalf("verifyNodeLinkChain err = %v, want x509.CertificateInvalidError{IncompatibleUsage}", err)

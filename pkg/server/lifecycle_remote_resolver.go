@@ -382,10 +382,10 @@ type remoteBackendPool struct {
 	links map[*orchestration.RemoteACPBackend]*nodeLinkRecord
 
 	// detached holds the backends a re-enrollment or replacement dropped
-	// from entries but did not close: a session may still hold one and its
-	// connection. They keep their links record, and revalidateLinks closes
-	// those whose CA left the trust, as it does the pooled ones. Guarded by
-	// mu.
+	// from entries and retired (storeBackend): one an operation still uses
+	// keeps its connection until the operation ends. They keep their links
+	// record, and revalidateLinks closes those whose CA left the trust, as
+	// it does the pooled ones. Guarded by mu.
 	detached map[*orchestration.RemoteACPBackend]struct{}
 
 	// linkMu orders a handshake's trust check and the write of its CA
@@ -1580,8 +1580,8 @@ func (p *remoteBackendPool) closeEvicted(evicted []*orchestration.RemoteACPBacke
 	}
 }
 
-// forgetBackends moves the backends of an entry the pool drops, but does not
-// close, to detached: their records stay, so a later withdrawal of their CA
+// forgetBackends moves the backends of an entry the pool drops, and retires
+// rather than closes, to detached: their records stay, so a later withdrawal of their CA
 // still closes them (revalidateLinks). Called with mu held.
 func (p *remoteBackendPool) forgetBackends(entry *pooledDaemon) {
 	for _, b := range entry.backends {

@@ -32,7 +32,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -46,6 +48,10 @@ type linkNode struct {
 	cert  atomic.Pointer[tls.Certificate]
 	mu    sync.Mutex
 	conns []net.Conn
+	// holding makes every RPC stay open until its context ends, after a
+	// send on calls, so an operation on a backend stays in flight.
+	holding atomic.Bool
+	calls   chan struct{}
 }
 
 func (n *linkNode) Accept(l net.Listener) (net.Conn, error) {
@@ -71,17 +77,32 @@ func startLinkNode(t *testing.T, cert tls.Certificate) *linkNode {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := &linkNode{addr: lis.Addr().String()}
+	n := &linkNode{addr: lis.Addr().String(), calls: make(chan struct{}, 8)}
 	n.cert.Store(&cert)
 	srv := ggrpc.NewServer(ggrpc.Creds(credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS13,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return n.cert.Load(), nil
 		},
-	})))
+	})), ggrpc.UnknownServiceHandler(n.handleUnknown))
 	go func() { _ = srv.Serve(linkNodeListener{Listener: lis, node: n}) }()
 	t.Cleanup(srv.Stop)
 	return n
+}
+
+// handleUnknown answers every RPC Unimplemented, as a server with no
+// services does; while holding is set it reports the call on calls and
+// keeps it open until its context ends.
+func (n *linkNode) handleUnknown(_ any, stream ggrpc.ServerStream) error {
+	if !n.holding.Load() {
+		return status.Error(codes.Unimplemented, "unknown service")
+	}
+	select {
+	case n.calls <- struct{}{}:
+	default:
+	}
+	<-stream.Context().Done()
+	return stream.Context().Err()
 }
 
 // serve switches the node's certificate and closes its open connections.
