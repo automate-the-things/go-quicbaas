@@ -352,10 +352,31 @@ hand-registered tools (no public name added, no behaviour changed). Its
 attention verbs call `SDLCService`'s ListAttention and ResolveAttention,
 whose derived tools the node serves; they move with the orchestrator.
 
-Remaining, in this order: vector and its admin,
-federation, session. For each, the gRPC transport's verb must call only unary methods of
-services the module registers on the node (a streaming verb keeps no MCP
-tool), which `TestDerivedServices_CasesCoverEveryVerb` checks.
+Remaining, in this order: vector and its admin (`VectorDB`, `VectorAdmin`),
+federation (`FederationService`), session (`SessionService`). For each, the
+gRPC transport's verb must call only unary methods of services the module
+registers on the node (a streaming verb keeps no MCP tool), which
+`TestDerivedServices_CasesCoverEveryVerb` checks.
+
+Session needs a decision before it moves. The SDK's auth verbs ListSessions
+and RevokeAllSessions mean the caller's own sessions, and the
+`quicbaas_iam_session_list` and `quicbaas_iam_session_revoke_all` tools serve
+them that way. The `SessionService` RPCs take a tenant and user ID and, with
+no user, act on the whole tenant, so the gRPC transport refuses those two
+verbs. Moving MCP to the derived tools would therefore refuse two verbs that
+work today. `quicbaas_iam_session_revoke_others` and
+`quicbaas_iam_session_touch` have no SDK verb on the gRPC transport. The
+options are (a) move GetSession and RevokeSession only and keep the four
+caller-scoped tools, (b) give `SessionService` a caller-scoped list and
+revoke-all (a proto change, adding public names), or (c) accept the refusal.
+Provisional: none; session stays on its hand-registered tools (no public name
+added, no behaviour changed).
+
+Federation's SDK verbs are split between the auth client (BeginFederatedLogin,
+HandleFederatedCallback, ListProviders, GetProvider) and the IAM handler's
+`Federation.*` map, which shares its table with the `grpcOnly` IAM verbs.
+Vector has the largest hand-registered surface (its registry, handlers and
+admin tools). Neither was started in this slice.
 
 Services the module registers `grpcOnly` or `unixOnly` (Crypto, OCI
 registry, IAM, Audit, PEP, policy documents, certificate with its
