@@ -418,14 +418,10 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return servicesResult(method, result)
 	}
 
-	// The parameter store is a closed set of string-typed tools with typed
-	// answers; a method with no tool fails fast.
+	// The parameter store is served on the tools the node derives from its
+	// gRPC methods; a method with no tool fails fast.
 	if isMCPParameterStoreService(service) {
-		verb, ok := parameterStoreVerbs[method]
-		if !ok {
-			return nil, newParameterStoreUnsupportedError(method)
-		}
-		return t.requestToolVerb(ctx, "mcp.parameterstore."+method, verb, reqBody)
+		return t.requestParameterStore(ctx, method, reqBody)
 	}
 
 	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and
@@ -1267,11 +1263,12 @@ func ToolName(service, method string) string {
 		}
 	}
 
-	// Parameter store tools are quicbaas_parameter_* and Ollama's model tools
-	// are resource-first (model_list); the generic derivation reaches neither.
+	// Parameter store tools are the node's derived tools of its gRPC
+	// methods, and Ollama's model tools are resource-first (model_list); the
+	// generic derivation reaches neither.
 	if isMCPParameterStoreService(service) {
-		if verb, ok := parameterStoreVerbs[method]; ok {
-			return verb.tool
+		if m, ok := parameterStoreMethods[method]; ok {
+			return derivedToolName(m.fullMethod)
 		}
 	}
 	if isMCPOllamaService(service) {
