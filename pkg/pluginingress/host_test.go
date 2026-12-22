@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -80,6 +82,9 @@ func udpEP() Endpoint { return Endpoint{Addr: netip.AddrPortFrom(loopback, 0), P
 
 func newHost(t *testing.T, r *recorder, cfg Config, eps ...Endpoint) *Host {
 	t.Helper()
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
 	h, err := New(r, cfg)
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -109,6 +114,21 @@ func dialTCP(t *testing.T, a netip.AddrPort) *net.TCPConn {
 	t.Cleanup(func() { _ = c.Close() })
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	return c
+}
+
+// refusedTCP reports whether the host refused a connection: the dial is reset
+// (the host's reset can arrive before connect returns) or the connection is
+// closed before it answers.
+func refusedTCP(a netip.AddrPort, msg string) bool {
+	c, err := net.DialTimeout("tcp4", a.String(), 5*time.Second)
+	if err != nil {
+		return true
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = c.Write([]byte(msg))
+	_, err = c.Read(make([]byte, 16))
+	return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 func dialUDP(t *testing.T, a netip.AddrPort) *net.UDPConn {
@@ -198,10 +218,8 @@ func TestTCPClientOverRateIsRefusedBeforeAnyByte(t *testing.T) {
 	first := dialTCP(t, a)
 	echo(t, first, "a")
 
-	over := dialTCP(t, a)
-	_, _ = over.Write([]byte("forbidden"))
-	if n, err := over.Read(make([]byte, 16)); err == nil {
-		t.Fatalf("connection over the rate read %d bytes; want it closed", n)
+	if !refusedTCP(a, "forbidden") {
+		t.Fatal("connection over the rate stayed open")
 	}
 	eventually(t, "the refusal to be counted", func() bool { return h.Stats().ConnsRefusedRate == 1 })
 
@@ -344,8 +362,7 @@ func TestMaxConnsRefusesOverCapacity(t *testing.T) {
 	a := bound(t, h, tcpEP())
 	_ = dialTCP(t, a)
 	eventually(t, "the first connection", func() bool { return h.Stats().ConnsAccepted == 1 })
-	over := dialTCP(t, a)
-	if _, err := over.Read(make([]byte, 1)); err == nil {
+	if !refusedTCP(a, "over") {
 		t.Fatal("connection over MaxConns stayed open")
 	}
 	eventually(t, "the refusal", func() bool { return h.Stats().ConnsRefusedCapacity == 1 })
