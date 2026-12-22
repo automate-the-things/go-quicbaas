@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/prompt"
 	ragclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/rag"
 	registryclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/registry"
+	schedclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/scheduler"
 	servicesclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -120,6 +121,7 @@ var derivedServiceDescs = map[string]*grpc.ServiceDesc{
 	pb.ProjectService_ServiceDesc.ServiceName:        &pb.ProjectService_ServiceDesc,
 	pb.RAGService_ServiceDesc.ServiceName:            &pb.RAGService_ServiceDesc,
 	pb.RegistryService_ServiceDesc.ServiceName:       &pb.RegistryService_ServiceDesc,
+	pb.SchedulerService_ServiceDesc.ServiceName:      &pb.SchedulerService_ServiceDesc,
 	pb.ServicesService_ServiceDesc.ServiceName:       &pb.ServicesService_ServiceDesc,
 }
 
@@ -222,6 +224,31 @@ var derivedVerbCases = []derivedVerbCase{
 	{"quicbaas.Project", "RevokeFleetNodeRole", &projectclient.RevokeFleetNodeRoleRequest{TenantID: "t1", ProjectID: "p1", FleetNodeID: "n1"}},
 	{"quicbaas.RAG", "Query", &ragclient.QueryRequest{Query: "q", Namespace: "code"}},
 	{"quicbaas.RAG", "BuildContext", &ragclient.BuildContextRequest{Results: []ragclient.ResultInput{{Content: "c", Score: 0.5}}}},
+	{schedclient.ServiceName, "CreateJob", &schedclient.CreateJobRequest{Name: "j", Handler: "h", Schedule: "@every 1m"}},
+	{schedclient.ServiceName, "GetJob", &schedclient.GetJobRequest{JobID: 7}},
+	{schedclient.ServiceName, "UpdateJob", &schedclient.UpdateJobRequest{JobID: 7, Name: "j"}},
+	{schedclient.ServiceName, "DeleteJob", &schedclient.DeleteJobRequest{JobID: 7}},
+	{schedclient.ServiceName, "ListJobs", &schedclient.ListJobsOptions{Limit: 5}},
+	{schedclient.ServiceName, "TriggerJob", &schedclient.TriggerJobRequest{JobID: 7}},
+	{schedclient.ServiceName, "PauseJob", &schedclient.PauseJobRequest{JobID: 7}},
+	{schedclient.ServiceName, "ResumeJob", &schedclient.ResumeJobRequest{JobID: 7}},
+	{schedclient.ServiceName, "CancelJob", &schedclient.CancelJobRequest{JobID: 7, Reason: "r"}},
+	{schedclient.ServiceName, "GetJobHistory", &schedclient.GetJobHistoryRequest{JobID: 7}},
+	{schedclient.ServiceName, "GetStatus", &schedclient.GetStatusRequest{}},
+	{schedclient.ServiceName, "ListRemoteRuns", &schedclient.ListRemoteRunsRequest{Handlers: []string{"h"}}},
+	{schedclient.ServiceName, "CompleteRemoteRun", &schedclient.CompleteRemoteRunRequest{Run: schedclient.RemoteRunRef{JobID: 7, Firing: time.Unix(1700000000, 0), StartedAt: time.Unix(1700000001, 0)}, Message: "ok"}},
+	{schedclient.ServiceName, "RegisterNode", &schedclient.RegisterNodeRequest{Facts: schedclient.NodeFacts{NodeID: "n1"}, TTLSeconds: 30}},
+	{schedclient.ServiceName, "RenewNode", &schedclient.NodeRequest{NodeID: "n1"}},
+	{schedclient.ServiceName, "DeregisterNode", &schedclient.NodeRequest{NodeID: "n1"}},
+	{schedclient.ServiceName, "GetNode", &schedclient.NodeRequest{NodeID: "n1"}},
+	{schedclient.ServiceName, "ListNodes", &schedclient.ListNodesRequest{}},
+	{schedclient.ServiceName, "CordonNode", &schedclient.NodeRequest{NodeID: "n1"}},
+	{schedclient.ServiceName, "UncordonNode", &schedclient.NodeRequest{NodeID: "n1"}},
+	{schedclient.ServiceName, "DrainNode", &schedclient.NodeRequest{NodeID: "n1"}},
+	{schedclient.ServiceName, "Place", &schedclient.PlacementRequest{WorkloadID: "w1"}},
+	{schedclient.ServiceName, "Release", &schedclient.WorkloadRequest{WorkloadID: "w1"}},
+	{schedclient.ServiceName, "GetPlacement", &schedclient.WorkloadRequest{WorkloadID: "w1"}},
+	{schedclient.ServiceName, "ListPlacements", &schedclient.PlacementFilter{}},
 	{registryclient.ServiceName, "Register", &registryclient.RegisterRequest{Instance: registryclient.ServiceInstance{Service: "svc"}, TTLSeconds: 30}},
 	{registryclient.ServiceName, "Renew", &registryclient.RenewRequest{LeaseID: 7}},
 	{registryclient.ServiceName, "Deregister", &registryclient.DeregisterRequest{LeaseID: 7}},
@@ -613,5 +640,42 @@ func TestDerivedServices_RAGQueryRoundTrip(t *testing.T) {
 	}
 	if _, ok := calls[0].args["minScore"]; ok {
 		t.Errorf("arguments = %v, want no minScore", calls[0].args)
+	}
+}
+
+// TestDerivedServices_SchedulerRoundTrip asserts the scheduler's job and
+// placement verbs are served on their derived tools: a job ID crosses as the
+// protojson decimal string and a fetched job decodes into the SDK type.
+func TestDerivedServices_SchedulerRoundTrip(t *testing.T) {
+	answer := func(tool string) *mcpgo.CallToolResult {
+		if tool == derivedToolName(pb.SchedulerService_GetJob_FullMethodName) {
+			return mcpgo.NewToolResultText(`{"job":{"id":"9007199254740993","name":"nightly","handler":"backup"}}`)
+		}
+		if tool == derivedToolName(pb.SchedulerService_CordonNode_FullMethodName) {
+			return mcpgo.NewToolResultText(`{"node":{"facts":{"nodeId":"n1"}}}`)
+		}
+		return mcpgo.NewToolResultText(`{}`)
+	}
+	tr, ds := newDerivedToolServer(t, answer, &pb.SchedulerService_ServiceDesc)
+	job, err := schedclient.NewClient(tr).GetJob(context.Background(), 9007199254740993)
+	if err != nil {
+		t.Fatalf("GetJob: %v", err)
+	}
+	calls := ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.SchedulerService_GetJob_FullMethodName) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if calls[0].args["jobId"] != "9007199254740993" {
+		t.Errorf("arguments = %v", calls[0].args)
+	}
+	if job == nil || job.JobID != 9007199254740993 || job.Name != "nightly" || job.Handler != "backup" {
+		t.Errorf("job = %+v", job)
+	}
+	if _, err := schedclient.NewClient(tr).CordonNode(context.Background(), "n1"); err != nil {
+		t.Fatalf("CordonNode: %v", err)
+	}
+	calls = ds.takeCalls()
+	if len(calls) != 1 || calls[0].tool != derivedToolName(pb.SchedulerService_CordonNode_FullMethodName) || calls[0].args["nodeId"] != "n1" {
+		t.Errorf("calls = %+v", calls)
 	}
 }

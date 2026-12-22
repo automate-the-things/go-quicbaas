@@ -252,10 +252,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerPolicyDocumentTools()
 	r.registerSSHTools()
 
-	// Register Scheduler tools
-	r.registerSchedulerTools()
-	r.registerPlacementTools()
-
 	// Register Vector Database tools
 	r.registerVectorTools()
 
@@ -1310,16 +1306,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		}
 		if isPolicyDocumentTool(name) {
 			return r.executePolicyDocumentTool(ctx, name, args)
-		}
-
-		// Check if it's a scheduler placement tool
-		if isPlacementTool(name) {
-			return r.executePlacementTool(ctx, name, args)
-		}
-
-		// Check if it's a Scheduler tool
-		if isSchedulerTool(name) {
-			return r.executeSchedulerTool(ctx, name, args)
 		}
 
 		// Check if it's a TimeSeries tool

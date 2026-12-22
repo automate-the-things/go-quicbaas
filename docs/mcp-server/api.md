@@ -207,7 +207,6 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
   its progress
 - `quicbaas_backup_*` — create, list, restore, verify and delete backups
 - `quicbaas_fleet_*` — fleet nodes and placement declarations
-- `quicbaas_scheduler_*` — scheduler nodes, jobs and placements
 - `quicbaas_registry_watch` — service registry watch (long poll)
 
 ### Identity, sessions and access
@@ -294,6 +293,7 @@ These services are reached over MCP only through their derived tools:
 - `quicbaas.objectstorage.v1.ObjectStorageAdmin` — object storage backends, garbage collection, repair and statistics
 - `quicbaas.project.v1.ProjectService` — projects and their fleet node roles
 - `quicbaas.rag.v1.RAGService` — RAG query and context building
+- `quicbaas.scheduler.v1.SchedulerService` — scheduler jobs, remote runs, nodes and placements
 - `quicbaas.registry.v1.RegistryService` — service registry: register, renew, deregister and resolve
 - `quicbaas.services.v1.ServicesService` — the service plane: deploy, redeploy, undeploy, start, stop, resume and restart a tenant's signed services
 - `quicbaas.parameterstore.v1.ParameterStore` — the parameter store

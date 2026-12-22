@@ -3,13 +3,9 @@
 package mcp
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 )
 
 // =============================================================================
@@ -79,58 +75,8 @@ func TestGetString_AllBranches(t *testing.T) {
 }
 
 // =============================================================================
-// Scheduler Tool Error Path Tests
-// =============================================================================
-
-func TestSchedulerServiceNotAvailable(t *testing.T) {
-	svc := &extendedMockService{}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	registry := NewToolRegistry(svc, log)
-	ctx := context.Background()
-
-	result, err := registry.ExecuteTool(ctx, "quicbaas_scheduler_list_jobs", map[string]interface{}{})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "scheduler service not available")
-}
-
-func TestExecuteSchedulerTool_UnknownToolName(t *testing.T) {
-	svc := &extendedMockService{
-		schedulerSvc: &mockSchedulerService{},
-	}
-	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
-	registry := NewToolRegistry(svc, log)
-	ctx := context.Background()
-
-	result, err := registry.executeSchedulerTool(ctx, "quicbaas_scheduler_unknown", map[string]interface{}{})
-	require.Error(t, err)
-	assert.Nil(t, result)
-	assert.Contains(t, err.Error(), "unknown tool: quicbaas_scheduler_unknown")
-}
-
-// =============================================================================
 // Is-Tool Function Coverage Tests (using correct tool names)
 // =============================================================================
-
-func TestIsSchedulerTool_AllBranches(t *testing.T) {
-	schedulerTools := []string{
-		"quicbaas_scheduler_create_job",
-		"quicbaas_scheduler_get_job",
-		"quicbaas_scheduler_list_jobs",
-		"quicbaas_scheduler_delete_job",
-		"quicbaas_scheduler_pause_job",
-		"quicbaas_scheduler_resume_job",
-		"quicbaas_scheduler_trigger_job",
-	}
-
-	for _, name := range schedulerTools {
-		assert.True(t, isSchedulerTool(name), "expected %s to be scheduler tool", name)
-	}
-
-	assert.False(t, isSchedulerTool("quicbaas_embedding_generate"))
-	assert.False(t, isSchedulerTool("qrdb_put"))
-	assert.False(t, isSchedulerTool(""))
-}
 
 func TestIsObjectTransferTool_AllBranches(t *testing.T) {
 	transferTools := []string{
