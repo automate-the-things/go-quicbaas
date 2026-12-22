@@ -192,12 +192,13 @@ func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 	return d, nil
 }
 
-// renderConfig is the daemon's configuration: every transport on, the
-// fixture CA for TLS and PIV login, and the IAM trust domain and bootstrap
-// admin as test/integration/quicbaas.yaml sets them for the docker stack,
-// followed by the daemon's extraConfig.
+// renderConfig is the daemon's configuration: every transport on, PIV login
+// on, and the IAM trust domain and bootstrap admin as
+// test/integration/quicbaas.yaml sets them for the docker stack, followed by
+// the daemon's extraConfig. The fixture CA reaches TLS and PIV login through
+// security.tls_ca_file (daemonEnv's QUICBAAS_SECURITY_TLS_CA_FILE), the one
+// client trust-anchor set.
 func renderConfig(d *daemon) string {
-	ca := certfixture.CACertPath(d.certsDir)
 	admin := filepath.Join(d.certsDir, fixtureAdminCertName+".crt")
 	return fmt.Sprintf(`server:
   grpc:
@@ -241,11 +242,10 @@ iam:
   spiffe_trust_domain: %s
   piv_login:
     enabled: true
-    ca_file: %q
     allow_unattested: true
   tenants:
     isolation: strict
-`, d.grpcPort, d.restPort, d.mcpPort, d.socket, admin, helpers.IntegrationTrustDomain, ca) + d.extraConfig
+`, d.grpcPort, d.restPort, d.mcpPort, d.socket, admin, helpers.IntegrationTrustDomain) + d.extraConfig
 }
 
 // daemonEnv is the daemon's environment: loopback only, no discovery, the
@@ -271,7 +271,6 @@ func daemonEnv(d *daemon, dataDir string) []string {
 		"QUICBAAS_SECURITY_TLS_KEY_FILE=" + nodeKey,
 		"QUICBAAS_SECURITY_TLS_CA_FILE=" + ca,
 		"QUICBAAS_IAM_PIV_LOGIN_ENABLED=true",
-		"QUICBAAS_IAM_PIV_LOGIN_CA_FILE=" + ca,
 		"QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true",
 		"QUICBAAS_AUTH_ENABLED=true",
 		"QUICBAAS_AUTH_BOOTSTRAP_ADMIN=true",

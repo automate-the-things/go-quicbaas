@@ -154,6 +154,14 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 		}
 	}
 
+	// The tenant's write gate: its policy limit, and the fence of an
+	// abandoned self-registration whose cleanup removes the tenant.
+	if e.opts.Quota != nil {
+		if err := e.opts.Quota.CheckQuota(ctx, tenantID, QuotaResourcePolicies); err != nil {
+			return err
+		}
+	}
+
 	// Check if policy already exists
 	existing, err := e.storage.GetPolicy(ctx, tenantID, policy.Metadata.Name)
 	if err == nil && existing != nil {

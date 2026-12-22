@@ -211,6 +211,10 @@ type fleetDeployService struct {
 	// issuing CA's chain only.
 	nodeLinkTrust func() []byte
 
+	// spiffeTrustDomain is the configured SPIFFE trust domain each node
+	// certificate request carries. Empty requests no SPIFFE ID.
+	spiffeTrustDomain string
+
 	// registered lists the registered nodes whose hosts and identities a
 	// node certificate is refused. NewFleetDeployService wires the fleet
 	// node lister; nil reserves the control plane's names only.
@@ -282,6 +286,12 @@ type FleetDeployServiceDeps struct {
 	// trusts the issuing CA's chain only, which serves a single-member
 	// control plane.
 	NodeLinkTrust func() []byte
+
+	// SPIFFETrustDomain is the operator-configured SPIFFE trust domain
+	// (config iam.spiffe_trust_domain). Every node certificate the deploy
+	// issues carries the node's SPIFFE ID in it, as the other issuance
+	// paths do. Empty issues the certificate with no SPIFFE ID.
+	SPIFFETrustDomain string
 }
 
 // NewFleetDeployService wires the default SSH/SFTP/systemd primitives
@@ -309,6 +319,7 @@ func NewFleetDeployService(deps FleetDeployServiceDeps) FleetDeployService {
 
 		controlPlaneNames: deps.ControlPlaneNames,
 		nodeLinkTrust:     deps.NodeLinkTrust,
+		spiffeTrustDomain: deps.SPIFFETrustDomain,
 		registered:        deps.FleetNodeLister,
 	}
 }
@@ -544,9 +555,10 @@ func (s *fleetDeployService) issueNodeCert(ctx context.Context, spec *deploy.Spe
 		return nil, err
 	}
 	req := &FleetNodeCertificateRequest{
-		TenantID:      spec.Tenant,
-		Hostname:      hostname,
-		ReservedNames: reserved,
+		TenantID:          spec.Tenant,
+		Hostname:          hostname,
+		ReservedNames:     reserved,
+		SPIFFETrustDomain: s.spiffeTrustDomain,
 	}
 	return s.certIssuer.IssueFleetNodeCertificate(ctx, req)
 }
