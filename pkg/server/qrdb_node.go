@@ -1021,6 +1021,13 @@ func (s *Server) initStandaloneQRDBNode() error {
 	if err := s.buildSealStrategyOnce(qcfg.Seal.Enabled); err != nil {
 		return err
 	}
+	// Under seal.strategy auto a node whose TPM (or virtual TPM) was selected
+	// is configured with that strategy, so it unseals with no person.
+	nodeStrategy, err := autoSealNodeStrategy(s.config, qcfg.Seal.Strategy, s.sealStrategy)
+	if err != nil {
+		return &QRDBNodeError{Stage: "resolve auto seal strategy", Cause: err}
+	}
+	qcfg.Seal.Strategy = nodeStrategy
 
 	// First-boot TPM PIN enrollment: when the PIN backend is tpm2 and a TPM2
 	// seal is active, bind the operator passphrase as the PlatformSRK auth over
@@ -1256,6 +1263,13 @@ func (s *Server) initClusteredQRDBNode() error {
 	if err := s.buildSealStrategyOnce(qcfg.Seal.Enabled); err != nil {
 		return err
 	}
+	// Under seal.strategy auto a node whose TPM (or virtual TPM) was selected
+	// is configured with that strategy, so it unseals with no person.
+	nodeStrategy, err := autoSealNodeStrategy(s.config, qcfg.Seal.Strategy, s.sealStrategy)
+	if err != nil {
+		return &QRDBNodeError{Stage: "resolve auto seal strategy", Cause: err}
+	}
+	qcfg.Seal.Strategy = nodeStrategy
 
 	// First-boot TPM PIN enrollment: when the PIN backend is tpm2 and a TPM2
 	// seal is active, bind the operator passphrase as the PlatformSRK auth over
