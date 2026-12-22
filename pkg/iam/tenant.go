@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/database"
@@ -344,11 +345,17 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		Updated:  now,
 	}
 
+	// qrdb binds a tenant's first admin inside its own create, before this
+	// manager has stored the tenant and seeded its roles, which the admin's
+	// account needs. The engine gets a binder that records the tenant it
+	// committed; the caller's binder runs once the tenant is fully seeded.
+	engineOpts, firstAdmin := deferFirstAdmin(opts.EngineOptions)
+
 	// Engine-side provisioning: create the tenant in the qrdb engine FIRST
 	// so the per-tenant barrier, DEK, and quota are initialised before any
 	// BaaS-layer state is written. On failure the entire creation is aborted.
 	if m.qrdbProvisioner != nil {
-		if err := m.qrdbProvisioner.CreateTenant(ctx, tenantID, opts.Name, string(opts.IsolationType), opts.EngineOptions...); err != nil {
+		if err := m.qrdbProvisioner.CreateTenant(ctx, tenantID, opts.Name, string(opts.IsolationType), engineOpts...); err != nil {
 			return nil, mapQRDBTenantError("iam.CreateTenant.provision", err)
 		}
 
@@ -469,6 +476,24 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		}
 	}
 
+	// The tenant is fully seeded: bind its first admin, as the engine would
+	// have, and undo the whole creation when that fails.
+	if firstAdmin != nil {
+		if err := firstAdmin.bind(ctx, tenantID, opts.Name); err != nil {
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
+			var unseed []error
+			if purger, ok := m.promptSeeder.(TenantPromptPurger); ok {
+				unseed = append(unseed, purger.PurgeTenant(rbCtx, tenantID))
+			}
+			if m.roleSeeder != nil {
+				unseed = append(unseed, m.roleSeeder.DeleteBuiltInRoles(rbCtx, tenantID))
+			}
+			undo := errors.Join(errors.Join(unseed...), m.rollbackCreate(rbCtx, tenantID))
+			return nil, &qrdbtenant.FirstAdminBindError{TenantID: tenantID, Cause: err, UndoErr: undo}
+		}
+	}
+
 	// The tenant now exists and is fully seeded. Observers follow it through
 	// even when the caller has gone, and cannot undo it.
 	if len(m.createdObservers) > 0 {
@@ -517,6 +542,47 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 		errs = append(errs, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
 	}
 	return errors.Join(errs...)
+}
+
+// deferredFirstAdmin holds the first-admin binder of a create and the tenant
+// the engine committed, so the binder runs after this manager's own steps.
+type deferredFirstAdmin struct {
+	binder qrdbsdk.FirstAdminBinder
+	info   *qrdbsdk.ServiceTenantInfo
+	ctx    context.Context
+}
+
+// deferFirstAdmin returns opts with their first-admin binder, if any,
+// replaced by one that only records what the engine passes it, and the
+// deferral that runs the original later. Without a binder it returns opts
+// unchanged and nil.
+func deferFirstAdmin(opts []qrdbsdk.CreateTenantOption) ([]qrdbsdk.CreateTenantOption, *deferredFirstAdmin) {
+	binder := qrdbtenant.FirstAdminOf(opts...)
+	if binder == nil {
+		return opts, nil
+	}
+	d := &deferredFirstAdmin{binder: binder}
+	record := qrdbsdk.FirstAdminBinderFunc(func(ctx context.Context, info *qrdbsdk.ServiceTenantInfo) error {
+		d.ctx, d.info = ctx, info
+		return nil
+	})
+	deferred := make([]qrdbsdk.CreateTenantOption, 0, len(opts)+1)
+	deferred = append(deferred, opts...)
+	return append(deferred, qrdbsdk.WithFirstAdmin(record)), d
+}
+
+// bind runs the deferred binder on the context and tenant the engine handed
+// it, or, when no engine create ran, on ctx bound to tenantID, as the engine
+// would have.
+func (d *deferredFirstAdmin) bind(ctx context.Context, tenantID, name string) error {
+	bindCtx, info := d.ctx, d.info
+	if bindCtx == nil {
+		bindCtx = qrdbtenant.WithTenantID(ctx, tenantID)
+	}
+	if info == nil {
+		info = &qrdbsdk.ServiceTenantInfo{ID: tenantID, Name: name}
+	}
+	return d.binder.BindFirstAdmin(bindCtx, info)
 }
 
 // TenantRollbackError reports that undoing a failed tenant creation itself
