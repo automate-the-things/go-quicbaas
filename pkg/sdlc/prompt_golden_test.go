@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cifault"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
