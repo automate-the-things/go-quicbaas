@@ -17,8 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/pkg/secure"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
@@ -44,33 +44,40 @@ var errNoCredentialTenantLookup = errors.New("dynamic secrets: no tenant lookup 
 type systemCredentialStore interface {
 	CredentialStore(ctx context.Context, name string, value []byte) error
 	CredentialDelete(ctx context.Context, name string) error
-	CredentialRetrieve(ctx context.Context, name string) ([]byte, error)
+	CredentialRetrieveBuffer(ctx context.Context, name string) (*qrdbsecure.Buffer, error)
 }
 
-// tenantCredentialStore writes to one tenant's barrier-backed credential
-// service.
+// tenantCredentialStore reads and writes one tenant's credential store: the
+// node's credential service with the tenant bound on the call's context,
+// which go-qrdb routes to that tenant's barrier-backed store, the same store
+// a credential:// read or a direct credential API call in the tenant reaches.
 type tenantCredentialStore struct {
-	svc *qrdbsdk.VersionedCredentialService
+	system   systemStoreAdapter
+	tenantID string
+}
+
+func (t tenantCredentialStore) bind(ctx context.Context) context.Context {
+	return tenantctx.WithTenant(ctx, t.tenantID)
 }
 
 func (t tenantCredentialStore) Put(ctx context.Context, name string, value []byte) error {
-	return t.svc.StoreCredential(ctx, name, value)
+	return t.system.Put(t.bind(ctx), name, value)
 }
 
 func (t tenantCredentialStore) Delete(ctx context.Context, name string) error {
-	return t.svc.DeleteCredential(ctx, name)
+	return t.system.Delete(t.bind(ctx), name)
 }
 
 func (t tenantCredentialStore) Retrieve(ctx context.Context, name string) ([]byte, error) {
-	return t.svc.RetrieveCredential(ctx, name)
+	return t.system.Retrieve(t.bind(ctx), name)
 }
 
 func (t tenantCredentialStore) ListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
-	return t.svc.ListCredentialVersions(ctx, name)
+	return t.system.ListVersions(t.bind(ctx), name)
 }
 
 func (t tenantCredentialStore) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
-	return t.svc.RetrieveCredentialVersion(ctx, name, version)
+	return t.system.RetrieveVersion(t.bind(ctx), name, version)
 }
 
 // systemStoreAdapter writes to the system credential service.
@@ -87,14 +94,24 @@ func (a systemStoreAdapter) Delete(ctx context.Context, name string) error {
 }
 
 func (a systemStoreAdapter) Retrieve(ctx context.Context, name string) ([]byte, error) {
-	return a.svc.CredentialRetrieve(ctx, name)
+	return copyOutCredential(a.svc.CredentialRetrieveBuffer(ctx, name))
+}
+
+// copyOutCredential copies a retrieved credential out of protected memory
+// for a store whose callers take []byte, and destroys the buffer.
+func copyOutCredential(buf *qrdbsecure.Buffer, err error) ([]byte, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer buf.Destroy()
+	return qrdbsecure.CopyOut(buf)
 }
 
 // systemCredentialVersions is the part of the system credential service that
 // reads a credential's retained versions.
 type systemCredentialVersions interface {
 	CredentialListVersions(ctx context.Context, name string) ([]qrdbsdk.CredentialVersion, error)
-	CredentialRetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error)
+	CredentialRetrieveVersionBuffer(ctx context.Context, name string, version uint64) (*qrdbsecure.Buffer, error)
 }
 
 // errNoSystemCredentialVersions is the answer of a system credential service
@@ -114,7 +131,7 @@ func (a systemStoreAdapter) RetrieveVersion(ctx context.Context, name string, ve
 	if !ok {
 		return nil, errNoSystemCredentialVersions
 	}
-	return v.CredentialRetrieveVersion(ctx, name, version)
+	return copyOutCredential(v.CredentialRetrieveVersionBuffer(ctx, name, version))
 }
 
 // dynamicCredentialStores routes the credential generator's writes the way
@@ -123,8 +140,10 @@ func (a systemStoreAdapter) RetrieveVersion(ctx context.Context, name string, ve
 // goes to that tenant's barrier, a call bound to the system tenant to the
 // system credential service, and a call with no tenant is refused. A tenant with no registered barrier is an error; it never falls
 // back to the system store, and neither does a call whose tenant lookup
-// fails. The tenant's credential service is built fresh
-// on every call, because a rekey can replace a tenant barrier.
+// fails. A tenant's writes go through the node's credential service with
+// the tenant bound, which go-qrdb routes to the tenant's barrier-backed store
+// through the barrier as it is at that call, so a rekey that replaces a
+// tenant barrier leaves no write on the old one.
 func dynamicCredentialStores(
 	br *qrdbsdk.BarrierRegistry,
 	system systemCredentialStore,
@@ -165,19 +184,11 @@ func dynamicCredentialStoresFrom(
 			if br == nil {
 				return nil, errNoTenantBarrierRegistry
 			}
-			tb, err := br.GetTenant(tid)
-			if err != nil {
+			// A tenant with no registered barrier is refused here, before
+			// go-qrdb would refuse its store.
+			if _, err := br.GetTenant(tid); err != nil {
 				return nil, err
 			}
-			svc, err := qrdbsdk.NewVersionedCredentialService(
-				&qrdbsdk.CredentialConfig{Strategy: qrdbsdk.CredentialStrategyBarrier},
-				tb.Barrier(),
-				slog.Default(),
-			)
-			if err != nil {
-				return nil, err
-			}
-			return tenantCredentialStore{svc: svc}, nil
 		}
 		var sys systemCredentialStore
 		if system != nil {
@@ -185,6 +196,9 @@ func dynamicCredentialStoresFrom(
 		}
 		if sys == nil {
 			return nil, errNoSystemCredentialStore
+		}
+		if tid != "" {
+			return tenantCredentialStore{system: systemStoreAdapter{svc: sys}, tenantID: tid}, nil
 		}
 		return systemStoreAdapter{svc: sys}, nil
 	}
@@ -396,24 +410,19 @@ func (s *Server) guardCredentialServicer(cs qrdbsdk.ServiceCredentialServicer) q
 	}
 }
 
-// tenantCredentialVersions is the read side of a tenant's barrier-backed
-// credential store.
-type tenantCredentialVersions interface {
-	Retrieve(ctx context.Context, name string) ([]byte, error)
-	RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error)
-}
-
-// generatedCredentialReader checks name's lease in the caller's tenant and
-// returns the store the credential generator wrote it to: nil for the
-// node's own credential service (any name that is not generated, a system
-// caller, or a dynamic-<id> name the tenant's service never minted), or the
-// tenant's barrier-backed store for a tenant caller's generated credential.
-// The tenant is resolved once, as for minting and credential:// reads, and
-// the same tenant scopes the lease check and the material read.
-func (g *leaseGuardedCredentialServicer) generatedCredentialReader(ctx context.Context, name string) (tenantCredentialVersions, error) {
+// generatedCredentialContext checks name's lease in the caller's tenant and
+// returns the context the material is read with: ctx itself for any name
+// that is not generated and for a system caller, and ctx with the caller's
+// tenant bound for a tenant caller, so the node's credential service reads
+// the tenant's own store, where the credential generator wrote it. The
+// tenant is resolved once, as for minting and credential:// reads, and the
+// same tenant scopes the lease check and the material read. A dynamic-<id>
+// name the tenant's service never minted is still checked against the
+// system lease, if the system scope minted it.
+func (g *leaseGuardedCredentialServicer) generatedCredentialContext(ctx context.Context, name string) (context.Context, error) {
 	credentialID, dynamic := credstore.ParseReferenceName(name)
 	if !dynamic {
-		return nil, nil
+		return ctx, nil
 	}
 	tid, err := credentialReadTenantScope(ctx)
 	if err != nil {
@@ -421,49 +430,44 @@ func (g *leaseGuardedCredentialServicer) generatedCredentialReader(ctx context.C
 	}
 	scope := func(context.Context) (string, error) { return tid, nil }
 	minted, err := dynamicCredentialLease(ctx, g.validator, scope, credentialTenantScope, credentialID)
-	if err != nil || tid == "" {
+	if err != nil {
 		return nil, err
 	}
+	if tid == "" {
+		return ctx, nil
+	}
+	tctx := tenantctx.WithTenant(ctx, tid)
 	if !minted {
-		// The node's own service holds the value: its system lease, if
-		// the system scope minted it, still governs the read.
-		_, err := dynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, credentialID)
-		return nil, err
+		if _, err := dynamicCredentialLease(ctx, g.validator, systemCredentialScope, nil, credentialID); err != nil {
+			return nil, err
+		}
+		return tctx, nil
 	}
+	// The generator's store resolution refuses a tenant with no barrier, so
+	// a generated credential's read is refused where its write would be.
 	if g.tenantStores == nil {
 		return nil, errNoTenantBarrierRegistry
 	}
-	st, err := g.tenantStores(tenantctx.WithTenant(ctx, tid))
-	if err != nil {
+	if _, err := g.tenantStores(tctx); err != nil {
 		return nil, err
 	}
-	r, ok := st.(tenantCredentialVersions)
-	if !ok {
-		return nil, fmt.Errorf("dynamic secrets: credential %q: the tenant credential store cannot be read", name)
-	}
-	return r, nil
+	return tctx, nil
 }
 
-func (g *leaseGuardedCredentialServicer) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
-	r, err := g.generatedCredentialReader(ctx, name)
+func (g *leaseGuardedCredentialServicer) CredentialRetrieveBuffer(ctx context.Context, name string) (*qrdbsecure.Buffer, error) {
+	rctx, err := g.generatedCredentialContext(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	if r != nil {
-		return r.Retrieve(ctx, name)
-	}
-	return g.ServiceCredentialServicer.CredentialRetrieve(ctx, name)
+	return g.ServiceCredentialServicer.CredentialRetrieveBuffer(rctx, name)
 }
 
-func (g *leaseGuardedCredentialServicer) CredentialRetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
-	r, err := g.generatedCredentialReader(ctx, name)
+func (g *leaseGuardedCredentialServicer) CredentialRetrieveVersionBuffer(ctx context.Context, name string, version uint64) (*qrdbsecure.Buffer, error) {
+	rctx, err := g.generatedCredentialContext(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	if r != nil {
-		return r.RetrieveVersion(ctx, name, version)
-	}
-	return g.ServiceCredentialServicer.CredentialRetrieveVersion(ctx, name, version)
+	return g.ServiceCredentialServicer.CredentialRetrieveVersionBuffer(rctx, name, version)
 }
 
 // errGeneratedCredentialWrite refuses a direct write, rotation or delete of
