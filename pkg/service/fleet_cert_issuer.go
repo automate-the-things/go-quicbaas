@@ -99,7 +99,8 @@ type FleetNodeCertificateRequest struct {
 	// SPIFFETrustDomain is the operator-configured SPIFFE trust domain
 	// (config iam.spiffe_trust_domain). When set, the issued certificate
 	// carries the tenant-scoped SPIFFE URI SAN
-	// spiffe://<trust-domain>/tenant/<TenantID>/svc/<CommonName>.
+	// spiffe://<TenantID>/svc/<CommonName> (each tenant is its own trust
+	// domain).
 	//
 	// That SAN is not decoration: go-qrdb derives an mTLS identity's TENANT
 	// from it, and the OU (the tenant too) must agree with it (go-qrdb#777).
