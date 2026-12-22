@@ -99,7 +99,7 @@ func enrollSystemRolePrincipal(name, prefix, roleName string) principalEnroller 
 		}
 
 		principal := prefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-		userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, qrdbsdk.SystemTenantID, principal, systemBearer)
+		userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, qrdbsdk.SystemTenantID, principal, qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, roleName), systemBearer)
 		if err != nil {
 			return nil, &PrincipalAuthError{Principal: name, Step: "enroll PIV user", TenantID: qrdbsdk.SystemTenantID, Cause: err}
 		}
