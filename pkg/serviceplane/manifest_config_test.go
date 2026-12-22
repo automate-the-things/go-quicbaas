@@ -8,6 +8,7 @@ import (
 	"errors"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -70,18 +71,33 @@ func TestManifestValidate_ConfigRefs(t *testing.T) {
 			if ce.Field != tc.field {
 				t.Fatalf("ConfigRefError field = %q (%v), want %q", ce.Field, err, tc.field)
 			}
+			if want := "config reference " + tc.field + ": " + ce.Reason; ce.Reason == "" || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error text = %q, want it to name %q", err.Error(), want)
+			}
 			if !errors.Is(err, ErrInvalidManifest) {
 				t.Fatalf("Validate = %v, want errors.Is ErrInvalidManifest", err)
 			}
 		})
 	}
 
-	// A volume with no source at all is still refused for its size.
-	m := configManifest()
-	m.Volumes[0].SizeBytes = 0
-	var me *ManifestError
-	if err := m.Validate(); !errors.As(err, &me) || me.Field != "volumes.size_bytes" {
-		t.Fatalf("Validate of a sourceless volume = %v, want volumes.size_bytes refused", err)
+	// The manifest rules beside the references still refuse first: a volume
+	// with no source, a reference volume whose name is not a DNS label, and
+	// a tenant with a slash in a manifest that carries references.
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Manifest)
+		field  string
+	}{
+		{"sourceless volume", func(m *Manifest) { m.Volumes[0].SizeBytes = 0 }, "volumes.size_bytes"},
+		{"reference volume name", func(m *Manifest) { m.Volumes[1].Name = "TLS_Files" }, "volumes.name"},
+		{"tenant with a slash", func(m *Manifest) { m.Tenant = "acme/other" }, "tenant"},
+	} {
+		m := configManifest()
+		tc.mutate(m)
+		var me *ManifestError
+		if err := m.Validate(); !errors.As(err, &me) || me.Field != tc.field {
+			t.Fatalf("%s: Validate = %v, want %s refused", tc.name, err, tc.field)
+		}
 	}
 }
 
