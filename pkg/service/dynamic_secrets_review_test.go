@@ -1017,3 +1017,87 @@ func TestDynamicSecrets_SettledDeletionSparesANewerCleanupRecord(t *testing.T) {
 	require.NoError(t, err, "dropping a completed record erased a newer cleanup obligation")
 	require.Equal(t, obligation, held)
 }
+
+
+// settleHookStore runs hook once, right after the compare-and-swap that
+// settles the cleanup record at key lands, so a test can rewrite the record
+// between a pass's settlement and its delete.
+type settleHookStore struct {
+	interfaces.KVStore
+	cas  issuanceSwapper
+	cad  recordDeleter
+	mu   sync.Mutex
+	key  string
+	hook func()
+}
+
+func (s *settleHookStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	swapped, err := s.cas.CompareAndSwap(ctx, key, expected, next)
+	task := &mintCleanup{}
+	if err != nil || !swapped || key != s.key || json.Unmarshal(next, task) != nil || !task.Settled {
+		return swapped, err
+	}
+	s.mu.Lock()
+	hook := s.hook
+	s.hook = nil
+	s.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return swapped, err
+}
+
+func (s *settleHookStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return s.cad.CompareAndDelete(ctx, key, expected)
+}
+
+// A pass that owns an unsettled cleanup record revokes its material and
+// settles the record, and a delayed issuance's obligation replaces the
+// record after the settlement but before the pass deletes it. The pass
+// deletes only the record it settled, so the replacement survives (finding 9
+// of #3126).
+func TestDynamicSecrets_SettlingPassSparesARecordReplacedAfterItsSettlement(t *testing.T) {
+	bg := tenantctx.WithSystem(context.Background())
+	f := newMaterialFixture(t)
+	cas, ok := f.kv.(issuanceSwapper)
+	require.True(t, ok)
+	cad, ok := f.kv.(recordDeleter)
+	require.True(t, ok)
+	const id = "00112233445566778899aabbccddeeff"
+	key := MintCleanupPrefix + id
+	kv := &settleHookStore{KVStore: f.kv, cas: cas, cad: cad, key: key}
+	cleaner := f.secondNodeOver(t, kv)
+
+	st, err := f.stores.storeFor(bg)
+	require.NoError(t, err)
+	require.NoError(t, st.Put(bg, credstore.ReferenceName(id), []byte("minted")))
+	unsettled, err := json.Marshal(&mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(bg, key, unsettled))
+
+	replacement, err := json.Marshal(&mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id},
+		ReservedAt:    time.Now().UTC(),
+		Pending:       true,
+	})
+	require.NoError(t, err)
+	replaced := false
+	kv.mu.Lock()
+	kv.hook = func() {
+		require.NoError(t, f.kv.Put(bg, key, replacement))
+		replaced = true
+	}
+	kv.mu.Unlock()
+
+	_, err = cleaner.RetryMintCleanups(bg)
+	require.NoError(t, err)
+	require.True(t, replaced, "the pass never settled the record")
+	require.False(t, f.stores.has("", credstore.ReferenceName(id)), "the pass did not revoke the material")
+	held, err := f.kv.Get(bg, key)
+	require.NoError(t, err, "the settling pass deleted the record that replaced the one it settled")
+	require.Equal(t, replacement, held)
+}
