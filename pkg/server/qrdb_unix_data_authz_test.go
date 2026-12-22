@@ -317,6 +317,9 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 		"ImportAbort",
 		// go-qrdb's per-database compaction setting; no route here either.
 		"DatabaseUpdateCompaction",
+		// go-qrdb's atomic prefix move; this project offers no route for
+		// it, so the gate maps none and default-denies it.
+		"MovePrefix",
 	}
 	var expected []string
 	authz.take()
