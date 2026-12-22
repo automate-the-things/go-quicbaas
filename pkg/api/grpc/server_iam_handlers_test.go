@@ -1773,16 +1773,19 @@ func TestIAMServer_ListUserConsents_Success(t *testing.T) {
 // GDPR Data Export Operations
 // =============================================================================
 
+// The export's requester is the authenticated caller (30021), never the
+// requested_by the request names (30099).
 func TestIAMServer_RequestExport_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
+	srv.SetCallerAccounts(userIDCallerAccounts{})
 
 	svc.On("RequestExport", mock.Anything, "t1", uint64(30001), uint64(30021), mock.Anything, mock.Anything, mock.Anything).
 		Return(&iam.DataExportRequest{ID: "e1", TenantID: "t1", UserID: 30001}, nil)
 
-	resp, err := srv.RequestExport(callerContext("t1"), &iampb.RequestExportRequest{
+	resp, err := srv.RequestExport(sessionOwnerContext("t1", 30021), &iampb.RequestExportRequest{
 		TenantId:          "t1",
 		UserId:            "30001",
-		RequestedBy:       "30021",
+		RequestedBy:       "30099",
 		IncludeCategories: []string{"profile"},
 		ExcludeCategories: []string{"audit"},
 	})

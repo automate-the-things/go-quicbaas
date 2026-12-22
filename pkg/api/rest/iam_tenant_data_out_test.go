@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
@@ -221,6 +222,45 @@ func TestRequestDataExport_RequestedByIsTheCaller(t *testing.T) {
 				"the audit event names the authenticated requester")
 		})
 	}
+}
+
+// usernameCallerService resolves a subject the way the identity store does
+// when the subject carries no verified user id: by the name it presents.
+type usernameCallerService struct {
+	*gdprDownloadService
+	accounts map[string]uint64
+}
+
+func (s *usernameCallerService) ResolveCallerAccount(_ context.Context, subject interfaces.Subject) (uint64, error) {
+	if subject.UserID != 0 {
+		return subject.UserID, nil
+	}
+	if id, ok := s.accounts[subject.ID]; ok {
+		return id, nil
+	}
+	return 0, &service.CallerAccountRefusedError{Reason: "the authenticated caller does not name a user account"}
+}
+
+// A service token carries no verified uid, so it names no account even when
+// it holds the grant and its subject equals a user's username: it is refused
+// before any export is created, and no user is recorded as its requester.
+func TestRequestDataExport_UnboundServiceTokenIsNotAUser(t *testing.T) {
+	handler, exports, audit := setupAuditedGDPRHandler(t)
+	handler.server.service = &usernameCallerService{
+		gdprDownloadService: handler.server.service.(*gdprDownloadService),
+		accounts:            map[string]uint64{"svc-export": 72},
+	}
+	req := httptest.NewRequest(http.MethodPost, "/x", bytes.NewReader([]byte(`{"format":"json"}`)))
+	identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "svc-export", TenantID: gdprTenant}, 0)
+	ctx := auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(req.Context(), identity))
+	req = withChiParams(req.WithContext(ctx), map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser})
+
+	w := httptest.NewRecorder()
+	handler.RequestDataExport(w, req)
+
+	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	assert.Empty(t, gdprExports(t, exports), "a service token leaves no export request")
+	assert.Empty(t, audit.actorsOf("data_export.requested"), "no user is recorded as the service's requester")
 }
 
 func TestRequestDataExport_SystemCallerInAnotherTenantIsRefused(t *testing.T) {

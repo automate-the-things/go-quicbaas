@@ -104,6 +104,10 @@ func (s *SessionServer) sessionCaller(ctx context.Context) (string, uint64, erro
 	if qrdbsdk.IsSystemTenant(subject.TenantID) {
 		return "", 0, status.Error(codes.InvalidArgument, "tenant_id is required: the caller carries no tenant binding")
 	}
+	// A service token names no account, whatever user its subject names.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return "", 0, status.Error(codes.PermissionDenied, "caller is not a user")
+	}
 	if s.callers == nil {
 		return "", 0, status.Error(codes.Internal, "caller account resolution not available")
 	}

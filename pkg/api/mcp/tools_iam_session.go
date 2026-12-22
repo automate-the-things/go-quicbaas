@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -69,6 +70,10 @@ func (r *ToolRegistry) callerAccount(ctx context.Context, op string) (uint64, st
 	subject, err := sessionSubject(ctx, op)
 	if err != nil {
 		return 0, "", err
+	}
+	// A service token names no account, whatever user its subject names.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(ctx)) {
+		return 0, "", api.NewInsufficientPermissionsError(op)
 	}
 	resolver, ok := r.service.(service.CallerAccountResolver)
 	if !ok {
