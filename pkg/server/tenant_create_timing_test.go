@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -37,9 +38,9 @@ type timedQRDBProvisioner struct {
 	clock *phaseClock
 }
 
-func (p *timedQRDBProvisioner) CreateTenant(ctx context.Context, id, name, isolationType string) error {
+func (p *timedQRDBProvisioner) CreateTenant(ctx context.Context, id, name, isolationType string, opts ...qrdbsdk.CreateTenantOption) error {
 	return p.clock.time("qrdb engine tenant create", func() error {
-		return p.QRDBTenantProvisioner.CreateTenant(ctx, id, name, isolationType)
+		return p.QRDBTenantProvisioner.CreateTenant(ctx, id, name, isolationType, opts...)
 	})
 }
 

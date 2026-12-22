@@ -66,6 +66,10 @@ type tenantProvisioner struct {
 	logger      *slog.Logger
 }
 
+// defaultTenantAdminUsername is the first admin's username a provisioning
+// request that names none gets.
+const defaultTenantAdminUsername = "admin"
+
 // newTenantProvisioner wires a provisioner over the server's IAM components.
 // The CA and the auth-factor servicer are read per call because both come up
 // independently of IAM initialization.
@@ -117,11 +121,17 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 		return nil, err
 	}
 
+	adminUsername := req.AdminUsername
+	if adminUsername == "" {
+		// go-qrdb no longer defaults the name; the provisioner keeps the
+		// default it had.
+		adminUsername = defaultTenantAdminUsername
+	}
 	cfg := qrdbsdk.BootstrapTenantProvisionConfig{
 		TenantID:      req.TenantID,
 		DisplayName:   req.Name,
 		Isolation:     req.IsolationType,
-		AdminUsername: req.AdminUsername,
+		AdminUsername: adminUsername,
 	}
 	if mode == service.IAMTenantAdminEnrollInvite {
 		cfg.AdminEnrollment = qrdbsdk.BootstrapAdminEnrollDeferred
