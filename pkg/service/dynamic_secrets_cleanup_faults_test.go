@@ -14,6 +14,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -393,4 +394,122 @@ func TestDynamicSecrets_GenerateWithNoPendingGrace(t *testing.T) {
 
 	resp := f.generate(t, f.bg, time.Hour)
 	require.True(t, f.hasMaterial(resp.Credential.CredentialID))
+}
+
+// noCASStore offers only the plain KVStore methods: no compare-and-swap,
+// guarded create or guarded delete.
+type noCASStore struct {
+	interfaces.KVStore
+}
+
+// overNoCAS builds a handler over a store without compare-and-swap, its
+// lease manager over the fixture's own store.
+func (f *cleanupFaultFixture) overNoCAS(t *testing.T) *dynamicSecretsHandler {
+	t.Helper()
+	svc, err := NewDynamicSecretsHandler(f.bg, &DynamicSecretsConfig{
+		Store:             noCASStore{KVStore: f.fault.inner},
+		LeaseManager:      f.leases,
+		GeneratorRegistry: f.svc.generatorReg,
+		Logger:            &materialLogger{log: f.log},
+	})
+	require.NoError(t, err)
+	return svc
+}
+
+// A cleanup pass over a store without compare-and-swap cannot own a record,
+// so it revokes nothing and the record stays.
+func TestRetryMintCleanups_StoreWithoutCompareAndSwapIsRefused(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	f.seed(t, "cred-1", &mintCleanup{})
+
+	// The boot pass of the handler fails, and the handler still starts.
+	svc := f.overNoCAS(t)
+	settled, err := svc.RetryMintCleanups(f.bg)
+	require.ErrorContains(t, err, "compare-and-swap")
+	require.Zero(t, settled)
+	require.True(t, f.hasMaterial("cred-1"))
+	require.NotNil(t, f.record(t, "cred-1"))
+}
+
+// A lease revoke over a store without compare-and-swap cannot claim the
+// teardown: it is refused, and the material and its credential record stay.
+func TestDynamicSecrets_RevokeOverAStoreWithoutCompareAndSwapIsRefused(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	resp := f.generate(t, f.bg, time.Hour)
+	id := resp.Credential.CredentialID
+
+	svc := f.overNoCAS(t)
+	_, err := svc.RevokeLease(f.bg, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.ErrorContains(t, err, "compare-and-swap")
+	require.True(t, f.hasMaterial(id))
+	record, err := f.svc.loadCredential(f.bg, id)
+	require.NoError(t, err)
+	require.NotNil(t, record)
+}
+
+// An issuance over a store without a guarded create is refused before it
+// mints anything.
+func TestDynamicSecrets_GenerateOverAStoreWithoutGuardedCreateMintsNothing(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	svc := f.overNoCAS(t)
+
+	_, err := svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.Error(t, err)
+	f.stores.mu.Lock()
+	defer f.stores.mu.Unlock()
+	require.Empty(t, f.stores.data[""])
+}
+
+// A revoke that finds the credential record undecodable is refused: the
+// teardown never acts on a record it cannot read.
+func TestDynamicSecrets_RevokeOfAnUndecodableCredentialRecordIsRefused(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	resp := f.generate(t, f.bg, time.Hour)
+	id := resp.Credential.CredentialID
+	require.NoError(t, f.fault.inner.Put(f.bg, CredentialPrefix+id, []byte("{not json")))
+
+	_, err := f.svc.RevokeLease(f.bg, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.Error(t, err)
+	require.True(t, f.hasMaterial(id))
+}
+
+// A revoke whose teardown claim the store fails is an error that leaves the
+// material and its credential record.
+func TestDynamicSecrets_RevokeWithAFailedTeardownClaimKeepsTheCredential(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	resp := f.generate(t, f.bg, time.Hour)
+	id := resp.Credential.CredentialID
+	f.fault.failWritesUnder(CredentialPrefix, errors.New("write unavailable"))
+
+	_, err := f.svc.RevokeLease(f.bg, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.ErrorContains(t, err, "write unavailable")
+	require.True(t, f.hasMaterial(id))
+	f.fault.putErr = nil
+	record, err := f.svc.loadCredential(f.bg, id)
+	require.NoError(t, err)
+	require.NotNil(t, record)
+}
+
+// A revoke whose generator fails hands the teardown claim back, so a retry
+// claims it at once and completes.
+func TestDynamicSecrets_FailedRevokeHandsTheTeardownClaimBack(t *testing.T) {
+	f := newCleanupFaultFixture(t)
+	resp := f.generate(t, f.bg, time.Hour)
+	id := resp.Credential.CredentialID
+	before, err := f.fault.inner.Get(f.bg, CredentialPrefix+id)
+	require.NoError(t, err)
+	f.stores.mu.Lock()
+	f.stores.failNextD = 1
+	f.stores.mu.Unlock()
+
+	_, err = f.svc.RevokeLease(f.bg, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.Error(t, err)
+	require.True(t, f.hasMaterial(id))
+	after, err := f.fault.inner.Get(f.bg, CredentialPrefix+id)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "the failed teardown kept its claim")
+
+	_, err = f.svc.RevokeLease(f.bg, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	require.False(t, f.hasMaterial(id))
 }
