@@ -31,6 +31,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -75,6 +76,8 @@ type node struct {
 	mcp     int
 	socket  string
 	logPath string
+	binary  string
+	cfgPath string
 	cmd     *exec.Cmd
 	done    chan struct{}
 	waitErr error
@@ -123,7 +126,6 @@ func startNode(t *testing.T, binary string, withVirtualTPM bool) *node {
 		mcp:     ports[2],
 		socket:  filepath.Join(dir, "q.sock"),
 		logPath: filepath.Join(dir, "quicbaasd.log"),
-		done:    make(chan struct{}),
 	}
 
 	seal := "seal:\n  enabled: true\n  strategy: auto\n"
@@ -158,26 +160,9 @@ logging:
 		t.Fatalf("write config: %v", err)
 	}
 
-	logFile, err := os.Create(n.logPath) // #nosec G304 - path under the test's dir
-	if err != nil {
-		t.Fatalf("create log: %v", err)
-	}
-	n.cmd = exec.Command(binary, "start", "--config", cfgPath) // #nosec G204 - test-controlled
-	n.cmd.Dir = dir
-	n.cmd.Stdout = logFile
-	n.cmd.Stderr = logFile
-	// The node's environment carries no seal variable: only PATH and HOME.
-	n.cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}
-	n.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := n.cmd.Start(); err != nil {
-		_ = logFile.Close()
-		t.Fatalf("start quicbaasd: %v", err)
-	}
-	go func() {
-		n.waitErr = n.cmd.Wait()
-		_ = logFile.Close()
-		close(n.done)
-	}()
+	n.binary = binary
+	n.cfgPath = cfgPath
+	n.launch(t)
 	t.Cleanup(func() {
 		n.stop()
 		if t.Failed() {
@@ -185,6 +170,43 @@ logging:
 		}
 	})
 	return n
+}
+
+// launch starts `quicbaasd start --config` on the node's configuration file,
+// appending to its log.
+func (n *node) launch(t *testing.T) {
+	t.Helper()
+	logFile, err := os.OpenFile(n.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 - path under the test's dir
+	if err != nil {
+		t.Fatalf("open log: %v", err)
+	}
+	n.done = make(chan struct{})
+	n.waitErr = nil
+	n.cmd = exec.Command(n.binary, "start", "--config", n.cfgPath) // #nosec G204 - test-controlled
+	n.cmd.Dir = n.dir
+	n.cmd.Stdout = logFile
+	n.cmd.Stderr = logFile
+	// The node's environment carries no seal variable: only PATH and HOME.
+	n.cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + n.dir}
+	n.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := n.cmd.Start(); err != nil {
+		_ = logFile.Close()
+		t.Fatalf("start quicbaasd: %v", err)
+	}
+	done := n.done
+	cmd := n.cmd
+	go func() {
+		n.waitErr = cmd.Wait()
+		_ = logFile.Close()
+		close(done)
+	}()
+}
+
+// restart stops the node and starts it again over the same data directory.
+func (n *node) restart(t *testing.T) {
+	t.Helper()
+	n.stop()
+	n.launch(t)
 }
 
 func (n *node) stop() {
@@ -341,15 +363,40 @@ func (n *node) serveEveryTransport(t *testing.T) {
 	}
 }
 
-// barrierState returns the barrier status the CLI prints over transport.
-func (n *node) barrierState(t *testing.T, c client, transport string) string {
+// barrierStatus is what `quicbaas barrier status --output json` prints.
+type barrierStatus struct {
+	Sealed         bool   `json:"sealed"`
+	Strategy       string `json:"strategy"`
+	HardwareBacked bool   `json:"hardware_backed"`
+	InitializedAt  string `json:"initialized_at"`
+}
+
+// initialized reports whether the barrier was ever initialised: an
+// uninitialised one reports no time or the zero time.
+func (st barrierStatus) initialized() bool {
+	return st.InitializedAt != "" && !strings.HasPrefix(st.InitializedAt, "0001-01-01")
+}
+
+// barrierStatus reads the node's system barrier status over transport.
+func (n *node) barrierStatus(t *testing.T, c client, transport string) barrierStatus {
 	t.Helper()
-	return strings.ToLower(n.eventually(t, "barrier status over "+transport, func() (string, error) {
+	var st barrierStatus
+	n.eventually(t, "barrier status over "+transport, func() (string, error) {
 		if _, err := os.Stat(n.caPath()); err != nil {
 			return "", err
 		}
-		return n.cli(t, c, transport, "barrier", "status")
-	}))
+		out, err := n.cli(t, c, transport, "barrier", "status", "--output", "json")
+		if err != nil {
+			return out, err
+		}
+		start := strings.Index(out, "{")
+		if start < 0 {
+			return out, errors.New("no JSON object in the output")
+		}
+		st = barrierStatus{}
+		return out, json.Unmarshal([]byte(out[start:]), &st)
+	})
+	return st
 }
 
 // TestNodePackage_BinaryFirstStart: a node with a virtual TPM starts from one
@@ -365,12 +412,9 @@ func TestNodePackage_BinaryFirstStart(t *testing.T) {
 	n.waitForFile(t, n.adminCert(), "first boot issues the admin certificate")
 
 	n.login(t, "grpc")
-	status := n.barrierState(t, n.admin(), "grpc")
-	if !strings.Contains(status, "unsealed") {
-		t.Fatalf("barrier is not unsealed after the first start:\n%s", status)
-	}
-	if !strings.Contains(status, "tpm2") {
-		t.Fatalf("barrier is not sealed by the virtual TPM:\n%s", status)
+	st := n.barrierStatus(t, n.admin(), "grpc")
+	if st.Sealed || st.Strategy != "tpm2" || !st.HardwareBacked {
+		t.Fatalf("after the first start the barrier is %+v; want unsealed by the virtual TPM (tpm2, hardware-backed)", st)
 	}
 
 	n.serveEveryTransport(t)
@@ -378,31 +422,44 @@ func TestNodePackage_BinaryFirstStart(t *testing.T) {
 
 // TestNodePackage_NoHardwareStartsSealed: a node with no TPM starts sealed —
 // it serves only the barrier surface and issues no administrator — and
-// serves on every transport after it is initialised and unsealed over the API.
+// serves on every transport once it is unsealed over the API. It keeps no
+// seal credential: after a restart it is sealed again until the next unseal
+// over the API.
 func TestNodePackage_NoHardwareStartsSealed(t *testing.T) {
 	requireGate(t)
 	n := startNode(t, requireBinary(t, "QUICBAASD_BINARY"), false)
 	anonymous := client{home: n.dir}
 
-	status := n.barrierState(t, anonymous, "grpc")
-	if !strings.Contains(status, "sealed") || strings.Contains(status, "unsealed") {
-		t.Fatalf("a node with no TPM did not start sealed:\n%s", status)
+	if st := n.barrierStatus(t, anonymous, "grpc"); !st.Sealed || st.initialized() {
+		t.Fatalf("a node with no TPM did not start sealed and uninitialised: %+v", st)
 	}
 	if _, err := os.Stat(n.adminCert()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("a sealed node ran first boot: admin certificate stat err=%v", err)
 	}
 
-	// Unseal over the API: the barrier is initialised (and so unsealed) by
-	// an operator call, the only way a node with no TPM leaves the sealed
-	// window.
+	// The first unseal over the API: the operator initialises the barrier
+	// (which unseals it), the only way a node with no TPM leaves the sealed
+	// window on its first start.
 	out, err := n.cli(t, anonymous, "grpc", "barrier", "init",
 		"--barrier-strategy", "passphrase", "--passphrase", testPassphrase,
 		"--so-pin", testSOPin, "--user-pin", testUserPin)
 	if err != nil {
 		t.Fatalf("barrier init over gRPC: %v\noutput:\n%s", err, out)
 	}
-
 	n.waitForFile(t, n.adminCert(), "first boot after the unseal issues the admin certificate")
+	n.serveEveryTransport(t)
+
+	// A restart: the node holds no seal credential, so it comes back sealed.
+	n.restart(t)
+	if st := n.barrierStatus(t, anonymous, "rest"); !st.Sealed || st.Strategy != "passphrase" {
+		t.Fatalf("after a restart the barrier is %+v; want sealed under passphrase", st)
+	}
+	if out, err := n.cli(t, anonymous, "rest", "barrier", "unseal", "--passphrase", "not-the-passphrase"); err == nil {
+		t.Fatalf("unseal with a wrong passphrase succeeded:\n%s", out)
+	}
+	if out, err := n.cli(t, anonymous, "rest", "barrier", "unseal", "--passphrase", testPassphrase); err != nil {
+		t.Fatalf("barrier unseal over REST: %v\noutput:\n%s", err, out)
+	}
 	n.serveEveryTransport(t)
 }
 
