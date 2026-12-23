@@ -27,6 +27,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // Sentinels for errors.Is.
@@ -143,6 +144,25 @@ type Slots struct {
 	Releases map[Slot]serviceplane.Release `json:"releases,omitempty"`
 	// Rollout is the latest rollout; a non-terminal one holds the service.
 	Rollout *Rollout `json:"rollout,omitempty"`
+	// Writer is the record's manager: class controller, owned by the
+	// service (OwnerKind, Service). The controller stamps it on every
+	// write and refuses a record another writer holds; deleting the
+	// service deletes the record (Controller.DeleteOwned).
+	Writer writerclass.Record `json:"writer"`
+}
+
+// OwnerKind is the owner kind a slot record names: the service it holds
+// the slots of.
+const OwnerKind = "service"
+
+// ownerOf is the writer record of the controller writing the slots of
+// tenant's service: class controller, owned by the service. The record
+// lives under the tenant's key, so the owner names the service alone.
+func ownerOf(service string) writerclass.Record {
+	return writerclass.Record{
+		Class: writerclass.ClassController,
+		Owner: writerclass.OwnerReference{Kind: OwnerKind, Name: service},
+	}
 }
 
 // Current answers the release the active slot serves, or nil.

@@ -310,11 +310,14 @@ func TestUpdateUser_WithoutRolesNeedsNoRolesAssign(t *testing.T) {
 func TestCreateUser_WithoutRolesNeedsNoRolesAssign(t *testing.T) {
 	f := newRoleAssignFixture(t, true)
 
+	// A create that names no role is refused for the missing role (400),
+	// never for a missing roles:assign grant (403): the role check runs
+	// before any authorization and writes nothing.
 	w := f.createUser(`{"email":"eve@acme.com","username":"eve"}`)
-	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
-	created, err := f.identity.GetUserByEmail(context.Background(), "acme", "eve@acme.com")
-	require.NoError(t, err)
-	assert.Empty(t, created.Roles)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "at least one role is required")
+	_, err := f.identity.GetUserByEmail(context.Background(), "acme", "eve@acme.com")
+	assert.Error(t, err, "a create that names no role wrote a user")
 	assert.Empty(t, f.authz.made(), "a create that assigns no role consulted roles:assign")
 }
 

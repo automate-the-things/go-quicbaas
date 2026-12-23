@@ -494,6 +494,11 @@ type Claims struct {
 	// proof-of-possession key (DPoP jkt or mTLS x5t#S256). When set, the token
 	// is sender-constrained: a presenter must prove possession of the bound key.
 	Confirmation *ConfirmationClaim `json:"cnf,omitempty"`
+
+	// RevocationGeneration, when set, is the account revocation generation
+	// the stored token record is stamped with (see Token.RevocationGeneration).
+	// It is never a JWT claim; nil lets the token service read the current one.
+	RevocationGeneration *uint64 `json:"-"`
 }
 
 // IDTokenClaims represents OpenID Connect ID token claims.

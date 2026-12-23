@@ -34,7 +34,7 @@ func TestPIVLogin_CertProvisionedTenantAdminLogsIn(t *testing.T) {
 
 	hosted := hostedXKMSPIVLoginModule(t, srv)
 
-	status, body := postPIVLoginOverTLS(t, srv, moduleRouter(hosted), root, adminCert)
+	status, body := postPIVLoginOverTLS(t, srv, root, adminCert)
 
 	require.Equal(t, http.StatusOK, status, body)
 	assert.Contains(t, body, "access_token")
@@ -86,7 +86,7 @@ func TestPIVLogin_CertProvisionedTenantAdminBearerRefusedForOtherTenant(t *testi
 	adminCert := provisionCertModeTenant(t, components, "acme")
 	hosted := hostedXKMSPIVLoginModule(t, srv)
 
-	status, body := postPIVLoginOverTLS(t, srv, moduleRouter(hosted), root, adminCert)
+	status, body := postPIVLoginOverTLS(t, srv, root, adminCert)
 	require.Equal(t, http.StatusOK, status, body)
 
 	ctx := tenantBoundBearerContext(t, hosted, body)

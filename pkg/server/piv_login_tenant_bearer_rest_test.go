@@ -28,11 +28,10 @@ import (
 // because a node with RequireAuthz off has no auth middleware and refuses
 // every IAM request 403 for want of a tenant.
 func TestPIVLogin_TenantBearerReachesIAMAsItsTenant(t *testing.T) {
-	srv, components, root := newEnforcingOperatorTLSIntegrationNode(t)
+	srv, components, root := newOperatorTLSIntegrationNode(t)
 	adminCert := provisionCertModeTenant(t, components, "acme")
-	hosted := hostedXKMSPIVLoginModule(t, srv)
 
-	status, body := postPIVLoginOverTLS(t, srv, moduleRouter(hosted), root, adminCert)
+	status, body := postPIVLoginOverTLS(t, srv, root, adminCert)
 	require.Equal(t, http.StatusOK, status, body)
 
 	var tokens struct {
@@ -42,7 +41,10 @@ func TestPIVLogin_TenantBearerReachesIAMAsItsTenant(t *testing.T) {
 	require.NotEmpty(t, tokens.AccessToken)
 
 	// Compose the service layer so the node's REST module serves the IAM
-	// routes rather than answering 503 "still composing".
+	// routes rather than answering 503 "still composing". startService opens
+	// the seal store itself, so the fixture's handle is closed first.
+	require.NoError(t, srv.dataPlaneBarrierCloser.Close(), "closing the fixture's data-plane barrier")
+	srv.dataPlaneBarrierCloser = nil
 	require.NoError(t, srv.startService(), "compose the quicbaas service")
 
 	// The node-level authenticator is what projects a qrdb identity for a
