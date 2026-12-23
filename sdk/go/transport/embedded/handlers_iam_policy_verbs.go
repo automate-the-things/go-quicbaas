@@ -93,7 +93,6 @@ func handleIAMPolicyUpdate(ctx context.Context, svc service.QuicBaaS, req interf
 	return &out, nil
 }
 
-
 // applyPolicyUpdateMetadata overlays the metadata fields the request
 // carries. A present description or priority replaces the stored one, also
 // when empty or zero; a non-nil Labels map replaces the stored labels, and

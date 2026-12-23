@@ -142,7 +142,6 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 	return convertProtoPolicyToSDK(resp), nil
 }
 
-
 // setUpdatePolicyMetadata sends the metadata keys the request carries: a
 // present description or priority is sent also when empty or zero, so it
 // replaces the stored value, and present empty labels send clear_labels.
