@@ -1153,6 +1153,8 @@ func (x *GetTLSConfigRequest) GetIsServer() bool {
 
 // GetTLSConfigResponse returns TLS configuration details.
 // Note: The actual tls.Config is constructed client-side from these parameters.
+// The configuration is TLS 1.3 only: it carries no version, and a client
+// builds it with a minimum of TLS 1.3.
 type GetTLSConfigResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// CertificatePEM is the certificate in PEM format.

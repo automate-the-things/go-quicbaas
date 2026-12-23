@@ -534,7 +534,7 @@ func (h *certificateRESTHandler) handleGetTLSConfig(ctx context.Context, req int
 	// The server validated that a TLS config can be built but does not
 	// transmit a *tls.Config (not JSON-serializable). Reconstruct a
 	// minimal config from the caller's request so the response matches
-	// the SDK contract.
+	// the SDK contract. The configuration is TLS 1.3 only.
 	cfg := &tls.Config{
 		ServerName: r.ServerName,
 		MinVersion: tls.VersionTLS13,

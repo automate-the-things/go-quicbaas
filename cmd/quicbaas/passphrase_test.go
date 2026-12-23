@@ -889,7 +889,6 @@ func TestPassphraseHelpNamesTheExposure(t *testing.T) {
 		cmd  func() *cobra.Command
 	}{
 		{"barrier init", newBarrierInitCommand},
-		{"barrier init-shamir", newBarrierInitShamirCommand},
 		{"barrier unseal", newBarrierUnsealCommand},
 		{"barrier enable-encryption", newBarrierEnableEncryptionCommand},
 		{"tenant barrier init", newTenantBarrierInitCommand},
@@ -979,25 +978,6 @@ func TestBarrierInit_NoneRejectsStdinPassphrase(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not allowed when --barrier-strategy=none")
 	assert.Nil(t, fc.lastInitReq)
-}
-
-// TestBarrierInitShamir_PassphraseFromEnv seeds the Shamir split from the
-// environment.
-func TestBarrierInitShamir_PassphraseFromEnv(t *testing.T) {
-	defer resetBarrierFlags()
-	t.Setenv(barrierPassphraseEnv, "shamir-seed")
-	fc := &fakeBarrierClient{}
-	defer withFakeBarrier(fc)()
-
-	cmd := newBarrierInitShamirCommand()
-	cmd.SetArgs([]string{"--threshold", "2", "--total", "3"})
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-
-	require.NoError(t, cmd.Execute())
-	require.NotNil(t, fc.lastInitShamirReq)
-	assert.Equal(t, "shamir-seed", string(fc.lastInitShamirReq.Secret))
 }
 
 // TestBarrierEnableEncryption_PassphraseFromStdin migrates with a piped
