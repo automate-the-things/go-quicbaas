@@ -51,6 +51,38 @@ func (tc *testCluster) asResolver(t *testing.T, tenantID string) *testCluster {
 	return pivUserView(t, tc, tenantOwner(t, tc, tenantID))
 }
 
+// roleCreators caches one asRoleCreator view per server and tenant. The cache
+// is required, not an optimisation: enrollPIVUser derives the user's email
+// from its label and tenant, so a second enrolment in the same tenant would
+// collide, and several tests share one tenant.
+var roleCreators = struct {
+	sync.Mutex
+	views map[string]*testCluster
+}{views: map[string]*testCluster{}}
+
+// asRoleCreator returns a view of tc that acts inside tenantID as a second
+// user of that tenant bound to its built-in security officer role. Role
+// writes (POST, PUT and DELETE on /api/v1/tenants/{id}/roles) need
+// roles:create, roles:update and roles:delete, which belong to the built-in
+// security officer role and not to the tenant's Admin role, so the tenant's
+// admin (inTenant) enrolls this user and the tests send their role writes
+// through it. The view is for role writes only: reads stay on inTenant. The
+// first call for a tenant enrolls the user; later calls return the same view.
+func (tc *testCluster) asRoleCreator(t *testing.T, tenantID string) *testCluster {
+	t.Helper()
+	key := tc.httpEndpoint + "|" + tenantID
+
+	roleCreators.Lock()
+	defer roleCreators.Unlock()
+	if view, ok := roleCreators.views[key]; ok {
+		return view
+	}
+	view := pivUserView(t, tc, enrollPIVUser(t, tc.inTenant(t, tenantID), tenantID, "role-creator",
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameSO)))
+	roleCreators.views[key] = view
+	return view
+}
+
 // tenantOwners holds, per endpoint and tenant, the owner asResolver enrolled.
 // The system tenant issues a tenant's first owner invite only once, so every
 // later caller in the tenant logs in as that same owner.

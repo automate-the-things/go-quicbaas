@@ -203,6 +203,15 @@ func TestTenantProvision_SystemPrincipalLifecycleOnly(t *testing.T) {
 			method: http.MethodDelete,
 			path:   ownerPath + "/sessions/",
 		},
+		{
+			name:   "role create",
+			method: http.MethodPost,
+			path:   "/api/v1/tenants/" + tenantID + "/roles",
+			body: map[string]interface{}{
+				"name":        "System Reach Role",
+				"permissions": []string{"kv:get"},
+			},
+		},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name+" refused", func(t *testing.T) {
