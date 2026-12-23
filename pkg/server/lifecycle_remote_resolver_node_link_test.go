@@ -61,7 +61,7 @@ func serverAuthOnlyListener(t *testing.T, s *Server) *x509.Certificate {
 // presents the control plane's own client credential: clientAuth, the
 // control-plane marker, issued by the platform CA -- never the listener's.
 func TestNodeLinkClientTLS_PresentsTheControlPlaneCredential(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	listener := serverAuthOnlyListener(t, s)
 	got := s.nodeLinkClientTLS()
 	if got == nil {
@@ -115,7 +115,7 @@ func TestNodeLinkClientTLS_NoPlatformCAIsNil(t *testing.T) {
 // The credential is issued once and reused until its renewal time, then
 // replaced by a fresh one with a new key.
 func TestNodeLinkClientCredential_CachedThenRenewed(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	first, err := s.nodeLinkClientCredential(context.Background())
 	if err != nil {
 		t.Fatalf("nodeLinkClientCredential: %v", err)
@@ -149,7 +149,7 @@ func TestNodeLinkClientCredential_CachedThenRenewed(t *testing.T) {
 // credential is replaced, before its renewal time, once the platform CA is
 // another CA, and that the replacement is issued by the new CA.
 func TestNodeLinkClientCredential_ReissuedWhenTheCAChanges(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	first, err := s.nodeLinkClientCredential(context.Background())
 	if err != nil {
 		t.Fatalf("nodeLinkClientCredential: %v", err)
@@ -190,7 +190,7 @@ func TestNodeLinkClientCredential_ReissuedWhenTheCAChanges(t *testing.T) {
 // the new CA's. Run under -race it also checks that the CA is read and
 // changed under one lock.
 func TestNodeLinkClientCredential_CAChangeRacingIssuance(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	ctx := context.Background()
 	for round := 0; round < 4; round++ {
 		next := xkmsca.New(t, fmt.Sprintf("node link racing CA %d %s", round, t.Name()))
@@ -233,7 +233,7 @@ func TestNodeLinkClientCredential_CAChangeRacingIssuance(t *testing.T) {
 // every reader while UpdateCA replaces the platform CA. Run under -race it
 // checks that each reader reads the state only through clientCASnapshot.
 func TestClientCASnapshot_ReadersRacingUpdateCA(t *testing.T) {
-	s := newClientCATestServer(t, true)
+	s := newClientCATestServer(t, true, "")
 	if s.caAdapter == nil {
 		t.Fatal("the test server has no CA adapter")
 	}
@@ -253,7 +253,7 @@ func TestClientCASnapshot_ReadersRacingUpdateCA(t *testing.T) {
 			defer wg.Done()
 			for range cas {
 				_ = s.nodeLinkRootCAs()
-				_ = s.NodeLinkTrustBundle()
+				_, _ = s.NodeLinkTrustBundle(context.Background())
 				_ = s.nodeLinkTrustGeneration()
 				_ = s.clientCASnapshot()
 			}

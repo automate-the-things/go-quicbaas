@@ -1,7 +1,6 @@
 package serviceplane
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -54,15 +53,15 @@ func TestJobManifest_Validate(t *testing.T) {
 		}
 	}
 	bad := map[string]func(*JobManifest){
-		"name":                    func(j *JobManifest) { j.Name = "Not_A_Label" },
-		"image.reference":         func(j *JobManifest) { j.Image.Reference = "" },
-		"class":                   func(j *JobManifest) { j.Class = ClassBroker },
-		"completions":             func(j *JobManifest) { j.Completions = intp(-1) },
-		"parallelism":             func(j *JobManifest) { j.Parallelism = intp(5) },
-		"backoff_limit":           func(j *JobManifest) { j.BackoffLimit = intp(-1) },
-		"active_deadline_seconds": func(j *JobManifest) { j.ActiveDeadlineSeconds = int64p(-1) },
-		"restart_policy":          func(j *JobManifest) { j.RestartPolicy = RestartAlways },
-		"schedule":                func(j *JobManifest) { j.Schedule = "every tuesday" },
+		"name":                          func(j *JobManifest) { j.Name = "Not_A_Label" },
+		"containers[0].image.reference": func(j *JobManifest) { j.Containers[0].Image.Reference = "" },
+		"class":                         func(j *JobManifest) { j.Class = ClassBroker },
+		"completions":                   func(j *JobManifest) { j.Completions = intp(-1) },
+		"parallelism":                   func(j *JobManifest) { j.Parallelism = intp(5) },
+		"backoff_limit":                 func(j *JobManifest) { j.BackoffLimit = intp(-1) },
+		"active_deadline_seconds":       func(j *JobManifest) { j.ActiveDeadlineSeconds = int64p(-1) },
+		"restart_policy":                func(j *JobManifest) { j.RestartPolicy = RestartAlways },
+		"schedule":                      func(j *JobManifest) { j.Schedule = "every tuesday" },
 	}
 	for field, mutate := range bad {
 		j := validJob()
@@ -334,7 +333,7 @@ func TestVerifyJob_RefusesTampered(t *testing.T) {
 }
 
 func TestStore_JobRunRoundTrip(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	g := &memGuard{kv: kvstore.NewMemory()}
 	store, err := NewStore(g, g.kv)
 	if err != nil {
@@ -503,7 +502,7 @@ func TestRunIDOf_RefusesOtherGeneration(t *testing.T) {
 // TestStore_RefusesRunOfAnotherGeneration: the store refuses a run whose ID
 // is of another generation, even one its own generation prefixes.
 func TestStore_RefusesRunOfAnotherGeneration(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	g := &memGuard{kv: kvstore.NewMemory()}
 	store, err := NewStore(g, g.kv)
 	if err != nil {
@@ -522,7 +521,7 @@ func TestStore_RefusesRunOfAnotherGeneration(t *testing.T) {
 // TestStore_RunUpdateKeepsItsIdentity pins #3735 and #3743: an update can
 // change a run's state, never its tenant, job name, ID or generation.
 func TestStore_RunUpdateKeepsItsIdentity(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	g := &memGuard{kv: kvstore.NewMemory()}
 	store, err := NewStore(g, g.kv)
 	if err != nil {

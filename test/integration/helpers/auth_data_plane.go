@@ -48,6 +48,14 @@ func AuthDataPlane(t *testing.T, baseURL string) string {
 	return dataPlaneAuth.mustBearer(t, baseURL)
 }
 
+// DataPlaneTenantID is the tenant the data-plane principal of baseURL's
+// cluster belongs to, enrolling the principal first if no test has yet.
+func DataPlaneTenantID(t *testing.T, baseURL string) string {
+	t.Helper()
+	dataPlaneAuth.mustBearer(t, baseURL)
+	return dataPlaneAuth.tenantID(baseURL)
+}
+
 // ReleaseDataPlaneTenants deletes the tenants AuthDataPlane,
 // AuthTenantPrincipal and the named tenant principals provisioned for each cluster this process used. The
 // tenants outlive every test, so no t.Cleanup can delete them: a package that

@@ -67,12 +67,11 @@ const (
 
 // Registered applications (OAuth clients).
 const (
-	AppCreate       Operation = "apps.create"
-	AppRead         Operation = "apps.read"
-	AppList         Operation = "apps.list"
-	AppUpdate       Operation = "apps.update"
-	AppRotateSecret Operation = "apps.rotate_secret" // #nosec G101 -- an operation name, not a credential.
-	AppDelete       Operation = "apps.delete"
+	AppCreate Operation = "apps.create"
+	AppRead   Operation = "apps.read"
+	AppList   Operation = "apps.list"
+	AppUpdate Operation = "apps.update"
+	AppDelete Operation = "apps.delete"
 )
 
 // Policies.
@@ -160,12 +159,13 @@ var operations = map[Operation]Permission{
 	// from every role seeded before it existed, locking out its own remedy.
 	RoleReconcile: {"roles", "create"},
 
-	AppCreate:       {"apps", "create"},
-	AppRead:         {"apps", "read"},
-	AppList:         {"apps", "list"},
-	AppUpdate:       {"apps", "update"},
-	AppRotateSecret: {"apps", "update"},
-	AppDelete:       {"apps", "delete"},
+	AppCreate: {"apps", "create"},
+	AppRead:   {"apps", "read"},
+	AppList:   {"apps", "list"},
+	AppUpdate: {"apps", "update"},
+	AppDelete: {"apps", "delete"},
+	// App secret rotation keeps tenants:create (main's #2865); REST and gRPC
+	// pin it in their own tables, so it has no entry here.
 
 	PolicyCreate:               {"policies", "create"},
 	PolicyRead:                 {"policies", "read"},
@@ -245,12 +245,11 @@ var restRoutes = map[string]Operation{
 	"DELETE " + tenantPrefix + "/roles/{role_id}": RoleDelete,
 	"POST " + tenantPrefix + "/roles/reconcile":   RoleReconcile,
 
-	"POST " + tenantPrefix + "/apps/":                          AppCreate,
-	"GET " + tenantPrefix + "/apps/":                           AppList,
-	"GET " + tenantPrefix + "/apps/{client_id}":                AppRead,
-	"PUT " + tenantPrefix + "/apps/{client_id}":                AppUpdate,
-	"POST " + tenantPrefix + "/apps/{client_id}/rotate-secret": AppRotateSecret,
-	"DELETE " + tenantPrefix + "/apps/{client_id}":             AppDelete,
+	"POST " + tenantPrefix + "/apps/":              AppCreate,
+	"GET " + tenantPrefix + "/apps/":               AppList,
+	"GET " + tenantPrefix + "/apps/{client_id}":    AppRead,
+	"PUT " + tenantPrefix + "/apps/{client_id}":    AppUpdate,
+	"DELETE " + tenantPrefix + "/apps/{client_id}": AppDelete,
 
 	"POST " + tenantPrefix + "/policies/":                      PolicyCreate,
 	"GET " + tenantPrefix + "/policies/":                       PolicyList,
@@ -318,12 +317,11 @@ var grpcMethods = map[string]Operation{
 	quicbaasSvc + "AssignRole": UserRoleAssign,
 	quicbaasSvc + "RevokeRole": UserRoleUnassign,
 
-	iamSvc + "RegisterApp":     AppCreate,
-	iamSvc + "GetApp":          AppRead,
-	iamSvc + "ListApps":        AppList,
-	iamSvc + "UpdateApp":       AppUpdate,
-	iamSvc + "DeleteApp":       AppDelete,
-	iamSvc + "RotateAppSecret": AppRotateSecret,
+	iamSvc + "RegisterApp": AppCreate,
+	iamSvc + "GetApp":      AppRead,
+	iamSvc + "ListApps":    AppList,
+	iamSvc + "UpdateApp":   AppUpdate,
+	iamSvc + "DeleteApp":   AppDelete,
 
 	iamSvc + "CreatePolicy":   PolicyCreate,
 	iamSvc + "GetPolicy":      PolicyRead,

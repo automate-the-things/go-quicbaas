@@ -86,8 +86,9 @@ func tenantOwnerCreator(t *testing.T, tc *testCluster, tenantID string) *testClu
 }
 
 // enrollPIVUser has creator create a PIV user named after label in tenantID,
-// holding roleIDs (none if empty), and binds a fixture-CA client certificate
-// to it through the invite flow.
+// holding roleIDs, and binds a fixture-CA client certificate to it through
+// the invite flow. Name at least one role: user create refuses a user
+// without one.
 func enrollPIVUser(t *testing.T, creator *testCluster, tenantID, label string, roleIDs ...string) pivUser {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)

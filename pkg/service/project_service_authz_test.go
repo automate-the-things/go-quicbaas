@@ -27,7 +27,7 @@ func buildProjectSvc(t *testing.T, project *orchestration.Project) service.Proje
 	t.Helper()
 	ctx := context.Background()
 	store := orchestration.NewInMemoryProjectStore()
-	if err := store.Create(ctx, project); err != nil {
+	if err := store.Create(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("buildProjectSvc: create: %v", err)
 	}
 	return service.NewProjectService(store)
