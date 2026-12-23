@@ -103,18 +103,6 @@ enum CertKeyAlgorithm {
   CERT_KEY_ALG_RSA = 2;
 }
 
-// TLSVersion specifies the minimum TLS version.
-enum TLSVersion {
-  // TLS_VERSION_UNSPECIFIED is the default unspecified value.
-  TLS_VERSION_UNSPECIFIED = 0;
-
-  // TLS_VERSION_1_2 requires TLS 1.2 or higher.
-  TLS_VERSION_1_2 = 1;
-
-  // TLS_VERSION_1_3 requires TLS 1.3 or higher.
-  TLS_VERSION_1_3 = 2;
-}
-
 // =============================================================================
 // Common Types
 // =============================================================================
@@ -360,8 +348,10 @@ message GetTLSConfigRequest {
   // IsServer indicates if this is a server-side configuration.
   bool is_server = 3;
 
-  // MinVersion specifies the minimum TLS version.
-  TLSVersion min_version = 4;
+  // Field 4 was min_version. Every configuration is TLS 1.3 and no request
+  // selects a version; a request that still sets it is refused.
+  reserved 4;
+  reserved "min_version";
 }
 
 // GetTLSConfigResponse returns TLS configuration details.
@@ -385,8 +375,9 @@ message GetTLSConfigResponse {
   // IsServer indicates if this is server-side config.
   bool is_server = 6;
 
-  // MinVersion is the minimum TLS version configured.
-  TLSVersion min_version = 7;
+  // Field 7 was min_version. Every configuration is TLS 1.3.
+  reserved 7;
+  reserved "min_version";
 
   // Timestamp is when the configuration was generated.
   google.protobuf.Timestamp timestamp = 8;

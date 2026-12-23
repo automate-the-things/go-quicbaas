@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -242,10 +243,16 @@ func (s *Server) GetCACertificate(ctx context.Context, req *pb.GetCACertificateR
 	}, nil
 }
 
-// GetTLSConfig returns a TLS configuration for secure communications.
+// GetTLSConfig returns a TLS 1.3 configuration for secure communications. A
+// request with a field the message does not define, such as the removed
+// min_version, is refused rather than answered as if it had not asked.
 func (s *Server) GetTLSConfig(ctx context.Context, req *pb.GetTLSConfigRequest) (*pb.GetTLSConfigResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "request is nil")
+	}
+	if unknown := req.ProtoReflect().GetUnknown(); len(unknown) > 0 {
+		number, _, _ := protowire.ConsumeTag(unknown)
+		return nil, status.Errorf(codes.InvalidArgument, "GetTLSConfig: unknown field number %d", number)
 	}
 
 	// Get certificate service
@@ -259,7 +266,6 @@ func (s *Server) GetTLSConfig(ctx context.Context, req *pb.GetTLSConfigRequest) 
 		ServerName:        req.ServerName,
 		RequireClientCert: req.RequireClientCert,
 		IsServer:          req.IsServer,
-		MinVersion:        protoTLSVersionToString(req.MinVersion),
 	}
 
 	// Call service
@@ -276,7 +282,6 @@ func (s *Server) GetTLSConfig(ctx context.Context, req *pb.GetTLSConfigRequest) 
 		ServerName:        req.ServerName,
 		RequireClientCert: req.RequireClientCert,
 		IsServer:          req.IsServer,
-		MinVersion:        req.MinVersion,
 		Timestamp:         timestamppb.New(now),
 	}, convertTLSConfigToPEM(resp)
 }
@@ -308,18 +313,6 @@ func protoCertKeyAlgToString(alg pb.CertKeyAlgorithm) string {
 		return "rsa"
 	default:
 		return "ecdsa"
-	}
-}
-
-// protoTLSVersionToString converts proto TLSVersion to service version string.
-func protoTLSVersionToString(version pb.TLSVersion) string {
-	switch version {
-	case pb.TLSVersion_TLS_VERSION_1_2:
-		return "1.2"
-	case pb.TLSVersion_TLS_VERSION_1_3:
-		return "1.3"
-	default:
-		return "1.2"
 	}
 }
 
