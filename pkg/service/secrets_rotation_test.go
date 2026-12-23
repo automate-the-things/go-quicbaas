@@ -413,6 +413,34 @@ func TestSecretsService_RotationPolicyWithoutDeadline(t *testing.T) {
 	assert.True(t, scheduled.After(time.Now().UTC()), "the rotation schedules the next deadline, got %s", scheduled)
 }
 
+// An edit that changes only retention, from a caller that names no deadline
+// (MCP declares none), keeps the stored deadline; a new interval schedules
+// afresh.
+func TestSecretsService_RetentionOnlyEditKeepsDeadline(t *testing.T) {
+	t.Parallel()
+	svc, _ := newRotationTestService(t)
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	deadline := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
+
+	storeWithPolicy(t, svc, acme, "db/keep", &SecretRotationPolicy{Enabled: true, Interval: time.Hour, NextRotation: deadline})
+
+	resp, err := svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/keep",
+		Policy: &SecretRotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 3}})
+	require.NoError(t, err)
+	assert.True(t, resp.Policy.NextRotation.Equal(deadline), "the response reports the kept deadline, got %s", resp.Policy.NextRotation)
+	got, err := svc.GetRotationPolicy(acme, &GetRotationPolicyRequest{SecretID: "db/keep"})
+	require.NoError(t, err)
+	assert.True(t, got.Policy.NextRotation.Equal(deadline), "a retention-only edit keeps the deadline, got %s", got.Policy.NextRotation)
+	assert.Equal(t, 3, got.Policy.RetainVersions)
+
+	_, err = svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/keep",
+		Policy: &SecretRotationPolicy{Enabled: true, Interval: 2 * time.Hour, RetainVersions: 3}})
+	require.NoError(t, err)
+	got, err = svc.GetRotationPolicy(acme, &GetRotationPolicyRequest{SecretID: "db/keep"})
+	require.NoError(t, err)
+	assert.True(t, got.Policy.NextRotation.After(deadline.Add(time.Hour)), "a new interval schedules from now, got %s", got.Policy.NextRotation)
+}
+
 // Rotation deadlines keep their fractional seconds: the first deadline the
 // service schedules, a deadline set by the caller, and the deadline each
 // rotation advances to are all kept to the nanosecond.
