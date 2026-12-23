@@ -31,7 +31,17 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	sshclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -40,7 +50,7 @@ import (
 const mcpBodySecret = "mcp-body-value"
 
 // secretToolServer is a real MCP server registering every tool of
-// bodySecretTools and KV Get; it records each call's name and arguments.
+// bodySecretTools, KV Get and qrdb_barrier_rekey, whose secret is a PIN; it records each call's name and arguments.
 type secretToolServer struct {
 	mu    sync.Mutex
 	calls []string
@@ -60,6 +70,7 @@ func (s *secretToolServer) handler(t *testing.T) http.Handler {
 		srv.AddTool(mcpgo.NewTool(name), record)
 	}
 	srv.AddTool(mcpgo.NewTool(ToolName("quicbaas.KV", "Get")), record)
+	srv.AddTool(mcpgo.NewTool("qrdb_barrier_rekey"), record)
 	return mcpserver.NewStreamableHTTPServer(srv)
 }
 
@@ -281,11 +292,19 @@ func TestBodySecretTools_MCP(t *testing.T) {
 
 	t.Run("the set", func(t *testing.T) {
 		sdkCalls := map[string][]string{
-			"quicbaas.Auth":           {"Login", "FinishLogin", "RefreshToken", "ValidateToken", "IntrospectToken"},
-			"quicbaas.IAM.MFA":        {"CompleteMFAEnrollment", "BeginMFAChallenge", "VerifyMFAChallenge", "VerifyBackupCode", "CompleteEnrollment", "BeginChallenge", "VerifyChallenge"},
-			"quicbaas.IAM.Identity":   {"LinkIdentity"},
-			"quicbaas.IAM.Federation": {"CreateProvider", "UpdateProvider", "HandleCallback", "LinkAccount"},
-			"quicbaas.IAM.Invite":     {"GetInvite", "ActivateFIDO2Begin", "ActivateFIDO2Finish", "ActivatePIV"},
+			"quicbaas.Auth": {"Login", "FinishLogin", "RefreshToken", "ValidateToken", "IntrospectToken",
+				"Logout", "HandleFederatedCallback"},
+			"quicbaas.IAM.MFA":            {"CompleteMFAEnrollment", "BeginMFAChallenge", "VerifyMFAChallenge", "VerifyBackupCode", "CompleteEnrollment", "BeginChallenge", "VerifyChallenge"},
+			"quicbaas.IAM.Identity":       {"LinkIdentity"},
+			"quicbaas.IAM.Federation":     {"CreateProvider", "UpdateProvider", "HandleCallback", "LinkAccount"},
+			"quicbaas.IAM.Invite":         {"GetInvite", "ActivateFIDO2Begin", "ActivateFIDO2Finish", "ActivatePIV"},
+			"quicbaas.Secrets":            {"Store", "Rotate"},
+			"quicbaas.ParameterStore":     {"SetParameter", "SetParameters"},
+			"quicbaas.Account":            {"Create", "RotateCredential"},
+			"quicbaas.SSH":                {"ImportKey"},
+			"quicbaas.KMS":                {"ImportKey"},
+			"quicbaas.DynamicSecrets":     {"CreateRole"},
+			"quicbaas.ObjectStorageAdmin": {"CreateBackend", "UpdateBackend"},
 		}
 		for service, methods := range sdkCalls {
 			for _, method := range methods {
@@ -303,6 +322,14 @@ func TestBodySecretTools_MCP(t *testing.T) {
 			"qrdb_barrier_recovery_share_claim_complete", "qrdb_ceremony_submit_unseal_share",
 			"qrdb_ceremony_complete_claim_share", "qrdb_ceremony_claim_share_complete",
 			"qrdb_credential_submit", "qrdb_credential_store", "qrdb_credential_rotate",
+			"qrdb_barrier_shamir_seal_vote", "qrdb_barrier_shamir_initialize",
+			"qrdb_ceremony_enroll_external_officer",
+			"quicbaas_logout", "quicbaas_secrets_store", "quicbaas_secrets_rotate",
+			"quicbaas_agent_account_create", "quicbaas_agent_account_rotate",
+			"quicbaas_ssh_key_import", "quicbaas_kms_import_key",
+			"quicbaas_dynamic_secrets_create_role",
+			"quicbaas_object_admin_create_backend", "quicbaas_object_admin_update_backend",
+			"quicbaas_parameter_set", "quicbaas_parameter_batch_set",
 		} {
 			if name == "" || !bodySecretTools[name] {
 				t.Errorf("%q is not in bodySecretTools", name)
@@ -338,6 +365,153 @@ func TestBodySecretTools_AuthenticateLogin(t *testing.T) {
 	for _, c := range bodySecretCases(WithCredentials("alice", mcpBodySecret)) {
 		t.Run(c.name, func(t *testing.T) {
 			c.run(t, login, "quicbaas_login")
+		})
+	}
+}
+
+// TestBodySecretTools_CallRPC pins that a raw tools/call whose arguments
+// carry a secret gets the refusals of a typed tool call, that a raw call
+// without one keeps working over plain http, and that the params reach the
+// server as the caller gave them (#3153).
+func TestBodySecretTools_CallRPC(t *testing.T) {
+	rawCall := func(params string) func(*Transport) error {
+		return func(tr *Transport) error {
+			ctx := context.Background()
+			if _, err := tr.CallRPC(ctx, "initialize", rpcInitializeParams(t)); err != nil {
+				return err
+			}
+			_, err := tr.CallRPC(ctx, "tools/call", json.RawMessage(params))
+			return err
+		}
+	}
+	for tool, arg := range map[string]string{
+		"quicbaas_login":                 "password",
+		"qrdb_barrier_shamir_initialize": "passphrase",
+		"qrdb_barrier_rekey":             "so_pin",
+	} {
+		t.Run(tool, func(t *testing.T) {
+			params := `{"name":"` + tool + `","arguments":{"` + arg + `":"` + mcpBodySecret + `"}}`
+			for _, c := range bodySecretCases() {
+				t.Run(c.name, func(t *testing.T) { c.run(t, rawCall(params), tool) })
+			}
+		})
+	}
+
+	for name, params := range map[string]string{
+		"user PIN argument":           `{"name":"qrdb_barrier_rekey","arguments":{"user_pin":"` + mcpBodySecret + `"}}`,
+		"params are an array":         `["` + mcpBodySecret + `"]`,
+		"arguments are not an object": `{"name":"quicbaas_kv_get","arguments":"` + mcpBodySecret + `"}`,
+	} {
+		t.Run(name+" is refused over plain http", func(t *testing.T) {
+			front := &toolCallFront{real: (&secretToolServer{}).handler(t)}
+			srv := httptest.NewServer(front)
+			defer srv.Close()
+			assertMCPRefused(t, rawCall(params)(newBodySecretTransport(t, srv)), ErrPlaintextBearer)
+			if n := front.calls.Load(); n != 0 {
+				t.Fatalf("the server received %d tools/call requests, want 0", n)
+			}
+		})
+	}
+
+	t.Run("calls without a secret pass over plain http", func(t *testing.T) {
+		st := &secretToolServer{}
+		srv := httptest.NewServer(st.handler(t))
+		defer srv.Close()
+		tr := newBodySecretTransport(t, srv)
+		if err := rawCall(`{"name":"quicbaas_kv_get","arguments":{"id":"` + mcpBodySecret + `"}}`)(tr); err != nil {
+			t.Fatalf("quicbaas_kv_get: %v", err)
+		}
+		if !st.sawSecret("quicbaas_kv_get") {
+			t.Fatal("quicbaas_kv_get did not reach the server")
+		}
+		if _, err := tr.CallRPC(context.Background(), "tools/list", nil); err != nil {
+			t.Fatalf("tools/list: %v", err)
+		}
+	})
+
+	t.Run("params reach the server unchanged", func(t *testing.T) {
+		const params = `{"zeta":[1,2],"name":"quicbaas_login","arguments":{"password":"` + mcpBodySecret +
+			`","big":9007199254740993},"extra":{"b":1,"a":2}}`
+		real := (&secretToolServer{}).handler(t)
+		var got atomic.Value
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var msg struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}
+			if json.Unmarshal(body, &msg) == nil && msg.Method == "tools/call" {
+				got.Store(string(msg.Params))
+			}
+			real.ServeHTTP(w, r)
+		}))
+		defer srv.Close()
+		if err := rawCall(params)(newBodySecretTransport(t, srv, WithInsecurePlaintextCredentials())); err != nil {
+			t.Fatalf("CallRPC: %v", err)
+		}
+		if got.Load() != params {
+			t.Fatalf("the server received params %v, want %s", got.Load(), params)
+		}
+	})
+}
+
+// TestBodySecretMethods_MCP pins that the public SDK methods whose secret is
+// only in the tool arguments are refused over plain http before the tool
+// call is sent, with the request types their clients send (#3153).
+func TestBodySecretMethods_MCP(t *testing.T) {
+	secret := []byte(mcpBodySecret)
+	config := map[string]string{"password": mcpBodySecret}
+	credential := &account.Credential{AccessToken: mcpBodySecret}
+	parameter := &parameterstore.SetParameterRequest{Path: "/app/value", Value: secret}
+	request := func(service, method string, req interface{}) func(*Transport) error {
+		return func(tr *Transport) error {
+			_, err := tr.Request(context.Background(), service, method, req)
+			return err
+		}
+	}
+	calls := []struct {
+		name string
+		call func(*Transport) error
+	}{
+		{"ShamirSealVote", func(tr *Transport) error {
+			_, err := tr.ShamirSealVote(context.Background(), &qrdbtransport.ShamirSealVoteRequest{Share: mcpBodySecret})
+			return err
+		}},
+		{"CeremonyEnrollExternalOfficer", func(tr *Transport) error {
+			_, err := tr.CeremonyEnrollExternalOfficer(context.Background(), &qrdbtransport.EnrollExternalOfficerRequest{
+				Username: "officer", ShareIndex: 1, AuthFactor: "piv", PubKeyPEM: "public", ShareBytes: secret})
+			return err
+		}},
+		{"Auth Logout", request("quicbaas.Auth", "Logout", &service.LogoutRequest{AccessToken: mcpBodySecret})},
+		{"Secrets Store", request("quicbaas.Secrets", "Store", &secrets.StoreSecretRequest{Path: "app/value", Raw: secret})},
+		{"Secrets Rotate", request("quicbaas.Secrets", "Rotate", &secrets.RotateSecretRequest{SecretID: "s1", NewData: secret})},
+		{"Account Create", request("quicbaas.Account", "Create", &account.CreateAccountRequest{
+			TenantID: "t1", Provider: "claude", Credential: credential})},
+		{"Account RotateCredential", request("quicbaas.Account", "RotateCredential", &account.RotateCredentialRequest{
+			TenantID: "t1", AccountID: "a1", Credential: credential})},
+		{"SSH ImportKey", request(sshclient.ServiceName, sshclient.MethodImportKey, &sshclient.ImportKeyRequest{
+			Scope: "user", Owner: "alice", Name: "laptop", PEM: secret})},
+		{"KMS ImportKey", request("quicbaas.KMS", "ImportKey", &kms.ImportKeyRequest{Name: "k1", KeyMaterial: secret})},
+		{"DynamicSecrets CreateRole", request("quicbaas.DynamicSecrets", "CreateRole", &dynamicsecrets.CreateRoleRequest{
+			Name: "r1", GeneratorType: "postgres", Config: config})},
+		{"ObjectStorageAdmin CreateBackend", request("quicbaas.ObjectStorageAdmin", "CreateBackend",
+			&objectstorageadmin.CreateBackendRequest{Name: "b1", Config: config})},
+		{"ObjectStorageAdmin UpdateBackend", request("quicbaas.ObjectStorageAdmin", "UpdateBackend",
+			&objectstorageadmin.UpdateBackendRequest{Name: "b1", Config: config})},
+		{"ParameterStore SetParameter", request("quicbaas.ParameterStore", "SetParameter", parameter)},
+		{"ParameterStore SetParameters", request("quicbaas.ParameterStore", "SetParameters",
+			&parameterstore.SetParametersRequest{Parameters: []*parameterstore.SetParameterRequest{parameter}})},
+	}
+	for _, c := range calls {
+		t.Run(c.name, func(t *testing.T) {
+			front := &toolCallFront{real: (&secretToolServer{}).handler(t)}
+			srv := httptest.NewServer(front)
+			defer srv.Close()
+			assertMCPRefused(t, c.call(newBodySecretTransport(t, srv)), ErrPlaintextBearer)
+			if n := front.calls.Load(); n != 0 {
+				t.Fatalf("the server received %d tools/call requests, want 0", n)
+			}
 		})
 	}
 }

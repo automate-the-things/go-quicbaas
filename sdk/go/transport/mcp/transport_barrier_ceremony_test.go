@@ -408,7 +408,7 @@ func TestCeremonyEnrollExternalOfficer_ShareBytesTravelBase64(t *testing.T) {
 					got, sent = args["share_bytes"]
 				}
 				return map[string]interface{}{"sealed_share": "sealed"}
-			})
+			}, WithInsecurePlaintextCredentials())
 			defer cleanup()
 
 			if _, err := tr.CeremonyEnrollExternalOfficer(context.Background(), &qrdbtransport.EnrollExternalOfficerRequest{

@@ -1169,6 +1169,12 @@ func (t *Transport) sendRPC(ctx context.Context, method string, params interface
 		Params:  params,
 	}
 
+	// The MCP server reads a raw tools/call as it reads callTool's, so a
+	// secret in its arguments gets the same credential policy (#3153).
+	if method == string(mcp.MethodToolsCall) && rawCallCarriesSecret(params) {
+		ctx = bodysecret.With(ctx)
+	}
+
 	resp, err := raw.SendRequest(ctx, req)
 	if err != nil {
 		return nil, t.convertHTTPError(err, "mcp.sendRPC")
