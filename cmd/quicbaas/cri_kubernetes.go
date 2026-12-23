@@ -40,7 +40,7 @@ func startCRIEndpoint(cfg *fleet.Config, logger interfaces.Logger) (stop func(),
 		return func() {}, nil
 	}
 	if err := kubernetes.Require(kubernetes.ComponentCRI); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cri endpoint %s: %w", socket, err)
 	}
 	rt, err := sharedInProcessRuntime(filepath.Join(cfg.WorkDir, inProcessRuntimeDirName))
 	if err != nil {

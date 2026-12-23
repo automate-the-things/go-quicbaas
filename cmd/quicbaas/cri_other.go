@@ -17,6 +17,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -25,7 +26,7 @@ import (
 
 // errCRINeedsLinuxCgo refuses a CRI endpoint on an agent that has no container
 // runtime to serve it over.
-var errCRINeedsLinuxCgo = errors.New("the CRI endpoint needs an agent built for linux with cgo")
+var errCRINeedsLinuxCgo = errors.New("needs an agent built for linux with cgo")
 
 // startCRIEndpoint refuses a configured CRI endpoint: this build has no
 // in-process container runtime. With none configured it starts nothing.
@@ -38,7 +39,7 @@ func startCRIEndpoint(cfg *fleet.Config, _ interfaces.Logger) (stop func(), err 
 		return func() {}, nil
 	}
 	if err := kubernetes.Require(kubernetes.ComponentCRI); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cri endpoint %s: %w", socket, err)
 	}
-	return nil, errCRINeedsLinuxCgo
+	return nil, fmt.Errorf("cri endpoint %s: %w", socket, errCRINeedsLinuxCgo)
 }
