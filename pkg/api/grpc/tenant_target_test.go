@@ -71,6 +71,14 @@ func TestTenantScopedServers_RefuseATenantThatIsNotTheCallers(t *testing.T) {
 			_, err := iamSrv.DeleteUser(ctx, &iampb.DeleteUserRequest{TenantId: "acme", UserId: "u1"})
 			return err
 		},
+		"iam.GetRole": func(ctx context.Context) error {
+			_, err := iamSrv.GetRole(ctx, &iampb.GetRoleRequest{TenantId: "acme", RoleId: "r1"})
+			return err
+		},
+		"iam.GetRoleByName": func(ctx context.Context) error {
+			_, err := iamSrv.GetRoleByName(ctx, &iampb.GetRoleByNameRequest{TenantId: "acme", Name: "ops"})
+			return err
+		},
 		"iam.ListWebAuthnCredentials": func(ctx context.Context) error {
 			_, err := iamSrv.ListWebAuthnCredentials(ctx, &iampb.ListWebAuthnCredentialsRequest{TenantId: "acme", UserId: "u1"})
 			return err

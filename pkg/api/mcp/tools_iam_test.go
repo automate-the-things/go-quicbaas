@@ -52,7 +52,7 @@ func TestIAMToolsRegistration(t *testing.T) {
 	}
 
 	// We should have all IAM tools registered
-	expectedCount := 49 // 6 tenant + 12 user (incl. 3 role-binding) + 6 role + 7 policy + 6 app + 10 mfa + 2 pep
+	expectedCount := 50 // 6 tenant + 12 user (incl. 3 role-binding) + 7 role + 7 policy + 6 app + 10 mfa + 2 pep
 	if iamToolCount != expectedCount {
 		t.Errorf("Expected %d IAM tools, got %d", expectedCount, iamToolCount)
 	}
@@ -543,38 +543,39 @@ func TestExecuteObjectSetTenantQuotas_WithAllQuotas(t *testing.T) {
 // =============================================================================
 
 type mockIAMService struct {
-	createTenantFunc func(ctx context.Context, req *service.CreateTenantRequest) (*service.CreateTenantResponse, error)
-	getTenantFunc    func(ctx context.Context, req *service.GetTenantRequest) (*service.GetTenantResponse, error)
-	updateTenantFunc func(ctx context.Context, req *service.UpdateTenantRequest) (*service.UpdateTenantResponse, error)
-	deleteTenantFunc func(ctx context.Context, req *service.DeleteTenantRequest) (*service.DeleteTenantResponse, error)
-	listTenantsFunc  func(ctx context.Context, req *service.ListTenantsRequest) (*service.ListTenantsResponse, error)
-	provisionFunc    func(ctx context.Context, req *service.IAMProvisionTenantRequest) (*service.IAMProvisionTenantResponse, error)
-	createUserFunc   func(ctx context.Context, req *service.IAMCreateUserRequest) (*service.IAMCreateUserResponse, error)
-	getUserFunc      func(ctx context.Context, req *service.IAMGetUserRequest) (*service.IAMGetUserResponse, error)
-	updateUserFunc   func(ctx context.Context, req *service.IAMUpdateUserRequest) (*service.IAMUpdateUserResponse, error)
-	deleteUserFunc   func(ctx context.Context, req *service.IAMDeleteUserRequest) (*service.IAMDeleteUserResponse, error)
-	listUsersFunc    func(ctx context.Context, req *service.IAMListUsersRequest) (*service.IAMListUsersResponse, error)
-	assignRoleFunc   func(ctx context.Context, req *service.AssignRoleRequest) (*service.AssignRoleResponse, error)
-	revokeRoleFunc   func(ctx context.Context, req *service.RevokeRoleRequest) (*service.RevokeRoleResponse, error)
-	createRoleFunc   func(ctx context.Context, req *service.IAMCreateRoleRequest) (*service.IAMCreateRoleResponse, error)
-	getRoleFunc      func(ctx context.Context, req *service.IAMGetRoleRequest) (*service.IAMGetRoleResponse, error)
-	updateRoleFunc   func(ctx context.Context, req *service.IAMUpdateRoleRequest) (*service.IAMUpdateRoleResponse, error)
-	deleteRoleFunc   func(ctx context.Context, req *service.IAMDeleteRoleRequest) (*service.IAMDeleteRoleResponse, error)
-	listRolesFunc    func(ctx context.Context, req *service.IAMListRolesRequest) (*service.IAMListRolesResponse, error)
-	reconcileRolesFn func(ctx context.Context, req *service.IAMReconcileRolesRequest) (*service.IAMReconcileRolesResponse, error)
-	createPolicyFunc func(ctx context.Context, req *service.CreatePolicyRequest) (*service.CreatePolicyResponse, error)
-	getPolicyFunc    func(ctx context.Context, req *service.GetPolicyRequest) (*service.GetPolicyResponse, error)
-	updatePolicyFunc func(ctx context.Context, req *service.UpdatePolicyRequest) (*service.UpdatePolicyResponse, error)
-	deletePolicyFunc func(ctx context.Context, req *service.DeletePolicyRequest) (*service.DeletePolicyResponse, error)
-	listPoliciesFunc func(ctx context.Context, req *service.ListPoliciesRequest) (*service.ListPoliciesResponse, error)
-	validatePolFunc  func(ctx context.Context, req *service.ValidatePolicyRequest) (*service.ValidatePolicyResponse, error)
-	testPolicyFunc   func(ctx context.Context, req *service.TestPolicyRequest) (*service.TestPolicyResponse, error)
-	registerAppFunc  func(ctx context.Context, req *service.RegisterAppRequest) (*service.RegisterAppResponse, error)
-	getAppFunc       func(ctx context.Context, req *service.GetAppRequest) (*service.GetAppResponse, error)
-	updateAppFunc    func(ctx context.Context, req *service.UpdateAppRequest) (*service.UpdateAppResponse, error)
-	deleteAppFunc    func(ctx context.Context, req *service.DeleteAppRequest) (*service.DeleteAppResponse, error)
-	listAppsFunc     func(ctx context.Context, req *service.ListAppsRequest) (*service.ListAppsResponse, error)
-	rotateSecretFunc func(ctx context.Context, req *service.RotateAppSecretRequest) (*service.RotateAppSecretResponse, error)
+	createTenantFunc  func(ctx context.Context, req *service.CreateTenantRequest) (*service.CreateTenantResponse, error)
+	getTenantFunc     func(ctx context.Context, req *service.GetTenantRequest) (*service.GetTenantResponse, error)
+	updateTenantFunc  func(ctx context.Context, req *service.UpdateTenantRequest) (*service.UpdateTenantResponse, error)
+	deleteTenantFunc  func(ctx context.Context, req *service.DeleteTenantRequest) (*service.DeleteTenantResponse, error)
+	listTenantsFunc   func(ctx context.Context, req *service.ListTenantsRequest) (*service.ListTenantsResponse, error)
+	provisionFunc     func(ctx context.Context, req *service.IAMProvisionTenantRequest) (*service.IAMProvisionTenantResponse, error)
+	createUserFunc    func(ctx context.Context, req *service.IAMCreateUserRequest) (*service.IAMCreateUserResponse, error)
+	getUserFunc       func(ctx context.Context, req *service.IAMGetUserRequest) (*service.IAMGetUserResponse, error)
+	updateUserFunc    func(ctx context.Context, req *service.IAMUpdateUserRequest) (*service.IAMUpdateUserResponse, error)
+	deleteUserFunc    func(ctx context.Context, req *service.IAMDeleteUserRequest) (*service.IAMDeleteUserResponse, error)
+	listUsersFunc     func(ctx context.Context, req *service.IAMListUsersRequest) (*service.IAMListUsersResponse, error)
+	assignRoleFunc    func(ctx context.Context, req *service.AssignRoleRequest) (*service.AssignRoleResponse, error)
+	revokeRoleFunc    func(ctx context.Context, req *service.RevokeRoleRequest) (*service.RevokeRoleResponse, error)
+	createRoleFunc    func(ctx context.Context, req *service.IAMCreateRoleRequest) (*service.IAMCreateRoleResponse, error)
+	getRoleFunc       func(ctx context.Context, req *service.IAMGetRoleRequest) (*service.IAMGetRoleResponse, error)
+	getRoleByNameFunc func(ctx context.Context, req *service.IAMGetRoleByNameRequest) (*service.IAMGetRoleResponse, error)
+	updateRoleFunc    func(ctx context.Context, req *service.IAMUpdateRoleRequest) (*service.IAMUpdateRoleResponse, error)
+	deleteRoleFunc    func(ctx context.Context, req *service.IAMDeleteRoleRequest) (*service.IAMDeleteRoleResponse, error)
+	listRolesFunc     func(ctx context.Context, req *service.IAMListRolesRequest) (*service.IAMListRolesResponse, error)
+	reconcileRolesFn  func(ctx context.Context, req *service.IAMReconcileRolesRequest) (*service.IAMReconcileRolesResponse, error)
+	createPolicyFunc  func(ctx context.Context, req *service.CreatePolicyRequest) (*service.CreatePolicyResponse, error)
+	getPolicyFunc     func(ctx context.Context, req *service.GetPolicyRequest) (*service.GetPolicyResponse, error)
+	updatePolicyFunc  func(ctx context.Context, req *service.UpdatePolicyRequest) (*service.UpdatePolicyResponse, error)
+	deletePolicyFunc  func(ctx context.Context, req *service.DeletePolicyRequest) (*service.DeletePolicyResponse, error)
+	listPoliciesFunc  func(ctx context.Context, req *service.ListPoliciesRequest) (*service.ListPoliciesResponse, error)
+	validatePolFunc   func(ctx context.Context, req *service.ValidatePolicyRequest) (*service.ValidatePolicyResponse, error)
+	testPolicyFunc    func(ctx context.Context, req *service.TestPolicyRequest) (*service.TestPolicyResponse, error)
+	registerAppFunc   func(ctx context.Context, req *service.RegisterAppRequest) (*service.RegisterAppResponse, error)
+	getAppFunc        func(ctx context.Context, req *service.GetAppRequest) (*service.GetAppResponse, error)
+	updateAppFunc     func(ctx context.Context, req *service.UpdateAppRequest) (*service.UpdateAppResponse, error)
+	deleteAppFunc     func(ctx context.Context, req *service.DeleteAppRequest) (*service.DeleteAppResponse, error)
+	listAppsFunc      func(ctx context.Context, req *service.ListAppsRequest) (*service.ListAppsResponse, error)
+	rotateSecretFunc  func(ctx context.Context, req *service.RotateAppSecretRequest) (*service.RotateAppSecretResponse, error)
 }
 
 func (m *mockIAMService) CreateTenant(ctx context.Context, req *service.CreateTenantRequest) (*service.CreateTenantResponse, error) {
@@ -680,6 +681,13 @@ func (m *mockIAMService) GetRole(ctx context.Context, req *service.IAMGetRoleReq
 		return m.getRoleFunc(ctx, req)
 	}
 	return &service.IAMGetRoleResponse{Role: &iam.Role{ID: req.RoleID, Name: "test-role"}, Timestamp: time.Now()}, nil
+}
+
+func (m *mockIAMService) GetRoleByName(ctx context.Context, req *service.IAMGetRoleByNameRequest) (*service.IAMGetRoleResponse, error) {
+	if m.getRoleByNameFunc != nil {
+		return m.getRoleByNameFunc(ctx, req)
+	}
+	return &service.IAMGetRoleResponse{Role: &iam.Role{ID: "test-role-id", Name: req.Name}, Timestamp: time.Now()}, nil
 }
 
 func (m *mockIAMService) UpdateRole(ctx context.Context, req *service.IAMUpdateRoleRequest) (*service.IAMUpdateRoleResponse, error) {
@@ -903,6 +911,7 @@ func TestExecuteIAMTool_Routes(t *testing.T) {
 		{"user_revoke_role", "quicbaas_iam_user_revoke_role", map[string]interface{}{"user_id": "30001", "role_id": "r1"}},
 		{"role_create", "quicbaas_iam_role_create", map[string]interface{}{"tenant_id": "t1", "name": "admin", "description": "Admin role", "permissions": []interface{}{"read", "write"}}},
 		{"role_get", "quicbaas_iam_role_get", map[string]interface{}{"tenant_id": "t1", "role_id": "r1"}},
+		{"role_get_by_name", "quicbaas_iam_role_get_by_name", map[string]interface{}{"tenant_id": "t1", "name": "ops"}},
 		{"role_update", "quicbaas_iam_role_update", map[string]interface{}{"tenant_id": "t1", "role_id": "r1", "name": "updated", "description": "desc", "permissions": []interface{}{"read"}}},
 		{"role_delete", "quicbaas_iam_role_delete", map[string]interface{}{"tenant_id": "t1", "role_id": "r1"}},
 		{"role_list", "quicbaas_iam_role_list", map[string]interface{}{"tenant_id": "t1"}},
@@ -1453,6 +1462,9 @@ func newErrorIAMService() *mockIAMService {
 		getRoleFunc: func(_ context.Context, _ *service.IAMGetRoleRequest) (*service.IAMGetRoleResponse, error) {
 			return nil, errIAMTest
 		},
+		getRoleByNameFunc: func(_ context.Context, _ *service.IAMGetRoleByNameRequest) (*service.IAMGetRoleResponse, error) {
+			return nil, errIAMTest
+		},
 		updateRoleFunc: func(_ context.Context, _ *service.IAMUpdateRoleRequest) (*service.IAMUpdateRoleResponse, error) {
 			return nil, errIAMTest
 		},
@@ -1532,6 +1544,7 @@ func TestIAMCoverage91_ServiceErrorPaths(t *testing.T) {
 		// Role operations
 		{"role_create_error", "quicbaas_iam_role_create", map[string]interface{}{"tenant_id": "t", "name": "r"}},
 		{"role_get_error", "quicbaas_iam_role_get", map[string]interface{}{"tenant_id": "t", "role_id": "r"}},
+		{"role_get_by_name_error", "quicbaas_iam_role_get_by_name", map[string]interface{}{"tenant_id": "t", "name": "n"}},
 		{"role_update_error", "quicbaas_iam_role_update", map[string]interface{}{"tenant_id": "t", "role_id": "r"}},
 		{"role_delete_error", "quicbaas_iam_role_delete", map[string]interface{}{"tenant_id": "t", "role_id": "r"}},
 		{"role_list_error", "quicbaas_iam_role_list", map[string]interface{}{"tenant_id": "t"}},

@@ -547,6 +547,11 @@ func (a *IAMServiceAdapter) GetRole(ctx context.Context, tenantID, roleID string
 	return a.identityStore.GetRole(ctx, tenantID, roleID)
 }
 
+// GetRoleByName retrieves a role by its name within one tenant.
+func (a *IAMServiceAdapter) GetRoleByName(ctx context.Context, tenantID, name string) (*iam.Role, error) {
+	return a.identityStore.GetRoleByName(ctx, tenantID, name)
+}
+
 // UpdateRole updates an existing role.
 func (a *IAMServiceAdapter) UpdateRole(ctx context.Context, role *iam.Role) (*iam.Role, error) {
 	if role == nil {

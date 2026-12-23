@@ -44,6 +44,7 @@ type IdentityStore interface {
 	// Role operations
 	CreateRole(ctx context.Context, tenantID string, opts iam.CreateRoleOptions) (*iam.Role, error)
 	GetRole(ctx context.Context, tenantID, roleID string) (*iam.Role, error)
+	GetRoleByName(ctx context.Context, tenantID, name string) (*iam.Role, error)
 	UpdateRole(ctx context.Context, tenantID, roleID string, opts iam.UpdateRoleOptions) (*iam.Role, error)
 	DeleteRole(ctx context.Context, tenantID, roleID string) error
 	ListRoles(ctx context.Context, tenantID string, opts iam.ListRolesOptions) ([]*iam.Role, string, error)

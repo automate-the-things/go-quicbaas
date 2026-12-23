@@ -562,6 +562,25 @@ func (r *ToolRegistry) registerRoleTools() {
 	})
 
 	r.addTool(ToolDefinition{
+		Name:        "quicbaas_iam_role_get_by_name",
+		Description: "Retrieve a role by name",
+		InputSchema: map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"tenant_id": map[string]interface{}{
+					"type":        "string",
+					"description": "Owning tenant ID",
+				},
+				"name": map[string]interface{}{
+					"type":        "string",
+					"description": "Role name",
+				},
+			},
+			"required": []string{"tenant_id", "name"},
+		},
+	})
+
+	r.addTool(ToolDefinition{
 		Name:        "quicbaas_iam_role_update",
 		Description: "Update an existing role",
 		InputSchema: map[string]interface{}{
@@ -2015,6 +2034,24 @@ func (r *ToolRegistry) executeIAMRoleGet(ctx context.Context, args map[string]in
 	}
 
 	resp, err := iamSvc.GetRole(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return marshalResult(resp)
+}
+
+func (r *ToolRegistry) executeIAMRoleGetByName(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	iamSvc, err := r.getIAMService()
+	if err != nil {
+		return nil, err
+	}
+
+	req := &service.IAMGetRoleByNameRequest{
+		TenantID: getString(args, "tenant_id"),
+		Name:     getString(args, "name"),
+	}
+
+	resp, err := iamSvc.GetRoleByName(ctx, req)
 	if err != nil {
 		return nil, err
 	}

@@ -1170,6 +1170,18 @@ func TestAdapter91_RoleMethods(t *testing.T) {
 			assert.Error(t, err)
 			assert.Nil(t, result)
 		}},
+		{"GetRoleByName success", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
+			created := createRole(t, ctx, a, "auditor")
+			result, err := a.GetRoleByName(ctx, "tenant-1", "auditor")
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.Equal(t, created.ID, result.ID)
+		}},
+		{"GetRoleByName not found", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
+			result, err := a.GetRoleByName(ctx, "tenant-1", "nonexistent-role")
+			assert.Error(t, err)
+			assert.Nil(t, result)
+		}},
 		{"UpdateRole success", func(t *testing.T, ctx context.Context, a *IAMServiceAdapter) {
 			created := createRole(t, ctx, a, "editor")
 			created.Name = "senior-editor"

@@ -328,6 +328,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/tenants/{tenant_id}/providers/":                                       {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/providers/{provider_id}":                          {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/roles/":                                           {auth: RouteAuthPermission, resource: "tenants", action: "read"},
+	"GET /api/v1/tenants/{tenant_id}/roles/by-name/{name}":                             {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/roles/{role_id}":                                  {auth: RouteAuthPermission, resource: "tenants", action: "read"},
 	"GET /api/v1/tenants/{tenant_id}/users/":                                           {auth: RouteAuthPermission, resource: "users", action: "list"},
 	"GET /api/v1/tenants/{tenant_id}/users/{user_id}":                                  {auth: RouteAuthPermission, resource: "users", action: "read"},

@@ -281,6 +281,9 @@ func (h *IAMHandler) RegisterRoutes(router chi.Router) {
 			// Registered ahead of the {role_id} patterns: "reconcile" is a
 			// literal segment, never a role identifier.
 			r.Post("/reconcile", h.ReconcileRoles)
+			// Registered ahead of the {role_id} patterns: "by-name" is a
+			// literal segment, never a role identifier.
+			r.Get("/by-name/{name}", h.GetRoleByName)
 			r.Get("/{role_id}", h.GetRole)
 			r.Put("/{role_id}", h.UpdateRole)
 			r.Delete("/{role_id}", h.DeleteRole)
