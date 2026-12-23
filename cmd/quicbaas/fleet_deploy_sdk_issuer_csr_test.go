@@ -173,9 +173,12 @@ func TestSDKAgentCertIssuer_RefusesALeafWithoutAServiceSAN(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// The CA names the request's tenant, as go-xkms requires, but is
+		// given no SPIFFE trust domain, so it synthesizes no svc SAN.
 		cert, signErr := ca.SignCSR(r.Context(), req.CSRPEM, &xkmssdk.TrustedCASignOptions{
 			ValidityDays: req.ValidityDays,
 			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			TenantID:     req.TenantID,
 		})
 		if signErr != nil {
 			http.Error(w, signErr.Error(), http.StatusUnprocessableEntity)

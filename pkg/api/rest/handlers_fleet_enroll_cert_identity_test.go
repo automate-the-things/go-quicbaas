@@ -175,7 +175,9 @@ func TestHandleAgentRegister_RefusesTheOldAgentsOU(t *testing.T) {
 
 // TestHandleAgentRegister_RefusesACertificateWithoutASPIFFESAN pins that a
 // certificate with no tenant SPIFFE SAN authenticates into no tenant and is
-// refused. On BASE this registered with 201 and only logged a warning.
+// refused. On BASE this registered with 201 and only logged a warning. With
+// no svc SAN it names no service principal, so, like a user-kind
+// certificate, it is refused before the request is read, as invalid_client.
 func TestHandleAgentRegister_RefusesACertificateWithoutASPIFFESAN(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 
@@ -183,9 +185,9 @@ func TestHandleAgentRegister_RefusesACertificateWithoutASPIFFESAN(t *testing.T) 
 	cert.URIs = nil
 
 	w := f.postRegister(t, cert)
-	require.Equal(t, http.StatusForbidden, w.Code, "register body: %s", w.Body.String())
-	require.Contains(t, w.Body.String(), "tenant_mismatch")
-	require.Contains(t, w.Body.String(), "SPIFFE SAN")
+	require.Equal(t, http.StatusUnauthorized, w.Code, "register body: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), "invalid_client")
+	require.Contains(t, w.Body.String(), "not a fleet node certificate")
 
 	users, err := f.identity.ListUsers(context.Background(), agentOAuthTestTenant, iam.ListOptions{})
 	require.NoError(t, err)
