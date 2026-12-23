@@ -141,7 +141,7 @@ func TestToolErrorCode(t *testing.T) {
 		// A delete refused while the project is bound; REST answers 409.
 		{"project bound", &service.ProjectBoundError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPResourceConflict},
 		// Another delete, or another bind or unbind, is in flight: retry.
-		{"project delete in progress", &sdlc.DeleteInProgressError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPResourceConflict},
+		{"project delete in progress", &service.ProjectDeleteInProgressError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPResourceConflict},
 		{"bind in progress", &sdlc.BindInProgressError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPResourceConflict},
 		// A bind withdrawn because a delete won keeps the version-conflict class.
 		{"project deleting (bind withdrawn)", &sdlc.ProjectDeletingError{TenantID: "t", ProjectID: "p"}, mcptransport.MCPAlreadyExists},
