@@ -152,6 +152,24 @@ func TestManifest_ProbesPerContainer(t *testing.T) {
 	wantProbeField(t, m.Validate(), "containers[2].readinessProbe.periodSeconds")
 }
 
+// TestManifest_ProbeOnARepeatedPortName names a port two entries share, a
+// tcp one and a udp one, in both orders: the repeated name is refused, and
+// never read as whichever entry comes first.
+func TestManifest_ProbeOnARepeatedPortName(t *testing.T) {
+	tcp := Port{Name: "http", Port: 8080, Protocol: "tcp"}
+	udp := Port{Name: "http", Port: 8081, Protocol: "udp"}
+	for name, ports := range map[string][]Port{
+		"tcp then udp": {tcp, udp},
+		"udp then tcp": {udp, tcp},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := probedManifest()
+			m.Ports = append(ports, Port{Name: "dns", Port: 53, Protocol: "udp"})
+			wantManifestField(t, m.Validate(), "ports.name")
+		})
+	}
+}
+
 func TestManifest_RestartPolicy(t *testing.T) {
 	m := validManifest()
 	if err := m.Validate(); err != nil {

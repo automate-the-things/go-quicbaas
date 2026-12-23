@@ -519,6 +519,11 @@ func (m *Manifest) Validate() error {
 	default:
 		return &ManifestError{Field: "restartPolicy", Reason: "must be Always, OnFailure or Never"}
 	}
+	// The ports come before the containers: a probe names its port, and a
+	// repeated name is reported as such, never as a probe fault.
+	if err := validatePorts(m.Ports); err != nil {
+		return err
+	}
 	if err := validateContainers(m.Containers, m.Ports); err != nil {
 		return err
 	}
@@ -529,9 +534,6 @@ func (m *Manifest) Validate() error {
 		return err
 	}
 	if err := validateVolumes(m.Volumes); err != nil {
-		return err
-	}
-	if err := validatePorts(m.Ports); err != nil {
 		return err
 	}
 	if err := m.validateScale(); err != nil {
@@ -757,6 +759,7 @@ func validateRefPath(field, path string) error {
 
 func validatePorts(ports []Port) error {
 	seen := make(map[string]bool, len(ports))
+	names := make(map[string]bool, len(ports))
 	for _, p := range ports {
 		key := p.Protocol + "/" + strconv.Itoa(int(p.Port))
 		switch {
@@ -766,10 +769,15 @@ func validatePorts(ports []Port) error {
 			return &ManifestError{Field: "ports.port", Reason: "must be positive"}
 		case p.Protocol != "tcp" && p.Protocol != "udp":
 			return &ManifestError{Field: "ports.protocol", Reason: "must be tcp or udp"}
+		case names[p.Name]:
+			// A probe names its port: a repeated name would make the port it
+			// reaches depend on the order of the entries.
+			return &ManifestError{Field: "ports.name", Reason: "is repeated"}
 		case seen[key]:
 			return &ManifestError{Field: "ports.port", Reason: "is repeated"}
 		}
 		seen[key] = true
+		names[p.Name] = true
 	}
 	return nil
 }
