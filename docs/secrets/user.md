@@ -1,205 +1,121 @@
 # Secrets — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented usage, in the order tasks are done. Feature folder: `docs/secrets/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Storing and reading secrets, in the order you do it.
 
-Secure secrets management with versioning, encryption, and fine-grained access control.
+QuicBaaS stores secrets encrypted, keeps every version, and scopes each
+secret to the tenant that wrote it: two tenants can use the same path and get
+separate secrets.
 
-## Overview
+## Prerequisites
 
-QuicBaaS Secrets Engine provides enterprise grade secrets management integrated directly into QuicBaaS. All secrets are encrypted at rest using go-xkms, with support for multiple encryption algorithms and hardware security modules.
+- A running QuicBaaS server. The secrets engine is always on.
+- The `quicbaas` command. By default it talks to the server's Unix socket at
+  `$HOME/quicbaas.sock`; use `--address` (or `QUICBAAS_CLIENT_ADDRESS`) and
+  `--transport` to reach it another way.
+- A token in `QUICBAAS_TOKEN` whose user holds the permissions for the task:
+  `secrets:write` to store and change, `secrets:read` to read and watch,
+  `secrets:list` to list, `secrets:delete` to delete. Dynamic secrets use the
+  `dynamic_secrets:*` permissions listed in [api.md](api.md#dynamic-secrets).
 
-## Key Features
-
-| Feature | Description |
-|---------|-------------|
-| **Encryption at Rest** | All secrets encrypted via go-xkms (AES-GCM, ChaCha20-Poly1305) |
-| **Versioning** | Full version history with rollback capability |
-| **Soft Delete** | Recoverable deletion with permanent destroy option |
-| **Key Rotation** | Re-encrypt secrets with new keys without downtime |
-| **Multi-Algorithm** | AES-128/192/256-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305 |
-| **HSM Support** | Hardware security via TPM2, PKCS#11, or Cloud KMS |
-| **RBAC** | Path-based access control integrated with QuicBaaS IAM |
-| **Bulk Operations** | Retrieve multiple secrets by path prefix |
-| **Real-time Monitoring** | Watch for secret changes via streaming API |
-
-## Quick Start
-
-### Store a Secret
+## First run
 
 ```bash
-# CLI
-quicbaas secrets put app/config \
-  --data '{"api_key":"sk-123","db_password":"secret123"}'
-
-# REST API
-curl -X POST http://localhost:8080/api/v1/secrets/app/config \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "data": {"api_key":"sk-123","db_password":"secret123"},
-    "metadata": {"owner":"devops"}
-  }'
+quicbaas secrets put database/prod --data username=admin --data password=s3cret
+quicbaas secrets get database/prod
+quicbaas secrets list --prefix database/
 ```
 
-### Retrieve a Secret
+`get` prints the latest version; add `--output json` for the full record.
+
+## Common tasks
+
+### Store a file or a single value
 
 ```bash
-# CLI
-quicbaas secrets get app/config
-
-# REST API
-curl http://localhost:8080/api/v1/secrets/app/config
+quicbaas secrets put tls/ca --from-file ca.pem
+quicbaas secrets put providers/token --from-stdin     # prompts without echo
 ```
 
-### List Secrets
+### Read an older version and roll back
 
 ```bash
-# CLI
-quicbaas secrets list app/
-
-# REST API
-curl http://localhost:8080/api/v1/secrets?prefix=app/
+quicbaas secrets versions database/prod
+quicbaas secrets get database/prod --version 2
+quicbaas secrets rollback database/prod --version 2
 ```
 
-### Delete a Secret
+A rollback writes the old data as a new version; no version is lost.
+
+### Change a value
 
 ```bash
-# Soft delete (recoverable)
-quicbaas secrets delete app/config
-
-# Permanent destroy
-quicbaas secrets destroy app/config
+quicbaas secrets rotate database/prod --data password=n3w
 ```
 
-### Get Secrets by Prefix
+### Turn a secret off and on
 
 ```bash
-# CLI - Bulk retrieve all secrets under a path
-quicbaas secrets get-prefix app/
-
-# REST API
-curl http://localhost:8080/api/v1/secrets/prefix/app/
+quicbaas secrets disable database/prod
+quicbaas secrets enable database/prod
 ```
 
-### Watch for Changes
+### Delete
 
 ```bash
-# CLI - Real-time monitoring (Ctrl+C to stop)
-quicbaas secrets watch app/
-
-# With timeout (e.g., 60 seconds)
-quicbaas secrets watch app/ --timeout 60s
+quicbaas secrets delete database/prod               # soft delete
+quicbaas secrets delete database/prod --permanent   # cannot be recovered
+quicbaas secrets destroy database/prod              # the same as --permanent
 ```
 
-## Encryption Algorithms
-
-| Algorithm | Key Size | Description |
-|-----------|----------|-------------|
-| AES-128-GCM | 128-bit | Default, fast, NIST approved |
-| AES-192-GCM | 192-bit | Higher security margin |
-| AES-256-GCM | 256-bit | Maximum security |
-| ChaCha20-Poly1305 | 256-bit | Constant-time, no AES-NI required |
-| XChaCha20-Poly1305 | 256-bit | Extended nonce (192-bit) |
-
-### Specify Algorithm
+### Read or watch everything under a prefix
 
 ```bash
-# Use ChaCha20-Poly1305
-quicbaas secrets put app/high-security \
-  --algorithm chacha20-poly1305 \
-  --data '{"secret":"value"}'
+quicbaas secrets get-prefix apps/myapp/
+quicbaas secrets watch apps/ --timeout 60s
 ```
 
-## Versioning
-
-### Get Specific Version
+### Write secrets to files for an application
 
 ```bash
-quicbaas secrets get app/config --version 2
+quicbaas secrets fetch apps/myapp/ --output-dir /secrets --format env
 ```
 
-### List Versions
+`--format file` (the default) writes one file per key with mode `0600`.
+
+### Choose an algorithm
+
+The default is AES-256-GCM. Through the API you can choose AES-128-GCM,
+AES-192-GCM, CHACHA20-POLY1305 or XCHACHA20-POLY1305 per secret; see
+[api.md](api.md#encryption-options).
+
+### Get a short-lived credential
 
 ```bash
-quicbaas secrets versions app/config
+quicbaas dynamic-secrets role create app-token --generator-type credential \
+  --default-ttl 1h --max-ttl 24h
+quicbaas dynamic-secrets generate app-token --output json
 ```
 
-### Rollback to Previous Version
+See [dynamic-secrets.md](dynamic-secrets.md) for how leases expire, renew and
+are revoked.
 
-```bash
-quicbaas secrets rollback app/config --version 2
-```
+## Troubleshooting
 
-## Key Rotation
+| Symptom | Cause and fix |
+|---|---|
+| `put` refuses the command | Give exactly one of `--data`, `--from-stdin` or `--from-file`, with a non-empty value. |
+| `rotate` asks for a flag | `--data` is required. |
+| `403` or a cross-tenant error | The token lacks the permission, or `--tenant` / `X-Tenant-ID` names another tenant. You can only act in your own tenant. |
+| `get-prefix`, `watch`, `fetch` or `destroy` refused with `--transport rest` | REST through the CLI does not offer these; use the default transport or `grpc`. |
+| `watch` refused with `--transport mcp` | Use the default transport or `grpc`. |
+| Secret not found | Paths are per tenant; check `--tenant` and the exact path with `list`. |
+| `generate` shows `<redacted …>` | Add `--reveal`, or use `--output json`. |
+| A dynamic-secrets request answers `503` | Dynamic secrets are not configured on this server. |
 
-### Rotate Encryption Key
+## See also
 
-```bash
-# Re-encrypt with new key
-quicbaas secrets rotate app/config --key-id new-key-2024
-```
-
-### Get Current Key Info
-
-```bash
-quicbaas secrets key-info app/config
-```
-
-## Configuration
-
-```yaml
-# quicbaas.yaml
-secrets:
-  enabled: true
-
-  encryption:
-    default_algorithm: AES-128-GCM
-    default_key_id: quicbaas-secrets-key
-
-  versioning:
-    enabled: true
-    max_versions: 10  # 0 = unlimited
-
-  soft_delete:
-    enabled: true
-    retention_days: 30
-```
-
-## Security
-
-### go-xkms Integration
-
-All cryptographic operations are performed through go-xkms, supporting:
-
-- **Software Backend** - PKCS#8 based key storage
-- **TPM2** - Hardware-bound keys via TPM 2.0
-- **PKCS#11** - HSM integration (YubiHSM, SafeNet, etc.)
-- **Cloud KMS** - AWS KMS, Azure Key Vault, GCP Cloud KMS
-
-### AEAD Safety Tracking
-
-go-xkms automatically tracks nonce uniqueness and bytes encrypted per key to prevent cryptographic limits from being exceeded.
-
-## Performance
-
-| Operation | P50 | P99 | Notes |
-|-----------|-----|-----|-------|
-| Put | < 2ms | < 10ms | With encryption |
-| Get | < 1ms | < 5ms | With decryption |
-| List | < 3ms | < 15ms | 100 secrets |
-| Get-Prefix | < 5ms | < 20ms | Bulk retrieval |
-| Watch | N/A | N/A | Streaming, event-driven |
-| Delete | < 1ms | < 5ms | Soft delete |
-
-## Documentation
-
-- [Architecture](architecture.md) - Encryption and storage design
-- Configuration - Complete configuration reference
-- [Config Resolution](engineering.md) - Secret resolution in config files
-- [API Reference](api.md) - REST and gRPC API documentation
-- [CLI Usage](cli.md) - Command-line interface guide
-
-## See Also
-
-- [KMS Documentation](../kms/user.md) - Key Management Service
-- [Security Overview](../security-hardening/user.md) - Security architecture
+- [cli.md](cli.md): every verb and flag
+- [api.md](api.md): REST, gRPC, MCP and SDK
+- [architecture.md](architecture.md): how secrets are encrypted and stored
+- [engineering.md](engineering.md): configuration
