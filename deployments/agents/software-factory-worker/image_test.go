@@ -563,6 +563,37 @@ func TestAgentsFromLabels(t *testing.T) {
 	}
 }
 
+// CLIs is the one list a consumer walks: every CLI, its label and its tagging
+// agree with the labels the build writes, the content tag and the versions
+// AgentsFromVersions reads back.
+func TestAgents_CLIsListEveryCLIAsTheBuildNamesIt(t *testing.T) {
+	build := testBuild()
+	labels := build.Labels()
+	versions := map[string]string{}
+	var tagged []string
+	for _, cli := range build.Agents.CLIs() {
+		if cli.Version == "" || labels[cli.Label] != cli.Version || cli.Key == "" {
+			t.Fatalf("CLI %+v disagrees with the build's labels", cli)
+		}
+		if cli.Tagged {
+			tagged = append(tagged, cli.Version)
+			if !strings.Contains(build.Tag(), cli.Version) {
+				t.Fatalf("tagged CLI %s is not in the content tag %q", cli.Package, build.Tag())
+			}
+		}
+		versions[cli.Package] = cli.Version
+	}
+	if len(build.Agents.CLIs()) != 3 || len(tagged) != 2 {
+		t.Fatalf("CLIs = %+v, want three CLIs of which two are tagged", build.Agents.CLIs())
+	}
+	if got := AgentsFromVersions(versions); got != build.Agents {
+		t.Fatalf("AgentsFromVersions = %+v, want %+v", got, build.Agents)
+	}
+	if got := AgentsFromVersions(nil); got != (Agents{}) {
+		t.Fatalf("no versions must read as unknown, got %+v", got)
+	}
+}
+
 func TestLanguagesFromLabels_SplitsTheList(t *testing.T) {
 	got := LanguagesFromLabels(map[string]string{LabelLanguages: " go  typescript\tyaml "})
 	if !slices.Equal(got, []string{"go", "typescript", "yaml"}) {
@@ -785,5 +816,35 @@ func TestProbes_AssertNpmIsAbsent(t *testing.T) {
 	}
 	if len(absent) != 1 || !absent[0].NetworkNone {
 		t.Fatalf("want exactly one offline npm-absent probe, got %+v", absent)
+	}
+}
+
+// TestDockerfile_GitRefusesCredentialsInURL pins that the image's git refuses
+// a remote URL that carries a credential (go-quicbaas#3467): the setting is
+// made at system scope in the layer that installs git, after git is installed,
+// and the image's tool check asserts it.
+func TestDockerfile_GitRefusesCredentialsInURL(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	const (
+		gitPackage = "        git \\\n"
+		setConfig  = "git config --system transfer.credentialsInUrl die; \\\n"
+		assertConf = `test "$(git config --system --get transfer.credentialsInUrl)" = die; \`
+	)
+	pkg := strings.Index(dockerfile, gitPackage)
+	if pkg < 0 {
+		t.Fatalf("the Dockerfile has no %q package line", gitPackage)
+	}
+	set := strings.Index(dockerfile, setConfig)
+	if set < 0 {
+		t.Fatalf("the Dockerfile does not run %q; git would accept a remote URL that carries a credential", setConfig)
+	}
+	if set <= pkg {
+		t.Fatalf("%q runs before git is installed (offset %d, git package at %d)", setConfig, set, pkg)
+	}
+	if next := strings.Index(dockerfile[pkg:], "\nRUN "); next >= 0 && set > pkg+next {
+		t.Fatalf("%q is not in the RUN that installs git", setConfig)
+	}
+	if !strings.Contains(dockerfile, assertConf) {
+		t.Fatalf("the Dockerfile's tool check does not assert %q", assertConf)
 	}
 }

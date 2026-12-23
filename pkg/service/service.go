@@ -425,7 +425,9 @@ type TransactionService interface {
 	//   - ctx: Request context with timeout and metadata
 	//   - req: Transaction request with compare conditions and operations
 	// Returns:
-	//   - TransactionResponse: Contains succeeded flag and operation responses
+	//   - TransactionResponse: Contains succeeded flag, the commit revision and
+	//     operation responses; a committed put's response carries the key's
+	//     stored version at that revision
 	//   - error: ErrInvalidInput, ErrTimeout, ErrRaft
 	Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error)
 }
@@ -1726,6 +1728,12 @@ type serviceBuilder struct {
 	qrdbClient                interface{}
 	ollamaService             OllamaService
 	sshClient                 xkmsssh.Client
+
+	// secretsRotationScanInterval is how often the secrets rotation system
+	// job runs. It is internal, not a ServiceConfig setting: zero (every
+	// production build) selects handlers.DefaultSecretsRotationScanInterval;
+	// tests shorten it.
+	secretsRotationScanInterval time.Duration
 }
 
 func (b *serviceBuilder) WithRaftNode(raftNode interface{}) ServiceBuilder {

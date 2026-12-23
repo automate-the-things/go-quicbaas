@@ -139,6 +139,13 @@ func startSelfRegDaemon(t *testing.T, enabled bool) *selfRegDaemon {
 // status and body.
 func (d *selfRegDaemon) do(t *testing.T, method, path, bearer string, body interface{}) (int, []byte) {
 	t.Helper()
+	status, respBody, _ := d.doWithHeader(t, method, path, bearer, body)
+	return status, respBody
+}
+
+// doWithHeader is do that also returns the response headers.
+func (d *selfRegDaemon) doWithHeader(t *testing.T, method, path, bearer string, body interface{}) (int, []byte, http.Header) {
+	t.Helper()
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -156,7 +163,7 @@ func (d *selfRegDaemon) do(t *testing.T, method, path, bearer string, body inter
 	defer resp.Body.Close()
 	respBody, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
-	return resp.StatusCode, respBody
+	return resp.StatusCode, respBody, resp.Header
 }
 
 // identityStore reaches the daemon's identity store, to check what a
@@ -173,16 +180,55 @@ func (d *selfRegDaemon) identityStore(t *testing.T) *iam.IdentityStore {
 	return store
 }
 
-// begin starts a self-registration and returns the creation options.
+// selfRegBeginAttempts bounds begin's retries of the begin limiter's 429.
+const selfRegBeginAttempts = 3
+
+// begin starts a self-registration and returns the creation options. Begin
+// is limited to one request per second per source address, process-wide, so
+// the in-process daemons of this package share one loopback budget: a 429
+// whose code is rate_limited is retried after its Retry-After (default 1s,
+// at most 3s), up to selfRegBeginAttempts attempts.
 func (d *selfRegDaemon) begin(t *testing.T, tenantName, email string) selfRegBeginResponse {
 	t.Helper()
-	status, body := d.do(t, http.MethodPost, selfRegBeginPath, "", selfRegBeginBody(tenantName, email))
+	var (
+		status int
+		body   []byte
+		header http.Header
+	)
+	for attempt := 1; ; attempt++ {
+		status, body, header = d.doWithHeader(t, http.MethodPost, selfRegBeginPath, "", selfRegBeginBody(tenantName, email))
+		if status != http.StatusTooManyRequests || attempt >= selfRegBeginAttempts || !isRateLimited(body) {
+			break
+		}
+		time.Sleep(retryAfter(header))
+	}
 	require.Equalf(t, http.StatusOK, status, "register/begin: %s", body)
 	var begin selfRegBeginResponse
 	require.NoError(t, json.Unmarshal(body, &begin))
 	require.NotEmpty(t, begin.SessionID, "begin must return a session id")
 	require.NotEmpty(t, begin.Options, "begin must return credential-creation options")
 	return begin
+}
+
+// isRateLimited reports whether an error body carries the code rate_limited.
+func isRateLimited(body []byte) bool {
+	var resp struct {
+		Code string `json:"code"`
+	}
+	return json.Unmarshal(body, &resp) == nil && resp.Code == "rate_limited"
+}
+
+// retryAfter is the response's Retry-After in whole seconds: 1s when absent
+// or unreadable, at most 3s.
+func retryAfter(header http.Header) time.Duration {
+	wait := time.Second
+	if secs, err := strconv.Atoi(header.Get("Retry-After")); err == nil && secs > 0 {
+		wait = time.Duration(secs) * time.Second
+	}
+	if wait > 3*time.Second {
+		wait = 3 * time.Second
+	}
+	return wait
 }
 
 // register completes a full self-registration ceremony for a new tenant.

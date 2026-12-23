@@ -67,7 +67,8 @@ func TestQRDBPEPRBACAuthorizer_Authorize_DelegatesToQRDB(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, node.ABACPolicyReloader().Reload([]*qrdbsdk.ABACPolicy{grant}))
 	pep := newQRDBPEPRBACAuthorizer(s)
-	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
+	ctx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), tenant),
+		&qrdbsdk.Identity{Subject: "resolver", TenantID: tenant})
 
 	tests := []struct {
 		name    string
@@ -127,7 +128,8 @@ func TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision(t *testi
 
 	double := &pausingRBACClient{RBACClient: s.GetQRDBNodeClient().RBAC()}
 	pep := &qrdbPEPRBACAuthorizer{server: s, rbac: double}
-	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
+	ctx := qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(context.Background(), tenant),
+		&qrdbsdk.Identity{Subject: "resolver", TenantID: tenant})
 	subject := &iam.Subject{ID: "alice", TenantID: tenant}
 
 	// The next set replaces grant-v1 with an unrelated grant-v2.

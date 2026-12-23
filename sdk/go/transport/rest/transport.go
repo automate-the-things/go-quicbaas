@@ -145,7 +145,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 		}
 		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base, allowPlaintextCredentials: t.insecurePlaintextCredentials}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
 		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
-		c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
+		c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
 		t.client = &c
 	}
 
@@ -263,7 +263,7 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport, allowPlaintextCredentials: t.insecurePlaintextCredentials}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
 		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
-		CheckRedirect: credentialRedirectPolicy(nil),
+		CheckRedirect: transport.CredentialRedirectPolicy(nil),
 	}, nil
 }
 
@@ -292,8 +292,8 @@ func withSecretHop(ctx context.Context, verb string) context.Context {
 // else; go-qrdb's SOPINRoundTripper does the same for a bound SO PIN.
 // It also refuses any hop, the first included, of a request whose context
 // withTenantBearerHop marked when the hop carries a credential header (see
-// hasCredentialHeader) and is not https, with ErrPlaintextBearer: a tenant
-// barrier verb never sends credentials in plaintext. An unmarked request
+// transport.HasCredentialHeader) and is not https, with ErrPlaintextBearer:
+// a tenant barrier verb never sends credentials in plaintext. An unmarked request
 // carrying a credential header on a non-https hop is refused the same way
 // unless allowPlaintextCredentials is set (#3200); requests without
 // credentials pass through untouched.
@@ -305,34 +305,11 @@ type secretHopRoundTripper struct {
 	allowPlaintextCredentials bool
 }
 
-// credentialHeaders are the request headers that carry a caller credential:
-// the bearer, proxy credentials, cookies and the two WithBasicAuth headers.
-// net/http strips only some of them on a cross-host redirect, so the
-// plaintext and redirect guards check them all.
-var credentialHeaders = []string{
-	"Authorization",
-	"Proxy-Authorization",
-	"Cookie",
-	"X-QuicBaaS-BasicAuth-User",
-	"X-QuicBaaS-BasicAuth-Pass",
-}
-
-// hasCredentialHeader reports whether h carries any credential header. It is
-// the one rule secretHopRoundTripper and credentialRedirectPolicy share.
-func hasCredentialHeader(h http.Header) bool {
-	for _, name := range credentialHeaders {
-		if h.Get(name) != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // RoundTrip implements http.RoundTripper.
 func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	verb, secret := req.Context().Value(secretHopKey{}).(string)
 	bearerMarked, _ := req.Context().Value(tenantBearerHopKey{}).(bool)
-	credentialed := hasCredentialHeader(req.Header) && req.URL.Scheme != "https"
+	credentialed := transport.HasCredentialHeader(req.Header) && req.URL.Scheme != "https"
 	if !secret && !bearerMarked {
 		// Any credential header on a plaintext hop is refused unless the
 		// caller opted in with WithInsecurePlaintextCredentials (#3200).
@@ -1514,9 +1491,9 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 	// from a CheckRedirect policy reaches here wrapped in *url.Error, which
 	// is a net.Error: keep the guard's code (CodeForbidden, not retryable)
 	// instead of reporting a retryable network failure.
-	// The credential guards' plain errors (credentialRedirectPolicy on every
+	// The credential guards' plain errors (transport.CredentialRedirectPolicy on every
 	// request, secretHopRoundTripper on a marked request or on any credentialed plaintext hop unless WithInsecurePlaintextCredentials is set) are refusals too.
-	if stderrors.Is(err, ErrInsecureRedirect) {
+	if stderrors.Is(err, transport.ErrInsecureRedirect) {
 		return errors.Wrap(err, errors.CodeForbidden, op, "refused an insecure redirect")
 	}
 	if stderrors.Is(err, ErrPlaintextBearer) {
@@ -1575,7 +1552,7 @@ func (t *Transport) streamHTTPClient() *http.Client {
 		// Streams follow the same credential redirect policy as every other request.
 		t.streamClient = &http.Client{
 			Transport:     t.client.Transport,
-			CheckRedirect: credentialRedirectPolicy(t.client.CheckRedirect),
+			CheckRedirect: transport.CredentialRedirectPolicy(t.client.CheckRedirect),
 		}
 	}
 	return t.streamClient

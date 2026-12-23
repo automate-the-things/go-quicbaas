@@ -284,6 +284,17 @@ func (r *BatchImportRequest) Validate() error {
 	if totalItems == 0 {
 		return ErrBatchEmpty
 	}
+	// Checked here, before any section is imported, so a nil role does not
+	// leave the users ahead of it already written.
+	if err := rejectNilBatchItems("users", r.Users); err != nil {
+		return err
+	}
+	if err := rejectNilBatchItems("roles", r.Roles); err != nil {
+		return err
+	}
+	if err := rejectNilBatchItems("policies", r.Policies); err != nil {
+		return err
+	}
 
 	return r.Options.Validate()
 }
