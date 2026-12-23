@@ -36,7 +36,7 @@ Every row below is derived from source, not from prose. The columns mean:
 
 Dedicated transport handlers: rest=yes, grpc=yes, mcp=yes; embedded routes registered: 0; MCP tools registered server-side: 44.
 
-MCP tools: `quicbaas_iam_app_delete`, `quicbaas_iam_app_get`, `quicbaas_iam_app_list`, `quicbaas_iam_app_register`, `quicbaas_iam_app_rotate_secret`, `quicbaas_iam_app_update`, `quicbaas_iam_audit_delete`, `quicbaas_iam_audit_get`, `quicbaas_iam_audit_query`, `quicbaas_iam_policy_create`, `quicbaas_iam_policy_delete`, `quicbaas_iam_policy_get`, `quicbaas_iam_policy_list`, `quicbaas_iam_policy_test`, `quicbaas_iam_policy_update`, `quicbaas_iam_role_create`, `quicbaas_iam_role_delete`, `quicbaas_iam_role_get`, `quicbaas_iam_role_list`, `quicbaas_iam_role_update`, `quicbaas_iam_tenant_create`, `quicbaas_iam_tenant_delete`, `quicbaas_iam_tenant_get`, `quicbaas_iam_tenant_list`, `quicbaas_iam_tenant_update`, `quicbaas_iam_user_assign_role`, `quicbaas_iam_user_create`, `quicbaas_iam_user_delete`, `quicbaas_iam_user_get`, `quicbaas_iam_user_list`, `quicbaas_iam_user_revoke_role`, `quicbaas_iam_user_update`, `quicbaas_mfa_backup_codes_generate`, `quicbaas_mfa_backup_codes_status`, `quicbaas_mfa_backup_codes_verify`, `quicbaas_mfa_challenge_begin`, `quicbaas_mfa_challenge_verify`, `quicbaas_mfa_disable`, `quicbaas_mfa_enroll_begin`, `quicbaas_mfa_enroll_cancel`, `quicbaas_mfa_enroll_complete`, `quicbaas_mfa_status`, `quicbaas_pep_check`, `quicbaas_pep_check_batch`
+MCP tools: `quicbaas_iam_app_delete`, `quicbaas_iam_app_get`, `quicbaas_iam_app_list`, `quicbaas_iam_app_register`, `quicbaas_iam_app_rotate_secret`, `quicbaas_iam_app_update`, `quicbaas_iam_audit_delete`, `quicbaas_iam_audit_get`, `quicbaas_iam_audit_query`, `quicbaas_iam_policy_create`, `quicbaas_iam_policy_delete`, `quicbaas_iam_policy_get`, `quicbaas_iam_policy_list`, `quicbaas_iam_policy_test`, `quicbaas_iam_policy_update`, `quicbaas_iam_role_create`, `quicbaas_iam_role_delete`, `quicbaas_iam_role_get`, `quicbaas_iam_role_get_by_name`, `quicbaas_iam_role_list`, `quicbaas_iam_role_update`, `quicbaas_iam_tenant_create`, `quicbaas_iam_tenant_delete`, `quicbaas_iam_tenant_get`, `quicbaas_iam_tenant_list`, `quicbaas_iam_tenant_update`, `quicbaas_iam_user_assign_role`, `quicbaas_iam_user_create`, `quicbaas_iam_user_delete`, `quicbaas_iam_user_get`, `quicbaas_iam_user_list`, `quicbaas_iam_user_revoke_role`, `quicbaas_iam_user_update`, `quicbaas_mfa_backup_codes_generate`, `quicbaas_mfa_backup_codes_status`, `quicbaas_mfa_backup_codes_verify`, `quicbaas_mfa_challenge_begin`, `quicbaas_mfa_challenge_verify`, `quicbaas_mfa_disable`, `quicbaas_mfa_enroll_begin`, `quicbaas_mfa_enroll_cancel`, `quicbaas_mfa_enroll_complete`, `quicbaas_mfa_status`, `quicbaas_pep_check`, `quicbaas_pep_check_batch`
 
 | SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
 |---|---|---|---|---|---|---|
@@ -82,7 +82,7 @@ every transport sees, so it is the shape to reason about:
 | `quicbaas.IAM.MFA` | `BeginMFAEnrollment`, `CompleteMFAEnrollment`, `DisableMFA`, `GenerateBackupCodes`, `GetBackupCodeStatus`, `GetMFAStatus` |
 | `quicbaas.IAM.PEP` | `Check`, `CheckBatch` |
 | `quicbaas.IAM.Policy` | `Create`, `Delete`, `Get`, `GetEffectivePermissions`, `List`, `Simulate`, `Test`, `Update`, `Validate` |
-| `quicbaas.IAM.Role` | `Create`, `Delete`, `Get`, `List`, `Update` |
+| `quicbaas.IAM.Role` | `Create`, `Delete`, `Get`, `GetByName`, `List`, `Update` |
 | `quicbaas.IAM.Session` | `Get`, `List`, `Revoke`, `RevokeAll`, `RevokeOthers`, `Touch` |
 | `quicbaas.IAM.Tenant` | `Create`, `Delete`, `Get`, `List`, `Update` |
 | `quicbaas.IAM.User` | `Approve`, `AssignRole`, `Create`, `Delete`, `FindByUsername`, `Get`, `GetByEmail`, `List`, `Reject`, `RevokeRole`, `Suspend`, `Unsuspend`, `Update` |
@@ -159,6 +159,7 @@ Every transport resolves these names by table, not by derivation:
   - `quicbaas_iam_role_create`
   - `quicbaas_iam_role_delete`
   - `quicbaas_iam_role_get`
+  - `quicbaas_iam_role_get_by_name`
   - `quicbaas_iam_role_list`
   - `quicbaas_iam_role_update`
   - `quicbaas_iam_session_get`
@@ -626,6 +627,17 @@ Content-Type: application/json
 }
 ```
 
+**Get Role by Name**
+```
+GET /api/v1/tenants/{tenant_id}/roles/by-name/{name}
+```
+
+Reads the role of that name in the tenant, with the permission a read by ID
+takes (`tenants:read`). Escape a `/` in the name as `%2F`. A name held only by
+another tenant's role answers `404`, exactly as a name no role holds. On gRPC,
+`IAMService/GetRoleByName` is refused like the other role methods: no gRPC
+grant is defined for role administration.
+
 **Reconcile Built-in Roles**
 ```
 POST /api/v1/tenants/{tenant_id}/roles/reconcile
@@ -661,7 +673,8 @@ Response:
 }
 ```
 
-**Drift on read.** Every role read (`GET .../roles` and `GET .../roles/{role_id}`)
+**Drift on read.** Every role read (`GET .../roles`, `GET .../roles/{role_id}` and
+`GET .../roles/by-name/{name}`)
 carries `retired_permissions`: the members of `permissions` the running build no
 longer defines. It is derived from the live permission registry on each read and
 never stored, so it shows the disagreement BEFORE reconciliation repairs it.

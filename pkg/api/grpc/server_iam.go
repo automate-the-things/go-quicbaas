@@ -94,6 +94,7 @@ type IAMService interface {
 	// Role operations
 	CreateRole(ctx context.Context, role *iam.Role) (*iam.Role, error)
 	GetRole(ctx context.Context, tenantID, roleID string) (*iam.Role, error)
+	GetRoleByName(ctx context.Context, tenantID, name string) (*iam.Role, error)
 	UpdateRole(ctx context.Context, role *iam.Role) (*iam.Role, error)
 	DeleteRole(ctx context.Context, tenantID, roleID string) error
 	ListRoles(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Role, int, error)
@@ -901,6 +902,31 @@ func (s *IAMServer) GetRole(ctx context.Context, req *iampb.GetRoleRequest) (*ia
 	}
 
 	role, err := s.iamService.GetRole(ctx, req.TenantId, req.RoleId)
+	if err != nil {
+		return nil, convertIAMError(err)
+	}
+
+	return convertRoleToProto(role), nil
+}
+
+// GetRoleByName retrieves a role by its name within one tenant.
+func (s *IAMServer) GetRoleByName(ctx context.Context, req *iampb.GetRoleByNameRequest) (*iampb.Role, error) {
+	s.logger.WithFields(map[string]interface{}{
+		"tenant_id": req.TenantId,
+		"name":      req.Name,
+	}).Debug("Processing GetRoleByName request")
+
+	if req.TenantId == "" {
+		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
+	}
+	if err := requireCallerTenant(ctx, "grpc.IAM", req.TenantId); err != nil {
+		return nil, err
+	}
+	if req.Name == "" {
+		return nil, status.Error(codes.InvalidArgument, "name is required")
+	}
+
+	role, err := s.iamService.GetRoleByName(ctx, req.TenantId, req.Name)
 	if err != nil {
 		return nil, convertIAMError(err)
 	}

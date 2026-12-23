@@ -146,6 +146,15 @@ func TestIAMServer_ServiceError(t *testing.T) {
 			want: codes.NotFound,
 		},
 		{
+			name:  "GetRoleByName",
+			setup: func(svc *mockIAMService) { svc.On("GetRoleByName", mock.Anything, "t-1", "ops").Return(nil, notFound) },
+			call: func(srv *IAMServer) error {
+				_, err := srv.GetRoleByName(ctx, &iampb.GetRoleByNameRequest{TenantId: "t-1", Name: "ops"})
+				return err
+			},
+			want: codes.NotFound,
+		},
+		{
 			name:  "UpdateRole",
 			setup: func(svc *mockIAMService) { svc.On("UpdateRole", mock.Anything, mock.Anything).Return(nil, internal) },
 			call: func(srv *IAMServer) error {
