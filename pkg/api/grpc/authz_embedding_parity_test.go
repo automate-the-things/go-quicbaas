@@ -41,12 +41,12 @@ var embeddingGRPCGrants = []struct {
 	{"EmbeddingGenerate", "embedding:embed", []string{"embedding:list_models"}},      // POST /generate
 	{"EmbeddingBatchGenerate", "embedding:embed", []string{"embedding:list_models"}}, // POST /batch
 	// Cache flush and default-provider changes act on state every tenant
-	// shares: the cross-tenant shared_state:write, which a tenant Admin's
+	// shares: the cross-tenant shared_state:manage, which a tenant Admin's
 	// admin:capabilities does not satisfy (#3104, #3156).
-	{"EmbeddingClearCache", "shared_state:write", []string{"admin:capabilities", "embedding:embed", "embedding:list_models"}},         // DELETE /cache
+	{"EmbeddingClearCache", "shared_state:manage", []string{"admin:capabilities", "embedding:embed", "embedding:list_models"}},         // DELETE /cache
 	{"EmbeddingListProviders", "embedding:list_models", []string{"embedding:embed"}},                                                  // GET /providers
 	{"EmbeddingGetProviderInfo", "embedding:list_models", []string{"embedding:embed"}},                                                // GET /providers/{provider}
-	{"EmbeddingSetDefaultProvider", "shared_state:write", []string{"admin:capabilities", "embedding:embed", "embedding:list_models"}}, // PUT /providers/default
+	{"EmbeddingSetDefaultProvider", "shared_state:manage", []string{"admin:capabilities", "embedding:embed", "embedding:list_models"}}, // PUT /providers/default
 	{"EmbeddingGetCacheStats", "embedding:list_models", []string{"embedding:embed"}},                                                  // GET /cache/stats
 }
 

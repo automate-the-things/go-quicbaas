@@ -5315,9 +5315,9 @@ jobs:
           {"shard": "cli-1", "minutes": 90},
           {"shard": "cli-2", "minutes": 90},
           {"shard": "cli-3", "minutes": 90},
-          {"shard": "iam", "minutes": 60},
+          {"shard": "iam", "minutes": 90},
           {"shard": "core", "minutes": 90},
-          {"shard": "secrets", "minutes": 60},
+          {"shard": "secrets", "minutes": 90},
           {"shard": "rest1", "minutes": 90},
           {"shard": "rest2", "minutes": 90}
         ]

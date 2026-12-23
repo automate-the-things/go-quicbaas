@@ -55,13 +55,16 @@ From `pkg/api/rest/routes_permissions_generated.go`:
 |---|---|---|---|
 | `GET /api/v1/cache/stats` | `RouteAuthPermission` | `admin` | `status` |
 | `GET /api/v1/cache/config` | `RouteAuthPermission` | `admin` | `status` |
-| `POST /api/v1/cache/clear` | `RouteAuthPermission` | `shared_state` | `write` |
-| `PUT /api/v1/cache/config` | `RouteAuthPermission` | `shared_state` | `write` |
+| `POST /api/v1/cache/clear` | `RouteAuthPermission` | `shared_state` | `manage` |
+| `PUT /api/v1/cache/config` | `RouteAuthPermission` | `shared_state` | `manage` |
 
-The cache is process-wide, shared by every tenant, so `shared_state:write` is
-cross-tenant: only a system-tenant Security Officer holds it. A tenant's Admin is refused
-(#3156). gRPC `ClearCache` and `UpdateCacheConfig` and the MCP tools
-`quicbaas_cache_clear` and `quicbaas_cache_config_update` require the same.
+The cache is one store every tenant shares, so its flush and its config update
+are cross-tenant and take `shared_state:manage`, which only the Security Officer
+role holds. The gRPC `ClearCache` and `UpdateCacheConfig` RPCs and the MCP tools
+`quicbaas_cache_clear` and `quicbaas_cache_config_update` take the same grant. A
+tenant Admin gets 403 (#1656, #3156). The authorization decision also
+requires the system Security Officer role itself, so the system Owner, which a
+standard-posture first boot seeds with every permission, gets 403 as well.
 
 ### DEFECT — the REST/QUIC client method names do not reach the server
 
