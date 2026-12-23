@@ -107,7 +107,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Transaction", "Execute"}: gapNameDrift + "quicbaas_transaction",
 
 	// --- Cache -------------------------------------------------------------
-	{"quicbaas.Cache", "ClearCache"}:        gapNameDrift + "quicbaas_cache_clear",
 	{"quicbaas.Cache", "GetCacheConfig"}:    gapNameDrift + "quicbaas_cache_config_get",
 	{"quicbaas.Cache", "GetCacheStats"}:     gapNameDrift + "quicbaas_cache_stats",
 	{"quicbaas.Cache", "UpdateCacheConfig"}: gapNameDrift + "quicbaas_cache_config_update",

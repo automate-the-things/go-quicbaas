@@ -457,6 +457,10 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
 		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
 	}
+	// ClearCache decodes into the cache client's response type.
+	if verb, ok := cacheVerbs[method]; ok && isMCPCacheService(service) {
+		return t.requestToolVerb(ctx, "mcp.cache."+method, verb, reqBody)
+	}
 
 	// Batch Execute decodes into the client type; the rest keep the generic
 	// path below.
@@ -1274,6 +1278,11 @@ func ToolName(service, method string) string {
 	}
 	if isMCPHealthService(service) {
 		if verb, ok := healthVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPCacheService(service) {
+		if verb, ok := cacheVerbs[method]; ok {
 			return verb.tool
 		}
 	}
