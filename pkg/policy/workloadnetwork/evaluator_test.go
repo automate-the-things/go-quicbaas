@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
@@ -101,5 +102,47 @@ func TestEvaluateDecidesFlows(t *testing.T) {
 	}
 	if _, err := (Evaluator{}).Evaluate(context.Background(), json.RawMessage(modelSpec), Flow{Direction: "sideways"}); err == nil {
 		t.Error("an unknown direction was decided")
+	}
+}
+
+// TestEvaluateDecidesListener: a host's listener opens only a port an ingress
+// rule lists for every client of the listener's family; a rule the listener
+// would have to widen does not open it.
+func TestEvaluateDecidesListener(t *testing.T) {
+	const spec = `{
+	  "selector": {"matchLabels": {"app": "dns"}, "namespace": "default"},
+	  "ingress": [
+	    {"peers": [{"cidr": "0.0.0.0/0"}], "ports": [{"protocol": "UDP", "port": 53}, {"port": 53}]},
+	    {"peers": [{"cidr": "10.0.0.0/8"}, {"identity": "spiffe://t.example/svc/a.b"}, {"selector": {}}], "ports": [{"port": 8053}]},
+	    {"peers": [{"cidr": "::/0"}], "ports": [{"port": 853}]},
+	    {"peers": [{"cidr": "0.0.0.0/0"}]}
+	  ],
+	  "egress": [{"peers": [{"cidr": "0.0.0.0/0"}], "ports": [{"port": 443}]}]
+	}`
+	dns := Unit{Labels: map[string]string{"app": "dns"}, Namespace: "default"}
+	cases := []struct {
+		name   string
+		in     Listener
+		allow  bool
+		reason string
+	}{
+		{"listed TCP port, protocol absent", Listener{Unit: dns, Port: 53}, true, "rule 0 opens TCP/53"},
+		{"listed UDP port", Listener{Unit: dns, Protocol: "UDP", Port: 53}, true, "rule 0 opens UDP/53"},
+		{"listed IPv6 port", Listener{Unit: dns, Port: 853, IPv6: true}, true, "rule 2 opens TCP/853"},
+		{"IPv4 clients only, asked on IPv6", Listener{Unit: dns, Port: 53, IPv6: true}, false, "names no port"},
+		{"narrower clients", Listener{Unit: dns, Port: 8053}, false, ""},
+		{"a rule that names no port opens none", Listener{Unit: dns, Port: 9999}, false, "names no port"},
+		{"an egress port", Listener{Unit: dns, Port: 443}, false, ""},
+		{"port 0", Listener{Unit: dns}, false, ""},
+		{"unit not selected", Listener{Unit: Unit{Namespace: "default"}, Port: 53}, false, "does not select"},
+	}
+	for _, c := range cases {
+		d, err := (Evaluator{}).Evaluate(context.Background(), json.RawMessage(spec), c.in)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if d.Allow != c.allow || !strings.Contains(d.Reason, c.reason) {
+			t.Errorf("%s: Allow = %v (%s), want %v (%s)", c.name, d.Allow, d.Reason, c.allow, c.reason)
+		}
 	}
 }
