@@ -95,6 +95,7 @@ func newAdminTestManager(t *testing.T) *iam.AdminManager {
 	mgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         iam.NewMemoryAdminStorage(),
 		ImpersonationStorage: iam.NewMemoryImpersonationStorage(),
+		AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 		TargetResolver:       embeddedAllowAllTargetResolver{},
 	})
 	if err != nil {

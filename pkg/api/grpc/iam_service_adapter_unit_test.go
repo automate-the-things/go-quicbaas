@@ -786,6 +786,7 @@ func createTestIAMAdapter91(t *testing.T) *IAMServiceAdapter {
 	adminMgr, err := iam.NewAdminManager(iam.AdminManagerOptions{
 		AdminStorage:         &adapter91MockAdminStorage{},
 		ImpersonationStorage: &adapter91MockImpersonationStorage{},
+		AuditLogger:          iam.NewNodeAuditLogger(qrdbsdk.NewAuditRingBuffer(1000)),
 	})
 	require.NoError(t, err)
 

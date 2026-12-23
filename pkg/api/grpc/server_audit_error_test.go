@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -52,6 +53,14 @@ func auditSinkErrorCases() []struct {
 		{"untyped sink error", stderrors.New(sinkSecret), codes.Internal, errMsgServerFailure},
 		{"storage class", errors.Wrap(stderrors.New(sinkSecret), errors.ErrStorage, "audit.append"), errorCodeToGRPCCode(errors.ErrStorage), errMsgServerFailure},
 		{"request class", errors.New(errors.ErrInvalidInput, "audit.append", "event_type is required"), codes.InvalidArgument, "event_type is required"},
+		// REST echoes a not-allowed refusal (errors.DescribesRequest); so
+		// must gRPC (#3853 finding 5).
+		{"not-allowed request class", errors.New(errors.ErrNotAllowed, "audit.append", "the audit chain is append-only"), codes.PermissionDenied, "the audit chain is append-only"},
+		// A sink that answers with a gRPC status of a server class must not
+		// pass its text through, direct or wrapped (#3853 finding 2).
+		{"internal status", status.Error(codes.Internal, sinkSecret), codes.Internal, errMsgServerFailure},
+		{"wrapped unavailable status", fmt.Errorf("audit.append: %w", status.Error(codes.Unavailable, sinkSecret)), codes.Unavailable, errMsgServerFailure},
+		{"request status keeps its text", status.Error(codes.InvalidArgument, "limit must be at most 1000"), codes.InvalidArgument, "limit must be at most 1000"},
 	}
 }
 

@@ -72,6 +72,7 @@ func TestAdminManager_StartImpersonation_AZeroTargetIsRefused(t *testing.T) {
 	manager, err := NewAdminManager(AdminManagerOptions{
 		AdminStorage:         NewMemoryAdminStorage(),
 		ImpersonationStorage: NewMemoryImpersonationStorage(),
+		AuditLogger:          &mockAuditLogger{},
 		TargetResolver:       resolver,
 	})
 	require.NoError(t, err)

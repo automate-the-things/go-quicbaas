@@ -31,10 +31,21 @@ type orderProbeAuditLogger struct {
 	admin         AdminStorage
 	impersonation ImpersonationStorage
 	liveAtLog     map[string]bool
+	// failOutcome makes the sink refuse records with this outcome.
+	failOutcome AuditOutcome
 }
 
 func (l *orderProbeAuditLogger) Log(ctx context.Context, event *AuditEvent) error {
-	if event.Resource != nil {
+	if l.failOutcome != "" && event.Outcome == l.failOutcome {
+		return errAuditSinkDown
+	}
+	// A sink honours its caller's cancellation, as a remote one does.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Only the attempt record is written before the store; the record
+	// resolving it is written after, when the grant is meant to exist.
+	if event.Resource != nil && event.Outcome == AuditOutcomePending {
 		switch event.Action {
 		case "admin.assignment.create":
 			_, err := l.admin.GetAssignment(ctx, event.Resource.ID)
@@ -50,28 +61,68 @@ func (l *orderProbeAuditLogger) Log(ctx context.Context, event *AuditEvent) erro
 // errStoreDown is the error the failing stores return.
 var errStoreDown = errors.New("store down")
 
+// storeFault is how a failing store misbehaves: fail refuses the write;
+// commitThenFail performs it and then reports an error, as a write whose
+// acknowledgement was lost does; getFail makes the read that would confirm
+// the grant fail with an error other than not-found.
+type storeFault struct {
+	fail           bool
+	commitThenFail bool
+	getFail        bool
+	// cancelOnStore cancels the caller's context during the store, as a
+	// deadline that aborts it would.
+	cancelOnStore context.CancelFunc
+}
+
+func (f *storeFault) create(ctx context.Context, put func(context.Context) error) error {
+	if f.cancelOnStore != nil {
+		f.cancelOnStore()
+		return ctx.Err()
+	}
+	if f.fail {
+		return errStoreDown
+	}
+	if err := put(ctx); err != nil {
+		return err
+	}
+	if f.commitThenFail {
+		return errStoreDown
+	}
+	return nil
+}
+
 type failingCreateAdminStorage struct {
 	AdminStorage
-	fail bool
+	storeFault
 }
 
 func (s *failingCreateAdminStorage) CreateAssignment(ctx context.Context, a *AdminAssignment) error {
-	if s.fail {
-		return errStoreDown
+	return s.create(ctx, func(ctx context.Context) error { return s.AdminStorage.CreateAssignment(ctx, a) })
+}
+
+func (s *failingCreateAdminStorage) GetAssignment(ctx context.Context, id string) (*AdminAssignment, error) {
+	if s.getFail {
+		return nil, errStoreDown
 	}
-	return s.AdminStorage.CreateAssignment(ctx, a)
+	return s.AdminStorage.GetAssignment(ctx, id)
 }
 
 type failingCreateImpersonationStorage struct {
 	ImpersonationStorage
-	fail bool
+	storeFault
 }
 
 func (s *failingCreateImpersonationStorage) CreateImpersonationSession(ctx context.Context, sess *ImpersonationSession) error {
-	if s.fail {
-		return errStoreDown
+	return s.create(ctx, func(ctx context.Context) error {
+		return s.ImpersonationStorage.CreateImpersonationSession(ctx, sess)
+	})
+}
+
+func (s *failingCreateImpersonationStorage) GetImpersonationSession(ctx context.Context, id string) (*ImpersonationSession, error) {
+	if s.getFail {
+		return nil, errStoreDown
 	}
-	return s.ImpersonationStorage.CreateImpersonationSession(ctx, sess)
+	return s.ImpersonationStorage.GetImpersonationSession(ctx, id)
 }
 
 type auditOrderFixture struct {
@@ -130,6 +181,11 @@ func TestAdminManager_AuditRecordedBeforeGrant(t *testing.T) {
 	require.False(t, live, "the session was stored before its audit record")
 	_, err = f.manager.GetImpersonationSession(ctx, session.ID)
 	require.NoError(t, err, "the session is stored after its record")
+
+	// Each attempt is resolved by a success record written after the store
+	// (#3853 finding 3): the trail never says success before the grant is.
+	requireResolvedRecord(t, f.logger.events, "admin.assignment.create", AuditOutcomeSuccess)
+	requireResolvedRecord(t, f.logger.events, "admin.impersonation.start", AuditOutcomeSuccess)
 }
 
 // TestAdminManager_StoreFailureAfterAuditIsRecorded proves a store that
@@ -191,27 +247,40 @@ func TestAdminManager_StoreFailureAfterAuditIsRecorded(t *testing.T) {
 // success record's ID, and that the store's error text is not in it.
 func requireCorrectedRecord(t *testing.T, events []*AuditEvent, action string) {
 	t.Helper()
-	var success, failure *AuditEvent
+	pending, resolution := requireResolvedRecord(t, events, action, AuditOutcomeFailure)
+	require.Equal(t, pending.Resource.ID, resolution.Resource.ID)
+	for _, v := range resolution.Details {
+		if s, ok := v.(string); ok {
+			require.NotContains(t, s, errStoreDown.Error())
+		}
+	}
+}
+
+// requireResolvedRecord asserts events hold, for action, exactly one pending
+// record of the attempt and exactly one later record resolving it with
+// outcome want, and no success record other than that resolution. It returns
+// both.
+func requireResolvedRecord(t *testing.T, events []*AuditEvent, action string, want AuditOutcome) (*AuditEvent, *AuditEvent) {
+	t.Helper()
+	var pending, resolution *AuditEvent
 	for _, e := range events {
 		if e.Action != action {
 			continue
 		}
 		switch e.Outcome {
-		case AuditOutcomeSuccess:
-			success = e
-		case AuditOutcomeFailure:
-			require.NotNil(t, success, "the failure record precedes the success record")
-			failure = e
+		case AuditOutcomePending:
+			require.Nil(t, pending, "two attempt records for %s", action)
+			pending = e
+		default:
+			require.NotNil(t, pending, "a %s record of %s precedes its attempt record", e.Outcome, action)
+			require.Nil(t, resolution, "two resolutions of %s", action)
+			resolution = e
 		}
 	}
-	require.NotNil(t, success, "no success record for %s", action)
-	require.NotNil(t, failure, "no failure record corrects %s", action)
-	require.NotEqual(t, success.ID, failure.ID)
-	require.Equal(t, success.Resource.ID, failure.Resource.ID)
-	require.Equal(t, success.ID, failure.Details["corrects_event_id"])
-	for _, v := range failure.Details {
-		if s, ok := v.(string); ok {
-			require.NotContains(t, s, errStoreDown.Error())
-		}
-	}
+	require.NotNil(t, pending, "no attempt record for %s", action)
+	require.NotNil(t, resolution, "no record resolves %s", action)
+	require.Equal(t, want, resolution.Outcome)
+	require.NotEqual(t, pending.ID, resolution.ID)
+	require.Equal(t, pending.ID, resolution.Details["resolves_event_id"])
+	return pending, resolution
 }

@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -177,6 +178,24 @@ func TestToSanitizedServiceError(t *testing.T) {
 			wantMsg:  context.Canceled.Error(),
 		},
 		{
+			name:     "not-allowed request class echoes its text as REST does",
+			err:      &errors.QBError{Code: errors.ErrNotAllowed, Op: "kv.Put", Err: stderrors.New("system keyspace is read-only")},
+			wantCode: codes.PermissionDenied,
+			wantMsg:  "system keyspace is read-only",
+		},
+		{
+			name:     "server-class status hides its text",
+			err:      status.Error(codes.Internal, deploymentDetail),
+			wantCode: codes.Internal,
+			wantMsg:  errMsgServerFailure,
+		},
+		{
+			name:     "wrapped server-class status hides its text",
+			err:      fmt.Errorf("sink: %w", status.Error(codes.DataLoss, deploymentDetail)),
+			wantCode: codes.DataLoss,
+			wantMsg:  errMsgServerFailure,
+		},
+		{
 			name:     "existing status passes through",
 			err:      status.Error(codes.Aborted, "retry the transaction"),
 			wantCode: codes.Aborted,
@@ -196,6 +215,17 @@ func TestToSanitizedServiceError(t *testing.T) {
 
 func TestToSanitizedServiceError_Nil(t *testing.T) {
 	assert.NoError(t, toSanitizedServiceError(nil))
+}
+
+// TestConvertIAMError_RequestClassesAreREST: the IAM converter echoes the
+// classes REST echoes (errors.DescribesRequest) and hides the rest (#3853
+// finding 5).
+func TestConvertIAMError_RequestClassesAreREST(t *testing.T) {
+	msg := requireStatus(t, convertIAMError(&errors.QBError{Code: errors.ErrNotAllowed, Op: "iam.Grant", Err: stderrors.New("role is not assignable")}), codes.PermissionDenied)
+	assert.Contains(t, msg, "role is not assignable")
+
+	msg = requireStatus(t, convertIAMError(&errors.QBError{Code: errors.ErrStorage, Op: "iam.Grant", Err: stderrors.New(deploymentDetail)}), errorCodeToGRPCCode(errors.ErrStorage))
+	assert.Equal(t, errMsgServerFailure, msg)
 }
 
 func TestStartServiceStream(t *testing.T) {
