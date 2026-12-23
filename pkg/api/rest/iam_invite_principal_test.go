@@ -32,8 +32,11 @@ func TestCreateInvite_TenantAndUserComeFromPrincipalNotBody(t *testing.T) {
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", "acme")
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/acme/users/",
-		strings.NewReader(`{"tenant_id":"globex","user_id":"9001","id":9001,"email":"eve@acme.com","username":"eve"}`))
+		strings.NewReader(`{"tenant_id":"globex","user_id":"9001","id":9001,"email":"eve@acme.com","username":"eve","roles":["role-member"]}`))
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	// A create must name at least one role (#75), and naming one needs
+	// roles:assign in the target tenant; the fixture's tenant has role-member.
+	req = withRoleAssignCallerIn(handler.server, req, "acme")
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.CreateUser(w, req)

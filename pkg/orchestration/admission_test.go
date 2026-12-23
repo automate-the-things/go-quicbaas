@@ -110,7 +110,7 @@ func (r *admissionRig) project(t *testing.T, tenantID, projectID string, maxConc
 func (r *admissionRig) projectWith(t *testing.T, project *Project) {
 	t.Helper()
 	ctx := ContextWithTenant(context.Background(), project.TenantID)
-	if err := r.projects.Create(ctx, project); err != nil {
+	if err := r.projects.Create(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("create project %s: %v", project.ID, err)
 	}
 }
