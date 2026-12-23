@@ -24,6 +24,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag/ragservice"
 )
 
@@ -121,15 +122,20 @@ func (s *RAGServer) ragError(method, msg string, err error) error {
 // ragErrorDescribesRequest applies the repository's disclosure rule
 // (errors.DescribesRequest, go-quicbaas#427): a classified error keeps its
 // message only when its class describes the caller's request. An error with
-// no class keeps it only when its status is a client error.
+// no class keeps it only when its status is a client error. A plugin this
+// build lacks keeps its message, since it names only the plugin and its build
+// tag.
 func ragErrorDescribesRequest(err error, code codes.Code) bool {
+	if pluginset.AsNotCompiled(err) != nil {
+		return true
+	}
 	var qb *errors.QBError
 	if errors.As(err, &qb) {
 		return errors.DescribesRequest(qb.Code)
 	}
 	switch code {
 	case codes.InvalidArgument, codes.NotFound, codes.PermissionDenied,
-		codes.Unauthenticated, codes.AlreadyExists, codes.DeadlineExceeded:
+		codes.Unauthenticated, codes.AlreadyExists:
 		return true
 	default:
 		return false
