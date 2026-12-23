@@ -175,7 +175,7 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 		t.Fatalf("runs = %d, want 1", len(fake.runs))
 	}
 	spec := fake.runs[0]
-	if spec.Name != serviceContainerName(svc, "web") || spec.Image != "registry.example/web" || spec.ImageDigest != "sha256:abcd" {
+	if spec.Name != serviceInstanceName(svc) || spec.Image != "registry.example/web" || spec.ImageDigest != "sha256:abcd" {
 		t.Fatalf("spec name/image = %q %q %q", spec.Name, spec.Image, spec.ImageDigest)
 	}
 	// Each container port is published at a host port of the instance's own
@@ -208,7 +208,7 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	if err := l.Halt(context.Background(), svc); err != nil {
 		t.Fatalf("Halt of a gone container: %v", err)
 	}
-	if name := serviceContainerName(svc, "web"); fake.stopped[0] != name || fake.removed[len(fake.removed)-1] != name {
+	if name := serviceInstanceName(svc); fake.stopped[0] != name || fake.removed[len(fake.removed)-1] != name {
 		t.Fatalf("halt stopped %v removed %v", fake.stopped, fake.removed)
 	}
 	if got := serviceInstanceName(&serviceplane.Service{Tenant: "acme", Name: "web"}); !strings.HasPrefix(got, "qbsvc-") || !strings.HasSuffix(got, "-live") {
@@ -437,7 +437,7 @@ func TestContainerLauncher_RecoverRunningCheck(t *testing.T) {
 	if running, err := l.Running(ctx, svc); err != nil || !running {
 		t.Fatalf("Running of a live container = %v, %v", running, err)
 	}
-	if len(fake.inspected) != 1 || fake.inspected[0] != serviceContainerName(svc, "web") {
+	if len(fake.inspected) != 1 || fake.inspected[0] != serviceInstanceName(svc) {
 		t.Fatalf("inspected %v, want the service's container", fake.inspected)
 	}
 	fake.exited = true
@@ -467,6 +467,65 @@ func TestContainerLauncher_RecoverRunningCheck(t *testing.T) {
 	}
 	if len(fake.inspected) != 0 {
 		t.Fatalf("engine inspected %v for a service it does not own", fake.inspected)
+	}
+}
+
+
+// A container that runs alone, on an engine without sandboxes, keeps the
+// instance's name, the name it had before units: after an upgrade the
+// launcher still finds, halts and replaces the container an earlier release
+// launched, whatever the container is named in the manifest.
+func TestContainerLauncher_StandaloneKeepsTheInstanceName(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeServiceContainers{}
+	l := testLauncher(t, fake)
+	svc := &serviceplane.Service{Tenant: "acme", Name: "api", Slot: "a", Node: testServiceNode}
+	svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
+	svc.Manifest.Resources.MilliCPU = 250
+	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-allow"}
+	want := serviceInstanceName(svc)
+	every := func(what string, got []string) {
+		t.Helper()
+		if len(got) == 0 {
+			t.Fatalf("%s nothing, want %q", what, want)
+		}
+		for _, name := range got {
+			if name != want {
+				t.Fatalf("%s %v, want only the instance's name %q", what, got, want)
+			}
+		}
+	}
+
+	if err := l.Launch(ctx, svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if len(fake.runs) != 1 || fake.runs[0].Name != want {
+		t.Fatalf("launched %d containers, first named %q; want one named %q", len(fake.runs), fake.runs[0].Name, want)
+	}
+	every("removed before the launch", fake.removed)
+
+	if running, err := l.Running(ctx, svc); err != nil || !running {
+		t.Fatalf("Running = %v, %v", running, err)
+	}
+	every("Running inspected", fake.inspected)
+
+	fake.removed = nil
+	if err := l.Halt(ctx, svc); err != nil {
+		t.Fatalf("Halt: %v", err)
+	}
+	every("Halt stopped", fake.stopped)
+	every("Halt removed", fake.removed)
+	if len(fake.stopped) != 1 || len(fake.removed) != 1 {
+		t.Fatalf("Halt stopped %v removed %v, want the instance once each", fake.stopped, fake.removed)
+	}
+
+	fake.removed = nil
+	if err := l.Launch(ctx, svc); err != nil {
+		t.Fatalf("relaunch: %v", err)
+	}
+	every("removed before the relaunch", fake.removed)
+	if len(fake.runs) != 2 || fake.runs[1].Name != want {
+		t.Fatalf("relaunch ran %d containers, want the second named %q", len(fake.runs), want)
 	}
 }
 

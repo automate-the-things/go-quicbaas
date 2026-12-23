@@ -439,6 +439,20 @@ func serviceContainerName(svc *serviceplane.Service, container string) string {
 	return serviceInstanceName(svc) + "-" + container
 }
 
+
+// unitContainerName names container c of svc's instance. In a sandbox each
+// container carries its own name after the instance's
+// (serviceContainerName). A container that runs alone, on an engine without
+// sandboxes, keeps the instance's name, the name it had before units: after
+// an upgrade the launcher still finds, halts and replaces the container an
+// earlier release launched.
+func unitContainerName(svc *serviceplane.Service, c string, sandboxed bool) string {
+	if !sandboxed {
+		return serviceInstanceName(svc)
+	}
+	return serviceContainerName(svc, c)
+}
+
 // Launch runs one instance of the service's unit. On an engine with
 // sandboxes (serviceSandboxes) it pulls every container's image by digest,
 // creates the instance's sandbox with the unit's ports, runs each init
@@ -537,7 +551,7 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 // launchOne runs a unit of one main container on an engine without
 // sandboxes: the container holds the unit's network and ports itself.
 func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.Service, base *orchestration.ContainerSpec, c serviceplane.Container) error {
-	spec := unitContainerSpec(base, svc, c)
+	spec := unitContainerSpec(base, svc, c, false)
 	if err := engine.Pull(ctx, containerImage(c)); err != nil {
 		return err
 	}
@@ -617,7 +631,7 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 		return fail(fmt.Errorf("create the sandbox of %s/%s: %w", svc.Tenant, svc.Name, err))
 	}
 	run := func(c serviceplane.Container) (string, error) {
-		spec := unitContainerSpec(base, svc, c)
+		spec := unitContainerSpec(base, svc, c, true)
 		// The network, the ports and the resource limits are the sandbox's.
 		spec.Network, spec.Ports, spec.MemoryBytes, spec.MilliCPU = "", nil, 0, 0
 		id, err := sandboxes.RunInSandbox(ctx, sandboxID, spec)
@@ -658,25 +672,34 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 // removeUnit stops and removes an instance's containers, the main
 // containers first and then the sidecars, then removes its sandbox when the
 // engine has sandboxes. The init containers are removed too: a launch that
-// ended early may have left one. A container or sandbox that is gone is
-// not an error.
+// ended early may have left one. On an engine without sandboxes the
+// instance is the one container named after it (unitContainerName), which
+// is stopped and removed once, whatever containers the manifest lists. A
+// container or sandbox that is gone is not an error.
 func removeUnit(ctx context.Context, engine serviceContainers, sandboxes serviceSandboxes, svc *serviceplane.Service,
 	unit serviceUnit, sandboxed bool) error {
+	if !sandboxed {
+		name := unitContainerName(svc, "", false)
+		if err := ignoreContainerNotFound(engine.Stop(ctx, name)); err != nil {
+			return fmt.Errorf("stop the container of %s/%s: %w", svc.Tenant, svc.Name, err)
+		}
+		if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
+			return fmt.Errorf("remove the container of %s/%s: %w", svc.Tenant, svc.Name, err)
+		}
+		return nil
+	}
 	order := append(append(append(append([]serviceplane.Container(nil), unit.mains...), unit.sidecars...), unit.inits...), unit.unknown...)
 	for _, c := range order {
-		name := serviceContainerName(svc, c.Name)
+		name := unitContainerName(svc, c.Name, true)
 		if err := ignoreContainerNotFound(engine.Stop(ctx, name)); err != nil {
 			return fmt.Errorf("stop container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err)
 		}
 	}
 	for _, c := range order {
-		name := serviceContainerName(svc, c.Name)
+		name := unitContainerName(svc, c.Name, true)
 		if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
 			return fmt.Errorf("remove container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err)
 		}
-	}
-	if !sandboxed {
-		return nil
 	}
 	if err := ignoreContainerNotFound(sandboxes.RemoveSandbox(ctx, serviceInstanceName(svc))); err != nil {
 		return fmt.Errorf("remove the sandbox of %s/%s: %w", svc.Tenant, svc.Name, err)
@@ -691,11 +714,11 @@ func containerImage(c serviceplane.Container) string {
 }
 
 // unitContainerSpec is one container's spec: a copy of the instance's base
-// spec, its slices and maps not shared, with the container's name and
-// image.
-func unitContainerSpec(base *orchestration.ContainerSpec, svc *serviceplane.Service, c serviceplane.Container) *orchestration.ContainerSpec {
+// spec, its slices and maps not shared, with the container's name
+// (unitContainerName) and image.
+func unitContainerSpec(base *orchestration.ContainerSpec, svc *serviceplane.Service, c serviceplane.Container, sandboxed bool) *orchestration.ContainerSpec {
 	spec := *base
-	spec.Name = serviceContainerName(svc, c.Name)
+	spec.Name = unitContainerName(svc, c.Name, sandboxed)
 	spec.Image = c.Image.Reference
 	spec.ImageDigest = c.Image.Digest
 	spec.Ports = append([]string(nil), base.Ports...)
@@ -860,12 +883,24 @@ func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Servi
 	if err != nil {
 		return false, err
 	}
+	if _, sandboxed := engine.(serviceSandboxes); !sandboxed {
+		// The instance is the one container named after it, whatever the
+		// manifest lists.
+		running, err := engine.IsRunning(ctx, unitContainerName(svc, "", false))
+		if errors.Is(err, orchestration.ErrContainerNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("inspect the container of %s/%s: %w", svc.Tenant, svc.Name, err)
+		}
+		return running, nil
+	}
 	containers := serviceUnitByRole(&svc.Manifest).running()
 	if len(containers) == 0 {
 		return false, nil
 	}
 	for _, c := range containers {
-		running, err := engine.IsRunning(ctx, serviceContainerName(svc, c.Name))
+		running, err := engine.IsRunning(ctx, unitContainerName(svc, c.Name, true))
 		if errors.Is(err, orchestration.ErrContainerNotFound) {
 			return false, nil
 		}
@@ -880,21 +915,55 @@ func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Servi
 }
 
 // Wait reads, without blocking, whether the job instance svc names has
-// exited and with what code. A container that is gone wraps
+// exited and with what code. On an engine without sandboxes that is the one
+// container named after the instance. In a sandbox it is every main
+// container: the instance has exited only when all have, with the first
+// non-zero code in manifest order, else 0; the sidecars are not read. A
+// main container that is gone, or a unit with none, wraps
 // serviceplane.ErrInstanceGone; an instance another node owns is refused.
 func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service) (serviceplane.ExitStatus, error) {
 	engine, err := l.owner(svc, false)
 	if err != nil {
 		return serviceplane.ExitStatus{}, err
 	}
-	code, exited, err := engine.ExitCode(ctx, serviceInstanceName(svc))
-	if errors.Is(err, orchestration.ErrContainerNotFound) {
-		return serviceplane.ExitStatus{}, fmt.Errorf("%w: %s/%s slot %s: %w", serviceplane.ErrInstanceGone, svc.Tenant, svc.Name, svc.Slot, err)
+	gone := func(err error) error {
+		return fmt.Errorf("%w: %s/%s slot %s: %w", serviceplane.ErrInstanceGone, svc.Tenant, svc.Name, svc.Slot, err)
 	}
-	if err != nil {
-		return serviceplane.ExitStatus{}, err
+	if _, sandboxed := engine.(serviceSandboxes); !sandboxed {
+		code, exited, err := engine.ExitCode(ctx, unitContainerName(svc, "", false))
+		if errors.Is(err, orchestration.ErrContainerNotFound) {
+			return serviceplane.ExitStatus{}, gone(err)
+		}
+		if err != nil {
+			return serviceplane.ExitStatus{}, err
+		}
+		return serviceplane.ExitStatus{Exited: exited, Code: code}, nil
 	}
-	return serviceplane.ExitStatus{Exited: exited, Code: code}, nil
+	mains := serviceUnitByRole(&svc.Manifest).mains
+	if len(mains) == 0 {
+		return serviceplane.ExitStatus{}, gone(errors.New("the unit has no main container"))
+	}
+	status := serviceplane.ExitStatus{Exited: true}
+	for _, c := range mains {
+		code, exited, err := engine.ExitCode(ctx, unitContainerName(svc, c.Name, true))
+		if errors.Is(err, orchestration.ErrContainerNotFound) {
+			return serviceplane.ExitStatus{}, gone(fmt.Errorf("container %q: %w", c.Name, err))
+		}
+		if err != nil {
+			return serviceplane.ExitStatus{}, fmt.Errorf("read the exit code of container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err)
+		}
+		if !exited {
+			status.Exited = false
+			continue
+		}
+		if status.Code == 0 {
+			status.Code = code
+		}
+	}
+	if !status.Exited {
+		return serviceplane.ExitStatus{}, nil
+	}
+	return status, nil
 }
 
 func ignoreContainerNotFound(err error) error {

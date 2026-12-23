@@ -395,3 +395,72 @@ func TestContainerLauncher_RunningNeedsEveryMainAndSidecar(t *testing.T) {
 		})
 	}
 }
+
+
+// In a sandbox a job instance has exited only when every main container
+// has, with the first non-zero code in manifest order; the sidecars are
+// never read, and a main that is gone ends the instance as gone.
+func TestContainerLauncher_WaitReadsEveryMain(t *testing.T) {
+	unit := func() *serviceplane.Service {
+		return unitService(
+			unitContainer("api", serviceplane.RoleMain),
+			unitContainer("proxy", serviceplane.RoleSidecar),
+			unitContainer("worker", serviceplane.RoleMain),
+		)
+	}
+	cases := []struct {
+		name     string
+		set      func(*sandboxEngine)
+		want     serviceplane.ExitStatus
+		wantGone bool
+	}{
+		{name: "none exited"},
+		{name: "one main exited", set: func(e *sandboxEngine) { e.exited["api"], e.exitCodes["api"] = true, 4 }},
+		{name: "both exited", set: func(e *sandboxEngine) {
+			e.exited["api"], e.exited["worker"] = true, true
+			e.exitCodes["api"], e.exitCodes["worker"] = 0, 3
+		}, want: serviceplane.ExitStatus{Exited: true, Code: 3}},
+		{name: "both exited non-zero", set: func(e *sandboxEngine) {
+			e.exited["api"], e.exited["worker"] = true, true
+			e.exitCodes["api"], e.exitCodes["worker"] = 5, 3
+		}, want: serviceplane.ExitStatus{Exited: true, Code: 5}},
+		{name: "both exited 0", set: func(e *sandboxEngine) {
+			e.exited["api"], e.exited["worker"] = true, true
+		}, want: serviceplane.ExitStatus{Exited: true}},
+		{name: "one main gone", set: func(e *sandboxEngine) {
+			e.exited["api"] = true
+			e.gone["worker"] = true
+		}, wantGone: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := unit()
+			engine := newSandboxEngine(svc)
+			// The sidecar has exited with a code of its own: Wait never
+			// reads it.
+			engine.exited["proxy"], engine.exitCodes["proxy"] = true, 9
+			if tc.set != nil {
+				tc.set(engine)
+			}
+			got, err := testLauncher(t, engine).Wait(context.Background(), svc)
+			if tc.wantGone {
+				if !errors.Is(err, serviceplane.ErrInstanceGone) {
+					t.Fatalf("Wait = %+v, %v, want ErrInstanceGone", got, err)
+				}
+			} else if err != nil || got != tc.want {
+				t.Fatalf("Wait = %+v, %v, want %+v", got, err, tc.want)
+			}
+			if engine.index("exit-code proxy") >= 0 {
+				t.Fatalf("Wait read the sidecar: %v", engine.events)
+			}
+		})
+	}
+
+	t.Run("no main", func(t *testing.T) {
+		svc := unitService(unitContainer("proxy", serviceplane.RoleSidecar))
+		engine := newSandboxEngine(svc)
+		if _, err := testLauncher(t, engine).Wait(context.Background(), svc); !errors.Is(err, serviceplane.ErrInstanceGone) {
+			t.Fatalf("Wait of a unit with no main = %v, want ErrInstanceGone", err)
+		}
+	})
+}
