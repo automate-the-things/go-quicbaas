@@ -154,8 +154,8 @@ refuses to start on an invalid one, so check the unit's log after the restart.
 
 ```bash
 quicbaas rebalance plan
-quicbaas rebalance start --follow
-quicbaas rebalance status --operation <operation-id>
+quicbaas rebalance start
+quicbaas rebalance status
 ```
 
 Custom settings:
@@ -163,8 +163,7 @@ Custom settings:
 ```bash
 quicbaas rebalance start \
   --target-imbalance 0.05 \
-  --max-concurrent 2 \
-  --rate-limit 10240
+  --max-moves 4
 ```
 
 When to rebalance:
