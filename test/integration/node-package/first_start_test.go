@@ -441,10 +441,19 @@ func TestNodePackage_NoHardwareStartsSealed(t *testing.T) {
 
 	// The first unseal over the API: the operator initialises the barrier
 	// (which unseals it), the only way a node with no TPM leaves the sealed
-	// window on its first start.
+	// window on its first start. The CLI takes each PIN from a file, never
+	// from its arguments.
+	soPINFile := filepath.Join(n.dir, "so-pin")
+	if err := os.WriteFile(soPINFile, []byte(testSOPin), 0o600); err != nil {
+		t.Fatalf("write the SO PIN file: %v", err)
+	}
+	userPINFile := filepath.Join(n.dir, "user-pin")
+	if err := os.WriteFile(userPINFile, []byte(testUserPin), 0o600); err != nil {
+		t.Fatalf("write the User PIN file: %v", err)
+	}
 	out, err := n.cli(t, anonymous, "grpc", "barrier", "init",
 		"--barrier-strategy", "passphrase", "--passphrase", testPassphrase,
-		"--so-pin", testSOPin, "--user-pin", testUserPin)
+		"--so-pin-file", soPINFile, "--user-pin-file", userPINFile)
 	if err != nil {
 		t.Fatalf("barrier init over gRPC: %v\noutput:\n%s", err, out)
 	}
