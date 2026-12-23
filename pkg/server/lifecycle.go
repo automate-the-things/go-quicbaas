@@ -885,7 +885,7 @@ func (s *Server) wireTrustedCA() {
 	s.mu.RLock()
 	svc := s.quicBaaSService
 	s.mu.RUnlock()
-	if svc == nil || s.xkmsCA == nil {
+	if svc == nil {
 		return
 	}
 	ca := s.trustedCAService()
@@ -930,7 +930,7 @@ func (s *Server) bindCAToXKMSService() {
 		trustDomain = s.config.IAM.SPIFFETrustDomain
 	}
 	x.SetSPIFFETrustDomain(trustDomain)
-	x.SetCA(withCallerTenant(pc, s.xkmsCA, trustDomain))
+	x.SetCA(withCallerTenant(pc, ca, trustDomain))
 }
 
 // issueTLSCertFromExternalCA configures TLS using the externally injected CA.

@@ -22,10 +22,12 @@ import (
 // the REST /api/v1/xkms/ca/* routes, the MCP xkms.ca.* tools and the embedded
 // transport's Security().TrustedCA() (#1330). The adapter lives in the
 // untagged pkg/api/xkmsca, so a build without the rest tag still serves
-// the CA. It returns nil before a CA is adopted.
+// the CA. It returns nil before a CA is adopted. The CA is read once through
+// CA(), under the lock UpdateCA replaces it under.
 func (s *Server) trustedCAService() service.TrustedCAService {
-	if s.xkmsCA == nil {
+	ca := s.CA()
+	if ca == nil {
 		return nil
 	}
-	return xkmsca.New(s.xkmsCA, s.config.IAM.SPIFFETrustDomain)
+	return xkmsca.New(ca, s.config.IAM.SPIFFETrustDomain)
 }
