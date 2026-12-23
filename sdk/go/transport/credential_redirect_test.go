@@ -15,7 +15,11 @@ package transport
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -93,16 +97,59 @@ func TestCredentialRedirectPolicy_PrevErrorAndDefaultLimit(t *testing.T) {
 	if err := CredentialRedirectPolicy(func(*http.Request, []*http.Request) error { return stop })(req, []*http.Request{req}); !errors.Is(err, stop) {
 		t.Fatalf("err = %v, want the caller's error", err)
 	}
-	via := make([]*http.Request, MaxRedirects)
+	// net/http's default: the tenth redirect is refused, the ninth followed.
+	via := make([]*http.Request, 10)
 	for i := range via {
 		via[i] = req
 	}
 	policy := CredentialRedirectPolicy(nil)
 	if err := policy(req, via); err == nil {
-		t.Fatalf("want an error after %d redirects", MaxRedirects)
+		t.Fatal("want an error after 10 redirects")
+	}
+	if err := policy(req, via[:9]); err != nil {
+		t.Fatalf("nine redirects: %v", err)
 	}
 	if err := policy(req, via[:1]); err != nil {
 		t.Fatalf("one redirect: %v", err)
+	}
+}
+
+// TestCredentialRedirectFile_ExportedAPI pins what credential_redirect.go
+// exports: the shared policy, its options, its error and the header rule. The redirect
+// limit is net/http's and stays private.
+func TestCredentialRedirectFile_ExportedAPI(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "credential_redirect.go", nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	var got []string
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Recv == nil && d.Name.IsExported() {
+				got = append(got, d.Name.Name)
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch sp := spec.(type) {
+				case *ast.ValueSpec:
+					for _, n := range sp.Names {
+						if n.IsExported() {
+							got = append(got, n.Name)
+						}
+					}
+				case *ast.TypeSpec:
+					if sp.Name.IsExported() {
+						got = append(got, sp.Name.Name)
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(got)
+	want := []string{"AllowPlaintextCredentials", "CredentialPolicyOption", "CredentialRedirectPolicy", "ErrInsecureRedirect", "HasCredentialHeader", "PlaintextCredentialGuard", "RefusePlaintextWhen"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("credential_redirect.go exports %v, want %v", got, want)
 	}
 }
 
@@ -116,6 +163,101 @@ func TestCredentialRedirectPolicy_ErrorRedactsPassword(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "hunter2") {
 		t.Fatalf("error leaks the URL password: %v", err)
+	}
+}
+
+// roundTripFunc adapts a function to http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// closeRecorder is a request body that records whether it was closed.
+type closeRecorder struct {
+	strings.Reader
+	closed bool
+}
+
+func (c *closeRecorder) Close() error { c.closed = true; return nil }
+
+// TestPlaintextCredentialGuard is the table of the shared policy's
+// plaintext refusal and its two transport-specific options: the caller's
+// opt-in (AllowPlaintextCredentials) and REST's marked hops
+// (RefusePlaintextWhen), which the opt-in never relaxes.
+func TestPlaintextCredentialGuard(t *testing.T) {
+	refusal := errors.New("test: plaintext refusal")
+	markHeader := func(r *http.Request) bool { return r.Header.Get("X-Test-Marked") != "" }
+	cases := []struct {
+		name    string
+		url     string
+		header  string
+		marked  bool
+		opts    []CredentialPolicyOption
+		refused bool
+	}{
+		{name: "plaintext with credential refused by default", url: "http://h/", header: "Authorization", refused: true},
+		{name: "https with credential passes", url: "https://h/", header: "Authorization"},
+		{name: "plaintext without credential passes", url: "http://h/"},
+		{name: "opt-in lets plaintext credential through", url: "http://h/", header: "Cookie", opts: []CredentialPolicyOption{AllowPlaintextCredentials(true)}},
+		{name: "opt-in false still refuses", url: "http://h/", header: "Cookie", opts: []CredentialPolicyOption{AllowPlaintextCredentials(false)}, refused: true},
+		{name: "marked hop refused despite opt-in", url: "http://h/", header: "X-QuicBaaS-BasicAuth-Pass", marked: true, opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}, refused: true},
+		{name: "unmarked hop with opt-in and marker passes", url: "http://h/", header: "X-QuicBaaS-BasicAuth-Pass", opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}},
+		{name: "marked https hop passes", url: "https://h/", header: "Authorization", marked: true, opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}},
+		{name: "marked hop without credential passes", url: "http://h/", marked: true, opts: []CredentialPolicyOption{RefusePlaintextWhen(markHeader)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := false
+			guard := PlaintextCredentialGuard(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				sent = true
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			}), refusal, tc.opts...)
+			body := &closeRecorder{Reader: *strings.NewReader("payload")}
+			req, _ := http.NewRequest(http.MethodPost, tc.url, body)
+			if tc.header != "" {
+				req.Header.Set(tc.header, "v")
+			}
+			if tc.marked {
+				req.Header.Set("X-Test-Marked", "1")
+			}
+			resp, err := guard.RoundTrip(req)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			if tc.refused {
+				if !errors.Is(err, refusal) {
+					t.Fatalf("err = %v, want the transport's refusal", err)
+				}
+				if sent {
+					t.Fatal("refused hop reached base")
+				}
+				if !body.closed {
+					t.Fatal("refused hop's body not closed")
+				}
+				return
+			}
+			if err != nil || !sent {
+				t.Fatalf("err = %v, sent = %v; want the hop passed to base", err, sent)
+			}
+		})
+	}
+}
+
+// TestPlaintextCredentialGuard_ErrorRedactsPassword checks the refusal
+// names the hop without its userinfo password.
+func TestPlaintextCredentialGuard_ErrorRedactsPassword(t *testing.T) {
+	refusal := errors.New("test: plaintext refusal")
+	guard := PlaintextCredentialGuard(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("refused hop reached base")
+		return nil, nil
+	}), refusal)
+	req, _ := http.NewRequest(http.MethodGet, "http://u:hunter2@h/", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	_, err := guard.RoundTrip(req)
+	if !errors.Is(err, refusal) {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("refusal leaks the password: %v", err)
 	}
 }
 
