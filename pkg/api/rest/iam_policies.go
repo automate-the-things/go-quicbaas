@@ -25,6 +25,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ListPolicies handles GET /api/v1/tenants/{tenant_id}/policies - List policies in a tenant.
@@ -640,6 +641,12 @@ func (h *IAMHandler) CheckAccess(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A check is answered only for the caller's own tenant, as over gRPC.
+	if err := pepSubjectTenant(ctx, "rest.PEPCheck", &checkReq.Subject); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
 	// Perform authorization check
 	checkResp, err := engine.Evaluate(ctx, &checkReq)
 	if err != nil {
@@ -648,6 +655,23 @@ func (h *IAMHandler) CheckAccess(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, checkResp)
+}
+
+// pepSubjectTenant confines a PEP check to the caller's own tenant, as gRPC
+// does: it resolves subject.TenantID and the legacy alias subject.Tenant with
+// tenantctx.Target, returns the first refusal, and sets subject.TenantID to
+// the resolved tenant. Checking both refuses a foreign alias beside the
+// caller's own tenant_id. An empty tenant means the caller's own.
+func pepSubjectTenant(ctx context.Context, op string, subject *iam.Subject) error {
+	tenantID, err := tenantctx.Target(ctx, op, subject.TenantID)
+	if err != nil {
+		return err
+	}
+	if _, err := tenantctx.Target(ctx, op, subject.Tenant); err != nil {
+		return err
+	}
+	subject.TenantID = tenantID
+	return nil
 }
 
 // BatchCheckAccess handles POST /api/v1/pep/batch-check - PEP batch authorization check.
@@ -693,6 +717,16 @@ func (h *IAMHandler) BatchCheckAccess(w http.ResponseWriter, r *http.Request) {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "policy engine not initialized"))
 		return
+	}
+
+	// Resolve the tenant of every check before evaluating any: a check is
+	// answered only for the caller's own tenant, and one foreign tenant
+	// refuses the whole call.
+	for i := range batchReq.Checks {
+		if err := pepSubjectTenant(ctx, "rest.PEPCheckBatch", &batchReq.Checks[i].Subject); err != nil {
+			h.server.handleServiceError(w, r, err)
+			return
+		}
 	}
 
 	// Perform batch authorization checks

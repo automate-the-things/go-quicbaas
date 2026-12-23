@@ -302,7 +302,7 @@ func TestServiceVolumes_LaunchAttaches(t *testing.T) {
 	if len(mounts) != 1 || !strings.HasPrefix(mounts[0].Source, rig.staging+string(filepath.Separator)) {
 		t.Fatalf("mounts = %+v, want one bind mount of the staged volume at /var/lib/web", run.Mounts)
 	}
-	if got := vr.Attached(serviceContainerName(svc)); len(got) != 1 || got[0].Claim.Name != dataClaim {
+	if got := vr.Attached(serviceInstanceName(svc)); len(got) != 1 || got[0].Claim.Name != dataClaim {
 		t.Fatalf("Attached = %+v, want the data volume", got)
 	}
 }
@@ -354,7 +354,7 @@ func TestServiceVolumes_FailedLaunchReleases(t *testing.T) {
 			if tc.started != "" && !slices.Contains(inner.fake.removed, tc.started) {
 				t.Fatalf("removed %v, want the started container", inner.fake.removed)
 			}
-			if got := vr.Attached(serviceContainerName(svc)); len(got) != 0 {
+			if got := vr.Attached(serviceInstanceName(svc)); len(got) != 0 {
 				t.Fatalf("Attached = %+v after a failed launch", got)
 			}
 			inner.runErr = nil
@@ -407,7 +407,7 @@ func TestServiceVolumes_HaltReleases(t *testing.T) {
 			if rig.prov.count("delete", dataClaim) != 0 {
 				t.Fatalf("calls %v: a halt deleted the volume", rig.prov.calls)
 			}
-			if got := vr.Attached(serviceContainerName(svc)); len(got) != 0 {
+			if got := vr.Attached(serviceInstanceName(svc)); len(got) != 0 {
 				t.Fatalf("Attached = %+v after Halt", got)
 			}
 		})
@@ -436,7 +436,7 @@ func TestServiceVolumes_RestartTakesOver(t *testing.T) {
 				t.Fatalf("Close: %v", err)
 			}
 			engine, vr = rig.engine(inner)
-			name := serviceContainerName(svc)
+			name := serviceInstanceName(svc)
 			if got := vr.Attached(name); len(got) != 1 || got[0].Claim.Name != dataClaim {
 				t.Fatalf("Attached after restart = %+v, want the data volume", got)
 			}
@@ -477,7 +477,7 @@ func TestServiceVolumes_SecondSlotRefused(t *testing.T) {
 	if err := l.Launch(context.Background(), volumeTestService("acme", "web", "b")); !errors.Is(err, orchestration.ErrVolumeInUse) {
 		t.Fatalf("second slot = %v, want ErrVolumeInUse", err)
 	}
-	if got := vr.Attached(serviceContainerName(first)); len(got) != 1 || got[0].Claim.Name != dataClaim {
+	if got := vr.Attached(serviceInstanceName(first)); len(got) != 1 || got[0].Claim.Name != dataClaim {
 		t.Fatalf("first slot's volumes = %+v, want the data volume", got)
 	}
 	if rig.prov.count("unmount", dataClaim) != 0 {
@@ -487,7 +487,7 @@ func TestServiceVolumes_SecondSlotRefused(t *testing.T) {
 	if err := l.Launch(context.Background(), other); err != nil {
 		t.Fatalf("other tenant's Launch: %v", err)
 	}
-	if got := vr.Attached(serviceContainerName(other)); len(got) != 1 || got[0].Claim.Name != serviceVolumeName("globex", "web", "data") {
+	if got := vr.Attached(serviceInstanceName(other)); len(got) != 1 || got[0].Claim.Name != serviceVolumeName("globex", "web", "data") {
 		t.Fatalf("other tenant's volumes = %+v", got)
 	}
 }
