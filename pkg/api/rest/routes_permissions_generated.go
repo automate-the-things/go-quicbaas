@@ -366,6 +366,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"GET /api/v1/xkms/backends/{id}":                                                   {auth: RouteAuthPermission, resource: "backends", action: "read"},
 	"GET /api/v1/xkms/ca/bundle":                                                       permEntry(qrdbsdk.PermissionCARead),
 	"GET /api/v1/xkms/ca/cert":                                                         permEntry(qrdbsdk.PermissionCARead),
+	"GET /api/v1/xkms/ca/node-link-trust":                                              permEntry(qrdbsdk.PermissionCARead),
 	"GET /api/v1/xkms/ca/revoked/{serial}":                                             {auth: RouteAuthPermission, resource: "certs", action: "read"},
 	"GET /api/v1/xkms/certs":                                                           {auth: RouteAuthPermission, resource: "certs", action: "list"},
 	"GET /api/v1/xkms/certs/{id}":                                                      {auth: RouteAuthPermission, resource: "certs", action: "read"},

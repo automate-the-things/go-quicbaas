@@ -92,7 +92,10 @@ func configTestService() *serviceplane.Service {
 	svc.Manifest.Tenant = "acme"
 	svc.Manifest.Name = "web"
 	svc.Manifest.Role = "reader"
-	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Containers = []serviceplane.Container{{
+		Name:  "web",
+		Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"},
+	}}
 	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
 	svc.Manifest.Resources = serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20}
 	svc.Grants = map[serviceplane.GrantKind]string{serviceplane.GrantRBAC: "reader@" + configTestPrincipal}

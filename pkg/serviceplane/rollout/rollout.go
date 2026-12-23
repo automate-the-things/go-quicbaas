@@ -339,7 +339,8 @@ type Record struct {
 	Epoch      uint64     `json:"epoch"`
 	From       Slot       `json:"from,omitempty"`
 	To         Slot       `json:"to"`
-	// Version, Image (the image digest) and KeyID identify the release
+	// Version, Image (the image digest of the unit's first main container)
+	// and KeyID identify the release
 	// the record is for.
 	Version string `json:"version"`
 	Image   string `json:"image"`
@@ -365,8 +366,13 @@ func (s ABSwitch) appendRecords(ctx context.Context, r *Rollout) error {
 	}
 	base := Record{
 		Tenant: r.Tenant, Service: r.Service, Generation: r.Generation, Epoch: r.Epoch,
-		From: r.From, To: r.To, Version: r.Target.Version, Image: r.Target.Manifest.Image.Digest,
+		From: r.From, To: r.To, Version: r.Target.Version,
 	}
+	main, ok := r.Target.Manifest.MainContainer()
+	if !ok {
+		return fmt.Errorf("rollout: %s/%s: the release's manifest has no main container to record", r.Tenant, r.Service)
+	}
+	base.Image = main.Image.Digest
 	if r.Target.Signed != nil {
 		base.KeyID = r.Target.Signed.KeyID
 	}
