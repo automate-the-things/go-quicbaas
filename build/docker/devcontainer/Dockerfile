@@ -82,6 +82,7 @@ RUN --mount=type=secret,id=goproxy \
     go install "golang.org/x/vuln/cmd/govulncheck@$(pin GOVULNCHECK_VERSION)"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@$(pin ACTIONLINT_VERSION)"; \
     # gosec as `make install-gosec` builds it, with the GO_TOOL_DEPENDENCY_FLOORS raised.
+    # The tool is resolved again after its floors: a raised module can import a module go.sum does not have yet.
     gosec_version="$(pin GOSEC_VERSION)"; \
     mkdir /tmp/gosec; cd /tmp/gosec; \
     go mod init build.local/gosec; \
@@ -89,6 +90,7 @@ RUN --mount=type=secret,id=goproxy \
     for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
     done; \
+    go get "github.com/securego/gosec/v2/cmd/gosec@${gosec_version}"; \
     go build -ldflags "-X main.Version=${gosec_version}" -o "${GOBIN}/gosec" github.com/securego/gosec/v2/cmd/gosec; \
     cd /; rm -rf /tmp/gosec; \
     "${GOBIN}/gosec" -version; \
@@ -100,6 +102,7 @@ RUN --mount=type=secret,id=goproxy \
     for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
     done; \
+    go get "github.com/aquasecurity/trivy/cmd/trivy@${trivy_version}"; \
     go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${trivy_version#v}" -o "${GOBIN}/trivy" github.com/aquasecurity/trivy/cmd/trivy; \
     cd /; rm -rf /tmp/trivy /tmp/tools-mod; \
     "${GOBIN}/trivy" --version
