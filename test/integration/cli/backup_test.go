@@ -173,10 +173,9 @@ func TestBackupCreateWithEncryption(t *testing.T) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("encrypted-backup")
-		// AES-256 requires exactly 32 bytes
-		encryptKey := "12345678901234567890123456789012"
 
-		cmd := BackupCreateWithEncryptionCommand(backupName, "aes256", encryptKey)
+		// No key is passed: the node encrypts with its own backup key.
+		cmd := BackupCreateWithEncryptionCommand(backupName, "aes256")
 		backupID := runBackupCreate(t, runner, cmd, backupName)
 
 		// Cleanup
@@ -208,7 +207,6 @@ func TestBackupCreateWithAllOptions(t *testing.T) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("allopts-backup")
-		encryptKey := "12345678901234567890123456789012"
 		storagePath := "/tmp/quicbaas-test-backups"
 
 		cmd := BackupCreateWithAllOptionsCommand(
@@ -216,7 +214,6 @@ func TestBackupCreateWithAllOptions(t *testing.T) {
 			true,   // incremental
 			"zstd", // compression
 			"aes256",
-			encryptKey,
 			storagePath,
 		)
 		backupID := runBackupCreate(t, runner, cmd, backupName)
@@ -253,18 +250,24 @@ func TestBackupCreateInvalidEncryption(t *testing.T) {
 	})
 }
 
-// TestBackupCreateEncryptionWithoutKey tests that encryption without key fails.
+// TestBackupCreateEncryptionWithoutKey tests that encryption without a key
+// succeeds: the node encrypts with its own backup key.
 func TestBackupCreateEncryptionWithoutKey(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateEncryptionNoKey", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
 
 		backupName := UniqueKey("encrypt-nokey")
-		cmd := BackupCreateErrorEncryptionWithoutKeyCommand(backupName)
-		runner.RunAndAssert(cmd)
+		cmd := BackupCreateEncryptionWithoutKeyCommand(backupName)
+		backupID := runBackupCreate(t, runner, cmd, backupName)
+
+		// Cleanup
+		cleanup := BackupDeleteCommand(backupID, true)
+		runner.Run(cleanup)
 	})
 }
 
-// TestBackupCreateEncryptionInvalidKeyLength tests that encryption with wrong key length fails.
+// TestBackupCreateEncryptionInvalidKeyLength tests that a create given
+// --encrypt-key is refused, whatever the key's length.
 func TestBackupCreateEncryptionInvalidKeyLength(t *testing.T) {
 	RunForAllTransports(t, "BackupCreateEncryptionBadKey", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -497,7 +500,8 @@ func TestBackupRestoreWithoutVerify(t *testing.T) {
 	})
 }
 
-// TestBackupRestoreWithSkipExisting tests restoring with skip-existing option.
+// TestBackupRestoreWithSkipExisting tests that a restore with the
+// skip-existing option is refused.
 func TestBackupRestoreWithSkipExisting(t *testing.T) {
 	RunForAllTransports(t, "BackupRestoreSkipExisting", func(t *testing.T, runner *TestRunner) {
 		runner.RequireBackupAvailable()
@@ -507,8 +511,11 @@ func TestBackupRestoreWithSkipExisting(t *testing.T) {
 		createCmd := BackupCreateCommand(backupName)
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
-		// Restore with skip-existing
+		// Restore with skip-existing is refused: the node cannot skip
+		// existing keys, so nothing is restored.
 		restoreCmd := BackupRestoreWithSkipExistingCommand(backupID, true)
+		require.False(t, restoreCmd.ExpectSuccess, "restore with skip-existing must expect failure")
+		require.Contains(t, restoreCmd.ExpectError, restoreSkipExistingRefusal)
 		runner.RunAndAssert(restoreCmd)
 
 		// Cleanup
@@ -723,9 +730,9 @@ func TestBackupVerifyEncrypted(t *testing.T) {
 
 		encryptKey := "12345678901234567890123456789012"
 
-		// Create an encrypted backup first
+		// Create an encrypted backup first; the node encrypts with its own key.
 		backupName := UniqueKey("verifye-backup")
-		createCmd := BackupCreateWithEncryptionCommand(backupName, "aes256", encryptKey)
+		createCmd := BackupCreateWithEncryptionCommand(backupName, "aes256")
 		backupID := runBackupCreate(t, runner, createCmd, backupName)
 
 		// Verify encrypted backup
