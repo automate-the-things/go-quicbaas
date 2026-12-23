@@ -226,7 +226,6 @@ func (c *serviceConfig) resolve(ctx context.Context, refs []orchestration.Contai
 	return out, nil
 }
 
-
 // authorizeRead decides whether subject, the principal the service's role
 // is bound to, may read the parameter at path: the path must be in the
 // store's canonical form, the role must hold the parameters read
