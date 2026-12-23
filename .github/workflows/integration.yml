@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   # Picks the pool the integration tests run on, with the same selector as ci.yml's `Balanced runner pool` step.
@@ -322,6 +322,10 @@ jobs:
             emit "$HOSTED" "$HOSTED"
           fi
 
+      # v1.34: the full history for the changed-files diff. No credential is
+      # left in the checkout. CUSTOMIZE: scripts/docs-only.sh diffs the local
+      # history, so every event takes the full history.
+
   integration-test:
     name: Integration Tests
     # The preflight runner_docker pool, as ci.yml's Docker jobs.
@@ -348,7 +352,7 @@ jobs:
           df -h
 
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7.0.1
 
       # A pool runner's environment names LAN addresses and host names; mask them before any step can print one.
       - name: Mask the LAN addresses
@@ -357,7 +361,7 @@ jobs:
         run: scripts/ci-mask-lan.sh
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: ${{ runner.environment != 'self-hosted' }}
@@ -380,7 +384,7 @@ jobs:
       # The service logs are the only evidence of a failed run, and the stack is gone before any later step.
       - name: Upload integration test results
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: integration-test-results
           path: |

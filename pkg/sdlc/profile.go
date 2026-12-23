@@ -54,8 +54,6 @@ const (
 	StageReview ArtifactStage = "review"
 	// StageChecks is the forge's checks on the head.
 	StageChecks ArtifactStage = "checks"
-	// StageTrain is the merge train the change rides.
-	StageTrain ArtifactStage = "train"
 	// StageMerge is the merge itself.
 	StageMerge ArtifactStage = "merge"
 	// StageIssueClosed is the issue closed by the merge.
@@ -76,7 +74,7 @@ func (b *ProjectBinding) ArtifactChain() []ChainLink {
 	if b == nil {
 		return nil
 	}
-	_, counting := b.TrainReviewer()
+	_, counting := b.CountingReviewer()
 	return []ChainLink{
 		{Stage: StageIssue, Setting: "readiness", Enabled: b.Readiness.RequireAcceptanceCriteria && !b.Readiness.SkipDependencies},
 		{Stage: StageBranch, Setting: "strategy", Enabled: true},
@@ -85,10 +83,23 @@ func (b *ProjectBinding) ArtifactChain() []ChainLink {
 		{Stage: StagePullRequest, Setting: "strategy", Enabled: true},
 		{Stage: StageReview, Setting: "reviewer", Enabled: counting || b.Review.RequiredApprovals > 0},
 		{Stage: StageChecks, Setting: "review.require_green_checks", Enabled: b.Review.RequireGreenChecks},
-		{Stage: StageTrain, Setting: "merge_train", Enabled: b.TrainEnabled()},
 		{Stage: StageMerge, Setting: "strategy", Enabled: true},
 		{Stage: StageIssueClosed, Setting: "forge", Enabled: true},
 	}
+}
+
+// CountingReviewer answers the first reviewer profile whose verdict counts
+// toward merge, if the binding has one.
+func (b *ProjectBinding) CountingReviewer() (ReviewerProfile, bool) {
+	if b == nil {
+		return ReviewerProfile{}, false
+	}
+	for _, profile := range b.ReviewerProfiles() {
+		if profile.Counts {
+			return profile, true
+		}
+	}
+	return ReviewerProfile{}, false
 }
 
 // profileRule is one setting the ai-native profile requires.
@@ -103,10 +114,9 @@ type profileRule struct {
 // first that fails is the one reported.
 var aiNativeRules = []profileRule{
 	{StageVerification, "verification", "at least one verification command", func(b *ProjectBinding) bool { return len(b.Verification) > 0 }},
-	{StageReview, "reviewer", "a reviewer profile whose verdict counts toward merge", func(b *ProjectBinding) bool { _, ok := b.TrainReviewer(); return ok }},
+	{StageReview, "reviewer", "a reviewer profile whose verdict counts toward merge", func(b *ProjectBinding) bool { _, ok := b.CountingReviewer(); return ok }},
 	{StageReview, "review.require_independent_reviewer", "true", func(b *ProjectBinding) bool { return b.Review.RequireIndependentReviewer }},
 	{StageChecks, "review.require_green_checks", "true", func(b *ProjectBinding) bool { return b.Review.RequireGreenChecks }},
-	{StageTrain, "merge_train.disabled", "false", func(b *ProjectBinding) bool { return !b.MergeTrain.Disabled }},
 	{StageIssue, "readiness.require_acceptance_criteria", "true", func(b *ProjectBinding) bool { return b.Readiness.RequireAcceptanceCriteria }},
 	{StageIssue, "readiness.skip_dependencies", "false", func(b *ProjectBinding) bool { return !b.Readiness.SkipDependencies }},
 }

@@ -44,14 +44,16 @@ import (
 
 // credentialAuthRefusals lists the 401/403 texts the credential legs print
 // that authRefusalIndicators does not list (the SDK REST/QUIC client prints
-// "(status 401)", the MCP client "unauthorized (401)", and typed errors carry
-// the UNAUTHORIZED/FORBIDDEN code names). A refusal is a real auth failure and
+// "(status 401)", the MCP client "unauthorized (401)" before mcp-go v1 and
+// "authorization required" from mcp-go v1 on, and typed errors carry the
+// UNAUTHORIZED/FORBIDDEN code names). A refusal is a real auth failure and
 // must never be read as the not-configured answer.
 var credentialAuthRefusals = []string{
 	"status 401",
 	"status 403",
 	"(401)",
 	"(403)",
+	"authorization required",
 	"UNAUTHORIZED",
 	"FORBIDDEN",
 	"unauthorized",

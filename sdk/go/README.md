@@ -89,7 +89,7 @@ rebalance service, as on the embedded transport.
 - **RBAC**: Role-based access control
 - **DynamicSecrets**: Dynamic credential generation
 - **Certificate**: Certificate management
-- **ClusterDEK**: Cluster data encryption key management
+- **TenantDEK**: go-qrdb's per-tenant data encryption keyring (rotate, retire, encrypt, decrypt, rewrap)
 
 ### Identity & Access
 - **IAM**: Identity and access management with multi-tenancy
@@ -197,6 +197,27 @@ client, err := quicbaas.NewClient("localhost:50051",
     }),
 )
 ```
+
+## Credentials over plaintext http
+
+The REST and MCP transports refuse, before anything is sent, a request that
+carries a credential header (`Authorization`, `Proxy-Authorization`,
+`Cookie` or the basic-auth headers) on any hop that is not `https`. The error
+wraps `rest.ErrPlaintextBearer` or `mcp.ErrPlaintextBearer`.
+
+For local development against a plaintext server only, opt in explicitly:
+
+```go
+client, err := quicbaas.NewClient("http://localhost:8080",
+    quicbaas.WithREST(),
+    quicbaas.WithAuthToken(token),
+    quicbaas.WithInsecurePlaintextCredentials(),
+)
+```
+
+The option is off by default and no environment variable turns it on. It
+never relaxes the barrier-secret rule, the tenant barrier verbs' plaintext
+refusal, the SO PIN and PIN hop guards or the redirect policy.
 
 ## Advanced Features
 

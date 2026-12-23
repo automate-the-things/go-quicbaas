@@ -78,6 +78,18 @@ RUN /bin/sh -c DEVCACHE_GOPROXY=\"\$(cat /run/secrets/devcache_goproxy)\"; expor
 RUN |1 GO_VERSION=1 /bin/sh -c DEVCACHE_GOPROXY=\"\$(cat /run/secrets/devcache_goproxy)\" # buildkit" "$clean_config"
 [ "$rc" = 0 ] || fail "(5) secret read in a RUN script exited $rc: $(< "$work/err")"
 
+# (5b) a config Env holding a credential's shape fails, without the value;
+# the token is built here, so no token-shaped literal is committed.
+tok="ghp_$(printf '%036d' 0)"
+check "$clean_history" "{\"Env\":[\"PATH=/usr/bin\",\"GH_TOKEN=$tok\"]}"
+expect_fail 5b 'its config (env, labels, command) carries a credential'
+[[ "$(< "$work/err")" != *"$tok"* ]] || fail "(5b) stderr carries the token"
+
+# (5c) a history entry with a URL password fails, without the value.
+check "$clean_history
+RUN /bin/sh -c curl https://u:$sentinel@example.invalid/x # buildkit" "$clean_config"
+expect_fail 5c 'history entry 4 carries a credential'
+
 # tree <dir>: runs --tree on dir; sets rc and leaves stderr in $work/err.
 tree() {
   bash "$script" --tree "$1" > "$work/out" 2> "$work/err" && rc=0 || rc=$?

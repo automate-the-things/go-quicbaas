@@ -890,21 +890,6 @@ func (b *e2eAgentBackend) spawnCount() int {
 	return len(b.spawns)
 }
 
-// workerSpawnCount is how many sessions were spawned for workers. The merge
-// train's builder is an unprompted session on a train branch spawned on the
-// same backend, so a spawn whose spec is on a train branch is not counted.
-func (b *e2eAgentBackend) workerSpawnCount() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := 0
-	for _, spec := range b.specs {
-		if !sdlc.IsTrainBranch(spec.Branch.Name) {
-			n++
-		}
-	}
-	return n
-}
-
 // peakLiveSessions is the most sessions the backend held open at once over
 // the job's life: a session closed before the next spawn counts once.
 func (b *e2eAgentBackend) peakLiveSessions() int {
@@ -1552,8 +1537,9 @@ func registerFactoryProject(t *testing.T, srv *server.Server, backend *e2eAgentB
 		Worker:       workerRef,
 		Verification: []string{"test -f WORK.md"},
 		Review: sdlc.ReviewPolicy{RequiredApprovals: 1, RequireIndependentReviewer: true, RequireGreenChecks: true,
-			Reviewers: map[string]string{"codex": sdlc.ModelFamilyOpenAI}},
+			Reviewers: map[string]string{"codex": "openai"}},
 		MaxReviewRounds: 3,
+		OpenPRCap:       3,
 	}, service.BindOptions{})
 	require.NoError(t, bindErr, "binding the project")
 	return projectID
@@ -1734,7 +1720,7 @@ func TestSDLCRunner_LabelledIssueBecomesBranchPullRequestReviewMerge(t *testing.
 }
 
 // CI logs the classification e2e tests feed the pipeline, one per verdict of
-// pkg/cifault. They are the shapes pkg/sdlc's checks triage tests pin.
+// pkg/sdlc/cifault. They are the shapes pkg/sdlc's checks triage tests pin.
 const (
 	e2eLogStamp = "2026-09-12T17:58:40.5536932Z "
 

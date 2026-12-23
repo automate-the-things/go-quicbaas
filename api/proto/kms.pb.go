@@ -3611,6 +3611,8 @@ type UnwrapKeyRequest struct {
 	// Source key ID and version for AAD verification (from export response)
 	SourceKeyId   string `protobuf:"bytes,8,opt,name=source_key_id,json=sourceKeyId,proto3" json:"source_key_id,omitempty"`
 	SourceVersion uint64 `protobuf:"varint,9,opt,name=source_version,json=sourceVersion,proto3" json:"source_version,omitempty"`
+	// Whether the unwrapped key can be exported again (default false)
+	Exportable    bool `protobuf:"varint,10,opt,name=exportable,proto3" json:"exportable,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3706,6 +3708,13 @@ func (x *UnwrapKeyRequest) GetSourceVersion() uint64 {
 		return x.SourceVersion
 	}
 	return 0
+}
+
+func (x *UnwrapKeyRequest) GetExportable() bool {
+	if x != nil {
+		return x.Exportable
+	}
+	return false
 }
 
 type UnwrapKeyResponse struct {
@@ -4791,8 +4800,13 @@ type SecretRotationPolicy struct {
 	NextRotation    int64                  `protobuf:"varint,3,opt,name=next_rotation,json=nextRotation,proto3" json:"next_rotation,omitempty"` // Unix timestamp
 	RetainVersions  int32                  `protobuf:"varint,4,opt,name=retain_versions,json=retainVersions,proto3" json:"retain_versions,omitempty"`
 	RotationLambda  string                 `protobuf:"bytes,5,opt,name=rotation_lambda,json=rotationLambda,proto3" json:"rotation_lambda,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The sub-second parts of next_rotation and interval_seconds, 0 to
+	// 999999999: a policy read and written back keeps its deadline and interval
+	// to the nanosecond.
+	NextRotationNanos int32 `protobuf:"varint,6,opt,name=next_rotation_nanos,json=nextRotationNanos,proto3" json:"next_rotation_nanos,omitempty"`
+	IntervalNanos     int32 `protobuf:"varint,7,opt,name=interval_nanos,json=intervalNanos,proto3" json:"interval_nanos,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SecretRotationPolicy) Reset() {
@@ -4858,6 +4872,20 @@ func (x *SecretRotationPolicy) GetRotationLambda() string {
 		return x.RotationLambda
 	}
 	return ""
+}
+
+func (x *SecretRotationPolicy) GetNextRotationNanos() int32 {
+	if x != nil {
+		return x.NextRotationNanos
+	}
+	return 0
+}
+
+func (x *SecretRotationPolicy) GetIntervalNanos() int32 {
+	if x != nil {
+		return x.IntervalNanos
+	}
+	return 0
 }
 
 type StoreSecretRequest struct {
@@ -8992,7 +9020,7 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"\x12wrapping_algorithm\x18\x04 \x01(\x0e2\".quicbaas.kms.v1.WrappingAlgorithmR\x11wrappingAlgorithm\x12)\n" +
 	"\x10wrapped_material\x18\x05 \x01(\fR\x0fwrappedMaterial\x12\x1c\n" +
 	"\ttimestamp\x18\x06 \x01(\x03R\ttimestamp\x12\x18\n" +
-	"\aversion\x18\a \x01(\x04R\aversion\"\x8d\x03\n" +
+	"\aversion\x18\a \x01(\x04R\aversion\"\xad\x03\n" +
 	"\x10UnwrapKeyRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12&\n" +
 	"\x0fwrapping_key_id\x18\x02 \x01(\tR\rwrappingKeyId\x12Q\n" +
@@ -9002,7 +9030,11 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"\x04name\x18\x06 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\a \x01(\tR\vdescription\x12\"\n" +
 	"\rsource_key_id\x18\b \x01(\tR\vsourceKeyId\x12%\n" +
-	"\x0esource_version\x18\t \x01(\x04R\rsourceVersion\"\x99\x01\n" +
+	"\x0esource_version\x18\t \x01(\x04R\rsourceVersion\x12\x1e\n" +
+	"\n" +
+	"exportable\x18\n" +
+	" \x01(\bR\n" +
+	"exportable\"\x99\x01\n" +
 	"\x11UnwrapKeyResponse\x12,\n" +
 	"\x03key\x18\x01 \x01(\v2\x1a.quicbaas.kms.v1.KeyHandleR\x03key\x128\n" +
 	"\bmetadata\x18\x02 \x01(\v2\x1c.quicbaas.kms.v1.KeyMetadataR\bmetadata\x12\x1c\n" +
@@ -9097,13 +9129,15 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"expires_at\x18\a \x01(\x03R\texpiresAt\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd2\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa9\x02\n" +
 	"\x14SecretRotationPolicy\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12)\n" +
 	"\x10interval_seconds\x18\x02 \x01(\x03R\x0fintervalSeconds\x12#\n" +
 	"\rnext_rotation\x18\x03 \x01(\x03R\fnextRotation\x12'\n" +
 	"\x0fretain_versions\x18\x04 \x01(\x05R\x0eretainVersions\x12'\n" +
-	"\x0frotation_lambda\x18\x05 \x01(\tR\x0erotationLambda\"\xf4\x03\n" +
+	"\x0frotation_lambda\x18\x05 \x01(\tR\x0erotationLambda\x12.\n" +
+	"\x13next_rotation_nanos\x18\x06 \x01(\x05R\x11nextRotationNanos\x12%\n" +
+	"\x0einterval_nanos\x18\a \x01(\x05R\rintervalNanos\"\xf4\x03\n" +
 	"\x12StoreSecretRequest\x12\x1b\n" +
 	"\tsecret_id\x18\x01 \x01(\tR\bsecretId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +

@@ -102,3 +102,73 @@ func TestWithAttestationTrustAnchorsReExport_ReachableAndApplies(t *testing.T) {
 		})
 	}
 }
+
+// fakeAttestationVerifier satisfies the re-exported AttestationVerifier;
+// the server only stores it, so its verbs are never called here.
+type fakeAttestationVerifier struct{}
+
+var _ sdkservice.AttestationVerifier = (*fakeAttestationVerifier)(nil)
+
+func (*fakeAttestationVerifier) PutEndorsement(context.Context, *sdkservice.PutEndorsementRequest) (*sdkservice.Endorsement, error) {
+	return &sdkservice.Endorsement{}, nil
+}
+
+func (*fakeAttestationVerifier) ListEndorsements(context.Context, *sdkservice.ListEndorsementsRequest) (*sdkservice.ListEndorsementsResponse, error) {
+	return &sdkservice.ListEndorsementsResponse{}, nil
+}
+
+func (*fakeAttestationVerifier) DeleteEndorsement(context.Context, *sdkservice.DeleteEndorsementRequest) error {
+	return nil
+}
+
+func (*fakeAttestationVerifier) PutReferenceValues(context.Context, *sdkservice.PutReferenceValuesRequest) (*sdkservice.ReferenceValues, error) {
+	return &sdkservice.ReferenceValues{}, nil
+}
+
+func (*fakeAttestationVerifier) GetReferenceValues(context.Context, *sdkservice.GetReferenceValuesRequest) (*sdkservice.ReferenceValues, error) {
+	return &sdkservice.ReferenceValues{}, nil
+}
+
+func (*fakeAttestationVerifier) ListReferenceValues(context.Context) (*sdkservice.ListReferenceValuesResponse, error) {
+	return &sdkservice.ListReferenceValuesResponse{}, nil
+}
+
+func (*fakeAttestationVerifier) DeleteReferenceValues(context.Context, *sdkservice.DeleteReferenceValuesRequest) error {
+	return nil
+}
+
+func (*fakeAttestationVerifier) AppraiseQuote(context.Context, *sdkservice.AppraiseQuoteRequest) (*sdkservice.AttestationResult, error) {
+	return &sdkservice.AttestationResult{}, nil
+}
+
+func TestWithAttestationVerifierReExport_ReachableAndApplies(t *testing.T) {
+	tests := []struct {
+		name     string
+		verifier sdkservice.AttestationVerifier
+	}{
+		{"nil verifier", nil},
+		{"fake verifier", &fakeAttestationVerifier{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opt := WithAttestationVerifier(tt.verifier)
+			if opt == nil {
+				t.Fatal("WithAttestationVerifier returned a nil ServerOption")
+			}
+
+			srv, err := NewServer(TestServerConfig(), opt)
+			if err != nil {
+				t.Fatalf("NewServer with WithAttestationVerifier: %v", err)
+			}
+			if srv == nil {
+				t.Fatal("NewServer returned a nil server")
+			}
+		})
+	}
+
+	// The service-level option is re-exported too.
+	if sdkservice.WithAttestationVerifier(&fakeAttestationVerifier{}) == nil {
+		t.Fatal("service.WithAttestationVerifier returned a nil option")
+	}
+}

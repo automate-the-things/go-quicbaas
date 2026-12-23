@@ -56,7 +56,7 @@ is the document name and its `spec` holds `kind`, `version` and `spec`.
 | `role` | What a workload class may do | an agent role | the orchestrator |
 | `lifecycle` | Lifecycle transitions | a task or agent | the orchestrator |
 | `spend` | Spend caps | an account | the orchestrator, per turn |
-| `workload-network` | Which units may exchange traffic (§4) | units, by selector | the instance's port, by go-trusted-platform |
+| `workload-network` | Which units may exchange traffic (§4) | units, by selector | the network under the node: the node agent at every connection (`unit-network`), or the instance's port, by go-trusted-platform |
 | `plugin-admission` | Whether a package may be installed and its units launched: allowed publishers or publisher classes, required provenance and SBOM, the minimum isolation class per publisher class, the capability ceiling and the allowed scope | a package | the extension host at install, the node agent at every launch |
 | `plugin-grant` | The capabilities an installer granted a plugin, as the [capability grant](../plugin-capabilities/engineering.md) records them | a plugin instance | the extension host; its egress, mount and isolation parts through the kinds above |
 
@@ -153,13 +153,18 @@ Semantics:
 |---|---|---|---|
 | A container may start | the node agent's launch admission | go-quicbaas (`measured-launch`) | `admission`, `mount`, `trust` documents; the cluster manifest |
 | A key or secret is released; a certificate is issued | the Verifier and the key policy's release condition | go-xkms (`attested-key-release`, `attested-workload-identity`) | the key policy; the attestation result. Per the evidence and key-release protocol (go-xkms `docs/attested-key-release/engineering.md`) |
-| A unit's port carries a packet | OpenFlow at the instance's port | go-trusted-platform (`workload-network-policy`) | `workload-network` documents and instance records, through `sdk/go` |
+| A unit opens or accepts a connection, on a node with no platform | the node agent's connection path, at both ends | go-quicbaas (`unit-network`) | `workload-network` documents and instance records |
+| A unit's port carries a packet, on a node with the platform | OpenFlow at the instance's port | go-trusted-platform (`workload-network-policy`) | `workload-network` documents and instance records, through `sdk/go` |
 | An HTTP request reaches a workload that has no authorization of its own | the platform's reverse proxy | go-trusted-platform | the caller's service identity |
 | A platform API call is allowed | the RBAC and ABAC decision point | go-qrdb | roles and policies in go-qrdb |
 
 go-quicbaas signs, stores, verifies and serves every policy document. It
-enforces launch admission in the node agent and nothing on the wire.
-go-trusted-platform keeps no policy store of its own.
+enforces launch admission in the node agent. The `workload-network` kind is
+enforced by the network under the node: the node agent's connection path on a
+node with no platform, go-trusted-platform's SDN on a node with it, never
+both. A document with a rule the network under the node cannot enforce is
+refused at apply with a typed error naming the rule; none is stored
+unenforced. go-trusted-platform keeps no policy store of its own.
 
 ## 7. What the platform reads
 

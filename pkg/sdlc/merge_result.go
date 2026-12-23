@@ -213,9 +213,20 @@ func (p *publisher) FetchBase(plan publishPlan) (string, error) {
 			Output:  "the binding names no repository URL to fetch the base " + plan.Base + " from",
 		}
 	}
+	// The lookup runs with GIT_CONFIG_NOSYSTEM, so the worker image's
+	// transfer.credentialsInUrl=die (go-quicbaas#3467) does not reach it: a
+	// URL that carries a credential is refused here, before any git runs,
+	// and the URL itself is never echoed.
+	if repoURLCarriesCredential(p.project.Git.RepoURL) {
+		return "", &PublishCommandError{
+			TaskID:  p.taskID,
+			Command: "ls-remote --exit-code",
+			Output:  "the binding's repository URL carries a credential in its userinfo; git is not run with it (authenticate with the forge token, not the URL)",
+		}
+	}
 	ref := "refs/heads/" + plan.Base
 	probe := credentialHelperArgs(p.project.Git.RepoURL)
-	probe = append(probe, "ls-remote", "--exit-code", p.project.Git.RepoURL, ref)
+	probe = append(probe, "-c", "transfer.credentialsInUrl=die", "ls-remote", "--exit-code", p.project.Git.RepoURL, ref)
 	listed, err := p.gitEnv(plan, baseProbeEnv, probe...)
 	if err != nil {
 		return "", err
@@ -261,6 +272,24 @@ var baseProbeEnv = map[string]string{
 	"GIT_DIR":             "/dev/null/no-repository",
 	"GIT_CONFIG_NOSYSTEM": "1",
 	"GIT_CONFIG_GLOBAL":   "/dev/null",
+}
+
+// repoURLCarriesCredential reports whether an http or https URL carries
+// userinfo: a user, a password or a token before the host. Any userinfo is
+// refused, not only user:password (which is all git's transfer.credentialsInUrl
+// catches), because a forge token passed as the user is a credential too.
+func repoURLCarriesCredential(raw string) bool {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(raw), "://")
+	if !ok {
+		return false
+	}
+	if scheme = strings.ToLower(scheme); scheme != "https" && scheme != "http" {
+		return false
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.Contains(rest, "@")
 }
 
 // parseBaseRef reads "git ls-remote" output naming ref: exactly one line,

@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // kmsServicePrefix is the gRPC-style service identifier the SDK uses to route
@@ -107,6 +108,14 @@ func (h *kmsRESTHandler) handleRequest(ctx context.Context, method string, req i
 		return h.handleDeleteKeyRotationPolicy(ctx, req)
 	case "BackendStatus":
 		return h.handleBackendStatus(ctx, req)
+	case "SetKeySafety":
+		return h.handleSetKeySafety(ctx, req)
+	case "ClearKeySafety":
+		return h.handleClearKeySafety(ctx, req)
+	case "Encrypt":
+		return h.handleEncrypt(ctx, req)
+	case "Decrypt":
+		return h.handleDecrypt(ctx, req)
 	default:
 		return h.transport.requestWithRetry(ctx, kmsServicePrefix, method, req)
 	}
@@ -347,6 +356,21 @@ type kmsSetRotationPolicyRequest struct {
 // =============================================================================
 
 func (h *kmsRESTHandler) handleGenerateKey(ctx context.Context, req interface{}) (interface{}, error) {
+	if r, ok := req.(*service.GenerateKeyRequest); ok && r != nil {
+		body := &kmsGenerateKeyRequest{
+			Name:        r.Name,
+			Description: r.Description,
+			KeyAttributes: &kmsKeyAttributesRequest{
+				Algorithm:          string(service.KeyAlgorithmFromAttributes(r.KeyAttributes)),
+				KeyUsage:           kmsServiceUsagesToStrings(r.Usage),
+				Exportable:         r.Exportable || (r.KeyAttributes != nil && r.KeyAttributes.Exportable),
+				DeletionProtection: r.DeletionProtection,
+			},
+			Tags:  r.Tags,
+			Owner: r.Owner,
+		}
+		return h.postGenerateKey(ctx, body)
+	}
 	r, ok := req.(*kmsclient.GenerateKeyRequest)
 	if !ok || r == nil {
 		return nil, errors.NewInvalidInput("rest.kms.GenerateKey", "request is required")
@@ -363,6 +387,12 @@ func (h *kmsRESTHandler) handleGenerateKey(ctx context.Context, req interface{})
 		Tags:  r.Tags,
 		Owner: r.Owner,
 	}
+	return h.postGenerateKey(ctx, body)
+}
+
+// postGenerateKey sends a GenerateKey body to the REST server and maps the
+// reply to the service response.
+func (h *kmsRESTHandler) postGenerateKey(ctx context.Context, body *kmsGenerateKeyRequest) (*service.GenerateKeyResponse, error) {
 	var wire kmsGenerateKeyWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/kms/keys", body, &wire); err != nil {
 		return nil, err
@@ -371,6 +401,22 @@ func (h *kmsRESTHandler) handleGenerateKey(ctx context.Context, req interface{})
 }
 
 func (h *kmsRESTHandler) handleImportKey(ctx context.Context, req interface{}) (interface{}, error) {
+	if r, ok := req.(*service.ImportKeyRequest); ok && r != nil {
+		body := &kmsImportKeyRequest{
+			KeyMaterial:   r.KeyMaterial,
+			WrappingKeyID: r.WrappingKeyID,
+			Name:          r.Name,
+			Description:   r.Description,
+			Tags:          r.Tags,
+			KeyAttributes: &kmsKeyAttributesRequest{
+				Algorithm:          string(service.KeyAlgorithmFromAttributes(r.KeyAttributes)),
+				KeyUsage:           kmsServiceUsagesToStrings(r.Usage),
+				Exportable:         r.KeyAttributes != nil && r.KeyAttributes.Exportable,
+				DeletionProtection: r.DeletionProtection,
+			},
+		}
+		return h.postImportKey(ctx, body)
+	}
 	r, ok := req.(*kmsclient.ImportKeyRequest)
 	if !ok || r == nil {
 		return nil, errors.NewInvalidInput("rest.kms.ImportKey", "request is required")
@@ -382,10 +428,17 @@ func (h *kmsRESTHandler) handleImportKey(ctx context.Context, req interface{}) (
 		Description:   r.Description,
 		Tags:          r.Tags,
 		KeyAttributes: &kmsKeyAttributesRequest{
-			Algorithm: r.Algorithm.String(),
-			KeyUsage:  kmsUsagesToStrings(r.Usage),
+			Algorithm:  r.Algorithm.String(),
+			KeyUsage:   kmsUsagesToStrings(r.Usage),
+			Exportable: r.Exportable,
 		},
 	}
+	return h.postImportKey(ctx, body)
+}
+
+// postImportKey sends an ImportKey body to the REST server and maps the reply
+// to the service response.
+func (h *kmsRESTHandler) postImportKey(ctx context.Context, body *kmsImportKeyRequest) (*service.ImportKeyResponse, error) {
 	var wire kmsGenerateKeyWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/kms/keys/import", body, &wire); err != nil {
 		return nil, err
@@ -470,6 +523,12 @@ func (h *kmsRESTHandler) handleDeleteKey(ctx context.Context, req interface{}) (
 }
 
 func (h *kmsRESTHandler) handleExportKey(ctx context.Context, req interface{}) (interface{}, error) {
+	if r, ok := req.(*service.ExportKeyRequest); ok && r != nil {
+		if r.KeyID == "" {
+			return nil, errors.NewInvalidInput("rest.kms.ExportKey", "key ID is required")
+		}
+		return h.postExportKey(ctx, r)
+	}
 	r, ok := req.(*kmsclient.ExportKeyRequest)
 	if !ok || r == nil {
 		return nil, errors.NewInvalidInput("rest.kms.ExportKey", "request is required")
@@ -484,7 +543,13 @@ func (h *kmsRESTHandler) handleExportKey(ctx context.Context, req interface{}) (
 		Format:            r.Format.String(),
 		Version:           uint64(r.Version),
 	}
-	endpoint := "/api/v1/kms/keys/" + url.PathEscape(r.KeyID) + "/export"
+	return h.postExportKey(ctx, body)
+}
+
+// postExportKey sends an ExportKey body to the REST server and maps the reply
+// to the service response.
+func (h *kmsRESTHandler) postExportKey(ctx context.Context, body *service.ExportKeyRequest) (*service.ExportKeyResponse, error) {
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(body.KeyID) + "/export"
 	var wire kmsExportKeyWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &wire); err != nil {
 		return nil, err
@@ -501,6 +566,12 @@ func (h *kmsRESTHandler) handleExportKey(ctx context.Context, req interface{}) (
 }
 
 func (h *kmsRESTHandler) handleUnwrapKey(ctx context.Context, req interface{}) (interface{}, error) {
+	if r, ok := req.(*service.UnwrapKeyRequest); ok && r != nil {
+		if len(r.WrappedKey) == 0 {
+			return nil, errors.NewInvalidInput("rest.kms.UnwrapKey", "wrapped material is required")
+		}
+		return h.postUnwrapKey(ctx, r)
+	}
 	r, ok := req.(*kmsclient.UnwrapKeyRequest)
 	if !ok || r == nil {
 		return nil, errors.NewInvalidInput("rest.kms.UnwrapKey", "request is required")
@@ -518,6 +589,15 @@ func (h *kmsRESTHandler) handleUnwrapKey(ctx context.Context, req interface{}) (
 		SourceVersion:     uint64(r.SourceVersion),
 		Name:              r.Name,
 	}
+	if r.Exportable {
+		body.KeyAttributes = &xkmssdk.KeyAttributes{Exportable: true}
+	}
+	return h.postUnwrapKey(ctx, body)
+}
+
+// postUnwrapKey sends an UnwrapKey body to the REST server and maps the reply
+// to the service response.
+func (h *kmsRESTHandler) postUnwrapKey(ctx context.Context, body *service.UnwrapKeyRequest) (*service.UnwrapKeyResponse, error) {
 	var wire kmsUnwrapKeyWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/kms/keys/unwrap", body, &wire); err != nil {
 		return nil, err
@@ -533,6 +613,12 @@ func (h *kmsRESTHandler) handleUnwrapKey(ctx context.Context, req interface{}) (
 }
 
 func (h *kmsRESTHandler) handleUpdateKeyStatus(ctx context.Context, req interface{}) (interface{}, error) {
+	if r, ok := req.(*service.UpdateKeyStatusRequest); ok && r != nil {
+		if r.KeyID == "" {
+			return nil, errors.NewInvalidInput("rest.kms.UpdateKeyStatus", "key ID is required")
+		}
+		return h.putKeyStatus(ctx, r.KeyID, string(r.Status))
+	}
 	r, ok := req.(*kmsclient.UpdateKeyStatusRequest)
 	if !ok || r == nil {
 		return nil, errors.NewInvalidInput("rest.kms.UpdateKeyStatus", "request is required")
@@ -540,8 +626,14 @@ func (h *kmsRESTHandler) handleUpdateKeyStatus(ctx context.Context, req interfac
 	if r.KeyID == "" {
 		return nil, errors.NewInvalidInput("rest.kms.UpdateKeyStatus", "key ID is required")
 	}
-	body := &kmsUpdateKeyStatusRequest{Status: kmsStatusToString(r.Status)}
-	endpoint := "/api/v1/kms/keys/" + url.PathEscape(r.KeyID) + "/status"
+	return h.putKeyStatus(ctx, r.KeyID, kmsStatusToString(r.Status))
+}
+
+// putKeyStatus sends a status change for keyID to the REST server and maps
+// the reply to the service response.
+func (h *kmsRESTHandler) putKeyStatus(ctx context.Context, keyID, status string) (*service.UpdateKeyStatusResponse, error) {
+	body := &kmsUpdateKeyStatusRequest{Status: status}
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(keyID) + "/status"
 	var wire kmsUpdateKeyStatusWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPut, endpoint, body, &wire); err != nil {
 		return nil, err
@@ -583,25 +675,42 @@ func (h *kmsRESTHandler) handleListKeyVersions(ctx context.Context, req interfac
 }
 
 func (h *kmsRESTHandler) handleSetKeyPolicy(ctx context.Context, req interface{}) (interface{}, error) {
-	r, ok := req.(*kmsclient.SetKeyPolicyRequest)
-	if !ok || r == nil {
+	var body *service.SetKeyPolicyRequest
+	switch r := req.(type) {
+	case *service.SetKeyPolicyRequest:
+		// The service request is already the wire body.
+		if r == nil {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "request is required")
+		}
+		if r.KeyID == "" {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "key ID is required")
+		}
+		if r.Policy == nil {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "policy is required")
+		}
+		body = r
+	case *kmsclient.SetKeyPolicyRequest:
+		if r == nil {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "request is required")
+		}
+		if r.KeyID == "" {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "key ID is required")
+		}
+		if r.Policy == nil {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "policy is required")
+		}
+		policy, err := kmsSDKPolicyToService(r.KeyID, r.Policy)
+		if err != nil {
+			return nil, err
+		}
+		body = &service.SetKeyPolicyRequest{
+			KeyID:  r.KeyID,
+			Policy: policy,
+		}
+	default:
 		return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "request is required")
 	}
-	if r.KeyID == "" {
-		return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "key ID is required")
-	}
-	if r.Policy == nil {
-		return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "policy is required")
-	}
-	policy, err := kmsSDKPolicyToService(r.KeyID, r.Policy)
-	if err != nil {
-		return nil, err
-	}
-	body := &service.SetKeyPolicyRequest{
-		KeyID:  r.KeyID,
-		Policy: policy,
-	}
-	endpoint := "/api/v1/kms/keys/" + url.PathEscape(r.KeyID) + "/policy"
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(body.KeyID) + "/policy"
 	var wire kmsSetKeyPolicyWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPut, endpoint, body, &wire); err != nil {
 		return nil, err
@@ -692,26 +801,46 @@ func (h *kmsRESTHandler) handleGetKeyMetadata(ctx context.Context, req interface
 }
 
 func (h *kmsRESTHandler) handleUpdateKeyMetadata(ctx context.Context, req interface{}) (interface{}, error) {
-	r, ok := req.(*kmsclient.UpdateKeyMetadataRequest)
-	if !ok || r == nil {
+	var keyID string
+	var body *kmsUpdateKeyMetadataRequest
+	switch r := req.(type) {
+	case *service.UpdateKeyMetadataRequest:
+		if r == nil {
+			return nil, errors.NewInvalidInput("rest.kms.UpdateKeyMetadata", "request is required")
+		}
+		keyID = r.KeyID
+		// Name and Description are already pointers: nil leaves the field
+		// unchanged, as on the server.
+		body = &kmsUpdateKeyMetadataRequest{
+			Name:        r.Name,
+			Description: r.Description,
+			Tags:        r.Tags,
+			RemoveTags:  r.RemoveTags,
+		}
+	case *kmsclient.UpdateKeyMetadataRequest:
+		if r == nil {
+			return nil, errors.NewInvalidInput("rest.kms.UpdateKeyMetadata", "request is required")
+		}
+		keyID = r.KeyID
+		body = &kmsUpdateKeyMetadataRequest{
+			Tags:       r.Tags,
+			RemoveTags: r.RemoveTags,
+		}
+		if r.Name != "" {
+			name := r.Name
+			body.Name = &name
+		}
+		if r.Description != "" {
+			description := r.Description
+			body.Description = &description
+		}
+	default:
 		return nil, errors.NewInvalidInput("rest.kms.UpdateKeyMetadata", "request is required")
 	}
-	if r.KeyID == "" {
+	if keyID == "" {
 		return nil, errors.NewInvalidInput("rest.kms.UpdateKeyMetadata", "key ID is required")
 	}
-	body := &kmsUpdateKeyMetadataRequest{
-		Tags:       r.Tags,
-		RemoveTags: r.RemoveTags,
-	}
-	if r.Name != "" {
-		name := r.Name
-		body.Name = &name
-	}
-	if r.Description != "" {
-		description := r.Description
-		body.Description = &description
-	}
-	endpoint := "/api/v1/kms/keys/" + url.PathEscape(r.KeyID) + "/metadata"
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(keyID) + "/metadata"
 	var wire kmsKeyMetadataEnvelopeWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPut, endpoint, body, &wire); err != nil {
 		return nil, err
@@ -806,6 +935,320 @@ func (h *kmsRESTHandler) handleBackendStatus(ctx context.Context, _ interface{})
 		Capabilities: wire.Capabilities,
 		Timestamp:    time.Unix(wire.Timestamp, 0).UTC(),
 	}, nil
+}
+
+// kmsSafetyConfigWire is the REST shape of a key's AEAD safety limits.
+type kmsSafetyConfigWire struct {
+	MaxOperations     uint64 `json:"max_operations,omitempty"`
+	MaxBytes          uint64 `json:"max_bytes,omitempty"`
+	WarningPercent    int    `json:"warning_percent,omitempty"`
+	AutoRotatePercent int    `json:"auto_rotate_percent,omitempty"`
+}
+
+// kmsSetKeySafetyWire is the REST reply of PUT /api/v1/kms/keys/{name}/safety.
+type kmsSetKeySafetyWire struct {
+	KeyID     string               `json:"key_id"`
+	Config    *kmsSafetyConfigWire `json:"config"`
+	Timestamp int64                `json:"timestamp"`
+}
+
+// kmsClearKeySafetyWire is the REST reply of DELETE /api/v1/kms/keys/{name}/safety.
+type kmsClearKeySafetyWire struct {
+	KeyID     string `json:"key_id"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+// kmsEncryptWire is the REST reply of POST /api/v1/kms/encrypt/{name}.
+type kmsEncryptWire struct {
+	KeyID      string `json:"key_id"`
+	KeyVersion uint64 `json:"key_version"`
+	Ciphertext []byte `json:"ciphertext"`
+	Nonce      []byte `json:"nonce,omitempty"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// kmsDecryptWire is the REST reply of POST /api/v1/kms/decrypt/{name}.
+type kmsDecryptWire struct {
+	KeyID      string `json:"key_id"`
+	KeyVersion uint64 `json:"key_version"`
+	Plaintext  []byte `json:"plaintext"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// handleSetKeySafety sets a key's safety limits through PUT
+// /api/v1/kms/keys/{name}/safety; the key ID travels in the path.
+func (h *kmsRESTHandler) handleSetKeySafety(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.SetKeySafetyRequest)
+	if !ok || r == nil {
+		return nil, errors.NewInvalidInput("rest.kms.SetKeySafety", "expected *service.SetKeySafetyRequest")
+	}
+	if r.KeyID == "" {
+		return nil, errors.NewInvalidInput("rest.kms.SetKeySafety", "key ID is required")
+	}
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(r.KeyID) + "/safety"
+	var wire kmsSetKeySafetyWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodPut, endpoint, r, &wire); err != nil {
+		return nil, err
+	}
+	resp := &service.SetKeySafetyResponse{
+		KeyID:     wire.KeyID,
+		Timestamp: time.Unix(wire.Timestamp, 0).UTC(),
+	}
+	if wire.Config != nil {
+		resp.Config.MaxOperations = wire.Config.MaxOperations
+		resp.Config.MaxBytes = wire.Config.MaxBytes
+		resp.Config.WarningPercent = wire.Config.WarningPercent
+		resp.Config.AutoRotatePercent = wire.Config.AutoRotatePercent
+	}
+	return resp, nil
+}
+
+// handleClearKeySafety clears a key's safety limits through DELETE
+// /api/v1/kms/keys/{name}/safety.
+func (h *kmsRESTHandler) handleClearKeySafety(ctx context.Context, req interface{}) (interface{}, error) {
+	keyID, err := kmsKeyIDFromRequest(req, "rest.kms.ClearKeySafety")
+	if err != nil {
+		return nil, err
+	}
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(keyID) + "/safety"
+	var wire kmsClearKeySafetyWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodDelete, endpoint, nil, &wire); err != nil {
+		return nil, err
+	}
+	return &service.ClearKeySafetyResponse{
+		KeyID:     wire.KeyID,
+		Timestamp: time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// handleEncrypt encrypts through POST /api/v1/kms/encrypt/{name}.
+func (h *kmsRESTHandler) handleEncrypt(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.EncryptRequest)
+	if !ok || r == nil {
+		return nil, errors.NewInvalidInput("rest.kms.Encrypt", "expected *service.EncryptRequest")
+	}
+	if r.KeyID == "" {
+		return nil, errors.NewInvalidInput("rest.kms.Encrypt", "key ID is required")
+	}
+	body := struct {
+		Plaintext []byte `json:"plaintext"`
+		Context   []byte `json:"context,omitempty"`
+	}{Plaintext: r.Plaintext, Context: r.Context}
+	endpoint := "/api/v1/kms/encrypt/" + url.PathEscape(r.KeyID)
+	var wire kmsEncryptWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &wire); err != nil {
+		return nil, err
+	}
+	return &service.EncryptResponse{
+		KeyID:      wire.KeyID,
+		KeyVersion: wire.KeyVersion,
+		Ciphertext: wire.Ciphertext,
+		Nonce:      wire.Nonce,
+		Timestamp:  time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// handleDecrypt decrypts through POST /api/v1/kms/decrypt/{name}.
+func (h *kmsRESTHandler) handleDecrypt(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.DecryptRequest)
+	if !ok || r == nil {
+		return nil, errors.NewInvalidInput("rest.kms.Decrypt", "expected *service.DecryptRequest")
+	}
+	if r.KeyID == "" {
+		return nil, errors.NewInvalidInput("rest.kms.Decrypt", "key ID is required")
+	}
+	body := struct {
+		Ciphertext []byte `json:"ciphertext"`
+		Context    []byte `json:"context,omitempty"`
+		KeyVersion uint64 `json:"key_version,omitempty"`
+	}{Ciphertext: r.Ciphertext, Context: r.Context, KeyVersion: r.KeyVersion}
+	endpoint := "/api/v1/kms/decrypt/" + url.PathEscape(r.KeyID)
+	var wire kmsDecryptWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &wire); err != nil {
+		return nil, err
+	}
+	return &service.DecryptResponse{
+		KeyID:      wire.KeyID,
+		KeyVersion: wire.KeyVersion,
+		Plaintext:  wire.Plaintext,
+		Timestamp:  time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// isKMSBackendService reports whether service names the KMS backend service
+// ("quicbaas.Backend") the CLI's kms backend verbs call.
+func isKMSBackendService(service string) bool {
+	return trimRESTServicePrefix(service) == "Backend"
+}
+
+// isKMSSafetyService reports whether service names the KMS AEAD safety
+// service ("quicbaas.Safety") the CLI's kms safety verbs call.
+func isKMSSafetyService(service string) bool {
+	return trimRESTServicePrefix(service) == "Safety"
+}
+
+// kmsBackendTestWire is the REST reply of POST /api/v1/kms/backend/test.
+type kmsBackendTestWire struct {
+	Success    bool   `json:"success"`
+	DurationNs int64  `json:"duration_ns"`
+	Message    string `json:"message"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// kmsSafetyItemWire is one key or DEK in the safety check and report replies.
+type kmsSafetyItemWire struct {
+	ID             string  `json:"id"`
+	Type           string  `json:"type"`
+	OperationCount uint64  `json:"operation_count"`
+	BytesProcessed uint64  `json:"bytes_processed"`
+	UsagePercent   float64 `json:"usage_percent"`
+	MaxOperations  uint64  `json:"max_operations"`
+	MaxBytes       uint64  `json:"max_bytes"`
+}
+
+// kmsSafetyCheckWire is the REST reply of GET /api/v1/kms/safety/check.
+type kmsSafetyCheckWire struct {
+	Items            []kmsSafetyItemWire `json:"items"`
+	ThresholdPercent float64             `json:"threshold_percent"`
+	TotalKeysChecked int                 `json:"total_keys_checked"`
+	TotalDEKsChecked int                 `json:"total_deks_checked"`
+	Timestamp        int64               `json:"timestamp"`
+}
+
+// kmsAEADServerConfigWire is the server-wide AEAD configuration in the
+// safety report reply.
+type kmsAEADServerConfigWire struct {
+	Enforce           bool   `json:"enforce"`
+	MaxOperations     uint64 `json:"max_operations"`
+	MaxBytes          uint64 `json:"max_bytes"`
+	WarningPercent    int    `json:"warning_percent"`
+	AutoRotatePercent int    `json:"auto_rotate_percent"`
+}
+
+// kmsSafetyReportWire is the REST reply of GET /api/v1/kms/safety/report.
+type kmsSafetyReportWire struct {
+	Items               []kmsSafetyItemWire     `json:"items"`
+	TotalOperations     uint64                  `json:"total_operations"`
+	TotalBytesProcessed uint64                  `json:"total_bytes_processed"`
+	ServerConfig        kmsAEADServerConfigWire `json:"server_config"`
+	Timestamp           int64                   `json:"timestamp"`
+}
+
+// handleBackendRequest dispatches the quicbaas.Backend service methods.
+func (h *kmsRESTHandler) handleBackendRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
+	switch method {
+	case "Status":
+		return h.handleBackendStatus(ctx, req)
+	case "Test":
+		return h.handleBackendTest(ctx, req)
+	default:
+		return nil, errors.NewInvalidInput("rest.kms.Backend", "unknown method: "+method)
+	}
+}
+
+// handleSafetyRequest dispatches the quicbaas.Safety service methods.
+func (h *kmsRESTHandler) handleSafetyRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
+	switch method {
+	case "Check":
+		return h.handleSafetyCheck(ctx, req)
+	case "Report":
+		return h.handleSafetyReport(ctx, req)
+	default:
+		return nil, errors.NewInvalidInput("rest.kms.Safety", "unknown method: "+method)
+	}
+}
+
+// handleBackendTest runs the backend self-test through POST
+// /api/v1/kms/backend/test.
+func (h *kmsRESTHandler) handleBackendTest(ctx context.Context, _ interface{}) (interface{}, error) {
+	var wire kmsBackendTestWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodPost, "/api/v1/kms/backend/test", nil, &wire); err != nil {
+		return nil, err
+	}
+	return &service.BackendTestResponse{
+		Success:   wire.Success,
+		Duration:  time.Duration(wire.DurationNs),
+		Message:   wire.Message,
+		Timestamp: time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// handleSafetyCheck lists the keys and DEKs over a usage threshold through
+// GET /api/v1/kms/safety/check. A nil request or a zero threshold sends no
+// query, so the server applies its default.
+func (h *kmsRESTHandler) handleSafetyCheck(ctx context.Context, req interface{}) (interface{}, error) {
+	endpoint := "/api/v1/kms/safety/check"
+	switch r := req.(type) {
+	case nil:
+	case *service.SafetyCheckRequest:
+		if r != nil && r.ThresholdPercent != 0 {
+			q := url.Values{}
+			q.Set("threshold_percent", strconv.FormatFloat(r.ThresholdPercent, 'f', -1, 64))
+			endpoint += "?" + q.Encode()
+		}
+	default:
+		return nil, errors.NewInvalidInput("rest.kms.SafetyCheck", "expected *service.SafetyCheckRequest")
+	}
+	var wire kmsSafetyCheckWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &wire); err != nil {
+		return nil, err
+	}
+	return &service.SafetyCheckResponse{
+		Items:            kmsWireToSafetyItems(wire.Items),
+		ThresholdPercent: wire.ThresholdPercent,
+		TotalKeysChecked: wire.TotalKeysChecked,
+		TotalDEKsChecked: wire.TotalDEKsChecked,
+		Timestamp:        time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// handleSafetyReport returns the usage of every key and DEK through GET
+// /api/v1/kms/safety/report.
+func (h *kmsRESTHandler) handleSafetyReport(ctx context.Context, req interface{}) (interface{}, error) {
+	endpoint := "/api/v1/kms/safety/report"
+	switch r := req.(type) {
+	case nil:
+	case *service.SafetyReportRequest:
+		if r != nil && r.IncludeDetails {
+			endpoint += "?include_details=true"
+		}
+	default:
+		return nil, errors.NewInvalidInput("rest.kms.SafetyReport", "expected *service.SafetyReportRequest")
+	}
+	var wire kmsSafetyReportWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &wire); err != nil {
+		return nil, err
+	}
+	return &service.SafetyReportResponse{
+		Items:               kmsWireToSafetyItems(wire.Items),
+		TotalOperations:     wire.TotalOperations,
+		TotalBytesProcessed: wire.TotalBytesProcessed,
+		ServerConfig: service.AEADServerConfig{
+			Enforce:           wire.ServerConfig.Enforce,
+			MaxOperations:     wire.ServerConfig.MaxOperations,
+			MaxBytes:          wire.ServerConfig.MaxBytes,
+			WarningPercent:    wire.ServerConfig.WarningPercent,
+			AutoRotatePercent: wire.ServerConfig.AutoRotatePercent,
+		},
+		Timestamp: time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// kmsWireToSafetyItems converts the safety items of a check or report reply.
+func kmsWireToSafetyItems(wire []kmsSafetyItemWire) []service.SafetyCheckItem {
+	items := make([]service.SafetyCheckItem, 0, len(wire))
+	for _, w := range wire {
+		items = append(items, service.SafetyCheckItem{
+			ID:             w.ID,
+			Type:           w.Type,
+			OperationCount: w.OperationCount,
+			BytesProcessed: w.BytesProcessed,
+			UsagePercent:   w.UsagePercent,
+			MaxOperations:  w.MaxOperations,
+			MaxBytes:       w.MaxBytes,
+		})
+	}
+	return items
 }
 
 // =============================================================================
@@ -1012,6 +1455,16 @@ func kmsUsagesToStrings(usages []kmsclient.KeyUsage) []string {
 	return out
 }
 
+// kmsServiceUsagesToStrings converts service key usages to their wire strings.
+// Service usages already use the server's lowercase convention.
+func kmsServiceUsagesToStrings(usages []service.KeyUsage) []string {
+	out := make([]string, 0, len(usages))
+	for _, u := range usages {
+		out = append(out, string(u))
+	}
+	return out
+}
+
 func kmsUsageToString(u kmsclient.KeyUsage) string {
 	switch u {
 	case kmsclient.KeyUsageEncrypt:
@@ -1026,6 +1479,10 @@ func kmsUsageToString(u kmsclient.KeyUsage) string {
 		return string(service.KeyUsageWrapKey)
 	case kmsclient.KeyUsageUnwrap:
 		return string(service.KeyUsageWrapKey)
+	case kmsclient.KeyUsageGenerateMAC:
+		return string(service.KeyUsageGenerateMAC)
+	case kmsclient.KeyUsageVerifyMAC:
+		return string(service.KeyUsageVerifyMAC)
 	default:
 		return ""
 	}
@@ -1051,22 +1508,9 @@ func kmsStatusToString(s kmsclient.KeyStatus) string {
 // accepts. ECDH-ES uses the RFC 7518 §4.6 name ECDH-ES+A256KW, as the gRPC
 // transport does. An unknown value maps to "", which the service refuses.
 func kmsWrappingAlgToString(a kmsclient.WrappingAlgorithm) string {
-	switch a {
-	case kmsclient.WrapAlgAESKW:
-		return "AES-KW"
-	case kmsclient.WrapAlgAESKWP:
-		return "AES-KWP"
-	case kmsclient.WrapAlgAESGCM:
-		return "AES-GCM"
-	case kmsclient.WrapAlgRSAOAEPSHA256:
-		return "RSA-OAEP-SHA256"
-	case kmsclient.WrapAlgRSAOAEPSHA384:
-		return "RSA-OAEP-SHA384"
-	case kmsclient.WrapAlgRSAOAEPSHA512:
-		return "RSA-OAEP-SHA512"
-	case kmsclient.WrapAlgECDHESA256KW:
-		return "ECDH-ES+A256KW"
-	default:
+	name, known := a.ServiceName()
+	if !known {
 		return ""
 	}
+	return name
 }

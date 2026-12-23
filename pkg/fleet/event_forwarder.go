@@ -26,7 +26,6 @@ import (
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -92,8 +91,10 @@ type EventForwarderConfig struct {
 	// (for tests).
 	TokenSource oauth2.TokenSource
 
-	// TLSConfig is the TLS config for the outbound gRPC connection. Nil
-	// triggers plaintext — only acceptable for tests.
+	// TLSConfig is the mutual TLS the forwarder dials the control plane with:
+	// the node's certificate and the cluster CA. Required unless DialFn (the
+	// in-process path) is set: without either, the dial is refused with
+	// ErrForwarderTLSRequired.
 	TLSConfig *tls.Config
 
 	// Logger is required.
@@ -352,13 +353,10 @@ func (f *EventForwarder) dial(ctx context.Context) (*grpc.ClientConn, error) {
 	if f.DialFn != nil {
 		return f.DialFn(ctx, f.serverAddr)
 	}
-	opts := []grpc.DialOption{}
-	if f.tlsConfig != nil {
-		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(f.tlsConfig)))
-	} else {
-		opts = append(opts, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if f.tlsConfig == nil {
+		return nil, ErrForwarderTLSRequired
 	}
-	return grpc.NewClient(f.serverAddr, opts...)
+	return grpc.NewClient(f.serverAddr, grpc.WithTransportCredentials(credentials.NewTLS(f.tlsConfig)))
 }
 
 // attachAuth adds the bearer-token Authorization metadata to the stream
@@ -407,6 +405,11 @@ type forwarderEntry struct {
 
 // ErrForwarderNoServer flags a missing ServerAddr in the config.
 var ErrForwarderNoServer = errors.New("agent event forwarder: control plane addr required")
+
+// ErrForwarderTLSRequired flags a forwarder given neither a TLS configuration
+// nor an in-process DialFn. The link to the control plane has no plain-text
+// fallback.
+var ErrForwarderTLSRequired = errors.New("agent event forwarder: the link to the control plane is TLS only; a TLS configuration is required")
 
 // ErrForwarderNoLogger flags a missing Logger in the config.
 var ErrForwarderNoLogger = errors.New("agent event forwarder: logger required")

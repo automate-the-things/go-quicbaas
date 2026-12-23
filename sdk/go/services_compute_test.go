@@ -1,0 +1,320 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package quicbaas
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+)
+
+// registryRecorder answers GET /v2/ with 200 and every other path with 404,
+// recording the paths and peer certificate subjects it saw.
+type registryRecorder struct {
+	mu       sync.Mutex
+	paths    []string
+	subjects [][]string
+}
+
+func (r *registryRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	r.paths = append(r.paths, req.URL.Path)
+	if req.TLS != nil {
+		var subs []string
+		for _, cert := range req.TLS.PeerCertificates {
+			subs = append(subs, cert.Subject.CommonName)
+		}
+		r.subjects = append(r.subjects, subs)
+	}
+	r.mu.Unlock()
+	if req.Method == http.MethodGet && req.URL.Path == "/v2/" {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	http.NotFound(w, req)
+}
+
+func (r *registryRecorder) seen() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.paths...)
+}
+
+func (r *registryRecorder) peerSubjects() [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([][]string(nil), r.subjects...)
+}
+
+func trustServer(srv *httptest.Server) *tls.Config {
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+}
+
+func TestCompute_Images_REST(t *testing.T) {
+	rec := &registryRecorder{}
+	srv := httptest.NewTLSServer(rec)
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+
+	ic, err := c.Compute().Images()
+	require.NoError(t, err)
+	require.NotNil(t, ic)
+	require.NoError(t, ic.Ping(context.Background()))
+	require.Contains(t, rec.seen(), "/v2/")
+}
+
+func TestCompute_Images_Cached(t *testing.T) {
+	srv := httptest.NewTLSServer(&registryRecorder{})
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+
+	first, err := c.Compute().Images()
+	require.NoError(t, err)
+	second, err := c.Compute().Images()
+	require.NoError(t, err)
+	require.Same(t, first, second)
+}
+
+func TestCompute_Images_CloseReleasesConnections(t *testing.T) {
+	srv := httptest.NewUnstartedServer(&registryRecorder{})
+	var closed atomic.Int32
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			closed.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
+	require.NoError(t, err)
+	ic, err := c.Compute().Images()
+	require.NoError(t, err)
+	require.NoError(t, ic.Ping(context.Background()))
+	require.Zero(t, closed.Load())
+
+	require.NoError(t, c.Close())
+	require.Eventually(t, func() bool { return closed.Load() >= 1 }, 5*time.Second, 10*time.Millisecond,
+		"the registry connection stayed open after Client.Close")
+}
+
+func TestCompute_Images_AfterCloseFails(t *testing.T) {
+	srv := httptest.NewTLSServer(&registryRecorder{})
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+
+	ic, err := c.Compute().Images()
+	require.Error(t, err)
+	require.Nil(t, ic)
+}
+
+func TestCompute_Images_InitializedThenCloseFails(t *testing.T) {
+	srv := httptest.NewUnstartedServer(&registryRecorder{})
+	var opened atomic.Int32
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
+	require.NoError(t, err)
+	ic, err := c.Compute().Images()
+	require.NoError(t, err)
+	require.NoError(t, ic.Ping(context.Background()))
+	before := opened.Load()
+	require.NotZero(t, before)
+
+	require.NoError(t, c.Close())
+
+	again, err := c.Compute().Images()
+	require.Error(t, err)
+	require.Nil(t, again)
+
+	require.Error(t, ic.Ping(context.Background()), "a client obtained before Close still reached the registry")
+	// Give a stray dial time to show up before checking it did not happen.
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, before, opened.Load(), "a client obtained before Close opened a new connection")
+}
+
+// newTestClientCert generates an ECDSA P-256 CA and a client leaf it signs.
+func newTestClientCert(t *testing.T, cn string) (*x509.CertPool, tls.Certificate) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "compute-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	require.NoError(t, err)
+	caCert, err := x509.ParseCertificate(caDER)
+	require.NoError(t, err)
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	require.NoError(t, err)
+
+	pool := x509.NewCertPool()
+	pool.AddCert(caCert)
+	return pool, tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}
+}
+
+func TestCompute_Images_MutualTLS(t *testing.T) {
+	caPool, leaf := newTestClientCert(t, "workload-compute-test")
+	rec := &registryRecorder{}
+	srv := httptest.NewUnstartedServer(rec)
+	srv.TLS = &tls.Config{
+		ClientAuth: tls.RequireAndVerifyClientCert,
+		ClientCAs:  caPool,
+		MinVersion: tls.VersionTLS12,
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	cfg := trustServer(srv)
+	cfg.Certificates = []tls.Certificate{leaf}
+	c, err := NewClient(srv.URL, WithTLSConfig(cfg))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+
+	ic, err := c.Compute().Images()
+	require.NoError(t, err)
+	require.NoError(t, ic.Ping(context.Background()))
+
+	subjects := rec.peerSubjects()
+	require.NotEmpty(t, subjects)
+	require.Equal(t, []string{"workload-compute-test"}, subjects[0])
+}
+
+func TestCompute_Images_Unsupported(t *testing.T) {
+	opts := defaultOptions()
+	opts.transportType = TransportMCP
+	c := &client{transport: &mockTransport{}, opts: opts}
+
+	ic, err := c.Compute().Images()
+	require.Nil(t, ic)
+	require.Error(t, err)
+	require.True(t, sdkerrors.IsInvalidInput(err), "%v", err)
+
+	ic2, err2 := c.Compute().Images()
+	require.Nil(t, ic2)
+	require.Equal(t, err, err2)
+}
+
+func TestCompute_Images_EmbeddedUnsupported(t *testing.T) {
+	opts := defaultOptions()
+	opts.transportType = TransportEmbedded
+	var calls atomic.Int32
+	c := &client{transport: &mockTransport{
+		requestFn: func(context.Context, string, string, interface{}) (interface{}, error) {
+			calls.Add(1)
+			return nil, nil
+		},
+	}, opts: opts}
+
+	ic, err := c.Compute().Images()
+	require.Nil(t, ic)
+	require.Error(t, err)
+	require.True(t, sdkerrors.IsInvalidInput(err), "%v", err)
+
+	ic2, err2 := c.Compute().Images()
+	require.Nil(t, ic2)
+	require.Equal(t, err, err2)
+	require.Zero(t, calls.Load(), "an embedded client sent a registry request")
+}
+
+func TestCompute_Images_UsesClientTransport(t *testing.T) {
+	type call struct {
+		service, method string
+		req             *images.ExchangeRequest
+	}
+	var (
+		mu    sync.Mutex
+		calls []call
+	)
+	mt := &mockTransport{
+		requestFn: func(_ context.Context, service, method string, req interface{}) (interface{}, error) {
+			r, _ := req.(*images.ExchangeRequest)
+			mu.Lock()
+			calls = append(calls, call{service: service, method: method, req: r})
+			mu.Unlock()
+			return &images.ExchangeResponse{
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body:   []byte(`{"repositories":["team/app"]}`),
+			}, nil
+		},
+	}
+	c := &client{transport: mt, opts: defaultOptions()}
+
+	ic, err := c.Compute().Images()
+	require.NoError(t, err)
+	repos, err := ic.Catalog(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []string{"team/app"}, repos)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, calls, 1)
+	require.Equal(t, images.ServiceName, calls[0].service)
+	require.Equal(t, images.ExchangeMethod, calls[0].method)
+	require.NotNil(t, calls[0].req)
+	require.Equal(t, http.MethodGet, calls[0].req.Method)
+	require.Equal(t, "/v2/_catalog", calls[0].req.Path)
+}
