@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -53,6 +54,9 @@ import (
 type sdkFleetNodeCertIssuer struct {
 	baseURL    string
 	httpClient *http.Client
+	// authToken is the CLI's stored session token, sent as the bearer of
+	// every CA call; empty sends none.
+	authToken string
 }
 
 // ErrInvalidCABundle is returned when --tls-ca contents cannot be
@@ -71,27 +75,104 @@ func newSDKFleetNodeCertIssuer() (*sdkFleetNodeCertIssuer, error) {
 	if err != nil {
 		return nil, err
 	}
+	origin, err := url.Parse(addr)
+	if err != nil {
+		return nil, &issuerAddressError{Address: address, Reason: err.Error()}
+	}
 	tlsCfg, err := buildIssuerTLSConfig()
 	if err != nil {
 		return nil, err
 	}
 	return &sdkFleetNodeCertIssuer{
-		baseURL: addr,
+		baseURL:   addr,
+		authToken: issuerAuthToken(),
 		httpClient: &http.Client{
-			Transport: &http.Transport{TLSClientConfig: tlsCfg},
+			Transport:     &http.Transport{TLSClientConfig: tlsCfg},
+			CheckRedirect: sameOriginRedirects(origin),
 		},
 	}, nil
 }
 
+// issuerAuthToken returns the CLI's stored session token, the bearer the
+// SDK client sends (buildSDKClientOptions). A variable so tests can stand in
+// a token.
+var issuerAuthToken = loadStoredAuthToken
+
+// authorize stamps the CLI's session token on req as its bearer.
+func (i *sdkFleetNodeCertIssuer) authorize(req *http.Request) {
+	if i.authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+i.authToken)
+	}
+}
+
+// issuerAddressError refuses an --address the CA calls cannot use: the
+// calls carry trust anchors and the session token, so they go only over
+// verified HTTPS.
+type issuerAddressError struct {
+	Address string
+	Reason  string
+}
+
+// Error implements the error interface.
+func (e *issuerAddressError) Error() string {
+	return fmt.Sprintf("agent deploy: --address %q cannot reach the QuicBaaS CA: %s", e.Address, e.Reason)
+}
+
+// issuerRedirectError refuses a redirect that leaves the CA's HTTPS origin.
+type issuerRedirectError struct {
+	Location string
+}
+
+// Error implements the error interface.
+func (e *issuerRedirectError) Error() string {
+	return "agent deploy: the QuicBaaS CA redirected to " + e.Location + ", outside its https origin"
+}
+
+// issuerMaxRedirects bounds the redirects a CA call follows within its origin.
+const issuerMaxRedirects = 10
+
+// sameOriginRedirects follows a redirect only to the same https host the CA
+// calls were addressed to, so neither the trust a deploy installs nor the
+// bearer token leaves the authenticated origin.
+func sameOriginRedirects(origin *url.URL) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" || !strings.EqualFold(req.URL.Host, origin.Host) {
+			return &issuerRedirectError{Location: req.URL.Redacted()}
+		}
+		if len(via) >= issuerMaxRedirects {
+			return &issuerRedirectError{Location: req.URL.Redacted() + " (too many redirects)"}
+		}
+		return nil
+	}
+}
+
+// resolveServerBaseURL returns the HTTPS origin of the CA calls from
+// --address: an https:// URL as given, a bare host:port as https. Any other
+// scheme, plain http:// included, is refused: the calls read the trust
+// anchors a deploy installs and carry the session token, so they are made
+// only over TLS verified under --tls-ca (or the system roots).
 func resolveServerBaseURL() (string, error) {
-	addr := address
+	addr := strings.TrimSpace(address)
 	if addr == "" {
 		return "", errors.New("agent deploy: --address is required to reach the QuicBaaS CA")
 	}
-	if len(addr) > 0 && addr[0] == '/' {
+	if addr[0] == '/' {
 		return "", errors.New("agent deploy: Unix socket address not supported for REST CA calls — use https://host:port")
 	}
-	return addr, nil
+	if !strings.Contains(addr, "://") {
+		addr = "https://" + addr
+	}
+	u, err := url.Parse(addr)
+	if err != nil {
+		return "", &issuerAddressError{Address: address, Reason: err.Error()}
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return "", &issuerAddressError{Address: address, Reason: "the CA is read only over https, never " + u.Scheme}
+	}
+	if u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", &issuerAddressError{Address: address, Reason: "want https://host:port or host:port"}
+	}
+	return "https://" + u.Host + strings.TrimRight(u.Path, "/"), nil
 }
 
 // buildIssuerTLSConfig mirrors the SDK client's TLS resolution rules so the
@@ -305,6 +386,7 @@ func (i *sdkFleetNodeCertIssuer) signCSR(ctx context.Context, req *xkmsSignCSRRe
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
+	i.authorize(httpReq)
 	resp, err := i.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, nil, &OpError{Op: "agent deploy: sign-csr call", Cause: err}
@@ -341,6 +423,7 @@ func (i *sdkFleetNodeCertIssuer) fetchCABundle(ctx context.Context) ([]byte, err
 		return nil, &OpError{Op: "build ca-bundle request", Cause: err}
 	}
 	httpReq.Header.Set("Accept", "application/json")
+	i.authorize(httpReq)
 	resp, err := i.httpClient.Do(httpReq)
 	if err != nil {
 		return nil, &OpError{Op: "ca-bundle call", Cause: err}
@@ -359,6 +442,41 @@ func (i *sdkFleetNodeCertIssuer) fetchCABundle(ctx context.Context) ([]byte, err
 	}
 	if len(out.BundlePEM) == 0 {
 		return nil, ErrEmptyCABundle
+	}
+	return out.BundlePEM, nil
+}
+
+// fetchNodeLinkTrust reads the control-plane members' CAs from
+// /api/v1/xkms/ca/node-link-trust. A 503 is the server reporting the set
+// incomplete (or not yet available), returned as an ordinary error so the
+// deploy reads again; a failed call or any other refusal is an unavailable
+// source, which the deploy refuses at once.
+func (i *sdkFleetNodeCertIssuer) fetchNodeLinkTrust(ctx context.Context) ([]byte, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, i.baseURL+"/api/v1/xkms/ca/node-link-trust", nil)
+	if err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	i.authorize(httpReq)
+	resp, err := i.httpClient.Do(httpReq)
+	if err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusServiceUnavailable:
+		return nil, &MessageError{Message: fmt.Sprintf("node-link-trust HTTP %d: %s", resp.StatusCode, string(body))}
+	default:
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: &MessageError{Message: fmt.Sprintf("node-link-trust HTTP %d: %s", resp.StatusCode, string(body))}}
+	}
+	var out xkmsCABundleResponse
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
 	}
 	return out.BundlePEM, nil
 }

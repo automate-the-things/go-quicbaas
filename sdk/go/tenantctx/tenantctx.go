@@ -24,6 +24,15 @@
 // Every symbol is a function value of the pkg/tenantctx function, so there is
 // no behavior here: an absent tenant is still refused rather than read as the
 // system tenant, and a request naming another tenant is still refused.
+//
+// WithTenant is the one call that sets the tenant the IAM and policy (PEP)
+// layers read: it binds go-qrdb's central key (the key
+// qrdbsdk.ContextWithTenant writes), which every pkg/iam tenant check and a
+// go-qrdb PEP check scoped by the context read. A host that calls those layers
+// in process binds the tenant here and needs no second setter.
+// transport.ContextWithTenant is the SDK's request metadata for a call
+// through an sdk/go transport; it does not write go-qrdb's key, so a named
+// tenant never overwrites an authenticated one.
 package tenantctx
 
 import (

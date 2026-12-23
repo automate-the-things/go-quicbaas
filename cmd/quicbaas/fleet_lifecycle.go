@@ -117,7 +117,7 @@ func runFleetLifecycle(cmd *cobra.Command, action lifecycleAction) error {
 		return formatError(err)
 	}
 
-	svc, err := fleetDeployServiceFactory()
+	svc, err := fleetDeployServiceFactory(nil)
 	if err != nil {
 		return formatError(err)
 	}
