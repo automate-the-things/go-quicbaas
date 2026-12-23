@@ -285,7 +285,15 @@ func runIAMPolicyUpdateCommand(cmd *cobra.Command, args []string) error {
 // from the document, so the file's metadata values are carried there.
 func buildPolicyUpdateRequest(metadata map[string]interface{}, rawYAML []byte) (*iam.UpdatePolicyRequest, error) {
 	req := &iam.UpdatePolicyRequest{SpecYAML: rawYAML}
-	if desc, ok := metadata["description"].(string); ok && desc != "" {
+	// A key the file has is sent also when empty, so an emptied
+	// description or label set replaces the stored one.
+	if raw, ok := metadata["description"]; ok {
+		desc := ""
+		if raw != nil {
+			if desc, ok = raw.(string); !ok {
+				return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.description must be a string")
+			}
+		}
 		req.Description = &desc
 	}
 	if raw, ok := metadata["priority"]; ok {
@@ -297,6 +305,9 @@ func buildPolicyUpdateRequest(metadata map[string]interface{}, rawYAML []byte) (
 	}
 	if raw, ok := metadata["labels"]; ok {
 		labelMap, ok := raw.(map[string]interface{})
+		if raw == nil {
+			labelMap, ok = map[string]interface{}{}, true
+		}
 		if !ok {
 			return nil, errors.Newf(errors.ErrInvalidInput, "iam.policy.update", "metadata.labels must be a map")
 		}
