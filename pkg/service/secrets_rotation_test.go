@@ -30,10 +30,18 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-func newRotationTestService(t *testing.T) (*secretsService, interfaces.SecretsManager) {
+// newSealedRotationManager returns an in-memory secrets manager configured as
+// sealed at rest, the configuration a store requires.
+func newSealedRotationManager(t *testing.T) *secrets.Manager {
 	t.Helper()
 	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
+	return mgr
+}
+
+func newRotationTestService(t *testing.T) (*secretsService, interfaces.SecretsManager) {
+	t.Helper()
+	mgr := newSealedRotationManager(t)
 	return newSecretsService(mgr, newMockLogger()), mgr
 }
 
@@ -313,8 +321,7 @@ func TestSecretsService_RotationLosesToAnInterleavedWrite(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
-			require.NoError(t, err)
+			mgr := newSealedRotationManager(t)
 			wrapped := &interleavingSecretsManager{Manager: mgr}
 			svc := newSecretsService(wrapped, newMockLogger())
 			storeWithPolicy(t, svc, tenantctx.WithTenant(context.Background(), "acme"), "db/due",
@@ -448,8 +455,7 @@ func TestSecretsService_RetentionOnlyEditKeepsDeadline(t *testing.T) {
 func TestSecretsService_RetentionOnlyEditKeepsDeadlineAfterConflict(t *testing.T) {
 	t.Parallel()
 	const path = "tenant/acme/db/conflict"
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
-	require.NoError(t, err)
+	mgr := newSealedRotationManager(t)
 	wrapped := &interleavingSecretsManager{Manager: mgr}
 	svc := newSecretsService(wrapped, newMockLogger())
 	acme := tenantctx.WithTenant(context.Background(), "acme")
@@ -674,8 +680,7 @@ func TestSecretsService_StoredLambdaPolicyIsNotRotated(t *testing.T) {
 // the rotation job; a due policy is rotated by that job alone, gaining a
 // version and an advanced deadline.
 func TestQuicBaaS_SecretsRotationJobRotatesADuePolicy(t *testing.T) {
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
-	require.NoError(t, err)
+	mgr := newSealedRotationManager(t)
 	schedulerKV := kvstore.NewMemory()
 	svc := createTestService(t, func(b *serviceBuilder) {
 		b.config.EnableScheduler = true
@@ -691,7 +696,7 @@ func TestQuicBaaS_SecretsRotationJobRotatesADuePolicy(t *testing.T) {
 	acme := tenantctx.WithTenant(context.Background(), "acme")
 	const path = "tenant/acme/db/scheduled"
 	now := time.Now().UTC().Truncate(time.Second)
-	_, err = secretsSvc.StoreSecret(acme, &StoreSecretRequest{SecretID: "db/scheduled", Name: "db/scheduled", Data: []byte("value"), Metadata: rotationSpecMetadata()})
+	_, err := secretsSvc.StoreSecret(acme, &StoreSecretRequest{SecretID: "db/scheduled", Name: "db/scheduled", Data: []byte("value"), Metadata: rotationSpecMetadata()})
 	require.NoError(t, err)
 	before, err := mgr.ListVersions(context.Background(), path)
 	require.NoError(t, err)
