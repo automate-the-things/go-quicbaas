@@ -363,7 +363,8 @@ The approved list decides which endpoints are opened (package
 - An endpoint is opened only when the document selects the unit and an
   `ingress` rule lists its protocol and port with the peer `0.0.0.0/0`, or
   `::/0` for an IPv6 address. The listener admits any client, so a rule that
-  names no port or narrower clients opens nothing.
+  names no port or narrower clients opens nothing. The document selects units
+  of its own tenant only, so a unit recorded under any other tenant is refused.
 - The document is verified on every read. When it is absent, does not verify
   or cannot be read, every endpoint is refused.
 - Each refused endpoint is a typed error (`ErrNotApproved`) and an audit

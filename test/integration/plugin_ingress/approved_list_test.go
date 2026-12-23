@@ -120,7 +120,7 @@ func TestListenerOpensOnlyTheSignedApprovedList(t *testing.T) {
 	trail := &auditTrail{}
 	gate, err := approval.New(approval.Config{
 		Host: host, Docs: docs, Auditor: trail, Document: "ext.example.echo",
-		Unit: workloadnetwork.Unit{Labels: map[string]string{"app": "echo"}, Namespace: "default"},
+		Unit: workloadnetwork.Unit{Tenant: "system", Labels: map[string]string{"app": "echo"}, Namespace: "default"},
 	})
 	if err != nil {
 		t.Fatalf("approval.New: %v", err)
