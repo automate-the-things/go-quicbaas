@@ -80,7 +80,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	argvTreeStat := pinned("diff-tree", "-r", "--no-renames", "--shortstat", emptyTree, tip)
 	// The index is read through a fixed script that answers in two lines
 	// at most, however large the listing is.
-	const indexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -av '^H ' | /usr/bin/head -n 2`
+	const indexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -v '^H ' | /usr/bin/head -n 2`
 	argvIndex := append([]string{"/usr/bin/env", "LC_ALL=C", "/bin/sh", "-c", indexScript, "lane-index"}, pinned("ls-files", "-v")...)
 	argvCount := pinned("rev-list", "--count", rangeSpec)
 	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,

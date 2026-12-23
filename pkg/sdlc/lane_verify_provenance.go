@@ -546,8 +546,11 @@ func laneIndexFlagsVerdict(ctx context.Context, runner LaneCommandRunner, tipSHA
 // with the listing's exit status and that count, drops every plain cached
 // entry (tag H) and keeps two lines: so the answer is the first flagged or
 // unexpected entry, or the X line, however large the index. Without -z git
-// quotes a path that holds a line break, so each entry is one line.
-const laneIndexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -av '^H ' | /usr/bin/head -n 2`
+// quotes a path that holds a line break, so each entry is one line and the
+// listing holds no NUL byte. grep takes only -v, which every grep has: busybox
+// grep, which some images install as /usr/bin/grep, refuses -a, and under
+// LC_ALL=C GNU grep needs no -a for a listing with no NUL byte.
+const laneIndexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -v '^H ' | /usr/bin/head -n 2`
 
 // laneShortstatFiles reads the file count of a --shortstat line under
 // LC_ALL=C (" 3 files changed, 9 insertions(+)"). An empty output is a tip
