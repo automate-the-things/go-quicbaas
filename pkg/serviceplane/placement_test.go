@@ -26,11 +26,33 @@ func (l *nodeLauncher) Launch(ctx context.Context, svc *Service) error {
 	return l.launcher.Launch(ctx, svc)
 }
 
-// releasePlacer is the real engine with a Release that can be made to fail.
+// releasePlacer is the real engine with a Release that can be made to
+// fail, a Place whose answer can be lost after the engine committed it, and
+// a hook that runs once after the next Place the engine commits.
 type releasePlacer struct {
 	*placement.Placer
 	mu         sync.Mutex
 	releaseErr error
+	placeErr   error
+	onPlaced   func()
+}
+
+func (p *releasePlacer) Place(ctx context.Context, tenant string, req *placement.PlacementRequest) (*placement.PlaceResult, error) {
+	res, err := p.Placer.Place(ctx, tenant, req)
+	if err != nil {
+		return res, err
+	}
+	p.mu.Lock()
+	hook, perr := p.onPlaced, p.placeErr
+	p.onPlaced = nil
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if perr != nil {
+		return nil, perr
+	}
+	return res, nil
 }
 
 func (p *releasePlacer) Release(ctx context.Context, tenant, workloadID string) error {
@@ -163,6 +185,81 @@ func TestDeploy_AGrantFailureReleasesThePlacement(t *testing.T) {
 	wantErr(t, err, ErrNotFound)
 }
 
+// TestDeploy_APlacementWhoseAnswerIsLostIsReleased: a placement the engine
+// committed but whose answer the plane never got is released with the
+// record, since the record named it before the engine made it.
+func TestDeploy_APlacementWhoseAnswerIsLostIsReleased(t *testing.T) {
+	ctx := apiCtx()
+	f, placer, _ := placedFixture(t)
+	registerNode(t, placer.Placer, "acme", "n-a", "a")
+	placer.mu.Lock()
+	placer.placeErr = errors.New("connection reset after the commit")
+	placer.mu.Unlock()
+
+	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
+	wantErr(t, err, ErrPlacement)
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
+	_, err = f.plane.Get(ctx, "acme", "web")
+	wantErr(t, err, ErrNotFound)
+}
+
+// TestDeploy_AFailedReleaseKeepsTheRecordForUndeploy: a deploy that granted
+// nothing and cannot release its placement keeps the record, halted and
+// marked for cleanup, so an undeploy releases the placement later.
+func TestDeploy_AFailedReleaseKeepsTheRecordForUndeploy(t *testing.T) {
+	ctx := apiCtx()
+	f, placer, _ := placedFixture(t)
+	registerNode(t, placer.Placer, "acme", "n-a", "a")
+	f.grants[GrantKinds[0]].fail = errors.New("issuer down")
+	placer.failRelease(errors.New("engine unavailable"))
+
+	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
+	wantErr(t, err, ErrGrant)
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatalf("get after a failed release: %v, want the record kept", err)
+	}
+	if svc.State != StateHalted || !svc.Cleanup || svc.Placement != "web-0.default" {
+		t.Fatalf("record state %s cleanup %v placement %q; want halted, cleanup, web-0.default", svc.State, svc.Cleanup, svc.Placement)
+	}
+
+	placer.failRelease(nil)
+	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatalf("undeploy: %v", err)
+	}
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
+	_, err = f.plane.Get(ctx, "acme", "web")
+	wantErr(t, err, ErrNotFound)
+}
+
+// TestDeploy_ALeftoverPlacementIsReplaced: a live placement an earlier
+// deployment of the name left is released and placed again with this
+// deployment's own request, not reused with the earlier one's resources.
+func TestDeploy_ALeftoverPlacementIsReplaced(t *testing.T) {
+	ctx := apiCtx()
+	f, placer, _ := placedFixture(t)
+	registerNode(t, placer.Placer, "acme", "n-a", "a")
+	req, err := validManifest().PlacementRequest("web-0.default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Resources[PlacementResourceCPU] = 100
+	if _, err := placer.Placer.Place(ctx, "acme", req); err != nil {
+		t.Fatalf("leftover place: %v", err)
+	}
+
+	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	got, err := placer.GetPlacement(ctx, "acme", "web-0.default")
+	if err != nil {
+		t.Fatalf("GetPlacement: %v", err)
+	}
+	if got.Resources[PlacementResourceCPU] != 500 {
+		t.Fatalf("placement cpu_millis = %d, want the manifest's 500", got.Resources[PlacementResourceCPU])
+	}
+}
+
 // TestDeploy_AStalePlacementOnADrainedNodeIsReplaced: a placement an
 // earlier deployment of the name left on a draining node is released and
 // the instance placed on a node that takes it.
@@ -236,6 +333,49 @@ func TestUndeploy_AFailedReleaseKeepsTheRecordForARetry(t *testing.T) {
 	}
 	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
 	_, err := f.plane.Get(ctx, "acme", "web")
+	wantErr(t, err, ErrNotFound)
+}
+
+// TestUndeploy_ReleasesThePlacementOfAnInterruptedDeploy: a deploy whose
+// record another holder took between the engine's commit and the plane's
+// checkpoint leaves the record naming the placement, and an undeploy
+// releases it without halting an instance that never launched.
+func TestUndeploy_ReleasesThePlacementOfAnInterruptedDeploy(t *testing.T) {
+	ctx := apiCtx()
+	f, placer, _ := placedFixture(t)
+	registerNode(t, placer.Placer, "acme", "n-a", "a")
+	placer.mu.Lock()
+	placer.onPlaced = func() {
+		// Another node's recovery halts the deploy it finds stale.
+		f.advance(DefaultStaleClaim + time.Second)
+		if _, err := f.plane.MarkHalted(ctx, "acme", "web", "recovered"); err != nil {
+			t.Errorf("mark halted: %v", err)
+		}
+	}
+	placer.mu.Unlock()
+
+	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
+	wantErr(t, err, ErrConflict)
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatalf("get after an interrupted deploy: %v, want the record kept", err)
+	}
+	if svc.Placement != "web-0.default" || svc.Node != "" {
+		t.Fatalf("record placement %q node %q; want web-0.default and no node", svc.Placement, svc.Node)
+	}
+	if _, err := placer.GetPlacement(ctx, "acme", "web-0.default"); err != nil {
+		t.Fatalf("GetPlacement after an interrupted deploy: %v, want it held", err)
+	}
+
+	// The container launcher refuses to halt a record that names no node.
+	f.launcher.mu.Lock()
+	f.launcher.haltErr = errors.New("the record names no node")
+	f.launcher.mu.Unlock()
+	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatalf("undeploy: %v", err)
+	}
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
+	_, err = f.plane.Get(ctx, "acme", "web")
 	wantErr(t, err, ErrNotFound)
 }
 

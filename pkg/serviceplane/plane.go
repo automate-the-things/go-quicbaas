@@ -222,6 +222,11 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 	if svc.Generation, err = newGeneration(); err != nil {
 		return nil, p.fail(string(VerbDeploy), svc, ErrStore, err)
 	}
+	// The record names the placement before the engine makes it, so an
+	// undeploy after an interrupted deploy releases it.
+	if p.placer != nil {
+		svc.Placement = m.InstanceName(0)
+	}
 	cur, err := p.store.create(ctx, svc)
 	if err != nil {
 		return nil, err
@@ -313,7 +318,12 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 		return err
 	}
 	running := cur.svc
-	if err := p.held(ctx, string(VerbUndeploy), &cur, func(c context.Context) error { return p.launcher.Halt(c, running) }); err != nil {
+	if err := p.held(ctx, string(VerbUndeploy), &cur, func(c context.Context) error {
+		if neverLaunched(running) {
+			return nil
+		}
+		return p.launcher.Halt(c, running)
+	}); err != nil {
 		if lostClaim(err) {
 			return err
 		}
