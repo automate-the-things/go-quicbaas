@@ -1181,7 +1181,9 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			skipExisting: false,
 			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
-			expectError:  false,
+			// The node restores the whole backup: refused, nothing restored.
+			expectError: true,
+			errorMsg:    "the node restores the whole backup; nothing was restored",
 		},
 		{
 			name:         "restore without verification",
@@ -1201,7 +1203,9 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			skipExisting: true,
 			storagePath:  "/tmp/quicbaas-test-backups",
 			outputFormat: "table",
-			expectError:  false,
+			// The node overwrites existing keys: refused, nothing restored.
+			expectError: true,
+			errorMsg:    "the node overwrites existing keys and cannot skip them; nothing was restored",
 		},
 		{
 			name:         "invalid point-in-time format",
@@ -1218,22 +1222,23 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Set up mock for successful cases
-			if !tt.expectError {
-				backupClientFactory = func() (BackupClient, error) {
-					return &MockBackupClient{
-						RestoreBackupFunc: func(ctx context.Context, req *BackupRestoreRequest) (*cli.BackupRestoreResponse, error) {
-							return &cli.BackupRestoreResponse{
-								BackupID:       req.BackupID,
-								KeysRestored:   10000,
-								ShardsRestored: 3,
-								Duration:       30 * time.Second,
-								Timestamp:      time.Now(),
-								Success:        true,
-							}, nil
-						},
-					}, nil
-				}
+			// The mock answers every case and records whether a restore
+			// reached it.
+			restoreCalled := false
+			backupClientFactory = func() (BackupClient, error) {
+				return &MockBackupClient{
+					RestoreBackupFunc: func(ctx context.Context, req *BackupRestoreRequest) (*cli.BackupRestoreResponse, error) {
+						restoreCalled = true
+						return &cli.BackupRestoreResponse{
+							BackupID:       req.BackupID,
+							KeysRestored:   10000,
+							ShardsRestored: 3,
+							Duration:       30 * time.Second,
+							Timestamp:      time.Now(),
+							Success:        true,
+						}, nil
+					},
+				}, nil
 			}
 
 			cmd := newBackupRestoreCommand()
@@ -1247,12 +1252,14 @@ func TestRunBackupRestoreCommand(t *testing.T) {
 			err := cmd.RunE(cmd, tt.args)
 
 			if tt.expectError {
-				assert.Error(t, err)
+				require.Error(t, err)
 				if tt.errorMsg != "" {
 					assert.Contains(t, err.Error(), tt.errorMsg)
 				}
+				assert.False(t, restoreCalled, "a refused restore must not reach the client")
 			} else {
 				assert.NoError(t, err)
+				assert.True(t, restoreCalled)
 			}
 		})
 	}
