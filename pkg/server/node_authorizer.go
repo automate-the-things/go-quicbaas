@@ -63,7 +63,7 @@ func (s *Server) nodeAuthorizerCapture() qrdbnode.NodeOption {
 // the call as unavailable. identity is never mutated.
 func (s *Server) currentRoleIdentity(ctx context.Context, identity *qrdbsdk.Identity) (*qrdbsdk.Identity, error) {
 	if identity == nil {
-		return identity, nil
+		return nil, nil
 	}
 	uid := auth.SubjectFromIdentity(identity).UserID
 	if uid == 0 {
