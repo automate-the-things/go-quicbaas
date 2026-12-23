@@ -105,18 +105,21 @@ func newBackupCreateCommand() *cobra.Command {
 		Long: `Create a new backup of the QuicBaaS database.
 
 This command creates a backup of all data in the database with optional
-compression and encryption. The backup can be either a full backup (default)
+compression and encryption. A --compression or --encryption that is not set
+leaves the choice to the node's own setting, and the command prints the
+compression and encryption the node reported. The backup can be either a full backup (default)
 or an incremental backup based on the last full backup.
 
 Examples:
-  # Create a full backup with default compression (zstd)
+  # Create a full backup with the node's compression and encryption
   quicbaas backup create my-backup
 
   # Create a backup with gzip compression
   quicbaas backup create my-backup --compression gzip
 
-  # Create an encrypted backup with AES-256
-  quicbaas backup create my-backup --encryption aes256 --encrypt-key "your-32-byte-key-here-padded!!"
+  # Create an encrypted backup with AES-256 (the node encrypts with its
+  # own backup.encryption_key)
+  quicbaas backup create my-backup --encryption aes256
 
   # Create an incremental backup
   quicbaas backup create my-backup --incremental
@@ -127,11 +130,11 @@ Examples:
 		RunE: runBackupCreateCommand,
 	}
 
-	cmd.Flags().StringVar(&backupCompression, "compression", "zstd", "Compression algorithm (none, gzip, zstd)")
-	cmd.Flags().StringVar(&backupEncryption, "encryption", "none", "Encryption algorithm (none, aes256)")
+	cmd.Flags().StringVar(&backupCompression, "compression", "zstd", "Compression algorithm (none, gzip, zstd); unset means the node's own setting")
+	cmd.Flags().StringVar(&backupEncryption, "encryption", "none", "Encryption algorithm (none, aes256); unset means the node's own setting")
 	cmd.Flags().BoolVar(&backupIncremental, "incremental", false, "Create incremental backup")
 	cmd.Flags().StringVar(&backupStoragePath, "storage-path", "", "Storage path for backups (default: /var/lib/quicbaas/backups)")
-	cmd.Flags().StringVar(&backupEncryptKey, "encrypt-key", "", "Encryption key (32 bytes for AES-256)")
+	cmd.Flags().StringVar(&backupEncryptKey, "encrypt-key", "", "Not supported: the node encrypts with its own backup.encryption_key")
 
 	return cmd
 }
@@ -140,32 +143,31 @@ Examples:
 func runBackupCreateCommand(cmd *cobra.Command, args []string) error {
 	backupName := args[0]
 
-	// Validate compression type
+	// The node encrypts with its own backup.encryption_key; no request
+	// carries a key, so one given here would be dropped without a word.
+	if backupEncryptKey != "" {
+		return &BackupCLIError{
+			Op:      "create",
+			Message: "--encrypt-key is not supported: the node encrypts with its own backup.encryption_key, and the key was not sent",
+		}
+	}
+
+	// Validate the names; an unset flag sends no value, so the node uses
+	// its own setting.
 	compressionType, err := parseCompressionType(backupCompression)
 	if err != nil {
 		return err
 	}
-
-	// Validate encryption type
 	encryptionType, err := parseEncryptionType(backupEncryption)
 	if err != nil {
 		return err
 	}
-
-	// Validate encryption key if encryption is enabled
-	if encryptionType == backup.EncryptionAES256GCM {
-		if backupEncryptKey == "" {
-			return &BackupCLIError{
-				Op:      "create",
-				Message: "encryption key is required when using AES-256 encryption",
-			}
-		}
-		if len(backupEncryptKey) != 32 {
-			return &BackupCLIError{
-				Op:      "create",
-				Message: fmt.Sprintf("encryption key must be exactly 32 bytes for AES-256, got %d bytes", len(backupEncryptKey)),
-			}
-		}
+	var compression, encryption string
+	if cmd.Flags().Changed("compression") {
+		compression = string(compressionType)
+	}
+	if cmd.Flags().Changed("encryption") {
+		encryption = string(encryptionType)
 	}
 
 	// Determine backup type
@@ -217,8 +219,8 @@ func runBackupCreateCommand(cmd *cobra.Command, args []string) error {
 	req := &BackupCreateRequest{
 		Name:          backupName,
 		BackupType:    backupType,
-		Compression:   string(compressionType),
-		Encryption:    string(encryptionType),
+		Compression:   compression,
+		Encryption:    encryption,
 		StoragePath:   storagePath,
 		StorageType:   storageType,
 		StorageConfig: storageConfig,
@@ -229,8 +231,8 @@ func runBackupCreateCommand(cmd *cobra.Command, args []string) error {
 
 	fmt.Fprintf(os.Stdout, "Creating backup '%s'...\n", backupName)
 	fmt.Fprintf(os.Stdout, "  Type: %s\n", backupType)
-	fmt.Fprintf(os.Stdout, "  Compression: %s\n", compressionType)
-	fmt.Fprintf(os.Stdout, "  Encryption: %s\n", encryptionType)
+	fmt.Fprintf(os.Stdout, "  Compression: %s\n", backupSettingOrDefault(compression))
+	fmt.Fprintf(os.Stdout, "  Encryption: %s\n", backupSettingOrDefault(encryption))
 	fmt.Fprintf(os.Stdout, "  Storage type: %s\n", storageType)
 	fmt.Fprintf(os.Stdout, "  Storage path: %s\n", storagePath)
 
@@ -244,10 +246,22 @@ func runBackupCreateCommand(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Set additional response fields from request
-	resp.Type = backupType
-	resp.Compression = string(compressionType)
-	resp.Encryption = string(encryptionType)
+	if resp == nil {
+		return &BackupCLIError{Op: "create", Message: "the node returned no answer"}
+	}
+
+	// Show what the node reported. The type is the requested one when the
+	// answer has none; compression and encryption are never filled in from
+	// the request.
+	if resp.Type == "" {
+		resp.Type = backupType
+	}
+	if resp.Compression == "" {
+		resp.Compression = backupNotReported
+	}
+	if resp.Encryption == "" {
+		resp.Encryption = backupNotReported
+	}
 
 	// Format output
 	formatter := cli.NewFormatter(true)
@@ -874,6 +888,19 @@ func parseEncryptionType(s string) (backup.EncryptionType, error) {
 			Message: fmt.Sprintf("unsupported encryption type: %s (valid: none, aes256)", s),
 		}
 	}
+}
+
+// backupNotReported is shown for a backup setting the node's answer does
+// not carry.
+const backupNotReported = "not reported by the node"
+
+// backupSettingOrDefault names a setting the command sends: an empty value
+// sends none, so the node uses its own.
+func backupSettingOrDefault(v string) string {
+	if v == "" {
+		return "node default"
+	}
+	return v
 }
 
 // BackupCLIError is an error type for backup CLI operations.
