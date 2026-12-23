@@ -4,6 +4,7 @@ package iaccontract
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/cli"
 )
 
@@ -59,6 +61,20 @@ var policyKind = Kind{
 	UpdateOnly: map[string]string{
 		"Version": "policies are not versioned; a non-zero version is refused before dispatch",
 	},
+	// The engine stores of a rule only its name, effect, priority and the
+	// action and resource patterns, so the table sets nothing else in a
+	// rule. Rule subjects and conditions are refused on every transport.
+	// The other fields are refused by the REST, gRPC and MCP transports;
+	// the embedded transport drops them without refusing them.
+	ElementSkip: map[string]string{
+		"Rules[].Subjects":               "refused: the engine selects subjects once per policy (spec.subjects), not per rule",
+		"Rules[].Conditions":             "refused: the engine's rule has no structured conditions; write them as when and unless in SpecYAML",
+		"Rules[].Description":            "not stored: the engine's rule has no description; refused on REST, gRPC and MCP, dropped on embedded",
+		"Rules[].Actions[].Negate":       "not stored: the engine's rule holds action patterns only; refused on REST, gRPC and MCP, dropped on embedded",
+		"Rules[].Resources[].Type":       "not stored: the engine's rule holds resource patterns only; refused on REST, gRPC and MCP, dropped on embedded",
+		"Rules[].Resources[].Attributes": "not stored: the engine's rule holds resource patterns only; refused on REST, gRPC and MCP, dropped on embedded",
+		"Rules[].Resources[].Negate":     "not stored: the engine's rule holds resource patterns only; refused on REST, gRPC and MCP, dropped on embedded",
+	},
 	CLI: CLIOps{
 		Create: func(t *testing.T, tenant string, req any) []string {
 			return []string{"iam", "policy", "apply", "-f", writePolicyFile(t, tenant, req.(*iam.CreatePolicyRequest)), "--output", "json"}
@@ -96,6 +112,13 @@ var policyKind = Kind{
 		},
 		Delete: func(ctx context.Context, c quicbaas.Client, tenant, id string) error {
 			return c.Identity().IAM().Policy().Delete(ctx, tenant, id)
+		},
+		RefusedField: func(err error) string {
+			var refused *embedded.UnsupportedPolicyFieldError
+			if errors.As(err, &refused) {
+				return refused.Field
+			}
+			return ""
 		},
 	},
 }
