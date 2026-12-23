@@ -315,7 +315,6 @@ func TestContainerLauncher_Launch_UnresolvedParameterStartsNothing(t *testing.T)
 	}
 }
 
-
 // configTestPathDeny is the PDP's answer to a request an ABAC deny rule
 // matches.
 func configTestPathDeny(resource, action string) error {
