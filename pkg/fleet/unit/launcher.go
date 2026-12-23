@@ -113,7 +113,8 @@ type Child interface {
 	Wait() error
 	// Signal sends a signal to every process of the unit (for ExecLauncher,
 	// its process group), also after the leader is reaped; signal 0 probes
-	// whether any is left. os.ErrProcessDone means none is.
+	// whether any is left. os.ErrProcessDone means none is; a zombie, dead
+	// but not reaped, does not count as left.
 	Signal(sig os.Signal) error
 }
 
@@ -210,7 +211,54 @@ func (c *execChild) Signal(sig os.Signal) error {
 	if !ok {
 		return errors.New("unit: unsupported signal " + sig.String())
 	}
-	return signalGroup(c.cmd.Process.Pid, s)
+	pgid := c.cmd.Process.Pid
+	err := signalGroup(pgid, s)
+	if s == 0 && err == nil && onlyZombies(pgid) {
+		// Where process 1 reaps no orphans, a killed descendant stays a
+		// zombie, which the kernel still answers for.
+		return os.ErrProcessDone
+	}
+	return err
+}
+
+// onlyZombies reports whether every process of the group pgid that /proc
+// shows is dead (state Z or X) and at least one is shown. A process whose
+// stat cannot be read or parsed is skipped; when none of the group is seen,
+// or /proc cannot be read, it reports false, so a doubt never counts as
+// the group having ended.
+func onlyZombies(pgid int) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false
+	}
+	seen := false
+	for _, entry := range entries {
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		stat, err := os.ReadFile("/proc/" + entry.Name() + "/stat") // #nosec G304 -- a numeric /proc entry
+		if err != nil {
+			continue
+		}
+		end := strings.LastIndexByte(string(stat), ')')
+		if end < 0 {
+			continue
+		}
+		// After the command: state, parent pid, process group.
+		fields := strings.Fields(string(stat[end+1:]))
+		if len(fields) < 3 {
+			continue
+		}
+		group, err := strconv.Atoi(fields[2])
+		if err != nil || group != pgid {
+			continue
+		}
+		seen = true
+		if fields[0] != "Z" && fields[0] != "X" {
+			return false
+		}
+	}
+	return seen
 }
 
 // signalGroup sends sig to the process group pgid.
