@@ -73,10 +73,11 @@ func TestDaemon_ServesEveryTransport(t *testing.T) {
 	}
 }
 
-// TestDaemon_ClusterStatusOnEveryTransport checks the SDK cluster client's
-// Status, which `cluster status` calls, decodes the single-node daemon's
-// reply on every transport (#3159: REST, QUIC and MCP rejected it as
-// "invalid response type"), and the CLI prints it as JSON.
+// TestDaemon_ClusterStatusOnEveryTransport checks that `cluster status`, which
+// reads Members and Leader from ClusterMgmt().QRDBCluster(), works on every
+// transport for the logged-in system admin: over REST, QUIC and MCP it goes
+// through the SDK's authenticated cluster client (#3159). On the single-node
+// daemon shard 1 has an elected leader that is one of its members.
 func TestDaemon_ClusterStatusOnEveryTransport(t *testing.T) {
 	configs := requireEveryTransportServed(t)
 	status := cli.CommandDef{
@@ -96,12 +97,27 @@ func TestDaemon_ClusterStatusOnEveryTransport(t *testing.T) {
 			start := strings.Index(stdout, "{")
 			require.GreaterOrEqual(t, start, 0, "[%s] cluster status printed no JSON: %s", tr, stdout)
 			var got struct {
-				Healthy   *bool `json:"healthy"`
-				NodeCount *int  `json:"node_count"`
+				ShardID   uint64 `json:"shard_id"`
+				LeaderID  uint64 `json:"leader_id"`
+				HasLeader bool   `json:"has_leader"`
+				Members   []struct {
+					ReplicaID uint64 `json:"replica_id"`
+					Address   string `json:"address"`
+					Leader    bool   `json:"leader"`
+				} `json:"members"`
 			}
 			require.NoError(t, json.Unmarshal([]byte(stdout[start:]), &got), "[%s] cluster status JSON: %s", tr, stdout)
-			require.NotNil(t, got.Healthy, "[%s] cluster status JSON has no healthy: %s", tr, stdout)
-			require.NotNil(t, got.NodeCount, "[%s] cluster status JSON has no node_count: %s", tr, stdout)
+			require.Equal(t, uint64(1), got.ShardID, "[%s] cluster status shard: %s", tr, stdout)
+			require.True(t, got.HasLeader, "[%s] cluster status reports no leader: %s", tr, stdout)
+			require.NotEmpty(t, got.Members, "[%s] cluster status lists no members: %s", tr, stdout)
+			leaderListed := false
+			for _, m := range got.Members {
+				require.NotEmpty(t, m.Address, "[%s] member %d has no address: %s", tr, m.ReplicaID, stdout)
+				if m.Leader && m.ReplicaID == got.LeaderID {
+					leaderListed = true
+				}
+			}
+			require.True(t, leaderListed, "[%s] leader %d is not a listed member marked leader: %s", tr, got.LeaderID, stdout)
 		})
 	}
 }
