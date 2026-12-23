@@ -64,20 +64,21 @@ func TestNodeUnixSocket_AuditQueryConfinedToCallerTenant_TT(t *testing.T) {
 	}
 
 	// A tenant-A user whose only role grants audit:query.
-	user, err := identities.CreateUser(ctx, tenantA, iam.CreateUserOptions{
+	writer := roleWriterContext(ctx, tenantA)
+	user, err := identities.CreateUser(writer, tenantA, iam.CreateUserOptions{
 		Email:     "auditor-a@example.com",
 		Username:  "auditor-a",
 		Lifecycle: iam.LifecycleActive,
 	})
 	require.NoError(t, err, "create the tenant-A user")
-	role, err := identities.CreateRole(ctx, tenantA, iam.CreateRoleOptions{
+	role, err := identities.CreateRole(roleWriterContext(ctx, tenantA, "audit:query"), tenantA, iam.CreateRoleOptions{
 		Name:        "audit-query-only",
 		Description: "grants only audit:query",
 		Permissions: []string{"audit:query"},
 	})
 	require.NoError(t, err, "create the tenant-A audit:query role")
-	require.NoError(t, identities.AssignRole(ctx, tenantA, user.ID, role.ID))
-	token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
+	require.NoError(t, identities.AssignRole(writer, tenantA, user.ID, role.ID))
+	token, _, err := provider.IssueSessionToken(writer, iam.SessionIdentity{
 		Subject:    user.Username,
 		UserID:     user.ID,
 		TenantID:   tenantA,
