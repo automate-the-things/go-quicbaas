@@ -1,133 +1,130 @@
 # OAuth 2.1 / OIDC — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented guide to registering clients, obtaining tokens, and federating
-> an external identity provider. Feature folder: `docs/oauth2-oidc/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> How to register clients, get tokens, and use an external identity provider. Feature folder: `docs/oauth2-oidc/`.
 
-This feature is two things that share a protocol:
+QuicBaaS plays two parts:
 
-1. **QuicBaaS as an OAuth 2.1 / OIDC provider** — it issues tokens to clients,
-   including MCP clients, with mandatory PKCE and Dynamic Client Registration.
-2. **QuicBaaS as a federation client** — it delegates authentication to an
-   external IdP and maps the result onto a local identity.
+1. **It issues tokens.** It is an OAuth 2.1 and OpenID Connect provider for your
+   services and tools.
+2. **It accepts logins from your identity provider.** It sends the user to that
+   provider and turns the result into a QuicBaaS user and token.
 
 ## Prerequisites
 
-- IAM enabled. OAuth clients are IAM applications and tokens carry IAM claims.
-- TLS. Authorization-code flows over plaintext are not a supported
-  configuration.
-- For federation, an external IdP that will issue you a client id and secret,
-  and a redirect URI it will accept.
+- TLS on the server.
+- An account that may manage your tenant's clients.
+- For an external provider: a client id and a client secret from it, and permission
+  to register a callback address there.
 
-## First run — register a client and get a token
-
-```bash
-# Register a confidential client.
-quicbaas oauth2 client register
-
-# List what exists.
-quicbaas oauth2 client list
-
-# Inspect one.
-quicbaas oauth2 client show <client-id>
-```
-
-The verb is `register`, not `create`, and the read verb is `show`, not `get` —
-`cmd/quicbaas/oauth2_client.go:154` and `:448`. The full group is `register`,
-`list`, `show`, `update`, `delete`, `rotate-secret` and `pin-cert`.
-
-The secret is shown **once**, at creation. There is no verb to read it back —
-rotate instead:
+## First run: register a client and get a token
 
 ```bash
-quicbaas oauth2 client rotate-secret <client-id>
+quicbaas oauth2 client register --tenant acme --name "my-service"
 ```
 
-Rotation invalidates the previous secret immediately. Deploy the new one before
-you rotate, not after.
+The command prints a client id and a secret. The secret is shown **once**; save it
+now. Then ask for a token:
+
+```bash
+curl -X POST https://quicbaas.example.com/oauth2/token \
+  -u "$CLIENT_ID:$CLIENT_SECRET" \
+  -d grant_type=client_credentials
+```
+
+A new client has no permissions, so its token gives access to nothing. Grant what the
+client needs. You can grant only what you hold yourself:
+
+```bash
+quicbaas oauth2 client update "$CLIENT_ID" --scope projects:read
+```
 
 ## Common tasks
 
-### Point an MCP client at this server
-
-MCP clients discover the authorization server rather than being configured with
-it. The discovery documents are served at their well-known paths and the flow is
-OAuth 2.1 with **mandatory PKCE (S256)** and Resource Indicators (RFC 8707).
-The authorization-code step does not complete yet, because `/oauth2/authorize`
-does not authenticate the user: see the known gap in `api.md`.
-`api.md` has the endpoint list and the exact discovery payloads.
-
-Two things bite here:
-
-- **Bearer header only.** Tokens in the request body — `_token`, `accessToken` —
-  were removed in v1.1.0. A client still sending them gets an authentication
-  failure that does not mention the body.
-- **Audience matters.** With Resource Indicators in play, a token minted for one
-  resource is not accepted at another. "The token is valid but rejected" is
-  almost always an audience mismatch.
-
-### Federate an external IdP
+### List and inspect clients
 
 ```bash
-quicbaas iam provider create   # register the external IdP
-quicbaas iam provider list
-quicbaas iam provider get <provider-id>
+quicbaas oauth2 client list --tenant acme
+quicbaas oauth2 client show "$CLIENT_ID"
 ```
 
-Then link an existing local user to an external identity, or let first login do
-it, depending on your policy:
+### Replace a secret
 
 ```bash
-quicbaas iam identity link
-quicbaas iam identity list
-quicbaas iam identity unlink
+quicbaas oauth2 client rotate-secret "$CLIENT_ID"
 ```
 
-### Inspect a token
+The old secret stops working at once. Plan a short interruption, or register a second
+client, move to it, and delete the first.
 
-Token introspection answers "is this token live, and what does it carry" without
-trusting the client's copy of the claims. `engineering.md` covers the
-introspection endpoint and the audit records it emits.
+### Let users log in with your identity provider
 
-### Revoke access
+```bash
+quicbaas iam provider create --tenant acme \
+  --provider okta --domain example.okta.com \
+  --client-id "$OKTA_CLIENT_ID" --client-secret "$OKTA_CLIENT_SECRET" \
+  --auto-provision --default-roles <role>
+quicbaas iam provider list --tenant acme
+```
 
-Revoking a *session* is IAM's job (`quicbaas iam session revoke`,
-`revoke-all`, `revoke-others`). Deleting an OAuth *client* stops new tokens
-being issued to it but does not retract tokens already outstanding — plan for
-the token lifetime, not the deletion.
+Register this callback address at the provider, with your tenant and the provider's
+name:
 
-## Before you rely on this in production
+```text
+https://quicbaas.example.com/api/v1/auth/providers/acme/<provider-name>/callback
+```
 
-**Verify the current state of ID-token validation before treating federated
-login as an authentication boundary.** The design document for the identity
-broker self-flags a critical hole: an OIDC `parseIDToken` path that does not
-verify signature, `iss`, `aud` or `nonce`; `ClaimMappings.Groups` and `Roles`
-ignored; federation storage in memory. That document's status is "design (for
-review)", so it may describe a proposal rather than shipped code — **this
-migration did not verify it against the implementation**, and it is recorded
-here rather than quietly omitted because the failure mode if it is live is
-accepting a forged assertion. Check it, or ask the owner, before depending on
-federated identity.
+Without `--auto-provision`, a person who has no linked QuicBaaS user is refused.
 
-The same document's in-memory federation storage claim carries the ordinary
-consequence: provider registrations that do not survive a restart.
+### Connect an MCP client
+
+An MCP client can find the server from its discovery documents. PKCE with `S256` is
+always required, and the token goes in the `Authorization: Bearer` header. The browser flow does not
+complete yet, because the authorization page does not log the user in: see
+[the known gap](api.md#authorization-endpoint). A client can use a
+`client_credentials` token.
+
+### Check a token
+
+Ask the server whether a token is still valid instead of reading its claims
+yourself:
+
+```bash
+curl -X POST https://quicbaas.example.com/oauth2/introspect \
+  -u "$CLIENT_ID:$CLIENT_SECRET" -d token="$TOKEN"
+```
+
+The answer has `"active": false` when the token is expired, revoked or not ours.
+
+### Remove access
+
+```bash
+quicbaas iam session list --user <user-id>
+quicbaas iam session revoke <session-id>
+quicbaas iam session revoke-all --user <user-id>
+quicbaas oauth2 client delete "$CLIENT_ID"
+```
+
+Deleting a client stops new tokens. Tokens that it already has stay valid until they
+expire, by default 15 minutes after they were issued.
 
 ## Troubleshooting
 
-| Symptom | Likely cause |
+| Symptom | Cause and action |
 |---|---|
-| `invalid_client` on a flow that worked yesterday | The secret was rotated. There is no read-back; the new value is only shown at rotation. |
-| Token accepted by one endpoint, rejected by another | Audience mismatch. Resource Indicators bind a token to a resource. |
-| Authentication fails and the client is sending a token | Tokens must be in the `Authorization: Bearer` header. Body parameters were removed in v1.1.0. |
-| PKCE errors from a client that "supports OAuth" | PKCE with S256 is mandatory, not negotiated. `plain` is not accepted. |
-| Federated login succeeds but the user has no roles | Claim mappings for groups and roles may not be applied. See the caveat above. |
-| Providers disappear after a restart | Federation storage may be in memory. See the caveat above. |
+| `invalid_client` on a flow that worked before | The secret was rotated or the client was deleted. Rotate again and save the new secret |
+| `invalid_scope` | The client was not granted that scope. Grant it with `client update --scope` |
+| The token is valid but every request is denied | The client has no scopes, or the user has no roles |
+| A token works on one service and fails on another | It was issued for a different audience. Ask for one with the right `resource` |
+| `invalid_request` about the code challenge | The client does not use PKCE with `S256`. `plain` is not accepted |
+| `invalid_grant` on refresh | The refresh token was already used. Each one works once; keep the newest |
+| Federated login is refused although the password was right | No group of the user matches the provider's mapping, or the user has no link and automatic provisioning is off |
+| Dynamic registration answers `access_denied` | It is off by default. An administrator turns it on, see [configuration](api.md#configuration) |
 
 ## What this feature does not do
 
-- **It is not a user directory.** Users, groups and roles are IAM's
-  (`../iam/`); this feature authenticates and issues tokens.
-- **It is not the authorization engine.** Deciding what a token may do is
-  `../authorization/`. A valid token is not an allow decision.
-- **It does not proxy an IdP's own admin API.** Managing users inside Okta or
-  Entra stays in Okta or Entra.
+- **It is not the user directory.** Users, groups and roles are in
+  [IAM](../iam/user.md).
+- **It does not decide what a token may do.** That is
+  [authorization](../authorization/user.md).
+- **It does not manage your identity provider.** Manage its users there.

@@ -827,7 +827,7 @@ SDK reports it as the retryable `rate_limited` code on both transports.
 }
 ```
 
-See [Rate Limiting Middleware](../security-hardening/api.md#rate-limiting-middleware).
+See [Rate Limiting Middleware](../security-hardening/api.md#rate-limiting).
 
 ## Examples
 
