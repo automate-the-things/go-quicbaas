@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 
@@ -55,6 +56,10 @@ func (h *iamHandler) handleCreatePolicy(ctx context.Context, client iampb.IAMSer
 	description, _ := getString(requestData, "description")
 	labels, _ := getStringMap(requestData, "labels")
 	priority, _ := getInt(requestData, "priority")
+	priority32, err := toInt32("handleCreatePolicy", "priority", priority)
+	if err != nil {
+		return nil, err
+	}
 	specYAML, _ := getBytes(requestData, "spec_yaml")
 
 	pbReq := &iampb.CreatePolicyRequest{
@@ -62,7 +67,7 @@ func (h *iamHandler) handleCreatePolicy(ctx context.Context, client iampb.IAMSer
 		Name:        name,
 		Description: description,
 		Labels:      labels,
-		Priority:    int32(priority),
+		Priority:    priority32,
 		SpecYaml:    specYAML,
 		Rules:       rules,
 	}
@@ -121,6 +126,10 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 	description, _ := getString(requestData, "description")
 	labels, _ := getStringMap(requestData, "labels")
 	priority, _ := getInt(requestData, "priority")
+	priority32, err := toInt32("handleUpdatePolicy", "priority", priority)
+	if err != nil {
+		return nil, err
+	}
 	specYAML, _ := getBytes(requestData, "spec_yaml")
 
 	pbReq := &iampb.UpdatePolicyRequest{
@@ -128,7 +137,7 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 		PolicyName:  policyName,
 		Description: description,
 		Labels:      labels,
-		Priority:    int32(priority),
+		Priority:    priority32,
 		Rules:       rules,
 		SpecYaml:    specYAML,
 	}
@@ -180,15 +189,29 @@ func policyRulesToProto(op string, requestData map[string]interface{}) ([]*iampb
 		for _, res := range r.Resources {
 			resources = append(resources, res.Pattern)
 		}
+		priority, err := toInt32(op, "rules["+strconv.Itoa(i)+"].priority", r.Priority)
+		if err != nil {
+			return nil, err
+		}
 		rules = append(rules, &iampb.PolicyRule{
 			Name:      r.Name,
 			Effect:    effect,
-			Priority:  int32(r.Priority),
+			Priority:  priority,
 			Actions:   actions,
 			Resources: resources,
 		})
 	}
 	return rules, nil
+}
+
+
+// toInt32 narrows a priority to the proto's int32. A value outside the
+// int32 range is refused, so the server never sees a wrapped number.
+func toInt32(op, field string, v int) (int32, error) {
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		return 0, errors.NewInvalidInput(op, field+" is outside the int32 range")
+	}
+	return int32(v), nil
 }
 
 // handleDeletePolicy handles DeletePolicy requests.
