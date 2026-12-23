@@ -1,9 +1,5 @@
 ### Removed
 
-- The certificate API takes no TLS version (#3912). `min_version` and the
-  `TLSVersion` enum are gone from REST, gRPC, MCP, the embedded transport and
-  the Go and JavaScript SDKs. The configuration returned is TLS 1.3. REST,
-  gRPC and MCP refuse a request that still carries the field.
 - The registry's `tls.min_version` setting is gone (#3912).
 
 ### Fixed
