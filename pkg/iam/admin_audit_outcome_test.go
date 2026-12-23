@@ -212,17 +212,19 @@ func TestAdminManager_GrantOutcomeIsResolvedAfterStore(t *testing.T) {
 			// looks for the grant: not-found then is no proof of absence,
 			// so no failure is recorded that the late commit would
 			// contradict.
-			timeouts := []struct {
+			unknownOutcomes := []struct {
 				name string
 				err  error
 			}{
 				{"propose error", &qrdbservice.ProposeError{Err: errors.New("no response")}},
 				{"context deadline", context.DeadlineExceeded},
 				{"timeout class", &dberrors.QBError{Code: dberrors.ErrTimeout, Op: "store", Err: errors.New("no response")}},
+				{"context cancelled", context.Canceled},
+				{"unmarked error", errStoreDown},
 			}
-			for i, tc := range timeouts {
+			for i, tc := range unknownOutcomes {
 				userID := uint64(30050 + i)
-				t.Run("store times out and commits later/"+tc.name, func(t *testing.T) {
+				t.Run("store outcome is unknown and commits later/"+tc.name, func(t *testing.T) {
 					f := newAuditOrderFixture(t)
 					fault := op.fault(f)
 					fault.failWith = tc.err
@@ -250,6 +252,18 @@ func TestAdminManager_GrantOutcomeIsResolvedAfterStore(t *testing.T) {
 				require.True(t, IsLeaderLoss(err))
 				require.False(t, IsReplayUnsafe(err))
 				require.Zero(t, op.stored(t, f, 30060))
+				requireCorrectedRecord(t, f.logger.events, op.action)
+			})
+
+			// A store that refuses the request before any write is proof
+			// that nothing was stored: a failure is recorded.
+			t.Run("store refuses the request", func(t *testing.T) {
+				f := newAuditOrderFixture(t)
+				op.fault(f).failWith = &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: "store", Err: errors.New("bad request")}
+				_, err := op.run(t, f, context.Background(), 30062)
+				require.Error(t, err)
+				require.False(t, IsReplayUnsafe(err))
+				require.Zero(t, op.stored(t, f, 30062))
 				requireCorrectedRecord(t, f.logger.events, op.action)
 			})
 

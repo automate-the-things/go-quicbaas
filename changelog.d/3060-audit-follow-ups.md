@@ -18,8 +18,10 @@
   fails, or no audit logger is configured, nothing is stored. The first
   record has outcome `pending`; a second record naming it in
   `resolves_event_id` states the confirmed outcome (#3060).
-- A grant whose store timed out is not recorded as failed: its record stays
-  `pending`, and the error is not answered as retryable (#3060).
+- A grant whose store failed without proof that nothing was written (a
+  timeout, a cancellation, a lost acknowledgement) is not recorded as
+  failed: its record stays `pending`, and the error is not answered as
+  retryable (#3060).
 - The gRPC audit and streaming service calls no longer return the text of an
   upstream status whose code describes the server, nor the text around a
   wrapped context error or status. A lost shard leader is answered as
