@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ func (f *fakeLaneGateVerifier) Verify(_ context.Context, criteria []orchestratio
 func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	const (
 		base    = "origin/main"
-		mainRef = "origin/main"
+		mainSHA = "5555555555555555555555555555555555555555"
 		tip     = "1111111111111111111111111111111111111111"
 		c2      = "2222222222222222222222222222222222222222"
 		tree    = "3333333333333333333333333333333333333333"
@@ -80,7 +81,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,
 		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
 	argvBody := pinned("log", "-z", "--format=%H%x1f%B", rangeSpec)
-	argvMerge := pinned("merge-tree", "--write-tree", "--name-only", "--no-messages", mainRef, tip)
+	argvMerge := pinned("merge-tree", "--write-tree", "--name-only", "--no-messages", mainSHA, tip)
 	argvReadMerge := pinned("read-tree", "-u", "--reset", tree)
 	argvReadTip := pinned("read-tree", "-u", "--reset", tip)
 	key := func(argv []string) string { return strings.Join(argv, " ") }
@@ -108,7 +109,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		return LaneVerifyInput{
 			TipSHA:             tip,
 			LaneBaseRef:        base,
-			MainRef:            mainRef,
+			MainSHA:            mainSHA,
 			AllowedSignersPath: signers,
 			SSHKeygenPath:      keygen,
 			AgentEmail:         agent,
@@ -131,8 +132,8 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
-		if !got.Passed || got.Gate != "" || got.Check != "" {
-			t.Fatalf("verdict = %+v, want pass", got)
+		if !got.Passed || got.Gate != "" || got.Check != "" || got.MainSHA != mainSHA {
+			t.Fatalf("verdict = %+v, want pass on main %s", got, mainSHA)
 		}
 		wantGates := []LaneGateLog{
 			{Gate: LaneGateProvenance, Name: "provenance", Passed: true, Log: "passed"},
@@ -223,7 +224,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
-		if got.Passed || got.Gate != LaneGateProvenance || got.Check != string(LaneProvenanceCleanClone) {
+		if got.Passed || got.Gate != LaneGateProvenance || got.Check != string(LaneProvenanceCleanClone) || got.MainSHA != mainSHA {
 			t.Fatalf("verdict = %+v", got)
 		}
 		if len(got.Gates) != 1 || got.Gates[0].Passed || !strings.HasPrefix(got.Gates[0].Log, "clean_clone at ") {
@@ -247,7 +248,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
-		if got.Passed || got.Gate != LaneGateMergeTree || got.Check != "conflict" {
+		if got.Passed || got.Gate != LaneGateMergeTree || got.Check != "conflict" || got.MainSHA != mainSHA {
 			t.Fatalf("verdict = %+v", got)
 		}
 		if got.Detail != "conflicts: pkg/a.go, pkg/b.go" {
@@ -271,7 +272,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 		summary := verificationSummary(v.results[1])
-		if got.Passed || got.Gate != LaneGateProjectVerify || got.Check != "make lint" || got.Detail != firstLine(summary) {
+		if got.Passed || got.Gate != LaneGateProjectVerify || got.Check != "make lint" || got.Detail != firstLine(summary) || got.MainSHA != mainSHA {
 			t.Fatalf("verdict = %+v", got)
 		}
 		if len(got.Gates) != 4 || got.Gates[2].Name != "make test" || !got.Gates[2].Passed ||
@@ -362,10 +363,12 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		}
 	})
 
-	for _, ref := range []string{"-x", "", "  "} {
-		t.Run("main ref "+strings.TrimSpace(ref+" ")+" refused", func(t *testing.T) {
+	// Main is a commit the caller pinned on the forge: a ref, a branch name
+	// or a short commit could name an older main in the lane's clone.
+	for _, ref := range []string{"origin/main", "main", "5555555", "-x", "", "  "} {
+		t.Run("main "+strconv.Quote(ref)+" refused", func(t *testing.T) {
 			in := input()
-			in.MainRef = ref
+			in.MainSHA = ref
 			r := &fakeProvenanceRunner{results: cleanResults()}
 			v := passing()
 			if _, err := RunLaneVerifyGates(ctx, r, v, in); err == nil || len(r.calls) != 0 || len(v.calls) != 0 {

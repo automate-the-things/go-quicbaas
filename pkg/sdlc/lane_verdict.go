@@ -61,21 +61,27 @@ type LaneGateLog struct {
 // attempt and the train reads. A refusal names the gate, the check that
 // said no, the commit it concerns (provenance only) and a redacted detail.
 type LaneVerdict struct {
-	Passed bool           `json:"passed"`
-	Gate   LaneVerifyGate `json:"gate,omitempty"`
-	Check  string         `json:"check,omitempty"`
-	Commit string         `json:"commit,omitempty"`
-	Detail string         `json:"detail,omitempty"`
-	Gates  []LaneGateLog  `json:"gates,omitempty"`
+	Passed bool `json:"passed"`
+	// MainSHA is the main commit the merge was judged onto: every pass and
+	// every refusal carries it, so the record says which main it holds for.
+	MainSHA string         `json:"main_sha,omitempty"`
+	Gate    LaneVerifyGate `json:"gate,omitempty"`
+	Check   string         `json:"check,omitempty"`
+	Commit  string         `json:"commit,omitempty"`
+	Detail  string         `json:"detail,omitempty"`
+	Gates   []LaneGateLog  `json:"gates,omitempty"`
 }
 
 // LaneVerifyInput is what the gates run over. Provenance covers
-// LaneBaseRef..TipSHA; merge-tree puts TipSHA onto MainRef; Commands are the
+// LaneBaseRef..TipSHA; merge-tree puts TipSHA onto MainSHA; Commands are the
 // project's verify commands (blank ones are dropped).
 type LaneVerifyInput struct {
-	TipSHA             string
-	LaneBaseRef        string
-	MainRef            string
+	TipSHA      string
+	LaneBaseRef string
+	// MainSHA is the commit main is at on the forge, as publisher.FetchBase
+	// answers it, never a ref of the lane's clone: a ref there can be older
+	// than main, and the worker can move it.
+	MainSHA            string
 	AllowedSignersPath string
 	SSHKeygenPath      string
 	AgentEmail         string
@@ -106,11 +112,11 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 	if verifier == nil {
 		return LaneVerdict{}, errors.New("sdlc: lane verify: no verifier")
 	}
-	if err := validLaneBaseRef(in.MainRef); err != nil {
-		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: main ref: %w", err)
+	if !isFullHexSHA(in.MainSHA) {
+		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: main %q is not a full hex commit SHA", redactSecrets(in.MainSHA))
 	}
 
-	var verdict LaneVerdict
+	verdict := LaneVerdict{MainSHA: in.MainSHA}
 
 	// SF-VG-02 provenance, before anything can dirty the clone.
 	prov, err := VerifyLaneProvenance(ctx, runner, LaneProvenanceInput{
@@ -133,7 +139,7 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 	verdict.Gates = append(verdict.Gates, LaneGateLog{Gate: LaneGateProvenance, Name: string(LaneGateProvenance), Passed: true, Log: "passed"})
 
 	// SF-VG-03 the tip merges into main.
-	merge, err := VerifyLaneMergeTree(ctx, runner, in.MainRef, in.TipSHA)
+	merge, err := VerifyLaneMergeTree(ctx, runner, in.MainSHA, in.TipSHA)
 	if err != nil {
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: merge-tree: %w", err)
 	}
