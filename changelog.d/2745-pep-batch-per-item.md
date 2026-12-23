@@ -16,3 +16,8 @@
   list, and an answer whose number of results does not match the requests
   (or, with `StopOnDeny`, is shorter without ending in a denial) are errors
   and return no results (#2745).
+- The Go SDK's MCP transport now keeps the subject's tenant on a PEP check
+  and on every item of a batch whose own `TenantID` is empty. It promoted
+  `Subject.TenantID` only when `tenant_id` was absent, but the SDK always
+  sends that key, so the item was checked without its tenant. A set
+  `TenantID` still wins (#2745).
