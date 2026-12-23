@@ -89,7 +89,7 @@ cli_files() {
 			iam_audit_test.go \
 			iam_federation_test.go iam_policy_test.go iam_session_test.go iam_tenant_test.go \
 			orchestrator_inference_test.go orchestrator_test.go \
-			runner_admin_cert_test.go runner_trust_paths_test.go \
+			runner_admin_cert_test.go runner_tenant_admin_test.go runner_trust_paths_test.go \
 			scheduler_test.go session_token_write_test.go vector_test.go
 		;;
 	cli-2)

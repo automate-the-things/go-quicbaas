@@ -242,7 +242,7 @@ func readContainerRecord(bundleDir, id string) (LeftoverContainer, error) {
 // the bundle, never through a symbolic link.
 func readBundleConfig(bundleDir string) (*ociConfig, error) {
 	path := filepath.Join(bundleDir, "config.json")
-	file, err := openBundleFile(path, os.O_RDONLY, 0)
+	file, err := openBundleFileForRead(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
