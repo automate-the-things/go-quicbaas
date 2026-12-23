@@ -698,7 +698,6 @@ func TestBuilder_RenderedContextHonoursBudget(t *testing.T) {
 	}
 }
 
-
 // TestBuilder_SmartTruncationXMLKeepsTheOpeningWords: a passage that fits the
 // budget raw but not once XML escaping expands it is cut to the longest
 // prefix whose rendered context fits, not replaced by an ellipsis (#3622).

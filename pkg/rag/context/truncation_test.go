@@ -127,7 +127,6 @@ func TestSmartTruncate_ShortFirstResultAboveOverhead(t *testing.T) {
 	}
 }
 
-
 // TestTruncateContent_EllipsisWithinBudget: the ellipsis is counted when the
 // prefix is chosen, so the returned passage fits the budget (#3622).
 func TestTruncateContent_EllipsisWithinBudget(t *testing.T) {

@@ -204,7 +204,6 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 	}, nil
 }
 
-
 // fitRendered returns the longest word-boundary prefix of r's passage, with
 // an ellipsis, whose rendered context fits maxTokens; "..." when no prefix
 // does. The prefix is always shorter than the passage, so each call shrinks

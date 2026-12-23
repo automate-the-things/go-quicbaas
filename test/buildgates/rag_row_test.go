@@ -55,7 +55,6 @@ func ragChangelogEntry(t *testing.T, root string) string {
 	return entry
 }
 
-
 // TestRAGChangelogEntryAfterRelease: once a release folds the fragment into
 // CHANGELOG.md, the entry is read from there, up to the next entry (#3622).
 func TestRAGChangelogEntryAfterRelease(t *testing.T) {
