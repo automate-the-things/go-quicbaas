@@ -280,9 +280,12 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 // "<principal>-<tenant>@integration.test" and the username
 // "<principal>-<tenant>". A tenant operator enrolled in a
 // tenant that already has its tenant admin must not reuse the admin's names.
+// tenantSecurityOfficerPrincipal is the user, bound to the tenant's built-in
+// SO role, who writes the data-plane role.
 const (
-	tenantAdminPrincipal    = "tenant-admin"
-	tenantOperatorPrincipal = "tenant-operator"
+	tenantAdminPrincipal           = "tenant-admin"
+	tenantOperatorPrincipal        = "tenant-operator"
+	tenantSecurityOfficerPrincipal = "tenant-security-officer"
 )
 
 // issueTenantClientCertAs issues a client certificate for the named principal
