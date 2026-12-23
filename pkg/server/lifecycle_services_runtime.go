@@ -467,12 +467,15 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err != nil {
 		return err
 	}
+	// Parameter files are written only inside Run. Until then the directory
+	// holds the files of the instance this launch replaces, which still runs
+	// when the pull or the removal fails: neither failure removes them.
 	image := container.Image.Reference + "@" + container.Image.Digest
 	if err := engine.Pull(ctx, image); err != nil {
-		return errors.Join(err, cfg.cleanup())
+		return err
 	}
 	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
-		return errors.Join(err, cfg.cleanup())
+		return err
 	}
 	// Run can start a container and still fail: the engine verifies the
 	// pinned image after a detached start and reports the started ID with

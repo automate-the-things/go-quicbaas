@@ -415,3 +415,96 @@ func TestContainerLauncher_Launch_RefusedUnitReadsNoParameter(t *testing.T) {
 		})
 	}
 }
+
+// failingServiceContainers is a measuring engine that fails the call failOn
+// names. It records whether the instance's parameter file was on the host
+// when that call failed.
+type failingServiceContainers struct {
+	*measuringServiceContainers
+	failOn    string
+	file      string
+	delivered bool
+}
+
+var errEngineTest = errors.New("engine failed")
+
+func (f *failingServiceContainers) fail(op string) error {
+	if op != f.failOn {
+		return nil
+	}
+	_, err := os.Stat(f.file)
+	f.delivered = err == nil
+	return errEngineTest
+}
+
+func (f *failingServiceContainers) Pull(ctx context.Context, image string) error {
+	return errors.Join(f.measuringServiceContainers.Pull(ctx, image), f.fail("pull"))
+}
+
+func (f *failingServiceContainers) Remove(ctx context.Context, id string) error {
+	if err := f.fail("remove"); err != nil {
+		return err
+	}
+	return f.measuringServiceContainers.Remove(ctx, id)
+}
+
+func (f *failingServiceContainers) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+	id, err := f.measuringServiceContainers.Run(ctx, spec)
+	return id, errors.Join(err, f.fail("run"))
+}
+
+// TestContainerLauncher_Launch_FailedRelaunchKeepsParameterFiles: a relaunch
+// that fails to pull, or to remove the prior container, leaves the parameter
+// files that container still mounts, and what the service recorded.
+func TestContainerLauncher_Launch_FailedRelaunchKeepsParameterFiles(t *testing.T) {
+	for _, op := range []string{"pull", "remove"} {
+		t.Run(op, func(t *testing.T) {
+			engine := &failingServiceContainers{measuringServiceContainers: measuringEngine()}
+			reader := configTestReader()
+			l := configTestLauncher(t, engine, reader, configTestAuthorizer())
+			svc := withParameterVolume(configTestService())
+			if err := l.Launch(context.Background(), svc); err != nil {
+				t.Fatalf("first launch: %v", err)
+			}
+			// The parameter volume is the only reference, so its file is in
+			// the first subdirectory.
+			file := filepath.Join(l.configDir(svc), "0", "conf")
+			reader.values["acme:/web/conf"] = []byte("listen = 9090\n")
+			engine.failOn = op
+			if err := l.Launch(context.Background(), svc); !errors.Is(err, errEngineTest) {
+				t.Fatalf("relaunch = %v, want the engine's error", err)
+			}
+			data, err := os.ReadFile(file)
+			if err != nil || string(data) != configTestConf {
+				t.Fatalf("the running instance's parameter file = %q, %v; want it unchanged", data, err)
+			}
+			if len(engine.runs) != 1 || len(reader.reads) != 1 {
+				t.Fatalf("runs %d reads %v, want only the first launch's", len(engine.runs), reader.reads)
+			}
+			assertConfigRecorded(t, svc, "/web/conf")
+		})
+	}
+}
+
+// TestContainerLauncher_Launch_FailedRunRemovesParameterFiles: a launch
+// whose parameters resolved, and whose engine then fails to run it, leaves
+// no parameter file on the host and records nothing.
+func TestContainerLauncher_Launch_FailedRunRemovesParameterFiles(t *testing.T) {
+	engine := &failingServiceContainers{measuringServiceContainers: measuringEngine(), failOn: "run"}
+	l := configTestLauncher(t, engine, configTestReader(), configTestAuthorizer())
+	svc := withParameterVolume(configTestService())
+	svc.Endpoint = "prior:1"
+	engine.file = filepath.Join(l.configDir(svc), "0", "conf")
+	if err := l.Launch(context.Background(), svc); !errors.Is(err, errEngineTest) {
+		t.Fatalf("Launch = %v, want the engine's error", err)
+	}
+	if !engine.delivered {
+		t.Fatal("no parameter file on the host when the run failed")
+	}
+	if _, err := os.Stat(l.configDir(svc)); !os.IsNotExist(err) {
+		t.Fatalf("config directory left behind: %v", err)
+	}
+	if svc.Config != nil || svc.Endpoint != "prior:1" {
+		t.Fatalf("a failed launch recorded config %+v endpoint %q", svc.Config, svc.Endpoint)
+	}
+}
