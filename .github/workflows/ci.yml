@@ -172,9 +172,11 @@
 #     volume from main's read-only. A pool job scopes CI_HOST_CACHE by class.
 # (4) Hosted Go cache: classes lint (lint saves; lint-secure-analyzer,
 #     lint-vet and lint-gates restore), build (image), race (unit; leg 0
-#     saves) and passes (unit-pass; leg 0 saves). Every job restores; only a
-#     push to main saves, bounded by CI_GO_CACHE_MAX_MB 1200 (4 classes x 2
-#     generations x 1200 MB stays under the 10 GB repository limit).
+#     saves) and tag-passes (unit-pass; the unit-pass-standard leg saves).
+#     Every job restores; only a push to main saves. Each class has its own
+#     bound, CI_GO_CACHE_MAX_MB, above the size main's runs report. The bound
+#     counts uncompressed MB; the 10 GB repository limit counts compressed
+#     entries (#3437).
 # CI Gate checks toolchain as `once` (a skip passes, a failure fails) and
 # integration-image as `code`. testdata/ci-v185-tests.py (go-quicbaas's
 # adaptation) holds the cases.
@@ -1176,11 +1178,13 @@ env:
   DOCS_ONLY_PATTERN: '^(docs/|changelog\.d/)|^[^/]+\.md$|(^|/)README\.md$'
   # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
   # the Integration job only when a changed file matches this extended
-  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
-  # (the packages they import, their compose files, the image inputs). The
-  # default matches every file, so every ci:full PR runs Integration. The
-  # merge_group run and main never read it: they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # regex. CUSTOMIZE (go-quicbaas, #3424): what the suite builds, mounts or
+  # reads (the Go trees, module files, compose files, image inputs, scripts
+  # and workflows); in doubt a path stays in. Left out: docs, changelog
+  # entries, assets, the TypeScript and JavaScript SDKs, the Python sidecar
+  # and the examples' non-Go files. The merge_group run and main never read
+  # it: they are always the full tier.
+  INTEGRATION_PATTERN: '^(\.github/|\.devcontainer/|\.dockerignore$|Dockerfile|Makefile$|VERSION$|api/|buf\.|build/|cmd/|configs/|deployments/|docker-compose|go\.(mod|sum)$|internal/|pkg/|scripts/|sdk/go/|test/|testdata/|workflows/)|\.(go|mod|sum|proto|c|h|mk|sh)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
   # (CI_MERGE_QUEUE `true`) a pull request runs the Go code jobs only when a
   # changed file matches this extended regex; merge_group, a push to main and
@@ -2785,7 +2789,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -2995,7 +2999,7 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         env:
-          CI_GO_CACHE_MAX_MB: 1200   # CUSTOMIZE (go-quicbaas): 4 classes x 2 generations x 1200 MB stay under 10 GB
+          CI_GO_CACHE_MAX_MB: 6000   # CUSTOMIZE (go-quicbaas): uncompressed MB; main reports 4892 MB (#3437)
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
           find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
@@ -3022,12 +3026,14 @@ jobs:
         if: ${{ always() && runner.environment == 'self-hosted' }}
         run: scripts/ci-buildx-builder.sh rm
 
-  # CUSTOMIZE (#3000): the secure-analyzer passes and their self-test, split
-  # out of make lint, one matrix leg each (the self-test as three legs, one
-  # per stage), in parallel beside the lint job.
-  # CI Gate needs this job; with lint and lint-vet it runs all of make lint.
+  # CUSTOMIZE (#3000, #3437): the secure analyzer's unit tag sets, split out
+  # of make lint, one step each on one runner, so the passes share one build
+  # cache and one toolchain setup. #3215: a pull_request run runs maximal and
+  # minimal; every other event runs all five, so the merge queue checks every
+  # pass before main moves. CI Gate needs this job; with lint and lint-vet it
+  # runs all of make lint (test/buildgates/ci_lint_fanout_test.go).
   lint-secure-analyzer:
-    name: Lint secure-analyzer (${{ matrix.pass }})
+    name: Lint secure-analyzer (unit tag sets)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
@@ -3041,15 +3047,6 @@ jobs:
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        pass: [maximal, standard, lean, minimal, desktop, integration, self-test-planted, self-test-hardware, self-test-clean]   # CUSTOMIZE (#3000): make secure-analyzer-<pass>
-        # #3215: a pull_request run runs two passes, maximal and minimal; a
-        # merge_group, push, schedule or dispatch run runs all nine, so the
-        # merge queue checks every pass before main moves. CI Gate reads only
-        # this job's aggregate result, so the gate does not change.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pass":"standard"},{"pass":"lean"},{"pass":"desktop"},{"pass":"integration"},{"pass":"self-test-planted"},{"pass":"self-test-hardware"},{"pass":"self-test-clean"}]' || '[]') }}
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -3218,7 +3215,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -3241,12 +3238,26 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}
             ${{ steps.gocache.outputs.class }}
 
-      # CUSTOMIZE (#3000): one secure-analyzer pass of make lint per leg.
-      - name: make secure-analyzer-${{ matrix.pass }}
+      # CUSTOMIZE (#3000, #3437): one step per target; a failed step stops no other.
+      - name: make secure-analyzer-maximal
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          PASS: ${{ matrix.pass }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-$PASS GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-maximal GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-minimal
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-minimal GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-standard
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-standard GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-lean
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-lean GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-desktop
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-desktop GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Tear down
         if: always()
@@ -3256,11 +3267,13 @@ jobs:
         if: ${{ always() && runner.environment == 'self-hosted' }}
         run: scripts/ci-buildx-builder.sh rm
 
-  # CUSTOMIZE (#3000): the go vet passes (vet-integration) split out of make
-  # lint, one matrix leg each, in parallel beside the lint job. CI Gate needs
-  # this job; with lint and lint-secure-analyzer it runs all of make lint.
+  # CUSTOMIZE (#3000, #3437): the go vet passes (vet-integration), the secure
+  # analyzer's integration pass and its self-test, split out of make lint, one
+  # step each on one runner. #3215: a pull_request run runs the three go vet
+  # passes; every other event runs all seven steps. CI Gate needs this job;
+  # with lint and lint-secure-analyzer it runs all of make lint.
   lint-vet:
-    name: Lint go vet (${{ matrix.pass }})
+    name: Lint go vet, analyzer integration and self-test
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
@@ -3274,10 +3287,6 @@ jobs:
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        pass: [tree, hardware, sdk]   # CUSTOMIZE (#3000): make vet-integration-<pass>
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -3446,7 +3455,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -3469,12 +3478,34 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}
             ${{ steps.gocache.outputs.class }}
 
-      # CUSTOMIZE (#3000): one go vet pass of make lint per leg.
-      - name: make vet-integration-${{ matrix.pass }}
+      # CUSTOMIZE (#3000, #3437): one step per target; a failed step stops no other.
+      - name: make vet-integration-tree
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          PASS: ${{ matrix.pass }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet-integration-$PASS GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet-integration-tree GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make vet-integration-hardware
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet-integration-hardware GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make vet-integration-sdk
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet-integration-sdk GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-integration
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-integration GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-self-test-planted
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-self-test-planted GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-self-test-hardware
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-self-test-hardware GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-self-test-clean
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-self-test-clean GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Tear down
         if: always()
@@ -3719,7 +3750,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: build   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: build   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -3773,7 +3804,7 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         env:
-          CI_GO_CACHE_MAX_MB: 1200   # CUSTOMIZE (go-quicbaas): 4 classes x 2 generations x 1200 MB stay under 10 GB
+          CI_GO_CACHE_MAX_MB: 4000   # CUSTOMIZE (go-quicbaas): uncompressed MB; main reports 3171 MB (#3437)
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
           find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
@@ -4020,7 +4051,7 @@ jobs:
         id: gocache
         if: ${{ env.DOCS_ONLY != 'true' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: race   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: race   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -4111,7 +4142,7 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && strategy.job-index == 0 }}
         env:
-          CI_GO_CACHE_MAX_MB: 1200   # CUSTOMIZE (go-quicbaas): 4 classes x 2 generations x 1200 MB stay under 10 GB
+          CI_GO_CACHE_MAX_MB: 2500   # CUSTOMIZE (go-quicbaas): uncompressed MB; main reports 1843 MB (#3437)
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
           find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
@@ -4579,7 +4610,7 @@ jobs:
         id: gocache
         if: ${{ env.DOCS_ONLY != 'true' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: passes   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: tag-passes   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -4631,9 +4662,9 @@ jobs:
 
       - name: Bound the hosted Go cache (v1.85.0)
         id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && strategy.job-index == 0 }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && matrix.pass == 'unit-pass-standard' }}
         env:
-          CI_GO_CACHE_MAX_MB: 1200   # CUSTOMIZE (go-quicbaas): 4 classes x 2 generations x 1200 MB stay under 10 GB
+          CI_GO_CACHE_MAX_MB: 4000   # CUSTOMIZE (go-quicbaas): uncompressed MB; the standard pass's cache (#3437)
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
           find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
@@ -4646,7 +4677,7 @@ jobs:
           echo "Go cache: $mb MB"
 
       - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && strategy.job-index == 0 && steps.gobound.outputs.save == 'true' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && matrix.pass == 'unit-pass-standard' && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-cache
@@ -4898,7 +4929,7 @@ jobs:
         id: gocache
         if: ${{ steps.probe.outputs.has_target == 'true' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -5315,9 +5346,9 @@ jobs:
           {"shard": "cli-1", "minutes": 90},
           {"shard": "cli-2", "minutes": 90},
           {"shard": "cli-3", "minutes": 90},
-          {"shard": "iam", "minutes": 60},
+          {"shard": "iam", "minutes": 90},
           {"shard": "core", "minutes": 90},
-          {"shard": "secrets", "minutes": 60},
+          {"shard": "secrets", "minutes": 90},
           {"shard": "rest1", "minutes": 90},
           {"shard": "rest2", "minutes": 90}
         ]

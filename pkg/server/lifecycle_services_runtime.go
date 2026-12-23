@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -146,6 +147,17 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 			return s.secretsManager
 		},
 		credentialRoot: filepath.Join(dataDir, "services", "identity"),
+		parameters: func() serviceParameterReader {
+			if s.quicBaaSService == nil {
+				return nil
+			}
+			if store := s.quicBaaSService.ParameterStoreService(); store != nil {
+				return store
+			}
+			return nil
+		},
+		authorizer: newQRDBPEPRBACAuthorizer(s),
+		configRoot: filepath.Join(dataDir, "services", "config"),
 	}
 	return &rt, nil
 }
@@ -170,6 +182,17 @@ type containerLauncher struct {
 	// "udp"), or reports that want, when non-zero, is free by answering
 	// it. Nil uses the host's own allocator (freeHostPort).
 	freePort func(proto string, want int) (int, error)
+	// parameters answers the parameter store the service's parameter
+	// references are read from, in the service's tenant. It is resolved per
+	// launch; nil, or a nil store, refuses a launch that references one.
+	parameters func() serviceParameterReader
+	// authorizer decides whether the service's role may read parameters;
+	// nil refuses a launch that references one.
+	authorizer iam.RBACAuthorizer
+	// configRoot is the host directory each instance's parameter files are
+	// written under, one private directory per instance, each file mounted
+	// read-only at its volume's mount path.
+	configRoot string
 	// initTimeout bounds the init containers of one launch together; zero
 	// means serviceInitTimeout.
 	initTimeout time.Duration
@@ -525,7 +548,9 @@ func unitContainerName(svc *serviceplane.Service, c string, sandboxed bool) stri
 // runs as that container alone (launchOne). A unit the engine cannot run
 // whole is refused before the engine is touched (serviceUnitOf). Anything
 // left over under the instance's names is removed first, so a relaunch
-// replaces it.
+// replaces it. Every container takes the manifest's literal environment
+// (deliverConfig); parameter references are taken by a unit of one
+// container only, and any other unit that names one is refused.
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, true)
 	if err != nil {
@@ -596,15 +621,36 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err := applyServiceIsolation(&m, base); err != nil {
 		return err
 	}
+	// A parameter is read only after the launch is measured, so an engine
+	// that does not measure one cannot start a unit that references any.
+	// The refusal comes before the prior instance's identity and container
+	// are touched.
+	if referencesParameters(&m) && !orchestration.ResolvesConfig(engine) {
+		return fmt.Errorf("launch %s/%s: %w: the engine does not measure the launch its parameters need: %w",
+			svc.Tenant, svc.Name, errServiceUnenforceable, orchestration.ErrConfigUnresolved)
+	}
+	// An instance's parameter files live in one directory, which each
+	// resolution replaces: only a unit of one container takes parameters.
+	if referencesParameters(&m) && len(m.Containers) != 1 {
+		return fmt.Errorf("launch %s/%s: %w: a unit of %d containers cannot take parameter references; a unit of one container can",
+			svc.Tenant, svc.Name, errServiceUnenforceable, len(m.Containers))
+	}
 	// The instance starts with its identity or not at all.
 	delivery, err := l.deliverIdentity(ctx, svc, base)
 	if err != nil {
 		return err
 	}
+	// Parameter references ride the spec as references: the engine resolves
+	// them after it measures the launch. One that does not resolve starts
+	// nothing.
+	cfg, err := l.deliverConfig(svc, base)
+	if err != nil {
+		return errors.Join(err, l.dropCredentials(svc, delivery))
+	}
 	if !sandboxed {
-		err = launchOne(ctx, engine, svc, base, unit.mains[0])
+		err = launchOne(ctx, engine, svc, base, unit.mains[0], cfg)
 	} else {
-		err = launchUnit(ctx, engine, sandboxes, svc, base, unit, l.initLimit())
+		err = launchUnit(ctx, engine, sandboxes, svc, base, unit, l.initLimit(), cfg)
 	}
 	if err != nil {
 		// The containers are torn down; the credentials delivered for them
@@ -613,12 +659,18 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 		return errors.Join(err, l.dropCredentials(svc, delivery))
 	}
 	svc.Endpoint = endpoint
+	svc.Config = cfg.resolutions()
 	return nil
 }
 
 // launchOne runs a unit of one main container on an engine without
 // sandboxes: the container holds the unit's network and ports itself.
-func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.Service, base *orchestration.ContainerSpec, c serviceplane.Container) error {
+// Parameter files are written only inside Run. Until then the directory
+// holds the files of the instance this launch replaces, which still runs
+// when the pull or the removal fails: neither failure removes them; a Run
+// that fails does (cfg).
+func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.Service, base *orchestration.ContainerSpec, c serviceplane.Container,
+	cfg *serviceConfig) error {
 	spec := unitContainerSpec(base, svc, c, false)
 	if err := engine.Pull(ctx, containerImage(c)); err != nil {
 		return err
@@ -637,7 +689,7 @@ func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.
 	if id == "" {
 		id = spec.Name
 	}
-	return errors.Join(err, ignoreContainerNotFound(engine.Remove(ctx, id)))
+	return errors.Join(err, ignoreContainerNotFound(engine.Remove(ctx, id)), cfg.cleanup())
 }
 
 // launchUnit runs a unit in one sandbox. Every image is pulled before the
@@ -650,9 +702,11 @@ func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.
 // every container the launch started, then the sandbox: an init container
 // that exits with another code is reported as
 // *serviceplane.UnitInitFailedError, and one still running at the limit
-// with an error wrapping context.DeadlineExceeded.
+// with an error wrapping context.DeadlineExceeded. A container whose
+// start fails after its parameters were resolved removes their files (cfg),
+// as launchOne does.
 func launchUnit(ctx context.Context, engine serviceContainers, sandboxes serviceSandboxes, svc *serviceplane.Service,
-	base *orchestration.ContainerSpec, unit serviceUnit, initLimit time.Duration) error {
+	base *orchestration.ContainerSpec, unit serviceUnit, initLimit time.Duration, cfg *serviceConfig) error {
 	pulled := map[string]bool{}
 	for _, c := range append(append([]serviceplane.Container(nil), unit.inits...), unit.running()...) {
 		image := containerImage(c)
@@ -722,7 +776,11 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 			err = errors.New("the engine answered no container ID")
 		}
 		if err != nil {
-			return "", fmt.Errorf("start %s container %q of %s/%s: %w", c.RoleOrMain(), c.Name, svc.Tenant, svc.Name, err)
+			err = fmt.Errorf("start %s container %q of %s/%s: %w", c.RoleOrMain(), c.Name, svc.Tenant, svc.Name, err)
+			if len(spec.ConfigRefs) > 0 {
+				err = errors.Join(err, cfg.cleanup())
+			}
+			return "", err
 		}
 		return id, nil
 	}
@@ -819,6 +877,7 @@ func unitContainerSpec(base *orchestration.ContainerSpec, svc *serviceplane.Serv
 	spec.CapAdd = append([]string(nil), base.CapAdd...)
 	spec.CapDrop = append([]string(nil), base.CapDrop...)
 	spec.Ulimits = append([]orchestration.ContainerUlimit(nil), base.Ulimits...)
+	spec.ConfigRefs = append([]orchestration.ContainerConfigRef(nil), base.ConfigRefs...)
 	spec.Env = copyStringMap(base.Env)
 	spec.Labels = copyStringMap(base.Labels)
 	return &spec
@@ -892,18 +951,23 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		// The broker reaches its go-blockstore volumes as block devices.
 		fsType = ""
 	}
-	// This node does not deliver environment variables or parameter and
-	// secret volumes yet (row unit-config resolves them at launch): a
+	// Literal environment variables and parameter references are delivered
+	// by deliverConfig. This node does not deliver secret references yet: a
 	// launch that dropped them would start the service without its values.
-	if len(m.Env) > 0 {
-		return fmt.Errorf("%w: %d environment variable(s) cannot be delivered", errServiceUnenforceable, len(m.Env))
-	}
-	for _, v := range m.Volumes {
-		if v.Secret != nil || v.Parameters != nil {
-			return fmt.Errorf("%w: volume %q references a secret or parameters, which cannot be delivered", errServiceUnenforceable, v.Name)
+	for _, e := range m.Env {
+		if e.ValueFrom != nil && e.ValueFrom.SecretRef != nil {
+			return fmt.Errorf("%w: environment variable %q references a secret, which cannot be delivered", errServiceUnenforceable, e.Name)
 		}
 	}
 	for _, v := range m.Volumes {
+		if v.Secret != nil {
+			return fmt.Errorf("%w: volume %q references a secret, which cannot be delivered", errServiceUnenforceable, v.Name)
+		}
+	}
+	for _, v := range m.Volumes {
+		if v.Parameters != nil {
+			continue
+		}
 		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
 			Name:      v.Name,
 			SizeBytes: v.SizeBytes,
@@ -956,7 +1020,13 @@ func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service)
 	if err := removeUnit(ctx, engine, sandboxes, svc, serviceUnitByRole(&svc.Manifest), sandboxed); err != nil {
 		return err
 	}
-	// The halted instance's delivered credentials go with it.
+	// The halted instance's delivered credentials and parameter files go
+	// with it.
+	if l.configRoot != "" {
+		if err := os.RemoveAll(l.configDir(svc)); err != nil {
+			return err
+		}
+	}
 	if l.credentialRoot == "" {
 		return nil
 	}

@@ -755,3 +755,81 @@ func TestContainerLauncher_WaitReadsEveryMain(t *testing.T) {
 		}
 	})
 }
+
+// resolvingSandboxEngine is a sandbox engine that measures a launch: it
+// resolves a container's parameter references when it starts it.
+type resolvingSandboxEngine struct{ *sandboxEngine }
+
+func (resolvingSandboxEngine) ResolvesConfigAfterMeasure() bool { return true }
+
+func (e resolvingSandboxEngine) RunInSandbox(ctx context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error) {
+	if len(spec.ConfigRefs) > 0 {
+		if spec.ConfigResolver == nil {
+			return "", orchestration.ErrConfigUnresolved
+		}
+		if _, err := spec.ConfigResolver.ResolveConfig(ctx, spec.ConfigRefs); err != nil {
+			return "", err
+		}
+	}
+	return e.sandboxEngine.RunInSandbox(ctx, sandboxID, spec)
+}
+
+// A unit of more than one container that references parameters is refused
+// before the engine, the identity or the parameter store is touched: its
+// containers would each resolve them into the instance's one directory.
+func TestContainerLauncher_UnitOfManyRefusesParameters(t *testing.T) {
+	svc := withParameterEnv(fullUnit())
+	svc.Manifest.Role = "reader"
+	svc.Grants = map[serviceplane.GrantKind]string{serviceplane.GrantRBAC: "reader@" + configTestPrincipal}
+	engine := newSandboxEngine(svc)
+	reader := configTestReader()
+	l := configTestLauncher(t, resolvingSandboxEngine{engine}, reader, configTestAuthorizer())
+	err := l.Launch(context.Background(), svc)
+	if !errors.Is(err, errServiceUnenforceable) || !strings.Contains(err.Error(), "parameter references") {
+		t.Fatalf("Launch = %v, want the unit's parameter references refused", err)
+	}
+	if len(engine.events) != 0 || len(reader.reads) != 0 {
+		t.Fatalf("engine events %v, parameter reads %v, want none", engine.events, reader.reads)
+	}
+	if _, err := os.Stat(l.credentialDir(svc)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("credentials after a refused launch: stat = %v, want none delivered", err)
+	}
+}
+
+// A unit of one container in a sandbox takes the manifest's environment and
+// parameter references, records what they resolved to, and removes the
+// parameter files when its container fails to start.
+func TestContainerLauncher_SandboxedUnitTakesParameters(t *testing.T) {
+	t.Run("launched", func(t *testing.T) {
+		svc := withParameterEnv(configTestService())
+		engine := newSandboxEngine(svc)
+		l := configTestLauncher(t, resolvingSandboxEngine{engine}, configTestReader(), configTestAuthorizer())
+		if err := l.Launch(context.Background(), svc); err != nil {
+			t.Fatalf("Launch: %v", err)
+		}
+		spec := engine.specs["web"]
+		if spec == nil || spec.Env["LOG_LEVEL"] != "info" || len(spec.ConfigRefs) != 1 || spec.ConfigRefs[0].Env != "DB_URL" {
+			t.Fatalf("web spec = %+v, want LOG_LEVEL and the DB_URL reference", spec)
+		}
+		assertConfigRecorded(t, svc, "/web/db-url")
+	})
+	t.Run("start fails", func(t *testing.T) {
+		svc := withParameterVolume(configTestService())
+		engine := newSandboxEngine(svc)
+		failure := errors.New("engine failure")
+		engine.runErr["web"] = failure
+		l := configTestLauncher(t, resolvingSandboxEngine{engine}, configTestReader(), configTestAuthorizer())
+		if err := l.Launch(context.Background(), svc); !errors.Is(err, failure) {
+			t.Fatalf("Launch = %v, want the start's failure", err)
+		}
+		if engine.index("run web") < 0 {
+			t.Fatalf("events %v, want web started", engine.events)
+		}
+		if _, err := os.Stat(l.configDir(svc)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("parameter files after a failed start: stat = %v, want them removed", err)
+		}
+		if svc.Config != nil {
+			t.Fatalf("Config = %+v after a failed launch, want none", svc.Config)
+		}
+	})
+}
