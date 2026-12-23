@@ -15,12 +15,16 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -185,6 +189,8 @@ func TestAdminManager_GrantOutcomeIsResolvedAfterStore(t *testing.T) {
 				op.fault(f).getFail = true
 				_, err := op.run(t, f, context.Background(), 30042)
 				require.ErrorIs(t, err, ErrAdminGrantOutcomeUnconfirmed)
+				require.ErrorContains(t, err, "could not be confirmed")
+				require.True(t, IsReplayUnsafe(err))
 				require.ErrorIs(t, err, errStoreDown)
 				requireOnlyPending(t, f.logger.events, op.action)
 			})
@@ -196,8 +202,69 @@ func TestAdminManager_GrantOutcomeIsResolvedAfterStore(t *testing.T) {
 				f.logger.failOutcome = AuditOutcomeSuccess
 				_, err := op.run(t, f, context.Background(), 30043)
 				require.ErrorIs(t, err, ErrAdminGrantOutcomeUnrecorded)
+				require.ErrorContains(t, err, "outcome record could not be written")
+				require.True(t, IsReplayUnsafe(err))
 				require.Equal(t, 1, op.stored(t, f, 30043))
 				requireOnlyPending(t, f.logger.events, op.action)
+			})
+
+			// A store that times out may still commit after the read that
+			// looks for the grant: not-found then is no proof of absence,
+			// so no failure is recorded that the late commit would
+			// contradict.
+			timeouts := []struct {
+				name string
+				err  error
+			}{
+				{"propose error", &qrdbservice.ProposeError{Err: errors.New("no response")}},
+				{"context deadline", context.DeadlineExceeded},
+				{"timeout class", &dberrors.QBError{Code: dberrors.ErrTimeout, Op: "store", Err: errors.New("no response")}},
+			}
+			for i, tc := range timeouts {
+				userID := uint64(30050 + i)
+				t.Run("store times out and commits later/"+tc.name, func(t *testing.T) {
+					f := newAuditOrderFixture(t)
+					fault := op.fault(f)
+					fault.failWith = tc.err
+					_, err := op.run(t, f, context.Background(), userID)
+					require.ErrorIs(t, err, ErrAdminGrantOutcomeUnconfirmed)
+					require.ErrorContains(t, err, "could not be confirmed")
+					require.True(t, IsReplayUnsafe(err))
+					require.Zero(t, op.stored(t, f, userID))
+					requireOnlyPending(t, f.logger.events, op.action)
+
+					require.NotNil(t, fault.late)
+					require.NoError(t, fault.late())
+					require.Equal(t, 1, op.stored(t, f, userID))
+					requireOnlyPending(t, f.logger.events, op.action)
+				})
+			}
+
+			// A refusal that proves nothing was stored is still recorded as
+			// a failure, and stays a retryable leader loss.
+			t.Run("store refuses with proof", func(t *testing.T) {
+				f := newAuditOrderFixture(t)
+				op.fault(f).failWith = &qrdbservice.NotLeaderError{ShardID: 1}
+				_, err := op.run(t, f, context.Background(), 30060)
+				require.Error(t, err)
+				require.True(t, IsLeaderLoss(err))
+				require.False(t, IsReplayUnsafe(err))
+				require.Zero(t, op.stored(t, f, 30060))
+				requireCorrectedRecord(t, f.logger.events, op.action)
+			})
+
+			// A refused attempt record is an internal error whatever class
+			// the sink's error has, so its text reaches no caller.
+			t.Run("attempt record refused", func(t *testing.T) {
+				f := newAuditOrderFixture(t)
+				f.logger.failOutcome = AuditOutcomePending
+				f.logger.failErr = &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: "audit.append", Err: errors.New("private sink detail")}
+				_, err := op.run(t, f, context.Background(), 30061)
+				require.Error(t, err)
+				require.Zero(t, op.stored(t, f, 30061))
+				var qbErr *dberrors.QBError
+				require.True(t, errors.As(err, &qbErr))
+				require.Equal(t, dberrors.ErrInternal, qbErr.Code)
 			})
 		})
 	}
