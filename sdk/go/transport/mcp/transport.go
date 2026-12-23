@@ -1123,7 +1123,10 @@ func (t *Transport) callToolExact(ctx context.Context, name string, arguments ma
 }
 
 func (t *Transport) callToolDecoded(ctx context.Context, name string, arguments map[string]interface{}, exact bool) (interface{}, error) {
-	if bodySecretTools[name] {
+	// A call that pinHopRoundTripper already holds to https and the
+	// configured host on every hop is left to it, so its refusal keeps the
+	// typed PIN error; the guard is stricter than the shared policy.
+	if bodySecretTools[name] && !pinHopGuarded(ctx) {
 		ctx = bodysecret.With(ctx)
 	}
 	result, err := t.mcpClient.CallTool(ctx, mcp.CallToolRequest{

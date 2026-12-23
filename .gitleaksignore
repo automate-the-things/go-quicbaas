@@ -20,3 +20,7 @@ c7e66b7e54bf95eb3339f61dfcf794b84c911676:pkg/sdlc/lane_verify_provenance_test.go
 # The tests now use values the rule does not flag.
 d8245cf9145d5bde75613b5199a7b945d1045eae:sdk/go/transport/mcp/body_secret_test.go:generic-api-key:40
 97ab41553d65b76ec7e40aac745ff14ba55eea08:sdk/go/transport/rest/body_secret_test.go:generic-api-key:38
+
+# A barrier parity test once used the root-token fixture "hvs.root-1650";
+# generic-api-key read it as a key. The test now uses "root-1650".
+c62cb5a1e1468219ef137e44b02429e9c51dd44e:pkg/server/barrier_transport_parity_test.go:generic-api-key:385
