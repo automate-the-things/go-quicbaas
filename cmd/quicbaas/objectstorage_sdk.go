@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/common/safeconv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -137,6 +138,19 @@ func objectKeyArg(key string) string {
 		return key
 	}
 	return bucket + ":" + path
+}
+
+// objectStorageKey maps a CLI key (objectKeyArg) and refuses, before any
+// request, one the catalog cannot store: the catalog's ParseKey is the
+// storage key contract, and its path takes no colon, so docs/a:b is refused
+// here instead of by the server after the client is built.
+func objectStorageKey(arg string) (string, error) {
+	key := objectKeyArg(arg)
+	if _, err := catalog.ParseKey(key); err != nil {
+		return "", errors.Wrapf(err, errors.ErrInvalidInput, "object",
+			"object key %q is not a storage key (<bucket>/<key>, no ':' in the key)", arg)
+	}
+	return key, nil
 }
 
 // objectKeyDisplay converts a catalog namespace:path key back to the

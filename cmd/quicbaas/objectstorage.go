@@ -196,11 +196,13 @@ Examples:
 
 // runObjectPutCommand executes the put command.
 func runObjectPutCommand(cmd *cobra.Command, args []string) error {
-	key := objectKeyArg(args[0])
+	key, err := objectStorageKey(args[0])
+	if err != nil {
+		return err
+	}
 
 	// Read object data from file or stdin.
 	var data []byte
-	var err error
 
 	if objectFile != "" {
 		data, err = os.ReadFile(objectFile)
@@ -242,7 +244,7 @@ func runObjectPutCommand(cmd *cobra.Command, args []string) error {
 		Key:         key,
 		Value:       data,
 		ContentType: objectContentType,
-		TenantID:    globalTenantID,
+		TenantID:    namedTenantID(),
 		Tags:        tags,
 	}
 
@@ -282,7 +284,10 @@ Examples:
 
 // runObjectGetCommand executes the get command.
 func runObjectGetCommand(cmd *cobra.Command, args []string) error {
-	key := objectKeyArg(args[0])
+	key, err := objectStorageKey(args[0])
+	if err != nil {
+		return err
+	}
 
 	client, release, err := objectSDKClientFactory()
 	if err != nil {
@@ -295,7 +300,7 @@ func runObjectGetCommand(cmd *cobra.Command, args []string) error {
 
 	req := &objectstorage.GetObjectRequest{
 		Key:             key,
-		TenantID:        globalTenantID,
+		TenantID:        namedTenantID(),
 		IncludeMetadata: objectIncludeMeta,
 	}
 
@@ -350,7 +355,10 @@ var errObjectSoftDeleteUnsupported = errors.New(errors.ErrInvalidInput, "object 
 
 // runObjectDeleteCommand executes the delete command.
 func runObjectDeleteCommand(cmd *cobra.Command, args []string) error {
-	key := objectKeyArg(args[0])
+	key, err := objectStorageKey(args[0])
+	if err != nil {
+		return err
+	}
 	if !objectDeletePermanent {
 		return errObjectSoftDeleteUnsupported
 	}
@@ -366,7 +374,7 @@ func runObjectDeleteCommand(cmd *cobra.Command, args []string) error {
 
 	req := &objectstorage.DeleteObjectRequest{
 		Key:       key,
-		TenantID:  globalTenantID,
+		TenantID:  namedTenantID(),
 		Permanent: true,
 	}
 
@@ -399,7 +407,10 @@ Examples:
 
 // runObjectHeadCommand executes the head command.
 func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
-	key := objectKeyArg(args[0])
+	key, err := objectStorageKey(args[0])
+	if err != nil {
+		return err
+	}
 
 	client, release, err := objectSDKClientFactory()
 	if err != nil {
@@ -412,7 +423,7 @@ func runObjectHeadCommand(cmd *cobra.Command, args []string) error {
 
 	req := &objectstorage.HeadObjectRequest{
 		Key:      key,
-		TenantID: globalTenantID,
+		TenantID: namedTenantID(),
 	}
 
 	resp, err := client.HeadObject(ctx, req)
@@ -477,7 +488,7 @@ func runObjectListCommand(cmd *cobra.Command, args []string) error {
 
 	req := &objectstorage.ListObjectsRequest{
 		Prefix:      objectListPrefix(bucket, objectPrefix),
-		TenantID:    globalTenantID,
+		TenantID:    namedTenantID(),
 		Limit:       int(objectLimit),
 		Cursor:      objectCursor,
 		IncludeTags: objectIncludeMeta,
