@@ -44,9 +44,6 @@ type serviceContainers interface {
 	ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error)
 }
 
-// newServiceContainers builds the engine the configured launcher runs
-// services on. Tests replace it with a fake; production detects docker or
-// podman.
 // serviceHostName names the node agent co-located with this server.
 var serviceHostName = func() (string, error) {
 	h, err := os.Hostname()
@@ -56,6 +53,9 @@ var serviceHostName = func() (string, error) {
 	return h, err
 }
 
+// newServiceContainers builds the engine the configured launcher runs
+// services on. Tests replace it with a fake; production detects docker or
+// podman.
 var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error) {
 	return orchestration.NewExecContainerRuntime(log)
 }
@@ -64,7 +64,9 @@ var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error
 // composed with (WithServicePlane), or nil when it was composed without one:
 // there is no operator switch for it. The composer's Verifier is the only
 // manifest trust; the node adds none. A runtime without a Launcher gets the
-// node's own container launcher. No Appraiser is added, so without the
+// node's own container launcher, whose engine attaches manifest volumes
+// through the composer's Volumes provider (serviceVolumeEngine); the
+// volume runtime's closer is kept for Shutdown. No Appraiser is added, so without the
 // composer's the rollout controller is not built and a release redeploy
 // stays refused.
 func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, error) {
@@ -90,6 +92,12 @@ func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, er
 	if s.config != nil {
 		dataDir = s.config.Storage.DataDir
 	}
+	// Last, so no later error leaves the staging dir's lock held.
+	engine, volumes, err := serviceVolumeEngine(engine, rt.Volumes, dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errServicesConfig, err)
+	}
+	s.serviceVolumes = volumes
 	rt.Launcher = &containerLauncher{
 		node:   node,
 		engine: engine,
