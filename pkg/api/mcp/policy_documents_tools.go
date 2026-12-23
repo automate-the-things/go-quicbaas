@@ -16,12 +16,15 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
+
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
@@ -80,6 +83,26 @@ func (r *ToolRegistry) registerPolicyDocumentTools() {
 
 func isPolicyDocumentTool(name string) bool {
 	return name == policyDocumentsPutTool || name == policyDocumentsGetTool
+}
+
+
+// ToolArguments answers a tool call's arguments for the registry. A policy
+// document tool's arguments are decoded again from the wire bytes with every
+// number kept as the literal sent (json.Number): mcp-go decodes them through
+// float64, where 1.0000000000000001 already reads as 1 and passes any range
+// check, so the version and spec are validated and signed from the original
+// tokens. Other tools, and a call built in-process (no wire bytes), keep
+// mcp-go's decoding.
+func ToolArguments(name string, req mcpgo.CallToolRequest) map[string]interface{} {
+	if isPolicyDocumentTool(name) && len(req.Params.RawArguments) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(req.Params.RawArguments))
+		dec.UseNumber()
+		var args map[string]interface{}
+		if err := dec.Decode(&args); err == nil && args != nil {
+			return args
+		}
+	}
+	return req.GetArguments()
 }
 
 // SetPolicyDocumentService wires the signed policy documents service. Passing
@@ -211,7 +234,8 @@ func parsePolicyDocumentVersion(s string) (uint64, error) {
 
 // policyDocumentSpec answers the spec argument's JSON text. A string holds
 // the spec's JSON text as sent, so its integer tokens are kept exact; an
-// object is re-encoded (its numbers have already passed through float64).
+// object is re-encoded: its json.Number literals (the wire form, see
+// ToolArguments) are written as sent, and a float64 is checked below.
 // Either must be a JSON object.
 func policyDocumentSpec(v interface{}) (json.RawMessage, error) {
 	switch spec := v.(type) {
