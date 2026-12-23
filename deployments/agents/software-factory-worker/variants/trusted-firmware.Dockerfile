@@ -3,7 +3,7 @@ ARG BASE=ghcr.io/jeremyhahn/quicbaas-software-factory-worker:current
 FROM ${BASE} AS trivy
 USER root
 ARG TRIVY_VERSION=v0.77.0
-ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.61.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0"
+ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.21.0 golang.org/x/crypto@v0.62.0 golang.org/x/mod@v0.44.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.54.0 google.golang.org/grpc@v1.86.0"
 RUN set -eu; \
     export PATH="/usr/local/go/bin:$PATH" CGO_ENABLED=0 GOFLAGS=; \
     tmp="$(mktemp -d)"; \
