@@ -33,7 +33,7 @@ import (
 // go-quicbaas#3104 and #3156 — the operations that change state every tenant
 // shares (the embedding cache flush, the default provider, a provider's
 // status, the query cache flush and the cache configuration) require
-// shared_state:write, which qrdb scopes ScopeCross: only a system-tenant
+// shared_state:manage, which qrdb scopes ScopeCross: only a system-tenant
 // Admin holds it. A tenant Admin, which holds admin:capabilities, is refused,
 // as is a caller holding only embedding:embed or embedding:list_models.
 //
@@ -65,7 +65,7 @@ func routeAdmits(spec RouteSpec, grants ...string) bool {
 	return false
 }
 
-func TestEmbeddingAdminRoutes_RequireSharedStateWrite(t *testing.T) {
+func TestEmbeddingAdminRoutes_RequireSharedStateManage(t *testing.T) {
 	specs := map[string]RouteSpec{}
 	for _, s := range Routes() {
 		specs[s.Method+" "+s.Pattern] = s
@@ -81,8 +81,8 @@ func TestEmbeddingAdminRoutes_RequireSharedStateWrite(t *testing.T) {
 			if spec.Auth != RouteAuthPermission {
 				t.Fatalf("route %q auth = %v, want RouteAuthPermission", key, spec.Auth)
 			}
-			if got := spec.Resource + ":" + spec.Action; got != string(quicbaaspermission.SharedStateWrite) {
-				t.Fatalf("route %q requires %s, want %s", key, got, quicbaaspermission.SharedStateWrite)
+			if got := spec.Resource + ":" + spec.Action; got != string(quicbaaspermission.SharedStateManage) {
+				t.Fatalf("route %q requires %s, want %s", key, got, quicbaaspermission.SharedStateManage)
 			}
 			for _, grant := range []string{"admin:capabilities", "embedding:embed", "embedding:list_models"} {
 				if routeAdmits(spec, grant) {
@@ -92,8 +92,8 @@ func TestEmbeddingAdminRoutes_RequireSharedStateWrite(t *testing.T) {
 			if routeAdmits(spec, "admin:capabilities", "embedding:embed", "embedding:list_models") {
 				t.Errorf("route %q admits a caller holding admin:capabilities and both embedding verbs", key)
 			}
-			if !routeAdmits(spec, string(quicbaaspermission.SharedStateWrite)) {
-				t.Errorf("route %q refuses a shared_state:write caller", key)
+			if !routeAdmits(spec, string(quicbaaspermission.SharedStateManage)) {
+				t.Errorf("route %q refuses a shared_state:manage caller", key)
 			}
 		})
 	}
@@ -151,7 +151,7 @@ func authorizeEmbeddingAdminRoute(t *testing.T, servicer role.RoleServicer, meth
 // a string compare, whether each shared-state route refuses an embedding-only
 // caller and a tenant Admin, and admits a system-tenant Admin (#3104, #3156).
 func TestEmbeddingAdminRoutes_RealAuthorizer(t *testing.T) {
-	shared := quicbaaspermission.SharedStateWrite
+	shared := quicbaaspermission.SharedStateManage
 	for _, r := range embeddingAdminRoutes {
 		key := r.method + " " + r.pattern
 		t.Run(key, func(t *testing.T) {

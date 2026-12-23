@@ -198,16 +198,6 @@ const (
 	WorkerImageRead    qrdbsdk.Permission = "worker_images:read"
 	WorkerImageRefresh qrdbsdk.Permission = "worker_images:refresh"
 
-	// SharedStateWrite ("shared_state:write") authorizes changing process-wide
-	// state every tenant shares: flushing the query cache and the embedding
-	// cache, replacing the cache configuration, choosing the default embedding
-	// provider and enabling or disabling a provider (go-quicbaas#3156). None
-	// of that state is scoped to a tenant, so the permission is cross-tenant:
-	// only a system-tenant Security Officer exercises it. A tenant's Admin, which holds
-	// admin:capabilities, can no longer change what every other tenant sees.
-	// Reading the same state stays on admin:status and embedding:list_models.
-	SharedStateWrite qrdbsdk.Permission = "shared_state:write"
-
 	// AgentAccountMaterialize ("agent_accounts:materialize") authorizes
 	// RELEASING one pooled provider account's credential envelope to the
 	// caller — the single verb in this stack whose response body is secret
@@ -368,6 +358,20 @@ const (
 	ServiceRegistryRead qrdbsdk.Permission = "service_registry:read"
 )
 
+// Shared-state permissions.
+//
+// Some state belongs to no one tenant: the response cache is one store
+// whatever tenant filled it, so flushing it acts on every tenant at once. An
+// operation on such state is cross-tenant, and the Security Officer alone
+// holds it (SPEC row multi-tenancy, #1656). A tenant's Admin governs its own
+// tenant, not the state every tenant shares.
+const (
+	// SharedStateManage ("shared_state:manage") authorizes operations on
+	// state every tenant shares: the cache flush and config update, and the
+	// embedding cache flush, default provider and provider status.
+	SharedStateManage qrdbsdk.Permission = "shared_state:manage"
+)
+
 // Service plane permissions (#1687).
 //
 // A service is a signed manifest the plane launches in the caller's tenant.
@@ -507,6 +511,15 @@ type contribution struct {
 	// asks for — "declare the scope you mean, even when it is
 	// PermissionScopeSelf".
 	scope scope
+
+	// securityOfficerOnly marks a permission only an identity holding the
+	// system tenant's Security Officer role may exercise. A role placement
+	// is not enough to keep it there: on a standard-posture installation
+	// first boot seeds the system Owner with every registered permission, so
+	// the effective authorization decision enforces the rule
+	// (SecurityOfficerOnly). A marked entry declares the Security Officer
+	// as its only role.
+	securityOfficerOnly bool
 }
 
 // contributions is the single source of truth for everything QuicBaaS adds to
@@ -696,13 +709,11 @@ var contributions = []contribution{
 	// module governance: outside the Security Officer's duties.
 	{permission: WorkerImageRead, roles: []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
 	{permission: WorkerImageRefresh, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeCross},
-	// The shared cache and embedding-provider state (#3156). SPEC gives it to
-	// the Security Officer alone: changing state every tenant shares is
-	// governance of the deployment, not tenant administration, so it is
-	// declared dutyGovernance (the only duty qrdb admits onto the SO role).
-	// Process-wide, so cross-tenant: only a system-tenant Security Officer
-	// exercises it. Admin and Operator do not hold it.
-	{permission: SharedStateWrite, roles: []string{qrdbsdk.PermissionRoleSO}, duty: dutyGovernance, scope: scopeCross},
+	// Operations on state every tenant shares (the cache flush). Cross-tenant,
+	// so only a system-tenant identity exercises it, and held by the Security
+	// Officer alone: it is security governance of the platform, not a
+	// tenant's administration, and it touches no key material.
+	{permission: SharedStateManage, roles: []string{qrdbsdk.PermissionRoleSO}, duty: dutyGovernance, scope: scopeCross, securityOfficerOnly: true},
 	{
 		// agent_accounts:materialize releases a pooled login's plaintext
 		// credential envelope. Admin alone among the built-ins, by the same
@@ -869,6 +880,19 @@ func All() []qrdbsdk.Permission {
 		perms = append(perms, c.permission)
 	}
 	return perms
+}
+
+// SecurityOfficerOnly reports whether p may be exercised only by an identity
+// that holds the system tenant's Security Officer role, whatever other role
+// carries it. Holding the permission through any other role, the system
+// Owner's every-permission grant included, does not authorize it.
+func SecurityOfficerOnly(p qrdbsdk.Permission) bool {
+	for _, c := range contributions {
+		if c.permission == p {
+			return c.securityOfficerOnly
+		}
+	}
+	return false
 }
 
 // Register adds every QuicBaaS-contributed permission to qrdb's process-global

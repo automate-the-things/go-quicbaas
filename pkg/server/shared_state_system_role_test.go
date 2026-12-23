@@ -65,7 +65,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-// sharedStateWriteRoutes are the REST routes that require shared_state:write.
+// sharedStateWriteRoutes are the REST routes that require shared_state:manage.
 var sharedStateWriteRoutes = []struct{ method, path, body string }{
 	{http.MethodPost, "/api/v1/cache/clear", `{"type":"all"}`},
 	{http.MethodPut, "/api/v1/cache/config", `{}`},
