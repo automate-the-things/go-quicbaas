@@ -55,9 +55,8 @@ func (e *ConfigUnresolvedError) Unwrap() []error {
 }
 
 // serviceConfig is one launch's configuration delivery: the references the
-// spec carries, resolved by ResolveConfig after the launch is measured (or,
-// on an engine that does not measure, just before it runs), and what each
-// resolved to, kind, path and version, never a value.
+// spec carries, resolved by ResolveConfig after the launch is measured, and
+// what each resolved to, kind, path and version, never a value.
 type serviceConfig struct {
 	launcher *containerLauncher
 	svc      *serviceplane.Service
@@ -71,6 +70,22 @@ type serviceConfig struct {
 // written under.
 func (l *containerLauncher) configDir(svc *serviceplane.Service) string {
 	return filepath.Join(l.configRoot, serviceContainerName(svc))
+}
+
+// referencesParameters reports whether m takes any value from the parameter
+// store, as an environment variable or as a volume.
+func referencesParameters(m *serviceplane.Manifest) bool {
+	for _, e := range m.Env {
+		if e.ValueFrom != nil && e.ValueFrom.ParameterRef != nil {
+			return true
+		}
+	}
+	for _, v := range m.Volumes {
+		if v.Parameters != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // deliverConfig carries the manifest's environment and parameter volumes

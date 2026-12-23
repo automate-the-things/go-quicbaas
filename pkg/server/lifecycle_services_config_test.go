@@ -135,7 +135,7 @@ func assertConfigRecorded(t *testing.T, svc *serviceplane.Service, path string) 
 }
 
 func TestContainerLauncher_Launch_ParameterEnv(t *testing.T) {
-	fake := &fakeServiceContainers{missing: true}
+	fake := measuringEngine()
 	reader, authz := configTestReader(), configTestAuthorizer()
 	l := configTestLauncher(t, fake, reader, authz)
 	svc := withParameterEnv(configTestService())
@@ -166,7 +166,7 @@ func TestContainerLauncher_Launch_ParameterEnv(t *testing.T) {
 }
 
 func TestContainerLauncher_Launch_ParameterFiles(t *testing.T) {
-	fake := &fakeServiceContainers{missing: true}
+	fake := measuringEngine()
 	l := configTestLauncher(t, fake, configTestReader(), configTestAuthorizer())
 	svc := withParameterVolume(configTestService())
 	if err := l.Launch(context.Background(), svc); err != nil {
@@ -240,7 +240,7 @@ func TestContainerLauncher_Launch_UnresolvedParameterStartsNothing(t *testing.T)
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			fake := &fakeServiceContainers{missing: true}
+			fake := measuringEngine()
 			reader, authz := configTestReader(), configTestAuthorizer()
 			l := configTestLauncher(t, fake, reader, authz)
 			svc := withParameterVolume(withParameterEnv(configTestService()))
@@ -254,8 +254,13 @@ func TestContainerLauncher_Launch_UnresolvedParameterStartsNothing(t *testing.T)
 			if !errors.As(err, &unresolved) || unresolved.Tenant != "acme" || unresolved.Service != "web" {
 				t.Fatalf("Launch = %v, want a ConfigUnresolvedError naming acme/web", err)
 			}
-			if len(fake.pulled) != 0 || len(fake.runs) != 0 || len(fake.removed) != 0 {
-				t.Fatalf("engine touched: pulled %v runs %d removed %v", fake.pulled, len(fake.runs), fake.removed)
+			if len(fake.handed) != 1 || len(fake.runs) != 0 {
+				t.Fatalf("handed %d started %d, want the references measured once and nothing started", len(fake.handed), len(fake.runs))
+			}
+			// The name is freed before the launch, and again after it failed.
+			name := serviceContainerName(svc)
+			if len(fake.pulled) != 1 || len(fake.removed) != 2 || fake.removed[0] != name || fake.removed[1] != name {
+				t.Fatalf("pulled %v removed %v, want one pull and only %s removed", fake.pulled, fake.removed, name)
 			}
 			if _, err := os.Stat(l.configDir(svc)); !os.IsNotExist(err) {
 				t.Fatalf("config directory left behind: %v", err)
@@ -290,8 +295,12 @@ func (m *measuringServiceContainers) Run(ctx context.Context, spec *orchestratio
 	return m.fakeServiceContainers.Run(ctx, launch)
 }
 
+func measuringEngine() *measuringServiceContainers {
+	return &measuringServiceContainers{fakeServiceContainers: fakeServiceContainers{missing: true}}
+}
+
 func TestContainerLauncher_Launch_MeasuringEngineResolves(t *testing.T) {
-	engine := &measuringServiceContainers{fakeServiceContainers: fakeServiceContainers{missing: true}}
+	engine := measuringEngine()
 	reader := configTestReader()
 	l := configTestLauncher(t, engine, reader, configTestAuthorizer())
 	svc := withParameterEnv(configTestService())
@@ -312,4 +321,97 @@ func TestContainerLauncher_Launch_MeasuringEngineResolves(t *testing.T) {
 		t.Fatalf("started env = %v, want the resolved parameter", engine.runs[0].Env)
 	}
 	assertConfigRecorded(t, svc, "/web/db-url")
+}
+
+// TestContainerLauncher_Launch_UnmeasuredEngineReadsNoParameter: an engine
+// that does not measure a launch starts no unit that references a parameter.
+// Nothing is read, and neither the engine nor the instance's identity is
+// touched.
+func TestContainerLauncher_Launch_UnmeasuredEngineReadsNoParameter(t *testing.T) {
+	for name, with := range map[string]func(*serviceplane.Service) *serviceplane.Service{
+		"environment": withParameterEnv,
+		"volume":      withParameterVolume,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeServiceContainers{missing: true}
+			reader, authz := configTestReader(), configTestAuthorizer()
+			l := configTestLauncher(t, fake, reader, authz)
+			svc := with(configTestService())
+			err := l.Launch(context.Background(), svc)
+			if !errors.Is(err, orchestration.ErrConfigUnresolved) || !errors.Is(err, errServiceUnenforceable) {
+				t.Fatalf("Launch = %v, want ErrConfigUnresolved and errServiceUnenforceable", err)
+			}
+			if len(reader.reads) != 0 || len(authz.subjects) != 0 {
+				t.Fatalf("an unmeasured launch read %v and authorized %+v", reader.reads, authz.subjects)
+			}
+			if len(fake.pulled) != 0 || len(fake.runs) != 0 || len(fake.removed) != 0 {
+				t.Fatalf("engine touched: pulled %v runs %d removed %v", fake.pulled, len(fake.runs), fake.removed)
+			}
+			for _, dir := range []string{l.configDir(svc), l.credentialDir(svc)} {
+				if _, err := os.Stat(dir); !os.IsNotExist(err) {
+					t.Fatalf("%s written by a refused launch: %v", dir, err)
+				}
+			}
+			if svc.Config != nil {
+				t.Fatalf("a refused launch recorded config %+v", svc.Config)
+			}
+		})
+	}
+}
+
+// TestContainerLauncher_Launch_LiteralEnvOnAnUnmeasuredEngine: a unit with
+// literal values only needs no measured launch.
+func TestContainerLauncher_Launch_LiteralEnvOnAnUnmeasuredEngine(t *testing.T) {
+	fake := &fakeServiceContainers{missing: true}
+	l := configTestLauncher(t, fake, configTestReader(), configTestAuthorizer())
+	svc := withParameterEnv(configTestService())
+	svc.Manifest.Env = svc.Manifest.Env[:1]
+	if err := l.Launch(context.Background(), svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if len(fake.runs) != 1 || fake.runs[0].Env["LOG_LEVEL"] != "info" {
+		t.Fatalf("runs = %+v, want one with the literal value", fake.runs)
+	}
+}
+
+// TestContainerLauncher_Launch_RefusedUnitReadsNoParameter: a unit this node
+// cannot run whole is refused before any parameter is authorized or read,
+// on a plain and on a measuring engine.
+func TestContainerLauncher_Launch_RefusedUnitReadsNoParameter(t *testing.T) {
+	image := serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	plain := &fakeServiceContainers{missing: true}
+	measuring := measuringEngine()
+	for name, tc := range map[string]struct {
+		engine serviceContainers
+		calls  *fakeServiceContainers
+	}{
+		"plain engine":     {plain, plain},
+		"measuring engine": {measuring, &measuring.fakeServiceContainers},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader, authz := configTestReader(), configTestAuthorizer()
+			l := configTestLauncher(t, tc.engine, reader, authz)
+			svc := withParameterVolume(withParameterEnv(configTestService()))
+			svc.Manifest.Containers = []serviceplane.Container{
+				{Name: "migrate", Role: serviceplane.RoleInit, Image: image},
+				{Name: "web", Role: serviceplane.RoleMain, Image: image},
+				{Name: "proxy", Role: serviceplane.RoleSidecar, Image: image},
+			}
+			if err := l.Launch(context.Background(), svc); !errors.Is(err, errServiceUnenforceable) {
+				t.Fatalf("Launch = %v, want errServiceUnenforceable", err)
+			}
+			if len(reader.reads) != 0 || len(authz.subjects) != 0 {
+				t.Fatalf("a refused unit read %v and authorized %+v", reader.reads, authz.subjects)
+			}
+			if len(tc.calls.pulled) != 0 || len(tc.calls.runs) != 0 || len(tc.calls.removed) != 0 {
+				t.Fatalf("engine touched: pulled %v runs %d removed %v", tc.calls.pulled, len(tc.calls.runs), tc.calls.removed)
+			}
+			if _, err := os.Stat(l.configDir(svc)); !os.IsNotExist(err) {
+				t.Fatalf("config directory left behind: %v", err)
+			}
+			if svc.Config != nil {
+				t.Fatalf("a refused launch recorded config %+v", svc.Config)
+			}
+		})
+	}
 }

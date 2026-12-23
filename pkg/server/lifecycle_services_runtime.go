@@ -448,23 +448,24 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err := applyServiceIsolation(&m, spec); err != nil {
 		return err
 	}
+	// A parameter is read only after the launch is measured, so an engine
+	// that does not measure one cannot start a unit that references any.
+	// The refusal comes before the prior instance's identity and container
+	// are touched.
+	if referencesParameters(&m) && !orchestration.ResolvesConfig(engine) {
+		return fmt.Errorf("launch %s/%s: %w: the engine does not measure the launch its parameters need: %w",
+			svc.Tenant, svc.Name, errServiceUnenforceable, orchestration.ErrConfigUnresolved)
+	}
 	// The instance starts with its identity or not at all.
 	if err := l.deliverIdentity(ctx, svc, spec); err != nil {
 		return err
 	}
-	// Parameter references ride the spec as references: a measuring engine
-	// resolves them after it measures the launch, any other engine has them
-	// resolved here, before it is touched. One that does not resolve starts
+	// Parameter references ride the spec as references: the engine resolves
+	// them after it measures the launch. One that does not resolve starts
 	// nothing.
 	cfg, err := l.deliverConfig(svc, spec)
 	if err != nil {
 		return err
-	}
-	launch := spec
-	if !orchestration.ResolvesConfig(engine) {
-		if launch, err = orchestration.ResolveContainerConfig(ctx, spec); err != nil {
-			return errors.Join(err, cfg.cleanup())
-		}
 	}
 	image := container.Image.Reference + "@" + container.Image.Digest
 	if err := engine.Pull(ctx, image); err != nil {
@@ -477,7 +478,7 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	// pinned image after a detached start and reports the started ID with
 	// the error. That container is removed here, so a rejected image never
 	// keeps running while the plane records a failed launch.
-	id, err := engine.Run(ctx, launch)
+	id, err := engine.Run(ctx, spec)
 	if err == nil {
 		svc.Endpoint = endpoint
 		svc.Config = cfg.resolutions()
