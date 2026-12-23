@@ -148,7 +148,6 @@ func TestAgentDirectory_CreateAgentChecksAccounts(t *testing.T) {
 	}
 }
 
-
 // TestAgentDirectory_AgentsShareANameAndKeepTheirOwnAccountAndModel holds row
 // agents (#2471): a user creates further Agents with any name, each with its
 // account and model. Two Agents may carry one name (the ID is the reference),

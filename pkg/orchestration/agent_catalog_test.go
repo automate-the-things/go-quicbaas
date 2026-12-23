@@ -115,7 +115,6 @@ func TestAgent_ValidateRefusesEveryMalformedField(t *testing.T) {
 	}
 }
 
-
 // TestAgent_ValidateAcceptsAnyNonBlankName holds row agents (#2471): a user
 // names an Agent with any text. The name is a label, not a reference (the ID
 // is), so spaces, punctuation, non-ASCII text and a long name are all
