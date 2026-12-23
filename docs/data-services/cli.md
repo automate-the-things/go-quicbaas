@@ -1,411 +1,127 @@
 # Data Services — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/data-services/`.
 
-Data manipulation commands for interacting with QuicBaaS entities.
+Two command groups work on QuicBaaS entities: `quicbaas data` (put, get,
+delete, list, query) and `quicbaas txn` (compare-and-swap transactions).
+The CLI has no `database` command group: no verb creates, lists or drops a
+tenant database. Database management is go-qrdb's; see go-qrdb's
+[Databases CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/databases/cli.md).
 
-## Overview
+## Global flags
 
-These commands allow you to perform CRUD operations on entities stored in QuicBaaS. All commands connect to a running QuicBaaS server via gRPC.
+These are flags of the root command and apply to every verb.
 
-## Global Flags
+| Flag | Default | Meaning |
+|---|---|---|
+| `--address` | `$HOME/quicbaas.sock` | Server address: a Unix socket path or `host:port`. Also `QUICBAAS_CLIENT_ADDRESS` or the config key `client.address`. |
+| `--transport` | `unix` | `grpc`, `rest`, `quic`, `unix`, `mcp` or `embedded` |
+| `--timeout` | `30s` | Command timeout |
+| `--tenant` | the system tenant | Tenant ID for multi-tenant operations |
+| `--tls` | `false` | Enable TLS |
+| `--tls-ca` | found in the data directory | TLS CA certificate file |
+| `--tls-cert`, `--tls-key` | — | Client certificate and key, for mTLS |
+| `--config` | `$HOME/.quicbaas.yaml` | Config file |
+| `--data-dir` | `./data` | Data directory |
+| `--log-level`, `--log-file`, `--fips` | `info`, stderr, `false` | Logging and FIPS mode |
 
-- `--address string`: QuicBaaS server address (default: Unix socket or "localhost:50051")
-- `--transport string`: Transport protocol (grpc, rest) (default: "grpc")
-- `--timeout duration`: Request timeout (default: 30s)
-- `--output string`: Output format (json, yaml, table, raw) (default: "table")
-- `--consistency string`: Consistency level (strong, linearizable, eventual, local) (default: "linearizable")
-- `--tls`: Enable TLS
-- `--tls-cert string`: TLS client certificate file
-- `--tls-key string`: TLS client key file
-- `--tls-ca string`: TLS CA certificate file
-- `--max-retries int`: Maximum number of retry attempts (default: 3)
-- `--retry-backoff duration`: Initial retry backoff duration (default: 100ms)
+## `quicbaas data`
 
-## Commands
+Flags of every `data` verb:
 
-### put
+| Flag | Default | Meaning |
+|---|---|---|
+| `--output` | `table` | `json`, `yaml`, `table` or `raw` |
+| `--consistency` | `linearizable` | `strong`, `linearizable`, `eventual` or `local` (`local` and `stale` are read as `eventual`) |
+| `--max-retries` | `3` | Maximum retry attempts |
+| `--retry-backoff` | `100ms` | Initial retry backoff |
 
-Store a key-value pair in QuicBaaS.
+A `<key>` that is a decimal number is the entity ID. Any other key is
+hashed (FNV-1a) to a numeric ID, so `get` must be given the same key
+string `put` was given.
+
+### `data put <type> <key> [value]`
+
+Stores a value. With no `value` argument, the value is read from stdin.
+`--json` checks that the value is valid JSON before it is sent.
 
 ```bash
-quicbaas data put <type> <key> <value>
+quicbaas data put user 123 '{"name":"John Doe","email":"john@example.com"}'
+quicbaas data put user 123 --json < user.json
+quicbaas data put user 123 '{"name":"John"}' --consistency strong
 ```
 
-#### Flags
-- `--json`: Parse value as JSON
-
-#### Examples
+### `data get <type> <key>`
 
 ```bash
-# Store a simple string value
-quicbaas data put user john '{"name":"John Doe","email":"john@example.com"}'
-
-# Store JSON data
-quicbaas data put user john --json < user.json
-
-# Store with strong consistency
-quicbaas data put user john '{"name":"John"}' --consistency strong
-
-# Store with TLS
-quicbaas data put user john '{"name":"John"}' --tls --tls-cert client.crt --tls-key client.key --tls-ca ca.crt
+quicbaas data get user 123
+quicbaas data get user 123 --output json
+quicbaas data get user 123 --output raw > user.json
 ```
 
-### get
+### `data delete <type> <key>`
 
-Retrieve a value by key from QuicBaaS.
+Asks for confirmation first. `-y`, `--yes` skips the prompt.
 
 ```bash
-quicbaas data get <type> <key>
+quicbaas data delete user 123
+quicbaas data delete user 123 --yes
 ```
 
-#### Examples
+### `data list <type>`
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--limit` | `100` | Maximum items to return |
+| `--cursor` | — | Cursor from the previous page |
 
 ```bash
-# Get a value as table format (default)
-quicbaas data get user john
-
-# Get a value as JSON
-quicbaas data get user john --output json
-
-# Get raw value (useful for piping)
-quicbaas data get user john --output raw > user.json
-
-# Get with strong consistency
-quicbaas data get user john --consistency strong
-
-# Get with TLS
-quicbaas data get user john --tls --tls-cert client.crt --tls-key client.key --tls-ca ca.crt
-```
-
-### delete
-
-Delete a key-value pair from QuicBaaS.
-
-```bash
-quicbaas data delete <type> <key>
-```
-
-#### Flags
-- `-y, --yes`: Skip confirmation prompt
-
-#### Examples
-
-```bash
-# Delete with confirmation
-quicbaas data delete user john
-
-# Delete without confirmation
-quicbaas data delete user john --yes
-
-# Delete with strong consistency
-quicbaas data delete user john --consistency strong --yes
-
-# Delete with TLS
-quicbaas data delete user john --yes --tls --tls-cert client.crt --tls-key client.key
-```
-
-### list
-
-List entities of a given type with pagination support.
-
-```bash
-quicbaas data list <type>
-```
-
-#### Flags
-- `--limit int`: Maximum number of items to return (default: 100)
-- `--cursor string`: Pagination cursor from previous response
-
-#### Examples
-
-```bash
-# List first 100 entities (default)
-quicbaas data list user
-
-# List with custom limit
 quicbaas data list user --limit 50
-
-# List next page using cursor
-quicbaas data list user --cursor "cursor_token_from_previous_response"
-
-# List as JSON
-quicbaas data list user --output json
-
-# List with TLS
-quicbaas data list user --tls --tls-cert client.crt --tls-key client.key --tls-ca ca.crt
+quicbaas data list user --cursor "<cursor from the previous page>"
 ```
 
-### query
+### `data query <type>`
 
-Query entities using secondary indexes.
+Finds entities whose indexed field equals a value.
 
-```bash
-quicbaas data query <type>
-```
-
-#### Flags
-- `--index string`: Index field to query (required)
-- `--value string`: Value to search for (required)
-- `--limit int`: Maximum number of results (default: 100)
-
-#### Examples
+| Flag | Default | Meaning |
+|---|---|---|
+| `--index` | — | Index field (required) |
+| `--value` | — | Value to match (required) |
+| `--limit` | `100` | Maximum results |
 
 ```bash
-# Query users by email index
 quicbaas data query user --index email --value "john@example.com"
-
-# Query with custom limit
-quicbaas data query user --index email --value "john@example.com" --limit 50
-
-# Query with JSON output
-quicbaas data query user --index email --value "john@example.com" --output json
-
-# Query with TLS
-quicbaas data query user --index email --value "john@example.com" --tls --tls-cert client.crt --tls-key client.key
 ```
 
-## Consistency Levels
-
-- **strong**: Strongest consistency, reads are guaranteed to return the most recent write
-- **linearizable**: Default, provides linearizable consistency
-- **eventual**: Allows stale reads for better performance
-- **local**: Same as eventual, reads from local replica
-
-## Notes
-
-- All data is automatically encrypted at rest
-- Automatic indexing is enabled for all entity fields
-- Entity types are created automatically on first use
-- Values must be valid JSON for most operations
-- Pagination cursors are opaque tokens returned by the server
-
-
----
-
-## Tenant databases
-
-The CLI has no `database` command group. At startup the server opens every
-tenant database already on disk through the embedded qrdb database manager
-(`pkg/server/lifecycle_databases.go`). No CLI verb creates, lists or drops a
-tenant database.
-
-## quicbaas txn
-
-Transaction commands for atomic compare-and-swap operations.
-
-### Overview
-
-Transactions in QuicBaaS allow you to:
-1. Specify compare conditions (predicates)
-2. Define success operations (executed if all comparisons succeed)
-3. Define failure operations (executed if any comparison fails)
-4. Execute the transaction atomically
-
-### Transaction Builder Pattern
-
-Transactions are built incrementally using subcommands:
-1. Add comparison conditions with `compare`
-2. Add success operations with `success`
-3. Add failure operations with `failure`
-4. Execute with `execute`
-
-### Commands
-
-#### compare
-
-Add a comparison condition to the transaction.
-
-```bash
-quicbaas txn compare <entity-type> <id> <target> <operator> [value]
-```
-
-##### Targets
-- **version**: Compare entity version number
-- **value**: Compare entity value (requires JSON value argument)
-- **exists**: Check if entity exists
-
-##### Operators
-- **equal**, **not_equal**, **greater**, **less**, **greater_equal**, **less_equal**
-
-##### Examples
-
-```bash
-# Check if user 123 exists
-quicbaas txn compare user 123 exists equal
-
-# Check if user 123 does not exist
-quicbaas txn compare user 123 exists not_equal
-
-# Check if user 123 version equals 1
-quicbaas txn compare user 123 version equal 1
-
-# Check if user 123 value matches JSON
-quicbaas txn compare user 123 value equal '{"name":"John"}'
-```
-
-#### success
-
-Add an operation to execute if all comparisons succeed.
-
-```bash
-quicbaas txn success <operation> <entity-type> <id> [data]
-```
-
-##### Operations
-- **put**: Create or update entity (requires JSON data argument)
-- **delete**: Delete entity
-- **get**: Retrieve entity
-
-##### Examples
-
-```bash
-# Add a put operation
-quicbaas txn success put user 123 '{"name":"John Updated"}'
-
-# Add a delete operation
-quicbaas txn success delete user 123
-
-# Add a get operation
-quicbaas txn success get user 123
-```
-
-#### failure
-
-Add an operation to execute if any comparison fails.
-
-```bash
-quicbaas txn failure <operation> <entity-type> <id> [data]
-```
-
-##### Operations
-- **put**: Create or update entity (requires JSON data argument)
-- **delete**: Delete entity
-- **get**: Retrieve entity
-
-##### Examples
-
-```bash
-# Add a put operation
-quicbaas txn failure put user 123 '{"name":"John New"}'
-
-# Add a delete operation
-quicbaas txn failure delete user 123
-
-# Add a get operation
-quicbaas txn failure get user 123
-```
-
-#### execute
-
-Execute the transaction with all configured comparisons and operations.
-
-```bash
-quicbaas txn execute
-```
-
-##### Examples
-
-```bash
-# Execute the configured transaction
-quicbaas txn execute
-
-# Execute with JSON output
-quicbaas txn execute --output json
-```
-
-#### reset
-
-Reset the transaction, clearing all comparison conditions and operations.
-
-```bash
-quicbaas txn reset
-```
-
-##### Examples
-
-```bash
-# Reset the transaction
-quicbaas txn reset
-```
-
-#### show
-
-Display the current transaction state.
-
-```bash
-quicbaas txn show
-```
-
-##### Examples
-
-```bash
-# Show current transaction
-quicbaas txn show
-```
-
-### Transaction Examples
-
-#### Conditional Update
-
-Check if user exists, update if so, create if not:
-
-```bash
-quicbaas txn compare user 123 exists equal
-quicbaas txn success put user 123 '{"name":"John Updated"}'
-quicbaas txn failure put user 123 '{"name":"John New"}'
-quicbaas txn execute
-```
-
-#### Version-Based Update
-
-Update only if version matches (optimistic locking):
-
-```bash
-quicbaas txn compare user 123 version equal 1
-quicbaas txn success put user 123 '{"name":"Updated","version":2}'
-quicbaas txn execute
-```
-
-#### Read-Modify-Write
-
-Read and update in a single transaction:
-
-```bash
-quicbaas txn success get user 123
-quicbaas txn success put user 123 '{"name":"Modified","updated_at":"2025-10-12"}'
-quicbaas txn execute
-```
-
-#### Multi-Condition Transaction
-
-Multiple conditions with multiple operations:
-
-```bash
-quicbaas txn compare user 123 exists equal
-quicbaas txn compare user 456 exists not_equal
-quicbaas txn success put user 123 '{"name":"Updated"}'
-quicbaas txn success put user 456 '{"name":"New"}'
-quicbaas txn failure delete user 123
-quicbaas txn execute
-```
-
-### Transaction Execution
-
-When executed:
-1. All comparison conditions are evaluated atomically
-2. If **all** comparisons succeed → success operations are executed
-3. If **any** comparison fails → failure operations are executed
-4. Results are returned for each operation
-5. Transaction state is reset
-
-### Notes
-
-- Transactions are atomic (all-or-nothing per operation set)
-- Comparisons are evaluated in order
-- Success/failure operations are executed in order
-- Transaction state is reset after execution
-- Use `show` to review transaction before executing
-- Use `reset` to start over without executing
-- All operations within a transaction use strong consistency
+`data query` uses the Query service, which the `rest`, `quic` and `mcp`
+transports do not reach (see [API](api.md#quicbaasquery-sdk-package-sdkgoclientquery)).
+Use the default `unix` transport, `grpc` or `embedded`.
+
+## `quicbaas txn`
+
+Builds a compare-and-swap transaction and sends it as one REST request.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--rest` | `https://localhost:8443` | REST address (URL or `host:port`). Also `QUICBAAS_CLIENT_TRANSACTION_REST` or the config key `client.transaction_rest`. |
+| `--tls` | `false` | Use `https` when `--rest` has no scheme |
+
+| Verb | Arguments | Effect |
+|---|---|---|
+| `compare` | `<entity-type> <id> <target> <operator> [value]` | Adds a condition. `target` is `version`, `value` or `exists`; `operator` is `equal`, `not_equal`, `greater`, `less`, `greater_equal` or `less_equal`. A `version` value is an integer, a `value` value is JSON; `exists` takes no value. `id` must be a number. |
+| `success` | `<operation> <entity-type> <id> [data]` | Adds an operation run when every condition holds. `operation` is `put` (JSON `data` required), `delete` or `get`. |
+| `failure` | `<operation> <entity-type> <id> [data]` | Adds an operation run when a condition fails. |
+| `execute` | — | Sends the transaction to `POST <rest>/v1/transaction` and prints whether it succeeded. Refused when there is no success or failure operation. |
+| `reset` | — | Clears the conditions and operations. |
+| `show` | — | Prints the conditions and operations. |
+
+The transaction is held in the memory of one `quicbaas` process and is
+cleared each time a `txn` command starts. Running `txn compare`, `txn
+success` and `txn execute` as separate shell commands therefore sends
+nothing: `execute` finds no operations. `execute` also posts to
+`/v1/transaction`, while the server serves the transaction route at
+`POST /api/v1/transaction`, and it sends no bearer token. To run a
+transaction, send `POST /api/v1/transaction` with the REST API or use the
+SDK's transaction client.
