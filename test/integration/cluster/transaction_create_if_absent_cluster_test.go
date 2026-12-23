@@ -184,7 +184,7 @@ func requireEndpointsAreDistinctMembers(t *testing.T, endpoints []string) {
 	}
 	// The members come from go-qrdb's membership service on the platform
 	// shard, which replaced the QuicBaaS ClusterStatus RPC.
-	membership := helpers.OperatorClientAt(t, endpoints[0], loginURL)
+	membership := helpers.MembershipClientAt(t, endpoints[0], loginURL)
 	pollUntil(t, clusterSettleTimeout, "the endpoints reach distinct nodes that are every cluster member",
 		func(ctx context.Context) (bool, error) {
 			view, err := helpers.ShardView(ctx, membership, shards.PlatformShardID)

@@ -88,8 +88,8 @@ const (
 )
 
 // schedulerNode is one cluster node: its REST URL, its Raft node ID, an SDK
-// client bound to it over REST, and a tenant-operator SDK client bound to it
-// for go-qrdb's membership reads, which need admin:status.
+// client bound to it over REST, and a tenant-admin SDK client bound to it
+// for go-qrdb's membership reads, which need admin:peers.
 type schedulerNode struct {
 	url     string
 	nodeID  uint64
@@ -284,7 +284,7 @@ func connectSchedulerNodes(t *testing.T, urls []string) []schedulerNode {
 			url:     url,
 			nodeID:  uint64(index + 1),
 			client:  client,
-			members: helpers.OperatorClientAt(t, endpoints[index], url),
+			members: helpers.MembershipClientAt(t, endpoints[index], url),
 		})
 	}
 	return nodes

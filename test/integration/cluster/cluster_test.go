@@ -138,10 +138,10 @@ func TestRaftLeaderElection(t *testing.T) {
 	var leaderID string
 
 	// Membership reads go through go-qrdb's membership service, as the
-	// tenant operator, whose Operator role holds admin:status.
+	// tenant admin, whose Admin role holds admin:peers.
 	for i, endpoint := range endpoints {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, endpoint), 1)
+		view, err := helpers.ShardView(ctx, helpers.MembershipClient(t, endpoint), 1)
 		cancel()
 		if err != nil {
 			t.Logf("Warning: Failed to read shard membership from node %d: %v", i+1, err)
@@ -177,7 +177,7 @@ func TestClusterMembership(t *testing.T) {
 	// Try to read shard 1's membership from each node
 	for i, endpoint := range endpoints {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, endpoint), 1)
+		view, err := helpers.ShardView(ctx, helpers.MembershipClient(t, endpoint), 1)
 		cancel()
 		if err != nil {
 			t.Logf("Warning: Failed to read shard membership from node %d: %v", i+1, err)

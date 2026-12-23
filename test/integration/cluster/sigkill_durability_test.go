@@ -125,7 +125,7 @@ func containerSDKClients(t *testing.T, containers []string, within time.Duration
 	for i, name := range containers {
 		port := containerHostPort(t, name, "50051/tcp")
 		loginURL := rest.Scheme + "://localhost:" + containerHostPort(t, name, "8080/tcp")
-		clients[i] = helpers.OperatorClientAtWithin(t, "localhost:"+port, loginURL, within)
+		clients[i] = helpers.MembershipClientAtWithin(t, "localhost:"+port, loginURL, within)
 	}
 	return clients
 }
