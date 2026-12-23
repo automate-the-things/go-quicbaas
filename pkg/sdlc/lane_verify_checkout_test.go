@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/nsswrapper"
 )
 
 // hostLaneRunner runs each argv on the host in dir, as the lane's job
@@ -116,6 +117,11 @@ func newLaneCheckoutFixture(t *testing.T) laneCheckoutFixture {
 		t.Skipf("ssh-keygen not present: %v", err)
 	}
 	root := t.TempDir()
+	// Stock ssh-keygen exits for a uid with no passwd entry, as CI's is.
+	for _, kv := range nsswrapper.Env(t, root) {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
 
 	keyFile := filepath.Join(root, "agent_key")
 	if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-C", "lane-test", "-f", keyFile).CombinedOutput(); err != nil {
