@@ -17,15 +17,20 @@ package containerruntime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/opencontainers/cgroups"
+	"github.com/opencontainers/runc/libcontainer"
+	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -346,6 +351,132 @@ func TestAdoptInit_SignalsOnlyTheLiveInit(t *testing.T) {
 	code, err = process.Wait()
 	require.NoError(t, err)
 	assert.Equal(t, -1, code)
+}
+
+// writeFakeStat makes procRoot/<pid>/stat give the pid the start time.
+func writeFakeStat(t *testing.T, pid int, startTime uint64) {
+	t.Helper()
+	pidDir := filepath.Join(procRoot, strconv.Itoa(pid))
+	require.NoError(t, os.MkdirAll(pidDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pidDir, "stat"),
+		[]byte(strconv.Itoa(pid)+" (sleep) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 "+
+			strconv.FormatUint(startTime, 10)+" 0 0 0\n"), 0o644))
+}
+
+func TestAdoptInit_RefusesAnExitedUnreapedInit(t *testing.T) {
+	fakeUnitProc(t, 1000)
+	init := exec.Command("sleep", "600")
+	require.NoError(t, init.Start())
+	pid := init.Process.Pid
+	t.Cleanup(func() { _ = init.Process.Kill(); _, _ = init.Process.Wait() })
+	writeFakeStat(t, pid, 777)
+
+	require.NoError(t, init.Process.Kill())
+	// The child has exited and is a zombie until the cleanup reaps it.
+	require.NoError(t, waitExited(pid))
+
+	_, err := adoptInit("c", pid, 777)
+	require.ErrorIs(t, err, ErrUnitGone)
+	assert.NotErrorIs(t, err, ErrUnitPidReused)
+}
+
+func TestRuntime_LeftoverAdoptAndReclaimAreSerialized(t *testing.T) {
+	t.Run("adopt then reclaim", func(t *testing.T) {
+		unit := leaveAdoptableUnit(t, fakeInitStartTime, fakeInitStartTime)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+		unit.engine.adopt = func(id string, pid int, startTime uint64) (containerProcess, error) {
+			close(entered)
+			<-release
+			return adoptInit(id, pid, startTime)
+		}
+
+		adopted := make(chan error, 1)
+		go func() { adopted <- unit.later.AdoptLeftover(unit.id) }()
+		<-entered
+		reclaimed := make(chan error, 1)
+		go func() { reclaimed <- unit.later.ReclaimLeftover(unit.id) }()
+		select {
+		case err := <-reclaimed:
+			t.Fatalf("the reclaim finished while the adoption ran: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		releaseOnce.Do(func() { close(release) })
+		require.NoError(t, <-adopted)
+		err := <-reclaimed
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "the container belongs to this process")
+
+		unit.engine.mu.Lock()
+		assert.Empty(t, unit.engine.reclaimed)
+		unit.engine.mu.Unlock()
+		assert.True(t, unit.running())
+		assert.DirExists(t, unit.bundle)
+	})
+
+	t.Run("reclaim then adopt", func(t *testing.T) {
+		unit := leaveAdoptableUnit(t, fakeInitStartTime, fakeInitStartTime)
+		require.NoError(t, unit.later.ReclaimLeftover(unit.id))
+		err := unit.later.AdoptLeftover(unit.id)
+		require.ErrorIs(t, err, ErrUnitStateUnreadable)
+		unit.engine.mu.Lock()
+		assert.Empty(t, unit.engine.adopted)
+		unit.engine.mu.Unlock()
+	})
+}
+
+func TestLibcontainerEngine_Adopt_RefusesARecordThatDisagrees(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// recordSelf makes the engine record name this process as the init.
+		recordSelf bool
+		statStart  uint64
+	}{
+		{name: "another pid", recordSelf: true, statStart: 777},
+		{name: "another start time", statStart: 778},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			engine := newLibcontainerEngine(root)
+			fakeUnitProc(t, 1000)
+			init := exec.Command("sleep", "600")
+			require.NoError(t, init.Start())
+			pid := init.Process.Pid
+			t.Cleanup(func() { _ = init.Process.Kill(); _, _ = init.Process.Wait() })
+			writeFakeStat(t, pid, tc.statStart)
+
+			const id = "disagrees"
+			recordPid := pid
+			if tc.recordSelf {
+				recordPid = os.Getpid()
+			}
+			record := libcontainer.State{BaseState: libcontainer.BaseState{
+				ID:                   id,
+				InitProcessPid:       recordPid,
+				InitProcessStartTime: 777,
+				Created:              time.Now().UTC(),
+				Config: configs.Config{Cgroups: &cgroups.Cgroup{
+					Path:      "/adopt-test",
+					Resources: &cgroups.Resources{},
+				}},
+			}}
+			data, err := json.Marshal(record)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Join(root, id), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(root, id, "state.json"), data, 0o600))
+
+			_, err = engine.Adopt(id, pid, tc.statStart)
+			require.ErrorIs(t, err, ErrUnitStateUnreadable)
+			assert.Contains(t, err.Error(), "engine records init")
+			engine.mu.Lock()
+			assert.Empty(t, engine.containers)
+			engine.mu.Unlock()
+			require.NoError(t, init.Process.Signal(syscall.Signal(0)), "the child still runs")
+		})
+	}
 }
 
 // fakeSignal is an os.Signal that is not a syscall.Signal.
