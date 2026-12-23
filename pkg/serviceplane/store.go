@@ -101,6 +101,9 @@ type Service struct {
 	// SlotEndpoints is the endpoint each filled slot's instance is
 	// published at, until a switch makes it the Endpoint.
 	SlotEndpoints map[string]string `json:"slot_endpoints,omitempty"`
+	// SlotConfig is what each filled slot's instance resolved at its
+	// launch, until a switch makes it the Config.
+	SlotConfig map[string][]ConfigResolution `json:"slot_config,omitempty"`
 	// Slots is the release each filled slot runs, the active one included.
 	Slots map[string]Release `json:"slots,omitempty"`
 	// Epoch is the newest rollout claim a slot change was made under; a
