@@ -1,58 +1,47 @@
 # Credentials — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/credentials/`.
 
-There is no `quicbaas credentials` command. Certificates are issued through
-`quicbaas ca` (see [certificate-authority/cli.md](../certificate-authority/cli.md)):
+`quicbaas credential` manages named credentials. Every verb calls
+`Security().Credentials()` on the transport chosen with `--transport`, so each
+verb works on REST, gRPC, QUIC, MCP, the Unix socket and the embedded
+transport. The service behind it is go-qrdb's; see [api.md](api.md).
 
-| Task | Command |
-|------|---------|
-| Issue a certificate with a generated key | `quicbaas ca issue --common-name <cn> [--dns …] [--ip …] [--usage client\|server\|both]` |
-| Get the CA certificate or bundle | `quicbaas ca info`, `quicbaas ca bundle` |
-| List issued certificates | `quicbaas ca list [--include-revoked] [--limit N]` |
-| Revoke a certificate | `quicbaas ca revoke <serial>` |
+Certificates are issued with `quicbaas ca`, not with this command; see
+[certificate-authority/cli.md](../certificate-authority/cli.md).
 
-Signing an external CSR and verifying a certificate have no CLI verb.
+## Verbs
 
-## quicbaas credential
+| Verb | SDK call | Purpose |
+|------|----------|---------|
+| `submit <name> --value <v>` | `CredentialSubmit` | Set or replace a value, with no version history |
+| `list [--output table\|json]` | `CredentialList` | List credential names; values are never shown |
+| `rotate <name> --value <v> [--grace <dur>] [--output table\|json]` | `CredentialRotate` | Replace the value and keep the previous version for a grace period |
+| `retrieve <name> [--version N]` | `CredentialRetrieveVersion` | Print the current value, or a version still in its grace period |
+| `versions <name> [--output table\|json]` | `CredentialListVersions` | Show the current version and every version still in its grace period |
+| `delete <name>` | `CredentialDelete` | Delete the credential and its historical versions |
+| `gc <name>` | `CredentialGCExpired` | Remove the versions whose grace period has elapsed |
 
-Post-init credential operations: submit, list, rotate, retrieve,
-versions, delete, gc.
+Store, plain retrieve and the active strategy (`CredentialStore`,
+`CredentialRetrieve`, `CredentialStrategy`) have no verb; use the SDK or
+another transport.
 
-### Overview
+Every verb takes exactly one `<name>` argument except `list`.
 
-The `credential` verb tree manages QuicBaaS's named credential
-service. All seven verbs delegate to `Security().Credentials()` over
-the active SDK transport — every transport (REST, gRPC, QUIC, MCP,
-Unix, embedded) ships a real-wire implementation. There is no
-`PendingCredentialBackendError` or `NotImplementedError` anywhere on
-this path.
+## Connection flags
 
-Source: [`cmd/quicbaas/credential.go`](../../cmd/quicbaas/credential.go).
+The root flags choose the server and the transport:
 
-For SDK-level docs (versioned-rotation semantics, grace period,
-storage layout) see
-[`docs/sdk/credentials.md`](engineering.md).
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--transport` | `unix` | `grpc`, `rest`, `quic`, `unix`, `mcp` or `embedded` |
+| `--address` | the default Unix socket path | Unix socket path or `host:port` |
+| `--timeout` | `30s` | Deadline of each call |
+| `--tls`, `--tls-ca`, `--tls-cert`, `--tls-key` | off | TLS and client certificate |
+| `--tenant` | the system tenant | Tenant of the call |
 
-### Verb summary
-
-| Verb | Versioned? | Purpose |
-|------|------------|---------|
-| `submit <name> --value <v>` | No | Non-versioned set/replace |
-| `list` | n/a | Enumerate credential names (values never returned) |
-| `rotate <name> --value <v> [--grace <dur>]` | Yes | Atomic versioned rotation |
-| `retrieve <name> [--version N]` | Yes | Read current or specific version |
-| `versions <name>` | Yes | Show metadata for current + non-expired grace versions |
-| `delete <name>` | n/a | Wipe credential + all historical versions |
-| `gc <name>` | Yes | Reap expired grace versions |
-
-### submit
-
-Submit a credential value under the given name. Non-versioned: replaces
-the existing value (if any) immediately. The manual strategy notifies
-any blocked retrievers; the barrier strategy persists the value via
-the StorageBarrier.
+## submit
 
 ```bash
 quicbaas credential submit my-key --value s3cr3t
@@ -60,20 +49,15 @@ quicbaas credential submit my-key --value s3cr3t
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--value <string>` | (required) | Credential value |
+| `--value <string>` | none, required | Credential value |
 
-Output:
+Output: `credential "my-key" submitted`.
 
-```
-credential "my-key" submitted
-```
+Under the `manual` strategy, submit releases any caller waiting to retrieve
+the name. Under the `barrier` strategy the value is stored through the
+barrier. Submit keeps no previous version; use `rotate` for that.
 
-For a versioned rotation that keeps the previous value retrievable,
-use `rotate`.
-
-### list
-
-Enumerate every stored credential by name. Values are never returned.
+## list
 
 ```bash
 quicbaas credential list
@@ -82,20 +66,12 @@ quicbaas credential list --output json
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--output <format>` | `table` | `json` or `table` |
+| `--output <format>` | `table` | `table` or `json` |
 
-Table output: one name per line, or `(no credentials)` for an empty
-store.
+Table output is one name per line, or `(no credentials)`. JSON output is
+`{"names": [...]}`.
 
-Backends that cannot enumerate (future HSM-only strategies) return
-an enumeration-not-supported error.
-
-### rotate
-
-Versioned rotation: atomically replace the current value of `<name>`
-with `--value`. By default the previous value is wiped immediately.
-Use `--grace` to keep it retrievable for a grace window before
-automatic reaping.
+## rotate
 
 ```bash
 quicbaas credential rotate my-key --value newSecret --grace 24h
@@ -103,47 +79,43 @@ quicbaas credential rotate my-key --value newSecret --grace 24h
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--value <string>` | (required) | New credential value |
-| `--grace <duration>` | `0` (wipe immediately) | Grace period during which the previous version remains retrievable. Accepts Go duration strings (`30s`, `5m`, `24h`, `168h`). |
-| `--output <format>` | `table` | `json` or `table` |
+| `--value <string>` | none, required | New value |
+| `--grace <duration>` | `0` | How long the previous version stays readable, as a Go duration (`30s`, `5m`, `24h`). `0` wipes it at once. |
+| `--output <format>` | `table` | `table` or `json` |
 
-Output (table):
+Table output:
 
 ```
 rotated my-key: previous v1 -> new v2 (previous version retrievable until 2026-05-26T14:32:11Z)
 ```
 
-When `--grace 0` (or omitted) the parenthetical clause is dropped.
+The part in parentheses is left out when there is no grace period. Rotating
+a name that does not exist yet creates version 1.
 
-### retrieve
-
-Read a credential value. Defaults to the current version; pass
-`--version N` to read a specific historical version (must still be
-within its grace window).
+## retrieve
 
 ```bash
 quicbaas credential retrieve my-key             # current value
-quicbaas credential retrieve my-key --version 2 # historical v2
+quicbaas credential retrieve my-key --version 2 # version 2
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--version <uint>` | `0` (current) | Specific version to retrieve |
+| `--version <uint>` | `0` | Version to read; `0` is the current version |
 
-Output: the raw value on its own line (so the CLI can be used in
-pipelines: `quicbaas credential retrieve db-password | mysql -p...`).
-Use the JSON output of `rotate` / `versions` for metadata.
+Output is the value alone, followed by a newline, so it can be piped.
 
-### versions
-
-Show every non-expired version of `<name>`. Output is metadata only —
-no values.
+## versions
 
 ```bash
 quicbaas credential versions my-key
 ```
 
-Table output:
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--output <format>` | `table` | `table` or `json` |
+
+Table output, metadata only:
 
 ```
 VERSION    CURRENT   CREATED                   GRACE-UNTIL
@@ -151,96 +123,49 @@ VERSION    CURRENT   CREATED                   GRACE-UNTIL
 1          no        2026-05-24T09:14:22Z      2026-05-26T14:32:11Z
 ```
 
-Use `quicbaas credential retrieve --version N` to read a specific
-value.
+An empty history prints `(no versions)`.
 
-### delete
-
-Delete a credential and all of its non-current historical versions.
+## delete
 
 ```bash
 quicbaas credential delete my-key
 ```
 
-Idempotent — deleting a non-existent name is a no-op.
+Output: `credential "my-key" deleted`.
 
-Output:
-
-```
-credential "my-key" deleted
-```
-
-### gc
-
-Reap historical versions whose grace period has elapsed. Backends
-also reap opportunistically during `retrieve` and `versions` traffic;
-explicit `gc` exists so operators can force the wipe ahead of an
-audit and confirm the count.
+## gc
 
 ```bash
 quicbaas credential gc my-key
 ```
 
-Output:
+Output: `reaped 2 expired version(s)`.
 
-```
-reaped 2 expired version(s)
-```
+An expired version cannot be read even before `gc` removes it.
 
-### Error types
+## Errors
 
-| Type | When |
-|------|------|
-| `CredentialNameRequiredError` | Verb invoked without `<name>` |
-| `CredentialValueRequiredError` | `submit` / `rotate` invoked without `--value` |
-| (from qrdb) `CredentialNotFoundError` | `retrieve` / `delete` against an unknown name |
-| (from qrdb) `CredentialVersionExpiredError` | `retrieve --version N` where N has expired |
-| (from qrdb) `CredentialGraceExceededError` | `rotate --grace` above the server-side cap |
+| Error | When |
+|-------|------|
+| `CredentialNameRequiredError` | `<name>` is empty or only spaces |
+| `CredentialValueRequiredError` | `submit` or `rotate` without `--value` |
+| Not found | The name, or the version, does not exist or its grace period has elapsed |
+| Unavailable | The barrier is sealed under the `barrier` strategy |
+| Permission denied | The caller lacks the verb's `credentials:*` permission ([api.md](api.md)) |
 
-### Common patterns
+## Examples
 
-#### Provision a service password
-
-```bash
-PASSWORD=$(openssl rand -base64 24)
-quicbaas credential submit db-password --value "$PASSWORD"
-```
-
-#### Rolling rotation with grace
+Rotate a database password and drain the old one:
 
 ```bash
 NEW_PASSWORD=$(openssl rand -base64 24)
 quicbaas credential rotate db-password --value "$NEW_PASSWORD" --grace 24h
-
-# ... later, after workers have drained the old value ...
+# after every reader uses the new value
 quicbaas credential gc db-password
 ```
 
-#### Audit current state
+Read a value into a pipeline:
 
 ```bash
-quicbaas credential list
-quicbaas credential versions db-password --output json
+quicbaas credential retrieve db-password | mysql -u service -p
 ```
-
-#### Programmatic pipeline
-
-```bash
-PASS=$(quicbaas credential retrieve db-password)
-echo "$PASS" | mysql -h db.internal -u service -p
-```
-
-### Transport coverage
-
-All seven verbs work on every transport. See the matrix in
-[`docs/sdk/credentials.md`](engineering.md#transport-coverage).
-
-### See also
-
-- [`docs/sdk/credentials.md`](engineering.md) — full SDK
-  contract, including version metadata, storage layout, and the
-  versioned-rotation lifecycle diagram.
-- [`docs/sdk/security.md`](../ssh/engineering.md) —
-  `Security().Credentials()` accessor.
-- [`docs/credentials/README.md`](user.md) — the
-  broader credentials engine (CA, database creds, dynamic secrets).
