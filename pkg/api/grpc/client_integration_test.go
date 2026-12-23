@@ -18,13 +18,17 @@ package grpc
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"net"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 
 	"github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -140,13 +144,23 @@ func (m *mockQuicBaaSServer) Health(ctx context.Context, req *proto.HealthReques
 }
 
 // setupTestServer creates a test gRPC server
-func setupTestServer(t *testing.T, mock *mockQuicBaaSServer) (string, func()) {
+func setupTestServer(t *testing.T, mock *mockQuicBaaSServer) (string, *tls.Config, func()) {
 	t.Helper()
+
+	certFile, keyFile, caFile := generateTestCertificates(t)
+
+	creds, err := credentials.NewServerTLSFromFile(certFile, keyFile)
+	require.NoError(t, err)
+
+	caPEM, err := os.ReadFile(caFile)
+	require.NoError(t, err)
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(caPEM), "the test CA should parse")
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.Creds(creds))
 	proto.RegisterQuicBaaSServer(server, mock)
 
 	go func() {
@@ -160,7 +174,9 @@ func setupTestServer(t *testing.T, mock *mockQuicBaaSServer) (string, func()) {
 		listener.Close()
 	}
 
-	return listener.Addr().String(), cleanup
+	clientTLS := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
+
+	return listener.Addr().String(), clientTLS, cleanup
 }
 
 // setupTestClient creates a test client with default options
@@ -194,24 +210,30 @@ func setupTestClient(t *testing.T, address string, opts ...ClientOption) (*Clien
 
 func TestNewClient(t *testing.T) {
 	mock := &mockQuicBaaSServer{}
-	addr, cleanup := setupTestServer(t, mock)
+	addr, cfg, cleanup := setupTestServer(t, mock)
 	defer cleanup()
 
-	client, clientCleanup := setupTestClient(t, addr)
+	client, clientCleanup := setupTestClient(t, addr, WithTLSConfig(cfg))
 	defer clientCleanup()
 
 	assert.NotNil(t, client)
 	assert.Equal(t, addr, client.address)
 	assert.True(t, client.isConnected())
+
+	// The dial does not wait for the handshake: a call proves it.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := client.client.Health(ctx, &proto.HealthRequest{})
+	require.NoError(t, err)
 }
 
 func TestClientConnectionManagement(t *testing.T) {
 	t.Run("Disconnect", func(t *testing.T) {
 		mock := &mockQuicBaaSServer{}
-		addr, cleanup := setupTestServer(t, mock)
+		addr, cfg, cleanup := setupTestServer(t, mock)
 		defer cleanup()
 
-		client, _ := setupTestClient(t, addr)
+		client, _ := setupTestClient(t, addr, WithTLSConfig(cfg))
 
 		assert.True(t, client.isConnected())
 
@@ -222,10 +244,10 @@ func TestClientConnectionManagement(t *testing.T) {
 
 	t.Run("Close", func(t *testing.T) {
 		mock := &mockQuicBaaSServer{}
-		addr, cleanup := setupTestServer(t, mock)
+		addr, cfg, cleanup := setupTestServer(t, mock)
 		defer cleanup()
 
-		client, _ := setupTestClient(t, addr)
+		client, _ := setupTestClient(t, addr, WithTLSConfig(cfg))
 
 		err := client.Close()
 		assert.NoError(t, err)
@@ -238,23 +260,49 @@ func TestClientConnectionManagement(t *testing.T) {
 }
 
 func TestNewClient_ConnectionFailure(t *testing.T) {
-	// Try to connect to a non-existent server
-	client, err := NewClient("localhost:99999",
-		WithTimeout(100*time.Millisecond),
-		WithRetry(1, 10*time.Millisecond),
-	)
+	t.Run("no TLS configuration", func(t *testing.T) {
+		client, err := NewClient("localhost:99999",
+			WithTimeout(100*time.Millisecond),
+			WithRetry(1, 10*time.Millisecond),
+		)
 
-	assert.Error(t, err)
-	assert.Nil(t, client)
-	assert.Contains(t, err.Error(), "failed to connect")
+		assert.Error(t, err)
+		assert.Nil(t, client)
+		assert.Contains(t, err.Error(), "TLS configuration is required")
+	})
+
+	t.Run("server gone", func(t *testing.T) {
+		mock := &mockQuicBaaSServer{}
+		addr, cfg, cleanup := setupTestServer(t, mock)
+
+		client, clientCleanup := setupTestClient(t, addr,
+			WithTLSConfig(cfg),
+			WithDialOptions(grpc.WithBlock()),
+		)
+		defer clientCleanup()
+
+		// Stop the server, then drop the connection without closing the client.
+		cleanup()
+		client.mu.Lock()
+		require.NoError(t, client.conn.Close())
+		client.connected = false
+		client.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		err := client.Connect(ctx)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to connect")
+		assert.False(t, client.isConnected())
+	})
 }
 
 func TestClient_ConnectWhenClosed(t *testing.T) {
 	mock := &mockQuicBaaSServer{}
-	addr, cleanup := setupTestServer(t, mock)
+	addr, cfg, cleanup := setupTestServer(t, mock)
 	defer cleanup()
 
-	client, clientCleanup := setupTestClient(t, addr)
+	client, clientCleanup := setupTestClient(t, addr, WithTLSConfig(cfg))
 	clientCleanup() // This closes the client
 
 	// Try to connect when closed
@@ -265,19 +313,29 @@ func TestClient_ConnectWhenClosed(t *testing.T) {
 
 func TestClient_EnsureConnectedReconnects(t *testing.T) {
 	mock := &mockQuicBaaSServer{}
-	addr, cleanup := setupTestServer(t, mock)
+	addr, cfg, cleanup := setupTestServer(t, mock)
 	defer cleanup()
 
-	client, clientCleanup := setupTestClient(t, addr)
+	client, clientCleanup := setupTestClient(t, addr, WithTLSConfig(cfg))
 	defer clientCleanup()
 
-	// Disconnect the client
-	err := client.Disconnect()
-	assert.NoError(t, err)
-	assert.False(t, client.isConnected())
+	// Drop the connection without closing the client: ensureConnected
+	// reconnects.
+	client.mu.Lock()
+	require.NoError(t, client.conn.Close())
+	client.connected = false
+	client.mu.Unlock()
 
-	// ensureConnected should reconnect
-	err = client.ensureConnected(context.Background())
+	err := client.ensureConnected(context.Background())
 	assert.NoError(t, err)
 	assert.True(t, client.isConnected())
+
+	// Disconnect is Close, and a closed client does not reconnect.
+	err = client.Disconnect()
+	assert.NoError(t, err)
+
+	err = client.ensureConnected(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "closed")
+	assert.False(t, client.isConnected())
 }
