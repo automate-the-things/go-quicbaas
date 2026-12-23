@@ -37,7 +37,7 @@ import (
 
 // mcpBodySecret is the secret every tool call of these tests carries in its
 // arguments.
-const mcpBodySecret = "mcp-body-secret-3153"
+const mcpBodySecret = "mcp-body-value"
 
 // secretToolServer is a real MCP server registering every tool of
 // bodySecretTools and KV Get; it records each call's name and arguments.

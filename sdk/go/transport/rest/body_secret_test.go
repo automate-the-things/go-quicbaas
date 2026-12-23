@@ -35,7 +35,7 @@ import (
 
 // bodySecret is the secret every row of TestBodySecretCalls_REST carries in
 // its body or URL.
-const bodySecret = "body-secret-3153"
+const bodySecret = "body-value"
 
 // bodySecretCall is one REST call whose secret is in its body or URL.
 type bodySecretCall struct {
