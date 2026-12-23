@@ -26,6 +26,7 @@ import (
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
@@ -1090,7 +1091,7 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 		return false, err
 	}
 	if s.transactor == nil {
-		return false, ErrNoTransaction
+		return false, kvstore.ErrNoTransaction
 	}
 
 	token, err := newRenameToken()

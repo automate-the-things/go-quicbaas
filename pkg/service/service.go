@@ -1892,6 +1892,12 @@ type serviceBuilder struct {
 	qrdbClient                interface{}
 	ollamaService             OllamaService
 	sshClient                 xkmsssh.Client
+
+	// secretsRotationScanInterval is how often the secrets rotation system
+	// job runs. It is internal, not a ServiceConfig setting: zero (every
+	// production build) selects handlers.DefaultSecretsRotationScanInterval;
+	// tests shorten it.
+	secretsRotationScanInterval time.Duration
 }
 
 func (b *serviceBuilder) WithRaftNode(raftNode interface{}) ServiceBuilder {
