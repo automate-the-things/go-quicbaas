@@ -1,12 +1,12 @@
 # Authorization — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-16
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/authorization/`.
 
 The ABAC policy language, its condition operators, variables, resource
 patterns and evaluation order are go-qrdb's; see
-[policy schema](../../../go-qrdb/docs/auth/abac.md#policy-schema) and
-[decorator semantics](../../../go-qrdb/docs/auth/abac.md#decorator-semantics).
+[policy schema](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#policy-schema) and
+[decorator semantics](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#decorator-semantics).
 This page covers the go-quicbaas policy engine that stores policies per tenant
 and feeds them to go-qrdb ([architecture](architecture.md#the-abac-policy-store)).
 
@@ -14,31 +14,38 @@ and feeds them to go-qrdb ([architecture](architecture.md#the-abac-policy-store)
 
 | Method | Contract |
 |---|---|
-| `CreatePolicy`, `UpdatePolicy`, `DeletePolicy` | validate (on create and update the policy's tenant must equal the request tenant), persist through `PolicyStorage`, call `ABACSync.Sync`, then invalidate the tenant's cache; if the sync fails, the storage write is undone and the sync error returned |
+| `CreatePolicy` | validate (the policy's tenant must equal the request tenant), check the tenant's policy quota, refuse an existing name with `*PolicyExistsError`, persist through `PolicyStorage`, call `ABACSync.Sync`, then invalidate the tenant's cache. If the sync fails, the policy is deleted and the sync error returned; if that delete also fails, the sync error is joined with `*PolicyRollbackError` |
+| `UpdatePolicy` | refuse a flagged entry (`Policy.LoadError` set), validate, refuse a tenant mismatch, return `*PolicyNotFoundTypeError` for a missing policy, persist, sync, invalidate. If the sync fails, the previous policy is restored and the sync error returned |
+| `DeletePolicy` | return `*PolicyNotFoundTypeError` for a missing policy, delete, sync, invalidate. If the sync fails, the policy is re-created and the sync error returned |
 | `GetPolicy`, `ListPolicies` | read from `PolicyStorage` |
 | `ValidatePolicy` | `nil` → `*InvalidPolicyError`; otherwise `Policy.Validate` |
-| `Evaluate`, `TestPolicy` | delegate to `RBACAuthorizer.Authorize`, the go-qrdb decision; a missing subject ID or authorizer is a deny, not an error |
+| `Evaluate`, `TestPolicy` | ask the `RBACAuthorizer`, the go-qrdb decision; a missing subject ID or authorizer is a deny, not an error. An authorizer that is also an `AttributedAuthorizer` decides and names the matched policy and rule in one step |
 | `SimulatePolicy` | delegates to `PolicySimulator`; with none configured returns `*PolicySimulatorUnavailableError` |
-| `GetEffectivePermissions` | one `RBACAuthorizer.Authorize` per resource pattern and action; actions default to `create`, `read`, `update`, `delete`, `list`, `admin`, `*` |
+| `GetEffectivePermissions` | one authorizer check per resource pattern and action; actions default to `create`, `read`, `update`, `delete`, `list`, `admin`, `*` |
+| `ClearCache` | empties the decision cache |
 | `SyncABAC` | full reload of go-qrdb's decorator; `server.initializeIAMComponents` calls it once at startup |
 
-The three seams carry no go-qrdb import into `pkg/iam`; `pkg/server` injects
-them (`pkg/server/iam_init.go`):
+The seams carry no go-qrdb import into `pkg/iam`; `pkg/server` injects them
+through `PolicyEngineOptions` (`pkg/server/iam_init.go`):
 
-| Seam | Production implementation |
+| Option / seam | Production implementation |
 |---|---|
-| `RBACAuthorizer` | `qrdbPEPRBACAuthorizer` → the embedded node's `RBAC().Authorize` |
-| `ABACSync` | `qrdbABACSync` → go-qrdb's ABAC reloader, every tenant plus `qrdbsdk.SystemTenantID` |
+| `Storage` (`PolicyStorage`) | `BackendStorage` |
+| `RBACAuthorizer` | `qrdbPEPRBACAuthorizer` → the embedded node's RBAC decision |
+| `AllowAttributor`, `AttributedAuthorizer` | also `qrdbPEPRBACAuthorizer` (`AllowedBy`, `AuthorizeAttributed`): name the policy and rule that allowed a request |
+| `ABACSync` | `qrdbABACSync` → go-qrdb's ABAC reloader, every tenant plus `SystemTenantID` |
 | `PolicySimulator` | `qrdbPolicySimulator` → a scratch decorator holding the one draft policy |
+| `Quota` | the tenant manager (`QuotaResourcePolicies`) |
 
 ## Invariants
 
 - go-qrdb makes every decision; `pkg/iam` never evaluates a rule itself.
 - go-qrdb's decorator holds the full stored set after a successful mutation.
   A reload go-qrdb rejects leaves the previous set in force, and the engine
-  undoes the storage write. The undo's own error is discarded.
-- `policyToABAC` copies `iam.Policy` onto `qrdbsdk.ABACPolicy` field for field;
-  a field added to one schema must be added to the other.
+  undoes the storage write. On update and delete the undo's own error is
+  discarded; on create it is returned as `*PolicyRollbackError`.
+- `policyToABAC` copies `iam.Policy` onto go-qrdb's ABAC policy field for
+  field; a field added to one schema must be added to the other.
 - Only the subject ID, tenant, roles and string-valued attributes reach go-qrdb
   (`subjectToQRDBIdentity`); there is no request context.
 
@@ -63,15 +70,16 @@ refuses what the transport under it refuses.
   and embedded invalid input. Write the logic inline in one expression:
   `subject.role == admin or resource.owner == subject.id`.
 - **Strict `spec_yaml`.** `iam.ParsePolicyYAML` decodes with known keys only,
-  on REST create and update, gRPC create and `ValidatePolicy`, MCP create,
-  validate and update, and embedded create. An unknown key, a typo, `all:`/`any:`/`none:` (also
-  `none:` next to an `expression`), rule-level `subjects:` and a bare-string
-  condition fail with `*iam.PolicyYAMLError` (`ErrPolicyInvalid`,
-  `ErrValidation` class); the client status is as for nested conditions.
-  The YAML is a full document only when it sets both `apiVersion` and
-  `kind`, otherwise it is the `spec` alone; name, tenant and description
-  always come from the request. gRPC `ValidatePolicy` returns a refused
-  document as invalid, with the reason naming the key.
+  on create and update on every server transport (REST, gRPC, MCP,
+  embedded) and on validate over gRPC, MCP and embedded. An unknown key, a
+  typo, `all:`/`any:`/`none:` (also `none:` next to an `expression`),
+  rule-level `subjects:` and a bare-string condition fail with
+  `*iam.PolicyYAMLError` (`ErrPolicyInvalid`, `ErrValidation` class); the
+  client status is as for nested conditions. The YAML is a full document
+  only when it sets both `apiVersion` and `kind`, otherwise it is the `spec`
+  alone. The tenant always comes from the request. A full document's
+  `metadata.name` must equal the requested name (`iam.CheckPolicyName`,
+  `*iam.PolicyNameMismatchError`).
 - **Stored records load strictly.** `BackendStorage` decodes a stored policy
   record with known keys only. A record with unknown keys, or one that does
   not decode, is never applied, so it denies. Storage `GetPolicy` returns
@@ -96,31 +104,35 @@ refuses what the transport under it refuses.
   `spec.rules[0].bogus`, never values) on every transport: REST, gRPC
   (`Policy.load_error`), MCP, and embedded, and in the SDK as
   `Policy.LoadError`. A REST get of a flagged record returns 200 with the
-  flagged entry. Repair it by sending a corrected document with a policy
-  update (REST `PUT`, MCP, the service layer) or a batch import with
-  `UpdateExisting`. The record is replaced, a get returns it whole without
-  `load_error`, and evaluation applies it. A malformed document is refused
-  and the flagged record stays as it was. Or remove the record with a policy
-  delete (every transport). gRPC update cannot repair yet, because it does
-  not apply `spec_yaml` (#1406). Authorization for these calls
-  is go-qrdb's, unchanged.
+  flagged entry. Repair it by sending a corrected document with a REST
+  `PUT`, an MCP update, or a batch import with `UpdateExisting`. The record
+  is replaced, a get returns it whole without `load_error`, and evaluation
+  applies it. A malformed document is refused and the flagged record stays
+  as it was. Or remove the record with a policy delete (every transport).
+  gRPC `UpdatePolicy` applies `spec_yaml` but starts from the stored entry,
+  so it cannot repair a flagged record. Authorization for these calls is
+  go-qrdb's, unchanged.
 - **Policy-level effect and enabled.** An effect other than deny, or
   `enabled` other than true, is refused before any request is sent by the
-  SDK gRPC and MCP transports (invalid input, from
-  `policyfields.Refuse`), and by the server MCP tools
-  (`api.InvalidFormatError` on `policy.effect` or `policy.enabled`, invalid
-  input). Embedded create refuses an effect other than deny with
-  `UnsupportedPolicyFieldError` (invalid input). `CreatePolicyRequest.Enabled`
-  is a plain bool, so embedded and the omitted-when-false SDK encoding cannot
-  tell `false` from unset; that policy is stored enabled.
-- **Structured SDK fields.** The SDK gRPC and MCP transports carry only
-  `spec_yaml`, so a create or update that sets `Rules`, `Targets` or
-  `Conditions` fails with invalid input naming the field, and no request is
-  sent. Embedded create refuses `Conditions`, `Targets` and each rule's
+  SDK gRPC and MCP transports (invalid input, from `policyfields`), and by
+  the server MCP tools (`api.InvalidFormatError` on `policy.effect` or
+  `policy.enabled`, invalid input). Embedded create refuses an effect other
+  than deny; embedded update also refuses `enabled` false and a non-zero
+  version. Both return `UnsupportedPolicyFieldError` (invalid input).
+  `CreatePolicyRequest.Enabled` is a plain bool, so embedded create and the
+  omitted-when-false SDK encoding cannot tell `false` from unset; that
+  policy is stored enabled. A non-zero `UpdatePolicyRequest.Version` fails
+  in the SDK with `PolicyVersionUnsupportedError`.
+- **Structured SDK fields.** The SDK gRPC transport sends `spec_yaml` and the
+  structured rules. It refuses, with invalid input naming the field and no
+  request sent, `Conditions`, `Targets`, each rule's `Subjects`,
+  `Conditions` and `Description`, an action's `Negate`, and a resource's
+  `Type`, `Attributes` and `Negate`. The server gRPC create and update take
+  `spec_yaml` or rules, not both. The SDK MCP transport carries only
+  `spec_yaml`: it refuses `Rules`, `Targets` and `Conditions`. Embedded
+  create and update refuse `Conditions`, `Targets` and each rule's
   `Conditions` and `Subjects` with `UnsupportedPolicyFieldError`, even
   alongside `spec_yaml`. REST sends the whole body.
-- **`spec_yaml` on a gRPC update.** The SDK gRPC transport refuses it with
-  invalid input until the server's `UpdatePolicy` applies it (#1406).
 - **Server MCP policy tools.** In the SDK format (no `apiVersion`), a
   `policy` key other than `name`, `description`, `labels`, `priority`,
   `spec_yaml`, `version`, `enabled` and `effect` fails with
@@ -135,10 +147,12 @@ refuses what the transport under it refuses.
 |---|---|
 | `*InvalidPolicyError` | `ValidatePolicy(nil)`, or the policy's tenant differs from the request tenant |
 | `*PolicyExistsError` | `CreatePolicy` with a name already stored for the tenant |
+| `*PolicyNotFoundTypeError` | `UpdatePolicy` or `DeletePolicy` on a name not stored for the tenant |
+| `*PolicyRollbackError` | `CreatePolicy`: the sync failed and deleting the stored policy failed too; joined with the sync error |
 | `IAMError` `ErrPolicyInvalid` | `Policy.Validate`: no `apiVersion`, `kind` not `Policy`, no `metadata.name` or `metadata.tenant`, no rules, or an invalid rule (with `index` and `rule_name` context) |
 | `IAMError` `ErrInvalidCheckRequest` | `GetEffectivePermissions` with no request, subject or resource patterns |
 | `*PolicySimulatorUnavailableError` | `SimulatePolicy` with no simulator |
-| `*QRDBNodeClientUnavailableError` | `qrdbPEPRBACAuthorizer` before the embedded node is up |
+| `*QRDBNodeClientUnavailableError` | `qrdbPEPRBACAuthorizer` or the gRPC authorizer before the embedded node is up |
 
 ## Configuration
 
@@ -151,8 +165,9 @@ over the embedded go-qrdb node.
   `Evaluate`, `TestPolicy` and cache invalidation.
 - `pkg/iam/session_test.go`: `TestPolicyEngine_SimulatePolicy_*` and
   `TestPolicyEngine_GetEffectivePermissions_*`.
-- The `pkg/server` adapters (`abac_sync.go`, `abac_simulator.go`,
-  `pep_rbac_authorizer.go`) have no unit tests.
+- `pkg/server/pep_rbac_authorizer_test.go`, `abac_sync_test.go`,
+  `abac_simulator_test.go`, `abac_stored_policy_test.go` and
+  `abac_allow_attribution_test.go` cover the go-qrdb adapters.
 
 ## See also
 
