@@ -267,8 +267,10 @@ func passkeyRouter(t *testing.T, srv *Server, stub *passkeyStubModule) http.Hand
 }
 
 // passkeyFactorCheck stands in for the node's passkey login factor check: it
-// answers err and records what it was asked about.
+// answers err and records what it was asked about. It is safe for concurrent
+// logins.
 type passkeyFactorCheck struct {
+	mu           sync.Mutex
 	err          error
 	calls        int
 	tenantID     string
@@ -277,6 +279,8 @@ type passkeyFactorCheck struct {
 }
 
 func (c *passkeyFactorCheck) CheckActiveLoginFactor(_ context.Context, tenantID string, userID uint64, credentialID []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.calls++
 	c.tenantID, c.userID, c.credentialID = tenantID, userID, credentialID
 	return c.err
