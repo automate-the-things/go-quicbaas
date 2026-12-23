@@ -237,3 +237,92 @@ func TestLaneProvenance_AFactoryCheckoutPassesItsRepoConfig(t *testing.T) {
 		t.Fatalf("ran %d commands, want the config read only", len(r.calls))
 	}
 }
+
+// buildingVerifier passes every command and, like a build, leaves one
+// ignored and one untracked file in the clone.
+type buildingVerifier struct {
+	clone string
+}
+
+func (b buildingVerifier) Verify(_ context.Context, criteria []orchestration.ReviewCriterion) ([]orchestration.ValidationResult, bool, error) {
+	if err := os.MkdirAll(filepath.Join(b.clone, "out"), 0o755); err != nil {
+		return nil, false, err
+	}
+	for _, name := range []string{filepath.Join("out", "api.bin"), "coverage.txt"} {
+		if err := os.WriteFile(filepath.Join(b.clone, name), []byte("built\n"), 0o644); err != nil {
+			return nil, false, err
+		}
+	}
+	results := make([]orchestration.ValidationResult, 0, len(criteria))
+	for _, c := range criteria {
+		results = append(results, orchestration.ValidationResult{Name: c.Name, Passed: true, Message: "ok"})
+	}
+	return results, true, nil
+}
+
+// TestRunLaneVerifyGates_ASecondRunOnTheSameCloneIsNotRefused runs the gates
+// twice on one factory checkout whose verify commands leave an ignored and
+// an untracked file: the clean after the commands lets the second run pass.
+// The same two runs with the clean dropped refuse the second as clean_clone,
+// which is the fault the clean removes.
+func TestRunLaneVerifyGates_ASecondRunOnTheSameCloneIsNotRefused(t *testing.T) {
+	isClean := func(argv []string) bool {
+		n := len(argv)
+		return n >= 3 && argv[n-3] == "clean" && argv[n-2] == "-ffdx" && argv[n-1] == "-q"
+	}
+	for _, tc := range []struct {
+		name      string
+		dropClean bool
+	}{
+		{"with the clean", false},
+		{"with the clean dropped", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newLaneCheckoutFixture(t)
+			p := fx.provenanceInput()
+			in := LaneVerifyInput{
+				TipSHA:              fx.tipSHA,
+				LaneBaseRef:         p.BaseRef,
+				MainSHA:             fx.mainSHA,
+				AllowedSignersPath:  p.AllowedSignersPath,
+				SSHKeygenPath:       p.SSHKeygenPath,
+				AgentEmail:          p.AgentEmail,
+				TrustedSignerKeys:   p.TrustedSignerKeys,
+				CheckoutAuthorName:  p.CheckoutAuthorName,
+				CheckoutAuthorEmail: p.CheckoutAuthorEmail,
+				CheckoutSigningKey:  p.CheckoutSigningKey,
+				Commands:            []string{"make test"},
+			}
+			r := &hostLaneRunner{dir: fx.clone}
+			if tc.dropClean {
+				r.drop = isClean
+			}
+			v := buildingVerifier{clone: fx.clone}
+			ctx := context.Background()
+
+			first, err := RunLaneVerifyGates(ctx, r, v, in)
+			if err != nil || !first.Passed || first.MainSHA != fx.mainSHA {
+				t.Fatalf("first run: verdict = %+v, err = %v; want a pass on main %s", first, err, fx.mainSHA)
+			}
+			if last := r.calls[len(r.calls)-1]; strings.Join(last[len(last)-4:], " ") != "read-tree -u --reset "+fx.tipSHA {
+				t.Fatalf("first run ended with %q, want the tip checked out again", last)
+			}
+			second, err := RunLaneVerifyGates(ctx, r, v, in)
+			if err != nil {
+				t.Fatalf("second run: err = %v", err)
+			}
+			if !tc.dropClean {
+				if !second.Passed {
+					t.Fatalf("second run: verdict = %+v, want a pass", second)
+				}
+				if _, err := os.Stat(filepath.Join(fx.clone, "out", "api.bin")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("the ignored build output is still in the clone: %v", err)
+				}
+				return
+			}
+			if second.Passed || second.Gate != LaneGateProvenance || second.Check != string(LaneProvenanceCleanClone) {
+				t.Fatalf("second run with the clean dropped: verdict = %+v, want refused as clean_clone", second)
+			}
+		})
+	}
+}

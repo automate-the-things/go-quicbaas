@@ -176,15 +176,26 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: check out merge result %s: %w", merge.Tree, err)
 	}
 	results, passed, err := verifier.Verify(ctx, criteria)
-	restored := laneCheckoutTree(context.WithoutCancel(ctx), runner, in.TipSHA)
+	// The commands leave build output in the clone, and provenance refuses
+	// any untracked or ignored file, so a second run on the same tip would
+	// be refused as a dirty clone. Provenance has passed above, which
+	// proved the clone held no untracked and no ignored file: everything
+	// the clean removes, the commands made. The tip is put back even when
+	// the clean fails, and that read-tree stays the run's last command.
+	after := context.WithoutCancel(ctx)
+	cleaned := laneCleanClone(after, runner)
+	if cleaned != nil {
+		cleaned = fmt.Errorf("sdlc: lane verify: clean the verify output: %w", cleaned)
+	}
+	restored := laneCheckoutTree(after, runner, in.TipSHA)
 	if restored != nil {
 		restored = fmt.Errorf("sdlc: lane verify: put tip %s back: %w", in.TipSHA, restored)
 	}
 	if err != nil {
-		return LaneVerdict{}, errors.Join(fmt.Errorf("sdlc: lane verify: project verify: %w", err), restored)
+		return LaneVerdict{}, errors.Join(fmt.Errorf("sdlc: lane verify: project verify: %w", err), cleaned, restored)
 	}
-	if restored != nil {
-		return LaneVerdict{}, restored
+	if cleaned != nil || restored != nil {
+		return LaneVerdict{}, errors.Join(cleaned, restored)
 	}
 	if passed && len(results) != len(criteria) {
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: project verify passed with %d results for %d commands",
@@ -221,14 +232,28 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 // the same git pinning as the other gates, leaving HEAD where it is. A run
 // that cannot start or exits non-zero is an error.
 func laneCheckoutTree(ctx context.Context, runner LaneCommandRunner, treeish string) error {
-	res, err := runner.Exec(ctx, laneProvenanceGit("read-tree", "-u", "--reset", treeish))
+	return laneCloneCommand(ctx, runner, "read-tree", "-u", "--reset", treeish)
+}
+
+// laneCleanClone removes every untracked and ignored file and directory from
+// the clone, nested repositories included, under the same git pinning. It
+// may only run once provenance has passed: then nothing it removes predates
+// the verify commands.
+func laneCleanClone(ctx context.Context, runner LaneCommandRunner) error {
+	return laneCloneCommand(ctx, runner, "clean", "-ffdx", "-q")
+}
+
+// laneCloneCommand runs one pinned git command in the clone. A run that
+// cannot start or exits non-zero is an error.
+func laneCloneCommand(ctx context.Context, runner LaneCommandRunner, args ...string) error {
+	res, err := runner.Exec(ctx, laneProvenanceGit(args...))
 	switch {
 	case err != nil:
 		return err
 	case res == nil:
 		return errors.New("runner returned no result")
 	case res.ExitCode != 0:
-		return fmt.Errorf("git read-tree exited %d: %s", res.ExitCode, truncateLaneStderr(redactSecrets(strings.TrimSpace(res.Stderr))))
+		return fmt.Errorf("git %s exited %d: %s", args[0], res.ExitCode, truncateLaneStderr(redactSecrets(strings.TrimSpace(res.Stderr))))
 	}
 	return nil
 }

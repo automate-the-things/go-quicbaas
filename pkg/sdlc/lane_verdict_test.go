@@ -83,6 +83,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	argvBody := pinned("log", "-z", "--format=%H%x1f%B", rangeSpec)
 	argvMerge := pinned("merge-tree", "--write-tree", "--name-only", "--no-messages", mainSHA, tip)
 	argvReadMerge := pinned("read-tree", "-u", "--reset", tree)
+	argvClean := pinned("clean", "-ffdx", "-q")
 	argvReadTip := pinned("read-tree", "-u", "--reset", tip)
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 	sigLine := func(sha string) string {
@@ -145,7 +146,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 			t.Fatalf("gates = %+v\nwant %+v", got.Gates, wantGates)
 		}
 		wantCalls := [][]string{argvConfig, argvShallow, argvHead, argvStatus, argvEmptyTree, argvTreeStat, argvIndex, argvCount, argvSig, argvBody, argvMerge,
-			argvReadMerge, argvReadTip}
+			argvReadMerge, argvClean, argvReadTip}
 		if !reflect.DeepEqual(r.calls, wantCalls) {
 			t.Fatalf("calls = %q\nwant %q", r.calls, wantCalls)
 		}
@@ -215,6 +216,51 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		}
 	})
 
+	// The clean removes what the verify commands left, before the tip is put
+	// back; a clean that fails is an infrastructure error, and the tip is
+	// put back all the same.
+	for name, failing := range map[string]struct {
+		res *orchestration.ExecResult
+		err error
+	}{
+		"exits non-zero": {res: &orchestration.ExecResult{ExitCode: 1, Stderr: "warning: failed to remove out/"}},
+		"cannot run":     {err: errors.New("container gone")},
+	} {
+		t.Run("a clean that "+name+" is an error and the tip is still put back", func(t *testing.T) {
+			res := cleanResults()
+			r := &fakeProvenanceRunner{results: res, errs: map[string]error{}}
+			if failing.err != nil {
+				r.errs[key(argvClean)] = failing.err
+			} else {
+				res[key(argvClean)] = failing.res
+			}
+			got, err := RunLaneVerifyGates(ctx, r, passing(), input())
+			if err == nil || !strings.Contains(err.Error(), "clean the verify output") || !reflect.DeepEqual(got, LaneVerdict{}) {
+				t.Fatalf("verdict = %+v, err = %v; want a clean error and the zero verdict", got, err)
+			}
+			if failing.err != nil && !errors.Is(err, failing.err) {
+				t.Fatalf("err = %v, want it to wrap %v", err, failing.err)
+			}
+			n := len(r.calls)
+			if n < 2 || key(r.calls[n-2]) != key(argvClean) || key(r.calls[n-1]) != key(argvReadTip) {
+				t.Fatalf("calls end %q, want the clean then the tip checked out again", r.calls[max(0, n-2):])
+			}
+		})
+	}
+
+	t.Run("a clean and a verifier that both fail are both in the error", func(t *testing.T) {
+		boom := errors.New("verifier down")
+		cleanErr := errors.New("container gone")
+		r := &fakeProvenanceRunner{results: cleanResults(), errs: map[string]error{key(argvClean): cleanErr}}
+		got, err := RunLaneVerifyGates(ctx, r, &fakeLaneGateVerifier{err: boom}, input())
+		if !errors.Is(err, boom) || !errors.Is(err, cleanErr) || !reflect.DeepEqual(got, LaneVerdict{}) {
+			t.Fatalf("verdict = %+v, err = %v", got, err)
+		}
+		if last := r.calls[len(r.calls)-1]; key(last) != key(argvReadTip) {
+			t.Fatalf("last call = %q, want the tip checked out again", last)
+		}
+	})
+
 	t.Run("provenance refusal stops before merge-tree", func(t *testing.T) {
 		res := cleanResults()
 		res[key(argvStatus)] = &orchestration.ExecResult{Stdout: " M pkg/x.go\n"}
@@ -233,6 +279,9 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		for _, c := range r.calls {
 			if key(c) == key(argvMerge) {
 				t.Fatal("merge-tree ran after a provenance refusal")
+			}
+			if key(c) == key(argvClean) {
+				t.Fatal("the clone was cleaned after a provenance refusal")
 			}
 		}
 		if len(v.calls) != 0 {
@@ -335,8 +384,8 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if !errors.Is(err, boom) || !reflect.DeepEqual(got, LaneVerdict{}) {
 			t.Fatalf("verdict = %+v, err = %v", got, err)
 		}
-		if last := r.calls[len(r.calls)-1]; key(last) != key(argvReadTip) {
-			t.Fatalf("last call = %q, want the tip checked out again after a verifier error", last)
+		if n := len(r.calls); key(r.calls[n-2]) != key(argvClean) || key(r.calls[n-1]) != key(argvReadTip) {
+			t.Fatalf("calls end %q, want the clean then the tip checked out again after a verifier error", r.calls[n-2:])
 		}
 	})
 
