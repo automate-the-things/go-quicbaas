@@ -328,7 +328,6 @@ func TestGetRole(t *testing.T) {
 	})
 }
 
-
 // TestGetRoleByName reads a role by its name through the chi router: the
 // caller's own role is found, and another tenant's role name answers exactly
 // as a name that does not exist, naming neither that tenant nor its role.

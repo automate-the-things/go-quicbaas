@@ -72,7 +72,7 @@ func iamTenantScopedHandlers(h *IAMHandler) map[string]http.HandlerFunc {
 
 		"ListRoles": h.ListRoles, "CreateRole": h.CreateRole, "GetRole": h.GetRole,
 		"GetRoleByName": h.GetRoleByName,
-		"UpdateRole": h.UpdateRole, "DeleteRole": h.DeleteRole, "ReconcileRoles": h.ReconcileRoles,
+		"UpdateRole":    h.UpdateRole, "DeleteRole": h.DeleteRole, "ReconcileRoles": h.ReconcileRoles,
 
 		"CreateSession": h.CreateSession, "ListUserSessions": h.ListUserSessions,
 		"RevokeAllUserSessions": h.RevokeAllUserSessions,
