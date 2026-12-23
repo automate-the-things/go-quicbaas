@@ -43,7 +43,7 @@ func gateFixture(t *testing.T) (inner, gated qrdbsdk.Authorizer) {
 		},
 	}
 	inner = rbac.New(roles)
-	return inner, SecurityOfficerGate(inner)
+	return inner, SecurityOfficerGate(inner, nil)
 }
 
 // ownerSeededRoles adds the Owner role, as go-qrdb's non-strict first boot
@@ -154,7 +154,7 @@ func TestSecurityOfficerGate_OtherPermissionsUnchanged(t *testing.T) {
 // authorizer is returned as it is, for the system Security Officer too.
 func TestSecurityOfficerGate_InnerRefusalWins(t *testing.T) {
 	want := errors.New("inner refused")
-	gated := SecurityOfficerGate(refusingAuthorizer{err: want})
+	gated := SecurityOfficerGate(refusingAuthorizer{err: want}, nil)
 	err := authorizeShared(gated, roleIdentity(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameSO), qrdbsdk.SystemTenantID)
 	assert.ErrorIs(t, err, want)
 }
@@ -162,9 +162,9 @@ func TestSecurityOfficerGate_InnerRefusalWins(t *testing.T) {
 // TestSecurityOfficerGate_NilAndIdempotent pins the wrapper's edges: a nil
 // authorizer stays nil, and wrapping twice does not stack.
 func TestSecurityOfficerGate_NilAndIdempotent(t *testing.T) {
-	assert.Nil(t, SecurityOfficerGate(nil))
-	once := SecurityOfficerGate(refusingAuthorizer{})
-	assert.Same(t, once, SecurityOfficerGate(once))
+	assert.Nil(t, SecurityOfficerGate(nil, nil))
+	once := SecurityOfficerGate(refusingAuthorizer{}, nil)
+	assert.Same(t, once, SecurityOfficerGate(once, nil))
 }
 
 // TestHoldsSystemSecurityOfficer_Bindings covers the role-binding source: a
@@ -185,6 +185,99 @@ func TestHoldsSystemSecurityOfficer_Bindings(t *testing.T) {
 	assert.False(t, HoldsSystemSecurityOfficer(tenantRoles))
 
 	assert.False(t, HoldsSystemSecurityOfficer(nil))
+}
+
+// tokenIdentity is a login token's identity in the system tenant: its
+// Subject is the decimal account ID, it carries no roles, and the token's
+// scope admits shared_state:write in the bare RBAC decision.
+func tokenIdentity() *qrdbsdk.Identity {
+	return &qrdbsdk.Identity{
+		Subject:          "129119649328533504",
+		TenantID:         qrdbsdk.SystemTenantID,
+		ScopePermissions: []string{"shared_state:write"},
+	}
+}
+
+// currentRoles returns a CurrentIdentityFunc that gives a copy of the
+// identity holding roleNames' system roles, and counts its calls.
+func currentRoles(calls *int, roleNames ...string) CurrentIdentityFunc {
+	return func(_ context.Context, identity *qrdbsdk.Identity) (*qrdbsdk.Identity, error) {
+		*calls++
+		cp := *identity
+		cp.Roles = nil
+		for _, name := range roleNames {
+			cp.Roles = append(cp.Roles, qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, name))
+		}
+		return &cp, nil
+	}
+}
+
+// TestSecurityOfficerGate_CurrentIdentity pins that the role check decides
+// on the roles the account holds now, as current reports them, and never on
+// the token's scope or the roles the identity presents.
+func TestSecurityOfficerGate_CurrentIdentity(t *testing.T) {
+	inner, _ := gateFixture(t)
+	require.NoError(t, authorizeShared(inner, tokenIdentity(), qrdbsdk.SystemTenantID),
+		"precondition: the token's scope admits shared_state:write in the bare RBAC decision")
+
+	t.Run("a nil current decides on the identity as presented", func(t *testing.T) {
+		err := authorizeShared(SecurityOfficerGate(inner, nil), tokenIdentity(), qrdbsdk.SystemTenantID)
+		var denied *qrdbsdk.PermissionDeniedError
+		require.Truef(t, errors.As(err, &denied), "got %v, want a permission denial", err)
+	})
+
+	t.Run("the current Security Officer role admits", func(t *testing.T) {
+		calls := 0
+		gated := SecurityOfficerGate(inner, currentRoles(&calls, qrdbsdk.RoleNameSO))
+		assert.NoError(t, authorizeShared(gated, tokenIdentity(), qrdbsdk.SystemTenantID))
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("any other current role refuses", func(t *testing.T) {
+		for _, roles := range [][]string{{qrdbsdk.RoleNameOwner}, {qrdbsdk.RoleNameAdmin}, nil} {
+			calls := 0
+			gated := SecurityOfficerGate(inner, currentRoles(&calls, roles...))
+			err := authorizeShared(gated, tokenIdentity(), qrdbsdk.SystemTenantID)
+			var denied *qrdbsdk.PermissionDeniedError
+			assert.Truef(t, errors.As(err, &denied), "current roles %v: got %v, want a permission denial", roles, err)
+			if denied != nil {
+				assert.Equal(t, tokenIdentity().Subject, denied.Subject, "the denial names the presented identity")
+			}
+		}
+	})
+
+	t.Run("a presented role the account no longer holds refuses", func(t *testing.T) {
+		calls := 0
+		gated := SecurityOfficerGate(inner, currentRoles(&calls))
+		presented := roleIdentity(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameSO)
+		assert.Error(t, authorizeShared(gated, presented, qrdbsdk.SystemTenantID))
+		assert.Equal(t, 1, calls)
+	})
+
+	t.Run("an error reading the current roles refuses", func(t *testing.T) {
+		want := errors.New("store unavailable")
+		gated := SecurityOfficerGate(inner, func(context.Context, *qrdbsdk.Identity) (*qrdbsdk.Identity, error) {
+			return nil, want
+		})
+		assert.ErrorIs(t, authorizeShared(gated, tokenIdentity(), qrdbsdk.SystemTenantID), want)
+	})
+
+	t.Run("inner's refusal comes first and current is not called", func(t *testing.T) {
+		calls := 0
+		gated := SecurityOfficerGate(inner, currentRoles(&calls, qrdbsdk.RoleNameSO))
+		bare := &qrdbsdk.Identity{Subject: "129119649328533504", TenantID: qrdbsdk.SystemTenantID}
+		assert.Error(t, authorizeShared(gated, bare, qrdbsdk.SystemTenantID))
+		assert.Zero(t, calls)
+	})
+
+	t.Run("other permissions do not call current", func(t *testing.T) {
+		calls := 0
+		gated := SecurityOfficerGate(inner, currentRoles(&calls))
+		ctx := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
+		owner := roleIdentity(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameOwner)
+		assert.NoError(t, gated.Authorize(ctx, owner, "admin", "status"))
+		assert.Zero(t, calls)
+	})
 }
 
 type refusingAuthorizer struct{ err error }

@@ -36,31 +36,43 @@ func RequiresSecurityOfficer(perm qrdbsdk.Permission) bool {
 	return ok
 }
 
+// CurrentIdentityFunc returns identity with the roles and role bindings its
+// account holds now, read from the account's record rather than from what
+// the caller presented. It never mutates its argument. An error refuses the
+// call.
+type CurrentIdentityFunc func(ctx context.Context, identity *qrdbsdk.Identity) (*qrdbsdk.Identity, error)
+
 // SecurityOfficerGate wraps inner so a permission RequiresSecurityOfficer
 // names is admitted only when inner admits it AND the identity holds the
 // Security Officer role in the system tenant, through its own roles (its home
 // tenant being the system tenant) or a role binding scoped to the system
-// tenant. Every other decision is inner's, unchanged. A nil inner is returned
-// as nil, so a node built without a role service stays without an authorizer.
-func SecurityOfficerGate(inner qrdbsdk.Authorizer) qrdbsdk.Authorizer {
+// tenant. current, when not nil, supplies the roles the identity's account
+// holds now, and the role check decides on them; a nil current decides on the
+// identity as presented. Every other decision is inner's, unchanged. A nil
+// inner is returned as nil, so a node built without a role service stays
+// without an authorizer, and an already gated inner is returned as it is.
+func SecurityOfficerGate(inner qrdbsdk.Authorizer, current CurrentIdentityFunc) qrdbsdk.Authorizer {
 	if inner == nil {
 		return nil
 	}
 	if g, ok := inner.(*securityOfficerGate); ok {
 		return g
 	}
-	return &securityOfficerGate{inner: inner}
+	return &securityOfficerGate{inner: inner, current: current}
 }
 
 type securityOfficerGate struct {
-	inner qrdbsdk.Authorizer
+	inner   qrdbsdk.Authorizer
+	current CurrentIdentityFunc
 }
 
 var _ qrdbsdk.Authorizer = (*securityOfficerGate)(nil)
 
 // Authorize implements qrdbsdk.Authorizer. inner decides first, so its
 // refusals (scope, SO deny-list, ABAC) are returned as they are; the role
-// check only narrows an admission, never widens a refusal.
+// check only narrows an admission, never widens a refusal. The role check
+// reads the identity's current roles when the gate has a CurrentIdentityFunc,
+// and an error reading them is returned as it is, refusing the call.
 func (g *securityOfficerGate) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
 	if err := g.inner.Authorize(ctx, identity, resource, action); err != nil {
 		return err
@@ -68,7 +80,15 @@ func (g *securityOfficerGate) Authorize(ctx context.Context, identity *qrdbsdk.I
 	if !RequiresSecurityOfficer(qrdbsdk.Permission(resource + ":" + action)) {
 		return nil
 	}
-	if HoldsSystemSecurityOfficer(identity) {
+	decided := identity
+	if g.current != nil {
+		current, err := g.current(ctx, identity)
+		if err != nil {
+			return err
+		}
+		decided = current
+	}
+	if HoldsSystemSecurityOfficer(decided) {
 		return nil
 	}
 	subject := ""
