@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	gatePkg  = "github.com/jeremyhahn/go-quicbaas/pkg/kubernetes"
-	probePkg = "./test/integration/kubernetes_build_tag/testdata/probe"
+	modulePath = "github.com/jeremyhahn/go-quicbaas"
+	gatePkg    = modulePath + "/pkg/kubernetes"
+	probePkg   = "./test/integration/kubernetes_build_tag/testdata/probe"
 )
 
 // shippedBinaries are the commands built from this module.
@@ -158,10 +159,58 @@ func TestKubernetesBuildTag_UnitKeyReleasePolicyImageNeverGated(t *testing.T) {
 	for _, set := range []string{tags, tags + " kubernetes"} {
 		args := append([]string{"-deps", "-tags", set}, neverGated...)
 		deps := goList(t, args...)
+		// go list only warns when a pattern matches no package, so a moved or
+		// renamed package would leave the check below nothing to inspect.
+		if missing := missingRoots(deps, neverGated); len(missing) > 0 {
+			t.Fatalf("with tags %q go list -deps %v did not list %v: the never-gated check would pass without inspecting them", set, neverGated, missing)
+		}
 		for _, p := range deps {
 			if p == gatePkg {
 				t.Errorf("with tags %q a never-gated package depends on %s", set, gatePkg)
 			}
 		}
+	}
+}
+
+// missingRoots returns the root package of each pattern ("./pkg/x/..." is
+// rooted at module/pkg/x) that the listing deps does not hold.
+func missingRoots(deps, patterns []string) []string {
+	listed := make(map[string]bool, len(deps))
+	for _, p := range deps {
+		listed[p] = true
+	}
+	var missing []string
+	for _, pat := range patterns {
+		root := modulePath + "/" + strings.TrimSuffix(strings.TrimPrefix(pat, "./"), "/...")
+		if !listed[root] {
+			missing = append(missing, root)
+		}
+	}
+	return missing
+}
+
+// TestKubernetesBuildTag_MissingRootsRefusesUnlistedUnitModel proves the guard
+// above: a listing without the unit model package is reported, and the full
+// never-gated set is reported when the listing is empty.
+func TestKubernetesBuildTag_MissingRootsRefusesUnlistedUnitModel(t *testing.T) {
+	unit := modulePath + "/pkg/fleet/unit"
+	var all []string
+	for _, pat := range neverGated {
+		all = append(all, modulePath+"/"+strings.TrimSuffix(strings.TrimPrefix(pat, "./"), "/..."))
+	}
+	if got := missingRoots(all, neverGated); len(got) != 0 {
+		t.Fatalf("missingRoots of the full set = %v, want none", got)
+	}
+	var withoutUnit []string
+	for _, p := range all {
+		if p != unit {
+			withoutUnit = append(withoutUnit, p)
+		}
+	}
+	if got := missingRoots(withoutUnit, neverGated); len(got) != 1 || got[0] != unit {
+		t.Fatalf("missingRoots without the unit model = %v, want [%s]", got, unit)
+	}
+	if got := missingRoots(nil, neverGated); len(got) != len(neverGated) {
+		t.Fatalf("missingRoots of an empty listing = %v, want all %d roots", got, len(neverGated))
 	}
 }

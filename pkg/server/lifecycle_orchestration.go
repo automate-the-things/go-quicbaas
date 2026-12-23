@@ -397,7 +397,8 @@ func (s *Server) startOrchestration() error {
 		// registrations are immediately visible to dispatch. Builds one over
 		// the same durable store only if IAM init never ran.
 		if s.fleetRegistry == nil {
-			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV, orchStoreOpts...)
+			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV,
+				append(orchStoreOpts, orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames))...)
 		}
 		wirer.SetFleetRegistry(s.fleetRegistry)
 		s.logger.Info("Fleet registry attached to orchestration service")

@@ -336,7 +336,7 @@ sdlc:
     registry_username: ""           # these three together, or none
     registry_token_secret: ""       # a tenant secret name, never a file
     registry_token_tenant: ""
-    npm_registry_url: https://registry.npmjs.org
+    npm_registry_url: https://registry.npmjs.org  # must be https; an http URL is refused
     refresh_interval: 24h
     pass_timeout: 1h
     smoke_model: claude-opus-5-5

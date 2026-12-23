@@ -158,8 +158,8 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 	if ca.LastSignCSR() == nil {
 		t.Fatal("no CSR was recorded")
 	}
-	if ca.LastSignCSR().Profile != "client" {
-		t.Errorf("CSR profile = %q, want %q", ca.LastSignCSR().Profile, "client")
+	if ca.LastSignCSR().Profile != FleetNodeCertProfile {
+		t.Errorf("CSR profile = %q, want %q", ca.LastSignCSR().Profile, FleetNodeCertProfile)
 	}
 	if ca.LastSignCSR().TenantID != sdkIssuerTenant {
 		t.Errorf("CSR tenant = %q, want %q", ca.LastSignCSR().TenantID, sdkIssuerTenant)
@@ -187,6 +187,11 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 	// signed it, for the usage it was issued for.
 	if err := ca.VerifyAsClientCert(leaf); err != nil {
 		t.Fatalf("issued leaf does not verify as a client certificate: %v", err)
+	}
+	// The node also serves the link the control plane dials, so the same
+	// certificate must verify as a server certificate.
+	if err := ca.VerifyAsServerCert(leaf); err != nil {
+		t.Fatalf("issued leaf does not verify as a server certificate: %v", err)
 	}
 	assertSDKKeyMatches(t, issued.PrivateKey.Bytes(), leaf)
 

@@ -137,6 +137,12 @@ func TestAgentRegistrarRefusal(t *testing.T) {
 			wantCode:   "agent_id_conflict",
 			wantRefuse: true,
 		},
+		"certificate name taken": {
+			err:        &orchestration.FleetNodeNameTakenError{TenantID: "t", NodeID: "a", Name: "n", Holder: orchestration.FleetNodeNameHolderControlPlane},
+			wantStatus: http.StatusConflict,
+			wantCode:   "agent_name_conflict",
+			wantRefuse: true,
+		},
 		"disabled agent": {
 			err:        &orchestration.FleetNodeDisabledError{TenantID: "t", NodeID: "a"},
 			wantStatus: http.StatusForbidden,

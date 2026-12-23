@@ -50,6 +50,9 @@ func (p *Plane) Redeploy(ctx context.Context, tenant string, sr *SignedRelease) 
 		return nil, &ServiceError{Op: string(VerbRedeploy), Tenant: tenant, Sentinel: ErrSignature,
 			Cause: errors.New("no signed release")}
 	}
+	if err := p.admitRelease(tenant, sr); err != nil {
+		return nil, err
+	}
 	name, err := p.roller.Roll(ctx, tenant, sr)
 	if err != nil {
 		var se *ServiceError
@@ -59,6 +62,46 @@ func (p *Plane) Redeploy(ctx context.Context, tenant string, sr *SignedRelease) 
 		return nil, &ServiceError{Op: string(VerbRedeploy), Tenant: tenant, Name: name, Sentinel: ErrRollout, Cause: err}
 	}
 	return p.Get(ctx, tenant, name)
+}
+
+// admitRelease runs the admission FillSlot runs on a service release (its
+// class, scale and rollout) before the roller touches a slot. A fill the
+// checks refuse is rolled back by draining the target slot, and that slot
+// holds the previous release: refused here, the redeploy leaves it
+// serving. Admission only ever sees a release that verified against the
+// plane's keyring and names tenant, so no policy is consulted for an
+// unauthenticated release or another tenant's. A release that does not
+// verify, names another tenant or is not a service release is left to the
+// roller, which verifies it and refuses it with its own error, so this
+// check only ever adds a refusal.
+func (p *Plane) admitRelease(tenant string, sr *SignedRelease) error {
+	rv, ok := p.verifier.(ReleaseVerifier)
+	if !ok {
+		return nil
+	}
+	rel, err := rv.VerifyRelease(sr)
+	if err != nil || tenant == "" || rel.Manifest.Tenant != tenant || rel.Kind != ReleaseService {
+		return nil
+	}
+	return p.AdmitRelease(tenant, rel)
+}
+
+// AdmitRelease runs the admission FillSlot runs (the manifest's class,
+// scale and rollout) on rel, a release of tenant's that verified against
+// the caller's keyring. The rollout controller calls it as it plans a
+// rollout, before any slot is filled: a release refused here never reaches
+// a slot, so no rollback drains what the inactive slot holds. A nil
+// release or one of another tenant is refused.
+func (p *Plane) AdmitRelease(tenant string, rel *Release) error {
+	if rel == nil || tenant == "" || rel.Manifest.Tenant != tenant {
+		return &ServiceError{Op: string(VerbRedeploy), Tenant: tenant, Sentinel: ErrInvalidManifest,
+			Cause: errors.New("admission needs a release of the tenant")}
+	}
+	m := &rel.Manifest
+	if err := p.classAllowed(string(VerbRedeploy), m); err != nil {
+		return err
+	}
+	return admitScale(string(VerbRedeploy), tenant, m)
 }
 
 // FillSlot starts rel in slot beside the service's active instance,
@@ -76,6 +119,9 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 			Cause: fmt.Errorf("a %s release is staged by the node, not filled into a slot", rel.Kind)}
 	}
 	if err := p.classAllowed("fill", m); err != nil {
+		return err
+	}
+	if err := admitScale("fill", m.Tenant, m); err != nil {
 		return err
 	}
 	cur, prior, err := p.slotClaim(ctx, "fill", m.Tenant, m.Name, epoch)

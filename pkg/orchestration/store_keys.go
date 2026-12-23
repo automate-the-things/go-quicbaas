@@ -358,6 +358,9 @@ type storeConfig struct {
 	spend       SpendAuthority
 	grantor     AccountDeliveryGrantor
 	sessions    AccountSessionReserver
+	// controlPlaneNames lists the names on the control plane's certificate,
+	// which no fleet node's registering certificate may carry.
+	controlPlaneNames func() ([]string, error)
 }
 
 // StoreOption configures a durable orchestration store.
@@ -366,6 +369,13 @@ type StoreOption func(*storeConfig)
 // WithStoreAuditor routes create/update/delete events to auditor.
 func WithStoreAuditor(auditor StoreAuditor) StoreOption {
 	return func(c *storeConfig) { c.auditor = auditor }
+}
+
+// WithFleetControlPlaneNames gives the fleet registry the names on the control
+// plane's certificate: a registration whose certificate carries one is
+// refused (FleetNodeNameTakenError). Only NewFleetRegistry reads it.
+func WithFleetControlPlaneNames(names func() ([]string, error)) StoreOption {
+	return func(c *storeConfig) { c.controlPlaneNames = names }
 }
 
 // WithStoreLogger installs the logger a store component reports a non-fatal

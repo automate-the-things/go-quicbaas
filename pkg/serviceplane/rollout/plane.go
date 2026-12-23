@@ -22,6 +22,7 @@ import (
 
 var (
 	_ SlotRuntime         = PlaneSlots{}
+	_ Admission           = PlaneSlots{}
 	_ NameSwitch          = PlaneNames{}
 	_ serviceplane.Roller = PlaneRoller{}
 )
@@ -38,6 +39,11 @@ type PlaneSlots struct {
 // Fill starts r in slot under f's epoch.
 func (s PlaneSlots) Fill(ctx context.Context, f Fence, slot Slot, r *serviceplane.Release) error {
 	return s.Plane.FillSlot(serviceplane.WithGeneration(ctx, f.Generation), f.Epoch, string(slot), r)
+}
+
+// AdmitRelease runs the plane's admission on a verified release of tenant.
+func (s PlaneSlots) AdmitRelease(tenant string, r *serviceplane.Release) error {
+	return s.Plane.AdmitRelease(tenant, r)
 }
 
 // Generation answers the deployment generation of the service the plane

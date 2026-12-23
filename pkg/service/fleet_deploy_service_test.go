@@ -14,8 +14,10 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
@@ -31,6 +33,7 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	orchestratorSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
@@ -164,8 +167,26 @@ func (f *fakeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, req *Fle
 		CertPEM:    []byte("-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"),
 		PrivateKey: buf,
 		CAPEM:      []byte("-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n"),
-		ParsedCert: &x509.Certificate{SerialNumber: big.NewInt(0xdeadbeef)},
+		ParsedCert: nodeLinkTestCert(big.NewInt(0xdeadbeef), "agent-"+req.Hostname),
 	}, nil
+}
+
+// deployedNodeID returns the ID a node deployed from spec comes online
+// under: the one its certificate's CN, the node identity, derives.
+func deployedNodeID(spec *deploy.Spec) string {
+	return iam.FleetNodeAppName(spec.Tenant, nodeCertIdentity(spec))
+}
+
+// nodeLinkTestCert returns a parsed node certificate deploy accepts: common
+// name cn, and the clientAuth and serverAuth extended key usages.
+func nodeLinkTestCert(serial *big.Int, cn string) *x509.Certificate {
+	cert := &x509.Certificate{
+		SerialNumber: serial,
+		DNSNames:     []string{cn},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+	}
+	cert.Subject.CommonName = cn
+	return cert
 }
 
 // FleetCABundle lets the fake issuer serve preflight's control-plane check.
@@ -513,6 +534,120 @@ func TestDeploy_UploadsIdentityFiles(t *testing.T) {
 	}
 }
 
+// nodeLinkTrustIssuer issues a node whose CA chain is a real PEM bundle, so
+// the merge into server-ca.crt can be asserted.
+type nodeLinkTrustIssuer struct {
+	fakeCertIssuer
+	caPEM []byte
+}
+
+func (f *nodeLinkTrustIssuer) IssueFleetNodeCertificate(ctx context.Context, req *FleetNodeCertificateRequest) (*IssuedFleetNodeCertificate, error) {
+	issued, err := f.fakeCertIssuer.IssueFleetNodeCertificate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	issued.CAPEM = f.caPEM
+	return issued, nil
+}
+
+func testCertPEM(b string) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte(b)})
+}
+
+// Deploy writes every control-plane member's CA into server-ca.crt next to
+// the issuing CA's chain, each certificate once.
+func TestDeploy_ServerCAHoldsEveryMember(t *testing.T) {
+	spec := validSpec()
+	on := true
+	spec.Systemd = &on
+	issuing, second := testCertPEM("issuing-ca"), testCertPEM("second-member-ca")
+	files := newFakeFileUploader()
+	svc := &fleetDeployService{
+		ssh:         &fakeDialer{},
+		upload:      &fakeUploader{},
+		files:       files,
+		systemd:     &fakeSystemd{},
+		nohup:       &fakeNohup{},
+		renderer:    fakeRenderer{},
+		node:        &fakeNode{},
+		certIssuer:  &nodeLinkTrustIssuer{caPEM: issuing},
+		now:         time.Now,
+		sleep:       func(ctx context.Context, d time.Duration) error { return nil },
+		resolveHome: func(ctx context.Context, sess sshSession) (string, error) { return "/home/deploy", nil },
+		// The member trust repeats the issuing CA, as a cluster's own
+		// published bundle does.
+		nodeLinkTrust: func() []byte { return append(append([]byte(nil), issuing...), second...) },
+	}
+
+	if _, err := svc.Deploy(acmeCtx, spec); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	ca, ok := files.get("/home/deploy/.quicbaas/agent/" + deploy.ServerCAFilename)
+	if !ok {
+		t.Fatalf("server-ca.crt not written")
+	}
+	if want := append(append([]byte(nil), issuing...), second...); !bytes.Equal(ca.content, want) {
+		t.Fatalf("server-ca.crt = %q, want %q", ca.content, want)
+	}
+	members, ok := files.get("/home/deploy/.quicbaas/agent/member-ca.crt")
+	if !ok {
+		t.Fatalf("member-ca.crt not written")
+	}
+	if want := append(append([]byte(nil), issuing...), second...); !bytes.Equal(members.content, want) {
+		t.Fatalf("member-ca.crt = %q, want %q", members.content, want)
+	} else if members.mode != 0o644 {
+		t.Fatalf("member-ca.crt mode=%o want 0644", members.mode)
+	}
+}
+
+// Deploy writes member-ca.crt with the member trust alone: a root the issuing
+// CA's chain carries beyond the members is in server-ca.crt, never in
+// member-ca.crt. Without published member trust the issuing chain stands for
+// the single member.
+func TestDeploy_MemberCAHoldsOnlyMemberTrust(t *testing.T) {
+	issuing, root, member := testCertPEM("issuing-ca"), testCertPEM("server-root"), testCertPEM("member-ca")
+	cases := []struct {
+		name  string
+		trust func() []byte
+		want  []byte
+	}{
+		{"published", func() []byte { return member }, member},
+		{"unpublished", nil, append(append([]byte(nil), issuing...), root...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := validSpec()
+			on := true
+			spec.Systemd = &on
+			files := newFakeFileUploader()
+			svc := &fleetDeployService{
+				ssh:           &fakeDialer{},
+				upload:        &fakeUploader{},
+				files:         files,
+				systemd:       &fakeSystemd{},
+				nohup:         &fakeNohup{},
+				renderer:      fakeRenderer{},
+				node:          &fakeNode{},
+				certIssuer:    &nodeLinkTrustIssuer{caPEM: append(append([]byte(nil), issuing...), root...)},
+				now:           time.Now,
+				sleep:         func(ctx context.Context, d time.Duration) error { return nil },
+				resolveHome:   func(ctx context.Context, sess sshSession) (string, error) { return "/home/deploy", nil },
+				nodeLinkTrust: tc.trust,
+			}
+			if _, err := svc.Deploy(acmeCtx, spec); err != nil {
+				t.Fatalf("Deploy: %v", err)
+			}
+			members, ok := files.get("/home/deploy/.quicbaas/agent/member-ca.crt")
+			if !ok {
+				t.Fatalf("member-ca.crt not written")
+			}
+			if !bytes.Equal(members.content, tc.want) {
+				t.Fatalf("member-ca.crt = %q, want %q", members.content, tc.want)
+			}
+		})
+	}
+}
+
 // TestDeploy_CertIssuerError surfaces issuer failures without touching
 // the remote host.
 func TestDeploy_CertIssuerError(t *testing.T) {
@@ -628,9 +763,12 @@ func TestDeploy_WaitOnline_Success(t *testing.T) {
 
 	now := time.Unix(1_700_000_000, 0)
 	lastSeen := time.Unix(1_700_000_010, 0).UnixNano()
+	// Deploy installs only a certificate whose CN is the node identity, so
+	// the node comes online under the ID that identity derives.
+	nodeID := deployedNodeID(spec)
 	resp := &orchestratorSDK.ListFleetNodesResponse{
 		Nodes: []*orchestratorSDK.FleetNode{
-			{ID: "a-1", Host: "0.0.0.0:9091", Status: "running", LastSeen: lastSeen},
+			{ID: nodeID, Host: "0.0.0.0:9091", Status: "running", LastSeen: lastSeen},
 		},
 		Count: 1,
 	}
@@ -641,7 +779,7 @@ func TestDeploy_WaitOnline_Success(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Deploy: %v", err)
 	}
-	if result.NodeID != "a-1" {
+	if result.NodeID != nodeID {
 		t.Fatalf("agent id=%q", result.NodeID)
 	}
 	if result.OnlineAt == "" {
@@ -694,7 +832,7 @@ func TestDeploy_WaitOnline_ProbesAfterSessionClosed(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	resp := &orchestratorSDK.ListFleetNodesResponse{
 		Nodes: []*orchestratorSDK.FleetNode{
-			{ID: "a-1", Host: "0.0.0.0:9091", Status: "running", LastSeen: now.UnixNano()},
+			{ID: deployedNodeID(spec), Host: "0.0.0.0:9091", Status: "running", LastSeen: now.UnixNano()},
 		},
 		Count: 1,
 	}
@@ -725,7 +863,7 @@ func TestDeploy_WaitOnline_ProbesAfterSessionClosed(t *testing.T) {
 	if want := "remote.example.com:9091"; probedAddr != want {
 		t.Fatalf("probed %q want %q", probedAddr, want)
 	}
-	if result.NodeID != "a-1" {
+	if result.NodeID != deployedNodeID(spec) {
 		t.Fatalf("agent id=%q", result.NodeID)
 	}
 }
@@ -743,7 +881,7 @@ func TestDeploy_WaitOnline_RejectsUnreachableAgent(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	registered := &orchestratorSDK.ListFleetNodesResponse{
 		Nodes: []*orchestratorSDK.FleetNode{
-			{ID: "a-1", Host: "0.0.0.0:9091", Status: "running", LastSeen: now.UnixNano()},
+			{ID: deployedNodeID(spec), Host: "0.0.0.0:9091", Status: "running", LastSeen: now.UnixNano()},
 		},
 		Count: 1,
 	}
@@ -1264,10 +1402,7 @@ func (i *cnCertIssuer) IssueFleetNodeCertificate(ctx context.Context, req *Fleet
 	if err != nil {
 		return nil, err
 	}
-	parsed := &x509.Certificate{
-		SerialNumber: big.NewInt(0xfeedface),
-	}
-	parsed.Subject.CommonName = i.cn
+	parsed := nodeLinkTestCert(big.NewInt(0xfeedface), i.cn)
 	return &IssuedFleetNodeCertificate{
 		CertPEM:    []byte("-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"),
 		PrivateKey: buf,
@@ -1381,7 +1516,9 @@ func TestDeploy_WaitOnline_MatchesByExpectedID(t *testing.T) {
 	off := false
 	spec.Systemd = &off
 	spec.WaitOnline = 10 * time.Second
-	// Drive the cert issuer to mint a CN that the test can predict.
+	// Drive the cert issuer to mint a CN that the test can predict: the
+	// node identity of the spec's host, which deploy checks the CN against.
+	spec.Host = "cloud-host-1:22"
 	cn := "agent-cloud-host-1"
 	expectedID := "agent-" + spec.Tenant + "-" + cn
 
@@ -1422,6 +1559,7 @@ func TestDeploy_WaitOnline_ScopedToTenantOnly(t *testing.T) {
 
 	// Fail the first poll so the test inspects the ListFleetNodes request
 	// shape via the recording lister.
+	spec.Host = "only:22"
 	cn := "agent-only"
 	expectedID := "agent-" + spec.Tenant + "-" + cn
 	resp := &orchestratorSDK.ListFleetNodesResponse{

@@ -29,6 +29,8 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetcertreq"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -109,6 +111,36 @@ type FleetNodeCertificateRequest struct {
 	// Empty omits the SAN, which is correct only for a certificate used purely
 	// as a TLS credential and never as an authorization principal.
 	SPIFFETrustDomain string
+
+	// ReservedNames are names the issued certificate must not carry: the
+	// control plane's own names and the names of every other registered fleet
+	// node. A node certificate also serves the node link, where the control
+	// plane verifies the node by name, so a node holding another party's name
+	// could answer for it. Matching is case-insensitive; a request naming one
+	// of these is refused with *FleetNodeCertNameTakenError.
+	ReservedNames []string
+
+	// clientAuthOnly issues a certificate for client authentication only:
+	// its extended key usage is clientAuth alone and it carries no DNS
+	// names, so it never serves TLS and never answers for a name. An agent
+	// session's MCP credential is issued this way. Only markClientAuthOnly
+	// sets it, which the server reaches through pkg/internal/fleetcertreq.
+	clientAuthOnly bool
+}
+
+func init() {
+	fleetcertreq.SetClientAuthOnlyMarker(markClientAuthOnly)
+}
+
+// markClientAuthOnly sets clientAuthOnly on req, a
+// *FleetNodeCertificateRequest. It reports false for any other value.
+func markClientAuthOnly(req any) bool {
+	r, ok := req.(*FleetNodeCertificateRequest)
+	if !ok || r == nil {
+		return false
+	}
+	r.clientAuthOnly = true
+	return true
 }
 
 // Validate checks that the request carries the minimum required fields.
@@ -225,15 +257,9 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 		validity = DefaultFleetNodeCertValidityDays
 	}
 
-	// Build the DNS SAN list: the hostname always, plus any extras the
-	// caller supplied (e.g. a short alias or a LAN FQDN).
-	dns := []string{req.Hostname}
-	for _, extra := range req.ExtraDNSNames {
-		trimmed := strings.TrimSpace(extra)
-		if trimmed == "" || trimmed == req.Hostname {
-			continue
-		}
-		dns = append(dns, trimmed)
+	dns, err := FleetNodeDNSNames(req, cn)
+	if err != nil {
+		return nil, err
 	}
 
 	// The fleet node's key pair is the AGENT's credential, not platform key material,
@@ -271,8 +297,10 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 	}
 
 	// ExtKeyUsage is set explicitly rather than by naming a profile so the issued
-	// certificate carries exactly clientAuth, which is what the control plane's
-	// register handler requires of a fleet node identity.
+	// certificate carries exactly the two usages of the node link
+	// (FleetNodeCertExtKeyUsages): clientAuth, which the control plane's
+	// register handler requires of a fleet node identity, and serverAuth, which
+	// the control plane requires when it dials the node.
 	//
 	// Bind the certificate to its tenant with a SPIFFE URI SAN when the operator
 	// has declared a trust domain. The CA owns the single synthesis site
@@ -285,7 +313,7 @@ func (i *XKMSFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context,
 	// what the SAN SAYS to whoever reads it.
 	signOpts := &xkmssdk.TrustedCASignOptions{
 		ValidityDays: validity,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		ExtKeyUsage:  req.extKeyUsages(),
 	}
 	if trustDomain := strings.TrimSpace(req.SPIFFETrustDomain); trustDomain != "" {
 		signOpts.SPIFFETrustDomain = trustDomain
@@ -419,6 +447,11 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
+	if req.clientAuthOnly {
+		// The CA service signs under the fleet node profile, which also
+		// allows serving TLS; a client-only certificate is not issued here.
+		return nil, &FleetNodeCertIssueError{Op: "issue agent certificate", Cause: errors.New("a client-only certificate is not issued through the CA service")}
+	}
 
 	cn := strings.TrimSpace(req.Subject.CommonName)
 	if cn == "" {
@@ -447,14 +480,9 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 
 	// The SANs go in the CSR, which is where the CA reads them from on this
 	// path; there is no prefixed-string list to build.
-	dns := make([]string, 0, 1+len(req.ExtraDNSNames))
-	dns = append(dns, req.Hostname)
-	for _, extra := range req.ExtraDNSNames {
-		trimmed := strings.TrimSpace(extra)
-		if trimmed == "" || trimmed == req.Hostname {
-			continue
-		}
-		dns = append(dns, trimmed)
+	dns, err := FleetNodeDNSNames(req, cn)
+	if err != nil {
+		return nil, err
 	}
 
 	signer, keyAlgorithm, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
@@ -478,7 +506,7 @@ func (i *SDKFleetNodeCertIssuer) IssueFleetNodeCertificate(ctx context.Context, 
 
 	resp, err := i.ca.SignCSR(ctx, &xkmstransport.SignCSRRequest{
 		CSRPEM:       csrPEM,
-		Profile:      "client",
+		Profile:      FleetNodeCertProfile,
 		ValidityDays: validity,
 		TenantID:     req.TenantID,
 	})
@@ -575,6 +603,168 @@ func parseLeafCertPEM(certPEM []byte) (*x509.Certificate, error) {
 // =============================================================================
 // Typed errors
 // =============================================================================
+
+// FleetNodeCertProfile is the CA profile a fleet node certificate is signed
+// under when it is requested by name (the CA service's SignCSR): the
+// extended key usages of FleetNodeCertExtKeyUsages, so the certificate can
+// both enrol and serve the node link. The control plane registers it on its
+// CA (pkg/server registerFleetNodeProfile).
+const FleetNodeCertProfile = "fleet-node"
+
+// FleetNodeCertExtKeyUsages returns the extended key usages of a fleet node
+// certificate: clientAuth, as the node presents it when it enrols, and
+// serverAuth, as it presents it when the control plane dials its node link.
+func FleetNodeCertExtKeyUsages() []x509.ExtKeyUsage {
+	return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+}
+
+// extKeyUsages returns the extended key usages the requested certificate
+// carries: clientAuth alone for a client-auth-only request, otherwise those of
+// a fleet node certificate (FleetNodeCertExtKeyUsages).
+func (req *FleetNodeCertificateRequest) extKeyUsages() []x509.ExtKeyUsage {
+	if req.clientAuthOnly {
+		return []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+	}
+	return FleetNodeCertExtKeyUsages()
+}
+
+// FleetNodeDNSNames returns the DNS names a fleet node certificate carries:
+// the hostname, every extra name, and the node's identity cn, which the
+// control plane verifies the node by when it dials the node link (whatever
+// address it dials). A hostname in req.ReservedNames is left out rather than
+// refused -- a node deployed on the control plane's own host (--local)
+// shares its hostname, and the node link verifies the node by cn, not by
+// hostname. An extra name or cn in req.ReservedNames is refused
+// (FleetNodeCertNameTakenError): the request asked for it by name.
+func FleetNodeDNSNames(req *FleetNodeCertificateRequest, cn string) ([]string, error) {
+	if req.clientAuthOnly {
+		// A client-only certificate is never dialed at a name.
+		return nil, nil
+	}
+	reserved := make(map[string]string, len(req.ReservedNames))
+	for _, name := range req.ReservedNames {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			reserved[strings.ToLower(trimmed)] = trimmed
+		}
+	}
+	candidates := make([]string, 0, 2+len(req.ExtraDNSNames))
+	candidates = append(candidates, strings.TrimSpace(req.Hostname))
+	candidates = append(candidates, req.ExtraDNSNames...)
+	candidates = append(candidates, cn)
+	seen := make(map[string]bool, len(candidates))
+	dns := make([]string, 0, len(candidates))
+	for i, name := range candidates {
+		trimmed := strings.TrimSpace(name)
+		key := strings.ToLower(trimmed)
+		if trimmed == "" || seen[key] {
+			continue
+		}
+		if taken, ok := reserved[key]; ok {
+			if i == 0 {
+				// The hostname: left out, not refused.
+				continue
+			}
+			return nil, &FleetNodeCertNameTakenError{Name: taken}
+		}
+		seen[key] = true
+		dns = append(dns, trimmed)
+	}
+	return dns, nil
+}
+
+// RegisteredFleetNodeName is what a registered fleet node answers to on the
+// node link: the host it registered and the identity its registration
+// records (empty for a registration an operator created).
+type RegisteredFleetNodeName struct {
+	// Host is the node's registered host, with or without a port.
+	Host string
+	// Identity is the node's recorded certificate identity.
+	Identity string
+}
+
+// FleetNodeReservedNames returns the names a certificate issued for the node
+// identity self must not carry: every control plane name, and the host and
+// identity of every registered node other than self. A registration whose
+// identity is self is the node being re-issued, so its names stay free.
+// Names are trimmed, empty ones dropped and duplicates (case-insensitive)
+// listed once.
+func FleetNodeReservedNames(controlPlane []string, self string, nodes []RegisteredFleetNodeName) []string {
+	self = strings.TrimSpace(self)
+	seen := make(map[string]bool, len(controlPlane)+2*len(nodes))
+	reserved := make([]string, 0, len(controlPlane)+2*len(nodes))
+	add := func(name string) {
+		trimmed := strings.TrimSpace(name)
+		key := strings.ToLower(trimmed)
+		if trimmed == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		reserved = append(reserved, trimmed)
+	}
+	for _, name := range controlPlane {
+		add(name)
+	}
+	for _, node := range nodes {
+		identity := strings.TrimSpace(node.Identity)
+		if self != "" && strings.EqualFold(identity, self) {
+			continue
+		}
+		add(identity)
+		add(deploy.Hostname(strings.TrimSpace(node.Host)))
+	}
+	return reserved
+}
+
+// CertificateNames returns the names a certificate answers to: its subject
+// common name, every DNS name and every IP address. It returns nil for a nil
+// certificate.
+func CertificateNames(cert *x509.Certificate) []string {
+	if cert == nil {
+		return nil
+	}
+	names := make([]string, 0, 1+len(cert.DNSNames)+len(cert.IPAddresses))
+	if cn := strings.TrimSpace(cert.Subject.CommonName); cn != "" {
+		names = append(names, cn)
+	}
+	names = append(names, cert.DNSNames...)
+	for _, ip := range cert.IPAddresses {
+		if ip != nil {
+			names = append(names, ip.String())
+		}
+	}
+	return names
+}
+
+// FleetNodeCertNameTakenError reports a fleet node certificate request naming
+// a name another party holds: the control plane's, or another registered
+// node's. No certificate is issued.
+type FleetNodeCertNameTakenError struct {
+	// Name is the reserved name the request carried.
+	Name string
+}
+
+// Error implements the error interface.
+func (e *FleetNodeCertNameTakenError) Error() string {
+	return fmt.Sprintf("agent cert issuer: the name %q belongs to another party", e.Name)
+}
+
+// FleetNodeReservedNamesError reports that the names a node certificate must
+// not carry could not be listed: the registered nodes of Tenant could not be
+// read. No certificate is issued.
+type FleetNodeReservedNamesError struct {
+	// Tenant is the tenant whose nodes were listed.
+	Tenant string
+	// Cause is the listing's error.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *FleetNodeReservedNamesError) Error() string {
+	return fmt.Sprintf("agent cert issuer: list the registered nodes of tenant %q: %v", e.Tenant, e.Cause)
+}
+
+// Unwrap returns the listing's error.
+func (e *FleetNodeReservedNamesError) Unwrap() error { return e.Cause }
 
 // ErrFleetNodeCertIssuerNilCA is returned by NewXKMSFleetNodeCertIssuer when called
 // with a nil CA. Treating this as a programming error (fail-fast at wiring)

@@ -24,7 +24,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,13 +46,24 @@ import (
 // login (system admin and tenant admin alike) and the provision POST. The
 // first loginUnavailable logins answer the auth path's store-unavailable
 // 503, and the first provisionUnavailable provisions the
-// leader_not_available 503; every later call succeeds.
-type fakeTenantSetupServer struct {
-	loginUnavailable     int32
-	provisionUnavailable int32
+// leader_not_available 503. Once a provision has succeeded, the first
+// adminLoginUnavailable logins (the tenant admin's) answer a 503 of their own,
+// naming shard 7, so a test can tell that step's retry line from the system
+// admin's. Every later call succeeds.
+// adminLoginUnavailableBody is the 503 the fake answers the tenant admin's
+// first PIV logins with: the auth path's store-unavailable answer, for a
+// shard the system admin's 503 does not name.
+const adminLoginUnavailableBody = `{"error":"auth/middleware: user store unavailable: not leader for shard 7, leader unknown"}`
 
-	logins     atomic.Int32
-	provisions atomic.Int32
+type fakeTenantSetupServer struct {
+	loginUnavailable      int32
+	provisionUnavailable  int32
+	adminLoginUnavailable int32
+
+	logins      atomic.Int32
+	provisions  atomic.Int32
+	provisioned atomic.Bool
+	adminLogins atomic.Int32
 
 	caCert *x509.Certificate
 	caKey  *ecdsa.PrivateKey
@@ -58,6 +72,11 @@ type fakeTenantSetupServer struct {
 func (f *fakeTenantSetupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/iam/login/piv":
+		if f.provisioned.Load() && f.adminLogins.Add(1) <= f.adminLoginUnavailable {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(adminLoginUnavailableBody))
+			return
+		}
 		if f.logins.Add(1) <= f.loginUnavailable {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"auth/middleware: user store unavailable: not leader for shard 3, leader unknown"}`))
@@ -82,6 +101,7 @@ func (f *fakeTenantSetupServer) ServeHTTP(w http.ResponseWriter, r *http.Request
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		f.provisioned.Store(true)
 		_ = json.NewEncoder(w).Encode(map[string]string{"admin_cert_pem": string(certPEM)})
 	default:
 		http.NotFound(w, r)
@@ -215,11 +235,12 @@ func TestProvisionTenant_LogsLeaderRetryTransportResends(t *testing.T) {
 
 // TestProvisionTenantLogged_LogsEveryRetry pins the shared fixtures' setup
 // path: ProvisionTenantLogged attaches the caller's logger, so the system
-// admin login's 503 (retried by retryUnavailable) and the provision POST's
-// leader-election 503 (resent by LeaderRetryTransport) are both logged under
-// the tenant, with each step's time.
+// admin login's 503 (retried by retryUnavailable), the provision POST's
+// leader-election 503 (resent by LeaderRetryTransport) and the tenant admin
+// PIV login's own 503 after provisioning (retried by retryUnavailable) are
+// all logged under the tenant, with each step's time.
 func TestProvisionTenantLogged_LogsEveryRetry(t *testing.T) {
-	fake := &fakeTenantSetupServer{loginUnavailable: 1, provisionUnavailable: 1}
+	fake := &fakeTenantSetupServer{loginUnavailable: 1, provisionUnavailable: 1, adminLoginUnavailable: 1}
 	baseURL := startFakeTenantSetupServer(t, fake)
 
 	var log lineLog
@@ -229,6 +250,15 @@ func TestProvisionTenantLogged_LogsEveryRetry(t *testing.T) {
 	tenant, err := ProvisionTenantLogged(ctx, baseURL, "t-shared", log.logf)
 	require.NoError(t, err)
 	require.Equal(t, "t-shared", tenant.TenantID)
+	require.Equal(t, int32(2), fake.adminLogins.Load(), "tenant admin PIV logins")
+
+	// The tenant admin's retry line names the tenant, its own step, the
+	// attempt, the status and the response's reason (shard 7, which only
+	// that step's 503 carries).
+	adminRetries := log.matching("tenant t-shared: admin PIV login: attempt 1 got 503", "not leader for shard 7, leader unknown")
+	require.Len(t, adminRetries, 1, "tenant admin PIV login retry lines in %q", log.lines)
+	require.Empty(t, log.matching("system admin login", "shard 7"),
+		"the tenant admin's 503 was logged under the system admin step: %q", log.lines)
 
 	for _, want := range [][]string{
 		{"tenant t-shared: system admin login: attempt 1 got 503", "leader unknown"},
@@ -238,4 +268,73 @@ func TestProvisionTenantLogged_LogsEveryRetry(t *testing.T) {
 	} {
 		require.Len(t, log.matching(want...), 1, "lines matching %q in %q", want, log.lines)
 	}
+}
+
+// TestLeaderRetryTransport_LogsOnlyDispatchedResends pins that the transport
+// reports a resend only when it makes one: a setup deadline that expires
+// during the backoff, or a body that cannot be rebuilt, returns the 503
+// without a second request and without a "leader retry" line.
+func TestLeaderRetryTransport_LogsOnlyDispatchedResends(t *testing.T) {
+	const (
+		url         = "http://cluster.test/api/v1/tenants/t1/provision"
+		created     = `{"created":true}`
+		requestBody = `{"admin_csr_pem":"x"}`
+	)
+	newReq := func(t *testing.T, ctx context.Context, log *lineLog) *http.Request {
+		t.Helper()
+		req, err := http.NewRequestWithContext(withRetryLog(ctx, log.logf), http.MethodPost, url, strings.NewReader(requestBody))
+		require.NoError(t, err)
+		return req
+	}
+
+	t.Run("deadline_expires_during_backoff", func(t *testing.T) {
+		var log lineLog
+		base := &leaderRetryTransport{responses: []leaderRetryResponse{
+			{http.StatusServiceUnavailable, authLeaderUnknown},
+			{http.StatusOK, created},
+		}}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		rt := &LeaderRetryTransport{Base: base, Retries: 3, Wait: time.Minute}
+		resp, err := rt.RoundTrip(newReq(t, ctx, &log))
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		assert.Len(t, base.requests, 1, "requests sent")
+		assert.Empty(t, log.matching("leader retry"), "resend lines in %q", log.lines)
+	})
+
+	t.Run("body_rebuild_fails", func(t *testing.T) {
+		var log lineLog
+		base := &leaderRetryTransport{responses: []leaderRetryResponse{
+			{http.StatusServiceUnavailable, authLeaderUnknown},
+			{http.StatusOK, created},
+		}}
+		req := newReq(t, context.Background(), &log)
+		req.GetBody = func() (io.ReadCloser, error) { return nil, errors.New("body gone") }
+		rt := &LeaderRetryTransport{Base: base, Retries: 3, Wait: 0}
+		resp, err := rt.RoundTrip(req)
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+		assert.Len(t, base.requests, 1, "requests sent")
+		assert.Empty(t, log.matching("leader retry"), "resend lines in %q", log.lines)
+	})
+
+	t.Run("resend_is_logged_once_per_request", func(t *testing.T) {
+		var log lineLog
+		base := &leaderRetryTransport{responses: []leaderRetryResponse{
+			{http.StatusServiceUnavailable, authLeaderUnknown},
+			{http.StatusOK, created},
+		}}
+		rt := &LeaderRetryTransport{Base: base, Retries: 3, Wait: 0}
+		resp, err := rt.RoundTrip(newReq(t, context.Background(), &log))
+		require.NoError(t, err)
+		defer func() { _ = resp.Body.Close() }()
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Len(t, base.requests, 2, "requests sent")
+		assert.Len(t, log.matching("POST /api/v1/tenants/t1/provision: leader retry 1 got 503", "leader unknown"), 1,
+			"resend lines in %q", log.lines)
+		assert.Len(t, log.lines, len(base.requests)-1, "one line per resend: %q", log.lines)
+	})
 }

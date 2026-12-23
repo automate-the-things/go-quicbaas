@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"hash"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
@@ -150,7 +152,7 @@ func (s *Server) isClusterMode() bool {
 // replicated store so every other member trusts certificates it issued. It
 // retries with backoff until written or ctx is done.
 func (s *Server) publishClusterClientCA(ctx context.Context) error {
-	if !s.isClusterMode() || s.xkmsCA == nil || s.qrdbClient == nil {
+	if !s.isClusterMode() || s.clientCASnapshot().ca == nil || s.qrdbClient == nil {
 		return nil
 	}
 	key := clusterClientCAKey(s.config.Raft.NodeID)
@@ -205,7 +207,11 @@ func (s *Server) runClusterClientCAPublisher() {
 }
 
 func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
-	bundle, err := s.xkmsCA.CABundle()
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
+		return fmt.Errorf("the platform CA is not ready")
+	}
+	bundle, err := ca.CABundle()
 	if err != nil {
 		return fmt.Errorf("read platform CA bundle: %w", err)
 	}
@@ -217,6 +223,117 @@ func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
 		return err
 	}
 	return kv.Put(ctx, key, bundle)
+}
+
+// clientCAState is a copy of the CA state the node link and the cluster
+// client trust read: the platform CA and, in cluster mode, the member bundles
+// the last good refresh trusted.
+type clientCAState struct {
+	ca      xkmssdk.TrustedCA
+	members [][]byte
+	// sum identifies the member set the copy was taken from.
+	sum [sha256.Size]byte
+}
+
+// clientCASnapshot returns a copy of the CA state, the platform CA read under
+// the lock UpdateCA replaces it under and the member bundles under the lock
+// the refresh replaces them under. Every reader of that state reads this copy.
+func (s *Server) clientCASnapshot() clientCAState {
+	var state clientCAState
+	link := &s.nodeLinkCredential
+	link.mu.Lock()
+	state.ca = s.xkmsCA
+	link.mu.Unlock()
+	if s.config == nil || !s.isClusterMode() {
+		return state
+	}
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	state.members = append([][]byte(nil), c.bundles...)
+	state.sum = c.sum
+	c.mu.Unlock()
+	return state
+}
+
+// nodeLinkRootCAs returns the CAs a fleet node's certificate is verified
+// against when this server dials the node link: the platform CA bundle, which
+// signs fleet node certificates, and in cluster mode every member's published
+// bundle, so a node another member enrolled verifies too. It never holds the
+// other CAs the listener accepts client certificates from (the PIV login CA,
+// the operator tls_client_auth CA): those sign people and operator clients,
+// not fleet nodes. Nil when the platform bundle cannot be read.
+func (s *Server) nodeLinkRootCAs() *x509.CertPool {
+	state := s.clientCASnapshot()
+	if state.ca == nil {
+		return nil
+	}
+	if s.isClusterMode() {
+		s.startClusterClientCARefresh()
+	}
+	bundle, err := state.ca.CABundle()
+	if err != nil || len(bundle) == 0 {
+		return nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(bundle) {
+		return nil
+	}
+	for _, b := range state.members {
+		// Every cached bundle parsed when the refresh admitted it.
+		pool.AppendCertsFromPEM(b)
+	}
+	return pool
+}
+
+// NodeLinkTrustBundle returns, as PEM, the CAs a deployed fleet node must
+// trust for the control plane that dials its node link: this server's
+// platform CA bundle and, in cluster mode, every current member's published
+// bundle, so the node accepts the node-link credential of whichever member
+// dials it. Each certificate appears once. Nil while the platform CA is not
+// ready.
+func (s *Server) NodeLinkTrustBundle() []byte {
+	state := s.clientCASnapshot()
+	if state.ca == nil {
+		return nil
+	}
+	if s.isClusterMode() {
+		s.startClusterClientCARefresh()
+	}
+	bundle, err := state.ca.CABundle()
+	if err != nil || len(bundle) == 0 {
+		return nil
+	}
+	parts := append([][]byte{bundle}, state.members...)
+	return service.MergeCertificatePEM(parts...)
+}
+
+// nodeLinkTrustGeneration names the trust the node link verifies fleet nodes
+// against: a SHA-256 over the platform CA bundle and, in cluster mode, every
+// member's bundle in the order nodeLinkRootCAs appends them. It changes when
+// any of them does, which retires the backends dialed under the old trust
+// (remoteBackendPool). "" while the platform CA is not ready.
+func (s *Server) nodeLinkTrustGeneration() string {
+	state := s.clientCASnapshot()
+	if state.ca == nil {
+		return ""
+	}
+	bundle, err := state.ca.CABundle()
+	if err != nil || len(bundle) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	writeTrustPart(h, bundle)
+	for _, b := range state.members {
+		writeTrustPart(h, b)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+// writeTrustPart writes one length-prefixed bundle into a trust hash, so two
+// bundle lists hash alike only when they are the same list.
+func writeTrustPart(h hash.Hash, b []byte) {
+	_, _ = fmt.Fprintf(h, "%d:", len(b))
+	_, _ = h.Write(b)
 }
 
 // clusterClientCACache holds the member bundles the last good refresh
@@ -256,21 +373,23 @@ func (s *Server) clusterClientCASource() clusterClientCASource {
 // with no member bundles, base is returned unchanged. Only ClientCAs differs
 // from base; ClientAuth, Certificates and every other field are kept.
 //
-// It runs on every handshake and never reads the store: it serves the cached
-// set and, when that is older than clusterClientCARefreshInterval, starts a
+// It reads the member set through clientCASnapshot. It runs on every
+// handshake and never reads the store: it serves the cached set and, when that is older than clusterClientCARefreshInterval, starts a
 // refresh in the background, so a slow scan cannot stall a handshake.
 func (s *Server) clusterClientCAConfig(base *tls.Config) *tls.Config {
 	if base == nil || !s.isClusterMode() {
 		return base
 	}
 	s.startClusterClientCARefresh()
+	state := s.clientCASnapshot()
+	if len(state.members) == 0 {
+		return base
+	}
 	c := &s.clusterClientCAs
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.loaded || len(c.bundles) == 0 {
-		return base
-	}
-	if c.base == base && c.cfg != nil {
+	current := c.sum == state.sum
+	if current && c.base == base && c.cfg != nil {
 		return c.cfg
 	}
 	var pool *x509.CertPool
@@ -279,13 +398,17 @@ func (s *Server) clusterClientCAConfig(base *tls.Config) *tls.Config {
 	} else {
 		pool = x509.NewCertPool()
 	}
-	for _, b := range c.bundles {
+	for _, b := range state.members {
 		// Every cached bundle parsed when the refresh admitted it.
 		pool.AppendCertsFromPEM(b)
 	}
 	cfg := base.Clone()
 	cfg.ClientCAs = pool
-	c.base, c.cfg = base, cfg
+	// A refresh that replaced the set after the copy was taken has cleared
+	// the cache; a config built from the older copy is not cached over it.
+	if current {
+		c.base, c.cfg = base, cfg
+	}
 	return cfg
 }
 

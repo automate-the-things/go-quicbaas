@@ -296,12 +296,21 @@ sdlc:
     registry_username: ""               # push credential: the registry account ...
     registry_token_secret: ""           # ... the tenant secret holding its token (e.g. sdlc/registry/worker-image/token)
     registry_token_tenant: ""           # ... and the tenant whose secrets hold it
-    npm_registry_url: https://registry.npmjs.org
+    npm_registry_url: https://registry.npmjs.org  # must be https; an http URL is refused
     refresh_interval: 24h               # the daily pass — the only time npm is read
     pass_timeout: 1h
     smoke_model: claude-opus-5-5        # the Claude model every pass must prove
     smoke_host: ""                      # default: the agent registered from this node
 ```
+
+`npm_registry_url` must be an absolute `https` URL. The versions it answers
+become image tags and build arguments, so no configuration value allows
+plaintext. Configuration validation refuses an
+`sdlc.worker_image.npm_registry_url` that is not an absolute `https` URL (an
+`http` one included), so the daemon does not start until the key is corrected;
+the refusal names the key, not the URL. The registry client refuses such a URL
+too, and it refuses a redirect to any URL that is not `https`, checking the URL
+again after the caller's own redirect check, before the redirect is sent.
 
 Every key is also `QUICBAAS_SDLC_WORKER_IMAGE_*`. The loop starts only on a node
 with the SDLC module and a container engine; the boot log says which is missing.

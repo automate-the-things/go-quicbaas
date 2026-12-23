@@ -19,7 +19,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **signal-bridge** — the go-signal bridge — release 0.4.0-alpha — done
 
 ## Now
-- **iam** — one replicated OIDC signing key, so main Integration passes; `IAMService` mapped under authz, email-only login, invite self-registration, PIV attestation trust settings, a stable race pass — [#2343](../../issues/2343); DC: [#301](../../issues/301), [#377](../../issues/377), [#358](../../issues/358), [#800](../../issues/800), [#718](../../issues/718) — open
+- **iam** — account administration over go-qrdb's users, roles, tenants and auth factors on six transports and the CLI: suspension and separation of duties from go-qrdb, role administration through go-qrdb's role service, own user, role and policy storage removed as each replacement is pinned, the second factor re-exported from go-xkms, the GDPR records and login routing behind go-qrdb — DC: [#1657](../../issues/1657) — blocked: #3027 (pins), row `authorization` (role and user storage), go-qrdb #2761 `abac-policy-paging-quota` (policy storage), go-xkms #3543 `second-factor` (TOTP)
 - **scheduler** — guarded (CAS) writes for abandoned-run recovery and triage release — [#1676](../../issues/1676) — open
 - **orchestration** — RPCs always authenticated and gated by the role matrix; the session log neither overwrites events nor strands a conclusion; a pending task is claimed once across nodes — [#1677](../../issues/1677) — open
 - **accounts** — the spend cap is checked per turn — [#1678](../../issues/1678) — open
@@ -27,11 +27,11 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **sdlc** — webhook reviews, one-verb onboarding, adoption mode, the e2e gate and transport parity — [#1688](../../issues/1688) — open
 - **mcp-server** — the public MCP tool set matches its specification and is guarded — [#1692](../../issues/1692) — open
 - **software-factory** — triage, workers, review and merge run on QuicBaaS; company agents as standing MCP principals; MCP signing replaces the signing socket — [#1694](../../issues/1694); parity: [#2358](../../issues/2358), [#2359](../../issues/2359), [#2360](../../issues/2360), [#2361](../../issues/2361), [#2362](../../issues/2362), [#2363](../../issues/2363), [#2364](../../issues/2364), [#2365](../../issues/2365), [#2366](../../issues/2366), [#2367](../../issues/2367), [#2368](../../issues/2368); exit gate: [#2369](../../issues/2369) — open
-- **acme** — re-export the go-xkms ACME service; the own `/api/v1/acme/*` verbs are removed — DC: [#1327](../../issues/1327) — blocked: see issue
+- **acme** — re-export the go-xkms ACME service; the own `/api/v1/acme/*` verbs are removed — DC: [#1662](../../issues/1662) — blocked: see issue
 - **audit-logging** — the audit signing key is held in protected memory — DC: [#23](../../issues/23) — blocked: see issue
 - **authorization** — REST permissions derive from the operation; every local role, permission and check is replaced by go-qrdb's — DC: [#338](../../issues/338) — blocked: see issue
-- **certificate-authority** — re-export the go-xkms CA, with device identity issued by it; the own certificate service and second datastore are removed — DC: [#1327](../../issues/1327) — blocked: see issue
-- **composition** — the module route-collision guard does not depend on registration order — DC: [#477](../../issues/477) — blocked: see issue
+- **certificate-authority** — re-export the go-xkms CA, with device identity issued by it; the CA is built by the go-xkms host entry point and kept in the database; the own certificate service is removed — DC: [#1661](../../issues/1661) — blocked: see issue
+- **composition** — the node starts through the go-xkms host entry point, with no node, seal, sealed window, cluster transport, CA or first boot built here; the module route-collision guard does not depend on registration order — DC: [#1648](../../issues/1648) — blocked: waits on go-xkms `host-node`
 - **oauth2-oidc** — `acr` / `amr` emitted as documented; an xkms-issued FIDO2 login token verifies against the published JWKS — DC: [#392](../../issues/392), [#486](../../issues/486) — blocked: see issue
 - **object-storage** — object storage and dynamic secrets are tenant-isolated as the compliance model claims — DC: [#32](../../issues/32) — blocked: see issue
 - **secrets** — rotation policies are performed, not only stored — DC: [#723](../../issues/723) — blocked: see issue
@@ -58,7 +58,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **kms** — re-export go-xkms KMS; the own key store and backend router are removed — [#1321](../../pulls/1321) — blocked: held for approval
 - **multi-tenancy** — `tenant barrier unseal-share` takes its share off argv — DC: [#488](../../issues/488) — blocked: see issue
 - **multiprotocol-api** — go-qrdb's tenant and auth chain inherited on every transport — DC: [#1150](../../issues/1150), [#1141](../../issues/1141) — blocked: see issue
-- **object-storage** — an object storage provider per go-objstore backend and its SDK re-export; the Object storage navigation item after Dev complete — DC: [#1945](../../issues/1945); PDC: [#2043](../../issues/2043) — blocked: gates behind the landing change that succeeds [#1841](../../pulls/1841)
+- **object-storage** — objects, buckets and multipart served through go-qrdb `tenant-object-storage` over go-objstore `object-catalog`; `pkg/catalog` removed; the Object storage navigation item after Dev complete — DC: [#1673](../../issues/1673) — blocked: go-qrdb `tenant-object-storage` (go-qrdb#2745) and go-objstore `object-catalog` (go-objstore#342) in the pinned tags
 - **projects** — the project record serves the Software Factory on QuicBaaS — [milestone 33](../../milestone/33) — done
 - **rag** — re-export go-qrdb's RAG service; the own pipeline is removed — [#1321](../../pulls/1321) — blocked: held for approval
 - **ssh** — re-export the go-xkms SSH service; the own facade and key store are removed — [#1321](../../pulls/1321) — blocked: held for approval
@@ -94,12 +94,14 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **kubernetes-cri** — the CRI runtime and image services, stats and the streaming server over the node agent's runtime; `critest` passes — DC: [docs/kubernetes-cri/](docs/kubernetes-cri/) — open
 - **system-units** — every service outside the core as a system-tenant unit with a plugin manifest and its own principal; all-in-one, split and units modes from one manifest — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **agent-handover** — the agent restarts and upgrades without stopping any unit — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **openapi-generated** — the OpenAPI document generated from the route table and checked in CI — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **openapi-generated** — the OpenAPI document generated from the service descriptors and checked against them in CI — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **single-descriptor-services** — every service this project owns is served from its descriptor through the go-qrdb module seam, with no per-transport handler, route table, tool table or permission table here — DC: [#3802](../../issues/3802) — blocked: waits on go-qrdb `module-single-descriptor`, `module-shared-request-policy` and `module-transport-coverage-assert`, and on row `composition`
+- **single-descriptor-clients** — the SDK and the CLI call every service through its generated client over go-qrdb's connections, with no per-transport client here — DC: [#3803](../../issues/3803) — blocked: waits on go-qrdb `module-client-connections` and `module-embedded-derivation`, and on row `composition`
 - **iac-contract-extended** — the infrastructure-as-code contract for keys, CA definitions, object-storage backends, quotas, parameters and secret references — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **state-backend** — an endpoint that speaks the OpenTofu `http` state backend protocol, stored through object storage with a lock in go-qrdb — DC: [docs/SPEC.md](docs/SPEC.md) — open
 - **fleet-node-enrolment** — a fleet node enrolled from a declared object and a join credential — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — DC: [docs/SPEC.md](docs/SPEC.md) — open
-- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — DC: [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-qrdb** — one go-qrdb client, embedded or a dedicated go-qrdb cluster — PDC: [docs/SPEC.md](docs/SPEC.md) — open
+- **remote-xkms** — one go-xkms client for every operation, embedded or a dedicated go-xkms cluster — PDC: [docs/SPEC.md](docs/SPEC.md) — open
 - **plugin-namespace** — the plugin namespaces reserved on every surface and guarded in both directions — DC: [docs/plugin-namespace/](docs/plugin-namespace/) — open
 - **plugin-manifest** — the signed package and its manifest; a managed service and a plugin are one mechanism — DC: [docs/plugin-manifest/](docs/plugin-manifest/) — open
 - **plugin-capabilities** — a default-deny capability grant bound as a role, a delegation and signed policy — DC: [docs/plugin-capabilities/](docs/plugin-capabilities/) — open
@@ -121,6 +123,13 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **transparency-log** — go-quicbaas's records appended to go-xkms's transparency log through `sdk/go` — DC: [#1341](../../issues/1341) — blocked: waits on go-xkms's transparency log
 - **release-signing-key** — the tenant release signing key as the default signer of images and CoRIM, with a key named per repository, re-exported through `sdk/go` — DC: [#1834](../../issues/1834) — blocked: waits on go-xkms#1697
 - **devices** — the go-xkms device permission family and the tenant-scoped paired-device registry re-exported through the mounted xkms module; no device permission or registry of go-quicbaas's own — [docs/SPEC.md](docs/SPEC.md) — blocked: code lands after the release candidate
+- **unified-login** — one implementation per sign-in method and one session authority per node; the pins move to the go-qrdb and go-xkms releases with the ceremony — [#3768](../../issues/3768) — blocked: waits on #3027 and the go-qrdb and go-xkms releases
+- **sdlc-entity-stores** — the SDLC module's records behind go-qrdb's `GenericDAO`, with guarded writes that hold across nodes — [#2783](../../issues/2783) — blocked: waits on the pin move and go-qrdb `tenant-dao-opener`
+- **orchestration-entity-stores** — the orchestration records behind go-qrdb's `GenericDAO`, each in its tenant's store — [#2762](../../issues/2762) — blocked: waits on the pin move and go-qrdb `tenant-dao-opener`
+- **engine-profiles** — the engine carries profiles and the SDLC is the first; a server without it serves no SDLC surface — [#2694](../../issues/2694) — blocked: after the factory milestone
+- **ca-issuing-hierarchy** — the root signs intermediates only; a platform intermediate issues leaves and a sibling EK issuer issues EK certificates — [#3410](../../issues/3410) — blocked: waits on row `composition`
+- **vtpm-reexport** — the go-xkms vTPM verbs on the six transports; results carry the anchor class and policy can refuse the weaker ones — [#3417](../../issues/3417) — blocked: waits on the go-xkms vTPM rows
+- **failover-fencing** — after a promotion every store and unit start refuses the previous fencing epoch — [#3373](../../issues/3373) — blocked: after dev complete; waits on go-qrdb `async-replica`
 
 ## Future
 - **identity-refactor** — the identity surface layered over go-qrdb's primitives; authentication on UI routes — [docs/SPEC.md](docs/SPEC.md) — open
