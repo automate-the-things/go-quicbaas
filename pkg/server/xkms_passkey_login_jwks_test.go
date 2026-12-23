@@ -223,7 +223,7 @@ func newXKMSPasskeyLoginModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule 
 			return svc
 		},
 		xkmssdk.WithServiceModuleQRDBClient(srv.GetQRDBNodeClient),
-		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(srv.config.IAM.WebAuthn, true)),
+		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(srv.config.IAM.WebAuthn)),
 		xkmssdk.WithServiceModuleWebAuthnCredentialStoreDecorator(decorator),
 		xkmssdk.WithServiceModuleSession(&xkmssdk.ServiceModuleSessionOptions{}),
 	)

@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -186,8 +187,18 @@ func (p *OIDCProvider) IssueRefreshForSessionBearer(ctx context.Context, bearer 
 	})
 }
 
-// RefreshSession redeems a refresh credential: it validates and rotates the
-// presented token and mints a renewed access token for the same session.
+// consumeRefreshToken spends the refresh credential jti through storage's
+// conditional revocation, refusing a storage without ConditionalTokenRevoker:
+// a refresh fails closed rather than letting two redemptions of one
+// credential both succeed.
+func consumeRefreshToken(ctx context.Context, storage any, jti string) (bool, error) {
+	revoker, ok := storage.(ConditionalTokenRevoker)
+	if !ok {
+		return false, &SessionRefreshRotationUnsupportedError{}
+	}
+	return revoker.RevokeTokenIfLive(ctx, jti)
+}
+
 // SessionRefreshUnknownTokenError reports that the token store holds no
 // credential with the presented value: this provider never issued it, or the
 // store dropped it. A caller that fronts another issuer's refresh route uses it
@@ -212,6 +223,8 @@ func (e *SessionRefreshUnknownTokenError) Unwrap() error {
 	return e.Rejected
 }
 
+// RefreshSession redeems a refresh credential: it validates and rotates the
+// presented token and mints a renewed access token for the same session.
 func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshRequest) (*SessionTokens, error) {
 	if req.RefreshToken == "" {
 		return nil, &SessionRefreshTokenRequiredError{}
@@ -254,6 +267,18 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	if !stored.Expires.IsZero() && !time.Now().Before(stored.Expires) {
 		return nil, &SessionRefreshRejectedError{Reason: "refresh token expired"}
 	}
+	// Read the account's revocation generation once, before anything is
+	// minted, and stamp it on everything this renewal stores. A credential
+	// from before the account's last logout-all is refused, and if that
+	// logout lands while this renewal runs, what the renewal stores carries
+	// the old generation and is refused in turn.
+	generation, err := p.tokenService.currentRevocationGeneration(ctx, stored.TenantID, tokenOwner(stored))
+	if err != nil {
+		return nil, &TokenRevocationCheckError{Cause: err}
+	}
+	if generation != nil && tokenGeneration(stored) < *generation {
+		return nil, &SessionRefreshRejectedError{Reason: "refresh token revoked"}
+	}
 
 	session := TokenSessionContext{}
 	if stored.Session != nil {
@@ -287,9 +312,25 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		return nil, err
 	}
 
-	// Rotation spends the presented credential with a conditional
-	// revocation, an optional TokenStorage capability: a store without it
-	// cannot refuse a concurrent replay, so the refresh fails closed.
+	// Rotation mints everything first and spends the presented credential
+	// LAST, so a failure at any step leaves the chain where it was: the
+	// presented credential still renews, and the client retries. Revoking
+	// first (as this used to) meant any failure after the revoke left the
+	// chain revoked with no successor, and the user was logged out at the
+	// next renewal (#282). The order is: the renewed access token, then the
+	// successor refresh credential, prepared and stored, then the spend. The
+	// spend is a conditional revocation, an optional TokenStorage capability,
+	// that revokes the presented credential only while it is still live, so
+	// of concurrent redemptions exactly one wins and the other is refused as
+	// a replay. A store without that capability cannot refuse a concurrent
+	// replay, so the refresh fails closed before anything is minted.
+	//
+	// Minting first does not open a window where the client holds two live
+	// refresh credentials. The new values exist only in this call until the
+	// spend has succeeded; on any failure or a lost spend they are never
+	// returned, and what was stored for them is revoked again. If that
+	// compensating revoke fails too, the record left behind resolves a secret
+	// nobody holds.
 	revoker, ok := p.tokenService.storage.(ConditionalTokenRevoker)
 	if !ok {
 		return nil, &SessionRefreshRotationUnsupportedError{}
@@ -332,23 +373,17 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		// so the renewed bearer asserts exactly what the login proved. A
 		// session that proved nothing carries nothing here and renews the same
 		// way.
-		AttestLevel:  session.AttestLevel,
-		AttestAAGUID: session.AttestAAGUID,
-		Confirmation: cnf,
+		AttestLevel:          session.AttestLevel,
+		AttestAAGUID:         session.AttestAAGUID,
+		Confirmation:         cnf,
+		RevocationGeneration: generation,
 	}
-	// The renewed access token and the replacement credential are minted and
-	// stored BEFORE the presented credential is spent, so a signing or
-	// storage failure leaves it live and the client's retry succeeds. Until
-	// this call returns them, nobody holds either value, so neither is a
-	// second live credential anyone can present; when the spend fails or
-	// loses to a concurrent redemption, both are revoked again and only the
-	// winner's tokens remain.
 	accessToken, err := p.tokenService.GenerateAccessToken(ctx, claims)
 	if err != nil {
 		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, "", err)
 	}
 
-	rotated, rotatedJTI, refreshExpiresAt, err := p.tokenService.issueRefreshCredentialRecord(ctx, SessionRefreshOptions{
+	rotated, successor, err := p.tokenService.prepareRefreshCredential(SessionRefreshOptions{
 		Subject:  stored.Subject,
 		TenantID: stored.TenantID,
 		ClientID: stored.ClientID,
@@ -358,17 +393,24 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	if err != nil {
 		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, "", err)
 	}
+	successor.RevocationGeneration = generation
+	if err := p.tokenService.storeRefreshCredential(ctx, successor); err != nil {
+		// A store that fails part-way may still have persisted the record,
+		// so the successor is revoked too.
+		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, successor.JTI, err)
+	}
 
-	// Of two concurrent redemptions of one credential exactly one spends it,
-	// and the other is refused as a replay.
+	// The last write, and the only one that touches the presented credential.
 	spent, err := revoker.RevokeTokenIfLive(withTokenTenant(ctx, stored.TenantID), stored.JTI)
 	if err != nil {
-		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, rotatedJTI, &sessionRefreshStoreError{Cause: err})
+		// A store failure is an outage, not a rejected credential.
+		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, successor.JTI, &sessionRefreshStoreError{Cause: err})
 	}
 	if !spent {
-		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, rotatedJTI,
+		return nil, p.discardUnissuedRefresh(ctx, stored.TenantID, claims.JTI, successor.JTI,
 			&SessionRefreshRejectedError{Reason: "refresh token revoked"})
 	}
+	refreshExpiresAt := successor.Expires
 
 	return &SessionTokens{
 		AccessToken:      accessToken,
@@ -435,16 +477,24 @@ func (p *OIDCProvider) discardUnissuedRefresh(ctx context.Context, tenantID, acc
 // A non-zero absoluteExpiry pins the session's original deadline so rotation
 // cannot extend the session; a zero value starts a new RefreshTokenTTL window.
 func (s *TokenService) issueRefreshCredential(ctx context.Context, opts SessionRefreshOptions, absoluteExpiry time.Time) (string, time.Time, error) {
-	value, _, expires, err := s.issueRefreshCredentialRecord(ctx, opts, absoluteExpiry)
-	return value, expires, err
+	value, record, err := s.prepareRefreshCredential(opts, absoluteExpiry)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if err := s.storeRefreshCredential(ctx, record); err != nil {
+		return "", time.Time{}, err
+	}
+	return value, record.Expires, nil
 }
 
-// issueRefreshCredentialRecord is issueRefreshCredential that also returns
-// the stored record's JTI.
-func (s *TokenService) issueRefreshCredentialRecord(ctx context.Context, opts SessionRefreshOptions, absoluteExpiry time.Time) (string, string, time.Time, error) {
+// prepareRefreshCredential mints a refresh credential's secret value and the
+// record that resolves it, without writing anything. Rotation prepares the
+// successor before it touches the presented credential, so every step here
+// that can fail (entropy, the JTI) fails while the presented one is intact.
+func (s *TokenService) prepareRefreshCredential(opts SessionRefreshOptions, absoluteExpiry time.Time) (string, *Token, error) {
 	raw, err := xkms.Rand(refreshTokenEntropyBytes)
 	if err != nil {
-		return "", "", time.Time{}, &SessionRefreshEntropyError{Cause: err}
+		return "", nil, &SessionRefreshEntropyError{Cause: err}
 	}
 	value := base64.RawURLEncoding.EncodeToString(raw)
 
@@ -456,14 +506,15 @@ func (s *TokenService) issueRefreshCredentialRecord(ctx context.Context, opts Se
 
 	jti, err := generateJTI()
 	if err != nil {
-		return "", "", time.Time{}, err
+		return "", nil, err
 	}
 
 	session := opts.Session
-	record := &Token{
+	return value, &Token{
 		JTI:       jti,
 		Subject:   opts.Subject,
 		TenantID:  opts.TenantID,
+		UserID:    session.UserID,
 		ClientID:  opts.ClientID,
 		Scopes:    opts.Scopes,
 		Expires:   expires,
@@ -471,11 +522,23 @@ func (s *TokenService) issueRefreshCredentialRecord(ctx context.Context, opts Se
 		TokenType: TokenTypeRefresh,
 		ValueHash: HashTokenValue(value),
 		Session:   &session,
+	}, nil
+}
+
+// storeRefreshCredential persists a prepared refresh record under its own
+// tenant.
+func (s *TokenService) storeRefreshCredential(ctx context.Context, record *Token) error {
+	if record.RevocationGeneration == nil {
+		gen, err := s.currentRevocationGeneration(ctx, record.TenantID, tokenOwner(record))
+		if err != nil {
+			return &SessionRefreshStorageError{Cause: err}
+		}
+		record.RevocationGeneration = gen
 	}
-	if err := s.storage.StoreToken(withTokenTenant(ctx, opts.TenantID), record); err != nil {
-		return "", "", time.Time{}, &SessionRefreshStorageError{Cause: err}
+	if err := s.storage.StoreToken(withTokenTenant(ctx, record.TenantID), record); err != nil {
+		return &SessionRefreshStorageError{Cause: err}
 	}
-	return value, jti, expires, nil
+	return nil
 }
 
 // withTokenTenant scopes a context to the token's tenant under go-qrdb's
@@ -492,4 +555,15 @@ func withTokenTenant(ctx context.Context, tenantID string) context.Context {
 		return ctx
 	}
 	return tenantctx.WithTenant(ctx, tenantID)
+}
+
+// revokeAbandoned revokes a token that a failed or losing refresh minted and
+// never returned to a client. The refresh reports its own error either way;
+// a revoke that fails is logged with the operation, tenant and token ID, so
+// an unrevoked orphan can be found and revoked.
+func revokeAbandoned(ctx context.Context, storage TokenStorage, tenantID, jti, op string) {
+	if err := storage.RevokeToken(ctx, jti); err != nil {
+		slog.WarnContext(ctx, "iam: failed to revoke a token an abandoned refresh minted",
+			"op", op, "tenant", tenantID, "jti", jti, "error", err)
+	}
 }

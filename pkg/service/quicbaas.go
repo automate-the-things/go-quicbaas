@@ -491,6 +491,11 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 		svc.kmsService = kmsImpl
 	}
 
+	// schedulerStarted is true only once SchedulerEngine.Start has
+	// succeeded: an engine that failed to start runs no job, so nothing may
+	// rely on it to perform a deadline.
+	schedulerStarted := false
+
 	// Initialize Scheduler if enabled
 	if b.config.EnableScheduler && svc.kvStoreProvider != nil {
 		schedulerConfig := &scheduler.SchedulerConfig{
@@ -577,10 +582,21 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 			// The error stays non-fatal, as it was when this ran in a
 			// goroutine: a scheduler that will not start must not fail the
 			// construction of every other service on the facade.
+			// The secrets rotation job is registered after the scheduler
+			// starts; its interval is refused here, before the engine runs,
+			// so a bad value leaves no running scheduler behind a failed
+			// construction.
+			if b.secretsManager != nil {
+				if _, err := schedulerhandlers.SecretsRotationJob(b.secretsRotationScanInterval); err != nil {
+					return nil, err
+				}
+			}
 			if err := svc.schedulerEngine.Start(context.Background()); err != nil {
 				if logger != nil {
 					logger.Errorf("Scheduler failed to start: %v", err)
 				}
+			} else {
+				schedulerStarted = true
 			}
 
 			if logger != nil {
@@ -616,7 +632,25 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	// Initialize Secrets service if secrets manager is provided
 	if b.secretsManager != nil {
 		if secretsMgr, ok := b.secretsManager.(interfaces.SecretsManager); ok {
-			svc.secretsService = newSecretsService(secretsMgr, logger)
+			secretsImpl := newSecretsService(secretsMgr, logger)
+			svc.secretsService = secretsImpl
+			// Rotation policies are performed by a scheduler system job,
+			// so a cluster rotates each due secret exactly once.
+			if engine, ok := svc.schedulerEngine.(*scheduler.SchedulerEngine); ok && engine != nil && schedulerStarted {
+				if err := registerSecretsRotation(engine, secretsImpl, b.secretsRotationScanInterval); err != nil {
+					// The scheduler is already running and Build returns no
+					// handle to close: stop it here, or its polling goroutine
+					// and persisted jobs outlive the failed construction.
+					stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					defer cancel()
+					if stopErr := svc.schedulerEngine.Stop(stopCtx); stopErr != nil {
+						return nil, stderrors.Join(err, fmt.Errorf("stop scheduler after failed construction: %w", stopErr))
+					}
+					return nil, err
+				}
+			} else {
+				secretsImpl.rotationUnscheduled = true
+			}
 		}
 	}
 
@@ -2301,7 +2335,9 @@ type transactionService struct {
 // ExecuteTransaction, the verb that carries the entry point's declared
 // transaction:execute permission. qrdb evaluates the compares and applies the
 // branch atomically, so the caller needs no kv:get or batch:execute grant, and
-// a refusal is returned as an error instead of steering the branch.
+// a refusal is returned as an error instead of steering the branch. The reply
+// carries qrdb's commit revision and, for each committed put, the key's stored
+// version read at that revision (see transactionOpResponses).
 func (t *transactionService) Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error) {
 	start := time.Now()
 	if t.svc.metrics != nil {
@@ -2333,19 +2369,26 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 		shardID = 1
 	}
 
-	result, err := t.executeTransaction(ctx, shardID, txReq)
+	client, err := t.svc.qrdbForShard(shardID)
 	if err != nil {
 		if t.svc.metrics != nil {
 			t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
 		}
-		return nil, err
+		return nil, qrdbFailure("service.Transaction", err)
+	}
+	result, err := client.Transaction().ExecuteTransaction(ctx, txReq)
+	if err != nil {
+		if t.svc.metrics != nil {
+			t.svc.metrics.requestsTotal.With("Transaction", "error").Inc()
+		}
+		return nil, qrdbFailure("service.Transaction", err)
 	}
 
-	ops := req.Success
+	ops, qrdbOps := req.Success, txReq.SuccessOps
 	if !result.Succeeded {
-		ops = req.Failure
+		ops, qrdbOps = req.Failure, txReq.FailureOps
 	}
-	responses := t.transactionOpResponses(ops, result.Responses)
+	responses := transactionOpResponses(ctx, func() (qrdbtransport.MVCCClient, error) { return mvccClient(client) }, ops, qrdbOps, result)
 
 	resp := &TransactionResponse{
 		Succeeded: result.Succeeded,
@@ -2360,18 +2403,6 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	}
 
 	return resp, nil
-}
-
-func (t *transactionService) executeTransaction(ctx context.Context, shardID uint64, txReq *qrdbtransport.TransactionRequest) (*qrdbtransport.TransactionResponse, error) {
-	client, err := t.svc.qrdbForShard(shardID)
-	if err != nil {
-		return nil, qrdbFailure("service.Transaction", err)
-	}
-	result, err := client.Transaction().ExecuteTransaction(ctx, txReq)
-	if err != nil {
-		return nil, qrdbFailure("service.Transaction", err)
-	}
-	return result, nil
 }
 
 // qrdbFailure wraps an error from a qrdb SDK verb. A qrdb authorization
@@ -2558,20 +2589,76 @@ func qrdbTransactionOps(ops []*TransactionOp, keyOf keyBuilder) ([]qrdbtransport
 }
 
 // transactionOpResponses pairs the executed branch with qrdb's per-operation
-// results, which arrive in the branch's order.
-func (t *transactionService) transactionOpResponses(ops []*TransactionOp, results []qrdbtransport.OpResponse) []*TransactionOpResponse {
+// results, which arrive in the branch's order, and reports each key's real
+// version. qrdb's transaction reply carries the commit revision but no
+// per-key version, so the version of each key a committed put wrote is read
+// at that revision: the read sees exactly the state this transaction
+// committed, whatever writes followed it. A deleted key reports version 0.
+// The writes have committed by then, so a failed version read does not fail
+// the transaction: that operation reports version 0 and the read's error.
+func transactionOpResponses(ctx context.Context, mvccOf func() (qrdbtransport.MVCCClient, error), ops []*TransactionOp, qrdbOps []qrdbtransport.Op, result *qrdbtransport.TransactionResponse) []*TransactionOpResponse {
+	var mvcc qrdbtransport.MVCCClient
+	var mvccErr error
+	resolved := false
 	timestamp := time.Now().UnixNano()
 	responses := make([]*TransactionOpResponse, 0, len(ops))
 	for i, op := range ops {
-		responses = append(responses, &TransactionOpResponse{
+		resp := &TransactionOpResponse{
 			OpType:     op.OpType,
 			EntityType: op.EntityType,
 			ID:         op.ID,
-			Success:    i < len(results) && results[i].Succeeded,
+			Success:    i < len(result.Responses) && result.Responses[i].Succeeded,
 			Timestamp:  timestamp,
-		})
+		}
+		if resp.Success && op.OpType == TransactionOpTypePut && i < len(qrdbOps) {
+			if !resolved {
+				mvcc, mvccErr = mvccOf()
+				resolved = true
+			}
+			version, err := uint64(0), mvccErr
+			if err == nil {
+				version, err = committedKeyVersion(ctx, mvcc, qrdbOps[i].Key, result.Revision)
+			}
+			if err != nil {
+				resp.Error = fmt.Sprintf("read version of %s %d at revision %d: %v", op.EntityType, op.ID, result.Revision, err)
+			}
+			resp.Version = version
+		}
+		responses = append(responses, resp)
 	}
 	return responses
+}
+
+// committedKeyVersion reads key's per-key version at the transaction's commit
+// revision. A revision that is not positive, or a read that finds no key,
+// is an error: a committed put always leaves its key at its revision.
+// mvccClient returns client's MVCC client. qrdb's Client.MVCC panics when the
+// transport does not implement MVCC; that is returned as an error, so the
+// transaction that has already committed is not lost to a panic.
+func mvccClient(client *qrdbsdk.Client) (mvcc qrdbtransport.MVCCClient, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			mvcc, err = nil, fmt.Errorf("qrdb transport offers no MVCC reads: %v", r)
+		}
+	}()
+	return client.MVCC(), nil
+}
+
+func committedKeyVersion(ctx context.Context, mvcc qrdbtransport.MVCCClient, key []byte, revision int64) (uint64, error) {
+	if revision <= 0 {
+		return 0, fmt.Errorf("transaction reply carries no commit revision (%d)", revision)
+	}
+	kv, err := mvcc.GetAtRevision(ctx, string(key), revision)
+	if err != nil {
+		return 0, err
+	}
+	if kv == nil {
+		return 0, fmt.Errorf("key absent at revision %d", revision)
+	}
+	if kv.Version < 0 {
+		return 0, fmt.Errorf("store returned negative key version %d", kv.Version)
+	}
+	return uint64(kv.Version), nil
 }
 
 func (t *transactionService) validateTransactionRequest(req *TransactionRequest) error {

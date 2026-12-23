@@ -90,6 +90,68 @@ func TestPEPSingleCheck(t *testing.T) {
 	assert.NotZero(t, response.EvaluationTimeNs)
 }
 
+// TestPEPCheck_TenantCallerNamingSystemSubject_NamesWithheld drives the REST
+// PEP check as a tenant caller whose request names a subject of the system
+// tenant, allowed by a system-tenant policy. Who sees the policy's names
+// follows the authenticated caller, not the subject the body names, so the
+// response carries the system-policy label, no rule and no policy name in
+// the reason (#2944).
+func TestPEPCheck_TenantCallerNamingSystemSubject_NamesWithheld(t *testing.T) {
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+	admin := cluster.asSystemAdmin()
+
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
+
+	policyName := fmt.Sprintf("attribution-visibility-%d", time.Now().UnixNano())
+	resourcePrefix := policyName + "/"
+	policy := map[string]interface{}{
+		"apiVersion": "abac.quicbaas.io/v1",
+		"kind":       "Policy",
+		"metadata": map[string]interface{}{
+			"name":   policyName,
+			"tenant": iam.SystemTenantID,
+		},
+		"spec": map[string]interface{}{
+			"subjects": map[string]interface{}{
+				"authenticated": true,
+			},
+			"rules": []map[string]interface{}{
+				{
+					"name":      "platform-read",
+					"effect":    "allow",
+					"actions":   []string{"read"},
+					"resources": []string{resourcePrefix + "**"},
+				},
+			},
+		},
+	}
+	policiesPath := fmt.Sprintf("/api/v1/tenants/%s/policies", iam.SystemTenantID)
+	require.NoError(t, admin.postJSON(policiesPath, policy, nil))
+	defer func() {
+		assert.NoError(t, admin.deleteJSON(policiesPath+"/"+policyName))
+	}()
+
+	checkReq := map[string]interface{}{
+		"subject": map[string]interface{}{
+			"id":            "platform-user",
+			"tenant_id":     iam.SystemTenantID,
+			"authenticated": true,
+		},
+		"action":   "read",
+		"resource": resourcePrefix + "file.txt",
+	}
+
+	var response iam.CheckResponse
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response))
+	require.True(t, response.Allowed, "the system-tenant policy grants the subject")
+	assert.Equal(t, "(system tenant policy)", response.MatchedPolicy)
+	assert.Empty(t, response.MatchedRule)
+	assert.NotContains(t, response.Reason, policyName)
+}
+
 // TestPEPBatchCheck tests batch policy enforcement checks.
 func TestPEPBatchCheck(t *testing.T) {
 	cluster := setupTestCluster(t)
