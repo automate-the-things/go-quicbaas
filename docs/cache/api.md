@@ -12,11 +12,13 @@ Unix is gRPC over a Unix socket, so its column equals gRPC. The gRPC service is 
 | Capability | REST | gRPC | QUIC | MCP | Unix | Embedded | Permission |
 |---|---|---|---|---|---|---|---|
 | Read statistics | `GET /api/v1/cache/stats` | `GetCacheStats` | `MISSING` | `quicbaas_cache_stats` | `GetCacheStats` | `GetCacheStats` | `admin:status` |
-| Clear the cache | `POST /api/v1/cache/clear` | `ClearCache` | `MISSING` | `quicbaas_cache_clear` | `ClearCache` | `ClearCache` | `admin:capabilities` |
+| Clear the cache | `POST /api/v1/cache/clear` | `ClearCache` | `MISSING` | `quicbaas_cache_clear` | `ClearCache` | `ClearCache` | `shared_state:manage` |
 | Read the configuration | `GET /api/v1/cache/config` | `GetCacheConfig` | `MISSING` | `quicbaas_cache_config_get` | `GetCacheConfig` | `GetCacheConfig` | `admin:status` |
 | Change size or TTL | `PUT /api/v1/cache/config` | `UpdateCacheConfig` | `MISSING` | `quicbaas_cache_config_update` | `UpdateCacheConfig` | `UpdateCacheConfig` | `admin:capabilities` |
 | Per-entity statistics, clear, enable, disable | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | — |
 | Warm the cache | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | `MISSING` | — |
+
+Every tenant shares the one cache, so a clear crosses tenants. Only the Security Officer role holds `shared_state:manage`, and the authorization decision also requires the system Security Officer role itself. A tenant Admin gets 403 (#1656). So does the system Owner, although a first boot in the standard posture gives it every permission.
 
 The MCP tools for statistics and clear accept `entityType`, and `quicbaas_cache_clear` accepts `all`. The server ignores both: statistics cover the whole cache and a clear removes every entry.
 

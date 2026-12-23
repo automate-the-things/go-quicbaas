@@ -677,6 +677,13 @@ type TokenSessionContext struct {
 	// (cnf.jkt). When set, a refresh MUST present a DPoP proof over the same
 	// key, and the renewed access token stays bound to it.
 	Jkt string `json:"jkt,omitempty" yaml:"jkt,omitempty"`
+
+	// Origin names the issuer that minted the session: "session" for a login
+	// session (IssueSessionRefresh, IssueHardwareTokens), empty for an OAuth
+	// grant. Session refresh redeems only a "session" credential, so an OAuth
+	// refresh token, whose grant authenticated a client, cannot be renewed at
+	// the unauthenticated session refresh route.
+	Origin string `json:"origin,omitempty" yaml:"origin,omitempty"`
 }
 
 // Policy represents an ABAC policy document.
@@ -1268,9 +1275,12 @@ func (t *Token) IsExpired() bool {
 }
 
 // PolicyQuotaChecker is the tenant manager's write gate a policy create
-// passes before it is stored.
+// passes before it is stored. stored is the number of policies the tenant
+// holds now, counted from the policy store: the limit is checked against
+// what is stored, never against a usage counter that policy writes would
+// have to keep in step.
 type PolicyQuotaChecker interface {
-	CheckQuota(ctx context.Context, tenantID, resourceType string) error
+	CheckPolicyQuota(ctx context.Context, tenantID string, stored int64) error
 }
 
 // PolicyEngineOptions configures the policy engine.
@@ -1306,8 +1316,9 @@ type PolicyEngineOptions struct {
 	// ErrSimulatorUnavailable).
 	Simulator PolicySimulator
 
-	// Quota gates policy creates through the tenant manager's CheckQuota,
-	// which applies the tenant's policy limit and refuses writes into a
+	// Quota gates policy creates through the tenant manager's
+	// CheckPolicyQuota, which applies the tenant's policy limit to the
+	// policies the tenant holds and refuses writes into a
 	// tenant whose abandoned self-registration is being discarded. Nil
 	// disables the gate (embedded/test contexts with no tenant manager).
 	Quota PolicyQuotaChecker

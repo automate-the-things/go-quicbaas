@@ -205,7 +205,7 @@ The storage barrier: status, initialization, seal/unseal, rekey, recovery keys a
 |-----------|-------------|
 | `BarrierStatus` (status) | Returns the barrier state (fields below) |
 | `BarrierInitialize` (initialize) | Initializes a single-key (master key) barrier |
-| `BarrierInitializeShamir` (initialize-shamir) | Initializes a Shamir barrier; returns only `threshold`, `total_shares` and `share_count` |
+| `BarrierInitializeShamir` (initialize-shamir) | Removed (#1830): answers `CodeUnimplemented`, or `PermissionDenied` over gRPC and Unix. `quicbaasd init --barrier-strategy shamir` records the split |
 | `BarrierUnseal` (unseal) | Unseals a single-key barrier |
 | `BarrierUnsealWithShare` / `BarrierUnsealWithShares` (unseal-share) | Submits one or more Shamir shares toward the unseal threshold |
 | `BarrierSeal` (seal) | Seals the barrier; data is unreachable until it is unsealed |
@@ -213,7 +213,7 @@ The storage barrier: status, initialization, seal/unseal, rekey, recovery keys a
 | `BarrierGenerateRecoveryKeys`, `BarrierRecoverWithKeys`, `BarrierHasRecoveryKeys`, `BarrierDeleteRecoveryKeys` (recovery) | Manage recovery keys; generation returns only `threshold`, `total` and `share_count` |
 | `BarrierGenerateRootToken` (root-token) | Generates a root token, a separate operation from initialization |
 
-Shamir init, rekey and recovery-key generation return counts only. Each share is sealed to an enrolled officer, who claims it through the share-claim flow (`OfficerRegister`, `ShareClaimBegin`, `ShareClaimComplete`; the `Recovery*` variants for recovery officers). A root token is never part of an init result; it comes from the root-token operation.
+Rekey and recovery-key generation return counts only. Each share is sealed to an enrolled officer, who claims it through the share-claim flow (`OfficerRegister`, `ShareClaimBegin`, `ShareClaimComplete`; the `Recovery*` variants for recovery officers). A root token is never part of an init result; it comes from the root-token operation.
 
 **Barrier status fields:**
 - `sealed` - Whether the barrier is currently sealed

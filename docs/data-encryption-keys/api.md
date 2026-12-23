@@ -4,8 +4,8 @@
 > The capability on every transport, with permissions. Feature folder: `docs/data-encryption-keys/`.
 
 Two DEK surfaces are in the SDK. The tenant keyring is go-qrdb's and is
-served on every transport. The path-addressed DEK client is reached only on
-the embedded transport.
+served on every transport. The path-addressed DEK client is retired: no
+transport serves it.
 
 ## Tenant keyring — `Security().TenantDEK()`
 
@@ -37,24 +37,32 @@ gRPC or Unix: the call is refused as unimplemented.
 ## Path-addressed DEKs — `Security().DEK()`, service `quicbaas.DEK`
 
 The SDK package `sdk/go/client/dek` sends eleven methods to the service
-`quicbaas.DEK`. Only the embedded transport serves them, in process, from
-`pkg/service`. The server registers no `/api/v1/kms/deks` route, no
-`quicbaas.kms.v1.DEKManagement` gRPC service and no `quicbaas_dek_*` MCP
-tool, so the SDK's REST, QUIC and MCP requests are not served, and its gRPC
-and Unix transports answer unimplemented.
+`quicbaas.DEK`. No transport serves them (row #1653). The server registers no
+`/api/v1/kms/deks` route, no `quicbaas.kms.v1.DEKManagement` gRPC service and no
+`quicbaas_dek_*` MCP tool, so the SDK's REST, QUIC and MCP requests are not
+served, and its gRPC and Unix transports answer unimplemented. The embedded
+transport registers none of the eleven methods under `quicbaas.DEK` or
+`quicbaas.KMS`, and each answers its `*embedded.UnknownMethodError`. No
+transport advertises the `dek` family in its capabilities report. The SDK
+package and `Security().DEK()` are retired next; the tenant keyring replaces
+them.
+
+`TestDEKPathAddressedSurfaceRetired` (`test/integration/cli`) proves this on
+REST, QUIC and MCP, and `TestDEKPathAddressedSurfaceRetired_Embedded`
+(`test/integration/transport`) on the embedded transport.
 
 | SDK method | REST request the SDK sends (not served) | gRPC and Unix | MCP | Embedded | Permission |
 |---|---|---|---|---|---|
-| `CreateDEK` | `POST /api/v1/kms/deks` | MISSING | MISSING | `quicbaas.DEK/CreateDEK` | — |
-| `GetDEK` | `GET /api/v1/kms/deks/{path}` | MISSING | MISSING | `quicbaas.DEK/GetDEK` | — |
-| `ListDEKs` | `GET /api/v1/kms/deks` | MISSING | MISSING | `quicbaas.DEK/ListDEKs` | — |
-| `RotateDEK` | `POST /api/v1/kms/deks/{path}/rotate` | MISSING | MISSING | `quicbaas.DEK/RotateDEK` | — |
-| `DeleteDEK` | `DELETE /api/v1/kms/deks/{path}` | MISSING | MISSING | `quicbaas.DEK/DeleteDEK` | — |
-| `GetDEKStatus` | `GET /api/v1/kms/deks/{path}/status` | MISSING | MISSING | `quicbaas.DEK/GetDEKStatus` | — |
-| `SetDefaultDEK` | `POST /api/v1/kms/deks/{path}/set-default` | MISSING | MISSING | `quicbaas.DEK/SetDefaultDEK` | — |
-| `SetDEKSafety` | `PUT /api/v1/kms/deks/{path}/safety` | MISSING | MISSING | `quicbaas.DEK/SetDEKSafety` | — |
-| `ClearDEKSafety` | `DELETE /api/v1/kms/deks/{path}/safety` | MISSING | MISSING | `quicbaas.DEK/ClearDEKSafety` | — |
-| `StartReencryption` | `POST /api/v1/kms/deks/{path}/reencrypt` | MISSING | MISSING | `quicbaas.DEK/StartReencryption` | — |
-| `GetReencryptionProgress` | `GET /api/v1/kms/deks/{path}/reencrypt` | MISSING | MISSING | `quicbaas.DEK/GetReencryptionProgress` | — |
+| `CreateDEK` | `POST /api/v1/kms/deks` | MISSING | MISSING | MISSING | — |
+| `GetDEK` | `GET /api/v1/kms/deks/{path}` | MISSING | MISSING | MISSING | — |
+| `ListDEKs` | `GET /api/v1/kms/deks` | MISSING | MISSING | MISSING | — |
+| `RotateDEK` | `POST /api/v1/kms/deks/{path}/rotate` | MISSING | MISSING | MISSING | — |
+| `DeleteDEK` | `DELETE /api/v1/kms/deks/{path}` | MISSING | MISSING | MISSING | — |
+| `GetDEKStatus` | `GET /api/v1/kms/deks/{path}/status` | MISSING | MISSING | MISSING | — |
+| `SetDefaultDEK` | `POST /api/v1/kms/deks/{path}/set-default` | MISSING | MISSING | MISSING | — |
+| `SetDEKSafety` | `PUT /api/v1/kms/deks/{path}/safety` | MISSING | MISSING | MISSING | — |
+| `ClearDEKSafety` | `DELETE /api/v1/kms/deks/{path}/safety` | MISSING | MISSING | MISSING | — |
+| `StartReencryption` | `POST /api/v1/kms/deks/{path}/reencrypt` | MISSING | MISSING | MISSING | — |
+| `GetReencryptionProgress` | `GET /api/v1/kms/deks/{path}/reencrypt` | MISSING | MISSING | MISSING | — |
 
 No CLI verb drives these methods.

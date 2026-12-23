@@ -56,7 +56,7 @@ The data directory is `--init-data-dir`, else `storage.data_dir`, else the globa
 |---|---|---|
 | `none`, `disabled` | Refused | Runs first boot. There is no barrier. For tests only |
 | `passphrase` | Both required | Creates the barrier, runs first boot, enrols the PINs |
-| `shamir` | Both required | Writes the marker only. The barrier is created [later](#shamir-flow) |
+| `shamir` | Both required | Writes the marker only; no barrier exists yet. See [the Shamir flow](#shamir-flow) |
 
 For `shamir`, `--shares` is at least 2 and `--threshold` is from 2 to `--shares`.
 `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are refused with
@@ -117,32 +117,34 @@ quicbaasd init --config /etc/quicbaas/config.yaml --data-dir /var/lib/quicbaas \
   --barrier-strategy shamir --shares 5 --threshold 3 \
   --so-pin "$SO_PIN" --user-pin "$USER_PIN"
 quicbaasd start --config /etc/quicbaas/config.yaml --data-dir /var/lib/quicbaas
+```
 
-# 2. Register each officer. The output is the officer's certificate.
-quicbaas init officer register --username alice --csr alice.csr --output alice.crt
+The `barrier init-shamir` verb, which then split the key between the registered
+officers, was removed (#1830), and a sealed server refuses
+`quicbaas init initialize`. So no verb seals shares to officers on a server that
+is started this way. `quicbaas barrier init --barrier-strategy shamir` creates
+the barrier from one passphrase and opens it, without officers' shares.
 
-# 3. Create the barrier. One share is sealed to each officer.
-printf '%s' "$SECRET" | quicbaas barrier init-shamir --passphrase-stdin \
-  --threshold 3 --total 5
+On a server whose shares are already sealed to officers:
 
-# 4. Each officer claims their share over mutual TLS. It is released once.
+```bash
+# 1. Each officer claims their share over mutual TLS. It is released once.
 quicbaas init claim-share --transport grpc \
   --address quicbaas.example.com:<grpc-port> --tls-ca ca.pem \
   --username alice --tls-cert alice.crt --tls-key alice.key \
   --output alice.share.json
 
-# 5. A quorum unseals. First boot then runs.
+# 2. A quorum unseals. First boot then runs.
 quicbaas barrier unseal-shares --share "$SHARE_1" --share "$SHARE_2" --share "$SHARE_3"
 ```
 
-Register all five officers before step 3, and use the same counts as in step 1.
-`init-shamir` returns counts, not shares. A claim does not work over the Unix
-socket, because the server identifies the officer by the TLS client certificate.
-The share for step 5 is the `value` field of the claimed JSON file. Give at least
-the threshold number of shares in one call; fewer are refused.
+A claim does not work over the Unix socket, because the server identifies the
+officer by the TLS client certificate. The share for step 2 is the `value` field
+of the claimed JSON file. Give at least the threshold number of shares in one
+call; fewer are refused.
 
-`quicbaas init initialize`, `sign-csr` and `enroll-external-officer` do not work in
-this flow before step 5: a sealed server refuses them. The
+`quicbaas init initialize`, `sign-csr` and `enroll-external-officer` do not work
+before the unseal: a sealed server refuses them. The
 [API page](api.md#the-sealed-window) lists what a sealed server answers.
 
 ## quicbaas init

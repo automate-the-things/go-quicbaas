@@ -25,7 +25,6 @@ is the method on `Security().Barrier()`, on every transport and embedded.
 | Initialise | `POST /initialize` | `BarrierInitialize` | MISSING | `qrdb_barrier_initialize` | `BarrierInitialize` | `tenant_barrier:init` |
 | Unseal | `POST /unseal` | `BarrierUnseal` | MISSING | `qrdb_barrier_unseal` | `BarrierUnseal` | `tenant_barrier:unseal` |
 | Seal | `POST /seal` | `BarrierSeal` | MISSING | `qrdb_barrier_seal` | `BarrierSeal` | `tenant_barrier:seal` |
-| Initialise with shares | `POST /shamir/initialize` | `BarrierShamirInitialize` | MISSING | `qrdb_barrier_shamir_initialize` | `BarrierInitializeShamir` | `seal:initialize_shamir` |
 | Submit one share | `POST /shamir/unseal-share` | `BarrierShamirUnsealShare` | MISSING | `qrdb_barrier_shamir_unseal_share` | `BarrierUnsealWithShare` | `barrier:unseal-share` |
 | Submit all shares | `POST /shamir/unseal-shares` | `BarrierShamirUnsealShares` | MISSING | `qrdb_barrier_shamir_unseal_shares` | `BarrierUnsealWithShares` | `barrier:unseal-share` |
 | Rekey | `POST /rekey` | `BarrierRekey` | MISSING | `qrdb_barrier_rekey` | `BarrierRekey` | `seal:rekey` |
@@ -35,6 +34,12 @@ is the method on `Security().Barrier()`, on every transport and embedded.
 | Recovery status | `GET /recovery/status` | `BarrierRecoveryStatus` | MISSING | `qrdb_barrier_recovery_status` | `BarrierHasRecoveryKeys` | `seal:status` |
 | Root token | `POST /root-token` | `BarrierRootToken` | MISSING | `qrdb_barrier_root_token` | `BarrierGenerateRootToken` | `seal:bootstrap` |
 | Enable encryption | `POST /enable-encryption` | `BarrierEnableEncryption` | MISSING | `qrdb_barrier_enable_encryption` | `BarrierEnableEncryption` | `seal:enable_encryption` |
+
+No transport serves a Shamir initialise for the system barrier (#1830). The Go
+SDK keeps the method `BarrierInitializeShamir`: over REST, QUIC and MCP it
+answers `CodeUnimplemented` without a call, and over gRPC and Unix the server
+refuses it with `PermissionDenied`. A client built with `WithEmbeddedQRDB` calls
+go-qrdb in process.
 
 The Go SDK's gRPC and Unix transports call go-qrdb's own service,
 `qrdb.v1.QRDBService`, which quicbaasd serves on the same listener.
@@ -49,7 +54,7 @@ A tenant's own barrier is served under
 
 | Field | On the wire |
 |---|---|
-| `secret` (initialize, unseal, shamir/initialize) | base64 |
+| `secret` (initialize, unseal) | base64 |
 | `passphrase` (enable-encryption, tenant init) | base64 |
 | `key` (tenant unseal) | base64 |
 | `share`, `shares`, `keys` | plain text; a share is already printable |
@@ -69,8 +74,8 @@ argument is a JSON string, which the server converts to bytes.
 
 - Initialise, unseal, seal, `shamir/unseal-shares`, `recovery/recover`, delete
   and enable-encryption answer `204`. The others answer `200` with a body.
-- No call returns a share or a recovery key. `shamir/initialize`, `rekey` and
-  `recovery/generate` return the numbers and how many were sealed to officers.
+- No call returns a share or a recovery key. `rekey` and `recovery/generate`
+  return the numbers and how many were sealed to officers.
 - `shamir/unseal-share` returns `required`, `submitted` and `complete`.
 - Timestamps are RFC 3339 with nanoseconds on every transport.
 - Recovery status is `has_keys` on REST and `has_recovery_keys` on gRPC and MCP.
@@ -90,6 +95,7 @@ seals.
 | gRPC, Unix: `qrdb.v1.QRDBService/BarrierSeal` | `x-qrdb-so-pin` metadata, else the `so_pin` field |
 | MCP | `so_pin` argument |
 | Go SDK | bound to the context with `WithSOPIN` |
+| CLI | `--so-pin-stdin`, then the environment; there is no `--so-pin` (#226) |
 | TypeScript SDK | `barrier.seal({ so_pin })`; `SOPINRequiresTLSError` without TLS |
 
 ## Enable encryption: two REST shapes
@@ -100,6 +106,11 @@ seals.
 | Scope | system barrier; a body `tenant_id` is refused with `400` | body `tenant_id`; empty is the system barrier |
 | Success | `204` | `200 {"status":"migration_started","scope":"system"}` or `"tenant"` |
 | Used by | direct callers | the Go SDK, the CLI and the TypeScript SDK |
+
+gRPC and the per-tenant REST route also name the target `target_strategy`. The
+MCP tools `qrdb_barrier_enable_encryption` and
+`qrdb_tenant_barrier_enable_encryption` take `strategy` only: a call that names
+only `target_strategy` is refused with "strategy is required" (#1465).
 
 Other fields on both: `mechanism` (`swap` default, `inplace`), `availability`
 (`online` default, `quiesced`), `passphrase`, `shamir_threshold`,

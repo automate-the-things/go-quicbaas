@@ -40,8 +40,8 @@ flowchart TD
     G -->|unseal| H
 ```
 
-With `shamir`, `quicbaasd init` writes only the marker. The barrier is created
-through the sealed window, and first boot runs after the first unseal.
+With `shamir`, `quicbaasd init` writes only the marker. The server starts sealed
+without a barrier, and first boot runs after the first unseal.
 
 The marker is not required. A daemon started on an empty directory without one
 uses its configuration and runs first boot itself.

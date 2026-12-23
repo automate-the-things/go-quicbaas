@@ -88,6 +88,7 @@ see [Authorization (ABAC) and the PEP](architecture.md#authorization-abac-and-th
 | Verb | Flags |
 |------|-------|
 | `policy apply` | `-f, --file` (YAML policy) |
+| `policy update` | `-f, --file` (YAML policy of the same form) |
 | `policy validate` | `-f, --file` |
 | `policy get <name>`, `policy delete <name>`, `policy list` | |
 | `policy test` | `--subject <json>`, `--action`, `--resource` |
@@ -110,6 +111,12 @@ spec:
       resources:
         - orders/**
 ```
+
+`policy update` replaces the stored policy that `metadata.name` and
+`metadata.tenant` select; it cannot rename or move a policy. The file's spec
+replaces the stored spec. `metadata.description`, `metadata.labels` and
+`metadata.priority` replace the stored values when set; one left out keeps its
+stored value.
 
 `subjects` takes `users`, `groups`, `roles`, `services`, `match`, `authenticated` and `any`; a rule takes `name`, `effect`, `priority`, `actions`, `resources`, `when` and `unless`.
 

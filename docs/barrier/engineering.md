@@ -142,6 +142,10 @@ them from one derivation:
    they run in-process during `quicbaasd init`, before any listener exists.
    The exclusion is applied to qrdb's own `qrdb.v1.QRDBService` allowlist too,
    so the verbs cannot be reached on the co-registered qrdb service either.
+   The same table withholds `shamir-initialize`: go-quicbaas serves no
+   `init-shamir` verb on any transport (#1830). An operator chooses the split with
+   `quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3`, which
+   records it for the next start.
 
 2. **Exemption scope.** The remaining self-authorizing ceremony routes are
    still SERVED while sealed, but their AUTHENTICATION EXEMPTION is scoped:

@@ -11,7 +11,7 @@ Encryption key management for data at rest.
   generation, versions, wrapping, tenant isolation and the permission check.
   See [go-qrdb's tenant DEK architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/tenant-dek/architecture.md).
 - **The path-addressed DEK store** (`pkg/service/kms.go`), held in process
-  memory with no persistence and reached only on the embedded transport. See
+  memory with no persistence. No transport serves it any more. See
   [engineering.md](engineering.md).
 
 ## Architecture

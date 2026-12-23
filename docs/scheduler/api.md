@@ -108,7 +108,11 @@ is `pending`, `running`, `completed`, `failed`, `paused` or `canceled`.
 | Status | none | `{"running", "stats", "timestamp"}` |
 
 An execution has `id`, `job_id`, `status`, `started_at`, `ended_at`, `duration`,
-`error`, `output` and `result`. History ignores a cursor. `stats` has
+`error`, `output` and `result`. `output` is the handler's text message
+(`JobResult.Message`). `result` is the handler's output bytes
+(`JobResult.Output`): base64 in JSON, `bytes` in the gRPC `JobExecution`, and
+absent when the run produced none. The message is never copied into `result`.
+History ignores a cursor. `stats` has
 `job_count`, `running_jobs`, `success_count`, `failure_count`, `last_tick_time`
 and `started_at`, and describes the engine of the node that answers.
 

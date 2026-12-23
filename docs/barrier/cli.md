@@ -18,7 +18,7 @@ its own group, `quicbaas iam tenant barrier`; see
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--output` | string | `table` | `table`, `json` or `yaml`. For `yaml`, `status`, `init-shamir`, `rekey` and `recovery generate` print plain text, and `root-token` prints the table |
+| `--output` | string | `table` | `table`, `json` or `yaml`. For `yaml`, `status`, `rekey` and `recovery generate` print plain text, and `root-token` prints the table |
 | `--transport` | string | `unix` | `unix`, `grpc`, `rest`, `mcp`, `quic` or `embedded` |
 | `--address` | string | per transport | Server address |
 | `--timeout` | duration | `30s` | Also bounds the wait for a passphrase on standard input |
@@ -57,8 +57,9 @@ The Security Officer (SO) PIN and the user PIN authorise administration.
 |---|---|---|
 | 1 | `--so-pin-file <path>` (`-` is standard input) | `--user-pin-file <path>` |
 | 2 | `QUICBAAS_SO_PIN`, then `QUICBAAS_BARRIER_SO_PIN` | `QUICBAAS_USER_PIN` |
-| 3 | `--so-pin` | `--user-pin` |
 
+No barrier verb takes a PIN on the command line: `--so-pin` and `--user-pin` are
+refused as unknown flags ([#226](https://github.com/jeremyhahn/go-quicbaas/issues/226)).
 An empty path or an empty file is refused. A PIN and a passphrase cannot both
 come from standard input. `barrier seal` reads its SO PIN differently; see
 [seal](#seal).
@@ -103,23 +104,13 @@ quicbaas barrier init --passphrase-stdin \
 
 The server refuses a strategy other than the one it is configured with. On an
 initialised barrier, `init` without PINs changes nothing and succeeds; with
-PINs it is refused. `none` stores data in clear text.
+PINs it is refused. `none` stores data in clear text. `shamir` here takes one
+passphrase and seals no share to an officer.
 
-### init-shamir
-
-| Flag | Default | Meaning |
-|---|---|---|
-| passphrase flags | | Required |
-| `--threshold` | `0` | Shares needed to unseal. Required, above 0 |
-| `--total` | `0` | Shares made. Required, at least the threshold |
-| SO PIN and user PIN flags | | Give both or neither |
-
-```bash
-quicbaas barrier init-shamir --threshold 3 --total 5 --passphrase-stdin < /run/secrets/passphrase
-```
-
-No share is printed. Each share is sealed to an enrolled Security Officer, who
-claims it; see [Ceremony verbs](#ceremony-verbs).
+The split between officers is chosen on the server host, before the first start,
+with `quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3`; see
+[the Shamir flow](../bootstrap/cli.md#shamir-flow). The `barrier init-shamir`
+verb was removed (#1830).
 
 ### unseal
 
@@ -143,14 +134,13 @@ The whole quorum goes in one call.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--so-pin-stdin` | `false` | Read the SO PIN from standard input. Add `--assume-yes` |
-| `--so-pin` | | SO PIN on the command line |
 | `-y`, `--assume-yes` | `false` | Do not ask for confirmation |
 
 ```bash
 quicbaas barrier seal --so-pin-stdin --assume-yes < /run/secrets/so-pin
 ```
 
-The PIN order is `--so-pin-stdin`, `QUICBAAS_BARRIER_SO_PIN`, `--so-pin`. The
+The PIN order is `--so-pin-stdin`, `QUICBAAS_SO_PIN`, `QUICBAAS_BARRIER_SO_PIN`. The
 server needs the PIN when an SO PIN is set on it. There is no `--so-pin-file`
 here.
 
@@ -218,6 +208,9 @@ quicbaas barrier enable-encryption --tenant acme --strategy passphrase --passphr
 
 If the server answers for another scope than the one asked for, the verb fails
 with `BarrierScopeMismatchError`.
+
+The target is named `strategy` or `target_strategy` on the wire, depending on
+the surface; see [the API page](api.md#enable-encryption-two-rest-shapes).
 
 ## Ceremony verbs
 

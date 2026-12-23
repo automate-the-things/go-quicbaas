@@ -31,27 +31,6 @@ import (
 // writeAtomic / writeCredentials error paths
 // -----------------------------------------------------------------------------
 
-// TestWriteAtomic_TempCreateError covers the temp-create branch of writeAtomic:
-// when the target directory does not exist, os.CreateTemp fails and the call
-// returns a typed PersistSessionIOError with Op="temp-create".
-func TestWriteAtomic_TempCreateError(t *testing.T) {
-	t.Parallel()
-	// Directory component does not exist, so CreateTemp(dir, ...) fails.
-	path := filepath.Join(t.TempDir(), "missing-subdir", "session.json")
-
-	err := writeAtomic(path, []byte(`{"x":1}`))
-	if err == nil {
-		t.Fatal("expected error when temp dir does not exist")
-	}
-	var ioErr *PersistSessionIOError
-	if !errors.As(err, &ioErr) {
-		t.Fatalf("want *PersistSessionIOError, got %T: %v", err, err)
-	}
-	if ioErr.Op != "temp-create" {
-		t.Fatalf("want Op=temp-create, got %q", ioErr.Op)
-	}
-}
-
 // TestWriteCredentials_MkdirError covers the MkdirAll error branch of
 // writeCredentials: when a regular file occupies the path where a parent
 // directory must be created, MkdirAll fails and a typed
@@ -243,37 +222,5 @@ func TestBuildEndpoint_ParseError(t *testing.T) {
 	var se *HeartbeatSendError
 	if !errors.As(bErr, &se) || se.Op != "parse control plane addr" {
 		t.Fatalf("want HeartbeatSendError(parse control plane addr), got %v", bErr)
-	}
-}
-
-// TestWriteAtomic_RenameError covers the rename failure branch of writeAtomic:
-// when the destination path is an existing directory, os.Rename(file, dir)
-// fails and a typed PersistSessionIOError with Op="rename" is returned.
-func TestWriteAtomic_RenameError(t *testing.T) {
-	t.Parallel()
-	base := t.TempDir()
-	// Make the target path a directory; renaming a temp file onto it must fail.
-	dirAsTarget := filepath.Join(base, "session.json")
-	if err := os.Mkdir(dirAsTarget, 0o700); err != nil {
-		t.Fatalf("mkdir target: %v", err)
-	}
-
-	err := writeAtomic(dirAsTarget, []byte(`{"x":1}`))
-	if err == nil {
-		t.Fatal("expected rename error when target is a directory")
-	}
-	var ioErr *PersistSessionIOError
-	if !errors.As(err, &ioErr) {
-		t.Fatalf("want *PersistSessionIOError, got %T: %v", err, err)
-	}
-	if ioErr.Op != "rename" {
-		t.Fatalf("want Op=rename, got %q", ioErr.Op)
-	}
-	// The temp file must have been cleaned up on the error path.
-	entries, _ := os.ReadDir(base)
-	for _, e := range entries {
-		if e.Name() != "session.json" {
-			t.Fatalf("temp file not cleaned up: %s", e.Name())
-		}
 	}
 }

@@ -98,7 +98,6 @@ with no mapping. The permissions are the same on all of them:
 | seal | `tenant_barrier:seal` |
 | enable-encryption (system) | `seal:enable_encryption` |
 | enable-encryption (tenant) | `tenant_barrier:enable_encryption` |
-| shamir initialize | `seal:initialize_shamir` |
 | unseal-share / unseal-shares | `barrier:unseal-share` |
 | rekey | `seal:rekey` |
 | recovery generate / delete | `seal:generate_recovery` |

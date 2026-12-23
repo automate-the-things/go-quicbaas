@@ -34,13 +34,17 @@ quicbaas barrier status
 quicbaas barrier init --passphrase-stdin < /run/secrets/passphrase
 ```
 
-Or split the key between five officers, of whom any three can unseal:
+A split between officers is chosen on the server host instead, before the first
+start. Here any three of five can unseal:
 
 ```bash
-quicbaas barrier init-shamir --threshold 3 --total 5 --passphrase-stdin < /run/secrets/passphrase
+# The PINs come from QUICBAAS_SO_PIN and QUICBAAS_USER_PIN.
+quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
 ```
 
-The shares are not printed. Each officer claims their own.
+This records the split, and the server then starts sealed; see
+[the Shamir flow](../bootstrap/cli.md#shamir-flow). The `barrier init-shamir`
+verb was removed (#1830).
 
 ## Common tasks
 

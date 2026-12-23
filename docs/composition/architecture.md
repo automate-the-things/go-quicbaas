@@ -74,9 +74,13 @@ opened stops it with `StrategyBuildError`. There is no fallback to software.
 ### Device backends
 
 The `avr` key backend talks to a device over a serial port and needs no build
-tag. `quicbaasd` supplies the serial port. A program that embeds the server must
-call `server.SetAVRPortOpener` itself, or the backend fails with
-`BackendConstructError`.
+tag. `quicbaasd` supplies the serial port. A program that embeds the server
+through the Go SDK names the backend `quicbaas.KMSBackendAVR`, sets
+`KMSConfig.AVR` (`quicbaas.KMSAVRConfig`) and supplies the serial port with
+`quicbaas.SetAVRPortOpener`, because the SDK links none. Without a port the
+backend fails with `BackendConstructError`. The program reaches the
+device-backed `avr-device-id` key through the go-xkms service that `xkms.Get`
+returns once the server has started.
 
 | Key | Meaning |
 |---|---|

@@ -10,7 +10,8 @@ The schemas and the service behaviour are documented by go-qrdb:
 [go-qrdb credentials API](https://github.com/automate-the-things/go-qrdb/blob/main/docs/credentials/api.md).
 
 Certificates are not part of this feature. Issuing, signing, revoking and
-verifying certificates is the certificate authority:
+verifying certificates, and `GetTLSConfig` (TLS 1.3 only; a request that names
+`min_version` is refused), are the certificate authority:
 [certificate-authority/api.md](../certificate-authority/api.md).
 
 ## Capability matrix
