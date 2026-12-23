@@ -2114,7 +2114,7 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 # not in INTEGRATION_UNTARGETED_PATHS, a feature has no integration target,
 # or a path matches no tracked file. A change to a path no row owns runs
 # every feature.
-INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
+INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier batch \
 	cache-redis cli cluster containerruntime dataplane durability embedded \
 	fleet-enrollment fleet-runtime forge-gitea forge-github iac-contract iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
@@ -2129,6 +2129,7 @@ FEATURE_PATHS_api               := test/integration/api/
 FEATURE_PATHS_attestation       := test/integration/cli/attestation_verifier_test.go
 FEATURE_PATHS_auth              := test/integration/auth/
 FEATURE_PATHS_backup            := test/integration/backup/
+FEATURE_PATHS_barrier           := test/integration/cli/barrier_*
 FEATURE_PATHS_batch             := test/integration/batch/
 FEATURE_PATHS_cache-redis       := test/integration/cache/
 FEATURE_PATHS_cli               := test/integration/cli/
@@ -5652,9 +5653,17 @@ bench-attestation: ## Run attestation Verifier benchmarks
 integration-test-attestation: ## Run attestation Verifier CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAttestationVerifier ./test/integration/cli/..."
 
+.PHONY: integration-test-barrier
+integration-test-barrier: ## Run system barrier CLI integration tests (init, unseal, seal, rekey, recovery, Shamir custody; all six transports, in the devcontainer)
+	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestBarrier ./test/integration/cli/..."
+
 .PHONY: integration-test-account
 integration-test-account: ## Run pooled provider account CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAgentAccount ./test/integration/cli/..."
+
+.PHONY: integration-test-agent-catalog
+integration-test-agent-catalog: ## Run tenant Agent catalog CLI integration tests: own agents, each with its account and model (all transports, in the devcontainer)
+	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAgentCatalog ./test/integration/cli/..."
 
 # SPEC row kubernetes-build-tag is a property of the build, not of a running
 # node, so its suite drives the Go toolchain on the default tag set
@@ -5739,11 +5748,15 @@ test-sdk-go-coverage-html: test-sdk-go-coverage ## Generate HTML coverage report
 
 .PHONY: integration-test-plugin-kit
 # plugin-kit (#3571): the release proto artifact is packed from this tree and a
-# plugin proto outside the repository compiles against it alone. protoc is
-# required here; the unit run skips those tests without it.
-integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact)
+# plugin proto outside the repository compiles against it alone (protoc is
+# required here; the unit run skips those tests without it), and a client built
+# by WithHostSocket from a unit's environment completes mutual TLS on a host
+# socket on the quicbaas and go-qrdb sub-clients and presents a renewed
+# certificate on its next handshake.
+integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact, host socket client)
 	@echo "$(BLUE)Running plugin-kit integration tests...$(NC)"
 	@PROTOPACK_REQUIRE_PROTOC=1 $(GOTEST) -count=1 ./scripts/release/protopack/...
+	@cd sdk/go && $(GOTEST) -race -count=1 -run 'TestWithHostSocket' .
 	@echo "$(GREEN)✓ plugin-kit integration tests passed$(NC)"
 
 .PHONY: integration-test-sdk-go-mock
