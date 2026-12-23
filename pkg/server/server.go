@@ -1245,10 +1245,8 @@ func (s *Server) initialize() error {
 		return err
 	}
 
-	// Initialize Secrets if enabled
-	if err := s.startSecrets(); err != nil {
-		return err
-	}
+	// The secrets manager starts inside startService, once the node's client
+	// exists: secrets live only on the node.
 
 	// Initialize Vector service (uses pre-created storage)
 	if err := s.startVector(); err != nil {

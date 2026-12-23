@@ -26,6 +26,11 @@ var (
 	// ErrDataDirRequired indicates a data directory path is required but was not provided.
 	ErrDataDirRequired = errors.New("data directory is required")
 
+	// ErrSecretsNeedNode indicates the secrets manager was started before the
+	// embedded qrdb node's client exists. Secrets live only on the node: there
+	// is no in-memory fallback store beside it.
+	ErrSecretsNeedNode = errors.New("secrets manager needs the embedded qrdb node")
+
 	// ErrEmbeddingNotCompiled is returned when embedding operations are attempted
 	// but the binary was not compiled with the vector build tag.
 	ErrEmbeddingNotCompiled = errors.New("embedding support not compiled - build with -tags 'vector qrdb_vector'")
