@@ -97,6 +97,11 @@ jobs:
           integrity string in \`.integrity\`. Install it with
           \`npm install ./go-quicbaas-sdk-${{ steps.get_version.outputs.version }}.tgz\`.
 
+          ### API protos
+          \`go-quicbaas-protos-${{ steps.get_version.outputs.version }}.tgz\` holds the API \`.proto\` files, the
+          go-qrdb protos they import and a descriptor set, with its \`.sha256\`. A plugin in
+          any language compiles against it with \`protoc -I <unpacked>\`.
+
           **Quick Start**:
           \`\`\`bash
           # Download and run daemon directly (Linux amd64 example)
@@ -733,10 +738,53 @@ jobs:
             go-quicbaas-sdk-${{ needs.create-release.outputs.version }}.tgz.sha256
             go-quicbaas-sdk-${{ needs.create-release.outputs.version }}.tgz.integrity
 
+  # The API protos and the go-qrdb protos they import, as one tarball with a
+  # descriptor set, so a plugin in any language compiles against the release
+  # without an SDK of ours. scripts/release/protopack refuses a tarball that
+  # is missing an imported file and writes the .sha256 uploaded beside it.
+  build-protos:
+    timeout-minutes: 30
+    name: Pack API protos
+    needs: create-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Install the pinned protoc and its Go plugins
+        run: |
+          make install-proto-tools
+          {
+            echo "${HOME}/.local/bin"
+            echo "$(go env GOPATH)/bin"
+          } >> "$GITHUB_PATH"
+
+      # proto-publish reads the go-qrdb protos from the module cache.
+      - name: Fetch the pinned go-qrdb module
+        run: go mod download github.com/jeremyhahn/go-qrdb
+
+      - name: Pack and check the proto artifact
+        env:
+          PROTO_PUBLISH_VERSION: ${{ needs.create-release.outputs.version }}
+        run: make proto-publish
+
+      - name: Upload proto artifact
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          files: |
+            go-quicbaas-protos-${{ needs.create-release.outputs.version }}.tgz
+            go-quicbaas-protos-${{ needs.create-release.outputs.version }}.tgz.sha256
+
   create-checksums:
     timeout-minutes: 120
     name: Create Master Checksums
-    needs: [create-release, build-binaries, build-darwin-binaries, build-sdk]
+    needs: [create-release, build-binaries, build-darwin-binaries, build-sdk, build-protos]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -773,7 +821,7 @@ jobs:
   announce-release:
     timeout-minutes: 120
     name: Announce Release
-    needs: [create-release, build-binaries, build-darwin-binaries, build-sdk, build-docker, build-docker-cli, build-docker-fips, create-checksums]
+    needs: [create-release, build-binaries, build-darwin-binaries, build-sdk, build-protos, build-docker, build-docker-cli, build-docker-fips, create-checksums]
     runs-on: ubuntu-latest
     if: success()
     steps:
@@ -822,6 +870,9 @@ jobs:
             echo ""
             echo "#### TypeScript SDK"
             echo "- go-quicbaas-sdk-${VERSION}.tgz (@quicbaas/sdk), with .sha256 and its npm sha512 integrity string (.integrity)"
+            echo ""
+            echo "#### API Protos"
+            echo "- go-quicbaas-protos-${VERSION}.tgz (the API protos, their go-qrdb imports and a descriptor set), with .sha256"
             echo ""
             if [ "${PUBLISHES_IMAGES}" = "true" ]; then
               echo "#### Docker Images"
