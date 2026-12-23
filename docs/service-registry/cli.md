@@ -1,6 +1,6 @@
 # Service Registry — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/service-registry/`.
 
 `quicbaas registry` routes through the active `--transport` (rest, grpc, quic,
@@ -16,7 +16,7 @@ mcp, unix, embedded) and acts on the authenticated tenant. `--output` selects
 | `registry watch <service>` | `--from-revision N` (0: changes from now), `--max-events N` (exit after N changes; 0 runs until interrupted) |
 
 ```bash
-quicbaas registry register --service api --id node-a --instance-address 10.0.4.7:8443 --ttl 15 --meta zone=z1
+quicbaas registry register --service api --id node-a --instance-address api.example.com:8443 --ttl 15 --meta zone=z1
 quicbaas registry renew 42
 quicbaas registry resolve api --output json
 quicbaas registry watch api
