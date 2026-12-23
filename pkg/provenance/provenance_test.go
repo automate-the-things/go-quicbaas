@@ -154,7 +154,7 @@ func TestRegistryPushAndFetch(t *testing.T) {
 	}
 
 	var regErr *RegistryError
-	missing := httptest.NewServer(http.NotFoundHandler())
+	missing := httptest.NewTLSServer(http.NotFoundHandler())
 	defer missing.Close()
 	broken, _ := NewRegistry(missing.URL, missing.Client())
 	if _, err := broken.Fetch(ctx, "team/app", image); !errors.As(err, &regErr) {
@@ -212,7 +212,7 @@ func TestFetch_SkipsMalformedReferrer(t *testing.T) {
 // found by following the index's `Link: <...>; rel="next"` header.
 func TestFetch_FollowsReferrersPagination(t *testing.T) {
 	fake := provenancetest.NewRegistry()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/referrers/") && r.URL.Query().Get("page") == "" {
 			q := r.URL.Query()
 			q.Set("page", "2")
@@ -251,7 +251,7 @@ func TestFetch_FollowsReferrersPagination(t *testing.T) {
 	}
 
 	// A next link to another host is not followed.
-	away := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	away := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Link", `<https://elsewhere.example/v2/x?page=2>; rel="next"`)
 		_, _ = w.Write([]byte(`{"schemaVersion":2,"manifests":[]}`))
 	}))
