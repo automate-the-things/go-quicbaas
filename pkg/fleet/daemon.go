@@ -484,6 +484,13 @@ func (d *Daemon) RunError() error {
 	return nil
 }
 
+// Done returns a channel that is closed when the daemon stops running,
+// either because Stop was called or because a run error ended it. In the
+// second case RunError is already set when the channel closes.
+func (d *Daemon) Done() <-chan struct{} {
+	return d.stopCh
+}
+
 // heartbeatLoop delivers periodic liveness updates. Exits when stopCh is
 // closed. Transient send failures are logged and retried on the next tick.
 func (d *Daemon) heartbeatLoop() {
