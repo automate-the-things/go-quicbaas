@@ -726,22 +726,29 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 		})
 	}
 
-	// Another account's export request is refused to the tenant's admin
-	// and to the system admin alike (go-quicbaas#2945).
-	for name, caller := range map[string]*testCluster{"tenant_admin": cluster, "system_admin": sys} {
-		t.Run("another_account_refused_"+name, func(t *testing.T) {
+	// Another account's export request keeps the tenant-admin grant,
+	// tenants:delete in the URL tenant (owner ruling 361c): the tenant's own
+	// admin holds it and is accepted, and the system admin is refused outside
+	// its tenant (go-quicbaas#2945).
+	for name, want := range map[string]int{"tenant_admin": http.StatusAccepted, "system_admin": http.StatusForbidden} {
+		caller := cluster
+		if name == "system_admin" {
+			caller = sys
+		}
+		t.Run("another_account_"+name, func(t *testing.T) {
+			otherID := createTestUser(t, sys, tenantID, generateGDPRUserID())
 			body, err := json.Marshal(ExportRequest{Format: "json"})
 			require.NoError(t, err)
 
 			resp, err := caller.rawPost(
-				caller.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+generateGDPRUserID()+"/gdpr/export",
+				caller.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+otherID+"/gdpr/export",
 				"application/json",
 				bytes.NewReader(body),
 			)
 			require.NoError(t, err)
 			defer resp.Body.Close()
 
-			assert.Equal(t, http.StatusForbidden, resp.StatusCode, "another account's export request should be refused to the %s", name)
+			assert.Equal(t, want, resp.StatusCode, "another account's export request as the %s", name)
 		})
 	}
 
@@ -2163,11 +2170,11 @@ func sharedGDPRTenantID(t *testing.T, cluster *testCluster) string {
 
 // ownExportCaller returns the asGDPRCaller view of a fresh tenant, that
 // tenant and the account ID of its admin, the caller the view's export
-// requests run as. An export request for another account keeps the
-// tenant-admin grant, tenants:create in the URL tenant (owner ruling 361c),
-// which a tenant's own admin does not hold and the system admin is refused
-// outside its tenant (go-quicbaas#2945): only an account's own export
-// request succeeds, so the export tests export the admin's own account. The
+// requests run as. The system admin is refused a tenant's export requests
+// (go-quicbaas#2945), so the export tests run as the tenant's own admin and
+// export its own account, which needs only the route's users:read; another
+// account's export keeps the tenant-admin grant, tenants:delete in the URL
+// tenant (owner ruling 361c, TestGDPR_RequestExport_AllFormats). The
 // tenant is the test's own so that no other test's pending export makes its
 // request a duplicate; asTenantAdmin provisions it and deletes it when t
 // ends.
