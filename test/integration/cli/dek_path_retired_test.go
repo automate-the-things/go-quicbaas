@@ -77,8 +77,8 @@ var retiredDEKMCPTools = []string{
 // TestDEKPathAddressedSurfaceRetired proves the path-addressed DEK surface
 // is gone from the served paths (row #1653, R4): every /api/v1/kms/deks
 // request of an authenticated system admin answers 404 on REST and QUIC, and
-// a tools/call of each former quicbaas_dek_* tool answers unknown tool on
-// MCP. The tenant keyring that replaces it stays served
+// a tools/call of each former quicbaas_dek_* tool is refused on MCP as a
+// tool that is not found. The tenant keyring that replaces it stays served
 // (TestDEKTenantKeyring). gRPC and Unix lost their DEK service before; the
 // embedded transport's DEK handlers go with the SDK's DEK client.
 func TestDEKPathAddressedSurfaceRetired(t *testing.T) {
@@ -103,8 +103,8 @@ func TestDEKPathAddressedSurfaceRetired(t *testing.T) {
 				stdout, stderr, err := runner.Run(cmd)
 				require.Error(t, err, "[mcp] %s succeeded but the tool is retired: stdout=%s", tool, stdout)
 				out := strings.ToLower(stdout + stderr)
-				assert.Contains(t, out, "unknown tool", "[mcp] %s must answer unknown tool: stdout=%s stderr=%s", tool, stdout, stderr)
-				assert.Contains(t, out, tool, "[mcp] the refusal must name %s: stdout=%s stderr=%s", tool, stdout, stderr)
+				assert.Contains(t, out, "invalid_input", "[mcp] %s must be refused as invalid_input: stdout=%s stderr=%s", tool, stdout, stderr)
+				assert.Contains(t, out, "tool '"+tool+"' not found: tool not found", "[mcp] %s must be refused as a tool that is not found: stdout=%s stderr=%s", tool, stdout, stderr)
 			}
 		default:
 			t.Fatalf("transport %s is not one this test covers", runner.transport)
