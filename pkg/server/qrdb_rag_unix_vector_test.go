@@ -43,6 +43,11 @@ func TestQRDBRAG_UnixSocketReachesNodeServicer(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, srv.GetQRDBRAGServicer())
 
+	// The node's servicer is replaced by a recording one the proxy resolves
+	// per call: the call must reach it and succeed, so an unregistered RPC
+	// (Unimplemented) or a failed socket (Unavailable) fails the test.
+	rec := &recordingRAGServicer{RAGServicer: srv.qrdbRAGSvc}
+	srv.qrdbRAGSvc = rec
 	node := ggrpc.NewServer()
 	qrdbsdk.RegisterGRPCService(node, nil, nil, srv.buildQRDBRegisterOptions()...)
 
@@ -65,11 +70,6 @@ func TestQRDBRAG_UnixSocketReachesNodeServicer(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	// The node's servicer is replaced by a recording one the proxy resolves
-	// per call: the call must reach it and succeed, so an unregistered RPC
-	// (Unimplemented) or a failed socket (Unavailable) fails the test.
-	rec := &recordingRAGServicer{RAGServicer: srv.qrdbRAGSvc}
-	srv.qrdbRAGSvc = rec
 	_, err = qrdbv1.NewQRDBServiceClient(conn).RAGListDocuments(ctx, &qrdbv1.RAGListDocumentsRequest{Namespace: "docs"})
 	require.NoError(t, err, "the RAG RPC reaches the node servicer over the Unix socket")
 	assert.Equal(t, []string{"docs"}, rec.listed(), "the node servicer observed the call")

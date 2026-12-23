@@ -80,7 +80,6 @@ func TestQRDBRAG_ShrunkDocumentMatchesAFreshIngest(t *testing.T) {
 		"the journal records only what the last ingest wrote")
 }
 
-
 // An ingest stopped after a chunk's vector is written but before its chunk
 // key leaves nothing behind: the shorter retry ends with exactly what a
 // fresh ingest of the retry's text leaves, the stopped chunk's vector gone.

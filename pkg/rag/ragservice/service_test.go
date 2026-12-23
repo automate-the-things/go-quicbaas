@@ -423,7 +423,6 @@ func TestBuildContext_EmptyResultsIsInvalidInput(t *testing.T) {
 	assert.Contains(t, err.Error(), "results array cannot be empty")
 }
 
-
 // TestAssemble_BudgetTooSmallIsInvalidMaxTokens: a max_tokens too small for
 // even the template header is invalid input naming max_tokens, not an
 // internal failure.

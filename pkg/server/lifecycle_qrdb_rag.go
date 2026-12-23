@@ -354,7 +354,6 @@ func (j *qrdbRAGJournal) record(ctx context.Context, entry string) error {
 	return nil
 }
 
-
 // vectorOrdinal returns the chunk ordinal req's vector ID is derived from.
 // The ordinal comes from the vector's chunk_index metadata or from go-qrdb
 // writing chunks in order, and is used only when the ID derived from it is

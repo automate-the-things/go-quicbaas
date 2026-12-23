@@ -439,7 +439,6 @@ func TestQRDBRAG_RESTWithoutAdapterRefused(t *testing.T) {
 	assert.Nil(t, rc)
 }
 
-
 // TestQRDBRAG_InjectedTransportWithoutAdapterRefused proves a transport
 // supplied through NewClientWithTransport that has no RAG adapter is refused,
 // rather than QRDBRAG dialling a separate go-qrdb transport from the default
