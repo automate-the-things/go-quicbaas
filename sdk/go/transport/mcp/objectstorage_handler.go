@@ -42,19 +42,44 @@ func isMCPObjectStorageService(service string) bool {
 	return trimServiceName(service) == "ObjectStorage"
 }
 
-// mcpObjectStorageMutations are the ObjectStorage verbs sent at most once:
-// replaying either after a lost reply can undo a later write to the key.
-var mcpObjectStorageMutations = map[string]bool{
-	"PutObject":    true,
-	"DeleteObject": true,
-	"Put":          true,
-	"Delete":       true,
+// mcpObjectStorageReads are the ObjectStorage verbs that may be retried:
+// each only reads, so a replay after a lost reply changes nothing.
+// VerifyObject is one: the service reads every copy under a shared lock
+// and repairs nothing. Every other ObjectStorage verb, every mutation and
+// any name not listed here, is sent at most once: replaying a copy,
+// migration, archive, policy or quota change, batch or single put or delete
+// after a lost reply can undo or repeat a write the server already made.
+var mcpObjectStorageReads = []string{
+	"GetObject",
+	"HeadObject",
+	"ListObjects",
+	"ListByTag",
+	"ListByTenant",
+	"VerifyObject",
+	"GetObjectPolicy",
+	"ListBackends",
+	"GetBackendHealth",
+	"GetTenantUsage",
+	"GetTenantQuotas",
+	"BatchGetObjects",
+}
+
+// isMCPObjectStorageRead reports whether method is one of
+// mcpObjectStorageReads.
+func isMCPObjectStorageRead(method string) bool {
+	for _, read := range mcpObjectStorageReads {
+		if method == read {
+			return true
+		}
+	}
+	return false
 }
 
 // isMCPObjectStorageMutation reports whether service and method name an
-// object put or delete.
+// ObjectStorage verb that is sent at most once: any verb that is not one of
+// mcpObjectStorageReads.
 func isMCPObjectStorageMutation(service, method string) bool {
-	return isMCPObjectStorageService(service) && mcpObjectStorageMutations[method]
+	return isMCPObjectStorageService(service) && !isMCPObjectStorageRead(method)
 }
 
 // objectStorageMethodToTool maps ObjectStorage SDK method names onto
