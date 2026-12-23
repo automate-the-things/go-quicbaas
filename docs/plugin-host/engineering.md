@@ -343,6 +343,15 @@ listener.
 - A port below 1024 needs `CAP_NET_BIND_SERVICE` (or a kernel
   `net.ipv4.ip_unprivileged_port_start` at or below it): without it the list
   is refused at start with `ErrPrivilegedPort` and nothing is opened.
+- The address of an endpoint is handed in with the list; the package names
+  no platform. Under go-trusted-platform it is a service address of its
+  `service-vip` or its gateway: the platform routes the address to a node
+  whose host holds the listener and keeps the client's source address, so
+  the same listener takes it, and the client's address, and the rate limit
+  keyed on it, are read from the connection or datagram as it arrives
+  (go-trusted-platform `plugin-host-for-agent` and
+  `plugin-listener-rate-limit`). The exposure document is the same on both
+  layers.
 
 The approval of the ports at install, the hand-off on the plugin channel and
 the placement on each node are later slices of the plan.
