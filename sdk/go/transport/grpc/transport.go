@@ -529,12 +529,11 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 		return handler.handleRequest(ctx, service, method, req)
 	}
 
-	// Check if this is a KMS or DEK service request and route through the KMS
-	// handler. The KMS/DEK SDK clients use plain Go structs which don't
-	// implement proto.Message; the handler converts them to the generated
-	// KeyManagement/DEKManagement proto types (reusing the pkg/api/grpc
-	// converters) before calling gRPC.
-	if isKMSService(service) || isDEKService(service) {
+	// Check if this is a KMS service request and route through the KMS
+	// handler. The KMS SDK client uses plain Go structs which don't implement
+	// proto.Message; the handler converts them to the generated KeyManagement
+	// proto types (reusing the pkg/api/grpc converters) before calling gRPC.
+	if isKMSService(service) {
 		handler, herr := newKMSHandler(conn)
 		if herr != nil {
 			return nil, herr

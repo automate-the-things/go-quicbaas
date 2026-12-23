@@ -7,12 +7,27 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	backupclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/backup"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
+
+// toolResultJSON returns resp as the JSON object a tool answers with.
+func toolResultJSON(t *testing.T, resp interface{}) map[string]interface{} {
+	t.Helper()
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal tool result: %v", err)
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal tool result: %v", err)
+	}
+	return out
+}
 
 // The restore tool answers with the server's RestoreBackupResponse marshalled
 // as is: the service struct carries no JSON tags, so its keys are the Go field
@@ -35,7 +50,7 @@ func TestBackupClientOverMCP_RestoreReportsJobStatus(t *testing.T) {
 						t.Errorf("backup_id = %v, want bk-1", args["backup_id"])
 					}
 				},
-				result: dekToolResult(t, &service.RestoreBackupResponse{
+				result: toolResultJSON(t, &service.RestoreBackupResponse{
 					JobID: "restore-bk-1", Status: tc.status, Progress: 50,
 				}),
 			})
@@ -95,7 +110,7 @@ func TestTransformBackupResponse_OtherVerbPassesThrough(t *testing.T) {
 func TestBackupClientOverMCP_CreateReturnsBackupID(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 		wantTool: "quicbaas_backup_create",
-		result: dekToolResult(t, &service.CreateBackupResponse{
+		result: toolResultJSON(t, &service.CreateBackupResponse{
 			BackupID: "bk-1", Size: 42, Timestamp: 1700000000, Status: "completed",
 		}),
 	})
@@ -132,7 +147,7 @@ func TestBackupClientOverMCP_MalformedCreateIsInternal(t *testing.T) {
 func TestBackupClientOverMCP_ListReturnsBackups(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 		wantTool: "quicbaas_backup_list",
-		result: dekToolResult(t, &service.ListBackupsResponse{
+		result: toolResultJSON(t, &service.ListBackupsResponse{
 			Backups:    []*service.BackupMetadata{{BackupID: "bk-1", Size: 42, Status: "completed"}},
 			TotalCount: 1,
 		}),

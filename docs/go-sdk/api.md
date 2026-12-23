@@ -1206,59 +1206,9 @@ func Delete(ctx context.Context, path string) error
 
 ## DEKClient
 
-Provides Data Encryption Key (DEK) management: lifecycle, rotation, AEAD
-safety limits and re-encryption.
-
-`client.Security().DEK()` returns the client of a connected `Client`. A
-consumer that owns its own `quicbaas.Transport` builds the same client with
-`quicbaas.NewDEKClient(t)` (nil for a nil transport). Every request and
-response type is named from the root package, so no generated `api/proto`
-type is needed.
-
-| Method | Description |
-|--------|-------------|
-| `CreateDEK(ctx, *CreateDEKSDKRequest) (*CreateDEKSDKResponse, error)` | Creates a DEK at a path |
-| `GetDEK(ctx, path string) (*DEKInfo, error)` | Returns a DEK's metadata |
-| `ListDEKs(ctx, *ListDEKsSDKRequest) (*ListDEKsSDKResponse, error)` | Lists DEKs under an optional path prefix |
-| `RotateDEK(ctx, *RotateDEKSDKRequest) (*RotateDEKSDKResponse, error)` | Creates a new version of a DEK |
-| `DeleteDEK(ctx, *DeleteDEKSDKRequest) (*DeleteDEKSDKResponse, error)` | Removes a DEK (force or migration required) |
-| `GetDEKStatus(ctx, path string) (*DEKStatusResponse, error)` | Returns a DEK's status, including AEAD usage |
-| `SetDefaultDEK(ctx, path string) (*SetDefaultDEKResponse, error)` | Marks a DEK as the default for its path level |
-| `SetDEKSafety(ctx, *SetDEKSafetyRequest) error` | Sets a DEK's AEAD safety limits |
-| `ClearDEKSafety(ctx, path string) error` | Removes a DEK's custom AEAD safety limits |
-| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Returns a not-implemented error after validating the request; nothing is re-encrypted |
-| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Reports the idle re-encryption state (`ReencryptionProgress`); no operation runs |
-
-**Example:**
-
-```go
-// Over a connected client.
-deks := client.Security().DEK()
-
-// Or over a transport the consumer owns.
-deks = quicbaas.NewDEKClient(t)
-
-resp, err := deks.CreateDEK(ctx, &quicbaas.CreateDEKSDKRequest{
-    Path:      "tenants/acme/orders",
-    Algorithm: "AES-256-GCM",
-})
-if err != nil {
-    return err
-}
-err = deks.SetDEKSafety(ctx, &quicbaas.SetDEKSafetyRequest{
-    Path:           resp.DEK.Path,
-    MaxOperations:  1 << 32,
-    WarningPercent: 80,
-})
-```
-
----
-
-## QRDBDEKClient
-
-The re-export of go-qrdb's DEK service (`transport.DEKClient`): the caller's
-per-tenant data encryption keyring, a versioned set of AES-256-GCM keys that
-never leave the server (#1653).
+The re-export of go-qrdb's DEK service (`transport.DEKClient`), also named
+`QRDBDEKClient`: the caller's per-tenant data encryption keyring, a versioned
+set of AES-256-GCM keys that never leave the server (#1653).
 
 `client.Security().TenantDEK()` returns it on all six transports. gRPC, Unix
 and embedded reach the go-qrdb SDK client's `DEK()`; REST, QUIC and MCP reach

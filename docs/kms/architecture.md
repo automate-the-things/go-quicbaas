@@ -27,7 +27,7 @@ QuicBaaS re-exports the KMS through `sdk/go` on every transport
 |---|---|---|---|
 | Keys | `Security().KMS()` | `/api/v1/kms` | `kms` |
 | Crypto operations | `Security().Crypto()` | `/api/v1/crypto` | `crypto` |
-| Data encryption keys | `Security().DEK()` | see [`../data-encryption-keys/`](../data-encryption-keys/architecture.md) | `dek` |
+| Data encryption keys | `Security().TenantDEK()` | see [`../data-encryption-keys/`](../data-encryption-keys/architecture.md) | `dek` |
 
 The transport mapping and permissions are in [api.md](api.md), the verbs in
 [cli.md](cli.md), the configuration keys in [engineering.md](engineering.md).

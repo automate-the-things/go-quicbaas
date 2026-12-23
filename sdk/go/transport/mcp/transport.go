@@ -828,12 +828,6 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return objectStorageAdminResponse(method, result)
 	}
 
-	// Decode the DEK progress verbs into the service responses the DEK
-	// client accepts.
-	if isMCPDEKService(service) {
-		return transformDEKResponse(method, result)
-	}
-
 	// Decode the entity KV verbs into the service responses the KV client
 	// accepts.
 	if isMCPKVService(service) {
@@ -1382,27 +1376,6 @@ func ToolName(service, method string) string {
 			return name
 		}
 		return "quicbaas_kms_" + camelToSnake(method)
-	case "DEK":
-		// DEK method names already embed the resource noun ("CreateDEK"), so
-		// the generic derivation would double it (quicbaas_dek_create_dek).
-		// Keep in sync with pkg/api/mcp/tools_kms_dek.go registrations.
-		dekToolMap := map[string]string{
-			"CreateDEK":               "quicbaas_dek_create",
-			"GetDEK":                  "quicbaas_dek_get",
-			"ListDEKs":                "quicbaas_dek_list",
-			"RotateDEK":               "quicbaas_dek_rotate",
-			"DeleteDEK":               "quicbaas_dek_delete",
-			"GetDEKStatus":            "quicbaas_dek_status",
-			"SetDefaultDEK":           "quicbaas_dek_set_default",
-			"SetDEKSafety":            "quicbaas_dek_set_safety",
-			"ClearDEKSafety":          "quicbaas_dek_clear_safety",
-			"StartReencryption":       "quicbaas_dek_start_reencryption",
-			"GetReencryptionProgress": "quicbaas_dek_get_reencryption_progress",
-		}
-		if toolName, ok := dekToolMap[method]; ok {
-			return toolName
-		}
-		return "quicbaas_dek_" + camelToSnake(method)
 	case "Secrets":
 		return "quicbaas_secrets_" + camelToSnake(method)
 	case "Crypto":
