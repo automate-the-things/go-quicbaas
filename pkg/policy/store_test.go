@@ -360,7 +360,6 @@ func TestStoreEqualVersionIgnoresMemberOrder(t *testing.T) {
 	}
 }
 
-
 // TestStoreEqualVersionRefusesAmbiguousNames pins that a same-revision retry
 // cannot change the decision by reordering members whose names collide under
 // the case-insensitive matching an evaluator's struct decoding applies: the

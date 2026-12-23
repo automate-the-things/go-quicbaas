@@ -179,7 +179,6 @@ func TestPutRefusesNonObjectSpecBeforeKeys(t *testing.T) {
 	}
 }
 
-
 // TestWorkloadNetworkPresenceAndTenantThroughTheService pins, through the
 // document service, that a workload-network spec whose optional fields are
 // present but null, empty or zero is refused and nothing is stored, and that

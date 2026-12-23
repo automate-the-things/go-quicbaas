@@ -85,7 +85,6 @@ func isPolicyDocumentTool(name string) bool {
 	return name == policyDocumentsPutTool || name == policyDocumentsGetTool
 }
 
-
 // ToolArguments answers a tool call's arguments for the registry. A policy
 // document tool's arguments are decoded again from the wire bytes with every
 // number kept as the literal sent (json.Number): mcp-go decodes them through

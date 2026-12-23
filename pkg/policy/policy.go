@@ -159,7 +159,6 @@ type Evaluator interface {
 	Evaluate(ctx context.Context, spec json.RawMessage, input any) (Decision, error)
 }
 
-
 // TenantEvaluator is an Evaluator whose validation and decisions are bound to
 // the verified document's tenant (a kind that names units or identities of
 // the tenant). The engine calls ValidateFor and EvaluateFor in place of

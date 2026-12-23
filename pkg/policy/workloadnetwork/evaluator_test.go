@@ -181,14 +181,15 @@ func TestIdentityMatchesTheIssuedServiceIdentity(t *testing.T) {
 // any other null, and an explicit endPort of zero are refused.
 func TestValidateRefusesPresentButWideningFields(t *testing.T) {
 	for name, spec := range map[string]string{
-		"null ports":       `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":null}]}`,
-		"empty ports":      `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[]}]}`,
-		"null matchLabels": `{"selector":{"matchLabels":null}}`,
-		"null peer labels": `{"selector":{},"ingress":[{"peers":[{"selector":{"matchLabels":null}}]}]}`,
-		"endPort zero":     `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":0}]}]}`,
-		"null endPort":     `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":null}]}]}`,
-		"null namespace":   `{"selector":{"namespace":null}}`,
-		"string port":      `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":"80"}]}]}`,
+		"null ports":              `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":null}]}`,
+		"empty ports":             `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[]}]}`,
+		"empty Ports, other case": `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"Ports":[]}]}`,
+		"null matchLabels":        `{"selector":{"matchLabels":null}}`,
+		"null peer labels":        `{"selector":{},"ingress":[{"peers":[{"selector":{"matchLabels":null}}]}]}`,
+		"endPort zero":            `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":0}]}]}`,
+		"null endPort":            `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":null}]}]}`,
+		"null namespace":          `{"selector":{"namespace":null}}`,
+		"string port":             `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":"80"}]}]}`,
 	} {
 		if err := (Evaluator{}).ValidateFor("acme", json.RawMessage(spec)); err == nil {
 			t.Errorf("%s: ValidateFor accepted %s", name, spec)

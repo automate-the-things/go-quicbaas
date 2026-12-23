@@ -164,11 +164,6 @@ func sameContents(a, b Document) (bool, error) {
 // as (json.Number), so no two distinct integers compare equal by rounding. A
 // spec read back through a transport that re-encodes objects (MCP's maps sort
 // their keys) is the same contents as the bytes that were signed.
-// canonicalSpec decodes a spec for comparison: object member order and
-// whitespace do not count, and every number stays the literal it was written
-// as (json.Number), so no two distinct integers compare equal by rounding. A
-// spec read back through a transport that re-encodes objects (MCP's maps sort
-// their keys) is the same contents as the bytes that were signed.
 //
 // A spec whose object repeats a member name, exactly or under case folding,
 // is refused: an evaluator decodes into a Go struct, which matches names
@@ -242,7 +237,6 @@ func walkNames(dec *json.Decoder) error {
 	_, err = dec.Token() // the closing delimiter
 	return err
 }
-
 
 // foldName maps name to a key equal for every name strings.EqualFold (and so
 // encoding/json's field matching) treats as the same: each rune becomes the

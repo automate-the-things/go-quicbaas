@@ -233,13 +233,16 @@ func checkPresence(raw json.RawMessage) error {
 	return walkPresence(v, "spec")
 }
 
+// walkPresence refuses any null and an empty ports list. The ports member is
+// matched under any spelling of its case because encoding/json matches member
+// names case-insensitively: "Ports":[] still decodes into the ports field.
 func walkPresence(v any, at string) error {
 	switch t := v.(type) {
 	case nil:
 		return fmt.Errorf("%s: null is not a value (omit the field instead)", at)
 	case map[string]any:
 		for k, child := range t {
-			if k == "ports" {
+			if strings.EqualFold(k, "ports") {
 				if list, ok := child.([]any); ok && len(list) == 0 {
 					return fmt.Errorf("%s.ports: an empty list (omit ports for every port)", at)
 				}
