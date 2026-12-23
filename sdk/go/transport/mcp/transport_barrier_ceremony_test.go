@@ -43,12 +43,12 @@ type toolResultFn func(t *testing.T, tool string, args map[string]interface{}) m
 // newMultiToolMCPServer starts a real in-process MCP server registering
 // every name in tools, delegating each call's result to fn. It records the
 // tool names that were called for assertion.
-func newMultiToolMCPServer(t *testing.T, tools []string, fn toolResultFn) (*Transport, *[]string, func()) {
+func newMultiToolMCPServer(t *testing.T, tools []string, fn toolResultFn, opts ...Option) (*Transport, *[]string, func()) {
 	t.Helper()
 	srv, called := newMultiToolServer(t, tools, fn)
 	httpSrv := servertest.NewTestStreamableHTTPServer(srv)
 
-	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second}, opts...)
 	if err != nil {
 		httpSrv.Close()
 		t.Fatalf("New: %v", err)
@@ -139,7 +139,7 @@ func TestBarrierMethodsEndToEnd(t *testing.T) {
 		default:
 			return map[string]interface{}{"ok": true}
 		}
-	})
+	}, WithInsecurePlaintextCredentials()) // the barrier tools' arguments carry a secret (#3153)
 	defer cleanup()
 
 	if err := tr.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{Secret: []byte("pw")}); err != nil {
@@ -533,7 +533,7 @@ func TestBarrierCredentialsCrossAsPlaintext(t *testing.T) {
 		default:
 			return map[string]interface{}{"ok": true}
 		}
-	})
+	}, WithInsecurePlaintextCredentials()) // the barrier tools' arguments carry a secret (#3153)
 	defer cleanup()
 
 	const passphrase = "correct horse battery staple"

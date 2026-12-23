@@ -411,8 +411,12 @@ func WithAuthToken(token string) Option {
 
 // WithInsecurePlaintextCredentials lets the REST and MCP transports send a
 // credential header (Authorization, Proxy-Authorization, Cookie or the
-// basic-auth headers) over plaintext http. It is off by default: such a
-// request is refused before it is sent. It is for local development only,
+// basic-auth headers) over plaintext http. It also covers the calls whose
+// secret is in the request body, the URL or the MCP tool arguments rather
+// than in a header (token refresh and introspection, login and passkey
+// completion, MFA, identity link, federation provider, invite). It is off
+// by default: such a request is refused before it is sent. It is for local
+// development only,
 // and no environment variable or configuration default turns it on. It
 // never relaxes the barrier-secret rule, the tenant barrier verbs'
 // plaintext refusal, the SO PIN and PIN hop guards or the redirect policy.
