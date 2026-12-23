@@ -20,7 +20,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -54,8 +53,8 @@ func randomFixtureSuffix() string {
 type securityOfficerSteps struct {
 	// systemBearer logs in as the system admin at baseURL.
 	systemBearer func(ctx context.Context, baseURL string) (string, error)
-	// enrollUser creates and activates a PIV user in tenantID.
-	enrollUser func(ctx context.Context, baseURL, tenantID, principal, adminBearer string) (userID string, certPEM, keyPEM []byte, err error)
+	// enrollUser creates a PIV user in tenantID holding roleID and activates it.
+	enrollUser func(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error)
 }
 
 // securityOfficerLive are the steps against a real cluster.
@@ -97,10 +96,11 @@ func ReleaseSecurityOfficer() error {
 	return securityOfficerAuth.releaseEach(ctx, "delete user", securityOfficerLive.deleteEnrolled)
 }
 
-// enroll has the system admin enrol a PIV user in the system tenant and bind
-// it to go-qrdb's built-in SO role. The system admin holds only the Admin
-// role, which does not hold the shared-state permission. A failure after the
-// user is created deletes the user again.
+// enroll has the system admin enrol a PIV user in the system tenant holding
+// go-qrdb's built-in SO role. The system admin holds only the Admin role,
+// which does not hold the shared-state permission. User create names the
+// user's role, so the stored Security Officer role is resolved first: a
+// system tenant without one creates no user.
 func (st securityOfficerSteps) enroll(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
 	tenantID := qrdbsdk.SystemTenantID
 
@@ -109,17 +109,17 @@ func (st securityOfficerSteps) enroll(ctx context.Context, baseURL string) (*enr
 		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
 
-	userID, certPEM, keyPEM, err := st.enrollUser(ctx, baseURL, tenantID, securityOfficerPrincipal, systemBearer)
+	// The role is looked up by name rather than derived: a cluster upgraded
+	// from an earlier release keeps the role under the ID it was first stored
+	// with.
+	roleID, err := systemRoleIDByName(ctx, baseURL, systemBearer, qrdbsdk.RoleNameSO)
 	if err != nil {
-		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
+		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "resolve SO role", TenantID: tenantID, Cause: err}
 	}
 
-	if step, err := bindSecurityOfficerRole(ctx, baseURL, systemBearer, userID); err != nil {
-		cause := err
-		if derr := deleteSystemUser(ctx, baseURL, systemBearer, userID); derr != nil {
-			cause = errors.Join(err, &PrincipalAuthError{Principal: securityOfficerName, Step: "roll back user " + userID, TenantID: tenantID, Cause: derr})
-		}
-		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: step, TenantID: tenantID, Cause: cause}
+	userID, certPEM, keyPEM, err := st.enrollUser(ctx, baseURL, tenantID, securityOfficerPrincipal, roleID, systemBearer)
+	if err != nil {
+		return nil, &PrincipalAuthError{Principal: securityOfficerName, Step: "enroll PIV user with SO role " + roleID, TenantID: tenantID, Cause: err}
 	}
 
 	return &enrolledPrincipal{tenantID: tenantID, userID: userID, certPEM: certPEM, keyPEM: keyPEM}, nil
@@ -136,24 +136,6 @@ func (st securityOfficerSteps) deleteEnrolled(ctx context.Context, baseURL strin
 		return err
 	}
 	return deleteSystemUser(ctx, baseURL, systemBearer, principal.userID)
-}
-
-// bindSecurityOfficerRole binds the system tenant's stored Security Officer
-// role to userID and, on failure, names the step that failed. The role is
-// looked up by name rather than derived: a cluster upgraded from an earlier
-// release keeps the role under the ID it was first stored with.
-func bindSecurityOfficerRole(ctx context.Context, baseURL, systemBearer, userID string) (string, error) {
-	tenantID := qrdbsdk.SystemTenantID
-	roleID, err := systemRoleIDByName(ctx, baseURL, systemBearer, qrdbsdk.RoleNameSO)
-	if err != nil {
-		return "resolve SO role", err
-	}
-	binding := map[string]interface{}{"role_id": roleID}
-	bindURL := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/users/" + url.PathEscape(userID) + "/roles"
-	if _, err := postJSON(ctx, bindURL, systemBearer, binding); err != nil {
-		return "bind SO role " + roleID + " to user " + userID, err
-	}
-	return "", nil
 }
 
 // SystemRoleNotFoundError reports that the system tenant stores no role with

@@ -39,16 +39,14 @@ const (
 )
 
 // fakeSecurityOfficerCluster answers the routes enrolling and releasing the
-// Security Officer call: the system tenant's role list, the role binding
-// (with bindStatus) and the user delete. It records the bindings and deletes.
+// Security Officer call: the system tenant's role list and the user delete.
+// It records the deletes and the bearers presented.
 type fakeSecurityOfficerCluster struct {
-	roles      string
-	bindStatus int
+	roles string
 
-	mu       sync.Mutex
-	bindings []string
-	deletes  []string
-	bearers  []string
+	mu      sync.Mutex
+	deletes []string
+	bearers []string
 }
 
 func (f *fakeSecurityOfficerCluster) handler() http.Handler {
@@ -61,17 +59,6 @@ func (f *fakeSecurityOfficerCluster) handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(f.roles))
-	})
-	mux.HandleFunc("POST /api/v1/tenants/{tenant}/users/{user}/roles", func(w http.ResponseWriter, r *http.Request) {
-		f.record(r)
-		var body struct {
-			RoleID string `json:"role_id"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		f.mu.Lock()
-		f.bindings = append(f.bindings, r.PathValue("tenant")+"/"+r.PathValue("user")+"="+body.RoleID)
-		f.mu.Unlock()
-		w.WriteHeader(f.bindStatus)
 	})
 	mux.HandleFunc("DELETE /api/v1/tenants/{tenant}/users/{user}", func(w http.ResponseWriter, r *http.Request) {
 		f.record(r)
@@ -113,11 +100,24 @@ func soRolesJSON(t *testing.T, soID string) string {
 	return string(body)
 }
 
-// fakeSecurityOfficerSteps logs in with soTestBearer and creates soTestUserID.
-func fakeSecurityOfficerSteps() securityOfficerSteps {
+// fakeSOEnrollment records the role the fake enrollment created its user with.
+type fakeSOEnrollment struct {
+	calls  int
+	roleID string
+	err    error
+}
+
+// fakeSecurityOfficerSteps logs in with soTestBearer and creates soTestUserID,
+// recording the enrollment in rec.
+func fakeSecurityOfficerSteps(rec *fakeSOEnrollment) securityOfficerSteps {
 	return securityOfficerSteps{
 		systemBearer: func(context.Context, string) (string, error) { return soTestBearer, nil },
-		enrollUser: func(_ context.Context, _, tenantID, principal, bearer string) (string, []byte, []byte, error) {
+		enrollUser: func(_ context.Context, _, tenantID, principal, roleID, bearer string) (string, []byte, []byte, error) {
+			rec.calls++
+			rec.roleID = roleID
+			if rec.err != nil {
+				return "", nil, nil, rec.err
+			}
 			if tenantID != qrdbsdk.SystemTenantID || principal != securityOfficerPrincipal || bearer != soTestBearer {
 				return "", nil, nil, errors.New("unexpected enrollment of " + principal + " in " + tenantID)
 			}
@@ -127,62 +127,64 @@ func fakeSecurityOfficerSteps() securityOfficerSteps {
 }
 
 // An upgraded cluster keeps its Security Officer role under the ID it was
-// first stored with: enrollment binds that stored ID, found by name, and not
-// the ID derived from the name.
-func TestSecurityOfficerEnroll_BindsTheStoredRoleIDFoundByName(t *testing.T) {
-	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID), bindStatus: http.StatusOK}
+// first stored with: enrollment creates the user with that stored ID, found by
+// name, and not the ID derived from the name.
+func TestSecurityOfficerEnroll_CreatesTheUserWithTheStoredRoleIDFoundByName(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID)}
 	baseURL := f.start(t)
+	rec := &fakeSOEnrollment{}
 
-	principal, err := fakeSecurityOfficerSteps().enroll(context.Background(), baseURL)
+	principal, err := fakeSecurityOfficerSteps(rec).enroll(context.Background(), baseURL)
 	require.NoError(t, err)
 
 	require.Equal(t, qrdbsdk.SystemTenantID, principal.tenantID)
 	require.Equal(t, soTestUserID, principal.userID, "release needs the created user")
-	require.Equal(t, []string{qrdbsdk.SystemTenantID + "/" + soTestUserID + "=" + soTestLegacyRoleID}, f.bindings)
+	require.Equal(t, 1, rec.calls)
+	require.Equal(t, soTestLegacyRoleID, rec.roleID)
 	require.Empty(t, f.deletes)
+	require.NotEmpty(t, f.bearers)
 	for _, bearer := range f.bearers {
 		require.Equal(t, "Bearer "+soTestBearer, bearer)
 	}
 }
 
-// A binding the cluster refuses rolls the created user back.
-func TestSecurityOfficerEnroll_FailedBindDeletesTheUser(t *testing.T) {
-	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID), bindStatus: http.StatusInternalServerError}
+// A refused enrollment is returned typed, naming the step and the role.
+func TestSecurityOfficerEnroll_FailedEnrollmentIsTyped(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID)}
 	baseURL := f.start(t)
+	refused := errors.New("user create refused")
+	rec := &fakeSOEnrollment{err: refused}
 
-	principal, err := fakeSecurityOfficerSteps().enroll(context.Background(), baseURL)
+	principal, err := fakeSecurityOfficerSteps(rec).enroll(context.Background(), baseURL)
 	require.Nil(t, principal)
+	require.ErrorIs(t, err, refused)
 	var authErr *PrincipalAuthError
 	require.ErrorAs(t, err, &authErr)
-	require.True(t, strings.HasPrefix(authErr.Step, "bind SO role"), "step %q", authErr.Step)
-	var status *AuthBadStatusError
-	require.ErrorAs(t, err, &status)
-	require.Equal(t, http.StatusInternalServerError, status.Status)
-
-	require.Equal(t, []string{qrdbsdk.SystemTenantID + "/" + soTestUserID}, f.deletes)
+	require.True(t, strings.HasPrefix(authErr.Step, "enroll PIV user"), "step %q", authErr.Step)
+	require.Contains(t, authErr.Step, soTestLegacyRoleID)
 }
 
-// A system tenant without a Security Officer role binds nothing and rolls the
-// created user back.
-func TestSecurityOfficerEnroll_MissingRoleDeletesTheUser(t *testing.T) {
-	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, ""), bindStatus: http.StatusOK}
+// A system tenant without a Security Officer role creates no user.
+func TestSecurityOfficerEnroll_MissingRoleCreatesNoUser(t *testing.T) {
+	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, "")}
 	baseURL := f.start(t)
+	rec := &fakeSOEnrollment{}
 
-	principal, err := fakeSecurityOfficerSteps().enroll(context.Background(), baseURL)
+	principal, err := fakeSecurityOfficerSteps(rec).enroll(context.Background(), baseURL)
 	require.Nil(t, principal)
 	var notFound *SystemRoleNotFoundError
 	require.ErrorAs(t, err, &notFound)
 	require.Equal(t, qrdbsdk.RoleNameSO, notFound.Name)
 
-	require.Empty(t, f.bindings)
-	require.Equal(t, []string{qrdbsdk.SystemTenantID + "/" + soTestUserID}, f.deletes)
+	require.Zero(t, rec.calls, "no user is created without the role")
+	require.Empty(t, f.deletes)
 }
 
 // Releasing the fixture deletes the user it created, once.
 func TestSecurityOfficerRelease_DeletesTheEnrolledUser(t *testing.T) {
-	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID), bindStatus: http.StatusOK}
+	f := &fakeSecurityOfficerCluster{roles: soRolesJSON(t, soTestLegacyRoleID)}
 	baseURL := f.start(t)
-	steps := fakeSecurityOfficerSteps()
+	steps := fakeSecurityOfficerSteps(&fakeSOEnrollment{})
 
 	registry := newPrincipalRegistry(securityOfficerName, steps.enroll, nil)
 	principal, err := steps.enroll(context.Background(), baseURL)
