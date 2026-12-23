@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -2142,7 +2143,7 @@ func createTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 	require.NoError(t, err)
 
 	resp, err := cluster.rawPost(
-		cluster.httpEndpoint+"/api/v1/tenants",
+		helpers.TenantWriteEndpoint(context.Background(), cluster.httpEndpoint)+"/api/v1/tenants",
 		"application/json",
 		bytes.NewReader(body),
 	)
@@ -2175,7 +2176,7 @@ func cleanupTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 
 	req, err := http.NewRequest(
 		http.MethodDelete,
-		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID,
+		helpers.TenantWriteEndpoint(context.Background(), cluster.httpEndpoint)+"/api/v1/tenants/"+tenantID,
 		nil,
 	)
 	if err != nil {

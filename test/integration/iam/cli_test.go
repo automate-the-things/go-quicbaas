@@ -530,7 +530,7 @@ func setupIAMCLITestTenant(t *testing.T) string {
 	t.Helper()
 
 	tenantID := generateUniqueTenantIDForCLI() // fresh: tenant control-plane fixture
-	restEndpoint := getRESTEndpointForCLI()
+	restEndpoint := helpers.TenantWriteEndpoint(context.Background(), getRESTEndpointForCLI())
 
 	// Creating a tenant is a system-tenant route: the system admin's.
 	client := helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
@@ -577,7 +577,7 @@ func cleanupIAMCLITestTenant(t *testing.T, tenantID string) {
 		return
 	}
 
-	restEndpoint := getRESTEndpointForCLI()
+	restEndpoint := helpers.TenantWriteEndpoint(context.Background(), getRESTEndpointForCLI())
 	// Deleting a tenant is a system-tenant route: the system admin's.
 	client := helpers.NewSystemAdminHTTPClient(t, 30*time.Second)
 
