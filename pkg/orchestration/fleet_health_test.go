@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"math"
 	"strings"
 	"testing"
@@ -59,11 +60,11 @@ func TestFleetHealthJudge_AnUnmeasuredNodeIsUnhealthy(t *testing.T) {
 
 func TestFleetHealthJudge_AnUnreadJudgedSignalIsUnmeasured(t *testing.T) {
 	cases := map[string]func(*HostMetrics){
-		"cpu":            func(m *HostMetrics) { m.CPUUtilization = Unread() },
-		"mem available":  func(m *HostMetrics) { m.MemAvailableBytes = Unread() },
-		"mem total":      func(m *HostMetrics) { m.MemTotalBytes = Unread() },
-		"disk available": func(m *HostMetrics) { m.DiskAvailableBytes = Unread() },
-		"disk total":     func(m *HostMetrics) { m.DiskTotalBytes = Unread() },
+		"cpu":            func(m *HostMetrics) { m.CPUUtilization = measure.Unread() },
+		"mem available":  func(m *HostMetrics) { m.MemAvailableBytes = measure.Unread() },
+		"mem total":      func(m *HostMetrics) { m.MemTotalBytes = measure.Unread() },
+		"disk available": func(m *HostMetrics) { m.DiskAvailableBytes = measure.Unread() },
+		"disk total":     func(m *HostMetrics) { m.DiskTotalBytes = measure.Unread() },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -81,7 +82,7 @@ func TestFleetHealthJudge_AnUnreadJudgedSignalIsUnmeasured(t *testing.T) {
 func TestFleetHealthJudge_LoadIsDiagnosticNotJudged(t *testing.T) {
 	now := time.Now()
 	node := measuredNode("n1", now)
-	node.HostMetrics.Load1 = Unread()
+	node.HostMetrics.Load1 = measure.Unread()
 	if verdict := defaultJudge(t).Judge(node, now); !verdict.Healthy {
 		t.Fatalf("verdict = %+v, want healthy: load is reported, not judged", verdict)
 	}
@@ -90,7 +91,7 @@ func TestFleetHealthJudge_LoadIsDiagnosticNotJudged(t *testing.T) {
 func TestFleetHealthJudge_AnInvalidSampleIsUnhealthy(t *testing.T) {
 	now := time.Now()
 	node := measuredNode("n1", now)
-	node.HostMetrics.CPUUtilization = Derived(2)
+	node.HostMetrics.CPUUtilization = measure.Derived(2)
 	verdict := defaultJudge(t).Judge(node, now)
 	if verdict.Healthy || verdict.Reason != FleetNodeHealthInvalidSample {
 		t.Fatalf("verdict = %+v, want invalid_sample", verdict)
@@ -148,12 +149,15 @@ func TestFleetHealthJudge_BoundsAreEnforced(t *testing.T) {
 		mutate func(*HostMetrics)
 		reason FleetNodeHealthReason
 	}{
-		"cpu saturated":         {func(m *HostMetrics) { m.CPUUtilization = Derived(0.95) }, FleetNodeHealthCPUSaturated},
-		"memory below floor":    {func(m *HostMetrics) { m.MemAvailableBytes = Measured(1 << 30) }, FleetNodeHealthMemoryExhausted},
-		"memory past ceiling":   {func(m *HostMetrics) { m.MemTotalBytes = Measured(400 << 30); m.MemAvailableBytes = Measured(20 << 30) }, FleetNodeHealthMemoryExhausted},
-		"disk below floor":      {func(m *HostMetrics) { m.DiskAvailableBytes = Measured(1 << 30) }, FleetNodeHealthDiskExhausted},
-		"disk past ceiling":     {func(m *HostMetrics) { m.DiskAvailableBytes = Measured(20 << 30) }, FleetNodeHealthDiskExhausted},
-		"zero total is unknown": {func(m *HostMetrics) { m.MemTotalBytes = Measured(0); m.MemAvailableBytes = Measured(0) }, FleetNodeHealthMemoryExhausted},
+		"cpu saturated":      {func(m *HostMetrics) { m.CPUUtilization = measure.Derived(0.95) }, FleetNodeHealthCPUSaturated},
+		"memory below floor": {func(m *HostMetrics) { m.MemAvailableBytes = measure.Measured(1 << 30) }, FleetNodeHealthMemoryExhausted},
+		"memory past ceiling": {func(m *HostMetrics) {
+			m.MemTotalBytes = measure.Measured(400 << 30)
+			m.MemAvailableBytes = measure.Measured(20 << 30)
+		}, FleetNodeHealthMemoryExhausted},
+		"disk below floor":      {func(m *HostMetrics) { m.DiskAvailableBytes = measure.Measured(1 << 30) }, FleetNodeHealthDiskExhausted},
+		"disk past ceiling":     {func(m *HostMetrics) { m.DiskAvailableBytes = measure.Measured(20 << 30) }, FleetNodeHealthDiskExhausted},
+		"zero total is unknown": {func(m *HostMetrics) { m.MemTotalBytes = measure.Measured(0); m.MemAvailableBytes = measure.Measured(0) }, FleetNodeHealthMemoryExhausted},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

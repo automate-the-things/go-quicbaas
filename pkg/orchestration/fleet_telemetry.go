@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"sort"
 	"strings"
 	"time"
@@ -84,17 +85,17 @@ type DeviceSample struct {
 	// PowerWatts is the device's draw. Measured for a GPU; derived from an
 	// energy counter for a CPU package; unread for an NPU, whose driver
 	// exposes no power sensor.
-	PowerWatts Reading `json:"power_watts"`
+	PowerWatts measure.Reading `json:"power_watts"`
 
 	// Utilization is the fraction of the interval the device was busy, in
 	// [0, 1]. Measured for a GPU; derived from the busy-time counter for an
 	// NPU.
-	Utilization Reading `json:"utilization"`
+	Utilization measure.Reading `json:"utilization"`
 
 	// MemoryUsedBytes and MemoryTotalBytes are the device's memory, when it
 	// reports it.
-	MemoryUsedBytes  Reading `json:"memory_used_bytes"`
-	MemoryTotalBytes Reading `json:"memory_total_bytes"`
+	MemoryUsedBytes  measure.Reading `json:"memory_used_bytes"`
+	MemoryTotalBytes measure.Reading `json:"memory_total_bytes"`
 }
 
 // Validate refuses a sample that cannot be filed honestly: an unknown kind, a
@@ -109,7 +110,7 @@ func (d DeviceSample) Validate() error {
 	}
 	nonNegative := []struct {
 		field   string
-		reading Reading
+		reading measure.Reading
 	}{
 		{"power_watts", d.PowerWatts},
 		{"memory_used_bytes", d.MemoryUsedBytes},
@@ -205,7 +206,7 @@ func (s *FleetTelemetryStore) Record(ctx context.Context, tenantID, node, host s
 	for _, d := range devices {
 		signals := []struct {
 			metric  string
-			reading Reading
+			reading measure.Reading
 		}{
 			{MetricDevicePowerWatts, d.PowerWatts},
 			{MetricDeviceUtilization, d.Utilization},
@@ -245,7 +246,7 @@ func (s *FleetTelemetryStore) Record(ctx context.Context, tenantID, node, host s
 type telemetryPoint struct {
 	at         time.Time
 	value      float64
-	provenance Provenance
+	provenance measure.Provenance
 }
 
 // deviceSeries is one device's power and utilisation series over a window,
@@ -282,7 +283,7 @@ func (s *FleetTelemetryStore) deviceSeries(ctx context.Context, tenantID, host s
 				series = &deviceSeries{device: device}
 				byDevice[device] = series
 			}
-			provenance := provenanceByName[p.Tags[telemetryTagProvenance]]
+			provenance := measure.ProvenanceFromName(p.Tags[telemetryTagProvenance])
 			if !provenance.FromTelemetry() {
 				// A point that does not say how it was known is not a
 				// reading this layer can vouch for.

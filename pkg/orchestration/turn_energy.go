@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"sort"
 	"sync"
 	"time"
@@ -64,7 +65,7 @@ type MeasuredEnergy struct {
 	// Provenance is ProvenanceMeasured when every figure came from a power
 	// sensor, and ProvenanceDerived when any came from a counter or from a
 	// busy fraction scaled by the configured draw.
-	Provenance Provenance
+	Provenance measure.Provenance
 
 	// Kind is the device class the energy was drawn from, and Devices how
 	// many devices of it the host reported.
@@ -173,15 +174,15 @@ func integrateDeviceEnergy(devices []*deviceSeries, kind DeviceKind, from, to ti
 	if len(devices) == 0 || !to.After(from) {
 		return nil, false
 	}
-	energy := &MeasuredEnergy{Provenance: ProvenanceMeasured, Kind: kind, Devices: len(devices)}
+	energy := &MeasuredEnergy{Provenance: measure.ProvenanceMeasured, Kind: kind, Devices: len(devices)}
 	for _, device := range devices {
 		joules, provenance, ok := integrateOneDevice(device, from, to, sharers, drawWatts)
 		if !ok {
 			return nil, false
 		}
 		energy.MilliWh += joules / 3.6
-		if provenance == ProvenanceDerived {
-			energy.Provenance = ProvenanceDerived
+		if provenance == measure.ProvenanceDerived {
+			energy.Provenance = measure.ProvenanceDerived
 		}
 	}
 	return energy, true
@@ -189,14 +190,14 @@ func integrateDeviceEnergy(devices []*deviceSeries, kind DeviceKind, from, to ti
 
 // integrateOneDevice integrates one device's share over [from, to] in joules,
 // and reports the weakest provenance of the figures it used.
-func integrateOneDevice(device *deviceSeries, from, to time.Time, sharers []occupancySpan, drawWatts float64) (float64, Provenance, bool) {
+func integrateOneDevice(device *deviceSeries, from, to time.Time, sharers []occupancySpan, drawWatts float64) (float64, measure.Provenance, bool) {
 	points := device.power
 	scale := 1.0
 	derived := false
 	if len(points) == 0 {
 		// No power sensor: the configured draw scaled by the busy fraction.
 		if drawWatts <= 0 || len(device.utilization) == 0 {
-			return 0, ProvenanceUnknown, false
+			return 0, measure.ProvenanceUnknown, false
 		}
 		points = device.utilization
 		scale = drawWatts
@@ -227,9 +228,9 @@ func integrateOneDevice(device *deviceSeries, from, to time.Time, sharers []occu
 		mid := a.Add(b.Sub(a) / 2)
 		point, ok := pointAt(points, mid)
 		if !ok {
-			return 0, ProvenanceUnknown, false
+			return 0, measure.ProvenanceUnknown, false
 		}
-		if point.provenance == ProvenanceDerived {
+		if point.provenance == measure.ProvenanceDerived {
 			derived = true
 		}
 		inFlight := 1
@@ -241,9 +242,9 @@ func integrateOneDevice(device *deviceSeries, from, to time.Time, sharers []occu
 		joules += point.value * scale * b.Sub(a).Seconds() / float64(inFlight)
 	}
 	if derived {
-		return joules, ProvenanceDerived, true
+		return joules, measure.ProvenanceDerived, true
 	}
-	return joules, ProvenanceMeasured, true
+	return joules, measure.ProvenanceMeasured, true
 }
 
 // pointAt returns the point that speaks for at: the latest one at or before

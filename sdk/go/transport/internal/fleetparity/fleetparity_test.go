@@ -15,6 +15,7 @@ package fleetparity
 
 import (
 	"context"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -40,7 +41,7 @@ func TestReference_CarriesEveryHeartbeatField(t *testing.T) {
 	if ref.Images == nil || len(*ref.Images) != 1 {
 		t.Errorf("images lost: %v", ref.Images)
 	}
-	if len(ref.Devices) != 1 || ref.Devices[0].PowerWatts.Provenance() != orchestration.ProvenanceMeasured {
+	if len(ref.Devices) != 1 || ref.Devices[0].PowerWatts.Provenance() != measure.ProvenanceMeasured {
 		t.Errorf("device telemetry lost: %#v", ref.Devices)
 	}
 
@@ -57,7 +58,7 @@ func TestReference_CarriesEveryHeartbeatField(t *testing.T) {
 	if v, ok := metrics.CPUCount.Value(); !ok || v != 16 {
 		t.Errorf("cpu_count = %v (known %v), want 16", v, ok)
 	}
-	if metrics.DiskAvailableBytes.Provenance() != orchestration.ProvenanceDerived {
+	if metrics.DiskAvailableBytes.Provenance() != measure.ProvenanceDerived {
 		t.Errorf("a derived reading lost its provenance: %#v", metrics.DiskAvailableBytes)
 	}
 	if err := metrics.Validate(); err != nil {

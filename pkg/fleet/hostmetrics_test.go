@@ -16,6 +16,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"io/fs"
 	"sync/atomic"
 	"testing"
@@ -62,7 +63,7 @@ func TestHostMetricsSampler_ReadsEverySignalWithProvenance(t *testing.T) {
 	assert.False(t, first.CPUUtilization.Known(), "a utilisation needs two readings")
 
 	cases := map[string]struct {
-		reading orchestration.Reading
+		reading measure.Reading
 		want    float64
 	}{
 		"cpu count":      {first.CPUCount, 2},
@@ -78,7 +79,7 @@ func TestHostMetricsSampler_ReadsEverySignalWithProvenance(t *testing.T) {
 		got, ok := tc.reading.Value()
 		require.True(t, ok, name)
 		assert.Equal(t, tc.want, got, name)
-		assert.Equal(t, orchestration.ProvenanceMeasured, tc.reading.Provenance(), name)
+		assert.Equal(t, measure.ProvenanceMeasured, tc.reading.Provenance(), name)
 	}
 
 	// 300 busy of 1000 elapsed ticks.
@@ -87,7 +88,7 @@ func TestHostMetricsSampler_ReadsEverySignalWithProvenance(t *testing.T) {
 	util, ok := second.CPUUtilization.Value()
 	require.True(t, ok)
 	assert.InDelta(t, 0.3, util, 1e-9)
-	assert.Equal(t, orchestration.ProvenanceDerived, second.CPUUtilization.Provenance())
+	assert.Equal(t, measure.ProvenanceDerived, second.CPUUtilization.Provenance())
 	assert.Zero(t, logger.warns)
 }
 
@@ -100,7 +101,7 @@ func TestHostMetricsSampler_AnUnreadableSourceIsAbsentNotZero(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		sample := sampler.Sample(context.Background())
 		require.NoError(t, sample.Validate())
-		for name, reading := range map[string]orchestration.Reading{
+		for name, reading := range map[string]measure.Reading{
 			"cpu":    sample.CPUUtilization,
 			"count":  sample.CPUCount,
 			"load":   sample.Load1,
@@ -278,7 +279,7 @@ func TestHeartbeatRequestBody_CarriesHostMetricsOnlyWhenSampled(t *testing.T) {
 		Backends: []string{"ollama"},
 		HostMetrics: &orchestration.HostMetrics{
 			CollectedAt:   telemetryT0,
-			MemTotalBytes: orchestration.Measured(1 << 30),
+			MemTotalBytes: measure.Measured(1 << 30),
 		},
 	})
 	var decoded struct {
@@ -302,7 +303,7 @@ func TestDaemon_SendHeartbeatCarriesHostMetrics(t *testing.T) {
 	t.Parallel()
 	cfg := newTestConfig(t)
 	identity := &orchestration.AgentIdentity{AgentID: "hb-host-metrics", TenantID: cfg.TenantID}
-	sampled := stubHostMetrics{&orchestration.HostMetrics{CollectedAt: telemetryT0, Load1: orchestration.Measured(3)}}
+	sampled := stubHostMetrics{&orchestration.HostMetrics{CollectedAt: telemetryT0, Load1: measure.Measured(3)}}
 
 	for name, sampler := range map[string]HostMetricsSampler{"sampled": sampled, "no sampler": nil} {
 		t.Run(name, func(t *testing.T) {

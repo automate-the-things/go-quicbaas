@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"math"
 	"strconv"
 	"time"
@@ -267,7 +268,7 @@ func checkFleetNodeCPU(sample *HostMetrics, t FleetHealthThresholds) (FleetNodeH
 }
 
 // checkCapacity applies a floor and a used-fraction ceiling to one resource.
-func checkCapacity(resource string, available, total Reading, floor int64, ceiling float64, reason FleetNodeHealthReason) (FleetNodeHealthReason, string, bool) {
+func checkCapacity(resource string, available, total measure.Reading, floor int64, ceiling float64, reason FleetNodeHealthReason) (FleetNodeHealthReason, string, bool) {
 	free, ok := available.Value()
 	if !ok {
 		return unreadSignal(resource + "_available_bytes")

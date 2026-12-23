@@ -16,6 +16,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -51,7 +52,7 @@ import (
 //     counter reports the package with its power unread.
 //
 // A signal that cannot be read is reported UNREAD, never as zero (see
-// orchestration.Reading): the first sample of every counter-derived signal is
+// measure.Reading): the first sample of every counter-derived signal is
 // unread because there is no earlier reading to difference against.
 
 // DeviceSampler reads this host's devices once per heartbeat.
@@ -200,12 +201,12 @@ func parseNVIDIAQuery(out string) []orchestration.DeviceSample {
 
 // measuredColumn parses one numeric column scaled by scale, or returns an
 // unread reading when the column is not a number.
-func measuredColumn(col string, scale float64) orchestration.Reading {
+func measuredColumn(col string, scale float64) measure.Reading {
 	v, err := strconv.ParseFloat(col, 64)
 	if err != nil {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
-	return orchestration.Measured(v * scale)
+	return measure.Measured(v * scale)
 }
 
 // =============================================================================
@@ -257,7 +258,7 @@ func (n *npuSource) sample(_ context.Context, now time.Time) []orchestration.Dev
 			Utilization: n.busyFraction(entry.Name(), counterReading{value: busy, at: now}),
 		}
 		if used, err := readUint(n.sysfs, device+"npu_memory_utilization"); err == nil {
-			sample.MemoryUsedBytes = orchestration.Measured(float64(used))
+			sample.MemoryUsedBytes = measure.Measured(float64(used))
 		}
 		samples = append(samples, sample)
 	}
@@ -267,11 +268,11 @@ func (n *npuSource) sample(_ context.Context, now time.Time) []orchestration.Dev
 // busyFraction derives the busy fraction since the previous reading of id's
 // counter and remembers this one. The first reading, a counter that went
 // backwards (a driver reload), and a clock that did not advance are unread.
-func (n *npuSource) busyFraction(id string, current counterReading) orchestration.Reading {
+func (n *npuSource) busyFraction(id string, current counterReading) measure.Reading {
 	previous, seen := n.last[id]
 	n.last[id] = current
 	if !seen || current.value < previous.value || !current.at.After(previous.at) {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	busy := time.Duration(current.value-previous.value) * time.Microsecond
 	fraction := busy.Seconds() / current.at.Sub(previous.at).Seconds()
@@ -280,7 +281,7 @@ func (n *npuSource) busyFraction(id string, current counterReading) orchestratio
 		// can disagree by a scheduling delay. The device was busy throughout.
 		fraction = 1
 	}
-	return orchestration.Derived(fraction)
+	return measure.Derived(fraction)
 }
 
 // =============================================================================
@@ -358,11 +359,11 @@ func (r *raplSource) sample(_ context.Context, now time.Time) []orchestration.De
 // remembers this one. A counter that wrapped is unwrapped with maxRange; one
 // that went backwards with no known range, the first reading, and a clock
 // that did not advance are unread.
-func (r *raplSource) power(id string, current counterReading, maxRange uint64) orchestration.Reading {
+func (r *raplSource) power(id string, current counterReading, maxRange uint64) measure.Reading {
 	previous, seen := r.last[id]
 	r.last[id] = current
 	if !seen || !current.at.After(previous.at) {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	var delta uint64
 	switch {
@@ -371,10 +372,10 @@ func (r *raplSource) power(id string, current counterReading, maxRange uint64) o
 	case maxRange > previous.value:
 		delta = maxRange - previous.value + current.value
 	default:
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	joules := float64(delta) / 1e6
-	return orchestration.Derived(joules / current.at.Sub(previous.at).Seconds())
+	return measure.Derived(joules / current.at.Sub(previous.at).Seconds())
 }
 
 // readUint reads a sysfs attribute holding one unsigned integer.

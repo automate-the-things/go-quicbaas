@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // =============================================================================
@@ -217,7 +218,7 @@ func withoutPrice(entry ConsumptionEntry) ConsumptionEntry {
 	entry.PriceBasis = ""
 	entry.Provider = ""
 	entry.EnergyMilliWh = 0
-	entry.EnergyProvenance = ProvenanceUnknown
+	entry.EnergyProvenance = measure.ProvenanceUnknown
 	entry.Billing = ""
 	entry.BilledMicros = 0
 	return entry

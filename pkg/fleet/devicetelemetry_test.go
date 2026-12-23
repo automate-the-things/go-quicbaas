@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -72,7 +73,7 @@ func TestParseNVIDIAQuery(t *testing.T) {
 	watts, ok := gpu.PowerWatts.Value()
 	require.True(t, ok)
 	assert.InDelta(t, 496.12, watts, 1e-9)
-	assert.Equal(t, orchestration.ProvenanceMeasured, gpu.PowerWatts.Provenance())
+	assert.Equal(t, measure.ProvenanceMeasured, gpu.PowerWatts.Provenance())
 	util, ok := gpu.Utilization.Value()
 	require.True(t, ok)
 	assert.InDelta(t, 0.98, util, 1e-9)
@@ -131,7 +132,7 @@ func TestNPUSource_DerivesBusyFractionFromTheCounter(t *testing.T) {
 	util, ok := second[0].Utilization.Value()
 	require.True(t, ok)
 	assert.InDelta(t, 0.5, util, 1e-9)
-	assert.Equal(t, orchestration.ProvenanceDerived, second[0].Utilization.Provenance())
+	assert.Equal(t, measure.ProvenanceDerived, second[0].Utilization.Provenance())
 }
 
 func TestNPUSource_BusyFractionEdgeCases(t *testing.T) {
@@ -182,7 +183,7 @@ func TestRAPLSource_DerivesPackagePower(t *testing.T) {
 	watts, ok := second[0].PowerWatts.Value()
 	require.True(t, ok)
 	assert.InDelta(t, 30, watts, 1e-9)
-	assert.Equal(t, orchestration.ProvenanceDerived, second[0].PowerWatts.Provenance())
+	assert.Equal(t, measure.ProvenanceDerived, second[0].PowerWatts.Provenance())
 	assert.Zero(t, logger.warns)
 }
 
@@ -249,7 +250,7 @@ func TestHeartbeatRequestBody_CarriesDevicesOnlyWhenSampled(t *testing.T) {
 	with := heartbeatRequestBody(HeartbeatStatus{
 		Backends: []string{"ollama"},
 		Devices: []orchestration.DeviceSample{{
-			Kind: orchestration.DeviceGPU, ID: "GPU-1", PowerWatts: orchestration.Measured(300),
+			Kind: orchestration.DeviceGPU, ID: "GPU-1", PowerWatts: measure.Measured(300),
 		}},
 	})
 	var decoded struct {
