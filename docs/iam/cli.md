@@ -1,341 +1,101 @@
 # IAM — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/iam/`.
 
-Identity and Access Management commands for QuicBaaS.
+`quicbaas iam` manages tenants, users, roles, OAuth applications, policies, MFA, sessions, federation, delegated administration, GDPR requests and the audit log. `quicbaas auth` logs the operator in.
 
-## Overview
+## Global flags
 
-The IAM subsystem provides comprehensive identity and access management capabilities including multi-tenancy, role-based access control, OAuth 2.0 / OIDC authentication, and attribute-based access control (ABAC).
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--tenant <id>` | the system tenant | Tenant the command acts in (root flag) |
+| `--output <format>` | `table` | `json`, `yaml` or `table` |
+| `-y, --yes` | `false` | Skip confirmation prompts |
 
-## Global Flags
+## tenant
 
-All IAM commands support these flags:
-
-| Flag | Description | Default |
-|------|-------------|---------|
-| `--tenant` | Tenant ID (required for most operations) | - |
-| `--output` | Output format (json, yaml, table) | `table` |
-| `-y, --yes` | Skip confirmation prompts | `false` |
-
-## Tenant Management
-
-### tenant create
-
-Create a new tenant.
-
-```bash
-quicbaas iam tenant create <id>
-```
-
-#### Flags
-- `--name string`: Tenant display name (required)
-- `--max-users int`: Maximum number of users (0 = unlimited)
-- `--mfa-required`: Require MFA for all users
-
-#### Examples
+| Verb | Flags |
+|------|-------|
+| `tenant create <id>` | `--name` (required), `--max-users` (0 = unlimited), `--mfa-required` |
+| `tenant provision <id>` | `--name` (defaults to the ID), `--isolation-type` (`prefix`, `barrier`, `volume` or `raft`; empty means `barrier`), `--admin-username` (defaults to `admin`), `--admin-enrollment` (`cert` or `invite`, default `cert`), `--admin-csr <path>`, `--admin-cert-out <path>` (cert enrollment), `--invite-expiry-hours` (0 = server default; invite enrollment) |
+| `tenant get <id>` | |
+| `tenant update <id>` | `--name`, `--max-users`, `--mfa-required`; at least one is required |
+| `tenant delete <id>` | Deletes the tenant and its resources |
+| `tenant list` | |
 
 ```bash
-quicbaas iam tenant create acme-corp --name "Acme Corporation"
 quicbaas iam tenant create acme-corp --name "Acme Corp" --max-users 1000 --mfa-required
+quicbaas iam tenant provision acme-corp --admin-enrollment invite --invite-expiry-hours 48
 ```
 
-### tenant get
+## user
 
-Get tenant details.
+A new user is `pending` until they enroll a hardware authenticator (passkey, security key or PIV card); there is no password.
 
-```bash
-quicbaas iam tenant get <id>
-```
-
-### tenant update
-
-Update tenant settings.
-
-```bash
-quicbaas iam tenant update <id>
-```
-
-#### Flags
-- `--name string`: New tenant name
-- `--max-users int`: Maximum number of users
-- `--mfa-required`: Require MFA for all users
-
-### tenant delete
-
-Delete a tenant. WARNING: This deletes all associated resources.
+| Verb | Flags |
+|------|-------|
+| `user create <email>` | `--name` (required), `--roles a,b`, `--role` (one role, instead of `--roles`) |
+| `user get <user-id>` | |
+| `user update <user-id>` | `--name`, `--roles`; at least one is required |
+| `user delete <user-id>` | |
+| `user list` | `--role` (filter) |
+| `user approve <user-id>` | Approve a pending self-registered user |
+| `user reject <user-id>` | Reject a pending self-registered user; `--reason` (optional, recorded in the audit log) |
+| `user suspend <user-id>`, `user unsuspend <user-id>` | Fail with `UserSuspensionUnsupportedError`, exit non-zero and change nothing: go-qrdb serves no suspension call yet |
+| `user role assign`, `user role revoke` | `--user`, `--role` |
+| `user role-binding list <user-id>` | |
+| `user role-binding add <user-id>`, `user role-binding remove <user-id>` | `--role` (required), `--binding-tenant` (default: the user's tenant) |
 
 ```bash
-quicbaas iam tenant delete <id>
-```
-
-### tenant list
-
-List all tenants.
-
-```bash
-quicbaas iam tenant list
-```
-
-## User Management
-
-### user create
-
-Create a new user within a tenant in `pending` status. The user must activate by enrolling a hardware authenticator (WebAuthn passkey, security key, or PIV smartcard).
-
-```bash
-quicbaas iam user create <email>
-```
-
-#### Flags
-- `--tenant string`: Tenant ID (required)
-- `--name string`: User display name (required)
-- `--roles stringSlice`: Roles to assign (comma-separated)
-
-#### Examples
-
-```bash
-quicbaas iam user create alice@acme.com --tenant acme-corp --name "Alice Smith"
 quicbaas iam user create alice@acme.com --tenant acme-corp --name "Alice" --roles admin,developer
+quicbaas iam user reject user_abc123 --tenant acme-corp --reason "Policy violation"
 ```
 
-**No Password Field:** QuicBaaS is passwordless. Users enroll hardware authenticators instead. See [Passwordless Authentication](architecture.md).
+Users, roles and role bindings are go-qrdb's; see the
+[go-qrdb identity and RBAC CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/cli.md)
+and [go-qrdb roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md).
 
-### user get
+## role
 
-Get user details.
+| Verb | Flags |
+|------|-------|
+| `role create <id>` | `--name`, `--description` |
+| `role get <id>`, `role delete <id>`, `role list` | |
+| `role update <id>` | `--name`, `--description`; at least one is required |
+| `role reconcile` | Reconcile the built-in roles onto this build's definitions |
+| `role assign [<user-id> <role-id>]`, `role revoke [<user-id> <role-id>]` | Positional arguments, or `--user` and `--role` |
+
+## app
+
+| Verb | Flags |
+|------|-------|
+| `app register` | `--name` (required), `--redirect-uri` (one URI), `--redirect-uris a,b`, `--resource-prefix` |
+| `app get <client-id>`, `app delete <client-id>`, `app list` | |
+| `app update <client-id>` | `--name`, `--redirect-uri`, `--redirect-uris`; at least one is required |
+| `app rotate-secret <client-id>` | Issue a new client secret |
 
 ```bash
-quicbaas iam user get <user-id> --tenant <tenant-id>
+quicbaas iam app register --name my-app --tenant acme-corp --redirect-uris "https://myapp.example.com/callback"
 ```
 
-### user update
-
-Update user information.
-
-```bash
-quicbaas iam user update <user-id> --tenant <tenant-id>
-```
-
-#### Flags
-- `--name string`: New user name
-- `--roles stringSlice`: New roles for user
-
-### user delete
-
-Delete a user.
-
-```bash
-quicbaas iam user delete <user-id> --tenant <tenant-id>
-```
-
-### user list
-
-List users in a tenant.
-
-```bash
-quicbaas iam user list --tenant <tenant-id>
-```
-
-#### Flags
-- `--role string`: Filter by role
-
-### user role assign
-
-Assign a role to a user.
-
-```bash
-quicbaas iam user role assign --tenant <tenant-id> --user <user-id> --role <role-id>
-```
-
-### user role revoke
-
-Revoke a role from a user.
-
-```bash
-quicbaas iam user role revoke --tenant <tenant-id> --user <user-id> --role <role-id>
-```
-
-### user suspend
-
-Suspend a user.
-
-```bash
-quicbaas iam user suspend <user-id> --tenant <tenant-id>
-```
-
-`--tenant` is required. User suspension is go-qrdb IAM state that no
-transport serves yet (go-qrdb#801): until it lands, the client refuses the
-request before any transport call, so this command currently fails with
-`UserSuspensionUnsupportedError` (`user suspension is not supported until
-the go-qrdb suspension seam lands`), exits non-zero and changes nothing.
-
-### user unsuspend
-
-Lift a user's suspension.
-
-```bash
-quicbaas iam user unsuspend <user-id> --tenant <tenant-id>
-```
-
-`--tenant` is required. Like `user suspend`, this command currently fails
-with `UserSuspensionUnsupportedError` until go-qrdb#801 lands, exits
-non-zero and changes nothing.
-
-## Role Management
-
-### role create
-
-Create a new role.
-
-```bash
-quicbaas iam role create <id> --tenant <tenant-id>
-```
-
-#### Flags
-- `--name string`: Role display name (required)
-- `--description string`: Role description
-
-### role get
-
-Get role details.
-
-```bash
-quicbaas iam role get <id> --tenant <tenant-id>
-```
-
-### role update
-
-Update role information.
-
-```bash
-quicbaas iam role update <id> --tenant <tenant-id>
-```
-
-#### Flags
-- `--name string`: New role name
-- `--description string`: New role description
-
-### role delete
-
-Delete a role.
-
-```bash
-quicbaas iam role delete <id> --tenant <tenant-id>
-```
-
-### role list
-
-List roles in a tenant.
-
-```bash
-quicbaas iam role list --tenant <tenant-id>
-```
-
-### role assign
-
-Assign a role to a user.
-
-```bash
-quicbaas iam role assign <user-id> <role-id> --tenant <tenant-id>
-```
-
-### role revoke
-
-Revoke a role from a user.
-
-```bash
-quicbaas iam role revoke <user-id> <role-id> --tenant <tenant-id>
-```
-
-## OAuth Application Management
-
-### app register
-
-Register a new OAuth application.
-
-```bash
-quicbaas iam app register --name <app-name> --tenant <tenant-id>
-```
-
-#### Flags
-- `--name string`: Application name (required)
-- `--redirect-uri string`: OAuth redirect URI (single URI)
-- `--redirect-uris stringSlice`: OAuth redirect URIs (comma-separated)
-- `--resource-prefix string`: Resource prefix for ABAC policies
-
-#### Examples
-
-```bash
-quicbaas iam app register --name my-app --tenant acme-corp
-quicbaas iam app register --name my-app --tenant acme-corp --redirect-uri "https://app.com/callback"
-```
-
-### app get
-
-Get application details.
-
-```bash
-quicbaas iam app get <client-id>
-```
-
-### app update
-
-Update application settings.
-
-```bash
-quicbaas iam app update <client-id>
-```
-
-#### Flags
-- `--name string`: New application name
-- `--redirect-uri string`: New redirect URI
-- `--redirect-uris stringSlice`: New redirect URIs
-
-### app delete
-
-Delete an application.
-
-```bash
-quicbaas iam app delete <client-id>
-```
-
-### app list
-
-List applications in a tenant.
-
-```bash
-quicbaas iam app list --tenant <tenant-id>
-```
-
-### app rotate-secret
-
-Rotate application client secret.
-
-```bash
-quicbaas iam app rotate-secret <client-id>
-```
-
-## Policy Management (ABAC)
-
-These commands manage the tenant's policy documents. Decisions are made by
-go-qrdb's ABAC authorizer
-([ABAC Authorization Decorator](../../../go-qrdb/docs/auth/abac.md)); see
-[Authorization (ABAC) and the PEP](architecture.md#authorization-abac-and-the-pep).
-
-### policy apply
-
-Apply an ABAC policy from a YAML file.
-
-```bash
-quicbaas iam policy apply -f <policy-file>
-```
-
-#### Example Policy File
+## policy and pep
+
+Policy decisions are go-qrdb's
+([ABAC Authorization Decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md));
+see [Authorization (ABAC) and the PEP](architecture.md#authorization-abac-and-the-pep).
+
+| Verb | Flags |
+|------|-------|
+| `policy apply` | `-f, --file` (YAML policy) |
+| `policy validate` | `-f, --file` |
+| `policy get <name>`, `policy delete <name>`, `policy list` | |
+| `policy test` | `--subject <json>`, `--action`, `--resource` |
+| `pep check` | `--subject <json>`, `--action`, `--resource`, `--context <json>` (`POST /api/v1/iam/check`) |
+| `pep check-batch` | `-f, --file` holding `{"requests": [{"subject": {...}, "action": "...", "resource": "..."}]}` (`POST /api/v1/iam/check/batch`) |
 
 ```yaml
-apiVersion: abac.quicbaas.io/v1
+apiVersion: iam.quicbaas.io/v1
 kind: Policy
 metadata:
   name: order-access
@@ -348,197 +108,94 @@ spec:
       effect: allow
       actions: [read]
       resources:
-        - orders://orders/${{subject.id}}/**
+        - orders/**
 ```
 
-### policy get
+`subjects` takes `users`, `groups`, `roles`, `services`, `match`, `authenticated` and `any`; a rule takes `name`, `effect`, `priority`, `actions`, `resources`, `when` and `unless`.
 
-Get policy details.
+## mfa
+
+TOTP MFA; the routes are in [API: MFA API](api.md#mfa-api). `--user` is required on every `mfa` verb.
+
+| Verb | Flags |
+|------|-------|
+| `mfa status`, `mfa disable` | |
+| `mfa enroll` | `--method` (default `totp`) |
+| `mfa verify <enrollment-id>` | `--code` (required) |
+| `mfa backup-codes status`, `mfa backup-codes generate` | |
+
+## session
+
+| Verb | Flags |
+|------|-------|
+| `session list` | `--limit`, `--user` |
+| `session get <id>`, `session revoke <id>` | |
+| `session revoke-all` | `--keep-current`, `--user` |
+
+## webauthn
+
+| Verb | Flags |
+|------|-------|
+| `webauthn list` | `--user` (required) |
+| `webauthn delete` | `--user` (required), `--credential <id>` or `--all` |
+
+## invite
+
+`--token` (required) names the invite on both verbs.
+
+| Verb | Flags |
+|------|-------|
+| `invite show` | Shows the invite's public metadata |
+| `invite activate-piv` | `--cert <path>` (required): activate the invited user with a PIV certificate |
+
+## provider and identity
+
+| Verb | Flags |
+|------|-------|
+| `provider create`, `provider operator` | `--provider` (preset: `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab`, `keycloak`), `--domain` (required for `okta`, `auth0`, `azure`, `keycloak`), `--provider-id`, `--name`, `--type`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--auto-provision`, `--allow-linking`, `--allowed-email-domains`, `--default-roles`. `operator` registers a system-tenant SSO provider |
+| `provider get`, `provider delete` | `--provider-id` |
+| `provider update` | `--provider-id`, `--name`, `--client-id`, `--client-secret`, `--issuer-url`, `--scopes`, `--enabled` (default `true`), `--auto-provision`, `--allow-linking`, `--allowed-email-domains`, `--default-roles` |
+| `provider list` | |
+| `identity link` | `--user-id`, `--provider-id`, `--auth-code` |
+| `identity unlink` | `--user-id`, `--provider-id` |
+| `identity list` | `--user-id` |
 
 ```bash
-quicbaas iam policy get <name> --tenant <tenant-id>
+quicbaas iam provider create --tenant acme-corp --provider okta --domain acme.okta.com \
+  --client-id <id> --client-secret <secret> --auto-provision
 ```
 
-### policy delete
+## admin
 
-Delete a policy.
+| Verb | Flags |
+|------|-------|
+| `admin assignment create` | `--user`, `--role`, `--tenant-ids`, `--permissions`, `--denied-permissions`, `--expires-at` (RFC 3339), `--granted-by` |
+| `admin assignment get`, `admin assignment delete` | `--assignment-id` |
+| `admin assignment update` | `--assignment-id`, `--role`, `--tenant-ids`, `--permissions`, `--denied-permissions`, `--expires-at`, `--active` |
+| `admin assignment list` | `--user`, `--role`, `--active-only` |
+| `admin check-permission` | `--user-id`, `--permission`, `--tenant-id`, `--resource-type`, `--resource-id` |
+| `admin impersonate start` | `--target-user-id`, `--tenant-id`, `--reason`, `--duration` (default `1h`) |
+| `admin impersonate end` | `--session-id` |
+| `admin impersonate list` | `--admin-user-id` |
 
-```bash
-quicbaas iam policy delete <name> --tenant <tenant-id>
-```
+## gdpr
 
-### policy list
+| Verb | Flags |
+|------|-------|
+| `gdpr consent grant` | `--user-id`, `--purpose`, `--version` |
+| `gdpr consent withdraw`, `gdpr consent get` | `--user-id`, `--purpose` |
+| `gdpr consent list` | `--user-id` |
+| `gdpr export request` | `--user-id`, `--format` (default `json`) |
+| `gdpr export status` | `--export-id`, `--user-id` |
+| `gdpr deletion request` | `--user-id`, `--reason`, `--grace-period-days` (default 30) |
+| `gdpr deletion cancel`, `gdpr deletion status` | `--deletion-id`, `--user-id` |
 
-List policies in a tenant.
+## audit
 
-```bash
-quicbaas iam policy list --tenant <tenant-id>
-```
-
-### policy validate
-
-Validate a policy file (dry run).
-
-```bash
-quicbaas iam policy validate -f <policy-file>
-```
-
-### policy test
-
-Test an authorization decision.
-
-```bash
-quicbaas iam policy test --tenant <tenant-id> \
-  --subject '{"id":"user1","roles":["admin"]}' \
-  --action read \
-  --resource "keys/foo"
-```
-
-### pep check and pep check-batch
-
-Ask the PEP for a decision (`POST /api/v1/iam/check` and `/check/batch`).
-
-```bash
-quicbaas iam pep check --tenant <tenant-id> \
-  --subject '{"id":"user1","roles":["admin"]}' \
-  --action read --resource "keys/foo" [--context '<json>']
-
-quicbaas iam pep check-batch --tenant <tenant-id> -f requests.json
-```
-
-`requests.json` holds `{"requests": [{"subject": {...}, "action": "...", "resource": "..."}]}`.
-
-## MFA Management
-
-TOTP MFA is QuicBaaS's own; the routes are in [API: MFA API](api.md#mfa-api).
-`--user` is required on every `mfa` verb, and `mfa verify` requires `--code`.
-
-### mfa status
-
-Get MFA status for a user.
-
-```bash
-quicbaas iam mfa status --tenant <tenant-id> --user <user-id>
-```
-
-### mfa enroll
-
-Begin MFA enrollment for a user.
-
-```bash
-quicbaas iam mfa enroll --tenant <tenant-id> --user <user-id>
-```
-
-#### Flags
-- `--method string`: MFA method (default: totp)
-
-### mfa verify
-
-Complete MFA enrollment by verifying a code.
-
-```bash
-quicbaas iam mfa verify <enrollment-id> --code <totp-code>
-```
-
-### mfa disable
-
-Disable MFA for a user.
-
-```bash
-quicbaas iam mfa disable --tenant <tenant-id> --user <user-id>
-```
-
-### mfa backup-codes status
-
-Get backup code status.
-
-```bash
-quicbaas iam mfa backup-codes status --tenant <tenant-id> --user <user-id>
-```
-
-### mfa backup-codes generate
-
-Generate new backup codes.
-
-```bash
-quicbaas iam mfa backup-codes generate --tenant <tenant-id> --user <user-id>
-```
-
-## Session Management
-
-### session list
-
-List all active sessions for the current user.
-
-```bash
-quicbaas iam session list --tenant <tenant-id>
-```
-
-#### Flags
-- `--limit int`: Maximum number of sessions to return
-
-### session get
-
-Get details about a specific session.
-
-```bash
-quicbaas iam session get <session-id> --tenant <tenant-id>
-```
-
-### session revoke
-
-Revoke a specific session.
-
-```bash
-quicbaas iam session revoke <session-id> --tenant <tenant-id>
-```
-
-### session revoke-all
-
-Revoke all sessions (logout everywhere).
-
-```bash
-quicbaas iam session revoke-all --tenant <tenant-id>
-```
-
-#### Flags
-- `--keep-current`: Keep the current session active
-
-## Notes
-
-- Most operations require the `--tenant` flag to specify tenant context
-- Tenant-level operations (create, delete, list tenants) do not require `--tenant`
-- Use `--yes` to skip confirmation prompts for destructive operations
-- IAM commands require the `iam` build tag to be enabled
-
-
----
-
-## Users and authenticators
-
-Users, built-in roles and role bindings are go-qrdb's; `quicbaas iam user`
-and `quicbaas iam role` above drive them through the SDK. See
-[go-qrdb identity and RBAC CLI](../../../go-qrdb/docs/identity-rbac/cli.md)
-and [go-qrdb roles](../../../go-qrdb/docs/auth/roles.md). A new user is
-`pending` until they enroll a hardware authenticator.
-
-### iam webauthn
-
-Lists or deletes a user's WebAuthn credentials through the per-user routes in
-[API: Credential Management](api.md#credential-management)
-(`cmd/quicbaas/iam_webauthn.go`).
-
-```bash
-quicbaas iam webauthn list --tenant <tenant-id> --user <user-id>
-quicbaas iam webauthn delete --tenant <tenant-id> --user <user-id> --credential <id>
-quicbaas iam webauthn delete --tenant <tenant-id> --user <user-id> --all
-```
-
-| Flag | Verb | Description |
-|------|------|-------------|
-| `--user <id>` | both | User ID (required) |
-| `--credential <id>` | `delete` | Credential to delete |
-| `--all` | `delete` | Delete every credential registered to the user |
+| Verb | Flags |
+|------|-------|
+| `audit query` | `--event-type`, `--category`, `--outcome`, `--actor`, `--resource`, `--start-time`, `--end-time`, `--limit` (default 100), `--offset` |
+| `audit get <event-id>` | |
 
 ---
 
@@ -546,10 +203,10 @@ quicbaas iam webauthn delete --tenant <tenant-id> --user <user-id> --all
 
 `quicbaas auth` mirrors go-qrdb's `qrdb auth` verb for verb; the factor model,
 the verbs and the last-factor rule are documented once in
-[go-qrdb auth-factors CLI](../../../go-qrdb/docs/auth-factors/cli.md). The
+[go-qrdb auth-factors CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth-factors/cli.md). The
 client-side FIDO2 and PIV proofs come from go-xkms
-([WebAuthn CLI](../../../go-xkms/docs/webauthn/cli.md),
-[PIV smart card CLI](../../../go-xkms/docs/piv-smartcard/cli.md)). This
+([WebAuthn CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/cli.md),
+[PIV smart card CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/cli.md)). This
 section lists QuicBaaS's flags.
 
 All verbs go through `Security().Auth()`; the global `--transport` flag picks
