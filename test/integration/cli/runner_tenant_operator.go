@@ -19,6 +19,8 @@ import (
 	"context"
 	"os"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -29,8 +31,38 @@ import (
 // calls t.Fatal on any failure.
 func (r *TestRunner) NewTenantOperatorSession() *tenantAdminSession {
 	r.t.Helper()
+	op, _ := r.newEnrolledSession("NewTenantOperatorSession",
+		func(ctx context.Context, baseURL, tenantID, adminBearer string) (*helpers.ProvisionedTenant, string, error) {
+			enrolled, err := helpers.EnrollTenantOperatorIn(ctx, baseURL, tenantID, adminBearer)
+			return enrolled, "", err
+		})
+	return op
+}
+
+// NewTenantAdminRoleUserSession enrols a fresh PIV user, named from prefix,
+// bound to go-qrdb's built-in Admin role (nothing more) in the tenant the
+// runner's tenant admin acts in, and returns its session for
+// AsTenantOperator and its user ID. A test uses it for a verb a user runs
+// on itself, such as MFA enrolment. The runner must act as a tenant admin
+// (ActAsTenantAdmin). It calls t.Fatal on any failure.
+func (r *TestRunner) NewTenantAdminRoleUserSession(prefix string) (*tenantAdminSession, string) {
+	r.t.Helper()
+	principal := UniqueKey(prefix)
+	return r.newEnrolledSession("NewTenantAdminRoleUserSession",
+		func(ctx context.Context, baseURL, tenantID, adminBearer string) (*helpers.ProvisionedTenant, string, error) {
+			return helpers.EnrollTenantUserIn(ctx, baseURL, tenantID, principal, adminBearer, qrdbsdk.RoleNameAdmin)
+		})
+}
+
+// newEnrolledSession enrols a user of the runner's tenant through enroll,
+// with the tenant admin's bearer, and returns the user's session and the ID
+// enroll reports. caller names the runner method in a failure.
+func (r *TestRunner) newEnrolledSession(caller string,
+	enroll func(ctx context.Context, baseURL, tenantID, adminBearer string) (*helpers.ProvisionedTenant, string, error),
+) (*tenantAdminSession, string) {
+	r.t.Helper()
 	if r.tenantAdmin == nil {
-		r.t.Fatal("NewTenantOperatorSession: the runner does not act as a tenant admin")
+		r.t.Fatal(caller + ": the runner does not act as a tenant admin")
 	}
 	if err := r.tenantAdmin.prepare(r.t); err != nil {
 		r.t.Fatalf("[%s] %v", r.transport, err)
@@ -48,7 +80,7 @@ func (r *TestRunner) NewTenantOperatorSession() *tenantAdminSession {
 	if err != nil {
 		r.t.Fatalf("[%s] %v", r.transport, &TenantAdminModeError{Step: "tenant admin login", TenantID: tenantID, Cause: err})
 	}
-	enrolled, err := helpers.EnrollTenantOperatorIn(ctx, rest[0], tenantID, adminBearer)
+	enrolled, userID, err := enroll(ctx, rest[0], tenantID, adminBearer)
 	if err != nil {
 		r.t.Fatalf("[%s] %v", r.transport, err)
 	}
@@ -61,7 +93,7 @@ func (r *TestRunner) NewTenantOperatorSession() *tenantAdminSession {
 		r.t.Fatalf("[%s] %v", r.transport, &TenantAdminModeError{Step: "write operator key", TenantID: tenantID, Cause: err})
 	}
 	op.admin = helpers.NewTenantAdminSession(rest[0], enrolled)
-	return op
+	return op, userID
 }
 
 // AsTenantOperator runs fn with the runner acting as op, a session from
