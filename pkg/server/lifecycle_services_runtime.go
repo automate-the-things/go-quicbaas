@@ -959,6 +959,11 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 			return fmt.Errorf("%w: environment variable %q references a secret, which cannot be delivered", errServiceUnenforceable, e.Name)
 		}
 	}
+	// The check at launch: the plane asked AdmitManifest before it stored
+	// the record, and a launch still refuses what this node does not run.
+	if err := healthServed(m); err != nil {
+		return fmt.Errorf("%w: %s", errServiceUnenforceable, err.Error())
+	}
 	for _, v := range m.Volumes {
 		if v.Secret != nil {
 			return fmt.Errorf("%w: volume %q references a secret, which cannot be delivered", errServiceUnenforceable, v.Name)
@@ -976,6 +981,45 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		})
 	}
 	return nil
+}
+
+// healthServed refuses a probe and a restart policy other than Always,
+// which this node does not run yet (row unit-health): a launch that dropped
+// them would serve an instance nothing checks and restart one its policy
+// leaves down. An empty policy is Always, a service's default.
+func healthServed(m *serviceplane.Manifest) error {
+	for i, c := range m.Containers {
+		for _, p := range []struct {
+			name string
+			set  bool
+		}{
+			{"livenessProbe", c.LivenessProbe != nil},
+			{"readinessProbe", c.ReadinessProbe != nil},
+			{"startupProbe", c.StartupProbe != nil},
+		} {
+			if p.set {
+				return &serviceplane.ProbeError{
+					Field:  fmt.Sprintf("containers[%d].%s", i, p.name),
+					Reason: fmt.Sprintf("container %q sets a %s, which this node does not run", c.Name, p.name),
+				}
+			}
+		}
+	}
+	if m.RestartPolicy != "" && m.RestartPolicy != serviceplane.RestartAlways {
+		return &serviceplane.ManifestError{
+			Field:  "restartPolicy",
+			Reason: fmt.Sprintf("%q is a restart policy this node does not apply", m.RestartPolicy),
+		}
+	}
+	return nil
+}
+
+// AdmitManifest refuses a manifest this launcher would refuse at every
+// launch: a probe or a restart policy it does not run. The plane asks it
+// before it stores the record or issues a grant (serviceplane
+// ManifestAdmitter); it changes nothing.
+func (l *containerLauncher) AdmitManifest(m *serviceplane.Manifest) error {
+	return healthServed(m)
 }
 
 // brokerCapabilities are the only capabilities a broker-class instance gets

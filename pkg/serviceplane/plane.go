@@ -148,6 +148,16 @@ type BrokerLauncher interface {
 	BrokerTenants() []string
 }
 
+// ManifestAdmitter is an optional Launcher capability. AdmitManifest
+// refuses a manifest the launcher would refuse at launch whatever the
+// instance, such as a probe or a restart policy its node does not run, and
+// it changes nothing. The plane asks it before it stores a record or issues
+// a grant, so such a manifest is refused as invalid and leaves nothing
+// behind. A launcher without it is asked nothing.
+type ManifestAdmitter interface {
+	AdmitManifest(m *Manifest) error
+}
+
 // DefaultStaleClaim is Config.StaleClaim's default.
 const DefaultStaleClaim = 15 * time.Minute
 
@@ -982,6 +992,9 @@ func (p *Plane) verify(verb Verb, tenant string, sm *SignedManifest) (*Manifest,
 	if err := admitScale(string(verb), tenant, m); err != nil {
 		return nil, err
 	}
+	if err := p.admitLaunch(string(verb), tenant, m); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
@@ -994,6 +1007,20 @@ func admitScale(op, tenant string, m *Manifest) error {
 		err = scaleServed(m)
 	}
 	if err != nil {
+		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
+	}
+	return nil
+}
+
+// admitLaunch asks the launcher, when it implements ManifestAdmitter,
+// whether it would launch m at all, so a manifest it refuses is refused
+// before anything is stored or granted, as admitScale refuses one.
+func (p *Plane) admitLaunch(op, tenant string, m *Manifest) error {
+	a, ok := p.launcher.(ManifestAdmitter)
+	if !ok {
+		return nil
+	}
+	if err := a.AdmitManifest(m); err != nil {
 		return &ServiceError{Op: op, Tenant: tenant, Name: m.Name, Sentinel: ErrInvalidManifest, Cause: err}
 	}
 	return nil
