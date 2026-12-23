@@ -30,6 +30,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
@@ -237,7 +238,7 @@ type accountRoleStore struct {
 	err      error
 }
 
-func (s *accountRoleStore) storedRoleIDs(_ context.Context, tenantID string, userID uint64) ([]string, error) {
+func (s *accountRoleStore) StoredRoleIDs(_ context.Context, tenantID string, userID uint64) ([]string, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -290,6 +291,54 @@ func TestSecurityOfficerOnlyAuthorizer_ScopedBearerIsDecidedByStoredRoles(t *tes
 	store.err = errors.New("identity store down")
 	var unresolved *SecurityOfficerRoleUnresolvedError
 	require.ErrorAs(t, authz.Authorize(ctx, so, "shared_state", "manage"), &unresolved)
+}
+
+// On a legacy cluster the Security Officer role is stored under its first
+// identifier, and the identifier derived from the name may name another
+// role: the role store accepts caller-supplied identifiers. Holding that
+// other role is not holding the Security Officer role, even where the inner
+// decision admits it (#3453).
+func TestSecurityOfficerOnlyAuthorizer_DerivedIDOfALegacyClusterIsNotTheOfficer(t *testing.T) {
+	store := newFirstBootRoleStore(t, "legacy-security-officer")
+	derived := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameSO)
+	require.NotEqual(t, "legacy-security-officer", derived)
+	store.byID[derived] = &role.Role{ID: derived, Name: "occupant", TenantID: qrdbsdk.SystemTenantID}
+	authz := &securityOfficerOnlyAuthorizer{inner: allowAllAuthorizer{}, roles: func() qrdbsdk.RoleNameResolver { return store }}
+	ctx := tenant.WithTenantID(context.Background(), qrdbsdk.SystemTenantID)
+
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, systemCaller("occupant", derived), "shared_state", "manage"),
+		securityOfficerOnlyRoleMissing)
+	assert.NoError(t, authz.Authorize(ctx, systemCaller("so", "legacy-security-officer"), "shared_state", "manage"))
+}
+
+// A system tenant that stores no Security Officer role has no officer: the
+// derived identifier admits no one.
+func TestSecurityOfficerOnlyAuthorizer_NoStoredOfficerRoleDenies(t *testing.T) {
+	store := newFirstBootRoleStore(t, "")
+	derived := store.roleID(t, qrdbsdk.RoleNameSO)
+	delete(store.byName, qrdbsdk.RoleNameSO)
+	authz := &securityOfficerOnlyAuthorizer{inner: allowAllAuthorizer{}, roles: func() qrdbsdk.RoleNameResolver { return store }}
+	ctx := tenant.WithTenantID(context.Background(), qrdbsdk.SystemTenantID)
+
+	requireSecurityOfficerDenial(t, authz.Authorize(ctx, systemCaller("so", derived), "shared_state", "manage"),
+		securityOfficerOnlyRoleMissing)
+}
+
+// The node's listeners start before attachIAMComponents assigns
+// iamComponents: the resolver reads the field only once iamReady publishes
+// it, so a request during startup fails closed instead of racing the
+// assignment (#3453).
+func TestSecurityOfficerRoleResolver_WaitsForIAMPublication(t *testing.T) {
+	srv := &Server{}
+	srv.iamComponents = &iamComponents{identityStore: &iam.IdentityStore{}}
+	assert.Nil(t, srv.securityOfficerRoleResolver(), "unpublished IAM resolves no role store")
+
+	authz := &securityOfficerOnlyAuthorizer{inner: allowAllAuthorizer{}, roles: srv.securityOfficerRoleResolver}
+	var unresolved *SecurityOfficerRoleUnresolvedError
+	require.ErrorAs(t, authz.Authorize(context.Background(), systemCaller("so", "any"), "shared_state", "manage"), &unresolved)
+
+	srv.iamReady.Store(true)
+	assert.NotNil(t, srv.securityOfficerRoleResolver(), "published IAM resolves its role store")
 }
 
 type denyAuthorizer struct{ err error }
