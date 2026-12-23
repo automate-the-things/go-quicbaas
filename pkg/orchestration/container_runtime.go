@@ -493,7 +493,6 @@ func (r *ExecContainerRuntime) IsRunning(ctx context.Context, containerID string
 	return strings.TrimSpace(stdout.String()) == "true", nil
 }
 
-
 // ExitCode reports whether a container has exited and, once it has, its
 // process's exit status. A container still created, running, paused,
 // restarting or being removed has not exited. A container that is gone
