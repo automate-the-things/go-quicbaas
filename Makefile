@@ -1874,17 +1874,22 @@ $(addprefix interop-test-,$(INTEROP_LEGS)): interop-test-%: ## Run one interop l
 # test-integration-tagged, the older target, builds every package with the
 # integration tag alone and no CI job runs it). The integration
 # tag drops each package's !integration unit files, which the race shards run.
-# The packages with such tests not confirmed to pass yet are listed in
-# test/buildgates/ci_integration_tagged_test.go.
+# test/buildgates/ci_integration_tagged_test.go fails on a package with such
+# tests that is neither here nor in its list of the packages other jobs run.
 # docs/testing/ci-coverage.md names the job of every other suite, or why it
 # stays out of CI.
-INTEGRATION_TAGGED_PKGS := ./cmd/quicbaas/ ./pkg/api/grpc/ ./pkg/backup/ ./pkg/cache/
+INTEGRATION_TAGGED_PKGS := ./cmd/quicbaas/ ./pkg/api/grpc/ ./pkg/backup/ ./pkg/cache/ \
+	./pkg/sdlc/ ./pkg/server/ ./pkg/storage/file/ ./pkg/storage/memory/ ./pkg/watch/
+# INTEGRATION_TAGGED_SKIP: pkg/sdlc's live forge tests, which fail without a
+# forge and its credentials. make integration-test-forge-gitea and
+# integration-test-forge-github run them.
+INTEGRATION_TAGGED_SKIP := ^TestLive(GitHub)?_
 INTEGRATION_TAGGED_TEST_TAGS := integration $(filter-out !integration,$(TEST_TAGS))
 
 .PHONY: unit-pass-integration-tagged
 unit-pass-integration-tagged: check-build-tags ## CI unit-passes leg: the integration-tagged tests beside their packages that need no cluster (#3438)
 	@echo "$(BLUE)Running the integration-tagged package tests...$(NC)"
-	$(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -tags '$(INTEGRATION_TAGGED_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) $(INTEGRATION_TAGGED_PKGS)
+	$(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -tags '$(INTEGRATION_TAGGED_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) -skip '$(INTEGRATION_TAGGED_SKIP)' $(INTEGRATION_TAGGED_PKGS)
 
 .PHONY: test-tooling
 test-tooling: ## Run the unit tests of the repository tooling (scripts, build gates)
@@ -1940,25 +1945,34 @@ test-fips-conformance: ## Run the FIPS conformance pass (GODEBUG=fips140=only)
 
 # FIPS_PKGS is the scope of the full fips140=only unit runs (test-fips-shard in
 # nightly.yml, test-fips-gate, for ci.yml's planned fips-gate job, #2846): the whole root
-# module, untagged, api/proto included. It is not test-fips-conformance's
+# module, api/proto included. test-fips-gate runs it untagged and
+# test-fips-shard under FIPS_TEST_TAGS. It is not test-fips-conformance's
 # curated subset: a test that reaches an operation the Go Cryptographic Module
 # refuses under fips140=only fails here.
 FIPS_PKGS ?= ./...
 
-# fips_packages is a recipe fragment: it sets pkgs to every package of
-# FIPS_PKGS, with no implicit filter (go_packages drops /proto$$, and
+# FIPS_TEST_TAGS are test-fips-shard's build tags: the unit-test tag set, so
+# the rest, mcp and rag gated tests run under fips140=only too (#3438). It
+# leaves out the two tags whose tests reach an unapproved operation:
+# tpm_simulator (the TPM reference protocol encrypts parameters with AES-CFB)
+# and quicbaas_signal (pkg/signal calls HKDF with a key under 112 bits).
+FIPS_UNAPPROVED_TAGS := tpm_simulator quicbaas_signal
+FIPS_TEST_TAGS := $(filter-out $(FIPS_UNAPPROVED_TAGS),$(TEST_TAGS))
+
+# fips_packages is a recipe fragment, called with go list's tag argument or
+# with none: it sets pkgs to every package of FIPS_PKGS, with no implicit filter (go_packages drops /proto$$, and
 # api/proto has handwritten tests), and exits 1, naming the target, when go
 # list fails or finds nothing.
-fips_packages = pkgs=$$(go list $(FIPS_PKGS)) || { echo "$(RED)$@: go list failed, so there is nothing to test$(NC)"; exit 1; }; \
+fips_packages = pkgs=$$(go list $(1) $(FIPS_PKGS)) || { echo "$(RED)$@: go list failed, so there is nothing to test$(NC)"; exit 1; }; \
 	if [ -z "$$pkgs" ]; then echo "$(RED)$@: go list found no package in $(FIPS_PKGS)$(NC)"; exit 1; fi
 FIPS_TIMEOUT := 15m
 
 .PHONY: test-fips-shard
 test-fips-shard: ## Run shard SHARD of SHARDS of the full unit suite under GODEBUG=fips140=only
-	@$(fips_packages); \
-	$(call shard_packages,); \
+	@$(call fips_packages,-tags '$(FIPS_TEST_TAGS)'); \
+	$(call shard_packages,-tags '$(FIPS_TEST_TAGS)'); \
 	printf "$(BLUE)FIPS shard $(SHARD) of $(SHARDS): %s packages$(NC)\n" "$$(printf '%s\n' "$$pkgs" | wc -l)"; \
-	$(FIPS_ONLY_ENV) $(GOTEST) -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
+	$(FIPS_ONLY_ENV) $(GOTEST) -tags '$(FIPS_TEST_TAGS)' -count=1 -timeout=$(FIPS_TIMEOUT) $$pkgs
 
 # FIPS_EXCLUDE is what test-fips-gate leaves out of FIPS_PKGS: the packages
 # that refuse under fips140=only. It is empty: the 11 packages #3229 listed
@@ -2403,14 +2417,11 @@ integration-test-forge-github: ## Run the live GitHub forge suite (needs GITHUB_
 # under the container's own temp dir, and `--rm` takes that whole tree away
 # afterwards.
 #
-# CI RUNS THIS TARGET on every push and every pull request -- the
-# `Merge-Result Snapshot` job in .github/workflows/ci.yml, which the CI Gate
-# requires. Staying out of the `integration-test` aggregate is why it needs
-# its own job: nothing else in the pipeline executes this suite, since
-# `make test` does not compile the `integration` tag at all and
-# `make vet-integration` only typechecks it. A suite nothing executes
-# measures nothing (integration-testing.md section 8), which is how the only
-# tests of what a snapshot CONTAINS would otherwise have gated nothing.
+# CI runs the same tests on every pull request in the
+# `unit-pass-integration-tagged` leg of ci.yml's unit-pass job, inside the
+# toolchain image; no workflow calls this target. `make test` does not compile
+# the `integration` tag and `make vet-integration` only typechecks it, so that
+# leg is the only gating run of what a snapshot CONTAINS.
 #
 # THE SOURCE IS BAKED INTO THE IMAGE AND NOTHING IS BIND-MOUNTED, which is
 # what lets CI run this exact target rather than a second copy of it in a
