@@ -92,7 +92,8 @@ type ServicePlaneRuntime struct {
 	Domain string
 	// Placer is the placement engine the plane asks for the node of each
 	// service's instance before its first launch
-	// (serviceplane.Config.Placer); the node's *placement.Placer serves.
+	// (serviceplane.Config.ServicePlacer); the node's *placement.Placer
+	// serves. It is apart from the placer the node composes for job runs.
 	// Nil leaves the node choice to the Launcher, which runs the instance
 	// on the node that serves the deploy.
 	Placer serviceplane.Placer

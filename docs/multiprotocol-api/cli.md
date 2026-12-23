@@ -673,6 +673,7 @@ This document provides a comprehensive overview of all CLI commands in QuicBaaS,
 | Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
 |---------|------|------|------|------|-----|-------|--------|
 | `iam policy apply` | Y | Y | Y | - | Y | B | Complete |
+| `iam policy update` | Y | Y | - | - | Y | B | Complete |
 | `iam policy get` | Y | Y | Y | - | Y | B | Complete |
 | `iam policy delete` | Y | Y | Y | - | Y | B | Complete |
 | `iam policy list` | Y | Y | Y | - | Y | B | Complete |
@@ -1072,7 +1073,6 @@ Alias: `quicbaas dynsec`. All eight verbs route through
 | Cache | `test/integration/cache/` |
 | Cluster | `test/integration/cluster/` |
 | DAO | `test/integration/dao/` |
-| DEK | `test/integration/dek/` |
 | IAM | `test/integration/iam/` |
 | KMS | `test/integration/kms/` |
 | MCP | `test/integration/mcp/` |

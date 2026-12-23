@@ -51,7 +51,7 @@ func TestDeploy_GrantsAllFiveInOrderAndLaunches(t *testing.T) {
 		t.Fatalf("launcher calls = %s", got)
 	}
 	stored, err := f.plane.Get(ctx, "acme", "web")
-	if err != nil || stored.State != StateRunning || stored.Manifest.Image.Digest != svc.Manifest.Image.Digest {
+	if err != nil || stored.State != StateRunning || stored.Manifest.Containers[0].Image.Digest != svc.Manifest.Containers[0].Image.Digest {
 		t.Fatalf("stored = %+v, %v", stored, err)
 	}
 }
@@ -537,12 +537,12 @@ func TestRedeploy_ReplacesTheManifestAndReappliesGrants(t *testing.T) {
 	f.deploy(t, "web")
 	m := validManifest()
 	m.Role = "user"
-	m.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
+	m.Containers[0].Image.Digest = "sha256:" + strings.Repeat("cd", 32)
 	svc, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if svc.Revision != 2 || svc.Manifest.Image.Digest != m.Image.Digest || svc.Grants[GrantRBAC] != "rbac:web:user" {
+	if svc.Revision != 2 || svc.Manifest.Containers[0].Image.Digest != m.Containers[0].Image.Digest || svc.Grants[GrantRBAC] != "rbac:web:user" {
 		t.Fatalf("redeployed = %+v", svc)
 	}
 	if !strings.Contains(f.ledger.String(), "grant rbac prior=rbac:web:operator") {
@@ -560,7 +560,7 @@ func TestRedeploy_RefusedAfterAReleaseRollout(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
 	rm := *validManifest()
-	rm.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
+	rm.Containers[0].Image.Digest = "sha256:" + strings.Repeat("cd", 32)
 	rel := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: rm}
 	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
 		t.Fatalf("fill slot a: %v", err)
@@ -573,7 +573,7 @@ func TestRedeploy_RefusedAfterAReleaseRollout(t *testing.T) {
 	f.launcher.mu.Unlock()
 
 	m := validManifest()
-	m.Image.Digest = "sha256:" + strings.Repeat("ef", 32)
+	m.Containers[0].Image.Digest = "sha256:" + strings.Repeat("ef", 32)
 	_, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrTransition)
 
@@ -587,8 +587,8 @@ func TestRedeploy_RefusedAfterAReleaseRollout(t *testing.T) {
 	if svc.Release == nil || svc.Release.Version != "2.0.0" {
 		t.Errorf("release = %+v, want 2.0.0", svc.Release)
 	}
-	if svc.Manifest.Image.Digest != rm.Image.Digest {
-		t.Errorf("digest = %s, want the release's %s", svc.Manifest.Image.Digest, rm.Image.Digest)
+	if svc.Manifest.Containers[0].Image.Digest != rm.Containers[0].Image.Digest {
+		t.Errorf("digest = %s, want the release's %s", svc.Manifest.Containers[0].Image.Digest, rm.Containers[0].Image.Digest)
 	}
 	f.launcher.mu.Lock()
 	after := len(f.launcher.calls)
@@ -1044,7 +1044,7 @@ func TestSwitchSlot_AFailedFirstSwitchKeepsTheDeployedInstance(t *testing.T) {
 	f.deploy(t, "web")
 	m := *validManifest()
 	m.Role = "user"
-	m.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
+	m.Containers[0].Image.Digest = "sha256:" + strings.Repeat("cd", 32)
 	rel := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: m}
 	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
 		t.Fatalf("fill slot a: %v", err)
