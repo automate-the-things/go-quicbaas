@@ -186,7 +186,9 @@ import (
 // PLUS 5 for the OpenTofu http state backend (GET, POST, DELETE, LOCK and
 // UNLOCK /api/v1/state/{name}, stateBackendRouteSpecs, go-quicbaas#3548)
 // under objstore:get, objstore:put and objstore:delete.
-const baseRouteTableSize = 711
+// MINUS 7 for the path-addressed DEK routes (/api/v1/kms/deks…), retired by
+// row #1653 (R4, owner decision 2026-12-09).
+const baseRouteTableSize = 704
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

@@ -92,7 +92,7 @@ func placedFixture(t *testing.T) (*fixture, *releasePlacer, *nodeLauncher) {
 	var nl *nodeLauncher
 	f := newFixture(t, func(c *Config) {
 		nl = &nodeLauncher{launcher: c.Launcher.(*launcher)}
-		c.Launcher, c.Placer = nl, placer
+		c.Launcher, c.ServicePlacer = nl, placer
 	})
 	return f, placer, nl
 }
@@ -425,7 +425,7 @@ func TestUndeploy_APlacementWithoutAPlacerIsRefused(t *testing.T) {
 		t.Fatalf("deploy: %v", err)
 	}
 
-	f.plane.placer = nil
+	f.plane.servicePlacer = nil
 	err := f.plane.Undeploy(ctx, "acme", "web")
 	wantErr(t, err, ErrPlacement)
 	wantErr(t, err, ErrConfig)
