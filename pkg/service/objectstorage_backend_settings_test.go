@@ -150,7 +150,7 @@ func TestBackendSettings_Check(t *testing.T) {
 	}
 	cases = append(cases,
 		tc{"s3/access_key", "s3", "access_key", "plain-access-1", false},
-		tc{"s3/secret_key", "s3", "secret_key", "plain-secret-2", false},
+		tc{"s3/secret_key", "s3", "secret_key", "plain-2", false},
 		tc{"azure/account_key", "azure", "account_key", "plain-account-3", false},
 		tc{"azure/connection_string", "azure", "connection_string", "AccountKey=plain-4", false},
 		tc{"local/s3 reference", "local", "accessKey_secret_ref", "s3/id", false},
