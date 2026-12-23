@@ -78,6 +78,15 @@ var iamTenantScopedTools = map[string]struct{}{
 	"quicbaas_iam_session_list":          {},
 	"quicbaas_iam_session_revoke_all":    {},
 	"quicbaas_iam_session_revoke_others": {},
+
+	// These tools read or change a user's passkeys and linked identities in the
+	// tenant tenant_id names; a tenant_id naming another tenant is refused here.
+	"quicbaas_iam_webauthn_credentials_list":       {},
+	"quicbaas_iam_webauthn_credential_delete":      {},
+	"quicbaas_iam_webauthn_credentials_delete_all": {},
+	"quicbaas_iam_identity_linkidentity":           {},
+	"quicbaas_iam_identity_unlinkidentity":         {},
+	"quicbaas_iam_identity_listuseridentities":     {},
 }
 
 // scopeIAMTenant applies the REST cross-tenant rule to an IAM tool call: the

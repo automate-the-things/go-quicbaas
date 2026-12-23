@@ -188,10 +188,12 @@ import (
 // under objstore:get, objstore:put and objstore:delete.
 // MINUS 7 for the path-addressed DEK routes (/api/v1/kms/deks…), retired by
 // row #1653 (R4, owner decision 2026-12-09).
+// MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
+// and POST /v1/barrier/shamir/initialize), removed by #1830.
 // PLUS 1 for a role's lookup by name
 // (GET /api/v1/tenants/{tenant_id}/roles/by-name/{name}, go-quicbaas#3524)
 // under tenants:read.
-const baseRouteTableSize = 705
+const baseRouteTableSize = 703
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -560,7 +562,6 @@ func TestModuleRoutes_ExcludesInitOnly(t *testing.T) {
 		"DELETE /api/v1/barrier/recovery",
 		"POST /api/v1/barrier/root-token",
 		"POST /api/v1/barrier/initialize",
-		"POST /api/v1/barrier/shamir/initialize",
 		"POST /api/v1/barrier/shamir/unseal-share",
 		"POST /api/v1/barrier/shamir/unseal-shares",
 		"POST /api/v1/barrier/enable-encryption",
