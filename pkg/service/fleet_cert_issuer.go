@@ -859,19 +859,18 @@ func (e *FleetNodeCertKindUnavailableError) Unwrap() error {
 // CheckFleetNodeCertIdentity applies the fleet enrollment endpoint's identity
 // rule to an issued leaf: a tenant SPIFFE SAN for tenantID, kind svc.
 func CheckFleetNodeCertIdentity(leaf *x509.Certificate, tenantID string) error {
-	certTenant, err := qrdbsdk.TenantFromCert(leaf, "")
+	// The workload SAN first: go-qrdb's TenantFromCert applies the subject OU
+	// rule itself, so reading the tenant through it would hide which carrier
+	// is wrong.
+	id, err := qrdbsdk.WorkloadFromCert(leaf)
 	if err != nil {
 		if errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID) {
 			err = nil
 		}
 		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, Cause: err}
 	}
-	id, err := qrdbsdk.WorkloadFromCert(leaf)
-	if err != nil {
-		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: certTenant, Cause: err}
-	}
-	if certTenant != tenantID || id.Kind != qrdbsdk.SpiffeKindService {
-		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: certTenant, Kind: id.Kind}
+	if id.TrustDomain != tenantID || id.Kind != qrdbsdk.SpiffeKindService {
+		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: id.TrustDomain, Kind: id.Kind}
 	}
 	// Enrollment reads the tenant from the subject OU too, so a leaf whose
 	// issuer dropped or rewrote it would install and then fail to enroll.
@@ -881,6 +880,10 @@ func CheckFleetNodeCertIdentity(leaf *x509.Certificate, tenantID string) error {
 	}
 	if ou != tenantID {
 		return &FleetNodeCertOUError{TenantID: tenantID, OU: ou}
+	}
+	// Then go-qrdb's full certificate-to-tenant rule, which enrollment applies.
+	if _, err := qrdbsdk.TenantFromCert(leaf, ""); err != nil {
+		return &FleetNodeCertKindUnavailableError{TenantID: tenantID, CertificateTenant: id.TrustDomain, Kind: id.Kind, Cause: err}
 	}
 	return nil
 }
