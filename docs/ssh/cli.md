@@ -1,197 +1,130 @@
 # SSH — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-09-24
-> Every verb and flag, with runnable examples. Feature folder: `docs/ssh/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Every verb and flag. Feature folder: `docs/ssh/`.
 
-Server-side SSH key store backed by [go-xkms](https://github.com/jeremyhahn/go-xkms).
-Private key material is mlocked into a memguard `Secret` and never
-written to the operator's filesystem. Operators consume the keys
-indirectly: `quicbaas fleet deploy --ssh-key-name <name>` looks up
-the key in the store and uses it to dial the remote host without
-ever materialising the PEM bytes outside the server process.
+The commands use the same global `--server`, `--transport` and `--tls-*` flags
+as every other `quicbaas` command. The server they reach must hold the key
+store: a temporary in-process server (`--transport embedded` from the CLI) has
+none.
 
-## Transport
-
-Every subcommand goes through `quicbaas.SDK().Security().SSH()`, so SSH uses
-the same global `--server` / `--transport` / `--tls-*` flags as every other
-`quicbaas` verb and is subject to the same authentication and authorization.
-All six transports (rest, grpc, quic, mcp, unix, embedded) serve the full SSH
-surface, so a script written against one works unchanged against the others.
-
-> The CLI no longer builds a go-xkms client of its own, and the `XKMSD_URL` /
-> `XKMSD_TOKEN` environment variables and the `~/.quicbaas/ssh-store` local
-> file store are gone. To reach a remote store, point `--server` at the
-> quicbaasd that owns it.
-
-> Keys live in quicbaasd's barrier-sealed store, never on disk (see
-> [architecture](architecture.md#where-the-keys-live)). The CLI never reads
-> `~/.quicbaas/ssh-store`. A copy left there by an old CLI is dead plaintext:
-> confirm the daemon holds the key you deploy with
-> (`quicbaas ssh keys get --scope user --owner $USER --name <name>`), then
-> destroy the old copy:
-> `find ~/.quicbaas/ssh-store -type f -exec shred -u {} + && rm -r ~/.quicbaas/ssh-store`.
-
-## Subcommands
+## Commands
 
 | Command | Description |
 |---------|-------------|
-| `keys generate` | Create a new key inside the xkms store |
-| `keys import` | Import an existing PEM private key (operator action — needs `--from-file`) |
-| `keys export-public` | Print the public half so it can be added to `authorized_keys` |
-| `keys list` | List stored keys filtered by scope |
-| `keys delete` | Permanently remove a key from the store |
-| `known-hosts add` | Pin a remote host's public key (used by deploys) |
-| `known-hosts list` | Show pinned hosts |
-| `known-hosts remove` | Unpin a host |
-| `known-hosts import-file` | Bulk-import an existing `~/.ssh/known_hosts` |
-| `authorized add` | Store an `authorized_keys` line under a name |
-| `authorized list` | List stored `authorized_keys` entries |
-| `authorized remove` | Delete a stored `authorized_keys` entry |
+| `ssh keys generate` | Create a key and print its public half |
+| `ssh keys import` | Import a PEM private key |
+| `ssh keys list` (`ls`) | List keys |
+| `ssh keys get` | Show a key's metadata |
+| `ssh keys delete` (`rm`, `remove`) | Remove a key |
+| `ssh keys export` | Print the public key as an `authorized_keys` line |
+| `ssh known-hosts add` | Pin a host's public key |
+| `ssh known-hosts list` (`ls`) | List pins |
+| `ssh known-hosts remove` (`rm`, `delete`) | Remove a pin |
+| `ssh authorized add <line>` | Store an `authorized_keys` line under a name |
+| `ssh authorized list` (`ls`) | Print the stored lines |
+| `ssh authorized remove` (`rm`, `delete`) | Remove a stored line |
+| `ssh agent` | Serve a stored key on a local ssh-agent socket |
 
-## Scope model
+`known-hosts` is also `host-keys`, and `authorized` is also `authorized-keys`.
 
-Every key has a `scope` and an `owner`:
+## Scope, Owner and Name
 
-| Scope | Owner default | Meaning |
-|-------|---------------|---------|
-| `user` | `$USER` | Personal key, visible only to that operator |
-| `tenant` | active tenant | Shared by every operator in the tenant |
-| `service` | `default` | Service account credential, used by automation |
+| Flag | Description |
+|------|-------------|
+| `--scope` | `user`, `tenant` or `service`. Default `user` |
+| `--owner` | Owner. Default `$USER`, then `$LOGNAME`, then `default`, for every scope |
+| `--name` | Name of the key or entry. Required, except for the list commands and `keys import` |
 
-The deploy command resolves keys via `(scope, owner, name)`. If
-`--ssh-key-owner` is omitted it falls back to `$USER` for `user`,
-the active tenant for `tenant`, and `default` for `service`.
+`keys list` has no defaults: without `--scope` and `--owner` it sends no filter.
+
+`fleet deploy` chooses the owner in another way when `--ssh-key-owner` is not
+given: the current user for `user`, the current tenant for `tenant`, and
+`default` for `service`. Give `--owner` when you create a key for the `tenant` or
+`service` scope, so that both commands name the same key.
 
 ## quicbaas ssh keys generate
 
-```bash
-quicbaas ssh keys generate \
-  --name fleet-deploy \
-  --type ed25519 \
-  --scope user
-```
-
 | Flag | Description |
 |------|-------------|
-| `--name` | Required. Identifier within the chosen `(scope, owner)`. |
-| `--type` | `ed25519` (default) or `rsa-4096`. ECDSA is rejected. |
-| `--scope` | `user` \| `tenant` \| `service`. Defaults to `user`. |
-| `--owner` | Override owner. Defaults per scope (see above). |
-| `--comment` | Free-text comment that ends up in the public key. |
+| `--type` | `ed25519` (default), `rsa`, `ecdsa-p256`, `ecdsa-p384` or `ecdsa-p521` |
+| `--bits` | RSA key size; 4096 when not given |
+| `--comment` | Comment in the public key |
 
-Output prints the public key — copy it into `~/.ssh/authorized_keys`
-on every host you intend to deploy to.
+```bash
+quicbaas ssh keys generate --name fleet-deploy --type ed25519
+```
 
 ## quicbaas ssh keys import
 
-```bash
-quicbaas ssh keys import \
-  --from-file ~/.ssh/id_ed25519 \
-  --name laptop-key \
-  --scope user
-```
+| Flag | Description |
+|------|-------------|
+| `--from-file` | PEM file. Required |
+| `--comment` | Comment in the public key |
 
-Reads the PEM private key from the file, hands it directly into
-`memguard.Secret`, and stores it. The file on disk is **not** wiped
-automatically — that's the operator's responsibility.
-
-> Importing an OpenSSH passphrase-encrypted key is supported; the CLI
-> prompts for the passphrase via `golang.org/x/term.ReadPassword` so
-> the secret is never copied through a Go `string`. The decrypted
-> private bytes flow through a `memguard.Buffer` straight into the
-> store.
-
-## quicbaas ssh keys export-public
+Without `--name` the key gets the file's name without its extension. For an
+encrypted key the command asks for the passphrase on a terminal, or reads it
+from stdin. The file is not deleted.
 
 ```bash
-quicbaas ssh keys export-public --name fleet-deploy --scope user --owner $USER
+quicbaas ssh keys import --from-file ~/.ssh/id_ed25519 --name laptop-key
 ```
 
-Prints the OpenSSH-format public key. The private half **never**
-leaves the server.
-
-## quicbaas ssh keys list
+## quicbaas ssh keys export
 
 ```bash
-quicbaas ssh keys list --scope user
+quicbaas ssh keys export --name fleet-deploy
 ```
 
-```
-NAME           SCOPE  OWNER   TYPE     FINGERPRINT (SHA256)
-fleet-deploy   user   deploy  ed25519  ZF8u2vF+...
-laptop-key     user   deploy  ed25519  Pa9g3xR-...
-```
-
-## quicbaas ssh known-hosts
-
-Pin remote host keys ahead of a deploy so the SSH transport rejects
-key changes.
-
-```bash
-quicbaas ssh known-hosts add \
-  --host gpu-node-01 \
-  --key "ssh-ed25519 AAAAC3Nza..." \
-  --scope user
-```
-
-```bash
-quicbaas ssh known-hosts list
-```
-
-```
-HOST         SCOPE  OWNER   TYPE     FINGERPRINT
-gpu-node-01  user   deploy  ed25519  SHA256:abc...
-```
-
-## quicbaas ssh authorized
-
-Store `authorized_keys` entries server-side so a fleet's inbound key policy
-lives next to the keys themselves rather than in per-host files.
-
-```bash
-quicbaas ssh authorized add "$(quicbaas ssh keys export --name fleet-deploy)" \
-  --name fleet-deploy --scope user
-```
-
-```bash
-quicbaas ssh authorized list --scope user
-```
-
-```bash
-quicbaas ssh authorized remove --name fleet-deploy --scope user
-```
+## quicbaas ssh known-hosts add
 
 | Flag | Description |
 |------|-------------|
-| `--name` | Entry name, unique within `(scope, owner)`. Required for add/remove. |
-| `--scope` | `user` \| `tenant` \| `service`. Defaults to `user`. |
-| `--owner` | Override owner. Defaults to `$USER`. |
+| `--host` | Host. Required |
+| `--key` | Host key as an `authorized_keys` line |
+| `--file` | Read the host key from this file; used when `--key` is not given |
+| `--source` | Where the key came from, for example `manual` |
 
-## See also
+`known-hosts remove` takes `--host`.
 
-- [Fleet quick start](../agent-fleet/user.md#quick-start)
-- [Agent deploy reference](../software-factory/cli.md)
-- [SDK security surface — SSH](engineering.md#ssh--sshservice)
+```bash
+quicbaas ssh known-hosts add --host node-a.example.com --file node-a.pub
+```
 
-## `quicbaas ssh agent` — use a KMS-held key from git and ssh
+`fleet deploy` looks for the pin under the same scope and owner as the key it
+uses.
 
-`quicbaas ssh agent` serves a local ssh-agent socket for one stored key. The
-agent holds only the public half; every signature is made by quicbaasd, so
-the private key never leaves the KMS. It prints `SSH_AUTH_SOCK=<path>` once
-listening (and writes it to `--env-file`, mode 0600), then runs until
-interrupted, removing the socket on exit.
+## quicbaas ssh authorized
 
-```sh
-quicbaas ssh agent --scope service --owner agent-codec \
-  --name agent-codec-signing --env-file /run/user/$UID/codec-agent.env &
-. /run/user/$UID/codec-agent.env; export SSH_AUTH_SOCK
+```bash
+quicbaas ssh authorized add "$(quicbaas ssh keys export --name fleet-deploy)" --name fleet-deploy
+quicbaas ssh authorized list
+quicbaas ssh authorized remove --name fleet-deploy
+```
 
-# Push over SSH and sign commits with the same KMS key:
-PUB=$(quicbaas ssh keys export --scope service --owner agent-codec --name agent-codec-signing)
-git -c gpg.format=ssh -c user.signingkey="key::$PUB" commit -S -m "..."
+## quicbaas ssh agent
+
+Serves one stored key to `git` and `ssh`. The agent holds the public half and the
+server makes each signature. It prints `SSH_AUTH_SOCK=<path>` when it listens,
+runs until it is interrupted, and removes the socket.
+
+| Flag | Description |
+|------|-------------|
+| `--socket-dir` | Directory for the socket. It must not exist yet. Default: a private temporary directory |
+| `--env-file` | Also write `SSH_AUTH_SOCK=<path>` to this file, with mode 0600 |
+
+```bash
+quicbaas ssh agent --scope service --owner release --name release-signing \
+  --env-file "$HOME/.quicbaas-agent.env" &
+
+# When the file exists:
+. "$HOME/.quicbaas-agent.env"; export SSH_AUTH_SOCK
+PUB=$(quicbaas ssh keys export --scope service --owner release --name release-signing)
+git -c gpg.format=ssh -c user.signingkey="key::$PUB" commit -S -m "message"
 git push
 ```
 
-`--socket-dir` names the directory for the socket; it must not exist yet
-(the agent creates it 0700 and never adopts a directory it did not create).
-The default is a private temporary directory.
+## See Also
+
+- [Fleet quick start](../agent-fleet/user.md#quick-start)
+- [Deploying agents](../software-factory/cli.md)
