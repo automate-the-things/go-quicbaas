@@ -101,6 +101,17 @@ RBAC role and secrets, and launches it. Every command is scoped to your tenant.
 The deploy --manifest file is a signed manifest as JSON:
   {"payload": "<base64 manifest>", "key_id": "<signing key>", "signature": "<base64>"}
 
+The manifest's containers list is the unit: each container has a name (a DNS
+label, unique in the unit), a role (main, init or sidecar; empty is main) and
+an image pinned by digest, and at least one container is main. The signature
+covers every container:
+  "containers": [
+    {"name": "migrate", "role": "init", "image": {"reference": "...", "digest": "sha256:...", "provenance": "..."}},
+    {"name": "web", "image": {"reference": "...", "digest": "sha256:...", "provenance": "..."}}
+  ]
+A node launches a unit of one main container; a unit of more than one
+container is refused at launch until units of several containers are served.
+
 The redeploy --release file is a signed release of a deployed service as JSON:
   {"payload": "<base64 release>", "key_id": "<signing key>", "signature": "<base64>"}
 

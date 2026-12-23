@@ -229,11 +229,15 @@ func Manifest(tenant, name string) *serviceplane.Manifest {
 	return &serviceplane.Manifest{
 		Tenant: tenant,
 		Name:   name,
-		Image: serviceplane.Image{
-			Reference:  "registry.example.internal/" + name,
-			Digest:     "sha256:" + strings.Repeat("ab", 32),
-			Provenance: "slsa://registry.example.internal/" + name,
-		},
+		Containers: []serviceplane.Container{{
+			Name: name,
+			Role: serviceplane.RoleMain,
+			Image: serviceplane.Image{
+				Reference:  "registry.example.internal/" + name,
+				Digest:     "sha256:" + strings.Repeat("ab", 32),
+				Provenance: "slsa://registry.example.internal/" + name,
+			},
+		}},
 		Policy:    serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"},
 		Resources: serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20},
 		Role:      "operator",
