@@ -1,0 +1,3 @@
+### Security
+
+- The Security Officer check of the response-cache flush (`shared_state:manage`) compares only the role ID stored under the Security Officer's name, so a different role that holds the derived ID on an upgraded cluster no longer passes, and it refuses the flush until IAM is up. The API module makes the same check itself on every transport: a host that mounts the module without the server no longer lets its system Owner flush the cache. Such a host passes its role store with `apimodule.WithSecurityOfficerRoles`; without it every flush is refused (gRPC `Unavailable`, REST 503). The module no longer changes the built-in roles' other grants on such a host, for example `placement:place` on Operator (#3453).
