@@ -290,6 +290,12 @@ when unset (zero):
 config validator. The provider is configured from these values in
 `pkg/server/iam_init.go`.
 
+The hosted xkms login module (WebAuthn and PIV login) takes the same issuer
+and lifetimes (`pkg/server/xkms_module_session.go`), except that its refresh
+lifetime is capped at 24h: go-xkms keeps a revoked refresh family's tombstone
+for 24 hours and refuses a longer refresh lifetime. With the 7d default, the
+module's refresh tokens last 24h.
+
 ### 4. GovCloud private ingress (SC-7)
 
 The introspection endpoint is a privileged, machine-to-machine surface consumed

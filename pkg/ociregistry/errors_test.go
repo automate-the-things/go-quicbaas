@@ -15,6 +15,7 @@ package ociregistry
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -152,94 +153,6 @@ func TestErrImageExists(t *testing.T) {
 	}
 }
 
-func TestErrDecryptionFailed(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      DecryptionFailedError
-		contains string
-	}{
-		{
-			name:     "with layer and cause",
-			err:      DecryptionFailedError{LayerID: "sha256:abc123", Cause: errors.New("key not found")},
-			contains: "sha256:abc123",
-		},
-		{
-			name:     "with reference and cause",
-			err:      DecryptionFailedError{Reference: "myimage:v1", Cause: errors.New("key error")},
-			contains: "myimage:v1",
-		},
-		{
-			name:     "cause only",
-			err:      DecryptionFailedError{Cause: errors.New("decrypt error")},
-			contains: "decrypt error",
-		},
-		{
-			name:     "empty",
-			err:      DecryptionFailedError{},
-			contains: "decryption failed",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if !strings.Contains(tt.err.Error(), tt.contains) {
-				t.Errorf("expected error to contain %q, got: %s", tt.contains, tt.err.Error())
-			}
-		})
-	}
-
-	// Test Unwrap
-	cause := errors.New("wrapped error")
-	err := DecryptionFailedError{Cause: cause}
-	if err.Unwrap() != cause {
-		t.Error("Unwrap should return the cause")
-	}
-}
-
-func TestErrEncryptionFailed(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      EncryptionFailedError
-		contains string
-	}{
-		{
-			name:     "with layer and cause",
-			err:      EncryptionFailedError{LayerID: "sha256:abc123", Cause: errors.New("key generation failed")},
-			contains: "sha256:abc123",
-		},
-		{
-			name:     "with reference and cause",
-			err:      EncryptionFailedError{Reference: "myimage:v1", Cause: errors.New("key error")},
-			contains: "myimage:v1",
-		},
-		{
-			name:     "cause only",
-			err:      EncryptionFailedError{Cause: errors.New("encrypt error")},
-			contains: "encrypt error",
-		},
-		{
-			name:     "empty",
-			err:      EncryptionFailedError{},
-			contains: "encryption failed",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if !strings.Contains(tt.err.Error(), tt.contains) {
-				t.Errorf("expected error to contain %q, got: %s", tt.contains, tt.err.Error())
-			}
-		})
-	}
-
-	// Test Unwrap
-	cause := errors.New("wrapped error")
-	err := EncryptionFailedError{Cause: cause}
-	if err.Unwrap() != cause {
-		t.Error("Unwrap should return the cause")
-	}
-}
-
 func TestErrStorageError(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -335,131 +248,6 @@ func TestErrInvalidManifest(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "missing config") {
 		t.Errorf("expected error to contain reason, got: %s", err.Error())
-	}
-}
-
-func TestErrKeyNotFound(t *testing.T) {
-	err := KeyNotFoundError{KeyID: "my-encryption-key"}
-
-	if !strings.Contains(err.Error(), "my-encryption-key") {
-		t.Errorf("expected error to contain key ID, got: %s", err.Error())
-	}
-}
-
-func TestErrKeyCreationFailed(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      KeyCreationFailedError
-		contains string
-	}{
-		{
-			name:     "with key and cause",
-			err:      KeyCreationFailedError{KeyID: "my-key", Cause: errors.New("permission denied")},
-			contains: "my-key",
-		},
-		{
-			name:     "cause only",
-			err:      KeyCreationFailedError{Cause: errors.New("db error")},
-			contains: "db error",
-		},
-		{
-			name:     "empty",
-			err:      KeyCreationFailedError{},
-			contains: "key creation failed",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if !strings.Contains(tt.err.Error(), tt.contains) {
-				t.Errorf("expected error to contain %q, got: %s", tt.contains, tt.err.Error())
-			}
-		})
-	}
-
-	// Test Unwrap
-	cause := errors.New("wrapped error")
-	err := KeyCreationFailedError{Cause: cause}
-	if err.Unwrap() != cause {
-		t.Error("Unwrap should return the cause")
-	}
-}
-
-func TestErrKeyWrapFailed(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      KeyWrapFailedError
-		contains string
-	}{
-		{
-			name:     "with key and cause",
-			err:      KeyWrapFailedError{KeyID: "kek-1", Cause: errors.New("key expired")},
-			contains: "kek-1",
-		},
-		{
-			name:     "cause only",
-			err:      KeyWrapFailedError{Cause: errors.New("crypto error")},
-			contains: "crypto error",
-		},
-		{
-			name:     "empty",
-			err:      KeyWrapFailedError{},
-			contains: "DEK wrap failed",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if !strings.Contains(tt.err.Error(), tt.contains) {
-				t.Errorf("expected error to contain %q, got: %s", tt.contains, tt.err.Error())
-			}
-		})
-	}
-
-	// Test Unwrap
-	cause := errors.New("wrapped error")
-	err := KeyWrapFailedError{Cause: cause}
-	if err.Unwrap() != cause {
-		t.Error("Unwrap should return the cause")
-	}
-}
-
-func TestErrKeyUnwrapFailed(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      KeyUnwrapFailedError
-		contains string
-	}{
-		{
-			name:     "with key and cause",
-			err:      KeyUnwrapFailedError{KeyID: "kek-1", Cause: errors.New("decryption failed")},
-			contains: "kek-1",
-		},
-		{
-			name:     "cause only",
-			err:      KeyUnwrapFailedError{Cause: errors.New("invalid ciphertext")},
-			contains: "invalid ciphertext",
-		},
-		{
-			name:     "empty",
-			err:      KeyUnwrapFailedError{},
-			contains: "DEK unwrap failed",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if !strings.Contains(tt.err.Error(), tt.contains) {
-				t.Errorf("expected error to contain %q, got: %s", tt.contains, tt.err.Error())
-			}
-		})
-	}
-
-	// Test Unwrap
-	cause := errors.New("wrapped error")
-	err := KeyUnwrapFailedError{Cause: cause}
-	if err.Unwrap() != cause {
-		t.Error("Unwrap should return the cause")
 	}
 }
 
@@ -822,17 +610,17 @@ func TestErrorsIs(t *testing.T) {
 // Test error wrapping chain.
 func TestErrorWrappingChain(t *testing.T) {
 	root := errors.New("root cause")
-	decryptErr := DecryptionFailedError{Reference: "myimage", Cause: root}
-	storageErr := ErrStorageError{Operation: "get", Cause: decryptErr}
+	missing := BlobNotFoundError{Digest: "sha256:abc123"}
+	storageErr := ErrStorageError{Operation: "get", Cause: fmt.Errorf("%w: %w", missing, root)}
 
-	// Should be able to unwrap to decryption error
-	var decryptTarget DecryptionFailedError
-	if !errors.As(storageErr, &decryptTarget) {
-		t.Error("should be able to unwrap to DecryptionFailedError")
+	// Should be able to unwrap to the wrapped registry error
+	var notFound BlobNotFoundError
+	if !errors.As(storageErr, &notFound) {
+		t.Error("should be able to unwrap to BlobNotFoundError")
 	}
 
 	// Should be able to find root cause
-	if !errors.Is(storageErr.Unwrap(), decryptErr) {
-		t.Error("should find DecryptionFailedError in chain")
+	if !errors.Is(storageErr, root) {
+		t.Error("should find the root cause in chain")
 	}
 }

@@ -17,11 +17,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"net/http"
@@ -75,6 +75,8 @@ import (
 type OCIDistHandlers struct {
 	logger  *slog.Logger
 	backend OCIDistBackend
+	// stager is backend when it stages upload chunks; nil buffers them.
+	stager  OCIDistUploadStager
 	limits  OCIDistLimits
 	uploads sync.Map // uploadID -> *uploadSession
 	// inFlight is the number of upload bytes currently buffered across
@@ -85,6 +87,20 @@ type OCIDistHandlers struct {
 	sessions atomic.Int64
 	// lastSweep is the UnixNano time of the last idle sweep.
 	lastSweep atomic.Int64
+	// stagedMu guards staged, the bytes staged across the open uploads
+	// of each repository namespace; MaxStagedBytes is enforced on it.
+	stagedMu sync.Mutex
+	staged   map[string]int64
+	// monolithic holds the IDs of the monolithic uploads being staged;
+	// they own their parts though they are not in uploads.
+	monolithic sync.Map
+	// orphanMu guards orphans: the uploads the last orphan sweep found
+	// with parts staged and no session, with their parts count and when
+	// it was first seen.
+	orphanMu sync.Mutex
+	orphans  map[string]orphanSighting
+	// lastOrphanSweep is the UnixNano time of the last orphan sweep.
+	lastOrphanSweep atomic.Int64
 	// now is the clock idle eviction reads; tests substitute it.
 	now func() time.Time
 }
@@ -121,6 +137,11 @@ type OCIDistLimits struct {
 	// MaxSessions caps the number of open upload sessions, including
 	// sessions that have buffered no bytes.
 	MaxSessions int64
+	// MaxStagedBytes caps the bytes staged with the backend across the
+	// open uploads of one repository namespace: the first segment of the
+	// repository name, which a node scopes to the workload's tenant. One
+	// tenant's open uploads thus cannot fill the object store.
+	MaxStagedBytes int64
 }
 
 const (
@@ -130,11 +151,12 @@ const (
 	defaultMaxInFlightBytes int64 = 8 << 30
 	defaultSessionIdle            = 15 * time.Minute
 	defaultMaxSessions      int64 = 1024
+	defaultMaxStagedBytes   int64 = 16 << 30
 )
 
 // DefaultOCIDistLimits returns the limits used when a field is left zero:
-// 4 MiB manifests, 256 MiB chunks, 4 GiB per blob, 8 GiB in flight, and a
-// 15 minute idle window.
+// 4 MiB manifests, 256 MiB chunks, 4 GiB per blob, 8 GiB in flight, a 15
+// minute idle window, 1024 sessions and 16 GiB staged per namespace.
 func DefaultOCIDistLimits() OCIDistLimits {
 	return OCIDistLimits{
 		MaxManifestBytes: defaultMaxManifestBytes,
@@ -143,6 +165,7 @@ func DefaultOCIDistLimits() OCIDistLimits {
 		MaxInFlightBytes: defaultMaxInFlightBytes,
 		SessionIdle:      defaultSessionIdle,
 		MaxSessions:      defaultMaxSessions,
+		MaxStagedBytes:   defaultMaxStagedBytes,
 	}
 }
 
@@ -166,6 +189,9 @@ func (l OCIDistLimits) withDefaults() OCIDistLimits {
 	}
 	if l.MaxSessions <= 0 {
 		l.MaxSessions = d.MaxSessions
+	}
+	if l.MaxStagedBytes <= 0 {
+		l.MaxStagedBytes = d.MaxStagedBytes
 	}
 	return l
 }
@@ -248,14 +274,25 @@ type uploadSession struct {
 	// appending to an orphan and counting bytes nothing will ever
 	// subtract.
 	released bool
+	// parts, size and hashes describe a staged upload: the number of
+	// chunks the backend stores, their total length, and the running
+	// hash of their bytes under each accepted digest algorithm.
+	parts  int
+	size   int64
+	hashes map[string]hash.Hash
+	// charged is the bytes this upload holds against its namespace's
+	// staged total; discardStaged returns them, once.
+	charged int64
 }
 
 // NewOCIDistHandlers constructs handlers bound to a backend. Zero limit
 // fields take DefaultOCIDistLimits.
 func NewOCIDistHandlers(logger *slog.Logger, backend OCIDistBackend, limits OCIDistLimits) *OCIDistHandlers {
+	stager, _ := backend.(OCIDistUploadStager)
 	return &OCIDistHandlers{
 		logger:  logger,
 		backend: backend,
+		stager:  stager,
 		limits:  limits.withDefaults(),
 		now:     time.Now,
 	}
@@ -404,20 +441,10 @@ func (h *OCIDistHandlers) listReferrers(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(body)
 }
 
-// validDigest reports whether d is a sha256 digest: "sha256:"
-// followed by 64 lowercase hex characters.
+// validDigest reports whether d is a digest of an algorithm the registry
+// accepts: the identifier it carries, then that algorithm's lowercase hex.
 func validDigest(d string) bool {
-	hexPart, ok := strings.CutPrefix(d, "sha256:")
-	if !ok || len(hexPart) != 64 {
-		return false
-	}
-	for i := 0; i < len(hexPart); i++ {
-		c := hexPart[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return ociregistry.IsDigest(d)
 }
 
 func (h *OCIDistHandlers) headManifest(w http.ResponseWriter, r *http.Request) {
@@ -428,7 +455,7 @@ func (h *OCIDistHandlers) headManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", manifestContentType(mediaType))
-	w.Header().Set("Docker-Content-Digest", manifestDigest(body))
+	w.Header().Set("Docker-Content-Digest", manifestDigest(vars["reference"], body))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
 	w.WriteHeader(http.StatusOK)
 }
@@ -441,7 +468,7 @@ func (h *OCIDistHandlers) getManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", manifestContentType(mediaType))
-	w.Header().Set("Docker-Content-Digest", manifestDigest(body))
+	w.Header().Set("Docker-Content-Digest", manifestDigest(vars["reference"], body))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", opaqueContentCSP)
 	w.WriteHeader(http.StatusOK)
@@ -634,6 +661,7 @@ func (h *OCIDistHandlers) getBlob(w http.ResponseWriter, r *http.Request) {
 func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 	name := mux.Vars(r)["name"]
 	h.sweepIdle()
+	h.sweepOrphansDue(r.Context())
 
 	// Spec § monolithic upload: clients may send the entire blob in
 	// the POST body along with ?digest= to commit immediately. It never
@@ -641,6 +669,10 @@ func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 	if digest := r.URL.Query().Get("digest"); digest != "" {
 		if r.ContentLength > h.limits.MaxBlobBytes {
 			writeBodyError(w, &UploadTooLargeError{Limit: h.limits.MaxBlobBytes}, "BLOB_UPLOAD_INVALID")
+			return
+		}
+		if h.stager != nil {
+			h.startStagedMonolithic(w, r, name, digest)
 			return
 		}
 		// The body is counted against the in-flight cap from before it is
@@ -676,7 +708,7 @@ func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 		return
 	}
-	h.uploads.Store(id, &uploadSession{name: name, lastActive: h.now()})
+	h.uploads.Store(id, h.newSession(name))
 
 	w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%s", name, id))
 	w.Header().Set("Range", "0-0")
@@ -707,7 +739,7 @@ func (h *OCIDistHandlers) patchUpload(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 		return
 	}
-	bufferedLen, err := h.appendReserved(vars["uuid"], sess, body, res, rng)
+	bufferedLen, err := h.appendTo(r.Context(), vars["uuid"], sess, body, res, rng)
 	var mismatch *RangeMismatchError
 	if errors.As(err, &mismatch) {
 		w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%s", sess.name, vars["uuid"]))
@@ -755,7 +787,7 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(tail) > 0 {
-			if _, err := h.appendReserved(vars["uuid"], sess, tail, res, chunkRange{}); err != nil {
+			if _, err := h.appendTo(r.Context(), vars["uuid"], sess, tail, res, chunkRange{}); err != nil {
 				res.release()
 				writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 				return
@@ -772,8 +804,13 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "no such upload")
 		return
 	}
-	err := h.commitBlob(r.Context(), sess.name, digest, buf)
-	h.inFlight.Add(-int64(len(buf)))
+	var err error
+	if h.stager != nil {
+		err = h.commitStaged(r.Context(), vars["uuid"], sess, digest)
+	} else {
+		err = h.commitBlob(r.Context(), sess.name, digest, buf)
+		h.inFlight.Add(-int64(len(buf)))
+	}
 	if err != nil {
 		h.writeCommitError(w, r, err)
 		return
@@ -788,15 +825,23 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 // callers attest by digest; we MUST refuse to write content whose
 // hash doesn't match.
 func (h *OCIDistHandlers) commitBlob(ctx context.Context, name, digest string, content []byte) error {
-	want := strings.TrimPrefix(digest, "sha256:")
-	got := sha256.Sum256(content)
-	if hex.EncodeToString(got[:]) != want {
-		return &DigestMismatchError{Claimed: digest, Computed: "sha256:" + hex.EncodeToString(got[:])}
+	// The content is hashed under the algorithm the claimed digest names;
+	// an identifier the registry does not accept is refused.
+	algorithm, _, err := ociregistry.ParseDigest(digest)
+	if err != nil {
+		return err
+	}
+	got, err := ociregistry.ComputeDigest(algorithm, content)
+	if err != nil {
+		return err
+	}
+	if got != digest {
+		return &DigestMismatchError{Claimed: digest, Computed: got}
 	}
 	return h.backend.PutBlob(ctx, name, digest, content)
 }
 
-// DigestMismatchError reports uploaded content whose sha256 differs from
+// DigestMismatchError reports uploaded content whose digest differs from
 // the digest the client claimed.
 type DigestMismatchError struct {
 	Claimed  string
@@ -967,6 +1012,7 @@ func (h *OCIDistHandlers) releaseSession(uuid string, sess *uploadSession) []byt
 		return nil
 	}
 	h.inFlight.Add(-int64(len(buf)))
+	h.discardStaged(context.Background(), uuid, sess)
 	return buf
 }
 
@@ -1090,6 +1136,7 @@ func (h *OCIDistHandlers) evictIdle() int {
 		})
 		if ok {
 			h.inFlight.Add(-int64(len(buf)))
+			h.discardStaged(context.Background(), id, sess)
 			evicted++
 		}
 		return true
@@ -1197,13 +1244,14 @@ func writeBodyError(w http.ResponseWriter, err error, code string) {
 	var tooLarge *UploadTooLargeError
 	var saturated *UploadsSaturatedError
 	var sessionsFull *UploadSessionsSaturatedError
+	var stagedFull *StagedBytesSaturatedError
 	var unknown *UploadUnknownError
 	switch {
 	case errors.As(err, &unknown):
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", err.Error())
 	case errors.As(err, &tooLarge):
 		writeOCIError(w, http.StatusRequestEntityTooLarge, code, err.Error())
-	case errors.As(err, &saturated), errors.As(err, &sessionsFull):
+	case errors.As(err, &saturated), errors.As(err, &sessionsFull), errors.As(err, &stagedFull):
 		writeOCIError(w, http.StatusTooManyRequests, "TOOMANYREQUESTS", err.Error())
 	default:
 		writeOCIError(w, http.StatusBadRequest, code, err.Error())
@@ -1218,9 +1266,19 @@ func newUploadID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-func manifestDigest(body []byte) string {
-	sum := sha256.Sum256(body)
-	return "sha256:" + hex.EncodeToString(sum[:])
+// manifestDigest is the Docker-Content-Digest of a manifest served under
+// reference: its digest under the algorithm a digest reference names, or
+// under the default algorithm for a tag.
+func manifestDigest(reference string, body []byte) string {
+	algorithm := ociregistry.DefaultDigestAlgorithm
+	if a, _, err := ociregistry.ParseDigest(reference); err == nil {
+		algorithm = a
+	}
+	digest, err := ociregistry.ComputeDigest(algorithm, body)
+	if err != nil {
+		return ""
+	}
+	return digest
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {

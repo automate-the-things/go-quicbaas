@@ -208,11 +208,14 @@ func (h *servicesHarness) signed(t *testing.T, tenant, name string) *DeployServi
 	sm, err := serviceplane.Sign(&serviceplane.Manifest{
 		Tenant: tenant,
 		Name:   name,
-		Image: serviceplane.Image{
-			Reference:  "registry.acme.internal/" + name,
-			Digest:     "sha256:" + strings.Repeat("ab", 32),
-			Provenance: "slsa://registry.acme.internal/" + name,
-		},
+		Containers: []serviceplane.Container{{
+			Name: name,
+			Image: serviceplane.Image{
+				Reference:  "registry.acme.internal/" + name,
+				Digest:     "sha256:" + strings.Repeat("ab", 32),
+				Provenance: "slsa://registry.acme.internal/" + name,
+			},
+		}},
 		Policy:    serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"},
 		Resources: serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20},
 		Role:      "operator",
@@ -241,7 +244,7 @@ func TestServicesService_TheSevenVerbsInTheCallersTenant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.State != "running" || rec.KeyID != "k1" || rec.Manifest.Image.Reference != "registry.acme.internal/web" ||
+	if rec.State != "running" || rec.KeyID != "k1" || len(rec.Manifest.Containers) != 1 || rec.Manifest.Containers[0].Image.Reference != "registry.acme.internal/web" ||
 		rec.Grants["identity"] != "identity:acme/web" || len(rec.Grants) != 5 {
 		t.Fatalf("deployed = %+v", rec)
 	}

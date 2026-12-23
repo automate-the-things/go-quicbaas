@@ -155,6 +155,26 @@ func (r *TestRunner) TenantAdminID() string {
 	return r.tenantAdmin.tenantID
 }
 
+// NoTenantAdminSessionError reports that the runner has no provisioned
+// tenant-admin session yet: it does not act as a tenant admin, or it has run
+// no tenant command, which is what provisions the tenant.
+type NoTenantAdminSessionError struct{}
+
+func (e *NoTenantAdminSessionError) Error() string {
+	return "no tenant-admin session: the runner has not provisioned its tenant"
+}
+
+// TenantAdminBearer returns a bearer of the runner's tenant admin from the
+// session the runner provisioned its tenant with, so a test can call a
+// tenant-scoped REST route as the same admin without provisioning the tenant
+// a second time. Call it after the runner's first tenant command.
+func (r *TestRunner) TenantAdminBearer(ctx context.Context) (string, error) {
+	if r.tenantAdmin == nil || r.tenantAdmin.admin == nil {
+		return "", &TenantAdminModeError{Step: "tenant admin bearer", TenantID: r.TenantAdminID(), Cause: &NoTenantAdminSessionError{}}
+	}
+	return r.tenantAdmin.admin.Bearer(ctx)
+}
+
 // RunForTransportsAsTenantAdmin is RunForTransports with each transport
 // subtest acting as the admin of a tenant of its own, minted from
 // UniqueKey(tenantPrefix). The messaging, scheduler, orchestrator and fleet
@@ -303,19 +323,10 @@ func (s *sharedTenant) provision(baseURL string) (*helpers.ProvisionedTenant, er
 	ctx, cancel := context.WithTimeout(context.Background(), sharedTenantSetupTimeout)
 	defer cancel()
 
-	start := time.Now()
-	systemBearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
-	if err != nil {
-		return nil, &TenantAdminModeError{Step: "system admin login", TenantID: s.tenantID, Cause: err}
-	}
-	s.owner.Logf("tenant %s: system admin login took %s", s.tenantID, time.Since(start))
-
-	start = time.Now()
-	tenant, err := helpers.ProvisionTenant(ctx, baseURL, s.tenantID, systemBearer)
+	tenant, err := helpers.ProvisionTenantLogged(ctx, baseURL, s.tenantID, s.owner.Logf)
 	if err != nil {
 		return nil, &TenantAdminModeError{Step: "provision shared tenant", TenantID: s.tenantID, Cause: err}
 	}
-	s.owner.Logf("tenant %s: provision and first admin login took %s", s.tenantID, time.Since(start))
 
 	recordFixtureTenant(baseURL, s.tenantID)
 	s.tenant = tenant
