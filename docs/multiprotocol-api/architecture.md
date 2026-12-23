@@ -101,12 +101,14 @@ HTTP/JSON API for web browsers and standard HTTP clients.
 
 **Endpoints:**
 ```
-GET    /api/v1/kv/:key              # Get key
-PUT    /api/v1/kv/:key              # Put key
-DELETE /api/v1/kv/:key              # Delete key
+GET    /api/v1/kv/{type}/{key}      # Get a value
+PUT    /api/v1/kv/{type}/{key}      # Put a value
+DELETE /api/v1/kv/{type}/{key}      # Delete a value
+GET    /api/v1/kv/{type}            # List values of a type
 POST   /api/v1/batch/get            # Batch get
-POST   /api/v1/query                # Query with filters
-GET    /api/v1/cluster/health       # Cluster health
+GET    /api/v1/query/{type}/{index} # Query by secondary index
+POST   /api/v1/query/range          # Range query
+GET    /api/v1/cluster/status       # Cluster status
 ```
 
 **Example:**
@@ -159,11 +161,12 @@ Model Context Protocol for AI agents and LLM integrations.
 - RAG (Retrieval-Augmented Generation) support
 
 **Tools:**
-- `get_value` - Retrieve key-value data
-- `put_value` - Store key-value data
-- `query_data` - Query with filters
-- `search_similar` - Vector similarity search
-- `batch_operations` - Bulk operations
+- `quicbaas_query` - Query by index
+- `quicbaas_transaction` - Atomic transaction
+- `quicbaas_batch_get`, `quicbaas_batch_put`, `quicbaas_batch_delete`, `quicbaas_batch_execute` - Bulk operations
+- `quicbaas_vector_search_similar` - Vector similarity search
+
+MCP has no tool that reads or writes a single key: use a batch tool with one item.
 
 **Example:**
 ```python
@@ -312,7 +315,7 @@ share one limiter, so each client has one budget across the REST surface.
 Only REST is rate limited; gRPC, QUIC, MCP and Unix have no request limiter.
 The OAuth2 client-authentication endpoints keep a stricter limiter
 of their own. See
-[Rate Limiting Middleware](../security-hardening/api.md#rate-limiting-middleware)
+[Rate Limiting Middleware](../security-hardening/api.md#rate-limiting)
 for the full behavior and how the default was measured.
 
 ## Error Handling
@@ -422,18 +425,14 @@ rate(quicbaas_api_requests_total{status="error"}[5m])
 
 ### Service Facade
 - **Service Interface** - `pkg/service/service.go`
-- **KV Service** - `pkg/service/kv_service.go`
 - **Vector Service** - `pkg/service/vector_service.go`
 - **Ollama Service** - `pkg/service/ollama_service.go`
 - **RAG Service** - `pkg/rag/context/builder.go`
 
 ### Documentation
-- **Service Facade Architecture** - `SERVICE_FACADE_ARCHITECTURE.md`
-- **Dual-Codec System** - `../features/DUAL_CODEC_SYSTEM.md`
-- **REST API Reference** - `../api/rest.md`
-- **gRPC API Reference** - `../api/grpc.md`
-- **MCP API Reference** - `../api/mcp.md`
-- **RAG MCP Tools** - `../rag/mcp-tools.md`
+- [api.md](api.md): the operations on every transport
+- [engineering.md](engineering.md): the servers' internals
+- [../../api/openapi/README.md](../../api/openapi/README.md): the generated OpenAPI document
 
 ---
 
@@ -456,11 +455,11 @@ table-driven harness.
 
 | Transport | Default port | Wire | Auth | Streaming |
 |-----------|--------------|------|------|-----------|
-| REST      | `:18080` (TLS) | HTTP/1.1 + JSON | OAuth2 / mTLS | NDJSON over chunked |
-| gRPC      | `:19090` (TLS, `h2` ALPN; facade and interceptor chain verified with connect in gRPC mode) | Protocol Buffers | OAuth2 / mTLS | bidi streams |
+| REST      | `8443` (TLS, `server.rest.port`) | HTTP/1.1 + JSON | OAuth2 / mTLS | NDJSON over chunked |
+| gRPC      | `9443` (TLS, `h2` ALPN, `server.grpc.port`) | Protocol Buffers | OAuth2 / mTLS | bidi streams |
 | QUIC      | REST port, UDP (TLS 1.3, `h3` ALPN; served by go-qrdb's REST server, see [QUIC](#quic-sdk-client-only)) | HTTP/3 + JSON (REST dialect) | as REST (same router) | not verified over HTTP/3 |
-| MCP       | `:11443` (TLS) | JSON-RPC over WSS | OAuth2 / mTLS | server push |
-| Unix      | `/tmp/quicbaas.sock` | gRPC over UDS | filesystem perms (no TLS) | bidi streams |
+| MCP       | `11443` (TLS, `server.mcp.port`) | JSON-RPC | OAuth2 / mTLS | server push |
+| Unix      | `~/quicbaas.sock` (`server.unix.socket`) | gRPC over UDS | mTLS peer, as gRPC | bidi streams |
 
 The `embedded` transport is also available — it's used by the Wails
 desktop binary, which links the SDK and the daemon together so calls
@@ -499,9 +498,9 @@ func TestOrchestratorInference(t *testing.T) {
 }
 ```
 
-Tests live in `test/integration/cli/*_test.go`. CI fails if any
-transport returns `notImpl` or a `method-not-supported` error for a
-method that any other transport implements.
+Tests live in `test/integration/cli/*_test.go`. A test that a
+transport cannot pass yet runs through `RunForTransports`, which takes
+the transports to leave out.
 
 ### Adding a new method
 
@@ -936,8 +935,20 @@ See security.md
 - [QuicRaft Documentation](https://github.com/jeremyhahn/go-quicraft)
 - [PebbleDB Documentation](https://github.com/cockroachdb/pebble)
 
----
+## Browser transports (TypeScript SDK)
 
-**Last Updated:** 2026-02-03
+A browser cannot speak native gRPC or raw QUIC, so the TypeScript SDK has two
+browser transports. Neither is built:
 
-See also [grpc-web.md](grpc-web.md): the gRPC-Web seam for the TypeScript SDK (design note).
+- **gRPC-Web.** The server side belongs to go-qrdb: its unified server serves
+  gRPC-Web inside its REST server, behind the same interceptor chain as native
+  gRPC (authentication, tenant from the mTLS peer, sealed window,
+  `qrdb.v1.permission` authorization). go-quicbaas turns it on through a
+  go-qrdb `sdk/go` option and adds no gRPC-Web handler, proxy or authorization
+  of its own. The client is `@connectrpc/connect-web`. Until both exist,
+  `sdk/typescript/src/grpc_web.ts` refuses every verb with
+  `GrpcWebNotImplementedError`.
+- **QUIC.** The SDK reaches the server through WebTransport over HTTP/3
+  (draft-ietf-webtrans-http3, revision 16); go-quicbaas defines no QUIC framing
+  of its own. The server does not accept WebTransport sessions yet, and
+  `sdk/typescript` QUIC refuses every verb with `TransportNotSupportedError`.

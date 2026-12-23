@@ -1,74 +1,82 @@
 # Certificate Authority — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-14
-> How the go-xkms CA, ACME and trust services are reached through QuicBaaS.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> How to reach the CA, ACME and trust services through QuicBaaS.
 > Feature folder: `docs/certificate-authority/`.
 
-The certificate authority, ACME and trust anchors are go-xkms services.
-go-xkms documents them once; this page covers only what QuicBaaS adds: the
-CLI verbs, the permissions and the transports that reach them.
+The certificate authority, ACME and trust anchors are go-xkms services. This
+page covers what QuicBaaS adds: the CLI verbs, the permissions and the
+transports.
 
 | To learn about | Read (go-xkms) |
 |---|---|
-| Issuing, checking and revoking certificates; CRLs; profiles | [Certificate Authority — User Guide](../../../go-xkms/docs/certificate-authority/user.md) |
-| Getting a certificate over ACME (RFC 8555, `enroll-01`) | [ACME Issuance — User Guide](../../../go-xkms/docs/acme-issuance/user.md) |
-| Getting the trust bundle safely before you trust the server | [Trust Bootstrap — User Guide](../../../go-xkms/docs/trust-bootstrap/user.md) |
+| Issuing, checking and revoking certificates; CRLs; profiles | [Certificate Authority — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md) |
+| Getting a certificate over ACME | [ACME Issuance — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/user.md) |
+| Getting the trust bundle safely before you trust the server | [Trust Bootstrap — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/user.md) |
 
-> **Being removed.** The `ca` and `acme` verbs below still run on QuicBaaS's
-> own certificate service and its own `/api/v1/certificate` and
-> `/api/v1/acme/*` routes. That is a parallel implementation, removed on the
-> owner's word ([SPEC](../SPEC.md) rows `certificate-authority` and `acme`).
-> Its replacement is the go-xkms CA and ACME services re-exported through
-> `sdk/go`. Do not build on the current verbs' wire routes.
+> **To be removed.** The `ca` and `acme` verbs run on QuicBaaS's own
+> certificate service, which the go-xkms services replace ([SPEC](../SPEC.md)
+> rows `certificate-authority` and `acme`). Do not build on the
+> `/api/v1/certificate` and `/api/v1/acme/*` routes.
 
 ## Prerequisites
 
-- An initialised, unsealed server. The CA's signing key rests under the
-  barrier ([`../barrier/user.md`](../barrier/user.md)); a sealed server cannot
-  sign.
-- A principal holding the certificate permissions: `certs:read` to read the
-  bundle or list certificates, `certs:generate` to issue. A service can be
-  allowed to read the bundle without being allowed to mint certificates.
+- An initialised, unsealed server ([`../barrier/user.md`](../barrier/user.md)).
+  A sealed server does not issue certificates.
+- A signed-in user with the permissions for the task:
 
-## CLI verbs
+| Task | Permission |
+|---|---|
+| Read the CA certificate or bundle, list certificates | `certs:read` |
+| Issue a certificate | `certs:generate` |
+| Revoke a certificate | `certs:generate` over REST and QUIC; `certs:revoke` over gRPC, Unix and MCP |
+| Use the `acme` verbs | `acme:write` |
+| Read the cross-signed roots | `trust:read` over REST and QUIC; `certs:read` over gRPC and Unix |
+| Publish DANE records, import CAs | `trust:write` |
 
-| Group | Verbs | Source |
-|---|---|---|
-| `ca` | `info`, `bundle`, `list`, `issue`, `revoke <serial>`, `export-bundle <path>` | `cmd/quicbaas/ca.go` |
-| `acme` | `register-challenge <name>`, `issue`, `new-order`, `finalize-order`, `renew <cert-url>` | `cmd/quicbaas/acme.go` |
-| `trust` | `publish-dane`, `cross-signed-roots`, `auto-import-aia` | `cmd/quicbaas/trust.go` |
+Every flag is in [cli.md](cli.md).
 
-Flags and examples are in [cli.md](cli.md).
+## First run
 
-### Distribute the trust anchor
+Save the trust anchor, then use it for later commands:
 
 ```bash
-quicbaas ca bundle > /etc/quicbaas/ca-chain.crt
-quicbaas --tls-ca /etc/quicbaas/ca-chain.crt iam user list
+quicbaas --transport rest ca export-bundle ./ca-chain.crt
+quicbaas --tls-ca ./ca-chain.crt iam user list
 ```
 
-Everything that connects needs the bundle. Fetching it requires only
-`certs:read`.
+Every client that connects needs this bundle.
 
-## Two things that catch people
+## Common tasks
 
-**A sealed barrier means no issuance.** `ca info` failing right after a restart
-is almost always this; check `barrier status` first.
+### Issue a certificate
 
-**Three methods do not reach the server over REST.** `GenerateCRL`,
-`IsInitialized` and `IsRevoked` fail over REST and QUIC and work over gRPC,
-Unix, MCP and embedded. See [api.md](api.md). Until then, use
-`--transport grpc`.
+```bash
+quicbaas ca issue --common-name api.example.com --dns api.example.com \
+  --validity-days 90 --output json > api-cert.json
+```
+
+The output holds the certificate, its chain and its private key. Store it
+safely: the server does not keep the key.
+
+### List and revoke
+
+```bash
+quicbaas --transport rest ca list
+quicbaas ca revoke 7a4f3c1d
+```
+
+`revoke` takes the serial that `list` shows.
 
 ## Troubleshooting
 
-| Symptom | Likely cause |
+| Symptom | Cause and action |
 |---|---|
-| `ca info` fails after a restart | The barrier is sealed. Unseal it. |
-| `GenerateCRL` / `IsRevoked` / `IsInitialized` fail over REST but work elsewhere | Known route mismatch; see [api.md](api.md). Use `--transport grpc`. |
-| `ca revoke` rejects the argument | It takes the certificate **serial**. Get it from `ca list`. |
-| http-01 or enroll-01 validation is refused for a device on a private network | QuicBaaS's own ACME handling refuses reserved addresses by default. Set `server.acme.allow_private_challenge_targets: true` when devices enroll from a private network. |
-| `permission denied` reading the bundle | `certs:read` is separate from `certs:generate`. Grant the narrower one. |
-
-For CA and ACME behaviour itself (revocation and CRLs, challenge validation,
-profiles), see the go-xkms pages in the table at the top.
+| Every `ca` verb fails after a restart | The server is sealed. Run `quicbaas barrier status`, then unseal it. |
+| `ca info`, `bundle`, `list` or `export-bundle` fails as not implemented | These four verbs work over REST, QUIC and embedded only. Add `--transport rest`. |
+| `GenerateCRL`, `IsRevoked` or `IsInitialized` fails in your program | They work in embedded mode only. Use the routes in [api.md](api.md#certificates). |
+| `ca revoke` rejects the argument | It takes the certificate serial in hex. |
+| `acme renew` always fails | A renewal needs a new CSR. Create a new order and finalize it. |
+| ACME validation is refused for a device on a private network | Reserved addresses are refused by default. Set `server.acme.allow_private_challenge_targets: true`. |
+| `permission denied` reading the bundle | Grant `certs:read`. |
+| `trust publish-dane` reports no publisher | The server has no DANE publisher. The application that embeds the server registers one. |
