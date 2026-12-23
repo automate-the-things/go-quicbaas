@@ -1,61 +1,60 @@
 # Data Encryption Keys — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > The capability on every transport, with permissions. Feature folder: `docs/data-encryption-keys/`.
 
+Two DEK surfaces are in the SDK. The tenant keyring is go-qrdb's and is
+served on every transport. The path-addressed DEK client is reached only on
+the embedded transport.
 
-## Transport matrix
+## Tenant keyring — `Security().TenantDEK()`
 
-Every row below is derived from source, not from prose. The columns mean:
+go-qrdb owns the keyring, its routes, its MCP tools and its permissions; see
+[go-qrdb's tenant DEK pages](https://github.com/automate-the-things/go-qrdb/blob/main/docs/tenant-dek/api.md).
+go-quicbaas serves them on its node and reaches them from the SDK:
 
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
+- **REST**: the SDK's REST transport sends the call to the node.
+- **QUIC**: the same REST call over the QUIC transport's HTTP/3 client.
+- **gRPC** and **Unix**: go-qrdb's gRPC client, `qrdb.v1.QRDBService`, with
+  the platform bearer as authorization metadata.
+- **MCP**: the SDK's MCP transport calls go-qrdb's `qrdb_dek_*` tool.
+- **Embedded**: the node's own keyring servicer, wired in as
+  `QRDBEmbeddedServicers.DEK`, bound to the caller's tenant.
 
-### `quicbaas.DEK` — SDK package `sdk/go/client/dek`
+| Capability | REST and QUIC | gRPC and Unix | MCP | Embedded | Permission |
+|---|---|---|---|---|---|
+| Status | `GET /v1/dek/status` | `TenantDEKStatus` | `qrdb_dek_status` | `TenantDEKStatus` | `dek:status` |
+| Rotate | `POST /v1/dek/rotate` | `TenantDEKRotate` | `qrdb_dek_rotate` | `TenantDEKRotate` | `dek:rotate` |
+| Retire | `POST /v1/dek/retire` | `TenantDEKRetire` | `qrdb_dek_retire` | `TenantDEKRetire` | `dek:retire` |
+| Encrypt | `POST /v1/dek/encrypt` | `TenantDEKEncrypt` | `qrdb_dek_encrypt` | `TenantDEKEncrypt` | `dek:encrypt` |
+| Decrypt | `POST /v1/dek/decrypt` | `TenantDEKDecrypt` | `qrdb_dek_decrypt` | `TenantDEKDecrypt` | `dek:decrypt` |
+| Rewrap | `POST /v1/dek/rewrap` | `TenantDEKRewrap` | `qrdb_dek_rewrap` | `TenantDEKRewrap` | `dek:rewrap` |
 
-The path-addressed DEK surface is retired (row #1653, R4, owner decision
-2026-12-09): the server registers no `/api/v1/kms/deks` route and no
-`quicbaas_dek_*` MCP tool, so every REST and MCP row below is **no**.
-`TestDEKPathAddressedSurfaceRetired` (`test/integration/cli`) proves it on
-REST, QUIC and MCP. The SDK package and its embedded routes go next, with
-the SDK's `Security().DEK()`; the tenant keyring that replaces them is
-`Security().TenantDEK()` (`quicbaas dek tenant`).
+Every call acts on the caller's own tenant. A client built with
+`NewClientWithTransport` and no address has no tenant keyring client on
+gRPC or Unix: the call is refused as unimplemented.
 
-Dedicated transport handlers: rest=yes, grpc=no, mcp=no; embedded routes registered: 11; REST routes served: 0; MCP tools registered server-side: 0.
+## Path-addressed DEKs — `Security().DEK()`, service `quicbaas.DEK`
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `ClearDEKSafety` | `DELETE /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `CreateDEK` | dedicated handler (path not statically recoverable) | **no** | MISSING | MISSING | yes | — |
-| `DeleteDEK` | `DELETE /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `GetDEK` | `GET /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `GetDEKStatus` | `GET /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `GetReencryptionProgress` | `GET /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `ListDEKs` | `GET /api/v1/kms/deks` | **no** | MISSING | MISSING | yes | — |
-| `RotateDEK` | `POST /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `SetDEKSafety` | `PUT /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `SetDefaultDEK` | `POST /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
-| `StartReencryption` | `POST /api/v1/kms/deks/` | **no** | MISSING | MISSING | yes | — |
+The SDK package `sdk/go/client/dek` sends eleven methods to the service
+`quicbaas.DEK`. Only the embedded transport serves them, in process, from
+`pkg/service`. The server registers no `/api/v1/kms/deks` route, no
+`quicbaas.kms.v1.DEKManagement` gRPC service and no `quicbaas_dek_*` MCP
+tool, so the SDK's REST, QUIC and MCP requests are not served, and its gRPC
+and Unix transports answer unimplemented.
 
+| SDK method | REST request the SDK sends (not served) | gRPC and Unix | MCP | Embedded | Permission |
+|---|---|---|---|---|---|
+| `CreateDEK` | `POST /api/v1/kms/deks` | MISSING | MISSING | `quicbaas.DEK/CreateDEK` | — |
+| `GetDEK` | `GET /api/v1/kms/deks/{path}` | MISSING | MISSING | `quicbaas.DEK/GetDEK` | — |
+| `ListDEKs` | `GET /api/v1/kms/deks` | MISSING | MISSING | `quicbaas.DEK/ListDEKs` | — |
+| `RotateDEK` | `POST /api/v1/kms/deks/{path}/rotate` | MISSING | MISSING | `quicbaas.DEK/RotateDEK` | — |
+| `DeleteDEK` | `DELETE /api/v1/kms/deks/{path}` | MISSING | MISSING | `quicbaas.DEK/DeleteDEK` | — |
+| `GetDEKStatus` | `GET /api/v1/kms/deks/{path}/status` | MISSING | MISSING | `quicbaas.DEK/GetDEKStatus` | — |
+| `SetDefaultDEK` | `POST /api/v1/kms/deks/{path}/set-default` | MISSING | MISSING | `quicbaas.DEK/SetDefaultDEK` | — |
+| `SetDEKSafety` | `PUT /api/v1/kms/deks/{path}/safety` | MISSING | MISSING | `quicbaas.DEK/SetDEKSafety` | — |
+| `ClearDEKSafety` | `DELETE /api/v1/kms/deks/{path}/safety` | MISSING | MISSING | `quicbaas.DEK/ClearDEKSafety` | — |
+| `StartReencryption` | `POST /api/v1/kms/deks/{path}/reencrypt` | MISSING | MISSING | `quicbaas.DEK/StartReencryption` | — |
+| `GetReencryptionProgress` | `GET /api/v1/kms/deks/{path}/reencrypt` | MISSING | MISSING | `quicbaas.DEK/GetReencryptionProgress` | — |
 
-
+No CLI verb drives these methods.

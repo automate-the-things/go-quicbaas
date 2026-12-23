@@ -133,7 +133,7 @@ clients use it: edit the `newTag` line, or run
 `kustomize edit set image ghcr.io/jeremyhahn/quicbaasd:<release>` in
 `deployments/kubernetes`. The images of 0.16.0-alpha and 0.16.1-alpha register
 no REST routes and never pass a probe, so the build gate refuses them. An image
-built from the Dockerfile's default `BUILD_TAGS` includes `rest`.
+built from the default `BUILD_TAGS` of the repository's `Dockerfile` includes `rest`.
 
 `test/buildgates/image_tags_test.go` fails when a published Dockerfile's
 default tags exclude the probe routes. `test/buildgates/kubernetes_test.go`
