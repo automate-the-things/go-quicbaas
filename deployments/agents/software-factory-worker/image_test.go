@@ -563,6 +563,37 @@ func TestAgentsFromLabels(t *testing.T) {
 	}
 }
 
+// CLIs is the one list a consumer walks: every CLI, its label and its tagging
+// agree with the labels the build writes, the content tag and the versions
+// AgentsFromVersions reads back.
+func TestAgents_CLIsListEveryCLIAsTheBuildNamesIt(t *testing.T) {
+	build := testBuild()
+	labels := build.Labels()
+	versions := map[string]string{}
+	var tagged []string
+	for _, cli := range build.Agents.CLIs() {
+		if cli.Version == "" || labels[cli.Label] != cli.Version || cli.Key == "" {
+			t.Fatalf("CLI %+v disagrees with the build's labels", cli)
+		}
+		if cli.Tagged {
+			tagged = append(tagged, cli.Version)
+			if !strings.Contains(build.Tag(), cli.Version) {
+				t.Fatalf("tagged CLI %s is not in the content tag %q", cli.Package, build.Tag())
+			}
+		}
+		versions[cli.Package] = cli.Version
+	}
+	if len(build.Agents.CLIs()) != 3 || len(tagged) != 2 {
+		t.Fatalf("CLIs = %+v, want three CLIs of which two are tagged", build.Agents.CLIs())
+	}
+	if got := AgentsFromVersions(versions); got != build.Agents {
+		t.Fatalf("AgentsFromVersions = %+v, want %+v", got, build.Agents)
+	}
+	if got := AgentsFromVersions(nil); got != (Agents{}) {
+		t.Fatalf("no versions must read as unknown, got %+v", got)
+	}
+}
+
 func TestLanguagesFromLabels_SplitsTheList(t *testing.T) {
 	got := LanguagesFromLabels(map[string]string{LabelLanguages: " go  typescript\tyaml "})
 	if !slices.Equal(got, []string{"go", "typescript", "yaml"}) {

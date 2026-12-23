@@ -332,7 +332,7 @@ func TestRemoteBackend_UntrustedIssuerGetsNothing(t *testing.T) {
 	if !strings.Contains(spawnErr.Error(), "unknown authority") {
 		t.Errorf("Spawn error = %v, want the handshake's unknown-authority refusal", spawnErr)
 	}
-	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, []*x509.Certificate{foreign.Leaf})
+	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, pool, []*x509.Certificate{foreign.Leaf})
 	var unknown x509.UnknownAuthorityError
 	if !errors.As(err, &unknown) {
 		t.Fatalf("verifyNodeLinkChain err = %v, want x509.UnknownAuthorityError", err)
@@ -353,7 +353,7 @@ func TestRemoteBackend_NodeWithoutServerAuthGetsNothing(t *testing.T) {
 	if !strings.Contains(spawnErr.Error(), "key usage") {
 		t.Errorf("Spawn error = %v, want the handshake's key-usage refusal", spawnErr)
 	}
-	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, []*x509.Certificate{clientOnly.Leaf})
+	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, pool, []*x509.Certificate{clientOnly.Leaf})
 	var invalid x509.CertificateInvalidError
 	if !errors.As(err, &invalid) || invalid.Reason != x509.IncompatibleUsage {
 		t.Fatalf("verifyNodeLinkChain err = %v, want x509.CertificateInvalidError{IncompatibleUsage}", err)
@@ -386,7 +386,7 @@ func verifyKeyedLeaf(t *testing.T, leaf *x509.Certificate, pool *x509.CertPool, 
 		meta[FleetNodePrincipalKeyMetadataKey] = recordedKey
 	}
 	base := &tls.Config{GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &tls.Certificate{}, nil }, RootCAs: pool}
-	cfg, err := nodeLinkClientTLS(&FleetNode{Host: "127.0.0.1:9443", Metadata: meta}, base)
+	cfg, err := nodeLinkClientTLS(&FleetNode{Host: "127.0.0.1:9443", Metadata: meta}, base, nil)
 	if err != nil {
 		t.Fatalf("nodeLinkClientTLS: %v", err)
 	}
@@ -463,5 +463,64 @@ func TestRemoteBackend_RegisteredNodeIdentityReceivesTheCall(t *testing.T) {
 	}
 	if len(auth) == 0 || auth[0] != "Bearer node-link-bearer" {
 		t.Errorf("authorization sent = %v, want the bearer token", auth)
+	}
+}
+
+// A backend built while only CA A was trusted reaches its registered node
+// when that node presents a certificate of CA B, which joined the trust after
+// the build: ClientRootCAs is read at the handshake. With the roots captured
+// at construction alone, the same node is refused.
+func TestRemoteBackend_CAAddedAfterBuildVerifiesAtHandshake(t *testing.T) {
+	caA, caAKey, poolA := mintLinkCA(t)
+	caB, caBKey, _ := mintLinkCA(t)
+	controlPlane := mintLinkLeaf(t, caA, caAKey, "control-plane.quicbaas.test", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	nodeB := mintLinkLeaf(t, caB, caBKey, "node-a", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+
+	for _, tc := range []struct {
+		name    string
+		current func() *x509.CertPool
+		reaches bool
+	}{
+		{name: "roots read at the handshake", reaches: true, current: func() *x509.CertPool {
+			both := x509.NewCertPool()
+			both.AddCert(caA)
+			both.AddCert(caB)
+			return both
+		}},
+		{name: "roots captured at construction", reaches: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node, addr := serveRecordingNode(t, nodeB, poolA)
+			b, err := NewRemoteACPBackend(RemoteACPBackendDeps{
+				Registration: &FleetNode{
+					ID: "node-a", TenantID: "tenant-a", Name: "node-a", Host: addr, Backend: "acp", Kind: FleetNodeKindDaemon,
+					Metadata: map[string]string{
+						FleetNodePrincipalMetadataKey:    "node-a",
+						FleetNodePrincipalKeyMetadataKey: qrdbsdk.ComputeSPKIThumbprint(nodeB.Leaf),
+					},
+				},
+				Backend:     "acp",
+				Logger:      &peerTestLogger{},
+				TokenSource: &stubTokenSource{token: &oauth2.Token{AccessToken: "node-link-bearer"}},
+				ClientTLSConfig: &tls.Config{
+					MinVersion:   tls.VersionTLS13,
+					Certificates: []tls.Certificate{controlPlane},
+					RootCAs:      poolA,
+				},
+				ClientRootCAs: tc.current,
+			})
+			if err != nil {
+				t.Fatalf("NewRemoteACPBackend: %v", err)
+			}
+			t.Cleanup(func() { _ = b.CloseAll() })
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = b.Spawn(ctx, &SpawnRequest{ProjectID: "project-1"})
+			calls, _, _ := node.snapshot()
+			if got := len(calls) > 0; got != tc.reaches {
+				t.Fatalf("a call reached the node = %v, want %v", got, tc.reaches)
+			}
+		})
 	}
 }
