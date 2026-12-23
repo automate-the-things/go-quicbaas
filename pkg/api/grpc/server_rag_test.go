@@ -214,7 +214,6 @@ func TestRAGServer_BackendErrorIsNotReturned(t *testing.T) {
 	assert.Contains(t, status.Convert(err).Message(), "query")
 }
 
-
 // TestRAGServer_ClassifiedServerFailureIsSanitized: a classified storage
 // failure (data loss, resource exhaustion, storage) keeps its status code
 // but not its backend message, per errors.DescribesRequest.
