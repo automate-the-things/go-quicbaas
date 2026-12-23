@@ -414,7 +414,7 @@ func checkControlPlane(ctx context.Context, c Target, server string, caPEM []byt
 	tlsConn := tls.Client(conn, &tls.Config{
 		RootCAs:    pool,
 		ServerName: u.Hostname(),
-		MinVersion: tls.VersionTLS12,
+		MinVersion: tls.VersionTLS13,
 	})
 	defer tlsConn.Close()
 	if err := tlsConn.HandshakeContext(ctx); err != nil {

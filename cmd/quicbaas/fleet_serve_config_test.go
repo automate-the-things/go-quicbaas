@@ -16,6 +16,11 @@
 package main
 
 import (
+	"context"
+	"crypto/tls"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -217,36 +222,100 @@ func TestBuildServeConfig_Happy(t *testing.T) {
 // buildFleetTLSConfig
 // =============================================================================
 
-func TestBuildAgentTLSConfig_NoCert(t *testing.T) {
-	cfg := &fleet.Config{}
-	tc := buildFleetTLSConfig(cfg)
-	require.NotNil(t, tc)
-}
-
-func TestBuildAgentTLSConfig_LoadsCA(t *testing.T) {
+func TestBuildAgentTLSConfig_LoadsCAAndClientCert(t *testing.T) {
 	dir := t.TempDir()
+	certPath := filepath.Join(dir, "client.crt")
+	keyPath := filepath.Join(dir, "client.key")
 	caPath := filepath.Join(dir, "ca.pem")
+	writeSelfSignedKeyPair(t, certPath, keyPath)
 	writeSelfSignedCertPEM(t, caPath)
-	tc := buildFleetTLSConfig(&fleet.Config{ServerCAFile: caPath})
-	require.NotNil(t, tc)
+	tc, err := buildFleetTLSConfig(&fleet.Config{
+		NodeCertFile: certPath,
+		NodeKeyFile:  keyPath,
+		ServerCAFile: caPath,
+	})
+	require.NoError(t, err)
+	assert.Len(t, tc.Certificates, 1)
 	assert.NotNil(t, tc.RootCAs)
+	assert.Equal(t, uint16(tls.VersionTLS13), tc.MinVersion)
 }
 
-func TestBuildAgentTLSConfig_LoadsClientCert(t *testing.T) {
+// TestStartEventForwarder_UnusableTLSFileRefusesStart: a certificate, key or
+// CA file the event stream cannot use stops it from starting. It never dials
+// without the client certificate or against other roots.
+func TestStartEventForwarder_UnusableTLSFileRefusesStart(t *testing.T) {
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "client.crt")
 	keyPath := filepath.Join(dir, "client.key")
 	writeSelfSignedKeyPair(t, certPath, keyPath)
-	tc := buildFleetTLSConfig(&fleet.Config{NodeCertFile: certPath, NodeKeyFile: keyPath})
-	require.NotNil(t, tc)
-	assert.Len(t, tc.Certificates, 1)
+	garbage := filepath.Join(dir, "garbage.pem")
+	require.NoError(t, os.WriteFile(garbage, []byte("not a PEM"), 0o600))
+	missing := filepath.Join(dir, "missing.pem")
+
+	for _, tc := range []struct {
+		name          string
+		cert, key, ca string
+		want          string
+	}{
+		{name: "no certificate configured", want: "load agent key pair"},
+		{name: "certificate without key", cert: certPath, want: "load agent key pair"},
+		{name: "missing certificate", cert: missing, key: keyPath, want: "load agent key pair"},
+		{name: "unparseable certificate", cert: garbage, key: keyPath, want: "load agent key pair"},
+		{name: "missing CA", cert: certPath, key: keyPath, ca: missing, want: "read server CA"},
+		{name: "unparseable CA", cert: certPath, key: keyPath, ca: garbage, want: "no PEM certificates parsed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := writeTestCredentialsForServe(t, "https://127.0.0.1:1")
+			cfg.NodeCertFile, cfg.NodeKeyFile, cfg.ServerCAFile = tc.cert, tc.key, tc.ca
+			enroller := fleet.NewProductionEnroller(fleet.ProductionEnrollerDeps{Logger: newFleetServeLogger()})
+			rt, err := fleet.NewRuntime(fleet.RuntimeConfig{
+				Backends:      map[string]orchestration.AgentBackend{"stub": &serveStubBackend{}},
+				SandboxPolicy: orchestration.SandboxPolicyOptIn,
+				Logger:        newFleetServeLogger(),
+				WorkDir:       cfg.WorkDir,
+			})
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			err = startEventForwarder(ctx, enroller, cfg, rt, &noopTokenSource{}, newCaptureLogger())
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }
 
-func TestBuildAgentTLSConfig_BadCAGracefullyIgnored(t *testing.T) {
-	// Build the config with a path that doesn't exist: the helper
-	// swallows the read error and returns a config without RootCAs.
-	tc := buildFleetTLSConfig(&fleet.Config{ServerCAFile: "/no/such/ca.pem"})
-	require.NotNil(t, tc)
+// startTLSServerCappedAt serves HTTPS up to maxVersion and returns its URL and
+// the path of a CA file that trusts it.
+func startTLSServerCappedAt(t *testing.T, maxVersion uint16) (url, caPath string) {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.TLS = &tls.Config{MaxVersion: maxVersion}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	caPath = filepath.Join(t.TempDir(), "server-ca.pem")
+	block := &pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}
+	require.NoError(t, os.WriteFile(caPath, pem.EncodeToMemory(block), 0o600))
+	return srv.URL, caPath
+}
+
+// requireTLS13Only asserts that a client build returns, given a server's CA
+// file, reaches a TLS 1.3 server and refuses one that stops at TLS 1.2.
+func requireTLS13Only(t *testing.T, build func(caPath string) *http.Client) {
+	t.Helper()
+	get := func(maxVersion uint16) error {
+		url, caPath := startTLSServerCappedAt(t, maxVersion)
+		client := build(caPath)
+		defer client.CloseIdleConnections()
+		resp, err := client.Get(url)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
+	require.NoError(t, get(tls.VersionTLS13), "a TLS 1.3 server is reached")
+	require.ErrorContains(t, get(tls.VersionTLS12), "protocol version")
 }
 
 // =============================================================================
@@ -268,6 +337,18 @@ func TestBuildAgentHTTPClient_Happy(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, c)
+}
+
+func TestBuildAgentHTTPClient_RefusesTLS12Server(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "client.crt")
+	keyPath := filepath.Join(dir, "client.key")
+	writeSelfSignedKeyPair(t, certPath, keyPath)
+	requireTLS13Only(t, func(caPath string) *http.Client {
+		c, err := buildFleetHTTPClient(&fleet.Config{NodeCertFile: certPath, NodeKeyFile: keyPath, ServerCAFile: caPath})
+		require.NoError(t, err)
+		return c
+	})
 }
 
 func TestBuildAgentHTTPClient_BadCert(t *testing.T) {
