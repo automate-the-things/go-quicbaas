@@ -188,7 +188,6 @@ export class UnixClient {
     ceremony = unsupportedClient('unix', 'ceremony', unixUnsupported);
     cluster = unsupportedClient('unix', 'cluster', unixUnsupported);
     backups = unsupportedClient('unix', 'backups', unixUnsupported);
-    seal = unsupportedClient('unix', 'seal', unixUnsupported);
     sshKeys = unsupportedClient('unix', 'sshKeys', unixUnsupported);
     ssh = {
         keys: this.sshKeys,
