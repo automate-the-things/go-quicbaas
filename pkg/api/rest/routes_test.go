@@ -181,9 +181,14 @@ import (
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
+// PLUS 1 for the control-plane member CAs a remote fleet deploy writes
+// (GET /api/v1/xkms/ca/node-link-trust, go-quicbaas#3762).
+// PLUS 5 for the OpenTofu http state backend (GET, POST, DELETE, LOCK and
+// UNLOCK /api/v1/state/{name}, stateBackendRouteSpecs, go-quicbaas#3548)
+// under objstore:get, objstore:put and objstore:delete.
 // MINUS 7 for the path-addressed DEK routes (/api/v1/kms/deks…), retired by
 // row #1653 (R4, owner decision 2026-12-09).
-const baseRouteTableSize = 698
+const baseRouteTableSize = 704
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

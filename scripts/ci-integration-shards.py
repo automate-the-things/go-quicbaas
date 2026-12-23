@@ -33,8 +33,13 @@ The rule, in order, for each changed file:
     directly in the repository root (or its testdata/) that is not a .go
     file, and any file outside a Go package directory select every shard.
   - A file under test/integration/<dir>/ selects the shard that runs its
-    package (`shard_packages.sh --select`: every file of test/integration/cli
-    selects every cli shard, which share one package and its TestMain).
+    package (`shard_packages.sh --select`). A test file of
+    test/integration/cli selects the one cli shard whose cli_files lists it
+    when no other file of the package names what it declares, at head or in
+    the base revision $SHARD_SELECT_BASE names (#3499; with no readable
+    base, every cli shard); every
+    other file of test/integration/cli selects every cli shard, which share
+    one package, its TestMain and its helpers.
   - A file of a package cmd/quicbaasd or test/integration/certfixture/cmd
     (the certificate generator every stack's certs-init runs) imports
     selects every shard: every shard's compose stack runs quicbaasd nodes
@@ -44,8 +49,8 @@ The rule, in order, for each changed file:
   - A file of a package cmd/quicbaas imports selects every shard whose
     packages drive the quicbaas CLI binary (CLI_DRIVER_RE in their own files).
   - A _test.go file reaches only its own package's test binary: one under
-    test/integration/ selects what `--select` says (a cli one every cli
-    shard); cmd/quicbaasd's select
+    test/integration/ selects what `--select` says (a cli one the cli shard
+    that lists it, or every cli shard); cmd/quicbaasd's select
     its shard; any other selects nothing.
 
 Any doubt selects every shard: a CHANGED or GRAPH file that cannot be read,
@@ -240,7 +245,7 @@ def select(root, files, graph_text, log):
             if f.endswith("_test.go"):
                 # Test files reach only their own package's test binary:
                 # --select placed a test/integration one (a cli file in
-                # every cli shard); elsewhere only a shard's own package
+                # the cli shard that lists it, or in every cli shard); elsewhere only a shard's own package
                 # (cmd/quicbaasd) runs them.
                 if not f.startswith("test/integration/"):
                     add(owners.get(pkg, []), "it runs the tests of %s" % pkg)

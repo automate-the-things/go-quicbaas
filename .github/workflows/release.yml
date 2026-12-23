@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - 'v*'
+  # release-on-push.yml dispatches this workflow for the -alpha tag it pushes
+  # after a green CI run on a push to main (`gh workflow run release.yml --ref
+  # <tag>`): a tag pushed with the workflow token starts no workflow by itself.
+  workflow_dispatch:
 
 # GOPROXY and GOSUMDB are deliberately absent, as in ci.yml.
 env:
@@ -36,6 +40,12 @@ jobs:
       - name: Get version from tag
         id: get_version
         run: |
+          # A v* tag push and a dispatch with --ref <tag> both run with
+          # GITHUB_REF=refs/tags/<tag>; a dispatch on a branch is refused.
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) echo "::error::release.yml runs on a v* tag; dispatch it with --ref <tag>, not ${GITHUB_REF}"; exit 1 ;;
+          esac
           VERSION=${GITHUB_REF#refs/tags/v}
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Version: ${VERSION}"

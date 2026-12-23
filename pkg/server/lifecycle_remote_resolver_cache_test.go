@@ -27,6 +27,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -67,6 +68,19 @@ func cachePool(regs ...*orchestration.FleetNode) *remoteBackendPool {
 // cacheCtx is a tenant-scoped context; the pool reads the tenant on resolve.
 func cacheCtx() context.Context {
 	return orchestration.ContextWithTenant(context.Background(), "default")
+}
+
+// reRegister makes reg the registry's current record for its node id, as a
+// re-enrolment does.
+func reRegister(pool *remoteBackendPool, reg *orchestration.FleetNode) {
+	registry := pool.registry.(*strictMockRegistry)
+	for i, a := range registry.agents {
+		if a.ID == reg.ID {
+			registry.agents[i] = reg
+			return
+		}
+	}
+	registry.agents = append(registry.agents, reg)
 }
 
 // remoteBackendOrFail asserts backendFor succeeded and returns the concrete
@@ -229,7 +243,7 @@ func TestBackendFor_StaleEvictionOnNewRegistration(t *testing.T) {
 	old := remoteDaemonReg("daemon-old", host, "claude", "codex")
 	replacement := remoteDaemonReg("daemon-new", host, "claude", "codex") // same host, new id
 
-	pool := cachePool(old)
+	pool := cachePool(old, replacement)
 
 	oldClaude := remoteBackendOrFail(t, pool, old, "claude")
 	oldCodex := remoteBackendOrFail(t, pool, old, "codex")
@@ -290,6 +304,7 @@ func TestBackendFor_ReEnrolmentUnderANewKeyRebuilds(t *testing.T) {
 		orchestration.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
 		orchestration.FleetNodePrincipalKeyMetadataKey: "key-after",
 	}
+	reRegister(pool, &rekeyed)
 	after := remoteBackendOrFail(t, pool, &rekeyed, "claude")
 	if after == before {
 		t.Fatal("a re-enrolment under a new key must rebuild the backend that pins the old key")
@@ -306,6 +321,7 @@ func TestBackendFor_ReEnrolmentUnderANewKeyRebuilds(t *testing.T) {
 		orchestration.FleetNodePrincipalMetadataKey:    "agent-renamed",
 		orchestration.FleetNodePrincipalKeyMetadataKey: "key-after",
 	}
+	reRegister(pool, &renamed)
 	if got := remoteBackendOrFail(t, pool, &renamed, "claude"); got == after {
 		t.Fatal("a registration under another principal must rebuild the backend")
 	}
@@ -373,13 +389,13 @@ func TestStoreBackend_FirstWriterWinsForOnePair(t *testing.T) {
 	first := remoteBackendOrFail(t, pool, reg, "claude")
 	loser := newPooledRemoteBackend(t, reg, "claude")
 
-	if got, ok := pool.storeBackend(reg, "claude", pool.backendBinding(reg), loser); !ok || got != first {
+	if got, ok := pool.storeBackend(reg, "claude", pool.backendBinding(reg), nil, loser); !ok || got != first {
 		t.Fatal("storeBackend must return the instance already cached for the pair")
 	}
 
 	// A different backend on the same host is stored BESIDE it, not over it.
 	codex := newPooledRemoteBackend(t, reg, "codex")
-	if got, ok := pool.storeBackend(reg, "codex", pool.backendBinding(reg), codex); !ok || got != codex {
+	if got, ok := pool.storeBackend(reg, "codex", pool.backendBinding(reg), nil, codex); !ok || got != codex {
 		t.Fatal("a second backend on one host must be stored, not collapsed onto the first")
 	}
 	if cached := remoteBackendOrFail(t, pool, reg, "claude"); cached != first {
@@ -401,8 +417,13 @@ func TestStoreBackend_StaleEntryIsReplaced(t *testing.T) {
 	pool := cachePool(old)
 	stale := remoteBackendOrFail(t, pool, old, "claude")
 
+	// The replacement's lookup finds the entry under the old binding.
+	_, _, observed, ok := pool.cachedBackend(replacement, "claude")
+	if ok {
+		t.Fatal("the replacement must not be served the old daemon's instance")
+	}
 	fresh := newPooledRemoteBackend(t, replacement, "claude")
-	if got, ok := pool.storeBackend(replacement, "claude", pool.backendBinding(replacement), fresh); !ok || got != fresh {
+	if got, ok := pool.storeBackend(replacement, "claude", pool.backendBinding(replacement), observed, fresh); !ok || got != fresh {
 		t.Fatal("a store under a new registration id must not return the stale instance")
 	}
 
@@ -417,5 +438,110 @@ func TestStoreBackend_StaleEntryIsReplaced(t *testing.T) {
 	}
 	if entry.backends["claude"] == stale {
 		t.Fatal("the stale instance must not survive the rebuild")
+	}
+}
+
+// TestCachedBackend_TrustChangeRetiresAndClosesDroppedBackends proves that a
+// binding change (a re-enrolment or a trust change) does not leak the conn
+// pools of the backends it drops: every dropped instance is retired, and an
+// idle one closes its pool at once.
+func TestCachedBackend_TrustChangeRetiresAndClosesDroppedBackends(t *testing.T) {
+	t.Parallel()
+
+	reg := remoteDaemonReg("daemon-trust", "10.0.0.15:9090", "claude", "codex")
+	pool := cachePool(reg)
+	var gen atomic.Value
+	gen.Store("trust-1")
+	pool.trustGeneration = func() string { return gen.Load().(string) }
+
+	claude := remoteBackendOrFail(t, pool, reg, "claude")
+	codex := remoteBackendOrFail(t, pool, reg, "codex")
+	if claude.PoolClosed() || codex.PoolClosed() {
+		t.Fatal("a cached backend's pool must stay open while its binding holds")
+	}
+
+	gen.Store("trust-2")
+	fresh := remoteBackendOrFail(t, pool, reg, "claude")
+	if fresh == claude {
+		t.Fatal("a trust change must not reuse the backend dialed under the old trust")
+	}
+	if !claude.PoolClosed() || !codex.PoolClosed() {
+		t.Fatal("every backend dropped by the trust change must have its pool closed")
+	}
+	if fresh.PoolClosed() {
+		t.Fatal("the backend built under the new trust must keep its pool open")
+	}
+}
+
+// TestStoreBackend_ReplacedEntryRetiresItsBackends covers the store path of
+// the same leak: an entry storeBackend replaces retires its instances.
+func TestStoreBackend_ReplacedEntryRetiresItsBackends(t *testing.T) {
+	t.Parallel()
+
+	const host = "10.0.0.16:9090"
+	old := remoteDaemonReg("daemon-old", host, "claude")
+	replacement := remoteDaemonReg("daemon-new", host, "claude")
+
+	pool := cachePool(old)
+	stale := remoteBackendOrFail(t, pool, old, "claude")
+
+	// The replacement's lookup finds the entry under the old binding.
+	_, _, observed, ok := pool.cachedBackend(replacement, "claude")
+	if ok {
+		t.Fatal("the replacement must not be served the old daemon's instance")
+	}
+	fresh := newPooledRemoteBackend(t, replacement, "claude")
+	if got, ok := pool.storeBackend(replacement, "claude", pool.backendBinding(replacement), observed, fresh); !ok || got != fresh {
+		t.Fatal("storeBackend must store the replacement's instance")
+	}
+	if !stale.PoolClosed() {
+		t.Fatal("the replaced entry's idle backend must have its pool closed")
+	}
+}
+
+// TestStoreBackend_OlderSnapshotDoesNotRetireTheNewerBinding pins that a
+// build for an older registration snapshot (key A) that finishes after the
+// backend for the node's current key (B) was installed for the same host
+// neither replaces nor retires B, and A is not published.
+func TestStoreBackend_OlderSnapshotDoesNotRetireTheNewerBinding(t *testing.T) {
+	t.Parallel()
+
+	const host = "10.0.0.17:9090"
+	regA := remoteDaemonReg("daemon-rekeyed", host, "claude")
+	regA.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-a"}
+	regB := remoteDaemonReg("daemon-rekeyed", host, "claude")
+	regB.Metadata = map[string]string{orchestration.FleetNodePrincipalKeyMetadataKey: "key-b"}
+	pool := cachePool(regB)
+
+	// The build for A starts from a lookup that found nothing...
+	_, _, observedA, ok := pool.cachedBackend(regA, "claude")
+	if ok {
+		t.Fatal("nothing is cached before the first build")
+	}
+	bindingA := pool.backendBinding(regA)
+	// ...and B is installed while it runs.
+	current := remoteBackendOrFail(t, pool, regB, "claude")
+
+	builtA := newPooledRemoteBackend(t, regA, "claude")
+	if got, ok := pool.storeBackend(regA, "claude", bindingA, observedA, builtA); ok || got != nil {
+		t.Fatal("a build for an older snapshot must not be published once another binding was installed")
+	}
+
+	pool.mu.Lock()
+	entry := pool.entries[host]
+	pool.mu.Unlock()
+	if entry == nil || entry.binding != pool.backendBinding(regB) {
+		t.Fatalf("the entry must keep the current binding, got %+v", entry)
+	}
+	if entry.backends["claude"] != current {
+		t.Fatal("the current binding's backend must stay cached")
+	}
+	if current.PoolClosed() {
+		t.Fatal("the current binding's backend must keep its pool open")
+	}
+
+	// The caller resolves the registration again and is served B.
+	if got := remoteBackendOrFail(t, pool, regB, "claude"); got != current {
+		t.Fatal("a resolution of the current registration must reuse its backend")
 	}
 }

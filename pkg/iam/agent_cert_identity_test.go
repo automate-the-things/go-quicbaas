@@ -24,6 +24,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // newAgentEnrollmentStore returns an identity store over the in-memory
@@ -150,6 +151,46 @@ func TestEnrollAgentCertIdentity_GrantsNothingBeyondTheAgentRuntimeGrant(t *test
 		if granted[permission] {
 			t.Fatalf("an agent runtime must not hold %q", permission)
 		}
+	}
+}
+
+// TestReplaceFleetNodeCertUser_RefusesAnotherTenantsRecord pins that a
+// rollback writes a saved principal back only into its own tenant: a record
+// of acme named under globex, a nil record and one without an id are refused,
+// and acme's principal is left as it was.
+func TestReplaceFleetNodeCertUser_RefusesAnotherTenantsRecord(t *testing.T) {
+	t.Parallel()
+
+	store, _ := newAgentEnrollmentStore(t)
+	ctx := context.Background()
+	enrolled, err := store.EnrollFleetNodeCertIdentity(ctx, "acme", iam.FleetNodeCertIdentityOptions{
+		Certificate: newTestCert(t, "agent-runner-9", nil),
+		Permissions: iam.FleetRuntimeGrant(),
+	})
+	if err != nil {
+		t.Fatalf("EnrollFleetNodeCertIdentity() error = %v", err)
+	}
+
+	foreign := *enrolled
+	foreign.Roles = nil
+	if err := store.ReplaceFleetNodeCertUser(ctx, "globex", &foreign); err == nil {
+		t.Fatal("a record of acme must not be written under globex")
+	}
+	if err := store.ReplaceFleetNodeCertUser(ctx, "acme", nil); err == nil {
+		t.Fatal("a nil record must be refused")
+	}
+	noID := foreign
+	noID.ID = 0
+	if err := store.ReplaceFleetNodeCertUser(ctx, "acme", &noID); err == nil {
+		t.Fatal("a record without an id must be refused")
+	}
+
+	after, err := store.GetUserByUsername(tenantctx.WithTenant(ctx, "acme"), "acme", enrolled.Username)
+	if err != nil {
+		t.Fatalf("GetUserByUsername() error = %v", err)
+	}
+	if len(after.Roles) == 0 {
+		t.Fatal("a refused replace must leave the principal's roles in place")
 	}
 }
 

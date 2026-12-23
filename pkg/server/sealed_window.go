@@ -245,10 +245,11 @@ func (s *Server) runSealedWindow() error {
 	}
 	s.ceremonyServices = &CeremonyServices{
 		Barrier:    svcs.Barrier,
-		Credential: svcs.Credential,
+		Credential: s.guardCredentialServicer(svcs.Credential),
 		Ceremony:   svcs.Ceremony,
 	}
 	s.publishBarrierServicer(svcs.Barrier)
+	s.publishCredentialServicer(svcs.Credential)
 
 	client, err := newSealedWindowClient(s, s.ceremonyServices)
 	if err != nil {

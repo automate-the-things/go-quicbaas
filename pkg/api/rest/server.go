@@ -185,11 +185,6 @@ type PIVClientCertConfig struct {
 	// Default: false (cert provided in POST body as PEM).
 	Enabled bool
 
-	// TrustedRootsFile is the path to a PEM-encoded file containing trusted CA
-	// certificates for PIV cert chain verification. When empty, the server-level
-	// TLSCAFile is used as a fallback. Required when Enabled is true.
-	TrustedRootsFile string
-
 	// TrustedIssuers is an optional list of issuer Subject DN strings that the
 	// certificate's issuing CA must match (case-insensitive per RFC 4514). When
 	// empty, any cert that validates against the CA pool is accepted.
@@ -292,7 +287,9 @@ type Server struct {
 
 	// clusterSecretHandler serves the cluster CA secret-delivery endpoint
 	// (tpm-kek). Nil unless a cluster CA key strategy delivers enrollment
-	// material; set via SetClusterSecretHandler before setupRouter.
+	// material; set via SetClusterSecretHandler, under mu. The mounted route
+	// is HandleClusterSecret, which loads it on each request, so a handler
+	// replaced after the route is bound (UpdateCA) serves the next request.
 	clusterSecretHandler http.HandlerFunc
 
 	// sdlcWebhookHandler serves the forge webhook ingress. Nil until the SDLC
@@ -305,6 +302,12 @@ type Server struct {
 	// until the node injects the registry; the routes are registered either
 	// way, so a node without the registry answers 503 rather than 404.
 	ociRegistryHandler http.Handler
+
+	// stateBackendHandler serves the OpenTofu http state backend at
+	// /api/v1/state/{name}. Nil until the node injects it; the routes are
+	// registered either way, so a node without it answers 503 rather than
+	// 404.
+	stateBackendHandler http.Handler
 
 	// tenantWebAuthnWarned is the one-per-episode flag behind the tenant
 	// WebAuthn ceremony's unavailability warning. It lives on the server
@@ -418,11 +421,21 @@ type Server struct {
 	// server.go does not import the go-xkms rest package directly.
 	xkmsCAHandlers caHandlerSet
 
+	// nodeLinkTrust, when set via SetNodeLinkTrustSource, reads the CA
+	// certificates (PEM) of every control-plane member that may dial a
+	// fleet node's link. GET /api/v1/xkms/ca/node-link-trust serves it.
+	nodeLinkTrust func(context.Context) ([]byte, error)
+
 	// iamHandler holds the *IAMHandler created during route registration under
 	// the rest build tag. Typed as interface{} so server.go does not need to
 	// import pkg/iam — lifecycle_iam_mtls.go performs the type assertion.
 	// Nil until route registration wires it.
 	iamHandler interface{}
+
+	// registrationSweeper discards the self-registrations a restart left
+	// unfinished, and holds the timers armed for those not yet expired.
+	// Shutdown stops it. Nil until route registration wires it.
+	registrationSweeper *registrationSweeper
 
 	// barrierSvc serves /api/v1/barrier endpoints. Wired by lifecycle via
 	// SetBarrierService once the qrdb SDK BarrierClient is available. Nil
@@ -504,6 +517,10 @@ func NewServer(svc service.QuicBaaS, config *Config, log *logger.Logger) (*Serve
 
 	// Setup router and routes
 	s.setupRouter()
+
+	// One registration sweeper per server, built here and not in setupRouter,
+	// so a router rebuild starts no second sweeper; Shutdown stops it.
+	s.startRegistrationSweeper()
 
 	s.logger.Info("REST API server created")
 	return s, nil
@@ -764,12 +781,37 @@ func (s *Server) SetShardRouter(r interface{ Route(string, uint64) uint64 }) {
 }
 
 // SetClusterSecretHandler registers the cluster CA secret-delivery handler
-// (tpm-kek). It must be called before setupRouter mounts routes. Nil leaves the
-// endpoint unmounted (barrier/hsm).
+// (tpm-kek). A handler set before setupRouter mounts the route; a later call
+// replaces the handler the mounted route serves. Nil before setupRouter leaves
+// the endpoint unmounted (barrier/hsm).
 func (s *Server) SetClusterSecretHandler(h http.HandlerFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.clusterSecretHandler = h
+}
+
+// hasClusterSecretHandler reports whether a cluster CA secret-delivery
+// handler is set; the route is mounted only then.
+func (s *Server) hasClusterSecretHandler() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.clusterSecretHandler != nil
+}
+
+// HandleClusterSecret serves the cluster CA secret-delivery route (tpm-kek)
+// with the handler set now. It is the stable handler the route binds: the
+// unified module memoizes and chi captures a bound handler, so binding the
+// field's value would keep serving the handler of the CA current at the
+// first bind after SetClusterSecretHandler replaced it.
+func (s *Server) HandleClusterSecret(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	h := s.clusterSecretHandler
+	s.mu.RUnlock()
+	if h == nil {
+		http.Error(w, "cluster secret delivery is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	h(w, r)
 }
 
 // SetSDLCWebhookHandler registers the forge webhook ingress handler.
@@ -1110,6 +1152,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.logger.Info("Shutting down REST API server")
 
 	s.closed = true
+
+	// Cancel the timers armed for unfinished self-registrations, so none fires
+	// against a store this server no longer serves.
+	if s.registrationSweeper != nil {
+		s.registrationSweeper.stop()
+	}
 
 	// Commit any deferred operator departures before the listener goes away,
 	// so an operator who was attached at shutdown is recorded as having left

@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -689,7 +690,9 @@ func (s *SDLCService) enableAutonomy(ctx context.Context, project *orchestration
 		return nil
 	}
 	project.Autonomous = true
-	return s.projectWriter.Update(ctx, project)
+	// Binding a project to the SDLC is a project API verb: a change of the
+	// project's declared state by class api.
+	return s.projectWriter.Update(writerclass.WithWriter(ctx, apiWriter), project)
 }
 
 // Unbind detaches the project's binding. Unbinding an unbound project is

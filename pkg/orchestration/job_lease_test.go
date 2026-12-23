@@ -585,10 +585,10 @@ func TestJobLease_UnreadableRecordIsRefused(t *testing.T) {
 func TestProjectCapacity_RefusesTheJobOverTheQuota(t *testing.T) {
 	ctx := context.Background()
 	projects := NewInMemoryProjectStore()
-	if err := projects.Create(ctx, &Project{ID: "proj-1", TenantID: "acme", Name: "capped", Quotas: ProjectQuotas{MaxConcurrency: 1}}); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), &Project{ID: "proj-1", TenantID: "acme", Name: "capped", Quotas: ProjectQuotas{MaxConcurrency: 1}}); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	if err := projects.Create(ctx, &Project{ID: "proj-open", TenantID: "acme", Name: "open"}); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), &Project{ID: "proj-open", TenantID: "acme", Name: "open"}); err != nil {
 		t.Fatalf("create open project: %v", err)
 	}
 	inner, err := NewProcessJobLeaseStore(leaseTestTTL)
@@ -738,7 +738,7 @@ func cappedCapacityStore(t *testing.T, limit int) (JobLeaseStore, *fakeClock) {
 	t.Helper()
 	ctx := context.Background()
 	projects := NewInMemoryProjectStore()
-	if err := projects.Create(ctx, &Project{
+	if err := projects.Create(asAPIWriter(ctx), &Project{
 		TenantID: "acme", ID: "proj-1", Name: "capped",
 		Quotas: ProjectQuotas{MaxConcurrency: limit},
 	}); err != nil {

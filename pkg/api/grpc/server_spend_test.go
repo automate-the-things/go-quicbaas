@@ -91,7 +91,7 @@ func newSpendServer(t *testing.T, tenantID string) *OrchestratorServer {
 		}},
 	}))
 	projects := orchestration.NewInMemoryProjectStore()
-	require.NoError(t, projects.Create(ctx, &orchestration.Project{ID: "p1", TenantID: tenantID, Name: "go-truststrap"}))
+	require.NoError(t, projects.Create(asAPIWriter(ctx), &orchestration.Project{ID: "p1", TenantID: tenantID, Name: "go-truststrap"}))
 	return NewOrchestratorServer(
 		&spendLedgerAgentService{ledger: ledger, accounts: accounts, projects: projects},
 		createOrchestratorGRPCTestLogger(),
@@ -281,7 +281,7 @@ func TestGetSpendReport_CarriesTheProjectsOwnLimits(t *testing.T) {
 		OccurredAt: grpcSpendNow().Add(-time.Hour),
 	}))
 	projects := orchestration.NewInMemoryProjectStore()
-	require.NoError(t, projects.Create(ctx, &orchestration.Project{ID: "p1", TenantID: "t1", Name: "p1",
+	require.NoError(t, projects.Create(asAPIWriter(ctx), &orchestration.Project{ID: "p1", TenantID: "t1", Name: "p1",
 		Spend: orchestration.SpendLimits{Windows: []orchestration.QuotaWindow{{Name: "daily", Size: 24 * time.Hour, MaxTokens: 500}}}}))
 	srv := NewOrchestratorServer(&spendLedgerAgentService{ledger: ledger, projects: projects},
 		createOrchestratorGRPCTestLogger())
