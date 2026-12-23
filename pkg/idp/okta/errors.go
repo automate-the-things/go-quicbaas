@@ -11,15 +11,17 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package oktaprovision is a self-contained Okta Management-API client that
-// turnkey-onboards a tenant's Okta org: it creates/updates the OAuth app,
-// creates role groups, assigns the groups to the app, and configures the groups
-// scope/claim/access-policy on the default Custom Authorization Server.
+// Package okta is Okta's identity provider (SPEC row identity-provider,
+// docs/plans/3808.md slice 2). Server implements the generated
+// IdentityProviderServer of api/proto/idp on top of a self-contained Okta
+// Management-API client: onboarding creates or updates the OAuth app, creates
+// the role groups, assigns them to the app, and configures the groups
+// scope, claim and access policy on the default Custom Authorization Server.
 //
-// It is an OPTIONAL tenant-onboarding helper and is NOT on the federated-login
-// hot path. App label, role-group names, and the groups-claim filter are
-// configurable per tenant (no product hardcoding).
-package oktaprovision
+// The provider keeps no credential: the Management-API token comes from each
+// call's input, and the HTTP client from the host that builds the Server. App
+// label, group names and the groups-claim filter are set per tenant.
+package okta
 
 import (
 	"errors"
