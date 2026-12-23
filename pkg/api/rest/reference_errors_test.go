@@ -20,6 +20,7 @@ import (
 	stderrors "errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	quicbaaserrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -44,9 +45,10 @@ func TestReferenceErrorsMapOnEveryResponder(t *testing.T) {
 			http.StatusServiceUnavailable, referenceUnavailableCode, `forge.token_secret_ref: secret "tok" cannot be verified: ` + sealed.Error()},
 	}
 	responders := map[string]func(http.ResponseWriter, *http.Request, error){
-		"sdlc":         respondSDLCError,
-		"project":      handleProjectError,
-		"orchestrator": handleOrchestratorError,
+		"sdlc":          respondSDLCError,
+		"project":       handleProjectError,
+		"orchestrator":  handleOrchestratorError,
+		"objectstorage": (&Server{}).handleObjectStorageError,
 	}
 	for responderName, respond := range responders {
 		for _, tc := range errs {
@@ -65,6 +67,45 @@ func TestReferenceErrorsMapOnEveryResponder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The object storage admin service returns a backend's reference error inside
+// a QBError whose code is the transports' mapping; REST answers the
+// reference error itself.
+func TestObjectStorageError_WrappedReference(t *testing.T) {
+	sealed := stderrors.New("barrier sealed")
+	errs := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"not found", &quicbaaserrors.QBError{Code: quicbaaserrors.ErrInvalidInput, Op: "admin.resolveBackendSecrets",
+			Err: &quicbaaserrors.ReferenceNotFoundError{Field: "accessKey_secret_ref", Kind: quicbaaserrors.ReferenceKindSecret, Ref: "s3/id"}},
+			http.StatusBadRequest, referenceNotFoundCode},
+		{"unavailable", &quicbaaserrors.QBError{Code: quicbaaserrors.ErrUnavailable, Op: "admin.resolveBackendSecrets",
+			Err: &quicbaaserrors.ReferenceUnavailableError{Field: "accessKey_secret_ref", Kind: quicbaaserrors.ReferenceKindSecret, Ref: "s3/id", Err: sealed}},
+			http.StatusServiceUnavailable, referenceUnavailableCode},
+	}
+	for _, tc := range errs {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			(&Server{}).handleObjectStorageError(w, httptest.NewRequest(http.MethodPost, "/", nil), tc.err)
+			if w.Code != tc.status {
+				t.Fatalf("status = %d, want %d", w.Code, tc.status)
+			}
+			var body ErrorResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if body.Code != tc.code {
+				t.Fatalf("code = %q, want %q", body.Code, tc.code)
+			}
+			if !strings.Contains(body.Error, "accessKey_secret_ref") {
+				t.Fatalf("message %q does not name the setting", body.Error)
+			}
+		})
 	}
 }
 
