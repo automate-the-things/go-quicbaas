@@ -311,5 +311,14 @@ for b in '' 0000000000000000000000000000000000000000; do
 	got=$(printf 'test/integration/cli/backup_test.go\n' | SHARD_SELECT_BASE=$b sh "$work/fy/shard_packages.sh" --select | tr '\n' ' ')
 	[ "$got" = "$every" ] || fail "--select cli/backup_test.go with base '$b' printed '$got', want '$every'"
 done
+# A base whose tree lists the file but whose content cannot be read (a
+# partial clone, a missing object) is no new file: the TestMain the base
+# revision of ceremony_test.go declared may be the one the change removed.
+blob=$(fygit rev-parse "$fybase:cli/ceremony_test.go") || fail "the --select fixture has no base ceremony_test.go"
+rm -f "$work/fy/.git/objects/$(printf '%s' "$blob" | cut -c1-2)/$(printf '%s' "$blob" | cut -c3-)" ||
+	fail "the base ceremony_test.go blob could not be removed"
+! fygit cat-file -e "$blob" 2>/dev/null || fail "the base ceremony_test.go blob is still readable"
+got=$(fy ceremony_test.go)
+[ "$got" = "$every" ] || fail "--select cli/ceremony_test.go with an unreadable base printed '$got', want '$every'"
 
 echo "shard_packages_test: ok"
