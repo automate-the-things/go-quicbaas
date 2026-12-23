@@ -61,6 +61,7 @@ func TestValidateSDLCWorkerImage_Refuses(t *testing.T) {
 			w.Registry = ""
 		},
 		"bad npm url":      func(w *SDLCWorkerImage) { w.NPMRegistryURL = "registry.npmjs.org" },
+		"no smoke backend": func(w *SDLCWorkerImage) { w.SmokeBackend = " " },
 		"no smoke model":   func(w *SDLCWorkerImage) { w.SmokeModel = "" },
 		"negative refresh": func(w *SDLCWorkerImage) { w.RefreshInterval = -time.Second },
 		"negative timeout": func(w *SDLCWorkerImage) { w.PassTimeout = -time.Second },

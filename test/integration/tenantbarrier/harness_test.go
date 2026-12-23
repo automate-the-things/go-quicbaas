@@ -48,8 +48,9 @@
 //
 // The node keeps the shared cluster's test-node1 hostname + cert material so
 // the helpers package defaults (endpoints, PIV admin cert, CA key) apply
-// unchanged. All REST calls are made directly via net/http (no CLI binary
-// needed).
+// unchanged. The lifecycle matrix makes its REST calls directly via net/http;
+// the CLI smoke test runs the quicbaas CLI (built into the test image and
+// located by QUICBAAS_BINARY) through the cli package's runner.
 //
 // Identity model (owner decision): the system-admin bearer (helpers.AuthPIV)
 // is a CONTROL-PLANE identity — it provisions tenants and may READ any
@@ -70,11 +71,12 @@
 //
 // # Transport scope
 //
-// This suite exercises the REST transport. The feature contract (init/unseal/
-// seal/status over every transport) is covered at the unit/make-test layer by
-// the per-transport handler tests in pkg/api/{rest,grpc,quic,mcp}. The
-// integration suite's mandate is end-to-end lifecycle correctness against a
-// running daemon, not per-transport wire parity.
+// The seal-enabled node serves all five transports (gRPC, REST, QUIC, MCP and
+// the Unix socket). The barrier lifecycle matrix stays on REST; the CLI smoke
+// test (cli_transports_test.go) reads a tenant barrier's status with the CLI
+// on all five transports via the cli package's runner. The full per-transport
+// contract (init/unseal/seal/status) is covered at the unit/make-test layer by
+// the per-transport handler tests in pkg/api/{rest,grpc,quic,mcp}.
 package tenantbarrier
 
 import (
