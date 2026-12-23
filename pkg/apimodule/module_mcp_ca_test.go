@@ -46,12 +46,20 @@ func TestRegisterMCP_ServesTheXKMSCATools(t *testing.T) {
 	for _, tool := range []string{
 		"xkms_ca_getBundle", "xkms_ca_getCert", "xkms_ca_signCSR", "xkms_ca_issueCert",
 		"xkms_ca_revokeCert", "xkms_ca_generateCRL", "xkms_ca_isRevoked",
+		"xkms_ca_tcg_issueEKCert", "xkms_ca_tcg_issueAKCert", "xkms_ca_tcg_signCSR",
 	} {
 		_, declared := perms[tool]
 		assert.True(t, declared, "CA tool %q must be declared", tool)
 	}
 	assert.Equal(t, qrdbsdk.Permission("ca:read"), perms["xkms_ca_getBundle"])
-	_, declared := perms["xkms_generateKey"]
+	for _, tool := range []string{"xkms_ca_tcg_issueEKCert", "xkms_ca_tcg_issueAKCert", "xkms_ca_tcg_signCSR"} {
+		assert.Equal(t, qrdbsdk.Permission("certs:generate"), perms[tool], "TCG CA tool %q", tool)
+	}
+	// go-xkms's own module serves xkms_ca_tcg_enroll, so this module must not
+	// declare it.
+	_, declared := perms["xkms_ca_tcg_enroll"]
+	assert.False(t, declared, "xkms_ca_tcg_enroll is go-xkms's module tool")
+	_, declared = perms["xkms_generateKey"]
 	assert.False(t, declared, "the rest of the xkms. family stays excluded")
 
 	srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
