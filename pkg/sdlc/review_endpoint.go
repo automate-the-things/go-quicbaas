@@ -34,22 +34,22 @@ const opencodeConfigEnv = "OPENCODE_CONFIG_CONTENT"
 var opencodeBuiltinAgents = []string{"build", "plan", "general", "explore", "title", "summary", "compaction"}
 
 // opencodeModelRef is the model reference an opencode reviewer is spawned
-// with: the model on the ollama provider this module declares.
-func opencodeModelRef(model string) string {
-	return orchestration.ModelProviderOllama.Ref(model)
+// with: the model on the local provider its endpoint serves.
+func opencodeModelRef(provider InferenceProvider, model string) string {
+	return orchestration.ModelProvider(normalizeProviderID(provider.ID)).Ref(model)
 }
 
 // opencodeProviderConfig renders the inline opencode configuration that
-// points its "ollama" provider at the reviewer's endpoint and declares the
-// model on it.
+// points the local provider (sdlc.inference.providers) at the reviewer's
+// endpoint and declares the model on it.
 //
-// OLLAMA SPEAKS THE OPENAI CHAT DIALECT UNDER /v1, which is what opencode's
-// openai-compatible provider package drives.
+// THE PROVIDER IS SPOKEN TO IN THE OPENAI CHAT DIALECT UNDER /v1, which is
+// what opencode's openai-compatible provider package drives.
 //
 // THE MODEL IS SELECTED HERE, NOT ONLY NAMED IN THE SPAWN. opencode's ACP
 // server ignores the model a session/new request carries and opens the
 // session on its configured default, so a reviewer spawned with
-// "ollama/review-q8:latest" on a host whose own configuration defaults to
+// "<provider>/<model>" on a host whose own configuration defaults to
 // another model would review on that other model under this one's name. The
 // inline configuration is merged over the host's, so pinning "model" — and
 // "small_model", which opencode sends the conversation to for its titles —
@@ -57,7 +57,7 @@ func opencodeModelRef(model string) string {
 //
 // AND NO OTHER MODEL CAN ANSWER AT ALL. An inherited agent — the built-in
 // "general" subagent, or any custom one — may carry its own model, say
-// anthropic/claude-…, and do delegated review work while the verdict is
+// one on a hosted provider, and do delegated review work while the verdict is
 // attributed to the review model. Pinning the agents we know of cannot reach
 // the ones we do not, so three fences hold together:
 //
@@ -68,10 +68,14 @@ func opencodeModelRef(model string) string {
 //   - every built-in agent — primary, subagent and hidden — is pinned to the
 //     declared model, so none falls back to a host default.
 //   - the task tool is denied, so the session cannot delegate to a subagent.
-func opencodeProviderConfig(endpoint, model string) (string, error) {
-	provider := string(orchestration.ModelProviderOllama)
-	ref := opencodeModelRef(model)
+func opencodeProviderConfig(local InferenceProvider, endpoint, model string) (string, error) {
+	provider := normalizeProviderID(local.ID)
+	ref := opencodeModelRef(local, model)
 	name := strings.TrimPrefix(ref, provider+"/")
+	display := strings.TrimSpace(local.DisplayName)
+	if display == "" {
+		display = provider
+	}
 	agents := make(map[string]any, len(opencodeBuiltinAgents))
 	for _, agent := range opencodeBuiltinAgents {
 		agents[agent] = map[string]any{"model": ref}
@@ -88,7 +92,7 @@ func opencodeProviderConfig(endpoint, model string) (string, error) {
 		"provider": map[string]any{
 			provider: map[string]any{
 				"npm":  "@ai-sdk/openai-compatible",
-				"name": "Ollama (review endpoint)",
+				"name": display + " (review endpoint)",
 				"options": map[string]any{
 					"baseURL": strings.TrimRight(strings.TrimSpace(endpoint), "/") + "/v1",
 				},
