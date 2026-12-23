@@ -90,7 +90,7 @@ var coreProtoSecondLabels = map[string]struct{}{
 	"ollama": {}, "orchestrator": {}, "parameterstore": {}, "piv": {},
 	"policydocs": {}, "project": {}, "prompt": {}, "rag": {}, "registry": {},
 	"scheduler": {}, "sdlc": {}, "services": {}, "spend": {}, "ssh": {},
-	"tenant": {}, "vector": {},
+	"tenant": {}, "trustedca": {}, "vector": {},
 }
 
 // CoreProtoSecondLabels returns the recorded core proto second labels.
