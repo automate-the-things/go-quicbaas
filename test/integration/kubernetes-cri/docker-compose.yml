@@ -1,0 +1,27 @@
+# Kubernetes CRI endpoint integration test environment.
+
+services:
+  test:
+    build:
+      context: ../../..
+      dockerfile: test/integration/kubernetes-cri/Dockerfile
+      secrets:
+        - gomodauth
+        - devcache_apt_proxy
+    # The agent's container runtime mounts overlay and creates cgroups.
+    privileged: true
+    # Overlay cannot stack on the container's own overlay root.
+    environment:
+      - TMPDIR=/work
+    volumes:
+      - /work
+
+# Staged by `make stage-gomodauth` and emptied after the build.
+secrets:
+  gomodauth:
+    file: ${GOMODAUTH_ENV:-/tmp/quicbaas-gomodauth.env}
+  # The apt cache address (go-quicbaas#3162), written to a temp file by
+  # `make integration-test-kubernetes-cri` from DEVCACHE_APT_PROXY; empty when
+  # unset, so apt-get goes direct.
+  devcache_apt_proxy:
+    file: ${KUBERNETES_CRI_APT_PROXY_FILE:-/dev/null}

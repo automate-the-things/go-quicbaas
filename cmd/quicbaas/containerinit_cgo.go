@@ -17,6 +17,8 @@ package main
 
 import (
 	"context"
+	"path/filepath"
+	"sync"
 
 	"github.com/jeremyhahn/go-quicbaas/internal/containerruntime"
 	"github.com/jeremyhahn/go-quicbaas/internal/inprocessruntime"
@@ -33,10 +35,35 @@ func registerInProcessContainerRuntime() {
 	inprocessruntime.Register(newInProcessContainerRuntime)
 }
 
-// newInProcessContainerRuntime starts the in-process runtime with all of its
-// state under root and serves it as the orchestration contract.
-func newInProcessContainerRuntime(root string, _ interfaces.Logger) (orchestration.ContainerRuntime, error) {
+// inProcessRuntimes holds the open in-process runtime of each root. Two
+// runtimes on one root would each miss the other's containers, so the job path
+// and the CRI endpoint share one, open for the life of the process.
+var inProcessRuntimes = struct {
+	sync.Mutex
+	byRoot map[string]*containerruntime.Runtime
+}{byRoot: map[string]*containerruntime.Runtime{}}
+
+// sharedInProcessRuntime returns the one in-process runtime with all of its
+// state under root, starting it on the first call.
+func sharedInProcessRuntime(root string) (*containerruntime.Runtime, error) {
+	inProcessRuntimes.Lock()
+	defer inProcessRuntimes.Unlock()
+	root = filepath.Clean(root)
+	if rt := inProcessRuntimes.byRoot[root]; rt != nil && rt.IsInitialized() {
+		return rt, nil
+	}
 	rt, err := containerruntime.NewRuntime(context.Background(), containerruntime.RuntimeConfigUnder(root))
+	if err != nil {
+		return nil, err
+	}
+	inProcessRuntimes.byRoot[root] = rt
+	return rt, nil
+}
+
+// newInProcessContainerRuntime serves the shared in-process runtime under root
+// as the orchestration contract.
+func newInProcessContainerRuntime(root string, _ interfaces.Logger) (orchestration.ContainerRuntime, error) {
+	rt, err := sharedInProcessRuntime(root)
 	if err != nil {
 		return nil, err
 	}
