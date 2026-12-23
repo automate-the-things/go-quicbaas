@@ -511,7 +511,7 @@ QuicBaaS supports three backend categories for AI inference: sessionless local s
 
 ### APIInferenceBackend Interface
 
-All API inference providers must implement this contract, defined in `pkg/orchestration/inference/backend.go`:
+All API inference providers must implement this contract, defined in `pkg/inference/backend.go`:
 
 ```go
 type APIInferenceBackend interface {
@@ -587,13 +587,13 @@ func (r *Registry) Register(provider string, factory ProviderFactory) error { ..
 func (r *Registry) New(ctx context.Context, provider string, cfg Config) (APIInferenceBackend, error) { ... }
 ```
 
-See `pkg/orchestration/inference/registry.go` for the package-level singleton.
+See `pkg/inference/registry.go` for the package-level singleton.
 
 ### Adding a New Provider
 
-Create one adapter file per provider in `pkg/orchestration/inference/`:
+Create one adapter file per provider in `pkg/inference/`:
 
-**Example: `pkg/orchestration/inference/anthropic.go`** (pseudocode, not shipped)
+**Example: `pkg/inference/anthropic.go`** (pseudocode, not shipped)
 
 ```go
 package inference
@@ -744,10 +744,10 @@ inference:
 
 **No providers are shipped with QuicBaaS.** The interface and registry exist to enable fast integration. To add a provider:
 
-1. Implement `APIInferenceBackend` in `pkg/orchestration/inference/PROVIDER.go`
+1. Implement `APIInferenceBackend` in `pkg/inference/PROVIDER.go`
 2. Call `Register()` from the file's `init()`
 3. Add configuration to the YAML
-4. Test via `pkg/orchestration/inference/PROVIDER_test.go`
+4. Test via `pkg/inference/PROVIDER_test.go`
 
 ### UI Integration
 
@@ -761,7 +761,7 @@ Once a provider is configured, the view auto-discovers models via `ListModels()`
 
 ### Error Handling
 
-Adapters should return typed errors from `pkg/orchestration/inference/errors.go`:
+Adapters should return typed errors from `pkg/inference/errors.go`:
 
 ```go
 type ProviderUnreachableError struct {
@@ -792,10 +792,10 @@ This allows callers to distinguish transient (retry) from fatal (give up) errors
 
 ### Source Files
 
-- `pkg/orchestration/inference/backend.go:34-74` — APIInferenceBackend interface
-- `pkg/orchestration/inference/registry.go` — Registry and factory pattern
+- `pkg/inference/backend.go:34-74` — APIInferenceBackend interface
+- `pkg/inference/registry.go` — Registry and factory pattern
 - `pkg/config/inference.go` — Configuration types
-- `pkg/orchestration/inference/errors.go` — Typed errors
+- `pkg/inference/errors.go` — Typed errors
 - `pkg/api/rest/handlers_inference.go` — REST endpoints for discovery
 
 ### Cross-References
