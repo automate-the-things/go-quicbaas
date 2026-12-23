@@ -483,6 +483,17 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		// The broker reaches its go-blockstore volumes as block devices.
 		fsType = ""
 	}
+	// This node does not deliver environment variables or parameter and
+	// secret volumes yet (row unit-config resolves them at launch): a
+	// launch that dropped them would start the service without its values.
+	if len(m.Env) > 0 {
+		return fmt.Errorf("%w: %d environment variable(s) cannot be delivered", errServiceUnenforceable, len(m.Env))
+	}
+	for _, v := range m.Volumes {
+		if v.Secret != nil || v.Parameters != nil {
+			return fmt.Errorf("%w: volume %q references a secret or parameters, which cannot be delivered", errServiceUnenforceable, v.Name)
+		}
+	}
 	for _, v := range m.Volumes {
 		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
 			Name:      v.Name,

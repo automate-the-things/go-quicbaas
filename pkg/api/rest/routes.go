@@ -703,6 +703,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/xkms/backends/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetBackend }},
 		{Method: "GET", Pattern: "/api/v1/xkms/ca/bundle", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetCABundle }},
 		{Method: "GET", Pattern: "/api/v1/xkms/ca/cert", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetCACertificate }},
+		{Method: "GET", Pattern: "/api/v1/xkms/ca/node-link-trust", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetNodeLinkTrust }},
 		{Method: "POST", Pattern: "/api/v1/xkms/ca/crl", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGenerateCRL }},
 		{Method: "POST", Pattern: "/api/v1/xkms/ca/issue", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSIssueCertificate }},
 		{Method: "POST", Pattern: "/api/v1/xkms/ca/revoke", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSRevokeCertificate }},
@@ -829,8 +830,8 @@ func rawRouteSpecs() []RouteSpec {
 		Method:  "POST",
 		Pattern: "/api/v1/cluster/secret",
 		Group:   GroupAPI,
-		Enabled: func(s *Server) bool { return s.clusterSecretHandler != nil },
-		Handler: func(s *Server) http.HandlerFunc { return s.clusterSecretHandler },
+		Enabled: func(s *Server) bool { return s.hasClusterSecretHandler() },
+		Handler: func(s *Server) http.HandlerFunc { return s.HandleClusterSecret },
 	})
 
 	// RAG surface: contributed by the rag build-tag variant.
