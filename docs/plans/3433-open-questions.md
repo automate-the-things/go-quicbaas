@@ -422,27 +422,12 @@ belong to a provisioned ordinary tenant.
 
 ### Go SDK module unit tests at the pins (`make test-sdk-go`)
 
-Nineteen tests of `sdk/go` and `sdk/go/transport/embedded` fail, the same
-way at the slice's base commit as after it (they came with the go-qrdb
-v0.59.1 and go-xkms v0.69 moves, not with v0.70 or the MCP migration);
-`make test` does not run this module. By cause:
-
-- Admin passkey enrolment on every transport: the embedded FIDO2
-  credential store's DAO is built without an index servicer
-  ("IndexServicer must not be nil").
-- Admin PIV enrolment (five tests): go-xkms's CA refuses a certificate
-  request that names no tenant.
-- `QRDBData` / `QRDBCreateIfAbsent` over gRPC and Unix with a token: the
-  Health probe is refused "bearer token required".
-- `TestTenantDEK_EmbeddedRefusesAnotherTenant`,
-  `TestTPMPolicy_Embedded_SystemCallerIsNotTenantBound` and the four
-  `TestAuthPrincipalByCertificate_*`: tenant resolution in the embedded
-  transport ("tenant: not found").
-- `TestSecurityBarrier_RoutesThroughEmbeddedTransport`: recovery-key
-  generation is PIN-gated with no PIN backend configured.
-- `TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3`: it calls
-  `BarrierRekeyStart`, which this project does not route (decided: the
-  method refuses).
+The `sdk/go` module passes `make test-sdk-go` at go-qrdb v0.59.1 and go-xkms
+v0.70. Three of the failures were product faults: the vector service's boot
+load of its namespaces ran with no identity, admin PIV enrolment sent a
+certificate request that named no tenant, and a client certificate naming no
+tenant answered other than Unauthorized. The others were test fixtures behind
+the pins.
 
 ## Q27: direct EK and AK device-identity issuance at go-xkms v0.69
 
