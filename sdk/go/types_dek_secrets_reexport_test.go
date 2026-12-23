@@ -20,13 +20,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dek"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
 )
 
 // These tests hold the root package to its promise: a consumer reaches every
-// DEK and secrets operation, and names every request and response type,
-// through sdk/go alone.
+// secrets operation, and names every request and response type, through
+// sdk/go alone.
 
 var errRecordingTransport = errors.New("recording transport: fixed error")
 
@@ -94,24 +93,13 @@ func runOperations(t *testing.T, rt *recordingTransport, ops []struct {
 	}
 }
 
-func TestDEKSecretsReexport_TypeIdentity(t *testing.T) {
-	// DEK types.
-	var _ *dek.SetDefaultDEKResponse = (*SetDefaultDEKResponse)(nil)
-	var _ *dek.SetDEKSafetyRequest = (*SetDEKSafetyRequest)(nil)
-	var _ *dek.StartReencryptionRequest = (*StartReencryptionRequest)(nil)
-	var _ *dek.StartReencryptionResponse = (*StartReencryptionResponse)(nil)
-	var _ *dek.GetReencryptionProgressRequest = (*GetReencryptionProgressRequest)(nil)
-	var _ *dek.ReencryptionProgressResponse = (*ReencryptionProgressResponse)(nil)
-	var _ *dek.ReencryptionProgress = (*ReencryptionProgress)(nil)
-
-	// Secrets types.
+func TestSecretsReexport_TypeIdentity(t *testing.T) {
 	var _ *secrets.EnsureSecretRequest = (*EnsureSecretRequest)(nil)
 	var _ *secrets.EnsureSecretResponse = (*EnsureSecretResponse)(nil)
 	var status secrets.SecretStatus = SecretStatus("")
 	_ = status
 
-	// Constructors return the package clients.
-	var _ func(Transport) dek.Client = NewDEKClient
+	// The constructor returns the package client.
 	var _ func(Transport) secrets.Client = NewSecretsClient
 
 	for _, c := range []struct {
@@ -128,78 +116,10 @@ func TestDEKSecretsReexport_TypeIdentity(t *testing.T) {
 	}
 }
 
-func TestNewDEKClient_NilTransport(t *testing.T) {
-	if c := NewDEKClient(nil); c != nil {
-		t.Fatalf("NewDEKClient(nil) = %v, want nil", c)
-	}
-}
-
 func TestNewSecretsClient_NilTransport(t *testing.T) {
 	if c := NewSecretsClient(nil); c != nil {
 		t.Fatalf("NewSecretsClient(nil) = %v, want nil", c)
 	}
-}
-
-func TestNewDEKClient_EveryOperation(t *testing.T) {
-	rt := &recordingTransport{}
-	var c DEKClient = NewDEKClient(rt)
-	if c == nil {
-		t.Fatal("NewDEKClient returned nil for a non-nil transport")
-	}
-	ctx := context.Background()
-	const path = "tenants/acme/dek"
-
-	ops := []struct {
-		name string
-		call func() error
-	}{
-		{"CreateDEK", func() error {
-			_, err := c.CreateDEK(ctx, &CreateDEKSDKRequest{Path: path, Algorithm: "AES-256-GCM"})
-			return err
-		}},
-		{"GetDEK", func() error { _, err := c.GetDEK(ctx, path); return err }},
-		{"ListDEKs", func() error {
-			_, err := c.ListDEKs(ctx, &ListDEKsSDKRequest{Prefix: "tenants/"})
-			return err
-		}},
-		{"RotateDEK", func() error {
-			_, err := c.RotateDEK(ctx, &RotateDEKSDKRequest{Path: path})
-			return err
-		}},
-		{"DeleteDEK", func() error {
-			_, err := c.DeleteDEK(ctx, &DeleteDEKSDKRequest{Path: path, Force: true})
-			return err
-		}},
-		{"GetDEKStatus", func() error {
-			var resp *DEKStatusResponse
-			resp, err := c.GetDEKStatus(ctx, path)
-			_ = resp
-			return err
-		}},
-		{"SetDefaultDEK", func() error {
-			var resp *SetDefaultDEKResponse
-			resp, err := c.SetDefaultDEK(ctx, path)
-			_ = resp
-			return err
-		}},
-		{"SetDEKSafety", func() error {
-			return c.SetDEKSafety(ctx, &SetDEKSafetyRequest{Path: path, MaxOperations: 10, MaxBytes: 1024, WarningPercent: 80})
-		}},
-		{"ClearDEKSafety", func() error { return c.ClearDEKSafety(ctx, path) }},
-		{"StartReencryption", func() error {
-			var resp *StartReencryptionResponse
-			resp, err := c.StartReencryption(ctx, &StartReencryptionRequest{Path: path, FromVersion: 1, ToVersion: 2, BatchSize: 10})
-			_ = resp
-			return err
-		}},
-		{"GetReencryptionProgress", func() error {
-			var resp *ReencryptionProgressResponse
-			resp, err := c.GetReencryptionProgress(ctx, &GetReencryptionProgressRequest{Path: path, OperationID: "op-1"})
-			_ = resp
-			return err
-		}},
-	}
-	runOperations(t, rt, ops)
 }
 
 func TestNewSecretsClient_EveryOperation(t *testing.T) {

@@ -41,8 +41,6 @@ func TestKMSCryptoSecretsServiceClassifiers(t *testing.T) {
 	}{
 		{"kms-match", isKMSService, "quicbaas.KMS", true},
 		{"kms-no-match", isKMSService, "quicbaas.Crypto", false},
-		{"dek-match", isDEKService, "quicbaas.DEK", true},
-		{"dek-no-match", isDEKService, "quicbaas.KMS", false},
 		{"secrets-match", isSecretsService, "quicbaas.Secrets", true},
 		{"secrets-no-match", isSecretsService, "quicbaas.KMS", false},
 		{"crypto-match", isCryptoService, "quicbaas.Crypto", true},
@@ -59,7 +57,7 @@ func TestKMSCryptoSecretsServiceClassifiers(t *testing.T) {
 }
 
 // =============================================================================
-// KMS: KeyManagement / DEKManagement fakes
+// KMS: KeyManagement fakes
 // =============================================================================
 
 // fakeKeyManagementServer implements the go-xkms xkms.v1 KeystoreService the

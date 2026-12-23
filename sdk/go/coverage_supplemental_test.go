@@ -108,20 +108,8 @@ func TestPublicKeyTypeName_UnknownReturnsLabel(t *testing.T) {
 }
 
 // =============================================================================
-// Client accessor tests for DEK/Orchestrator (lazy-init via sync paths).
+// Client accessor tests for Orchestrator (lazy-init via sync paths).
 // =============================================================================
-
-func TestClient_DEK_NonNil_AndCached(t *testing.T) {
-	c := &client{transport: &mockTransport{}, opts: defaultOptions()}
-	first := c.dek()
-	if first == nil {
-		t.Fatal("dek() returned nil")
-	}
-	second := c.dek()
-	if first != second {
-		t.Error("dek() should return the same instance across calls")
-	}
-}
 
 func TestClient_Orchestrator_NonNil_AndCached(t *testing.T) {
 	c := &client{transport: &mockTransport{}, opts: defaultOptions()}
@@ -132,18 +120,6 @@ func TestClient_Orchestrator_NonNil_AndCached(t *testing.T) {
 	second := c.Orchestrator()
 	if first != second {
 		t.Error("Orchestrator() should return the same instance across calls")
-	}
-}
-
-// =============================================================================
-// SecurityService DEK accessor delegates to client.DEK.
-// =============================================================================
-
-func TestSecurityService_DEK_DelegatesToClient(t *testing.T) {
-	c := &client{transport: &mockTransport{}, opts: defaultOptions()}
-	svc := c.Security()
-	if svc.DEK() != c.dek() {
-		t.Error("Security().DEK() should delegate to client.dek()")
 	}
 }
 

@@ -1,16 +1,17 @@
 # Data Encryption Keys — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-12-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract for the DEK surface. Feature folder:
 > `docs/data-encryption-keys/`.
 
 ## Exported surface
 
-Two DEK surfaces reach users through `sdk/go`:
+One DEK surface reaches users through `sdk/go`:
 
 - **go-qrdb's per-tenant keyring** — the DEK service. go-qrdb's
-  `transport.DEKClient` is re-exported as `quicbaas.QRDBDEKClient` (a type
-  alias, with its `QRDBTenantDEK*` request and response types), reached by
+  `transport.DEKClient` is re-exported as `quicbaas.DEKClient`, with
+  `QRDBDEKClient` a second name for it (type aliases, with the
+  `QRDBTenantDEK*` request and response types), reached by
   `Security().TenantDEK()` on every transport. On the embedded transport the
   node's own keyring is wired in (`QRDBEmbeddedServicers.DEK`, from
   `Server.GetQRDBDEKServicer`). Status, rotate, retire, encrypt, decrypt and
@@ -29,10 +30,11 @@ Two DEK surfaces reach users through `sdk/go`:
   host. Encrypt, decrypt and rewrap follow no redirect, even to the same host.
   A refusal is a non-retryable `CodeForbidden` error wrapping
   `*mcp.DEKHopError`, which names the verb and the reason, never the data.
-- **QuicBaaS's own path-addressed DEK store** — `quicbaas.DEKClient`
-  (`sdk/go/client/dek`), reached by `Security().DEK()`. It is a **parallel
-  implementation** of the keyring above and is removed on the owner's word;
-  until then the bare name `DEKClient` keeps naming it. Eleven methods:
+
+QuicBaaS's own **path-addressed DEK store** (`pkg/service/kms.go`) is a
+parallel implementation of that keyring. No SDK client and no transport
+reaches it; it stays in the tree until the owner's word removes it. Its
+eleven `KMSService` methods:
 
 | Method | Purpose |
 |---|---|
@@ -55,9 +57,8 @@ more (row #1653, R4): the path-addressed CLI verbs, the gRPC `DEKManagement`
 service, the `quicbaas_dek_*` MCP tools, the `/api/v1/kms/deks` REST
 routes and the embedded transport's `quicbaas.DEK/*` and `quicbaas.KMS/*DEK`
 routes are retired, and no capabilities report advertises the `dek` family.
-The SDK's `Security().DEK()` is retired next, and over the embedded
-transport it already answers unknown method; the store itself stays until
-the owner's word removes it.
+The Go SDK's `Security().DEK()` is retired with them. The TypeScript SDK's
+`dek` client is the last caller, answered by no route, and goes next.
 
 ## The safety interlock
 

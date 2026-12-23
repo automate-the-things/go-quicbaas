@@ -83,17 +83,6 @@ func TestMapToEndpointAllServices(t *testing.T) {
 		{"KMS/GetSupportedAlgorithms", "KMS", "GetSupportedAlgorithms", "/api/v1/kms/algorithms", http.MethodGet},
 		{"KMS/BackendStatus", "KMS", "BackendStatus", "/api/v1/kms/backend/status", http.MethodGet},
 		{"KMS/BackendTest", "KMS", "BackendTest", "/api/v1/kms/backend/test", http.MethodPost},
-		{"KMS/CreateDEK", "KMS", "CreateDEK", "/api/v1/kms/deks", http.MethodPost},
-		{"KMS/GetDEK", "KMS", "GetDEK", "/api/v1/kms/deks/{name}", http.MethodGet},
-		{"KMS/ListDEKs", "KMS", "ListDEKs", "/api/v1/kms/deks", http.MethodGet},
-		{"KMS/RotateDEK", "KMS", "RotateDEK", "/api/v1/kms/deks/{name}/rotate", http.MethodPost},
-		{"KMS/DeleteDEK", "KMS", "DeleteDEK", "/api/v1/kms/deks/{name}", http.MethodDelete},
-		{"KMS/GetDEKStatus", "KMS", "GetDEKStatus", "/api/v1/kms/deks/{name}/status", http.MethodGet},
-		{"KMS/SetDefaultDEK", "KMS", "SetDefaultDEK", "/api/v1/kms/deks/{name}/default", http.MethodPost},
-		{"KMS/SetDEKSafety", "KMS", "SetDEKSafety", "/api/v1/kms/deks/{name}/safety", http.MethodPut},
-		{"KMS/ClearDEKSafety", "KMS", "ClearDEKSafety", "/api/v1/kms/deks/{name}/safety", http.MethodDelete},
-		{"KMS/StartReencryption", "KMS", "StartReencryption", "/api/v1/kms/reencryption/start", http.MethodPost},
-		{"KMS/GetReencryptionProgress", "KMS", "GetReencryptionProgress", "/api/v1/kms/reencryption/progress", http.MethodGet},
 
 		// Secrets default branch
 		{"Secrets/default", "Secrets", "Audit", "/api/v1/secrets/audit", http.MethodPost},
