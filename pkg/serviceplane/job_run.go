@@ -232,20 +232,20 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 		}
 		ref, err := p.grants[k].Grant(ctx, &j.Manifest, "")
 		if err != nil {
-			return nil, p.unwindJobDeploy(ctx, cur, refs, fmt.Errorf("grant %s: %w", k, err))
+			return nil, p.unwindJobDeploy(ctx, cur, refs, ErrGrant, fmt.Errorf("grant %s: %w", k, err))
 		}
 		refs[k] = ref
 		next := *cur.job
 		next.Grants, next.UpdatedAt = maps.Clone(refs), p.now()
 		st, err := p.store.swapJob(ctx, "deploy", cur, &next)
 		if err != nil {
-			return nil, p.unwindJobDeploy(ctx, cur, refs, fmt.Errorf("grant %s: checkpoint: %w", k, err))
+			return nil, p.unwindJobDeploy(ctx, cur, refs, ErrGrant, fmt.Errorf("grant %s: checkpoint: %w", k, err))
 		}
 		cur = st
 	}
 	st, err := p.scheduleJob(ctx, cur)
 	if err != nil {
-		return nil, p.unwindJobDeploy(ctx, st, refs, err)
+		return nil, p.unwindJobDeploy(ctx, st, refs, ErrStore, err)
 	}
 	return st.job, nil
 }
@@ -253,7 +253,7 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 // unwindJobDeploy revokes the grants a failed deploy made and removes its
 // record; a grant that cannot be revoked stays on the record, for
 // UndeployJob to revoke.
-func (p *Plane) unwindJobDeploy(ctx context.Context, cur *storedJob, refs map[GrantKind]string, cause error) error {
+func (p *Plane) unwindJobDeploy(ctx context.Context, cur *storedJob, refs map[GrantKind]string, sentinel, cause error) error {
 	sctx, cancel := settleCtx(ctx)
 	defer cancel()
 	errs := []error{cause}
@@ -270,7 +270,7 @@ func (p *Plane) unwindJobDeploy(ctx context.Context, cur *storedJob, refs map[Gr
 	} else if err := p.store.removeJob(sctx, "deploy", cur); err != nil {
 		errs = append(errs, fmt.Errorf("remove the job record: %w", err))
 	}
-	return p.jobFail("deploy", cur.job.Tenant, cur.job.Name, "", ErrGrant, errors.Join(errs...))
+	return p.jobFail("deploy", cur.job.Tenant, cur.job.Name, "", sentinel, errors.Join(errs...))
 }
 
 // revokeJobGrants revokes refs in the reverse of the order they are made,

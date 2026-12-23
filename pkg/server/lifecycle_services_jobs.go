@@ -31,12 +31,10 @@ func (r servicePlaneJobRunner) RunJob(ctx context.Context, tenant, name string) 
 	return plane.RunJob(ctx, tenant, name)
 }
 
-// registerServiceJobs registers the built-in service-job handler on engine.
-// It is registered on a node with no service plane too, whose runs then fail
-// saying so.
-func registerServiceJobs(engine *scheduler.SchedulerEngine, resolve service.ServicePlaneResolver) error {
-	h := schedulerhandlers.NewServiceJobHandler(servicePlaneJobRunner{resolve: resolve})
-	return engine.RegisterHandler(h.Name(), h.Handler())
+// serviceJobHandler is the node's built-in service-job handler. A node with
+// no service plane has it too, and its runs then fail saying so.
+func serviceJobHandler(resolve service.ServicePlaneResolver) *schedulerhandlers.ServiceJobHandler {
+	return schedulerhandlers.NewServiceJobHandler(servicePlaneJobRunner{resolve: resolve})
 }
 
 // servicePlaneScheduler files the plane's scheduler jobs on the node's
@@ -75,8 +73,9 @@ func (p servicePlaneScheduler) DeleteJob(ctx context.Context, jobID uint64, tena
 
 // schedulerEngine is the node's scheduler engine, nil when it has none.
 func (s *Server) schedulerEngine() *scheduler.SchedulerEngine {
-	if s.quicBaaSService == nil {
+	svc := s.quicBaaSServiceRef()
+	if svc == nil {
 		return nil
 	}
-	return s.quicBaaSService.SchedulerEngine()
+	return svc.SchedulerEngine()
 }

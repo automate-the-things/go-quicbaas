@@ -229,9 +229,9 @@ type Runtime struct {
 	Launcher *Launcher
 	// Scheduler records the scheduler jobs a JobPlane files.
 	Scheduler JobScheduler
-	Grants   []serviceplane.Grant
-	Verifier serviceplane.Keyring
-	Key      ed25519.PrivateKey
+	Grants    []serviceplane.Grant
+	Verifier  serviceplane.Keyring
+	Key       ed25519.PrivateKey
 	// Now is the clock of the planes Plane builds; nil is time.Now.
 	Now func() time.Time
 	// writes is how many more store swaps land before every later one is
@@ -441,7 +441,8 @@ func (f *JobScheduler) ScheduleJob(_ context.Context, job *scheduler.Job) error 
 	return nil
 }
 
-// DeleteJob implements serviceplane.JobScheduler.
+// DeleteJob implements serviceplane.JobScheduler. A job it does not hold is
+// answered as the engine over its storage answers it.
 func (f *JobScheduler) DeleteJob(_ context.Context, id uint64, tenant string, _ bool) error {
 	if f.DeleteErr != nil {
 		return f.DeleteErr
@@ -449,7 +450,7 @@ func (f *JobScheduler) DeleteJob(_ context.Context, id uint64, tenant string, _ 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if job, ok := f.jobs[id]; !ok || job.OwnerID != tenant {
-		return scheduler.JobNotFoundError{JobID: id}
+		return scheduler.ErrStorageError{Op: "GetJob", Cause: &scheduler.JobNotFoundError{JobID: id}}
 	}
 	delete(f.jobs, id)
 	return nil
