@@ -93,6 +93,19 @@ func (e *sandboxEngine) IsRunning(_ context.Context, id string) (bool, error) {
 	return !e.exited[name], nil
 }
 
+
+func (e *sandboxEngine) ExitCode(_ context.Context, id string) (int, bool, error) {
+	name := e.short(id)
+	e.record("exit-code %s", name)
+	if e.gone[name] {
+		return 0, false, &orchestration.ContainerNotFoundError{ContainerID: id}
+	}
+	if e.inspectErr != nil {
+		return 0, false, e.inspectErr
+	}
+	return e.exitCodes[name], e.exited[name], nil
+}
+
 func (e *sandboxEngine) CreateSandbox(_ context.Context, spec *serviceSandboxSpec) (string, error) {
 	e.record("create-sandbox %s", e.short(spec.Name))
 	e.sandboxes = append(e.sandboxes, spec)
