@@ -224,7 +224,7 @@ func TestObjectStorageHandler_MutationsAreNeverReplayed(t *testing.T) {
 			return err
 		},
 		"DeleteObject": func() error {
-			_, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a"})
+			_, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", Permanent: true})
 			return err
 		},
 		"GetObject": func() error {
@@ -325,11 +325,11 @@ func TestObjectStorageHandler_AllVerbs(t *testing.T) {
 		Version: 2, Tags: map[string]string{"k": "v"}, TenantID: osOwnerTenant,
 	})
 
-	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
+	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme", Permanent: true})
 	if err != nil {
 		t.Fatalf("DeleteObject: %v", err)
 	}
-	assertProtoEqual(t, "DeleteObject", fake.deleteReq, &pb.DeleteObjectRequest{Key: "docs:a", TenantId: "acme"})
+	assertProtoEqual(t, "DeleteObject", fake.deleteReq, &pb.DeleteObjectRequest{Key: "docs:a", TenantId: "acme", Permanent: true})
 	assertDeepEqual(t, "DeleteObject", del, &objectstorage.DeleteObjectResponse{
 		Key: "docs:a", Success: true, Timestamp: osTime.UnixNano(),
 	})
@@ -370,6 +370,21 @@ func TestObjectStorageHandler_AllVerbs(t *testing.T) {
 	assertDeepEqual(t, "ListByTenant", byTenant, &objectstorage.ListByTenantResponse{
 		Objects: []*objectstorage.ObjectSummary{osSummary("docs:a")}, NextCursor: "next", HasMore: true, TotalCount: 1,
 	})
+}
+
+// A delete without Permanent asks for a soft delete the server does not keep:
+// the handler refuses it and sends nothing.
+func TestObjectStorageHandler_SoftDeleteRefusedBeforeSending(t *testing.T) {
+	fake := &fakeObjectStorageServer{}
+	client := newObjectStorageClientFor(t, fake)
+
+	_, err := client.DeleteObject(context.Background(), &objectstorage.DeleteObjectRequest{Key: "docs:a", TenantID: "acme"})
+	if !sdkerrors.IsInvalidInput(err) {
+		t.Fatalf("DeleteObject without Permanent: got %v, want an invalid-input refusal", err)
+	}
+	if fake.deleteReq != nil {
+		t.Fatalf("the refused soft delete reached the server: %v", fake.deleteReq)
+	}
 }
 
 // A tenant listing without tags still returns each object's size, version and
@@ -487,7 +502,7 @@ func TestObjectStorageHandler_ServerErrors(t *testing.T) {
 			return err
 		},
 		"DeleteObject": func(c objectstorage.Client) error {
-			_, err := c.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a"})
+			_, err := c.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", Permanent: true})
 			return err
 		},
 		"HeadObject": func(c objectstorage.Client) error {

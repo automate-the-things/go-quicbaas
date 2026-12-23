@@ -149,6 +149,13 @@ func (s *objectStorageServer) DeleteObject(ctx context.Context, req *pb.DeleteOb
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	// The contract reads permanent=false as a soft delete, and the service
+	// keeps no soft-deleted copy: it removes the catalog entry and the backend
+	// copies. Refuse the soft delete before anything is removed.
+	if !req.Permanent {
+		return nil, status.Error(codes.FailedPrecondition, "soft delete is not supported: set permanent to delete the object and its backend copies")
+	}
+
 	svcReq := &service.DeleteObjectRequest{
 		Key:      req.Key,
 		TenantID: req.TenantId,
