@@ -170,7 +170,7 @@ func TestStandalone_KVSurvivesRestart(t *testing.T) {
 }
 
 func TestStandalone_SecretsRoundTrip(t *testing.T) {
-	runStandalone(t, standaloneConfig(t.TempDir()), func(srv *server.Server) {
+	runStandalone(t, sealedStandaloneConfig(t.TempDir()), func(srv *server.Server) {
 		secrets := srv.Service().Secrets()
 		require.NotNil(t, secrets)
 		// Secrets are tenant-scoped; first boot creates the system tenant.

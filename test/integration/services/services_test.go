@@ -98,6 +98,9 @@ func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime, configure ...f
 	if rt != nil {
 		opts = append(opts, server.WithServicePlane(*rt))
 	}
+	if cfg.Seal.Enabled {
+		opts = append(opts, server.WithSealPassphrase([]byte("services-integration-test-passphrase")))
+	}
 	srv, err := server.NewServer(cfg, opts...)
 	require.NoError(t, err)
 	require.NoError(t, srv.Start())
@@ -200,6 +203,10 @@ func startRealGrantsNode(t *testing.T) (quicbaas.Client, service.QuicBaaS, *serv
 		// composes only when REST listens on a port.
 		cfg.Server.REST.Enabled = true
 		cfg.Server.REST.Port = freePort(t)
+		// The grants store the workload's credentials as secrets, which a
+		// node refuses without a seal.
+		cfg.Seal.Enabled = true
+		cfg.Seal.Strategy = "passphrase"
 	})
 	_, err := nodeIAM(t, svc).CreateTenant(context.Background(), &service.CreateTenantRequest{ID: "acme", Name: "acme"})
 	require.NoError(t, err, "create tenant acme")
