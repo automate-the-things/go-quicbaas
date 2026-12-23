@@ -318,16 +318,16 @@ func (u *sdkPolicyUpdate) refuseContentWithoutSpec() error {
 	sort.Strings(keys)
 	for _, key := range keys {
 		value := strings.TrimSpace(string(u.raw[key]))
-		switch {
-		case key == "rules" || key == "targets" || key == "conditions":
+		switch key {
+		case "rules", "targets", "conditions":
 			if value != "null" && value != "[]" {
 				return &PolicyParseError{Reason: key + " can only be sent in spec_yaml"}
 			}
-		case key == "effect":
+		case "effect":
 			if value != "null" && value != "0" {
 				return &PolicyParseError{Reason: "stored policies deny by default; effect cannot change"}
 			}
-		case key == "enabled":
+		case "enabled":
 			if value != "null" && value != "true" {
 				return &PolicyParseError{Reason: "stored policies are always enabled"}
 			}
