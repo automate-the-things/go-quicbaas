@@ -63,7 +63,11 @@ RUN apk add --no-cache \
 
 # Install Claude Code CLI globally at its pin; the build fails unless the
 # installed CLI reports that version.
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+# The npm cache, when the build passes it as the devcache_npm_registry secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -e; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
+    npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && installed="$(claude --version | sed -n 's/^\([0-9][0-9.]*\).*/\1/p')" \
     && if [ "$installed" != "${CLAUDE_CODE_VERSION}" ]; then \
         echo "claude reports version '$installed', not the pin ${CLAUDE_CODE_VERSION}." >&2; \
