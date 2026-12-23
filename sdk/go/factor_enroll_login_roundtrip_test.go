@@ -80,6 +80,20 @@ func (k *memKV) List(_ context.Context, prefix string) ([]string, error) {
 	return keys, nil
 }
 
+// Scan returns copies of the values under prefix, keyed by their full key, as
+// the real servicer does.
+func (k *memKV) Scan(_ context.Context, prefix string) (map[string][]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make(map[string][]byte)
+	for key, val := range k.m {
+		if strings.HasPrefix(key, prefix) {
+			out[key] = append([]byte(nil), val...)
+		}
+	}
+	return out, nil
+}
+
 func (k *memKV) Put(_ context.Context, key string, val []byte) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -300,6 +314,7 @@ func buildLoginFactorRoundtrip(t *testing.T, dir *directoryUserServicer) (*clien
 		Admin:          stubAdminService{},
 		User:           dir,
 		UserAuthFactor: factorSvc,
+		Index:          noIndexService{},
 	})
 	return c, factorSvc
 }

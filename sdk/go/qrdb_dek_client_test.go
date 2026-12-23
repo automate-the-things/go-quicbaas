@@ -431,7 +431,7 @@ func (r *perTenantMemoryStores) Resolve(_ context.Context, tenantID string) (kvs
 // DEKService, that an embedded client bound to tenant acme cannot read,
 // change or use tenant other's keyring by naming it in a request.
 func TestTenantDEK_EmbeddedRefusesAnotherTenant(t *testing.T) {
-	keyring, err := qrdbdek.NewKeyring(&perTenantMemoryStores{})
+	keyring, err := qrdbdek.NewKeyring(&perTenantMemoryStores{}, qrdbdek.WithKeyDir(dekKeyDir(t, "other")))
 	require.NoError(t, err)
 	svc, err := qrdbservice.NewDEKService(keyring)
 	require.NoError(t, err)

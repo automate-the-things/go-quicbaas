@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net"
 	"net/http"
@@ -158,7 +159,8 @@ func TestSecurityBarrier_QUIC_BarrierStatusReachesUDPOnlyHTTP3Listener(t *testin
 // TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3 drives the real
 // QUIC SDK path (HTTP/3 over a UDP-only listener) and checks the share-free
 // barrier fields survive it: status shamir_threshold/shamir_total and the
-// rekey and recovery share_count.
+// recovery share_count. BarrierRekeyStart is refused by the client itself
+// and sends nothing.
 func TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3(t *testing.T) {
 	var paths sync.Map
 	mux := http.NewServeMux()
@@ -177,8 +179,6 @@ func TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3(t *testing.T) {
 			body = qrdbtransport.BarrierStatusResponse{
 				Sealed: true, Strategy: "shamir", ShamirThreshold: 2, ShamirTotal: 3,
 			}
-		case strings.Contains(r.URL.Path, "rekey"):
-			body = qrdbtransport.QuorumRound{Domain: "unseal", Op: "rekey", Required: 2, NewThreshold: 3}
 		case strings.Contains(r.URL.Path, "recovery"):
 			body = qrdbtransport.BarrierRecoveryKeysResponse{Threshold: 2, Total: 4, ShareCount: 4}
 		default:
@@ -218,12 +218,15 @@ func TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3(t *testing.T) {
 		t.Errorf("BarrierStatus quorum: got %d of %d, want 2 of 3", status.ShamirThreshold, status.ShamirTotal)
 	}
 
+	// The REST barrier client refuses a rekey by decision: it returns
+	// NotImplementedError and sends no request.
 	rekey, err := barrier.BarrierRekeyStart(ctx, &qrdbtransport.RekeyStartRequest{Domain: "unseal", Threshold: 3})
-	if err != nil {
-		t.Fatalf("BarrierRekeyStart over QUIC: %v", err)
+	var notImpl *qrdbtransport.NotImplementedError
+	if !errors.As(err, &notImpl) || notImpl.Method != "BarrierRekeyStart" {
+		t.Fatalf("BarrierRekeyStart over QUIC: err = %v, want NotImplementedError for BarrierRekeyStart", err)
 	}
-	if rekey.Domain != "unseal" || rekey.Required != 2 || rekey.NewThreshold != 3 {
-		t.Errorf("BarrierRekeyStart: got %+v, want an unseal round of 2 toward threshold 3", rekey)
+	if rekey != nil {
+		t.Errorf("BarrierRekeyStart: got round %+v, want none", rekey)
 	}
 
 	rec, err := barrier.BarrierGenerateRecoveryKeys(ctx,
@@ -234,6 +237,12 @@ func TestSecurityBarrier_QUIC_QuorumFieldsRoundTripOverHTTP3(t *testing.T) {
 	if rec.Threshold != 2 || rec.Total != 4 || rec.ShareCount != 4 {
 		t.Errorf("BarrierGenerateRecoveryKeys: got %+v, want 2 of 4 with share_count 4", rec)
 	}
+	paths.Range(func(key, _ any) bool {
+		if path, _ := key.(string); strings.Contains(path, "rekey") {
+			t.Errorf("the server saw a rekey request %s; the refusal must send nothing", path)
+		}
+		return true
+	})
 }
 
 // TestSearchQRDBTimeSeries_QUIC_SendsPlatformBearerOverHTTP3 pins that the
