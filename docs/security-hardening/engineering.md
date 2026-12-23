@@ -825,8 +825,8 @@ kms:
 
 QuicBaaS reaches TPM 2.0 through go-xkms; the configuration key below selects
 it. TPM behaviour, PCR binding and TPM policies are documented in go-xkms:
-[TPM 2.0](../../../go-xkms/docs/tpm2/user.md) and
-[TPM Policies](../../../go-xkms/docs/tpm-policies/user.md).
+[TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/user.md) and
+[TPM Policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/user.md).
 
 ```yaml
 kms:
