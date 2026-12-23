@@ -1,6 +1,6 @@
 # Projects — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Task-oriented walkthroughs for the Project record. Every flag is in
 > [cli.md](cli.md), every route in [api.md](api.md), the design in
 > [architecture.md](architecture.md). Conflicts with this document are defects.
@@ -10,11 +10,17 @@ workspace, fleet-node roles and limits together. Tasks and jobs name it by its
 id. The examples use the CLI against tenant `acme`; set `PROJECT_ID` to the id
 `create` prints.
 
+## Prerequisites
+
+- A running server, and a CLI signed in to the tenant with the `project:*`
+  permissions of the operations you use ([api.md](api.md#operations-and-permissions)).
+- For signed commits, a signing key in the KMS.
+
 ## Create a project
 
 ```bash
 quicbaas project create --tenant acme --name backend-service \
-  --git-repo https://git.quicbaas.example.com/acme/backend.git --git-branch main \
+  --git-repo https://git.example.com/acme/backend.git --git-branch main \
   --git-author-name agent-backend --git-author-email agent-backend@quicbaas.example.com \
   --git-signing --git-signing-key backend-signing \
   --git-signing-key-scope tenant --git-signing-key-owner acme
@@ -167,7 +173,7 @@ a project by a substring of its name.
 | `TaskSourceRepoMismatchError` | the task's source issue is in a repository the project is not bound to | adopt the issue under the project bound to that repository, or fix the binding |
 | `ProjectParkedError` | the project is parked and the task has not started | `quicbaas project resume` |
 | `ProjectUnresolvedError` (`403`) | the server could not read the project record | check the project exists in the tenant; the check never fails open |
-| `ProjectWorkspaceNotReadyError` | the managed workspace is still cloning or failed | wait for the clone to finish; a failed clone is recorded on the stored record, which no transport returns yet ([known gaps](engineering.md#known-gaps)) |
+| `ProjectWorkspaceNotReadyError` | the managed workspace is still cloning or failed | read the project with `GET /api/v1/projects/{id}`: `provisioning_state` is `pending`, `cloning`, `ready` or `failed`, and `provisioning_error` says why a clone failed |
 | refused naming `project_role` | no online fleet node holds at least `worker` on the project | grant a role to an online node |
 
 ## Delete a project
