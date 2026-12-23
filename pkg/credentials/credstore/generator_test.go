@@ -307,6 +307,52 @@ func TestCredstore_RevokeDeletesOnlyTheMintedValue(t *testing.T) {
 	require.ErrorContains(t, err, cred.CredentialID)
 }
 
+// countingPutStore counts the writes a store without read-back, or without
+// retained versions, is asked for.
+type countingPutStore struct{ puts int }
+
+func (s *countingPutStore) Put(context.Context, string, []byte) error {
+	s.puts++
+	return nil
+}
+func (s *countingPutStore) Delete(context.Context, string) error { return nil }
+
+type countingNoVersionsStore struct{ countingPutStore }
+
+func (s *countingNoVersionsStore) Retrieve(context.Context, string) ([]byte, error) { return nil, nil }
+
+// A store Revoke could not finish a teardown over is refused before
+// anything is minted into it: one that cannot read a value back, and one
+// that cannot read retained versions.
+func TestCredstore_GenerateRefusesAStoreItCannotTearDown(t *testing.T) {
+	ctx := context.Background()
+	writeOnly, noVersions := &countingPutStore{}, &countingNoVersionsStore{}
+	for name, c := range map[string]struct {
+		store Store
+		puts  *int
+		want  string
+	}{
+		"no read-back":         {store: writeOnly, puts: &writeOnly.puts, want: "cannot read a value back"},
+		"no retained versions": {store: noVersions, puts: &noVersions.puts, want: "cannot read retained versions"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g, err := NewGenerator(func(context.Context) (Store, error) { return c.store, nil })
+			require.NoError(t, err)
+			cred, err := g.Generate(ctx, testRole(nil))
+			require.ErrorIs(t, err, ErrStoreCannotTearDown)
+			require.ErrorContains(t, err, c.want)
+			require.Nil(t, cred)
+			require.Zero(t, *c.puts, "material was written to a store that cannot tear it down")
+		})
+	}
+
+	f := newFakeStores()
+	cred, err := newTestGenerator(t, f).Generate(ctx, testRole(nil))
+	require.NoError(t, err, "a store with read-back and retained versions mints")
+	_, ok := f.get("", ReferenceName(cred.CredentialID))
+	require.True(t, ok)
+}
+
 // noVersionsStore reads back the current value but cannot read retained
 // versions.
 type noVersionsStore struct {
