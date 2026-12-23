@@ -40,7 +40,9 @@ const (
 	// maxMessageBytes is the message size the kubelet's own CRI client uses.
 	maxMessageBytes = 16 << 20
 
-	// closeGrace is how long Close lets calls in flight finish.
+	// closeGrace is how long Close lets calls in flight finish. It bounds a
+	// new connection's handshake too: grpc waits for one even when stopped by
+	// force, so a client that connects and says nothing would hold Close.
 	closeGrace = 5 * time.Second
 
 	// staleDialTimeout bounds the probe that tells a stale socket from a
@@ -81,10 +83,14 @@ func NewServer(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		runtime:  cfg.Runtime,
-		version:  runtimeVersion(cfg.RuntimeVersion),
-		logger:   cfg.Logger,
-		grpc:     grpc.NewServer(grpc.MaxRecvMsgSize(maxMessageBytes), grpc.MaxSendMsgSize(maxMessageBytes)),
+		runtime: cfg.Runtime,
+		version: runtimeVersion(cfg.RuntimeVersion),
+		logger:  cfg.Logger,
+		grpc: grpc.NewServer(
+			grpc.MaxRecvMsgSize(maxMessageBytes),
+			grpc.MaxSendMsgSize(maxMessageBytes),
+			grpc.ConnectionTimeout(closeGrace),
+		),
 		listener: listener,
 	}
 	runtimeapi.RegisterRuntimeServiceServer(s.grpc, s)

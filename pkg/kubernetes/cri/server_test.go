@@ -210,6 +210,35 @@ func TestNewServerReplacesAStaleSocketAndCloseRemovesIt(t *testing.T) {
 	assert.True(t, cfg.Runtime.IsInitialized(), "Close leaves the runtime open")
 }
 
+// A client that connects and says nothing must not hold the agent's stop.
+func TestCloseDoesNotWaitForASilentClient(t *testing.T) {
+	cfg := testConfig(t)
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve() }()
+	silent, err := net.Dial("unix", cfg.SocketPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, silent.Close()) })
+	// Connections are accepted in order: an answer on a later one means the
+	// silent one was accepted.
+	conn, err := grpc.NewClient("unix://"+cfg.SocketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+	_, err = runtimeapi.NewRuntimeServiceClient(conn).Version(callContext(t), &runtimeapi.VersionRequest{})
+	require.NoError(t, err)
+
+	closed := make(chan error, 1)
+	go func() { closed <- srv.Close() }()
+	select {
+	case err := <-closed:
+		assert.NoError(t, err)
+		assert.NoError(t, <-served)
+	case <-time.After(4 * closeGrace):
+		t.Fatal("Close still waits for the silent client")
+	}
+}
+
 func TestServerRefusesAnotherUser(t *testing.T) {
 	cfg := testConfig(t)
 	srv, err := NewServer(cfg)
