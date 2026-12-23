@@ -1,155 +1,143 @@
 # MCP Server — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design and boundaries of the Model Context Protocol surface. Feature folder:
 > `docs/mcp-server/`.
 
 ## The problem
 
-An AI assistant reaching a backend needs a tool list it can enumerate, argument
-schemas it can fill, and an authorization story that does not amount to handing
-it an admin token. MCP is the protocol for that; this feature is its
-implementation over the composed stack.
+An AI assistant that calls a backend needs a tool list it can enumerate,
+argument schemas it can fill, and authorization that is not an admin token.
+MCP is the protocol for that. This feature puts QuicBaaS operations on it.
 
-The failure it prevents is the obvious one: an assistant given a generic HTTP
-client and a bearer token has the whole API and no schema, and every call it
-makes is a guess.
+An assistant given a generic HTTP client and a bearer token has the whole API
+and no schema, so every call it makes is a guess. MCP tools give it names and
+schemas instead.
 
 ## The shape chosen
 
-**One tool per capability, registered in a server-side registry, named from an
-explicit table.**
+**One tool per capability, registered in a server-side registry, named from
+explicit tables.**
 
-`pkg/api/mcp/` holds the registry. `ToolRegistry.addTool` takes a
-`ToolDefinition` carrying a `Name`, a `Description` and a JSON-Schema
-`InputSchema` — `pkg/api/mcp/scheduler_tools.go:13` is the shape to read first
-because it is small. **459 tools are registered** across the subsystem files.
+The MCP server is go-qrdb's: a `mark3labs/mcp-go` Streamable HTTP server at
+`/mcp` on `server.mcp.port`. QuicBaaS does not run its own MCP listener. It
+registers tools on go-qrdb's server through its API module
+(`pkg/apimodule`, `RegisterMCP`). See
+[go-qrdb API server](https://github.com/automate-the-things/go-qrdb/blob/main/docs/api-server/architecture.md)
+for the server itself.
 
-Tool names are resolved by the SDK through `ToolName`
-(`sdk/go/transport/mcp/transport.go:882`), which is deliberately **not** a pure
-derivation from `service` + `method`. It consults explicit lookup tables first,
-for IAM, orchestrator sessions, pooled accounts, SSH, dynamic secrets, PIV,
-FIDO2 and projects, because those subsystems' tool names are named after the
-operation rather than the RPC — `quicbaas_orchestrator_prompt`, not
-`..._prompt_session`; `ssh_key_generate`, not `..._generate_key`. Only after
-those tables miss does it fall back to
-`quicbaas_<service>_<snake_case_method>`.
+`pkg/api/mcp/` holds the registry. Each tool is a `ToolDefinition` with a
+`Name`, a `Description` and a JSON-Schema `InputSchema`. `ModuleTools()`
+returns the tools QuicBaaS registers: 491 in a default build, 496 with the
+`rag` build tag. It leaves out two groups:
 
-The function's doc comment states why it is exported: it is "the single source
-of truth for SDK-side tool naming", so the server package can assert at build
-time that every name the SDK can emit is registered. That assertion is the
-mechanism that keeps 459 registrations and one client in agreement.
+- tools go-qrdb already serves under the same name (`qrdbNativeDuplicateTools`);
+- `xkms.*` tools other than `xkms.ca.*`, which go-xkms's module serves.
+
+Registered names are made MCP-safe: every character outside
+`[A-Za-z0-9_-]` becomes `_`, so `xkms.ca.getBundle` is served as
+`xkms_ca_getBundle`.
+
+The SDK picks a tool name with `ToolName(service, method)` in
+`sdk/go/transport/mcp`. It is not a pure derivation from service and method.
+It first consults explicit tables (IAM, orchestrator, accounts, SSH, dynamic
+secrets, PIV, FIDO2, projects, SDLC, agents, parameter store, Ollama, health,
+prompts and policy documents), because those tools are named after the
+operation, not the RPC. Only when the tables miss does it fall back to
+`quicbaas_<service>_<snake_case_method>`. A server-side test checks that
+every name the SDK can emit is registered.
 
 ### Alternatives rejected
 
-- **Derive every tool name mechanically.** Rejected because the derivation
-  produces names that read backwards for resource-shaped operations, and
-  because it would have forced RPC names to be chosen for how they render as
-  tools.
-- **Expose one generic `call_api` tool.** Rejected: it gives the model no
-  schema, which is the entire value of the protocol.
-- **Proxy MCP to REST.** Rejected; the tool set is not the route set. Several
-  tools compose more than one call, and several routes have no business being
-  a tool.
+- **Derive every tool name mechanically.** The derived names read backwards
+  for resource-shaped operations, and RPC names would have to be chosen for
+  how they render as tools.
+- **Expose one generic `call_api` tool.** It gives the model no schema, which
+  is the value of the protocol.
+- **Proxy MCP to REST.** The tool set is not the route set. Some tools compose
+  more than one call, and some routes should not be tools.
 
 ## Authorization
 
-The MCP endpoint is go-qrdb's `mark3labs/mcp-go` Streamable HTTP server; the
-bespoke JSON-RPC transport this package once ran — and its OAuth 2.1 / PKCE /
-Dynamic Client Registration flow — was retired (see the package doc in
-`pkg/api/mcp/server.go`). Authorization today is composed, not bespoke:
-
-- **Authentication is the connection's mTLS peer certificate**, resolved by
-  go-qrdb's shared `pkg/auth/middleware.AuthMiddleware` exactly as it is for
-  REST, gRPC, QUIC and Unix (`pkg/api/mcp/auth.go:authHTTPContext` in
-  go-qrdb). The resolved identity is bound into every tool call's context.
-- **Authorization is per tool and DEFAULT-DENY.** Each call is checked against
-  the permission the tool registered (`pkg/api/mcp/authz.go`,
-  `authz_qrdb.go`, surfaced through `pkg/apimodule`'s
-  `MCPToolPermissions`); a tool with no registered permission is refused.
-- **There is an HTTP-layer gate.** With authentication on, go-qrdb answers a
-  request no authenticator accepts with `401` before mcp-go reads it, so not
-  even `initialize` or `tools/list` reaches an anonymous caller.
-- **An OAuth 2.1 bearer challenge is optional and not enabled.** go-qrdb can
-  emit a `401` + `WWW-Authenticate` challenge (`mcp.WithBearerChallenge`, via
-  `qrdbsdk.WithMCPServerOptions`); quicbaas does not configure it.
+- **Authentication** is done by go-qrdb's shared authentication middleware,
+  the same one REST, gRPC, QUIC and the Unix socket use. A caller presents a
+  bearer token or a verified mTLS client certificate. The resolved identity is
+  bound into every tool call's context.
+- **There is an HTTP-layer gate.** With authentication on, a request that no
+  authenticator accepts is answered `401` before the MCP server reads it, so
+  not even `initialize` or `tools/list` reaches an anonymous caller.
+- **Authorization is per tool and default deny.** `MCPToolPermissions()` gives
+  go-qrdb's registry each tool's permission (`resource:action`, from
+  `pkg/api/mcp/authz_qrdb.go`). A tool with no permission is refused.
+- **Public tools** (`publicTools` in `pkg/api/mcp/authz.go`: `qrdb_health`,
+  `quicbaas_liveness`, `quicbaas_readiness`) are registered as identity-gated:
+  any authenticated caller may call them, with no permission check.
+- **Login is refused on MCP.** `quicbaas_login_begin` and
+  `quicbaas_login_finish` have no permission, so they are denied. Log in over
+  REST or gRPC.
+- **`tools/list` is not filtered.** Every authenticated caller sees every
+  registered tool. Each call is still authorized on its own.
 - **The endpoint is session-based.** Every request other than `initialize`
-  must carry the `Mcp-Session-Id` the server issued, or it is answered `404`.
-  This is protocol state, not authorization — see
+  carries the `Mcp-Session-Id` the server issued, or it is answered `404`. This
+  is protocol state, not authorization; see
   [`cli.md`](cli.md#troubleshooting-a-404).
+- **Sealed barrier.** While the barrier is sealed, `tools/call` admits only
+  tools on the sealed-window allowlist (`sealedwindow.MCPAllowlist`, shared
+  with REST, gRPC and QUIC). Others are refused before authorization with tool
+  error `-32006`.
 
-Two properties worth stating here:
-
-- **A small set of tools is public.** `publicTools` in `pkg/api/mcp/authz.go`
-  names them: `qrdb_health`, `quicbaas_liveness`, `quicbaas_readiness`. Both
-  login tools stay undeclared (refused): `quicbaas_login_begin` until the
-  pinned go-qrdb SDK expires and caps abandoned login attempts, and
-  `quicbaas_login_finish` until go-qrdb#1181 gives MCP handlers the verified
-  mTLS leaf it binds to. The SDK client's `isPublicTool`
-  (`sdk/go/transport/mcp/transport.go`) skips `ensureAuthenticated` for the
-  public tools, and also for `quicbaas_login_begin`, `quicbaas_login_finish`
-  and `quicbaas_login`, which its logins call but the server refuses or does
-  not register. Health must be public or a probe needs a token during exactly
-  the states it exists to report; login is done over REST or gRPC.
-- **Tools are scope-filtered per principal.** An agent is an IAM principal, and
-  its `tools/list` reflects what it may call rather than the full 459. That is
-  what makes handing an assistant an MCP endpoint different from handing it a
-  token.
-
-Neither property holds yet (go-quicbaas#1127): the HTTP-layer gate refuses the
-public tools to an anonymous caller, and go-qrdb has no per-principal
-`tools/list` filter. Both need go-qrdb support: an anonymous pass-through limited
-to the public set, and a listing filtered by the caller's permissions.
+The SDK client skips authentication for the public tools and for
+`quicbaas_login`, `quicbaas_login_begin` and `quicbaas_login_finish`.
 
 ## Component boundaries
 
-- **`pkg/api/mcp/`** — the server: registry, tool definitions, authorization
-  (`authz.go`, `authz_qrdb.go`), the sealed-window subset (`sealed_window.go`).
+- **`pkg/api/mcp/`** — the registry, tool definitions, permissions
+  (`authz.go`, `authz_qrdb.go`), tool errors (`tool_error.go`) and the sealed
+  window gate (`sealed_window.go`).
+- **`pkg/apimodule/`** — registers the tools and their permissions on
+  go-qrdb's MCP server.
 - **`sdk/go/transport/mcp/`** — the client transport: `ToolName`, the
-  per-subsystem request/response transformers, the JSON-RPC envelope.
-- **`cmd/quicbaas/mcp.go`** — the CLI: `serve` (a stdio bridge), `tools`
-  (discovery) and `call` (invocation).
-- **Every other feature** — owns its own tools. `messaging_tools.go`,
-  `scheduler_tools.go` and their siblings live in `pkg/api/mcp/` for
-  registration, but the capability is the feature's. Each feature's `api.md`
-  lists its registered tool names.
+  per-subsystem request and response transformers, and the JSON-RPC calls.
+- **`cmd/quicbaas/mcp.go`** — the CLI: `serve` (a stdio bridge), `tools` and
+  `call`.
+- **Every other feature** owns its own tools. The tool files live in
+  `pkg/api/mcp/` for registration, but the capability is the feature's.
 
 ## Data flow
 
 ```
 MCP client (assistant, or `quicbaas mcp call`)
-  │  JSON-RPC over Streamable HTTP
+  │  JSON-RPC over Streamable HTTP, TLS
   ▼
-pkg/api/mcp  ── tools/list ──► scope-filtered registry view
-  │
-  ├─ public tool?  ──yes──► handler
-  │        │no
-  │        ▼
-  │   mTLS identity + per-tool DEFAULT-DENY permission check
+go-qrdb MCP server (/mcp)
+  │  authentication (401 if none)
+  ├─ tools/list ──► every registered tool
   ▼
-handler ──► the same service layer REST and gRPC reach
+tools/call
+  │  sealed-window check
+  │  per-tool permission (public tools: identity only)
+  ▼
+QuicBaaS handler ──► the same service layer REST and gRPC reach
 ```
 
-The last line is the important one: MCP is a *third door into one service
-layer*, not a parallel implementation. A capability that behaves differently
-over MCP than over REST is a defect.
+MCP is one more door into one service layer, not a parallel implementation.
+A capability that behaves differently over MCP than over REST is a defect.
 
 ## Trust boundaries
 
-- **The public tool set is an unauthenticated surface.** It is deliberately three
-  tools and should stay that way; every addition is an access-control decision.
-- **Tool descriptions and schemas are read by a model.** They are, in effect,
-  instructions to an agent. Treat their wording as part of the security surface.
-- **Scope filtering is the containment mechanism.** If `tools/list` is not
-  filtered for a principal, that principal has been told about capabilities it
-  should not know exist.
+- **The public tool set** needs no permission. It is three tools; every
+  addition is an access-control decision.
+- **Tool descriptions and schemas are read by a model.** They are
+  instructions to an agent. Treat their wording as part of the security
+  surface.
+- **The tool list is not a containment mechanism.** Every authenticated
+  caller sees every tool name. Containment is the per-tool permission check.
 
-## What this feature deliberately does not do
+## What this feature does not do
 
 - **It does not define capabilities.** Every tool fronts something another
   feature owns.
-- **It is not a second authorization engine.** Decisions come from the same PDP
-  as every other transport ([`../authorization/`](../authorization/architecture.md)).
-- **It does not expose the whole REST surface.** 459 tools against 567
-  permissioned routes is a deliberate difference, not a gap to close
-  mechanically.
+- **It is not a second authorization engine.** Decisions come from the same
+  PDP as every other transport ([`../authorization/`](../authorization/architecture.md)).
+- **It does not expose the whole REST surface.** Some routes have no tool.
+- **It registers no MCP resources and no prompts.**
