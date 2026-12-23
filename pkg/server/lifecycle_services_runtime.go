@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -38,6 +39,47 @@ type serviceContainers interface {
 	// gone answers orchestration.ErrContainerNotFound.
 	IsRunning(ctx context.Context, containerID string) (bool, error)
 }
+
+// serviceSandboxes is the sandbox surface of the container runtime
+// (container-runtime, #1682) the launcher composes a unit over: one sandbox
+// per instance holds the unit's network, its published ports and its cgroup
+// parent, and every container of the unit joins it. The launcher runs a
+// unit of more than one container only on an engine that has it; on any
+// other engine it runs a unit of one main container as that container
+// alone, and refuses any other unit before the engine is touched.
+type serviceSandboxes interface {
+	// CreateSandbox creates the instance's sandbox and answers its ID.
+	CreateSandbox(ctx context.Context, spec *serviceSandboxSpec) (string, error)
+	// RunInSandbox starts a container joined to the sandbox: it shares the
+	// sandbox's network, IPC and UTS namespaces and has no network or
+	// published ports of its own. It answers the container's ID, which it
+	// may also answer with an error when the container was created.
+	RunInSandbox(ctx context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error)
+	// Wait blocks until the container exits and answers its exit code.
+	Wait(ctx context.Context, containerID string) (int, error)
+	// RemoveSandbox removes the sandbox, named by its ID or the name it was
+	// created with; one that is gone answers
+	// orchestration.ErrContainerNotFound.
+	RemoveSandbox(ctx context.Context, sandboxID string) error
+}
+
+// serviceSandboxSpec is what a unit's sandbox holds for every container
+// that joins it: the network (an orchestration.SandboxNetwork), the
+// published ports ("host:container[/proto]"), the unit's memory and CPU
+// limits on its cgroup parent, and the instance's labels.
+type serviceSandboxSpec struct {
+	Name        string
+	Network     string
+	Ports       []string
+	MemoryBytes int64
+	MilliCPU    int64
+	Labels      map[string]string
+}
+
+// serviceCleanupTimeout bounds the removal of a failed launch's containers
+// and sandbox, which runs even when the launch's own context has ended (a
+// hung init container held past its deadline).
+const serviceCleanupTimeout = 30 * time.Second
 
 // newServiceContainers builds the engine the configured launcher runs
 // services on. Tests replace it with a fake; production detects docker or
@@ -280,7 +322,7 @@ func (l *containerLauncher) Refresh(ctx context.Context, svc *serviceplane.Servi
 
 // credentialDir is the host directory svc's instance credentials live in.
 func (l *containerLauncher) credentialDir(svc *serviceplane.Service) string {
-	return filepath.Join(l.credentialRoot, serviceContainerName(svc))
+	return filepath.Join(l.credentialRoot, serviceInstanceName(svc))
 }
 
 // ServiceNodeUnreachableError is a launch or halt for a service owned by a
@@ -320,28 +362,65 @@ func (l *containerLauncher) owner(svc *serviceplane.Service, place bool) (servic
 	return l.engine, nil
 }
 
-// singleServiceContainer is the one container a service runs on this node.
-// A unit of more than one container, or whose one container is not main,
-// is refused with errServiceUnenforceable: this launcher runs one container
-// per instance, and starts no part of a unit it cannot run whole.
-func singleServiceContainer(m *serviceplane.Manifest) (serviceplane.Container, error) {
-	if len(m.Containers) != 1 {
-		return serviceplane.Container{}, fmt.Errorf("%w: a unit of %d containers; this node runs one main container per service",
-			errServiceUnenforceable, len(m.Containers))
-	}
-	c := m.Containers[0]
-	if c.RoleOrMain() != serviceplane.RoleMain {
-		return serviceplane.Container{}, fmt.Errorf("%w: container %q has role %q; this node runs one main container per service",
-			errServiceUnenforceable, c.Name, c.Role)
-	}
-	return c, nil
+// serviceUnit is a manifest's containers by role, each list in manifest
+// order; unknown holds the containers of a role the launcher does not know.
+type serviceUnit struct {
+	inits    []serviceplane.Container
+	mains    []serviceplane.Container
+	sidecars []serviceplane.Container
+	unknown  []serviceplane.Container
 }
 
-// serviceContainerName names the container of one service instance. The
-// instance Deploy launched has no slot and is named "live". Tenants and
-// names may hold hyphens, so the pair is hashed with a separator neither
-// can contain: two services never share a container name.
-func serviceContainerName(svc *serviceplane.Service) string {
+// serviceUnitByRole sorts a manifest's containers by role.
+func serviceUnitByRole(m *serviceplane.Manifest) serviceUnit {
+	var u serviceUnit
+	for _, c := range m.Containers {
+		switch c.RoleOrMain() {
+		case serviceplane.RoleInit:
+			u.inits = append(u.inits, c)
+		case serviceplane.RoleMain:
+			u.mains = append(u.mains, c)
+		case serviceplane.RoleSidecar:
+			u.sidecars = append(u.sidecars, c)
+		default:
+			u.unknown = append(u.unknown, c)
+		}
+	}
+	return u
+}
+
+// running is every container that runs for the life of the instance: the
+// sidecars, then the main containers, the order they start in.
+func (u serviceUnit) running() []serviceplane.Container {
+	return append(append([]serviceplane.Container(nil), u.sidecars...), u.mains...)
+}
+
+// serviceUnitOf sorts a manifest's containers by role. A unit with no main
+// container, or a container of an unknown role, is refused with
+// errServiceUnenforceable; so is any unit but one main container alone when
+// the engine has no sandbox (serviceSandboxes). Nothing of a unit the
+// launcher cannot run whole is started.
+func serviceUnitOf(m *serviceplane.Manifest, sandboxed bool) (serviceUnit, error) {
+	u := serviceUnitByRole(m)
+	if len(u.unknown) > 0 {
+		c := u.unknown[0]
+		return serviceUnit{}, fmt.Errorf("%w: container %q has role %q", errServiceUnenforceable, c.Name, c.Role)
+	}
+	if len(u.mains) == 0 {
+		return serviceUnit{}, fmt.Errorf("%w: a unit with no main container", errServiceUnenforceable)
+	}
+	if !sandboxed && len(m.Containers) != 1 {
+		return serviceUnit{}, fmt.Errorf("%w: a unit of %d containers needs a sandbox, which this node's engine does not provide",
+			errServiceUnenforceable, len(m.Containers))
+	}
+	return u, nil
+}
+
+// serviceInstanceName names one service instance: its sandbox and its
+// delivered credentials. The instance Deploy launched has no slot and is
+// named "live". Tenants and names may hold hyphens, so the pair is hashed
+// with a separator neither can contain: two services never share a name.
+func serviceInstanceName(svc *serviceplane.Service) string {
 	slot := svc.Slot
 	if slot == "" {
 		slot = "live"
@@ -350,9 +429,21 @@ func serviceContainerName(svc *serviceplane.Service) string {
 	return "qbsvc-" + hex.EncodeToString(sum[:12]) + "-" + slot
 }
 
-// Launch pulls the image of the manifest's one container by digest and runs
-// it; a unit of more than one container is refused (singleServiceContainer).
-// A container left over under the same name is removed first, so a relaunch
+// serviceContainerName names one container of a service instance: the
+// instance's name and the container's, a DNS label the manifest checks.
+func serviceContainerName(svc *serviceplane.Service, container string) string {
+	return serviceInstanceName(svc) + "-" + container
+}
+
+// Launch runs one instance of the service's unit. On an engine with
+// sandboxes (serviceSandboxes) it pulls every container's image by digest,
+// creates the instance's sandbox with the unit's ports, runs each init
+// container in manifest order to exit 0, then starts the sidecars and the
+// main containers joined to the sandbox, each mounting the unit's declared
+// volumes (launchUnit). On any other engine a unit of one main container
+// runs as that container alone (launchOne). A unit the engine cannot run
+// whole is refused before the engine is touched (serviceUnitOf). Anything
+// left over under the instance's names is removed first, so a relaunch
 // replaces it.
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, true)
@@ -360,13 +451,13 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 		return err
 	}
 	m := svc.Manifest
+	sandboxes, sandboxed := engine.(serviceSandboxes)
 	// A unit this launcher cannot run whole is refused before the engine is
 	// touched.
-	container, err := singleServiceContainer(&m)
+	unit, err := serviceUnitOf(&m, sandboxed)
 	if err != nil {
 		return fmt.Errorf("launch %s/%s: %w", svc.Tenant, svc.Name, err)
 	}
-	name := serviceContainerName(svc)
 	// Each instance publishes its ports on host ports of its own, never
 	// port:port: the A/B slots of a service, and services of other tenants
 	// exposing the same port, run side by side on one node. The first
@@ -407,10 +498,9 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 		}
 	}
 	sort.Strings(ports)
-	spec := &orchestration.ContainerSpec{
-		Name:        name,
-		Image:       container.Image.Reference,
-		ImageDigest: container.Image.Digest,
+	// base is what every container of the instance shares; each container's
+	// spec is a copy of it (unitContainerSpec).
+	base := &orchestration.ContainerSpec{
 		Ports:       ports,
 		MemoryBytes: m.Resources.MemoryBytes,
 		Labels: map[string]string{
@@ -422,18 +512,32 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	// The signed manifest's constraints are applied before anything touches
 	// the engine: a constraint this node cannot enforce refuses the launch,
 	// so nothing runs on engine defaults and no running state is recorded.
-	if err := applyServiceIsolation(&m, spec); err != nil {
+	if err := applyServiceIsolation(&m, base); err != nil {
 		return err
 	}
 	// The instance starts with its identity or not at all.
-	if err := l.deliverIdentity(ctx, svc, spec); err != nil {
+	if err := l.deliverIdentity(ctx, svc, base); err != nil {
 		return err
 	}
-	image := container.Image.Reference + "@" + container.Image.Digest
-	if err := engine.Pull(ctx, image); err != nil {
+	if !sandboxed {
+		if err := launchOne(ctx, engine, svc, base, unit.mains[0]); err != nil {
+			return err
+		}
+	} else if err := launchUnit(ctx, engine, sandboxes, svc, base, unit); err != nil {
 		return err
 	}
-	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
+	svc.Endpoint = endpoint
+	return nil
+}
+
+// launchOne runs a unit of one main container on an engine without
+// sandboxes: the container holds the unit's network and ports itself.
+func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.Service, base *orchestration.ContainerSpec, c serviceplane.Container) error {
+	spec := unitContainerSpec(base, svc, c)
+	if err := engine.Pull(ctx, containerImage(c)); err != nil {
+		return err
+	}
+	if err := ignoreContainerNotFound(engine.Remove(ctx, spec.Name)); err != nil {
 		return err
 	}
 	// Run can start a container and still fail: the engine verifies the
@@ -442,13 +546,175 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	// keeps running while the plane records a failed launch.
 	id, err := engine.Run(ctx, spec)
 	if err == nil {
-		svc.Endpoint = endpoint
 		return nil
 	}
 	if id == "" {
-		id = name
+		id = spec.Name
 	}
 	return errors.Join(err, ignoreContainerNotFound(engine.Remove(ctx, id)))
+}
+
+// launchUnit runs a unit in one sandbox. Every image is pulled before the
+// sandbox exists, so a pull that fails starts nothing. The sandbox takes
+// the unit's network, ports and resource limits; each init container runs
+// in manifest order and must exit 0 before the next container starts, and
+// is removed once it has; then the sidecars and the main containers start,
+// in that order. A failure at any step stops and removes every container
+// the launch started, then the sandbox: an init container that exits with
+// another code is reported as *serviceplane.UnitInitFailedError.
+func launchUnit(ctx context.Context, engine serviceContainers, sandboxes serviceSandboxes, svc *serviceplane.Service,
+	base *orchestration.ContainerSpec, unit serviceUnit) error {
+	pulled := map[string]bool{}
+	for _, c := range append(append([]serviceplane.Container(nil), unit.inits...), unit.running()...) {
+		image := containerImage(c)
+		if pulled[image] {
+			continue
+		}
+		if err := engine.Pull(ctx, image); err != nil {
+			return fmt.Errorf("pull container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err)
+		}
+		pulled[image] = true
+	}
+	// A previous instance's containers and sandbox go first.
+	if err := removeUnit(ctx, engine, sandboxes, svc, unit, true); err != nil {
+		return err
+	}
+	box := &serviceSandboxSpec{
+		Name:        serviceInstanceName(svc),
+		Network:     base.Network,
+		Ports:       append([]string(nil), base.Ports...),
+		MemoryBytes: base.MemoryBytes,
+		MilliCPU:    base.MilliCPU,
+		Labels:      copyStringMap(base.Labels),
+	}
+	sandboxID, err := sandboxes.CreateSandbox(ctx, box)
+	if sandboxID == "" {
+		sandboxID = box.Name
+	}
+	var started []string
+	// fail stops and removes, newest first, every container the launch
+	// started, then removes the sandbox, on a context the launch's own
+	// deadline does not end.
+	fail := func(cause error) error {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceCleanupTimeout)
+		defer cancel()
+		errs := []error{cause}
+		for i := len(started) - 1; i >= 0; i-- {
+			errs = append(errs, ignoreContainerNotFound(engine.Stop(cleanup, started[i])),
+				ignoreContainerNotFound(engine.Remove(cleanup, started[i])))
+		}
+		removed := ignoreContainerNotFound(sandboxes.RemoveSandbox(cleanup, sandboxID))
+		if removed != nil {
+			removed = fmt.Errorf("remove the sandbox of %s/%s: %w", svc.Tenant, svc.Name, removed)
+		}
+		return errors.Join(append(errs, removed)...)
+	}
+	if err != nil {
+		return fail(fmt.Errorf("create the sandbox of %s/%s: %w", svc.Tenant, svc.Name, err))
+	}
+	run := func(c serviceplane.Container) (string, error) {
+		spec := unitContainerSpec(base, svc, c)
+		// The network, the ports and the resource limits are the sandbox's.
+		spec.Network, spec.Ports, spec.MemoryBytes, spec.MilliCPU = "", nil, 0, 0
+		id, err := sandboxes.RunInSandbox(ctx, sandboxID, spec)
+		if id == "" {
+			id = spec.Name
+		}
+		started = append(started, id)
+		if err != nil {
+			return "", fmt.Errorf("start %s container %q of %s/%s: %w", c.RoleOrMain(), c.Name, svc.Tenant, svc.Name, err)
+		}
+		return id, nil
+	}
+	for _, c := range unit.inits {
+		id, err := run(c)
+		if err != nil {
+			return fail(err)
+		}
+		code, err := sandboxes.Wait(ctx, id)
+		if err != nil {
+			return fail(fmt.Errorf("wait for init container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err))
+		}
+		if code != 0 {
+			return fail(&serviceplane.UnitInitFailedError{Tenant: svc.Tenant, Name: svc.Name, Container: c.Name, ExitCode: code})
+		}
+		if err := ignoreContainerNotFound(engine.Remove(ctx, id)); err != nil {
+			return fail(fmt.Errorf("remove init container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err))
+		}
+		started = started[:len(started)-1]
+	}
+	for _, c := range unit.running() {
+		if _, err := run(c); err != nil {
+			return fail(err)
+		}
+	}
+	return nil
+}
+
+// removeUnit stops and removes an instance's containers, the main
+// containers first and then the sidecars, then removes its sandbox when the
+// engine has sandboxes. The init containers are removed too: a launch that
+// ended early may have left one. A container or sandbox that is gone is
+// not an error.
+func removeUnit(ctx context.Context, engine serviceContainers, sandboxes serviceSandboxes, svc *serviceplane.Service,
+	unit serviceUnit, sandboxed bool) error {
+	order := append(append(append(append([]serviceplane.Container(nil), unit.mains...), unit.sidecars...), unit.inits...), unit.unknown...)
+	for _, c := range order {
+		name := serviceContainerName(svc, c.Name)
+		if err := ignoreContainerNotFound(engine.Stop(ctx, name)); err != nil {
+			return fmt.Errorf("stop container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err)
+		}
+	}
+	for _, c := range order {
+		name := serviceContainerName(svc, c.Name)
+		if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
+			return fmt.Errorf("remove container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err)
+		}
+	}
+	if !sandboxed {
+		return nil
+	}
+	if err := ignoreContainerNotFound(sandboxes.RemoveSandbox(ctx, serviceInstanceName(svc))); err != nil {
+		return fmt.Errorf("remove the sandbox of %s/%s: %w", svc.Tenant, svc.Name, err)
+	}
+	return nil
+}
+
+// containerImage is the reference a container's image is pulled by: its
+// repository pinned to its digest.
+func containerImage(c serviceplane.Container) string {
+	return c.Image.Reference + "@" + c.Image.Digest
+}
+
+// unitContainerSpec is one container's spec: a copy of the instance's base
+// spec, its slices and maps not shared, with the container's name and
+// image.
+func unitContainerSpec(base *orchestration.ContainerSpec, svc *serviceplane.Service, c serviceplane.Container) *orchestration.ContainerSpec {
+	spec := *base
+	spec.Name = serviceContainerName(svc, c.Name)
+	spec.Image = c.Image.Reference
+	spec.ImageDigest = c.Image.Digest
+	spec.Ports = append([]string(nil), base.Ports...)
+	spec.Mounts = append([]orchestration.ContainerMount(nil), base.Mounts...)
+	spec.Volumes = append([]orchestration.VolumeClaim(nil), base.Volumes...)
+	spec.Devices = append([]orchestration.ContainerDevice(nil), base.Devices...)
+	spec.CapAdd = append([]string(nil), base.CapAdd...)
+	spec.CapDrop = append([]string(nil), base.CapDrop...)
+	spec.Ulimits = append([]orchestration.ContainerUlimit(nil), base.Ulimits...)
+	spec.Env = copyStringMap(base.Env)
+	spec.Labels = copyStringMap(base.Labels)
+	return &spec
+}
+
+func copyStringMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
 }
 
 // errServiceUnenforceable is returned when a service's signed manifest
@@ -560,18 +826,16 @@ func (l *containerLauncher) BrokerTenants() []string {
 	return []string{tenantctx.SystemTenantID}
 }
 
-// Halt stops and removes the instance's container. A container that is
-// already gone is halted.
+// Halt stops the instance's main containers, then its sidecars, removes
+// them, and removes its sandbox when the engine has sandboxes
+// (removeUnit). A container or sandbox that is already gone is halted.
 func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, false)
 	if err != nil {
 		return err
 	}
-	name := serviceContainerName(svc)
-	if err := ignoreContainerNotFound(engine.Stop(ctx, name)); err != nil {
-		return err
-	}
-	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
+	sandboxes, sandboxed := engine.(serviceSandboxes)
+	if err := removeUnit(ctx, engine, sandboxes, svc, serviceUnitByRole(&svc.Manifest), sandboxed); err != nil {
 		return err
 	}
 	// The halted instance's delivered credentials go with it.
@@ -582,20 +846,33 @@ func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service)
 }
 
 // Running reports whether svc's active instance still runs on this
-// launcher's engine: a container that has exited, or is gone, answers
-// false. A service owned by another node agent, or by none, is refused
-// with ServiceNodeUnreachableError (matching
-// serviceplane.ErrNodeUnreachable), never reported exited.
+// launcher's engine: only when every main and sidecar container of its unit
+// runs. One that has exited, or is gone, answers false. A service owned by
+// another node agent, or by none, is refused with
+// ServiceNodeUnreachableError (matching serviceplane.ErrNodeUnreachable),
+// never reported exited.
 func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Service) (bool, error) {
 	engine, err := l.owner(svc, false)
 	if err != nil {
 		return false, err
 	}
-	running, err := engine.IsRunning(ctx, serviceContainerName(svc))
-	if errors.Is(err, orchestration.ErrContainerNotFound) {
+	containers := serviceUnitByRole(&svc.Manifest).running()
+	if len(containers) == 0 {
 		return false, nil
 	}
-	return running, err
+	for _, c := range containers {
+		running, err := engine.IsRunning(ctx, serviceContainerName(svc, c.Name))
+		if errors.Is(err, orchestration.ErrContainerNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("inspect container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err)
+		}
+		if !running {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func ignoreContainerNotFound(err error) error {

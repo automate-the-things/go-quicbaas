@@ -1,0 +1,384 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+)
+
+// sandboxEngine is a recording engine with sandboxes (serviceSandboxes):
+// every call is appended to events, in call order, naming a container by
+// its name within the unit (the part after the instance's name).
+type sandboxEngine struct {
+	instance  string
+	events    []string
+	sandboxes []*serviceSandboxSpec
+	// joined maps each started container to the sandbox it joined; specs
+	// holds its spec.
+	joined map[string]string
+	specs  map[string]*orchestration.ContainerSpec
+	// exitCodes answers Wait per container; waitErr fails every Wait.
+	exitCodes map[string]int
+	waitErr   error
+	// runErr fails RunInSandbox for a container, which the engine still
+	// reports created.
+	runErr map[string]error
+	// exited and gone answer IsRunning per container; inspectErr fails it.
+	exited     map[string]bool
+	gone       map[string]bool
+	inspectErr error
+}
+
+var _ serviceSandboxes = (*sandboxEngine)(nil)
+
+func newSandboxEngine(svc *serviceplane.Service) *sandboxEngine {
+	return &sandboxEngine{
+		instance:  serviceInstanceName(svc),
+		joined:    map[string]string{},
+		specs:     map[string]*orchestration.ContainerSpec{},
+		exitCodes: map[string]int{},
+		runErr:    map[string]error{},
+		exited:    map[string]bool{},
+		gone:      map[string]bool{},
+	}
+}
+
+func (e *sandboxEngine) short(id string) string {
+	if id == e.instance {
+		return "sandbox"
+	}
+	return strings.TrimPrefix(id, e.instance+"-")
+}
+
+func (e *sandboxEngine) record(format string, args ...any) {
+	e.events = append(e.events, fmt.Sprintf(format, args...))
+}
+
+func (e *sandboxEngine) Pull(_ context.Context, image string) error {
+	e.record("pull %s", image)
+	return nil
+}
+
+func (e *sandboxEngine) Run(_ context.Context, spec *orchestration.ContainerSpec) (string, error) {
+	e.record("run-alone %s", e.short(spec.Name))
+	return spec.Name, nil
+}
+
+func (e *sandboxEngine) Stop(_ context.Context, id string) error {
+	e.record("stop %s", e.short(id))
+	return nil
+}
+
+func (e *sandboxEngine) Remove(_ context.Context, id string) error {
+	e.record("remove %s", e.short(id))
+	return nil
+}
+
+func (e *sandboxEngine) IsRunning(_ context.Context, id string) (bool, error) {
+	name := e.short(id)
+	e.record("inspect %s", name)
+	if e.gone[name] {
+		return false, &orchestration.ContainerNotFoundError{ContainerID: id}
+	}
+	if e.inspectErr != nil {
+		return false, e.inspectErr
+	}
+	return !e.exited[name], nil
+}
+
+func (e *sandboxEngine) CreateSandbox(_ context.Context, spec *serviceSandboxSpec) (string, error) {
+	e.record("create-sandbox %s", e.short(spec.Name))
+	e.sandboxes = append(e.sandboxes, spec)
+	return "sb-1", nil
+}
+
+func (e *sandboxEngine) RunInSandbox(_ context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error) {
+	name := e.short(spec.Name)
+	e.record("run %s", name)
+	e.joined[name] = sandboxID
+	e.specs[name] = spec
+	return spec.Name, e.runErr[name]
+}
+
+func (e *sandboxEngine) Wait(_ context.Context, id string) (int, error) {
+	name := e.short(id)
+	e.record("wait %s", name)
+	if e.waitErr != nil {
+		return 0, e.waitErr
+	}
+	return e.exitCodes[name], nil
+}
+
+func (e *sandboxEngine) RemoveSandbox(_ context.Context, id string) error {
+	if id != "sb-1" {
+		id = e.short(id)
+	}
+	e.record("remove-sandbox %s", id)
+	return nil
+}
+
+// index is the position of the first event equal to want, or -1.
+func (e *sandboxEngine) index(want string) int {
+	return slices.Index(e.events, want)
+}
+
+// started lists the containers RunInSandbox started, in start order.
+func (e *sandboxEngine) started() []string {
+	var out []string
+	for _, ev := range e.events {
+		if name, ok := strings.CutPrefix(ev, "run "); ok {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// unitService is acme/web on the test node, a unit of the given containers
+// with one published port and one declared volume.
+func unitService(containers ...serviceplane.Container) *serviceplane.Service {
+	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a", Node: testServiceNode}
+	svc.Manifest.Containers = containers
+	svc.Manifest.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}}
+	svc.Manifest.Volumes = []serviceplane.Volume{{Name: "data", MountPath: "/data", SizeBytes: 1 << 20}}
+	svc.Manifest.Resources = serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20}
+	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-allow"}
+	return svc
+}
+
+func unitContainer(name string, role serviceplane.ContainerRole) serviceplane.Container {
+	return serviceplane.Container{Name: name, Role: role, Image: serviceplane.Image{Reference: "registry.example/" + name, Digest: "sha256:" + name}}
+}
+
+// fullUnit lists the main first, so the launch order cannot come from the
+// list order alone.
+func fullUnit() *serviceplane.Service {
+	return unitService(
+		unitContainer("web", serviceplane.RoleMain),
+		unitContainer("migrate", serviceplane.RoleInit),
+		unitContainer("proxy", serviceplane.RoleSidecar),
+		unitContainer("seed", serviceplane.RoleInit),
+	)
+}
+
+// Each init container runs, in manifest order, to exit 0 before the next
+// container starts; the sidecars and the main start only after the last.
+func TestContainerLauncher_InitRunsInOrderBeforeMain(t *testing.T) {
+	svc := fullUnit()
+	engine := newSandboxEngine(svc)
+	l := testLauncher(t, engine)
+	if err := l.Launch(context.Background(), svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if got, want := engine.started(), []string{"migrate", "seed", "proxy", "web"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("start order %v, want %v", got, want)
+	}
+	order := []string{"create-sandbox sandbox", "run migrate", "wait migrate", "remove migrate", "run seed", "wait seed", "remove seed", "run proxy", "run web"}
+	// After the leftovers of an earlier instance are removed, the launch
+	// runs exactly this sequence.
+	create := engine.index("create-sandbox sandbox")
+	if got := engine.events[create:]; !reflect.DeepEqual(got, order) {
+		t.Fatalf("launch events %v, want %v", got, order)
+	}
+	// Every image is pulled, by digest, before the sandbox exists.
+	for _, name := range []string{"web", "migrate", "proxy", "seed"} {
+		if i := engine.index("pull registry.example/" + name + "@sha256:" + name); i < 0 || i > create {
+			t.Fatalf("pull of %s at %d, want before the sandbox at %d; events %v", name, i, create, engine.events)
+		}
+	}
+	if svc.Endpoint == "" {
+		t.Fatal("a launched unit has no endpoint")
+	}
+}
+
+// An init container that exits non-zero, or whose wait fails, and a
+// container that fails to start, stop the launch: what started is stopped
+// and removed, the sandbox is removed, and nothing later starts.
+func TestContainerLauncher_FailedInitStartsNothingElse(t *testing.T) {
+	t.Run("init exits non-zero", func(t *testing.T) {
+		svc := fullUnit()
+		engine := newSandboxEngine(svc)
+		engine.exitCodes["migrate"] = 3
+		err := testLauncher(t, engine).Launch(context.Background(), svc)
+		var failed *serviceplane.UnitInitFailedError
+		if !errors.As(err, &failed) {
+			t.Fatalf("Launch = %v, want UnitInitFailedError", err)
+		}
+		if want := (serviceplane.UnitInitFailedError{Tenant: "acme", Name: "web", Container: "migrate", ExitCode: 3}); *failed != want {
+			t.Fatalf("error %+v, want %+v", *failed, want)
+		}
+		if !errors.Is(err, serviceplane.ErrLaunch) {
+			t.Fatalf("Launch = %v, want ErrLaunch", err)
+		}
+		if got := engine.started(); !reflect.DeepEqual(got, []string{"migrate"}) {
+			t.Fatalf("started %v after a failed init, want only migrate", got)
+		}
+		assertUnwound(t, engine, "migrate")
+		if svc.Endpoint != "" {
+			t.Fatalf("a failed launch recorded endpoint %q", svc.Endpoint)
+		}
+	})
+	t.Run("wait fails", func(t *testing.T) {
+		svc := fullUnit()
+		engine := newSandboxEngine(svc)
+		engine.waitErr = context.DeadlineExceeded
+		err := testLauncher(t, engine).Launch(context.Background(), svc)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Launch = %v, want the wait's error", err)
+		}
+		if got := engine.started(); !reflect.DeepEqual(got, []string{"migrate"}) {
+			t.Fatalf("started %v after a failed wait, want only migrate", got)
+		}
+		assertUnwound(t, engine, "migrate")
+	})
+	t.Run("main fails to start", func(t *testing.T) {
+		svc := fullUnit()
+		engine := newSandboxEngine(svc)
+		startErr := errors.New("image verification failed")
+		engine.runErr["web"] = startErr
+		err := testLauncher(t, engine).Launch(context.Background(), svc)
+		if !errors.Is(err, startErr) {
+			t.Fatalf("Launch = %v, want the start's error", err)
+		}
+		assertUnwound(t, engine, "proxy", "web")
+	})
+}
+
+// assertUnwound checks that each named container was stopped and removed
+// after the last start, and that the sandbox was removed after them.
+func assertUnwound(t *testing.T, engine *sandboxEngine, names ...string) {
+	t.Helper()
+	lastRun := -1
+	for i, ev := range engine.events {
+		if strings.HasPrefix(ev, "run ") {
+			lastRun = i
+		}
+	}
+	tail := engine.events[lastRun+1:]
+	sandbox := slices.Index(tail, "remove-sandbox sb-1")
+	if sandbox < 0 {
+		t.Fatalf("the sandbox was not removed; events %v", engine.events)
+	}
+	for _, name := range names {
+		stop, remove := slices.Index(tail, "stop "+name), slices.Index(tail, "remove "+name)
+		if stop < 0 || remove < 0 || remove > sandbox {
+			t.Fatalf("%s not stopped and removed before the sandbox; events %v", name, engine.events)
+		}
+	}
+}
+
+// The main and sidecar containers join the instance's one sandbox, which
+// holds the unit's network, ports and limits; each container mounts the
+// unit's declared volumes and holds no network or ports of its own.
+func TestContainerLauncher_MainAndSidecarJoinOneSandbox(t *testing.T) {
+	svc := fullUnit()
+	engine := newSandboxEngine(svc)
+	if err := testLauncher(t, engine).Launch(context.Background(), svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if len(engine.sandboxes) != 1 {
+		t.Fatalf("%d sandboxes created, want one", len(engine.sandboxes))
+	}
+	box := engine.sandboxes[0]
+	if box.Name != serviceInstanceName(svc) || box.Network != string(orchestration.SandboxNetworkBridge) ||
+		box.MemoryBytes != 64<<20 || box.MilliCPU != 250 {
+		t.Fatalf("sandbox %+v", box)
+	}
+	if len(box.Ports) != 1 || !strings.HasSuffix(box.Ports[0], ":8080") || !strings.HasSuffix(svc.Endpoint, ":"+strings.TrimSuffix(box.Ports[0], ":8080")) {
+		t.Fatalf("sandbox ports %v, endpoint %q", box.Ports, svc.Endpoint)
+	}
+	if box.Labels["quicbaas.service.tenant"] != "acme" || box.Labels["quicbaas.service.name"] != "web" {
+		t.Fatalf("sandbox labels %v", box.Labels)
+	}
+	for _, name := range []string{"migrate", "seed", "proxy", "web"} {
+		if engine.joined[name] != "sb-1" {
+			t.Fatalf("%s joined sandbox %q, want sb-1", name, engine.joined[name])
+		}
+		spec := engine.specs[name]
+		if spec.Name != serviceContainerName(svc, name) || spec.Image != "registry.example/"+name || spec.ImageDigest != "sha256:"+name {
+			t.Fatalf("%s spec name/image = %q %q %q", name, spec.Name, spec.Image, spec.ImageDigest)
+		}
+		if spec.Network != "" || len(spec.Ports) != 0 || spec.MemoryBytes != 0 || spec.MilliCPU != 0 {
+			t.Fatalf("%s holds the sandbox's network, ports or limits: %+v", name, spec)
+		}
+		if len(spec.Volumes) != 1 || spec.Volumes[0].Name != "data" || spec.Volumes[0].Target != "/data" {
+			t.Fatalf("%s volumes %+v, want the unit's data volume at /data", name, spec.Volumes)
+		}
+		if !spec.ReadOnlyRootfs || !slices.Equal(spec.CapDrop, []string{"ALL"}) {
+			t.Fatalf("%s lacks the unit's isolation: %+v", name, spec)
+		}
+	}
+	// The specs share no slice: a change to one container's volumes is not
+	// another's.
+	engine.specs["web"].Volumes[0].Target = "/elsewhere"
+	if engine.specs["proxy"].Volumes[0].Target != "/data" {
+		t.Fatal("two containers share one volume list")
+	}
+}
+
+// Halt stops the main container, then the sidecars, and removes the
+// sandbox last.
+func TestContainerLauncher_HaltStopsSidecarsAfterMain(t *testing.T) {
+	svc := unitService(
+		unitContainer("proxy", serviceplane.RoleSidecar),
+		unitContainer("web", serviceplane.RoleMain),
+		unitContainer("logs", serviceplane.RoleSidecar),
+	)
+	engine := newSandboxEngine(svc)
+	if err := testLauncher(t, engine).Halt(context.Background(), svc); err != nil {
+		t.Fatalf("Halt: %v", err)
+	}
+	web, proxy, logs := engine.index("stop web"), engine.index("stop proxy"), engine.index("stop logs")
+	if web < 0 || proxy <= web || logs <= web {
+		t.Fatalf("stops in %v, want web before proxy and logs", engine.events)
+	}
+	if last := engine.events[len(engine.events)-1]; last != "remove-sandbox sandbox" {
+		t.Fatalf("last event %q, want the sandbox removed; events %v", last, engine.events)
+	}
+	for _, name := range []string{"web", "proxy", "logs"} {
+		if engine.index("remove "+name) < 0 {
+			t.Fatalf("%s not removed; events %v", name, engine.events)
+		}
+	}
+}
+
+// Running answers true only while every main and sidecar container runs;
+// an init container, which has exited by design, does not count.
+func TestContainerLauncher_RunningNeedsEveryMainAndSidecar(t *testing.T) {
+	inspectErr := errors.New("inspect failed")
+	cases := []struct {
+		name    string
+		set     func(*sandboxEngine)
+		want    bool
+		wantErr error
+	}{
+		{name: "all run, init gone", set: func(e *sandboxEngine) { e.gone["migrate"], e.gone["seed"] = true, true }, want: true},
+		{name: "sidecar exited", set: func(e *sandboxEngine) { e.exited["proxy"] = true }},
+		{name: "main exited", set: func(e *sandboxEngine) { e.exited["web"] = true }},
+		{name: "sidecar gone", set: func(e *sandboxEngine) { e.gone["proxy"] = true }},
+		{name: "inspect fails", set: func(e *sandboxEngine) { e.inspectErr = inspectErr }, wantErr: inspectErr},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := fullUnit()
+			engine := newSandboxEngine(svc)
+			tc.set(engine)
+			got, err := testLauncher(t, engine).Running(context.Background(), svc)
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) {
+				t.Fatalf("Running: err = %v, want %v", err, tc.wantErr)
+			}
+			if got != tc.want {
+				t.Fatalf("Running = %v, want %v", got, tc.want)
+			}
+			if engine.index("inspect migrate") >= 0 || engine.index("inspect seed") >= 0 {
+				t.Fatalf("Running inspected an init container: %v", engine.events)
+			}
+		})
+	}
+}
