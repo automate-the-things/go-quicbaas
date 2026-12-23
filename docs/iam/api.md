@@ -933,7 +933,7 @@ Query Parameters:
 | `tenant_id` | Target tenant (optional). Defaults to the caller's own authenticated tenant and must equal it — any other value is rejected 403, the system-tenant principal included (go-quicbaas#356) |
 | `event_type` | Filter by event type (e.g., "user.login", "policy.created") |
 | `category` | Filter by category ("authentication", "authorization", "management") |
-| `outcome` | Filter by outcome ("success", "failure") |
+| `outcome` | Filter by outcome ("success", "failure", "pending") |
 | `actor_id` | Filter by actor ID |
 | `resource_id` | Filter by resource ID |
 | `start_time` | Events after this time (RFC3339) |
