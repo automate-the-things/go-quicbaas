@@ -136,6 +136,26 @@ the node `running`, `idle` or `ready` **and** the runtime port accepts a
 connection (polled every 2s). The preflight checks and their typed errors are
 in [user.md](user.md#preflight).
 
+The node certificate is signed by the control plane's own (in-server) issuer
+under the fleet-node profile, for client and server authentication: the node
+presents it when it enrols and when the control plane dials its node link.
+The in-server issuer signs node certificates until the key service offers a
+TLS peer profile that signs for both ends. Before anything is uploaded, deploy
+checks the issued certificate: it must carry the `clientAuth` and `serverAuth`
+extended key usages and the node identity (common name `agent-<host>`). A
+certificate that misses any of them stops the deploy with
+`FleetNodeCertCheckError`, which names what is missing, and nothing is
+installed on the node.
+
+Registration refuses a node whose certificate names the control plane or a
+name another registered node of the tenant holds (its certificate's names or
+the host it is dialed at): the enrolment answers `409 agent_name_conflict`
+(`orchestration.ErrFleetNodeNameTaken`). The same node enrolling again keeps
+its own names. A node enrolled before the node link used mutual TLS holds a
+certificate without `serverAuth`; deploy it again with `quicbaas fleet deploy`,
+or enrol it again with a certificate from the fleet-node profile, and it
+registers with the certificate the control plane dials.
+
 `--binary` is the linux agent from `make build-agent` (cgo, statically
 linked; `make build-agent-fips` for FIPS; see
 [architecture.md](architecture.md#the-agent-binary)). The unit is

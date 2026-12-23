@@ -124,10 +124,10 @@ func buildSpawnServer(t *testing.T, backend orchestration.AgentBackend, identity
 
 	lis := bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:          rt,
-		BindAddr:         "bufnet",
-		Logger:           &testLogger{t: t},
-		ListenerOverride: lis,
+		Runtime:           rt,
+		BindAddr:          "bufnet",
+		Logger:            &testLogger{t: t},
+		InProcessListener: lis,
 	})
 	if err != nil {
 		t.Fatalf("NewGRPCSpawnServer: %v", err)
@@ -183,8 +183,9 @@ func newTestIdentity() *orchestration.AgentIdentity {
 func TestNewGRPCSpawnServer_RequiresRuntime(t *testing.T) {
 	t.Parallel()
 	_, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if !errors.Is(err, ErrSpawnServerNoRuntime) {
 		t.Fatalf("expected ErrSpawnServerNoRuntime, got %v", err)
@@ -539,10 +540,10 @@ func TestGRPCSpawnServer_SandboxViolationMapsToFailedPrecondition(t *testing.T) 
 
 	lis := bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:          rt,
-		BindAddr:         "bufnet",
-		Logger:           &testLogger{t: t},
-		ListenerOverride: lis,
+		Runtime:           rt,
+		BindAddr:          "bufnet",
+		Logger:            &testLogger{t: t},
+		InProcessListener: lis,
 	})
 	if err != nil {
 		t.Fatalf("spawn server: %v", err)
@@ -616,9 +617,10 @@ func TestGRPCSpawnServer_AddrBeforeStart(t *testing.T) {
 		t.Fatalf("runtime: %v", err)
 	}
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:  rt,
-		BindAddr: "127.0.0.1:0",
-		Logger:   &testLogger{t: t},
+		Runtime:         rt,
+		BindAddr:        "127.0.0.1:0",
+		Logger:          &testLogger{t: t},
+		ServerTLSConfig: testNodeLinkTLS(t),
 	})
 	if err != nil {
 		t.Fatalf("spawn server: %v", err)
@@ -639,10 +641,10 @@ func TestGRPCSpawnServer_StopIsIdempotent(t *testing.T) {
 	}
 	lis := bufconn.Listen(spawnServerBufSize)
 	srv, err := NewGRPCSpawnServer(GRPCSpawnServerDeps{
-		Runtime:          rt,
-		BindAddr:         "bufnet",
-		Logger:           &testLogger{t: t},
-		ListenerOverride: lis,
+		Runtime:           rt,
+		BindAddr:          "bufnet",
+		Logger:            &testLogger{t: t},
+		InProcessListener: lis,
 	})
 	if err != nil {
 		t.Fatalf("spawn server: %v", err)

@@ -110,6 +110,11 @@ func (h *WebhookHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if result.RulingError != nil && h.onError != nil {
 		h.onError(r, result.RulingError)
 	}
+	// A failed disarm leaves a factory arming on a head nobody reviewed
+	// until the poll retries it; the operator is told.
+	if result.DisarmErr != nil && h.onError != nil {
+		h.onError(r, result.DisarmErr)
+	}
 	// A parked project's refusal is acknowledged, not retried, and logged so
 	// the deliveries it declined are on record.
 	if result.Parked != nil && h.onError != nil {
