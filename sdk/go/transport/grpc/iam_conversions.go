@@ -671,6 +671,29 @@ func (h *iamHandler) handleGetRole(ctx context.Context, client iampb.IAMServiceC
 	return convertProtoRoleToSDK(resp), nil
 }
 
+// handleGetRoleByName handles GetRoleByName requests.
+func (h *iamHandler) handleGetRoleByName(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
+	reqMap, ok := toMap(req)
+	if !ok {
+		return nil, errors.NewInvalidInput("handleGetRoleByName", "invalid request type")
+	}
+
+	tenantID, _ := getString(reqMap, "tenant_id")
+	name, _ := getString(reqMap, "name")
+
+	pbReq := &iampb.GetRoleByNameRequest{
+		TenantId: tenantID,
+		Name:     name,
+	}
+
+	resp, err := client.GetRoleByName(ctx, pbReq)
+	if err != nil {
+		return nil, convertGRPCError(err, "handleGetRoleByName")
+	}
+
+	return convertProtoRoleToSDK(resp), nil
+}
+
 // handleUpdateRole handles UpdateRole requests.
 func (h *iamHandler) handleUpdateRole(ctx context.Context, client iampb.IAMServiceClient, req interface{}) (interface{}, error) {
 	reqMap, ok := toMap(req)

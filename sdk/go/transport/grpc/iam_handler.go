@@ -198,6 +198,8 @@ func (h *iamHandler) handleRoleRequest(ctx context.Context, method string, req i
 		return h.handleCreateRole(ctx, client, req)
 	case "Get":
 		return h.handleGetRole(ctx, client, req)
+	case "GetByName":
+		return h.handleGetRoleByName(ctx, client, req)
 	case "Update":
 		return h.handleUpdateRole(ctx, client, req)
 	case "Delete":

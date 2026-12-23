@@ -244,6 +244,7 @@ func (m *testMockTenantClient) List(ctx context.Context, req *iam.ListTenantsReq
 type testMockRoleClient struct {
 	CreateFunc    func(ctx context.Context, tenantID string, req *iam.CreateRoleRequest) (*iam.Role, error)
 	GetFunc       func(ctx context.Context, tenantID, roleID string) (*iam.Role, error)
+	GetByNameFunc func(ctx context.Context, tenantID, name string) (*iam.Role, error)
 	UpdateFunc    func(ctx context.Context, tenantID, roleID string, req *iam.UpdateRoleRequest) (*iam.Role, error)
 	DeleteFunc    func(ctx context.Context, tenantID, roleID string) error
 	ListFunc      func(ctx context.Context, tenantID string, req *iam.ListRolesRequest) (*iam.ListRolesResponse, error)
@@ -262,6 +263,13 @@ func (m *testMockRoleClient) Get(ctx context.Context, tenantID, roleID string) (
 		return m.GetFunc(ctx, tenantID, roleID)
 	}
 	return &iam.Role{ID: roleID, Name: roleID, DisplayName: "Test Role", TenantID: tenantID, Permissions: []string{"read", "write"}, CreatedAt: time.Now()}, nil
+}
+
+func (m *testMockRoleClient) GetByName(ctx context.Context, tenantID, name string) (*iam.Role, error) {
+	if m.GetByNameFunc != nil {
+		return m.GetByNameFunc(ctx, tenantID, name)
+	}
+	return &iam.Role{ID: "role_" + name, Name: name, TenantID: tenantID, Permissions: []string{"read", "write"}, CreatedAt: time.Now()}, nil
 }
 
 func (m *testMockRoleClient) Update(ctx context.Context, tenantID, roleID string, req *iam.UpdateRoleRequest) (*iam.Role, error) {
