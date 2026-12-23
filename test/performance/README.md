@@ -171,5 +171,5 @@ When adding new performance tests:
 
 - [Performance Metrics Documentation](../../docs/performance/)
 - [Performance Quick Reference](../../docs/performance/quick-reference.md)
-- [Monitoring Guide](../../docs/operations/monitoring.md)
+- [Monitoring Guide](../../docs/observability/user.md)
 - [Write Modes Documentation](../../docs/architecture/write-modes.md)

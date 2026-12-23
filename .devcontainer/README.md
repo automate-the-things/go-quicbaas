@@ -255,6 +255,6 @@ For production configuration, see `.quicbaas.example.yaml` in the repository roo
 
 - [QuicBaaS Documentation](../docs/)
 - [Cache Documentation](../docs/cache/)
-- [Security Documentation](../docs/security/)
+- [Security Documentation](../docs/security-hardening/)
 - [KMS Documentation](../docs/kms/)
 - [IAM Documentation](../docs/iam/)

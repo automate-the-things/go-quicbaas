@@ -5,7 +5,7 @@
 
 Roles are managed with `quicbaas iam role`; there is no top-level
 `quicbaas role`. The full IAM command set is in
-[iam/cli.md](../iam/cli.md#role-management).
+[iam/cli.md](../iam/cli.md#role).
 
 ## Roles
 

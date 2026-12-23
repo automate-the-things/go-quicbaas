@@ -130,7 +130,7 @@ cost ([accounts](../accounts/architecture.md#measured-energy-from-fleet-telemetr
 
 `--sandbox-policy` decides how the daemon resolves sandbox modes. How a
 resolved mode becomes a container is in
-[sandbox](../orchestration/sandbox.md).
+[sandbox](../orchestration/architecture.md#sandboxed-agent-execution).
 
 | Policy | `DEFAULT` resolves to | `REQUIRED` allowed | `NONE` allowed | Use |
 |---|---|---|---|---|
@@ -420,7 +420,7 @@ committed `.pb.go` files must regenerate them in the new image.
 | **Build** | The *embedded* Dockerfile, with the repository's toolchain pins and the newer CLIs, `--pull` so the base image's updates come too. A candidate already built under the same tag with the right labels is reused. The built image's labels are checked against what was asked for. |
 | **Gate** | (1) The [probes](#the-gates-probes), against exactly the built image ID. (2) A **smoke**: one real session per distinct agent (backend and model) the promotion would put in the image, plus the default one (`smoke_backend`, `smoke_model`). Each is spawned through the orchestrator's own path, sandboxed in the candidate, with the tenant's pooled credential, pinned to the fleet node registered from this node (or `smoke_host`), and asked to answer `READY`. (3) The candidate tag must still name the gated build. |
 | **Publish** | With `registry` set: tag, push and record the manifest digest. The reference Agents get is `<registry>:<tag>@sha256:<digest>`. Without a registry (**local mode**) it is the local tag ([Local mode and the fleet](#local-mode-and-the-fleet)). With `Config.Provenance` set (`server.WithFactoryProvenance`), every released push signs the image's SLSA provenance with the factory key and publishes it as a referrer of the pushed digest (`sdlc.PublishImageProvenance`); a failed publish fails the push, so no Agent is pointed at an image a [measured launch](../service-plane/architecture.md) would refuse. |
-| **Promote** | Every [Agent](../software-factory/agents.md) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
+| **Promote** | Every [Agent](../software-factory/engineering.md#agents) that a binding slot (worker, reviewer or triage) references, and whose image is a stale managed image, is repointed through the agent catalog (`AgentCatalogService.ReplaceAgentImage`). Bindings name Agents and are not rewritten. Each Agent gets one audit entry. |
 
 With a registry, a pass also **publishes what is already bound**: an Agent that
 names a *current* image by a local tag of `repository` has that image pushed

@@ -265,7 +265,7 @@ role and its grant belong to go-qrdb. The design is in the
 - The Software Factory modules: [SDLC](../sdlc/architecture.md),
   [projects](../projects/architecture.md),
   [pooled accounts](../accounts/architecture.md) and
-  [prompt sets](../software-factory/prompt-sets.md).
+  [prompt sets](../software-factory/engineering.md#prompt-sets).
 
 ## Distributed coordination: why QuicBaaS, and how it connects
 
@@ -1468,7 +1468,7 @@ it cannot be one.
 - Bind-mount allowlist — [Bind-Mount Allowlist Reference](../agent-fleet/engineering.md#bind-mount-allowlist)
 - Image integrity (a separate axis) — [Container Trust](#container-trust)
 - Where the checkout physically lives, and what bounds it —
-  [Workspace Storage Tiers](../software-factory/storage-tiers.md)
+  [Workspace Storage Tiers](../software-factory/architecture.md#workspace-storage-tiers)
 
 ### The rule
 

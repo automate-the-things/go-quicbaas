@@ -7229,7 +7229,7 @@ and the reviewer judging the new one.
 - `forge.ssh_host_key` travels on every surface the binding's other forge
   fields do: REST, gRPC (`ForgeConfig.ssh_host_key`, field 9), MCP, the Go SDK,
   the TypeScript SDK, `quicbaas sdlc binding` and the Projects binding dialog.
-- [docs/sdlc/binding.md](../docs/sdlc/binding.md) — the binding's `forge:`
+- [docs/sdlc/binding.md](docs/sdlc/engineering.md#the-project-binding) — the binding's `forge:`
   fields and the ssh checkout contract in full.
 
 - **A consumption ledger is now the single authority for what a pooled
@@ -8103,7 +8103,7 @@ and the reviewer judging the new one.
 - **One feature, one docs folder.** `docs/agent-orchestration/` (10 files),
   `docs/sdlc/` (7) and `docs/agentic-projects/` (5) described one product
   area across three top-level folders. They are now
-  [`docs/software-factory/`](../docs/software-factory/): five canonical files
+  [`docs/software-factory/`](docs/software-factory/): five canonical files
   covering the orchestration engine, agentic projects, pooled provider
   accounts, the SDLC module and prompt sets, plus the supplements
   `sdlc.md`, `projects.md`, `accounts.md`, `prompt-sets.md`,
@@ -9172,7 +9172,7 @@ and the reviewer judging the new one.
   condition — with a spent budget outranking it, because no sweep can return a
   task with no attempts left.
 
-  See [docs/sdlc/outcomes.md](../docs/sdlc/outcomes.md).
+  See [docs/sdlc/outcomes.md](docs/sdlc/architecture.md#outcomes-every-way-a-task-stops-and-what-reaches-the-issue).
 
 - **37 of 44 tenant sessions were `active` with nothing behind them.** On the
   burn-in node `GET /orchestrator/sessions` listed 44 sessions, 37 of them
@@ -9313,7 +9313,7 @@ and the reviewer judging the new one.
   is unchanged and now waits for it (`awaitLeaseReleased`, the same
   timer-and-ticker idiom as `awaitFinished`).
 
-  See [docs/software-factory/engineering.md](../docs/software-factory/engineering.md).
+  See [docs/software-factory/engineering.md](docs/software-factory/engineering.md).
 
 - **An untenanted turn wrote its transcript where nothing could read it, so
   every session the UI opened showed only `system joined`.** Every durable
@@ -9604,7 +9604,7 @@ and the reviewer judging the new one.
 
   All four job-record paths are now deliberately untenanted, documented where
   they are declared and in
-  [job-admission.md](../docs/software-factory/job-admission.md#the-attempt-history-a-task-can-be-read-back-through).
+  [job-admission.md](docs/accounts/architecture.md#reading-the-attempt-history-back).
   It has to be untenanted rather than tenanted: the restart scan enumerates
   every node's interrupted jobs before any request exists, and the reaper's
   death record is written for a tenant whose barrier may by then be sealed —

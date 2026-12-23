@@ -31,7 +31,7 @@ quicbaas iam policy test --tenant <tenant-id> \
 ```
 
 A custom role is created with `quicbaas iam role create`. Every role verb is in
-[cli.md](cli.md) and [iam/cli.md](../iam/cli.md#role-management).
+[cli.md](cli.md) and [iam/cli.md](../iam/cli.md#role).
 
 ## Common tasks
 

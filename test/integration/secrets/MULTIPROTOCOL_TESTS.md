@@ -259,7 +259,7 @@ If data assertions fail:
 ## Related Documentation
 
 - [Secrets Integration Tests](./secrets_integration_test.go) - Existing REST-only tests
-- [API Documentation](../../../docs/api/) - Protocol specifications
+- [API Documentation](../../../docs/multiprotocol-api/) - Protocol specifications
 - [gRPC Client](../../../pkg/api/grpc/client_secrets.go) - gRPC implementation
 - [QUIC Protocol](../../../pkg/api/quic/protocol.go) - QUIC operation codes
 - [MCP Tools](../../../pkg/api/mcp/tools_secrets.go) - MCP tool definitions

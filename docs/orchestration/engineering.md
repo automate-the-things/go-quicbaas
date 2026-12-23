@@ -1655,7 +1655,7 @@ how the third seam is reached for a workflow job:
 | Seam | Registration | What the engine does with it |
 |---|---|---|
 | `JobRunner` | `RegisterJobRunner(runner)` | Owns the state sequence of one shape of job. `JobConfig.Runner` selects it; empty resolves to the engine's own `workflow` runner. The runner declares its ordered non-terminal states, refuses a configuration it cannot drive before any goroutine or lease exists, and drives the job to a terminal state over the engine's `*JobRun` envelope. Full contract: [Job runners](#job-runners). |
-| `TaskSource` | `RegisterTaskSource(kind, source)` | The task-source poller (`orchestration.sweep_interval`) asks every source, per **autonomous** project (`Project.Autonomous`), for new work and creates auto-spawning tasks, adopting at most what admission left room for — the project quota, the fleet's fairly divided worker capacity, and the provider pool's usage headroom ([admission-and-readiness.md](../software-factory/admission-and-readiness.md)). The source declares the provenance kind its tasks carry and the runner its tasks run under; `TaskSourceKind` is open — the engine only knows `scheduler`, `operator`, `job`. Re-polling is idempotent through the task store's guarded source index. |
+| `TaskSource` | `RegisterTaskSource(kind, source)` | The task-source poller (`orchestration.sweep_interval`) asks every source, per **autonomous** project (`Project.Autonomous`), for new work and creates auto-spawning tasks, adopting at most what admission left room for — the project quota, the fleet's fairly divided worker capacity, and the provider pool's usage headroom ([admission-and-readiness.md](../software-factory/architecture.md#admission-and-readiness)). The source declares the provenance kind its tasks carry and the runner its tasks run under; `TaskSourceKind` is open — the engine only knows `scheduler`, `operator`, `job`. Re-polling is idempotent through the task store's guarded source index. |
 | Validator | `RegisterValidator(kind, fn)` | `review_criteria[].validator` names a kind; `handleValidate` (validating phase) and `handleReview` (reviewing phase) dispatch by kind. Unknown kinds are refused at workflow validation. The built-in `command` kind runs only commands in the operator allowlist `orchestration.verification_commands`, in the job's prepared directory, ON THE DAEMON. A module whose jobs work inside a container registers its own kind instead and runs the command through `JobContext.Container` — the same allowlist, the other side of the boundary; the SDLC module's `container_command` is the one such kind. |
 | `JobLifecycleHooks` | `RegisterJobHooks(name, hooks)` | Five moments. For the `workflow` runner the envelope resolves the set from `WorkflowSettings.Hooks` and `JobRun.SetState` fires the state-keyed moment; a module runner may instead call a moment directly through `JobRun.RunStage`, which still applies the operator's stage timeout, `JobStatus.stage` and the stage event, and which can re-run a moment (the `sdlc` runner re-runs `Reviewable` on each review round). The moments: `Prepare` (entering `initializing`, before any session spawns; returns the directory every session is spawned into), `Reviewable` (entering `reviewing`), `Complete` (entering `completing`), `Blocked` (entering `escalating`), `Discard` (once the job is over, however it ended, on a context detached from the job's own and bounded by `orchestration.stage_timeouts.cleanup`). A hook error fails the job with `failure_class: hook`. `JobStatus.stage` reports the last moment; a `stage` `JobEvent` is emitted per moment. |
 | Workflow | `WorkflowSettings.Hooks` | Selects the hook set per workflow; see the table above. |
@@ -1830,7 +1830,7 @@ node are specified in [../agent-fleet/engineering.md](../agent-fleet/engineering
 |----------|-------------|---------|
 | `QUICBAAS_ORCHESTRATION_ENABLED` | Enable orchestration service | `true` |
 | `QUICBAAS_ORCHESTRATION_HEARTBEAT_TIMEOUT` | Silence after which a fleet node counts as gone for session reconciliation | `90s` |
-| `QUICBAAS_ORCHESTRATION_LEAD_AGENT_AGENT_ID` | System-tenant [Agent](../software-factory/agents.md) the lead agent runs as | (none) |
+| `QUICBAAS_ORCHESTRATION_LEAD_AGENT_AGENT_ID` | System-tenant [Agent](../software-factory/engineering.md#agents) the lead agent runs as | (none) |
 | `QUICBAAS_ORCHESTRATION_LEAD_AGENT_POOL_ID` | Or the pool it fails over along | (none) |
 
 Check orchestrator health with `quicbaas orchestrator health --output json`.
@@ -2026,7 +2026,7 @@ competing answer. The `review` runner answers `review:<projectID>:#<number>`;
 the `preflight` runner answers `preflight:<projectID>`, and the `triage`
 runner answers `triage:<projectID>`, because a project's triage
 pass is about the project and not about one issue — see
-[triage.md](../sdlc/triage.md).
+[triage.md](../sdlc/engineering.md#triage).
 
 `OffProjectBudget` says the job does not spend a worker slot. It is carried
 on the record as `JobLease.OffBudget`, because the budget has three readers —
@@ -2184,7 +2184,7 @@ creates its own per-item Tasks.
 |---|---|---|
 | `workflow` (`ControlLoop`, registered by the engine's `init`) | a lead agent decomposes a description into a DAG of work items executed by workers | the engine's eleven non-terminal states |
 | `sdlc` (`pkg/sdlc/runner.go`, registered by the module) | one issue, one branch, one worker; no lead, no decomposition | `initializing → executing → validating → reviewing → (re-delegating → executing \| completing) → cleanup`, plus `escalating`. Its recovery answers per state (`runnerResumeStates`); `escalating` resumes at `escalating` so the park is delivered before the job fails |
-| `triage` (`pkg/sdlc/triage_runner.go`, registered by the module) | the front half of the loop: which issues are ready to be worked, and marks them. Per **project**, not per task; one session for however many issues it judges | `initializing → executing → cleanup`. See [triage.md](../sdlc/triage.md) |
+| `triage` (`pkg/sdlc/triage_runner.go`, registered by the module) | the front half of the loop: which issues are ready to be worked, and marks them. Per **project**, not per task; one session for however many issues it judges | `initializing → executing → cleanup`. See [triage.md](../sdlc/engineering.md#triage) |
 | `review` (`pkg/sdlc/review_runner.go`, registered by the module) | one pull request, one head, one verdict; a reviewer that writes no code | `initializing → executing → completing → cleanup`. Every interrupted review resumes at `initializing`: the forge is the record, and the first step asks it whether this head already carries this reviewer's verdict |
 | `preflight` (`pkg/sdlc/preflight_runner.go`, registered by the module) | runs a project's own verification commands once on its default branch, before autonomy is switched on; no agent session, and off the project's budget | `initializing → validating → cleanup` |
 
@@ -2397,7 +2397,7 @@ Both outer loops walk every tenant, then every autonomous project, on the
 `DefaultOrchestrationSweepInterval` tick (`pkg/config/config.go`). A verified
 webhook delivery runs them at once ([Nudges](#nudges)); the SDLC module's
 `discovery` setting chooses between polling, webhooks and both
-([review.md](../sdlc/review.md#discovery-modes--poll-webhook-both)).
+([review.md](../sdlc/engineering.md#discovery-modes--poll-webhook-both)).
 
 What the loops deliberately do not do:
 
@@ -2405,8 +2405,8 @@ What the loops deliberately do not do:
 - merge the two outer loops into one: they serve different stages, and the
   second exists to retry what the first missed;
 - ask an agent for work Go can do: classifying a red check
-  ([ci-failure-classification.md](../sdlc/ci-failure-classification.md)),
-  admission ([admission-and-readiness.md](../software-factory/admission-and-readiness.md)),
+  ([ci-failure-classification.md](../sdlc/architecture.md#ci-failure-classification)),
+  admission ([admission-and-readiness.md](../software-factory/architecture.md#admission-and-readiness)),
   the merge ([sdlc architecture](../sdlc/architecture.md)) and the credential
   tier ([the forge credential](#the-forge-credential)) are the engine's.
 
@@ -2455,7 +2455,7 @@ headroom, and the project's and tenant's own spend limits — and divides the fl
 aggregate bound cannot let one busy project starve every other. The fleet row
 above is that bound's last-ditch check at the lease, reading the same capacity
 the controller reads. See
-[admission-and-readiness.md](../software-factory/admission-and-readiness.md).
+[admission-and-readiness.md](../software-factory/architecture.md#admission-and-readiness).
 
 `CreateTask(..., AutoSpawn: true)` goes straight to `autoSpawnTask` and reaches
 neither sweep, so `checkProjectConcurrency` bounds it. The check runs
@@ -2506,7 +2506,7 @@ Per autonomous project, one sweep:
    fleet's free capacity divided fairly, and the provider pool's headroom — or
    from `MaxConcurrency − inflight` alone when no controller is wired, unbounded
    when the quota is zero
-   ([admission-and-readiness.md](../software-factory/admission-and-readiness.md));
+   ([admission-and-readiness.md](../software-factory/architecture.md#admission-and-readiness));
 4. builds the **candidates** — `AutoSpawn && SpawnedJobID == "" &&
    Status == pending && !Deferred(now) && !BudgetExhausted()` — ordered by
    `Priority` descending, then `CreatedAt` ascending, then ID;

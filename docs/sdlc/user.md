@@ -46,7 +46,7 @@ review and a merge. Do these steps in this order on a live node.
      the task for an operator.
    - `--autonomous` sets the autonomy switch by hand for a project that is not
      going to be bound; see
-     [Autonomous projects](../orchestration/autonomy-and-dispatch.md).
+     [Autonomous projects](../orchestration/engineering.md#autonomous-projects).
 
 2. **Store the forge token and webhook secret** in the tenant's secrets
    (`quicbaas secrets put <path>`), then **bind**:

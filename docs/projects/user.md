@@ -64,7 +64,7 @@ quicbaas project update "$PROJECT_ID" --autonomous
 
 What autonomy turns on, and how `--max-concurrency` and `--context-repo`
 bound it, is in
-[autonomy and dispatch](../orchestration/autonomy-and-dispatch.md).
+[autonomy and dispatch](../orchestration/engineering.md#autonomous-projects).
 
 ## Grant fleet nodes a role
 
@@ -154,7 +154,7 @@ quicbaas project update "$PROJECT_ID" \
 
 `persistent` keeps the workspace between runs; `ephemeral` puts it on a tmpfs
 of the given size. What each tier costs and guarantees is in
-[storage tiers](../software-factory/storage-tiers.md).
+[storage tiers](../software-factory/architecture.md#workspace-storage-tiers).
 
 ## Look up a project by name
 
