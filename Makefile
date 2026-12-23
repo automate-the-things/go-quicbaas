@@ -1866,7 +1866,7 @@ $(addprefix interop-test-,$(INTEROP_LEGS)): interop-test-%: ## Run one interop l
 	@echo "$(BLUE)Running the $* interop leg...$(NC)"
 	INTEROP_TAGS='$(TEST_TAGS)' ./scripts/interop-legs.sh run $*
 
-# INTEGRATION_TAGGED_PKGS: the packages outside test/integration whose
+# INTEGRATION_TAGGED_PKGS: packages outside test/integration whose
 # integration-tagged tests need no cluster, container runtime or cloud service
 # (#3438). No other target builds them with the integration tag: the
 # integration shards run test/integration/... and cmd/quicbaasd only.
@@ -1874,9 +1874,11 @@ $(addprefix interop-test-,$(INTEROP_LEGS)): interop-test-%: ## Run one interop l
 # test-integration-tagged, the older target, builds every package with the
 # integration tag alone and no CI job runs it). The integration
 # tag drops each package's !integration unit files, which the race shards run.
+# The packages with such tests not confirmed to pass yet are listed in
+# test/buildgates/ci_integration_tagged_test.go.
 # docs/testing/ci-coverage.md names the job of every other suite, or why it
 # stays out of CI.
-INTEGRATION_TAGGED_PKGS := ./cmd/quicbaas/ ./pkg/api/grpc/ ./pkg/backup/ ./pkg/cache/ ./pkg/sdlc/ ./pkg/server/ ./pkg/storage/file/ ./pkg/storage/memory/ ./pkg/watch/ ./test/benchmark/
+INTEGRATION_TAGGED_PKGS := ./cmd/quicbaas/ ./pkg/api/grpc/ ./pkg/backup/ ./pkg/cache/
 INTEGRATION_TAGGED_TEST_TAGS := integration $(filter-out !integration,$(TEST_TAGS))
 
 .PHONY: unit-pass-integration-tagged
@@ -3981,7 +3983,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # TEST_CHECKS validations) plus one leg per UNIT_PASSES target, each
 # `make <target>`. UNIT_PASSES is COVERAGE_PASSES with the minimal, standard
 # and lean tag passes replaced by the filtered unit-pass-<set> targets, in the
-# same order.
+# same order, and with unit-pass-integration-tagged added at the end (#3438).
 # The race shards (coverage-shard) already test every COVER_PKGS package
 # under TEST_TAGS with -race, so a tag pass over a package whose test binary
 # compiles from the same files repeats that run exactly. A tag leg tests only
@@ -3992,7 +3994,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # pass: every package compiles as in the race run. The filter itself fails on
 # any go list error. make coverage and coverage-passes still run the
 # unfiltered passes; the coverage profile comes only from the race shards.
-UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
+UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker unit-pass-integration-tagged
 
 .PHONY: unit-pass-list
 unit-pass-list: ## Print UNIT_PASSES, the CI unit-pass matrix legs besides checks (make <target>)

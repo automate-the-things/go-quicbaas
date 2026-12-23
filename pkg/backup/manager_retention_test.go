@@ -78,7 +78,6 @@ func TestBackupManager_ApplyRetentionPolicy_MaxBackups(t *testing.T) {
 	assert.Len(t, list.Backups, 3)
 }
 
-
 // TestBackupManager_ApplyRetentionPolicy_MaxBackupsDeletesTheOldest gives the
 // backups that list first by id the oldest times, so a retention pass that
 // trusts the id order keeps the wrong ones.
