@@ -7,23 +7,26 @@ Every key of the `Config` struct in `pkg/config`, the struct `quicbaasd` loads a
 ## How the configuration is loaded
 
 1. The loader starts from `DefaultConfig()`. The **Default** column is the value it sets; an empty cell is the Go zero value (`false`, `0`, `""`, empty list). Some components substitute their own value for a zero at run time.
-2. It reads one YAML file: the path given to `--config`, or else the first `quicbaas.yaml` found in `.`, `/etc/quicbaas` and `$HOME/.quicbaas`. No file found means defaults; a file that exists but cannot be read or parsed stops the start.
+2. It reads one YAML file: the path given to `--config`, or else the first `quicbaas.yaml` or `config.yaml` found in `/etc/quicbaas`, `$HOME/.quicbaas` and `.`. No file found means defaults; a file that exists but cannot be read or parsed stops the start.
 3. Environment variables override the file. A variable is `QUICBAAS_` followed by the key in upper case with `.` replaced by `_`.
    - A name without a mark is read even when the file does not set the key.
-   - A name marked ¹ is read only when the file sets the key (or a `quicbaasd` flag is bound to it).
+   - A name marked ¹ is read only when the file sets the key.
+   - The marks describe `quicbaasd`. A program that embeds the node and loads its file with `config.Load` reads a different set of variables without the file key: the keys `config.Loader` binds and the variables its `applyEnvironmentOverrides` reads.
    - Keys inside a map (`<name>`) or a list (`[]`) have no variable.
-4. TLS cannot be turned off: the `TLSEnabled` field of `security` has no key (`mapstructure:"-"`), and the loader sets it to `true` after decoding.
+4. `TLS` cannot be turned off: the loader sets `security.tls_enabled` to `true` after decoding, and the key is not read from the file.
 5. When the file or environment sets `storage.data_dir` and not `storage.wal_dir`, `storage.wal_dir` becomes `<data_dir>/wal`.
-6. A removed key the module no longer reads is refused by name, and the start stops.
+6. A removed key is refused by name, and the start stops.
+7. `quicbaasd` then validates the configuration (`config.Validate`) and refuses to start on an error.
 
 Key ² marks a field that carries no `mapstructure` tag. The loader reads it under the lower-cased Go field name shown (for example `kms.software.keydir`); the `yaml` tag on the field (`key_dir`) is not read.
 
 ### Variables that do not follow the key name
 
-| Variable | Sets |
-|---|---|
-| `QUICBAAS_ENABLE_SCHEDULER` | `scheduler.enabled` |
-| `QUICBAAS_OBJECTSTORAGE_ENABLED` | `object_storage.enabled` |
+| Variable | Sets | Read by |
+|---|---|---|
+| `QUICBAAS_ENABLE_SCHEDULER` | `scheduler.enabled` | `quicbaasd` and `config.Load` |
+| `QUICBAAS_OBJECTSTORAGE_ENABLED` | `object_storage.enabled` | `config.Load` |
+| `QUICBAAS_DEVCLUSTER_HOST` | `devcluster.host` |
 
 The structs `InferenceConfig`, `ObjectStoreFullConfig`, `NodeObjectStorageConfig`, `PartitionConfig` and `ShardConfig` in `pkg/config` are not part of `Config`; the daemon file does not set them.
 
@@ -39,25 +42,25 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `server.host` | `string` | `"127.0.0.1"` | `QUICBAAS_SERVER_HOST` |
 | `server.expose_shard_header` | `bool` | `true` | `QUICBAAS_SERVER_EXPOSE_SHARD_HEADER` ¹ |
 | `server.trusted_proxies` | `[]string` |  | `QUICBAAS_SERVER_TRUSTED_PROXIES` ¹ |
-| `server.sealed_bind_host` | `string` | `"127.0.0.1"` | `QUICBAAS_SERVER_SEALED_BIND_HOST` |
+| `server.sealed_bind_host` | `string` | `"127.0.0.1"` | `QUICBAAS_SERVER_SEALED_BIND_HOST` ¹ |
 | `server.additional_san_dns` | `[]string` |  | `QUICBAAS_SERVER_ADDITIONAL_SAN_DNS` ¹ |
 | `server.additional_san_ips` | `[]string` |  | `QUICBAAS_SERVER_ADDITIONAL_SAN_IPS` ¹ |
 | `server.embedded` | `bool` | `false` | `QUICBAAS_SERVER_EMBEDDED` ¹ |
-| `server.embedded_fleet_node.enabled` | `bool` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_ENABLED` ¹ |
-| `server.embedded_fleet_node.backends` | `[]string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_BACKENDS` ¹ |
-| `server.embedded_fleet_node.ollama_url` | `string` | `"http://localhost:11434"` | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_OLLAMA_URL` ¹ |
-| `server.embedded_fleet_node.host_affinity` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_HOST_AFFINITY` ¹ |
-| `server.embedded_fleet_node.gpu_available` | `bool` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_GPU_AVAILABLE` ¹ |
-| `server.embedded_fleet_node.data_dir` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_DATA_DIR` ¹ |
-| `server.embedded_fleet_node.sandbox_policy` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_SANDBOX_POLICY` ¹ |
+| `server.embedded_fleet_node.enabled` | `bool` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_ENABLED` |
+| `server.embedded_fleet_node.backends` | `[]string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_BACKENDS` |
+| `server.embedded_fleet_node.ollama_url` | `string` | `"http://localhost:11434"` | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_OLLAMA_URL` |
+| `server.embedded_fleet_node.host_affinity` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_HOST_AFFINITY` |
+| `server.embedded_fleet_node.gpu_available` | `bool` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_GPU_AVAILABLE` |
+| `server.embedded_fleet_node.data_dir` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_DATA_DIR` |
+| `server.embedded_fleet_node.sandbox_policy` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_SANDBOX_POLICY` |
 | `server.embedded_fleet_node.sandbox_network` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_SANDBOX_NETWORK` ¹ |
 | `server.embedded_fleet_node.sandbox_cap_add` | `[]string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_SANDBOX_CAP_ADD` ¹ |
 | `server.embedded_fleet_node.sandbox_pids_limit` | `int64` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_SANDBOX_PIDS_LIMIT` ¹ |
 | `server.embedded_fleet_node.sandbox_ulimits` | `[]string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_SANDBOX_ULIMITS` ¹ |
-| `server.embedded_fleet_node.sandbox_image` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_SANDBOX_IMAGE` ¹ |
+| `server.embedded_fleet_node.sandbox_image` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_SANDBOX_IMAGE` |
 | `server.embedded_fleet_node.image_map` | `map[string]string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_IMAGE_MAP` ¹ |
-| `server.embedded_fleet_node.image_registry` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_IMAGE_REGISTRY` ¹ |
-| `server.embedded_fleet_node.auto_pull` | `bool` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_AUTO_PULL` ¹ |
+| `server.embedded_fleet_node.image_registry` | `string` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_IMAGE_REGISTRY` |
+| `server.embedded_fleet_node.auto_pull` | `bool` |  | `QUICBAAS_SERVER_EMBEDDED_FLEET_NODE_AUTO_PULL` |
 | `server.grpc.enabled` | `bool` | `true` | `QUICBAAS_SERVER_GRPC_ENABLED` |
 | `server.grpc.port` | `int` | `9443` | `QUICBAAS_SERVER_GRPC_PORT` |
 | `server.grpc.bind_address` | `string` |  | `QUICBAAS_SERVER_GRPC_BIND_ADDRESS` ¹ |
@@ -79,20 +82,20 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `server.unix.socket` | `string` | `$HOME/quicbaas.sock` (`./quicbaas.sock` without a home directory) | `QUICBAAS_SERVER_UNIX_SOCKET` |
 | `server.unix.bind_address` | `string` |  | `QUICBAAS_SERVER_UNIX_BIND_ADDRESS` ¹ |
 | `server.acme.allow_private_challenge_targets` | `bool` |  | `QUICBAAS_SERVER_ACME_ALLOW_PRIVATE_CHALLENGE_TARGETS` ¹ |
-| `server.secure_memory_budget_mib` | `int64` |  | `QUICBAAS_SERVER_SECURE_MEMORY_BUDGET_MIB` ¹ |
-| `server.read_timeout` | `time.Duration` | 30s | `QUICBAAS_SERVER_READ_TIMEOUT` ¹ |
-| `server.write_timeout` | `time.Duration` | 30s | `QUICBAAS_SERVER_WRITE_TIMEOUT` ¹ |
-| `server.idle_timeout` | `time.Duration` | 60s | `QUICBAAS_SERVER_IDLE_TIMEOUT` ¹ |
+| `server.secure_memory_budget_mib` | `int64` |  | `QUICBAAS_SERVER_SECURE_MEMORY_BUDGET_MIB` |
+| `server.read_timeout` | `time.Duration` | 30s | `QUICBAAS_SERVER_READ_TIMEOUT` |
+| `server.write_timeout` | `time.Duration` | 30s | `QUICBAAS_SERVER_WRITE_TIMEOUT` |
+| `server.idle_timeout` | `time.Duration` | 60s | `QUICBAAS_SERVER_IDLE_TIMEOUT` |
 | `server.shutdown_timeout` | `time.Duration` | 30s | `QUICBAAS_SERVER_SHUTDOWN_TIMEOUT` ¹ |
 | `server.max_connections` | `int` | `1000` | `QUICBAAS_SERVER_MAX_CONNECTIONS` ¹ |
-| `server.shards` | `[]uint64` |  | `QUICBAAS_SERVER_SHARDS` ¹ |
-| `server.entity_shard_pins` | `map[string]uint64` |  | `QUICBAAS_SERVER_ENTITY_SHARD_PINS` ¹ |
+| `server.shards` | `[]uint64` |  | `QUICBAAS_SERVER_SHARDS` |
+| `server.entity_shard_pins` | `map[string]uint64` |  | `QUICBAAS_SERVER_ENTITY_SHARD_PINS` |
 
 ### devcluster
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `devcluster.host` | `string` |  | `QUICBAAS_DEVCLUSTER_HOST` |
+| `devcluster.host` | `string` |  | `QUICBAAS_DEVCLUSTER_HOST` ¹ |
 | `devcluster.node_count` | `int` |  | `QUICBAAS_DEVCLUSTER_NODE_COUNT` ¹ |
 | `devcluster.data_dir` | `string` |  | `QUICBAAS_DEVCLUSTER_DATA_DIR` ¹ |
 | `devcluster.base_ports.grpc` | `int` |  | `QUICBAAS_DEVCLUSTER_BASE_PORTS_GRPC` ¹ |
@@ -105,20 +108,20 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `raft.node_id` | `uint64` | `1` | `QUICBAAS_RAFT_NODE_ID` ¹ |
-| `raft.deployment_id` | `uint64` |  | `QUICBAAS_RAFT_DEPLOYMENT_ID` ¹ |
+| `raft.node_id` | `uint64` | `1` | `QUICBAAS_RAFT_NODE_ID` |
+| `raft.deployment_id` | `uint64` |  | `QUICBAAS_RAFT_DEPLOYMENT_ID` |
 | `raft.election_rtt` | `uint64` | `10` | `QUICBAAS_RAFT_ELECTION_RTT` ¹ |
 | `raft.heartbeat_rtt` | `uint64` | `1` | `QUICBAAS_RAFT_HEARTBEAT_RTT` ¹ |
 | `raft.snapshot_entries` | `uint64` | `10000` | `QUICBAAS_RAFT_SNAPSHOT_ENTRIES` ¹ |
 | `raft.compaction_overhead` | `uint64` | `5000` | `QUICBAAS_RAFT_COMPACTION_OVERHEAD` ¹ |
 | `raft.request_timeout` | `time.Duration` | 5s | `QUICBAAS_RAFT_REQUEST_TIMEOUT` ¹ |
 | `raft.rtt_millisecond` | `uint64` | `200` | `QUICBAAS_RAFT_RTT_MILLISECOND` ¹ |
-| `raft.raft_address` | `string` | `"127.0.0.1:63000"` | `QUICBAAS_RAFT_RAFT_ADDRESS` |
-| `raft.join_addresses` | `[]string` |  | `QUICBAAS_RAFT_JOIN_ADDRESSES` ¹ |
-| `raft.member_identities` | `[]string` |  | `QUICBAAS_RAFT_MEMBER_IDENTITIES` ¹ |
-| `raft.listen_address` | `string` |  | `QUICBAAS_RAFT_LISTEN_ADDRESS` |
-| `raft.listen_host` | `string` |  | `QUICBAAS_RAFT_LISTEN_HOST` |
-| `raft.mutual_tls` | `bool` | `true` | `QUICBAAS_RAFT_MUTUAL_TLS` |
+| `raft.raft_address` | `string` | `"127.0.0.1:63000"` | `QUICBAAS_RAFT_RAFT_ADDRESS` ¹ |
+| `raft.join_addresses` | `[]string` |  | `QUICBAAS_RAFT_JOIN_ADDRESSES` |
+| `raft.member_identities` | `[]string` |  | `QUICBAAS_RAFT_MEMBER_IDENTITIES` |
+| `raft.listen_address` | `string` |  | `QUICBAAS_RAFT_LISTEN_ADDRESS` ¹ |
+| `raft.listen_host` | `string` |  | `QUICBAAS_RAFT_LISTEN_HOST` ¹ |
+| `raft.mutual_tls` | `bool` | `true` | `QUICBAAS_RAFT_MUTUAL_TLS` ¹ |
 | `raft.max_in_mem_log_size` | `uint64` | 64 MiB (67108864) | `QUICBAAS_RAFT_MAX_IN_MEM_LOG_SIZE` ¹ |
 | `raft.max_send_queue_size` | `uint64` | `1024` | `QUICBAAS_RAFT_MAX_SEND_QUEUE_SIZE` ¹ |
 | `raft.max_receive_queue_size` | `uint64` | `1024` | `QUICBAAS_RAFT_MAX_RECEIVE_QUEUE_SIZE` ¹ |
@@ -134,7 +137,7 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `raft.leader_wait_timeout` | `time.Duration` |  | `QUICBAAS_RAFT_LEADER_WAIT_TIMEOUT` ¹ |
 | `raft.join_timeout` | `time.Duration` |  | `QUICBAAS_RAFT_JOIN_TIMEOUT` ¹ |
 | `raft.min_nodes` | `int` |  | `QUICBAAS_RAFT_MIN_NODES` ¹ |
-| `raft.join` | `bool` |  | `QUICBAAS_RAFT_JOIN` ¹ |
+| `raft.join` | `bool` |  | `QUICBAAS_RAFT_JOIN` |
 | `raft.tls_cert_file` | `string` |  | `QUICBAAS_RAFT_TLS_CERT_FILE` |
 | `raft.tls_key_file` | `string` |  | `QUICBAAS_RAFT_TLS_KEY_FILE` |
 | `raft.tls_ca_file` | `string` |  | `QUICBAAS_RAFT_TLS_CA_FILE` |
@@ -183,19 +186,19 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `security.tls_cert_file` | `string` |  | `QUICBAAS_SECURITY_TLS_CERT_FILE` ¹ |
-| `security.tls_key_file` | `string` |  | `QUICBAAS_SECURITY_TLS_KEY_FILE` ¹ |
-| `security.tls_ca_file` | `string` |  | `QUICBAAS_SECURITY_TLS_CA_FILE` ¹ |
+| `security.tls_cert_file` | `string` |  | `QUICBAAS_SECURITY_TLS_CERT_FILE` |
+| `security.tls_key_file` | `string` |  | `QUICBAAS_SECURITY_TLS_KEY_FILE` |
+| `security.tls_ca_file` | `string` |  | `QUICBAAS_SECURITY_TLS_CA_FILE` |
 | `security.tls_client_auth` | `bool` |  | `QUICBAAS_SECURITY_TLS_CLIENT_AUTH` |
 | `security.require_mtls` | `bool` |  | `QUICBAAS_SECURITY_REQUIRE_MTLS` ¹ |
-| `security.fips_mode` | `bool` |  | `QUICBAAS_SECURITY_FIPS_MODE` ¹ |
+| `security.fips_mode` | `bool` |  | `QUICBAAS_SECURITY_FIPS_MODE` |
 | `security.encryption_algorithm` | `string` |  | `QUICBAAS_SECURITY_ENCRYPTION_ALGORITHM` ¹ |
 | `security.seal_enabled` | `bool` | `false` | `QUICBAAS_SECURITY_SEAL_ENABLED` ¹ |
-| `security.require_authz` | `bool` | `true` | `QUICBAAS_SECURITY_REQUIRE_AUTHZ` |
-| `security.insecure_dev_mode` | `bool` |  | `QUICBAAS_SECURITY_INSECURE_DEV_MODE` |
+| `security.require_authz` | `bool` | `true` | `QUICBAAS_SECURITY_REQUIRE_AUTHZ` ¹ |
+| `security.insecure_dev_mode` | `bool` |  | `QUICBAAS_SECURITY_INSECURE_DEV_MODE` ¹ |
 | `security.embedded_system_principal` | `string` |  | `QUICBAAS_SECURITY_EMBEDDED_SYSTEM_PRINCIPAL` ¹ |
-| `security.authz_mode` | `string` | `"hybrid"` | `QUICBAAS_SECURITY_AUTHZ_MODE` |
-| `security.liveness_cache_ttl` | `time.Duration` | 15s | `QUICBAAS_SECURITY_LIVENESS_CACHE_TTL` |
+| `security.authz_mode` | `string` | `"hybrid"` | `QUICBAAS_SECURITY_AUTHZ_MODE` ¹ |
+| `security.liveness_cache_ttl` | `time.Duration` | 15s | `QUICBAAS_SECURITY_LIVENESS_CACHE_TTL` ¹ |
 | `security.authorization.provider` | `string` | `"rbac"` | `QUICBAAS_SECURITY_AUTHORIZATION_PROVIDER` ¹ |
 | `security.authorization.rbac.enabled` | `bool` | `true` | `QUICBAAS_SECURITY_AUTHORIZATION_RBAC_ENABLED` ¹ |
 | `security.authorization.rbac.default_role` | `string` |  | `QUICBAAS_SECURITY_AUTHORIZATION_RBAC_DEFAULT_ROLE` ¹ |
@@ -254,17 +257,17 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `iam.webauthn.resident_key_requirement` | `string` |  | `QUICBAAS_IAM_WEBAUTHN_RESIDENT_KEY_REQUIREMENT` ¹ |
 | `iam.webauthn.authenticator_attachment` | `string` |  | `QUICBAAS_IAM_WEBAUTHN_AUTHENTICATOR_ATTACHMENT` ¹ |
 | `iam.webauthn.debug` | `bool` |  | `QUICBAAS_IAM_WEBAUTHN_DEBUG` ¹ |
-| `iam.self_service_registration.enabled` | `bool` |  | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_ENABLED` |
-| `iam.self_service_registration.require_admin_approval` | `bool` | `true` | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_REQUIRE_ADMIN_APPROVAL` |
-| `iam.self_service_registration.require_email_verification` | `bool` |  | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_REQUIRE_EMAIL_VERIFICATION` |
-| `iam.self_service_registration.default_role` | `string` | `"User"` | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_DEFAULT_ROLE` |
+| `iam.self_service_registration.enabled` | `bool` |  | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_ENABLED` ¹ |
+| `iam.self_service_registration.require_admin_approval` | `bool` | `true` | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_REQUIRE_ADMIN_APPROVAL` ¹ |
+| `iam.self_service_registration.require_email_verification` | `bool` |  | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_REQUIRE_EMAIL_VERIFICATION` ¹ |
+| `iam.self_service_registration.default_role` | `string` | `"User"` | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_DEFAULT_ROLE` ¹ |
 | `iam.self_service_registration.allowed_isolation_modes` | `[]string` |  | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_ALLOWED_ISOLATION_MODES` ¹ |
-| `iam.self_service_registration.default_isolation_mode` | `string` | `"keyspace"` | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_DEFAULT_ISOLATION_MODE` |
-| `iam.self_service_registration.tenant_barrier_volume_pool` | `string` | `"default"` | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_TENANT_BARRIER_VOLUME_POOL` |
+| `iam.self_service_registration.default_isolation_mode` | `string` | `"keyspace"` | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_DEFAULT_ISOLATION_MODE` ¹ |
+| `iam.self_service_registration.tenant_barrier_volume_pool` | `string` | `"default"` | `QUICBAAS_IAM_SELF_SERVICE_REGISTRATION_TENANT_BARRIER_VOLUME_POOL` ¹ |
 | `iam.dynamic_client_registration.enabled` | `bool` |  | `QUICBAAS_IAM_DYNAMIC_CLIENT_REGISTRATION_ENABLED` ¹ |
 | `iam.dynamic_client_registration.anonymous_tenant_id` | `string` |  | `QUICBAAS_IAM_DYNAMIC_CLIENT_REGISTRATION_ANONYMOUS_TENANT_ID` ¹ |
-| `iam.spiffe_trust_domain` | `string` |  | `QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN` |
-| `iam.login_rate_per_min` | `int` |  | `QUICBAAS_IAM_LOGIN_RATE_PER_MIN` |
+| `iam.spiffe_trust_domain` | `string` |  | `QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN` ¹ |
+| `iam.login_rate_per_min` | `int` |  | `QUICBAAS_IAM_LOGIN_RATE_PER_MIN` ¹ |
 | `iam.gdpr.deletion_grace_period_days` | `int` |  | `QUICBAAS_IAM_GDPR_DELETION_GRACE_PERIOD_DAYS` ¹ |
 
 ### backup
@@ -275,9 +278,9 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `backup.storage_backend` | `string` |  | `QUICBAAS_BACKUP_STORAGE_BACKEND` |
 | `backup.default_compression` | `string` | `"zstd"` | `QUICBAAS_BACKUP_DEFAULT_COMPRESSION` |
 | `backup.default_encryption` | `string` | `"aes-256-gcm"` | `QUICBAAS_BACKUP_DEFAULT_ENCRYPTION` |
-| `backup.encryption_key` | `string` |  | `QUICBAAS_BACKUP_ENCRYPTION_KEY` ¹ |
+| `backup.encryption_key` | `string` |  | `QUICBAAS_BACKUP_ENCRYPTION_KEY` |
 | `backup.work_dir` | `string` |  | `QUICBAAS_BACKUP_WORK_DIR` |
-| `backup.timeout` | `time.Duration` |  | `QUICBAAS_BACKUP_TIMEOUT` |
+| `backup.timeout` | `time.Duration` |  | `QUICBAAS_BACKUP_TIMEOUT` ¹ |
 
 ### object_storage
 
@@ -300,18 +303,18 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `logging.level` | `string` | `"info"` | `QUICBAAS_LOGGING_LEVEL` ¹ |
-| `logging.format` | `string` | `"json"` | `QUICBAAS_LOGGING_FORMAT` ¹ |
-| `logging.output` | `string` | `"stdout"` | `QUICBAAS_LOGGING_OUTPUT` ¹ |
-| `logging.file` | `string` |  | `QUICBAAS_LOGGING_FILE` ¹ |
+| `logging.level` | `string` | `"info"` | `QUICBAAS_LOGGING_LEVEL` |
+| `logging.format` | `string` | `"json"` | `QUICBAAS_LOGGING_FORMAT` |
+| `logging.output` | `string` | `"stdout"` | `QUICBAAS_LOGGING_OUTPUT` |
+| `logging.file` | `string` |  | `QUICBAAS_LOGGING_FILE` |
 | `logging.component` | `string` |  | `QUICBAAS_LOGGING_COMPONENT` ¹ |
 
 ### discovery
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `discovery.enabled` | `bool` | `true` | `QUICBAAS_DISCOVERY_ENABLED` ¹ |
-| `discovery.type` | `string` | `"multicast"` | `QUICBAAS_DISCOVERY_TYPE` ¹ |
+| `discovery.enabled` | `bool` | `true` | `QUICBAAS_DISCOVERY_ENABLED` |
+| `discovery.type` | `string` | `"multicast"` | `QUICBAAS_DISCOVERY_TYPE` |
 | `discovery.namespace` | `string` |  | `QUICBAAS_DISCOVERY_NAMESPACE` ¹ |
 | `discovery.label_selector` | `string` |  | `QUICBAAS_DISCOVERY_LABEL_SELECTOR` ¹ |
 | `discovery.update_interval` | `time.Duration` |  | `QUICBAAS_DISCOVERY_UPDATE_INTERVAL` ¹ |
@@ -324,7 +327,7 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `discovery.multicast.broadcast_interval` | `time.Duration` |  | `QUICBAAS_DISCOVERY_MULTICAST_BROADCAST_INTERVAL` ¹ |
 | `discovery.multicast.peer_ttl` | `time.Duration` |  | `QUICBAAS_DISCOVERY_MULTICAST_PEER_TTL` ¹ |
 | `discovery.multicast.cluster_secret` | `string` |  | `QUICBAAS_DISCOVERY_MULTICAST_CLUSTER_SECRET` ¹ |
-| `discovery.static_peers` | `[]string` |  | `QUICBAAS_DISCOVERY_STATIC_PEERS` ¹ |
+| `discovery.static_peers` | `[]string` |  | `QUICBAAS_DISCOVERY_STATIC_PEERS` |
 | `discovery.dns_name` | `string` |  | `QUICBAAS_DISCOVERY_DNS_NAME` ¹ |
 | `discovery.dns_interval` | `time.Duration` |  | `QUICBAAS_DISCOVERY_DNS_INTERVAL` ¹ |
 
@@ -360,9 +363,9 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `kms.enabled` | `bool` | `true` | `QUICBAAS_KMS_ENABLED` ¹ |
-| `kms.backend` | `BackendType` | `BackendTypeSoftware` (software backend) | `QUICBAAS_KMS_BACKEND` ¹ |
-| `kms.enabled_backends` | `[]BackendType` |  | `QUICBAAS_KMS_ENABLED_BACKENDS` ¹ |
+| `kms.enabled` | `bool` | `true` | `QUICBAAS_KMS_ENABLED` |
+| `kms.backend` | `BackendType` | `BackendTypeSoftware` (software backend) | `QUICBAAS_KMS_BACKEND` |
+| `kms.enabled_backends` | `[]BackendType` |  | `QUICBAAS_KMS_ENABLED_BACKENDS` |
 | `kms.raft.shard_id` | `uint64` |  | `QUICBAAS_KMS_RAFT_SHARD_ID` ¹ |
 | `kms.raft.replica_count` | `int` |  | `QUICBAAS_KMS_RAFT_REPLICA_COUNT` ¹ |
 | `kms.raft.quorum` | `int` |  | `QUICBAAS_KMS_RAFT_QUORUM` ¹ |
@@ -410,7 +413,7 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `secrets.enabled` | `bool` | `true` | `QUICBAAS_SECRETS_ENABLED` ¹ |
+| `secrets.enabled` | `bool` | `true` | `QUICBAAS_SECRETS_ENABLED` |
 | `secrets.raft.shard_id` | `uint64` |  | `QUICBAAS_SECRETS_RAFT_SHARD_ID` ¹ |
 | `secrets.raft.replica_count` | `int` |  | `QUICBAAS_SECRETS_RAFT_REPLICA_COUNT` ¹ |
 | `secrets.encryption.default_key_id` | `string` |  | `QUICBAAS_SECRETS_ENCRYPTION_DEFAULT_KEY_ID` ¹ |
@@ -423,8 +426,8 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `vector.enabled` | `bool` | `true` | `QUICBAAS_VECTOR_ENABLED` ¹ |
-| `vector.shard_id` | `uint64` |  | `QUICBAAS_VECTOR_SHARD_ID` ¹ |
+| `vector.enabled` | `bool` | `true` | `QUICBAAS_VECTOR_ENABLED` |
+| `vector.shard_id` | `uint64` |  | `QUICBAAS_VECTOR_SHARD_ID` |
 | `vector.storage_path` | `string` |  | `QUICBAAS_VECTOR_STORAGE_PATH` ¹ |
 | `vector.default_index_type` | `string` |  | `QUICBAAS_VECTOR_DEFAULT_INDEX_TYPE` ¹ |
 | `vector.hnsw.m` | `int` |  | `QUICBAAS_VECTOR_HNSW_M` ¹ |
@@ -456,9 +459,9 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `timeseries.enabled` | `bool` | `false` | `QUICBAAS_TIMESERIES_ENABLED` ¹ |
-| `timeseries.shard_id` | `uint64` | `1` | `QUICBAAS_TIMESERIES_SHARD_ID` ¹ |
-| `timeseries.storage_path` | `string` | `""` | `QUICBAAS_TIMESERIES_STORAGE_PATH` ¹ |
+| `timeseries.enabled` | `bool` | `false` | `QUICBAAS_TIMESERIES_ENABLED` |
+| `timeseries.shard_id` | `uint64` | `1` | `QUICBAAS_TIMESERIES_SHARD_ID` |
+| `timeseries.storage_path` | `string` | `""` | `QUICBAAS_TIMESERIES_STORAGE_PATH` |
 | `timeseries.retention.default_days` | `int` | `30` | `QUICBAAS_TIMESERIES_RETENTION_DEFAULT_DAYS` ¹ |
 | `timeseries.retention.check_interval` | `time.Duration` | 1h | `QUICBAAS_TIMESERIES_RETENTION_CHECK_INTERVAL` ¹ |
 | `timeseries.query.max_points` | `int` | `100000` | `QUICBAAS_TIMESERIES_QUERY_MAX_POINTS` ¹ |
@@ -472,10 +475,10 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `ollama.enabled` | `bool` | `true` | `QUICBAAS_OLLAMA_ENABLED` |
 | `ollama.base_url` | `string` | `"http://localhost:11434"` | `QUICBAAS_OLLAMA_BASE_URL` |
 | `ollama.default_embedding_model` | `string` |  | `QUICBAAS_OLLAMA_DEFAULT_EMBEDDING_MODEL` |
-| `ollama.timeout` | `time.Duration` |  | `QUICBAAS_OLLAMA_TIMEOUT` |
-| `ollama.max_retries` | `int` |  | `QUICBAAS_OLLAMA_MAX_RETRIES` |
-| `ollama.retry_backoff` | `time.Duration` |  | `QUICBAAS_OLLAMA_RETRY_BACKOFF` |
-| `ollama.health_check_interval` | `time.Duration` |  | `QUICBAAS_OLLAMA_HEALTH_CHECK_INTERVAL` |
+| `ollama.timeout` | `time.Duration` |  | `QUICBAAS_OLLAMA_TIMEOUT` ¹ |
+| `ollama.max_retries` | `int` |  | `QUICBAAS_OLLAMA_MAX_RETRIES` ¹ |
+| `ollama.retry_backoff` | `time.Duration` |  | `QUICBAAS_OLLAMA_RETRY_BACKOFF` ¹ |
+| `ollama.health_check_interval` | `time.Duration` |  | `QUICBAAS_OLLAMA_HEALTH_CHECK_INTERVAL` ¹ |
 
 ### rag
 
@@ -483,7 +486,7 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 |---|---|---|---|
 | `rag.enabled` | `bool` |  | `QUICBAAS_RAG_ENABLED` ¹ |
 | `rag.index_path` | `string` |  | `QUICBAAS_RAG_INDEX_PATH` ¹ |
-| `rag.ingest_root` | `string` |  | `QUICBAAS_RAG_INGEST_ROOT` ¹ |
+| `rag.ingest_root` | `string` |  | `QUICBAAS_RAG_INGEST_ROOT` |
 | `rag.embedding.provider` | `string` |  | `QUICBAAS_RAG_EMBEDDING_PROVIDER` ¹ |
 | `rag.embedding.model` | `string` |  | `QUICBAAS_RAG_EMBEDDING_MODEL` ¹ |
 | `rag.embedding.api_url` | `string` |  | `QUICBAAS_RAG_EMBEDDING_API_URL` |
@@ -534,9 +537,9 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `scheduler.enabled` | `bool` | `true` | `QUICBAAS_SCHEDULER_ENABLED` ¹ |
-| `scheduler.tick_interval` | `time.Duration` | 1s | `QUICBAAS_SCHEDULER_TICK_INTERVAL` |
-| `scheduler.max_concurrent_jobs` | `int` | `10` | `QUICBAAS_SCHEDULER_MAX_CONCURRENT_JOBS` |
+| `scheduler.enabled` | `bool` | `true` | `QUICBAAS_SCHEDULER_ENABLED` |
+| `scheduler.tick_interval` | `time.Duration` | 1s | `QUICBAAS_SCHEDULER_TICK_INTERVAL` ¹ |
+| `scheduler.max_concurrent_jobs` | `int` | `10` | `QUICBAAS_SCHEDULER_MAX_CONCURRENT_JOBS` ¹ |
 
 ### messaging
 
@@ -562,9 +565,9 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | Key | Type | Default | Environment |
 |---|---|---|---|
 | `orchestration.enabled` | `bool` | `true` | `QUICBAAS_ORCHESTRATION_ENABLED` |
-| `orchestration.lead_agent.agent_id` | `string` |  | `QUICBAAS_ORCHESTRATION_LEAD_AGENT_AGENT_ID` |
-| `orchestration.lead_agent.pool_id` | `string` |  | `QUICBAAS_ORCHESTRATION_LEAD_AGENT_POOL_ID` |
-| `orchestration.heartbeat_timeout` | `time.Duration` | 90s | `QUICBAAS_ORCHESTRATION_HEARTBEAT_TIMEOUT` |
+| `orchestration.lead_agent.agent_id` | `string` |  | `QUICBAAS_ORCHESTRATION_LEAD_AGENT_AGENT_ID` ¹ |
+| `orchestration.lead_agent.pool_id` | `string` |  | `QUICBAAS_ORCHESTRATION_LEAD_AGENT_POOL_ID` ¹ |
+| `orchestration.heartbeat_timeout` | `time.Duration` | 90s | `QUICBAAS_ORCHESTRATION_HEARTBEAT_TIMEOUT` ¹ |
 | `orchestration.claude_team_mode` | `bool` |  | `QUICBAAS_ORCHESTRATION_CLAUDE_TEAM_MODE` ¹ |
 | `orchestration.ollama_chat_model` | `string` |  | `QUICBAAS_ORCHESTRATION_OLLAMA_CHAT_MODEL` ¹ |
 | `orchestration.claude_native_session_resume` | `bool` |  | `QUICBAAS_ORCHESTRATION_CLAUDE_NATIVE_SESSION_RESUME` ¹ |
@@ -634,25 +637,25 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `sdlc.enabled` | `bool` | `false` | `QUICBAAS_SDLC_ENABLED` |
 | `sdlc.issue_page_limit` | `int` | `50` | `QUICBAAS_SDLC_ISSUE_PAGE_LIMIT` |
 | `sdlc.checkout_root` | `string` | `"/workspace"` | `QUICBAAS_SDLC_CHECKOUT_ROOT` |
-| `sdlc.triage_agent.agent_id` | `string` |  | `QUICBAAS_SDLC_TRIAGE_AGENT_AGENT_ID` |
-| `sdlc.triage_agent.pool_id` | `string` |  | `QUICBAAS_SDLC_TRIAGE_AGENT_POOL_ID` |
+| `sdlc.triage_agent.agent_id` | `string` |  | `QUICBAAS_SDLC_TRIAGE_AGENT_AGENT_ID` ¹ |
+| `sdlc.triage_agent.pool_id` | `string` |  | `QUICBAAS_SDLC_TRIAGE_AGENT_POOL_ID` ¹ |
 | `sdlc.repo_hosts` | `[]string` |  | `QUICBAAS_SDLC_REPO_HOSTS` ¹ |
-| `sdlc.allow_local_repos` | `bool` |  | `QUICBAAS_SDLC_ALLOW_LOCAL_REPOS` |
+| `sdlc.allow_local_repos` | `bool` |  | `QUICBAAS_SDLC_ALLOW_LOCAL_REPOS` ¹ |
 | `sdlc.merge_attempts` | `int` | `6` | `QUICBAAS_SDLC_MERGE_ATTEMPTS` |
 | `sdlc.rulers.default` | `[]string` |  | `QUICBAAS_SDLC_RULERS_DEFAULT` ¹ |
 | `sdlc.rulers.tenants` | `map[string][]string` |  | `QUICBAAS_SDLC_RULERS_TENANTS` ¹ |
-| `sdlc.surfacing.retry_attempts` | `int` | `5` | `QUICBAAS_SDLC_SURFACING_RETRY_ATTEMPTS` |
-| `sdlc.surfacing.retry_interval` | `time.Duration` | 2m | `QUICBAAS_SDLC_SURFACING_RETRY_INTERVAL` |
-| `sdlc.surfacing.post_timeout` | `time.Duration` | 30s | `QUICBAAS_SDLC_SURFACING_POST_TIMEOUT` |
-| `sdlc.label_reconcile.interval` | `time.Duration` | 5m | `QUICBAAS_SDLC_LABEL_RECONCILE_INTERVAL` |
-| `sdlc.label_reconcile.forge_interval` | `time.Duration` | 200ms | `QUICBAAS_SDLC_LABEL_RECONCILE_FORGE_INTERVAL` |
+| `sdlc.surfacing.retry_attempts` | `int` | `5` | `QUICBAAS_SDLC_SURFACING_RETRY_ATTEMPTS` ¹ |
+| `sdlc.surfacing.retry_interval` | `time.Duration` | 2m | `QUICBAAS_SDLC_SURFACING_RETRY_INTERVAL` ¹ |
+| `sdlc.surfacing.post_timeout` | `time.Duration` | 30s | `QUICBAAS_SDLC_SURFACING_POST_TIMEOUT` ¹ |
+| `sdlc.label_reconcile.interval` | `time.Duration` | 5m | `QUICBAAS_SDLC_LABEL_RECONCILE_INTERVAL` ¹ |
+| `sdlc.label_reconcile.forge_interval` | `time.Duration` | 200ms | `QUICBAAS_SDLC_LABEL_RECONCILE_FORGE_INTERVAL` ¹ |
 | `sdlc.webhook.max_body` | `int64` | 1 MiB (1048576) | `QUICBAAS_SDLC_WEBHOOK_MAX_BODY` |
 | `sdlc.webhook.public_url` | `string` |  | `QUICBAAS_SDLC_WEBHOOK_PUBLIC_URL` |
-| `sdlc.forge.read_timeout` | `time.Duration` | 30s | `QUICBAAS_SDLC_FORGE_READ_TIMEOUT` |
-| `sdlc.forge.write_timeout` | `time.Duration` | 1m | `QUICBAAS_SDLC_FORGE_WRITE_TIMEOUT` |
-| `sdlc.forge.heavy_write_timeout` | `time.Duration` | 5m | `QUICBAAS_SDLC_FORGE_HEAVY_WRITE_TIMEOUT` |
-| `sdlc.forge.read_attempts` | `int` | `3` | `QUICBAAS_SDLC_FORGE_READ_ATTEMPTS` |
-| `sdlc.forge.retry_backoff` | `time.Duration` | 1s | `QUICBAAS_SDLC_FORGE_RETRY_BACKOFF` |
+| `sdlc.forge.read_timeout` | `time.Duration` | 30s | `QUICBAAS_SDLC_FORGE_READ_TIMEOUT` ¹ |
+| `sdlc.forge.write_timeout` | `time.Duration` | 1m | `QUICBAAS_SDLC_FORGE_WRITE_TIMEOUT` ¹ |
+| `sdlc.forge.heavy_write_timeout` | `time.Duration` | 5m | `QUICBAAS_SDLC_FORGE_HEAVY_WRITE_TIMEOUT` ¹ |
+| `sdlc.forge.read_attempts` | `int` | `3` | `QUICBAAS_SDLC_FORGE_READ_ATTEMPTS` ¹ |
+| `sdlc.forge.retry_backoff` | `time.Duration` | 1s | `QUICBAAS_SDLC_FORGE_RETRY_BACKOFF` ¹ |
 | `sdlc.forge.token_commands.<name>.argv` | `[]string` |  | — |
 | `sdlc.forge.token_commands.<name>.refresh_before` | `time.Duration` |  | — |
 | `sdlc.forge.token_commands.<name>.timeout` | `time.Duration` |  | — |
@@ -661,21 +664,21 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 | `sdlc.forge.token_commands.<name>.grants[].tenant` | `string` |  | — |
 | `sdlc.forge.token_commands.<name>.grants[].base_url` | `string` |  | — |
 | `sdlc.forge.token_commands.<name>.grants[].repositories` | `[]string` |  | — |
-| `sdlc.triage_sweep_interval` | `time.Duration` |  | `QUICBAAS_SDLC_TRIAGE_SWEEP_INTERVAL` |
-| `sdlc.review_sweep_interval` | `time.Duration` |  | `QUICBAAS_SDLC_REVIEW_SWEEP_INTERVAL` |
-| `sdlc.unblock_sweep_interval` | `time.Duration` |  | `QUICBAAS_SDLC_UNBLOCK_SWEEP_INTERVAL` |
-| `sdlc.worker_image.enabled` | `bool` | `true` | `QUICBAAS_SDLC_WORKER_IMAGE_ENABLED` |
-| `sdlc.worker_image.repository` | `string` | `"quicbaas-software-factory-worker"` | `QUICBAAS_SDLC_WORKER_IMAGE_REPOSITORY` |
-| `sdlc.worker_image.registry` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_REGISTRY` |
-| `sdlc.worker_image.registry_username` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_REGISTRY_USERNAME` |
-| `sdlc.worker_image.registry_token_secret` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_REGISTRY_TOKEN_SECRET` |
-| `sdlc.worker_image.registry_token_tenant` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_REGISTRY_TOKEN_TENANT` |
-| `sdlc.worker_image.npm_registry_url` | `string` | `"https://registry.npmjs.org"` | `QUICBAAS_SDLC_WORKER_IMAGE_NPM_REGISTRY_URL` |
-| `sdlc.worker_image.refresh_interval` | `time.Duration` | 24h | `QUICBAAS_SDLC_WORKER_IMAGE_REFRESH_INTERVAL` |
-| `sdlc.worker_image.pass_timeout` | `time.Duration` | 1h | `QUICBAAS_SDLC_WORKER_IMAGE_PASS_TIMEOUT` |
-| `sdlc.worker_image.smoke_backend` | `string` | `"claude"` | `QUICBAAS_SDLC_WORKER_IMAGE_SMOKE_BACKEND` |
-| `sdlc.worker_image.smoke_model` | `string` | `"claude-opus-5-5"` | `QUICBAAS_SDLC_WORKER_IMAGE_SMOKE_MODEL` |
-| `sdlc.worker_image.smoke_host` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_SMOKE_HOST` |
+| `sdlc.triage_sweep_interval` | `time.Duration` |  | `QUICBAAS_SDLC_TRIAGE_SWEEP_INTERVAL` ¹ |
+| `sdlc.review_sweep_interval` | `time.Duration` |  | `QUICBAAS_SDLC_REVIEW_SWEEP_INTERVAL` ¹ |
+| `sdlc.unblock_sweep_interval` | `time.Duration` |  | `QUICBAAS_SDLC_UNBLOCK_SWEEP_INTERVAL` ¹ |
+| `sdlc.worker_image.enabled` | `bool` | `true` | `QUICBAAS_SDLC_WORKER_IMAGE_ENABLED` ¹ |
+| `sdlc.worker_image.repository` | `string` | `"quicbaas-software-factory-worker"` | `QUICBAAS_SDLC_WORKER_IMAGE_REPOSITORY` ¹ |
+| `sdlc.worker_image.registry` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_REGISTRY` ¹ |
+| `sdlc.worker_image.registry_username` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_REGISTRY_USERNAME` ¹ |
+| `sdlc.worker_image.registry_token_secret` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_REGISTRY_TOKEN_SECRET` ¹ |
+| `sdlc.worker_image.registry_token_tenant` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_REGISTRY_TOKEN_TENANT` ¹ |
+| `sdlc.worker_image.npm_registry_url` | `string` | `"https://registry.npmjs.org"` | `QUICBAAS_SDLC_WORKER_IMAGE_NPM_REGISTRY_URL` ¹ |
+| `sdlc.worker_image.refresh_interval` | `time.Duration` | 24h | `QUICBAAS_SDLC_WORKER_IMAGE_REFRESH_INTERVAL` ¹ |
+| `sdlc.worker_image.pass_timeout` | `time.Duration` | 1h | `QUICBAAS_SDLC_WORKER_IMAGE_PASS_TIMEOUT` ¹ |
+| `sdlc.worker_image.smoke_backend` | `string` | `"claude"` | `QUICBAAS_SDLC_WORKER_IMAGE_SMOKE_BACKEND` ¹ |
+| `sdlc.worker_image.smoke_model` | `string` | `"claude-opus-5-5"` | `QUICBAAS_SDLC_WORKER_IMAGE_SMOKE_MODEL` ¹ |
+| `sdlc.worker_image.smoke_host` | `string` |  | `QUICBAAS_SDLC_WORKER_IMAGE_SMOKE_HOST` ¹ |
 | `sdlc.inference.providers` | `[]SDLCInferenceProvider` | `[]SDLCInferenceProvider{ {ID: "ollama", Local: true, ReviewerBackend: "opencode", DisplayName: "Ollama"}, }` | `QUICBAAS_SDLC_INFERENCE_PROVIDERS` ¹ |
 | `sdlc.inference.providers[].id` | `string` |  | — |
 | `sdlc.inference.providers[].local` | `bool` |  | — |
@@ -691,11 +694,11 @@ The `trust` block is the `Config` of `sdk/go/xkms/trust/resolver`; its keys are 
 
 | Key | Type | Default | Environment |
 |---|---|---|---|
-| `seal.enabled` | `bool` | `false` | `QUICBAAS_SEAL_ENABLED` ¹ |
-| `seal.strategy` | `string` | `"passphrase"` | `QUICBAAS_SEAL_STRATEGY` ¹ |
+| `seal.enabled` | `bool` | `false` | `QUICBAAS_SEAL_ENABLED` |
+| `seal.strategy` | `string` | `"passphrase"` | `QUICBAAS_SEAL_STRATEGY` |
 | `seal.mode` | `string` | `"manual"` | `QUICBAAS_SEAL_MODE` ¹ |
-| `seal.threshold` | `int` | `2` | `QUICBAAS_SEAL_THRESHOLD` ¹ |
-| `seal.total_shares` | `int` | `3` | `QUICBAAS_SEAL_TOTAL_SHARES` ¹ |
+| `seal.threshold` | `int` | `2` | `QUICBAAS_SEAL_THRESHOLD` |
+| `seal.total_shares` | `int` | `3` | `QUICBAAS_SEAL_TOTAL_SHARES` |
 | `seal.barrier_dir` | `string` |  | `QUICBAAS_SEAL_BARRIER_DIR` ¹ |
 | `seal.preference_order` | `[]string` | `[]string{"passphrase"}` | `QUICBAAS_SEAL_PREFERENCE_ORDER` ¹ |
 | `seal.recovery_enabled` | `bool` | `true` | `QUICBAAS_SEAL_RECOVERY_ENABLED` ¹ |
