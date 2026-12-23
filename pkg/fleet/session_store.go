@@ -75,6 +75,11 @@ func (e *SessionIDCollisionError) Error() string {
 // through a go-qrdb GenericDAO over go-qrdb's file storage engine.
 type sessionStore struct {
 	dao qrdbsdk.GenericDAO[*sessionRecord]
+	// mu makes the ownership check and the write that follows it one step,
+	// and keeps the records still while list reads its pages: the DAO's only
+	// guarded write is SaveIfAbsent, so a record could otherwise be stored
+	// or deleted between the check and the write, or between two pages.
+	mu sync.Mutex
 }
 
 // openSessionStore opens the session records rooted at dir.
@@ -94,6 +99,8 @@ func openSessionStore(dir string) (*sessionStore, error) {
 // put stores rec. A record already held by the same session is replaced; a
 // slot held by another session is refused with *SessionIDCollisionError.
 func (s *sessionStore) put(ctx context.Context, rec *sessionRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	rec.ID = sessionEntityID(rec.SessionID)
 	stored, err := s.dao.SaveIfAbsent(ctx, rec)
 	if err != nil {
@@ -118,6 +125,8 @@ func (s *sessionStore) put(ctx context.Context, rec *sessionRecord) error {
 // remove deletes the record of sessionID. A missing record, or a slot held
 // by another session, is left as it is.
 func (s *sessionStore) remove(ctx context.Context, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	id := sessionEntityID(sessionID)
 	held, err := s.dao.Get(ctx, id)
 	if err != nil {
@@ -138,6 +147,8 @@ func (s *sessionStore) remove(ctx context.Context, sessionID string) error {
 // list returns every record, page by page. When any record cannot be read
 // it returns the readable ones with *PersistSessionDecodeError.
 func (s *sessionStore) list(ctx context.Context) ([]PersistedSession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var out []PersistedSession
 	total := 0
 	q := qrdbsdk.PageQuery{Page: 1, PageSize: sessionLoadPageSize}
