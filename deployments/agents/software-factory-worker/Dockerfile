@@ -222,7 +222,8 @@ RUN --mount=type=secret,id=devcache_goproxy \
         for floor in ${GO_TOOL_DEPENDENCY_FLOORS}; do \
             if go list -m "${floor%@*}" >/dev/null 2>&1; then floors="$floors $floor"; fi; \
         done; \
-        if [ -n "$floors" ]; then go get $floors; go get "$2@$3"; fi; \
+        if [ -n "$floors" ]; then go get $floors; fi; \
+        go get "$2@$3"; \
         if [ -n "$5" ]; then go mod edit -replace "$5=$5@$held"; fi; \
         go build -trimpath -ldflags "$4" -o "${GOBIN}/$1" "$2"; \
         cd /; \
