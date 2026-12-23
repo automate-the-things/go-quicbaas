@@ -500,6 +500,70 @@ func TestDaemon_HeartbeatLoop_ExitsOnReregisterFailure(t *testing.T) {
 	}
 }
 
+// TestDaemon_Done verifies Done closes when a run error ends the daemon, with
+// RunError already set, and when Stop is called, with no run error.
+func TestDaemon_Done(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, hb *fakeHeartbeat) *Daemon {
+		t.Helper()
+		cfg := newTestConfig(t)
+		cfg.HeartbeatInterval = 10 * time.Millisecond
+		d, err := NewDaemon(cfg, DaemonDeps{
+			Runtime:     newTestRuntime(t),
+			Enroller:    &fakeEnroller{identity: &orchestration.AgentIdentity{AgentID: "a", TenantID: cfg.TenantID}},
+			Heartbeat:   hb,
+			SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
+			Logger:      &testLogger{t: t},
+		})
+		if err != nil {
+			t.Fatalf("NewDaemon: %v", err)
+		}
+		if err := d.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := d.Stop(context.Background()); err != nil {
+				t.Errorf("Stop: %v", err)
+			}
+		})
+		return d
+	}
+
+	t.Run("run error", func(t *testing.T) {
+		t.Parallel()
+		d := start(t, &fakeHeartbeat{err: ErrNodeReRegisterFailed})
+		select {
+		case <-d.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("Done stayed open after the run error")
+		}
+		if err := d.RunError(); !errors.Is(err, ErrNodeReRegisterFailed) {
+			t.Fatalf("RunError = %v; want ErrNodeReRegisterFailed", err)
+		}
+	})
+
+	t.Run("stop", func(t *testing.T) {
+		t.Parallel()
+		d := start(t, &fakeHeartbeat{})
+		select {
+		case <-d.Done():
+			t.Fatal("Done is closed on a running daemon")
+		default:
+		}
+		if err := d.Stop(context.Background()); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		select {
+		case <-d.Done():
+		default:
+			t.Fatal("Done is open after Stop")
+		}
+		if err := d.RunError(); err != nil {
+			t.Fatalf("RunError = %v; want nil after a clean stop", err)
+		}
+	})
+}
+
 // TestDaemon_RunErrorIsNeverVisibleBeforeTheFailedState pins #2327: on a
 // re-register failure the daemon stores its failed state before its run
 // error, so a reader that sees RunError() non-nil always reads

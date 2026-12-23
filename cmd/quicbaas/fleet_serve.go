@@ -783,19 +783,28 @@ func splitAndTrim(s string) []string {
 	return out
 }
 
-// waitForSignal blocks until SIGINT or SIGTERM is received, at which point
-// it calls stopFn with a context bounded by the configured shutdown grace.
-// This is used by the serve loop once Phases 3/4 wire the enroller and
-// spawn server.
+// waitForSignalAndStop blocks until SIGINT, SIGTERM or a run error of the
+// daemon, then stops the daemon within the configured shutdown grace. A run
+// error is returned, so the process exits non-zero and its supervisor can
+// restart it.
 func waitForSignalAndStop(d *fleet.Daemon) error {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
 
-	<-sigCh
+	var runErr error
+	select {
+	case <-sigCh:
+	case <-d.Done():
+		runErr = d.RunError()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), d.Config().EffectiveShutdownGrace())
 	defer cancel()
-	return d.Stop(ctx)
+	stopErr := d.Stop(ctx)
+	if runErr != nil {
+		return formatError(errors.Join(runErr, stopErr))
+	}
+	return stopErr
 }
 
 // fleetServeLogger is a minimal interfaces.Logger implementation that writes
