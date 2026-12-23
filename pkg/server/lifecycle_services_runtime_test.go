@@ -305,6 +305,57 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 	}
 }
 
+var _ serviceplane.ManifestAdmitter = (*containerLauncher)(nil)
+
+// TestContainerLauncher_AdmitManifest: the launcher refuses, before the
+// plane stores anything, each probe and each restart policy this node does
+// not run, naming the field; an empty policy, Always and no probe pass.
+func TestContainerLauncher_AdmitManifest(t *testing.T) {
+	base := func() *serviceplane.Manifest {
+		m := &serviceplane.Manifest{Tenant: "acme", Name: "web"}
+		m.Containers = []serviceplane.Container{
+			{Name: "proxy", Role: serviceplane.RoleSidecar, Image: serviceplane.Image{Reference: "registry.example/proxy", Digest: "sha256:abcd"}},
+			{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}},
+		}
+		return m
+	}
+	l := testLauncher(t, &fakeServiceContainers{missing: true})
+	probes := map[string]func(*serviceplane.Container){
+		"livenessProbe": func(c *serviceplane.Container) {
+			c.LivenessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/check"}}}
+		},
+		"readinessProbe": func(c *serviceplane.Container) {
+			c.ReadinessProbe = &serviceplane.Probe{HTTPGet: &serviceplane.HTTPGetProbe{Path: "/ready", Port: "http"}}
+		},
+		"startupProbe": func(c *serviceplane.Container) {
+			c.StartupProbe = &serviceplane.Probe{TCPSocket: &serviceplane.TCPSocketProbe{Port: "http"}}
+		},
+	}
+	for name, set := range probes {
+		m := base()
+		set(&m.Containers[1])
+		var pe *serviceplane.ProbeError
+		if err := l.AdmitManifest(m); !errors.As(err, &pe) || pe.Field != "containers[1]."+name {
+			t.Errorf("%s: AdmitManifest = %v, want a ProbeError on containers[1].%s", name, err, name)
+		}
+	}
+	for _, p := range []serviceplane.RestartPolicy{serviceplane.RestartOnFailure, serviceplane.RestartNever} {
+		m := base()
+		m.RestartPolicy = p
+		var me *serviceplane.ManifestError
+		if err := l.AdmitManifest(m); !errors.As(err, &me) || me.Field != "restartPolicy" {
+			t.Errorf("policy %s: AdmitManifest = %v, want a ManifestError on restartPolicy", p, err)
+		}
+	}
+	for _, p := range []serviceplane.RestartPolicy{"", serviceplane.RestartAlways} {
+		m := base()
+		m.RestartPolicy = p
+		if err := l.AdmitManifest(m); err != nil {
+			t.Errorf("policy %q and no probe: AdmitManifest = %v, want nil", p, err)
+		}
+	}
+}
+
 // TestContainerLauncher_RefusesAUnitItCannotRunWhole: until the unit launch
 // runs init, main and sidecar containers in one sandbox, a unit of more
 // than one container, of none, or whose one container is not main, is

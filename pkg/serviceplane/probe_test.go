@@ -14,6 +14,7 @@
 package serviceplane
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -436,5 +437,165 @@ func TestVerify_RefusesANullProbeOrPolicy(t *testing.T) {
 	for _, raw := range []string{`{"exec":{"command":["/bin/x"]},"timeoutSeconds":null,"periodSeconds":null}`, `{"periodSeconds":null,"exec":{"command":["/bin/x"]},"timeoutSeconds":null}`} {
 		payload := setRaw(t, forms[0].base, []string{"containers", "1", "livenessProbe"}, raw)
 		wantProbeField(t, forms[0].verify(payload), "containers[1].livenessProbe.periodSeconds")
+	}
+}
+
+// admittingLauncher is the package's fake launcher with the
+// ManifestAdmitter capability: it refuses a manifest that sets a readiness
+// probe, as a node that runs no probe does. It reports exits too, so a
+// plane that runs jobs takes it.
+type admittingLauncher struct {
+	*launcher
+	asked []string
+}
+
+func (a *admittingLauncher) AdmitManifest(m *Manifest) error {
+	a.asked = append(a.asked, m.Name)
+	for i, c := range m.Containers {
+		if c.ReadinessProbe != nil {
+			return &ProbeError{Field: "containers[" + strconv.Itoa(i) + "].readinessProbe", Reason: "is not run by this node"}
+		}
+	}
+	return nil
+}
+
+func (a *admittingLauncher) Wait(context.Context, *Service) (ExitStatus, error) {
+	return ExitStatus{}, nil
+}
+
+// noPlacer is a Placer the tests here never reach.
+type noPlacer struct{ Placer }
+
+// admitFixture is a fixture whose launcher is an admittingLauncher; jobs
+// makes its plane one that runs jobs.
+func admitFixture(t *testing.T, jobs bool) (*fixture, *admittingLauncher) {
+	t.Helper()
+	adm := &admittingLauncher{launcher: &launcher{}}
+	f := newFixture(t, func(c *Config) {
+		c.Launcher = adm
+		if jobs {
+			c.Placer, c.Node = noPlacer{}, "n1"
+		}
+	})
+	f.launcher = adm.launcher
+	return f, adm
+}
+
+// readinessProbed is validManifest named name with a readiness probe on its
+// main container, which an admittingLauncher refuses.
+func readinessProbed(name string) *Manifest {
+	m := validManifest()
+	m.Name = name
+	m.Containers[0].ReadinessProbe = &Probe{Exec: &ExecProbe{Command: []string{"/bin/ready"}}}
+	return m
+}
+
+// wantAdmitRefusal asserts err is the plane's refusal of a manifest its
+// launcher does not admit, carrying the launcher's ProbeError.
+func wantAdmitRefusal(t *testing.T, err error) {
+	t.Helper()
+	wantErr(t, err, ErrInvalidManifest)
+	var pe *ProbeError
+	if !errors.As(err, &pe) || pe.Field != "containers[0].readinessProbe" {
+		t.Fatalf("error = %v, want the launcher's ProbeError on containers[0].readinessProbe", err)
+	}
+}
+
+// TestDeploy_LauncherRefusalStoresNothing: a manifest the launcher would
+// refuse at launch is refused as invalid before the record is stored or a
+// grant issued, and the corrected deploy of the same name succeeds.
+func TestDeploy_LauncherRefusalStoresNothing(t *testing.T) {
+	f, adm := admitFixture(t, false)
+	_, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, readinessProbed("web")))
+	wantAdmitRefusal(t, err)
+	if _, err := f.plane.Get(apiCtx(), "acme", "web"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after a refused deploy = %v, want ErrNotFound", err)
+	}
+	if got := f.ledger.String(); got != "" {
+		t.Fatalf("a refused deploy granted: %s", got)
+	}
+	if len(f.launcher.calls) != 0 {
+		t.Fatalf("a refused deploy reached the launcher: %v", f.launcher.calls)
+	}
+	if len(adm.asked) != 1 {
+		t.Fatalf("the launcher was asked %v, want once", adm.asked)
+	}
+	svc := f.deploy(t, "web")
+	if svc.State != StateRunning {
+		t.Fatalf("the corrected deploy is %s, want %s", svc.State, StateRunning)
+	}
+}
+
+// TestReplace_LauncherRefusalKeepsTheService: a refused replace leaves the
+// running service's manifest and grants as they were.
+func TestReplace_LauncherRefusalKeepsTheService(t *testing.T) {
+	f, _ := admitFixture(t, false)
+	before := f.deploy(t, "web")
+	f.ledger.reset()
+	calls := len(f.launcher.calls)
+	_, err := f.plane.replace(apiCtx(), "acme", f.sign(t, readinessProbed("web")))
+	wantAdmitRefusal(t, err)
+	after, err := f.plane.Get(apiCtx(), "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after.Manifest, before.Manifest) || !reflect.DeepEqual(after.Grants, before.Grants) || after.State != StateRunning {
+		t.Fatalf("after a refused replace: manifest %+v grants %v state %s; want %+v %v running",
+			after.Manifest, after.Grants, after.State, before.Manifest, before.Grants)
+	}
+	if got := f.ledger.String(); got != "" {
+		t.Fatalf("a refused replace granted or revoked: %s", got)
+	}
+	if len(f.launcher.calls) != calls {
+		t.Fatalf("a refused replace reached the launcher: %v", f.launcher.calls[calls:])
+	}
+}
+
+// TestSlots_LauncherRefusalWritesNoSlot: AdmitRelease and FillSlot refuse a
+// release the launcher would refuse, and no slot is written.
+func TestSlots_LauncherRefusalWritesNoSlot(t *testing.T) {
+	f, _ := admitFixture(t, false)
+	f.deploy(t, "web")
+	rel := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: *readinessProbed("web")}
+	wantAdmitRefusal(t, f.plane.AdmitRelease("acme", rel))
+	calls := len(f.launcher.calls)
+	wantAdmitRefusal(t, f.plane.FillSlot(apiCtx(), 1, "a", rel))
+	svc, err := f.plane.Get(apiCtx(), "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.Slots) != 0 || svc.Slot != "" {
+		t.Fatalf("a refused fill wrote slots %v, active %q", svc.Slots, svc.Slot)
+	}
+	if len(f.launcher.calls) != calls {
+		t.Fatalf("a refused fill reached the launcher: %v", f.launcher.calls[calls:])
+	}
+	ok := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: *validManifest()}
+	if err := f.plane.AdmitRelease("acme", ok); err != nil {
+		t.Fatalf("AdmitRelease of a release the launcher admits: %v", err)
+	}
+}
+
+// TestDeployJob_LauncherRefusalStoresNothing: a job whose manifest the
+// launcher would refuse is refused as invalid with no job stored and no
+// grant issued.
+func TestDeployJob_LauncherRefusalStoresNothing(t *testing.T) {
+	f, adm := admitFixture(t, true)
+	j := validJob()
+	j.Containers[0].ReadinessProbe = &Probe{Exec: &ExecProbe{Command: []string{"/bin/ready"}}}
+	sj, err := SignJob(j, "k1", f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.plane.DeployJob(apiCtx(), "acme", sj)
+	wantAdmitRefusal(t, err)
+	if _, err := f.plane.GetJob(apiCtx(), "acme", j.Name); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetJob after a refused deploy = %v, want ErrNotFound", err)
+	}
+	if got := f.ledger.String(); got != "" {
+		t.Fatalf("a refused job deploy granted: %s", got)
+	}
+	if len(adm.asked) != 1 || len(f.launcher.calls) != 0 {
+		t.Fatalf("asked %v, launcher calls %v; want one admission and no launch", adm.asked, f.launcher.calls)
 	}
 }
