@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"net"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
@@ -25,6 +26,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
+
+// ErrCAKeyAlgorithmUnavailable is returned when a request names a key
+// algorithm and the wrapper has no TrustedCA to issue it with: the go-xkms
+// raw issuance call ignores the algorithm.
+var ErrCAKeyAlgorithmUnavailable = errors.New("this ca cannot issue with a requested key algorithm")
 
 // callerTenantCA is the CA the go-xkms service issues through. The go-xkms
 // KeystoreService carries no tenant field, so a certificate requested over it
@@ -112,9 +118,11 @@ func (c callerTenantCA) SignCSRWithSPIFFE(ctx context.Context, csrPEM []byte, pr
 }
 
 // IssueCertificateRaw issues for the caller's tenant when tenantID is empty.
-// With a configured trust domain and a tenant, it issues through the
-// TrustedCA with the request the xkmsca servicer builds, so the certificate carries
-// the tenant SPIFFE SAN; algorithm is ignored there, as go-xkms ignores it.
+// With a configured trust domain and a tenant, or with a requested algorithm,
+// it issues through the TrustedCA with the request the xkmsca servicer builds,
+// so the certificate carries the tenant SPIFFE SAN and a key of that algorithm.
+// The wrapped CA's own raw call ignores algorithm, so it only serves requests
+// that name none; without a TrustedCA a named algorithm is refused.
 func (c callerTenantCA) IssueCertificateRaw(
 	ctx context.Context,
 	commonName, organization string,
@@ -122,11 +130,19 @@ func (c callerTenantCA) IssueCertificateRaw(
 	validityDays int,
 	profile, algorithm, tenantID string,
 ) (certPEM, chainPEM, keyPEM []byte, serialHex string, err error) {
+	attrs, err := xkmsca.KeyAttributesForAlgorithm(algorithm, commonName)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
 	tenant := callerTenant(ctx, tenantID)
-	if c.trustDomain == "" || tenant == "" || c.issuer == nil {
+	if attrs == nil && (c.trustDomain == "" || tenant == "" || c.issuer == nil) {
 		return c.CA.IssueCertificateRaw(ctx, commonName, organization, sans, validityDays, profile, algorithm, tenant)
 	}
-	req := xkmsca.KeypairCertificateRequest(commonName, organization, sans, validityDays, profile, tenant, c.trustDomain)
+	if c.issuer == nil {
+		return nil, nil, nil, "", ErrCAKeyAlgorithmUnavailable
+	}
+	req := xkmsca.KeypairCertificateRequest(commonName, organization, withIPPrefix(sans), validityDays, profile, tenant, c.trustDomain)
+	req.KeyAttributes = attrs
 	issued, err := c.issuer.IssueCertificateWithProfile(ctx, req, profile)
 	if err != nil {
 		return nil, nil, nil, "", err
@@ -142,6 +158,20 @@ func (c callerTenantCA) IssueCertificateRaw(
 		serialHex = issued.SerialNumber.Text(16)
 	}
 	return issued.CertificatePEM, chain, issued.PrivateKeyPEM, serialHex, nil
+}
+
+// withIPPrefix returns sans with "IP:" in front of every bare IP address. The
+// raw call takes a bare address as an IP SAN, and the xkmsca request builder
+// would make it a DNS name.
+func withIPPrefix(sans []string) []string {
+	out := make([]string, len(sans))
+	for i, san := range sans {
+		if net.ParseIP(san) != nil {
+			san = "IP:" + san
+		}
+		out[i] = san
+	}
+	return out
 }
 
 // tcgCallerAllowed refuses TCG issuance for any caller but the system

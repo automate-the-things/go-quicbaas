@@ -18,6 +18,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"math/big"
 	"sync/atomic"
@@ -310,6 +311,135 @@ func TestKeystoreCA_TCGSystemTenantIssues(t *testing.T) {
 	got, ok := resp.(*xkmsv1.IssueEKCertificateResponse)
 	require.True(t, ok, "got %T", resp)
 	require.NotEmpty(t, got.CertificateDer)
+}
+
+// requireLeafKey fails when leaf's public key is not on curve or, when curve is nil, an RSA key of rsaBits bits.
+func requireLeafKey(t *testing.T, leaf *x509.Certificate, curve elliptic.Curve, rsaBits int) {
+	t.Helper()
+	if curve != nil {
+		pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+		require.True(t, ok, "got a %T key", leaf.PublicKey)
+		require.Equal(t, curve.Params().Name, pub.Curve.Params().Name)
+		return
+	}
+	pub, ok := leaf.PublicKey.(*rsa.PublicKey)
+	require.True(t, ok, "got a %T key", leaf.PublicKey)
+	require.Equal(t, rsaBits, pub.N.BitLen())
+}
+
+// TestKeystoreCA_IssueCertificateHonoursAlgorithm: a certificate requested
+// over the TCP KeystoreService has the key algorithm the request names, for a
+// tenant and for the system tenant, with and without a SPIFFE trust domain;
+// the owner and the SPIFFE SAN stay as they are without an algorithm.
+func TestKeystoreCA_IssueCertificateHonoursAlgorithm(t *testing.T) {
+	const keystore = "xkms.v1.KeystoreService"
+	callers := []struct {
+		name, owner string
+		identity    *qrdbsdk.Identity
+	}{
+		{"tenant", "acme", &qrdbsdk.Identity{Subject: "acme-user", TenantID: "acme"}},
+		{"system", "", &qrdbsdk.Identity{Subject: "platform-admin", TenantID: qrdbsdk.SystemTenantID}},
+	}
+	algorithms := []struct {
+		name, algorithm string
+		curve           elliptic.Curve
+		rsaBits         int
+	}{
+		{name: "default", algorithm: "", curve: elliptic.P256()},
+		{name: "p384", algorithm: dbxkms.KeyAlgorithmECDSAP384, curve: elliptic.P384()},
+		{name: "rsa2048", algorithm: dbxkms.KeyAlgorithmRSA2048, rsaBits: 2048},
+	}
+	for _, trustDomain := range []string{"", "example.com"} {
+		t.Run("trust-domain="+trustDomain, func(t *testing.T) {
+			srv := &Server{config: &config.Config{}}
+			srv.config.IAM.SPIFFETrustDomain = trustDomain
+			services := newKeystoreHarness(t, srv)
+			svc, err := xkmssdk.Get()
+			require.NoError(t, err)
+
+			for _, caller := range callers {
+				ctx := qrdbsdk.WithIdentity(context.Background(), caller.identity)
+				for _, alg := range algorithms {
+					t.Run(caller.name+"/"+alg.name, func(t *testing.T) {
+						resp, err := callAs(t, services, ctx, keystore, "IssueCertificate", &xkmsv1.IssueCertificateRequest{
+							CommonName: caller.name + "-" + alg.name + "-svc", Profile: "server", Algorithm: alg.algorithm,
+						})
+						require.NoError(t, err)
+						got, ok := resp.(*xkmsv1.IssueCertificateResponse)
+						require.True(t, ok, "got %T", resp)
+						leaf := parseLeaf(t, got.CertificatePem)
+						requireLeafKey(t, leaf, alg.curve, alg.rsaBits)
+
+						owner, err := svc.CA().CertificateTenant(context.Background(), leaf.SerialNumber)
+						require.NoError(t, err)
+						require.Equal(t, caller.owner, owner)
+						if trustDomain == "" || caller.owner == "" {
+							requireNoSPIFFEURI(t, leaf)
+							return
+						}
+						id, err := qrdbspiffe.TenantFromCert(leaf, trustDomain)
+						require.NoError(t, err)
+						require.Equal(t, caller.owner, id.TenantID)
+						require.Equal(t, qrdbspiffe.KindService, id.Kind)
+					})
+				}
+				t.Run(caller.name+"/unknown", func(t *testing.T) {
+					_, err := callAs(t, services, ctx, keystore, "IssueCertificate", &xkmsv1.IssueCertificateRequest{
+						CommonName: caller.name + "-unknown-svc", Profile: "server", Algorithm: "no-such-algorithm",
+					})
+					require.Error(t, err)
+				})
+			}
+		})
+	}
+}
+
+// TestCallerTenantCA_AlgorithmWithoutIssuerRefused: a wrapper that has no
+// TrustedCA cannot honour a requested algorithm, so it refuses the request
+// instead of issuing a certificate with another key.
+func TestCallerTenantCA_AlgorithmWithoutIssuerRefused(t *testing.T) {
+	inner, ok := newRealSoftwareCA(t).(provider.CA)
+	require.True(t, ok)
+	wrapped := withCallerTenant(inner, nil, "")
+	acmeCtx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "acme-user", TenantID: "acme"})
+
+	certPEM, _, _, _, err := wrapped.IssueCertificateRaw(acmeCtx, "acme-svc", "", nil, 0, "server", dbxkms.KeyAlgorithmECDSAP384, "")
+	require.ErrorIs(t, err, ErrCAKeyAlgorithmUnavailable)
+	require.Empty(t, certPEM)
+}
+
+// TestCallerTenantCA_UnprefixedIPSANStaysAnIP: an address given without the
+// "IP:" prefix is an IP SAN whichever path issues the certificate.
+func TestCallerTenantCA_UnprefixedIPSANStaysAnIP(t *testing.T) {
+	raw := newRealSoftwareCA(t)
+	inner, ok := raw.(provider.CA)
+	require.True(t, ok)
+	acmeCtx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "acme-user", TenantID: "acme"})
+	addresses := []string{"192.0.2.10", "2001:db8::1"}
+
+	for _, tc := range []struct{ name, trustDomain, algorithm string }{
+		{"plain", "", ""},
+		{"algorithm", "", dbxkms.KeyAlgorithmECDSAP384},
+		{"trust-domain", "example.com", ""},
+		{"trust-domain-algorithm", "example.com", dbxkms.KeyAlgorithmECDSAP384},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := withCallerTenant(inner, raw, tc.trustDomain)
+			certPEM, _, _, _, err := wrapped.IssueCertificateRaw(acmeCtx, "ip-"+tc.name, "", addresses, 0, "server", tc.algorithm, "")
+			require.NoError(t, err)
+			leaf := parseLeaf(t, certPEM)
+			// go-xkms lists each address twice, so compare the sets.
+			got := make([]string, 0, len(leaf.IPAddresses))
+			for _, ip := range leaf.IPAddresses {
+				got = append(got, ip.String())
+				require.Contains(t, addresses, ip.String())
+			}
+			for _, address := range addresses {
+				require.Contains(t, got, address)
+				require.NotContains(t, leaf.DNSNames, address)
+			}
+		})
+	}
 }
 
 // requireNoSPIFFEURI fails when leaf carries any spiffe:// URI SAN.

@@ -445,16 +445,11 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 	// paths emit the identical canonical SAN.
 	certReq := KeypairCertificateRequest(req.CommonName, req.Organization, req.SANs, req.ValidityDays, req.Profile, tenantID, a.spiffeTrustDomain)
 
-	// Honour the requested key algorithm. An empty algorithm keeps
-	// KeyAttributes nil so the CA's own default (ECDSA P-256) applies; an
-	// unknown one is refused before the CA is called, so a caller never gets
-	// back a certificate for a key type it did not ask for.
-	if algorithm := strings.TrimSpace(req.Algorithm); algorithm != "" {
-		canonical, algErr := xkms.CanonicalKeyAlgorithm(algorithm)
-		if algErr != nil {
-			return nil, algErr
-		}
-		certReq.KeyAttributes = keyAttributesFor(canonical, req.CommonName)
+	// Honour the requested key algorithm, or refuse it before the CA is
+	// called.
+	certReq.KeyAttributes, err = KeyAttributesForAlgorithm(req.Algorithm, req.CommonName)
+	if err != nil {
+		return nil, err
 	}
 
 	// Route through IssueCertificateWithProfile when a profile is named so
@@ -487,6 +482,23 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 		PrivateKeyPEM:  append([]byte(nil), issued.PrivateKeyPEM...),
 		SerialNumber:   issued.SerialNumber.Text(16),
 	}, nil
+}
+
+// KeyAttributesForAlgorithm returns the key attributes that make the CA
+// generate commonName's key with the requested algorithm. A blank algorithm
+// returns nil, so the CA's own default (ECDSA P-256) applies. An unknown one
+// is an error, so a caller never gets back a certificate for a key type it did
+// not ask for.
+func KeyAttributesForAlgorithm(algorithm, commonName string) (*xkmssdk.KeyAttributes, error) {
+	algorithm = strings.TrimSpace(algorithm)
+	if algorithm == "" {
+		return nil, nil
+	}
+	canonical, err := xkms.CanonicalKeyAlgorithm(algorithm)
+	if err != nil {
+		return nil, err
+	}
+	return keyAttributesFor(canonical, commonName), nil
 }
 
 // keyAttributesFor maps a canonical key algorithm (see
