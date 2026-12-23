@@ -136,7 +136,8 @@ func caParityProblems(pairs map[string]string, row func(string) (qrdbToolResourc
 
 // TestCAToolsRequireGRPCPermissions walks every certificate authority MCP tool
 // and asserts it requires the same permission as the gRPC method for the same
-// operation.
+// operation, both in the permission tables and in the tool list the node's
+// module serves.
 func TestCAToolsRequireGRPCPermissions(t *testing.T) {
 	// Every registered xkms.ca.* tool must have a gRPC counterpart in the table,
 	// so a new CA tool cannot land without a parity row.
@@ -151,6 +152,20 @@ func TestCAToolsRequireGRPCPermissions(t *testing.T) {
 	grpcPerms := grpcMethodPermissionsFromSource(t)
 	for _, problem := range caParityProblems(caToolGRPCMethods, qrdbToolRow, grpcPerms) {
 		t.Error(problem)
+	}
+
+	// The node serves what ModuleTools enumerates: a CA tool missing there is
+	// registered by no module.
+	enumerated := make(map[string]qrdbToolResource)
+	for _, spec := range ModuleTools() {
+		enumerated[spec.Name] = qrdbToolResource{resource: spec.Resource, action: spec.Action}
+	}
+	served := func(tool string) (qrdbToolResource, bool) {
+		perm, ok := enumerated[tool]
+		return perm, ok
+	}
+	for _, problem := range caParityProblems(caToolGRPCMethods, served, grpcPerms) {
+		t.Errorf("ModuleTools: %s", problem)
 	}
 }
 

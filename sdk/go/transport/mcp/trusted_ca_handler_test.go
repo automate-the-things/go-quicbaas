@@ -31,7 +31,7 @@ func TestMapToToolName_TrustedCA(t *testing.T) {
 	tr := &Transport{}
 	// The names the node's MCP server serves: the registry names of
 	// pkg/api/mcp tools_xkms.go and tools_xkms_tcg.go with every dot an
-	// underscore, and go-xkms's own xkms_ca_tcg_enroll.
+	// underscore.
 	want := map[string]string{
 		"GetCABundle":        "xkms_ca_getBundle",
 		"GetCACertificate":   "xkms_ca_getCert",
@@ -73,21 +73,17 @@ func knownArgs(t *testing.T, args map[string]interface{}, names ...string) {
 }
 
 // TestTCGCAEnrollDevice_OverMCP pins Security().TCGCA() on MCP: EnrollDevice
-// calls go-xkms's xkms_ca_tcg_enroll with the request as JSON text in its one
-// params_json argument, the packed CSR as base64, and decodes the go-xkms
-// response (#1330).
+// calls the xkms_ca_tcg_enroll tool with the request's fields as plain
+// arguments, the packed CSR as base64, and decodes the go-xkms response
+// (#1330).
 func TestTCGCAEnrollDevice_OverMCP(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 		wantTool: "xkms_ca_tcg_enroll",
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
-			require.Len(t, args, 1, "params_json must be the only argument: %v", args)
-			paramsJSON, ok := args["params_json"].(string)
-			require.True(t, ok, "params_json = %T, want the request as JSON text", args["params_json"])
-			var params map[string]interface{}
-			require.NoError(t, json.Unmarshal([]byte(paramsJSON), &params))
-			knownArgs(t, params, "common_name", "organization", "packed_csr", "tenant_id")
-			assert.Equal(t, "dev-1", params["common_name"])
-			assert.Equal(t, "Q1NS", params["packed_csr"])
+			assert.NotContains(t, args, "params_json")
+			knownArgs(t, args, "common_name", "organization", "packed_csr", "tenant_id")
+			assert.Equal(t, "dev-1", args["common_name"])
+			assert.Equal(t, "Q1NS", args["packed_csr"])
 		},
 		result: map[string]interface{}{"iak_cert_der": "SUFL", "credential_blob": "QkxPQg=="},
 	})

@@ -60,8 +60,7 @@ func TestModuleTools_SurfaceGuard(t *testing.T) {
 			excluded++
 			continue
 		}
-		// xkms.ca.tcg.enroll: go-xkms registers xkms_ca_tcg_enroll natively.
-		if def.Name == "xkms.ca.tcg.enroll" || (strings.HasPrefix(def.Name, "xkms.") && !strings.HasPrefix(def.Name, "xkms.ca.")) {
+		if strings.HasPrefix(def.Name, "xkms.") && !strings.HasPrefix(def.Name, "xkms.ca.") {
 			excluded++
 		}
 	}

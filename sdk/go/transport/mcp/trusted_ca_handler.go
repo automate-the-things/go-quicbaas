@@ -47,7 +47,6 @@ const tcgCAServiceName = "quicbaas.TCGCA"
 // node serves. The node's MCP server registers each module tool under
 // mcptool.ToolName of its registry name, which turns every dot of
 // xkms.ca.* into an underscore, so the dotted names are not served.
-// xkms_ca_tcg_enroll is go-xkms's own module tool.
 var trustedCAMethodTools = map[string]string{
 	"GetCABundle":       "xkms_ca_getBundle",
 	"GetCACertificate":  "xkms_ca_getCert",
@@ -108,11 +107,6 @@ func trustedCATransformRequest(method string, req interface{}) (map[string]inter
 	data, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.Wrap(err, errors.CodeInvalidInput, op, "failed to encode request")
-	}
-	// xkms_ca_tcg_enroll is served by go-xkms's own module, whose tools read
-	// the whole request as JSON text in one params_json argument.
-	if method == "EnrollDevice" {
-		return map[string]interface{}{"params_json": string(data)}, nil
 	}
 	args := map[string]interface{}{}
 	if err := json.Unmarshal(data, &args); err != nil {

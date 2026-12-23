@@ -270,7 +270,8 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 - `quicbaas_trust_*` — trust store: AIA import, cross-signed roots, DANE
 - `quicbaas_attestation_*` — attestation, endorsements and reference values
 - `xkms_ca_*` — the embedded CA: bundle, certificate, sign CSR, issue,
-  revoke, CRL and revocation check
+  revoke, CRL and revocation check, and, for the system tenant only, the TCG
+  EK, AK, CSR and device enrollment tools
 
 The other xkms key, PIV, PIN and FIDO2 tools are go-xkms's own MCP surface,
 served by go-xkms's module and documented there:
