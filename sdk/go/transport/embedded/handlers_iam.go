@@ -1060,8 +1060,6 @@ func checkNoUntranslatableFields(req *iamsdk.CreatePolicyRequest) error {
 	return nil
 }
 
-// iamRulesFromSDK maps SDK rules into the engine's rules: the SDK matcher
-// objects become the engine's flat pattern slices.
 // sdkRulesFromInternal maps the engine's stored rules to the SDK model, as
 // the REST, gRPC and MCP transports read them back: name, effect, priority
 // and the action and resource patterns. It returns nil for no rules.
@@ -1086,6 +1084,8 @@ func sdkRulesFromInternal(rules []iam.Rule) []iamsdk.Rule {
 	return out
 }
 
+// iamRulesFromSDK maps SDK rules into the engine's rules: the SDK matcher
+// objects become the engine's flat pattern slices.
 func iamRulesFromSDK(sdkRules []iamsdk.Rule) []iam.Rule {
 	rules := make([]iam.Rule, 0, len(sdkRules))
 	for _, r := range sdkRules {

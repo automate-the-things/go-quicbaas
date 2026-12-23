@@ -39,7 +39,7 @@ func TestIaCContractReadBackEmbedded(t *testing.T) {
 	for _, k := range Kinds {
 		t.Run(k.Name, func(t *testing.T) {
 			require.Empty(t, k.Coverage())
-			runSDK(t, k.ForEmbedded(), client, tenant)
+			runSDK(t, k, client, tenant)
 		})
 	}
 }

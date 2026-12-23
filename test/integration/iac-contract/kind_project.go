@@ -35,7 +35,7 @@ var projectKind = Kind{
 	IDPath:        "ID",
 	Fields: []Field{
 		{Name: "TenantID", Value: Tenant, Update: Tenant},
-		{Name: "Name", Value: Name, Update: Renamed, EmbeddedNoUpdate: "a rename needs a guarded store transaction, which the embedded server's store does not have"},
+		{Name: "Name", Value: Name, Update: Renamed},
 		{Name: "Description", Value: "iac project", Update: "iac project updated"},
 		{Name: "WorkspaceFleetNodeID", Read: "Workspace.FleetNodeID", Value: "iac-node-a", Update: "iac-node-b"},
 		{Name: "WorkspacePath", Read: "Workspace.Path", Value: "/srv/iac/a", Update: "/srv/iac/b"},

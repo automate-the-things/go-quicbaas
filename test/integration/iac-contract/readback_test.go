@@ -16,7 +16,10 @@ import (
 
 // TestIaCContractReadBack drives every entry of Kinds through the CLI on
 // every enabled transport, acting as a tenant admin: create, read, update,
-// lookup by name, delete, not found. Refusals of what cannot be stored are
+// lookup by name, delete, not found. A kind whose writes run as the system
+// admin (CLIOps.SystemAdminWrites) must instead have its create refused as
+// FORBIDDEN on gRPC, the Unix socket and MCP, which refuse a system admin
+// acting for another tenant; REST drives its whole lifecycle. Refusals of what cannot be stored are
 // driven by TestIaCContractReadBackEmbedded: the CLI's inputs have no form
 // for them.
 func TestIaCContractReadBack(t *testing.T) {
@@ -62,6 +65,9 @@ func runCLI(t *testing.T, k Kind, runner *cli.TestRunner) {
 
 	req, err := k.CreateRequest(name, tenant)
 	require.NoError(t, err)
+	if k.CLI.SystemAdminWrites && cli.ExpectCrossTenantRefusal(t, runner, command("create", k.CLI.Create(t, tenant, req))) {
+		return
+	}
 	created := decode("create", run("create", k.CLI.Create(t, tenant, req)))
 	k.CheckRead(t, created, name, tenant, false)
 	id, err := k.ID(created)
