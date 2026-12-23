@@ -5950,12 +5950,19 @@ jobs:
           set -o pipefail
           make integration-test-containerruntime 2>&1 | tee containerruntime-test.log
 
+      - name: Run the Kubernetes CRI integration suite
+        run: |
+          set -o pipefail
+          make integration-test-kubernetes-cri 2>&1 | tee kubernetes-cri-test.log
+
       - name: Upload the container runtime test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: containerruntime-test-results
-          path: containerruntime-test.log
+          path: |
+            containerruntime-test.log
+            kubernetes-cri-test.log
           retention-days: 7
 
   # The single required check (devops.md §1). Every job above must appear in
