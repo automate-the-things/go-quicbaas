@@ -64,6 +64,11 @@ func (t *Transport) Tenants(inner qrdbtransport.TenantClient) *TenantClient {
 
 const tenantClientOp = "rest.TenantClient"
 
+// ErrInsecureRedirect is transport.ErrInsecureRedirect, the shared
+// credential-redirect refusal, under the name this package exported before
+// the policy moved to sdk/go/transport. errors.Is matches either name.
+var ErrInsecureRedirect = transport.ErrInsecureRedirect
+
 // ErrPlaintextBearer is wrapped by the error a tenant barrier verb returns
 // when it refuses to send credentials (any header
 // transport.HasCredentialHeader names) on a hop that is not https, the first
@@ -71,13 +76,13 @@ const tenantClientOp = "rest.TenantClient"
 var ErrPlaintextBearer = stderrors.New("rest: refusing to send credentials over plaintext http")
 
 // tenantBearerHopKey marks a request context as a tenant barrier verb whose
-// hops secretHopRoundTripper refuses over plaintext http, the first hop
+// hops credentialGuard refuses over plaintext http, the first hop
 // included. transport.CredentialRedirectPolicy does not read it: the redirect
 // policy applies to every request.
 type tenantBearerHopKey struct{}
 
-// withTenantBearerHop marks ctx for secretHopRoundTripper's plaintext
-// first-hop check.
+// withTenantBearerHop marks ctx for credentialGuard's plaintext check
+// (transport.RefusePlaintextWhen), on every hop, the first included.
 func withTenantBearerHop(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tenantBearerHopKey{}, true)
 }

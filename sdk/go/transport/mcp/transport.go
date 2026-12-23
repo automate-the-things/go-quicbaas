@@ -166,11 +166,11 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
 	// A credential header never goes out over plaintext http unless the
-	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
-	// beneath the PIN guards, which keep their typed refusals first.
-	if !t.insecurePlaintextCredentials {
-		base = plaintextCredentialRoundTripper{base: base}
-	}
+	// caller set WithInsecurePlaintextCredentials (#3200): the shared
+	// policy's plaintext refusal, with the opt-in as its option. The guard
+	// sits beneath the PIN guards, which keep their typed refusals first.
+	base = transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
+		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
