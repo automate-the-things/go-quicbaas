@@ -30,6 +30,8 @@ type fakeServiceContainers struct {
 	exited     bool
 	inspectErr error
 	inspected  []string
+	// exitCode is the code ExitCode reports once exited is set.
+	exitCode int
 }
 
 func (f *fakeServiceContainers) notFound(id string) error {
@@ -65,6 +67,17 @@ func (f *fakeServiceContainers) IsRunning(_ context.Context, id string) (bool, e
 		return false, err
 	}
 	return !f.exited, f.inspectErr
+}
+
+func (f *fakeServiceContainers) ExitCode(_ context.Context, id string) (int, bool, error) {
+	f.inspected = append(f.inspected, id)
+	if err := f.notFound(id); err != nil {
+		return 0, false, err
+	}
+	if !f.exited {
+		return 0, false, f.inspectErr
+	}
+	return f.exitCode, true, f.inspectErr
 }
 
 func useFakeServiceContainers(t *testing.T) *fakeServiceContainers {
@@ -146,7 +159,7 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
 	l := testLauncher(t, fake)
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "b"}
-	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
 	svc.Manifest.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}, {Name: "dns", Port: 53, Protocol: "UDP"}}
 	svc.Manifest.Resources.MemoryBytes = 64 << 20
 	svc.Manifest.Resources.MilliCPU = 250
@@ -209,7 +222,7 @@ func TestContainerLauncher_AppliesSignedIsolation(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
 	l := testLauncher(t, fake)
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
-	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
 	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
 	svc.Manifest.Resources = serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20}
 
@@ -239,7 +252,7 @@ func TestContainerLauncher_AppliesSignedIsolation(t *testing.T) {
 func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 	base := func() *serviceplane.Service {
 		svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
-		svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+		svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
 		svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
 		svc.Manifest.Resources = serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20}
 		return svc
@@ -281,6 +294,64 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 	}
 }
 
+// TestContainerLauncher_RefusesAUnitItCannotRunWhole: until the unit launch
+// runs init, main and sidecar containers in one sandbox, a unit of more
+// than one container, of none, or whose one container is not main, is
+// refused with errServiceUnenforceable before the engine is touched; a
+// unit of one main container, its role named or not, runs that container's
+// image.
+func TestContainerLauncher_RefusesAUnitItCannotRunWhole(t *testing.T) {
+	image := func(name string) serviceplane.Image {
+		return serviceplane.Image{Reference: "registry.example/" + name, Digest: "sha256:" + name}
+	}
+	base := func() *serviceplane.Service {
+		svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
+		svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
+		svc.Manifest.Resources = serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20}
+		return svc
+	}
+	refused := map[string][]serviceplane.Container{
+		"three containers": {
+			{Name: "migrate", Role: serviceplane.RoleInit, Image: image("migrate")},
+			{Name: "web", Role: serviceplane.RoleMain, Image: image("web")},
+			{Name: "proxy", Role: serviceplane.RoleSidecar, Image: image("proxy")},
+		},
+		"two mains":    {{Name: "web", Image: image("web")}, {Name: "api", Image: image("api")}},
+		"none":         nil,
+		"only init":    {{Name: "migrate", Role: serviceplane.RoleInit, Image: image("migrate")}},
+		"only sidecar": {{Name: "proxy", Role: serviceplane.RoleSidecar, Image: image("proxy")}},
+		"unknown role": {{Name: "web", Role: "daemon", Image: image("web")}},
+	}
+	for name, cs := range refused {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeServiceContainers{missing: true}
+			l := testLauncher(t, fake)
+			svc := base()
+			svc.Manifest.Containers = cs
+			err := l.Launch(context.Background(), svc)
+			if !errors.Is(err, errServiceUnenforceable) {
+				t.Fatalf("Launch = %v, want errServiceUnenforceable", err)
+			}
+			if len(fake.pulled) != 0 || len(fake.runs) != 0 || len(fake.removed) != 0 {
+				t.Fatalf("engine touched: pulled %v runs %d removed %v", fake.pulled, len(fake.runs), fake.removed)
+			}
+		})
+	}
+	for _, role := range []serviceplane.ContainerRole{"", serviceplane.RoleMain} {
+		fake := &fakeServiceContainers{missing: true}
+		l := testLauncher(t, fake)
+		svc := base()
+		svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Role: role, Image: image("web")}}
+		if err := l.Launch(context.Background(), svc); err != nil {
+			t.Fatalf("role %q: Launch = %v", role, err)
+		}
+		if len(fake.pulled) != 1 || fake.pulled[0] != "registry.example/web@sha256:web" || len(fake.runs) != 1 ||
+			fake.runs[0].Image != "registry.example/web" || fake.runs[0].ImageDigest != "sha256:web" {
+			t.Fatalf("role %q: pulled %v runs %+v", role, fake.pulled, fake.runs)
+		}
+	}
+}
+
 // TestServiceContainerName_HyphensDoNotCollide: tenant/name pairs that join
 // to the same hyphenated text still name different containers.
 func TestServiceContainerName_HyphensDoNotCollide(t *testing.T) {
@@ -311,7 +382,7 @@ func TestContainerLauncher_OwningAgent(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
 	l := testLauncher(t, fake)
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web"}
-	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
 	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "rw-root", Network: "egress-allow"}
 	svc.Manifest.Resources.MemoryBytes, svc.Manifest.Resources.MilliCPU = 64<<20, 250
 	if err := l.Launch(ctx, svc); err != nil {
@@ -390,6 +461,47 @@ func TestContainerLauncher_RecoverRunningCheck(t *testing.T) {
 	}
 }
 
+func TestContainerLauncher_WaitExitCode(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeServiceContainers{}
+	l := testLauncher(t, fake)
+	var _ serviceplane.ExitWaiter = l
+	svc := &serviceplane.Service{Tenant: "acme", Name: "batch", Node: testServiceNode, Slot: "r-1-0"}
+
+	if st, err := l.Wait(ctx, svc); err != nil || st.Exited {
+		t.Fatalf("Wait of a running instance = %+v, %v, want not exited", st, err)
+	}
+	if len(fake.inspected) != 1 || fake.inspected[0] != serviceContainerName(svc) {
+		t.Fatalf("inspected %v, want the instance's container", fake.inspected)
+	}
+	fake.exited, fake.exitCode = true, 7
+	if st, err := l.Wait(ctx, svc); err != nil || !st.Exited || st.Code != 7 {
+		t.Fatalf("Wait of an exited instance = %+v, %v, want exited 7", st, err)
+	}
+	fake.exitCode = 0
+	if st, err := l.Wait(ctx, svc); err != nil || !st.Exited || st.Code != 0 {
+		t.Fatalf("Wait of an instance exited zero = %+v, %v, want exited 0", st, err)
+	}
+	fake.missing = true
+	if _, err := l.Wait(ctx, svc); !errors.Is(err, serviceplane.ErrInstanceGone) || !errors.Is(err, orchestration.ErrContainerNotFound) {
+		t.Fatalf("Wait of a gone container = %v, want ErrInstanceGone wrapping ErrContainerNotFound", err)
+	}
+	fake.missing, fake.exited, fake.inspectErr = false, false, errors.New("engine down")
+	if _, err := l.Wait(ctx, svc); err == nil || errors.Is(err, serviceplane.ErrInstanceGone) {
+		t.Fatalf("Wait with the engine down = %v, want its error, not gone", err)
+	}
+	fake.inspectErr = nil
+	n := len(fake.inspected)
+	remote := &serviceplane.Service{Tenant: "acme", Name: "batch", Node: "elsewhere", Slot: "r-1-0"}
+	var unreachable *ServiceNodeUnreachableError
+	if _, err := l.Wait(ctx, remote); !errors.As(err, &unreachable) {
+		t.Fatalf("Wait of another node's instance = %v, want refused", err)
+	}
+	if len(fake.inspected) != n {
+		t.Fatal("the engine was inspected for another node's instance")
+	}
+}
+
 // rejectedImage starts the container and then reports the pinned-image check
 // failing, as orchestration.ExecContainerRuntime.Run does after a detached
 // start.
@@ -404,7 +516,7 @@ func TestContainerLauncher_RemovesContainerWhenImageVerificationFails(t *testing
 	fake := &rejectedImage{}
 	l := testLauncher(t, fake)
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
-	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
 	svc.Manifest.Resources.MemoryBytes = 64 << 20
 	svc.Manifest.Resources.MilliCPU = 250
 	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "rw-root", Network: "egress-allow"}

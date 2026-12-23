@@ -21,7 +21,7 @@
 // Each entry names a directory holding the unit's plugin manifest
 // (plugin.yaml, docs/plugin-manifest/engineering.md §3) and the unit
 // template it names (unit.json, a pkg/serviceplane Manifest less its tenant
-// and image, which Table and Unit.Manifest set).
+// and containers, which Table and Unit.Manifest set).
 package systemunits
 
 import (
@@ -91,7 +91,7 @@ type Unit struct {
 	Role string
 	// Plugin is the unit's plugin manifest.
 	Plugin PluginManifest
-	// template is the unit's descriptor less its image.
+	// template is the unit's descriptor less its containers.
 	template serviceplane.Manifest
 }
 
@@ -166,8 +166,9 @@ func (u Unit) Permissions() []string {
 }
 
 // Manifest answers the unit's service-plane manifest in the system tenant,
-// running img: the release pins the image every unit runs. The manifest is
-// validated as Sign and deploy validate it.
+// running img as its one main container, named for the unit: the release
+// pins the image every unit runs. The manifest is validated as Sign and
+// deploy validate it.
 func (u Unit) Manifest(img serviceplane.Image) (*serviceplane.Manifest, error) {
 	// A copy through the template's own encoding: the caller may change
 	// what it is given without reaching the table.
@@ -180,7 +181,9 @@ func (u Unit) Manifest(img serviceplane.Image) (*serviceplane.Manifest, error) {
 		return nil, fmt.Errorf("system units: unit %s: copy its template: %w", u.Name, err)
 	}
 	m.Tenant = qrdbsdk.SystemTenantID
-	m.Image = img
+	// A unit is one main container, named for the unit, running the
+	// release's image.
+	m.Containers = []serviceplane.Container{{Name: u.Name, Role: serviceplane.RoleMain, Image: img}}
 	if err := m.Validate(); err != nil {
 		return nil, fmt.Errorf("system units: unit %s: %w", u.Name, err)
 	}
@@ -344,8 +347,8 @@ func checkTemplate(file string, u Unit) error {
 	switch {
 	case t.Tenant != "":
 		return refuse("tenant", "is set: every unit is the system tenant's, which the table sets")
-	case t.Image != (serviceplane.Image{}):
-		return refuse("image", "is set: the release pins the image every unit runs")
+	case len(t.Containers) != 0:
+		return refuse("containers", "is set: the release pins the image every unit runs")
 	case t.Name != u.Name:
 		return refuse("name", fmt.Sprintf("is %q, want %q", t.Name, u.Name))
 	case t.Namespace != u.Namespace:
@@ -358,7 +361,7 @@ func checkTemplate(file string, u Unit) error {
 		return refuse("class", "is not standard: no unit holds a privileged class")
 	}
 	// The rest of the template is checked as deploy checks it, for a
-	// stand-in image: the image is the one field the release sets.
+	// stand-in image: the containers are the one field the release sets.
 	if _, err := u.Manifest(standInImage); err != nil {
 		return refuse("manifest", err.Error())
 	}

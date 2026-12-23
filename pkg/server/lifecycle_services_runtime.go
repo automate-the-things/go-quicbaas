@@ -37,6 +37,10 @@ type serviceContainers interface {
 	// IsRunning reports whether the container runs; a container that is
 	// gone answers orchestration.ErrContainerNotFound.
 	IsRunning(ctx context.Context, containerID string) (bool, error)
+	// ExitCode reports the container's exit code once it has exited, and
+	// exited false while it has not; a container that is gone answers
+	// orchestration.ErrContainerNotFound.
+	ExitCode(ctx context.Context, containerID string) (code int, exited bool, err error)
 }
 
 // newServiceContainers builds the engine the configured launcher runs
@@ -320,6 +324,23 @@ func (l *containerLauncher) owner(svc *serviceplane.Service, place bool) (servic
 	return l.engine, nil
 }
 
+// singleServiceContainer is the one container a service runs on this node.
+// A unit of more than one container, or whose one container is not main,
+// is refused with errServiceUnenforceable: this launcher runs one container
+// per instance, and starts no part of a unit it cannot run whole.
+func singleServiceContainer(m *serviceplane.Manifest) (serviceplane.Container, error) {
+	if len(m.Containers) != 1 {
+		return serviceplane.Container{}, fmt.Errorf("%w: a unit of %d containers; this node runs one main container per service",
+			errServiceUnenforceable, len(m.Containers))
+	}
+	c := m.Containers[0]
+	if c.RoleOrMain() != serviceplane.RoleMain {
+		return serviceplane.Container{}, fmt.Errorf("%w: container %q has role %q; this node runs one main container per service",
+			errServiceUnenforceable, c.Name, c.Role)
+	}
+	return c, nil
+}
+
 // serviceContainerName names the container of one service instance. The
 // instance Deploy launched has no slot and is named "live". Tenants and
 // names may hold hyphens, so the pair is hashed with a separator neither
@@ -333,14 +354,22 @@ func serviceContainerName(svc *serviceplane.Service) string {
 	return "qbsvc-" + hex.EncodeToString(sum[:12]) + "-" + slot
 }
 
-// Launch pulls the manifest's image by digest and runs it. A container
-// left over under the same name is removed first, so a relaunch replaces it.
+// Launch pulls the image of the manifest's one container by digest and runs
+// it; a unit of more than one container is refused (singleServiceContainer).
+// A container left over under the same name is removed first, so a relaunch
+// replaces it.
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
 	engine, err := l.owner(svc, true)
 	if err != nil {
 		return err
 	}
 	m := svc.Manifest
+	// A unit this launcher cannot run whole is refused before the engine is
+	// touched.
+	container, err := singleServiceContainer(&m)
+	if err != nil {
+		return fmt.Errorf("launch %s/%s: %w", svc.Tenant, svc.Name, err)
+	}
 	name := serviceContainerName(svc)
 	// Each instance publishes its ports on host ports of its own, never
 	// port:port: the A/B slots of a service, and services of other tenants
@@ -384,8 +413,8 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	sort.Strings(ports)
 	spec := &orchestration.ContainerSpec{
 		Name:        name,
-		Image:       m.Image.Reference,
-		ImageDigest: m.Image.Digest,
+		Image:       container.Image.Reference,
+		ImageDigest: container.Image.Digest,
 		Ports:       ports,
 		MemoryBytes: m.Resources.MemoryBytes,
 		Labels: map[string]string{
@@ -404,7 +433,7 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err := l.deliverIdentity(ctx, svc, spec); err != nil {
 		return err
 	}
-	image := m.Image.Reference + "@" + m.Image.Digest
+	image := container.Image.Reference + "@" + container.Image.Digest
 	if err := engine.Pull(ctx, image); err != nil {
 		return err
 	}
@@ -571,6 +600,24 @@ func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Servi
 		return false, nil
 	}
 	return running, err
+}
+
+// Wait reads, without blocking, whether the job instance svc names has
+// exited and with what code. A container that is gone wraps
+// serviceplane.ErrInstanceGone; an instance another node owns is refused.
+func (l *containerLauncher) Wait(ctx context.Context, svc *serviceplane.Service) (serviceplane.ExitStatus, error) {
+	engine, err := l.owner(svc, false)
+	if err != nil {
+		return serviceplane.ExitStatus{}, err
+	}
+	code, exited, err := engine.ExitCode(ctx, serviceContainerName(svc))
+	if errors.Is(err, orchestration.ErrContainerNotFound) {
+		return serviceplane.ExitStatus{}, fmt.Errorf("%w: %s/%s slot %s: %w", serviceplane.ErrInstanceGone, svc.Tenant, svc.Name, svc.Slot, err)
+	}
+	if err != nil {
+		return serviceplane.ExitStatus{}, err
+	}
+	return serviceplane.ExitStatus{Exited: exited, Code: code}, nil
 }
 
 func ignoreContainerNotFound(err error) error {
