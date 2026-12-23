@@ -131,7 +131,8 @@ type State int
 const (
 	// Stopped is a unit that is not running and is not to be restarted.
 	Stopped State = iota
-	// Starting is a unit whose process runs but has not sent READY=1.
+	// Starting is a unit that has not sent READY=1: its process is starting,
+	// or its last one is being ended before the next launch.
 	Starting
 	// Running is a unit that has sent READY=1.
 	Running
@@ -657,6 +658,9 @@ func (s *Supervisor) watch(ctx context.Context, u *supervised, sock *NotifySocke
 		case <-watchdog:
 			missed := &WatchdogMissedError{Unit: def.Name, Interval: def.Watchdog}
 			s.cfg.Logger.Warn("unit supervisor: watchdog missed, restarting the unit", slog.Any("error", missed))
+			s.mu.Lock()
+			s.notReady(u)
+			s.mu.Unlock()
 			s.terminate(child, exited)
 			return missed
 		}
@@ -737,7 +741,17 @@ func (s *Supervisor) closeSocket(u *supervised, sock *NotifySocket) {
 func (s *Supervisor) clearPid(u *supervised) {
 	s.mu.Lock()
 	u.pid = 0
+	s.notReady(u)
 	s.mu.Unlock()
+}
+
+// notReady marks a Running unit Starting while its launch is being ended,
+// so no Start reports a unit that is gone as running; the caller holds
+// s.mu. u.upSince is kept: noteRestart reads it.
+func (s *Supervisor) notReady(u *supervised) {
+	if u.state == Running {
+		s.setState(u, Starting)
+	}
 }
 
 // terminate asks the process to stop with SIGTERM and kills it once

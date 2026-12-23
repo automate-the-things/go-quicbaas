@@ -584,6 +584,44 @@ func TestStop_ReportsALeafThatNeverEmpties(t *testing.T) {
 }
 
 
+// A crashed unit is torn down before its next launch, which can take
+// StopTimeout; in that time it is Starting, and a Start waits instead of
+// reporting a unit that is gone as running.
+func TestCrashedUnit_IsNotRunningWhileItIsTornDown(t *testing.T) {
+	root := t.TempDir()
+	s := newSupervisor(t, Config{
+		Units:       []Definition{helperUnit("a", "ready")},
+		Launcher:    &noCgroupLauncher{},
+		Cgroups:     &CgroupManager{Root: root, Parent: "units"},
+		StopTimeout: 2 * time.Second,
+	})
+	require.NoError(t, s.Start(testCtx(t), "a"))
+	writeLeafFile(t, filepath.Join(root, "units", "a"), "cgroup.events", "populated 1\nfrozen 0\n")
+	pid, err := s.PID("a")
+	require.NoError(t, err)
+	require.NoError(t, syscall.Kill(pid, syscall.SIGKILL))
+
+	for {
+		pid, err = s.PID("a")
+		require.NoError(t, err)
+		if pid == 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	state, _ := s.Status("a")
+	require.Equal(t, Starting, state)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, s.Start(ctx, "a"), context.DeadlineExceeded)
+
+	require.Eventually(t, func() bool {
+		state, _ := s.Status("a")
+		return state == Failed
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+
 // identityLauncher records the notify socket a unit with its own identity
 // is given, then launches it as the test's own user.
 type identityLauncher struct {
