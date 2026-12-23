@@ -22,6 +22,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
+	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // AuthzMode selects how a tenant's tokens are authorized. The scope decision is
@@ -98,13 +101,37 @@ type introspectionResponse struct {
 	Active bool `json:"active"`
 }
 
+// guardedClient returns the client CheckLiveness sends with: a shallow copy
+// of the configured client whose transport refuses to send the request over
+// plain http (ErrPlaintextIntrospection) and whose redirect policy refuses a
+// hop to http or to another host (sdktransport.ErrInsecureRedirect). The
+// request body carries the token being checked, so every hop must be https,
+// with or without client credentials. The caller's client and
+// http.DefaultClient are never changed.
+func (c *IntrospectionLivenessChecker) guardedClient() *http.Client {
+	guarded := *c.httpClient
+	base := guarded.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	guarded.Transport = sdktransport.PlaintextCredentialGuard(base, ErrPlaintextIntrospection)
+	guarded.CheckRedirect = sdktransport.CredentialRedirectPolicy(c.httpClient.CheckRedirect)
+	return &guarded
+}
+
 // CheckLiveness POSTs the raw token to the introspection endpoint and returns
 // the active flag. Any transport, status, or decode failure is returned as a
-// *LivenessCheckError so the caller can fail closed.
+// *LivenessCheckError so the caller can fail closed. The endpoint and every
+// redirect hop must be https on the same host: a plain http endpoint fails
+// with ErrPlaintextIntrospection and an insecure redirect with
+// sdktransport.ErrInsecureRedirect, both before the token is sent.
 func (c *IntrospectionLivenessChecker) CheckLiveness(ctx context.Context, token string, _ *Claims) (bool, error) {
 	form := url.Values{}
 	form.Set("token", token)
 
+	// The body carries the token, a secret: mark the request so the
+	// credential policy applies even without an Authorization header.
+	ctx = bodysecret.With(ctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return false, &LivenessCheckError{Cause: err}
@@ -117,7 +144,7 @@ func (c *IntrospectionLivenessChecker) CheckLiveness(ctx context.Context, token 
 		req.SetBasicAuth(c.clientID, c.clientSecret)
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.guardedClient().Do(req)
 	if err != nil {
 		return false, &LivenessCheckError{Cause: err}
 	}
