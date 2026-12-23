@@ -102,7 +102,7 @@ type Probes struct {
 // tags and wiring. Families of optional subsystems are added by Build.
 var baseFamilies = []string{
 	"account", "acme", "agents", "attestation", "auth", "backup", "batch",
-	"cache", "certificate", "cluster", "crypto", "dek", "dynamicsecrets",
+	"cache", "certificate", "cluster", "crypto", "dynamicsecrets",
 	"embedding", "health", "iam", "kms", "kv", "objectstorage",
 	"objectstorageadmin", "ollama", "operations",
 	"orchestrator", "parameterstore", "project", "prompt", "query",
