@@ -204,7 +204,7 @@ func TestUserEmailUniqueness(t *testing.T) {
 	}
 	var user2 iam.User
 	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq2, &user2)
-	assert.Error(t, err, "Duplicate email should be rejected")
+	assert.ErrorContains(t, err, "HTTP 409", "Duplicate email should be rejected")
 }
 
 // TestUserRoleAssignment tests assigning and revoking roles.
