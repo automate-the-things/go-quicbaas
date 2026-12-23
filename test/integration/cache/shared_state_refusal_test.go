@@ -48,9 +48,6 @@ var sharedStateRoutes = []struct{ method, path, body string }{
 // TestSharedState_TenantAdminRefused drives each shared-state REST route as
 // a tenant's Admin, which holds admin:capabilities, and asserts 403: a tenant
 // administrator cannot change state another tenant sees (#3156).
-// TestSharedState_TenantAdminRefused drives each shared-state REST route as
-// a tenant's Admin, which holds admin:capabilities, and asserts 403: a tenant
-// administrator cannot change state another tenant sees (#3156).
 func TestSharedState_TenantAdminRefused(t *testing.T) {
 	assertSharedStateRoutesRefused(t, helpers.NewTenantHTTPClient(t, 30*time.Second), "tenant Admin")
 }
@@ -91,8 +88,6 @@ func assertSharedStateRoutesRefused(t *testing.T, client *http.Client, who strin
 	}
 }
 
-// TestSharedState_TenantAdminRefusedGRPC drives the cache-changing RPCs as a
-// tenant's Admin and asserts PermissionDenied (#3156).
 // TestSharedState_TenantAdminRefusedGRPC drives the cache-changing RPCs as a
 // tenant's Admin and asserts PermissionDenied (#3156).
 func TestSharedState_TenantAdminRefusedGRPC(t *testing.T) {

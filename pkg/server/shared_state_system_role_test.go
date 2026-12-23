@@ -18,7 +18,8 @@ package server
 // The shared-state writes (#3156) on a node booted the way the daemon boots,
 // as the two system-tenant principals test/integration/helpers enrols
 // (enrollSystemRolePrincipal): a user of the system tenant created holding
-// one built-in role, then bound to it, activated through its PIV invite. The
+// one built-in role, which assigning again is a conflict, activated through
+// its PIV invite. The
 // system Security Officer changes the shared cache; the system Admin alone is
 // refused every shared-state write and still reads. This is what
 // TestMultiprotocol_UpdateConfig and TestSharedState_SystemAdminOnlyRefused
@@ -106,8 +107,8 @@ func startSystemRoleNode(t *testing.T) *systemRoleNode {
 }
 
 // enrolSystemRolePrincipal creates a system-tenant user holding roleName's
-// built-in role, binds the role, activates the user through its PIV invite
-// and returns a bearer the node issues for it.
+// built-in role (assigning it again is a conflict), activates the user
+// through its PIV invite and returns a bearer the node issues for it.
 func (s *systemRoleNode) enrolSystemRolePrincipal(t *testing.T, serial int64, roleName string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -130,8 +131,8 @@ func (s *systemRoleNode) enrolSystemRolePrincipal(t *testing.T, serial int64, ro
 		Roles:       []string{roleID},
 	})
 	require.NoError(t, err, "create the %s user holding its role", roleName)
-	require.NoError(t, store.AddUserRoleBinding(ctx, qrdbsdk.SystemTenantID, user.ID, qrdbsdk.RoleBinding{RoleID: roleID}),
-		"binding the role the user was created holding is not a conflict")
+	require.ErrorIs(t, store.AssignRole(ctx, qrdbsdk.SystemTenantID, user.ID, roleID), iam.ErrRoleAlreadyAssigned,
+		"the user already holds the role it was created with")
 	token, _, err := s.c.GetInviteStore().Create(ctx, qrdbsdk.SystemTenantID, user.ID, time.Hour)
 	require.NoError(t, err)
 	require.NoError(t, s.c.GetPIVActivator().Activate(ctx, qrdbsdk.SystemTenantID, token,

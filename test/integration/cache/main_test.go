@@ -24,7 +24,8 @@ import (
 )
 
 // TestMain releases the tenant the multiprotocol suite's tenant principal is
-// provisioned in, and forgets the system-tenant role principals. The tenant outlives every test, so no t.Cleanup can delete
+// provisioned in, and forgets the system-tenant role principals. The tenant
+// outlives every test, so no t.Cleanup can delete
 // it. It carries the build constraint of multiprotocol_test.go and
 // shared_state_refusal_test.go, the files of this package that enrol a
 // principal.

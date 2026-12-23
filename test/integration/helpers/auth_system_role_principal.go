@@ -89,8 +89,8 @@ func ReleaseSystemRolePrincipals() error {
 }
 
 // enrollSystemRolePrincipal returns the enroller of a system-tenant PIV user,
-// named prefix plus a per-process suffix, bound to the system tenant's
-// built-in roleName and nothing more. The bootstrap system admin enrols it.
+// named prefix plus a per-process suffix, created holding the system
+// tenant's built-in roleName role and no other. The bootstrap system admin enrols it.
 func enrollSystemRolePrincipal(name, prefix, roleName string) principalEnroller {
 	return func(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
 		systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
@@ -99,14 +99,10 @@ func enrollSystemRolePrincipal(name, prefix, roleName string) principalEnroller 
 		}
 
 		principal := prefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-		userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, qrdbsdk.SystemTenantID, principal, qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, roleName), systemBearer)
+		roleID := qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, roleName)
+		_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, qrdbsdk.SystemTenantID, principal, roleID, systemBearer)
 		if err != nil {
 			return nil, &PrincipalAuthError{Principal: name, Step: "enroll PIV user", TenantID: qrdbsdk.SystemTenantID, Cause: err}
-		}
-
-		binding := map[string]interface{}{"role_id": qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, roleName)}
-		if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+qrdbsdk.SystemTenantID+"/users/"+userID+"/roles", systemBearer, binding); err != nil {
-			return nil, &PrincipalAuthError{Principal: name, Step: "bind " + roleName + " role to user " + userID, TenantID: qrdbsdk.SystemTenantID, Cause: err}
 		}
 
 		return &enrolledPrincipal{tenantID: qrdbsdk.SystemTenantID, certPEM: certPEM, keyPEM: keyPEM}, nil
