@@ -22,7 +22,7 @@ import KMSClient, { KeyAlgorithm, KeyStatus, KeyUsage } from './clients/kms.js';
 import SecretsClient, { SecretStatus, RotationInterval } from './clients/secrets.js';
 import CryptoClient, { HashAlgorithm, SignatureAlgorithm, KeyDerivationFunction } from './clients/crypto.js';
 import DynamicSecretsClient, { CredentialType } from './clients/dynamicSecrets.js';
-import CertificateClient, { CertificateUsage, KeyAlgorithm as CertKeyAlgorithm, TLSVersion } from './clients/certificate.js';
+import CertificateClient, { CertificateUsage, KeyAlgorithm as CertKeyAlgorithm } from './clients/certificate.js';
 import IAMClient, { TenantStatus, UserStatus, ExportFormat, AuditEventType } from './clients/iam.js';
 import VectorClient, { DistanceMetric, IndexType } from './clients/vector.js';
 import TimeSeriesClient, { Aggregation, Interval } from './clients/timeSeries.js';
@@ -542,7 +542,6 @@ export {
   CredentialType,
   CertificateUsage,
   CertKeyAlgorithm,
-  TLSVersion,
 
   // IAM
   TenantStatus,
