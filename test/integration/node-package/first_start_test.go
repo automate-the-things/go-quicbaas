@@ -21,6 +21,8 @@
 // Run by `make integration-test-node-package`, which builds the binaries and
 // sets QUICBAASD_BINARY (the release build), QUICBAASD_TPMSIM_BINARY (the same
 // daemon with the in-process TPM simulator) and QUICBAAS_BINARY (the CLI).
+// The integration stack's test runner also runs these tests, with the
+// binaries test/integration/Dockerfile builds into its image.
 package nodepackage
 
 import (
