@@ -639,6 +639,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Execute request
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRequest")
 	}
 	defer resp.Body.Close()
@@ -771,6 +772,7 @@ func (t *Transport) doRawRequestAnyStatus(ctx context.Context, httpMethod, endpo
 
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRawRequest")
 	}
 	defer resp.Body.Close()

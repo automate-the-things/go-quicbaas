@@ -1537,6 +1537,8 @@ func (h *iamRESTHandler) doRequest(ctx context.Context, httpMethod, path string,
 
 	resp, err := h.transport.client.Do(httpReq)
 	if err != nil {
+		// The URL of an invite call holds the invite token.
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		// A refusal of the shared credential policy is a policy decision,
 		// not a connection failure (#3153).
 		if stderrors.Is(err, sdktransport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {

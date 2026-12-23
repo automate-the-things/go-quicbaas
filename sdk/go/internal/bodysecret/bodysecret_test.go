@@ -15,8 +15,11 @@ package bodysecret
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 )
 
@@ -75,4 +78,82 @@ func TestMarked_RedirectHopKeepsMark(t *testing.T) {
 	if hops != 1 || markedHops != 1 {
 		t.Fatalf("hops = %d, marked hops = %d; want 1 and 1", hops, markedHops)
 	}
+}
+
+func TestOrigin(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://api.example/invites/walnut":          "https://api.example",
+		"https://api.example:8443/a?code=walnut#frag": "https://api.example:8443",
+		"http://alice:walnut@api.example/a":           "http://api.example",
+		"http://[::1]:8080/a":                         "http://[::1]:8080",
+		"":                                            "",
+	} {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Origin(u); got != want {
+			t.Errorf("Origin(%q) = %q, want %q", raw, got, want)
+		}
+		if u.String() != raw {
+			t.Errorf("Origin changed its argument to %q", u)
+		}
+	}
+}
+
+// timeoutError is a cause that reports a timeout, as a net.Error does.
+type timeoutError struct{}
+
+func (timeoutError) Error() string   { return "too slow" }
+func (timeoutError) Timeout() bool   { return true }
+func (timeoutError) Temporary() bool { return true }
+
+func TestSanitizeError(t *testing.T) {
+	cause := errors.New("connection refused")
+	marked := With(context.Background())
+
+	for name, c := range map[string]struct{ url, want string }{
+		"path":           {"https://api.example/invites/walnut", "https://api.example"},
+		"query":          {"https://api.example/invites?token=walnut", "https://api.example"},
+		"userinfo":       {"https://alice:walnut@api.example/", "https://api.example"},
+		"unparsable URL": {"https://api.example/%zz/walnut", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := &url.Error{Op: "Get", URL: c.url, Err: cause}
+			for _, err := range []error{in, fmt.Errorf("send %s: %w", c.url, in)} {
+				var got *url.Error
+				if !errors.As(SanitizeError(marked, err), &got) {
+					t.Fatalf("SanitizeError(%v) is not a *url.Error", err)
+				}
+				if got.Op != "Get" || got.URL != c.want || got.Err != cause {
+					t.Fatalf("SanitizeError = %+v, want Op Get, URL %q and the same cause", got, c.want)
+				}
+			}
+			if in.URL != c.url {
+				t.Fatalf("SanitizeError changed the original URL to %q", in.URL)
+			}
+		})
+	}
+
+	t.Run("unmarked is unchanged", func(t *testing.T) {
+		in := &url.Error{Op: "Get", URL: "https://api.example/a", Err: cause}
+		if got := SanitizeError(context.Background(), in); got != error(in) {
+			t.Fatalf("SanitizeError = %v, want the same error", got)
+		}
+	})
+	t.Run("other errors are unchanged", func(t *testing.T) {
+		if got := SanitizeError(marked, cause); got != cause {
+			t.Fatalf("SanitizeError = %v, want the same error", got)
+		}
+		if got := SanitizeError(marked, nil); got != nil {
+			t.Fatalf("SanitizeError(nil) = %v", got)
+		}
+	})
+	t.Run("a timeout still reports Timeout", func(t *testing.T) {
+		var got *url.Error
+		in := &url.Error{Op: "Get", URL: "https://api.example/a", Err: timeoutError{}}
+		if !errors.As(SanitizeError(marked, in), &got) || !got.Timeout() {
+			t.Fatalf("SanitizeError lost the timeout: %v", got)
+		}
+	})
 }

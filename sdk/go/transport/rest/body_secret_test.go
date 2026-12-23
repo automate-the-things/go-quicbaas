@@ -460,3 +460,58 @@ func TestBodySecretClients_REST(t *testing.T) {
 		})
 	}
 }
+
+// TestInviteErrorsNameNoToken pins that no error of an invite call, whose
+// URL holds the invite token, names the token, at any depth of the error
+// (#3153).
+func TestInviteErrorsNameNoToken(t *testing.T) {
+	const token = "walnut"
+	check := func(t *testing.T, tr *Transport, method string, sentinel error) {
+		t.Helper()
+		_, err := tr.Request(bodySecretCtx(), iamInviteServicePrefix, method,
+			map[string]interface{}{"tenant_id": "t1", "token": token, "credential": "c", "cert_pem": "p"})
+		if err == nil {
+			t.Fatal("the call succeeded")
+		}
+		if sentinel != nil && !stderrors.Is(err, sentinel) {
+			t.Fatalf("err = %v, want %v", err, sentinel)
+		}
+		for e := err; e != nil; e = stderrors.Unwrap(e) {
+			if strings.Contains(e.Error(), token) {
+				t.Fatalf("%T names the token: %v", e, e)
+			}
+		}
+	}
+	for _, method := range []string{"GetInvite", "ActivateFIDO2Begin", "ActivateFIDO2Finish", "ActivatePIV"} {
+		t.Run(method, func(t *testing.T) {
+			t.Run("plain http", func(t *testing.T) {
+				srv := httptest.NewServer((&secretRecorder{}).handler())
+				defer srv.Close()
+				check(t, bodySecretPlainTransport(t, srv), method, ErrPlaintextBearer)
+			})
+			for name, start := range map[string]func(http.Handler) *httptest.Server{
+				"307 to http":               httptest.NewServer,
+				"307 to another https host": httptest.NewTLSServer,
+			} {
+				t.Run(name, func(t *testing.T) {
+					other := start((&secretRecorder{}).handler())
+					defer other.Close()
+					front := bodySecretRedirectServer(http.StatusTemporaryRedirect, func(_ *httptest.Server, r *http.Request) string {
+						if !strings.Contains(r.URL.Path, token) {
+							t.Errorf("the request path %s lacks the token", r.URL.Path)
+						}
+						return other.URL + r.URL.RequestURI()
+					})
+					defer front.Close()
+					check(t, bodySecretTLSTransport(t, front, nil), method, transport.ErrInsecureRedirect)
+				})
+			}
+			t.Run("closed server", func(t *testing.T) {
+				srv := httptest.NewTLSServer((&secretRecorder{}).handler())
+				tr := bodySecretTLSTransport(t, srv, nil)
+				srv.Close()
+				check(t, tr, method, nil)
+			})
+		})
+	}
+}

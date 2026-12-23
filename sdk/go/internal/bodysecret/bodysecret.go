@@ -23,7 +23,11 @@
 // package is internal: the SDK gains no public API.
 package bodysecret
 
-import "context"
+import (
+	"context"
+	"errors"
+	"net/url"
+)
 
 // key is the private context key of the mark.
 type key struct{}
@@ -38,4 +42,27 @@ func With(ctx context.Context) context.Context {
 func Marked(ctx context.Context) bool {
 	v, _ := ctx.Value(key{}).(bool)
 	return v
+}
+
+// Origin returns u's scheme and host as scheme://host: no userinfo, path,
+// query or fragment, any of which can hold a secret.
+func Origin(u *url.URL) string {
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
+}
+
+// SanitizeError returns the error of a request sent with ctx in a form that
+// does not name the request's URL past its origin. When ctx is marked and
+// err is, or wraps, a *url.Error, it returns a new *url.Error with the same
+// Op and Err whose URL is cut to its Origin, or is empty when it does not
+// parse. Any other err is returned as is. It never changes err itself.
+func SanitizeError(ctx context.Context, err error) error {
+	var urlErr *url.Error
+	if !Marked(ctx) || !errors.As(err, &urlErr) {
+		return err
+	}
+	origin := ""
+	if u, parseErr := url.Parse(urlErr.URL); parseErr == nil {
+		origin = Origin(u)
+	}
+	return &url.Error{Op: urlErr.Op, URL: origin, Err: urlErr.Err}
 }

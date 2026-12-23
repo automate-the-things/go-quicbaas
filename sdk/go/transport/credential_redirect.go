@@ -103,10 +103,10 @@ func CredentialRedirectPolicy(prev func(*http.Request, []*http.Request) error) f
 		if len(via) > 0 && carriesCredential(via[0]) {
 			first := via[0].URL
 			if req.URL.Scheme != "https" {
-				return fmt.Errorf("%w: scheme %q: %s", ErrInsecureRedirect, req.URL.Scheme, req.URL.Redacted())
+				return fmt.Errorf("%w: scheme %q: %s", ErrInsecureRedirect, req.URL.Scheme, bodysecret.Origin(req.URL))
 			}
 			if req.URL.Host != first.Host || redirectHostPort(req.URL) != redirectHostPort(first) {
-				return fmt.Errorf("%w: host %q differs from %q: %s", ErrInsecureRedirect, req.URL.Host, first.Host, req.URL.Redacted())
+				return fmt.Errorf("%w: host %q differs from %q: %s", ErrInsecureRedirect, req.URL.Host, first.Host, bodysecret.Origin(req.URL))
 			}
 		}
 		if prev != nil {
@@ -151,7 +151,8 @@ func RefusePlaintextWhen(marked func(*http.Request) bool) CredentialPolicyOption
 // carrying a secret in its body or URL, is refused before anything is
 // sent, its body closed, with an error wrapping refusal (the transport's own
 // typed error, such as rest.ErrPlaintextBearer or mcp.ErrPlaintextBearer)
-// and the hop's redacted URL. With no option every such hop is refused;
+// and naming the hop's scheme and host only: its path or query may hold the
+// secret. With no option every such hop is refused;
 // AllowPlaintextCredentials lets them through except those RefusePlaintextWhen
 // marks. Requests without a credential header or the mark, and https hops,
 // go to base untouched.
@@ -179,7 +180,7 @@ func (g *plaintextCredentialGuard) RoundTrip(req *http.Request) (*http.Response,
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
-		return nil, fmt.Errorf("%w: %s", g.refusal, req.URL.Redacted())
+		return nil, fmt.Errorf("%w: %s", g.refusal, bodysecret.Origin(req.URL))
 	}
 	return g.base.RoundTrip(req)
 }
