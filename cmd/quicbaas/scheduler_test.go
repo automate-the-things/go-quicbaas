@@ -302,6 +302,25 @@ func TestSchedulerJobHistory_ShowsMessageAndResultBytes(t *testing.T) {
 	assert.Equal(t, []byte{0x00, 0x01, 'o', 'k'}, exec.Result)
 }
 
+// TestSchedulerJobHistory_PinsOutputAndResultKeys pins the JSON keys of
+// #3163: `output` is the handler's message as text and `result` is its
+// output bytes, base64-encoded.
+func TestSchedulerJobHistory_PinsOutputAndResultKeys(t *testing.T) {
+	withSchedulerCLI(t, "acme")
+
+	out, err := runScheduler(t, "job", "history", "42", "--output", "json")
+	require.NoError(t, err)
+
+	var raw struct {
+		Executions []map[string]interface{} `json:"executions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &raw))
+	require.Len(t, raw.Executions, 1)
+	assert.Equal(t, "ok", raw.Executions[0]["output"])
+	assert.Equal(t, "AAFvaw==", raw.Executions[0]["result"])
+	assert.NotContains(t, raw.Executions[0], "message")
+}
+
 func TestSchedulerJobHistory_NoCursorFlag(t *testing.T) {
 	withSchedulerCLI(t, "acme")
 	_, err := runScheduler(t, "job", "history", "42", "--cursor", "c1")

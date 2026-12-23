@@ -16,8 +16,6 @@ package fleet
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -273,19 +271,13 @@ func TestRuntime_CloseReapsThePersistedRecordEvenWhenTheBackendRefuses(t *testin
 		t.Fatalf("NewRuntime: %v", err)
 	}
 
-	record := filepath.Join(workDir, "sessions", "ses-1.json")
-	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(record, []byte(`{"session_id":"ses-1"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	seedPersistedSession(t, runtime, "tenant-a", "ses-1")
 
 	if err := runtime.Close(context.Background(), "mock", "ses-1"); err == nil {
 		t.Fatal("a backend teardown that failed was reported as success")
 	}
-	if _, statErr := os.Stat(record); !os.IsNotExist(statErr) {
-		t.Fatalf("the session record outlived the close: %v", statErr)
+	if _, ok := persistedSessionIDs(t, runtime)["ses-1"]; ok {
+		t.Fatal("the session record outlived the close")
 	}
 }
 
@@ -303,20 +295,18 @@ func TestRuntime_CloseLeavesAnotherSessionsRecord(t *testing.T) {
 		t.Fatalf("NewRuntime: %v", err)
 	}
 
-	sessions := filepath.Join(workDir, "sessions")
-	if err := os.MkdirAll(sessions, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	for _, id := range []string{"ses-1", "ses-2"} {
-		if err := os.WriteFile(filepath.Join(sessions, id+".json"), []byte(`{"session_id":"`+id+`"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		seedPersistedSession(t, runtime, "tenant-a", id)
 	}
 
 	if err := runtime.Close(context.Background(), "mock", "ses-1"); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(sessions, "ses-2.json")); statErr != nil {
-		t.Fatalf("closing one session reaped another's record: %v", statErr)
+	left := persistedSessionIDs(t, runtime)
+	if _, ok := left["ses-2"]; !ok {
+		t.Fatal("closing one session reaped another's record")
+	}
+	if _, ok := left["ses-1"]; ok {
+		t.Fatal("the closed session's record outlived the close")
 	}
 }
