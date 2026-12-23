@@ -56,7 +56,10 @@ func TestNodeUnixSocket_AuditQueryConfinedToCallerTenant_TT(t *testing.T) {
 
 	sys := tenantctx.WithSystem(ctx)
 	for _, id := range []string{tenantA, tenantB} {
-		_, err := tenants.CreateTenant(sys, iam.CreateTenantOptions{ID: id, Name: id})
+		_, err := tenants.CreateTenant(sys, iam.CreateTenantOptions{
+			ID: id, Name: id,
+			EngineOptions: []qrdbsdk.CreateTenantOption{fixtureFirstAdmin()},
+		})
 		require.NoError(t, err, "create tenant %s", id)
 	}
 

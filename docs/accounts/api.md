@@ -523,4 +523,3 @@ The response carries `credential_lease_id` 8 (`:775`), the delivery grant
 the session was served under, and `reservation_id` 10 (`:784`). The rest of
 spawn is in
 [../orchestration/architecture.md](../orchestration/architecture.md).
-
