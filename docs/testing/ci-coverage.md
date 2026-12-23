@@ -47,6 +47,7 @@ tag does not compile in a shard, so no shard runs it.
 | `test/integration/agents` | None. It needs host OIDC credentials for real agents (`make integration-test-agents`), and CI holds no credentials. |
 | `test/integration/fleet_runtime` | None. It needs an Ollama model, qwen3:1.7b (`make integration-test-fleet-runtime`). |
 | `test/integration/containerruntime` | None. It needs cgo and a privileged container with a local registry (`make integration-test-containerruntime`). |
+| `test/integration/kubernetes-cri` | None yet. It needs cgo and a privileged container (`make integration-test-kubernetes-cri`), so the shards drop it. The ci.yml job `containerruntime-integration` can run it once it has a step for it (#3543). |
 | `test/integration/signalbridge` | Shard `rest1` compiles it, but its tests skip there: they need the go-signal stack (`make integration-test-signalbridge`), which no CI job starts. |
 | `test/integration/orchestration_gpu` | None. It needs an NVIDIA GPU and Ollama (`make integration-test-orchestration-gpu`). |
 
