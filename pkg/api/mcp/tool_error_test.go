@@ -180,6 +180,38 @@ func TestToolErrorResult_InferUnsupportedKeepsMessage(t *testing.T) {
 	require.Contains(t, text.Text, "session-based")
 }
 
+// TestToolErrorResult_AgentAccountRefusalsKeepClassAndMessage: an Agent naming
+// an account its tenant does not hold, or one of another tenant, is refused on
+// MCP as REST and gRPC refuse it (ClassifyAgentCatalogVerbError): not found or
+// forbidden, with the message that names the account, not a sanitized server
+// failure.
+func TestToolErrorResult_AgentAccountRefusalsKeepClassAndMessage(t *testing.T) {
+	cases := []struct {
+		err     error
+		code    int
+		message string
+	}{
+		{
+			err:     &orchestration.AccountNotFoundError{TenantID: "acme", AccountID: "acct-not-held"},
+			code:    mcptransport.MCPResourceNotFound,
+			message: "acct-not-held",
+		},
+		{
+			err:     &orchestration.AccountTenantScopeError{ContextTenant: "acme", TenantID: "globex"},
+			code:    mcptransport.MCPPermissionDenied,
+			message: "globex",
+		},
+	}
+	for _, tc := range cases {
+		result := ToolErrorResult(nil, "quicbaas_agents_create", tc.err)
+
+		require.Equal(t, mcptransport.ToolError{Code: tc.code}, result.StructuredContent, "%v", tc.err)
+		text, ok := mcpgo.AsTextContent(result.Content[0])
+		require.True(t, ok)
+		require.Contains(t, text.Text, tc.message)
+	}
+}
+
 func TestToolErrorResult_ProjectBindingCheckFailureIsSanitized(t *testing.T) {
 	err := &service.ProjectBindingCheckError{TenantID: "t1", ProjectID: "p1", Cause: stderrors.New("open /var/lib/sdlc/bindings: permission denied")}
 
