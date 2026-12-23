@@ -91,3 +91,13 @@ func runDataOutAsTenantAdminOnREST(runner *TestRunner, cmd CommandDef) (stdout, 
 	})
 	return stdout, stderr, true, err
 }
+
+// ExpectCrossTenantRefusal is expectCrossTenantRefusal for the tests of other
+// packages: on gRPC, the Unix socket and MCP it requires cmd, a system-admin
+// command for another tenant, to be refused with FORBIDDEN and returns true,
+// so the caller returns; on any other transport it runs nothing and returns
+// false.
+func ExpectCrossTenantRefusal(t *testing.T, runner *TestRunner, cmd CommandDef) bool {
+	t.Helper()
+	return expectCrossTenantRefusal(t, runner, cmd)
+}
