@@ -1178,11 +1178,13 @@ env:
   DOCS_ONLY_PATTERN: '^(docs/|changelog\.d/)|^[^/]+\.md$|(^|/)README\.md$'
   # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
   # the Integration job only when a changed file matches this extended
-  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
-  # (the packages they import, their compose files, the image inputs). The
-  # default matches every file, so every ci:full PR runs Integration. The
-  # merge_group run and main never read it: they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # regex. CUSTOMIZE (go-quicbaas, #3424): what the suite builds, mounts or
+  # reads (the Go trees, module files, compose files, image inputs, scripts
+  # and workflows); in doubt a path stays in. Left out: docs, changelog
+  # entries, assets, the TypeScript and JavaScript SDKs, the Python sidecar
+  # and the examples' non-Go files. The merge_group run and main never read
+  # it: they are always the full tier.
+  INTEGRATION_PATTERN: '^(\.github/|\.devcontainer/|\.dockerignore$|Dockerfile|Makefile$|VERSION$|api/|buf\.|build/|cmd/|configs/|deployments/|docker-compose|go\.(mod|sum)$|internal/|pkg/|scripts/|sdk/go/|test/|testdata/|workflows/)|\.(go|mod|sum|proto|c|h|mk|sh)$|(^|/)(Makefile|Dockerfile[^/]*)$'
   # v1.84.0 (Tenant Agent order, ruling 1894): under the merge queue
   # (CI_MERGE_QUEUE `true`) a pull request runs the Go code jobs only when a
   # changed file matches this extended regex; merge_group, a push to main and

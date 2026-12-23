@@ -43,6 +43,14 @@ substituted.
   G3  CI Gate, merge_group: CODE_SEL false proves nothing.
   G4  CI Gate, ci:full PR under the queue, docs-only: a skipped Integration
       passes as `full` on integration_paths false.
+  R2  the repository's INTEGRATION_PATTERN matches what the integration suite
+      builds, mounts or reads, and leaves out docs, assets, the TypeScript
+      and JavaScript SDKs and the Python sidecar.
+  F4  ci:full, the repository's patterns: a diff outside INTEGRATION_PATTERN
+      gives integration_paths=false on a pull request and true on push and
+      merge_group; a module file or a test gives true.
+  G5  CI Gate, INTEGRATION_SEL false: a skipped Integration passes on a
+      ci:full PR that is not docs-only and fails on merge_group.
 
 Run: python3 -I .github/workflows/testdata/ci-v184-tests.py [ci.yml]
 """
@@ -99,6 +107,8 @@ CODE = env_value("CODE_PATTERN")
 WEB = env_value("WEB_PATTERN")
 check(CODE not in (None, "", "."), "S0 CODE_PATTERN is narrowed")
 check(WEB not in (None, "", "."), "S0 WEB_PATTERN is set")
+INTEG = env_value("INTEGRATION_PATTERN")
+check(INTEG not in (None, "", "."), "S0 INTEGRATION_PATTERN is narrowed")
 pre = job_block("preflight")
 check("      code_paths: ${{ steps.diff.outputs.code_paths }}" in pre, "S0 preflight exports code_paths")
 check("      web_paths: ${{ steps.diff.outputs.web_paths }}" in pre, "S0 preflight exports web_paths")
@@ -135,6 +145,20 @@ if CODE and WEB:
               "newdir/x.go", "newdir/Makefile", "test/integration/x_test.go", "testdata/x.yaml"):
         check(matches(CODE, f), f"R1 CODE_PATTERN matches {f}")
         check(not matches(WEB, f) or f.startswith("sdk/javascript/"), f"R1 WEB_PATTERN leaves out {f}")
+
+# R2: INTEGRATION_PATTERN.
+if INTEG:
+    for f in ("test/integration/x_test.go", "test/integration/docker-compose.integration.yml",
+              "test/integration/Dockerfile", "pkg/server/server.go", "cmd/quicbaasd/main.go", "internal/x/x.go",
+              "go.mod", "go.sum", "sdk/go/go.mod", "sdk/go/go.sum", "sdk/go/client.go", "Makefile", "Dockerfile",
+              "docker-compose.yml", "scripts/docs-only.sh", ".github/workflows/ci.yml", "workflows/autonomous.yaml",
+              "deployments/prometheus/alerts.yml", "build/docker/devcontainer/Dockerfile", "api/proto/x.proto",
+              "examples/x/main.go", "newdir/x.go", "newdir/Makefile"):
+        check(matches(INTEG, f), f"R2 INTEGRATION_PATTERN matches {f}")
+    for f in ("docs/plan.md", "changelog.d/x.md", "README.md", "LICENSE", "assets/logo.svg", "examples/README.md",
+              "sdk/typescript/src/x.ts", "sdk/typescript/package-lock.json", "sdk/javascript/package.json",
+              "sidecar/npu-embedding/pyproject.toml"):
+        check(not matches(INTEG, f), f"R2 INTEGRATION_PATTERN leaves out {f}")
 
 DIFF = step_script(pre, "Is every changed file docs or markdown?")
 
@@ -215,6 +239,19 @@ rc, o = scenario(["pkg/a.go"], full="true", queue="")
 check(rc == 0 and o.get("lint_gates") == "true" and o.get("code_paths") == "true",
       "F3 no queue, ci:full: lint_gates=true, code_paths=true (v1.41)")
 
+if CODE and WEB and INTEG:
+    own = dict(full="true", code=CODE, web=WEB, integ=INTEG)
+    OUT = ["docs/plan.md", "sdk/typescript/src/x.ts"]
+    rc, o = scenario(OUT, **own)
+    check(rc == 0 and o.get("docs_only") == "false" and o.get("code_paths") == "true"
+          and o.get("integration_paths") == "false", "F4 ci:full PR outside the pattern: integration_paths=false")
+    for f in ("go.mod", "go.sum", "sdk/go/go.sum", "test/integration/x_test.go"):
+        rc, o = scenario(OUT + [f], **own)
+        check(rc == 0 and o.get("integration_paths") == "true", f"F4 ci:full PR with {f}: integration_paths=true")
+    for ev in ("push", "merge_group"):
+        rc, o = scenario(OUT, event=ev, **own)
+        check(rc == 0 and o.get("integration_paths") == "true", f"F4 {ev} outside the pattern: integration_paths=true")
+
 GATE = step_script(gate, "Fail closed on any non-success")
 
 
@@ -244,6 +281,11 @@ rc, log = run_gate(dict(base, image="skipped", **dict(CODE_JOBS, **{"lint-gates"
                    FULL_TIER="true", DOCS_ONLY="true", LINT_GATES_SEL="false", INTEGRATION_SEL="false")
 check(rc == 0 and "SKIP integration (no changed file matches INTEGRATION_PATTERN" in log,
       "G4 ci:full PR under the queue, docs-only: a skipped Integration passes")
+rc, log = run_gate(base, "pull_request", FULL_TIER="true", INTEGRATION_SEL="false")
+check(rc == 0 and "SKIP integration (no changed file matches INTEGRATION_PATTERN" in log,
+      "G5 ci:full PR, not docs-only, INTEGRATION_SEL false: a skipped Integration passes")
+rc, log = run_gate(base, "merge_group", FULL_TIER="true", INTEGRATION_SEL="false")
+check(rc != 0 and "FAIL integration (skipped)" in log, "G5 merge_group, INTEGRATION_SEL false: a skipped Integration fails")
 
 print(f"ci-v184-tests: {len(FAILS)} failure(s)")
 sys.exit(1 if FAILS else 0)
