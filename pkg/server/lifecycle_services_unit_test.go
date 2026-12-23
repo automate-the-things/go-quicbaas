@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,8 +21,12 @@ import (
 // every call is appended to events, in call order, naming a container by
 // its name within the unit (the part after the instance's name).
 type sandboxEngine struct {
-	instance  string
-	events    []string
+	instance string
+	events   []string
+	// pullErr fails every Pull; onEvent, when set, sees each event as it
+	// is recorded.
+	pullErr   error
+	onEvent   func(event string)
 	sandboxes []*orchestration.ContainerSpec
 	// create, when set, is what CreateSandbox answers in place of sb-1;
 	// run is what RunInSandbox answers for a container in place of its
@@ -71,12 +78,16 @@ func (e *sandboxEngine) short(id string) string {
 }
 
 func (e *sandboxEngine) record(format string, args ...any) {
-	e.events = append(e.events, fmt.Sprintf(format, args...))
+	ev := fmt.Sprintf(format, args...)
+	e.events = append(e.events, ev)
+	if e.onEvent != nil {
+		e.onEvent(ev)
+	}
 }
 
 func (e *sandboxEngine) Pull(_ context.Context, image string) error {
 	e.record("pull %s", image)
-	return nil
+	return e.pullErr
 }
 
 func (e *sandboxEngine) Run(_ context.Context, spec *orchestration.ContainerSpec) (string, error) {
@@ -390,6 +401,153 @@ func TestContainerLauncher_HungInitIsBounded(t *testing.T) {
 	if got := engine.started(); !reflect.DeepEqual(got, []string{"migrate"}) {
 		t.Fatalf("started %v, want only the hung init container", got)
 	}
+}
+
+// standaloneEngine is fakeServiceContainers, an engine without sandboxes,
+// whose Pull can fail and whose Run can be replaced.
+type standaloneEngine struct {
+	*fakeServiceContainers
+	pullErr error
+	// run, when set, answers Run in place of the fake.
+	run func(ctx context.Context, spec *orchestration.ContainerSpec) (string, error)
+}
+
+func (e *standaloneEngine) Pull(ctx context.Context, image string) error {
+	if e.pullErr != nil {
+		return e.pullErr
+	}
+	return e.fakeServiceContainers.Pull(ctx, image)
+}
+
+func (e *standaloneEngine) Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+	if e.run != nil {
+		return e.run(ctx, spec)
+	}
+	return e.fakeServiceContainers.Run(ctx, spec)
+}
+
+// A launch that fails after the identity was delivered removes the
+// delivered credentials from the host with its containers, also when its
+// context ended during the failing call.
+func TestContainerLauncher_FailedLaunchRemovesCredentials(t *testing.T) {
+	failure := errors.New("engine failure")
+	cases := []struct {
+		name string
+		// engine builds the engine for svc; cancel ends the launch's
+		// context.
+		engine func(svc *serviceplane.Service, cancel context.CancelFunc) serviceContainers
+		unit   func() *serviceplane.Service
+	}{
+		{name: "standalone: pull fails", unit: standaloneUnit, engine: func(*serviceplane.Service, context.CancelFunc) serviceContainers {
+			return &standaloneEngine{fakeServiceContainers: &fakeServiceContainers{}, pullErr: failure}
+		}},
+		{name: "standalone: run fails", unit: standaloneUnit, engine: func(*serviceplane.Service, context.CancelFunc) serviceContainers {
+			return &standaloneEngine{fakeServiceContainers: &fakeServiceContainers{},
+				run: func(context.Context, *orchestration.ContainerSpec) (string, error) { return "", failure }}
+		}},
+		{name: "standalone: run fails as the context ends", unit: standaloneUnit, engine: func(_ *serviceplane.Service, cancel context.CancelFunc) serviceContainers {
+			return &standaloneEngine{fakeServiceContainers: &fakeServiceContainers{},
+				run: func(ctx context.Context, _ *orchestration.ContainerSpec) (string, error) {
+					cancel()
+					return "", ctx.Err()
+				}}
+		}},
+		{name: "sandbox: pull fails", unit: fullUnit, engine: func(svc *serviceplane.Service, _ context.CancelFunc) serviceContainers {
+			e := newSandboxEngine(svc)
+			e.pullErr = failure
+			return e
+		}},
+		{name: "sandbox: create fails", unit: fullUnit, engine: func(svc *serviceplane.Service, _ context.CancelFunc) serviceContainers {
+			e := newSandboxEngine(svc)
+			e.create = &engineAnswer{err: failure}
+			return e
+		}},
+		{name: "sandbox: init exits 3", unit: fullUnit, engine: func(svc *serviceplane.Service, _ context.CancelFunc) serviceContainers {
+			e := newSandboxEngine(svc)
+			e.exitCodes["migrate"] = 3
+			return e
+		}},
+		{name: "sandbox: main fails to start", unit: fullUnit, engine: func(svc *serviceplane.Service, _ context.CancelFunc) serviceContainers {
+			e := newSandboxEngine(svc)
+			e.runErr["web"] = failure
+			return e
+		}},
+		{name: "sandbox: main fails to start as the context ends", unit: fullUnit, engine: func(svc *serviceplane.Service, cancel context.CancelFunc) serviceContainers {
+			e := newSandboxEngine(svc)
+			e.runErr["web"] = context.Canceled
+			e.onEvent = func(ev string) {
+				if ev == "run web" {
+					cancel()
+				}
+			}
+			return e
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := tc.unit()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			l := testLauncher(t, tc.engine(svc, cancel))
+			if err := l.Launch(ctx, svc); err == nil {
+				t.Fatal("Launch succeeded, want its failure")
+			}
+			if _, err := os.Stat(l.credentialDir(svc)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("credentials after a failed launch: stat = %v, want them removed", err)
+			}
+		})
+	}
+	for name, engine := range map[string]func(*serviceplane.Service) serviceContainers{
+		"standalone": func(*serviceplane.Service) serviceContainers { return &fakeServiceContainers{} },
+		"sandbox":    func(svc *serviceplane.Service) serviceContainers { return newSandboxEngine(svc) },
+	} {
+		t.Run(name+": launched", func(t *testing.T) {
+			svc := fullUnit()
+			if name == "standalone" {
+				svc = standaloneUnit()
+			}
+			l := testLauncher(t, engine(svc))
+			if err := l.Launch(context.Background(), svc); err != nil {
+				t.Fatalf("Launch: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(l.credentialDir(svc), "svid.pem")); err != nil {
+				t.Fatalf("credentials after a launch: %v, want them delivered", err)
+			}
+		})
+	}
+}
+
+// A launch that fails after a later launch of the same instance replaced
+// its credentials leaves the later launch's credentials, which have the
+// same path.
+func TestContainerLauncher_FailedLaunchKeepsANewerDelivery(t *testing.T) {
+	ctx := context.Background()
+	svc := standaloneUnit()
+	engine := &standaloneEngine{fakeServiceContainers: &fakeServiceContainers{}}
+	l := testLauncher(t, engine)
+	first := errors.New("the first launch fails")
+	engine.run = func(ctx context.Context, spec *orchestration.ContainerSpec) (string, error) {
+		engine.run = nil
+		second := *svc
+		if err := l.Launch(ctx, &second); err != nil {
+			t.Errorf("second launch: %v", err)
+		}
+		return "", first
+	}
+	if err := l.Launch(ctx, svc); !errors.Is(err, first) {
+		t.Fatalf("first launch = %v, want its failure", err)
+	}
+	for _, file := range []string{"svid.pem", "tls.pem"} {
+		if _, err := os.Stat(filepath.Join(l.credentialDir(svc), file)); err != nil {
+			t.Fatalf("the second launch's %s: %v, want it kept", file, err)
+		}
+	}
+}
+
+// standaloneUnit is a unit of one main container, which runs alone on an
+// engine without sandboxes.
+func standaloneUnit() *serviceplane.Service {
+	return unitService(unitContainer("web", serviceplane.RoleMain))
 }
 
 // assertUnwound checks that each named container was stopped and removed

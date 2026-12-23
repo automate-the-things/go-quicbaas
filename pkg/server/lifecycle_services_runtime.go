@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -172,6 +173,15 @@ type containerLauncher struct {
 	// initTimeout bounds the init containers of one launch together; zero
 	// means serviceInitTimeout.
 	initTimeout time.Duration
+	// deliveryMu guards the credential directories and deliveries.
+	// deliveries maps a credential directory to the number of its latest
+	// delivery (deliverIdentity), taken from deliverySeq: a launch that
+	// failed removes the directory only while it holds its own delivery,
+	// never the one a later launch of the same instance wrote. The map is
+	// made on first use.
+	deliveryMu  sync.Mutex
+	deliverySeq uint64
+	deliveries  map[string]uint64
 }
 
 // hostPort picks the host port an instance's port is published at: want,
@@ -249,33 +259,27 @@ const (
 // deliverIdentity writes the SVID and TLS leaf bundles the grants stored
 // for svc into the instance's private credential directory and mounts it
 // read-only into spec. The workload authenticates with what it finds
-// there; nothing is injected on its behalf.
-func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *serviceplane.Service, spec *orchestration.ContainerSpec) error {
+// there; nothing is injected on its behalf. It answers the delivery's
+// number, which a launch that fails passes to dropCredentials.
+func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *serviceplane.Service, spec *orchestration.ContainerSpec) (uint64, error) {
 	var store grants.SecretStore
 	if l.credentials != nil {
 		store = l.credentials()
 	}
 	if store == nil || reflect.ValueOf(store).IsNil() {
-		return fmt.Errorf("%w: no secrets store holds the service identity", errServiceUnenforceable)
+		return 0, fmt.Errorf("%w: no secrets store holds the service identity", errServiceUnenforceable)
 	}
 	if l.credentialRoot == "" {
-		return fmt.Errorf("%w: no directory to deliver the service identity in", errServiceUnenforceable)
+		return 0, fmt.Errorf("%w: no directory to deliver the service identity in", errServiceUnenforceable)
 	}
 	svid, tls, err := grants.WorkloadCredentials(ctx, store, &svc.Manifest)
 	if err != nil {
-		return fmt.Errorf("deliver the initial identity: %w", err)
+		return 0, fmt.Errorf("deliver the initial identity: %w", err)
 	}
 	dir := l.credentialDir(svc)
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	for file, data := range map[string][]byte{"svid.pem": svid, "tls.pem": tls} {
-		if err := os.WriteFile(filepath.Join(dir, file), data, 0o400); err != nil {
-			return errors.Join(err, os.RemoveAll(dir))
-		}
+	delivery, err := l.writeCredentials(dir, map[string][]byte{"svid.pem": svid, "tls.pem": tls})
+	if err != nil {
+		return 0, err
 	}
 	spec.Mounts = append(spec.Mounts, orchestration.ContainerMount{
 		Source:   dir,
@@ -288,6 +292,51 @@ func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *servicepla
 	}
 	spec.Env[serviceEnvSVID] = serviceIdentityMount + "/svid.pem"
 	spec.Env[serviceEnvTLS] = serviceIdentityMount + "/tls.pem"
+	return delivery, nil
+}
+
+// writeCredentials replaces the credential directory dir with one holding
+// files, records the delivery as dir's latest, and answers its number. A
+// failure once the directory exists removes it.
+func (l *containerLauncher) writeCredentials(dir string, files map[string][]byte) (uint64, error) {
+	l.deliveryMu.Lock()
+	defer l.deliveryMu.Unlock()
+	if l.deliveries == nil {
+		l.deliveries = map[string]uint64{}
+	}
+	l.deliverySeq++
+	delivery := l.deliverySeq
+	// The directory's earlier delivery is replaced, whatever happens next.
+	delete(l.deliveries, dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return 0, errors.Join(err, os.RemoveAll(dir))
+	}
+	for file, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, file), data, 0o400); err != nil {
+			return 0, errors.Join(err, os.RemoveAll(dir))
+		}
+	}
+	l.deliveries[dir] = delivery
+	return delivery, nil
+}
+
+// dropCredentials removes svc's credential directory after a failed launch,
+// but only while delivery is still the directory's latest: a launch that
+// lost its claim leaves the credentials of the launch that replaced it.
+func (l *containerLauncher) dropCredentials(svc *serviceplane.Service, delivery uint64) error {
+	dir := l.credentialDir(svc)
+	l.deliveryMu.Lock()
+	defer l.deliveryMu.Unlock()
+	if l.deliveries[dir] != delivery {
+		return nil
+	}
+	delete(l.deliveries, dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove the credentials of %s/%s: %w", svc.Tenant, svc.Name, err)
+	}
 	return nil
 }
 
@@ -548,15 +597,20 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 		return err
 	}
 	// The instance starts with its identity or not at all.
-	if err := l.deliverIdentity(ctx, svc, base); err != nil {
+	delivery, err := l.deliverIdentity(ctx, svc, base)
+	if err != nil {
 		return err
 	}
 	if !sandboxed {
-		if err := launchOne(ctx, engine, svc, base, unit.mains[0]); err != nil {
-			return err
-		}
-	} else if err := launchUnit(ctx, engine, sandboxes, svc, base, unit, l.initLimit()); err != nil {
-		return err
+		err = launchOne(ctx, engine, svc, base, unit.mains[0])
+	} else {
+		err = launchUnit(ctx, engine, sandboxes, svc, base, unit, l.initLimit())
+	}
+	if err != nil {
+		// The containers are torn down; the credentials delivered for them
+		// go too, also when the launch's context has ended or the teardown
+		// failed.
+		return errors.Join(err, l.dropCredentials(svc, delivery))
 	}
 	svc.Endpoint = endpoint
 	return nil
@@ -906,7 +960,11 @@ func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service)
 	if l.credentialRoot == "" {
 		return nil
 	}
-	return os.RemoveAll(l.credentialDir(svc))
+	dir := l.credentialDir(svc)
+	l.deliveryMu.Lock()
+	defer l.deliveryMu.Unlock()
+	delete(l.deliveries, dir)
+	return os.RemoveAll(dir)
 }
 
 // Running reports whether svc's active instance still runs on this
