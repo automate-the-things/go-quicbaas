@@ -68,7 +68,7 @@ type Manifest struct {
 	// Always, OnFailure or Never; empty is Always. A job sets its own,
 	// JobManifest.RestartPolicy, and refuses this one. Absent leaves the
 	// signed payload as it was before the policy existed.
-	RestartPolicy RestartPolicy `json:"restart_policy,omitempty"`
+	RestartPolicy RestartPolicy `json:"restartPolicy,omitempty"`
 }
 
 // restartPolicyOrDefault is the service's restart policy.
@@ -517,7 +517,7 @@ func (m *Manifest) Validate() error {
 	switch m.restartPolicyOrDefault() {
 	case RestartAlways, RestartOnFailure, RestartNever:
 	default:
-		return &ManifestError{Field: "restart_policy", Reason: "must be Always, OnFailure or Never"}
+		return &ManifestError{Field: "restartPolicy", Reason: "must be Always, OnFailure or Never"}
 	}
 	if err := validateContainers(m.Containers, m.Ports); err != nil {
 		return err

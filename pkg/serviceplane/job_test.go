@@ -353,15 +353,15 @@ func TestJobManifest_RestartPolicyIsTheJobs(t *testing.T) {
 			got.RestartPolicy, got.Manifest.RestartPolicy)
 	}
 
-	// The embedded manifest's policy would be lost on the wire under the
-	// job's own field of the same JSON name, so it is refused.
+	// A job has one restart policy, its own: the embedded manifest's is
+	// refused.
 	for _, p := range []RestartPolicy{RestartOnFailure, RestartNever, RestartAlways} {
 		embedded := validJob()
 		embedded.Manifest.RestartPolicy = p
 		var me *ManifestError
 		err := embedded.Validate()
-		if !errors.As(err, &me) || me.Field != "restart_policy" || !errors.Is(err, ErrInvalidManifest) {
-			t.Fatalf("embedded policy %q: Validate = %v, want a ManifestError on restart_policy", p, err)
+		if !errors.As(err, &me) || me.Field != "restartPolicy" || !errors.Is(err, ErrInvalidManifest) {
+			t.Fatalf("embedded policy %q: Validate = %v, want a ManifestError on restartPolicy", p, err)
 		}
 		if _, err := SignJob(embedded, "k1", key); !errors.Is(err, ErrInvalidManifest) {
 			t.Fatalf("embedded policy %q: SignJob = %v, want ErrInvalidManifest", p, err)

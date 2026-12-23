@@ -173,7 +173,7 @@ func TestManifest_RestartPolicy(t *testing.T) {
 	for _, p := range []RestartPolicy{"Sometimes", "always", "onfailure", "NEVER"} {
 		m := validManifest()
 		m.RestartPolicy = p
-		wantManifestField(t, m.Validate(), "restart_policy")
+		wantManifestField(t, m.Validate(), "restartPolicy")
 	}
 }
 
@@ -200,7 +200,7 @@ func TestSign_CoversProbesAndRestartPolicy(t *testing.T) {
 		"threshold":   {`"failureThreshold":4`, `"failureThreshold":5`},
 		"path":        {`"path":"/healthz"`, `"path":"/healthy"`},
 		"probe name":  {`"readinessProbe"`, `"livenessProbe"`},
-		"policy":      {`"restart_policy":"OnFailure"`, `"restart_policy":"Never"`},
+		"policy":      {`"restartPolicy":"OnFailure"`, `"restartPolicy":"Never"`},
 		"tcp startup": {`"startupProbe":{"tcpSocket"`, `"livenessProbe":{"tcpSocket"`},
 	}
 	for name, tm := range tampers {
@@ -220,7 +220,7 @@ func TestSign_CoversProbesAndRestartPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"livenessProbe", "readinessProbe", "startupProbe", "httpGet", "tcpSocket", "periodSeconds", "restart_policy"} {
+	for _, name := range []string{"livenessProbe", "readinessProbe", "startupProbe", "httpGet", "tcpSocket", "periodSeconds", "restartPolicy", "restart_policy"} {
 		if strings.Contains(string(plain.Payload), `"`+name+`"`) {
 			t.Errorf("a manifest without probes or a policy signed %q: %s", name, plain.Payload)
 		}
@@ -243,5 +243,56 @@ func TestSign_CoversProbesAndRestartPolicy(t *testing.T) {
 	}
 	if _, err := ring.Verify(unknown); !errors.Is(err, ErrInvalidManifest) || errors.Is(err, ErrSignature) {
 		t.Fatalf("an unknown key inside a probe: Verify = %v, want an invalid manifest", err)
+	}
+}
+
+// withTopLevel marshals v and adds raw, a `"key":value` pair, to its
+// top-level object, so a test signs a payload the encoder would not write.
+func withTopLevel(t *testing.T, v any, raw string) []byte {
+	t.Helper()
+	body, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(append(append([]byte{}, body[:len(body)-1]...), ","+raw...), '}')
+}
+
+// TestVerify_RestartPolicyNames signs raw payloads: a service's policy is
+// restartPolicy, as engineering.md section 4 names it, and a job's own is
+// restart_policy; each form refuses the other's name.
+func TestVerify_RestartPolicyNames(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	verifyManifest := func(payload []byte) (*Manifest, error) {
+		sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+		return ring.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
+	}
+	verifyJob := func(payload []byte) (*JobManifest, error) {
+		sig := ed25519.Sign(key, append([]byte(jobDomain), payload...))
+		return ring.VerifyJob(&SignedJob{Payload: payload, KeyID: "k1", Signature: sig})
+	}
+
+	m, err := verifyManifest(withTopLevel(t, validManifest(), `"restartPolicy":"OnFailure"`))
+	if err != nil {
+		t.Fatalf("a service with restartPolicy: Verify = %v", err)
+	}
+	if m.RestartPolicy != RestartOnFailure {
+		t.Fatalf("a service with restartPolicy OnFailure read as %q", m.RestartPolicy)
+	}
+	if _, err := verifyManifest(withTopLevel(t, validManifest(), `"restart_policy":"OnFailure"`)); !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("a service with restart_policy: Verify = %v, want ErrInvalidManifest", err)
+	}
+
+	j, err := verifyJob(withTopLevel(t, validJob(), `"restart_policy":"Never"`))
+	if err != nil {
+		t.Fatalf("a job with restart_policy: VerifyJob = %v", err)
+	}
+	if j.RestartPolicy != RestartNever || j.Manifest.RestartPolicy != "" {
+		t.Fatalf("a job with restart_policy Never read as %q, embedded %q", j.RestartPolicy, j.Manifest.RestartPolicy)
+	}
+	_, err = verifyJob(withTopLevel(t, validJob(), `"restartPolicy":"Never"`))
+	var me *ManifestError
+	if !errors.As(err, &me) || me.Field != "restartPolicy" || !errors.Is(err, ErrInvalidManifest) {
+		t.Fatalf("a job with restartPolicy: VerifyJob = %v, want a ManifestError on restartPolicy", err)
 	}
 }

@@ -134,9 +134,10 @@ func (j *JobManifest) Validate() error {
 	case j.Rollout != nil:
 		return &ManifestError{Field: "rollout", Reason: jobServiceOnly["rollout"]}
 	case j.Manifest.RestartPolicy != "":
-		// The job's own field has the same JSON name and wins in
-		// encoding/json, so the embedded one would be lost on the wire.
-		return &ManifestError{Field: "restart_policy", Reason: "a job sets its own restart policy, JobManifest.RestartPolicy, not the embedded manifest's"}
+		// The embedded manifest's policy is signed as restartPolicy and the
+		// job's own as restart_policy: a job has one restart policy, its
+		// own, so the embedded one is refused.
+		return &ManifestError{Field: "restartPolicy", Reason: "a job sets its own restart policy, JobManifest.RestartPolicy, not the embedded manifest's"}
 	}
 	if err := j.Manifest.Validate(); err != nil {
 		return err
