@@ -478,7 +478,6 @@ func TestClusterClientCAs_HandshakeDoesNotWaitOnASlowScan(t *testing.T) {
 	}
 }
 
-
 func (f *fakeClusterClientCASource) loads() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
