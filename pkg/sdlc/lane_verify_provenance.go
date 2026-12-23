@@ -44,6 +44,33 @@ type LaneProvenanceInput struct {
 	// TrustedSignerKeys are authorized_keys lines; a commit signature must
 	// be by one of them.
 	TrustedSignerKeys []string
+	// CheckoutAuthorName, CheckoutAuthorEmail and CheckoutSigningKey are
+	// the commit identity the factory's checkout wrote into the clone's
+	// config (cloner.identify): the author's name and email, and the public
+	// key text given to signingConfig. The clone may set exactly those
+	// keys to exactly those values; a blank field expects no key.
+	CheckoutAuthorName  string
+	CheckoutAuthorEmail string
+	CheckoutSigningKey  string
+}
+
+// laneCheckoutConfig is the config cloner.identify writes into a factory
+// checkout for this identity, with the same skipping of blank values.
+func laneCheckoutConfig(in LaneProvenanceInput) []gitConfigField {
+	identity := []gitConfigField{
+		{"user.name", in.CheckoutAuthorName},
+		{"user.email", in.CheckoutAuthorEmail},
+	}
+	if in.CheckoutSigningKey != "" {
+		identity = append(identity, signingConfig(in.CheckoutSigningKey)...)
+	}
+	expected := identity[:0]
+	for _, field := range identity {
+		if strings.TrimSpace(field.Value) != "" {
+			expected = append(expected, field)
+		}
+	}
+	return expected
 }
 
 // LaneProvenanceCheck names the SF-VG-02 check a verdict refused on.
@@ -168,6 +195,17 @@ func laneCloneConfigAllowed(key string) bool {
 	return false
 }
 
+// laneExpectedConfigField returns the expected checkout key that key, as
+// `git config --name-only --list` prints it, names without regard to case.
+func laneExpectedConfigField(expected []gitConfigField, key string) (gitConfigField, bool) {
+	for _, field := range expected {
+		if strings.EqualFold(field.Key, key) {
+			return field, true
+		}
+	}
+	return gitConfigField{}, false
+}
+
 // laneProvenanceSigFormat prints one line per commit: SHA, signature status,
 // author email and signing key fingerprint.
 const laneProvenanceSigFormat = "--format=%H%x1f%G?%x1f%ae%x1f%GF"
@@ -221,11 +259,40 @@ func VerifyLaneProvenance(ctx context.Context, runner LaneCommandRunner, in Lane
 	if err != nil {
 		return LaneProvenanceVerdict{}, err
 	}
+	// The factory's checkout writes its commit identity there too: such a
+	// key passes only when the clone holds exactly the one value the
+	// checkout wrote, read with --null so no value can fake a second line.
+	expected := laneCheckoutConfig(in)
+	read := map[string]bool{}
 	for _, line := range strings.Split(config, "\n") {
 		key := strings.TrimSpace(line)
-		if key != "" && !laneCloneConfigAllowed(key) {
-			return LaneProvenanceVerdict{Check: LaneProvenanceRepoConfig,
-				Detail: "the clone's config sets " + truncateLaneStderr(redactSecrets(key))}, nil
+		if key == "" || laneCloneConfigAllowed(key) {
+			continue
+		}
+		refused := LaneProvenanceVerdict{Check: LaneProvenanceRepoConfig,
+			Detail: "the clone's config sets " + truncateLaneStderr(redactSecrets(key))}
+		field, ok := laneExpectedConfigField(expected, key)
+		if !ok {
+			return refused, nil
+		}
+		if read[field.Key] {
+			continue
+		}
+		read[field.Key] = true
+		value, err := runLaneProvenance(ctx, runner, laneProvenanceGit("config", "--local", "--null", "--get-all", field.Key))
+		var pe *LaneProvenanceError
+		if errors.As(err, &pe) && pe.ExitCode == 1 {
+			// git config exits 1 when the expected name holds no value: the
+			// listed key differs from it in a part git compares by case.
+			refused.Detail += ", which the checkout does not write"
+			return refused, nil
+		}
+		if err != nil {
+			return LaneProvenanceVerdict{}, err
+		}
+		if value != field.Value+"\x00" {
+			refused.Detail += " to a value the checkout did not write"
+			return refused, nil
 		}
 	}
 

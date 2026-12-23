@@ -249,6 +249,10 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	repoConfigRefusals := []string{
 		"gpg.ssh.program",
 		"gpg.format",
+		"user.name",
+		"user.email",
+		"user.signingkey",
+		"commit.gpgsign",
 		"gpg.ssh.allowedsignersfile",
 		"gpg.program",
 		"include.path",
@@ -294,6 +298,119 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			t.Fatalf("verdict = %+v, err = %v; want pass", v, err)
 		}
 	})
+
+	// A factory checkout writes the commit identity into the clone's config
+	// (cloner.identify): each such key passes only with the expected fields
+	// set and only when the clone holds exactly the one value expected.
+	const (
+		checkoutName  = "agent-api"
+		checkoutEmail = "agent-api@example.test"
+	)
+	checkoutInput := func() LaneProvenanceInput {
+		in := input()
+		in.CheckoutAuthorName, in.CheckoutAuthorEmail, in.CheckoutSigningKey = checkoutName, checkoutEmail, trusted
+		return in
+	}
+	checkoutValues := map[string]string{
+		"user.name":                  checkoutName,
+		"user.email":                 checkoutEmail,
+		"gpg.format":                 "ssh",
+		"user.signingkey":            "key::" + trusted,
+		"commit.gpgsign":             "true",
+		"gpg.ssh.allowedSignersFile": allowedSignersPath,
+	}
+	checkoutOrder := []string{"user.name", "user.email", "gpg.format", "user.signingkey", "commit.gpgsign", "gpg.ssh.allowedSignersFile"}
+	argvGetAll := func(k string) []string { return pinned("config", "--local", "--null", "--get-all", k) }
+	checkoutResults := func() map[string]*orchestration.ExecResult {
+		res := cleanResults()
+		res[key(argvConfig)] = &orchestration.ExecResult{Stdout: "core.repositoryformatversion\ncore.filemode\ncore.bare\ncore.logallrefupdates\n" +
+			"remote.origin.url\nremote.origin.fetch\nuser.name\nuser.email\ngpg.format\nuser.signingkey\ncommit.gpgsign\n" +
+			"gpg.ssh.allowedsignersfile\nbranch.issue/25-fix-the-thing.remote\nbranch.issue/25-fix-the-thing.merge\n"}
+		for k, v := range checkoutValues {
+			res[key(argvGetAll(k))] = &orchestration.ExecResult{Stdout: v + "\x00"}
+		}
+		return res
+	}
+
+	t.Run("the identity a factory checkout writes passes with each key read once", func(t *testing.T) {
+		res := checkoutResults()
+		res[key(argvConfig)].Stdout += "User.Name\n"
+		r := &fakeProvenanceRunner{results: res}
+		v, err := VerifyLaneProvenance(context.Background(), r, checkoutInput())
+		if err != nil || !v.Passed {
+			t.Fatalf("verdict = %+v, err = %v; want pass", v, err)
+		}
+		want := [][]string{argvConfig}
+		for _, k := range checkoutOrder {
+			want = append(want, argvGetAll(k))
+		}
+		want = append(want, argvShallow, argvHead, argvStatus, argvEmptyTree, argvTreeStat, argvIndex, argvCount, argvSig, argvBody)
+		if !reflect.DeepEqual(r.calls, want) {
+			t.Fatalf("calls = %q\nwant %q", r.calls, want)
+		}
+	})
+
+	t.Run("the identity a factory checkout writes is refused without the expected fields", func(t *testing.T) {
+		r := &fakeProvenanceRunner{results: checkoutResults()}
+		v, err := VerifyLaneProvenance(context.Background(), r, input())
+		if err != nil || v.Passed || v.Check != LaneProvenanceRepoConfig || !strings.Contains(v.Detail, "user.name") || len(r.calls) != 1 {
+			t.Fatalf("verdict = %+v, err = %v, calls = %q; want repo_config on user.name with no further command", v, err, r.calls)
+		}
+	})
+
+	checkoutRefusals := []struct {
+		name, configKey string
+		mutate          func(map[string]*orchestration.ExecResult)
+	}{
+		{"a different author email", "user.email", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("user.email"))] = &orchestration.ExecResult{Stdout: "human@example.test\x00"}
+		}},
+		{"a different signing key", "user.signingkey", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("user.signingkey"))] = &orchestration.ExecResult{Stdout: "key::ssh-ed25519 AAAAother\x00"}
+		}},
+		{"a second value for a key", "gpg.format", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("gpg.format"))] = &orchestration.ExecResult{Stdout: "ssh\x00openpgp\x00"}
+		}},
+		{"a value with no NUL", "user.name", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("user.name"))] = &orchestration.ExecResult{Stdout: checkoutName + "\n"}
+		}},
+		{"a listed key the expected name does not read", "commit.gpgsign", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvGetAll("commit.gpgsign"))] = &orchestration.ExecResult{ExitCode: 1}
+		}},
+		{"gpg.program beside the identity", "gpg.program", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvConfig)].Stdout += "gpg.program\n"
+		}},
+		{"gpg.ssh.program beside the identity", "gpg.ssh.program", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvConfig)].Stdout += "gpg.ssh.program\n"
+		}},
+		{"core.hookspath beside the identity", "core.hookspath", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvConfig)].Stdout += "core.hookspath\n"
+		}},
+	}
+	for _, tc := range checkoutRefusals {
+		t.Run("checkout identity: "+tc.name+" is refused", func(t *testing.T) {
+			res := checkoutResults()
+			tc.mutate(res)
+			r := &fakeProvenanceRunner{results: res}
+			v, err := VerifyLaneProvenance(context.Background(), r, checkoutInput())
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if v.Passed || v.Check != LaneProvenanceRepoConfig || !strings.Contains(v.Detail, tc.configKey) {
+				t.Fatalf("verdict = %+v, want repo_config naming %q", v, tc.configKey)
+			}
+			for _, secret := range []string{"human@example.test", "AAAAother", "openpgp"} {
+				if strings.Contains(v.Detail, secret) {
+					t.Fatalf("detail %q prints a value", v.Detail)
+				}
+			}
+			for _, c := range r.calls {
+				if key(c) == key(argvShallow) {
+					t.Fatalf("ran %q after refusing the config", r.calls)
+				}
+			}
+		})
+	}
 
 	t.Run("a config that cannot be read is an error", func(t *testing.T) {
 		res := cleanResults()

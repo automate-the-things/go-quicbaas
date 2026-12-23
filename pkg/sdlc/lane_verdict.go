@@ -86,7 +86,13 @@ type LaneVerifyInput struct {
 	SSHKeygenPath      string
 	AgentEmail         string
 	TrustedSignerKeys  []string
-	Commands           []string
+	// CheckoutAuthorName, CheckoutAuthorEmail and CheckoutSigningKey are the
+	// identity the factory's checkout wrote into the clone's config; see
+	// LaneProvenanceInput.
+	CheckoutAuthorName  string
+	CheckoutAuthorEmail string
+	CheckoutSigningKey  string
+	Commands            []string
 }
 
 // LaneGateVerifier is the seam every runner verifies through.
@@ -120,12 +126,15 @@ func RunLaneVerifyGates(ctx context.Context, runner LaneCommandRunner, verifier 
 
 	// SF-VG-02 provenance, before anything can dirty the clone.
 	prov, err := VerifyLaneProvenance(ctx, runner, LaneProvenanceInput{
-		BaseRef:            in.LaneBaseRef,
-		TipSHA:             in.TipSHA,
-		AllowedSignersPath: in.AllowedSignersPath,
-		SSHKeygenPath:      in.SSHKeygenPath,
-		AgentEmail:         in.AgentEmail,
-		TrustedSignerKeys:  in.TrustedSignerKeys,
+		BaseRef:             in.LaneBaseRef,
+		TipSHA:              in.TipSHA,
+		AllowedSignersPath:  in.AllowedSignersPath,
+		SSHKeygenPath:       in.SSHKeygenPath,
+		AgentEmail:          in.AgentEmail,
+		TrustedSignerKeys:   in.TrustedSignerKeys,
+		CheckoutAuthorName:  in.CheckoutAuthorName,
+		CheckoutAuthorEmail: in.CheckoutAuthorEmail,
+		CheckoutSigningKey:  in.CheckoutSigningKey,
 	})
 	if err != nil {
 		return LaneVerdict{}, fmt.Errorf("sdlc: lane verify: provenance: %w", err)
