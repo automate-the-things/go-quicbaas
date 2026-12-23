@@ -567,6 +567,14 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 				}
 			}
 
+			// The embedding node's handlers, before the engine starts: a due
+			// job whose handler is missing is failed for good.
+			for _, h := range b.schedulerHandlers {
+				if err := svc.schedulerEngine.RegisterHandler(h.name, h.handler); err != nil {
+					return nil, fmt.Errorf("register scheduler handler %q: %w", h.name, err)
+				}
+			}
+
 			// Start the scheduler synchronously. SchedulerEngine.Start does
 			// not block -- it launches its own poll loop and returns -- so
 			// there is nothing to gain from deferring it to a goroutine, and

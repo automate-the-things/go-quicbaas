@@ -2275,6 +2275,8 @@ func (s *Server) startService() error {
 		// settled halted, so their owners can act on them again.
 		s.startServicePlaneRecovery(resolve)
 	}
+	serviceJobs := serviceJobHandler(resolve)
+	builder = builder.WithSchedulerHandler(serviceJobs.Name(), serviceJobs.Handler())
 	if s.opts.measuredLaunch != nil {
 		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
 		s.logger.Info("Measured launch attached to service builder")
@@ -2360,11 +2362,6 @@ func (s *Server) startService() error {
 	// synchronized, not a bare field assignment.
 	s.mu.Lock()
 	s.quicBaaSService = svc
-	if engine := s.schedulerEngine(); engine != nil {
-		if err := registerServiceJobs(engine, resolve); err != nil {
-			return fmt.Errorf("register the service-job handler: %w", err)
-		}
-	}
 	s.mu.Unlock()
 	s.logger.Info("QuicBaaS facade initialized")
 
