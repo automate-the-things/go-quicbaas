@@ -30,6 +30,18 @@ func TestCapabilitiesBuild_NilServiceReportsEveryServiceUnconfigured(t *testing.
 	}
 }
 
+// TestCapabilitiesBuild_NoPathAddressedDEKFamily requires that no report
+// advertises the "dek" family: its quicbaas.DEK service, the path-addressed
+// DEK surface, is retired on every transport (row #1653, R4), so a client
+// that trusted the family would reach no handler.
+func TestCapabilitiesBuild_NoPathAddressedDEKFamily(t *testing.T) {
+	for _, probes := range []Probes{{}, {TimeSeriesServed: true, RAGServed: true, ObjectTransferServed: true}} {
+		if families := Build(nil, probes).Families; slices.Contains(families, "dek") {
+			t.Errorf("probes %+v: families = %v, want no %q", probes, families, "dek")
+		}
+	}
+}
+
 // tsStorageService is a facade that reports whether its time series storage
 // is wired.
 type tsStorageService struct {
