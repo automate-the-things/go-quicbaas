@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
@@ -109,17 +110,23 @@ func countRoleBindings(bindings []map[string]interface{}, roleID, tenantID strin
 }
 
 // crossTenantRoleFixture provisions a tenant other than the runner's, deleted
-// when t ends, and creates a role in it through REST as the system admin. It
-// returns the tenant and the role ID.
+// when t ends, and creates a role in it through REST as that tenant's
+// security officer, whom the tenant's admin enrols: role writes belong to the
+// built-in security officer role. It returns the tenant and the role ID.
 func crossTenantRoleFixture(t *testing.T, runner *TestRunner) (string, string) {
 	t.Helper()
 	baseURL := helpers.GetRESTEndpoints()[0]
-	otherTenant := helpers.ProvisionTestTenant(t, baseURL, UniqueKey("rb-other")).TenantID
+	tenant := helpers.ProvisionTestTenant(t, baseURL, UniqueKey("rb-other"))
+	otherTenant := tenant.TenantID
 	otherRole := UniqueKey("rb-other-role")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	bearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
-	require.NoError(t, err, "[%s] system admin login should succeed", runner.transport)
+	adminBearer, err := helpers.NewTenantAdminSession(baseURL, tenant).Bearer(ctx)
+	require.NoError(t, err, "[%s] the other tenant's admin login should succeed", runner.transport)
+	officer, _, err := helpers.EnrollTenantUserIn(ctx, baseURL, otherTenant, "rb-so", adminBearer, qrdbsdk.RoleNameSO)
+	require.NoError(t, err, "[%s] the other tenant's security officer enrolment should succeed", runner.transport)
+	bearer, err := helpers.NewTenantAdminSession(baseURL, officer).Bearer(ctx)
+	require.NoError(t, err, "[%s] the other tenant's security officer login should succeed", runner.transport)
 	require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, otherTenant, otherRole, roleBindingRoleName(otherRole), bearer),
 		"[%s] the other tenant's role create through REST should succeed", runner.transport)
 	return otherTenant, otherRole
@@ -127,9 +134,12 @@ func crossTenantRoleFixture(t *testing.T, runner *TestRunner) (string, string) {
 
 // TestIAMUserRoleBindingLifecycle lists, adds, removes and re-lists a user's
 // role bindings through the CLI on every IAM transport, with the
-// already-bound, unknown-role, other-tenant and not-bound refusals. On gRPC
-// and Unix, which map no grant for role create, the test asserts that refusal
-// and creates the fixture role through REST, as it does for MCP.
+// already-bound, unknown-role, other-tenant and not-bound refusals. The
+// fixture role is created by a security officer of the tenant, whom the
+// tenant admin enrols (role writes belong to the built-in security officer
+// role); every role-binding verb runs as the tenant admin. On gRPC and Unix,
+// which map no grant for role create, the test asserts that refusal and
+// creates the fixture role through REST, as it does for MCP.
 func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 	RunForTransportsAsTenantAdmin(t, "IAMUserRoleBindingLifecycle", "rb-tenant", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -143,25 +153,32 @@ func TestIAMUserRoleBindingLifecycle(t *testing.T) {
 
 		var roleID string
 		if runner.transport == TransportMCP || runner.transport == TransportGRPC || runner.transport == TransportUnix {
-			// MCP's IAM tools confine tenant_id to the caller's own tenant,
-			// so the system admin cannot create a role in the test tenant
-			// over MCP; gRPC and unix map no grant for IAMService CreateRole
+			// gRPC and unix map no grant for IAMService CreateRole
 			// (pkg/api/grpc/authz_mapping.go), so there role create is
 			// refused for having no permission mapping. The fixture role is
-			// created through REST; every role-binding verb below still runs
-			// over the transport under test as the tenant admin (gRPC and
-			// unix map add and remove to roles:assign and roles:unassign).
+			// created through REST by the tenant's security officer, as it
+			// is for MCP; every role-binding verb below still runs over the
+			// transport under test as the tenant admin (gRPC and unix map
+			// add and remove to roles:assign and roles:unassign).
 			expectGRPCUnmappedRefusal(t, runner, roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
+			so := runner.NewTenantSecurityOfficerSession("rb-so")
 			roleID = UniqueKey("rb-role")
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			baseURL := helpers.GetRESTEndpoints()[0]
-			bearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
-			require.NoError(t, err, "[%s] system admin login should succeed", runner.transport)
+			bearer, err := so.admin.Bearer(ctx)
+			require.NoError(t, err, "[%s] security officer login should succeed", runner.transport)
 			require.NoError(t, helpers.CreateTenantRole(ctx, baseURL, tenantID, roleID, roleBindingRoleName(roleID), bearer),
 				"[%s] fixture role create through REST should succeed", runner.transport)
 		} else {
-			stdout, stderr, err := runner.Run(roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
+			// The role create is the tenant's security officer's; the
+			// role-binding verbs below run as the tenant admin.
+			so := runner.NewTenantSecurityOfficerSession("rb-so")
+			var stdout, stderr string
+			var err error
+			runner.AsTenantOperator(so, func() {
+				stdout, stderr, err = runner.Run(roleBindingRoleCreateCommand(tenantID, UniqueKey("rb-role")))
+			})
 			require.NoError(t, err, "[%s] role create should succeed: stdout=%s stderr=%s", runner.transport, stdout, stderr)
 			var role map[string]interface{}
 			require.NoError(t, json.Unmarshal([]byte(stdout), &role),
