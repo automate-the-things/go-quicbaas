@@ -1,10 +1,13 @@
 # Agent Fleet — Placement, Drift and Actuation (design note)
 
-> **Status: DESIGN** · Last verified: 2026-11-13
+> **Status: DESIGN** · Last verified: 2026-12-10
 > The design for SPEC row `declarative-placement` (go-quicbaas#28, row issue
 > #1681), built by salvaging the archived wp13 placement and wp14 actuation
-> work (go-quicbaas#761) onto today's fleet code. P0 to P2 (the spec, its
-> store, the host inventory and the drift report) are built; the rest is not. Where a question needs the owner or the CA it is listed
+> work (go-quicbaas#761) onto today's fleet code. P0 to P4 (the spec, its
+> store, the host inventory, the drift report, their verbs on every transport
+> and the consent ledger) are built, and so is the core of P5 (the actuator,
+> the actuation ledger, the admission adapter and the sweep). The server does
+> not host the sweep yet, so nothing moves work; see slice P5. Where a question needs the owner or the CA it is listed
 > under [Open questions](#open-questions), not decided.
 
 Placement says **where a class of work may run**, reports where it actually
@@ -196,8 +199,16 @@ single table of classes:
 | fungible: CI and review runs, sandboxed job sessions | `automatic` | Fully described by their inputs. Losing one costs a re-run |
 | custody: persistent agent sessions | `needs_consent` | Holds a forge token, a signing key, a session and in-flight work. Moving it moves custody |
 
+**The sweep honours `actuate`.** A spec declared without it is never
+actuated, whatever disposition its drift source gives the report: the sweep
+records its drift as report-only (`report_only`) and does not call the
+actuator.
+
 **Fungible moves are automatic.** The actuator checks the destination with
-`FleetAdmission.Admit` and orders the move through the `Relocator` port.
+`FleetAdmission.Admit` and orders the move through the `Relocator` port. It
+tries only the finding's first destination, the only one admission-checked:
+a refused first destination is recorded as `admission_refused` and no other
+destination is tried.
 
 **Every other move needs per-move consent.** The actuator raises a
 `PlacementConsentRequest` and stops. A request is identified by a hash of the
@@ -285,12 +296,12 @@ Each slice is one lane (≤ ~150 turns), lands green and leaves main shippable.
 | # | Slice | Tests and verification |
 |---|---|---|
 | P0 | **Landed.** Re-apply 3f7eb214: every `RequiredCapabilities` entry is a hard match in `matchFleetNodeForTask` (`persistent_sessions` stays backend-scoped) | Table test per capability. A regression test that a `docker` requirement no longer dispatches to an agent without it. `make test-orchestration` |
-| P1 | **Landed on the row branch** (`placement.go`, `placement_store.go`, `placement_inventory.go`; the lost-edit test runs on `NewMemoryTaskKV`'s guarded writes). `PlacementSpec` with `role` and `host_count` or `hosts`, a per-role `FleetJobProfile`, validation, tenant-scoped store with CAS generation, `FleetInventory` grouping by host, the refusal error types | Lost-edit test (two racing declares, one `PlacementSpecStaleError`), using `pkg/testutil/qrdbnode` under the consensus-arbitration carve-out. A control test feeding the same records through a one-for-one inventory (refused) and through the adapter (reported). `make test-orchestration` |
-| P2 | **Landed on the row branch** (`placement_drift.go`). Read-only `DriftReporter` over specs, the inventory and `SessionRecord`, the field-coverage check, the unnameable-work refusal | One test per finding kind. Mutation checks that an unclassified field fails construction. Duplicate-host and tenantless-session refusals. `make test-orchestration` |
-| P3a | `PlacementService` (declare/get/list/withdraw/drift), `placement:read`/`write` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
-| P3b | The same verbs on QUIC, MCP, Unix and the CLI. Docs in `api.md` / `cli.md` | Per-transport handler tests. Parity test across transports. A new `integration-test-fleet-placement` E2E over every transport (CI runs it, since it needs Docker) |
-| P4 | `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
-| P5 | **Core landed on the row branch** (`placement_actuation.go`: the guarded `ActuationLedger`, one record per ordered move and outcome; `placement_actuator.go`: the `PlacementActuator` over a drift report with the `Relocator` and `PlacementAdmission` ports; a move that needs consent raises a request and is never relocated, even when granted, until open question 8 lands). **Wiring core landed**: `placement_admission.go`, the `FleetPlacementAdmission` adapter that admits a destination when one of the tenant's registered nodes on it passes `FleetAdmission` at the host's live load (a registry error, an unknown host or another tenant's node is a refusal); `placement_sweep.go`, the `PlacementSweep` that, on the scheduler leader only, runs drift then `Actuate` over one tenant's specs, skipping unobserved roles and collecting per-spec errors while the rest run. Owner ruling R15 settled open questions 3 and 6 and the custody question: agent placement stays report-only until per-host custody exists, close and re-spawn happen only between turns, and the scheduler leader runs the sweep. What remains: hosting the sweep in the server (and tenant enumeration, behind open question 4), the strict-affinity `Relocator` and the `ListPlacementActuations` transports. | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
+| P1 | **Landed** (`placement.go`, `placement_store.go`, `placement_inventory.go`; the lost-edit test runs on `NewMemoryTaskKV`'s guarded writes). `PlacementSpec` with `role` and `host_count` or `hosts`, a per-role `FleetJobProfile`, validation, tenant-scoped store with CAS generation, `FleetInventory` grouping by host, the refusal error types | Lost-edit test (two racing declares, one `PlacementSpecStaleError`), using `pkg/testutil/qrdbnode` under the consensus-arbitration carve-out. A control test feeding the same records through a one-for-one inventory (refused) and through the adapter (reported). `make test-orchestration` |
+| P2 | **Landed** (`placement_drift.go`). Read-only `DriftReporter` over specs, the inventory and `SessionRecord`, the field-coverage check, the unnameable-work refusal | One test per finding kind. Mutation checks that an unclassified field fails construction. Duplicate-host and tenantless-session refusals. `make test-orchestration` |
+| P3a | **Landed.** `PlacementService` (declare/get/list/withdraw/drift), `placement:read`/`write` contributions, REST + gRPC + embedded + SDK client | Service tests with error paths. Authz table tests (denied without the permission, cross-tenant refused). `make test-service`, `test-api-rest`, `test-api-grpc` and the SDK client's package target |
+| P3b | **Landed.** The same verbs on QUIC, MCP, Unix and the CLI. Docs in `api.md` / `cli.md` | Per-transport handler tests. Parity test across transports. A new `integration-test-fleet-placement` E2E over every transport (CI runs it, since it needs Docker) |
+| P4 | **Landed.** `ConsentLedger` (raise/answer/get), `placement:consent`, list/answer verbs on all transports | Guarded-create race (one request, answer survives a re-raise). Generation change voids a grant. Unreadable ledger refuses. `By` taken from the subject |
+| P5 | **Core landed** (`placement_actuation.go`: the guarded `ActuationLedger`, one record per ordered move and outcome; `placement_actuator.go`: the `PlacementActuator` over a drift report with the `Relocator` and `PlacementAdmission` ports; a move that needs consent raises a request and is never relocated, even when granted, until open question 8 lands). **Wiring core landed**: `placement_admission.go`, the `FleetPlacementAdmission` adapter that admits a destination when one of the tenant's registered nodes on it passes `FleetAdmission` at the host's live load (a registry error, an unknown host or another tenant's node is a refusal); `placement_sweep.go`, the `PlacementSweep` that, on the scheduler leader only, runs drift then `Actuate` over one tenant's specs declared with `actuate` (the drift of any other spec is recorded report-only), skipping unobserved roles and collecting per-spec errors while the rest run. Owner ruling R15 settled open questions 3 and 6 and the custody question: agent placement stays report-only until per-host custody exists, close and re-spawn happen only between turns, and the scheduler leader runs the sweep. What remains: hosting the sweep in the server (and tenant enumeration, behind open question 4), the strict-affinity `Relocator` and the `ListPlacementActuations` transports. | Disposition partition tests (unknown refuses). Fail-then-succeed leaves two records. An admission refusal is recorded, not moved. A move without a grant never calls the `Relocator` |
 
 ## Attested capabilities
 

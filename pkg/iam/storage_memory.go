@@ -691,13 +691,46 @@ func (m *MemoryStorage) DeleteUser(ctx context.Context, tenantID string, userID 
 	return nil
 }
 
+func errMemoryUnsupportedUserListFilter() error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.user.memory.list",
+		Err:  &IAMMessageError{Message: "unsupported user list filter"},
+	}
+}
+
 func (m *MemoryStorage) ListUsers(ctx context.Context, tenantID string, opts ListOptions) ([]*User, error) {
+	// The same filter contract as the qrdb store: only string-valued "email"
+	// and "role" keys, applied before pagination so every page holds matches.
+	var email, role string
+	var hasEmail, hasRole bool
+	for key, value := range opts.Filter {
+		s, ok := value.(string)
+		if !ok {
+			return nil, errMemoryUnsupportedUserListFilter()
+		}
+		switch key {
+		case "email":
+			email, hasEmail = s, true
+		case "role":
+			role, hasRole = s, true
+		default:
+			return nil, errMemoryUnsupportedUserListFilter()
+		}
+	}
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	var result []*User
 	for key, user := range m.users {
 		if key.tenantID == tenantID {
+			if hasEmail && user.Email != email {
+				continue
+			}
+			if hasRole && !slices.Contains(user.Roles, role) {
+				continue
+			}
 			u := *user
 			result = append(result, &u)
 		}
@@ -1028,6 +1061,9 @@ func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts List
 			result = append(result, &a)
 		}
 	}
+	// Map iteration order is random: pages come from one stable order, so
+	// consecutive pages neither repeat nor skip an app.
+	slices.SortFunc(result, func(a, b *Application) int { return cmp.Compare(a.ClientID, b.ClientID) })
 
 	// Apply pagination
 	start := opts.Offset

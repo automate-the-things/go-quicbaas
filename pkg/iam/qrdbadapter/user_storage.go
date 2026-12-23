@@ -463,7 +463,16 @@ func (s *QRDBUserStorage) DeleteUser(ctx context.Context, tenantID string, userI
 // the tenant is a user this listing returns. qrdb lists by page/pageSize, so
 // iam.OffsetWindow reads the page or two that hold the exact offset/limit
 // window.
+//
+// opts.Filter may carry "email" and "role" (string values). They are applied
+// before the offset/limit window, so the window counts matching users only.
+// qrdb cannot filter a listing, so the email filter reads the tenant's email
+// index and the role filter scans the tenant's pages. Any other filter key or
+// value type is refused as invalid input rather than ignored.
 func (s *QRDBUserStorage) ListUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	if len(opts.Filter) > 0 {
+		return s.listFilteredUsers(ctx, tenantID, opts)
+	}
 	svc, err := s.servicer(ctx)
 	if err != nil {
 		return nil, err
@@ -487,6 +496,116 @@ func (s *QRDBUserStorage) ListUsers(ctx context.Context, tenantID string, opts i
 		if core == nil {
 			continue
 		}
+		out = append(out, ToIAMUser(*core))
+	}
+	return out, nil
+}
+
+// userListFilterScanPageSize is the page size the role filter reads the
+// tenant's listing with.
+const userListFilterScanPageSize = 256
+
+// userListFilter is a parsed ListOptions.Filter.
+type userListFilter struct {
+	email    string
+	hasEmail bool
+	role     string
+	hasRole  bool
+}
+
+// parseUserListFilter accepts only the string-valued "email" and "role" keys.
+func parseUserListFilter(filter map[string]interface{}) (userListFilter, error) {
+	var f userListFilter
+	for key, value := range filter {
+		s, ok := value.(string)
+		if !ok {
+			return f, errUnsupportedUserListFilter()
+		}
+		switch key {
+		case "email":
+			f.email, f.hasEmail = s, true
+		case "role":
+			f.role, f.hasRole = s, true
+		default:
+			return f, errUnsupportedUserListFilter()
+		}
+	}
+	return f, nil
+}
+
+func errUnsupportedUserListFilter() error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrInvalidInput,
+		Op:   "iam.user.qrdb.list",
+		Err:  &iam.IAMMessageError{Message: "unsupported user list filter"},
+	}
+}
+
+// keep reports whether a tenant record passes the filter's role condition.
+func (f userListFilter) keep(core *qrdbsdk.User) bool {
+	if core == nil {
+		return false
+	}
+	return !f.hasRole || slices.Contains(core.RoleIDs, f.role)
+}
+
+// listFilteredUsers collects the tenant's records that match the filter, in
+// listing order, and then applies the offset/limit window to the matches.
+func (s *QRDBUserStorage) listFilteredUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, error) {
+	f, err := parseUserListFilter(opts.Filter)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := s.servicer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var matches []*qrdbsdk.User
+	if f.hasEmail {
+		normalized := qrdbsdk.NormalizeEmail(f.email)
+		if normalized == "" || tenantID == "" {
+			return []*iam.User{}, nil
+		}
+		core, err := svc.GetUserByEmail(qrdbsdk.ContextWithTenant(ctx, tenantID), tenantID, normalized)
+		if err != nil {
+			if isQRDBUserNotFound(err) {
+				return []*iam.User{}, nil
+			}
+			return nil, mapQRDBUserError("list", err)
+		}
+		if core != nil && core.TenantID == tenantID && f.keep(core) {
+			matches = append(matches, core)
+		}
+	} else {
+		for page := 1; ; page++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			resp, err := svc.ListUsers(ctx, &qrdbsdk.ListUsersRequest{
+				TenantID: tenantID,
+				Page:     page,
+				PageSize: userListFilterScanPageSize,
+			})
+			if err != nil {
+				return nil, mapQRDBUserError("list", err)
+			}
+			for _, core := range resp.Users {
+				if f.keep(core) {
+					matches = append(matches, core)
+				}
+			}
+			if len(resp.Users) < userListFilterScanPageSize {
+				break
+			}
+		}
+	}
+	start := min(max(opts.Offset, 0), len(matches))
+	end := len(matches)
+	if opts.Limit > 0 {
+		end = min(start+opts.Limit, len(matches))
+	}
+	out := make([]*iam.User, 0, end-start)
+	for _, core := range matches[start:end] {
 		out = append(out, ToIAMUser(*core))
 	}
 	return out, nil

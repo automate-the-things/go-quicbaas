@@ -46,7 +46,7 @@ printf '%s\n' '#!/usr/bin/env bash' \
   '    case "$*" in *" -f "*) echo "sha256:local" ;; esac; exit 0 ;;' \
   '  "manifest inspect") exit 1 ;;' \
   '  "login "*) cat > /dev/null; exit 0 ;;' \
-  '  "pull "*) [ "${STUB_PULL:-ok}" = ok ] && exit 0; exit 1 ;;' \
+  '  "pull "*) [ "${STUB_PULL:-ok}" = ok ] && exit 0; echo "pull access denied: stub" >&2; exit 1 ;;' \
   'esac' \
   'exit 0' > "$bin/docker"
 chmod +x "$bin/make" "$bin/docker" "$bin/curl"
@@ -202,6 +202,11 @@ has "$STUB_LOG.docker" "pull -q forge.example:3000/ns/go-quicbaas-toolchain:abc1
   || fail "(h) did not pull forge.example:3000/ns/go-quicbaas-toolchain:abc123-main"
 [ ! -s "$STUB_LOG.curl" ] || fail "(h) curl was called"
 newcase h
+export GITHUB_SERVER_URL=https://forge.example:3000 CI_IMAGE_NAMESPACE=ns STUB_PULL=fail
+run pull
+[ "$rc" = 1 ] || fail "(h failed pull) pull exited $rc, not 1"
+[[ $out == *"pull access denied: stub"* ]] || fail "(h failed pull) docker's error is not in '$out'"
+newcase h
 export GITHUB_SERVER_URL=https://forge.example:3000
 run pull
 [ "$rc" = 1 ] || fail "(h no namespace) pull exited $rc, not 1"
@@ -222,6 +227,17 @@ done < "$ci"
 [ "$pushes" = 0 ] || fail "(i) ci.yml has $pushes 'Push the toolchain image' lines, not 0"
 [ "$pushverb" = 0 ] || fail "(i) ci.yml has $pushverb 'ci-image-cache.sh push' lines, not 0"
 passed+=(i)
+
+# (j) github.com, the pull by digest fails: exit 1, and the log names the
+# reference and carries docker's own error (v9).
+github j
+export GHCR_TOKEN=secret-tok STUB_PULL=fail
+run pull
+[ "$rc" = 1 ] || fail "(j) pull exited $rc, not 1"
+[[ $out == *"ghcr.io/owner/repo/toolchain@"* ]] || fail "(j) the reference is not in '$out'"
+[[ $out == *"pull access denied: stub"* ]] || fail "(j) docker's error is not in '$out'"
+[[ $out != *secret-tok* ]] || fail "(j) the token is in the output"
+passed+=(j)
 
 if [ "$fails" != 0 ]; then
   echo "ci-image-cache_test: $fails failure(s)" >&2
