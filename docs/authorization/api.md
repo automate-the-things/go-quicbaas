@@ -1,16 +1,17 @@
 # Authorization — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-16
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > The capability on every transport, with permissions. Feature folder: `docs/authorization/`.
 
 Authorization is go-qrdb's. go-qrdb owns the policy decision point, the
 `resource:action` vocabulary, the built-in roles and the ABAC overlay; see
-[go-qrdb auth](../../../go-qrdb/docs/auth/README.md),
-[roles](../../../go-qrdb/docs/auth/roles.md) and
-[ABAC](../../../go-qrdb/docs/auth/abac.md). The tenant is the subject's OU.
-This page covers only what go-quicbaas adds: how each transport maps a request
-onto a go-qrdb permission, the roles surface, and the permissions go-quicbaas
-contributes to go-qrdb's registry.
+[go-qrdb auth](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/README.md),
+[roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md) and
+[ABAC](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md).
+The tenant is the subject's OU. This page covers only what go-quicbaas adds:
+how each transport maps a request onto a go-qrdb permission, the roles surface,
+policy validation, and the permissions go-quicbaas contributes to go-qrdb's
+registry.
 
 ## How each transport reaches the decision
 
@@ -18,38 +19,52 @@ contributes to go-qrdb's registry.
 |---|---|---|
 | REST | `frozenRoutePermissions` (`pkg/api/rest/routes_permissions_generated.go`) gives every route its `RouteAuth` class and `resource:action`; `applyFrozenPermissions` (`pkg/api/rest/routes.go`) applies it, and `pkg/apimodule` registers each route with go-qrdb's API server (`RegisterHTTP`) | go-qrdb's authorizer |
 | QUIC | the REST route table carried over HTTP/3; see [multiprotocol-api](../multiprotocol-api/architecture.md#authentication--authorization) | as REST |
-| gRPC | go-qrdb RPCs carry their permission on the wire descriptor, read by `pkg/apimodule/module_grants.go`; go-quicbaas RPCs map through `pkg/api/grpc/authz_mapping.go` | `pkg/api/grpc/authz_interceptor.go` checks the token's scp, then go-qrdb's authorizer decides |
-| Unix | delegates to the gRPC services | as gRPC |
-| MCP | tool name → `resource:action` in `pkg/api/mcp/authz_qrdb.go`; OAuth 2.1 bearer and audience rules in [mcp-server/api.md](../mcp-server/api.md#authorization) | go-qrdb's authorizer |
-| Embedded | none: linking the SDK into a process is the grant (go-quicbaas#329, go-quicbaas#301) | — |
+| gRPC | go-qrdb RPCs carry their permission in go-qrdb's `permission` method option (`qrdbv1.E_Permission`), read by `methodPermission` (`pkg/apimodule/module_grants.go`); go-quicbaas RPCs map through `grpcMethodPermissions` (`pkg/api/grpc/authz_mapping.go`) | `authorizeGRPCRequest` (`pkg/api/grpc/authz_interceptor.go`) checks the token's scp, then go-qrdb's authorizer decides |
+| Unix | the Unix socket serves the same gRPC server | as gRPC |
+| MCP | tool name → `resource:action` through `qrdbToolExactMapping`, then the longest match in `qrdbToolPrefixMapping` (`pkg/api/mcp/authz_qrdb.go`); OAuth 2.1 bearer and audience rules in [mcp-server/api.md](../mcp-server/api.md#authorization) | go-qrdb's authorizer |
+| Embedded | none: linking the SDK into a process is the grant | — |
 
 A REST route with no entry in `frozenRoutePermissions` makes
-`applyFrozenPermissions` panic, so a new route cannot ship unmapped. The table is hand-maintained;
+`applyFrozenPermissions` panic, so a new route cannot ship unmapped. A gRPC
+method with no mapping is refused with `PermissionDenied`
+(`UnmappedMethodError`). The REST table is hand-maintained;
 `TestRoutes_FrozenPermissionsGolden` (`pkg/api/rest/routes_test.go`) diffs it
 against `pkg/api/rest/testdata/route_permissions.golden` and
-`route_surface.golden` (tag-gated routes go in the `_<tag>.golden` fragments).
-Routes classed `RouteAuthPublic` — health and version, OAuth2 client
-registration reads, PIV login, token refresh and invite activation — carry
-their own credential or none.
+`route_surface.golden` (tag-gated routes go in the `_<tag>.golden` fragments,
+such as `route_permissions_rag.golden`).
 
-Permission strings in the REST and MCP tables are literals rather than go-qrdb's
-`Permission*` constants (SPEC D10).
+Routes classed `RouteAuthPublic` carry their own credential or none: health
+and version, the `/.well-known/` discovery documents and JWKS, ACME, the OCI
+registry under `/v2`, OAuth2 authorize, client registration reads and
+userinfo, login (`/api/v1/auth/login/*`, `/api/v1/auth/register/*`, PIV login,
+provider login and callback), token refresh, fleet enrollment, invite lookup
+and activation, and the `/docs` and `/ui` pages.
+
+Permission strings in the REST and MCP tables are literals rather than
+go-qrdb's `Permission*` constants (SPEC D10).
 
 ## Roles: `quicbaas.RBAC` — SDK package `sdk/go/client/rbac`
 
 Roles only; users are go-qrdb's and are administered over the IAM surface
 ([../iam/api.md](../iam/api.md)). Role records are go-qrdb's, reached through
-`pkg/iam/qrdb_role_storage.go` (`QRDBRoleStorage` over go-qrdb's `RoleClient`).
+`QRDBRoleStorage` (`pkg/iam/qrdb_role_storage.go`) over go-qrdb's `RoleClient`.
 
-Dedicated transport handlers: rest=yes, grpc=yes, mcp=no.
+| SDK method | REST / QUIC | gRPC / Unix | MCP tool | Embedded | Permission (REST) | Permission (gRPC, MCP) |
+|---|---|---|---|---|---|---|
+| `CreateRole` | `POST /api/v1/tenants/{tenant_id}/roles/` | `QuicBaaS.CreateRole` | `qrdb_role_create` | yes | `tenants:create` | `roles:create` |
+| `ListRoles` | `GET /api/v1/tenants/{tenant_id}/roles/` | `QuicBaaS.ListRoles` | `qrdb_role_list` | yes | `tenants:read` | `roles:list` |
+| `DeleteRole` | `DELETE /api/v1/tenants/{tenant_id}/roles/{role_id}` | `QuicBaaS.DeleteRole` | `qrdb_role_delete` | yes | `tenants:delete` | `roles:delete` |
+| `AssignRole` | `POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles` | `QuicBaaS.AssignRole` | `qrdb_role_assign` | yes | `roles:assign` | `roles:assign` |
+| `RevokeRole` | `DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}` | `QuicBaaS.RevokeRole` | `quicbaas_role_revoke` | yes | `roles:unassign` | `roles:unassign` |
 
-| SDK method | REST route (SDK transport) | Served? | gRPC | MCP tool | Embedded |
-|---|---|---|---|---|---|
-| `AssignRole` | `POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles` | yes | yes | `qrdb_role_assign` | yes |
-| `CreateRole` | `POST /api/v1/tenants/{tenant_id}/roles/` | yes | yes | `qrdb_role_create` | yes |
-| `DeleteRole` | `DELETE /api/v1/tenants/{tenant_id}/roles/{role_id}` | yes | yes | `qrdb_role_delete` | yes |
-| `ListRoles` | `GET /api/v1/tenants/{tenant_id}/roles/` | yes | yes | `qrdb_role_list` | yes |
-| `RevokeRole` | `DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}` | yes | yes | `quicbaas_role_revoke` | yes |
+The gRPC service is `quicbaas.v1.QuicBaaS`. The server serves the MCP tools,
+but the SDK's MCP transport has no `quicbaas.RBAC` handler: an SDK client on
+MCP cannot call these methods (`MISSING`). The server also serves
+`GET` and `PUT /api/v1/tenants/{tenant_id}/roles/{role_id}` and
+`POST /api/v1/tenants/{tenant_id}/roles/reconcile`, which this SDK package does
+not wrap. The CLI's role verbs go through the IAM client
+(`Identity().IAM()`), not this package ([cli.md](cli.md)). The role RPCs on
+`quicbaas.iam.v1.IAMService` are refused on gRPC.
 
 Over REST every verb is tenant-scoped. The tenant comes from the request
 context (`transport.ContextWithTenant`), then from `rest.WithDefaultTenant`;
@@ -58,35 +73,59 @@ with neither, the call fails with `INVALID_INPUT` before anything is sent.
 role by its name. The server keys users by a numeric ID, so `Username` must be
 that ID; any other value fails with `INVALID_INPUT`.
 
+## Validating a policy
+
+`Identity().IAM().Policy().Validate(ctx, tenantID, policy)` checks an ABAC
+policy document ([engineering](engineering.md)) without storing it. It sends
+`policy.Name` as the request name; the server compares it with the document's
+`metadata.name`. An empty name is not checked, and the SDK omits it rather
+than sending an empty value.
+
+| Transport | Request | Name | Permission |
+|---|---|---|---|
+| REST / QUIC | `POST /api/v1/tenants/{tenant_id}/policies/validate` | `?name=` query parameter | `tenants:create` |
+| gRPC / Unix | `IAMService.ValidatePolicy` | `ValidatePolicyRequest.name` (field 3) | `tenants:create` |
+| MCP | `quicbaas_iam_policy_validate` | top-level `name` argument | `tenants:create` |
+| Embedded | `quicbaas.IAM.Policy/Validate`; `spec_yaml` is required | `Name` | none |
+
+A mismatch is a validation result, not a transport error: the response is
+`valid: false` with the `PolicyNameMismatchError` text (`pkg/iam/policy_name.go`),
+`policy metadata.name "p1" does not match the request name "p2"`.
+
 ## Permissions go-quicbaas contributes to go-qrdb
 
 go-qrdb does not know the broker's domain verbs. `pkg/permission` holds the one
 list of go-quicbaas's contributions (`contributions`): each entry names the
-permission, the built-in roles that hold it
-(`qrdbsdk.RegisterPermissionRoleGrant`) and its FIPS 140-3 AS10.03 duty
-(`qrdbsdk.RegisterPermissionDuty`). `server.NewServer`, the sole composition
-root, calls `permission.Register()` before any component starts. A permission
-missing from the registry cannot be held by any role: go-qrdb's role store
-rejects it, and an endpoint mapped onto it is permanently denied.
+permission, its scope (`qrdbsdk.RegisterPermissionScope`), the built-in roles
+that hold it (`qrdbsdk.RegisterPermissionRoleGrant`) and its FIPS 140-3
+AS10.03 duty (`qrdbsdk.RegisterPermissionDuty`). `server.NewServer`, the sole
+composition root, calls `permission.Register()` before any component starts.
+A permission missing from the registry cannot be held by any role: go-qrdb's
+role store rejects it, and an endpoint mapped onto it is always denied.
 
-Contributed today (the source is authoritative for roles and duties):
+The source is authoritative for scopes, roles and duties:
 
 | Family | Permissions |
 |---|---|
 | `attestation` | `verify`, `attest`, `provision` |
-| `audit_events` | `record` |
+| `audit_events` | `record`, `delete` |
 | `sdlc` | `read`, `bind`, `unbind`, `issue_create` |
 | `agents` | `read`, `write` |
+| `agent:runtime` | `spawn`, `prompt`, `status`, `infer` |
+| `policy_documents` | `read`, `write` |
 | `prompts` | `read`, `write`, `history` ([prompt-sets](../software-factory/prompt-sets.md#permissions)) |
 | `cost_settings` | `write` |
 | `worker_images` | `read`, `refresh` |
-| `agent_accounts` | `read`, `list`, `materialize` |
+| `agent_accounts` | `read`, `list`, `write`, `rotate`, `delete`, `materialize` |
 | `spend_policy` / `spend_report` | `write` / `read` |
-| `placement` | `read`, `place`, `manage` |
+| `placement` | `read`, `place`, `manage`, `consent` |
 | `service_registry` | `register`, `read` |
+| `services` | `deploy`, `control` |
+| `federation_linking` | `manage` |
 
 Role grantability, scope and the Security Officer's separated duties are
-go-qrdb's rules; see [roles](../../../go-qrdb/docs/auth/roles.md#separation-of-duties).
+go-qrdb's rules; see
+[roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md#separation-of-duties).
 
 Guard tests make an unregistered mapping a test failure:
 
@@ -100,26 +139,7 @@ Guard tests make an unregistered mapping a test failure:
 registers them too; the `TestRegister_*` and `TestContributions_*` tests in
 `pkg/permission` read each grant and duty back from go-qrdb's live registry.
 
-## Validating a policy: `Policy.Validate`
-
-`Security().Auth()`'s policy client `Validate(ctx, tenantID, policy)` checks an
-ABAC policy document ([engineering](engineering.md)) without storing it. It
-sends `policy.Name` as the request name; the server compares it with the
-document's `metadata.name`. An empty name is not checked, and the SDK omits it
-rather than sending an empty value.
-
-| Transport | Request | Name |
-|---|---|---|
-| REST / QUIC | `POST /api/v1/tenants/{tenant_id}/policies/validate` | `?name=` query parameter |
-| gRPC / Unix | `IAMService.ValidatePolicy` | `ValidatePolicyRequest.name` (field 3) |
-| MCP | `quicbaas_iam_policy_validate` | top-level `name` argument |
-| Embedded | not served | — |
-
-A mismatch is a validation result, not a transport error: the response is
-`valid: false` with the `PolicyNameMismatchError` text (`pkg/iam/policy_name.go`),
-`policy metadata.name "p1" does not match the request name "p2"`.
-
 ## See also
 
-- [CLI](cli.md) · [architecture](architecture.md) · [ABAC policies](engineering.md)
+- [CLI](cli.md) · [architecture](architecture.md) · [engineering](engineering.md) · [user guide](user.md)
 - [MCP authorization](../mcp-server/api.md#authorization) — OAuth 2.1 for MCP
