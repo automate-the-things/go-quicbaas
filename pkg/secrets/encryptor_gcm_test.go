@@ -18,6 +18,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/fips140"
+	"encoding/hex"
 	"errors"
 	"testing"
 
@@ -37,14 +38,17 @@ var (
 // by the earlier cipher.NewGCM code path, with its nonce and tag stored
 // beside it, still decrypts.
 func TestAES128GCMAEAD_DecryptsLegacyCiphertext(t *testing.T) {
-	if fips140.Enabled() {
-		t.Skip("cipher.NewGCM with a caller-chosen nonce is not available in FIPS 140-only mode")
+	// Sealed by cipher.NewGCM. It is fixed here because FIPS 140-only mode
+	// refuses to seal with a caller-chosen nonce, and must still open it.
+	sealed, err := hex.DecodeString("d1ae370e9bffbf3d81f7aa693930f1a26eabe91b41b7cc5d9dc7957e1f6f4cabb6e4e219c8b6a4")
+	require.NoError(t, err)
+	if !fips140.Enabled() {
+		block, err := aes.NewCipher(gcmTestKey)
+		require.NoError(t, err)
+		legacy, err := cipher.NewGCM(block)
+		require.NoError(t, err)
+		require.Equal(t, legacy.Seal(nil, gcmTestNonce, gcmTestPlain, gcmTestAAD), sealed)
 	}
-	block, err := aes.NewCipher(gcmTestKey)
-	require.NoError(t, err)
-	legacy, err := cipher.NewGCM(block)
-	require.NoError(t, err)
-	sealed := legacy.Seal(nil, gcmTestNonce, gcmTestPlain, gcmTestAAD)
 	ciphertext := sealed[:len(sealed)-16]
 	tag := sealed[len(sealed)-16:]
 
