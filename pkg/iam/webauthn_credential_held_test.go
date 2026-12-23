@@ -42,13 +42,14 @@ func (f *listingAuthFactorClient) ListAuthFactors(_ context.Context, req *qrdbtr
 	return out, nil
 }
 
-// fido2FactorRecord is an active fido2 factor of userID for credID.
+// fido2FactorRecord is an active fido2 factor of userID for credID, enrolled
+// with the credential blob enrollment writes (webAuthnFactorCredential).
 func fido2FactorRecord(userID uint64, credID []byte) qrdbtransport.AuthFactorRecord {
 	return qrdbtransport.AuthFactorRecord{
 		ID:         "factor-1",
 		UserID:     userID,
 		Type:       string(qrdbtransport.FactorTypeFIDO2),
-		Credential: []byte(webAuthnCredentialLookupKey(credID)),
+		Credential: webAuthnFactorCredential(credID),
 	}
 }
 

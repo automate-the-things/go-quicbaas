@@ -10,8 +10,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// A node certificate the deploy issues carries the configured SPIFFE trust
-// domain, as every other issuance path does.
+// A node certificate the deploy issues carries the tenant-scoped SPIFFE SAN
+// spiffe://<tenant>/svc/<name> go-qrdb authenticates under the configured
+// trust domain, as every other issuance path does.
 
 package service
 
@@ -19,6 +20,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
@@ -43,7 +46,14 @@ func TestFleetDeploy_IssueNodeCert_CarriesTheSPIFFETrustDomain(t *testing.T) {
 	if len(leaf.URIs) == 0 {
 		t.Fatal("the deploy-issued node certificate carries no SPIFFE URI SAN")
 	}
-	if got := leaf.URIs[0].String(); !strings.HasPrefix(got, "spiffe://"+testAgentTrustDomain+"/") {
-		t.Fatalf("URI SAN %q is not under the configured trust domain %q", got, testAgentTrustDomain)
+	if got := leaf.URIs[0].String(); !strings.HasPrefix(got, "spiffe://"+testAgentTenant+"/"+qrdbsdk.SpiffeKindService+"/") {
+		t.Fatalf("URI SAN %q is not the tenant %q svc SAN", got, testAgentTenant)
+	}
+	tenant, err := qrdbsdk.TenantFromClientCert(leaf, testAgentTrustDomain)
+	if err != nil {
+		t.Fatalf("go-qrdb refuses the deploy-issued certificate under the configured trust domain %q: %v", testAgentTrustDomain, err)
+	}
+	if tenant != testAgentTenant {
+		t.Fatalf("certificate tenant = %q, want %q", tenant, testAgentTenant)
 	}
 }

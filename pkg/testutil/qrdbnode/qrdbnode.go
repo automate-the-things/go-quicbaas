@@ -130,11 +130,13 @@ func CloseShared() {
 const servicePrincipal = "quicbaas-qrdbnode"
 
 // servicePermissions are the permissions granted to servicePrincipal: the
-// guarded writes of the transaction plane, the KV reads and writes, the
+// guarded writes of the transaction plane and the read of each committed
+// key's version at the commit revision, the KV reads and writes, the
 // revision read a versioned KV read makes, and the leases the placement
 // registry holds its members under.
 var servicePermissions = []qrdbsdk.Permission{
 	"transaction:execute",
+	"mvcc:get_at_revision",
 	"mvcc:get_revision",
 	"mvcc:put_with_lease",
 	"lease:grant",
