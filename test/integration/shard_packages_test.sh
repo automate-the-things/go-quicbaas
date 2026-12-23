@@ -172,8 +172,8 @@ case "$(cat "$work/err")" in
 *) fail "--run with a missing cli file does not name it: $(cat "$work/err")" ;;
 esac
 for f in backup_test.go cache_test.go credential_test.go data_crosstransport_test.go data_test.go \
-	dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
-	iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
+	dek_path_retired_test.go dek_tenant_test.go iam_admin_test.go \
+	iam_app_test.go iam_gdpr_test.go iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
 	kms_test.go plaintext_credentials_test.go rag_test.go registry_test.go; do
 	printf 'package cli\n\nfunc helper() {}\n' >"$work/fx/cli/$f"
 done
@@ -311,5 +311,14 @@ for b in '' 0000000000000000000000000000000000000000; do
 	got=$(printf 'test/integration/cli/backup_test.go\n' | SHARD_SELECT_BASE=$b sh "$work/fy/shard_packages.sh" --select | tr '\n' ' ')
 	[ "$got" = "$every" ] || fail "--select cli/backup_test.go with base '$b' printed '$got', want '$every'"
 done
+# A base whose tree lists the file but whose content cannot be read (a
+# partial clone, a missing object) is no new file: the TestMain the base
+# revision of ceremony_test.go declared may be the one the change removed.
+blob=$(fygit rev-parse "$fybase:cli/ceremony_test.go") || fail "the --select fixture has no base ceremony_test.go"
+rm -f "$work/fy/.git/objects/$(printf '%s' "$blob" | cut -c1-2)/$(printf '%s' "$blob" | cut -c3-)" ||
+	fail "the base ceremony_test.go blob could not be removed"
+! fygit cat-file -e "$blob" 2>/dev/null || fail "the base ceremony_test.go blob is still readable"
+got=$(fy ceremony_test.go)
+[ "$got" = "$every" ] || fail "--select cli/ceremony_test.go with an unreadable base printed '$got', want '$every'"
 
 echo "shard_packages_test: ok"
