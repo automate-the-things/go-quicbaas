@@ -209,6 +209,12 @@ func (g *Generator) Generate(ctx context.Context, role *credentials.Role) (*cred
 	if err != nil {
 		return nil, fmt.Errorf("credstore: generate %s: credential store: %w", id, err)
 	}
+	// Nothing is minted into a store whose teardown could not finish:
+	// Revoke reads the value back, and reads retained versions once the
+	// current value is no longer the minted one.
+	if err := tearsDown(store); err != nil {
+		return nil, fmt.Errorf("credstore: generate %s: %w", id, err)
+	}
 	if err := store.Put(ctx, ReferenceName(id), []byte(value)); err != nil {
 		return nil, fmt.Errorf("credstore: generate %s: store: %w", id, err)
 	}
@@ -271,6 +277,22 @@ func mintedVersionRetained(ctx context.Context, store Store, id string, isMinted
 		if retained {
 			return fmt.Errorf("credstore: revoke %s: version %d: %w", id, v.Version, ErrMintedVersionRetained)
 		}
+	}
+	return nil
+}
+
+// ErrStoreCannotTearDown is Generate's refusal of a credential store that
+// Revoke could not finish a teardown over: one that cannot read a value
+// back, or cannot read retained versions.
+var ErrStoreCannotTearDown = errors.New("credstore: the credential store cannot tear down what it mints")
+
+// tearsDown refuses a store Revoke could not finish a teardown over.
+func tearsDown(store Store) error {
+	if _, ok := store.(Retriever); !ok {
+		return fmt.Errorf("%w: it cannot read a value back", ErrStoreCannotTearDown)
+	}
+	if _, ok := store.(VersionReader); !ok {
+		return fmt.Errorf("%w: it cannot read retained versions", ErrStoreCannotTearDown)
 	}
 	return nil
 }

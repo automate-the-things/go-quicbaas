@@ -90,7 +90,7 @@ func (r *Release) Validate() error {
 	if strings.TrimSpace(r.Version) == "" {
 		return &ReleaseError{Field: "version", Reason: "is required"}
 	}
-	if err := validateDigest(r.PolicyDigest); err != nil {
+	if err := validateDigest("policy_digest", r.PolicyDigest); err != nil {
 		return &ReleaseError{Field: "policy_digest", Reason: err.Error()}
 	}
 	if strings.TrimSpace(r.Provenance) == "" {
