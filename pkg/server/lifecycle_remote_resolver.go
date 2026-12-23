@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -33,10 +34,12 @@ import (
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -102,6 +105,18 @@ func (s *Server) installRemoteBackendResolver(agentSvc orchestration.AgentServic
 		s.embeddedDialerRegistry = NewEmbeddedDialerRegistry()
 	}
 	pool.embeddedDialers = s.embeddedDialerRegistry
+
+	// A fleet node is dialed with mutual TLS: this server's node-link client
+	// credential, read at each handshake so a renewed one is presented, and
+	// the CAs that sign fleet node certificates.
+	pool.nodeLinkTLS = s.nodeLinkClientTLS
+	pool.nodeLinkRoots = s.nodeLinkRootCAs
+	pool.trustGeneration = s.nodeLinkTrustGeneration
+	pool.trustsCA = s.nodeLinkTrustsCA
+	// A change of the trusted CAs (UpdateCA, a member CA refresh) revalidates
+	// the pool's node links at once, so a connection under a withdrawn CA is
+	// closed without waiting for the next lookup of its host.
+	s.onNodeLinkTrustChange(pool.revalidateLinks)
 
 	// The embedded agent heartbeats nothing, so placement samples this host
 	// for it. Without a sampler it stays unmeasured and admission refuses it.
@@ -174,6 +189,37 @@ func ownListenHost(cfg *config.ServerConfig) (host string, wildcard bool) {
 	return h, false
 }
 
+// nodeLinkClientTLS returns the mutual TLS this server dials a fleet node's
+// runtime link with: its node-link client credential
+// (nodeLinkClientCredential), which the node accepts as the control
+// plane's, and only the CAs that sign fleet node certificates
+// (nodeLinkRootCAs): the platform CA, with every member's in cluster mode.
+// The listener's certificate is never presented: it may serve TLS only, and
+// what it names does not make it the control plane's. Nil while the platform
+// CA is not ready, its bundle cannot be read or the credential cannot be
+// issued; orchestration.NewRemoteACPBackend then refuses the dial.
+func (s *Server) nodeLinkClientTLS() *tls.Config {
+	roots := s.nodeLinkRootCAs()
+	if roots == nil {
+		return nil
+	}
+	if _, err := s.nodeLinkClientCredential(context.Background()); err != nil {
+		if s.logger != nil {
+			s.logger.Warnf("Fleet node link unavailable: %v", err)
+		}
+		return nil
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    roots,
+		// Read at each handshake, so a renewed credential is the one
+		// presented by a backend built before the renewal.
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return s.nodeLinkClientCredential(context.Background())
+		},
+	}
+}
+
 // newTokenSource builds the central token source for a remote backend. When
 // the pool's token URL is this server's own endpoint, the source trusts this
 // server's CA chain (ownCA); any other URL keeps the system roots.
@@ -206,16 +252,32 @@ func (s *Server) configureTokenTrust(p *remoteBackendPool) {
 			}
 		}
 	}
-	// The embedded CA writes the listener's chain to Security.TLSCAFile, so
-	// that file, when set, is the chain the token endpoint is served from.
-	if ca := strings.TrimSpace(s.config.Security.TLSCAFile); ca != "" {
+	// The embedded CA writes the listener's chain to Security.TLSCAFile only
+	// when this boot defaulted that path, so only then is the file the chain
+	// the token endpoint is served from. An operator's tls_ca_file is their
+	// client trust-anchor set, which need not hold the platform CA: the
+	// token client then trusts the platform CA's own bundle instead.
+	if ca := strings.TrimSpace(s.config.Security.TLSCAFile); ca != "" && s.tlsCAFileDefaulted {
 		p.caCertPath = ca
 	}
 	// An injected CA signs the listener but is not in the system roots or,
 	// necessarily, in TLSCAFile: trust its bundle as well.
-	if s.opts.externalCA != nil {
+	switch {
+	case s.opts.externalCA != nil:
 		p.tokenCABundle = s.opts.externalCA.CABundle
+	case !s.tlsCAFileDefaulted && !s.operatorListenerCert:
+		p.tokenCABundle = s.platformCABundle
 	}
+}
+
+// platformCABundle returns the PEM chain of the CA that issues this
+// server's self-issued listener certificate.
+func (s *Server) platformCABundle() ([]byte, error) {
+	ca := s.CA()
+	if ca == nil {
+		return nil, &ServerMessageError{Message: "token client: no platform CA to trust"}
+	}
+	return ca.CABundle()
 }
 
 // =============================================================================
@@ -288,6 +350,51 @@ type remoteBackendPool struct {
 	// signingAudit records every signature relayed to a fleet node.
 	signingAudit orchestration.SigningRelayAuditor
 
+	// nodeLinkTLS returns the mutual TLS a fleet node is dialed with (the
+	// control plane's certificate and the cluster CA). Nil, or a nil answer,
+	// leaves a node reachable only through an embedded dialer:
+	// orchestration.NewRemoteACPBackend refuses a dial without TLS.
+	nodeLinkTLS func() *tls.Config
+
+	// nodeLinkRoots returns the CAs a node's certificate must verify under,
+	// read at each node-link handshake (Server.nodeLinkRootCAs), so a
+	// backend built before a CA joined the trust verifies a node that
+	// reconnects under it. Nil verifies against nodeLinkTLS's RootCAs as built.
+	nodeLinkRoots func() *x509.CertPool
+
+	// trustGeneration names the CAs nodeLinkTLS verifies nodes against
+	// (Server.nodeLinkTrustGeneration). A change retires every pooled backend
+	// whose node link was not verified under a CA that is still trusted
+	// (trustsCA). Nil is a trust that never changes.
+	trustGeneration func() string
+
+	// trustsCA reports whether the CA certificate (DER) is still one
+	// nodeLinkTLS verifies nodes against (Server.nodeLinkTrustsCA). Every
+	// node-link handshake must verify under a CA it reports, so a backend
+	// built under an older trust never connects under a CA that has left it;
+	// and a backend whose last handshake verified under a CA it still
+	// reports survives a change of the other CAs. Nil is a trust that never
+	// changes.
+	trustsCA func(der []byte) bool
+
+	// links maps each backend this pool built with node-link TLS -> the
+	// record of the CA its handshakes verified under. Guarded by mu.
+	links map[*orchestration.RemoteACPBackend]*nodeLinkRecord
+
+	// detached holds the backends a re-enrollment or replacement dropped
+	// from entries and retired (storeBackend): one an operation still uses
+	// keeps its connection until the operation ends. They keep their links
+	// record, and revalidateLinks closes those whose CA left the trust, as
+	// it does the pooled ones. Guarded by mu.
+	detached map[*orchestration.RemoteACPBackend]struct{}
+
+	// linkMu orders a handshake's trust check and the write of its CA
+	// (recordingLinkTLS) with every read of a record (stillVerified): a
+	// revalidation either sees the CA the handshake records, or the
+	// handshake checks the trust after the change and is refused. Taken
+	// after mu, never before it.
+	linkMu sync.Mutex
+
 	// embeddedMetrics samples this host for the embedded agent, which
 	// heartbeats nothing. Nil leaves the embedded agent unmeasured, which
 	// admission refuses.
@@ -311,14 +418,53 @@ type remoteBackendPool struct {
 // pooledDaemon holds every backend instance constructed for one daemon host.
 //
 // THE HOST IS THE INVALIDATION UNIT, THE BACKEND NAME IS THE CACHE AXIS. A
-// daemon replaced at the same address (new registration id) invalidates all of
-// its backends at once, which a flat map keyed by host+backend could only do by
-// scanning; a lookup for a second backend on a live daemon adds an instance
-// beside the first rather than replacing it.
+// daemon replaced at the same address, re-enrolled under another principal or
+// key invalidates all of its backends at once, which a flat map keyed by
+// host+backend could only do by scanning; a lookup for a second backend on a
+// live daemon adds an instance beside the first rather than replacing it. A
+// change of trust is judged per backend, by the CA its own connection
+// verified under (nodeLinkRecord).
 type pooledDaemon struct {
-	registrationID string
+	// binding is what the backends were dialed against (backendBinding).
+	binding string
+	// identity is the node the backends were dialed against (nodeIdentity).
+	identity string
 	// backends maps the REQUESTED backend name -> the instance that serves it.
 	backends map[string]*orchestration.RemoteACPBackend
+}
+
+// nodeLinkRecord is the CA one backend's node link was last verified under.
+// The backend's handshakes write it, after the node's chain verified under a
+// CA the pool still trusts and the node's certificate names the identity and
+// key its registration records; the pool reads it when the trust changes.
+type nodeLinkRecord struct {
+	mu sync.Mutex
+	ca []byte
+}
+
+func (r *nodeLinkRecord) set(der []byte) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ca = bytes.Clone(der)
+}
+
+func (r *nodeLinkRecord) get() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.ca
+}
+
+// retireBackends retires every instance of a pool entry the pool dropped;
+// each closes its conn pool once no operation uses it. A nil entry is none.
+func retireBackends(entry *pooledDaemon) {
+	if entry == nil {
+		return
+	}
+	for _, b := range entry.backends {
+		if b != nil {
+			b.Retire()
+		}
+	}
 }
 
 func newRemoteBackendPool(
@@ -356,10 +502,31 @@ func newRemoteBackendPool(
 // NoMatchingFleetNodeError is logged; (nil, false) is still returned so the
 // dispatcher can surface BackendNotFoundError to the caller.
 func (p *remoteBackendPool) resolve(ctx context.Context, backend, projectID string) (orchestration.AgentBackend, bool) {
-	tenantID := orchestration.TenantFromContext(ctx)
-	if tenantID == "" {
+	if orchestration.TenantFromContext(ctx) == "" {
 		return nil, false
 	}
+	// A registration that is superseded while its backend is bound is never
+	// dispatched to, nor replaced by the record read in its place: selection
+	// runs again from the registry with the same constraints (status, host
+	// affinity, capability, spawn admission), so a node disabled or moved
+	// meanwhile is not sent the call.
+	for attempt := 0; attempt < remoteBackendBindAttempts; attempt++ {
+		built, ok, superseded := p.resolveOnce(ctx, backend, projectID)
+		if !superseded {
+			return built, ok
+		}
+	}
+	p.logger.Warnf("remote resolver: registrations kept changing: backend=%s", backend)
+	orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+		Host: orchestration.HostAffinityFromContext(ctx), Backend: backend, Cause: errRemoteBindingChanged,
+	})
+	return nil, false
+}
+
+// resolveOnce selects a node for backend and binds its backend; superseded
+// reports that the selected registration changed while it was being bound.
+func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID string) (orchestration.AgentBackend, bool, bool) {
+	tenantID := orchestration.TenantFromContext(ctx)
 	hostAffinity := orchestration.HostAffinityFromContext(ctx)
 	gpuRequired := orchestration.GpuRequiredFromContext(ctx)
 	image := orchestration.ContainerImageFromContext(ctx)
@@ -385,7 +552,7 @@ func (p *remoteBackendPool) resolve(ctx context.Context, backend, projectID stri
 		allRegs = append(allRegs, regs...)
 	}
 	if len(allRegs) == 0 {
-		return nil, false
+		return nil, false, false
 	}
 
 	// FRESHNESS DECIDES PLACEMENT ONLY. A new session is not sent to an agent
@@ -412,7 +579,7 @@ func (p *remoteBackendPool) resolve(ctx context.Context, backend, projectID stri
 		refused := &orchestration.FleetCapacityRefusedError{Backend: backend, Refusals: refusals}
 		orchestration.StashResolveError(ctx, refused)
 		p.logger.Warnf("remote resolver: %v tenant=%s", refused, tenantID)
-		return nil, false
+		return nil, false, false
 	}
 	if reg == nil {
 		noMatchErr := buildNoMatchError(backend, hostAffinity, gpuRequired, constraint)
@@ -426,15 +593,15 @@ func (p *remoteBackendPool) resolve(ctx context.Context, backend, projectID stri
 			orchestration.StashResolveError(ctx, noMatchErr)
 		}
 		p.logger.Warnf("remote resolver: %s tenant=%s strict=%v", noMatchErr.Error(), tenantID, strict)
-		return nil, false
+		return nil, false, false
 	}
-	built, ok := p.backendFor(ctx, reg, backend)
+	built, ok, superseded := p.bindBackend(ctx, reg, backend)
 	if placing && !ok {
 		// Nothing was placed after all; the reservation would only skew the
-		// next ranking.
+		// next ranking (and a selection run again reserves anew).
 		p.forgetPlacement(reg.Host)
 	}
-	return built, ok
+	return built, ok, superseded
 }
 
 // chooseDaemon is pickDaemon made atomic with its record: under the placement
@@ -989,10 +1156,136 @@ func (p *remoteBackendPool) backendFor(
 	reg *orchestration.FleetNode,
 	backend string,
 ) (orchestration.AgentBackend, bool) {
-	if cached, ok := p.cachedBackend(reg, backend); ok {
-		return cached, true
+	built, ok, superseded := p.bindBackend(ctx, reg, backend)
+	if superseded {
+		p.logger.Warnf("remote resolver: registration superseded while binding: host=%s backend=%s", reg.Host, backend)
+		orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+			NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: errRemoteBindingChanged,
+		})
+		return nil, false
 	}
+	return built, ok
+}
 
+// bindBackend returns the backend of reg's node for backend, building and
+// publishing one when none is cached for reg's binding. superseded reports
+// that reg is no longer the node's current registration (another binding was
+// installed, or the record changed or went away): nothing was evicted or
+// published for it, and the caller resolves the call again from the registry,
+// with the constraints that selected reg, rather than dispatching to the
+// snapshot or to a record that was never checked against them.
+//
+// A snapshot is checked against the registry (registrationCurrent) before it
+// may displace a cached entry or publish a build, and storeBackend publishes
+// only over the very entry this lookup observed: a resolver that read an
+// older registration, however it is delayed, cannot evict or replace the
+// backend of a newer one.
+func (p *remoteBackendPool) bindBackend(
+	ctx context.Context,
+	reg *orchestration.FleetNode,
+	backend string,
+) (built orchestration.AgentBackend, ok bool, superseded bool) {
+	for attempt := 0; attempt < remoteBackendBindAttempts; attempt++ {
+		built, ok, superseded, retry := p.bindBackendOnce(ctx, reg, backend)
+		if !retry {
+			return built, ok, superseded
+		}
+	}
+	p.logger.Warnf("remote resolver: binding kept changing: host=%s backend=%s", reg.Host, backend)
+	orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+		NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: errRemoteBindingChanged,
+	})
+	return nil, false, false
+}
+
+// bindBackendOnce is one attempt of bindBackend; retry reports that the build
+// lost to a change of binding (another resolver's entry, or the trust) and is
+// made again after reg is checked against the registry once more.
+func (p *remoteBackendPool) bindBackendOnce(
+	ctx context.Context,
+	reg *orchestration.FleetNode,
+	backend string,
+) (built orchestration.AgentBackend, ok bool, superseded bool, retry bool) {
+	cached, binding, observed, hit := p.cachedBackend(reg, backend)
+	if hit {
+		return cached, true, false, false
+	}
+	current, err := p.registrationCurrent(ctx, reg, binding)
+	if err != nil {
+		p.logger.Warnf("remote resolver: re-reading registration failed: host=%s backend=%s err=%v",
+			reg.Host, backend, err)
+		orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+			NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: err,
+		})
+		return nil, false, false, false
+	}
+	if !current {
+		return nil, false, true, false
+	}
+	instance, err := p.buildBackend(reg, backend)
+	if err != nil {
+		p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",
+			reg.Host, backend, err)
+		// A refusal the caller can act on travels as it is. Any other
+		// failure towards the node the spawn was placed on (its link TLS,
+		// its credential, the construction) ends the spawn: it never falls
+		// through to a local backend.
+		var noMatch *orchestration.NoMatchingFleetNodeError
+		if errors.As(err, &noMatch) {
+			orchestration.StashResolveError(ctx, noMatch)
+		} else {
+			orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+				NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: err,
+			})
+		}
+		return nil, false, false, false
+	}
+	stored, ok := p.storeBackend(reg, backend, binding, observed, instance)
+	if !ok {
+		// Another binding was installed for this host while instance was
+		// being made, or the trust changed: check reg and build again.
+		_ = instance.CloseAll()
+		return nil, false, false, true
+	}
+	p.logger.Infof("remote resolver: routed backend=%q tenant=%s → daemon=%s host=%s primary=%q",
+		backend, reg.TenantID, reg.Name, reg.Host, reg.Backend)
+	return stored, true, false, false
+}
+
+// registrationCurrent reports whether reg is still its node's registration as
+// the registry holds it now: same host, same binding. With no registry wired
+// the snapshot is the only record there is.
+func (p *remoteBackendPool) registrationCurrent(ctx context.Context, reg *orchestration.FleetNode, binding string) (bool, error) {
+	if p.registry == nil {
+		return true, nil
+	}
+	current, err := p.registry.GetFleetNode(ctx, reg.TenantID, reg.ID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if current == nil || current.Host != reg.Host {
+		return false, nil
+	}
+	return p.backendBinding(current) == binding, nil
+}
+
+// remoteBackendBindAttempts bounds how often backendFor rebuilds a backend
+// because the node's binding changed while it was being built.
+const remoteBackendBindAttempts = 3
+
+// errRemoteBindingChanged is the cause recorded when a node's binding kept
+// changing while its backend was being built.
+var errRemoteBindingChanged = errors.New("the node's binding changed while its backend was being built")
+
+// buildBackend constructs the *RemoteACPBackend for the (daemon, backend)
+// pair.
+func (p *remoteBackendPool) buildBackend(
+	reg *orchestration.FleetNode,
+	backend string,
+) (*orchestration.RemoteACPBackend, error) {
 	// For embedded agents, use the bufconn dialer so RPCs stay in-process.
 	// The dialer is keyed by Host, which is the logical agent name set at
 	// registration time (e.g. the hostname or host-affinity tag) — the backend
@@ -1014,88 +1307,406 @@ func (p *remoteBackendPool) backendFor(
 	// client tries to hit /oauth2/token. Skip the token source for embedded
 	// agents; only remote daemon backends need OAuth2 bearer tokens.
 	var tokenSource orchestration.RemoteTokenSource
+	var linkTLS *tls.Config
+	var link *nodeLinkRecord
 	if !isEmbedded {
 		tokenSource = p.newTokenSource()
+		if p.nodeLinkTLS != nil {
+			link = &nodeLinkRecord{}
+			linkTLS = p.recordingLinkTLS(p.nodeLinkTLS(), reg, link)
+		}
+	}
+	// Only a TLS node link reads the roots at each handshake.
+	var rootsNow func() *x509.CertPool
+	if linkTLS != nil {
+		rootsNow = p.nodeLinkRoots
 	}
 
 	built, err := orchestration.NewRemoteACPBackend(orchestration.RemoteACPBackendDeps{
-		Registration: reg,
-		Backend:      backend,
-		TokenSource:  tokenSource,
-		ConnDialer:   connDialer,
-		Logger:       p.logger,
-		Auditor:      p.auditor,
-		SigningTrait: p.localSigningTrait,
-		SigningAudit: p.signingAudit,
+		Registration:    reg,
+		Backend:         backend,
+		TokenSource:     tokenSource,
+		ClientTLSConfig: linkTLS,
+		ClientRootCAs:   rootsNow,
+		ConnDialer:      connDialer,
+		Logger:          p.logger,
+		Auditor:         p.auditor,
+		SigningTrait:    p.localSigningTrait,
+		SigningAudit:    p.signingAudit,
 	})
 	if err != nil {
-		p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",
-			reg.Host, backend, err)
-		// A refusal the caller can act on travels; a construction fault does
-		// not become a silent fall-through to some other backend.
-		var noMatch *orchestration.NoMatchingFleetNodeError
-		if errors.As(err, &noMatch) {
-			orchestration.StashResolveError(ctx, noMatch)
-		}
-		return nil, false
+		return nil, err
 	}
-
-	stored := p.storeBackend(reg, backend, built)
-	p.logger.Infof("remote resolver: routed backend=%q tenant=%s → daemon=%s host=%s primary=%q",
-		backend, reg.TenantID, reg.Name, reg.Host, reg.Backend)
-	return stored, true
+	if link != nil && linkTLS != nil {
+		p.mu.Lock()
+		if p.links == nil {
+			p.links = map[*orchestration.RemoteACPBackend]*nodeLinkRecord{}
+		}
+		p.links[built] = link
+		p.mu.Unlock()
+	}
+	return built, nil
 }
 
-// cachedBackend returns the pooled instance for the (daemon, backend) pair.
-// A registration id that no longer matches means the daemon at this host was
-// replaced, so EVERY backend cached for the host is dropped — invalidation is
-// per daemon even though lookup is per backend.
+// recordingLinkTLS returns cfg with a check, after any check cfg already
+// runs, that the node's chain verified under a CA the pool trusts now
+// (trustsCA), not only under the roots cfg captured when the backend was
+// built: a handshake verified only under a CA that has since left the trust
+// is refused. When the node's certificate also names the identity and key
+// reg records, the CA is written to link. Nil stays nil.
+func (p *remoteBackendPool) recordingLinkTLS(cfg *tls.Config, reg *orchestration.FleetNode, link *nodeLinkRecord) *tls.Config {
+	if cfg == nil {
+		return nil
+	}
+	host := reg.Host
+	principal := strings.TrimSpace(orchestration.FleetNodePrincipal(reg))
+	key := ""
+	if reg.Metadata != nil {
+		key = strings.TrimSpace(reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey])
+	}
+	out := cfg.Clone()
+	prev := out.VerifyConnection
+	out.VerifyConnection = func(cs tls.ConnectionState) error {
+		if prev != nil {
+			if err := prev(cs); err != nil {
+				return err
+			}
+		}
+		p.linkMu.Lock()
+		defer p.linkMu.Unlock()
+		chain, err := p.currentlyTrustedChain(host, cs.VerifiedChains)
+		if err != nil {
+			return err
+		}
+		if link != nil && nodeLinkLeafIsRegistered(chain[0], principal, key) {
+			link.set(chain[len(chain)-1].Raw)
+		}
+		return nil
+	}
+	return out
+}
+
+// nodeLinkRootWithdrawnError refuses a node-link handshake whose chain
+// verified only under CAs the control plane no longer trusts.
+type nodeLinkRootWithdrawnError struct {
+	host string
+}
+
+func (e *nodeLinkRootWithdrawnError) Error() string {
+	return fmt.Sprintf("node link to %s: the node's certificate does not verify under a CA the control plane trusts now", e.host)
+}
+
+// currentlyTrustedChain returns the first verified chain whose root the pool
+// trusts now (trustsCA). No verified chain, or none under a trusted root, is
+// a *nodeLinkRootWithdrawnError. With no trustsCA the trust never changes,
+// and the first chain is returned.
+func (p *remoteBackendPool) currentlyTrustedChain(host string, chains [][]*x509.Certificate) ([]*x509.Certificate, error) {
+	for _, chain := range chains {
+		if len(chain) == 0 {
+			continue
+		}
+		if p.trustsCA == nil || p.trustsCA(chain[len(chain)-1].Raw) {
+			return chain, nil
+		}
+	}
+	return nil, &nodeLinkRootWithdrawnError{host: host}
+}
+
+// nodeLinkLeafIsRegistered reports whether leaf names principal and holds
+// the key key (an SPKI thumbprint), the identity and key the registration
+// records and orchestration's own check pins. A registration that records
+// no principal pins neither.
+func nodeLinkLeafIsRegistered(leaf *x509.Certificate, principal, key string) bool {
+	if principal == "" {
+		return true
+	}
+	if leaf == nil || key == "" || leaf.VerifyHostname(principal) != nil || !nodeLinkLeafNamesIdentity(leaf, principal) {
+		return false
+	}
+	return qrdbsdk.ComputeSPKIThumbprint(leaf) == key
+}
+
+// nodeLinkLeafNamesIdentity reports whether leaf names identity exactly, as
+// orchestration's node-identity check requires on top of VerifyHostname: as
+// its common name, a DNS name (case-insensitively), an IP address or a URI.
+// A name VerifyHostname accepts only through a wildcard does not count, so
+// the CA of a handshake that check refuses is never recorded.
+func nodeLinkLeafNamesIdentity(leaf *x509.Certificate, identity string) bool {
+	if leaf.Subject.CommonName == identity {
+		return true
+	}
+	for _, name := range leaf.DNSNames {
+		if strings.EqualFold(name, identity) {
+			return true
+		}
+	}
+	if ip := net.ParseIP(identity); ip != nil {
+		for _, addr := range leaf.IPAddresses {
+			if addr.Equal(ip) {
+				return true
+			}
+		}
+	}
+	for _, uri := range leaf.URIs {
+		if uri != nil && uri.String() == identity {
+			return true
+		}
+	}
+	return false
+}
+
+// nodeIdentity names the node a backend for reg is dialed against: the
+// registration id and the principal and key it records (which the dial's
+// TLS check pins).
+func nodeIdentity(reg *orchestration.FleetNode) string {
+	key := ""
+	if reg.Metadata != nil {
+		key = reg.Metadata[orchestration.FleetNodePrincipalKeyMetadataKey]
+	}
+	return strings.Join([]string{reg.ID, orchestration.FleetNodePrincipal(reg), key}, "\x00")
+}
+
+// backendBinding names what a backend for reg is dialed against: the node's
+// identity (nodeIdentity) and the trust generation the node's chain
+// verifies under. A re-enrolment that changes the key makes a new binding
+// for every backend of the host; a change of trust makes a new binding too,
+// and cachedBackend keeps only the backends whose own node link verified
+// under a CA that is still trusted (retainVerifiedBackends). An embedded
+// agent's binding carries no trust generation: only its registration binds
+// it.
+func (p *remoteBackendPool) backendBinding(reg *orchestration.FleetNode) string {
+	trust := ""
+	if p.embeddedHost(reg.Host) {
+		// An embedded agent's in-process link has no TLS chain to
+		// revalidate: a change of trust leaves its binding, and its live
+		// connections, as they are. Its registration still binds it.
+		trust = embeddedLinkTrust
+	} else if p.trustGeneration != nil {
+		trust = p.trustGeneration()
+	}
+	return nodeIdentity(reg) + "\x00" + trust
+}
+
+// embeddedLinkTrust is the trust part of an embedded agent's binding
+// (backendBinding): constant, since its link is not verified under a CA.
+const embeddedLinkTrust = "embedded"
+
+// embeddedHost reports whether the pool dials host through an embedded
+// (in-process) dialer, as buildBackend does.
+func (p *remoteBackendPool) embeddedHost(host string) bool {
+	if p.embeddedDialers == nil {
+		return false
+	}
+	_, ok := p.embeddedDialers.Lookup(host)
+	return ok
+}
+
+// revalidateLinks retires, at once, every node-link backend, pooled or
+// detached (forgetBackends), whose
+// link did not verify under a CA that is still trusted, and closes it: a
+// change of the trusted CAs (Server.onNodeLinkTrustChange) calls it, so a
+// long-running stream under a withdrawn CA is torn down without waiting for
+// a later lookup of its host (cachedBackend). Embedded agents' backends are
+// not CA-bound and are left alone.
+func (p *remoteBackendPool) revalidateLinks() {
+	if p.trustGeneration == nil {
+		return
+	}
+	trust := p.trustGeneration()
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for host, entry := range p.entries {
+		if p.embeddedHost(host) {
+			continue
+		}
+		binding := entry.identity + "\x00" + trust
+		if entry.binding == binding {
+			continue
+		}
+		evicted = append(evicted, p.retainVerifiedBackends(entry)...)
+		entry.binding = binding
+	}
+	for b := range p.detached {
+		if !p.stillVerified(b) {
+			delete(p.detached, b)
+			delete(p.links, b)
+			evicted = append(evicted, b)
+		}
+	}
+}
+
+// stillVerified reports whether b's node link last verified under a CA the
+// pool still trusts. A backend with no record, or whose handshake has not
+// verified a CA yet, is not. Called with mu held; takes linkMu, so no
+// handshake's check and record straddle the read.
+func (p *remoteBackendPool) stillVerified(b *orchestration.RemoteACPBackend) bool {
+	link := p.links[b]
+	if link == nil || p.trustsCA == nil {
+		return false
+	}
+	p.linkMu.Lock()
+	defer p.linkMu.Unlock()
+	ca := link.get()
+	return ca != nil && p.trustsCA(ca)
+}
+
+// retainVerifiedBackends drops, from entry, every backend whose node link
+// did not verify under a CA that is still trusted (stillVerified), and
+// returns them for the caller to close (closeEvicted) once mu is released,
+// so no session keeps a connection whose CA has left the trust. Called with
+// mu held.
+func (p *remoteBackendPool) retainVerifiedBackends(entry *pooledDaemon) []*orchestration.RemoteACPBackend {
+	var evicted []*orchestration.RemoteACPBackend
+	for name, b := range entry.backends {
+		if !p.stillVerified(b) {
+			delete(entry.backends, name)
+			delete(p.links, b)
+			evicted = append(evicted, b)
+		}
+	}
+	return evicted
+}
+
+// closeEvicted closes the backends retainVerifiedBackends dropped: their
+// connections are torn down and every later call on them fails. Called
+// without mu held.
+func (p *remoteBackendPool) closeEvicted(evicted []*orchestration.RemoteACPBackend) {
+	for _, b := range evicted {
+		if err := b.CloseAll(); err != nil && p.logger != nil {
+			p.logger.Warnf("Closing a node-link backend whose CA left the trust: %v", err)
+		}
+	}
+}
+
+// forgetBackends moves the backends of an entry the pool drops, and retires
+// rather than closes, to detached: their records stay, so a later withdrawal of their CA
+// still closes them (revalidateLinks). Called with mu held.
+func (p *remoteBackendPool) forgetBackends(entry *pooledDaemon) {
+	for _, b := range entry.backends {
+		if p.links[b] == nil {
+			continue
+		}
+		if p.detached == nil {
+			p.detached = map[*orchestration.RemoteACPBackend]struct{}{}
+		}
+		p.detached[b] = struct{}{}
+	}
+}
+
+// cachedBackend returns the pooled instance for the (daemon, backend) pair,
+// the binding reg is built against, and the entry the host's slot held at
+// lookup. An entry under another binding (the daemon at this host was
+// replaced, re-enrolled or is verified under other trust) is not served and
+// not dropped here: which of the two registrations is current is decided
+// against the registry (registrationCurrent), and the entry is replaced, with
+// every backend cached for the host, only by storeBackend.
 //
-// The dropped instances are not closed here: a session spawned before the
-// replacement still holds its instance and its conn, and closing the pool
-// underneath it would fail a live turn. They are released when the holder
-// calls CloseAll.
+// An entry under the same node identity whose binding differs only by the
+// trust is not a newer registration: it keeps, in place, only the backends
+// whose own node link verified under a CA that is still trusted
+// (retainVerifiedBackends), and takes the new binding.
+//
+// Replaced instances are retired, not closed: an operation that began before
+// the replacement (a turn, an Infer stream, a signing relay) still uses its
+// instance's conn, and closing the pool underneath it would fail it. A
+// retired instance closes its pool when its last operation ends
+// (RemoteACPBackend.Retire), so no conn pool outlives its use.
 func (p *remoteBackendPool) cachedBackend(
 	reg *orchestration.FleetNode,
 	backend string,
-) (*orchestration.RemoteACPBackend, bool) {
+) (*orchestration.RemoteACPBackend, string, *pooledDaemon, bool) {
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	binding := p.backendBinding(reg)
 	entry, ok := p.entries[reg.Host]
 	if !ok {
-		return nil, false
+		return nil, binding, nil, false
 	}
-	if entry.registrationID != reg.ID {
-		delete(p.entries, reg.Host)
-		return nil, false
+	if entry.binding != binding {
+		if entry.identity != nodeIdentity(reg) {
+			// Not evicted here: reg may be the older of the two
+			// registrations. storeBackend replaces this entry only once reg
+			// has been checked against the registry, and only if it is
+			// still this entry.
+			return nil, binding, entry, false
+		}
+		evicted = p.retainVerifiedBackends(entry)
+		entry.binding = binding
 	}
 	cached, ok := entry.backends[backend]
-	return cached, ok
+	return cached, binding, entry, ok
 }
 
-// storeBackend records a freshly constructed instance and returns the one the
-// pool now holds. A concurrent caller that constructed the same pair first
-// wins, so every caller for one (daemon, backend) shares a single conn pool.
+// storeBackend records a freshly constructed instance, built for binding
+// (the binding cachedBackend read), and returns the one the pool now holds. A
+// concurrent caller that constructed the same pair first wins, so every
+// caller for one (daemon, backend) shares a single conn pool.
+//
+// The binding is read again under the same lock as the pool entry: when it is
+// no longer the node's binding, built was made for the old one and is neither
+// stored nor returned (false).
+//
+// An entry under another binding is replaced (and its backends retired) only
+// when it is still observed, the entry the lookup saw, which the caller has
+// checked reg against the registry to displace. Any other entry was installed
+// after the lookup by another resolver: it is kept, built is neither stored
+// nor returned (false), and the caller resolves again, so an older
+// registration snapshot never retires the backend of a newer one.
 func (p *remoteBackendPool) storeBackend(
 	reg *orchestration.FleetNode,
 	backend string,
+	binding string,
+	observed *pooledDaemon,
 	built *orchestration.RemoteACPBackend,
-) *orchestration.RemoteACPBackend {
+) (*orchestration.RemoteACPBackend, bool) {
+	var evicted []*orchestration.RemoteACPBackend
+	defer func() { p.closeEvicted(evicted) }()
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	if p.backendBinding(reg) != binding {
+		delete(p.links, built)
+		p.mu.Unlock()
+		return nil, false
+	}
 	entry, ok := p.entries[reg.Host]
-	if !ok || entry.registrationID != reg.ID {
-		entry = &pooledDaemon{
-			registrationID: reg.ID,
-			backends:       map[string]*orchestration.RemoteACPBackend{},
+	if ok && entry.binding != binding && entry.identity == nodeIdentity(reg) {
+		// Only the trust changed: the entry is this node's, not another
+		// registration's, and keeps its still-verified backends in place.
+		evicted = p.retainVerifiedBackends(entry)
+		entry.binding = binding
+	}
+	if ok && entry.binding == binding {
+		defer p.mu.Unlock()
+		if existing, ok := entry.backends[backend]; ok {
+			delete(p.links, built)
+			return existing, true
 		}
-		p.entries[reg.Host] = entry
+		entry.backends[backend] = built
+		return built, true
 	}
-	if existing, ok := entry.backends[backend]; ok {
-		return existing
+	if entry != observed {
+		// The slot changed since the lookup: another resolver installed its
+		// binding, which this build must not displace.
+		delete(p.links, built)
+		p.mu.Unlock()
+		return nil, false
 	}
-	entry.backends[backend] = built
-	return built
+	if entry != nil {
+		// The replaced backends keep their records, so a later withdrawal
+		// of their CA still closes them (revalidateLinks).
+		p.forgetBackends(entry)
+	}
+	p.entries[reg.Host] = &pooledDaemon{
+		binding:  binding,
+		identity: nodeIdentity(reg),
+		backends: map[string]*orchestration.RemoteACPBackend{backend: built},
+	}
+	p.mu.Unlock()
+	retireBackends(entry)
+	return built, true
 }
 
 // =============================================================================
@@ -1250,7 +1861,7 @@ func (t *centralOAuth2TokenSource) exchangeClient() (*http.Client, error) {
 		_, _ = h.Write(filePEM)
 		copy(key.digest[:], h.Sum(nil))
 	} else {
-		ownPEM, err = readOwnCATrustPEM(t.caCertPath)
+		ownPEM, err = t.readOwnTrustPEM()
 		if err != nil {
 			return nil, &ServerCauseError{Message: "loopback token client", Cause: err}
 		}
@@ -1391,6 +2002,23 @@ func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
 }
 
 // readOwnCATrustPEM reads the CA chain the own-CA token client trusts.
+// readOwnTrustPEM returns the chain an own-CA token client trusts: the CA
+// bundle the source was given, when it was given one, and otherwise the
+// ca-chain file at caCertPath.
+func (t *centralOAuth2TokenSource) readOwnTrustPEM() ([]byte, error) {
+	if t.caBundle == nil {
+		return readOwnCATrustPEM(t.caCertPath)
+	}
+	caPEM, err := t.caBundle()
+	if err != nil {
+		return nil, &ServerCauseError{Message: "read the platform CA bundle", Cause: err}
+	}
+	if len(caPEM) == 0 {
+		return nil, &ServerMessageError{Message: "loopbackTrustedClient: the platform CA bundle is empty (QuicBaaS bans insecure TLS)"}
+	}
+	return caPEM, nil
+}
+
 func readOwnCATrustPEM(caCertPath string) ([]byte, error) {
 	if caCertPath == "" {
 		return nil, &ServerMessageError{Message: "loopbackTrustedClient: caCertPath is required (QuicBaaS bans insecure TLS)"}

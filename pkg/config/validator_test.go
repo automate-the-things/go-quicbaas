@@ -1434,6 +1434,11 @@ func TestValidateSDLC_RefusesTheZerosThatMeanNever(t *testing.T) {
 			func(c *SDLCConfig) { c.Surfacing.PostTimeout = SDLCSurfacingMaxPostTimeout + 1 },
 			"sdlc.surfacing.post_timeout",
 		},
+		"no inference provider": {func(c *SDLCConfig) { c.Inference.Providers = nil }, "sdlc.inference.providers"},
+		"unnamed inference provider": {
+			func(c *SDLCConfig) { c.Inference.Providers = []SDLCInferenceProvider{{ID: " "}} },
+			"sdlc.inference.providers[0].id",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := base()

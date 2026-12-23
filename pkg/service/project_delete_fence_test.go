@@ -713,7 +713,7 @@ type failingDeleteStore struct {
 func (s *failingDeleteStore) Delete(ctx context.Context, tenantID, projectID string) error {
 	s.deleted.Store(true)
 	if s.removeFirst {
-		if err := s.ProjectStore.Delete(ctx, tenantID, projectID); err != nil {
+		if err := s.ProjectStore.Delete(asAPIWriter(ctx), tenantID, projectID); err != nil {
 			return err
 		}
 	}
@@ -996,7 +996,7 @@ func (s *pausedDeleteStore) pause() {
 
 func (s *pausedDeleteStore) Delete(ctx context.Context, tenantID, projectID string) error {
 	s.pause()
-	return s.ProjectStore.Delete(ctx, tenantID, projectID)
+	return s.ProjectStore.Delete(asAPIWriter(ctx), tenantID, projectID)
 }
 
 func (s *pausedDeleteStore) DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error {
@@ -1005,7 +1005,7 @@ func (s *pausedDeleteStore) DeleteIfUnchanged(ctx context.Context, tenantID, pro
 	if !ok {
 		return errors.New("test setup: pausedDeleteStore wraps a store without a versioned delete")
 	}
-	return deleter.DeleteIfUnchanged(ctx, tenantID, projectID, readAt)
+	return deleter.DeleteIfUnchanged(asAPIWriter(ctx), tenantID, projectID, readAt)
 }
 
 func (s *pausedDeleteStore) SettleDelete(ctx context.Context, tenantID, projectID string) (bool, error) {
@@ -1093,7 +1093,7 @@ func (m *markHookStore) MarkDeleting(ctx context.Context, tenantID, projectID st
 	if m.before != nil {
 		m.before()
 	}
-	marked, err := m.ProjectStore.(orchestration.ProjectDeletingMarker).MarkDeleting(ctx, tenantID, projectID, readAt)
+	marked, err := m.ProjectStore.(orchestration.ProjectDeletingMarker).MarkDeleting(asAPIWriter(ctx), tenantID, projectID, readAt)
 	if err == nil && m.after != nil {
 		m.after()
 	}
@@ -1101,7 +1101,7 @@ func (m *markHookStore) MarkDeleting(ctx context.Context, tenantID, projectID st
 }
 
 func (m *markHookStore) DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error {
-	return m.ProjectStore.(orchestration.ProjectVersionedDeleter).DeleteIfUnchanged(ctx, tenantID, projectID, readAt)
+	return m.ProjectStore.(orchestration.ProjectVersionedDeleter).DeleteIfUnchanged(asAPIWriter(ctx), tenantID, projectID, readAt)
 }
 
 func (m *markHookStore) SettleDelete(ctx context.Context, tenantID, projectID string) (bool, error) {

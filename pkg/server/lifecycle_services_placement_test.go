@@ -47,7 +47,7 @@ func TestServicePlane_LaunchesOnTheNodeTheEngineNames(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
 	rt, placer := placedServiceRuntime(t, testServiceNode)
 	plane := rt.PlaneOn(t, testLauncher(t, fake))
-	ctx := context.Background()
+	ctx := servicesAPICtx()
 
 	svc, err := plane.Deploy(ctx, "acme", signedServiceManifest(t, rt, "acme", "web"))
 	if err != nil {
@@ -59,7 +59,7 @@ func TestServicePlane_LaunchesOnTheNodeTheEngineNames(t *testing.T) {
 	if len(fake.runs) != 1 {
 		t.Fatalf("runs = %d, want 1", len(fake.runs))
 	}
-	if _, err := placer.GetPlacement(ctx, "acme", "web.default-0"); err != nil {
+	if _, err := placer.GetPlacement(ctx, "acme", "web-0.default"); err != nil {
 		t.Fatalf("GetPlacement: %v", err)
 	}
 }
@@ -72,7 +72,7 @@ func TestServicePlane_RefusesAnInstanceTheEnginePlacedElsewhere(t *testing.T) {
 	rt, _ := placedServiceRuntime(t, "node-elsewhere")
 	plane := rt.PlaneOn(t, testLauncher(t, fake))
 
-	_, err := plane.Deploy(context.Background(), "acme", signedServiceManifest(t, rt, "acme", "web"))
+	_, err := plane.Deploy(servicesAPICtx(), "acme", signedServiceManifest(t, rt, "acme", "web"))
 	var unreachable *ServiceNodeUnreachableError
 	if !errors.Is(err, serviceplane.ErrLaunch) || !errors.As(err, &unreachable) || unreachable.Node != "node-elsewhere" {
 		t.Fatalf("deploy: %v, want ErrLaunch with ServiceNodeUnreachableError naming node-elsewhere", err)

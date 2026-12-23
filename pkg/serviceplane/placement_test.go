@@ -88,7 +88,7 @@ func wantNotPlaced(t *testing.T, p *placement.Placer, tenant, workload string) {
 // engine for the instance's node with the manifest's placement request and
 // launches it on the node the engine names, which the record keeps.
 func TestDeploy_PlacesTheInstanceBeforeItsFirstLaunch(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	f, placer, nl := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-b", "b")
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
@@ -97,13 +97,13 @@ func TestDeploy_PlacesTheInstanceBeforeItsFirstLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deploy: %v", err)
 	}
-	if svc.Node != "n-a" || svc.Placement != "web.default-0" {
-		t.Fatalf("record node %q placement %q, want n-a web.default-0", svc.Node, svc.Placement)
+	if svc.Node != "n-a" || svc.Placement != "web-0.default" {
+		t.Fatalf("record node %q placement %q, want n-a web-0.default", svc.Node, svc.Placement)
 	}
 	if len(nl.nodes) != 1 || nl.nodes[0] != "n-a" {
 		t.Fatalf("launches asked for nodes %v, want [n-a]", nl.nodes)
 	}
-	got, err := placer.GetPlacement(ctx, "acme", "web.default-0")
+	got, err := placer.GetPlacement(ctx, "acme", "web-0.default")
 	if err != nil {
 		t.Fatalf("GetPlacement: %v", err)
 	}
@@ -111,8 +111,8 @@ func TestDeploy_PlacesTheInstanceBeforeItsFirstLaunch(t *testing.T) {
 		t.Fatalf("placement = %+v, want node n-a, group web.default, 500 cpu_millis", got)
 	}
 	stored, err := f.plane.Get(ctx, "acme", "web")
-	if err != nil || stored.Node != "n-a" || stored.Placement != "web.default-0" {
-		t.Fatalf("stored record = %+v, %v; want node n-a placement web.default-0", stored, err)
+	if err != nil || stored.Node != "n-a" || stored.Placement != "web-0.default" {
+		t.Fatalf("stored record = %+v, %v; want node n-a placement web-0.default", stored, err)
 	}
 }
 
@@ -126,15 +126,15 @@ func TestDeploy_RefusedWhenTheEngineFindsNoNode(t *testing.T) {
 		"no node registered anywhere": func(*placement.Placer) {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := apiCtx()
 			f, placer, _ := placedFixture(t)
 			register(placer.Placer)
 
 			_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
 			wantErr(t, err, ErrPlacement)
 			var nf *placement.NoFeasibleNodeError
-			if !errors.As(err, &nf) || nf.WorkloadID != "web.default-0" {
-				t.Fatalf("deploy error = %v, want NoFeasibleNodeError for web.default-0", err)
+			if !errors.As(err, &nf) || nf.WorkloadID != "web-0.default" {
+				t.Fatalf("deploy error = %v, want NoFeasibleNodeError for web-0.default", err)
 			}
 			if got := f.ledger.String(); got != "" {
 				t.Fatalf("ledger = %q, want nothing granted", got)
@@ -151,14 +151,14 @@ func TestDeploy_RefusedWhenTheEngineFindsNoNode(t *testing.T) {
 // TestDeploy_AGrantFailureReleasesThePlacement: a deploy that granted
 // nothing gives the instance's resources back to the node.
 func TestDeploy_AGrantFailureReleasesThePlacement(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	f.grants[GrantKinds[0]].fail = errors.New("issuer down")
 
 	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
 	wantErr(t, err, ErrGrant)
-	wantNotPlaced(t, placer.Placer, "acme", "web.default-0")
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
 	_, err = f.plane.Get(ctx, "acme", "web")
 	wantErr(t, err, ErrNotFound)
 }
@@ -167,10 +167,10 @@ func TestDeploy_AGrantFailureReleasesThePlacement(t *testing.T) {
 // earlier deployment of the name left on a draining node is released and
 // the instance placed on a node that takes it.
 func TestDeploy_AStalePlacementOnADrainedNodeIsReplaced(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	f, placer, nl := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-1", "a")
-	req, err := validManifest().PlacementRequest("web.default-0")
+	req, err := validManifest().PlacementRequest("web-0.default")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestDeploy_AStalePlacementOnADrainedNodeIsReplaced(t *testing.T) {
 // TestUndeploy_ReleasesThePlacement: undeploy gives the instance's node
 // resources back, and the name deploys again.
 func TestUndeploy_ReleasesThePlacement(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
@@ -204,7 +204,7 @@ func TestUndeploy_ReleasesThePlacement(t *testing.T) {
 	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
 		t.Fatalf("undeploy: %v", err)
 	}
-	wantNotPlaced(t, placer.Placer, "acme", "web.default-0")
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
 	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
 		t.Fatalf("deploy again: %v", err)
 	}
@@ -214,7 +214,7 @@ func TestUndeploy_ReleasesThePlacement(t *testing.T) {
 // fails leaves the record (so the name is not freed with the node's
 // resources still held), and a retried undeploy releases and removes it.
 func TestUndeploy_AFailedReleaseKeepsTheRecordForARetry(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
@@ -226,7 +226,7 @@ func TestUndeploy_AFailedReleaseKeepsTheRecordForARetry(t *testing.T) {
 	if _, err := f.plane.Get(ctx, "acme", "web"); err != nil {
 		t.Fatalf("get after a failed release: %v, want the record kept", err)
 	}
-	if _, err := placer.GetPlacement(ctx, "acme", "web.default-0"); err != nil {
+	if _, err := placer.GetPlacement(ctx, "acme", "web-0.default"); err != nil {
 		t.Fatalf("GetPlacement after a failed release: %v, want it held", err)
 	}
 
@@ -234,15 +234,51 @@ func TestUndeploy_AFailedReleaseKeepsTheRecordForARetry(t *testing.T) {
 	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
 		t.Fatalf("retried undeploy: %v", err)
 	}
-	wantNotPlaced(t, placer.Placer, "acme", "web.default-0")
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
 	_, err := f.plane.Get(ctx, "acme", "web")
 	wantErr(t, err, ErrNotFound)
+}
+
+// ownedRoller is a Roller whose DeleteOwned fails with err while it is set.
+type ownedRoller struct {
+	RollerFunc
+	err error
+}
+
+func (r *ownedRoller) DeleteOwned(context.Context, string, string) error { return r.err }
+
+// TestUndeploy_AFailedOwnedDeleteKeepsThePlacement: an undeploy whose owned
+// records cannot be deleted keeps the record and its placement, and a
+// retried undeploy finishes both.
+func TestUndeploy_AFailedOwnedDeleteKeepsThePlacement(t *testing.T) {
+	ctx := apiCtx()
+	f, placer, _ := placedFixture(t)
+	registerNode(t, placer.Placer, "acme", "n-a", "a")
+	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
+		t.Fatalf("deploy: %v", err)
+	}
+	roller := &ownedRoller{err: errors.New("store unavailable")}
+	f.plane.SetRoller(roller)
+
+	wantErr(t, f.plane.Undeploy(ctx, "acme", "web"), ErrStore)
+	if _, err := f.plane.Get(ctx, "acme", "web"); err != nil {
+		t.Fatalf("get after a failed owned delete: %v, want the record kept", err)
+	}
+	if _, err := placer.GetPlacement(ctx, "acme", "web-0.default"); err != nil {
+		t.Fatalf("GetPlacement after a failed owned delete: %v, want it held", err)
+	}
+
+	roller.err = nil
+	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatalf("retried undeploy: %v", err)
+	}
+	wantNotPlaced(t, placer.Placer, "acme", "web-0.default")
 }
 
 // TestUndeploy_APlacementWithoutAPlacerIsRefused: a record that holds a
 // placement is never removed by a plane that cannot release it.
 func TestUndeploy_APlacementWithoutAPlacerIsRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := apiCtx()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
@@ -265,16 +301,5 @@ func TestDeploy_WithoutAPlacerTheLauncherChoosesTheNode(t *testing.T) {
 	svc := f.deploy(t, "web")
 	if svc.Placement != "" || svc.Node != "" {
 		t.Fatalf("record node %q placement %q, want both empty", svc.Node, svc.Placement)
-	}
-}
-
-func TestManifest_InstanceID(t *testing.T) {
-	m := validManifest()
-	if got := m.InstanceID(0); got != "web.default-0" {
-		t.Fatalf("InstanceID(0) = %q", got)
-	}
-	m.Namespace = "shop"
-	if got := m.InstanceID(3); got != "web.shop-3" {
-		t.Fatalf("InstanceID(3) = %q", got)
 	}
 }

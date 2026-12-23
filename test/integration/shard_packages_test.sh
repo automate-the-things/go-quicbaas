@@ -171,7 +171,7 @@ case "$(cat "$work/err")" in
 *backup_test.go*) ;;
 *) fail "--run with a missing cli file does not name it: $(cat "$work/err")" ;;
 esac
-for f in backup_test.go cache_test.go credential_test.go data_test.go \
+for f in backup_test.go cache_test.go credential_test.go data_crosstransport_test.go data_test.go \
 	dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
 	iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
 	kms_test.go plaintext_credentials_test.go rag_test.go registry_test.go; do
@@ -198,5 +198,118 @@ sh "$script" --files nope >/dev/null 2>&1 || rc=$?
 ollama_test.go
 orchestrator_inference_ollama_test.go' ] ||
 	fail "--excluded printed '$(sh "$script" --excluded)'"
+
+# (xii) --select (#3518): a file of test/integration/cli that is not a test
+# file cli_owners can narrow selects every cli shard (the three share one
+# package, its TestMain and its helpers; (xiii) narrows), a file
+# of another integration package
+# (or its testdata) that package's shard, and a path outside
+# test/integration/<dir>/ nothing. The output is in --list order, once each.
+files() {
+	printf '%s\n' "$@" | sh "$script" --select | tr '\n' ' '
+}
+[ "$(files test/integration/cli/main_test.go)" = 'cli-1 cli-2 cli-3 ' ] ||
+	fail "--select cli/main_test.go printed '$(files test/integration/cli/main_test.go)', want every cli shard"
+[ "$(files test/integration/cli/runner.go)" = 'cli-1 cli-2 cli-3 ' ] ||
+	fail "--select cli/runner.go printed '$(files test/integration/cli/runner.go)', want every cli shard"
+[ "$(files test/integration/cluster/rebalance_test.go)" = 'core ' ] ||
+	fail "--select cluster/ printed '$(files test/integration/cluster/rebalance_test.go)', want core"
+[ "$(files test/integration/raft/x_test.go)" = 'rest1 ' ] ||
+	fail "--select raft/ printed '$(files test/integration/raft/x_test.go)', want rest1"
+[ "$(files test/integration/helpers/testdata/a/b.json)" = 'rest2 ' ] ||
+	fail "--select helpers/testdata printed '$(files test/integration/helpers/testdata/a/b.json)', want rest2"
+[ -z "$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)" ] ||
+	fail "--select outside test/integration/<dir>/ printed '$(files cmd/quicbaas/rebalance.go test/integration/Dockerfile)', want nothing"
+got=$(files test/integration/raft/a_test.go test/integration/cluster/b_test.go test/integration/cli/runner.go test/integration/raft/c.go)
+[ "$got" = 'cli-1 cli-2 cli-3 core rest1 ' ] || fail "--select mixed printed '$got', want 'cli-1 cli-2 cli-3 core rest1 '"
+
+# (xiii) --select (#3499): a changed cli test file selects only the cli shard
+# whose cli_files lists it when no other file of the package names what it
+# declares; otherwise, and for a file no list names, a deleted file, or one
+# that declares a method, TestMain, init, a var, a const or a type block,
+# every cli shard. The fixture's file names are real cli_files entries.
+mkdir "$work/fy" "$work/fy/cli"
+cp "$script" "$work/fy/shard_packages.sh"
+fy() {
+	printf 'test/integration/cli/%s\n' "$@" | SHARD_SELECT_BASE=$fybase sh "$work/fy/shard_packages.sh" --select | tr '\n' ' '
+}
+fygit() {
+	git -C "$work/fy" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false "$@"
+}
+fyw() { # <file> <content>
+	printf 'package cli\n\nimport "testing"\n\n%s\n' "$2" >"$work/fy/cli/$1"
+}
+fyw backup_test.go 'func TestBackupFixture(t *testing.T) { backupLocal() }
+
+func backupLocal() {}
+
+type backupRow struct{}'
+fyw cache_test.go 'func TestCacheFixture(t *testing.T) {}
+
+func cacheShared() {}'
+fyw data_test.go 'func TestDataFixture(t *testing.T) { cacheShared() }'
+fyw registry_test.go 'func TestRegistryFixture(t *testing.T) {}
+
+func registryNamed() {}'
+fyw rag_test.go '// registryNamed is named here, in a comment only.
+func TestRagFixture(t *testing.T) {}'
+fyw credential_test.go 'var credentialMarker = 1
+
+func TestCredentialFixture(t *testing.T) {}'
+fyw kms_test.go 'func (k *kmsFixture) run() {}
+
+type kmsFixture struct{}
+
+func TestKMSFixture(t *testing.T) {}'
+fyw main_test.go 'func TestMain(m *testing.M) {}'
+fyw cluster_ops_test.go 'func init() {}
+
+func TestClusterOpsFixture(t *testing.T) {}'
+fyw iam_mfa_test.go 'const mfaDigits = 6
+
+func TestMFAFixture(t *testing.T) {}'
+fyw secrets_test.go 'type (
+	secretsA struct{}
+)
+
+func TestSecretsFixture(t *testing.T) {}'
+fyw unlisted_test.go 'func TestUnlistedFixture(t *testing.T) {}'
+fyw runner.go 'func cliRunnerFixture() {}'
+fyw barrier_ports_test.go 'func TestBarrierPortsFixture(t *testing.T) {}'
+every='cli-1 cli-2 cli-3 '
+# The base revision: every fixture file as it is, plus a TestMain and an init
+# that the change below removes.
+git init -q "$work/fy" || fail "git init of the --select fixture failed"
+fyw ceremony_test.go 'func TestMain(m *testing.M) {}
+
+func TestCeremonyFixture(t *testing.T) {}'
+fyw config_test.go 'func init() {}
+
+func TestConfigFixture(t *testing.T) {}'
+fygit add -A >/dev/null && fygit commit -q -m base || fail "the --select fixture's base commit failed"
+fybase=$(fygit rev-parse HEAD) || fail "the --select fixture has no base commit"
+fyw ceremony_test.go 'func TestCeremonyFixture(t *testing.T) {}'
+fyw config_test.go 'func TestConfigFixture(t *testing.T) {}'
+# A file the base lacks is new: it removed nothing.
+fyw ca_test.go 'func TestCAFixture(t *testing.T) {}'
+for c in 'backup_test.go:cli-2 ' 'data_test.go:cli-2 ' 'rag_test.go:cli-2 ' \
+	"cache_test.go:$every" "registry_test.go:$every" "credential_test.go:$every" \
+	"kms_test.go:$every" "main_test.go:$every" "cluster_ops_test.go:$every" \
+	"iam_mfa_test.go:$every" "secrets_test.go:$every" "unlisted_test.go:$every" \
+	"account_test.go:$every" "runner.go:$every" "testdata/x.json:$every" \
+	"ceremony_test.go:$every" "config_test.go:$every" 'ca_test.go:cli-1 '; do
+	f=${c%%:*} want=${c#*:}
+	got=$(fy "$f")
+	[ "$got" = "$want" ] || fail "--select cli/$f printed '$got', want '$want'"
+done
+got=$(fy backup_test.go barrier_ports_test.go)
+[ "$got" = 'cli-2 cli-3 ' ] || fail "--select two narrowed cli files printed '$got', want 'cli-2 cli-3 '"
+got=$(printf '%s\n' test/integration/cli/backup_test.go test/integration/raft/a_test.go | SHARD_SELECT_BASE=$fybase sh "$work/fy/shard_packages.sh" --select | tr '\n' ' ')
+[ "$got" = 'cli-2 rest1 ' ] || fail "--select cli/backup_test.go and raft/ printed '$got', want 'cli-2 rest1 '"
+# Without a base revision to read, a narrowable file selects every cli shard.
+for b in '' 0000000000000000000000000000000000000000; do
+	got=$(printf 'test/integration/cli/backup_test.go\n' | SHARD_SELECT_BASE=$b sh "$work/fy/shard_packages.sh" --select | tr '\n' ' ')
+	[ "$got" = "$every" ] || fail "--select cli/backup_test.go with base '$b' printed '$got', want '$every'"
+done
 
 echo "shard_packages_test: ok"
