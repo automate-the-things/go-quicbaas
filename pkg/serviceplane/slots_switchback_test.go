@@ -20,7 +20,7 @@ func TestSwitchSlot_SwitchBackRestoresTheRoute(t *testing.T) {
 		t.Helper()
 		m := *validManifest()
 		m.Role = role
-		m.Image.Digest = "sha256:" + strings.Repeat(digest, 32)
+		m.Containers[0].Image.Digest = "sha256:" + strings.Repeat(digest, 32)
 		if err := f.plane.FillSlot(c, 1, slot, &Release{Kind: ReleaseService, Version: slot, Manifest: m}); err != nil {
 			t.Fatalf("fill slot %s: %v", slot, err)
 		}
