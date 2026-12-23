@@ -58,8 +58,17 @@ TLS-only.
 
 ### Initialize and unseal the barrier
 
+Choose a 3-of-5 Shamir split with `quicbaasd init`, before the first start. The
+`barrier init-shamir` verb was removed (#1830); see
+[the Shamir flow](../bootstrap/cli.md#shamir-flow).
+
 ```bash
-quicbaas barrier init-shamir --total 5 --threshold 3
+quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
+```
+
+Unseal with a quorum of the shares:
+
+```bash
 quicbaas barrier unseal-shares --share "<share 1>" --share "<share 2>" --share "<share 3>"
 quicbaas barrier status
 ```

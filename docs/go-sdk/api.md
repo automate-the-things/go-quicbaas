@@ -79,6 +79,7 @@ Each option is a `func(...) Option`.
 | `WithREST()` | REST transport. |
 | `WithQUIC()` | QUIC transport. |
 | `WithUnix(socketPath string)` | Unix socket transport (gRPC over the socket). An empty path is refused. |
+| `WithHostSocket()` | The unit's host socket, from the unit's environment; see [WithHostSocket](#withhostsocket). |
 | `WithMCP()` | MCP transport. |
 | `WithMCPCredentials(username, password string)` | Credentials for the MCP transport. |
 | `WithMCPAuthToken(token string)` | A token for the MCP transport. |
@@ -92,6 +93,33 @@ Each option is a `func(...) Option`.
 `TLSConfig` has `CertFile`, `KeyFile`, `CAFile` and `ServerName`.
 
 `WithVerifiedPeerCert(ctx, cert *x509.Certificate) context.Context` is not an option: it puts a verified peer certificate on a context.
+
+### WithHostSocket
+
+Units and plugins use it to reach the host API under their own identity: the
+Unix transport with mutual TLS. The quicbaas transport and the go-qrdb
+sub-client both dial the socket with it. It replaces any `WithUnix` or
+`WithTLS` given before it.
+
+```go
+client, err := quicbaas.NewClient("host", quicbaas.WithHostSocket())
+```
+
+| Variable | Holds |
+|---|---|
+| `QUICBAAS_HOST_SOCKET` (`HostSocketEnv`) | The path of the unit's host socket |
+| `QUICBAAS_IDENTITY_CERT` (`IdentityCertEnv`) | The unit's certificate chain (PEM, leaf first) |
+| `QUICBAAS_IDENTITY_KEY` (`IdentityKeyEnv`) | The unit's private key (PEM) |
+| `QUICBAAS_IDENTITY_CA` (`IdentityCAEnv`) | The trust bundle that verifies the host's certificate (PEM) |
+| `QUICBAAS_HOST_SERVER_NAME` (`HostServerNameEnv`) | Optional: the server name the host's certificate is verified for. Unset, it is gRPC's authority for a Unix target, `localhost` |
+
+- The certificate and key are read again on every TLS handshake, so an identity
+  that the node agent renews in place is used on the next connection. The trust
+  bundle is read once.
+- An unset variable, a missing or unreadable file, a socket path that is not a
+  socket, a certificate that does not match its key, or a bundle with no
+  certificate is a `*HostEnvError`. Its `Variable` names the variable and its
+  `Path` is the value.
 
 ## Accessors
 
@@ -467,6 +495,14 @@ type PEPClient interface {
     CheckBatch(ctx context.Context, req *CheckBatchRequest) (*CheckBatchResponse, error)
 }
 ```
+
+`CheckBatch` decides each request with its own subject, tenant, action and
+context. `Results[i]` answers `Requests[i]`. With `StopOnDeny` the results end
+with the first denial, so there may be fewer results than requests. A malformed
+request, or an answer with the wrong number of results, is an error and returns
+no results. A result that carries no decision counts as a denial. Over gRPC and
+Unix a batch takes one RPC for each run of consecutive requests that share a
+subject, tenant, action and context, so put equal requests next to each other.
 
 ```go
 type PolicyClient interface {
@@ -1107,6 +1143,11 @@ consumer that owns its own `quicbaas.Transport` builds the same client with
 response type is named from the root package, so no generated `api/proto`
 type is needed.
 
+No transport serves these methods any more: over the embedded transport each
+answers unknown method. The client is retired next; use
+[QRDBDEKClient](#qrdbdekclient). See
+[data encryption keys](../data-encryption-keys/api.md).
+
 | Method | Description |
 |--------|-------------|
 | `CreateDEK(ctx, *CreateDEKSDKRequest) (*CreateDEKSDKResponse, error)` | Creates a DEK at a path |
@@ -1437,18 +1478,43 @@ the IAM or policy (PEP) layer in process. It binds go-qrdb's central tenant
 key, the same key `qrdbsdk.ContextWithTenant` writes, so:
 
 - every `pkg/iam` tenant check (`iam.ResolveRequestTenant`, and each service
-  that reads `pkg/tenantctx.FromContext`) acts for `id` and refuses any other
-  tenant;
+  that reads `pkg/tenantctx.FromContext`) reads `id` as the caller's tenant;
 - a go-qrdb PEP check scoped by the context reads `id`; the host needs no
   separate `qrdbsdk.ContextWithTenant` call.
 
+The binding names the caller's tenant; what that tenant may reach is each
+service's own authorization rule, not the binding's. A system-tenant caller
+keeps the broader reach a service grants it on purpose: for example, the
+delegated-admin assignment calls for a caller (`pkg/iam/admin_assignment_scope.go`)
+give a system-tenant caller the unscoped behaviour and confine any other
+caller to assignments wholly in its own tenant. A host must not read a
+binding as a promise that every service refuses every other tenant.
+
 `transport.ContextWithTenant(ctx, id)` is the SDK's request metadata: the
-tenant a call through an `sdk/go` transport names. A call through a transport
-needs only it: the embedded transport binds it as the server's tenant (and
-refuses it when it names a tenant other than the caller's authenticated one),
-and the network transports send it on the wire. It never writes go-qrdb's key
-itself, so a named tenant cannot overwrite an authenticated one, and a host
-calling the IAM or PEP layer directly binds with `tenantctx.WithTenant`.
+tenant a call through an `sdk/go` transport names. It never writes go-qrdb's
+key itself, so a named tenant cannot overwrite an authenticated one, and a
+host calling the IAM or PEP layer directly binds with `tenantctx.WithTenant`.
+How far it reaches depends on the transport:
+
+- the embedded transport binds it as the server's tenant on every call, and
+  refuses it when it names a tenant other than the caller's authenticated
+  one;
+- the gRPC transport sends it as `x-tenant-id` metadata on every call, but the
+  server reads that metadata only on KV and secrets calls, where it refuses
+  any tenant but the caller's own; the orchestrator, FIDO2 and
+  federated-login calls also carry it in the request message;
+- the REST transport sends it on KV and secrets calls (`X-Tenant-ID` header),
+  on the orchestrator's backend and session listings (`tenant_id` query), and
+  in the path of RBAC and FIDO2 calls;
+- the MCP transport adds it as `tenant_id` to the scheduler, orchestrator,
+  FIDO2, KV, secrets and agents tool calls whose arguments name no tenant.
+
+No network transport scopes a PEP call with it. A PEP call over the network
+names its tenant in the request. Over gRPC and Unix, each `CheckBatch` request
+is decided in its `CheckRequest.TenantID` when that is set, else in its
+`CheckRequest.Subject.TenantID`; the MCP transport does the same. The REST
+calls, and QUIC, which speaks the REST dialect, read only the subject's. So
+still set both `CheckRequest.TenantID` and `CheckRequest.Subject.TenantID`.
 
 ## Secret value re-exports (`sdk/go/secret`)
 

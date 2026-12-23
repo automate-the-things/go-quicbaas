@@ -43,10 +43,14 @@ Hop guards:
 ### Path-addressed DEK client
 
 `quicbaas.DEKClient` (`sdk/go/client/dek`), reached by `Security().DEK()`,
-sends eleven methods to the service `quicbaas.DEK`. Only the embedded
-transport serves them, from `pkg/service/kms.go`; no server route, gRPC
-service or MCP tool serves them (see [api.md](api.md)), and no CLI verb
-drives them.
+sends eleven methods to the service `quicbaas.DEK`. No transport serves them
+(row #1653): the CLI verbs, the gRPC `DEKManagement` service, the
+`quicbaas_dek_*` MCP tools, the `/api/v1/kms/deks` REST routes and the embedded
+transport's `quicbaas.DEK/*` and `quicbaas.KMS/*DEK` routes are retired, and no
+capabilities report advertises the `dek` family (see [api.md](api.md)). Over the
+embedded transport the client answers unknown method. `Security().DEK()` is
+retired next. The store itself, in `pkg/service/kms.go`, stays until the owner
+decides to remove it.
 
 | Method | Purpose |
 |---|---|
@@ -138,6 +142,8 @@ No configuration key or environment variable governs either surface.
 - `TestDEKPathAddressedSurfaceRetired` (`test/integration/cli`) proves that
   no `/api/v1/kms/deks` route is served on REST and QUIC and that no
   `quicbaas_dek_*` tool is served on MCP.
+  `TestDEKPathAddressedSurfaceRetired_Embedded` (`test/integration/transport`)
+  proves it on the embedded transport.
 - The keyring re-export is proven by `sdk/go/qrdb_dek_reexport_test.go`,
   `sdk/go/qrdb_embedded_dek_test.go` and `cmd/quicbaas/embedded_qrdb_test.go`
   (rotation on a real node's keyring).

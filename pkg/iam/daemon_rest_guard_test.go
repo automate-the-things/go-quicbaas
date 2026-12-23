@@ -102,7 +102,7 @@ func TestDaemonRESTGuard_AdmitsTokensThisNodeIssues(t *testing.T) {
 	hardware := func(amr []string) string {
 		t.Helper()
 		set, err := svc.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
-			User:        &User{ID: 42, TenantID: "system", Email: "k@example.com", Name: "K", Roles: []string{"keyholder"}},
+			User:        &User{ID: 42, Lifecycle: LifecycleActive, TenantID: "system", Email: "k@example.com", Name: "K", Roles: []string{"keyholder"}},
 			AMR:         amr,
 			Attestation: testHardwareAttestation("cb69481e"),
 		})
@@ -443,7 +443,7 @@ func TestDaemonRESTGuard_TokenRolesDenyMatchesAndScopeBoundsGrants(t *testing.T)
 	}, &fakePermissionResolver{client: rbac})
 
 	set, err := svc.IssueHardwareTokens(context.Background(), HardwareTokenOptions{
-		User:        &User{ID: 42, TenantID: "system", Email: "k@example.com", Name: "K", Roles: []string{"keyholder"}},
+		User:        &User{ID: 42, Lifecycle: LifecycleActive, TenantID: "system", Email: "k@example.com", Name: "K", Roles: []string{"keyholder"}},
 		AMR:         []string{"webauthn", "hwk"},
 		Attestation: testHardwareAttestation("cb69481e"),
 	})

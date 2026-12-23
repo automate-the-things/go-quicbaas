@@ -158,8 +158,18 @@ the JWT:
 - `attest_aaguid` — the hex FIDO2 authenticator model; absent for PIV.
 
 Both are omitted when the token carries no attestation. Absence means "no
-evidence", never hardware. `acr` and `amr` are not reported, and
-the userinfo endpoint never reports attestation: userinfo is profile data.
+evidence", never hardware. The userinfo endpoint never reports attestation:
+userinfo is profile data.
+
+How the login was authenticated is reported in `acr` and `amr`, and discovery
+lists both in `claims_supported`:
+
+| Token | `acr` | `amr` (RFC 8176 methods) |
+|---|---|---|
+| ID token of a hardware-attested login | `urn:quicbaas:auth:hardware-attested` | what was proven |
+| ID token of any other PIV/mTLS or passkey login | omitted | what was proven; `["mtls"]` for an unattested PIV login admitted through `iam.piv_login.allow_unattested` |
+| mTLS service-account access token from `/oauth2/token-mtls` | omitted, because that grant issues no ID token | `["mtls"]`, or `["mtls","hwk"]` for a TPM-chained certificate |
+| Every other ID token and access token | omitted | omitted |
 
 #### Tenant derivation — no global table
 

@@ -55,6 +55,10 @@ For a CRL or a revocation check over the network, use the go-xkms routes
 not keep the key. A tenant lists and revokes only the certificates that were
 issued for it.
 
+`GetTLSConfig` returns a TLS 1.3 configuration only, so neither the request nor
+the response names a version. A request that names `min_version` is refused:
+400 on REST, `InvalidArgument` on gRPC, an unknown-argument error on MCP.
+
 ## ACME
 
 ### ACME protocol (RFC 8555)

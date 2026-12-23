@@ -337,11 +337,12 @@ func TestIAMServer_GrantConsent_ServiceError(t *testing.T) {
 
 func TestIAMServer_RequestExport_ServiceError(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
+	srv.SetCallerAccounts(userIDCallerAccounts{})
 	svc.On("RequestExport", mock.Anything, "t-1", uint64(1), uint64(30021),
 		mock.Anything, mock.Anything, mock.Anything).
 		Return(nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "test"})
 
-	_, err := srv.RequestExport(callerContext("t-1"), &iampb.RequestExportRequest{
+	_, err := srv.RequestExport(sessionOwnerContext("t-1", 30021), &iampb.RequestExportRequest{
 		TenantId:    "t-1",
 		UserId:      "1",
 		RequestedBy: "30021",

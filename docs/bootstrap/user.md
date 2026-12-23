@@ -52,8 +52,8 @@ the administrator's CSR before `quicbaasd init`. Only `admin.crt` is written.
 
 ## First run with Shamir shares
 
-Follow [the Shamir flow](cli.md#shamir-flow). The server starts sealed, the
-officers claim their shares, and a quorum unseals it. The administrator is
+Read [the Shamir flow](cli.md#shamir-flow) first: this version has no verb that
+seals the shares to officers. The server starts sealed, and the administrator is
 created after the first unseal.
 
 ## Common tasks

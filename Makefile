@@ -1866,6 +1866,26 @@ $(addprefix interop-test-,$(INTEROP_LEGS)): interop-test-%: ## Run one interop l
 	@echo "$(BLUE)Running the $* interop leg...$(NC)"
 	INTEROP_TAGS='$(TEST_TAGS)' ./scripts/interop-legs.sh run $*
 
+# INTEGRATION_TAGGED_PKGS: packages outside test/integration whose
+# integration-tagged tests need no cluster, container runtime or cloud service
+# (#3438). No other target builds them with the integration tag: the
+# integration shards run test/integration/... and cmd/quicbaasd only.
+# unit-pass-integration-tagged runs them, as a CI unit-pass leg (make
+# test-integration-tagged, the older target, builds every package with the
+# integration tag alone and no CI job runs it). The integration
+# tag drops each package's !integration unit files, which the race shards run.
+# The packages with such tests not confirmed to pass yet are listed in
+# test/buildgates/ci_integration_tagged_test.go.
+# docs/testing/ci-coverage.md names the job of every other suite, or why it
+# stays out of CI.
+INTEGRATION_TAGGED_PKGS := ./cmd/quicbaas/ ./pkg/api/grpc/ ./pkg/backup/ ./pkg/cache/
+INTEGRATION_TAGGED_TEST_TAGS := integration $(filter-out !integration,$(TEST_TAGS))
+
+.PHONY: unit-pass-integration-tagged
+unit-pass-integration-tagged: check-build-tags ## CI unit-passes leg: the integration-tagged tests beside their packages that need no cluster (#3438)
+	@echo "$(BLUE)Running the integration-tagged package tests...$(NC)"
+	$(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -tags '$(INTEGRATION_TAGGED_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) $(INTEGRATION_TAGGED_PKGS)
+
 .PHONY: test-tooling
 test-tooling: ## Run the unit tests of the repository tooling (scripts, build gates)
 	@echo "$(BLUE)Running the repository tooling unit tests...$(NC)"
@@ -2114,13 +2134,13 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 # not in INTEGRATION_UNTARGETED_PATHS, a feature has no integration target,
 # or a path matches no tracked file. A change to a path no row owns runs
 # every feature.
-INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
+INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier batch \
 	cache-redis cli cluster containerruntime dataplane durability embedded \
-	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
+	fleet-enrollment fleet-runtime forge-gitea forge-github iac-contract iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
-	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
+	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage kubernetes-build-tag plugin-namespace plugin-ingress
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
@@ -2129,6 +2149,7 @@ FEATURE_PATHS_api               := test/integration/api/
 FEATURE_PATHS_attestation       := test/integration/cli/attestation_verifier_test.go
 FEATURE_PATHS_auth              := test/integration/auth/
 FEATURE_PATHS_backup            := test/integration/backup/
+FEATURE_PATHS_barrier           := test/integration/cli/barrier_*
 FEATURE_PATHS_batch             := test/integration/batch/
 FEATURE_PATHS_cache-redis       := test/integration/cache/
 FEATURE_PATHS_cli               := test/integration/cli/
@@ -2141,6 +2162,7 @@ FEATURE_PATHS_fleet-enrollment  := test/integration/fleet_enrollment/
 FEATURE_PATHS_fleet-runtime     := test/integration/fleet_runtime/
 FEATURE_PATHS_forge-gitea       := pkg/sdlc/forge_gitea_live_test.go
 FEATURE_PATHS_forge-github      := pkg/sdlc/forge_github_live_test.go
+FEATURE_PATHS_iac-contract      := test/integration/iac-contract/
 FEATURE_PATHS_iam               := test/integration/iam/
 FEATURE_PATHS_init              := test/integration/init/
 FEATURE_PATHS_kms               := test/integration/kms/
@@ -2175,6 +2197,7 @@ FEATURE_PATHS_services          := test/integration/services/
 FEATURE_PATHS_session-attach    := test/integration/session_attach/
 FEATURE_PATHS_signalbridge      := test/integration/signalbridge/ pkg/signalbridge/
 FEATURE_PATHS_standalone        := test/integration/standalone/
+FEATURE_PATHS_state-backend     := test/integration/state-backend/
 FEATURE_PATHS_storage           := test/integration/storage/
 FEATURE_PATHS_storage-file      := pkg/storage/file/integration_test.go
 FEATURE_PATHS_tenantbarrier     := test/integration/tenantbarrier/
@@ -3963,7 +3986,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # TEST_CHECKS validations) plus one leg per UNIT_PASSES target, each
 # `make <target>`. UNIT_PASSES is COVERAGE_PASSES with the minimal, standard
 # and lean tag passes replaced by the filtered unit-pass-<set> targets, in the
-# same order.
+# same order, and with unit-pass-integration-tagged added at the end (#3438).
 # The race shards (coverage-shard) already test every COVER_PKGS package
 # under TEST_TAGS with -race, so a tag pass over a package whose test binary
 # compiles from the same files repeats that run exactly. A tag leg tests only
@@ -3974,7 +3997,7 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # pass: every package compiles as in the race run. The filter itself fails on
 # any go list error. make coverage and coverage-passes still run the
 # unfiltered passes; the coverage profile comes only from the race shards.
-UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
+UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker unit-pass-integration-tagged
 
 .PHONY: unit-pass-list
 unit-pass-list: ## Print UNIT_PASSES, the CI unit-pass matrix legs besides checks (make <target>)
@@ -4326,7 +4349,7 @@ image-build-fips: ## Build FIPS 140-3 Docker image
 ifneq ($(strip $(BUILD_TAGS)),)
 	@echo "$(YELLOW)Build tags: $(INTEGRATION_BUILD_TAGS)$(NC)"
 endif
-	$(DOCKER) buildx build --build-arg GOFIPS140=latest --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" --label $(DOCKER_RUN_LABEL) -f Dockerfile.fips -t $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG) .
+	$(DOCKER) buildx build --build-arg GOFIPS140=latest --build-arg BUILD_TAGS="$(strip $(INTEGRATION_BUILD_TAGS))" --label $(DOCKER_RUN_LABEL) $(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt_proxy$(WORKER_COMMA)env=DEVCACHE_APT_PROXY) -f Dockerfile.fips -t $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG) .
 	@echo "$(GREEN)FIPS Docker image built: $(DOCKER_IMAGE):$(DOCKER_FIPS_TAG)$(NC)"
 
 .PHONY: docker-build-devcontainer
@@ -4400,7 +4423,7 @@ WORKER_IMAGE_TAG := $(DOCKER_TAG)-cc$(CLAUDE_CODE_VERSION)-cx$(CODEX_VERSION)
 # host[:port]/owner/name. It has no default: the registry is the operator's.
 WORKER_IMAGE_REGISTRY ?=
 
-# DEVCACHE_GOPROXY / DEVCACHE_NPM_REGISTRY: the fleet's
+# DEVCACHE_GOPROXY / DEVCACHE_NPM_REGISTRY / DEVCACHE_APT_PROXY: the fleet's
 # dev caches (../handbook/software/conventions/devops.md section 2a). NEVER
 # given a value here -- an operator off the fleet leaves them unset and the
 # build behaves exactly as it always has. `export` with no value passes
@@ -4411,6 +4434,7 @@ WORKER_IMAGE_REGISTRY ?=
 # history entry.
 export DEVCACHE_GOPROXY
 export DEVCACHE_NPM_REGISTRY
+export DEVCACHE_APT_PROXY
 
 WORKER_COMMA := ,
 
@@ -4472,6 +4496,7 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg AGENT_GID=$(WORKER_IMAGE_GID) \
 		$(if $(DEVCACHE_GOPROXY),--secret id=devcache_goproxy$(WORKER_COMMA)env=DEVCACHE_GOPROXY) \
 		$(if $(DEVCACHE_NPM_REGISTRY),--secret id=devcache_npm_registry$(WORKER_COMMA)env=DEVCACHE_NPM_REGISTRY) \
+		$(if $(DEVCACHE_APT_PROXY),--secret id=devcache_apt_proxy$(WORKER_COMMA)env=DEVCACHE_APT_PROXY) \
 		-f $(WORKER_IMAGE_DIR)/Dockerfile \
 		--label $(DOCKER_RUN_LABEL) \
 		-t $(WORKER_IMAGE_REPO):$(WORKER_IMAGE_TAG) \
@@ -5243,10 +5268,20 @@ integration-test-timeseries: ## Run Time Series integration tests (requires time
 	@echo "$(BLUE)Running Time Series integration tests...$(NC)"
 	@QUICBAAS_TEST_FILTER="./test/integration/timeseries/..." WITH_RAFT=1 WITH_REST=1 WITH_TIMESERIES=1 $(MAKE) integration-test
 
+.PHONY: integration-test-state-backend
+integration-test-state-backend: ## Run the OpenTofu http state backend E2E (stock tofu over REST with mTLS: apply, lock contention, delete, refusals)
+	@echo "$(BLUE)Running state backend integration tests...$(NC)"
+	@QUICBAAS_TEST_FILTER="./test/integration/state-backend/..." WITH_RAFT=1 WITH_REST=1 $(MAKE) integration-test
+
 .PHONY: integration-test-backup
 integration-test-backup: ## Run Backup multi-backend integration tests
 	@echo "$(BLUE)Running Backup multi-backend integration tests...$(NC)"
 	@QUICBAAS_TEST_FILTER="./test/integration/backup/..." WITH_RAFT=1 WITH_REST=1 $(MAKE) integration-test
+
+.PHONY: integration-test-iac-contract
+integration-test-iac-contract: ## Run the iac-contract read-back table (every kind through the CLI on every transport, and sdk/go on embedded)
+	@echo "$(BLUE)Running iac-contract integration tests...$(NC)"
+	@QUICBAAS_TEST_FILTER="./test/integration/iac-contract/..." WITH_RAFT=1 WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 $(MAKE) integration-test
 
 .PHONY: integration-test-iam
 integration-test-iam: ## Run IAM integration tests
@@ -5644,9 +5679,17 @@ bench-attestation: ## Run attestation Verifier benchmarks
 integration-test-attestation: ## Run attestation Verifier CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAttestationVerifier ./test/integration/cli/..."
 
+.PHONY: integration-test-barrier
+integration-test-barrier: ## Run system barrier CLI integration tests (init, unseal, seal, rekey, recovery, Shamir custody; all six transports, in the devcontainer)
+	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestBarrier ./test/integration/cli/..."
+
 .PHONY: integration-test-account
 integration-test-account: ## Run pooled provider account CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAgentAccount ./test/integration/cli/..."
+
+.PHONY: integration-test-agent-catalog
+integration-test-agent-catalog: ## Run tenant Agent catalog CLI integration tests: own agents, each with its account and model (all transports, in the devcontainer)
+	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAgentCatalog ./test/integration/cli/..."
 
 # SPEC row kubernetes-build-tag is a property of the build, not of a running
 # node, so its suite drives the Go toolchain on the default tag set
@@ -5709,6 +5752,8 @@ test-sdk-go: ## Run Go SDK unit tests (excludes integration tests)
 	CGO_ENABLED=1 $(TEST_CPU_ENV) go test -v -race -count=1 $(TEST_CPU_FLAGS) $$pkgs
 	@# go-qrdb builds its RAG client only under qrdb_vector, so the re-export of it (qrdb_rag.go and the REST and MCP adapters, #1672) needs a tagged pass.
 	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) -tags qrdb_vector -run 'QRDBRAG' . ./transport/rest/ ./transport/mcp/
+	@# The mock-transport suite (#3438): no build tag and no server, so it runs here; go_packages above drops every /test/ package.
+	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) ./test/mock/...
 	@echo "$(GREEN)✓ Go SDK unit tests passed$(NC)"
 
 .PHONY: test-sdk-go-coverage
@@ -5731,11 +5776,15 @@ test-sdk-go-coverage-html: test-sdk-go-coverage ## Generate HTML coverage report
 
 .PHONY: integration-test-plugin-kit
 # plugin-kit (#3571): the release proto artifact is packed from this tree and a
-# plugin proto outside the repository compiles against it alone. protoc is
-# required here; the unit run skips those tests without it.
-integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact)
+# plugin proto outside the repository compiles against it alone (protoc is
+# required here; the unit run skips those tests without it), and a client built
+# by WithHostSocket from a unit's environment completes mutual TLS on a host
+# socket on the quicbaas and go-qrdb sub-clients and presents a renewed
+# certificate on its next handshake.
+integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact, host socket client)
 	@echo "$(BLUE)Running plugin-kit integration tests...$(NC)"
 	@PROTOPACK_REQUIRE_PROTOC=1 $(GOTEST) -count=1 ./scripts/release/protopack/...
+	@cd sdk/go && $(GOTEST) -race -count=1 -run 'TestWithHostSocket' .
 	@echo "$(GREEN)✓ plugin-kit integration tests passed$(NC)"
 
 .PHONY: integration-test-sdk-go-mock
@@ -6305,27 +6354,34 @@ DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' \
 	GO_VERSION='$(GO_VERSION)' GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
 	DEVCONTAINER_GOPROXY_FILE="$${devcontainer_goproxy:-/dev/null}" \
+	DEVCONTAINER_APT_PROXY_FILE="$${devcontainer_apt_proxy:-/dev/null}" \
+	DEVCONTAINER_NPM_REGISTRY_FILE="$${devcontainer_npm_registry:-/dev/null}" \
 	GOMODAUTH_ENV='$(GOMODAUTH_ENV)' RUN_UID="$$(id -u)" RUN_GID="$$(id -g)" \
 	$(DOCKER) compose -f $(DEVCONTAINER_DIR)/compose.yaml
 # The plain `docker build` arguments compose.yaml's x-build gives every
 # service: the repository root as context, the Dockerfile, the build args, the
-# gomodauth secret (the included integration compose file's) and the goproxy
-# secret.
+# gomodauth secret (the included integration compose file's) and the goproxy,
+# devcache_apt_proxy and devcache_npm_registry secrets.
 DEVCONTAINER_DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build -f $(DEVCONTAINER_DIR)/Dockerfile \
 	--build-arg GO_VERSION='$(GO_VERSION)' --build-arg GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
 	--secret id=gomodauth,src='$(GOMODAUTH_ENV)' \
 	--secret id=goproxy,src="$$devcontainer_goproxy" \
+	--secret id=devcache_apt_proxy,src="$${devcontainer_apt_proxy:-/dev/null}" \
+	--secret id=devcache_npm_registry,src="$${devcontainer_npm_registry:-/dev/null}" \
 	--build-context gocache='$(IT_GOCACHE_DIR)'
 # Builds the named compose services with the module credentials staged for the
-# build only, unless CI handed them over in MODULE_ENV_FILE, and the module
-# cache's address (DEVCACHE_GOPROXY, empty when unset) in a private temporary
-# file the EXIT trap deletes. A docker without
+# build only, unless CI handed them over in MODULE_ENV_FILE, and the dev
+# caches' addresses (DEVCACHE_GOPROXY, DEVCACHE_APT_PROXY and
+# DEVCACHE_NPM_REGISTRY, each empty when unset) in private temporary files the
+# EXIT trap deletes. A docker without
 # the compose plugin (#2503) builds each service with plain `docker build`,
 # with the target, build args, secret and tag compose.yaml gives it. On both
 # paths the toolchain image is skipped when the daemon already holds its tag.
-DEVCONTAINER_BUILD = devcontainer_goproxy=$$(mktemp) || exit 1; \
-	trap 'rm -f -- "$$devcontainer_goproxy"; $(GOMODAUTH_CLEAR)' EXIT; \
+DEVCONTAINER_BUILD = devcontainer_goproxy=$$(mktemp) && devcontainer_apt_proxy=$$(mktemp) && devcontainer_npm_registry=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$devcontainer_goproxy" "$$devcontainer_apt_proxy" "$$devcontainer_npm_registry"; $(GOMODAUTH_CLEAR)' EXIT; \
 	printf '%s' "$${DEVCACHE_GOPROXY:-}" > "$$devcontainer_goproxy"; \
+	printf '%s' "$${DEVCACHE_APT_PROXY:-}" > "$$devcontainer_apt_proxy"; \
+	printf '%s' "$${DEVCACHE_NPM_REGISTRY:-}" > "$$devcontainer_npm_registry"; \
 	$(if $(strip $(MODULE_ENV_FILE)),,$(MAKE) --no-print-directory stage-gomodauth;) \
 	devcontainer_build() { \
 		svcs=; \
@@ -6394,9 +6450,11 @@ docker-build-integration-image: ## Build the integration devcontainer image, the
 .PHONY: it-image-gocache
 it-image-gocache: ## Export the integration node image build's Go build cache to IT_GOCACHE_OUT
 	@test -n '$(strip $(IT_GOCACHE_OUT))' || { echo "$(RED)Error: set IT_GOCACHE_OUT, the directory the Go build cache is exported to$(NC)" >&2; exit 2; }
-	@devcontainer_goproxy=$$(mktemp) || exit 1; \
-	trap 'rm -f -- "$$devcontainer_goproxy"; $(GOMODAUTH_CLEAR)' EXIT; \
+	@devcontainer_goproxy=$$(mktemp) && devcontainer_apt_proxy=$$(mktemp) && devcontainer_npm_registry=$$(mktemp) || exit 1; \
+	trap 'rm -f -- "$$devcontainer_goproxy" "$$devcontainer_apt_proxy" "$$devcontainer_npm_registry"; $(GOMODAUTH_CLEAR)' EXIT; \
 	printf '%s' "$${DEVCACHE_GOPROXY:-}" > "$$devcontainer_goproxy"; \
+	printf '%s' "$${DEVCACHE_APT_PROXY:-}" > "$$devcontainer_apt_proxy"; \
+	printf '%s' "$${DEVCACHE_NPM_REGISTRY:-}" > "$$devcontainer_npm_registry"; \
 	$(if $(strip $(MODULE_ENV_FILE)),,$(MAKE) --no-print-directory stage-gomodauth;) \
 	$(DEVCONTAINER_DOCKER_BUILD) --target integration-gocache \
 		--build-arg BUILD_TAGS='$(strip $(INTEGRATION_BUILD_TAGS))' --build-arg COVER="$${COVER:-}" \
@@ -6541,8 +6599,10 @@ integration-test-containerruntime: ## Run in-process container runtime integrati
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@COMPOSE_FILE="test/integration/containerruntime/docker-compose.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CONTAINERRUNTIME)"; \
-	trap '$(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
-	GOMODAUTH_ENV="$(GOMODAUTH_ENV)" $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE \
+	apt_proxy=$$(mktemp) || exit 1; \
+	trap 'rm -f "$$apt_proxy"; $(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	printf '%s' "$$DEVCACHE_APT_PROXY" > "$$apt_proxy"; \
+	CONTAINERRUNTIME_APT_PROXY_FILE="$$apt_proxy" GOMODAUTH_ENV="$(GOMODAUTH_ENV)" $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE \
 		up --build --abort-on-container-exit --exit-code-from test; \
 	RESULT=$$?; \
 	if [ $$RESULT -eq 0 ]; then \

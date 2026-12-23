@@ -8,7 +8,7 @@ Every server node keeps recently used key-value records in memory. A read that a
 ## Prerequisites
 
 - A running `quicbaasd` server.
-- A token with `admin:status` to look at the cache, and `admin:capabilities` to clear or resize it.
+- A token with `admin:status` to look at the cache and `admin:capabilities` to resize it. Only the system Security Officer can clear it; see [the permissions](api.md#transport-matrix).
 
 ## First run
 
@@ -63,7 +63,7 @@ In a cluster, repeat a clear or resize on each node.
 | An eventual read returns an old value | Another node took the write. Wait for the TTL, lower it, or use a stronger consistency level. |
 | Many evictions and few hits | The cache is too small for the data in use. Raise `max_size`. |
 | Redis settings have no effect | The server does not use a Redis cache. |
-| 403 on a cache call | The token lacks `admin:status` or `admin:capabilities`. |
+| 403 on a cache call | The token lacks `admin:status` or `admin:capabilities`, or a caller other than the system Security Officer tried to clear the cache. |
 
 ## See also
 
