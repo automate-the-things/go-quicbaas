@@ -1,0 +1,88 @@
+name: Release on push
+
+# Every push to main whose CI run passes publishes an -alpha pre-release.
+# This workflow tags the commit CI tested with the next -alpha version, the
+# way `make release-alpha` does (the highest v* tag, PATCH bumped, -alpha
+# appended, every SUBMODULE_TAGS module tagged in lockstep), and dispatches
+# release.yml for that tag: a tag pushed with the workflow token starts no
+# workflow by itself. No +metadata: Go module versions carry none.
+#
+# A commit that already carries a v* tag (a hand tag) is not tagged again,
+# nor is a commit the highest tag already contains (an older push whose CI
+# finished late). The push names each tag once and never forces, so a tag
+# that already exists on the remote fails the push rather than move it; the
+# concurrency group runs one tagging at a time and cancels none.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-on-push
+  cancel-in-progress: false
+
+jobs:
+  tag-and-dispatch:
+    name: Tag the next alpha and dispatch the release
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+
+      - name: Tag the next alpha version
+        id: tag
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          # The Makefile's SUBMODULE_TAGS: nested modules tagged in lockstep.
+          SUBMODULE_TAGS: sdk/go
+        run: |
+          set -eu
+          existing=$(git tag --points-at "$HEAD_SHA" --list 'v*')
+          if [ -n "$existing" ]; then
+            echo "${HEAD_SHA} already carries ${existing}; nothing to tag"
+            echo "next=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          latest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -1)
+          if [ -z "$latest" ]; then
+            latest=v0.0.0-alpha
+          elif git merge-base --is-ancestor "$HEAD_SHA" "${latest}^{commit}"; then
+            echo "${latest} already contains ${HEAD_SHA}; nothing to tag"
+            echo "next=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-.*)?$ ]]; then
+            echo "::error::the highest tag ${latest} is not vMAJOR.MINOR.PATCH[-suffix]"
+            exit 1
+          fi
+          next="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((10#${BASH_REMATCH[3]} + 1))-alpha"
+          refs=("refs/tags/${next}")
+          git tag "$next" "$HEAD_SHA"
+          read -r -a subs <<< "$SUBMODULE_TAGS"
+          for s in "${subs[@]}"; do
+            git tag "${s}/${next}" "$HEAD_SHA"
+            refs+=("refs/tags/${s}/${next}")
+          done
+          git push --atomic origin "${refs[@]}"
+          echo "next=${next}" >> "$GITHUB_OUTPUT"
+          echo "Tagged ${HEAD_SHA} as ${next}"
+
+      - name: Dispatch the release for the tag
+        if: steps.tag.outputs.next != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEXT: ${{ steps.tag.outputs.next }}
+        run: gh workflow run release.yml --ref "$NEXT"

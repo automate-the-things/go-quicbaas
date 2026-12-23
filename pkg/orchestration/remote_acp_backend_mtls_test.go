@@ -315,6 +315,51 @@ func TestRemoteBackend_SameNameDifferentKeyGetsNothing(t *testing.T) {
 	}
 }
 
+// TestRemoteBackend_UntrustedIssuerGetsNothing is the client side of the
+// node link's chain check: a node presenting a certificate from an issuer the
+// control plane does not trust is refused in the handshake, even when its
+// name and key are the ones the registration records, and receives no call,
+// token or spawn environment.
+func TestRemoteBackend_UntrustedIssuerGetsNothing(t *testing.T) {
+	ca, caKey, pool := mintLinkCA(t)
+	foreignCA, foreignKey, _ := mintLinkCA(t)
+	foreign := mintLinkLeaf(t, foreignCA, foreignKey, "node-a", x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth)
+	node, spawnErr := spawnAgainstKeyedNode(t, foreign, ca, caKey, pool, qrdbsdk.ComputeSPKIThumbprint(foreign.Leaf))
+	if spawnErr == nil {
+		t.Fatal("Spawn against a node certificate from an untrusted issuer succeeded; want it refused")
+	}
+	assertNodeGotNothing(t, node)
+	if !strings.Contains(spawnErr.Error(), "unknown authority") {
+		t.Errorf("Spawn error = %v, want the handshake's unknown-authority refusal", spawnErr)
+	}
+	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, []*x509.Certificate{foreign.Leaf})
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("verifyNodeLinkChain err = %v, want x509.UnknownAuthorityError", err)
+	}
+}
+
+// TestRemoteBackend_NodeWithoutServerAuthGetsNothing is the usage twin: a
+// node certificate the cluster CA issued for client authentication only is
+// not a server certificate, and the control plane refuses to dial it.
+func TestRemoteBackend_NodeWithoutServerAuthGetsNothing(t *testing.T) {
+	ca, caKey, pool := mintLinkCA(t)
+	clientOnly := mintLinkLeaf(t, ca, caKey, "node-a", x509.ExtKeyUsageClientAuth)
+	node, spawnErr := spawnAgainstKeyedNode(t, clientOnly, ca, caKey, pool, qrdbsdk.ComputeSPKIThumbprint(clientOnly.Leaf))
+	if spawnErr == nil {
+		t.Fatal("Spawn against a node certificate without server-auth usage succeeded; want it refused")
+	}
+	assertNodeGotNothing(t, node)
+	if !strings.Contains(spawnErr.Error(), "key usage") {
+		t.Errorf("Spawn error = %v, want the handshake's key-usage refusal", spawnErr)
+	}
+	_, err := verifyNodeLinkChain(&tls.Config{RootCAs: pool}, []*x509.Certificate{clientOnly.Leaf})
+	var invalid x509.CertificateInvalidError
+	if !errors.As(err, &invalid) || invalid.Reason != x509.IncompatibleUsage {
+		t.Fatalf("verifyNodeLinkChain err = %v, want x509.CertificateInvalidError{IncompatibleUsage}", err)
+	}
+}
+
 // A registration that names a principal but records no key is refused: the
 // dial does not fall back to the name alone.
 func TestRemoteBackend_RegistrationWithoutKeyGetsNothing(t *testing.T) {

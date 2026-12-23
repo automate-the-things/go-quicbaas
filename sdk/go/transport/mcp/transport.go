@@ -176,7 +176,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// WithAuthToken or login, or one set through SetHeader) never follows
 	// a redirect to http or to another host:port. c is the built client or
 	// the shallow copy, so the caller's client is never mutated.
-	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
+	c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
 	t.client = c
 
 	// Mark as healthy initially
