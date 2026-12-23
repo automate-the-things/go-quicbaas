@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // iamRecorder is a test server that records the last method/path/body it saw
@@ -117,6 +119,9 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 		{"RoleGet", iamRoleServicePrefix, "Get",
 			map[string]interface{}{"tenant_id": "t1", "role_id": "r1"},
 			http.MethodGet, "/api/v1/tenants/t1/roles/r1"},
+		{"RoleGetByName", iamRoleServicePrefix, "GetByName",
+			map[string]interface{}{"tenant_id": "t1", "name": "ops"},
+			http.MethodGet, "/api/v1/tenants/t1/roles/by-name/ops"},
 		{"RoleUpdate", iamRoleServicePrefix, "Update",
 			map[string]interface{}{"tenant_id": "t1", "role_id": "r1", "request": map[string]interface{}{"name": "x"}},
 			http.MethodPut, "/api/v1/tenants/t1/roles/r1"},
@@ -327,6 +332,34 @@ func TestIAMHandlerHappyPaths(t *testing.T) {
 				t.Errorf("path: want %s, got %s", tc.wantPath, rec.gotPath)
 			}
 		})
+	}
+}
+
+// TestIAMHandlerRoleGetByNameEscapesTheName checks that a "/" in a role name
+// travels escaped as one path segment, and that an empty name is refused
+// before any request is sent.
+func TestIAMHandlerRoleGetByNameEscapesTheName(t *testing.T) {
+	rec := newIAMRecorder(t)
+	tr := newTestTransport(t, rec.server)
+	ctx := context.Background()
+
+	_, err := tr.Request(ctx, iamRoleServicePrefix, "GetByName",
+		map[string]interface{}{"tenant_id": "t1", "name": "ops/read"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := "/api/v1/tenants/t1/roles/by-name/ops%2Fread"; rec.gotRawPath != want {
+		t.Errorf("request URI: want %s, got %s", want, rec.gotRawPath)
+	}
+
+	rec.gotMethod, rec.gotPath = "", ""
+	_, err = tr.Request(ctx, iamRoleServicePrefix, "GetByName",
+		map[string]interface{}{"tenant_id": "t1", "name": ""})
+	if !errors.IsInvalidInput(err) {
+		t.Errorf("empty name: want an invalid input error, got %v", err)
+	}
+	if rec.gotMethod != "" {
+		t.Errorf("empty name: a %s request was sent", rec.gotMethod)
 	}
 }
 

@@ -760,6 +760,31 @@ func handleIAMRoleGet(ctx context.Context, svc service.QuicBaaS, req interface{}
 	}, nil
 }
 
+// handleIAMRoleGetByName reads a role by its name within one tenant. A name
+// held only by another tenant's role is not found, as a name no role holds.
+func handleIAMRoleGetByName(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	store, err := identityStoreFor(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	tenantID, _ := iamRequestField(req, "TenantID")
+	name, _ := iamRequestField(req, "Name")
+	r, err := store.GetRoleByName(ctx, tenantID, name)
+	if err != nil {
+		return nil, err
+	}
+	return &iamsdk.Role{
+		ID:                 r.ID,
+		Name:               r.Name,
+		TenantID:           r.TenantID,
+		Description:        r.Description,
+		Permissions:        r.Permissions,
+		RetiredPermissions: r.RetiredPermissions,
+		CreatedAt:          r.Created,
+		UpdatedAt:          r.Updated,
+	}, nil
+}
+
 // handleIAMRoleReconcile converges the tenant's built-in roles onto the
 // definitions the running build carries. It is the only path that can
 // re-permission a built-in role: UpdateRole refuses a system role, so a

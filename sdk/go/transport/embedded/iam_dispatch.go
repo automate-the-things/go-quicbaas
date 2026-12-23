@@ -63,11 +63,12 @@ var iamUnaryHandlers = map[string]handlerFunc{
 	"quicbaas.IAM.User/RemoveRoleBinding": handleIAMUserRemoveRoleBinding,
 
 	// Role
-	"quicbaas.IAM.Role/Create": handleIAMRoleCreate,
-	"quicbaas.IAM.Role/Get":    handleIAMRoleGet,
-	"quicbaas.IAM.Role/Update": handleIAMRoleUpdate,
-	"quicbaas.IAM.Role/Delete": handleIAMRoleDelete,
-	"quicbaas.IAM.Role/List":   handleIAMRoleList,
+	"quicbaas.IAM.Role/Create":    handleIAMRoleCreate,
+	"quicbaas.IAM.Role/Get":       handleIAMRoleGet,
+	"quicbaas.IAM.Role/GetByName": handleIAMRoleGetByName,
+	"quicbaas.IAM.Role/Update":    handleIAMRoleUpdate,
+	"quicbaas.IAM.Role/Delete":    handleIAMRoleDelete,
+	"quicbaas.IAM.Role/List":      handleIAMRoleList,
 
 	// Reconcile converges a tenant's built-in roles onto the running build's
 	// definitions; there is no ordinary update path for a system role.
