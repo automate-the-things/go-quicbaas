@@ -911,21 +911,47 @@ func SecurityOfficerOnly(p qrdbsdk.Permission) bool {
 // its role placement exist before any role is seeded, any role create/update is
 // validated, and any transport PEP resolves a permission.
 func Register() {
-	qrdbsdk.RegisterPermissions(All()...)
+	registerContributions(contributions)
+}
+
+// RegisterSecurityOfficerOnly registers, as Register does, only the
+// permissions SecurityOfficerOnly names, with their scope, duty and Security
+// Officer placement. A host that mounts the API module without
+// server.NewServer calls it through the module: it keeps shared_state:manage
+// with the Security Officer and leaves every other built-in role grant as the
+// host composed it (#3453). Register stays the composition root's call.
+func RegisterSecurityOfficerOnly() {
+	var reserved []contribution
+	for _, c := range contributions {
+		if c.securityOfficerOnly {
+			reserved = append(reserved, c)
+		}
+	}
+	registerContributions(reserved)
+}
+
+// registerContributions registers cs in Register's order: permissions, then
+// scopes, then duties, then role grants.
+func registerContributions(cs []contribution) {
+	perms := make([]qrdbsdk.Permission, 0, len(cs))
+	for _, c := range cs {
+		perms = append(perms, c.permission)
+	}
+	qrdbsdk.RegisterPermissions(perms...)
 	// Scope before duty and grants: the authorizer resolves a permission's
 	// reach on every call, so a grant that lands before its scope would be
 	// refused in the window between.
-	for _, c := range contributions {
+	for _, c := range cs {
 		if qrdbScope, stated := qrdbScopes[c.scope]; stated {
 			qrdbsdk.RegisterPermissionScope(qrdbScope, c.permission)
 		}
 	}
-	for _, c := range contributions {
+	for _, c := range cs {
 		if qrdbDuty, declared := qrdbDuties[c.duty]; declared {
 			qrdbsdk.RegisterPermissionDuty(qrdbDuty, c.permission)
 		}
 	}
-	for _, c := range contributions {
+	for _, c := range cs {
 		for _, role := range c.roles {
 			qrdbsdk.RegisterPermissionRoleGrant(role, c.permission)
 		}
