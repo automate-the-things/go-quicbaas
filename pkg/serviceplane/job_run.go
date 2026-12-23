@@ -104,8 +104,9 @@ func (p *Plane) scheduleJob(ctx context.Context, cur *storedJob) (*storedJob, er
 			err = errors.Join(err, lerr)
 		}
 		sctx, cancel := settleCtx(ctx)
-		defer cancel()
-		return cur, errors.Join(fmt.Errorf("record the scheduler job: %w", err), p.unscheduleJob(sctx, cur.job.Tenant, sj.ID))
+		uerr := p.unscheduleJob(sctx, cur.job.Tenant, sj.ID)
+		cancel()
+		return cur, errors.Join(fmt.Errorf("record the scheduler job: %w", err), uerr)
 	}
 }
 
