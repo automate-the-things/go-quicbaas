@@ -570,18 +570,12 @@ func TestSessionDeviceInfo(t *testing.T) {
 	}
 
 	var session SessionResponse
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
-
-	if err != nil {
-		t.Logf("Session creation with device info not supported: %v", err)
-		return
-	}
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	require.NoError(t, err, "create a session with device info as the tenant's own admin")
 
 	// Verify device info is returned
-	assert.NotNil(t, session.DeviceInfo, "Device info should be present")
-	if session.DeviceInfo != nil {
-		assert.Equal(t, "browser", session.DeviceInfo["type"], "Device type should match")
-	}
+	require.NotNil(t, session.DeviceInfo, "Device info should be present")
+	assert.Equal(t, "browser", session.DeviceInfo["type"], "Device type should match")
 }
 
 // TestSessionMFAStatus tests MFA verification status in sessions.
@@ -614,13 +608,9 @@ func TestSessionMFAStatus(t *testing.T) {
 	}
 
 	var sessionMFA SessionResponse
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &sessionMFA)
-
-	if err == nil {
-		assert.True(t, sessionMFA.MFAVerified, "Session should have MFA verified")
-	} else {
-		t.Logf("Session creation with MFA status not supported: %v", err)
-	}
+	err := cluster.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &sessionMFA)
+	require.NoError(t, err, "create an MFA-verified session as the tenant's own admin")
+	assert.True(t, sessionMFA.MFAVerified, "Session should have MFA verified")
 }
 
 // TestSessionEndpointAvailability tests that all session endpoints are available.
