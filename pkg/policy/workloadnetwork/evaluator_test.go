@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
 )
 
 const modelSpec = `{
@@ -69,9 +71,9 @@ func TestValidateRefusesOutsideTheModel(t *testing.T) {
 }
 
 func TestEvaluateDecidesFlows(t *testing.T) {
-	api := Unit{Labels: map[string]string{"app": "api", "tier": "1"}, Namespace: "default"}
-	web := Unit{Labels: map[string]string{"app": "web"}, Namespace: "edge"}
-	db := Unit{Identity: "spiffe://tenant.example/svc/db.default"}
+	api := Unit{Tenant: "acme", Labels: map[string]string{"app": "api", "tier": "1"}, Namespace: "default"}
+	web := Unit{Tenant: "acme", Labels: map[string]string{"app": "web"}, Namespace: "edge"}
+	db := Unit{Tenant: "acme", Identity: "spiffe://tenant.example/svc/db.default"}
 	dns := Unit{Addr: netip.MustParseAddr("10.1.2.3")}
 	cases := []struct {
 		name  string
@@ -85,10 +87,10 @@ func TestEvaluateDecidesFlows(t *testing.T) {
 		{"egress to db as ingress", Flow{Direction: Ingress, Unit: api, Peer: db, Port: 5432}, false},
 		{"egress to cidr in range", Flow{Direction: Egress, Unit: api, Peer: dns, Protocol: "UDP", Port: 54}, true},
 		{"unit not selected", Flow{Direction: Ingress, Unit: web, Peer: web, Port: 8443}, false},
-		{"unit in another namespace", Flow{Direction: Ingress, Unit: Unit{Labels: api.Labels, Namespace: "x"}, Peer: web, Port: 8443}, false},
+		{"unit in another namespace", Flow{Direction: Ingress, Unit: Unit{Tenant: "acme", Labels: api.Labels, Namespace: "x"}, Peer: web, Port: 8443}, false},
 	}
 	for _, c := range cases {
-		d, err := (Evaluator{}).Evaluate(context.Background(), json.RawMessage(modelSpec), c.flow)
+		d, err := (Evaluator{}).EvaluateFor(context.Background(), "acme", json.RawMessage(modelSpec), c.flow)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -96,10 +98,121 @@ func TestEvaluateDecidesFlows(t *testing.T) {
 			t.Errorf("%s: Allow = %v (%s), want %v", c.name, d.Allow, d.Reason, c.allow)
 		}
 	}
-	if _, err := (Evaluator{}).Evaluate(context.Background(), json.RawMessage(modelSpec), "nope"); err == nil {
+	if _, err := (Evaluator{}).EvaluateFor(context.Background(), "acme", json.RawMessage(modelSpec), "nope"); err == nil {
 		t.Error("an input that is not a Flow was decided")
 	}
-	if _, err := (Evaluator{}).Evaluate(context.Background(), json.RawMessage(modelSpec), Flow{Direction: "sideways"}); err == nil {
+	if _, err := (Evaluator{}).EvaluateFor(context.Background(), "acme", json.RawMessage(modelSpec), Flow{Direction: "sideways", Port: 1}); err == nil {
 		t.Error("an unknown direction was decided")
+	}
+}
+
+// TestDecisionsAreBoundToTheDocumentTenant pins that no selector or identity
+// reaches across tenants: a unit or peer of another tenant with matching
+// labels or service name is never allowed, an identity of another tenant is
+// refused at validation, and a decision without a tenant is refused.
+func TestDecisionsAreBoundToTheDocumentTenant(t *testing.T) {
+	ctx := context.Background()
+	ev := Evaluator{}
+	api := Unit{Tenant: "acme", Labels: map[string]string{"app": "api"}, Namespace: "default"}
+	web := Unit{Tenant: "acme", Labels: map[string]string{"app": "web"}, Namespace: "edge"}
+	foreignWeb := web
+	foreignWeb.Tenant = "globex"
+	foreignAPI := api
+	foreignAPI.Tenant = "globex"
+	noTenantWeb := web
+	noTenantWeb.Tenant = ""
+	foreignDB := Unit{Identity: "spiffe://tenant.example/tenant/globex/svc/db.default"}
+	liarDB := Unit{Tenant: "acme", Identity: "spiffe://tenant.example/tenant/globex/svc/db.default"}
+	shortForeignDB := Unit{Tenant: "globex", Identity: "spiffe://tenant.example/svc/db.default"}
+	for name, f := range map[string]Flow{
+		"selector peer of another tenant": {Direction: Ingress, Unit: api, Peer: foreignWeb, Port: 8443},
+		"selector peer of no tenant":      {Direction: Ingress, Unit: api, Peer: noTenantWeb, Port: 8443},
+		"unit of another tenant":          {Direction: Ingress, Unit: foreignAPI, Peer: web, Port: 8443},
+		"identity of another tenant":      {Direction: Egress, Unit: api, Peer: foreignDB, Port: 5432},
+		"identity disagreeing with unit":  {Direction: Egress, Unit: api, Peer: liarDB, Port: 5432},
+		"short identity of another unit":  {Direction: Egress, Unit: api, Peer: shortForeignDB, Port: 5432},
+	} {
+		d, err := ev.EvaluateFor(ctx, "acme", json.RawMessage(modelSpec), f)
+		if err != nil || d.Allow {
+			t.Errorf("%s: %+v, %v; want a denial", name, d, err)
+		}
+	}
+	foreignRule := `{"selector":{},"egress":[{"peers":[{"identity":"spiffe://td/tenant/globex/svc/db.default"}]}]}`
+	if err := ev.ValidateFor("acme", json.RawMessage(foreignRule)); err == nil {
+		t.Error("ValidateFor accepted an identity peer of another tenant")
+	}
+	if err := ev.ValidateFor("globex", json.RawMessage(foreignRule)); err != nil {
+		t.Errorf("ValidateFor of the identity's own tenant = %v", err)
+	}
+	if err := ev.ValidateFor("", json.RawMessage(modelSpec)); err == nil {
+		t.Error("ValidateFor without a tenant was accepted")
+	}
+	if _, err := ev.Evaluate(ctx, json.RawMessage(modelSpec), Flow{Direction: Ingress, Unit: api, Peer: web, Port: 8443}); err == nil {
+		t.Error("Evaluate without the document tenant decided a flow")
+	}
+}
+
+// TestIdentityMatchesTheIssuedServiceIdentity pins that a rule naming a
+// service, in the policy model's short spelling or the issued one, matches
+// the SPIFFE ID the service plane issues to that service (grants.SPIFFEID).
+func TestIdentityMatchesTheIssuedServiceIdentity(t *testing.T) {
+	ctx := context.Background()
+	issued := grants.SPIFFEID("td.example", &serviceplane.Manifest{Tenant: "acme", Name: "db", Namespace: "data"})
+	other := grants.SPIFFEID("td.example", &serviceplane.Manifest{Tenant: "acme", Name: "db", Namespace: "other"})
+	api := Unit{Tenant: "acme", Labels: map[string]string{"app": "api"}}
+	for _, id := range []string{"spiffe://td.example/svc/db.data", "spiffe://td.example/tenant/acme/svc/db.data"} {
+		spec := `{"selector":{"matchLabels":{"app":"api"}},"egress":[{"peers":[{"identity":"` + id + `"}],"ports":[{"port":5432}]}]}`
+		if err := (Evaluator{}).ValidateFor("acme", json.RawMessage(spec)); err != nil {
+			t.Fatalf("ValidateFor(%s) = %v", id, err)
+		}
+		d, err := (Evaluator{}).EvaluateFor(ctx, "acme", json.RawMessage(spec), Flow{Direction: Egress, Unit: api, Peer: Unit{Identity: issued}, Port: 5432})
+		if err != nil || !d.Allow {
+			t.Errorf("rule %s against issued %s = %+v, %v; want allow", id, issued, d, err)
+		}
+		d, err = (Evaluator{}).EvaluateFor(ctx, "acme", json.RawMessage(spec), Flow{Direction: Egress, Unit: api, Peer: Unit{Identity: other}, Port: 5432})
+		if err != nil || d.Allow {
+			t.Errorf("rule %s against %s = %+v, %v; want deny", id, other, d, err)
+		}
+	}
+}
+
+// TestValidateRefusesPresentButWideningFields pins that a default applies
+// only to an absent field: a null or empty ports list, a null matchLabels or
+// any other null, and an explicit endPort of zero are refused.
+func TestValidateRefusesPresentButWideningFields(t *testing.T) {
+	for name, spec := range map[string]string{
+		"null ports":       `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":null}]}`,
+		"empty ports":      `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[]}]}`,
+		"null matchLabels": `{"selector":{"matchLabels":null}}`,
+		"null peer labels": `{"selector":{},"ingress":[{"peers":[{"selector":{"matchLabels":null}}]}]}`,
+		"endPort zero":     `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":0}]}]}`,
+		"null endPort":     `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":80,"endPort":null}]}]}`,
+		"null namespace":   `{"selector":{"namespace":null}}`,
+		"string port":      `{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}],"ports":[{"port":"80"}]}]}`,
+	} {
+		if err := (Evaluator{}).ValidateFor("acme", json.RawMessage(spec)); err == nil {
+			t.Errorf("%s: ValidateFor accepted %s", name, spec)
+		}
+	}
+}
+
+// TestOmittedPortsStillRefuseInvalidFlows pins that the every-port default
+// of a rule without ports applies only to a valid flow.
+func TestOmittedPortsStillRefuseInvalidFlows(t *testing.T) {
+	ctx := context.Background()
+	spec := json.RawMessage(`{"selector":{},"egress":[{"peers":[{"cidr":"10.0.0.0/8"}]}]}`)
+	unit := Unit{Tenant: "acme"}
+	peer := Unit{Addr: netip.MustParseAddr("10.1.2.3")}
+	for _, f := range []Flow{{Port: 1}, {Port: 65535, Protocol: "UDP"}} {
+		f.Direction, f.Unit, f.Peer = Egress, unit, peer
+		if d, err := (Evaluator{}).EvaluateFor(ctx, "acme", spec, f); err != nil || !d.Allow {
+			t.Errorf("valid flow %s/%d = %+v, %v; want allow", f.Protocol, f.Port, d, err)
+		}
+	}
+	for _, f := range []Flow{{Port: -1}, {Port: 0}, {Port: 65536}, {Port: 80, Protocol: "SCTP"}, {Port: 80, Protocol: "tcp"}} {
+		f.Direction, f.Unit, f.Peer = Egress, unit, peer
+		if d, err := (Evaluator{}).EvaluateFor(ctx, "acme", spec, f); err == nil || d.Allow {
+			t.Errorf("invalid flow %q/%d = %+v, %v; want refused", f.Protocol, f.Port, d, err)
+		}
 	}
 }

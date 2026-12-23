@@ -17,6 +17,10 @@
 // go-quicbaas signs, stores, verifies and serves these documents and decides
 // a single flow against one of them; go-trusted-platform enforces them on the
 // wire.
+//
+// Every decision is bound to the verified document's tenant: a selector, the
+// selected unit and an identity peer are of that tenant only, and a CIDR is
+// the one peer form that names an end outside it.
 package workloadnetwork
 
 import (
@@ -45,15 +49,16 @@ type Peer struct {
 	CIDR     string    `json:"cidr,omitempty"`
 }
 
-// Port is a port or port range; an absent protocol is TCP.
+// Port is a port or port range; an absent protocol is TCP and an absent
+// EndPort a single port.
 type Port struct {
 	Protocol string `json:"protocol,omitempty"`
 	Port     int    `json:"port"`
-	EndPort  int    `json:"endPort,omitempty"`
+	EndPort  *int   `json:"endPort,omitempty"`
 }
 
 // Rule allows traffic with any listed peer on any listed port (every port
-// when Ports is empty).
+// when Ports is absent; a present list is never empty).
 type Rule struct {
 	Peers []Peer `json:"peers"`
 	Ports []Port `json:"ports,omitempty"`
@@ -77,6 +82,9 @@ const (
 
 // Unit is a unit instance as the service plane records it.
 type Unit struct {
+	// Tenant owns the unit; a unit of another tenant than the document's is
+	// never selected, and an empty tenant is no tenant's.
+	Tenant    string
 	Labels    map[string]string
 	Namespace string
 	// Identity is the unit's SPIFFE ID, proven by its certificate.
@@ -98,25 +106,51 @@ type Flow struct {
 // Evaluator is the workload-network kind.
 type Evaluator struct{}
 
-var _ policy.Evaluator = Evaluator{}
+var _ policy.TenantEvaluator = Evaluator{}
+
+// errNoTenant refuses a validation or decision not bound to a tenant.
+var errNoTenant = errors.New("workload-network: the document tenant is required (load and evaluate through the policy engine)")
 
 // Kind names the kind.
 func (Evaluator) Kind() policy.Kind { return policy.KindWorkloadNetwork }
 
-// Validate refuses a spec that is not the §4 model: a missing selector, an
-// unknown field, a rule without peers, a peer that is not exactly one of
-// selector, identity and cidr, a malformed identity or prefix, a protocol
-// other than TCP or UDP, or a port outside 1-65535 or a reversed range.
+// Validate checks the spec's shape without a tenant: a missing selector, an
+// unknown field, a null or ill-typed value, a rule without peers, an empty
+// ports list, a peer that is not exactly one of selector, identity and cidr,
+// a malformed identity or prefix, a protocol other than TCP or UDP, or a port
+// outside 1-65535 or a reversed range is refused. The engine validates with
+// ValidateFor, which also binds identities to the document tenant.
 func (Evaluator) Validate(raw json.RawMessage) error {
-	_, err := parseSpec(raw)
+	_, err := parseSpec(raw, "")
 	return err
 }
 
-// Evaluate decides a Flow: allowed when the document selects the unit and a
-// rule of the flow's direction lists the peer and the port. A document that
-// does not select the unit allows nothing (default deny; documents add up).
-func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (policy.Decision, error) {
-	spec, err := parseSpec(raw)
+// ValidateFor validates the spec as Validate does and refuses an identity
+// peer of another tenant than the document's.
+func (Evaluator) ValidateFor(tenant string, raw json.RawMessage) error {
+	if tenant == "" {
+		return errNoTenant
+	}
+	_, err := parseSpec(raw, tenant)
+	return err
+}
+
+// Evaluate refuses: a decision is bound to the document tenant, which only
+// EvaluateFor (called by the policy engine) carries.
+func (Evaluator) Evaluate(context.Context, json.RawMessage, any) (policy.Decision, error) {
+	return policy.Decision{}, errNoTenant
+}
+
+// EvaluateFor decides a Flow for tenant's document: allowed when the
+// document selects the unit (a unit of the tenant) and a rule of the flow's
+// direction lists the peer and the port. A flow whose port or protocol is
+// invalid is refused before any rule. A document that does not select the
+// unit allows nothing (default deny; documents add up).
+func (Evaluator) EvaluateFor(_ context.Context, tenant string, raw json.RawMessage, input any) (policy.Decision, error) {
+	if tenant == "" {
+		return policy.Decision{}, errNoTenant
+	}
+	spec, err := parseSpec(raw, tenant)
 	if err != nil {
 		return policy.Decision{}, err
 	}
@@ -133,16 +167,22 @@ func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (po
 	default:
 		return policy.Decision{}, fmt.Errorf("workload-network: direction %q is neither ingress nor egress", flow.Direction)
 	}
-	if !spec.Selector.matches(flow.Unit) {
+	protocol := normalizeProtocol(flow.Protocol)
+	if protocol != "TCP" && protocol != "UDP" {
+		return policy.Decision{}, fmt.Errorf("workload-network: flow protocol %q is neither TCP nor UDP", flow.Protocol)
+	}
+	if flow.Port < 1 || flow.Port > 65535 {
+		return policy.Decision{}, fmt.Errorf("workload-network: flow port %d outside 1-65535", flow.Port)
+	}
+	if flow.Unit.Tenant != tenant || !spec.Selector.matches(flow.Unit) {
 		return policy.Decision{Reason: "the document does not select the unit"}, nil
 	}
-	protocol := normalizeProtocol(flow.Protocol)
 	for i, r := range rules {
 		if !r.allowsPort(protocol, flow.Port) {
 			continue
 		}
 		for _, p := range r.Peers {
-			if p.matches(flow.Peer) {
+			if p.matches(tenant, flow.Peer) {
 				return policy.Decision{Allow: true, Reason: fmt.Sprintf("%s rule %d allows the peer on %s/%d", flow.Direction, i, protocol, flow.Port)}, nil
 			}
 		}
@@ -150,7 +190,13 @@ func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (po
 	return policy.Decision{Reason: fmt.Sprintf("no %s rule allows the peer on %s/%d", flow.Direction, protocol, flow.Port)}, nil
 }
 
-func parseSpec(raw json.RawMessage) (Spec, error) {
+// parseSpec checks field presence on the raw spec, so a default applies only
+// to an absent field, then decodes and validates it. A tenant, when given,
+// binds identity peers to it.
+func parseSpec(raw json.RawMessage, tenant string) (Spec, error) {
+	if err := checkPresence(raw); err != nil {
+		return Spec{}, err
+	}
 	var s Spec
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -165,12 +211,51 @@ func parseSpec(raw json.RawMessage) (Spec, error) {
 	}
 	for dir, rules := range map[Direction][]Rule{Ingress: s.Ingress, Egress: s.Egress} {
 		for i, r := range rules {
-			if err := r.validate(fmt.Sprintf("%s[%d]", dir, i)); err != nil {
+			if err := r.validate(fmt.Sprintf("%s[%d]", dir, i), tenant); err != nil {
 				return Spec{}, err
 			}
 		}
 	}
 	return s, nil
+}
+
+// checkPresence refuses a null anywhere in the spec (decoding would read it
+// as an absent field and widen a rule: null ports as every port, a null
+// matchLabels as no constraint) and an explicitly empty ports list, which
+// would otherwise read as every port.
+func checkPresence(raw json.RawMessage) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return err
+	}
+	return walkPresence(v, "spec")
+}
+
+func walkPresence(v any, at string) error {
+	switch t := v.(type) {
+	case nil:
+		return fmt.Errorf("%s: null is not a value (omit the field instead)", at)
+	case map[string]any:
+		for k, child := range t {
+			if k == "ports" {
+				if list, ok := child.([]any); ok && len(list) == 0 {
+					return fmt.Errorf("%s.ports: an empty list (omit ports for every port)", at)
+				}
+			}
+			if err := walkPresence(child, at+"."+k); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for i, child := range t {
+			if err := walkPresence(child, fmt.Sprintf("%s[%d]", at, i)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Selector) validate(at string) error {
@@ -194,12 +279,12 @@ func (s *Selector) matches(u Unit) bool {
 	return true
 }
 
-func (r Rule) validate(at string) error {
+func (r Rule) validate(at, tenant string) error {
 	if len(r.Peers) == 0 {
 		return fmt.Errorf("%s: peers required (a non-empty list)", at)
 	}
 	for i, p := range r.Peers {
-		if err := p.validate(fmt.Sprintf("%s.peers[%d]", at, i)); err != nil {
+		if err := p.validate(fmt.Sprintf("%s.peers[%d]", at, i), tenant); err != nil {
 			return err
 		}
 	}
@@ -216,9 +301,9 @@ func (r Rule) allowsPort(protocol string, port int) bool {
 		return true
 	}
 	for _, p := range r.Ports {
-		end := p.EndPort
-		if end == 0 {
-			end = p.Port
+		end := p.Port
+		if p.EndPort != nil {
+			end = *p.EndPort
 		}
 		if normalizeProtocol(p.Protocol) == protocol && port >= p.Port && port <= end {
 			return true
@@ -227,7 +312,7 @@ func (r Rule) allowsPort(protocol string, port int) bool {
 	return false
 }
 
-func (p Peer) validate(at string) error {
+func (p Peer) validate(at, tenant string) error {
 	set := 0
 	if p.Selector != nil {
 		set++
@@ -237,8 +322,12 @@ func (p Peer) validate(at string) error {
 	}
 	if p.Identity != "" {
 		set++
-		if !isServiceIdentity(p.Identity) {
-			return fmt.Errorf("%s: identity %q is not spiffe://<tenant>/svc/<name>.<namespace>", at, p.Identity)
+		id, ok := parseServiceID(p.Identity)
+		if !ok {
+			return fmt.Errorf("%s: identity %q is not spiffe://<trust domain>[/tenant/<tenant>]/svc/<name>.<namespace>", at, p.Identity)
+		}
+		if tenant != "" && id.tenant != "" && id.tenant != tenant {
+			return fmt.Errorf("%s: identity %q is tenant %q's, not the document tenant %q's (a peer outside the tenant is a cidr)", at, p.Identity, id.tenant, tenant)
 		}
 	}
 	if p.CIDR != "" {
@@ -253,12 +342,33 @@ func (p Peer) validate(at string) error {
 	return nil
 }
 
-func (p Peer) matches(u Unit) bool {
+// matches reports whether u is the peer p names for tenant's document: a
+// selector or identity peer only ever matches a unit of tenant, a CIDR peer
+// any address in its prefix.
+func (p Peer) matches(tenant string, u Unit) bool {
 	switch {
 	case p.Selector != nil:
-		return p.Selector.matches(u)
+		return u.Tenant == tenant && p.Selector.matches(u)
 	case p.Identity != "":
-		return u.Identity == p.Identity
+		want, ok := parseServiceID(p.Identity)
+		if !ok {
+			return false
+		}
+		if want.tenant == "" {
+			want.tenant = tenant
+		}
+		got, ok := parseServiceID(u.Identity)
+		if !ok {
+			return false
+		}
+		// The issued identity carries its tenant; a short-form identity
+		// takes the unit's recorded tenant, and the two never disagree.
+		if got.tenant == "" {
+			got.tenant = u.Tenant
+		} else if u.Tenant != "" && u.Tenant != got.tenant {
+			return false
+		}
+		return got.tenant == tenant && got == want
 	default:
 		prefix, err := netip.ParsePrefix(p.CIDR)
 		return err == nil && u.Addr.IsValid() && prefix.Contains(u.Addr)
@@ -274,8 +384,8 @@ func (p Port) validate(at string) error {
 	if p.Port < 1 || p.Port > 65535 {
 		return fmt.Errorf("%s: port %d outside 1-65535", at, p.Port)
 	}
-	if p.EndPort != 0 && (p.EndPort < p.Port || p.EndPort > 65535) {
-		return fmt.Errorf("%s: endPort %d below port %d or above 65535", at, p.EndPort, p.Port)
+	if p.EndPort != nil && (*p.EndPort < p.Port || *p.EndPort > 65535) {
+		return fmt.Errorf("%s: endPort %d below port %d or above 65535", at, *p.EndPort, p.Port)
 	}
 	return nil
 }
@@ -287,17 +397,42 @@ func normalizeProtocol(p string) string {
 	return p
 }
 
-// isServiceIdentity reports whether id has the service identity form
-// spiffe://<trust domain>/svc/<name>.<namespace>, one path segment after svc.
-func isServiceIdentity(id string) bool {
+// serviceID is a parsed service identity. tenant is empty for the policy
+// model's short form, which names a service of the document's tenant.
+type serviceID struct {
+	domain, tenant, name, namespace string
+}
+
+// parseServiceID parses a service identity in either spelling: the policy
+// model's spiffe://<trust domain>/svc/<name>.<namespace>, or the identity the
+// service plane issues (grants.SPIFFEID),
+// spiffe://<trust domain>/tenant/<tenant>/svc/<name>.<namespace>.
+func parseServiceID(id string) (serviceID, bool) {
 	rest, ok := strings.CutPrefix(id, "spiffe://")
 	if !ok {
-		return false
+		return serviceID{}, false
 	}
-	domain, path, ok := strings.Cut(rest, "/svc/")
-	if !ok || domain == "" || strings.Contains(domain, "/") {
-		return false
+	domain, path, ok := strings.Cut(rest, "/")
+	if !ok || domain == "" {
+		return serviceID{}, false
 	}
-	name, namespace, ok := strings.Cut(path, ".")
-	return ok && name != "" && namespace != "" && !strings.ContainsAny(path, "/")
+	var out serviceID
+	out.domain = domain
+	if after, ok := strings.CutPrefix(path, "tenant/"); ok {
+		tenant, tail, ok := strings.Cut(after, "/")
+		if !ok || tenant == "" {
+			return serviceID{}, false
+		}
+		out.tenant, path = tenant, tail
+	}
+	seg, ok := strings.CutPrefix(path, "svc/")
+	if !ok || strings.Contains(seg, "/") {
+		return serviceID{}, false
+	}
+	name, namespace, ok := strings.Cut(seg, ".")
+	if !ok || name == "" || namespace == "" {
+		return serviceID{}, false
+	}
+	out.name, out.namespace = name, namespace
+	return out, true
 }
