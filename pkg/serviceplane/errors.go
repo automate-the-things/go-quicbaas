@@ -73,6 +73,23 @@ func (e *ManifestError) Error() string {
 // Unwrap returns ErrInvalidManifest.
 func (e *ManifestError) Unwrap() error { return ErrInvalidManifest }
 
+// ConfigRefError names the manifest field of an environment variable or a
+// volume that references a parameter or a secret, and why it was refused.
+// It is an invalid manifest: errors.Is(err, ErrInvalidManifest) holds.
+type ConfigRefError struct {
+	// Field is the refused field's path in the manifest, for example
+	// env[2].valueFrom.secretRef.path or volumes[0].parameters.path.
+	Field  string
+	Reason string
+}
+
+func (e *ConfigRefError) Error() string {
+	return fmt.Sprintf("serviceplane: invalid manifest: config reference %s: %s", e.Field, e.Reason)
+}
+
+// Unwrap returns ErrInvalidManifest.
+func (e *ConfigRefError) Unwrap() error { return ErrInvalidManifest }
+
 // SignatureError says why a signed manifest was refused.
 type SignatureError struct {
 	KeyID  string

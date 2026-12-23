@@ -17,11 +17,13 @@ import (
 	stderrors "errors"
 	"fmt"
 	"net/http"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // ErrPlaintextBearer is wrapped by the error a request returns when the
 // transport refuses to send a credential header (any header
-// hasCredentialHeader names) on a hop that is not https, the first hop
+// transport.HasCredentialHeader names) on a hop that is not https, the first hop
 // included. WithInsecurePlaintextCredentials turns the refusal off (#3200).
 var ErrPlaintextBearer = stderrors.New("mcp: refusing to send credentials over plaintext http")
 
@@ -34,7 +36,7 @@ type plaintextCredentialRoundTripper struct {
 }
 
 func (p plaintextCredentialRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Scheme != "https" && hasCredentialHeader(req.Header) {
+	if req.URL.Scheme != "https" && transport.HasCredentialHeader(req.Header) {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
