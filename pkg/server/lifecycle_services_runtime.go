@@ -46,38 +46,37 @@ type serviceContainers interface {
 
 // serviceSandboxes is the sandbox surface of the container runtime
 // (container-runtime, #1682) the launcher composes a unit over: one sandbox
-// per instance holds the unit's network, its published ports and its cgroup
-// parent, and every container of the unit joins it. The launcher runs a
-// unit of more than one container only on an engine that has it; on any
-// other engine it runs a unit of one main container as that container
-// alone, and refuses any other unit before the engine is touched.
+// per instance holds the unit's network, its published ports, its cgroup
+// parent and its volume claims, and every container of the unit joins it.
+// The launcher runs a unit of more than one container only on an engine
+// that has it; on any other engine it runs a unit of one main container as
+// that container alone, and refuses any other unit before the engine is
+// touched.
 type serviceSandboxes interface {
-	// CreateSandbox creates the instance's sandbox and answers its ID.
-	CreateSandbox(ctx context.Context, spec *serviceSandboxSpec) (string, error)
+	// CreateSandbox creates the instance's sandbox and answers its ID. The
+	// spec sets only Name, Network (an orchestration.SandboxNetwork), Ports
+	// ("host:container[/proto]"), MemoryBytes and MilliCPU (the limits on
+	// the unit's cgroup parent), Labels and Volumes; every other field is
+	// zero. The sandbox owns the volume claims, holding each once for the
+	// unit, and the runtime mounts them, at their declared targets, in
+	// every container that joins it; a joining container's spec carries
+	// none. Whenever a sandbox was created its ID is answered, with the
+	// error if there is one; an empty ID with an error means nothing was
+	// created.
+	CreateSandbox(ctx context.Context, spec *orchestration.ContainerSpec) (string, error)
 	// RunInSandbox starts a container joined to the sandbox: it shares the
-	// sandbox's network, IPC and UTS namespaces and has no network or
-	// published ports of its own. It answers the container's ID, which it
-	// may also answer with an error when the container was created.
+	// sandbox's network, IPC and UTS namespaces and its volumes, and has no
+	// network, published ports or volume claims of its own. Whenever a
+	// container was created its ID is answered, with the error if there is
+	// one; an empty ID with an error means nothing was created.
 	RunInSandbox(ctx context.Context, sandboxID string, spec *orchestration.ContainerSpec) (string, error)
-	// Wait blocks until the container exits and answers its exit code.
+	// Wait blocks until the container exits and answers its exit code. It
+	// returns when its context ends, with the context's error.
 	Wait(ctx context.Context, containerID string) (int, error)
 	// RemoveSandbox removes the sandbox, named by its ID or the name it was
 	// created with; one that is gone answers
 	// orchestration.ErrContainerNotFound.
 	RemoveSandbox(ctx context.Context, sandboxID string) error
-}
-
-// serviceSandboxSpec is what a unit's sandbox holds for every container
-// that joins it: the network (an orchestration.SandboxNetwork), the
-// published ports ("host:container[/proto]"), the unit's memory and CPU
-// limits on its cgroup parent, and the instance's labels.
-type serviceSandboxSpec struct {
-	Name        string
-	Network     string
-	Ports       []string
-	MemoryBytes int64
-	MilliCPU    int64
-	Labels      map[string]string
 }
 
 // serviceCleanupTimeout bounds the removal of a failed launch's containers
@@ -439,7 +438,6 @@ func serviceContainerName(svc *serviceplane.Service, container string) string {
 	return serviceInstanceName(svc) + "-" + container
 }
 
-
 // unitContainerName names container c of svc's instance. In a sandbox each
 // container carries its own name after the instance's
 // (serviceContainerName). A container that runs alone, on an engine without
@@ -457,8 +455,8 @@ func unitContainerName(svc *serviceplane.Service, c string, sandboxed bool) stri
 // sandboxes (serviceSandboxes) it pulls every container's image by digest,
 // creates the instance's sandbox with the unit's ports, runs each init
 // container in manifest order to exit 0, then starts the sidecars and the
-// main containers joined to the sandbox, each mounting the unit's declared
-// volumes (launchUnit). On any other engine a unit of one main container
+// main containers joined to the sandbox, which holds the unit's declared
+// volumes and mounts them in each (launchUnit). On any other engine a unit of one main container
 // runs as that container alone (launchOne). A unit the engine cannot run
 // whole is refused before the engine is touched (serviceUnitOf). Anything
 // left over under the instance's names is removed first, so a relaunch
@@ -597,22 +595,28 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 	if err := removeUnit(ctx, engine, sandboxes, svc, unit, true); err != nil {
 		return err
 	}
-	box := &serviceSandboxSpec{
+	// The sandbox holds the unit's network, ports, limits, labels and
+	// volume claims, and nothing else.
+	box := &orchestration.ContainerSpec{
 		Name:        serviceInstanceName(svc),
 		Network:     base.Network,
 		Ports:       append([]string(nil), base.Ports...),
 		MemoryBytes: base.MemoryBytes,
 		MilliCPU:    base.MilliCPU,
 		Labels:      copyStringMap(base.Labels),
+		Volumes:     append([]orchestration.VolumeClaim(nil), base.Volumes...),
 	}
 	sandboxID, err := sandboxes.CreateSandbox(ctx, box)
-	if sandboxID == "" {
-		sandboxID = box.Name
+	if err == nil && sandboxID == "" {
+		err = errors.New("the engine answered no sandbox ID")
 	}
+	// started lists the IDs of the containers the engine answered, so a
+	// failed launch removes only what it created, never a competing
+	// launch's containers or sandbox under the same names.
 	var started []string
 	// fail stops and removes, newest first, every container the launch
-	// started, then removes the sandbox, on a context the launch's own
-	// deadline does not end.
+	// started, then removes the sandbox when the engine answered its ID, on
+	// a context the launch's own deadline does not end.
 	fail := func(cause error) error {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceCleanupTimeout)
 		defer cancel()
@@ -620,6 +624,9 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 		for i := len(started) - 1; i >= 0; i-- {
 			errs = append(errs, ignoreContainerNotFound(engine.Stop(cleanup, started[i])),
 				ignoreContainerNotFound(engine.Remove(cleanup, started[i])))
+		}
+		if sandboxID == "" {
+			return errors.Join(errs...)
 		}
 		removed := ignoreContainerNotFound(sandboxes.RemoveSandbox(cleanup, sandboxID))
 		if removed != nil {
@@ -632,13 +639,15 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 	}
 	run := func(c serviceplane.Container) (string, error) {
 		spec := unitContainerSpec(base, svc, c, true)
-		// The network, the ports and the resource limits are the sandbox's.
-		spec.Network, spec.Ports, spec.MemoryBytes, spec.MilliCPU = "", nil, 0, 0
+		// The network, the ports, the resource limits and the volume claims
+		// are the sandbox's.
+		spec.Network, spec.Ports, spec.MemoryBytes, spec.MilliCPU, spec.Volumes = "", nil, 0, 0, nil
 		id, err := sandboxes.RunInSandbox(ctx, sandboxID, spec)
-		if id == "" {
-			id = spec.Name
+		if id != "" {
+			started = append(started, id)
+		} else if err == nil {
+			err = errors.New("the engine answered no container ID")
 		}
-		started = append(started, id)
 		if err != nil {
 			return "", fmt.Errorf("start %s container %q of %s/%s: %w", c.RoleOrMain(), c.Name, svc.Tenant, svc.Name, err)
 		}

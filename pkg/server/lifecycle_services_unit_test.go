@@ -19,7 +19,12 @@ import (
 type sandboxEngine struct {
 	instance  string
 	events    []string
-	sandboxes []*serviceSandboxSpec
+	sandboxes []*orchestration.ContainerSpec
+	// create, when set, is what CreateSandbox answers in place of sb-1;
+	// run is what RunInSandbox answers for a container in place of its
+	// name and runErr.
+	create *engineAnswer
+	run    map[string]engineAnswer
 	// joined maps each started container to the sandbox it joined; specs
 	// holds its spec.
 	joined map[string]string
@@ -36,6 +41,12 @@ type sandboxEngine struct {
 	inspectErr error
 }
 
+// engineAnswer is an ID and an error an engine call answers.
+type engineAnswer struct {
+	id  string
+	err error
+}
+
 var _ serviceSandboxes = (*sandboxEngine)(nil)
 
 func newSandboxEngine(svc *serviceplane.Service) *sandboxEngine {
@@ -45,6 +56,7 @@ func newSandboxEngine(svc *serviceplane.Service) *sandboxEngine {
 		specs:     map[string]*orchestration.ContainerSpec{},
 		exitCodes: map[string]int{},
 		runErr:    map[string]error{},
+		run:       map[string]engineAnswer{},
 		exited:    map[string]bool{},
 		gone:      map[string]bool{},
 	}
@@ -93,7 +105,6 @@ func (e *sandboxEngine) IsRunning(_ context.Context, id string) (bool, error) {
 	return !e.exited[name], nil
 }
 
-
 func (e *sandboxEngine) ExitCode(_ context.Context, id string) (int, bool, error) {
 	name := e.short(id)
 	e.record("exit-code %s", name)
@@ -106,9 +117,12 @@ func (e *sandboxEngine) ExitCode(_ context.Context, id string) (int, bool, error
 	return e.exitCodes[name], e.exited[name], nil
 }
 
-func (e *sandboxEngine) CreateSandbox(_ context.Context, spec *serviceSandboxSpec) (string, error) {
+func (e *sandboxEngine) CreateSandbox(_ context.Context, spec *orchestration.ContainerSpec) (string, error) {
 	e.record("create-sandbox %s", e.short(spec.Name))
 	e.sandboxes = append(e.sandboxes, spec)
+	if e.create != nil {
+		return e.create.id, e.create.err
+	}
 	return "sb-1", nil
 }
 
@@ -117,6 +131,9 @@ func (e *sandboxEngine) RunInSandbox(_ context.Context, sandboxID string, spec *
 	e.record("run %s", name)
 	e.joined[name] = sandboxID
 	e.specs[name] = spec
+	if a, ok := e.run[name]; ok {
+		return a.id, a.err
+	}
 	return spec.Name, e.runErr[name]
 }
 
@@ -263,6 +280,85 @@ func TestContainerLauncher_FailedInitStartsNothingElse(t *testing.T) {
 	})
 }
 
+// A failed launch removes only the sandbox and the containers whose IDs the
+// engine answered. An empty ID means the engine created nothing, perhaps
+// because a competing launch holds the name: removing by the name would
+// remove the competing launch's sandbox or container. An empty ID without
+// an error fails the launch all the same.
+func TestContainerLauncher_UnansweredCreateRemovesNothing(t *testing.T) {
+	taken := errors.New("the name is in use")
+	after := func(engine *sandboxEngine, event string) []string {
+		t.Helper()
+		i := engine.index(event)
+		if i < 0 {
+			t.Fatalf("no %q event; events %v", event, engine.events)
+		}
+		return engine.events[i+1:]
+	}
+	createCases := []struct {
+		name   string
+		answer engineAnswer
+		// removed is the sandbox ID removed after the create, or "".
+		removed string
+	}{
+		{name: "no ID with an error", answer: engineAnswer{err: taken}},
+		{name: "an ID with an error", answer: engineAnswer{id: "sb-2", err: taken}, removed: "sb-2"},
+		{name: "no ID and no error", answer: engineAnswer{}},
+	}
+	for _, tc := range createCases {
+		t.Run("create: "+tc.name, func(t *testing.T) {
+			svc := fullUnit()
+			engine := newSandboxEngine(svc)
+			engine.create = &tc.answer
+			err := testLauncher(t, engine).Launch(context.Background(), svc)
+			if err == nil || (tc.answer.err != nil && !errors.Is(err, tc.answer.err)) {
+				t.Fatalf("Launch = %v, want the create's failure", err)
+			}
+			tail := after(engine, "create-sandbox sandbox")
+			var removes []string
+			for _, ev := range tail {
+				if strings.HasPrefix(ev, "remove-sandbox ") {
+					removes = append(removes, ev)
+				}
+			}
+			var want []string
+			if tc.removed != "" {
+				want = []string{"remove-sandbox " + tc.removed}
+			}
+			if !reflect.DeepEqual(removes, want) {
+				t.Fatalf("after the create: sandbox removals %v, want %v; events %v", removes, want, engine.events)
+			}
+			if got := engine.started(); len(got) != 0 {
+				t.Fatalf("started %v without a sandbox", got)
+			}
+		})
+	}
+	runCases := []struct {
+		name   string
+		answer engineAnswer
+	}{
+		{name: "no ID with an error", answer: engineAnswer{err: taken}},
+		{name: "no ID and no error", answer: engineAnswer{}},
+	}
+	for _, tc := range runCases {
+		t.Run("run: "+tc.name, func(t *testing.T) {
+			svc := fullUnit()
+			engine := newSandboxEngine(svc)
+			engine.run["web"] = tc.answer
+			err := testLauncher(t, engine).Launch(context.Background(), svc)
+			if err == nil || (tc.answer.err != nil && !errors.Is(err, tc.answer.err)) {
+				t.Fatalf("Launch = %v, want the start's failure", err)
+			}
+			tail := after(engine, "run web")
+			if slices.Contains(tail, "stop web") || slices.Contains(tail, "remove web") {
+				t.Fatalf("the launch removed a container it was given no ID for; events %v", engine.events)
+			}
+			// The sidecar started before it, and the sandbox, are removed.
+			assertUnwound(t, engine, "proxy")
+		})
+	}
+}
+
 // assertUnwound checks that each named container was stopped and removed
 // after the last start, and that the sandbox was removed after them.
 func assertUnwound(t *testing.T, engine *sandboxEngine, names ...string) {
@@ -320,18 +416,23 @@ func TestContainerLauncher_MainAndSidecarJoinOneSandbox(t *testing.T) {
 		if spec.Network != "" || len(spec.Ports) != 0 || spec.MemoryBytes != 0 || spec.MilliCPU != 0 {
 			t.Fatalf("%s holds the sandbox's network, ports or limits: %+v", name, spec)
 		}
-		if len(spec.Volumes) != 1 || spec.Volumes[0].Name != "data" || spec.Volumes[0].Target != "/data" {
-			t.Fatalf("%s volumes %+v, want the unit's data volume at /data", name, spec.Volumes)
+		// The sandbox holds the claims once for the unit: a claim on each
+		// container would be refused as in use by the second.
+		if len(spec.Volumes) != 0 {
+			t.Fatalf("%s claims volumes %+v, want none: the sandbox holds them", name, spec.Volumes)
 		}
 		if !spec.ReadOnlyRootfs || !slices.Equal(spec.CapDrop, []string{"ALL"}) {
 			t.Fatalf("%s lacks the unit's isolation: %+v", name, spec)
 		}
 	}
-	// The specs share no slice: a change to one container's volumes is not
-	// another's.
-	engine.specs["web"].Volumes[0].Target = "/elsewhere"
-	if engine.specs["proxy"].Volumes[0].Target != "/data" {
-		t.Fatal("two containers share one volume list")
+	if len(box.Volumes) != 1 || box.Volumes[0].Name != "data" || box.Volumes[0].Target != "/data" {
+		t.Fatalf("sandbox volumes %+v, want the unit's data volume at /data", box.Volumes)
+	}
+	// The sandbox's claims are a copy: changing them does not change the
+	// service's manifest.
+	box.Volumes[0].Target = "/elsewhere"
+	if svc.Manifest.Volumes[0].MountPath != "/data" {
+		t.Fatal("the sandbox spec shares the manifest's volumes")
 	}
 }
 
@@ -395,7 +496,6 @@ func TestContainerLauncher_RunningNeedsEveryMainAndSidecar(t *testing.T) {
 		})
 	}
 }
-
 
 // In a sandbox a job instance has exited only when every main container
 // has, with the first non-zero code in manifest order; the sidecars are

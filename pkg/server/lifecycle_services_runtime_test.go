@@ -470,7 +470,6 @@ func TestContainerLauncher_RecoverRunningCheck(t *testing.T) {
 	}
 }
 
-
 // A container that runs alone, on an engine without sandboxes, keeps the
 // instance's name, the name it had before units: after an upgrade the
 // launcher still finds, halts and replaces the container an earlier release
