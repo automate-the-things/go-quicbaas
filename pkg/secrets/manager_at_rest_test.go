@@ -72,6 +72,14 @@ func TestManager_WithoutSealRefusesEveryWrite(t *testing.T) {
 			_, _, err := m.EnsureSecret(ctx, "app/db", spec)
 			return err
 		}},
+		{"EnsureSecretVersion", func() error {
+			_, _, _, err := m.EnsureSecretVersion(ctx, "app/db", spec)
+			return err
+		}},
+		{"StoreVersionIfCurrent", func() error {
+			_, err := m.StoreVersionIfCurrent(ctx, "app/db", ReadVersion{Version: 1}, data(), nil)
+			return err
+		}},
 	}
 	for _, w := range writes {
 		t.Run(w.name, func(t *testing.T) {

@@ -420,7 +420,11 @@ func (h *iamRESTHandler) handlePolicyRequest(ctx context.Context, method string,
 		if policyName == "" {
 			return nil, errors.NewInvalidInput("iamRESTHandler.handlePolicyRequest", "policy_name is required")
 		}
-		return h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/policies/"+policyName, nil)
+		resp, getErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/policies/"+policyName, nil)
+		if getErr != nil {
+			return nil, getErr
+		}
+		return mapServerPolicyToSDK(resp), nil
 
 	case "Update":
 		// PUT /api/v1/tenants/{tenant_id}/policies/{policy_name}
@@ -432,7 +436,11 @@ func (h *iamRESTHandler) handlePolicyRequest(ctx context.Context, method string,
 		if innerReq == nil {
 			innerReq = reqMap
 		}
-		return h.doRequest(ctx, http.MethodPut, "/api/v1/tenants/"+tenantID+"/policies/"+policyName, innerReq)
+		resp, updateErr := h.doRequest(ctx, http.MethodPut, "/api/v1/tenants/"+tenantID+"/policies/"+policyName, innerReq)
+		if updateErr != nil {
+			return nil, updateErr
+		}
+		return mapServerPolicyToSDK(resp), nil
 
 	case "Delete":
 		// DELETE /api/v1/tenants/{tenant_id}/policies/{policy_name}
@@ -443,12 +451,22 @@ func (h *iamRESTHandler) handlePolicyRequest(ctx context.Context, method string,
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/policies/"+policyName, nil)
 
 	case "List":
-		// GET /api/v1/tenants/{tenant_id}/policies
-		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/policies", nil)
+		// GET /api/v1/tenants/{tenant_id}/policies?limit=&offset=
+		// The request's limit and cursor (the decimal offset a previous page
+		// returned) are forwarded, asking for one lookahead row so the reply
+		// can say whether another page follows.
+		limit, offset, windowErr := policyListWindow(getMap(reqMap, "request"))
+		if windowErr != nil {
+			return nil, windowErr
+		}
+		query := url.Values{}
+		query.Set("limit", strconv.Itoa(limit+1))
+		query.Set("offset", strconv.Itoa(offset))
+		resp, listErr := h.doRequest(ctx, http.MethodGet, "/api/v1/tenants/"+tenantID+"/policies?"+query.Encode(), nil)
 		if listErr != nil {
 			return nil, listErr
 		}
-		return mapServerPolicyListToSDK(resp), nil
+		return pagePolicyList(mapServerPolicyListToSDK(resp), limit, offset), nil
 
 	case "Validate":
 		// POST /api/v1/tenants/{tenant_id}/policies/validate
@@ -2169,7 +2187,7 @@ func mapServerPolicyToSDK(resp interface{}) interface{} {
 			result["conditions"] = conditions
 		}
 		if effect, ok := spec["effect"]; ok {
-			result["effect"] = effect
+			result["effect"] = sdkEffect(effect)
 		}
 		if enabled, ok := spec["enabled"]; ok {
 			result["enabled"] = enabled
@@ -2196,6 +2214,12 @@ func transformServerRulesToSDK(rulesRaw interface{}) interface{} {
 		ruleMap, ok := ruleRaw.(map[string]interface{})
 		if !ok {
 			continue
+		}
+		// The server names the effect ("allow"/"deny"); the SDK's Rule
+		// decodes it as its integer Effect, so a string here would fail the
+		// whole rules decode and drop every rule.
+		if effect, ok := ruleMap["effect"]; ok {
+			ruleMap["effect"] = sdkEffect(effect)
 		}
 		// Convert actions from []string to []ActionMatcher
 		if actions, ok := ruleMap["actions"].([]interface{}); ok {
@@ -2243,6 +2267,20 @@ func transformServerRulesToSDK(rulesRaw interface{}) interface{} {
 	}
 	return rulesArr
 }
+
+// sdkEffect converts a server policy or rule effect ("allow" or "deny", in
+// any case) to the SDK's integer Effect. A value that is not a string is
+// returned unchanged: it is already the SDK's form.
+func sdkEffect(effect interface{}) interface{} {
+	s, ok := effect.(string)
+	if !ok {
+		return effect
+	}
+	if strings.EqualFold(s, "allow") {
+		return int(iam.EffectAllow)
+	}
+	return int(iam.EffectDeny)
+}
 func mapServerPolicyListToSDK(resp interface{}) interface{} {
 	respMap, ok := resp.(map[string]interface{})
 	if !ok {
@@ -2270,6 +2308,72 @@ func mapServerPolicyListToSDK(resp interface{}) interface{} {
 		result["total_count"] = total
 	}
 
+	return result
+}
+
+// defaultPolicyPageSize is the page a policy listing asks for when the
+// request names no limit, the server's own default.
+const defaultPolicyPageSize = 100
+
+// maxPolicyPageSize keeps a page and its lookahead row within the server's
+// 1000-row cap.
+const maxPolicyPageSize = 999
+
+// policyListWindow reads the policy list request's limit and cursor. The
+// cursor is the decimal offset a previous page returned as next_cursor;
+// empty is the first page.
+func policyListWindow(request map[string]interface{}) (limit, offset int, err error) {
+	limit = defaultPolicyPageSize
+	if n, ok := policyListInt(request["limit"]); ok && n > 0 {
+		limit = n
+	}
+	if limit > maxPolicyPageSize {
+		limit = maxPolicyPageSize
+	}
+	if cursor := getString(request, "cursor"); cursor != "" {
+		n, convErr := strconv.Atoi(cursor)
+		if convErr != nil || n < 0 {
+			return 0, 0, errors.NewInvalidInput("iamRESTHandler.handlePolicyRequest", "invalid cursor")
+		}
+		offset = n
+	}
+	return limit, offset, nil
+}
+
+// policyListInt reads a numeric request field however the request map
+// carries it.
+func policyListInt(v interface{}) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int32:
+		return int(n), true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case json.Number:
+		i, err := n.Int64()
+		return int(i), err == nil
+	default:
+		return 0, false
+	}
+}
+
+// pagePolicyList trims the lookahead row from a mapped policy listing and
+// records whether another page follows and the cursor that reaches it.
+func pagePolicyList(mapped interface{}, limit, offset int) interface{} {
+	result, ok := mapped.(map[string]interface{})
+	if !ok {
+		return mapped
+	}
+	policies, _ := result["policies"].([]interface{})
+	hasMore := len(policies) > limit
+	if hasMore {
+		result["policies"] = policies[:limit]
+		result["next_cursor"] = strconv.Itoa(offset + limit)
+	}
+	result["has_more"] = hasMore
 	return result
 }
 
