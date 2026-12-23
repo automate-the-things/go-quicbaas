@@ -17,6 +17,7 @@ package containerruntime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -27,6 +28,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/opencontainers/cgroups"
+	"github.com/opencontainers/runc/libcontainer"
+	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -422,6 +426,57 @@ func TestRuntime_LeftoverAdoptAndReclaimAreSerialized(t *testing.T) {
 		assert.Empty(t, unit.engine.adopted)
 		unit.engine.mu.Unlock()
 	})
+}
+
+func TestLibcontainerEngine_Adopt_RefusesARecordThatDisagrees(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// recordSelf makes the engine record name this process as the init.
+		recordSelf bool
+		statStart  uint64
+	}{
+		{name: "another pid", recordSelf: true, statStart: 777},
+		{name: "another start time", statStart: 778},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			engine := newLibcontainerEngine(root)
+			fakeUnitProc(t, 1000)
+			init := exec.Command("sleep", "600")
+			require.NoError(t, init.Start())
+			pid := init.Process.Pid
+			t.Cleanup(func() { _ = init.Process.Kill(); _, _ = init.Process.Wait() })
+			writeFakeStat(t, pid, tc.statStart)
+
+			const id = "disagrees"
+			recordPid := pid
+			if tc.recordSelf {
+				recordPid = os.Getpid()
+			}
+			record := libcontainer.State{BaseState: libcontainer.BaseState{
+				ID:                   id,
+				InitProcessPid:       recordPid,
+				InitProcessStartTime: 777,
+				Created:              time.Now().UTC(),
+				Config: configs.Config{Cgroups: &cgroups.Cgroup{
+					Path:      "/adopt-test",
+					Resources: &cgroups.Resources{},
+				}},
+			}}
+			data, err := json.Marshal(record)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Join(root, id), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(root, id, "state.json"), data, 0o600))
+
+			_, err = engine.Adopt(id, pid, tc.statStart)
+			require.ErrorIs(t, err, ErrUnitStateUnreadable)
+			assert.Contains(t, err.Error(), "engine records init")
+			engine.mu.Lock()
+			assert.Empty(t, engine.containers)
+			engine.mu.Unlock()
+			require.NoError(t, init.Process.Signal(syscall.Signal(0)), "the child still runs")
+		})
+	}
 }
 
 // fakeSignal is an os.Signal that is not a syscall.Signal.
