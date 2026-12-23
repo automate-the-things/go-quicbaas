@@ -82,8 +82,11 @@ sh "$root/scripts/repro-check.sh" HEAD HEAD > "$work/rc.out" 2>&1 || rc=$?
 # --- two builds of HEAD from two exports are identical -----------------------
 # HOME=/home/agent: quicbaasd holds /home/agent/.config/opencode as a sandbox
 # mount target, so that home is in the source and no leak of the builder.
+# REPRO_SHARED_GOCACHE=1 keeps this check to a few links on a warm cache in
+# every `make test`; `make repro-check` compiles leg B in full, from an empty
+# cache, and the stub-go case below proves that it does.
 rc=0
-HOME=/home/agent sh "$root/scripts/repro-check.sh" > "$work/check.out" 2>&1 || rc=$?
+HOME=/home/agent REPRO_SHARED_GOCACHE=1 sh "$root/scripts/repro-check.sh" > "$work/check.out" 2>&1 || rc=$?
 if [ "$rc" != 0 ]; then
   bad "repro-check.sh of HEAD exited $rc: $(tail -n 20 "$work/check.out")"
 else
@@ -91,6 +94,50 @@ else
     bad "repro-check.sh did not compare $bin and its .sha256: $(tail -n 5 "$work/check.out")"
   grep -qF "repro-check: two builds of $(git -C "$root" rev-parse HEAD) are identical" "$work/check.out" ||
     bad "repro-check.sh did not report HEAD identical: $(tail -n 5 "$work/check.out")"
+fi
+
+# --- leg B compiles for itself ----------------------------------------------
+# A stub go first on PATH logs the GOCACHE of each `go build` and writes a
+# fixed asset; anything else goes to the real go. By default leg B's cache is
+# another than the caller's; with REPRO_SHARED_GOCACHE=1 both are the caller's.
+realgo=$(command -v go)
+mkdir -p "$work/stubbin"
+printf '%s\n' '#!/bin/sh' \
+  'if [ "$1" = build ]; then' \
+  "  printf '%s\\n' \"\$GOCACHE\" >> \"\$STUB_GO_LOG\"" \
+  '  o=' \
+  '  while [ "$#" -gt 0 ]; do if [ "$1" = -o ]; then o=$2; fi; shift; done' \
+  '  printf "stub asset\n" > "$o"' \
+  '  exit 0' \
+  'fi' \
+  "exec '$realgo' \"\$@\"" > "$work/stubbin/go"
+chmod +x "$work/stubbin/go"
+# stub_check <log> [VAR=value...]: repro-check.sh of HEAD with the stub go.
+stub_check() {
+  local log=$1 rc=0
+  shift
+  : > "$log"
+  env "$@" STUB_GO_LOG="$log" PATH="$work/stubbin:$PATH" sh "$root/scripts/repro-check.sh" > "$log.out" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || bad "repro-check.sh with a stub go ($*) exited $rc: $(tail -n 10 "$log.out")"
+}
+stub_check "$work/stub-own.log" REPRO_SHARED_GOCACHE=
+mapfile -t own < "$work/stub-own.log"
+if [ "${#own[@]}" != 2 ] || [ "${own[0]}" != "$GOCACHE" ] || [ -z "${own[1]}" ] || [ "${own[1]}" = "$GOCACHE" ]; then
+  bad "leg B did not build from a cache of its own: $(tr '\n' ' ' < "$work/stub-own.log")"
+fi
+grep -qF "(leg B compiled from an empty build cache)" "$work/stub-own.log.out" ||
+  bad "repro-check.sh did not say leg B compiled from an empty cache: $(tail -n 3 "$work/stub-own.log.out")"
+stub_check "$work/stub-shared.log" REPRO_SHARED_GOCACHE=1
+mapfile -t shared < "$work/stub-shared.log"
+if [ "${#shared[@]}" != 2 ] || [ "${shared[0]}" != "$GOCACHE" ] || [ "${shared[1]}" != "$GOCACHE" ]; then
+  bad "REPRO_SHARED_GOCACHE=1 did not keep the caller's cache in both legs: $(tr '\n' ' ' < "$work/stub-shared.log")"
+fi
+grep -qF "(shared build cache: leg B only linked again)" "$work/stub-shared.log.out" ||
+  bad "repro-check.sh did not say the cache was shared: $(tail -n 3 "$work/stub-shared.log.out")"
+rc=0
+REPRO_SHARED_GOCACHE=yes sh "$root/scripts/repro-check.sh" > "$work/rc.out" 2>&1 || rc=$?
+if [ "$rc" != 2 ] || ! grep -qF "REPRO_SHARED_GOCACHE" "$work/rc.out"; then
+  bad "REPRO_SHARED_GOCACHE=yes exited $rc, want 2 naming it: $(cat "$work/rc.out")"
 fi
 
 # --- put back: BuildTime from the clock in each leg --------------------------

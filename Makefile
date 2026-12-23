@@ -1689,7 +1689,10 @@ check-repro-putback: ## Prove a double build of HEAD compares identical and fail
 # machine from two exports, the second in another path, umask, time zone and
 # locale, then compared by scripts/repro-compare.sh: exit 1 names each file
 # that differs or holds a builder's path or host. Cross-compiles twelve
-# binaries per leg; REPRO_TARGETS and RELEASE_BUILD_CMDS narrow it.
+# binaries per leg; REPRO_TARGETS and RELEASE_BUILD_CMDS narrow it. Leg B
+# compiles from an empty build cache (with -trimpath a shared cache would let
+# it only link again), so a full run needs the time and the disk space, under
+# TMPDIR, of a cold build of every target.
 repro-check: ## Build every release target of COMMIT (default HEAD) twice and fail naming each file that differs
 	@sh scripts/repro-check.sh $(COMMIT)
 
