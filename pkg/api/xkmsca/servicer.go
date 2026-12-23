@@ -556,8 +556,15 @@ func (a *xkmsCAServicer) RevokeCertificate(ctx context.Context, req *xkmstranspo
 }
 
 // GenerateCRL produces a signed PEM-encoded CRL covering all currently
-// revoked certificates.
-func (a *xkmsCAServicer) GenerateCRL(ctx context.Context, _ *xkmstransport.GenerateCRLRequest) (*xkmstransport.GenerateCRLResponse, error) {
+// revoked certificates. The CRL is the CA's whole list, whichever tenant asks.
+// A request that names a tenant other than the caller's is refused before the
+// CA is called; a nil request or an empty tenant is not checked.
+func (a *xkmsCAServicer) GenerateCRL(ctx context.Context, req *xkmstransport.GenerateCRLRequest) (*xkmstransport.GenerateCRLResponse, error) {
+	if req != nil && req.TenantID != "" {
+		if _, err := a.resolveTenant(ctx, "generate crl", req.TenantID); err != nil {
+			return nil, err
+		}
+	}
 	ca := a.trustedCA()
 	crlDER, err := ca.GenerateCRL(ctx)
 	if err != nil {
