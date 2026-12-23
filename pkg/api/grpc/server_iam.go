@@ -1425,6 +1425,18 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 			return nil, convertIAMError(err)
 		}
 		policy.Spec = parsed.Spec
+		if existing.LoadError != nil {
+			// A flagged record's stored header did not decode, so the
+			// corrected document supplies it. The name, tenant and
+			// creation time stay those of the stored record.
+			policy.APIVersion = parsed.APIVersion
+			policy.Kind = parsed.Kind
+			policy.Metadata.Description = parsed.Metadata.Description
+			policy.Metadata.Labels = parsed.Metadata.Labels
+			policy.Metadata.Priority = parsed.Metadata.Priority
+		}
+		// A document that parsed strictly repairs a flagged record.
+		policy.LoadError = nil
 	}
 	if rules != nil {
 		// Structured rules replace the stored rules; the stored subjects
