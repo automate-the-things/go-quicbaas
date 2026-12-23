@@ -2728,18 +2728,41 @@ the IAM or policy (PEP) layer in process. It binds go-qrdb's central tenant
 key, the same key `qrdbsdk.ContextWithTenant` writes, so:
 
 - every `pkg/iam` tenant check (`iam.ResolveRequestTenant`, and each service
-  that reads `pkg/tenantctx.FromContext`) acts for `id` and refuses any other
-  tenant;
+  that reads `pkg/tenantctx.FromContext`) reads `id` as the caller's tenant;
 - a go-qrdb PEP check scoped by the context reads `id`; the host needs no
   separate `qrdbsdk.ContextWithTenant` call.
 
+The binding names the caller's tenant; what that tenant may reach is each
+service's own authorization rule, not the binding's. A system-tenant caller
+keeps the broader reach a service grants it on purpose: for example, the
+delegated-admin assignment calls for a caller (`pkg/iam/admin_assignment_scope.go`)
+give a system-tenant caller the unscoped behaviour and confine any other
+caller to assignments wholly in its own tenant. A host must not read a
+binding as a promise that every service refuses every other tenant.
+
 `transport.ContextWithTenant(ctx, id)` is the SDK's request metadata: the
-tenant a call through an `sdk/go` transport names. A call through a transport
-needs only it: the embedded transport binds it as the server's tenant (and
-refuses it when it names a tenant other than the caller's authenticated one),
-and the network transports send it on the wire. It never writes go-qrdb's key
-itself, so a named tenant cannot overwrite an authenticated one, and a host
-calling the IAM or PEP layer directly binds with `tenantctx.WithTenant`.
+tenant a call through an `sdk/go` transport names. It never writes go-qrdb's
+key itself, so a named tenant cannot overwrite an authenticated one, and a
+host calling the IAM or PEP layer directly binds with `tenantctx.WithTenant`.
+How far it reaches depends on the transport:
+
+- the embedded transport binds it as the server's tenant on every call, and
+  refuses it when it names a tenant other than the caller's authenticated
+  one;
+- the gRPC transport sends it as `x-tenant-id` metadata on every call, but the
+  server reads that metadata only on KV and secrets calls, where it refuses
+  any tenant but the caller's own; the orchestrator, FIDO2 and
+  federated-login calls also carry it in the request message;
+- the REST transport sends it on KV and secrets calls (`X-Tenant-ID` header),
+  on the orchestrator's backend and session listings (`tenant_id` query), and
+  in the path of RBAC and FIDO2 calls;
+- the MCP transport adds it as `tenant_id` to the scheduler, orchestrator,
+  FIDO2, KV, secrets and agents tool calls whose arguments name no tenant.
+
+No network transport scopes a PEP call with it. A PEP call over the network
+names its tenant in the request: set both `CheckRequest.TenantID` and
+`CheckRequest.Subject.TenantID`, because gRPC `CheckBatch` and the REST calls
+read only the subject's.
 
 ## Secret value re-exports (`sdk/go/secret`)
 
