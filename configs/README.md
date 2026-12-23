@@ -1,144 +1,73 @@
-# QuicBaaS Configuration Files
+# QuicBaaS configuration files
 
-This directory contains pre-configured deployment templates for different use cases.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-## Configuration Options
+This directory holds example configuration files for `quicbaasd`. Every key a file may set, with its type, default and environment variable, is in the [configuration reference](../docs/deployment/configuration.md).
 
-| Config | Storage Backend | Raft | Persistence | Use Case |
-|--------|-----------------|------|-------------|----------|
-| `memory.yaml` | memory | No | No | Testing, ephemeral data |
-| `file-local.yaml` | file | No | Yes | Development, debugging |
-| `pebble-local.yaml` | pebble | No | Yes | Single-node, performance |
-| `raft-single-node.yaml` | raft | Yes (1 node) | Yes | Raft testing, CI/CD |
-| `raft-3-node/` | raft | Yes (3 nodes) | Yes | Production, HA |
+## Files
 
-## Quick Start
+| File | `storage.backend` | Starts as shipped | Use |
+|---|---|---|---|
+| `memory.yaml` | `memory` | Yes | Tests; nothing is kept |
+| `file-local.yaml` | `file` | Yes | Development; one file per key |
+| `pebble-local.yaml` | `pebble` | Yes | One node with PebbleDB |
+| `raft-single-node.yaml` | `raft` | No | One Raft node |
+| `raft-3-node/node1.yaml` … `node3.yaml` | `raft` | No | Three Raft nodes |
 
-### In-Memory (Testing)
+`raft` is not a storage backend. `quicbaasd` validates the configuration at start and refuses `storage.backend: raft` with: `storage backend 'raft' is no longer valid; use server.mode='cluster' or 'devcluster' for Raft consensus with any storage backend (memory, file, pebble)`. To run Raft from one of the `raft-*` files, set `storage.backend` to `memory`, `file` or `pebble` and `server.mode` to `cluster`.
 
-No persistence, fastest startup:
+The files also carry blocks that are not keys of the configuration (`server.quic`, and `cluster` and `membership` in the 3-node files). The loader ignores them.
+
+## Start a node
 
 ```bash
-# Native
 quicbaasd --config configs/memory.yaml
+quicbaasd --config configs/file-local.yaml
+quicbaasd --config configs/pebble-local.yaml
+```
 
-# Docker
+Without `--config`, `quicbaasd` looks for `quicbaas.yaml` or `config.yaml` in `/etc/quicbaas`, `$HOME/.quicbaas` and `.`, and uses its defaults when it finds none.
+
+## Docker Compose files
+
+The files in `configs/docker/` set the node through `QUICBAAS_*` environment variables, except the 3-node file, which mounts `configs/raft-3-node/nodeN.yaml` as `/etc/quicbaas/config.yaml`.
+
+| File | Host ports (REST, gRPC) | Notes |
+|---|---|---|
+| `docker-compose.memory.yaml` | 8443, 9443 | `QUICBAAS_STORAGE_BACKEND=memory` |
+| `docker-compose.file-local.yaml` | 8443, 9443 | `file` backend |
+| `docker-compose.pebble-local.yaml` | 8443, 9443 | `pebble` backend |
+| `docker-compose.raft-single-node.yaml` | 8443, 9443; Raft 63000 | Sets `QUICBAAS_STORAGE_BACKEND=raft`, which is refused |
+| `docker-compose.raft-3-node.yaml` | node1 8444, 9444; node2 8445, 9445; node3 8446, 9446 | Maps to container ports 8443 and 9443 |
+
+```bash
 docker compose -f configs/docker/docker-compose.memory.yaml up
 ```
 
-### File-Based Local (Development/Debugging)
+## Ports
 
-Simple file-based persistence (each key is a file):
+| Listener | Key | Default | Single-node files | `raft-3-node/node1`, `node2`, `node3` |
+|---|---|---|---|---|
+| REST | `server.rest.port` | 8443 | 8443 | 8081, 8082, 8083 |
+| gRPC | `server.grpc.port` | 9443 | 9443 | 9091, 9092, 9093 |
+| MCP | `server.mcp.port` | 11443 | 11443 | 11081, 11082, 11083 |
+| Unix socket | `server.unix.socket` | `$HOME/quicbaas.sock` | `/var/run/quicbaas.sock` | `/var/run/quicbaas-nodeN.sock` |
+| Raft | `raft.raft_address` | `127.0.0.1:63000` | `127.0.0.1:63000` | `nodeN:63000` |
 
-```bash
-# Native
-quicbaasd --config configs/file-local.yaml
+The 3-node Compose file maps host ports to container ports 8443 and 9443, while the node files set REST 808N and gRPC 909N; the published ports reach no listener until the two agree.
 
-# Docker
-docker compose -f configs/docker/docker-compose.file-local.yaml up
-```
+## Settings to change first
 
-### PebbleDB Local (Performance)
+- `storage.backend`: `memory`, `file` or `pebble` (default `pebble`).
+- `server.mode`: `standalone`, `cluster` or `devcluster`.
+- `server.rest.port`, `server.grpc.port`, `server.mcp.port`: listener ports.
+- `storage.data_dir`: data directory (default `/var/lib/quicbaas`); `storage.wal_dir` follows it as `<data_dir>/wal` unless set.
+- `storage.cache_size`: cache size in bytes (default 256 MiB).
+- `logging.level`: `debug`, `info`, `warn` or `error`.
+- `security.*`: TLS files, client authentication and authorization. TLS cannot be turned off.
 
-Single-node with persistence, no Raft overhead:
+## See also
 
-```bash
-# Native
-quicbaasd --config configs/pebble-local.yaml
-
-# Docker
-docker compose -f configs/docker/docker-compose.pebble-local.yaml up
-```
-
-### Single-Node Raft (Development/CI)
-
-Raft consensus with single node for testing distributed behavior:
-
-```bash
-# Native
-quicbaasd --config configs/raft-single-node.yaml
-
-# Docker
-docker compose -f configs/docker/docker-compose.raft-single-node.yaml up
-```
-
-### 3-Node Raft Cluster (Production)
-
-Production-ready cluster tolerating 1 node failure:
-
-```bash
-# Docker (recommended)
-docker compose -f configs/docker/docker-compose.raft-3-node.yaml up
-
-# Native (start each node separately)
-quicbaasd --config configs/raft-3-node/node1.yaml
-quicbaasd --config configs/raft-3-node/node2.yaml
-quicbaasd --config configs/raft-3-node/node3.yaml
-```
-
-## Docker Compose Files
-
-Located in `configs/docker/`:
-
-| File | Description |
-|------|-------------|
-| `docker-compose.memory.yaml` | In-memory single node |
-| `docker-compose.file-local.yaml` | File-based single node |
-| `docker-compose.pebble-local.yaml` | PebbleDB single node |
-| `docker-compose.raft-single-node.yaml` | Single-node Raft |
-| `docker-compose.raft-3-node.yaml` | 3-node Raft cluster |
-
-## Endpoints
-
-### Single Node Configurations
-
-- REST API: https://localhost:8443
-- gRPC: localhost:9443
-- QUIC: localhost:10443
-- MCP: localhost:11443
-
-### 3-Node Cluster
-
-Each node exposes different ports:
-
-| Node | REST | gRPC |
-|------|------|------|
-| node1 | https://localhost:8443 | localhost:9443 |
-| node2 | https://localhost:8444 | localhost:9444 |
-| node3 | https://localhost:8445 | localhost:9445 |
-
-All nodes can handle client requests; the cluster will route to the appropriate leader.
-
-## Storage Backends
-
-QuicBaaS supports four storage backends configured via `storage.backend`:
-
-- **memory**: In-memory storage. No persistence. Fastest startup, ideal for testing.
-- **file**: Simple file-based storage. Each key is a file. For debugging and development.
-- **pebble**: Direct PebbleDB backend. Fast, single-node. For performance-critical single-node deployments.
-- **raft**: Raft consensus + PebbleDB. Multi-node cluster with strong consistency and fault tolerance.
-
-## Customization
-
-Copy any configuration file and modify as needed:
-
-```bash
-cp configs/pebble-local.yaml my-config.yaml
-# Edit my-config.yaml
-quicbaasd --config my-config.yaml
-```
-
-Key settings to customize:
-
-- `storage.backend` - Storage backend type (memory, file, pebble, raft)
-- `server.rest.port` / `server.grpc.port` - API ports
-- `server.quic.port` / `server.mcp.port` - Additional protocol ports
-- `storage.data_dir` - Data directory path
-- `storage.cache_size` - Memory cache size
-- `logging.level` - Log verbosity (trace, debug, info, warn, error)
-- `security.*` - TLS, authentication, encryption
-
-## See Also
-
-- [Cluster Documentation](../docs/cluster/README.md)
-- [Full Configuration Reference](../.quicbaas.example.yaml)
+- [Configuration reference](../docs/deployment/configuration.md)
+- [Cluster guide](../docs/cluster/user.md)
+- [Annotated example configuration](../.quicbaas.example.yaml)
