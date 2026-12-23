@@ -92,9 +92,11 @@ func WithBasicAuth(username, password string) Option {
 // calls whose secret is in the body or URL rather than in a header: token
 // refresh, token introspection, login and passkey completion, MFA
 // enrollment and challenge, identity link, federation provider create and
-// update, and the invite calls. It is for local development only. It never
-// relaxes the barrier-secret rule, the tenant
-// barrier verbs' plaintext refusal, the SO PIN guard or the redirect policy.
+// update, the invite calls, and the calls that carry secret and parameter
+// values, provider credentials, imported private keys, or secret generator
+// and storage backend configuration. It is for local development only. It
+// never relaxes the barrier-secret rule, the tenant barrier verbs' plaintext
+// refusal, the SO PIN guard or the redirect policy.
 func WithInsecurePlaintextCredentials() Option {
 	return func(t *Transport) {
 		t.insecurePlaintextCredentials = true

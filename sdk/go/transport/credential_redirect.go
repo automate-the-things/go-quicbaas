@@ -63,7 +63,9 @@ func HasCredentialHeader(h http.Header) bool {
 // carriesCredential reports whether req carries a caller credential: a
 // credential header (see HasCredentialHeader), or the SDK's internal mark
 // that its body or URL carries a secret (a refresh token, a one-time code,
-// an invite token, a passkey assertion, an unseal share). net/http gives a
+// an invite token, a passkey assertion, an unseal share, a secret or
+// parameter value, a provider credential, an imported private key, or the
+// configuration of a secret generator or storage backend). net/http gives a
 // redirect hop the first request's context, so the mark holds for the chain.
 func carriesCredential(req *http.Request) bool {
 	return HasCredentialHeader(req.Header) || bodysecret.Marked(req.Context())
@@ -88,7 +90,9 @@ func redirectHostPort(u *url.URL) string {
 // net/http's default of stopping after ten redirects). When the first request
 // of the chain carried a credential header (see HasCredentialHeader), or the
 // SDK marked it as carrying a secret in its body or URL (a refresh token, a
-// one-time code, an invite token, an unseal share), a redirect is refused
+// one-time code, an invite token, an unseal share, a secret or parameter
+// value, a provider credential, an imported private key, or the configuration
+// of a secret generator or storage backend), a redirect is refused
 // with ErrInsecureRedirect, before anything is sent to it, when its URL is
 // not https, when its host differs from the first hop's as written, or when
 // its host:port (default port filled in) differs from the first hop's: a

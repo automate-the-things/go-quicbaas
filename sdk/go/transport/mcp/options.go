@@ -95,9 +95,11 @@ func WithAuthToken(token string) Option {
 // tool calls whose secret is in the tool arguments, the request body, rather
 // than in a header: login, token refresh and introspection, passkey
 // completion, MFA, identity link, federation provider, invite, barrier,
-// ceremony and credential calls. It is for local development only. It never
-// relaxes the SO PIN guard, the PIN and DEK
-// hop guards or the redirect policy.
+// ceremony and credential calls, and the calls that carry secret and
+// parameter values, provider credentials, imported private keys, or secret
+// generator and storage backend configuration. A raw call of such a tool is
+// covered too. It is for local development only. It never relaxes the SO PIN
+// guard, the PIN and DEK hop guards or the redirect policy.
 func WithInsecurePlaintextCredentials() Option {
 	return func(t *Transport) {
 		t.insecurePlaintextCredentials = true

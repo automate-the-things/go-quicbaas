@@ -26,12 +26,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// ErrPlaintextIntrospection is the refusal of IntrospectionLivenessChecker to
+// errPlaintextIntrospection is the refusal of IntrospectionLivenessChecker to
 // send a token to an introspection endpoint, or a redirect hop of it, that is
 // not https. The token and any client credentials would cross the network in
-// clear text. It is returned wrapped in a *LivenessCheckError and is never a
-// store outage.
-var ErrPlaintextIntrospection = errors.New("platformtoken: refusing to send the token to an introspection endpoint that is not https")
+// clear text. It is the cause of a *LivenessCheckError and is never a store
+// outage.
+var errPlaintextIntrospection = errors.New("platformtoken: refusing to send the token to an introspection endpoint that is not https")
 
 // TokenInactiveError indicates an online liveness check reported the token as
 // inactive: it has been revoked, or its subject (user/service account) has been

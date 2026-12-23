@@ -110,7 +110,7 @@ func TestIntrospectionLivenessChecker_RefusesInsecureHops(t *testing.T) {
 				srv := httptest.NewServer(target)
 				defer srv.Close()
 				active, err := check(t, auth.apply, srv.URL, srv.Client())
-				refused(t, active, err, ErrPlaintextIntrospection)
+				refused(t, active, err, errPlaintextIntrospection)
 				if n := target.hits.Load(); n != 0 {
 					t.Fatalf("the plain http endpoint received %d requests, want 0", n)
 				}

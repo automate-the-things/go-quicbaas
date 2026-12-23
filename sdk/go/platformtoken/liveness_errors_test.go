@@ -68,8 +68,8 @@ func TestIsStoreUnavailable(t *testing.T) {
 		srv := httptest.NewServer(http.NotFoundHandler())
 		defer srv.Close()
 		_, err := NewIntrospectionLivenessChecker(srv.URL, srv.Client()).CheckLiveness(context.Background(), "tok", nil)
-		if !errors.Is(err, ErrPlaintextIntrospection) {
-			t.Fatalf("CheckLiveness against plain http = %v, want ErrPlaintextIntrospection", err)
+		if !errors.Is(err, errPlaintextIntrospection) {
+			t.Fatalf("CheckLiveness against plain http = %v, want errPlaintextIntrospection", err)
 		}
 		return err
 	}

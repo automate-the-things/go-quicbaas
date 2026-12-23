@@ -103,8 +103,8 @@ type introspectionResponse struct {
 
 // guardedClient returns the client CheckLiveness sends with: a shallow copy
 // of the configured client whose transport refuses to send the request over
-// plain http (ErrPlaintextIntrospection) and whose redirect policy refuses a
-// hop to http or to another host (sdktransport.ErrInsecureRedirect). The
+// plain http and whose redirect policy refuses a hop to http or to another
+// host; either refusal is the cause of the *LivenessCheckError. The
 // request body carries the token being checked, so every hop must be https,
 // with or without client credentials. The caller's client and
 // http.DefaultClient are never changed.
@@ -114,7 +114,7 @@ func (c *IntrospectionLivenessChecker) guardedClient() *http.Client {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	guarded.Transport = sdktransport.PlaintextCredentialGuard(base, ErrPlaintextIntrospection)
+	guarded.Transport = sdktransport.PlaintextCredentialGuard(base, errPlaintextIntrospection)
 	guarded.CheckRedirect = sdktransport.CredentialRedirectPolicy(c.httpClient.CheckRedirect)
 	return &guarded
 }
@@ -122,9 +122,10 @@ func (c *IntrospectionLivenessChecker) guardedClient() *http.Client {
 // CheckLiveness POSTs the raw token to the introspection endpoint and returns
 // the active flag. Any transport, status, or decode failure is returned as a
 // *LivenessCheckError so the caller can fail closed. The endpoint and every
-// redirect hop must be https on the same host: a plain http endpoint fails
-// with ErrPlaintextIntrospection and an insecure redirect with
-// sdktransport.ErrInsecureRedirect, both before the token is sent.
+// redirect hop must be https on the same host: a plain http endpoint and
+// an insecure redirect are refused before the token is sent, and the refusal
+// is the cause of the *LivenessCheckError (sdktransport.ErrInsecureRedirect
+// for a redirect).
 func (c *IntrospectionLivenessChecker) CheckLiveness(ctx context.Context, token string, _ *Claims) (bool, error) {
 	form := url.Values{}
 	form.Set("token", token)
