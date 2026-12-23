@@ -324,10 +324,21 @@ func osUnknownVarint(m proto.Message, num protowire.Number) (uint64, bool) {
 	return u, true
 }
 
+// errSoftDeleteUnsupported refuses a DeleteObject without Permanent: the
+// server keeps no soft-deleted copy.
+var errSoftDeleteUnsupported = errors.NewInvalidInput("grpc.objectstorage.DeleteObject",
+	"soft delete is not supported: set Permanent to delete the object and its backend copies")
+
 func osDeleteObject(ctx context.Context, client pb.ObjectStorageServiceClient, req interface{}) (interface{}, error) {
 	r, ok := req.(*objectstorage.DeleteObjectRequest)
 	if !ok || r == nil {
 		return nil, osInvalidRequest("DeleteObject")
+	}
+	// permanent=false is the contract's soft delete, which the server does
+	// not keep (it removes the object and its backend copies): refuse it
+	// here, before any request is sent.
+	if !r.Permanent {
+		return nil, errSoftDeleteUnsupported
 	}
 	resp, err := client.DeleteObject(ctx, &pb.DeleteObjectRequest{
 		Key:       r.Key,
