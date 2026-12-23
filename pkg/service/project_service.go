@@ -25,7 +25,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
@@ -564,8 +563,10 @@ type projectServiceImpl struct {
 	fleet   orchestration.FleetNodeLister
 	agents  AgentRefChecker
 
-	// bindings is read by DeleteProject: a bound project is refused.
-	bindings sdlc.BindingReader
+	// inUse is read by DeleteProject: a project in use is refused. It may
+	// also seal the project and fence the delete (ProjectInUseSealer,
+	// ProjectDeleteFence).
+	inUse ProjectInUseChecker
 
 	// fenceRenewTicks is a test seam: the ticks a delete renews its fence
 	// on. Nil means a ticker every deleteFenceRenewEvery.
@@ -676,74 +677,8 @@ func (s *projectServiceImpl) SetAgentRefChecker(checker AgentRefChecker) {
 	s.agents = checker
 }
 
-// SetBindingReader wires the SDLC binding store DeleteProject consults. The
-// server binds it on every node whose qrdb node has a tenant store resolver,
-// whether or not the SDLC module runs there, because bindings persist in the
-// tenant keyspace either way. A node with no resolver has no binding store,
-// so no binding can exist; without a reader a delete proceeds.
-func (s *projectServiceImpl) SetBindingReader(bindings sdlc.BindingReader) {
-	s.bindings = bindings
-}
-
-// refuseBound returns a *ProjectBoundError when the project has an SDLC
-// binding, and the read error when the binding store cannot be read: a store
-// that cannot answer does not prove the project is unbound.
-func (s *projectServiceImpl) refuseBound(ctx context.Context, tenantID, projectID string) error {
-	if s.bindings == nil {
-		return nil
-	}
-	_, err := s.bindings.GetBinding(ctx, tenantID, projectID)
-	if err == nil {
-		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
-	}
-	if stderrors.Is(err, sdlc.ErrNotFound) {
-		return nil
-	}
-	return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
-}
-
-// ProjectBindingSealer is the binding store's seal of a project's empty
-// binding slot, so a binding write pending from before cannot apply.
-type ProjectBindingSealer interface {
-	SealBindingSlot(ctx context.Context, tenantID, projectID string) (bool, error)
-}
-
-// sealBindings seals projectID's binding slot under the delete fence: a
-// binding found there refuses the delete with *ProjectBoundError, and a seal
-// that fails refuses it as an unreadable binding store does.
-func (s *projectServiceImpl) sealBindings(ctx context.Context, tenantID, projectID string) error {
-	sealer, ok := s.bindings.(ProjectBindingSealer)
-	if !ok || sealer == nil {
-		return nil
-	}
-	bound, err := sealer.SealBindingSlot(ctx, tenantID, projectID)
-	if err != nil {
-		return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
-	}
-	if bound {
-		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
-	}
-	return nil
-}
-
-// ProjectDeleteFence is the delete's half of the fence that closes the window
-// between its binding check and the delete (go-quicbaas#1303). The SDLC store
-// implements it beside the bindings; a binding reader without it gets the
-// unfenced check.
-type ProjectDeleteFence interface {
-	FenceProjectDelete(ctx context.Context, tenantID, projectID string) (string, error)
-	ClearProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error
-	MarkProjectDeleted(ctx context.Context, tenantID, projectID, token string) error
-	RenewProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error
-	PendProjectDelete(ctx context.Context, tenantID, projectID, token string) error
-	ReleaseProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error
-}
-
 // fenceSettleTimeout bounds the detached write that settles a delete's fence.
 const fenceSettleTimeout = 30 * time.Second
-
-// deleteFenceRenewEvery is how often a delete in flight renews its fence.
-const deleteFenceRenewEvery = sdlc.DeleteFenceTTL / 3
 
 // fenceDelete places the delete fence and returns what settles it, by
 // fenceOutcome: fenceDeleted once the project is gone turns the fence into a
@@ -753,7 +688,7 @@ const deleteFenceRenewEvery = sdlc.DeleteFenceTTL / 3
 // a failed record delete the store settled in place, releases it;
 // fenceLeftHeld leaves it held. A fence that
 // cannot be placed refuses the delete, as an unreadable binding store does;
-// another delete in flight refuses it with *sdlc.DeleteInProgressError. The
+// another delete in flight refuses it with *ProjectDeleteInProgressError. The
 // settle runs detached from the request's cancellation: a fence left behind
 // blocks binds of the project until it goes stale, and a tombstone not written
 // would let a late bind stand on the deleted project. settle reports a
@@ -766,18 +701,18 @@ const deleteFenceRenewEvery = sdlc.DeleteFenceTTL / 3
 // record delete: from then on the fence never goes stale, and holds until a
 // tombstone or a release after the store settled the record.
 func (s *projectServiceImpl) fenceDelete(ctx context.Context, tenantID, projectID string) (settle func(fenceOutcome) error, check, pend func() error, err error) {
-	fence, ok := s.bindings.(ProjectDeleteFence)
+	fence, ok := s.inUse.(ProjectDeleteFence)
 	if !ok || fence == nil {
 		noop := func() error { return nil }
 		return func(fenceOutcome) error { return nil }, noop, noop, nil
 	}
 	token, err := fence.FenceProjectDelete(ctx, tenantID, projectID)
 	if err != nil {
-		var inProgress *sdlc.DeleteInProgressError
+		var inProgress *ProjectDeleteInProgressError
 		switch {
 		case stderrors.As(err, &inProgress):
 			return nil, nil, nil, err
-		case stderrors.Is(err, sdlc.ErrNotFound):
+		case stderrors.Is(err, orchestration.ErrProjectNotFound):
 			// A tombstone: the project was deleted under this request.
 			return nil, nil, nil, &ProjectNotFoundError{TenantID: tenantID, ProjectID: projectID}
 		}
@@ -1509,7 +1444,7 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 		return nil, s.convertStoreError(err)
 	}
 
-	// Fenced BEFORE the binding check, so a bind that commits after the check
+	// Fenced BEFORE the in-use check, so a bind that commits after the check
 	// sees the fence and withdraws (go-quicbaas#1303).
 	settle, check, pend, err := s.fenceDelete(ctx, req.TenantID, req.ProjectID)
 	if err != nil {
@@ -1526,13 +1461,13 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 	// The slot is sealed under the fence, so a binding write still pending
 	// from an abandoned bind cannot land after this delete
 	// (go-quicbaas#1303).
-	if err := s.sealBindings(ctx, req.TenantID, req.ProjectID); err != nil {
+	if err := s.sealInUse(ctx, req.TenantID, req.ProjectID); err != nil {
 		return nil, err
 	}
 
 	// Refused before the teardown, so a refused delete leaves the managed
 	// workspace intact.
-	if err := s.refuseBound(ctx, req.TenantID, req.ProjectID); err != nil {
+	if err := s.refuseInUse(ctx, req.TenantID, req.ProjectID); err != nil {
 		return nil, err
 	}
 
@@ -1646,7 +1581,7 @@ func (s *projectServiceImpl) convertStoreError(err error) error {
 	case stderrors.As(err, &deleting):
 		// A delete is tearing the project down: a version conflict the
 		// transports already answer as one (go-quicbaas#1679).
-		return &sdlc.DeleteInProgressError{TenantID: deleting.TenantID, ProjectID: deleting.ProjectID}
+		return &ProjectDeleteInProgressError{TenantID: deleting.TenantID, ProjectID: deleting.ProjectID}
 	case stderrors.As(err, &storeNotFound):
 		return &ProjectNotFoundError{
 			TenantID:  storeNotFound.TenantID,

@@ -15,6 +15,7 @@ package sdlc
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -114,6 +115,30 @@ func (s *Store) GetBinding(ctx context.Context, tenantID, projectID string) (*Pr
 	// again so a later write addresses the same slot.
 	binding.ID = entityIDFor(projectID)
 	return binding, nil
+}
+
+// ProjectInUse reports whether projectID has a binding: the engine's project
+// service refuses to delete a project in use (service.ProjectInUseChecker).
+// A store that cannot be read returns the error, never false: an unreadable
+// store does not prove the project is unbound.
+func (s *Store) ProjectInUse(ctx context.Context, tenantID, projectID string) (bool, error) {
+	_, err := s.GetBinding(ctx, tenantID, projectID)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrNotFound):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// SealProjectInUse is SealBindingSlot under the engine's name
+// (service.ProjectInUseSealer): a delete seals the project's empty binding
+// slot right after placing its fence, and a slot holding the binding reports
+// the project in use.
+func (s *Store) SealProjectInUse(ctx context.Context, tenantID, projectID string) (bool, error) {
+	return s.SealBindingSlot(ctx, tenantID, projectID)
 }
 
 // PutBinding creates or replaces the binding for its project, stamping a

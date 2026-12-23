@@ -30,7 +30,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
@@ -761,9 +760,9 @@ func (m *MockQuicBaaS) SetPromptService(svc *service.PromptService) {
 	m.promptService = svc
 }
 
-// SetProjectBindingReader is a no-op: a test that needs a delete checked
-// against bindings wires the reader onto its own project service.
-func (m *MockQuicBaaS) SetProjectBindingReader(sdlc.BindingReader) {}
+// SetProjectInUseChecker is a no-op: a test that needs a delete checked
+// against a checker wires it onto its own project service.
+func (m *MockQuicBaaS) SetProjectInUseChecker(service.ProjectInUseChecker) {}
 
 // Database returns nil for the mock.
 func (m *MockQuicBaaS) Database() service.DatabaseService {
