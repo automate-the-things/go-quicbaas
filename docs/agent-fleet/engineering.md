@@ -104,8 +104,9 @@ every `--heartbeat-interval` (30s).
 | other 4xx | terminal |
 
 Three consecutive `Reregisterer` failures (`maxConsecutiveReregisterFailures`)
-surface `ReregisterFailedError` (`ErrNodeReRegisterFailed`) and the process
-exits so systemd restarts the unit.
+surface `ReregisterFailedError` (`ErrNodeReRegisterFailed`) and `fleet serve`
+stops the daemon within its shutdown grace, reports the cause and exits with
+status 1, so systemd restarts the unit.
 
 Server side, `HandleFleetNodeHeartbeat` calls `tryRecoverFleetHeartbeat`
 (`handlers_fleet_heartbeat_recover.go`) when the node is not found: a valid
