@@ -16,10 +16,11 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"math"
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // FleetNodeHealthReason is why a fleet node is, or is not, healthy.

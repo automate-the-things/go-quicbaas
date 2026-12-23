@@ -17,11 +17,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"math"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // healthyHostMetrics is a fully measured sample of a quiet host collected at.

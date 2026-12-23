@@ -16,10 +16,11 @@ package orchestration
 import (
 	"encoding/json"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"math"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 func TestFleetHeartbeatReport_ObservationOfNothing(t *testing.T) {

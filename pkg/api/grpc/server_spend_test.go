@@ -15,7 +15,6 @@ package grpc
 
 import (
 	"context"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"testing"
 	"time"
 
@@ -26,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 

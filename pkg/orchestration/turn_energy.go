@@ -15,10 +15,11 @@ package orchestration
 
 import (
 	"context"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // =============================================================================

@@ -15,12 +15,12 @@ package server
 
 import (
 	"context"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 

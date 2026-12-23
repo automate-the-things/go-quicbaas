@@ -5,13 +5,13 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 

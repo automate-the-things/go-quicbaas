@@ -15,8 +15,9 @@ package orchestration
 
 import (
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // HostMetrics is one fleet node's host-wide state at one heartbeat: CPU, load,

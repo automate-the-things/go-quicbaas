@@ -15,9 +15,9 @@ package fleetparity
 
 import (
 	"context"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
