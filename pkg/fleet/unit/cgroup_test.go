@@ -3,8 +3,10 @@ package unit
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -79,6 +81,40 @@ func TestCgroupManager_RefusesANameThatIsNotOneComponent(t *testing.T) {
 	}
 	_, err := os.Stat(filepath.Join(root, "escape"))
 	assert.True(t, os.IsNotExist(err))
+}
+
+
+// Kill ends every process of a leaf, also one outside the unit's process
+// group: through cgroup.kill where the kernel has it, else each process of
+// cgroup.procs (#3689).
+func TestCgroupManager_KillEndsEveryProcessOfTheLeaf(t *testing.T) {
+	root := t.TempDir()
+	manager := &CgroupManager{Root: root, Parent: "units"}
+	require.NoError(t, manager.Kill("absent"), "an absent leaf holds nothing to kill")
+
+	withKill := filepath.Join(root, "units", "proxy")
+	require.NoError(t, os.MkdirAll(withKill, 0o750))
+	writeLeafFile(t, withKill, "cgroup.kill", "0")
+	require.NoError(t, manager.Kill("proxy"))
+	written, err := os.ReadFile(filepath.Join(withKill, "cgroup.kill"))
+	require.NoError(t, err)
+	assert.Equal(t, "1", string(written))
+
+	escaped := exec.Command("sleep", "1000")
+	escaped.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	require.NoError(t, escaped.Start())
+	exited := make(chan struct{})
+	go func() { _ = escaped.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = escaped.Process.Kill(); <-exited })
+	oldKernel := filepath.Join(root, "units", "routing")
+	require.NoError(t, os.MkdirAll(oldKernel, 0o750))
+	writeLeafFile(t, oldKernel, "cgroup.procs", strconv.Itoa(escaped.Process.Pid)+"\n")
+	require.NoError(t, manager.Kill("routing"))
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a process listed in cgroup.procs survived Kill")
+	}
 }
 
 // Without swap accounting the kernel provides no memory.swap.max, and Prepare

@@ -2,10 +2,12 @@ package unit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/fsnotify/fsnotify"
 )
@@ -163,8 +165,8 @@ func (m *CgroupManager) write(path, attribute, value string) error {
 // EBUSY. Remove therefore waits for "populated 0" in the leaf's cgroup.events
 // (the kernel raises a modify event on that file when the value changes) and
 // only then removes the directory. A leaf still populated when ctx ends is an
-// error, and the supervisor logs it rather than retrying, because that means
-// a process outlived its own teardown.
+// error, and the supervisor reports it (UnitTeardownError) rather than
+// relaunching, because that means a process outlived its own teardown.
 func (m *CgroupManager) Remove(ctx context.Context, name string) error {
 	if !m.Enabled() {
 		return nil
@@ -184,6 +186,44 @@ func (m *CgroupManager) Remove(ctx context.Context, name string) error {
 
 // awaitEmpty returns once the leaf at path holds no process. A leaf, or a
 // cgroup.events file, that does not exist holds nothing to wait for.
+// Kill ends every process in a unit's leaf with SIGKILL, including one that
+// left the unit's process group: through cgroup.kill where the kernel has it
+// (5.14), else one by one from cgroup.procs. An absent leaf holds nothing to
+// kill. Remove then waits for the leaf to empty.
+func (m *CgroupManager) Kill(name string) error {
+	if !m.Enabled() {
+		return nil
+	}
+	path, err := m.leafPath(name)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(path, "cgroup.kill")); err == nil {
+		return m.write(path, "cgroup.kill", "1")
+	}
+	procs := filepath.Join(path, "cgroup.procs")
+	content, err := os.ReadFile(procs) // #nosec G304 -- a leaf interface file under the configured cgroup tree
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return &CgroupError{Path: procs, Op: "read", Cause: err}
+	}
+	for _, field := range strings.Fields(string(content)) {
+		pid, err := strconv.Atoi(field)
+		if err != nil {
+			return &CgroupFormatError{Path: procs, Line: field}
+		}
+		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return &CgroupError{Path: procs, Op: "kill " + field, Cause: err}
+		}
+	}
+	return nil
+}
+
 func awaitEmpty(ctx context.Context, path string) (err error) {
 	events := filepath.Join(path, "cgroup.events")
 	if _, statErr := os.Stat(events); os.IsNotExist(statErr) {

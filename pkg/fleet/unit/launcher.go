@@ -101,7 +101,9 @@ type Child interface {
 	// Wait blocks until the process exits and returns its exit error, nil on
 	// a clean exit.
 	Wait() error
-	// Signal sends a signal to the process.
+	// Signal sends a signal to every process of the unit (for ExecLauncher,
+	// its process group), also after the leader is reaped; signal 0 probes
+	// whether any is left. os.ErrProcessDone means none is.
 	Signal(sig os.Signal) error
 }
 
@@ -148,7 +150,7 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	// asked to stop instead, so it can run its own stop path; escalating to
 	// SIGKILL is the supervisor's job, bounded by StopTimeout.
 	cmd.Cancel = func() error {
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		if err := signalGroup(cmd.Process.Pid, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}
 		return nil
@@ -186,4 +188,24 @@ func (c *execChild) PID() int { return c.cmd.Process.Pid }
 
 func (c *execChild) Wait() error { return c.cmd.Wait() }
 
-func (c *execChild) Signal(sig os.Signal) error { return c.cmd.Process.Signal(sig) }
+// Signal signals the unit's whole process group, which the leader leads
+// (Setpgid), so descendants are signalled with it, even once the leader is
+// reaped. A group with no process left is os.ErrProcessDone.
+func (c *execChild) Signal(sig os.Signal) error {
+	s, ok := sig.(syscall.Signal)
+	if !ok {
+		return errors.New("unit: unsupported signal " + sig.String())
+	}
+	return signalGroup(c.cmd.Process.Pid, s)
+}
+
+// signalGroup sends sig to the process group pgid.
+func signalGroup(pgid int, sig syscall.Signal) error {
+	if err := syscall.Kill(-pgid, sig); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	return nil
+}
