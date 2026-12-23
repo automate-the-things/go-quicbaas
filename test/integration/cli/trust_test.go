@@ -93,9 +93,11 @@ func TestTrustCrossSignedRoots(t *testing.T) {
 // TestTrustAutoImportAIA: a chain whose certificate names no issuer URL is
 // accepted on every transport and imports nothing from the network. go-xkms's
 // ImportIssuingCAs returns nil for a self-signed certificate or one with no
-// AIA URL, so the call succeeds.
+// AIA URL, so the call succeeds. It acts as a tenant admin: trust:write is a
+// tenant-only scope, refused to the system tenant on purpose, and a tenant's
+// Admin role holds it.
 func TestTrustAutoImportAIA(t *testing.T) {
-	RunForAllTransports(t, "TrustAutoImportAIA", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "TrustAutoImportAIA", "trust-aia", func(t *testing.T, runner *TestRunner) {
 		stdout, _, err := runner.Run(TrustAutoImportAIACommand(writeSelfSignedPEM(t)))
 		require.NoError(t, err, "trust auto-import-aia should succeed")
 
@@ -111,9 +113,12 @@ func TestTrustAutoImportAIA(t *testing.T) {
 
 // TestTrustPublishDANEWithoutPublisher: with no DANE publisher registered,
 // publish-dane reaches the service on every transport and is refused as not
-// configured, not as an unknown route or an auth failure.
+// configured, not as an unknown route or an auth failure. It acts as a tenant
+// admin: trust:write is a tenant-only scope, refused to the system tenant on
+// purpose, and a tenant's Admin role holds it, so the refusal it sees is the
+// service's and not the scope check's.
 func TestTrustPublishDANEWithoutPublisher(t *testing.T) {
-	RunForAllTransports(t, "TrustPublishDANEWithoutPublisher", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "TrustPublishDANEWithoutPublisher", "trust-dane", func(t *testing.T, runner *TestRunner) {
 		stdout, stderr, err := runner.Run(TrustPublishDANECommand("trust-e2e.example", 443, writeSelfSignedPEM(t)))
 		require.Error(t, err, "publish-dane without a publisher should fail")
 
