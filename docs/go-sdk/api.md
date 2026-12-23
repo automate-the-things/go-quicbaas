@@ -66,7 +66,7 @@ type Client interface {
     Query() QueryClient
 
     // Cluster operations
-    Cluster() ClusterClient
+    ClusterMgmt() ClusterManagementService
     Health() HealthClient
 
     // Security operations
@@ -575,78 +575,47 @@ func Execute(ctx context.Context, req *QueryRequest) (*QueryResponse, error)
 
 ---
 
-## ClusterClient
+## Cluster membership and rebalancing
 
-Provides cluster management operations.
-
-### Status
-
-Returns the current cluster status.
-
-```go
-func Status(ctx context.Context) (*ClusterStatus, error)
-```
-
-**ClusterStatus:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ClusterID | string | Unique cluster identifier |
-| LeaderID | string | Current leader node ID |
-| Members | []ClusterMember | List of cluster members |
-| Healthy | bool | Overall cluster health |
-
-### Nodes
-
-Returns information about all cluster nodes.
+The SDK has no cluster client of its own: cluster membership and rebalancing
+are go-qrdb's cluster services, reached through `ClusterMgmt().QRDBCluster()`.
+It returns a `*qrdbcluster.Clients` (`sdk/go/qrdbcluster`). Over gRPC, Unix,
+REST and QUIC each call carries the client's bearer, and over MCP its token or
+login. See [Cluster API](../cluster/api.md) for
+the transport rules.
 
 ```go
-func Nodes(ctx context.Context) (*NodesResponse, error)
+cc, err := client.ClusterMgmt().QRDBCluster()
+if err != nil {
+    return err
+}
+members, err := cc.Membership.Members(ctx, 1)
 ```
 
-**NodesResponse:**
+**Membership** (`qrdbcluster.Membership`):
 
-| Field | Type | Description |
-|-------|------|-------------|
-| Nodes | []NodeInfo | List of node information |
+| Method | Description |
+|--------|-------------|
+| `Members(ctx, shardID)` | The shard's replicas (`[]Member`) |
+| `Leader(ctx, shardID)` | The shard's leader replica ID, and whether it has one |
+| `LeaderEndpoint(ctx, shardID, protocol)` | The address the leader serves the protocol on |
+| `AddReplica(ctx, shardID, replicaID, raftAddr, identity)` | Adds a replica to the shard |
+| `RemoveReplica(ctx, shardID, replicaID)` | Removes a replica from the shard |
+| `WatchMembership(ctx, shardID)` | Streams membership snapshots until ctx is done |
 
-**NodeInfo:**
+An unknown shard returns `*qrdbcluster.ShardNotFoundError`, and a shard with no
+leader returns `*qrdbcluster.NoLeaderError`. When the leader's address for the
+protocol is unknown, `LeaderEndpoint` returns `*qrdbcluster.LeaderEndpointUnknownError`.
 
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Node identifier |
-| Name | string | Node name |
-| Address | string | Node address |
-| State | NodeState | NodeStateHealthy, NodeStateUnhealthy, NodeStateLeaving |
+**Rebalance** (`qrdbcluster.RebalanceClient`, nil when the transport has no
+rebalance service):
 
-### AddNode
-
-Adds a new node to the cluster.
-
-```go
-func AddNode(ctx context.Context, req *AddNodeRequest) error
-```
-
-**AddNodeRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Address | string | Address of the new node |
-| Name | string | Optional node name |
-
-### RemoveNode
-
-Removes a node from the cluster.
-
-```go
-func RemoveNode(ctx context.Context, req *RemoveNodeRequest) error
-```
-
-**RemoveNodeRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| NodeID | string | ID of the node to remove |
+| Method | Description |
+|--------|-------------|
+| `GetShardStats(ctx, shardID)` | Key count, byte count, leader and replica count of a shard |
+| `CreateRebalancePlan(ctx, req)` | A move plan that balances shards across nodes |
+| `ExecuteRebalance(ctx, plan)` | Executes the plan's moves |
+| `GetImbalanceReport(ctx)` | Per-node load and hotspots |
 
 ---
 
