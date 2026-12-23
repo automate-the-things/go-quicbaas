@@ -18,6 +18,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -929,6 +930,8 @@ func TestRunBackupCreateCommand(t *testing.T) {
 		encryptKey  string
 		expectError bool
 		errorMsg    string
+		// wantEncryption, when set, is the encryption the client must receive.
+		wantEncryption string
 	}{
 		{
 			name:        "successful backup with default compression",
@@ -964,7 +967,6 @@ func TestRunBackupCreateCommand(t *testing.T) {
 			encryption:  "aes256",
 			incremental: false,
 			storagePath: "/tmp/quicbaas-test-backups",
-			encryptKey:  "12345678901234567890123456789012", // Exactly 32 bytes
 			expectError: false,
 		},
 		{
@@ -995,8 +997,9 @@ func TestRunBackupCreateCommand(t *testing.T) {
 			incremental: false,
 			storagePath: "/tmp/quicbaas-test-backups",
 			encryptKey:  "",
-			expectError: true,
-			errorMsg:    "encryption key is required",
+			expectError: false,
+			// The node encrypts with its own key: none is needed here.
+			wantEncryption: string(backup.EncryptionAES256GCM),
 		},
 		{
 			name:        "encryption with invalid key length",
@@ -1007,17 +1010,21 @@ func TestRunBackupCreateCommand(t *testing.T) {
 			storagePath: "/tmp/quicbaas-test-backups",
 			encryptKey:  "short",
 			expectError: true,
-			errorMsg:    "encryption key must be exactly 32 bytes",
+			errorMsg:    "--encrypt-key is not supported",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			var gotReq *BackupCreateRequest
+			factoryCalled := false
 			// Set up mock for successful cases
 			if !tt.expectError {
 				backupClientFactory = func() (BackupClient, error) {
+					factoryCalled = true
 					return &MockBackupClient{
 						CreateBackupFunc: func(ctx context.Context, req *BackupCreateRequest) (*cli.BackupCreateResponse, error) {
+							gotReq = req
 							return &cli.BackupCreateResponse{
 								BackupID:  "backup-" + req.Name,
 								Type:      req.BackupType,
@@ -1032,12 +1039,14 @@ func TestRunBackupCreateCommand(t *testing.T) {
 
 			cmd := newBackupCreateCommand()
 
-			// Set flags
-			backupCompression = tt.compression
-			backupEncryption = tt.encryption
-			backupIncremental = tt.incremental
-			backupStoragePath = tt.storagePath
-			backupEncryptKey = tt.encryptKey
+			// Set flags as the user would, so the command sees them as set.
+			require.NoError(t, cmd.Flags().Set("compression", tt.compression))
+			require.NoError(t, cmd.Flags().Set("encryption", tt.encryption))
+			require.NoError(t, cmd.Flags().Set("incremental", strconv.FormatBool(tt.incremental)))
+			require.NoError(t, cmd.Flags().Set("storage-path", tt.storagePath))
+			if tt.encryptKey != "" {
+				require.NoError(t, cmd.Flags().Set("encrypt-key", tt.encryptKey))
+			}
 			backupOutputFormat = "table"
 
 			err := cmd.RunE(cmd, tt.args)
@@ -1049,6 +1058,11 @@ func TestRunBackupCreateCommand(t *testing.T) {
 				}
 			} else {
 				assert.NoError(t, err)
+				assert.True(t, factoryCalled)
+				require.NotNil(t, gotReq)
+				if tt.wantEncryption != "" {
+					assert.Equal(t, tt.wantEncryption, gotReq.Encryption)
+				}
 			}
 		})
 	}
@@ -3147,23 +3161,39 @@ func TestRunBackupCreateCommand_InvalidEncryptionType(t *testing.T) {
 }
 
 func TestRunBackupCreateCommand_AES256NoKey(t *testing.T) {
+	origFactory := backupClientFactory
 	origCompression := backupCompression
 	origEncryption := backupEncryption
 	origKey := backupEncryptKey
+	origStorageType := backupStorageType
 	defer func() {
+		backupClientFactory = origFactory
 		backupCompression = origCompression
 		backupEncryption = origEncryption
 		backupEncryptKey = origKey
+		backupStorageType = origStorageType
 	}()
 
-	cmd := newBackupCreateCommand()
-	backupCompression = "zstd"
-	backupEncryption = "aes256"
-	backupEncryptKey = ""
+	backupStorageType = "local"
+	var gotReq *BackupCreateRequest
+	backupClientFactory = func() (BackupClient, error) {
+		return &MockBackupClient{
+			CreateBackupFunc: func(ctx context.Context, req *BackupCreateRequest) (*cli.BackupCreateResponse, error) {
+				gotReq = req
+				return &cli.BackupCreateResponse{BackupID: "backup-enc", Success: true, Timestamp: time.Now()}, nil
+			},
+		}, nil
+	}
 
+	cmd := newBackupCreateCommand()
+	require.NoError(t, cmd.Flags().Set("encryption", "aes256"))
+
+	// The node encrypts with its own backup.encryption_key: no key is
+	// needed on the command line.
 	err := runBackupCreateCommand(cmd, []string{"test-backup"})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "encryption key is required")
+	require.NoError(t, err)
+	require.NotNil(t, gotReq)
+	assert.Equal(t, string(backup.EncryptionAES256GCM), gotReq.Encryption)
 }
 
 func TestRunBackupCreateCommand_AES256WrongKeyLength(t *testing.T) {
@@ -3181,9 +3211,10 @@ func TestRunBackupCreateCommand_AES256WrongKeyLength(t *testing.T) {
 	backupEncryption = "aes256"
 	backupEncryptKey = "tooshort"
 
+	// No request carries a key, so any --encrypt-key is refused.
 	err := runBackupCreateCommand(cmd, []string{"test-backup"})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "32 bytes")
+	assert.Contains(t, err.Error(), "--encrypt-key is not supported")
 }
 
 func TestRunBackupCreateCommand_IncrementalType(t *testing.T) {
