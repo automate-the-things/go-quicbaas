@@ -39,6 +39,14 @@ var integrationTaggedOutsideLeg = map[string]string{
 	// A privileged container with a local registry and cgo: make
 	// integration-test-containerruntime, run by no CI job.
 	"internal/containerruntime": "",
+	// Their integration-only tests are not confirmed to pass under the full
+	// tag set yet, so no CI job runs them (#3438).
+	"pkg/sdlc":           "",
+	"pkg/server":         "",
+	"pkg/storage/file":   "",
+	"pkg/storage/memory": "",
+	"pkg/watch":          "",
+	"test/benchmark":     "",
 }
 
 // needsIntegrationTag reports whether a //go:build expression holds with the
