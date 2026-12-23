@@ -84,8 +84,9 @@ func TenantFromPeerCert(ctx context.Context, cert *x509.Certificate, trustDomain
 		default:
 			// Foreign trust domain or malformed SAN: fail closed without
 			// consulting HRD, preserving the cause so a fail-closed caller can
-			// map it precisely.
-			return "", &TenantUnresolvedError{Cause: err}
+			// map it precisely. go-qrdb refuses an OU that disagrees with the
+			// SAN itself; name that cause.
+			return "", &TenantUnresolvedError{Cause: CertOUMismatchFromRefusal(cert, err)}
 		}
 	}
 
@@ -127,10 +128,45 @@ type CertOUTenantMismatchError struct {
 	OU string
 	// Tenant is the tenant the SPIFFE SAN names.
 	Tenant string
+	// Cause is go-qrdb's own refusal of the certificate, when go-qrdb found
+	// the disagreement first (its TenantFromCert applies the OU rule itself).
+	Cause error
 }
 
 func (e *CertOUTenantMismatchError) Error() string {
-	return fmt.Sprintf("certificate subject OU names tenant %q but its SPIFFE SAN names tenant %q", e.OU, e.Tenant)
+	msg := fmt.Sprintf("certificate subject OU names tenant %q but its SPIFFE SAN names tenant %q", e.OU, e.Tenant)
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap exposes go-qrdb's refusal, so errors.Is(err,
+// qrdbsdk.ErrInvalidClientCertificate) still holds.
+func (e *CertOUTenantMismatchError) Unwrap() error {
+	return e.Cause
+}
+
+// CertOUMismatchFromRefusal names the cause of go-qrdb's refusal of cert:
+// when cert's workload SPIFFE SAN parses and its subject OU names another
+// tenant, it returns *CertOUTenantMismatchError carrying refusal as its
+// Cause; otherwise it returns refusal unchanged.
+func CertOUMismatchFromRefusal(cert *x509.Certificate, refusal error) error {
+	if cert == nil || refusal == nil {
+		return refusal
+	}
+	id, err := qrdbsdk.WorkloadFromCert(cert)
+	if err != nil || id.TrustDomain == "" {
+		return refusal
+	}
+	if mismatch := CheckCertOUTenant(cert, id.TrustDomain); mismatch != nil {
+		var typed *CertOUTenantMismatchError
+		if errors.As(mismatch, &typed) {
+			typed.Cause = refusal
+			return typed
+		}
+	}
+	return refusal
 }
 
 // CheckCertOUTenant refuses a certificate whose subject OU names a tenant
