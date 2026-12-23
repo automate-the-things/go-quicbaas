@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -64,6 +65,30 @@ func (s *Server) webauthnCeremonyClient(tenantID string) *qrdbsdk.Client {
 		return nil
 	}
 	return client
+}
+
+// loginFactorClient is the factor client the login session issuer reads the
+// verified factor's owner and attestation through. A login has no caller
+// until its session is issued, so the read runs on the node's own user
+// auth-factor service in the login's tenant (webauthnCeremonyClient), as the
+// login ceremony itself does; every other call, and every call while the
+// node has no data plane, is the embedded client's.
+type loginFactorClient struct {
+	qrdbtransport.UserAuthFactorClient
+	ceremony func(tenantID string) *qrdbsdk.Client
+}
+
+// GetAuthFactor reads the factor in the context's tenant on the node's own
+// service, or through the embedded client when there is none.
+func (c *loginFactorClient) GetAuthFactor(ctx context.Context, req *qrdbtransport.AuthFactorGetRequest) (*qrdbtransport.AuthFactorGetResponse, error) {
+	if tenantID, ok := qrdbsdk.TenantFromContext(ctx); ok && tenantID != "" && c.ceremony != nil {
+		if client := c.ceremony(tenantID); client != nil {
+			if factors := client.UserAuthFactors(); factors != nil {
+				return factors.GetAuthFactor(ctx, req)
+			}
+		}
+	}
+	return c.UserAuthFactorClient.GetAuthFactor(ctx, req)
 }
 
 // nodeRoleCheckStorage is the role storage of the identity store tenant
