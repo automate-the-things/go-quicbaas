@@ -331,7 +331,7 @@ type Job struct {
 	// declares no ports and is never registered.
 	Grants    map[GrantKind]string `json:"grants,omitempty"`
 	CreatedAt time.Time            `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt time.Time            `json:"updated_at"`
 }
 
 // runPhase is where a run is: running until its completions succeed, its
