@@ -125,6 +125,12 @@ func TestTrustedCATools_TenantRefusalIsNotFound(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, notFound, toolErrorCode(err), "signCSR: %v", err)
 
+	_, err = registry.ExecuteTool(ctxA, "xkms.ca.generateCRL", map[string]interface{}{"tenant_id": "tenant-b"})
+	require.Error(t, err)
+	assert.Equal(t, notFound, toolErrorCode(err), "generateCRL: %v", err)
+	_, err = registry.ExecuteTool(ctxA, "xkms.ca.generateCRL", map[string]interface{}{"tenant_id": "tenant-a"})
+	require.NoError(t, err)
+
 	issued, err := registry.ExecuteTool(ctxA, "xkms.ca.issueCert", map[string]interface{}{
 		"profile": "client", "common_name": "alice", "validity_days": 1, "tenant_id": "tenant-a",
 	})

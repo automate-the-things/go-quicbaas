@@ -298,6 +298,16 @@ func TestTrustedCAServer_TenantCannotUseAnotherTenantsCA(t *testing.T) {
 	assert.Nil(t, signed)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "SignCSR for another tenant: %v", err)
 
+	crl, err := s.GenerateCRL(ctxA, &pb.TrustedCAGenerateCRLRequest{TenantId: "tenant-b"})
+	require.Error(t, err)
+	assert.Nil(t, crl)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "GenerateCRL for another tenant: %v", err)
+	for _, tenantID := range []string{"tenant-a", ""} {
+		crl, err = s.GenerateCRL(ctxA, &pb.TrustedCAGenerateCRLRequest{TenantId: tenantID})
+		require.NoError(t, err, "GenerateCRL with tenant_id %q", tenantID)
+		assert.NotEmpty(t, crl.CrlPem)
+	}
+
 	own, err := s.IssueCertificate(ctxA, &pb.TrustedCAIssueCertificateRequest{
 		Profile: "client", CommonName: "alice", ValidityDays: 1, TenantId: "tenant-a",
 	})
