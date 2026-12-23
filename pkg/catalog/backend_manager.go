@@ -58,9 +58,22 @@ type BackendConfig struct {
 
 	// Settings contains backend-specific configuration.
 	Settings map[string]string
+
+	// SecretTenant is the tenant whose secrets the references in Settings
+	// name. It is empty when Settings holds no secret reference.
+	SecretTenant string
+
+	// OpenSettings holds resolved credentials. They are laid over Settings
+	// only while the backend's store is opened, and are never kept by the
+	// manager nor returned with the configuration.
+	OpenSettings map[string]string `json:"-"`
 }
 
 // Clone creates a deep copy of the backend configuration.
+//
+// OpenSettings is left out: it holds resolved credentials, which are used
+// only to open the store. A clone is what the manager keeps and returns, so
+// leaving them out means a credential is never kept or read back.
 func (c *BackendConfig) Clone() *BackendConfig {
 	if c == nil {
 		return nil
@@ -73,6 +86,7 @@ func (c *BackendConfig) Clone() *BackendConfig {
 		Tier:          c.Tier,
 		Region:        c.Region,
 		MaxObjectSize: c.MaxObjectSize,
+		SecretTenant:  c.SecretTenant,
 	}
 
 	if c.Settings != nil {
@@ -227,6 +241,9 @@ type backendManager struct {
 	backends map[string]*backendEntry
 	mu       sync.RWMutex
 	closed   atomic.Bool
+
+	// open creates a backend's store from its type and settings.
+	open func(backendType string, settings map[string]string) (objectstore.Store, error)
 }
 
 // NewBackendManager creates a new backend manager.
@@ -241,6 +258,7 @@ func NewBackendManager(cfg *BackendManagerConfig) (BackendManager, error) {
 	return &backendManager{
 		config:   cfg,
 		backends: make(map[string]*backendEntry),
+		open:     config.CreateStorageBackendByType,
 	}, nil
 }
 
@@ -322,8 +340,20 @@ func (m *backendManager) RegisterBackend(name string, cfg *BackendConfig) error 
 		return NewBackendExistsError(name)
 	}
 
-	// Create the storage backend using the factory
-	storage, err := config.CreateStorageBackendByType(cfg.Type, cfg.Settings)
+	// Create the storage backend using the factory. Resolved credentials are
+	// laid over the settings in a new map, so neither of the caller's maps is
+	// written into and only the settings are kept.
+	settings := cfg.Settings
+	if len(cfg.OpenSettings) > 0 {
+		settings = make(map[string]string, len(cfg.Settings)+len(cfg.OpenSettings))
+		for k, v := range cfg.Settings {
+			settings[k] = v
+		}
+		for k, v := range cfg.OpenSettings {
+			settings[k] = v
+		}
+	}
+	storage, err := m.open(cfg.Type, settings)
 	if err != nil {
 		return NewBackendCreationError(name, err)
 	}
