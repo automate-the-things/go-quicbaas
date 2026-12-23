@@ -5,7 +5,7 @@ NPU. It is consumed by go-quicbaas's `npu` embedding provider
 (`pkg/embedding/npu.go`) over HTTP.
 
 Full documentation, including every measured number and the deployment
-procedure, is in [`docs/embeddings/npu.md`](../../docs/embeddings/npu.md).
+procedure, is in [`docs/embeddings/npu.md`](../../docs/embeddings/engineering.md#npu-embedding-provider).
 
 ## Why it exists as a sidecar
 

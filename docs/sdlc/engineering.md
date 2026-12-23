@@ -572,7 +572,7 @@ The same map also refuses the removed
 | `sdlc.max_webhook_body` | `sdlc.webhook.max_body` |
 | `sdlc.stage_event_flush_timeout` | nothing; job events are the engine's own stream |
 | `sdlc.agent_config_dir` | `orchestration.agent_config_dir` — the ONE knob; the engine puts it on every session it spawns (`JobLifecyclePolicy.AgentConfigDir`) |
-| `sdlc.worktree_root`, `sdlc.companions` | nothing; the daemon does no clone, copy or worktree. The worker's container clones the project and the project's `context_repos` itself — see [Autonomous projects](../orchestration/autonomy-and-dispatch.md) |
+| `sdlc.worktree_root`, `sdlc.companions` | nothing; the daemon does no clone, copy or worktree. The worker's container clones the project and the project's `context_repos` itself — see [Autonomous projects](../orchestration/engineering.md#autonomous-projects) |
 
 ### The worker image
 
@@ -580,7 +580,7 @@ The worker's [Agent](../software-factory/engineering.md#agents) names the contai
 session runs in. Naming one requires the sandbox for that project's workers.
 
 This repository builds one, and the daemon keeps it current by itself — see
-[the worker image refresh](../agent-fleet/worker-image.md):
+[the worker image refresh](../agent-fleet/engineering.md#the-worker-image-refresh):
 
 ```
 make build-worker-image      # quicbaas-software-factory-worker:<VERSION>-cc<claude-code>-cx<codex>
@@ -673,7 +673,7 @@ targets are `make image-build`, `image-build-dev`, `image-build-fips`,
 `image-run`, `image-run-fips`, `image-stop` and `image-push`.
 
 The build mounts the empty `gomodauth` secret (see
-[private-modules.md](../testing/private-modules.md)) and uses
+[private-modules.md](../testing/engineering.md#private-modules-in-the-docker-test-builds)) and uses
 `DEVCACHE_GOPROXY` when the caller sets it. Both images
 run with `GOPROXY=off`.
 
@@ -761,7 +761,7 @@ to the lead-driven `workflow` runner, and an `sdlc` job has no workflow.
 The daemon puts the `context_repos` list in the workspace spec it hands the container, and the runner clones
 each entry beside the project checkout, inside that container. The spec's
 shape and the checkout's obligations are in
-[Autonomous projects](../orchestration/autonomy-and-dispatch.md).
+[Autonomous projects](../orchestration/engineering.md#autonomous-projects).
 
 ## Review
 

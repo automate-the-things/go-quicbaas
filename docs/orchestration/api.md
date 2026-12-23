@@ -405,7 +405,7 @@ Arguments. The list tools also take `limit`, `offset`, `sort` and `q`. Where
 | `role` | The slot the session fills; the Agent must declare it |
 | `model` | Model name; the default is the project's or backend's |
 | `system_prompt` | System prompt |
-| `prompt_append` | Text added after the session's resolved prompt, at most 64 KiB. See [run-time prompt material](../software-factory/agents.md#run-time-prompt-material) |
+| `prompt_append` | Text added after the session's resolved prompt, at most 64 KiB. See [run-time prompt material](../software-factory/engineering.md#run-time-prompt-material) |
 | `work_dir` | Working directory; the default is the project path |
 | `sandbox_mode` | `default`, `required` or `none`. `sandboxed` is deprecated |
 | `host_affinity`, `host_affinity_strict` | Pin the session to a fleet node by name or host; strict fails when that node is offline |

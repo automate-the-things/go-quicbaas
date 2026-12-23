@@ -43,9 +43,9 @@ admission (`Quotas.MaxConcurrency`), the SDLC module (binding, workspace,
 publish), and the worker runtime (storage tier, context repositories, session
 rotation). Their mechanics are documented with them:
 [orchestration](../orchestration/),
-[autonomy and dispatch](../orchestration/autonomy-and-dispatch.md),
+[autonomy and dispatch](../orchestration/engineering.md#autonomous-projects),
 [SDLC](../sdlc/architecture.md), [agent fleet](../agent-fleet/architecture.md),
-[storage tiers](../software-factory/storage-tiers.md),
+[storage tiers](../software-factory/architecture.md#workspace-storage-tiers),
 [job admission](../accounts/architecture.md#the-lease) and
 [cost enforcement](../accounts/architecture.md#spend-limits).
 

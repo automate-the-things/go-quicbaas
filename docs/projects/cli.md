@@ -54,7 +54,7 @@ an API ([api.md](api.md#the-wire-shape-is-flat)).
 | `--clear-spend` | bool | remove every spend window |
 | `--gpu-minutes` | int64 | GPU budget; `0` is unlimited |
 | `--max-concurrency` | int | concurrent runs; `0` is unlimited |
-| `--workspace-tier` | string | `persistent` or `ephemeral` ([storage tiers](../software-factory/storage-tiers.md)) |
+| `--workspace-tier` | string | `persistent` or `ephemeral` ([storage tiers](../software-factory/architecture.md#workspace-storage-tiers)) |
 | `--workspace-tmpfs-mb` | int | ephemeral tmpfs size in MiB; `0` is unsized |
 | `--container-memory-mb` | int | container memory limit in MiB; `0` is the runtime default |
 | `--session-rotation` | string | `resume` (default) or `fresh` |

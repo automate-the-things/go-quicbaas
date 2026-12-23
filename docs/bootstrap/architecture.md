@@ -57,4 +57,4 @@ answer on every transport. The [API page](api.md#the-sealed-window) lists them.
 
 - [Engineering](engineering.md) · [API](api.md) · [CLI](cli.md) · [User guide](user.md)
 - [Composition](../composition/architecture.md)
-- [Barrier](../barrier/engineering.md#sealed-window-boot)
+- [Barrier](../barrier/engineering.md#sealed-window)

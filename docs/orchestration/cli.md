@@ -84,7 +84,7 @@ Arguments:
 - `<description>` - Task description (required)
 
 Flags:
-- `--lead <ref>` - The [Agent or pool](../software-factory/agents.md) the lead runs as:
+- `--lead <ref>` - The [Agent or pool](../software-factory/engineering.md#agents) the lead runs as:
   `<agent-id>`, `agent:<id>` or `pool:<id>`. The default is the project's
   default lead.
 - `--project <id>` - Project ID to scope the job
@@ -98,7 +98,7 @@ Flags:
   `debug`
 - `--prompt-append <text>` / `--prompt-append-file <path>` - Prompt material
   appended to every session the job spawns, the lead's included. `-` reads
-  stdin. At most 64 KiB. See [agents.md](../software-factory/agents.md#run-time-prompt-material).
+  stdin. At most 64 KiB. See [agents.md](../software-factory/engineering.md#run-time-prompt-material).
 
 ### orchestrator job status
 
@@ -162,7 +162,7 @@ Arguments:
 
 `quicbaas agents list|get|create -f|update <id> -f|delete|used-by` and
 `quicbaas agents pools list|get|create -f|update <id> -f|delete|used-by`
-manage the tenant's [Agents and pools](../software-factory/agents.md). Definitions are YAML or
+manage the tenant's [Agents and pools](../software-factory/engineering.md#agents). Definitions are YAML or
 JSON. Deleting an Agent or pool that something still references is refused,
 and the refusal lists every user. `create` and `update` need `-f`/`--file`.
 
@@ -243,7 +243,7 @@ Total: 2 backends
 
 ### orchestrator spawn
 
-Create a persistent agent session from a tenant [Agent or pool](../software-factory/agents.md),
+Create a persistent agent session from a tenant [Agent or pool](../software-factory/engineering.md#agents),
 or on a raw backend.
 
 ```bash

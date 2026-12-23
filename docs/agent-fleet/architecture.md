@@ -505,5 +505,5 @@ matching it.
 ## See also
 
 [engineering.md](engineering.md) · [cli.md](cli.md) · [api.md](api.md) ·
-[user.md](user.md) · [sandbox](../orchestration/sandbox.md) ·
+[user.md](user.md) · [sandbox](../orchestration/architecture.md#sandboxed-agent-execution) ·
 [scheduler](../scheduler/architecture.md)

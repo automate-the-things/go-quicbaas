@@ -104,7 +104,7 @@ depends on the mode:
 - An embedded server has no listener to unseal through, so it refuses to start
   with `EmbeddedSealedBootError`.
 
-See [Barrier](../barrier/engineering.md#sealed-window-boot).
+See [Barrier](../barrier/engineering.md#sealed-window).
 
 With the seal disabled, the ceremony services use an in-memory stack
 (`buildBootstrapCeremonyServices`). Its state is lost at restart.

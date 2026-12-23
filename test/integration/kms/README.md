@@ -468,8 +468,8 @@ When contributing new KMS tests:
 
 ## References
 
-- [KMS API Documentation](../../docs/kms/README.md)
-- [KMS Implementation](../../pkg/kms/)
-- [gRPC Client](../../pkg/api/grpc/)
-- [REST Handlers](../../pkg/api/rest/)
+- [KMS API Documentation](../../../docs/kms/api.md)
+- [KMS Implementation](../../../pkg/kms/)
+- [gRPC Client](../../../pkg/api/grpc/)
+- [REST Handlers](../../../pkg/api/rest/)
 - [Integration Test Guide](../README.md)

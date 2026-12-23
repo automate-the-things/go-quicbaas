@@ -120,5 +120,5 @@ all-permission `Owner` role is not created.
 ## See also
 
 - [Architecture](architecture.md) · [API](api.md) · [CLI](cli.md)
-- [Sealed-window boot](../barrier/engineering.md#sealed-window-boot)
+- [Sealed-window boot](../barrier/engineering.md#sealed-window)
 - [go-qrdb ceremony engineering](https://github.com/automate-the-things/go-qrdb/blob/main/docs/ceremony/engineering.md)
