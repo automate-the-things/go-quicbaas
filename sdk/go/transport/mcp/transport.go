@@ -176,7 +176,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// WithAuthToken or login, or one set through SetHeader) never follows
 	// a redirect to http or to another host:port. c is the built client or
 	// the shallow copy, so the caller's client is never mutated.
-	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
+	c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
 	t.client = c
 
 	// Mark as healthy initially
@@ -306,6 +306,11 @@ func canceledDuringRetryMessage(lastErr error) string {
 		return "request canceled during retry"
 	}
 	return "request canceled during retry; last attempt: " + lastErr.Error()
+}
+
+// isMCPSecretsService reports whether service is the static secrets service.
+func isMCPSecretsService(service string) bool {
+	return service == "quicbaas.Secrets" || service == "Secrets"
 }
 
 // doRequest executes a single MCP request via JSON-RPC.
@@ -668,8 +673,22 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
 		preserveEnvArgument(reqBody, arguments)
+	} else if isCluster {
+		// The membership tools read camelCase arguments (shardID, nodeID)
+		// the generic snake_case conversion does not produce.
+		arguments, err = clusterArguments(method, reqBody, t.convertToArguments)
+		if err != nil {
+			return nil, err
+		}
 	} else if isMCPKVService(service) {
-		arguments = t.kvArguments(method, reqBody)
+		// The named tenant travels as tenant_id; the server refuses any
+		// tenant but the caller's own.
+		arguments = applyTenantFromContext(ctx, t.kvArguments(method, reqBody))
+	} else if isMCPSecretsService(service) {
+		// The secrets tools take the named tenant as tenant_id, like KV; the
+		// server refuses any tenant but the caller's own. Without it a
+		// WithTenant client would run every call in its own tenant silently.
+		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
 	} else {
 		// Convert request to tool arguments using generic conversion
 		arguments = t.convertToArguments(reqBody)
@@ -1318,7 +1337,13 @@ func ToolName(service, method string) string {
 			return "quicbaas_health_" + camelToSnake(method)
 		}
 	case "Cluster":
+		// The cluster client's Nodes is served from the status tool, as
+		// the gRPC transport serves it; node membership tools carry no
+		// "cluster" segment (pkg/api/mcp/tools.go).
 		clusterToolMap := map[string]string{
+			"Nodes":              "quicbaas_cluster_status",
+			"AddNode":            "quicbaas_add_node",
+			"RemoveNode":         "quicbaas_remove_node",
 			"Rebalance":          "quicbaas_rebalance_cluster",
 			"GetRebalanceStatus": "quicbaas_rebalance_status",
 		}

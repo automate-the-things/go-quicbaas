@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
@@ -19,12 +18,6 @@ type Placer interface {
 	Release(ctx context.Context, tenant, workloadID string) error
 }
 
-// InstanceID names the service's instance of the given ordinal,
-// <name>.<namespace>-<ordinal>: the placement engine's workload ID for it.
-func (m *Manifest) InstanceID(ordinal int) string {
-	return m.FullName() + "-" + strconv.Itoa(ordinal)
-}
-
 // place asks the plane's placer for the node of the service's instance
 // before its first launch, holding the deploy's claim while it does, and
 // records the node and the placed workload on the record. A plane without a
@@ -35,7 +28,7 @@ func (p *Plane) place(ctx context.Context, cur *stored, svc *Service, m *Manifes
 	if p.placer == nil {
 		return cur, nil
 	}
-	req, err := m.PlacementRequest(m.InstanceID(0))
+	req, err := m.PlacementRequest(m.InstanceName(0))
 	var node string
 	if err == nil {
 		err = p.held(ctx, string(VerbDeploy), &cur, func(c context.Context) error {

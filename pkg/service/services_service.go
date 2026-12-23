@@ -8,10 +8,12 @@ import (
 	stderrors "errors"
 	"time"
 
+	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // ServicesService serves the service plane's seven lifecycle verbs (deploy,
@@ -59,6 +61,9 @@ type ServiceRecord struct {
 	UpdatedAt time.Time              `json:"updated_at"`
 	KeyID     string                 `json:"key_id"`
 	Manifest  *serviceplane.Manifest `json:"manifest"`
+	// Writer is the service's writer-class record (class api for a service
+	// the verbs deployed); nil only for a record stored without one.
+	Writer *writerclass.Record `json:"writer,omitempty"`
 }
 
 // ServicePlaneRuntime is what an application supplies for the service plane
@@ -119,29 +124,36 @@ func NewServicesService(resolve ServicePlaneResolver) ServicesService {
 	return &servicesService{resolve: resolve}
 }
 
-func (s *servicesService) plane(ctx context.Context) (*serviceplane.Plane, string, error) {
+// apiWriter is the writer-class record of the services verbs: class api,
+// what an infrastructure-as-code client manages.
+var apiWriter = writerclass.Record{Class: writerclass.ClassAPI}
+
+// plane answers the node's plane, the caller's tenant, and ctx carrying the
+// verbs' writer class (api): the class is set here, by the code path that
+// writes, never read from the request.
+func (s *servicesService) plane(ctx context.Context) (context.Context, *serviceplane.Plane, string, error) {
 	if s.resolve == nil {
-		return nil, "", ErrServicePlaneNotConfigured
+		return nil, nil, "", ErrServicePlaneNotConfigured
 	}
 	tenant, err := tenantctx.FromContext(ctx, "services")
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	if tenant == "" || tenantctx.IsSystem(tenant) {
-		return nil, "", ErrServicesTenant
+		return nil, nil, "", ErrServicesTenant
 	}
 	p, err := s.resolve(ctx)
 	if err != nil {
-		return nil, "", servicesError("ServicesService.resolve", err)
+		return nil, nil, "", servicesError("ServicesService.resolve", err)
 	}
-	return p, tenant, nil
+	return writerclass.WithWriter(ctx, apiWriter), p, tenant, nil
 }
 
 func (s *servicesService) Deploy(ctx context.Context, req *DeployServiceRequest) (*ServiceRecord, error) {
 	if req == nil || req.Manifest == nil {
 		return nil, ErrServicesNilRequest
 	}
-	p, tenant, err := s.plane(ctx)
+	ctx, p, tenant, err := s.plane(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -159,7 +171,7 @@ func (s *servicesService) Redeploy(ctx context.Context, req *RedeployServiceRequ
 	if req == nil || req.Release == nil {
 		return nil, ErrServicesNilRequest
 	}
-	p, tenant, err := s.plane(ctx)
+	ctx, p, tenant, err := s.plane(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +186,7 @@ func (s *servicesService) Undeploy(ctx context.Context, req *ServiceNameRequest)
 	if req == nil {
 		return ErrServicesNilRequest
 	}
-	p, tenant, err := s.plane(ctx)
+	ctx, p, tenant, err := s.plane(ctx)
 	if err != nil {
 		return err
 	}
@@ -206,7 +218,7 @@ func (s *servicesService) byName(ctx context.Context, req *ServiceNameRequest, o
 	if req == nil {
 		return nil, ErrServicesNilRequest
 	}
-	p, tenant, err := s.plane(ctx)
+	ctx, p, tenant, err := s.plane(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -233,6 +245,10 @@ func serviceRecord(svc *serviceplane.Service) *ServiceRecord {
 		UpdatedAt: svc.UpdatedAt,
 		KeyID:     svc.KeyID(),
 		Manifest:  &m,
+	}
+	if svc.Writer != (writerclass.Record{}) {
+		w := svc.Writer
+		rec.Writer = &w
 	}
 	if len(svc.Grants) > 0 {
 		rec.Grants = make(map[string]string, len(svc.Grants))
@@ -271,6 +287,12 @@ func servicesErrorCode(err error) errors.ErrorCode {
 // servicesError codes a plane failure. A failure that is already coded and
 // did not come from the plane (a resolver's typed error) keeps its code.
 func servicesError(op string, err error) error {
+	// A write the service's writer class refuses is the typed refusal on
+	// every transport, whatever sentinel the plane classified it under.
+	var refused *writerclass.RefusedError
+	if stderrors.As(err, &refused) {
+		return api.NewWriterClassRefusedError(op, refused)
+	}
 	var plane *serviceplane.ServiceError
 	var qb *errors.QBError
 	if !stderrors.As(err, &plane) && stderrors.As(err, &qb) {

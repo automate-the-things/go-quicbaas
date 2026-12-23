@@ -15,6 +15,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,11 @@ import (
 var (
 	// ErrDataDirRequired indicates a data directory path is required but was not provided.
 	ErrDataDirRequired = errors.New("data directory is required")
+
+	// ErrSecretsNeedNode indicates the secrets manager was started before the
+	// embedded qrdb node's client exists. Secrets live only on the node: there
+	// is no in-memory fallback store beside it.
+	ErrSecretsNeedNode = errors.New("secrets manager needs the embedded qrdb node")
 
 	// ErrEmbeddingNotCompiled is returned when embedding operations are attempted
 	// but the binary was not compiled with the vector build tag.
@@ -134,6 +140,27 @@ type LoginCeremonyUnavailableError struct{}
 func (e *LoginCeremonyUnavailableError) Error() string {
 	return "quicbaas/server: login ceremony unavailable (OIDC provider not yet bound)"
 }
+
+// FactorOwnerUnresolvedError is returned when a login names a verified
+// factor whose owning account could not be read: the lookup failed, the
+// record is absent, or it names no account. The factor's owner is the
+// account the session is issued to, so the login fails rather than resolve
+// the account from the subject string.
+type FactorOwnerUnresolvedError struct {
+	FactorID string
+	Cause    error
+}
+
+// Error implements the error interface.
+func (e *FactorOwnerUnresolvedError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("quicbaas/server: owner of login factor %q could not be read: %v", e.FactorID, e.Cause)
+	}
+	return fmt.Sprintf("quicbaas/server: login factor %q names no account", e.FactorID)
+}
+
+// Unwrap returns the lookup failure.
+func (e *FactorOwnerUnresolvedError) Unwrap() error { return e.Cause }
 
 // EmptyLoginTenantError is returned by the tenant-aware WebAuthn login
 // verifier when a challenge or verification is attempted without a tenant id.

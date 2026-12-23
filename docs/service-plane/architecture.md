@@ -61,6 +61,17 @@ MAC. go-trusted-platform implements the seam on its SDN and supplies it to the
 agent at startup, as it supplies `HostTPM`. With no attacher supplied a sandbox
 has loopback only, and any other network request is refused with a typed error.
 
+**Default network path.** On a node with no attacher the node agent carries a
+unit's connections (row `unit-network`). A service's name resolves inside the
+unit to a loopback address the agent listens on. The agent checks the tenant's
+`workload-network` documents for the calling unit, carries the connection over
+the mutually authenticated link between nodes, and the far agent hands it to a
+ready instance. `loadBalancer` ports and HTTP routes are served by the host's
+listener, and outbound connections leave through the host's egress path. The
+runtime still contains no network code and the unit still has no interface but
+loopback. An attacher replaces this path whole: a node has one or the other,
+never both.
+
 **Privileges.** A unit container runs with no-new-privileges and never as host
 uid 0 outside a privilege class.
 
@@ -252,13 +263,14 @@ its names under `ServicePlaneRuntime.Domain` (default: the trust domain).
 
 **Placement** reuses `pkg/scheduler/placement`. A plane composed with a
 placer (`ServicePlaneRuntime.Placer`) asks the engine, under the service's
-tenant, for the node of each instance (`<name>.<namespace>-<ordinal>`) before
+tenant, for the node of each instance (`<name>-<ordinal>.<namespace>`) before
 its first launch, before anything is granted: a placement no node satisfies
 refuses the deploy with `ErrPlacement` and leaves nothing behind. The record
 keeps the node and the placed workload; the node's launcher runs only an
 instance placed on its own node and answers any other with
-`ServiceNodeUnreachableError`. Undeploy releases the placement before it
-removes the record. A plane without a placer leaves the node to its launcher.
+`ServiceNodeUnreachableError`. Undeploy deletes the records the service
+owns, then releases the placement, then removes the record. A plane
+without a placer leaves the node to its launcher.
 `FleetDeployService`, the SSH
 install of the daemon itself, stays as node bootstrap. Its verbs are not
 service verbs.

@@ -81,18 +81,12 @@ func (e *InvalidTenantPrefixError) Unwrap() error {
 	return ErrInvalidTenantPrefix
 }
 
-// tenantContextKey is a context key for the tenant ID.
-// This is local to the orchestration package to avoid IAM build tag dependency.
-type tenantContextKey struct{}
-
-// TenantFromContext extracts the tenant ID from the orchestration context.
+// TenantFromContext extracts the tenant ID from the orchestration context: the
+// routing tenant core's tenant routing store reads (tenantctx.RoutingTenant).
+// The key is core's, so a record this package files under a tenant lands in
+// that tenant's store without core importing this package.
 func TenantFromContext(ctx context.Context) string {
-	if v := ctx.Value(tenantContextKey{}); v != nil {
-		if tenantID, ok := v.(string); ok {
-			return tenantID
-		}
-	}
-	return ""
+	return tenantctx.RoutingTenant(ctx)
 }
 
 // SystemTenantID is the reserved tenant a record is filed under when the
@@ -123,9 +117,10 @@ func StorageTenant(ctx context.Context) string {
 	return SystemTenantID
 }
 
-// ContextWithTenant returns a new context with the tenant ID set for orchestration.
+// ContextWithTenant returns a new context with the tenant ID set for
+// orchestration, bound as core's routing tenant (tenantctx.WithRoutingTenant).
 func ContextWithTenant(ctx context.Context, tenantID string) context.Context {
-	return context.WithValue(ctx, tenantContextKey{}, tenantID)
+	return tenantctx.WithRoutingTenant(ctx, tenantID)
 }
 
 // TenantGuard enforces strict tenant isolation for all orchestration operations.

@@ -55,6 +55,10 @@ type daemon struct {
 	mcpPort  int
 	socket   string
 	certsDir string
+
+	// extraConfig is appended to the rendered configuration: top-level YAML
+	// blocks a test's own daemon adds to the package daemon's settings.
+	extraConfig string
 }
 
 // TestMain starts the package daemon, runs the tests and stops it.
@@ -70,7 +74,7 @@ func runWithDaemon(m *testing.M) int {
 	}
 	defer os.RemoveAll(root)
 
-	d, err := startDaemon(root)
+	d, err := startDaemon(root, filepath.Join(root, "certs"), "")
 	if d != nil {
 		defer func() {
 			if stopErr := d.stop(); stopErr != nil {
@@ -99,19 +103,19 @@ func runWithDaemon(m *testing.M) int {
 	return code
 }
 
-// startDaemon writes the fixture certificates and starts quicbaasd with every
-// transport on, on a fresh data dir. No `quicbaasd init` runs: first boot
+// startDaemon writes the fixture certificates to certsDir (or adopts the set
+// already there) and starts quicbaasd with every transport on, on a fresh data
+// dir under root, with extraConfig appended to its configuration. No `quicbaasd init` runs: first boot
 // happens in start, which binds the fixture admin certificate through the
 // config's auth.bootstrap_admin_piv_cert_path, as the docker stack does. A non-nil daemon is returned
 // whenever the process was started, so the caller can stop it and print its
 // log even when readiness failed.
-func startDaemon(root string) (*daemon, error) {
+func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 	binary, err := resolveDaemonBinary()
 	if err != nil {
 		return nil, err
 	}
 
-	certsDir := filepath.Join(root, "certs")
 	topo, err := certfixture.LoadTopology(fixtureTopologyPath)
 	if err != nil {
 		return nil, fmt.Errorf("load fixture topology: %w", err)
@@ -139,10 +143,11 @@ func startDaemon(root string) (*daemon, error) {
 		mcpPort:  ports[2],
 		// Under root (a short os.MkdirTemp path) so the socket path stays
 		// well inside the Unix socket path limit.
-		socket:   filepath.Join(root, "qb.sock"),
-		certsDir: certsDir,
-		logPath:  filepath.Join(root, "quicbaasd.log"),
-		done:     make(chan struct{}),
+		socket:      filepath.Join(root, "qb.sock"),
+		certsDir:    certsDir,
+		extraConfig: extraConfig,
+		logPath:     filepath.Join(root, "quicbaasd.log"),
+		done:        make(chan struct{}),
 	}
 
 	cfgPath := filepath.Join(root, "quicbaas.yaml")
@@ -187,11 +192,13 @@ func startDaemon(root string) (*daemon, error) {
 	return d, nil
 }
 
-// renderConfig is the daemon's configuration: every transport on, the
-// fixture CA for TLS and PIV login, and the IAM trust domain and bootstrap
-// admin as test/integration/quicbaas.yaml sets them for the docker stack.
+// renderConfig is the daemon's configuration: every transport on, PIV login
+// on, and the IAM trust domain and bootstrap admin as
+// test/integration/quicbaas.yaml sets them for the docker stack, followed by
+// the daemon's extraConfig. The fixture CA reaches TLS and PIV login through
+// security.tls_ca_file (daemonEnv's QUICBAAS_SECURITY_TLS_CA_FILE), the one
+// client trust-anchor set.
 func renderConfig(d *daemon) string {
-	ca := certfixture.CACertPath(d.certsDir)
 	admin := filepath.Join(d.certsDir, fixtureAdminCertName+".crt")
 	return fmt.Sprintf(`server:
   grpc:
@@ -225,17 +232,20 @@ kms:
 secrets:
   enabled: true
 
+# The OCI registry at /v2 runs over the node's object-storage service.
+object_storage:
+  enabled: true
+
 iam:
   enabled: true
   mode: primary
   spiffe_trust_domain: %s
   piv_login:
     enabled: true
-    ca_file: %q
     allow_unattested: true
   tenants:
     isolation: strict
-`, d.grpcPort, d.restPort, d.mcpPort, d.socket, admin, helpers.IntegrationTrustDomain, ca)
+`, d.grpcPort, d.restPort, d.mcpPort, d.socket, admin, helpers.IntegrationTrustDomain) + d.extraConfig
 }
 
 // daemonEnv is the daemon's environment: loopback only, no discovery, the
@@ -261,7 +271,6 @@ func daemonEnv(d *daemon, dataDir string) []string {
 		"QUICBAAS_SECURITY_TLS_KEY_FILE=" + nodeKey,
 		"QUICBAAS_SECURITY_TLS_CA_FILE=" + ca,
 		"QUICBAAS_IAM_PIV_LOGIN_ENABLED=true",
-		"QUICBAAS_IAM_PIV_LOGIN_CA_FILE=" + ca,
 		"QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true",
 		"QUICBAAS_AUTH_ENABLED=true",
 		"QUICBAAS_AUTH_BOOTSTRAP_ADMIN=true",

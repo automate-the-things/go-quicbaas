@@ -211,6 +211,18 @@ type AppStorage interface {
 	ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
+// guardedDeleteUnsupportedError reports a store that cannot delete a key only
+// while it holds an expected value. A one-time record is never taken from such
+// a store: a read followed by a plain delete cannot decide which caller took it.
+type guardedDeleteUnsupportedError struct {
+	op string
+}
+
+// Error implements the error interface.
+func (e *guardedDeleteUnsupportedError) Error() string {
+	return e.op + ": the store has no guarded delete"
+}
+
 // TokenStorage defines the interface for OAuth2 token persistence.
 type TokenStorage interface {
 	// StoreAuthCode stores an authorization code.
@@ -221,6 +233,11 @@ type TokenStorage interface {
 
 	// DeleteAuthCode removes an authorization code (one-time use).
 	DeleteAuthCode(ctx context.Context, code string) error
+
+	// TakeAuthCode removes an authorization code and returns it, in one
+	// guarded operation: of concurrent takes of one code exactly one gets
+	// it, and every other gets a not-found error.
+	TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error)
 
 	// StoreToken stores an access or refresh token.
 	StoreToken(ctx context.Context, token *Token) error
@@ -242,6 +259,11 @@ type TokenStorage interface {
 
 	// ListTokensByUser retrieves tokens for a user.
 	ListTokensByUser(ctx context.Context, userID string) ([]*Token, error)
+
+	// ListTokensByOwner lists the tokens issued to the account with qrdb
+	// user id uid in tenantID, whatever subject each login method put on
+	// them. uid must be non-zero.
+	ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error)
 
 	// RevokeUserTokens revokes all tokens for a user.
 	RevokeUserTokens(ctx context.Context, userID string) error
@@ -335,6 +357,11 @@ type CreateTenantOptions struct {
 	// QRDBTenantProvisioner.UpdateEntitlements immediately after engine-side
 	// CreateTenant succeeds.
 	EngineEntitlements *qrdbsdk.Entitlements
+
+	// SelfRegistration, when set, records on the tenant that self-service
+	// registration created it and has not finished. Only the self-registration
+	// broker sets it; see Tenant.SelfRegistration.
+	SelfRegistration *TenantSelfRegistration
 }
 
 // UpdateTenantOptions contains options for updating a tenant.

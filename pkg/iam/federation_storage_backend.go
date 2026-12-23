@@ -952,12 +952,18 @@ func (s *BackendFederationStorage) DeleteUserLinks(ctx context.Context, userID u
 type BackendStateStorage struct {
 	kv      interfaces.KVStore
 	tenants tenantLister
+	// deleter is kv's guarded delete, or nil when kv has none; TakeState
+	// needs it and refuses without it.
+	deleter linkIndexConditionalDeleter
 }
 
 // NewBackendStateStorage constructs a persistent, per-tenant state store. The
 // tenants lister is optional and used only by CleanupExpired.
 func NewBackendStateStorage(kv interfaces.KVStore, tenants tenantLister) *BackendStateStorage {
-	return &BackendStateStorage{kv: kv, tenants: tenants}
+	// The guarded delete is a capability of the store, asserted once here and
+	// never emulated with a read followed by a plain delete.
+	deleter, _ := kv.(linkIndexConditionalDeleter)
+	return &BackendStateStorage{kv: kv, tenants: tenants, deleter: deleter}
 }
 
 var _ StateStorage = (*BackendStateStorage)(nil)
@@ -1004,6 +1010,39 @@ func (s *BackendStateStorage) DeleteState(ctx context.Context, token string) err
 	tenantID, fullToken := decodeTenantID(token)
 	ctx = withTenant(ctx, tenantID)
 	return s.kv.Delete(ctx, fedStateKey(fullToken))
+}
+
+// TakeState decodes the tenant, reads the state and removes it with a guarded
+// delete of the bytes it read. Only the caller whose delete removes the state
+// gets it; every other caller gets ErrStateNotFound. A store without a guarded
+// delete refuses the take.
+func (s *BackendStateStorage) TakeState(ctx context.Context, token string) (*LoginState, error) {
+	const op = "iam.federation.state.take"
+	if s.deleter == nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &guardedDeleteUnsupportedError{op: op}}
+	}
+	tenantID, fullToken := decodeTenantID(token)
+	ctx = withTenant(ctx, tenantID)
+	key := fedStateKey(fullToken)
+	data, err := s.kv.Get(ctx, key)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, ErrStateNotFound
+		}
+		return nil, err
+	}
+	deleted, err := s.deleter.CompareAndDelete(ctx, key, data)
+	if err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrStorage, Op: op, Err: err}
+	}
+	if !deleted {
+		return nil, ErrStateNotFound
+	}
+	var state LoginState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	return &state, nil
 }
 
 // CleanupExpired sweeps expired states per tenant. Without a tenantLister it
