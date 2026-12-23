@@ -510,11 +510,24 @@ func (p *remoteBackendPool) resolve(ctx context.Context, backend, projectID stri
 	// runs again from the registry with the same constraints (status, host
 	// affinity, capability, spawn admission), so a node disabled or moved
 	// meanwhile is not sent the call.
+	var lost *orchestration.FleetNode
 	for attempt := 0; attempt < remoteBackendBindAttempts; attempt++ {
 		built, ok, superseded := p.resolveOnce(ctx, backend, projectID)
-		if !superseded {
-			return built, ok
+		if superseded != nil {
+			lost = superseded
+			continue
 		}
+		if !ok && lost != nil {
+			// The request was placed on a node that has since gone; finding
+			// no replacement is not an ordinary miss, and it never falls
+			// through to a local backend of the same name. A refusal the
+			// reselection stashed itself stays the answer (first one wins).
+			p.logger.Warnf("remote resolver: no replacement for a superseded node: host=%s backend=%s", lost.Host, backend)
+			orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+				NodeID: lost.ID, Host: lost.Host, Backend: backend, Cause: errRemoteBindingChanged,
+			})
+		}
+		return built, ok
 	}
 	p.logger.Warnf("remote resolver: registrations kept changing: backend=%s", backend)
 	orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
@@ -525,7 +538,7 @@ func (p *remoteBackendPool) resolve(ctx context.Context, backend, projectID stri
 
 // resolveOnce selects a node for backend and binds its backend; superseded
 // reports that the selected registration changed while it was being bound.
-func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID string) (orchestration.AgentBackend, bool, bool) {
+func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID string) (orchestration.AgentBackend, bool, *orchestration.FleetNode) {
 	tenantID := orchestration.TenantFromContext(ctx)
 	hostAffinity := orchestration.HostAffinityFromContext(ctx)
 	gpuRequired := orchestration.GpuRequiredFromContext(ctx)
@@ -552,7 +565,7 @@ func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID 
 		allRegs = append(allRegs, regs...)
 	}
 	if len(allRegs) == 0 {
-		return nil, false, false
+		return nil, false, nil
 	}
 
 	// FRESHNESS DECIDES PLACEMENT ONLY. A new session is not sent to an agent
@@ -579,7 +592,7 @@ func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID 
 		refused := &orchestration.FleetCapacityRefusedError{Backend: backend, Refusals: refusals}
 		orchestration.StashResolveError(ctx, refused)
 		p.logger.Warnf("remote resolver: %v tenant=%s", refused, tenantID)
-		return nil, false, false
+		return nil, false, nil
 	}
 	if reg == nil {
 		noMatchErr := buildNoMatchError(backend, hostAffinity, gpuRequired, constraint)
@@ -593,15 +606,22 @@ func (p *remoteBackendPool) resolveOnce(ctx context.Context, backend, projectID 
 			orchestration.StashResolveError(ctx, noMatchErr)
 		}
 		p.logger.Warnf("remote resolver: %s tenant=%s strict=%v", noMatchErr.Error(), tenantID, strict)
-		return nil, false, false
+		return nil, false, nil
 	}
-	built, ok, superseded := p.bindBackend(ctx, reg, backend)
+	// One binding attempt only: a binding lost to a concurrent change (trust,
+	// another resolver's install) is not retried with this reg, which may no
+	// longer qualify; it is superseded, so selection runs again from the
+	// registry and the reservation below is released first.
+	built, ok, superseded, retry := p.bindBackendOnce(ctx, reg, backend)
 	if placing && !ok {
 		// Nothing was placed after all; the reservation would only skew the
 		// next ranking (and a selection run again reserves anew).
 		p.forgetPlacement(reg.Host)
 	}
-	return built, ok, superseded
+	if superseded || retry {
+		return nil, false, reg
+	}
+	return built, ok, nil
 }
 
 // chooseDaemon is pickDaemon made atomic with its record: under the placement
@@ -1224,6 +1244,10 @@ func (p *remoteBackendPool) bindBackendOnce(
 	}
 	instance, err := p.buildBackend(reg, backend)
 	if err != nil {
+		// The registry has confirmed reg, so an observed entry filed under
+		// another identity is obsolete: it stops taking new operations even
+		// though its replacement could not be built.
+		p.retireObsolete(reg, observed)
 		p.logger.Warnf("remote resolver: build RemoteACPBackend failed: host=%s backend=%s err=%v",
 			reg.Host, backend, err)
 		// A refusal the caller can act on travels as it is. Any other
@@ -1239,6 +1263,27 @@ func (p *remoteBackendPool) bindBackendOnce(
 			})
 		}
 		return nil, false, false, false
+	}
+	// PUBLICATION IS CHECKED AGAINST THE REGISTRY AGAIN: a re-enrolment, a
+	// disable or a removal committed while instance was being built leaves
+	// the cache untouched, so only the registry shows that reg is no longer
+	// the node's current registration. Both sides are bound under the trust
+	// generation of now: a trust change alone is storeBackend's to refuse.
+	current, err = p.registrationCurrent(ctx, reg, p.backendBinding(reg))
+	if err != nil || !current {
+		p.mu.Lock()
+		delete(p.links, instance)
+		p.mu.Unlock()
+		_ = instance.CloseAll()
+		if err != nil {
+			p.logger.Warnf("remote resolver: re-reading registration failed: host=%s backend=%s err=%v",
+				reg.Host, backend, err)
+			orchestration.StashResolveError(ctx, &orchestration.RemoteNodeUnusableError{
+				NodeID: reg.ID, Host: reg.Host, Backend: backend, Cause: err,
+			})
+			return nil, false, false, false
+		}
+		return nil, false, true, false
 	}
 	stored, ok := p.storeBackend(reg, backend, binding, observed, instance)
 	if !ok {
@@ -1261,15 +1306,52 @@ func (p *remoteBackendPool) registrationCurrent(ctx context.Context, reg *orches
 	}
 	current, err := p.registry.GetFleetNode(ctx, reg.TenantID, reg.ID)
 	if err != nil {
-		if dberrors.IsNotFound(err) {
+		// The fleet registry reports a missing node as FleetNodeNotFoundError
+		// (ErrFleetNodeNotFound); a node removed since selection is
+		// superseded, not a registry failure.
+		if errors.Is(err, orchestration.ErrFleetNodeNotFound) || dberrors.IsNotFound(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	if current == nil || current.Host != reg.Host {
+	if current == nil || current.Host != reg.Host || !dispatchableStatus(current.Status) {
 		return false, nil
 	}
 	return p.backendBinding(current) == binding, nil
+}
+
+// dispatchableStatus reports whether a node in status may be sent a call: the
+// statuses resolveOnce selects from. A node disabled (or gone offline or in
+// error) since selection no longer qualifies, whatever its key.
+func dispatchableStatus(status orchestration.FleetNodeStatus) bool {
+	switch status {
+	case orchestration.FleetNodeStatusRunning, orchestration.FleetNodeStatusIdle, orchestration.FleetNodeStatusRegistered:
+		return true
+	default:
+		return false
+	}
+}
+
+// retireObsolete drops and retires observed when it is still the host's entry
+// and is filed under an identity other than reg's, which the registry has
+// confirmed: operations already admitted drain, new ones are refused and
+// resolve again. A change of trust alone is not enough: a backend whose link
+// is still verified keeps working (revalidateLinks decides that).
+func (p *remoteBackendPool) retireObsolete(reg *orchestration.FleetNode, observed *pooledDaemon) {
+	if observed == nil {
+		return
+	}
+	p.mu.Lock()
+	if p.entries[reg.Host] != observed || observed.identity == nodeIdentity(reg) {
+		p.mu.Unlock()
+		return
+	}
+	// The retired backends keep their link records, so a later withdrawal of
+	// their CA still closes them (revalidateLinks).
+	p.forgetBackends(observed)
+	delete(p.entries, reg.Host)
+	p.mu.Unlock()
+	retireBackends(observed)
 }
 
 // remoteBackendBindAttempts bounds how often backendFor rebuilds a backend
