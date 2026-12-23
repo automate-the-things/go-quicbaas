@@ -1124,14 +1124,21 @@ func (s *dynamicSecretsHandler) releaseCredentialTeardown(ctx context.Context, c
 // retireCredentialTeardown reports that the revoke of the teardown holding
 // token has returned: the token leaves the claim's superseded claimers, or,
 // where the claim was handed back with it still the claimer, the claim
-// ends. A failure leaves the record to wait out its quarantine.
+// ends. A swap lost to another writer (a superseded claimer retiring at the
+// same time) re-reads the record and tries again until the report lands or
+// mintCleanupTimeout passes, on a context the caller's cancellation does not
+// end: a finished teardown left as the claimer would be taken over as a
+// superseded claimer and hold the name for another quarantine. A read that
+// fails leaves the record to wait out its quarantine.
 func (s *dynamicSecretsHandler) retireCredentialTeardown(ctx context.Context, credentialID, token string) {
 	cas, ok := s.store.(issuanceSwapper)
 	if !ok {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintCleanupTimeout)
+	defer cancel()
 	key := CredentialPrefix + credentialID
-	for range mintCleanupSwapAttempts {
+	for ctx.Err() == nil {
 		raw, err := s.store.Get(ctx, key)
 		if err != nil {
 			return
@@ -1188,7 +1195,9 @@ func (s *dynamicSecretsHandler) parkCredentialTeardown(ctx context.Context, cred
 	if err != nil {
 		return err
 	}
-	swapped, err := cas.CompareAndSwap(ctx, CredentialPrefix+credentialID, hold.claimed, next)
+	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintCleanupTimeout)
+	defer cancel()
+	swapped, err := cas.CompareAndSwap(parkCtx, CredentialPrefix+credentialID, hold.claimed, next)
 	if err != nil {
 		return api.NewStorageOperationError("dynamicSecretsHandler.parkCredentialTeardown", "park credential "+credentialID, err)
 	}
