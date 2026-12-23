@@ -14,12 +14,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -622,35 +620,11 @@ func (e *deployNodeLinkTrustInvalidError) Error() string {
 	return "the control plane's member-CA set is not usable: " + e.Reason
 }
 
-// checkMemberCAs reports whether bundle is a nonempty set of PEM-encoded CA
-// certificates and nothing else: every block a CERTIFICATE that parses and
-// is a CA, no text outside the blocks.
+// checkMemberCAs refuses a bundle that is not a set of CA certificates alone.
+// service.CheckMemberCABundle holds the rule, the one the server applies.
 func checkMemberCAs(bundle []byte) error {
-	rest := bundle
-	n := 0
-	for {
-		block, next := pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		rest = next
-		n++
-		if block.Type != "CERTIFICATE" {
-			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("block %d is a %s, not a CERTIFICATE", n, block.Type)}
-		}
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("certificate %d does not parse: %v", n, err)}
-		}
-		if !cert.BasicConstraintsValid || !cert.IsCA {
-			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("certificate %d (%s) is not a CA", n, cert.Subject)}
-		}
-	}
-	if len(bytes.TrimSpace(rest)) != 0 {
-		return &deployNodeLinkTrustInvalidError{Reason: "it holds text outside its certificates"}
-	}
-	if n == 0 {
-		return &deployNodeLinkTrustInvalidError{Reason: "it holds no CA certificate"}
+	if err := service.CheckMemberCABundle(bundle); err != nil {
+		return &deployNodeLinkTrustInvalidError{Reason: err.Error()}
 	}
 	return nil
 }
