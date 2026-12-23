@@ -25,7 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -216,6 +219,33 @@ func TestObjectSDK_DeleteHeadListListByTenant(t *testing.T) {
 	assert.True(t, fake.byTenantRq.IncludeTags)
 }
 
+// P1: without --tenant the root flag holds the system tenant, which a tenant
+// user may not name. The verbs leave the request's tenant empty, so the
+// server acts for the authenticated tenant, instead of asking for the system
+// tenant's objects.
+func TestObjectSDK_NoTenantFlagNamesNoTenant(t *testing.T) {
+	fake := &fakeObjectSDK{getResp: &objectstorage.GetObjectResponse{Key: "ns:obj", Value: []byte("v")}}
+	useFakeObjectSDK(t, fake)
+	globalTenantID = qrdbsdk.SystemTenantID
+	require.False(t, rootCmd.PersistentFlags().Lookup("tenant").Changed)
+
+	in := filepath.Join(t.TempDir(), "in.bin")
+	require.NoError(t, os.WriteFile(in, []byte("v"), 0600))
+	objectFile = in
+	require.NoError(t, runObjectPutCommand(nil, []string{"ns:obj"}))
+	objectFile, objectOutputPath = "", filepath.Join(t.TempDir(), "out.bin")
+	require.NoError(t, runObjectGetCommand(nil, []string{"ns:obj"}))
+	require.NoError(t, runObjectDeleteCommand(nil, []string{"ns:obj"}))
+	require.NoError(t, runObjectHeadCommand(nil, []string{"ns:obj"}))
+	require.NoError(t, runObjectListCommand(nil, []string{"ns"}))
+
+	assert.Empty(t, fake.putReq.TenantID, "put")
+	assert.Empty(t, fake.getReq.TenantID, "get")
+	assert.Empty(t, fake.deleteReq.TenantID, "delete")
+	assert.Empty(t, fake.headReq.TenantID, "head")
+	assert.Empty(t, fake.listReq.TenantID, "list")
+}
+
 func TestObjectSDK_FactoryErrorPropagates(t *testing.T) {
 	useFakeObjectSDK(t, &fakeObjectSDK{})
 	want := errors.New("no sdk client")
@@ -288,9 +318,9 @@ func TestObjectKeyArgAndListPrefix(t *testing.T) {
 	assert.Equal(t, "ns:a/b", objectKeyArg("ns:a/b"))
 	assert.Equal(t, "bucket:a/b.txt", objectKeyArg("bucket/a/b.txt"))
 	assert.Equal(t, "plain", objectKeyArg("plain"))
-	// A colon after the first slash belongs to the path, not the bucket.
+	// A colon after the first slash stays in the path, where the catalog
+	// refuses it (TestObjectStorageKey_MatchesTheCatalogContract).
 	assert.Equal(t, "docs:a:b", objectKeyArg("docs/a:b"))
-	assert.Equal(t, "docs:2026/q1:final.pdf", objectKeyArg("docs/2026/q1:final.pdf"))
 
 	// Output shows the bucket/key spelling the verbs accept.
 	assert.Equal(t, "docs/2026/report.pdf", objectKeyDisplay("docs:2026/report.pdf"))
@@ -303,6 +333,30 @@ func TestObjectKeyArgAndListPrefix(t *testing.T) {
 	assert.Equal(t, "b:docs/", objectListPrefix("b", "docs/"))
 	assert.Equal(t, "b:docs/", objectListPrefix("b:", "/docs/"))
 	assert.Equal(t, "b:", objectListPrefix("b", ""))
+}
+
+// P1: the CLI accepts only keys the real catalog stores. catalog.ParseKey is
+// the storage key contract; its path takes no colon, so docs/a:b, which maps
+// to docs:a:b, is refused before any request, and every accepted spelling
+// parses.
+func TestObjectStorageKey_MatchesTheCatalogContract(t *testing.T) {
+	for _, arg := range []string{"ns:obj", "ns:a/b", "bucket/a/b.txt", "docs/2026/report.pdf"} {
+		key, err := objectStorageKey(arg)
+		require.NoError(t, err, arg)
+		_, err = catalog.ParseKey(key)
+		require.NoError(t, err, "the catalog stores %q (%q)", arg, key)
+	}
+	for _, arg := range []string{"docs/a:b", "docs/2026/q1:final.pdf", "plain", "/a", "docs/"} {
+		_, err := catalog.ParseKey(objectKeyArg(arg))
+		require.Error(t, err, "the catalog refuses %q", arg)
+		_, err = objectStorageKey(arg)
+		require.Error(t, err, "the CLI refuses %q", arg)
+	}
+
+	fake := &fakeObjectSDK{}
+	useFakeObjectSDK(t, fake)
+	require.Error(t, runObjectDeleteCommand(nil, []string{"docs/a:b"}))
+	assert.Nil(t, fake.deleteReq, "a key the catalog cannot store is refused before the request")
 }
 
 // --max-retries and --retry-backoff reach the SDK client: the object client
