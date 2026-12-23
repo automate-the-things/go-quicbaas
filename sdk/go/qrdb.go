@@ -815,10 +815,11 @@ func (c *client) buildQRDBClient() (*qrdbsdk.Client, error) {
 	// inside the transport.
 	//
 	// qrdb's Connect performs a health check via the QRDBService.Health
-	// RPC. QuicBaaS does not export that RPC, so the health check fails
-	// even though the connection itself is healthy and other RPCs (like
-	// BarrierStatus) work. We swallow that one specific error so the SDK
-	// stays usable.
+	// RPC. The QuicBaaS server serves that RPC without a token
+	// (pkg/api/grpc/authz_mapping.go), so a healthy server answers it. A
+	// failed health check alone is still swallowed, so the SDK stays usable
+	// against an endpoint that does not answer it while other RPCs (like
+	// BarrierStatus) work; a real failure surfaces on the first call.
 	connectCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if connErr := t.Connect(connectCtx); connErr != nil {
@@ -1051,6 +1052,12 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	}
 	if s.Backup != nil {
 		embOpts = append(embOpts, qrdbembedded.WithBackupService(s.Backup))
+	}
+	if s.Index != nil {
+		embOpts = append(embOpts, qrdbembedded.WithIndexService(s.Index))
+	}
+	if s.PIN != nil {
+		embOpts = append(embOpts, qrdbembedded.WithPINBackend(s.PIN))
 	}
 	if s.RAG != nil {
 		embOpts = append(embOpts, qrdbembedded.WithRAGService(s.RAG))
