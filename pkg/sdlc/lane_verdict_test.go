@@ -76,7 +76,10 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	argvEmptyTree := pinned("hash-object", "-t", "tree", "/dev/null")
 	argvTreeStat := pinned("diff-tree", "-r", "--no-renames", "--shortstat", emptyTree, tip)
-	argvIndex := pinned("ls-files", "-v", "-z")
+	// The index is read through a fixed script that answers in two lines
+	// at most, however large the listing is.
+	const indexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -av '^H ' | /usr/bin/head -n 2`
+	argvIndex := append([]string{"/usr/bin/env", "LC_ALL=C", "/bin/sh", "-c", indexScript, "lane-index"}, pinned("ls-files", "-v")...)
 	argvCount := pinned("rev-list", "--count", rangeSpec)
 	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,
 		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
@@ -97,7 +100,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 			key(argvStatus):    {Stdout: ""},
 			key(argvEmptyTree): {Stdout: emptyTree + "\n"},
 			key(argvTreeStat):  {Stdout: " 1 file changed, 3 insertions(+)\n"},
-			key(argvIndex):     {Stdout: "H go.mod\x00"},
+			key(argvIndex):     {Stdout: "X 0 1\n"},
 			key(argvCount):     {Stdout: "2\n"},
 			key(argvSig):       {Stdout: sigLine(tip) + "\n" + sigLine(c2) + "\n"},
 			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x00" +

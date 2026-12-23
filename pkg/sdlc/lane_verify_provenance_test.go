@@ -78,7 +78,10 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	argvEmptyTree := pinned("hash-object", "-t", "tree", "/dev/null")
 	argvTreeStat := pinned("diff-tree", "-r", "--no-renames", "--shortstat", emptyTree, tip)
-	argvIndex := pinned("ls-files", "-v", "-z")
+	// The index is read through a fixed script that answers in two lines
+	// at most, however large the listing is.
+	const indexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -av '^H ' | /usr/bin/head -n 2`
+	argvIndex := append([]string{"/usr/bin/env", "LC_ALL=C", "/bin/sh", "-c", indexScript, "lane-index"}, pinned("ls-files", "-v")...)
 	argvCount := pinned("rev-list", "--count", rangeSpec)
 	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,
 		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
@@ -96,7 +99,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			key(argvStatus):    {Stdout: ""},
 			key(argvEmptyTree): {Stdout: emptyTree + "\n"},
 			key(argvTreeStat):  {Stdout: " 2 files changed, 9 insertions(+)\n"},
-			key(argvIndex):     {Stdout: "H go.mod\x00H pkg/x.go\x00"},
+			key(argvIndex):     {Stdout: "X 0 2\n"},
 			key(argvCount):     {Stdout: "2\n"},
 			key(argvSig): {Stdout: sigLine(tip, "G", agent, trustedFP) + "\n" +
 				sigLine(c2, "G", " Agent@Example.TEST ", trustedFP) + "\n"},
@@ -177,13 +180,13 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			m[key(argvStatus)] = &orchestration.ExecResult{Stdout: "!! hidden_test.go\n"}
 		}, LaneProvenanceCleanClone, "", 4},
 		{"assume-unchanged file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\x00h pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "h pkg/x.go\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
 		{"skip-worktree file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "S go.mod\x00H pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "S go.mod\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
 		{"assume-unchanged and skip-worktree file", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\x00s pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "s pkg/x.go\nX 0 2\n"}
 		}, LaneProvenanceCleanClone, "", 7},
 		{"zero commits", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvCount)] = &orchestration.ExecResult{Stdout: "0\n"}
@@ -425,7 +428,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 
 	t.Run("a flagged entry's detail names its path and flag", func(t *testing.T) {
 		res := cleanResults()
-		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\x00h pkg/x_test.go\x00"}
+		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: "h pkg/x_test.go\nX 0 2\n"}
 		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		if err != nil || v.Passed || v.Detail != "pkg/x_test.go is flagged assume-unchanged in the index" {
 			t.Fatalf("verdict = %+v, err = %v", v, err)
@@ -435,7 +438,7 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 	t.Run("a tip with no file passes on an empty index", func(t *testing.T) {
 		res := cleanResults()
 		res[key(argvTreeStat)] = &orchestration.ExecResult{Stdout: ""}
-		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: ""}
+		res[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 0\n"}
 		v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
 		if err != nil || !v.Passed {
 			t.Fatalf("verdict = %+v, err = %v; want pass", v, err)
@@ -466,13 +469,34 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 				"Co-Authored-By: Claude <noreply@example.test>\n\x00" + c2 + "\x1ffeat: two\n\x00"}
 		}},
 		{"an index listing shorter than the tip's files", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 1\n"}
 		}},
-		{"an index listing cut mid-record", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\x00H pkg/x.go"}
+		{"an index listing longer than the tip's files", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 3\n"}
+		}},
+		{"an index answer with no X line", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: ""}
+		}},
+		{"an index listing that exited non-zero", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 128 2\n"}
 		}},
 		{"an index record that does not parse", func(m map[string]*orchestration.ExecResult) {
-			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "go.mod\x00H pkg/x.go\x00"}
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "go.mod\nX 0 2\n"}
+		}},
+		{"an index entry with another tag", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "M pkg/x.go\nX 0 2\n"}
+		}},
+		{"a plain cached entry in the index answer", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "H go.mod\nX 0 2\n"}
+		}},
+		{"an X line with no count", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0\n"}
+		}},
+		{"an X line whose count does not parse", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "X 0 two\n"}
+		}},
+		{"an X line after a blank line", func(m map[string]*orchestration.ExecResult) {
+			m[key(argvIndex)] = &orchestration.ExecResult{Stdout: "\nX 0 2\n"}
 		}},
 		{"a file count that does not parse", func(m map[string]*orchestration.ExecResult) {
 			m[key(argvTreeStat)] = &orchestration.ExecResult{Stdout: " 2 Dateien geändert\n"}
@@ -489,8 +513,9 @@ func TestSF_VG_02_Provenance(t *testing.T) {
 			res := cleanResults()
 			tc.mutate(res)
 			v, err := VerifyLaneProvenance(context.Background(), &fakeProvenanceRunner{results: res}, input())
-			if err == nil || v.Passed {
-				t.Fatalf("verdict = %+v, err = nil; want an error", v)
+			var pe *LaneProvenanceError
+			if err == nil || v.Passed || !errors.As(err, &pe) {
+				t.Fatalf("verdict = %+v, err = %v; want a LaneProvenanceError", v, err)
 			}
 		})
 	}

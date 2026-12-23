@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path"
@@ -324,5 +325,56 @@ func TestRunLaneVerifyGates_ASecondRunOnTheSameCloneIsNotRefused(t *testing.T) {
 				t.Fatalf("second run with the clean dropped: verdict = %+v, want refused as clean_clone", second)
 			}
 		})
+	}
+}
+
+// TestLaneIndexFlagsVerdict_ALargeIndexIsReadThroughABoundedAnswer builds a
+// real index whose `ls-files -v` listing is over 1 MiB, with no file per
+// entry on disk, and reads it through a runner that keeps only the last
+// 1 MiB of stdout, as the command session does: it reads clean, and the
+// first entry flagged assume-unchanged, then skip-worktree, is refused as
+// clean_clone naming that entry.
+func TestLaneIndexFlagsVerdict_ALargeIndexIsReadThroughABoundedAnswer(t *testing.T) {
+	requireLanePrograms(t, laneEnvPath, laneGitPath, "/bin/sh", "/usr/bin/wc", "/usr/bin/grep", "/usr/bin/head")
+	const (
+		entries = 16000
+		keep    = 1 << 20
+	)
+	dir := t.TempDir()
+	laneHostGit(t, dir, "", "init", "-q")
+	blob := strings.TrimSpace(laneHostGit(t, dir, "generated\n", "hash-object", "-w", "--stdin"))
+	entryPath := func(i int) string {
+		return fmt.Sprintf("pkg/generated/%s/file-%06d.go", strings.Repeat("d", 40), i)
+	}
+	var info strings.Builder
+	for i := 0; i < entries; i++ {
+		fmt.Fprintf(&info, "100644 %s\t%s\n", blob, entryPath(i))
+	}
+	laneHostGit(t, dir, info.String(), "update-index", "--add", "--index-info")
+	tree := strings.TrimSpace(laneHostGit(t, dir, "", "write-tree"))
+	tip := strings.TrimSpace(laneHostGit(t, dir, "", "-c", "user.name=t", "-c", "user.email=t@example.test",
+		"-c", "commit.gpgsign=false", "commit-tree", tree, "-m", "large index"))
+	if listing := laneHostGit(t, dir, "", "ls-files", "-v"); len(listing) <= keep {
+		t.Fatalf("the ls-files -v listing is %d bytes, want over %d, or this test proves nothing", len(listing), keep)
+	}
+
+	ctx := context.Background()
+	r := &hostLaneRunner{dir: dir, keep: keep}
+	if got, err := laneIndexFlagsVerdict(ctx, r, tip); err != nil || got != nil {
+		t.Fatalf("clean index: verdict = %+v, err = %v; want clean", got, err)
+	}
+
+	first := entryPath(0)
+	for _, tc := range []struct{ set, unset, flag string }{
+		{"--assume-unchanged", "--no-assume-unchanged", "assume-unchanged"},
+		{"--skip-worktree", "--no-skip-worktree", "skip-worktree"},
+	} {
+		laneHostGit(t, dir, "", "update-index", tc.set, "--", first)
+		got, err := laneIndexFlagsVerdict(ctx, r, tip)
+		want := first + " is flagged " + tc.flag + " in the index"
+		if err != nil || got == nil || got.Check != LaneProvenanceCleanClone || got.Detail != want {
+			t.Fatalf("%s: verdict = %+v, err = %v; want clean_clone %q", tc.flag, got, err, want)
+		}
+		laneHostGit(t, dir, "", "update-index", tc.unset, "--", first)
 	}
 }

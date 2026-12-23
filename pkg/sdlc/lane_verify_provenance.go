@@ -466,10 +466,14 @@ func runLaneProvenance(ctx context.Context, runner LaneCommandRunner, argv []str
 // still read clean. It returns a refusing verdict, or nil when no entry is
 // flagged.
 //
-// The listing holds one record per index entry, and the exec layer may keep
-// only the tail of a long stdout. So the tip's files are counted first: the
-// status check has already proved the index matches the tip, and a listing
-// with any other number of records is an error, never a pass.
+// The listing holds one line per index entry, and the exec layer keeps only
+// the tail of a long stdout, so the listing is never read whole: a fixed
+// script in the container (laneIndexScript) answers with at most two lines,
+// the first entry that is not a plain cached one (tag H), if any, and an X
+// line with the listing's exit status and its line count. The tip's files
+// are counted first: the status check has already proved the index matches
+// the tip, and an answer with any other count, a failed listing or a line
+// that does not parse is an error, never a pass.
 func laneIndexFlagsVerdict(ctx context.Context, runner LaneCommandRunner, tipSHA string) (*LaneProvenanceVerdict, error) {
 	emptyCmd := laneProvenanceGit("hash-object", "-t", "tree", "/dev/null")
 	emptyOut, err := runLaneProvenance(ctx, runner, emptyCmd)
@@ -491,42 +495,59 @@ func laneIndexFlagsVerdict(ctx context.Context, runner LaneCommandRunner, tipSHA
 		return nil, &LaneProvenanceError{Command: strings.Join(statCmd, " "),
 			Stderr: "unexpected output: the tip's file count did not parse"}
 	}
-	listCmd := laneProvenanceGit("ls-files", "-v", "-z")
+	listCmd := append([]string{laneEnvPath, "LC_ALL=C", "/bin/sh", "-c", laneIndexScript, "lane-index"},
+		laneProvenanceGit("ls-files", "-v")...)
 	listOut, err := runLaneProvenance(ctx, runner, listCmd)
 	if err != nil {
 		return nil, err
 	}
-	records := strings.Split(listOut, "\x00")
-	if records[len(records)-1] != "" {
-		return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
-			Stderr: "unexpected output: the index listing does not end with a complete record"}
+	listErr := func(msg string) error {
+		return &LaneProvenanceError{Command: strings.Join(listCmd, " "), Stderr: "unexpected output: " + msg}
 	}
-	records = records[:len(records)-1]
-	for _, record := range records {
-		if len(record) < 3 || record[1] != ' ' {
+	line, _, _ := strings.Cut(listOut, "\n")
+	if len(line) < 3 || line[1] != ' ' {
+		return nil, listErr("the index answer did not parse")
+	}
+	var flag string
+	switch tag := line[0]; {
+	case tag == 'X':
+		fields := strings.Split(line[2:], " ")
+		if len(fields) != 2 {
+			return nil, listErr("the index answer did not parse")
+		}
+		status, statusErr := strconv.Atoi(fields[0])
+		count, countErr := strconv.Atoi(fields[1])
+		switch {
+		case statusErr != nil || countErr != nil:
+			return nil, listErr("the index answer did not parse")
+		case status != 0:
+			return nil, listErr("the index listing exited " + strconv.Itoa(status))
+		case count != want:
 			return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
-				Stderr: "unexpected output: an index record did not parse"}
+				Stderr: "index listing incomplete: " + strconv.Itoa(count) + " of " + strconv.Itoa(want) + " entries read"}
 		}
-		var flag string
-		switch tag := record[0]; {
-		case tag == 'S':
-			flag = "skip-worktree"
-		case tag == 's':
-			flag = "assume-unchanged and skip-worktree"
-		case tag >= 'a' && tag <= 'z':
-			flag = "assume-unchanged"
-		default:
-			continue
-		}
-		return &LaneProvenanceVerdict{Check: LaneProvenanceCleanClone,
-			Detail: truncateLaneStderr(redactSecrets(record[2:])) + " is flagged " + flag + " in the index"}, nil
+		return nil, nil
+	case tag == 'S':
+		flag = "skip-worktree"
+	case tag == 's':
+		flag = "assume-unchanged and skip-worktree"
+	case tag >= 'a' && tag <= 'z':
+		flag = "assume-unchanged"
+	default:
+		return nil, listErr("an index entry has tag " + strconv.QuoteRune(rune(tag)))
 	}
-	if len(records) != want {
-		return nil, &LaneProvenanceError{Command: strings.Join(listCmd, " "),
-			Stderr: "index listing incomplete: " + strconv.Itoa(len(records)) + " of " + strconv.Itoa(want) + " entries read"}
-	}
-	return nil, nil
+	return &LaneProvenanceVerdict{Check: LaneProvenanceCleanClone,
+		Detail: truncateLaneStderr(redactSecrets(line[2:])) + " is flagged " + flag + " in the index"}, nil
 }
+
+// laneIndexScript is the fixed script laneIndexFlagsVerdict runs with
+// `git ls-files -v` as its arguments, never with a value formatted into it.
+// It counts the listing's lines, then lists again and appends an X line
+// with the listing's exit status and that count, drops every plain cached
+// entry (tag H) and keeps two lines: so the answer is the first flagged or
+// unexpected entry, or the X line, however large the index. Without -z git
+// quotes a path that holds a line break, so each entry is one line.
+const laneIndexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -av '^H ' | /usr/bin/head -n 2`
 
 // laneShortstatFiles reads the file count of a --shortstat line under
 // LC_ALL=C (" 3 files changed, 9 insertions(+)"). An empty output is a tip
