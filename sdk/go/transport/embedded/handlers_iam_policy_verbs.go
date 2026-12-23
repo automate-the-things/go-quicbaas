@@ -88,7 +88,10 @@ func handleIAMPolicyUpdate(ctx context.Context, svc service.QuicBaaS, req interf
 	if err := pe.UpdatePolicy(ctx, tenantID, policy); err != nil {
 		return nil, err
 	}
-	out := sdkPolicyFromInternal(policy)
+	out, err := sdkPolicyFromInternal(policy)
+	if err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 
