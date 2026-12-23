@@ -587,7 +587,7 @@ func TestObjectStorageServer_ResponsesCarryServiceMetadata(t *testing.T) {
 			}, nil
 		},
 		headObjectFunc: func(_ context.Context, req *service.HeadObjectRequest) (*service.HeadObjectResponse, error) {
-			return &service.HeadObjectResponse{Key: req.Key, Exists: true, TenantID: "owner", Backend: "s3-east", ReplicaCount: 3}, nil
+			return &service.HeadObjectResponse{Key: req.Key, Exists: true, TenantID: "owner", Backend: "s3-east", ReplicaCount: 3, CreatedAt: created.UnixNano()}, nil
 		},
 		deleteObjectFunc: func(_ context.Context, req *service.DeleteObjectRequest) (*service.DeleteObjectResponse, error) {
 			return &service.DeleteObjectResponse{Key: req.Key, Success: true, Permanent: req.Key == "ns:all"}, nil
@@ -608,6 +608,7 @@ func TestObjectStorageServer_ResponsesCarryServiceMetadata(t *testing.T) {
 	assert.Equal(t, "owner", head.TenantId)
 	assert.Equal(t, "s3-east", head.Backend)
 	assert.Equal(t, int32(3), head.ReplicaCount)
+	assert.Equal(t, created, head.CreatedAt.AsTime())
 
 	del, err := server.DeleteObject(ctx, &pb.DeleteObjectRequest{Permanent: true, Key: "ns:all", TenantId: "owner"})
 	require.NoError(t, err)
