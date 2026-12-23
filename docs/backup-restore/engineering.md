@@ -1,250 +1,97 @@
 # Backup & Restore — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/backup-restore/`.
 
-QuicBaaS supports multiple storage backends for backup operations.
+## What is backed up
 
-## What Is Backed Up
+The server builds the backup manager (`pkg/backup`) on `backupLiveStorage`
+(`pkg/server/backup_live_storage.go`), an `interfaces.Storage` over the
+embedded qrdb node's platform shard (`qbshards.PlatformShardID`, raw keys, so
+tenant-routed keys under their prefixes are included). The adapter resolves
+the node's key/value store on every call, so the manager can start before the
+node. With no qrdb node it returns `BackupStoreUnavailableError`
+(`backup store unavailable: no qrdb node is running`).
 
-The server builds the backup manager (`pkg/backup`) on
-`backupLiveStorage` (`pkg/server/backup_live_storage.go`), an
-`interfaces.Storage` over the embedded qrdb node's platform shard
-(`qbshards.PlatformShardID`, raw keys, so tenant-routed keys under their
-prefixes are included). The adapter resolves the node's key/value store on
-every call, so the manager can start before the node and always reads
-the running node. With no qrdb client it returns
-`BackupStoreUnavailableError` instead of panicking.
+The server passes a nil raft node, so `CreateBackup` takes one whole-store
+snapshot as shard `wholeStoreShardID` (0), `NumShards` 1, with zero Raft index
+and term. With a raft node the manager snapshots each shard the node reports.
+`RestoreBackup` writes each record back with `Set`, honours
+`RestoreOptions.SkipExisting`, and deletes nothing, so keys created after the
+backup remain. `Compact`, `Flush` and `Close` on the adapter are no-ops: the
+node owns its storage.
 
-The server passes no raft node, so `CreateBackup` takes one whole-store
-snapshot as shard 0 (`wholeStoreShardID`, `NumShards` 1) with zero Raft
-index and term. The iterator is a sorted scan taken at call time. With a
-raft node the manager still snapshots each shard the node reports.
-`RestoreBackup` writes each record back with `Set`, honouring
-`SkipExisting`, and deletes nothing, so keys created after the backup
-remain. `Compact`, `Flush` and `Close` are no-ops: the node owns its
-storage.
+go-qrdb's own `qrdb.v1` backup service is separate: the server's proxy
+(`pkg/server/qrdb_backup_servicer.go`) refuses `CreateBackup` because no
+QuicBaaS node configures a durable sink for it.
 
-The qrdb.v1 `BackupCreate` proxy is separate and still refuses until
-go-qrdb gains a durable backup sink.
+## Exported surface — `pkg/backup`
 
-## Supported Backends
+| Symbol | Contract |
+|---|---|
+| `NewBackupManager(config, storage, raft, log)` | `config`, `storage` and `log` are required; `raft` may be nil. Runs `Config.Validate` and `WithDefaults`, creates `WorkDir` (mode `0750`), opens the store with `NewStorageBackend`, and starts the cron scheduler when `Config.Schedule.Enabled`. |
+| `(*BackupManager).CreateBackup(ctx, BackupType)` | `BackupTypeFull` or `BackupTypeIncremental`; compression and encryption come from the config. |
+| `(*BackupManager).RestoreBackup(ctx, id, *RestoreOptions)` | `VerifyChecksum`, `TargetShards`, `SkipExisting`. |
+| `(*BackupManager).VerifyBackup(ctx, id)` | Returns `*VerificationResult` (`Valid`, `ChecksumValid`, `Message`, `Errors`). |
+| `(*BackupManager).ListBackups(ctx, limit)`, `DeleteBackup(ctx, id)` | — |
+| `(*BackupManager).ApplyRetentionPolicy(ctx)` | Applies `Schedule.RetentionPolicy`. |
+| `StopScheduledBackups`, `GetNextScheduledBackup`, `IsSchedulerRunning`, `Close` | Scheduler control and shutdown. |
+| `ValidateBackupID`, `ValidateBackupPrefix` | Reject IDs and prefixes that could leave the backup directory. |
+| `NewStorageBackend(*Config)` | Opens the backup object store through go-qrdb's object-storage engine. |
+| `NewCompressor`, `NewEncryptor`, `NewAES256GCMEncryptor`, `ComputeChecksum`, `VerifyChecksum`, `NewLocalStorage` | Pipeline parts. |
 
-| Backend | Type Flag | Description |
-|---------|-----------|-------------|
-| Local | `local` | Local filesystem storage |
-| AWS S3 | `s3` | Amazon S3 or S3-compatible storage |
-| Azure | `azure` | Azure Blob Storage |
-| GCS | `gcs` | Google Cloud Storage |
-| MinIO | `minio` | Self-hosted S3-compatible storage |
+Constants: `CompressionNone`, `CompressionGzip`, `CompressionZstd`;
+`EncryptionNone`, `EncryptionAES256GCM` (`aes-256-gcm`).
 
-## Local Storage
+`Config` fields: `StorageBackend`, `StorageConfig`, `DefaultCompression`
+(default `zstd`), `DefaultEncryption` (default `none`), `EncryptionKey` (32
+bytes for AES-256-GCM), `Schedule` (`*ScheduleConfig`: `Enabled`,
+`CronExpression`, `BackupType`, `RetentionPolicy` with `MaxBackups`, `MaxAge`,
+`KeepDaily`, `KeepWeekly`, `KeepMonthly`), `WorkDir` (default
+`/tmp/quicbaas-backups`), `Timeout` (default 30 minutes).
 
-Local filesystem storage for development and testing.
+The server (`startBackupManager` in `pkg/server/lifecycle.go`) fills `Config`
+from the `backup` configuration section and never sets `Schedule`, so a
+server runs no scheduled backups. It gives the store only `path`
+(`backup.work_dir`, or `<storage.data_dir>/backups`) and `prefix` (`backups`).
+The configuration keys are listed in [cli.md](cli.md#server-configuration).
 
-**Required Options:**
-- `--storage-path`: Directory path for backups (default: `/var/lib/quicbaas/backups`)
+## Storage backends
 
-**Example:**
-```bash
-quicbaas backup create my-backup \
-  --storage-type local \
-  --storage-path /var/lib/quicbaas/backups
-```
+`NewStorageBackend` accepts `local`, `s3`, `minio`, `gcs`, `azure` and `mock`
+(tests). A provider not compiled into the build is refused as unsupported.
+Before opening the store it maps snake-case keys to the storage library's
+keys: `access_key`/`access_key_id`, `secret_key`/`secret_access_key`,
+`use_ssl`, `use_path_style`/`force_path_style`, `account_name`,
+`account_key`, `container`/`container_name`. It then refuses:
 
-## AWS S3
+- for `s3` and `minio`, a `session_token`, `aws_session_token` or
+  `sessionToken` next to static keys. For `s3` without static keys the
+  environment credential chain is used; `minio` always needs static keys;
+- for `s3` and `minio`, a `use_ssl` that is not a boolean, and an endpoint
+  whose scheme contradicts an explicit `use_ssl`. A bare endpoint gets
+  `http://` only when `use_ssl` is `false`;
+- for `azure`, `connection_string`, `connectionString`, `sas_token` and
+  `sasToken`: only account name and key are read.
 
-Amazon S3 storage for production workloads.
+## Errors
 
-**Required Options:**
-- `--bucket`: S3 bucket name
+`pkg/backup/errors.go`: `SchedulerError`, `BackupExecutionError`,
+`RetentionPolicyError`, `ManagerClosedError`, `InvalidConfigError`,
+`UnsupportedCompressionError`, `NonceWriteError`, `NonceGenerateError`,
+`NonceTooShortError`, `InvalidBackupIDError`, `InvalidBackupPrefixError`,
+`BackupPathError`. The service (`pkg/service/quicbaas.go`) maps `InvalidBackupIDError` on
+restore, delete and verify to `ErrInvalidInput` and other manager failures to
+`ErrInternal`; with no backup manager every backup call returns
+`ErrNotImplemented`.
 
-**Optional Options:**
-- `--region`: AWS region (default: `us-east-1`)
-- `--endpoint`: Custom S3-compatible endpoint
+## Tests
 
-**Environment Variables:**
-- `AWS_ACCESS_KEY_ID`: Access key ID
-- `AWS_SECRET_ACCESS_KEY`: Secret access key
-- `AWS_SESSION_TOKEN`: Session token (for temporary credentials)
-- `AWS_REGION` / `AWS_DEFAULT_REGION`: Default region
-- `AWS_ENDPOINT`: Custom endpoint
-
-**Example:**
-```bash
-# Using environment variables
-export AWS_ACCESS_KEY_ID="AKIAIOSFODNN7EXAMPLE"
-export AWS_SECRET_ACCESS_KEY="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-
-quicbaas backup create my-backup \
-  --storage-type s3 \
-  --bucket quicbaas-backups \
-  --region us-west-2
-```
-
-**IAM Policy (Minimum Permissions):**
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": [
-        "s3:GetObject",
-        "s3:PutObject",
-        "s3:DeleteObject",
-        "s3:ListBucket"
-      ],
-      "Resource": [
-        "arn:aws:s3:::quicbaas-backups",
-        "arn:aws:s3:::quicbaas-backups/*"
-      ]
-    }
-  ]
-}
-```
-
-## Azure Blob Storage
-
-Azure Blob Storage for enterprise Azure environments.
-
-**Required Options:**
-- `--container`: Azure blob container name
-
-**Environment Variables:**
-- `AZURE_STORAGE_ACCOUNT`: Storage account name
-- `AZURE_STORAGE_KEY`: Storage account key
-- `AZURE_STORAGE_CONNECTION_STRING`: not supported by the backup storage backend (refused)
-- `AZURE_STORAGE_CONTAINER`: Default container name
-
-**Example:**
-```bash
-# Using account name and key
-export AZURE_STORAGE_ACCOUNT="mystorageaccount"
-export AZURE_STORAGE_KEY="base64encodedkey=="
-
-quicbaas backup create my-backup \
-  --storage-type azure \
-  --container quicbaas-backups
-```
-
-```bash
-# Not supported: the backup storage backend refuses a connection string
-export AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=..."
-
-quicbaas backup create my-backup \
-  --storage-type azure \
-  --container quicbaas-backups
-```
-
-## Google Cloud Storage
-
-GCS for Google Cloud environments with Application Default Credentials (ADC) support.
-
-**Required Options:**
-- `--bucket`: GCS bucket name
-
-**Environment Variables:**
-- `GOOGLE_APPLICATION_CREDENTIALS`: Path to service account JSON file
-- `GOOGLE_CLOUD_PROJECT` / `GCS_PROJECT_ID`: Project ID
-- `GCS_BUCKET` / `GOOGLE_CLOUD_BUCKET`: Default bucket name
-
-**Example:**
-```bash
-# Using service account credentials
-export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"
-
-quicbaas backup create my-backup \
-  --storage-type gcs \
-  --bucket quicbaas-backups
-```
-
-**Service Account Permissions:**
-- `storage.objects.create`
-- `storage.objects.get`
-- `storage.objects.delete`
-- `storage.objects.list`
-- `storage.buckets.get`
-
-## MinIO
-
-Self-hosted S3-compatible storage.
-
-**Required Options:**
-- `--bucket`: Bucket name
-- `--endpoint`: MinIO server endpoint (e.g., `localhost:9000`)
-
-**Optional Options:**
-- `--region`: Region (optional)
-
-**Environment Variables:**
-- `MINIO_ACCESS_KEY` / `MINIO_ROOT_USER`: Access key
-- `MINIO_SECRET_KEY` / `MINIO_ROOT_PASSWORD`: Secret key
-- `MINIO_ENDPOINT`: Server endpoint
-- `MINIO_BUCKET`: Default bucket
-- `MINIO_REGION`: Region
-- `MINIO_USE_SSL`: Enable SSL (`true`/`false`)
-
-**Example:**
-```bash
-# Local MinIO instance
-export MINIO_ACCESS_KEY="minioadmin"
-export MINIO_SECRET_KEY="minioadmin"
-
-quicbaas backup create my-backup \
-  --storage-type minio \
-  --bucket quicbaas-backups \
-  --endpoint localhost:9000
-```
-
-```bash
-# MinIO with SSL
-quicbaas backup create my-backup \
-  --storage-type minio \
-  --bucket quicbaas-backups \
-  --endpoint minio.example.com:9000
-```
-
-## Custom S3-Compatible Endpoints
-
-Use the `--endpoint` flag with `--storage-type s3` for S3-compatible services.
-
-**Example (Wasabi):**
-```bash
-quicbaas backup create my-backup \
-  --storage-type s3 \
-  --bucket quicbaas-backups \
-  --region us-east-1 \
-  --endpoint s3.wasabisys.com
-```
-
-**Example (DigitalOcean Spaces):**
-```bash
-quicbaas backup create my-backup \
-  --storage-type s3 \
-  --bucket quicbaas-backups \
-  --region nyc3 \
-  --endpoint nyc3.digitaloceanspaces.com
-```
-
-## Using Profiles
-
-Instead of specifying credentials via environment variables, use a credentials file with named profiles.
-
-```bash
-# Use default profile
-quicbaas backup create my-backup --profile production-s3
-
-# Use specific credentials file
-quicbaas backup create my-backup \
-  --credentials-file /etc/quicbaas/credentials.yaml \
-  --profile staging-azure
-```
-
-See Backup Credentials for credentials file configuration.
-
-## See Also
-
-- [Backup CLI Commands](cli.md)
-- Backup Credentials
-- Backup and Recovery Operations
+- Unit tests: `pkg/backup`; `pkg/server` (`backup_live_storage_test.go`,
+  `backup_storage_adapter_test.go`, `backup_sdk_roundtrip_test.go`,
+  `qrdb_backup_servicer_test.go`); `cmd/quicbaas` (`backup_test.go`,
+  `backup_storage_test.go`, `factories_mcp_backup_test.go`,
+  `factories_mcp_backup_methods_test.go`).
+- `pkg/backup` tests under the `integration` tag, and per-provider tests under
+  `awss3`, `azureblob`, `gcpstorage` and `minio`.
+- `make integration-test-backup` runs the multi-backend integration tests.
