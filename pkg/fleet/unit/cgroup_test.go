@@ -63,6 +63,24 @@ func TestCgroupManager_ARelaunchResetsALeftoverSwapLimit(t *testing.T) {
 	assert.Equal(t, "max", string(swap))
 }
 
+
+// A name that is not one path component never reaches the file system, so no
+// unit's leaf sits outside Parent or is shared with another unit (#3689).
+func TestCgroupManager_RefusesANameThatIsNotOneComponent(t *testing.T) {
+	root := t.TempDir()
+	manager := &CgroupManager{Root: root, Parent: "units"}
+	for _, name := range []string{"..", "../escape", "a/proxy", ".hidden", ""} {
+		_, err := manager.Prepare(name, proxyLimits)
+		var invalid *InvalidUnitNameError
+		require.ErrorAs(t, err, &invalid, name)
+		require.ErrorAs(t, manager.Remove(context.Background(), name), &invalid, name)
+		_, err = manager.Memory(name)
+		require.ErrorAs(t, err, &invalid, name)
+	}
+	_, err := os.Stat(filepath.Join(root, "escape"))
+	assert.True(t, os.IsNotExist(err))
+}
+
 // Without swap accounting the kernel provides no memory.swap.max, and Prepare
 // must not try to create one.
 func TestCgroupManager_LeavesAnAbsentSwapLimitAbsent(t *testing.T) {
