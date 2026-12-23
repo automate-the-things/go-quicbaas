@@ -51,3 +51,13 @@ func expectCrossTenantRefusal(t *testing.T, runner *TestRunner, cmd CommandDef, 
 	require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s should be refused with FORBIDDEN", runner.transport, cmd.Name)
 	return true
 }
+
+// ExpectCrossTenantRefusal is expectCrossTenantRefusal for the tests of other
+// packages: on gRPC, the Unix socket and MCP it requires cmd, a system-admin
+// command for another tenant, to be refused with FORBIDDEN and returns true,
+// so the caller returns; on any other transport it runs nothing and returns
+// false.
+func ExpectCrossTenantRefusal(t *testing.T, runner *TestRunner, cmd CommandDef) bool {
+	t.Helper()
+	return expectCrossTenantRefusal(t, runner, cmd)
+}

@@ -27,6 +27,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	sdktenantctx "github.com/jeremyhahn/go-quicbaas/sdk/go/tenantctx"
 )
 
 func TestSubjectToQRDBIdentity(t *testing.T) {
@@ -82,6 +83,45 @@ func TestQRDBPEPRBACAuthorizer_Authorize_DelegatesToQRDB(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := pep.Authorize(ctx, tt.subject, "kv/orders", "read")
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// Issue #2987: a host that binds the tenant with sdk/go/tenantctx.WithTenant
+// alone scopes the real go-qrdb PEP decision to that tenant. The grant is
+// acme's, so the same subject, resource and action are allowed under acme and
+// refused under another tenant or with no tenant bound.
+func TestQRDBPEPRBACAuthorizer_SDKTenantctxBinding(t *testing.T) {
+	const tenant = "acme"
+	s, node := newABACTestServer(t, true)
+	grant, err := policyToABAC(abacTestPolicy("grant-alice", tenant, "alice", "kv/**", iam.EffectAllow))
+	require.NoError(t, err)
+	require.NoError(t, node.ABACPolicyReloader().Reload([]*qrdbsdk.ABACPolicy{grant}))
+	pep := newQRDBPEPRBACAuthorizer(s)
+
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		subject *iam.Subject
+		wantErr bool
+	}{
+		{name: "bound tenant owns the grant", ctx: sdktenantctx.WithTenant(context.Background(), tenant),
+			subject: &iam.Subject{ID: "alice", TenantID: tenant}},
+		{name: "other bound tenant", ctx: sdktenantctx.WithTenant(context.Background(), "globex"),
+			subject: &iam.Subject{ID: "alice", TenantID: "globex"}, wantErr: true},
+		{name: "other bound tenant, grant tenant subject", ctx: sdktenantctx.WithTenant(context.Background(), "globex"),
+			subject: &iam.Subject{ID: "alice", TenantID: tenant}, wantErr: true},
+		{name: "no tenant bound", ctx: sdktenantctx.WithTenant(context.Background(), ""),
+			subject: &iam.Subject{ID: "alice", TenantID: tenant}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := pep.Authorize(tt.ctx, tt.subject, "kv/orders", "read")
 			if tt.wantErr {
 				assert.Error(t, err)
 				return
