@@ -1007,27 +1007,43 @@ func TestDynamicSecrets_SettledDeletionSparesANewerCleanupRecord(t *testing.T) {
 	require.NoError(t, err, "settling a scanned record erased a newer cleanup obligation")
 	require.Equal(t, obligation, held)
 
-	// The same holds for a pass that settles its own claim: a record
-	// rewritten between its settle and its delete is kept.
-	completed, err := json.Marshal(&mintCleanup{
-		GeneratorType: credstore.GeneratorType,
-		Credential:    &credentials.Credential{CredentialID: id},
-		Completed:     true,
-		ReservedAt:    time.Now().Add(-time.Hour).UTC(),
-	})
+	// Nothing written over it: the settled record the scan read is deleted,
+	// so the refusal above is the newer record's, not a pass that never
+	// deletes.
+	require.NoError(t, f.kv.Put(bg, key, settledRaw))
+	done, err = cleaner.retryMintCleanup(bg, key, settledRaw, snapshot)
+	require.NoError(t, err)
+	require.True(t, done)
+	_, err = f.kv.Get(bg, key)
+	require.True(t, quicbaasErrors.IsNotFound(err), "the settled record the scan read was kept: %v", err)
+
+	// The same holds for a completed issuance's leftover record: it is
+	// dropped only as the scan read it. (A pass that settles its own claim
+	// and deletes what it settled is TestDynamicSecrets_SettlingPass*.)
+	completedTask := func() *mintCleanup {
+		return &mintCleanup{
+			GeneratorType: credstore.GeneratorType,
+			Credential:    &credentials.Credential{CredentialID: id},
+			Completed:     true,
+			ReservedAt:    time.Now().Add(-time.Hour).UTC(),
+		}
+	}
+	completed, err := json.Marshal(completedTask())
 	require.NoError(t, err)
 	require.NoError(t, f.kv.Put(bg, key, obligation))
-	done, err = cleaner.retryMintCleanup(bg, key, completed, &mintCleanup{
-		GeneratorType: credstore.GeneratorType,
-		Credential:    &credentials.Credential{CredentialID: id},
-		Completed:     true,
-		ReservedAt:    time.Now().Add(-time.Hour).UTC(),
-	})
+	done, err = cleaner.retryMintCleanup(bg, key, completed, completedTask())
 	require.NoError(t, err)
 	require.False(t, done)
 	held, err = f.kv.Get(bg, key)
 	require.NoError(t, err, "dropping a completed record erased a newer cleanup obligation")
 	require.Equal(t, obligation, held)
+
+	require.NoError(t, f.kv.Put(bg, key, completed))
+	done, err = cleaner.retryMintCleanup(bg, key, completed, completedTask())
+	require.NoError(t, err)
+	require.True(t, done)
+	_, err = f.kv.Get(bg, key)
+	require.True(t, quicbaasErrors.IsNotFound(err), "the completed record the scan read was kept: %v", err)
 }
 
 // settleHookStore runs hook once, right after the compare-and-swap that
@@ -1111,4 +1127,33 @@ func TestDynamicSecrets_SettlingPassSparesARecordReplacedAfterItsSettlement(t *t
 	held, err := f.kv.Get(bg, key)
 	require.NoError(t, err, "the settling pass deleted the record that replaced the one it settled")
 	require.Equal(t, replacement, held)
+
+	// With nothing written over the settled record, the pass that settled
+	// it deletes it: the spared replacement above is the guard's doing, not
+	// a pass that never deletes what it settled.
+	const id2 = "ffeeddccbbaa00112233445566778899"
+	key2 := MintCleanupPrefix + id2
+	require.NoError(t, st.Put(bg, credstore.ReferenceName(id2), []byte("minted")))
+	unsettled2, err := json.Marshal(&mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id2},
+	})
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(bg, key2, unsettled2))
+	settledHere := false
+	kv.mu.Lock()
+	kv.key = key2
+	kv.hook = func() { settledHere = true }
+	kv.mu.Unlock()
+
+	done, err := cleaner.retryMintCleanup(bg, key2, unsettled2, &mintCleanup{
+		GeneratorType: credstore.GeneratorType,
+		Credential:    &credentials.Credential{CredentialID: id2},
+	})
+	require.NoError(t, err)
+	require.True(t, done)
+	require.True(t, settledHere, "the pass never settled the record")
+	require.False(t, f.stores.has("", credstore.ReferenceName(id2)), "the pass did not revoke the material")
+	_, err = f.kv.Get(bg, key2)
+	require.True(t, quicbaasErrors.IsNotFound(err), "the pass kept the record it settled: %v", err)
 }
