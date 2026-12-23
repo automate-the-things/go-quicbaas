@@ -33,7 +33,6 @@ func homeUnixSocket() string {
 	return "./quicbaas.sock"
 }
 
-
 // DefaultSDLCInference is the shipped sdlc.inference: the providers and model
 // families the software factory runs on, which it names none of itself. Each
 // call returns fresh slices, so a caller may change what it is handed.
