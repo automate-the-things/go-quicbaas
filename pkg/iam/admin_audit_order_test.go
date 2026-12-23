@@ -1,0 +1,217 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+// orderProbeAuditLogger records events and, at the moment each one is
+// written, asks the stores whether the grant it announces is already there.
+// A grant visible at that moment was usable before its audit record existed.
+type orderProbeAuditLogger struct {
+	mockAuditLogger
+	admin         AdminStorage
+	impersonation ImpersonationStorage
+	liveAtLog     map[string]bool
+}
+
+func (l *orderProbeAuditLogger) Log(ctx context.Context, event *AuditEvent) error {
+	if event.Resource != nil {
+		switch event.Action {
+		case "admin.assignment.create":
+			_, err := l.admin.GetAssignment(ctx, event.Resource.ID)
+			l.liveAtLog[event.Action] = err == nil
+		case "admin.impersonation.start":
+			_, err := l.impersonation.GetImpersonationSession(ctx, event.Resource.ID)
+			l.liveAtLog[event.Action] = err == nil
+		}
+	}
+	return l.mockAuditLogger.Log(ctx, event)
+}
+
+// errStoreDown is the error the failing stores return.
+var errStoreDown = errors.New("store down")
+
+type failingCreateAdminStorage struct {
+	AdminStorage
+	fail bool
+}
+
+func (s *failingCreateAdminStorage) CreateAssignment(ctx context.Context, a *AdminAssignment) error {
+	if s.fail {
+		return errStoreDown
+	}
+	return s.AdminStorage.CreateAssignment(ctx, a)
+}
+
+type failingCreateImpersonationStorage struct {
+	ImpersonationStorage
+	fail bool
+}
+
+func (s *failingCreateImpersonationStorage) CreateImpersonationSession(ctx context.Context, sess *ImpersonationSession) error {
+	if s.fail {
+		return errStoreDown
+	}
+	return s.ImpersonationStorage.CreateImpersonationSession(ctx, sess)
+}
+
+type auditOrderFixture struct {
+	manager       *AdminManager
+	logger        *orderProbeAuditLogger
+	admin         *failingCreateAdminStorage
+	impersonation *failingCreateImpersonationStorage
+}
+
+func newAuditOrderFixture(t *testing.T) *auditOrderFixture {
+	t.Helper()
+	admin := &failingCreateAdminStorage{AdminStorage: NewMemoryAdminStorage()}
+	imp := &failingCreateImpersonationStorage{ImpersonationStorage: NewMemoryImpersonationStorage()}
+	logger := &orderProbeAuditLogger{admin: admin, impersonation: imp, liveAtLog: map[string]bool{}}
+	manager, err := NewAdminManager(AdminManagerOptions{
+		AdminStorage:         admin,
+		ImpersonationStorage: imp,
+		AuditLogger:          logger,
+		TargetResolver: &mapTargetResolver{users: map[string]map[uint64]bool{
+			"tenant-1": {50001: true},
+		}},
+	})
+	require.NoError(t, err)
+	return &auditOrderFixture{manager: manager, logger: logger, admin: admin, impersonation: imp}
+}
+
+// TestAdminManager_AuditRecordedBeforeGrant proves the audit record of an
+// admin assignment and of an impersonation session is written while the
+// grant does not yet exist: no window lets the grant be used unrecorded
+// (#3060 item 3, SPEC row audit-record-before-grant).
+func TestAdminManager_AuditRecordedBeforeGrant(t *testing.T) {
+	f := newAuditOrderFixture(t)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	created, err := f.manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+		UserID:    30020,
+		AdminRole: AdminRoleSuperAdmin,
+		TenantIDs: []string{"tenant-1"},
+		GrantedBy: "owner:break-glass",
+	})
+	require.NoError(t, err)
+	live, logged := f.logger.liveAtLog["admin.assignment.create"]
+	require.True(t, logged, "the assignment was not audited")
+	require.False(t, live, "the assignment was stored before its audit record")
+	_, err = f.manager.GetAssignment(ctx, created.ID)
+	require.NoError(t, err, "the assignment is stored after its record")
+
+	session, err := f.manager.StartImpersonation(ctxWithActor(30020), &StartImpersonationOptions{
+		TargetUserID: 50001,
+		TenantID:     "tenant-1",
+		Reason:       "audit order test",
+	})
+	require.NoError(t, err)
+	live, logged = f.logger.liveAtLog["admin.impersonation.start"]
+	require.True(t, logged, "the session start was not audited")
+	require.False(t, live, "the session was stored before its audit record")
+	_, err = f.manager.GetImpersonationSession(ctx, session.ID)
+	require.NoError(t, err, "the session is stored after its record")
+}
+
+// TestAdminManager_StoreFailureAfterAuditIsRecorded proves a store that
+// fails after the audit record was written leaves no grant and corrects
+// the record: a failure event names the same resource and the event it
+// corrects.
+func TestAdminManager_StoreFailureAfterAuditIsRecorded(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+
+	t.Run("CreateAssignment", func(t *testing.T) {
+		f := newAuditOrderFixture(t)
+		f.admin.fail = true
+
+		got, err := f.manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+			UserID:    30021,
+			AdminRole: AdminRoleTenantAdmin,
+			TenantIDs: []string{"tenant-1"},
+			GrantedBy: "system",
+		})
+		require.Error(t, err)
+		require.ErrorIs(t, err, errStoreDown)
+		require.Nil(t, got)
+
+		requireCorrectedRecord(t, f.logger.events, "admin.assignment.create")
+		list, err := f.manager.ListAssignments(ctx, ListAdminAssignmentsOptions{})
+		require.NoError(t, err)
+		require.Empty(t, list)
+	})
+
+	t.Run("StartImpersonation", func(t *testing.T) {
+		f := newAuditOrderFixture(t)
+		_, err := f.manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+			UserID:    30022,
+			AdminRole: AdminRoleSuperAdmin,
+			TenantIDs: []string{"tenant-1"},
+			GrantedBy: "owner:break-glass",
+		})
+		require.NoError(t, err)
+		f.impersonation.fail = true
+
+		session, err := f.manager.StartImpersonation(ctxWithActor(30022), &StartImpersonationOptions{
+			TargetUserID: 50001,
+			TenantID:     "tenant-1",
+			Reason:       "store failure test",
+		})
+		require.Error(t, err)
+		require.ErrorIs(t, err, errStoreDown)
+		require.Nil(t, session)
+
+		requireCorrectedRecord(t, f.logger.events, "admin.impersonation.start")
+		active, err := f.manager.GetActiveImpersonations(ctx, 30022)
+		require.NoError(t, err)
+		require.Empty(t, active)
+	})
+}
+
+// requireCorrectedRecord asserts events hold, for action, a success record
+// followed by a failure record that names the same resource and the
+// success record's ID, and that the store's error text is not in it.
+func requireCorrectedRecord(t *testing.T, events []*AuditEvent, action string) {
+	t.Helper()
+	var success, failure *AuditEvent
+	for _, e := range events {
+		if e.Action != action {
+			continue
+		}
+		switch e.Outcome {
+		case AuditOutcomeSuccess:
+			success = e
+		case AuditOutcomeFailure:
+			require.NotNil(t, success, "the failure record precedes the success record")
+			failure = e
+		}
+	}
+	require.NotNil(t, success, "no success record for %s", action)
+	require.NotNil(t, failure, "no failure record corrects %s", action)
+	require.NotEqual(t, success.ID, failure.ID)
+	require.Equal(t, success.Resource.ID, failure.Resource.ID)
+	require.Equal(t, success.ID, failure.Details["corrects_event_id"])
+	for _, v := range failure.Details {
+		if s, ok := v.(string); ok {
+			require.NotContains(t, s, errStoreDown.Error())
+		}
+	}
+}
