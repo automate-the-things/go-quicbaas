@@ -14,6 +14,7 @@ import (
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 // memGuard arbitrates over an in-memory go-qrdb store the way cas.Writer
@@ -329,7 +330,7 @@ func (f *fixture) deploy(t *testing.T, name string) *Service {
 	t.Helper()
 	m := validManifest()
 	m.Name = name
-	svc, err := f.plane.Deploy(context.Background(), "acme", f.sign(t, m))
+	svc, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m))
 	if err != nil {
 		t.Fatalf("deploy %s: %v", name, err)
 	}
@@ -350,7 +351,7 @@ func validManifest() *Manifest {
 		Volumes:   []Volume{{Name: "data", MountPath: "/data", SizeBytes: 1 << 30}},
 		Ports:     []Port{{Name: "https", Port: 8443, Protocol: "tcp"}},
 		Role:      "operator",
-		Placement: Placement{NodeSelector: map[string]string{"zone": "a"}},
+		Placement: Placement{Constraints: []placement.Constraint{{Key: "zone", Operator: placement.OperatorIn, Values: []string{"a"}}}},
 	}
 }
 

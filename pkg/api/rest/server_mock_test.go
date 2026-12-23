@@ -1025,6 +1025,41 @@ func TestHandleTransaction_Success_WithFuncMock(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
 
+// The REST reply carries the service's commit revision and each operation's
+// version and error, as the gRPC reply does.
+func TestHandleTransaction_ReplyCarriesRevisionAndVersions(t *testing.T) {
+	server, mockService, cleanup := setupMockServerWithFuncMock(t)
+	defer cleanup()
+
+	mockService.TransactionFunc = func(ctx context.Context, req *service.TransactionRequest) (*service.TransactionResponse, error) {
+		return &service.TransactionResponse{
+			Succeeded: true,
+			Revision:  77,
+			Responses: []*service.TransactionOpResponse{
+				{OpType: service.TransactionOpTypePut, EntityType: "users", ID: 1, Success: true, Version: 5},
+				{OpType: service.TransactionOpTypePut, EntityType: "users", ID: 2, Success: true, Error: "read version of users 2 at revision 77: boom"},
+			},
+		}, nil
+	}
+
+	body := `{"success": [{"type": "put", "entity_type": "users", "id": 1, "data": {"name": "alice"}},
+		{"type": "put", "entity_type": "users", "id": 2, "data": {"name": "bob"}}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/transactions", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	server.HandleTransaction(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp TransactionResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, uint64(77), resp.Revision)
+	require.Len(t, resp.Responses, 2)
+	assert.Equal(t, uint64(5), resp.Responses[0].Version)
+	assert.Empty(t, resp.Responses[0].Error)
+	assert.Zero(t, resp.Responses[1].Version)
+	assert.Equal(t, "read version of users 2 at revision 77: boom", resp.Responses[1].Error)
+}
+
 func TestHandleTransaction_InvalidJSON_WithFuncMock(t *testing.T) {
 	server, _, cleanup := setupMockServerWithFuncMock(t)
 	defer cleanup()

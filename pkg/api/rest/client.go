@@ -43,6 +43,8 @@ type RESTClient struct {
 	baseURL    string
 	httpClient *http.Client
 	logger     *logger.Logger
+	// namedTenant is sent as X-Tenant-ID on every request (WithNamedTenant).
+	namedTenant string
 }
 
 // ClientOption configures the REST client.
@@ -114,6 +116,24 @@ func WithHTTPClient(client *http.Client) ClientOption {
 		}
 		c.httpClient = client
 		return nil
+	}
+}
+
+// WithNamedTenant names tenantID in X-Tenant-ID on every request. The server
+// runs the request in the caller's own tenant when it names that tenant and
+// refuses any other; naming a tenant grants nothing. An empty tenantID names
+// no tenant.
+func WithNamedTenant(tenantID string) ClientOption {
+	return func(c *RESTClient) error {
+		c.namedTenant = tenantID
+		return nil
+	}
+}
+
+// setNamedTenant names the client's tenant (WithNamedTenant) in X-Tenant-ID.
+func (c *RESTClient) setNamedTenant(req *http.Request) {
+	if c.namedTenant != "" {
+		req.Header.Set("X-Tenant-ID", c.namedTenant)
 	}
 }
 
@@ -385,170 +405,6 @@ func (c *RESTClient) KMSUpdateKeyStatus(ctx context.Context, keyID string, req *
 
 	var resp UpdateKeyStatusRESTResponse
 	if err := c.doRequest(ctx, http.MethodPut, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSCreateDEK creates a new Data Encryption Key.
-func (c *RESTClient) KMSCreateDEK(ctx context.Context, req *service.CreateDEKRequest) (*service.CreateDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSCreateDEK", "request")
-	}
-
-	endpoint := "/api/v1/kms/deks"
-
-	var resp service.CreateDEKResponse
-	if err := c.doRequest(ctx, http.MethodPost, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSGetDEK retrieves a DEK by path.
-func (c *RESTClient) KMSGetDEK(ctx context.Context, req *service.GetDEKRequest) (*service.GetDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSGetDEK", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s", url.PathEscape(req.Path))
-
-	var resp service.GetDEKResponse
-	if err := c.doRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSListDEKs lists all DEKs matching optional filters.
-func (c *RESTClient) KMSListDEKs(ctx context.Context, req *service.ListDEKsRequest) (*service.ListDEKsResponse, error) {
-	if req == nil {
-		req = &service.ListDEKsRequest{}
-	}
-
-	endpoint := "/api/v1/kms/deks"
-	params := url.Values{}
-	if req.Prefix != "" {
-		params.Add("prefix", req.Prefix)
-	}
-	if req.Recursive {
-		params.Add("recursive", "true")
-	}
-	if len(params) > 0 {
-		endpoint += "?" + params.Encode()
-	}
-
-	var resp service.ListDEKsResponse
-	if err := c.doRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSRotateDEK rotates a DEK to a new version.
-func (c *RESTClient) KMSRotateDEK(ctx context.Context, req *service.RotateDEKRequest) (*service.RotateDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSRotateDEK", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/rotate", url.PathEscape(req.Path))
-
-	var resp service.RotateDEKResponse
-	if err := c.doRequest(ctx, http.MethodPost, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSDeleteDEK deletes a DEK.
-func (c *RESTClient) KMSDeleteDEK(ctx context.Context, req *service.DeleteDEKRequest) (*service.DeleteDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSDeleteDEK", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s", url.PathEscape(req.Path))
-	params := url.Values{}
-	if req.Force {
-		params.Add("force", "true")
-	}
-	if req.MigrateTo != "" {
-		params.Add("migrate_to", req.MigrateTo)
-	}
-	if len(params) > 0 {
-		endpoint += "?" + params.Encode()
-	}
-
-	var resp service.DeleteDEKResponse
-	if err := c.doRequest(ctx, http.MethodDelete, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSGetDEKStatus retrieves detailed DEK status.
-func (c *RESTClient) KMSGetDEKStatus(ctx context.Context, req *service.GetDEKStatusRequest) (*service.GetDEKStatusResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSGetDEKStatus", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/status", url.PathEscape(req.Path))
-
-	var resp service.GetDEKStatusResponse
-	if err := c.doRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSSetDefaultDEK sets a DEK as the default for its path.
-func (c *RESTClient) KMSSetDefaultDEK(ctx context.Context, req *service.SetDefaultDEKRequest) (*service.SetDefaultDEKResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSSetDefaultDEK", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/set-default", url.PathEscape(req.Path))
-
-	var resp service.SetDefaultDEKResponse
-	if err := c.doRequest(ctx, http.MethodPost, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSSetDEKSafety sets AEAD safety limits for a DEK.
-func (c *RESTClient) KMSSetDEKSafety(ctx context.Context, req *service.SetDEKSafetyRequest) (*service.SetDEKSafetyResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSSetDEKSafety", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/safety", url.PathEscape(req.Path))
-
-	var resp service.SetDEKSafetyResponse
-	if err := c.doRequest(ctx, http.MethodPut, endpoint, req, &resp); err != nil {
-		return nil, err
-	}
-
-	return &resp, nil
-}
-
-// KMSClearDEKSafety clears AEAD safety limits for a DEK.
-func (c *RESTClient) KMSClearDEKSafety(ctx context.Context, req *service.ClearDEKSafetyRequest) (*service.ClearDEKSafetyResponse, error) {
-	if req == nil {
-		return nil, api.NewNilInputError("RESTClient.KMSClearDEKSafety", "request")
-	}
-
-	endpoint := fmt.Sprintf("/api/v1/kms/deks/%s/safety", url.PathEscape(req.Path))
-
-	var resp service.ClearDEKSafetyResponse
-	if err := c.doRequest(ctx, http.MethodDelete, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
 
@@ -859,6 +715,7 @@ func (c *RESTClient) WatchSecretsByPrefix(ctx context.Context, req *service.Watc
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("Cache-Control", "no-cache")
 	httpReq.Header.Set("Connection", "keep-alive")
+	c.setNamedTenant(httpReq)
 
 	// Execute request
 	resp, err := c.httpClient.Do(httpReq)
@@ -1397,6 +1254,7 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
+	c.setNamedTenant(req)
 
 	// Execute request
 	resp, err := c.httpClient.Do(req)

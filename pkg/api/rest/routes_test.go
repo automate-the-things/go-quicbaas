@@ -181,9 +181,14 @@ import (
 // (PUT and GET /api/v1/policy-documents/{kind}/{name}).
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
+// PLUS 1 for the control-plane member CAs a remote fleet deploy writes
+// (GET /api/v1/xkms/ca/node-link-trust, go-quicbaas#3762).
+// PLUS 5 for the OpenTofu http state backend (GET, POST, DELETE, LOCK and
+// UNLOCK /api/v1/state/{name}, stateBackendRouteSpecs, go-quicbaas#3548)
+// under objstore:get, objstore:put and objstore:delete.
 // MINUS 11 for the removed cluster status, shards, leader, nodes and
 // rebalance routes; go-qrdb's cluster services replace them.
-const baseRouteTableSize = 694
+const baseRouteTableSize = 700
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

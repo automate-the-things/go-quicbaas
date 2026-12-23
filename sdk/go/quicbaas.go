@@ -2097,7 +2097,7 @@ func (c *client) KV() KVClient {
 	defer c.mu.Unlock()
 
 	if c.kvClient == nil {
-		c.kvClient = newKVClient(c.transport)
+		c.kvClient = newKVClient(c.namedTenantTransport())
 	}
 	return c.kvClient
 }
@@ -2231,7 +2231,7 @@ func (c *client) secrets() SecretsClient {
 	defer c.mu.Unlock()
 
 	if c.secretsClient == nil {
-		c.secretsClient = newSecretsClient(c.transport)
+		c.secretsClient = newSecretsClient(c.namedTenantTransport())
 	}
 	return c.secretsClient
 }

@@ -194,6 +194,25 @@ arguments are in its `inputSchema` from `tools/list`.
 - `quicbaas_parameter_*` — parameter store
 - `quicbaas_msg_*` — messaging channels, publish and subscribe
 
+The KV tools (`quicbaas_kv_put`, `quicbaas_kv_get`, `quicbaas_kv_delete`)
+call the same KV service as REST and gRPC, so the service builds the
+canonical key from the caller's tenant. Their arguments:
+
+| Argument | Type | Required | Description |
+|----------|------|----------|-------------|
+| `entityType` | string | yes | Entity type |
+| `id` | integer or decimal string | yes | Entity ID (uint64); a decimal string carries an ID above 2^53 exactly |
+| `shardID` | integer | no | Target shard; `0` (default) lets the service route |
+| `timeout_ms` | integer | get only | Read timeout in milliseconds; `0` (default) uses the service default |
+| `data` | base64 string | put only | Entity bytes, standard base64 |
+| `expectedVersion` | integer or decimal string | put and delete only | Conditional write, described below |
+
+The tools take no consistency argument: a get reads at the service's
+default consistency. Every uint64 in answers (`id`, `version`,
+`leader_id`) is a decimal string: a JSON number loses precision above 2^53.
+A missing entity is a resource-not-found tool error (code `-32004`), never
+a result; any other service failure is a tool error with its own code.
+
 The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicbaas_kv_delete`) take an optional `expectedVersion`. When it is given, the write is applied only if the key's current version equals it; a key that does not exist has version 0, so `expectedVersion` 0 means create-only. On a mismatch the call fails with a resource-conflict tool error and nothing changes. When it is omitted, the write is unconditional. The get tool (`qrdb_get` / `quicbaas_kv_get`) returns the key's current version, read together with the value, so a caller can read a key and pass that version back as `expectedVersion`. A successful conditional put returns the new version, `expectedVersion` + 1.
 
 ### Cluster and operations
@@ -236,7 +255,6 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 ### Keys, secrets and certificates
 
 - `quicbaas_kms_*` — KMS keys, policies, rotation, safety and backends
-- `quicbaas_dek_*` — data encryption keys and re-encryption
 - `quicbaas_crypto_*` — encrypt, decrypt, sign, verify, hash, HMAC, random and
   data keys
 - `quicbaas_secrets_*` — secrets store, versions, rotation and watch

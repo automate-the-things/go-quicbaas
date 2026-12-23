@@ -21,6 +21,11 @@ var ErrKVStore = errors.New("kvstore")
 // ErrEmptyKey indicates an operation was given an empty key.
 var ErrEmptyKey = errors.New("kvstore: empty key")
 
+// ErrNoTransaction is returned when a guarded multi-key commit is asked of a
+// store that has no guarded transaction (go-qrdb's own). The commit is refused;
+// it is never emulated from single-key writes.
+var ErrNoTransaction = errors.New("kvstore: this store has no guarded transaction")
+
 // ErrClosed indicates an operation was attempted on a closed store.
 var ErrClosed = errors.New("kvstore: store is closed")
 

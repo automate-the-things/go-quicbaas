@@ -33,10 +33,12 @@ type fakeLocker struct {
 	unlockErr   error // returned from Unlock when non-nil
 	lockCalls   int
 	unlockCalls int
+	lastOpts    qrdbsdk.LockOptions // the options of the latest Lock call
 }
 
 func (f *fakeLocker) Lock(_ context.Context, opts qrdbsdk.LockOptions) (*qrdbsdk.Lock, error) {
 	f.lockCalls++
+	f.lastOpts = opts
 	if f.lockErr != nil {
 		return nil, f.lockErr
 	}
@@ -139,6 +141,20 @@ func (s *stubBackend) Get(_ context.Context, _ string) (map[string][]byte, map[s
 
 func (s *stubBackend) Store(_ context.Context, _ string, _ map[string][]byte, _ map[string]string) error {
 	return s.storeErr
+}
+
+func (s *stubBackend) StoreVersion(_ context.Context, _ string, _ map[string][]byte, _ map[string]string) (int, error) {
+	if s.storeErr != nil {
+		return 0, s.storeErr
+	}
+	return 1, nil
+}
+
+func (s *stubBackend) StoreVersionIfAbsent(_ context.Context, _ string, _ map[string][]byte, _ map[string]string) (int, error) {
+	if s.storeErr != nil {
+		return 0, s.storeErr
+	}
+	return 1, nil
 }
 
 func newStubManager(t *testing.T, b Backend) *Manager {

@@ -224,7 +224,6 @@ func (r *ToolRegistry) registerTools() {
 	r.registerKMSExportTools()
 	r.registerSecretsTools()
 	r.registerCryptoTools()
-	r.registerDEKTools()
 
 	// Register time series tools
 	r.registerTimeSeriesTools()
@@ -855,6 +854,7 @@ const kvEntityToolPrefix = "quicbaas_kv_"
 // addKVEntityTool registers one entity KV tool definition under both its
 // qrdb_<verb> and its quicbaas_kv_<verb> name.
 func (r *ToolRegistry) addKVEntityTool(verb string, tool ToolDefinition) {
+	declareNamedTenant(tool.InputSchema)
 	tool.Name = "qrdb_" + verb
 	r.addTool(tool)
 	tool.Name = kvEntityToolPrefix + verb
@@ -1000,30 +1000,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeKMSExportKey(ctx, args)
 	case "quicbaas_kms_unwrap_key":
 		return r.executeKMSUnwrapKey(ctx, args)
-
-	// DEK (Data Encryption Key) Operations
-	case "quicbaas_dek_create":
-		return r.executeDEKCreate(ctx, args)
-	case "quicbaas_dek_get":
-		return r.executeDEKGet(ctx, args)
-	case "quicbaas_dek_list":
-		return r.executeDEKList(ctx, args)
-	case "quicbaas_dek_rotate":
-		return r.executeDEKRotate(ctx, args)
-	case "quicbaas_dek_delete":
-		return r.executeDEKDelete(ctx, args)
-	case "quicbaas_dek_status":
-		return r.executeDEKStatus(ctx, args)
-	case "quicbaas_dek_set_default":
-		return r.executeDEKSetDefault(ctx, args)
-	case "quicbaas_dek_set_safety":
-		return r.executeDEKSetSafety(ctx, args)
-	case "quicbaas_dek_clear_safety":
-		return r.executeDEKClearSafety(ctx, args)
-	case "quicbaas_dek_start_reencryption":
-		return r.executeDEKStartReencryption(ctx, args)
-	case "quicbaas_dek_get_reencryption_progress":
-		return r.executeDEKGetReencryptionProgress(ctx, args)
 
 	// Secrets Operations
 	case "quicbaas_secrets_store":
@@ -1789,6 +1765,10 @@ func parseJSONObject(src map[string]interface{}, dst interface{}) error {
 // Tool execution handlers (implementation stubs - see tools_impl.go for full implementations)
 
 func (r *ToolRegistry) executePut(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1838,6 +1818,10 @@ func decodePutData(encoded string) ([]byte, error) {
 }
 
 func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1877,6 +1861,10 @@ func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface
 }
 
 func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 
@@ -1908,6 +1896,10 @@ func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interf
 }
 
 func (r *ToolRegistry) executeList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	ctx, err := kvNamedTenant(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 	// Support both camelCase (entityType) and snake_case (entity_type) parameters
 	entityType := getStringAlt(args, "entityType", "entity_type")
 

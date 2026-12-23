@@ -123,14 +123,8 @@ description is the reason, such as "no usable codex account: re-login needed on
 is kept in process memory, so a restart posts it once more. It is never posted
 over a verdict the head already carries.
 
-A merge train asks the same check before it requests its review. While no
-account is usable, the train starts no review job and counts no ask. It audits
-`sdlc:train_review_held` and posts the same pending status on the train's head,
-once per reason. It ejects nobody, because an account nobody can use is the
-environment's fault, not any change's. It asks again on every pass and reviews
-once an account is usable. The account's own Needs-you item says
-what to fix ("needs a re-login" for a rejected login) and that reviews on it are
-held. The sweep re-checks on every
+The account's own Needs-you item says what to fix ("needs a re-login" for a
+rejected login) and that reviews on it are held. The sweep re-checks on every
 pass, so review resumes by itself once an account is usable. An availability
 that cannot be read is an error, never read as usable.
 
@@ -355,6 +349,30 @@ from the worker's own model family is still refused before a model is spent.
 An advisory profile is exempt: the gate ignores its verdict anyway, so a
 second opinion from the author's own family is a legitimate choice. The
 refusal of Claude as a reviewer is unconditional, as before.
+
+**Providers and families are the node's configuration.** The factory names no
+inference provider and no model family of its own: they are `sdlc.inference`,
+installed when the module starts, and a node that enables the module with no
+provider refuses to start it (`sdlc.ErrNoInferenceProvider`). The shipped
+default is the fleet's:
+
+```yaml
+sdlc:
+  inference:
+    providers:
+      - id: ollama               # the provider prefix of a model reference
+        local: true              # a seat on its models is handed its endpoint
+        reviewer_backend: opencode
+        display_name: Ollama
+    families:
+      - {name: anthropic, backends: [claude, claude-code], prefixes: ["anthropic/", "claude-"], refuses_review: true}
+      - {name: openai, backends: [codex], prefixes: ["openai/", "gpt-"]}
+      - {name: qwen, backends: [qwen], prefixes: ["qwen/", "qwen", "review-"]}
+```
+
+A family is decided by the backend first, then the model reference's prefix,
+then its bare name's. `refuses_review` is the unconditional refusal above. A
+list set in the configuration file replaces the default one whole.
 
 ### A reviewer on a local model — opencode on ollama
 
