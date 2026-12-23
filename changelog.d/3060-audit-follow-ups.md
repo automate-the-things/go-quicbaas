@@ -15,5 +15,15 @@
 - An admin role assignment (`CreateAssignment`) and an impersonation session
   (`StartImpersonation`) are now stored only after their audit record is
   written, so neither can be used before it is recorded. If the audit write
-  fails, nothing is stored. If the store fails after the record, a failure
-  record naming the same resource corrects it (#3060).
+  fails, or no audit logger is configured, nothing is stored. The first
+  record has outcome `pending`; a second record naming it in
+  `resolves_event_id` states the confirmed outcome (#3060).
+- A grant whose store timed out is not recorded as failed: its record stays
+  `pending`, and the error is not answered as retryable (#3060).
+- The gRPC audit and streaming service calls no longer return the text of an
+  upstream status whose code describes the server, nor the text around a
+  wrapped context error or status. A lost shard leader is answered as
+  unavailable, as REST does (#3060).
+- The Go SDK reads the audit outcome `pending` as `AuditOutcomePending`
+  instead of as a success (#3060).
+- `quicbaas iam audit query --outcome` accepts `pending` (#3060).
