@@ -518,6 +518,26 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 	if len(m.Env) > 0 {
 		return fmt.Errorf("%w: %d environment variable(s) cannot be delivered", errServiceUnenforceable, len(m.Env))
 	}
+	// This node runs no probe and no restart policy other than Always yet
+	// (row unit-health): a launch that dropped them would serve an instance
+	// nothing checks and restart one its policy leaves down.
+	for _, c := range m.Containers {
+		for _, p := range []struct {
+			name string
+			set  bool
+		}{
+			{"livenessProbe", c.LivenessProbe != nil},
+			{"readinessProbe", c.ReadinessProbe != nil},
+			{"startupProbe", c.StartupProbe != nil},
+		} {
+			if p.set {
+				return fmt.Errorf("%w: container %q sets a %s, which this node does not run", errServiceUnenforceable, c.Name, p.name)
+			}
+		}
+	}
+	if m.RestartPolicy != "" && m.RestartPolicy != serviceplane.RestartAlways {
+		return fmt.Errorf("%w: restart policy %q, which this node does not apply", errServiceUnenforceable, m.RestartPolicy)
+	}
 	for _, v := range m.Volumes {
 		if v.Secret != nil || v.Parameters != nil {
 			return fmt.Errorf("%w: volume %q references a secret or parameters, which cannot be delivered", errServiceUnenforceable, v.Name)

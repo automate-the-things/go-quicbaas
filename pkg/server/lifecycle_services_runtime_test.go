@@ -276,6 +276,17 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 		"parameters volume": func(s *serviceplane.Service) {
 			s.Manifest.Volumes = []serviceplane.Volume{{Name: "conf", MountPath: "/etc/web", Parameters: &serviceplane.ParameterRef{Path: "/web/conf"}}}
 		},
+		"liveness probe": func(s *serviceplane.Service) {
+			s.Manifest.Containers[0].LivenessProbe = &serviceplane.Probe{Exec: &serviceplane.ExecProbe{Command: []string{"/bin/check"}}}
+		},
+		"readiness probe": func(s *serviceplane.Service) {
+			s.Manifest.Containers[0].ReadinessProbe = &serviceplane.Probe{HTTPGet: &serviceplane.HTTPGetProbe{Path: "/ready", Port: "http"}}
+		},
+		"startup probe": func(s *serviceplane.Service) {
+			s.Manifest.Containers[0].StartupProbe = &serviceplane.Probe{TCPSocket: &serviceplane.TCPSocketProbe{Port: "http"}}
+		},
+		"restart policy OnFailure": func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartOnFailure },
+		"restart policy Never":     func(s *serviceplane.Service) { s.Manifest.RestartPolicy = serviceplane.RestartNever },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
