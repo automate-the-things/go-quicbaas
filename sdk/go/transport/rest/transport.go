@@ -31,6 +31,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -349,6 +350,10 @@ func closeRequestBody(req *http.Request) {
 
 // Request sends a unary request and returns the response.
 func (t *Transport) Request(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	if requestCarriesBodySecret(service, method) {
+		ctx = bodysecret.With(ctx)
+	}
+
 	// Route Auth requests through the Auth handler
 	if isAuthService(service) {
 		return t.authHandler.handleRequest(ctx, service, method, req)

@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	stderrors "errors"
 	"io"
 	"net/http"
@@ -28,6 +29,13 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorageadmin"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/parameterstore"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	sshclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/ssh"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -97,6 +105,50 @@ func bodySecretCalls() []bodySecretCall {
 			req: func() interface{} {
 				return &xkmstransport.FinishRegistrationRequest{SessionID: "s1", AttestationJSON: `{"a":"` + bodySecret + `"}`}
 			}},
+		{name: "Secrets.Store", service: "quicbaas.Secrets", method: "Store",
+			req: func() interface{} { return &secrets.StoreSecretRequest{Path: "app/value", Raw: []byte(bodySecret)} }},
+		{name: "Secrets.Rotate", service: "quicbaas.Secrets", method: "Rotate",
+			req: func() interface{} {
+				return &secrets.RotateSecretRequest{SecretID: "s1", NewData: []byte(bodySecret)}
+			}},
+		{name: "Account.Create", service: "quicbaas.Account", method: "Create",
+			req: func() interface{} {
+				return &account.CreateAccountRequest{TenantID: "t1", Provider: "claude",
+					Credential: &account.Credential{AccessToken: bodySecret}}
+			}},
+		{name: "Account.RotateCredential", service: "quicbaas.Account", method: "RotateCredential",
+			req: func() interface{} {
+				return &account.RotateCredentialRequest{TenantID: "t1", AccountID: "a1",
+					Credential: &account.Credential{AccessToken: bodySecret}}
+			}},
+		{name: "SSH.ImportKey", service: sshclient.ServiceName, method: sshclient.MethodImportKey,
+			req: func() interface{} {
+				return &sshclient.ImportKeyRequest{Scope: "user", Owner: "alice", Name: "laptop", PEM: []byte(bodySecret)}
+			}},
+		{name: "KMS.ImportKey", service: "quicbaas.KMS", method: "ImportKey",
+			req: func() interface{} { return &kms.ImportKeyRequest{Name: "k1", KeyMaterial: []byte(bodySecret)} }},
+		{name: "DynamicSecrets.CreateRole", service: "quicbaas.DynamicSecrets", method: "CreateRole",
+			req: func() interface{} {
+				return &dynamicsecrets.CreateRoleRequest{Name: "r1", GeneratorType: "postgres",
+					Config: map[string]string{"password": bodySecret}}
+			}},
+		{name: "ObjectStorageAdmin.CreateBackend", service: "quicbaas.ObjectStorageAdmin", method: "CreateBackend",
+			req: func() interface{} {
+				return &objectstorageadmin.CreateBackendRequest{Name: "b1", Config: map[string]string{"secret_key": bodySecret}}
+			}},
+		{name: "ObjectStorageAdmin.UpdateBackend", service: "quicbaas.ObjectStorageAdmin", method: "UpdateBackend",
+			req: func() interface{} {
+				return &objectstorageadmin.UpdateBackendRequest{Name: "b1", Config: map[string]string{"secret_key": bodySecret}}
+			}},
+		{name: "ParameterStore.SetParameter", service: "quicbaas.ParameterStore", method: "SetParameter",
+			req: func() interface{} {
+				return &parameterstore.SetParameterRequest{Path: "/app/value", Value: []byte(bodySecret)}
+			}},
+		{name: "ParameterStore.SetParameters", service: "quicbaas.ParameterStore", method: "SetParameters",
+			req: func() interface{} {
+				return &parameterstore.SetParametersRequest{Parameters: []*parameterstore.SetParameterRequest{
+					{Path: "/app/value", Value: []byte(bodySecret)}}}
+			}},
 	}
 }
 
@@ -128,12 +180,13 @@ func (r *secretRecorder) count() int {
 	return len(r.seen)
 }
 
-// sawSecret reports whether a recorded request carried bodySecret.
+// sawSecret reports whether a recorded request carried bodySecret, as text
+// or as the base64 a []byte field travels in.
 func (r *secretRecorder) sawSecret() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, s := range r.seen {
-		if strings.Contains(s, bodySecret) {
+		if strings.Contains(s, bodySecret) || strings.Contains(s, base64.StdEncoding.EncodeToString([]byte(bodySecret))) {
 			return true
 		}
 	}
@@ -294,6 +347,116 @@ func TestBodySecretCalls_REST(t *testing.T) {
 					t.Fatalf("the redirect target did not receive the request: err = %v", err)
 				}
 			})
+		})
+	}
+}
+
+// TestBodySecretCalls_ReadsAreNotMarked pins that a read, whose request
+// carries no secret, keeps working over plain http without the opt-in.
+func TestBodySecretCalls_ReadsAreNotMarked(t *testing.T) {
+	for _, read := range []struct {
+		service, method string
+		call            func(context.Context, *Transport) error
+	}{
+		{"quicbaas.Secrets", "Get", func(ctx context.Context, tr *Transport) error {
+			_, err := secrets.NewClient(tr).Get(ctx, "app/value")
+			return err
+		}},
+		{"quicbaas.ParameterStore", "GetParameter", func(ctx context.Context, tr *Transport) error {
+			_, err := parameterstore.NewClient(tr).GetParameter(ctx, &parameterstore.GetParameterRequest{Path: "/app/value"})
+			return err
+		}},
+	} {
+		t.Run(read.service+" "+read.method, func(t *testing.T) {
+			if requestCarriesBodySecret(read.service, read.method) {
+				t.Fatal("the read is marked as carrying a secret")
+			}
+			rec := &secretRecorder{}
+			srv := httptest.NewServer(rec.handler())
+			defer srv.Close()
+			err := read.call(bodySecretCtx(), bodySecretPlainTransport(t, srv))
+			assertNotRefused(t, err)
+			if n := rec.count(); n != 1 {
+				t.Fatalf("the server received %d requests, want 1: err = %v", n, err)
+			}
+		})
+	}
+}
+
+// TestBodySecretClients_REST pins the same refusals for the barrier and
+// ceremony client calls that carry a passphrase or a share (#3153).
+func TestBodySecretClients_REST(t *testing.T) {
+	secret := []byte(bodySecret)
+	calls := map[string]func(context.Context, *Transport) error{
+		"BarrierEnableEncryption": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.Barrier().BarrierEnableEncryption(ctx, &qrdbtransport.BarrierEnableEncryptionRequest{
+				Strategy: "passphrase", Passphrase: secret})
+			return err
+		},
+		"ShamirSealVote": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.Barrier().ShamirSealVote(ctx, &qrdbtransport.ShamirSealVoteRequest{Share: bodySecret})
+			return err
+		},
+		"CeremonyEnrollExternalOfficer": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.Ceremony().CeremonyEnrollExternalOfficer(ctx, &qrdbtransport.EnrollExternalOfficerRequest{
+				Username: "officer", ShareIndex: 1, AuthFactor: "piv", PubKeyPEM: "public", ShareBytes: secret})
+			return err
+		},
+		"CeremonyClaimShareComplete": func(ctx context.Context, tr *Transport) error {
+			_, err := tr.Ceremony().CeremonyClaimShareComplete(ctx, &qrdbtransport.CeremonyClaimShareCompleteRequest{
+				CustodianID: "c1", ChallengeID: "ch1", FactorResponse: secret})
+			return err
+		},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			t.Run("plain http without opt-in", func(t *testing.T) {
+				rec := &secretRecorder{}
+				srv := httptest.NewServer(rec.handler())
+				defer srv.Close()
+				assertBodySecretRefused(t, call(bodySecretCtx(), bodySecretPlainTransport(t, srv)), ErrPlaintextBearer)
+				if n := rec.count(); n != 0 {
+					t.Fatalf("the server received %d requests, want 0", n)
+				}
+			})
+			t.Run("plain http with opt-in", func(t *testing.T) {
+				rec := &secretRecorder{}
+				srv := httptest.NewServer(rec.handler())
+				defer srv.Close()
+				err := call(bodySecretCtx(), bodySecretPlainTransport(t, srv, WithInsecurePlaintextCredentials()))
+				if err != nil {
+					t.Fatalf("call: %v", err)
+				}
+				if !rec.sawSecret() {
+					t.Fatal("the server did not receive the secret")
+				}
+			})
+			for _, hop := range []struct {
+				name  string
+				start func(http.Handler) *httptest.Server
+			}{
+				{"307 to http", httptest.NewServer},
+				{"307 to another https host", httptest.NewTLSServer},
+			} {
+				t.Run(hop.name, func(t *testing.T) {
+					target := &secretRecorder{}
+					other := hop.start(target.handler())
+					defer other.Close()
+					front := bodySecretRedirectServer(http.StatusTemporaryRedirect, func(_ *httptest.Server, r *http.Request) string {
+						return other.URL + r.URL.RequestURI()
+					})
+					defer front.Close()
+					var trusted []*httptest.Server
+					if other.TLS != nil {
+						trusted = append(trusted, other)
+					}
+					err := call(bodySecretCtx(), bodySecretTLSTransport(t, front, trusted))
+					assertBodySecretRefused(t, err, transport.ErrInsecureRedirect)
+					if n := target.count(); n != 0 {
+						t.Fatalf("the redirect target received %d requests, want 0", n)
+					}
+				})
+			}
 		})
 	}
 }
