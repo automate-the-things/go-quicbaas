@@ -44,10 +44,10 @@ var embeddingGRPCGrants = []struct {
 	// shares: the cross-tenant shared_state:manage, which a tenant Admin's
 	// admin:capabilities does not satisfy (#3104, #3156).
 	{"EmbeddingClearCache", "shared_state:manage", []string{"admin:capabilities", "embedding:embed", "embedding:list_models"}},         // DELETE /cache
-	{"EmbeddingListProviders", "embedding:list_models", []string{"embedding:embed"}},                                                  // GET /providers
-	{"EmbeddingGetProviderInfo", "embedding:list_models", []string{"embedding:embed"}},                                                // GET /providers/{provider}
+	{"EmbeddingListProviders", "embedding:list_models", []string{"embedding:embed"}},                                                   // GET /providers
+	{"EmbeddingGetProviderInfo", "embedding:list_models", []string{"embedding:embed"}},                                                 // GET /providers/{provider}
 	{"EmbeddingSetDefaultProvider", "shared_state:manage", []string{"admin:capabilities", "embedding:embed", "embedding:list_models"}}, // PUT /providers/default
-	{"EmbeddingGetCacheStats", "embedding:list_models", []string{"embedding:embed"}},                                                  // GET /cache/stats
+	{"EmbeddingGetCacheStats", "embedding:list_models", []string{"embedding:embed"}},                                                   // GET /cache/stats
 }
 
 // TestEmbeddingGRPCPermissions_CoverEveryRPC pins the grant table to the
