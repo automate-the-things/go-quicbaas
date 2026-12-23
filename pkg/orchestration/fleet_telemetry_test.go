@@ -16,13 +16,14 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // memorySeries is an in-memory TelemetrySeries test double: points are kept

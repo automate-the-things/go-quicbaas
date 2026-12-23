@@ -14,13 +14,13 @@
 package grpc
 
 import (
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 func TestFleetObservationFromProto_AbsentObservationReportsNothing(t *testing.T) {

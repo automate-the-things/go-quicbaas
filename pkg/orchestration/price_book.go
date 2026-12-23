@@ -15,11 +15,11 @@ package orchestration
 
 import (
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"math"
 	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // =============================================================================

@@ -15,7 +15,6 @@ package orchestration
 
 import (
 	"context"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"testing"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 var energyBase = time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)

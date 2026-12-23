@@ -16,11 +16,12 @@ package orchestration
 import (
 	"context"
 	"errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"math"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 func defaultJudge(t *testing.T) *FleetHealthJudge {

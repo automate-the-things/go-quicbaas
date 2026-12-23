@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 

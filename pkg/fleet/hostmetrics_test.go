@@ -16,7 +16,6 @@ package fleet
 import (
 	"context"
 	"encoding/json"
-	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"io/fs"
 	"sync/atomic"
 	"testing"
@@ -27,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
