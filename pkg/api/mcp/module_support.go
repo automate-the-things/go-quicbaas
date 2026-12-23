@@ -43,6 +43,13 @@ type ToolSpec struct {
 	Action   string
 	// Public marks the unauthenticated discovery/health tools.
 	Public bool
+	// PermissionDeclaredByXKMS marks a tool this module serves but whose
+	// permission go-xkms's module declares. go-xkms declares the permissions
+	// of its own tool names even when, as here, it is built without an MCP
+	// server and registers none of them, and go-qrdb's tool registry panics
+	// when a name is declared twice. The module therefore registers such a
+	// tool and leaves its permission out of MCPToolPermissions.
+	PermissionDeclaredByXKMS bool
 	// Description is the tool's registry description.
 	Description string
 	// InputSchema is the tool's declared JSON schema (the same schema the
@@ -207,10 +214,7 @@ func ModuleTools() []ToolSpec {
 		// they serve quicbaas's embedded CA through the shared xkmsca adapter
 		// (the REST CA routes' adapter), and go-xkms serves no tool of the
 		// same name.
-		// The one exception is xkms.ca.tcg.enroll (#1330): go-xkms's module
-		// registers xkms_ca_tcg_enroll natively, so the compatibility twin
-		// stays on the bespoke registry only.
-		if def.Name == "xkms.ca.tcg.enroll" || (strings.HasPrefix(def.Name, "xkms.") && !strings.HasPrefix(def.Name, "xkms.ca.")) {
+		if strings.HasPrefix(def.Name, "xkms.") && !strings.HasPrefix(def.Name, "xkms.ca.") {
 			continue
 		}
 		spec := ToolSpec{
@@ -218,6 +222,10 @@ func ModuleTools() []ToolSpec {
 			Tool:        ToolName(def.Name),
 			Description: def.Description,
 			InputSchema: def.InputSchema,
+			// go-xkms's module declares the permission of its own
+			// xkms_ca_tcg_enroll name but registers no tool here, so this
+			// module serves the tool without declaring it again (#1330).
+			PermissionDeclaredByXKMS: def.Name == "xkms.ca.tcg.enroll",
 		}
 		if IsPublicTool(def.Name) {
 			spec.Public = true
