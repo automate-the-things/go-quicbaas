@@ -48,7 +48,7 @@ func (r *ToolRegistry) registerObjectStorageAdminTools() {
 				},
 				"config": map[string]interface{}{
 					"type":        "object",
-					"description": "Backend-specific configuration (e.g., bucket, region, endpoint)",
+					"description": "Backend-specific configuration (e.g., bucket, region, endpoint). Credentials are given as <name>_secret_ref (accessKey_secret_ref, secretKey_secret_ref, accountKey_secret_ref), the name of a secret in the caller's tenant; a plaintext credential is refused",
 				},
 				"enabled": map[string]interface{}{
 					"type":        "boolean",
@@ -72,7 +72,7 @@ func (r *ToolRegistry) registerObjectStorageAdminTools() {
 				},
 				"config": map[string]interface{}{
 					"type":        "object",
-					"description": "Updated configuration (only specified keys are updated)",
+					"description": "Updated configuration (only specified keys are updated). Credentials are given as <name>_secret_ref (accessKey_secret_ref, secretKey_secret_ref, accountKey_secret_ref), the name of a secret in the caller's tenant; a plaintext credential is refused",
 				},
 				"tier": map[string]interface{}{
 					"type":        "string",
