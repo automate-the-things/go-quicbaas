@@ -455,9 +455,6 @@ func TestCertificateRESTHandler_GetTLSConfig_HappyPath(t *testing.T) {
 		if req.ServerName != "node1.example.com" {
 			t.Errorf("expected ServerName 'node1.example.com', got %q", req.ServerName)
 		}
-		if req.MinVersion != "1.3" {
-			t.Errorf("expected MinVersion '1.3', got %q", req.MinVersion)
-		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(getTLSConfigRESTResponse{Configured: true})
 	}))
@@ -469,7 +466,6 @@ func TestCertificateRESTHandler_GetTLSConfig_HappyPath(t *testing.T) {
 	result, err := tr.Request(context.Background(), "quicbaas.Certificate", "GetTLSConfig",
 		&certificate.GetTLSConfigRequest{
 			ServerName: "node1.example.com",
-			MinVersion: "1.3",
 		})
 	if err != nil {
 		t.Fatalf("GetTLSConfig failed: %v", err)

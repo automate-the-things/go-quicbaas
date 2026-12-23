@@ -10,7 +10,6 @@
 import CertificateClient, {
   CertificateUsage,
   KeyAlgorithm,
-  TLSVersion,
 } from '../../src/clients/certificate.js';
 import { ValidationError } from '../../src/errors/index.js';
 
@@ -85,17 +84,6 @@ describe('CertificateClient', () => {
 
     it('should be frozen', () => {
       expect(Object.isFrozen(KeyAlgorithm)).toBe(true);
-    });
-  });
-
-  describe('TLSVersion enum', () => {
-    it('should have correct values', () => {
-      expect(TLSVersion.TLS_1_2).toBe('1.2');
-      expect(TLSVersion.TLS_1_3).toBe('1.3');
-    });
-
-    it('should be frozen', () => {
-      expect(Object.isFrozen(TLSVersion)).toBe(true);
     });
   });
 
@@ -693,7 +681,6 @@ describe('CertificateClient', () => {
       server_name: 'api.example.com',
       require_client_cert: true,
       is_server: true,
-      min_version: '1.3',
     };
 
     it('should get TLS config with default options', async () => {
@@ -708,7 +695,7 @@ describe('CertificateClient', () => {
       expect(result.serverName).toBe(mockResponse.server_name);
       expect(result.requireClientCert).toBe(mockResponse.require_client_cert);
       expect(result.isServer).toBe(mockResponse.is_server);
-      expect(result.minVersion).toBe(mockResponse.min_version);
+      expect(result).not.toHaveProperty('minVersion');
     });
 
     it('should get TLS config with all options', async () => {
@@ -718,7 +705,6 @@ describe('CertificateClient', () => {
         serverName: 'api.example.com',
         requireClientCert: true,
         isServer: true,
-        minVersion: TLSVersion.TLS_1_3,
       };
 
       await client.getTLSConfig(options);
@@ -729,7 +715,6 @@ describe('CertificateClient', () => {
           server_name: 'api.example.com',
           require_client_cert: true,
           is_server: true,
-          min_version: '1.3',
         },
       );
     });
@@ -760,10 +745,6 @@ describe('CertificateClient', () => {
       await expect(client.getTLSConfig({ isServer: 'true' })).rejects.toThrow(/isServer must be a boolean/);
     });
 
-    it('should throw ValidationError for invalid minVersion', async () => {
-      await expect(client.getTLSConfig({ minVersion: '1.1' })).rejects.toThrow(ValidationError);
-    });
-
     it('should handle null response with defaults', async () => {
       mockTransport.post.mockResolvedValueOnce(null);
 
@@ -772,7 +753,6 @@ describe('CertificateClient', () => {
       expect(result.serverName).toBeNull();
       expect(result.requireClientCert).toBe(false);
       expect(result.isServer).toBe(false);
-      expect(result.minVersion).toBe(TLSVersion.TLS_1_2);
     });
 
     it('should handle empty response with defaults', async () => {
@@ -783,7 +763,6 @@ describe('CertificateClient', () => {
       expect(result.serverName).toBeNull();
       expect(result.requireClientCert).toBe(false);
       expect(result.isServer).toBe(false);
-      expect(result.minVersion).toBe(TLSVersion.TLS_1_2);
     });
 
     it('should handle camelCase response format', async () => {
@@ -791,7 +770,6 @@ describe('CertificateClient', () => {
         serverName: 'api.example.com',
         requireClientCert: true,
         isServer: true,
-        minVersion: '1.3',
       };
       mockTransport.post.mockResolvedValueOnce(camelCaseResponse);
 
