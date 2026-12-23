@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // ErrInsecureRedirect is wrapped by the error an HTTP-based transport (REST,
@@ -58,6 +60,15 @@ func HasCredentialHeader(h http.Header) bool {
 	return false
 }
 
+// carriesCredential reports whether req carries a caller credential: a
+// credential header (see HasCredentialHeader), or the SDK's internal mark
+// that its body or URL carries a secret (a refresh token, a one-time code,
+// an invite token, a passkey assertion, an unseal share). net/http gives a
+// redirect hop the first request's context, so the mark holds for the chain.
+func carriesCredential(req *http.Request) bool {
+	return HasCredentialHeader(req.Header) || bodysecret.Marked(req.Context())
+}
+
 // redirectHostPort returns u's lower-cased host and its port, the scheme's
 // default port when u names none.
 func redirectHostPort(u *url.URL) string {
@@ -75,11 +86,13 @@ func redirectHostPort(u *url.URL) string {
 
 // CredentialRedirectPolicy wraps prev, an http.Client CheckRedirect (nil for
 // net/http's default of stopping after ten redirects). When the first request
-// of the chain carried a credential header (see HasCredentialHeader), a
-// redirect is refused with ErrInsecureRedirect, before anything is sent to
+// of the chain carried a credential header (see HasCredentialHeader), or the
+// SDK marked it as carrying a secret in its body or URL (a refresh token, a
+// one-time code, an invite token, an unseal share), a redirect is refused with ErrInsecureRedirect, before anything is sent to
 // it, when its URL is not https, when its host differs from the first hop's
 // as written, or when its host:port (default port filled in) differs from
-// the first hop's. Every other redirect goes to prev. The REST and MCP
+// the first hop's: a 307 or 308 would send the body again. There is no
+// opt-in. Every other redirect goes to prev. The REST and MCP
 // transports both install it on every client they use.
 //
 // The policy's other half, PlaintextCredentialGuard, refuses credentials on
@@ -87,7 +100,7 @@ func redirectHostPort(u *url.URL) string {
 // opt-in, REST's marked hops) is one of its CredentialPolicyOptions.
 func CredentialRedirectPolicy(prev func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		if len(via) > 0 && HasCredentialHeader(via[0].Header) {
+		if len(via) > 0 && carriesCredential(via[0]) {
 			first := via[0].URL
 			if req.URL.Scheme != "https" {
 				return fmt.Errorf("%w: scheme %q: %s", ErrInsecureRedirect, req.URL.Scheme, req.URL.Redacted())
@@ -113,9 +126,9 @@ func CredentialRedirectPolicy(prev func(*http.Request, []*http.Request) error) f
 type CredentialPolicyOption func(*plaintextCredentialGuard)
 
 // AllowPlaintextCredentials, when allow is true, lets a hop carry a
-// credential header over plaintext http: the caller's
-// WithInsecurePlaintextCredentials opt-in on the REST and MCP transports
-// (#3200). It never relaxes a hop RefusePlaintextWhen marks, and it never
+// credential header, or a secret the SDK marks in its body or URL, over
+// plaintext http: the caller's WithInsecurePlaintextCredentials opt-in on
+// the REST and MCP transports (#3200, #3153). It never relaxes a hop RefusePlaintextWhen marks, and it never
 // relaxes CredentialRedirectPolicy.
 func AllowPlaintextCredentials(allow bool) CredentialPolicyOption {
 	return func(g *plaintextCredentialGuard) { g.allowPlaintext = allow }
@@ -124,7 +137,9 @@ func AllowPlaintextCredentials(allow bool) CredentialPolicyOption {
 // RefusePlaintextWhen marks the hops whose credentials are refused over
 // plaintext whatever AllowPlaintextCredentials says: REST passes its tenant
 // barrier verbs (the marked tenant-bearer hops) and its barrier-secret calls.
-// marked is called on every hop, the first included. A later
+// marked is not called on every hop: only on a hop, the first included, that
+// carries a credential, is not https, and that AllowPlaintextCredentials
+// would let through. A later
 // RefusePlaintextWhen replaces an earlier one.
 func RefusePlaintextWhen(marked func(*http.Request) bool) CredentialPolicyOption {
 	return func(g *plaintextCredentialGuard) { g.marked = marked }
@@ -132,13 +147,14 @@ func RefusePlaintextWhen(marked func(*http.Request) bool) CredentialPolicyOption
 
 // PlaintextCredentialGuard wraps base with the shared policy's plaintext
 // refusal. Every hop, the first included, that is not https and carries a
-// credential header (see HasCredentialHeader) is refused before anything is
+// credential header (see HasCredentialHeader), or that the SDK marked as
+// carrying a secret in its body or URL, is refused before anything is
 // sent, its body closed, with an error wrapping refusal (the transport's own
 // typed error, such as rest.ErrPlaintextBearer or mcp.ErrPlaintextBearer)
 // and the hop's redacted URL. With no option every such hop is refused;
 // AllowPlaintextCredentials lets them through except those RefusePlaintextWhen
-// marks. Requests without a credential header, and https hops, go to base
-// untouched.
+// marks. Requests without a credential header or the mark, and https hops,
+// go to base untouched.
 func PlaintextCredentialGuard(base http.RoundTripper, refusal error, opts ...CredentialPolicyOption) http.RoundTripper {
 	g := &plaintextCredentialGuard{base: base, refusal: refusal}
 	for _, opt := range opts {
@@ -158,7 +174,7 @@ type plaintextCredentialGuard struct {
 
 // RoundTrip implements http.RoundTripper.
 func (g *plaintextCredentialGuard) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Scheme != "https" && HasCredentialHeader(req.Header) &&
+	if req.URL.Scheme != "https" && carriesCredential(req) &&
 		(!g.allowPlaintext || (g.marked != nil && g.marked(req))) {
 		if req.Body != nil {
 			_ = req.Body.Close()

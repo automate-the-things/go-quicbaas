@@ -14,6 +14,7 @@
 package transport
 
 import (
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -22,6 +23,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // TestCredentialRedirectPolicy is the one table of the shared redirect rule:
@@ -34,6 +37,9 @@ func TestCredentialRedirectPolicy(t *testing.T) {
 		value  string
 		next   string
 		refuse bool
+		// bodySecret marks the first hop's context as carrying a secret in
+		// its body or URL (bodysecret.With).
+		bodySecret bool
 	}
 	cases := []tc{
 		{name: "same host https", first: "https://api.example/a", header: "Authorization", value: "Bearer t", next: "https://api.example/b"},
@@ -46,6 +52,10 @@ func TestCredentialRedirectPolicy(t *testing.T) {
 		{name: "empty credential value still counts", first: "https://api.example/a", header: "Authorization", value: "", next: "https://evil.example/b", refuse: true},
 		{name: "no credential other host", first: "https://api.example/a", next: "https://evil.example/b"},
 		{name: "no credential https to http", first: "https://api.example/a", next: "http://api.example/b"},
+		{name: "body secret https to http", first: "https://api.example/a", bodySecret: true, next: "http://api.example/b", refuse: true},
+		{name: "body secret other host", first: "https://api.example/a", bodySecret: true, next: "https://evil.example/b", refuse: true},
+		{name: "body secret other port", first: "https://api.example:8443/a", bodySecret: true, next: "https://api.example:9443/b", refuse: true},
+		{name: "body secret same host https", first: "https://api.example/a", bodySecret: true, next: "https://api.example/b"},
 	}
 	for _, h := range credentialHeaders {
 		for _, name := range []string{h, strings.ToLower(h)} {
@@ -58,7 +68,11 @@ func TestCredentialRedirectPolicy(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			first, err := http.NewRequest(http.MethodGet, c.first, nil)
+			ctx := context.Background()
+			if c.bodySecret {
+				ctx = bodysecret.With(ctx)
+			}
+			first, err := http.NewRequestWithContext(ctx, http.MethodGet, c.first, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -193,6 +207,10 @@ func TestPlaintextCredentialGuard(t *testing.T) {
 		marked  bool
 		opts    []CredentialPolicyOption
 		refused bool
+		// bodySecret marks the request's context as carrying a secret in
+		// its body or URL (bodysecret.With); unrelated to marked, the
+		// RefusePlaintextWhen marker.
+		bodySecret bool
 	}{
 		{name: "plaintext with credential refused by default", url: "http://h/", header: "Authorization", refused: true},
 		{name: "https with credential passes", url: "https://h/", header: "Authorization"},
@@ -203,6 +221,10 @@ func TestPlaintextCredentialGuard(t *testing.T) {
 		{name: "unmarked hop with opt-in and marker passes", url: "http://h/", header: "X-QuicBaaS-BasicAuth-Pass", opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}},
 		{name: "marked https hop passes", url: "https://h/", header: "Authorization", marked: true, opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}},
 		{name: "marked hop without credential passes", url: "http://h/", marked: true, opts: []CredentialPolicyOption{RefusePlaintextWhen(markHeader)}},
+		{name: "body secret plaintext refused by default", url: "http://h/", bodySecret: true, refused: true},
+		{name: "body secret plaintext with opt-in passes", url: "http://h/", bodySecret: true, opts: []CredentialPolicyOption{AllowPlaintextCredentials(true)}},
+		{name: "body secret plaintext with opt-in and marker refused", url: "http://h/", bodySecret: true, marked: true, opts: []CredentialPolicyOption{AllowPlaintextCredentials(true), RefusePlaintextWhen(markHeader)}, refused: true},
+		{name: "body secret https passes", url: "https://h/", bodySecret: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,7 +234,11 @@ func TestPlaintextCredentialGuard(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 			}), refusal, tc.opts...)
 			body := &closeRecorder{Reader: *strings.NewReader("payload")}
-			req, _ := http.NewRequest(http.MethodPost, tc.url, body)
+			ctx := context.Background()
+			if tc.bodySecret {
+				ctx = bodysecret.With(ctx)
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, tc.url, body)
 			if tc.header != "" {
 				req.Header.Set(tc.header, "v")
 			}
