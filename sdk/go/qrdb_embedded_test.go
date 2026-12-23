@@ -460,6 +460,7 @@ func TestSecurityBarrier_RoutesThroughEmbeddedTransport(t *testing.T) {
 			rekey:    &qrdbservice.QuorumRoundInfo{Domain: seal.DomainUnseal, Op: seal.QuorumOp("rekey"), Required: 2, NewThreshold: 3},
 			recovery: &qrdbservice.RecoveryKeysInfo{Threshold: 2, Total: 4, ShareCount: 4},
 		},
+		PIN: newTestQRDBPINBackend(t),
 	})
 
 	barrier, err := c.Security().Barrier()

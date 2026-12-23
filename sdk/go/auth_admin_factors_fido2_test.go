@@ -612,7 +612,7 @@ func TestAdminFactors_PasskeyCredentialIDOnEveryTransport(t *testing.T) {
 			if want := base64.RawURLEncoding.EncodeToString(s.authenticator.cred.ID); credentialID != want {
 				t.Fatalf("credential_id = %q, want the attested credential %q", credentialID, want)
 			}
-			factor, err := s.store.LookupByCredentialKey(passkeyCaller(context.Background()), qrdbsdk.AuthFactorFIDO2, []byte(credentialID))
+			factor, err := s.store.LookupByCredentialKey(passkeyCaller(context.Background()), qrdbsdk.AuthFactorFIDO2, s.authenticator.cred.ID)
 			if err != nil {
 				t.Fatalf("LookupByCredentialKey(%q): %v", credentialID, err)
 			}
@@ -667,7 +667,7 @@ func TestAdminFactors_PasskeyEnrollsAndLogsIn(t *testing.T) {
 	}
 
 	// The factor login resolves is the one the server stored, proven hardware.
-	factor, err := s.store.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorFIDO2, []byte(credentialID))
+	factor, err := s.store.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorFIDO2, s.authenticator.cred.ID)
 	if err != nil {
 		t.Fatalf("LookupByCredentialKey: %v", err)
 	}
@@ -688,7 +688,7 @@ func TestAdminFactors_PasskeyEnrollsAndLogsIn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWebAuthnFactorVerifier: %v", err)
 	}
-	_, meta, _, err := verifier.BeginChallenge(ctx, passkeyTenant, qrdbtransport.FactorTypeFIDO2, passkeyEmail)
+	nonce, meta, _, err := verifier.BeginChallenge(ctx, passkeyTenant, qrdbtransport.FactorTypeFIDO2, passkeyEmail)
 	if err != nil {
 		t.Fatalf("BeginChallenge: %v", err)
 	}
@@ -701,10 +701,11 @@ func TestAdminFactors_PasskeyEnrollsAndLogsIn(t *testing.T) {
 		return virtualwebauthn.CreateAssertionResponse(rp, s.authenticator.auth, cred, *opts)
 	}
 	err = verifier.Verify(ctx, factor, qrdbtransport.VerifyChallenge{
-		Type: qrdbtransport.FactorTypeFIDO2,
+		Type:  qrdbtransport.FactorTypeFIDO2,
+		Nonce: nonce,
 		MethodMetadata: map[string]string{
 			"session_id":    meta["session_id"],
-			"credential_id": credentialID,
+			"credential_id": string(s.authenticator.cred.ID),
 			"assertion":     assertion(s.authenticator.cred),
 		},
 	})
@@ -713,7 +714,7 @@ func TestAdminFactors_PasskeyEnrollsAndLogsIn(t *testing.T) {
 	}
 
 	// The control: a different key presenting the same credential ID fails.
-	_, meta, _, err = verifier.BeginChallenge(ctx, passkeyTenant, qrdbtransport.FactorTypeFIDO2, passkeyEmail)
+	nonce, meta, _, err = verifier.BeginChallenge(ctx, passkeyTenant, qrdbtransport.FactorTypeFIDO2, passkeyEmail)
 	if err != nil {
 		t.Fatalf("BeginChallenge: %v", err)
 	}
@@ -724,10 +725,11 @@ func TestAdminFactors_PasskeyEnrollsAndLogsIn(t *testing.T) {
 	impostor := virtualwebauthn.NewCredentialWithImportedKey(virtualwebauthn.KeyTypeEC2, impostorKey)
 	impostor.ID = s.authenticator.cred.ID
 	err = verifier.Verify(ctx, factor, qrdbtransport.VerifyChallenge{
-		Type: qrdbtransport.FactorTypeFIDO2,
+		Type:  qrdbtransport.FactorTypeFIDO2,
+		Nonce: nonce,
 		MethodMetadata: map[string]string{
 			"session_id":    meta["session_id"],
-			"credential_id": credentialID,
+			"credential_id": string(s.authenticator.cred.ID),
 			"assertion":     assertion(impostor),
 		},
 	})
