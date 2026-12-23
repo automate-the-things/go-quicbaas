@@ -827,6 +827,15 @@ type Server struct {
 	// revocable by the same RevokeLease. Nil until startDynamicSecrets runs.
 	leaseManager lease.LeaseManager
 
+	// stopTenantLeaseReaper stops the per-tenant lease expiry pass that
+	// startDynamicSecrets runs beside the lease manager's own loop.
+	stopTenantLeaseReaper func()
+
+	// dynamicCredentialLeases checks a generated credential's lease on every
+	// credential:// read of it. Nil until startDynamicSecrets runs, and a
+	// dynamic credential read is refused while it is nil.
+	dynamicCredentialLeases service.DynamicCredentialLeaseValidator
+
 	// generatorRegistry holds the dynamic secrets credential generators.
 	// Nil until startDynamicSecrets runs.
 	generatorRegistry *credentials.GeneratorRegistry
