@@ -177,7 +177,9 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// WithAuthToken or login, or one set through SetHeader) never follows
 	// a redirect to http or to another host:port. c is the built client or
 	// the shallow copy, so the caller's client is never mutated.
-	c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
+	// The policy refuses a redirect before the PIN guards see it, so
+	// pinRedirectPolicy adds their typed error to the refusal.
+	c.CheckRedirect = pinRedirectPolicy(transport.CredentialRedirectPolicy(c.CheckRedirect), host)
 	t.client = c
 
 	// Mark as healthy initially
@@ -1123,10 +1125,7 @@ func (t *Transport) callToolExact(ctx context.Context, name string, arguments ma
 }
 
 func (t *Transport) callToolDecoded(ctx context.Context, name string, arguments map[string]interface{}, exact bool) (interface{}, error) {
-	// A call that pinHopRoundTripper already holds to https and the
-	// configured host on every hop is left to it, so its refusal keeps the
-	// typed PIN error; the guard is stricter than the shared policy.
-	if bodySecretTools[name] && !pinHopGuarded(ctx) {
+	if bodySecretTools[name] {
 		ctx = bodysecret.With(ctx)
 	}
 	result, err := t.mcpClient.CallTool(ctx, mcp.CallToolRequest{
