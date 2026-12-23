@@ -518,6 +518,43 @@ func TestStore_RefusesRunOfAnotherGeneration(t *testing.T) {
 	}
 }
 
+// TestJobVerbs_RefuseMissingCapability: a plane whose verifier verifies no
+// signed jobs, or whose launcher reports no exits, answers ErrConfig rather
+// than panicking. NewPlane refuses such a plane, so the fields are set here.
+func TestJobVerbs_RefuseMissingCapability(t *testing.T) {
+	type bareVerifier struct{ Verifier }
+	type bareLauncher struct{ Launcher }
+	type barePlacer struct{ Placer }
+	cases := map[string]func(t *testing.T, p *Plane) error{
+		"verifier without jobs": func(t *testing.T, p *Plane) error {
+			p.verifier = bareVerifier{}
+			_, err := p.DeployJob(apiCtx(), "acme", &SignedJob{})
+			return err
+		},
+		"launcher without exits": func(t *testing.T, p *Plane) error {
+			p.launcher = bareLauncher{}
+			run := &JobRun{Tenant: "acme", Name: "nightly", ID: runID("a", 1), Generation: "a", Phase: runRunning, StartedAt: time.Now().UTC()}
+			if _, err := p.store.createRun(apiCtx(), run); err != nil {
+				t.Fatal(err)
+			}
+			return p.reconcileRun(apiCtx(), run.Tenant, run.Name, run.ID)
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := &memGuard{kv: kvstore.NewMemory()}
+			store, err := NewStore(g, g.kv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := &Plane{store: store, placer: barePlacer{}, node: "n1"}
+			if err := call(t, p); !errors.Is(err, ErrConfig) {
+				t.Fatalf("err = %v, want ErrConfig", err)
+			}
+		})
+	}
+}
+
 // TestStore_RunUpdateKeepsItsIdentity pins #3735 and #3743: an update can
 // change a run's state, never its tenant, job name, ID or generation.
 func TestStore_RunUpdateKeepsItsIdentity(t *testing.T) {

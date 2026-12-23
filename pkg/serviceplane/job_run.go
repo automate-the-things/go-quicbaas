@@ -51,12 +51,12 @@ func exportJobErr(err error) error {
 		return err
 	}
 	var to error
-	switch je.Sentinel {
-	case errJobNotFound, errRunNotFound:
+	switch {
+	case errors.Is(je.Sentinel, errJobNotFound), errors.Is(je.Sentinel, errRunNotFound):
 		to = ErrNotFound
-	case errJobExists:
+	case errors.Is(je.Sentinel, errJobExists):
 		to = ErrExists
-	case errRunExists:
+	case errors.Is(je.Sentinel, errRunExists):
 		to = ErrConflict
 	default:
 		return err
@@ -87,7 +87,11 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 	if err := p.jobsServed("deploy", tenant, ""); err != nil {
 		return nil, err
 	}
-	j, err := p.verifier.(JobVerifier).VerifyJob(sj)
+	verifier, ok := p.verifier.(JobVerifier)
+	if !ok {
+		return nil, p.jobFail("deploy", tenant, "", "", ErrConfig, errors.New("this plane's verifier verifies no signed jobs"))
+	}
+	j, err := verifier.VerifyJob(sj)
 	if err != nil {
 		return nil, p.jobFail("deploy", tenant, "", "", ErrSignature, err)
 	}
@@ -707,7 +711,10 @@ func (p *Plane) reconcileRun(ctx context.Context, tenant, name, id string) error
 		return err
 	}
 	stop := job == nil || cur.run.Phase.done()
-	waiter := p.launcher.(ExitWaiter)
+	waiter, ok := p.launcher.(ExitWaiter)
+	if !ok {
+		return p.jobFail("reconcile", tenant, name, id, ErrConfig, errors.New("this plane's launcher reports no exits"))
+	}
 	var errs []error
 	for _, in := range append([]JobInstance(nil), cur.run.Instances...) {
 		if in.Node != p.node || in.Phase.done() {
