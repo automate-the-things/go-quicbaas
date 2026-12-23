@@ -684,7 +684,8 @@ GET /jobs/{id}/history
       "ended_at": 1737244805,
       "duration_seconds": 5,
       "error": "",
-      "output": "Processed 150 records"
+      "output": "Processed 150 records",
+      "result": "eyJyb3dzIjoxNTB9"
     }
   ],
   "next_cursor": "eyJpZCI6OTg3NjV9",
@@ -692,6 +693,11 @@ GET /jobs/{id}/history
   "timestamp": 1737331200
 }
 ```
+
+`output` is the handler's text message (`JobResult.Message`). `result` is the
+handler's output bytes (`JobResult.Output`), base64-encoded in JSON and absent
+when the run produced none; gRPC carries the same bytes in
+`JobExecution.result`. The message is never copied into `result`.
 
 ---
 
@@ -884,7 +890,8 @@ message JobExecution {
     int64 ended_at = 5;            // Unix timestamp
     int64 duration_ms = 6;
     string error = 7;
-    string output = 8;
+    string output = 8;             // The handler's text message
+    bytes result = 9;              // The handler's output bytes
 }
 ```
 
@@ -1683,7 +1690,8 @@ Get execution history.
       "ended_at": "2025-01-19T10:00:05Z",
       "duration": 5000000000,
       "error": "",
-      "output": "Success"
+      "output": "Success",
+      "result": "eyJyb3dzIjoxNTB9"
     }
   ],
   "next_cursor": "",
@@ -2258,7 +2266,8 @@ Retrieve execution history for a scheduled job including status, duration, and e
       "ended_at": "2025-01-19T10:00:05Z",
       "duration": 5000000000,
       "error": "",
-      "output": "Processed 150 records"
+      "output": "Processed 150 records",
+      "result": "eyJyb3dzIjoxNTB9"
     }
   ],
   "next_cursor": "",

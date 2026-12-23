@@ -30,6 +30,8 @@ type fakeServiceContainers struct {
 	exited     bool
 	inspectErr error
 	inspected  []string
+	// exitCode is the code ExitCode reports once exited is set.
+	exitCode int
 }
 
 func (f *fakeServiceContainers) notFound(id string) error {
@@ -65,6 +67,17 @@ func (f *fakeServiceContainers) IsRunning(_ context.Context, id string) (bool, e
 		return false, err
 	}
 	return !f.exited, f.inspectErr
+}
+
+func (f *fakeServiceContainers) ExitCode(_ context.Context, id string) (int, bool, error) {
+	f.inspected = append(f.inspected, id)
+	if err := f.notFound(id); err != nil {
+		return 0, false, err
+	}
+	if !f.exited {
+		return 0, false, f.inspectErr
+	}
+	return f.exitCode, true, f.inspectErr
 }
 
 func useFakeServiceContainers(t *testing.T) *fakeServiceContainers {
@@ -250,18 +263,18 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 		"network":  func(s *serviceplane.Service) { s.Manifest.Policy.Network = "egress-allowlist" },
 		"no cpu":   func(s *serviceplane.Service) { s.Manifest.Resources.MilliCPU = 0 },
 		"no other": func(s *serviceplane.Service) { s.Manifest.Policy.Network = "" },
-		"env reference": func(s *serviceplane.Service) {
-			s.Manifest.Env = []serviceplane.EnvVar{{Name: "DB_URL", ValueFrom: &serviceplane.ValueSource{ParameterRef: &serviceplane.ParameterRef{Path: "/web/db-url"}}}}
+		"secret env reference": func(s *serviceplane.Service) {
+			s.Manifest.Env = []serviceplane.EnvVar{{Name: "DB_PASSWORD", ValueFrom: &serviceplane.ValueSource{SecretRef: &serviceplane.SecretRef{Path: "/web/db"}}}}
 		},
-		"env literal": func(s *serviceplane.Service) {
-			v := "info"
-			s.Manifest.Env = []serviceplane.EnvVar{{Name: "LOG_LEVEL", Value: &v}}
+		"platform env name": func(s *serviceplane.Service) {
+			v := "/tmp/forged.pem"
+			s.Manifest.Env = []serviceplane.EnvVar{{Name: serviceEnvSVID, Value: &v}}
+		},
+		"env without value": func(s *serviceplane.Service) {
+			s.Manifest.Env = []serviceplane.EnvVar{{Name: "LOG_LEVEL"}}
 		},
 		"secret volume": func(s *serviceplane.Service) {
 			s.Manifest.Volumes = []serviceplane.Volume{{Name: "tls", MountPath: "/etc/tls", Secret: &serviceplane.SecretRef{Path: "/web/tls"}}}
-		},
-		"parameters volume": func(s *serviceplane.Service) {
-			s.Manifest.Volumes = []serviceplane.Volume{{Name: "conf", MountPath: "/etc/web", Parameters: &serviceplane.ParameterRef{Path: "/web/conf"}}}
 		},
 	}
 	for name, mutate := range cases {
@@ -445,6 +458,47 @@ func TestContainerLauncher_RecoverRunningCheck(t *testing.T) {
 	}
 	if len(fake.inspected) != 0 {
 		t.Fatalf("engine inspected %v for a service it does not own", fake.inspected)
+	}
+}
+
+func TestContainerLauncher_WaitExitCode(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeServiceContainers{}
+	l := testLauncher(t, fake)
+	var _ serviceplane.ExitWaiter = l
+	svc := &serviceplane.Service{Tenant: "acme", Name: "batch", Node: testServiceNode, Slot: "r-1-0"}
+
+	if st, err := l.Wait(ctx, svc); err != nil || st.Exited {
+		t.Fatalf("Wait of a running instance = %+v, %v, want not exited", st, err)
+	}
+	if len(fake.inspected) != 1 || fake.inspected[0] != serviceContainerName(svc) {
+		t.Fatalf("inspected %v, want the instance's container", fake.inspected)
+	}
+	fake.exited, fake.exitCode = true, 7
+	if st, err := l.Wait(ctx, svc); err != nil || !st.Exited || st.Code != 7 {
+		t.Fatalf("Wait of an exited instance = %+v, %v, want exited 7", st, err)
+	}
+	fake.exitCode = 0
+	if st, err := l.Wait(ctx, svc); err != nil || !st.Exited || st.Code != 0 {
+		t.Fatalf("Wait of an instance exited zero = %+v, %v, want exited 0", st, err)
+	}
+	fake.missing = true
+	if _, err := l.Wait(ctx, svc); !errors.Is(err, serviceplane.ErrInstanceGone) || !errors.Is(err, orchestration.ErrContainerNotFound) {
+		t.Fatalf("Wait of a gone container = %v, want ErrInstanceGone wrapping ErrContainerNotFound", err)
+	}
+	fake.missing, fake.exited, fake.inspectErr = false, false, errors.New("engine down")
+	if _, err := l.Wait(ctx, svc); err == nil || errors.Is(err, serviceplane.ErrInstanceGone) {
+		t.Fatalf("Wait with the engine down = %v, want its error, not gone", err)
+	}
+	fake.inspectErr = nil
+	n := len(fake.inspected)
+	remote := &serviceplane.Service{Tenant: "acme", Name: "batch", Node: "elsewhere", Slot: "r-1-0"}
+	var unreachable *ServiceNodeUnreachableError
+	if _, err := l.Wait(ctx, remote); !errors.As(err, &unreachable) {
+		t.Fatalf("Wait of another node's instance = %v, want refused", err)
+	}
+	if len(fake.inspected) != n {
+		t.Fatal("the engine was inspected for another node's instance")
 	}
 }
 
