@@ -238,7 +238,6 @@ Each is a typed error naming the manifest field:
 The manifest schema carries an `apiVersion` with a served-versions list, and
 the `contract` range names the versions of go-qrdb `plugin-contract` the
 plugin speaks. At version 1 of the platform the manifest schema, the package
-format and the signature chain are at level `preview`: built, tested and
-shipped, and free to change in a minor release with the change stated in the
-release notes. The namespace rules of §4 are `stable`. Levels are listed in
+format, the signature chain and the namespace rules of §4 are at level
+`stable`. Levels are listed in
 SPEC row `public-surface-stability` and returned by the discovery verb.

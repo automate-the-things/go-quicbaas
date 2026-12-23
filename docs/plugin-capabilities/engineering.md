@@ -58,8 +58,9 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
 ## 3. Grant record
 
 Each enable writes one grant record: by the tenant administrator for scope
-`tenant`, by the operator for scope `system`. The record is stored, signed and
-audited:
+`tenant`, by the operator for scope `system`. The record is a policy document
+of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
+§2): stored, signed and audited, and verified on load like every other.
 
 | Field | Holds |
 |---|---|
@@ -70,13 +71,17 @@ audited:
 | tenancy | `tenant`, or `shared` where the operator's policy allows it |
 | placement | For a unit placed one per node, the node selector granted: the manifest's or a narrower one |
 | grantor | The subject that approved, and the time |
-| signature | The grantor's signature over the record |
+| signature | The signature of the tenant's key over the record, made through go-xkms; for scope `system`, the system tenant's key. The record names the grantor; the grantor does not sign it |
 
 - No algorithm is fixed: the record's signature scheme is an identified
   parameter inside what is signed, per the cryptographic agility contract;
   default envelope: DSSE.
-- A wider request in a new version waits for a new approval by whoever
-  approved that class; the upgrade is held until then.
+- A grant covers every installed version whose request lies inside it. A
+  version that asks for more waits for a new approval by whoever approved
+  that class; until then it is not served to that tenant, and the earlier
+  version keeps serving it.
+- A node checks a grant with the anchors it already holds and no call to the
+  control plane.
 
 ## 4. Binding
 
@@ -163,6 +168,15 @@ launch. Admission is the operator's act. Each refusal is typed.
 Every plugin unit launch is in the node measurement log with the package
 digest and the manifest digest (`measured-launch`).
 
+- With no `plugin-admission` document written, packages of ours only are
+  admitted: signed by our release key, with a transparency-log entry and
+  provenance, at the isolation floor. The anchor for "ours" is fixed in the
+  build.
+- A node that is cut off from every control-plane member restarts what it
+  was already running and launches nothing else. When it reaches a member
+  again it applies the deny list and the holds of §8 before any launch, and
+  stops what they deny.
+
 ## 8. Revocation
 
 - A signed deny list in the store names publisher certificates, package
@@ -170,10 +184,14 @@ digest and the manifest digest (`measured-launch`).
   package it signed from that time (go-xkms `publisher-identity`).
 - The node agent refuses a denied launch, a running instance is stopped by
   policy, and the host stops serving its surface at once.
-- One verb disables a plugin fleet-wide, for the operator.
+- Disabling a plugin for the whole deployment is a hold. The plugin is a
+  kind of target of go-qrdb `holds`; the operator's verb places a hold with a
+  source and a typed reason, and only that source lifts it. A held plugin
+  answers `extension disabled` everywhere, its instances stop and its data
+  stays. The deny list above is a revocation and is not lifted.
 - A tenant can always disable a plugin in its own tenant. Its surface then
   answers `extension disabled` for that tenant, no tenant handle is issued,
-  and its data stays until uninstall.
+  and its data stays until the tenant removes the plugin (`plugin-data`).
 
 ## 9. Quotas
 
@@ -182,6 +200,6 @@ storage, key and object quotas per prefix; object counts per kind.
 
 ## 10. Level
 
-At version 1 of the platform the grant record and the `plugin-admission` and
-`plugin-grant` policy kinds are at level `preview`; the permission vocabulary
-a manifest requests is `stable` (SPEC row `public-surface-stability`).
+At version 1 of the platform the grant record, the `plugin-admission` and
+`plugin-grant` policy kinds and the permission vocabulary a manifest requests
+are at level `stable` (SPEC row `public-surface-stability`).
