@@ -23,7 +23,10 @@
 #                                  test/integration/cli selects the one cli
 #                                  shard whose cli_files lists it when no
 #                                  other file of the package can reach what
-#                                  it declares (cli_owners); every other file
+#                                  it declares, now or in the base revision
+#                                  SHARD_SELECT_BASE names (cli_owners;
+#                                  without a readable base, every cli
+#                                  shard); every other file
 #                                  of test/integration/cli selects every cli
 #                                  shard, because the three share one package,
 #                                  its TestMain and its helpers; a file in any
@@ -98,8 +101,8 @@ cli_files() {
 	cli-3)
 		echo barrier_ports_test.go barrier_test.go cluster_ops_test.go iam_mfa_test.go \
 			iam_pep_test.go messaging_test.go objectstorage_test.go \
-			policy_documents_test.go secrets_test.go timeseries_test.go transaction_test.go \
-			main_test.go
+			dynamic_secrets_test.go policy_documents_test.go secrets_test.go \
+			timeseries_test.go transaction_test.go main_test.go
 		;;
 	esac
 }
@@ -213,15 +216,42 @@ in_shard() {
 	return 1
 }
 
+# narrowable PATH exits 0 when every name PATH declares at top level is a
+# `func Name(` or a `type Name` that no .go file of $cdir other than
+# $cdir/$base names (a comment naming it counts). It exits 1 when PATH
+# declares a method, TestMain, init, a var, a const or a type block, a name
+# another file names, or cannot be read.
+narrowable() {
+	decl=$(sed -n -e '/^func (/p' -e '/^func init(/p' -e '/^func TestMain(/p' \
+		-e '/^var/p' -e '/^const/p' -e '/^type (/p' "$1") || return 1
+	[ -z "$decl" ] || return 1
+	names=$(sed -n -e 's/^func \([A-Za-z_][A-Za-z0-9_]*\)[[(].*/\1/p' \
+		-e 's/^type \([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$1") || return 1
+	alt=''
+	for x in $names; do
+		alt="${alt:+$alt|}$x"
+	done
+	[ -n "$alt" ] || return 0
+	set --
+	for o in "$cdir"/*.go; do
+		[ "$o" = "$cdir/$base" ] || set -- "$@" "$o"
+	done
+	[ $# -gt 0 ] || return 0
+	used=$(sed -En "/(^|[^A-Za-z0-9_])($alt)([^A-Za-z0-9_]|\$)/{p;q;}" "$@") || return 1
+	[ -z "$used" ]
+}
+
 # cli_owners FILE prints the cli shards a change to test/integration/cli/FILE
 # needs (#3499). It prints the one cli shard whose cli_files lists FILE when
-# FILE is there and every name it declares at top level is a `func Name(` or
-# a `type Name` that no other .go file of the package names (a comment
-# naming it counts): then only that shard's tests can reach the change. A
-# change that breaks the package's build still fails in that shard, which
-# compiles every file. It prints every cli shard when FILE is in no list or
-# in more than one, is missing (deleted), or declares a method, TestMain,
-# init, a var, a const or a type block, or a name another file names.
+# FILE is there, is narrowable (above) as it is now, and was narrowable in
+# the base revision SHARD_SELECT_BASE names (a git commit; a FILE the base
+# lacks is new and has nothing to remove): then only that shard's tests can
+# reach the change, and the change removed no TestMain, init, var or method
+# the other shards ran with. A change that breaks the package's build still
+# fails in that shard, which compiles every file. It prints every cli shard
+# when FILE is in no list or in more than one, is missing (deleted), either
+# revision of it is not narrowable, or the base revision cannot be read
+# (SHARD_SELECT_BASE unset or not a commit of the repository holding FILE).
 cli_owners() {
 	every='cli-1 cli-2 cli-3'
 	base=$1
@@ -236,43 +266,26 @@ cli_owners() {
 		done
 	done
 	cdir=$(dirname "$0")/cli
-	path=$cdir/$base
-	if [ "$n" -ne 1 ] || [ ! -f "$path" ]; then
+	if [ "$n" -ne 1 ] || [ ! -f "$cdir/$base" ] || ! narrowable "$cdir/$base"; then
 		echo "$every"
 		return 0
 	fi
-	# Any sed failure (an unreadable file) prints every cli shard.
-	decl=$(sed -n -e '/^func (/p' -e '/^func init(/p' -e '/^func TestMain(/p' \
-		-e '/^var/p' -e '/^const/p' -e '/^type (/p' "$path") || decl=fail
-	if [ -n "$decl" ]; then
+	rev=${SHARD_SELECT_BASE:-}
+	if [ -z "$rev" ] || ! git -C "$cdir" cat-file -e "$rev^{commit}" 2>/dev/null; then
 		echo "$every"
 		return 0
 	fi
-	names=$(sed -n -e 's/^func \([A-Za-z_][A-Za-z0-9_]*\)[[(].*/\1/p' \
-		-e 's/^type \([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' "$path") || {
-		echo "$every"
-		return 0
-	}
-	alt=''
-	for x in $names; do
-		alt="${alt:+$alt|}$x"
-	done
-	if [ -z "$alt" ]; then
-		echo "$home"
-		return 0
-	fi
-	set --
-	for o in "$cdir"/*.go; do
-		[ "$o" = "$path" ] || set -- "$@" "$o"
-	done
-	[ $# -gt 0 ] || {
-		echo "$home"
-		return 0
-	}
-	used=$(sed -En "/(^|[^A-Za-z0-9_])($alt)([^A-Za-z0-9_]|\$)/{p;q;}" "$@") || used=fail
-	if [ -n "$used" ]; then
-		echo "$every"
-		return 0
+	if git -C "$cdir" cat-file -e "$rev:./$base" 2>/dev/null; then
+		old=$(mktemp) || {
+			echo "$every"
+			return 0
+		}
+		if ! git -C "$cdir" show "$rev:./$base" >"$old" 2>/dev/null || ! narrowable "$old"; then
+			rm -f "$old"
+			echo "$every"
+			return 0
+		fi
+		rm -f "$old"
 	fi
 	echo "$home"
 }

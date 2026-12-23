@@ -660,8 +660,8 @@ func (s *reviewRun) takeSeat(ctx context.Context, seat ReviewerProfile) error {
 // opinion from the author's own family is a legitimate reason to have chosen
 // it.
 //
-// CLAUDE REVIEWS NOTHING, WHATEVER THE POLICY SAYS. Owner ruling 2026-09-13: a
-// review runs on codex or on the local qwen model. This is deliberately
+// A FAMILY THAT REFUSES REVIEW REVIEWS NOTHING, WHATEVER THE POLICY SAYS
+// (sdlc.inference.families[].refuses_review; owner ruling 2026-09-13). This is deliberately
 // OUTSIDE the independence branch: that is a policy an operator may switch
 // off, and the ruling is not a policy, so it is not behind one.
 func (s *reviewRun) checkSeat(seat ReviewerProfile) error {
@@ -670,8 +670,8 @@ func (s *reviewRun) checkSeat(seat ReviewerProfile) error {
 		(family == "" || slices.Contains(s.agents.authorFamilies, family)) {
 		return &ReviewerNotIndependentError{ProjectID: s.binding.ProjectID, Family: family}
 	}
-	if family == ModelFamilyAnthropic {
-		return &ReviewerFamilyRefusedError{ProjectID: s.binding.ProjectID, Agent: seat.Agent, Family: ModelFamilyAnthropic}
+	if currentInference().RefusesReview(family) {
+		return &ReviewerFamilyRefusedError{ProjectID: s.binding.ProjectID, Agent: seat.Agent, Family: family}
 	}
 	return nil
 }
@@ -972,10 +972,11 @@ func placeReviewer(req *orchestration.SpawnSessionRequest, seat ReviewerConfig, 
 		req.HostAffinity = affinity
 		req.HostAffinityStrict = true
 	}
-	if !ReviewsOnLocalModel(agent) {
+	local, ok := currentInference().localReviewProvider(agent)
+	if !ok {
 		return nil
 	}
-	config, err := opencodeProviderConfig(seat.Endpoint, agent.Model)
+	config, err := opencodeProviderConfig(local, seat.Endpoint, agent.Model)
 	if err != nil {
 		return err
 	}
@@ -1059,7 +1060,7 @@ func (s *reviewRun) readReviewGuide(ctx context.Context) error {
 //
 // THE EXTRA TURN CONTINUES THE SAME CONVERSATION AND HAS A REAL DEADLINE. It
 // is sent through this same session, and the backend carries the reviewer's
-// conversation into it — for codex's exec transport by resuming the thread
+// conversation into it — for an exec transport by resuming the thread
 // the first turn started — so the reminder reaches a reviewer that still
 // holds the charter, the change and its own analysis. It is prompted under
 // ReviewTurnTimeout (see prompt): a reviewer that goes silent after being
