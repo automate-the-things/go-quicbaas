@@ -785,6 +785,9 @@ message HeadObjectResponse {
 
   // replica_count is the number of replicas of the object.
   int32 replica_count = 18;
+
+  // created_at is when the object was first stored.
+  google.protobuf.Timestamp created_at = 19;
 }
 
 // =============================================================================

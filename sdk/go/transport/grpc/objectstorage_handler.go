@@ -189,6 +189,7 @@ const (
 	osHeadTenantIDField     protowire.Number = 16
 	osHeadBackendField      protowire.Number = 17
 	osHeadReplicaCountField protowire.Number = 18
+	osHeadCreatedAtField    protowire.Number = 19
 )
 
 // osField returns the value of m's field name, and whether m sets it.
@@ -378,6 +379,7 @@ func osHeadObject(ctx context.Context, client pb.ObjectStorageServiceClient, req
 		Tags:         resp.GetTags(),
 		TenantID:     osStringField(resp, "tenant_id", osHeadTenantIDField),
 		Status:       osObjectStatusFromProto(resp.GetStatus()),
+		CreatedAt:    osTimestampField(resp, "created_at", osHeadCreatedAtField),
 		ModifiedAt:   timestampToUnixNano(resp.GetModifiedAt()),
 		Backend:      osStringField(resp, "backend", osHeadBackendField),
 		ReplicaCount: osInt32Field(resp, "replica_count", osHeadReplicaCountField),

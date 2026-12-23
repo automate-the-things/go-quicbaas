@@ -211,6 +211,7 @@ func (s *objectStorageServer) HeadObject(ctx context.Context, req *pb.HeadObject
 		TenantId:     resp.TenantID,
 		Backend:      resp.Backend,
 		ReplicaCount: safeconv.IntToInt32(resp.ReplicaCount),
+		CreatedAt:    unixNanoTimestamp(resp.CreatedAt),
 	}, nil
 }
 

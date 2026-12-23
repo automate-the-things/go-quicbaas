@@ -46,6 +46,7 @@ func (m *metadataObjectStorageServer) GetObject(_ context.Context, req *pb.GetOb
 func (m *metadataObjectStorageServer) HeadObject(_ context.Context, req *pb.HeadObjectRequest) (*pb.HeadObjectResponse, error) {
 	return &pb.HeadObjectResponse{
 		Key: req.Key, Exists: true, TenantId: osOwnerTenant, Backend: "s3-east", ReplicaCount: 3,
+		CreatedAt: timestamppb.New(m.created),
 	}, nil
 }
 
@@ -82,6 +83,9 @@ func TestObjectStorageHandler_MetadataSurvivesTheWire(t *testing.T) {
 	}
 	if head.TenantID != osOwnerTenant || head.Backend != "s3-east" || head.ReplicaCount != 3 {
 		t.Errorf("HeadObject owner/backend/replicas = %q/%q/%d", head.TenantID, head.Backend, head.ReplicaCount)
+	}
+	if head.CreatedAt != created.UnixNano() {
+		t.Errorf("HeadObject created_at = %d, want %d", head.CreatedAt, created.UnixNano())
 	}
 
 	del, err := client.DeleteObject(ctx, &objectstorage.DeleteObjectRequest{Key: "docs:a", Permanent: true})
