@@ -73,7 +73,8 @@ type Config struct {
 	// KeepaliveTimeout is the keepalive ping timeout.
 	KeepaliveTimeout time.Duration
 
-	// MaxRetries is the maximum number of retry attempts.
+	// MaxRetries is the maximum number of retry attempts. 0 means one
+	// attempt; the SDK client's default is 3.
 	MaxRetries int
 
 	// RetryBackoff is the initial retry backoff duration.

@@ -17,6 +17,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,5 +100,36 @@ func TestObjectStorageWritesAreNotRetried(t *testing.T) {
 	}
 	if requests != 1 {
 		t.Errorf("PutObject sent %d requests, want 1", requests)
+	}
+}
+
+// MaxRetries counts retries after the first attempt: 0 sends one request
+// and 3 sends four. 0 is not replaced by a default.
+func TestObjectStorageGetObjectMaxRetries(t *testing.T) {
+	for _, tc := range []struct {
+		maxRetries int
+		want       int64
+	}{{0, 1}, {3, 4}} {
+		var requests atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			writeOSJSON(t, w, http.StatusServiceUnavailable, map[string]string{"error": "store unavailable"})
+		}))
+		tr, err := New(&transport.Config{
+			Address: srv.URL, MaxRetries: tc.maxRetries, RetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond,
+		})
+		if err != nil {
+			srv.Close()
+			t.Fatalf("New: %v", err)
+		}
+		_, err = objectstorage.NewClient(tr).GetObject(context.Background(), &objectstorage.GetObjectRequest{Key: "docs:a/b"})
+		_ = tr.Close()
+		srv.Close()
+		if err == nil {
+			t.Fatalf("MaxRetries %d: GetObject succeeded against an unavailable server", tc.maxRetries)
+		}
+		if got := requests.Load(); got != tc.want {
+			t.Errorf("MaxRetries %d: GetObject sent %d requests, want %d", tc.maxRetries, got, tc.want)
+		}
 	}
 }
