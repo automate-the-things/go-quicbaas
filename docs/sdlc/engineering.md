@@ -339,6 +339,7 @@ sdlc:
     npm_registry_url: https://registry.npmjs.org  # must be https; an http URL is refused
     refresh_interval: 24h
     pass_timeout: 1h
+    smoke_backend: claude
     smoke_model: claude-opus-5-5
     smoke_host: ""
   inference:                        # the providers and model families; the factory names none

@@ -121,9 +121,6 @@ type Observer interface {
 // the name `make build-worker-image` uses.
 const DefaultRepository = "quicbaas-software-factory-worker"
 
-// DefaultSmokeBackend is the backend the default-model smoke runs on.
-const DefaultSmokeBackend = "claude"
-
 // Config is what a refresher builds, where it publishes and how it smokes.
 type Config struct {
 	// Repository is the local repository candidates are built into. Bindings
@@ -152,9 +149,11 @@ type Config struct {
 	// to an image a measured launch would refuse.
 	Provenance *Provenance
 
-	// SmokeModel is the model the default Claude smoke asks, whatever the
-	// bindings name.
-	SmokeModel string
+	// SmokeBackend and SmokeModel are the agent backend and the model the
+	// default smoke asks, whatever the bindings name: the configuration's
+	// (sdlc.worker_image), as the factory names no provider of its own.
+	SmokeBackend string
+	SmokeModel   string
 
 	// SmokeHost pins every smoke to one named fleet node. Empty resolves the
 	// agent registered from this node per smoke (Deps.Hosts), which is right
@@ -180,8 +179,10 @@ func (c Config) validate() error {
 		return &InvalidConfigError{Field: "repository", Message: "must be a repository name with no tag or digest"}
 	case c.Registry != "" && (!validRepository(c.Registry) || !strings.Contains(c.Registry, "/")):
 		return &InvalidConfigError{Field: "registry", Message: "must be host[:port]/owner/name with no tag or digest"}
+	case strings.TrimSpace(c.SmokeBackend) == "":
+		return &InvalidConfigError{Field: "smoke_backend", Message: "the default smoke's backend is what every refresh must prove works"}
 	case strings.TrimSpace(c.SmokeModel) == "":
-		return &InvalidConfigError{Field: "smoke_model", Message: "the default Claude model is what every refresh must prove works"}
+		return &InvalidConfigError{Field: "smoke_model", Message: "the default model is what every refresh must prove works"}
 	case c.UID < 0 || c.GID < 0:
 		return &InvalidConfigError{Field: "uid/gid", Message: "must not be negative"}
 	}
@@ -633,31 +634,34 @@ func (r *Refresher) staleImages(ctx context.Context, uses []imageUse, latest sof
 	return stale, boundImages, nil
 }
 
-// behind reports whether have is older than latest in Claude Code or Codex.
-// Gemini is left out: it is not in the content tag, so a newer Gemini alone
-// would rebuild under the tag of the image it replaces. It moves forward
-// whenever either tagged CLI does.
+// behind reports whether have is older than latest in any CLI the content tag
+// names (softwarefactoryworker.AgentCLI.Tagged). An untagged CLI is left out:
+// a newer one alone would rebuild under the tag of the image it replaces. It
+// moves forward whenever a tagged CLI does.
 func behind(have, latest softwarefactoryworker.Agents) bool {
-	return versionBehind(have.ClaudeCode, latest.ClaudeCode) || versionBehind(have.Codex, latest.Codex)
+	haveCLIs, latestCLIs := have.CLIs(), latest.CLIs()
+	for i, cli := range haveCLIs {
+		if cli.Tagged && versionBehind(cli.Version, latestCLIs[i].Version) {
+			return true
+		}
+	}
+	return false
 }
 
 // refuseDowngrade refuses a promotion that would move any stale bound image
-// backwards in any CLI. behind marks an image stale when Claude Code or Codex
-// trails the registry, and the build installs EVERY CLI at the registry's
-// latest — so an image ahead in one CLI and behind in another would lose the
-// newer one. An image whose versions are unknown has nothing to lose.
+// backwards in any CLI. behind marks an image stale when a tagged CLI trails
+// the registry, and the build installs EVERY CLI at the registry's latest — so
+// an image ahead in one CLI and behind in another would lose the newer one. An
+// image whose versions are unknown has nothing to lose.
 func refuseDowngrade(bound []BoundImage, latest softwarefactoryworker.Agents) error {
+	latestCLIs := latest.CLIs()
 	for _, image := range bound {
 		if !image.Stale {
 			continue
 		}
-		for _, c := range []struct{ component, have, latest string }{
-			{softwarefactoryworker.ClaudeCodePackage, image.Agents.ClaudeCode, latest.ClaudeCode},
-			{softwarefactoryworker.CodexPackage, image.Agents.Codex, latest.Codex},
-			{softwarefactoryworker.GeminiPackage, image.Agents.Gemini, latest.Gemini},
-		} {
-			if versionAhead(c.have, c.latest) {
-				return &DowngradeRefusedError{Image: image.Image, Component: c.component, Bound: c.have, Latest: c.latest}
+		for i, have := range image.Agents.CLIs() {
+			if versionAhead(have.Version, latestCLIs[i].Version) {
+				return &DowngradeRefusedError{Image: image.Image, Component: have.Package, Bound: have.Version, Latest: latestCLIs[i].Version}
 			}
 		}
 	}
@@ -766,7 +770,7 @@ type smokeTarget struct {
 }
 
 // smokePlan is one smoke per distinct agent the promotion would run in the
-// candidate, plus the default Claude model — always, because it is the model
+// candidate, plus the default smoke (SmokeBackend, SmokeModel) — always, because it is the model
 // a new binding gets and the one this refresh most exists to keep working.
 func (r *Refresher) smokePlan(staleUses []imageUse) []smokeTarget {
 	var plan []smokeTarget
@@ -781,7 +785,7 @@ func (r *Refresher) smokePlan(staleUses []imageUse) []smokeTarget {
 		plan = append(plan, smokeTarget{use: use, model: model})
 	}
 	if len(staleUses) > 0 {
-		add(staleUses[0], DefaultSmokeBackend, r.cfg.SmokeModel)
+		add(staleUses[0], r.cfg.SmokeBackend, r.cfg.SmokeModel)
 	}
 	for _, use := range staleUses {
 		add(use, use.Backend, use.Model)
@@ -994,7 +998,17 @@ func (r *Refresher) finish(ctx context.Context, report *Report, err error) {
 	r.deps.Observer.ObserveRefresh(report.Outcome, report.FinishedAt)
 
 	attrs := []any{"trigger", report.Trigger, "outcome", report.Outcome, "candidate", report.Candidate,
-		"reference", report.Reference, "claude_code", report.Latest.ClaudeCode, "codex", report.Latest.Codex}
+		"reference", report.Reference}
+	details := map[string]string{
+		"trigger": string(report.Trigger), "outcome": string(report.Outcome), "image_id": report.ImageID,
+		"reference": report.Reference, "digest": report.Digest, "error": report.Error,
+	}
+	for _, cli := range report.Latest.CLIs() {
+		if cli.Tagged {
+			attrs = append(attrs, cli.Key, cli.Version)
+			details[cli.Key] = cli.Version
+		}
+	}
 	switch report.Outcome {
 	case OutcomeCurrent:
 		r.deps.Logger.Info("worker image: bound images are current", attrs...)
@@ -1007,10 +1021,6 @@ func (r *Refresher) finish(ctx context.Context, report *Report, err error) {
 	}
 	r.deps.Auditor.RecordWorkerImageEvent(ctx, AuditEvent{
 		Action: AuditActionRefresh, Resource: report.Candidate, Success: report.Outcome == OutcomePromoted,
-		Details: map[string]string{
-			"trigger": string(report.Trigger), "outcome": string(report.Outcome), "image_id": report.ImageID,
-			"reference": report.Reference, "digest": report.Digest, "error": report.Error,
-			"claude_code": report.Latest.ClaudeCode, "codex": report.Latest.Codex,
-		},
+		Details: details,
 	})
 }
