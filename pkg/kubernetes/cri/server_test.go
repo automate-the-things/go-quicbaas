@@ -4,6 +4,7 @@ package cri
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -192,12 +193,7 @@ func TestNewServerReportsAnUnusableDirectory(t *testing.T) {
 
 func TestNewServerReplacesAStaleSocketAndCloseRemovesIt(t *testing.T) {
 	cfg := testConfig(t)
-	dead, err := net.ListenUnix("unix", &net.UnixAddr{Name: cfg.SocketPath, Net: "unix"})
-	require.NoError(t, err)
-	dead.SetUnlinkOnClose(false)
-	require.NoError(t, dead.Close())
-	_, err = os.Lstat(cfg.SocketPath)
-	require.NoError(t, err, "the dead process left its socket")
+	leaveStaleSocket(t, cfg.SocketPath)
 
 	// Never served: Close alone releases the socket, and twice is harmless.
 	srv, err := NewServer(cfg)
@@ -237,6 +233,132 @@ func TestCloseDoesNotWaitForASilentClient(t *testing.T) {
 	case <-time.After(4 * closeGrace):
 		t.Fatal("Close still waits for the silent client")
 	}
+}
+
+// leaveStaleSocket leaves at path the socket of a process that died.
+func leaveStaleSocket(t *testing.T, path string) {
+	t.Helper()
+	dead, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	require.NoError(t, err)
+	dead.SetUnlinkOnClose(false)
+	require.NoError(t, dead.Close())
+	_, err = os.Lstat(path)
+	require.NoError(t, err, "the dead process left its socket")
+}
+
+// Agents that start at once on one stale socket must not remove each other's.
+func TestOnlyOneOfManyServersTakesAStaleSocket(t *testing.T) {
+	cfg := testConfig(t)
+	for range 100 {
+		leaveStaleSocket(t, cfg.SocketPath)
+		type result struct {
+			srv *Server
+			err error
+		}
+		start, results := make(chan struct{}), make(chan result)
+		const servers = 8
+		for range servers {
+			go func() {
+				<-start
+				srv, err := NewServer(cfg)
+				results <- result{srv, err}
+			}()
+		}
+		close(start)
+		var won []*Server
+		for range servers {
+			if r := <-results; r.err == nil {
+				won = append(won, r.srv)
+			} else {
+				assert.ErrorIs(t, r.err, ErrEndpointInUse)
+			}
+		}
+		for _, srv := range won {
+			assert.NoError(t, srv.Close())
+		}
+		require.Len(t, won, 1)
+	}
+}
+
+func TestNewServerRefusesWhileAnotherTakesTheEndpoint(t *testing.T) {
+	cfg := testConfig(t)
+	leaveStaleSocket(t, cfg.SocketPath)
+	unlock, err := lockEndpoint(cfg.SocketPath)
+	require.NoError(t, err)
+	_, err = NewServer(cfg)
+	require.ErrorIs(t, err, ErrEndpointInUse)
+	_, err = os.Lstat(cfg.SocketPath)
+	assert.NoError(t, err, "the refused server removed nothing")
+	require.NoError(t, unlock())
+
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	assert.NoError(t, srv.Close())
+}
+
+func TestNewServerReportsAnUnusableLock(t *testing.T) {
+	cfg := testConfig(t)
+	require.NoError(t, os.Mkdir(cfg.SocketPath+lockSuffix, 0o700))
+	_, err := NewServer(cfg)
+	assert.ErrorContains(t, err, "lock endpoint")
+	assert.NoFileExists(t, cfg.SocketPath)
+}
+
+// A socket whose owner cannot be told, here one that is not a stream, is
+// refused and left in place.
+func TestNewServerRefusesASocketItCannotProbe(t *testing.T) {
+	cfg := testConfig(t)
+	other, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: cfg.SocketPath, Net: "unixgram"})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, other.Close()) })
+	_, err = NewServer(cfg)
+	require.ErrorIs(t, err, ErrEndpointInUse)
+	assert.ErrorContains(t, err, "cannot tell whether")
+	_, err = os.Lstat(cfg.SocketPath)
+	assert.NoError(t, err)
+}
+
+func TestNewServerReportsAStaleSocketItCannotRemove(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory's mode")
+	}
+	cfg := testConfig(t)
+	leaveStaleSocket(t, cfg.SocketPath)
+	require.NoError(t, os.WriteFile(cfg.SocketPath+lockSuffix, nil, 0o600))
+	dir := filepath.Dir(cfg.SocketPath)
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(dir, 0o700)) })
+	_, err := NewServer(cfg)
+	require.ErrorIs(t, err, os.ErrPermission)
+	assert.ErrorContains(t, err, "remove stale endpoint")
+}
+
+// A caller whose user cannot be read is refused like one not allowed.
+func TestServerRefusesACallerItCannotIdentify(t *testing.T) {
+	cfg := testConfig(t)
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	l, ok := srv.listener.(*peerListener)
+	require.True(t, ok)
+	l.peerUID = func(conn *net.UnixConn) (uint32, error) {
+		return 0, errors.New("no credentials")
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve() }()
+	conn, err := net.Dial("unix", cfg.SocketPath)
+	require.NoError(t, err)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(10*time.Second)))
+	_, err = conn.Read(make([]byte, 1))
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the server closes the connection")
+
+	unixConn, ok := conn.(*net.UnixConn)
+	require.True(t, ok)
+	assert.NoError(t, conn.Close())
+	_, err = peerUID(unixConn)
+	assert.Error(t, err, "a closed connection names no user")
+	assert.NoError(t, srv.Close())
+	assert.NoError(t, <-served)
 }
 
 func TestServerRefusesAnotherUser(t *testing.T) {

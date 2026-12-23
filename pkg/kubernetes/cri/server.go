@@ -48,6 +48,9 @@ const (
 	// staleDialTimeout bounds the probe that tells a stale socket from a
 	// served one.
 	staleDialTimeout = time.Second
+
+	// lockSuffix names the lock file beside the socket.
+	lockSuffix = ".lock"
 )
 
 // Server serves the CRI runtime service and image service on one Unix socket.
@@ -174,6 +177,29 @@ func listen(path string, logger interfaces.Logger) (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("cri: endpoint directory: %w", err)
 	}
+	unlock, err := lockEndpoint(path)
+	if err != nil {
+		return nil, err
+	}
+	l, err := bind(path)
+	if err != nil {
+		return nil, errors.Join(err, unlock())
+	}
+	if err := unlock(); err != nil {
+		return nil, errors.Join(err, l.Close())
+	}
+	self := uint32(os.Geteuid())
+	return &peerListener{
+		UnixListener: l,
+		peerUID:      peerUID,
+		allowed:      func(uid uint32) bool { return uid == 0 || uid == self },
+		logger:       logger,
+	}, nil
+}
+
+// bind replaces a stale socket at path. The caller holds path's lock, so the
+// socket found stale is still the one removed.
+func bind(path string) (*net.UnixListener, error) {
 	if err := removeStaleSocket(path); err != nil {
 		return nil, err
 	}
@@ -184,11 +210,30 @@ func listen(path string, logger interfaces.Logger) (net.Listener, error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, errors.Join(fmt.Errorf("cri: restrict endpoint: %w", err), l.Close())
 	}
-	self := uint32(os.Geteuid())
-	return &peerListener{
-		UnixListener: l,
-		allowed:      func(uid uint32) bool { return uid == 0 || uid == self },
-		logger:       logger,
+	return l, nil
+}
+
+// lockEndpoint keeps every other server from taking path until unlock. The
+// lock file stays: removing it would let two servers lock different files.
+func lockEndpoint(path string) (unlock func() error, err error) {
+	file, err := os.OpenFile(path+lockSuffix, os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("cri: lock endpoint: %w", err)
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			err = fmt.Errorf("%w: another process is taking %s", ErrEndpointInUse, path)
+		} else {
+			err = fmt.Errorf("cri: lock endpoint %s: %w", path, err)
+		}
+		return nil, errors.Join(err, file.Close())
+	}
+	return func() error {
+		// Close alone would leave the lock to a child forked meanwhile.
+		if err := errors.Join(unix.Flock(int(file.Fd()), unix.LOCK_UN), file.Close()); err != nil {
+			return fmt.Errorf("cri: unlock endpoint %s: %w", path, err)
+		}
+		return nil
 	}, nil
 }
 
@@ -223,6 +268,7 @@ func removeStaleSocket(path string) error {
 // controls every container on the node.
 type peerListener struct {
 	*net.UnixListener
+	peerUID func(*net.UnixConn) (uint32, error)
 	allowed func(uid uint32) bool
 	logger  interfaces.Logger
 }
@@ -234,7 +280,7 @@ func (l *peerListener) Accept() (net.Conn, error) {
 		if err != nil {
 			return nil, err
 		}
-		uid, err := peerUID(conn)
+		uid, err := l.peerUID(conn)
 		if err == nil && l.allowed(uid) {
 			return conn, nil
 		}

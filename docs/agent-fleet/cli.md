@@ -87,7 +87,7 @@ quicbaas fleet serve \
 | `--go-cache-dir` | `<work-dir>/cache/go` | Shared per-tenant Go module and build caches. |
 | `--sockets-root` | | Relayed signing sockets. |
 | `--allowed-mount-root` | | Extra bind-mount root; repeatable. |
-| `--cri-endpoint` | | Unix socket the agent serves the Kubernetes CRI on (absolute path or `unix:///path`). Needs an agent built with `-tags kubernetes`; any other build refuses to start with it set. |
+| `--cri-endpoint` | | Unix socket the agent serves the Kubernetes CRI on (absolute path or `unix:///path`). The agent keeps an empty lock file, `<path>.lock`, beside it. Needs an agent built with `-tags kubernetes`; any other build refuses to start with it set. |
 | `--heartbeat-interval` | `30s` | Heartbeat period. |
 | `--shutdown-grace` | `30s` | Time to drain on SIGTERM. |
 | `--max-concurrent-jobs` | | Declared capacity; required by `fleet deploy`. |
