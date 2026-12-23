@@ -1330,7 +1330,8 @@ exists. That job will not be in CI Gate's needs, one of the Makefile's
 `UNIT_PASSES` or a leg of ci.yml's required `unit-pass` matrix: it becomes a
 required check in a CI change of its own once the FIPS test shards are green,
 not in the security-hardening row's PR. The nightly run (`test-fips-shard`,
-nightly.yml) is the other full, unexcluded one.
+nightly.yml) is the other full, unexcluded one. It adds the unit-test build
+tags (`FIPS_TEST_TAGS`), without `tpm_simulator` and `quicbaas_signal`.
 
 `FIPS_EXCLUDE` is empty, and the gate passes over the whole module. The 11
 packages #3229 listed had been remediated on main before it landed:
