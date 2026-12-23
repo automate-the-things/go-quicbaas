@@ -1265,7 +1265,8 @@ func (c *embeddedProtocolClient) GetJobHistory(ctx context.Context, req *service
 			EndedAt:   exec.CompletedAt,
 			Duration:  exec.Duration,
 			Error:     exec.Error,
-			Output:    string(exec.Result),
+			Output:    exec.Message,
+			Result:    exec.Result,
 		})
 	}
 

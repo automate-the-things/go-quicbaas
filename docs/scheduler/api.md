@@ -890,7 +890,8 @@ message JobExecution {
     int64 ended_at = 5;            // Unix timestamp
     int64 duration_ms = 6;
     string error = 7;
-    string output = 8;
+    string output = 8;             // The handler's text message
+    bytes result = 9;              // The handler's output bytes
 }
 ```
 
@@ -1689,7 +1690,8 @@ Get execution history.
       "ended_at": "2025-01-19T10:00:05Z",
       "duration": 5000000000,
       "error": "",
-      "output": "Success"
+      "output": "Success",
+      "result": "eyJyb3dzIjoxNTB9"
     }
   ],
   "next_cursor": "",
@@ -2264,7 +2266,8 @@ Retrieve execution history for a scheduled job including status, duration, and e
       "ended_at": "2025-01-19T10:00:05Z",
       "duration": 5000000000,
       "error": "",
-      "output": "Processed 150 records"
+      "output": "Processed 150 records",
+      "result": "eyJyb3dzIjoxNTB9"
     }
   ],
   "next_cursor": "",

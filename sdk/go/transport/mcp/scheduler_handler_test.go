@@ -369,6 +369,7 @@ func TestSchedulerGetJobHistoryEndToEnd(t *testing.T) {
 				"started_at": started.Format(time.RFC3339Nano),
 				"ended_at":   started.Add(time.Second).Format(time.RFC3339Nano),
 				"duration":   float64(time.Second), "output": "ok",
+				"result": base64.StdEncoding.EncodeToString([]byte{0x00, 0x01, 'o', 'k'}),
 			}},
 			"has_more": true,
 		},
@@ -383,7 +384,7 @@ func TestSchedulerGetJobHistoryEndToEnd(t *testing.T) {
 	}
 	exec := history.Executions[0]
 	if exec.ExecutionID != 7 || exec.Status != scheduler.JobStatusCompleted || exec.Duration != time.Second ||
-		!exec.CompletedAt.Equal(started.Add(time.Second)) || string(exec.Result) != "ok" {
+		!exec.CompletedAt.Equal(started.Add(time.Second)) || exec.Message != "ok" || string(exec.Result) != "\x00\x01ok" {
 		t.Errorf("GetJobHistory execution decoded %+v", exec)
 	}
 }
