@@ -2,7 +2,7 @@
 
 This page lists the test suites that the default gating runs do not reach:
 the race shards (`make coverage-shard`), the unit-pass legs (`UNIT_PASSES`)
-and the eight integration shards (`test/integration/shard_packages.sh`). For
+and the integration shards (`test/integration/shard_packages.sh`). For
 each suite it names the CI job that runs it, or says why no CI job runs it.
 `test/buildgates/ci_integration_tagged_test.go` fails when a package outside
 `test/integration` gains integration-only tests that no CI job runs and that
@@ -17,13 +17,16 @@ race shards already run, and keeps its integration-only files.
 
 | Package | CI job |
 |---|---|
-| `pkg/sdlc` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
-| `pkg/storage/file` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
-| `pkg/storage/memory` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
-| `pkg/watch` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
+| `cmd/quicbaas` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
+| `pkg/api/grpc` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
+| `pkg/backup` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
 | `pkg/cache` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
-| `pkg/server` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
-| `test/benchmark` | ci.yml `unit-pass`, leg `unit-pass-integration-tagged` |
+| `pkg/sdlc` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). Some of them fail, and its live forge tests need forge credentials. |
+| `pkg/server` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
+| `pkg/storage/file` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
+| `pkg/storage/memory` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
+| `pkg/watch` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
+| `test/benchmark` | None yet. Its integration-only tests are not confirmed to pass under the full tag set (#3438). |
 | `cmd/quicbaasd` | ci.yml `integration`, shard `rest1` (the compose command's `CMD_E2E_PKGS`) |
 | `internal/containerruntime` | None. It needs a privileged container, a local registry and cgo (`make integration-test-containerruntime`, Docker). The integration image builds with `CGO_ENABLED=0`, and no CI runner grants a privileged container. |
 
@@ -60,14 +63,14 @@ tag does not compile in a shard, so no shard runs it.
 |---|---|
 | `make test-e2e*` | The Playwright suite needs a browser and a running UI. #2577 tracks it. |
 | `make test-desktop` | The Wails bindings need the webkit2gtk development libraries, which the toolchain image lacks. `make check-build-tags` reports the `desktop` constraint as compiled by no CI job. |
-| `make test-fips` | `make test-fips-conformance` covers it: the same `./pkg/fips/...`, under the stricter `GODEBUG=fips140=only`. |
-| `make test-fips-conformance` | ci.yml `unit-pass`, leg `test-fips-conformance`. |
+| `make test-fips` | `make test-fips-conformance` covers it: the same `./pkg/fips/...`, under the stricter `GODEBUG=fips140=only`; no CI job runs either. |
+| `make test-fips-conformance` | No CI job runs it. Nightly `fips` runs `make test-fips-shard`. |
 | `make test-fips-gate` | Nightly `fips` runs `make test-fips-shard`, which tests all of `FIPS_PKGS` without `FIPS_EXCLUDE`. The gate gates nothing until that run is green. |
 | `make interop-test` | Each leg runs an external implementation in Docker. No gating job runs these legs. |
 | `make integration-test-sdk-js` | It needs Node and a standalone server in Docker. |
 | `make test-minimal`, `test-standard`, `test-lean` | The `unit-pass-minimal`, `unit-pass-standard` and `unit-pass-lean` legs run the packages whose test binary differs from the race run. The unfiltered pass would repeat the race shards. |
 | `make test-all-tags` | It is the three passes above plus `make test` and `make test-desktop`. |
-| `make test-integration-tagged` | It runs every package with the integration tag alone. `unit-pass-integration-tagged` runs the packages that pass, under the full test tag set. |
+| `make test-integration-tagged` | It runs every package with the integration tag alone. `unit-pass-integration-tagged` runs the four packages in `INTEGRATION_TAGGED_PKGS`, under the full test tag set. |
 
 ### The other `integration-test-*` targets
 
@@ -76,7 +79,7 @@ tag does not compile in a shard, so no shard runs it.
   `init`, `kubernetes-build-tag`, `login`, `multiprotocol`, `ociregistry`,
   `placement`, `quicbaasd`, `registry`, `services`, `session-attach`,
   `timeseries` and `cluster-membership`. Each target is a local shortcut to
-  part of what the eight shards run.
+  part of what the integration shards run.
 - **Cluster stacks:** `cluster`, `cluster-scheduler` and `cluster-failover`
   each start a three-node compose cluster. Nightly `deployment-proof` runs
   `cluster-failover`.
@@ -85,8 +88,8 @@ tag does not compile in a shard, so no shard runs it.
 - **Live services and credentials:** `forge-gitea` and `forge-github` need
   forge credentials (`FORGE_ITEST_*`, `GITHUB_ITEST_*`). `minikube*` needs a
   Minikube cluster. `cache-redis` needs Redis in Docker. `merge-result` needs
-  real git in a container. `storage-file` runs `pkg/storage/file`, which the
-  `unit-pass-integration-tagged` leg covers.
+  real git in a container. `storage-file` runs `pkg/storage/file`, whose
+  integration-only tests no CI job runs yet.
 
 ## FIPS coverage by build tag
 
