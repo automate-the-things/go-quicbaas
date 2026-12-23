@@ -50,8 +50,9 @@ Almost all of hardening is configuration, not command line:
   must never be true outside a development machine. These accept environment
   overrides: `QUICBAAS_SECURITY_AUTHZ_MODE`, `QUICBAAS_SECURITY_REQUIRE_AUTHZ`,
   `QUICBAAS_SECURITY_TLS_CLIENT_AUTH`, `QUICBAAS_SECURITY_INSECURE_DEV_MODE`,
-  `QUICBAAS_SECURITY_LIVENESS_CACHE_TTL`. There is no environment override for
-  `security.tls_enabled`.
+  `QUICBAAS_SECURITY_LIVENESS_CACHE_TTL`. `security.require_mtls` refuses a
+  client without a certificate from the trusted CA. TLS has no key and no
+  override: every network listener is TLS-only.
 - `server.host` and `server.{rest,grpc,mcp}.bind_address` — ingress. The
   enabled REST, gRPC and MCP listeners must resolve to the same host; a start
   with two different hosts is refused and names the first disagreeing key.
