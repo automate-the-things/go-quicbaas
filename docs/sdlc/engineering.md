@@ -1,19 +1,17 @@
 # SDLC — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > The SDLC module's exported surface, invariants, typed errors, the project
-> binding and configuration. The design is [architecture.md](architecture.md).
+> binding, configuration, review and triage. The design is [architecture.md](architecture.md).
 > Conflicts with this document are defects.
 
 The engine's own contract is
 [../software-factory/engineering.md](../software-factory/engineering.md). The
-`sdlc` module adds one service, two records and one closed set of typed errors
+`sdlc` module adds one service, its own records and one set of typed errors
 on top of it.
 
 ## Exported surface
 
-Symbols are listed by file, not by line, so the table does not go stale when
-a file is edited.
 
 | Symbol | File | What it is |
 |---|---|---|
@@ -31,7 +29,7 @@ a file is edited.
 | `sdlc.WebhookRouteIndex` | `pkg/sdlc/webhook_index.go` | The system-plane index that routes an unauthenticated webhook to a tenant |
 | `sdlc.AttentionService` | `pkg/sdlc/attention_service.go` | The attention inbox: parked tasks that need a person, and their resolution |
 | `sdlc.IssueAdopter` | `pkg/sdlc/adopt.go` | Adopts an issue no task holds, optionally with its open pull request and an owner ruling |
-| `service.SDLCService` | `pkg/service/sdlc_service.go`, `sdlc_operator.go`, `sdlc_worker_image.go` | `Bind`, `Unbind`, `Binding`, `GetBinding`, `ListBindings`, `Onboard`, `Conformance`, `OpenWork`, `ReviewerSelection`, `SetReviewerOverride`, `ClearReviewerOverride`, `Delivery`, `AdoptIssue`, `Attention`, `FileIssue`, `Collaborators`, `WorkerImageStatus`, `RefreshWorkerImage`, `NudgeProject`, `ForgeFor`, `ForgeToken`, `WebhookSecret` |
+| `service.SDLCService` | `pkg/service/sdlc_service.go`, `sdlc_operator.go`, `sdlc_worker_image.go` | `Bind`, `Unbind`, `Binding`, `GetBinding`, `ListBindings`, `Onboard`, `OnboardRepo`, `Conformance`, `OpenWork`, `ReviewerSelection`, `SetReviewerOverride`, `ClearReviewerOverride`, `Delivery`, `AdoptIssue`, `Attention`, `FileIssue`, `Collaborators`, `WorkerImageStatus`, `RefreshWorkerImage`, `NudgeProject`, `ForgeFor`, `ForgeToken`, `WebhookSecret` |
 
 ## Invariants
 
@@ -87,9 +85,10 @@ spawns (`orchestration.SSHHostKeyError`).
 
 ## Persistence
 
-The module persists two tenant-scoped records — the binding and the
-delivery — plus one system-plane webhook route index. Everything else a reader
-sees is the engine's Project, Task, Job and Session.
+The module's two main tenant-scoped records are the binding and the delivery.
+Beside them it keeps issue clusters, per-pull-request reviewer overrides and
+small bookkeeping records, plus one system-plane webhook route index.
+Everything else a reader sees is the engine's Project, Task, Job and Session.
 
 ## The project binding
 
@@ -97,8 +96,7 @@ A **binding** attaches an orchestration Project to a forge repository and is
 that project's autonomous-development configuration: which repository it
 delivers to, which SDLC it follows, which agent writes the code, what verifies
 the work, and how its pull requests are judged. It is `sdlc.ProjectBinding`
-(`pkg/sdlc/binding.go`), stored per tenant, and it is the only record the
-module owns besides the delivery.
+(`pkg/sdlc/binding.go`), stored per tenant.
 
 - The full wire shape, and every transport it travels on, is in
   [api.md](api.md).
@@ -110,20 +108,24 @@ module owns besides the delivery.
 | `project_id` | The orchestration Project the binding attaches to | — |
 | `forge` | The repository and how the module reaches it | [below](#forge-fields) |
 | `strategy` | The registered SDLC the project follows; resolved fail-closed | [The SDLC strategy](architecture.md#the-sdlc-strategy) |
-| `worker` | The Agent or pool that writes the code; every Agent it resolves to declares the coding role | [../software-factory/agents.md](../software-factory/agents.md) |
+| `worker` | The Agent or pool that writes the code; every Agent it resolves to declares the coding role | [Agents](../software-factory/engineering.md#agents) |
 | `worker_prompt_append` | Run-time prompt material after the worker's charter | below |
 | `verification` | Shell commands that must pass before review, run in the worker's checkout | [Verification](architecture.md#verification-judges-the-merge-result-not-the-branch-tree) |
-| `review`, `reviewer`, `reviewers` | The review gate, the default review seat and the alternate profiles | [review.md](review.md) |
+| `review`, `reviewer`, `reviewers` | The review gate, the default review seat and the alternate profiles | [Review](#review) |
 | `modules` | How the worker reaches private Go modules | [below](#modulesrewrite_prefix--private-go-modules-resolve-at-the-forge) |
-| `max_review_rounds` | Review rounds before escalation to a person; zero takes 3 | [review.md](review.md) |
+| `max_review_rounds` | Review rounds before escalation to a person; zero takes 3 | [Review](#review) |
 | `ranking` | The project's contribution to task ordering | [Issue priority](architecture.md#issue-priority-blast-radius-shifted-by-priority-labels) |
-| `triage`, `triage_prompt_append`, `triage_may_close` | The triage Agent (empty takes `sdlc.triage_agent`, then the worker), its prompt material, and whether it may close an already-done issue | [triage.md](triage.md) |
-| `discovery` | `poll`, `webhook` or `both` (the default) | [architecture.md](architecture.md) |
-| `readiness` | What an issue must satisfy before it becomes a Task | [../software-factory/admission-and-readiness.md](../software-factory/admission-and-readiness.md) |
+| `triage`, `triage_prompt_append`, `triage_may_close` | The triage Agent (empty takes `sdlc.triage_agent`, then the worker), its prompt material, and whether it may close an already-done issue | [Triage](#triage) |
+| `discovery` | `poll`, `webhook` or `both` (the default) | [Discovery modes](#discovery-modes--poll-webhook-both) |
+| `readiness` | What an issue must satisfy before it becomes a Task | [Admission and readiness](../software-factory/architecture.md#admission-and-readiness) |
 | `onboarding` | What provisioning writes to the forge and what conformance checks | [Onboarding a repository](architecture.md#onboarding-a-repository) |
-| `clustering` | Whether triage adopts related ready issues as one task; on by default | [triage.md](triage.md#clustering--related-ready-issues-become-one-task) |
-| `open_pr_cap` | Required, no default: the most non-draft open pull requests the repository may hold (SF-TR-01); a bind without a positive value is refused | [merge-train.md](merge-train.md#the-open-pr-cap) |
+| `clustering` | Whether triage adopts related ready issues as one task; on by default | [Clustering](#clustering--related-ready-issues-become-one-task) |
+| `open_pr_cap` | Required, no default: the most non-draft open pull requests the repository may hold; a bind without a positive value is refused | [The open-PR cap](architecture.md#the-open-pr-cap) |
+| `profile` | The profile the binding is held to: empty for the standard one, or `ai-native`, which refuses a binding that turns off any check the profile requires | [The launch gates](architecture.md#the-launch-gates) |
 | `rulers` | Forge logins with owner-ruling authority for this project | below |
+
+`provisioned_webhook_url`, `epoch`, `write_token`, `created_at` and
+`updated_at` are set by the service; a value a caller sends is ignored.
 
 The rest of this section documents the **forge half** of the record —
 `forge:` — and, in detail, the one field of it that decides whether a worker
@@ -144,19 +146,19 @@ to every review that seat runs, so it follows the seat through a failover. The
 charter itself is never replaced. Each block is bounded at 64 KiB, and an
 oversized block is refused at bind time with `400` (`InvalidArgument`) naming
 the field. The rules for composing these blocks are in
-[agents.md](../software-factory/agents.md#run-time-prompt-material).
+[Run-time prompt material](../software-factory/engineering.md#run-time-prompt-material).
 
 ### `forge:` fields
 
 | Field | Required | What it is |
 | --- | --- | --- |
 | `type` | yes | The adapter: `gitea`, `github` or `gitlab`. Only an adapter this build carries is accepted; `GET /api/v1/sdlc/forges` lists them. |
-| `base_url` | yes | The forge's **API root**, version segment included (`/api/v1` for Gitea) — not the site origin. |
+| `base_url` | yes, except `github` (empty means `https://api.github.com`) | The forge's **API root**, version segment included (`/api/v1` for Gitea) — not the site origin. |
 | `owner` / `repo` | yes | The repository on the forge. |
 | `trigger_label` | yes | The label an OPEN issue must carry before the module adopts it as a Task. Compared exactly, case-sensitively. |
 | `labels` | no | The module's label keys mapped to the forge labels that display them. Display output only. |
 | `token_secret_ref` | yes | Names the tenant secret holding the forge API token. The value never enters this record. |
-| `webhook_secret_ref` | when `discovery` is `webhook` | Names the tenant secret holding the webhook HMAC key. For Gitea and GitHub the key must be at least 14 bytes (112 bits, the NIST SP 800-131A HMAC floor that FIPS 140-only mode enforces); a shorter one is refused when the webhook is provisioned and every delivery under it fails verification. Without it no delivery verifies, so the project is discovered by the periodic passes alone; a `webhook` binding, which runs none, is refused without it. |
+| `webhook_secret_ref` | when `discovery` is `webhook` | Names the tenant secret holding the webhook HMAC key. For Gitea and GitHub the key must be at least 14 bytes (112 bits, the NIST SP 800-131A HMAC floor that FIPS 140-only mode enforces); a shorter one is refused when the webhook is provisioned and every delivery under it fails verification. Without it no delivery verifies, so the project is discovered by the periodic passes alone; a `webhook` binding, which runs no triage or review sweep, is refused without it. |
 | `ssh_host_key` | for an ssh checkout | The forge's own SSH **host public key**, pinned. See below. |
 
 The binding also carries an `onboarding:` block, outside `forge:`, declaring
@@ -236,18 +238,9 @@ the project is bound to, or reach them over https.
 
 #### The worker image's half
 
-None of the above helps if the container has no `ssh` binary — git has no
-built-in ssh transport and execs one. The worker image
-(`deployments/agents/software-factory-worker/Dockerfile`) installs
-`openssh-client` alongside the `openssh-keygen` that `gpg.format=ssh` signing
-needs, and asserts both at BUILD time as the uid the spawn runs as:
-
-```
-RUN set -eux; git --version; ssh -V
-```
-
-`make test-worker-image` re-checks the same tools on the built image. No host
-key and no forge address is ever baked into the image.
+git has no built-in ssh transport and execs an `ssh` binary, so the worker
+image (`deployments/agents/software-factory-worker/Dockerfile`) installs
+`openssh-client`. No host key and no forge address is baked into the image.
 
 ### `modules.rewrite_prefix` — private Go modules resolve at the forge
 
@@ -255,10 +248,7 @@ A Go module is named by its import path (`github.com/<owner>/<repo>`); a
 private one is fetched by git from wherever the code lives — here, the forge.
 `go build` in a fresh container asks the public proxy for that path, is told
 it does not exist, and the verification fails before one line of the change
-compiles. Measured on go-quicbaas#53 (2026-09-21): three review rounds of an
-identical dependency-resolution failure, then an escalation, for work that
-was never at fault. The first two factory projects never hit it because
-neither depends on a private module.
+compiles.
 
 `modules.rewrite_prefix` names the import-path prefix whose modules the forge
 hosts under the project's own owner, as an https URL with a trailing slash:
@@ -277,9 +267,7 @@ environment, and nothing anywhere else:
 | `GIT_CONFIG_KEY_0` | `url.ssh://git@forge.example.com:2022/example/.insteadOf` | the rewrite target: the project's own `git.repo_url` with the repository dropped — same scheme, user, host, port and owner |
 | `GIT_CONFIG_VALUE_0` | `https://github.com/example/` | the prefix being rewritten |
 
-This is the mechanism the handbook's dependency-resolution convention
-prescribes for containers, and nothing secret travels in it: the rewrite is
-to the same ssh remote the project itself is cloned from, so the access key
+Nothing secret travels in it: the rewrite is to the same ssh remote the project itself is cloned from, so the access key
 already in the container's ssh-agent and the host key already pinned in its
 `known_hosts` reach the sibling modules exactly as they reach the project.
 `GOFLAGS`, `GONOSUMDB` and `GOINSECURE` are never set.
@@ -321,9 +309,9 @@ sdlc:
   rulers:
     default: [company-agent]
     tenants:
-      example-tenant: [company-agent, lead-agent]
+      example-tenant: [company-agent, release-lead]
   # The node's default triage Agent or pool, per tenant that defines it.
-  # Empty falls back to each project's worker. See triage.md.
+  # Empty falls back to each project's worker. See "Triage".
   triage_agent: {agent_id: triage-reader}
   # Backstop sweeps; each is ordinarily woken by a webhook or a queue event.
   triage_sweep_interval: 15m        # re-triage every bound project
@@ -345,7 +333,7 @@ sdlc:
   inference:                        # the providers and model families; the factory names none
     providers:                      # at least one, or the module refuses to start
       - {id: ollama, local: true, reviewer_backend: opencode, display_name: Ollama}
-    families:                       # see review.md, "Providers and families"
+    families:                       # see "Providers and families"
       - {name: anthropic, backends: [claude, claude-code], prefixes: ["anthropic/", "claude-"], refuses_review: true}
       - {name: openai, backends: [codex], prefixes: ["openai/", "gpt-"]}
       - {name: qwen, backends: [qwen], prefixes: ["qwen/", "qwen", "review-"]}
@@ -369,7 +357,7 @@ sdlc:
     # THIS NODE's externally reachable ORIGIN: scheme, host, optional path.
     # OPTIONAL and deliberately not defaulted. Without it the node is
     # poll-only: it takes no webhook deliveries, and onboarding refuses a
-    # binding that names a webhook_secret_ref (go-quicbaas#2225). When set,
+    # binding that names a webhook_secret_ref. When set,
     # onboarding provisions forge webhooks pointing at
     # <public_url>/api/v1/sdlc/webhook/<projectID>; a guessed origin would
     # provision every managed repository to deliver into the void and report
@@ -472,10 +460,8 @@ never leaves the KMS. **That socket is bound under
 
 A unix socket address is a fixed-size kernel field — `sun_path` is 108
 bytes, so 107 is the longest path that can be bound — and a managed
-workspace is `<projects_root>/<tenant_id>/<project_id>/workspace`, which
-spends 88 bytes on the tenant and project alone. Under the default projects
-root that came to 148 bytes on a real node, so the workspace placement
-failed on every realistic deployment.
+workspace is `<projects_root>/<tenant_id>/<project_id>/workspace`, whose tenant and project
+alone spend most of that budget.
 
 | | |
 |---|---|
@@ -488,7 +474,7 @@ failed on every realistic deployment.
 
 The root's rules — the budget, the refusals and the startup sweep — are
 `orchestration.EnsureSigningSocketRoot`, shared with a fleet node's relay root
-(`quicbaas fleet serve --sockets-root`, go-quicbaas#1013); the daemon adds only
+(`quicbaas fleet serve --sockets-root`); the daemon adds only
 its signing-root marker (`sdlc.EnsureSigningSocketRoot`).
 
 Three properties are load-bearing:
@@ -522,11 +508,8 @@ Three properties are load-bearing:
   hexadecimal characters, holding nothing but `agent.sock`, and that socket
   answering nobody. **Liveness is decided by the socket, not by the clock** —
   an agent's listener dies with the process that held it, so a socket that
-  refuses a connection belongs to no running attempt. The simpler invariant
-  ("the daemon has only just started, so nothing here can be live") holds for
-  one daemon per root; the derived root is now one daemon's, but an operator
-  who points two daemons at one explicit `sockets_root` gets the probe rather
-  than a wrong assumption. Anything else under the root — a foreign name, a
+  refuses a connection belongs to no running attempt. That also protects two
+  daemons an operator points at one explicit `sockets_root`. Anything else under the root — a foreign name, a
   file, a symlink, a directory with other contents in it, a directory the
   daemon may not read — is left exactly where it is, and a root the refusals
   above reject is never swept at all.
@@ -534,10 +517,8 @@ Three properties are load-bearing:
 #### The derived root is per-daemon, not per-user
 
 `$XDG_RUNTIME_DIR` is a **per-user** directory. A root derived from it alone
-is reached by every `quicbaasd` the user runs, so two daemons with different
-data directories bound their session sockets under one root — and one
-daemon's startup sweep could reach the other's live sessions. The derived
-root therefore carries a per-daemon segment:
+would be shared by every `quicbaasd` the user runs, so the derived root
+carries a per-daemon segment:
 
 ```
 $XDG_RUNTIME_DIR/quicbaas/<instance>/<12 hex characters>/agent.sock
@@ -570,13 +551,14 @@ $XDG_RUNTIME_DIR/quicbaas/<instance>/<12 hex characters>/agent.sock
 
 The following keys are refused **by name** at load (`config.RefuseRemovedKeys`
 over the `config.RemovedKeys` map, failing with `RemovedKeyError`, which wraps
-`ErrRemovedKey`), from the file and from the environment. Pre-v1: there is no
-migration path; rename by hand. The same map also refuses the removed
+`ErrRemovedKey`), from the file and from the environment. Rename them by hand.
+The same map also refuses the removed
 `orchestration.lead_agent.*` tuple keys, documented with the engine.
 
 | removed | where it went |
 |---|---|
 | `sdlc.triage_backend`, `sdlc.triage_model` | `sdlc.triage_agent.agent_id` or `.pool_id` — a tenant Agent or pool, which carries the backend and the model |
+| `sdlc.verification_commands` | the binding's `verification` list, admitted by `orchestration.verification_commands` |
 | `sdlc.worker_image.registry_token_file` | `sdlc.worker_image.registry_token_secret` and `registry_token_tenant`: the push token is a tenant secret, never a plaintext file |
 | `sdlc.attempt_budget` | the engine's per-task budget (`Task.AttemptBudget`, default `orchestration.DefaultAttemptBudget`) |
 | `sdlc.reap_lease_ttl` | `orchestration.reap_lease_ttl` |
@@ -594,7 +576,7 @@ migration path; rename by hand. The same map also refuses the removed
 
 ### The worker image
 
-The worker's [Agent](../software-factory/agents.md) names the container image the job's one worker
+The worker's [Agent](../software-factory/engineering.md#agents) names the container image the job's one worker
 session runs in. Naming one requires the sandbox for that project's workers.
 
 This repository builds one, and the daemon keeps it current by itself — see
@@ -612,19 +594,20 @@ id: claude-coder
 roles: [coding]
 backend: claude
 model: claude-opus-5-5
-image: quicbaas-software-factory-worker:0.11.0-alpha-cc2.1.280-cx0.156.0
+image: quicbaas-software-factory-worker:<VERSION>-cc<claude-code>-cx<codex>
 ```
 
 An Agent always has a model. The claude Agents the boot migration seeds get
 `claude-opus-5-5` (`orchestration.DefaultClaudeModel`, the coding tier). The
-worker image's Claude Code must be new enough to know the model: Claude Code
-2.1.278 rejects `claude-opus-5-5` as `unrecognized_model`, and 2.1.280 accepts
-it.
+worker image's Claude Code must be new enough to know the model. The agent CLI
+versions are pinned in
+`deployments/agents/software-factory-worker/versions.lock`.
 
-The image (`deployments/agents/software-factory-worker/Dockerfile`) carries the
-claude-code agent, **git**, **ssh-keygen** — git's `gpg.format=ssh` signing
-invokes it, so a commit cannot be signed without it — **make**, a C toolchain
-and the **Go toolchain** the projects pin, and no secret of any kind. The forge
+The image (`deployments/agents/software-factory-worker/Dockerfile`, on Debian)
+carries the agent CLIs (Claude Code, Codex, Gemini CLI and opencode), **git**,
+**ssh-keygen** — git's `gpg.format=ssh` signing invokes it, so a commit cannot
+be signed without it — **make**, a C toolchain, the **Go toolchain**, Node.js,
+and language servers, and no secret of any kind. The forge
 token arrives as a read-only file under `/run/quicbaas/workspace`; the signing
 key never arrives, only a socket to an agent that holds it.
 
@@ -632,49 +615,20 @@ key never arrives, only a socket to an agent that holds it.
 verification commands run inside this container: **golangci-lint**, **gosec**
 and **govulncheck**, which is what a Go project's `make lint`, `make check`
 (fmt vet lint gosec vuln) and `make security` are made of. Without them
-`make lint` exits non-zero on a clean tree — observed live as go-truststrap's
-Makefile reporting *"golangci-lint is required but not installed"*; this
-repository's own Makefile says *"golangci-lint not installed. Run: make
-install-tools"* — so every review round fails and every Go job escalates
-(go-quicbaas#772). They are installed at `$(go env GOPATH)/bin` — where a Go
-Makefile actually looks for the linter, which is not the same as the `PATH` —
-and at the versions this repository pins:
+`make lint` exits non-zero on a clean tree, so every review round fails.
 
-```
-make build-worker-image  # passes GOLANGCI_VERSION / GOSEC_VERSION / GOVULNCHECK_VERSION
-```
-
-Those pins live in `pkg/version/toolchain.mk` — the repository's **only** copy,
-which the Makefile includes and the daemon embeds (so its worker image refresh
-builds with the same toolchain):
-`make install-tools` installs them, CI installs them by reading them
-(`make print-GOLANGCI_VERSION`), and the image bakes them. A worker linting with
-a version CI does not use produces a review verdict the merge then contradicts.
-`make test-worker-image` asserts the tools resolve where a Makefile looks, that
-`golangci-lint` reports the pinned version, and that it lints a vendored module
-clean and reports a finding on a bad one — with the container on `--network none`.
-
-Every other place that installs these tools reads the same file. The
-devcontainer and the integration-test image (`test/integration/Dockerfile`)
-are built with the repository root as context, so each `COPY`s
-`pkg/version/toolchain.mk` and installs golangci-lint (and, in the
-devcontainer, the protoc plugins) at its pin; `sdk/go/Makefile` `include`s it,
-installs the v2 module at the pin with `make tools`, and fails `make lint` when
-the linter is absent rather than skipping it (go-quicbaas#391).
-`make install-proto-tools` installs protoc from its checksum-verified release
-zip into `PROTOC_PREFIX` (default `~/.local`) and the two Go plugins at their
-pins, and `make proto-gen` runs `make check-proto-tools` first, which refuses
-— naming each tool, the version found and the pin — unless `protoc --version`,
-`protoc-gen-go --version` and `protoc-gen-go-grpc --version` all match
-(go-quicbaas#481). The seal integration images build in a `go.work` written by
-`test/integration/mkworkspace.sh`, whose `go` line is the image toolchain's
-`go env GOVERSION`; `make check-workspace-script` (part of `make test`) fails if
-a Dockerfile writes one inline again (go-quicbaas#399).
+The tool pins live in `pkg/version/toolchain.mk` — the repository's **only**
+copy, which the Makefile includes and the daemon embeds, so its worker image
+refresh builds with the same toolchain. The devcontainer, the integration-test
+image and `sdk/go/Makefile` read the same file. A worker linting with a version
+CI does not use produces a review verdict the merge then contradicts.
+`make test-worker-image` checks, among other things, that the toolchain
+resolves on the login `PATH`, that a signed commit works and that a real lint
+runs.
 
 ### CI stages in the devcontainer image
 
-CI runs its stages in the project's own devcontainer image (handbook
-`software/conventions/ci-standard.md`, `devcontainer.md`), built from
+CI runs its stages in the project's own devcontainer image, built from
 `build/docker/devcontainer/Dockerfile` at the commit under test. The `toolchain`
 stage carries Go (`golang:<GO_VERSION>-trixie` by digest) and every pinned
 tool: golangci-lint, gosec, govulncheck, actionlint, shellcheck and trivy. Each
@@ -691,7 +645,7 @@ a coverage-instrumented daemon). Its devcontainer compose service
 with a `/tmp` tmpfs, `network_mode: none`, every capability dropped,
 `no-new-privileges`, and `memlock` and `core` ulimits.
 
-The Makefile drives both images with the handbook's target names:
+The Makefile drives both images:
 
 ```
 make docker-build                       # build the toolchain and integration images
@@ -708,8 +662,8 @@ An entry is only for an advisory with no fixed release, and an entry that
 matches no reachable finding fails as stale, so it is removed once the fix
 ships.
 
-`make toolchain-image` prints a tag hashed from the Dockerfile, the pin file and
-both modules' `go.mod`/`go.sum`. The integration image, which holds the source,
+`make toolchain-image` prints a tag hashed from the Dockerfile, the pin file,
+both modules' `go.mod`/`go.sum` and the JavaScript SDKs' npm package files. The integration image, which holds the source,
 is tagged `integration-<commit>`, plus `-dirty-<hash>` of the uncommitted
 changes when the tree is not clean, so any source change gives a new tag.
 `make docker-run` builds the toolchain image
@@ -735,8 +689,7 @@ and `make cluster-down-integration` export the tag too. What runs where:
   `memlock` and `core` ulimits. The nodes stay on the compose bridge network,
   because they talk to each other, and their data, log, socket and cert paths
   are writable named volumes. `test-node1` to `test-node5` add back
-  `NET_ADMIN` and `NET_RAW` for multicast discovery. The nodes run as root, as
-  they did under `Dockerfile.node`: the per-run node keys are root-owned with
+  `NET_ADMIN` and `NET_RAW` for multicast discovery. The nodes run as root: the per-run node keys are root-owned with
   mode 0600, and a process with no capabilities can read only the files it owns.
 - The test driver (`integration-test`) and `certs-init` still build
   `test/integration/Dockerfile` and are not hardened. The driver passes the
@@ -754,10 +707,10 @@ than skipping.
 
 `make deps-check` fails when a direct requirement of `go.mod` or
 `sdk/go/go.mod` is behind its latest release and has no comment on its
-`require` or `replace` line giving the reason (handbook `devops.md` §9). It is
+`require` or `replace` line giving the reason; a release younger than 7 days is only reported. It is
 the one stage that needs a module proxy at run time: it sets
 `DEPS_CHECK_GOPROXY` (the fleet cache if `DEVCACHE_GOPROXY` is set, then the
-public proxy) and resolves `github.com/jeremyhahn/*` as private.
+public proxy).
 
 **No new `//nolint`.** Fix the cause the linter reports instead of suppressing
 it. `nolintlint` (`.golangci.yml`) requires every directive to name its linter,
@@ -765,7 +718,7 @@ give a `// reason`, and still suppress something, and `make check-nolint` (part
 of `make lint`) fails on any directive not listed as `path:linter` in
 `scripts/nolint-allowlist.txt`, or on an entry whose directive is gone. An
 exception is added to the allowlist only with the reviewer's agreement in the
-PR (go-quicbaas#559).
+PR.
 
 **Trivy is deliberately absent.** It is the fourth member of `make security`,
 but it downloads a vulnerability database on every run: in a worker sandbox
@@ -774,8 +727,7 @@ environment rather than for the diff. A binding whose verification needs it must
 name an image that carries it.
 
 **It is built for the uid that will run it.** The spawn runs a sandboxed
-session as the daemon's own uid:gid, and musl resolves users from `/etc/passwd`
-alone — ssh-keygen calls `getpwuid` at start and exits without an entry, so an
+session as the daemon's own uid:gid. ssh-keygen calls `getpwuid` at start and exits without an entry, so an
 image built for someone else's uid cannot sign anything. `make
 build-worker-image` passes the building user's ids; building for a daemon that
 runs as another user means overriding them:
@@ -806,8 +758,615 @@ an operator with no attempt charged, naming the refused repository. It **turns t
 true`), and it neither reads nor sets `default_workflow` — that field belongs
 to the lead-driven `workflow` runner, and an `sdlc` job has no workflow.
 
-`context_repos` is what replaced the removed `companions`: the daemon puts
-the list in the workspace spec it hands the container, and the runner clones
+The daemon puts the `context_repos` list in the workspace spec it hands the container, and the runner clones
 each entry beside the project checkout, inside that container. The spec's
 shape and the checkout's obligations are in
 [Autonomous projects](../orchestration/autonomy-and-dispatch.md).
+
+## Review
+
+A review Agent named by the project's binding reads a pull request, posts one
+verdict bound to the head commit it judged, and writes a commit status that
+branch protection can require. The merge gate that reads the verdict is
+`pkg/sdlc/gate.go`.
+
+### The shape
+
+```
+forge webhook or review sweep  →  ReviewDispatcher  →  StartJob{Runner: "review"}
+                                                              │
+                                                        ReviewRunner
+    initializing ──► executing ──► completing ──► cleanup
+    read the forge   one turn,     submit the     release the
+    decide whether   one verdict   verdict, write reviewer
+    a review is                    the status,
+    needed, spawn                  record the gate
+```
+
+A delivery only says which project and which pull request or commit something
+happened to. The head, whether the pull request is open or a draft, and whether
+a verdict already stands are read from the forge inside the job, when it runs.
+
+### When a review starts — after CI is green, never before
+
+`ReviewDispatcher.TriggerReview` (`pkg/sdlc/review_dispatch.go`) starts no
+review for a project that binds no reviewer, and none while the head's pipeline
+is unfinished or red:
+
+| Delivery | State of the checks | Review |
+|---|---|---|
+| pull request opened | nothing has run yet | no |
+| `status`, `check_run`, `workflow_job` | a check still runs | no |
+| the same | a check finished red | no |
+| the same | every check finished green | one |
+
+- **It is event-driven, not a wait.** No session, lease or job is held while CI
+  runs. Each delivery asks again.
+- **A pipeline event names a commit, not a pull request.** The dispatcher finds
+  the pull request through `ForgeBackend.ListOpenPullRequests`. A commit that
+  heads no open pull request starts nothing.
+- **Green is defined once.** `ChecksGreenForReview` (`pkg/sdlc/gate.go`) is the
+  merge gate's own check rule, so a review never starts on a head the gate
+  would refuse for its checks.
+- **A project that does not set `require_green_checks`** is reviewed on the
+  pull request events, and a pipeline delivery starts nothing for it. A project
+  that requires green checks but publishes none is never reviewed.
+- **Duplicate deliveries give one verdict.** The job holds the pull request's
+  lease, and its first step re-asserts a standing verdict instead of deriving a
+  new one.
+
+#### A reviewer with no usable account is held, not started
+
+Before it starts a job, the dispatcher asks whether the selected seat's Agent
+can draw a usable pooled account (`AgentService.AgentAccountAvailability`). For
+a pool, one usable Agent is enough. When every account is errored, revoked or
+over budget, no job is created.
+
+An account that returns by itself is still usable: one at its session cap, or
+on a limit hold. An Agent that draws on no pool, such as a local model, is
+always usable.
+
+The held pull request says why on its head: a `pending` status under the seat's
+review context, written only when the reason changes and never over a verdict
+the head already carries. The attention inbox says what to fix. The sweep asks
+again on every pass, so review resumes by itself. An availability that cannot
+be read is an error, never read as usable.
+
+### The floor — a green pull request is reviewed with no delivery at all
+
+`ReviewSweeper` (`pkg/sdlc/review_sweep.go`) finds the pull requests no
+delivery announced. For each bound project it lists the open pull requests and
+reads each head's commit statuses once:
+
+| The head carries | The pass |
+|---|---|
+| a status under the reviewer's context, in any state | passes over it: a review was given, declined, held or is running |
+| no such status, and every other check finished green | asks `ReviewTrigger.TriggerReview` for it |
+| no such status, and a check pending or red | passes over it; the next pass asks again |
+
+It is a second trigger, not a second review logic. A delivery and a pass that
+race take the same lease (`ReviewLeaseSubject`), so one job runs. The sweep
+runs once at boot, then every `sdlc.review_sweep_interval`.
+
+### Discovery modes — `poll`, `webhook`, `both`
+
+A binding's `discovery` selects which paths a project runs. Empty takes `both`.
+
+| Mode | A verified delivery | The triage and review sweeps | The operator provides |
+|---|---|---|---|
+| `both` (default) | nudges the issue poller, wakes triage, readmits on a ruling, dispatches a review | run, and catch what a delivery missed | the forge API token; a webhook secret if deliveries are wanted |
+| `poll` | nothing: answered `202` with `"ignored":"poll"`, so the forge does not retry | run | the forge API token |
+| `webhook` | as for `both` | skip this project | the forge API token; `forge.webhook_secret_ref`; a node the forge can reach; the right to create the hook |
+
+Use `poll` when the forge cannot reach the node. Use `webhook` only on a
+delivery path you observe: a delivery can be lost, and nothing then finds the
+finished change. A `webhook` binding without a webhook secret, and an unknown
+mode, are refused at bind time.
+
+An unsigned or misrouted delivery to a `poll` project is refused as in any
+other mode. The mode does not govern the engine's issue poller: it sweeps every
+bound project, `webhook` projects included.
+
+### What the reviewer is told — CI already passed, review only
+
+The reviewer charter is `pkg/sdlc/promptdefaults/sdlc/reviewer_charter.md`. It
+says that CI has already run against this exact commit and passed, and that the
+reviewer reads the diff: it does not run the build, the tests, the linters or
+the scanners, and does not install a toolchain. Both statements are declared
+markers (`ReviewerCIGreenMarker`, `ReviewerNoRerunMarker`), so an edited charter
+that drops either is refused at registration. The first is true only for a
+project that sets `require_green_checks`.
+
+### Who reviews — project configuration, never a label
+
+A review seat is a `ReviewerConfig` (`pkg/sdlc/review_config.go`). `reviewer`
+is the project's default seat and `reviewers` its alternates.
+
+| Field | What it is |
+|---|---|
+| `name` | The profile's name; empty on the default reads as `default` |
+| `agent_id` | The review Agent. It must declare the review role; it supplies the backend, model, image and reasoning effort. An Agent, not a pool. Empty on the default means the project is not self-reviewed |
+| `login` | The forge account the reviewer's token authenticates as |
+| `token_secret_ref` | The reviewer's own forge token, not the worker's |
+| `status_context` | Empty takes the role's default, [below](#reviewer-profiles--a-default-alternates-and-whose-verdict-counts) |
+| `counts_toward_merge` | Unset: `true` on the default, `false` on an alternate |
+| `endpoint` | The model server's root URL; required for an Agent on a local provider and refused for any other |
+| `host_affinity` | The node the review must run on; strict |
+| `prompt_append` | Prompt material after the reviewer's charter |
+
+- **Only the binding and the operator's override select a reviewer.** A label
+  is a display field anyone with access can change, so `ForgeEvent` carries no
+  label field.
+- **A project reviewed by people binds no reviewer.** A partly configured seat
+  is refused at bind time: an Agent with no login posts verdicts nobody can
+  attribute, and one with no token of its own posts them as the author.
+- **The reviewer is a different principal from the worker.** A verdict posted
+  with the author's token would be a change approving itself.
+- **The reviewer signs nothing.** Its checkout gets the project's access key
+  through a signing agent (`SigningScopeCheckout`), no commit signing key, and
+  the agent is stopped before the reviewer is prompted. An https-only project
+  gets no agent.
+- **Seat order is the failover chain.** When a seat's Agent has no usable
+  account, the review moves to the next seat that counts toward merge exactly
+  when the current one does (`NextReviewerSeat`).
+
+### Reviewer profiles — a default, alternates, and whose verdict counts
+
+The default reviews every pull request. An alternate reviews one when an
+operator chose it for that pull request, or by failover.
+
+**Only a profile that counts toward merge can land a change or hold one back.**
+An advisory profile's verdict is posted to the forge and shown in the delivery;
+the gate ignores its verdict and its status.
+
+| Profile | Status context | The gate |
+|---|---|---|
+| default, counting (the usual case) | `quicbaas/review` | counts its approval and its refusal |
+| alternate, `counts_toward_merge: true` | `quicbaas/review` (must not set another) | counts its approval and its refusal |
+| alternate, unset or `false` | `quicbaas/review/<name>` or its own | ignores its verdict and its status |
+| default, `counts_toward_merge: false` | `quicbaas/review/<name>` or its own | ignores it; the required context stays `quicbaas/review` |
+
+Branch protection therefore requires one name, however many reviewers there
+are.
+
+**Every profile is its own forge identity.** Bind refuses two profiles that
+share a name, a login, a token secret or an advisory status context
+(`DuplicateReviewerIdentityError`), and resolves every profile's token secret.
+Logins compare case-insensitively.
+
+**The independence rule applies to counting profiles.** With
+`review.require_independent_reviewer`, a counting reviewer of the worker's own
+model family is refused before a model is spent. A profile's family comes from
+its Agent's backend and model; a `review.reviewers` entry that maps its login to
+another family is refused at bind time. Such entries attribute the logins no
+profile uses, such as a person or an external bot. An advisory profile is
+exempt. A family with `refuses_review` never reviews.
+
+**Providers and families are the node's configuration**, `sdlc.inference`. A
+node that enables the module with no provider refuses to start it
+(`sdlc.ErrNoInferenceProvider`). The shipped default is in the
+[configuration](#configuration). A family is decided by the backend first, then
+by the model reference's prefix, then by its bare name's. A list set in the
+configuration file replaces the default list whole.
+
+#### A reviewer on a local model — opencode on ollama
+
+A seat whose Agent runs `backend: opencode` on an `ollama/` model reviews on
+your own model server. The Agent supplies the runtime, model and image; the
+seat carries the endpoint and the node:
+
+```yaml
+reviewers:
+  - name: qwen
+    agent_id: qwen-opencode-reviewer        # model: ollama/review-q8:latest
+    endpoint: http://gpu-1.example.com:11434  # as the reviewer's CONTAINER reaches it
+    host_affinity: gpu-1
+    login: qwen-reviewer
+    token_secret_ref: sdlc/reviewer/example-app/qwen-token
+```
+
+- **`endpoint` must be an http(s) root.** The runner gives opencode an inline
+  configuration (`OPENCODE_CONFIG_CONTENT`) whose only provider is that
+  endpoint, with every built-in agent pinned to the Agent's model and the `task`
+  tool denied, so no other model can answer under the review model's name.
+- **No account can undo that.** An account whose environment names a variable
+  the spawn already sets is refused (`AccountEnvConflictError`).
+- **No account is needed** (`orchestration.SpawnNeedsNoAccount`).
+- **`host_affinity` is strict.** When the named node is offline the spawn is
+  refused (`NoMatchingFleetNodeError`).
+- **Each reviewer has its own checkout**, keyed by the pull request, the head,
+  the profile and its login.
+
+#### The per-pull-request override
+
+The override is a record keyed by tenant, project and pull request that names
+one profile. It is written only through the operator verbs below, under the
+same `sdlc:bind` permission as the binding, and never read from a label, a
+comment, a title or a webhook.
+
+| Transport | Read | Set | Clear |
+|---|---|---|---|
+| REST, QUIC | `GET …/pulls/{n}/reviewer` | `PUT …/pulls/{n}/reviewer` `{"profile":"qwen"}` | `DELETE …/pulls/{n}/reviewer` |
+| gRPC, Unix | `GetReviewerSelection` | `SetReviewerOverride` | `ClearReviewerOverride` |
+| MCP | `sdlc_reviewer` | `sdlc_reviewer_set` | `sdlc_reviewer_clear` |
+| Go SDK, embedded | `SDLC().Reviewer` | `SDLC().SetReviewer` | `SDLC().ClearReviewer` |
+| TypeScript SDK | `sdlc.reviewer` | `sdlc.setReviewer` | `sdlc.clearReviewer` |
+| CLI | `quicbaas sdlc reviewer <project> <pr>` | `… reviewer set <project> <pr> <profile>` | `… reviewer clear <project> <pr>` |
+
+The REST paths are under `/api/v1/sdlc/projects/{projectID}`. Each verb answers
+the selection that now holds: the profile, whether an operator chose it,
+whether it counts toward merge, and its status context.
+
+- **Switching reviewer cancels nothing.** Setting an override asks for a review
+  by the chosen profile now. `redispatched: true` means one started;
+  `redispatched: false` means a review is already running, and the chosen
+  profile takes every later dispatch.
+- **A profile removed after it was chosen is refused, never replaced by the
+  default.** The sweep reports a `SelectReviewer` failure until the override is
+  cleared.
+- **An override applies only under the binding it was set for.** It records the
+  binding's `epoch`, and unbinding deletes it.
+- **"Already judged" depends on the chosen reviewer.** Any counting verdict on
+  the head answers for a counting profile; only its own verdict answers for an
+  advisory one.
+- **Keep advisory logins out of the protected branch's approval whitelist.** An
+  advisory profile posts real approvals and refusals, and the forge's own
+  branch protection must not count them.
+
+### The forge write surface
+
+The review uses three methods of `ForgeBackend`. Call sites branch on
+`Capabilities()`, never on the forge type.
+
+| Method | Rules |
+|---|---|
+| `SubmitReview` | The verdict is `approve`, `request_changes` or `comment`, never a platform's own word. The head SHA and a body are required for each. A review that could not be produced is never submitted |
+| `SetCommitStatus` | Written against a commit, not a pull request. The context passes through unchanged. A state the platform cannot express is an error, not a nearest match |
+| `ListPullRequestFiles` | The whole list or an error (`ChangedFilesTruncatedError`). GitHub lists at most 3,000 files and GitLab may cut a large diff; both are refused. Gitea has no cap |
+
+GitLab names who approved but not the commit. The adapter takes the time from
+the approval's system note and binds it to the newest merge-request version
+created before it. An approval that binds to no head is not counted.
+
+#### Capabilities
+
+| Flag | Gitea | GitHub | GitLab | What it decides |
+|---|---|---|---|---|
+| `SubmitReviews` | true | true | false: it records no request-changes verdict | Whether projects on this forge can be reviewed by an Agent. False refuses the runner |
+| `CommitStatuses` | true | true | true | Whether the platform can enforce the verdict |
+
+### How a verdict is read
+
+The reviewer ends its reply with a declaration on the last line, and everything
+above it is the findings:
+
+```
+SDLC-REVIEW: approve | request-changes | comment
+```
+
+The last line that carries a declaration counts. A reply with no declaration,
+an unknown code, or no findings above it is not a verdict: the check goes red
+and the job fails, so the engine's retry makes another attempt.
+
+#### A reply that stated no verdict is asked once more for one
+
+When the declaration is missing, the runner prompts the same session once more
+(`MaxReviewReprompts`), in the same conversation. A Codex turn resumes its
+thread (`ACPBackendConfig.ExecResumeArgs`). The prompt is audited as
+`sdlc:review_reprompted`, does not count as a review round, and has a deadline
+of one hour (`ReviewTurnTimeout`), after which the job fails with
+`ReviewRepromptTimeoutError`. A second reply without a declaration is refused.
+
+### What the review guarantees
+
+| Property | Where it is enforced |
+|---|---|
+| A draft is not approved | `skipDecision`, `submit`, and `EvaluateReviewGate` (`GateBlockedPullRequestDraft`) |
+| A comment is not a decision, and does not mark a head as judged | `standingVerdict` counts only approvals and refusals |
+| A second trigger on an unchanged head re-asserts the standing verdict | `skipDecision` |
+| The reviewer sees every changed file | `ListPullRequestFiles` and `ListReviews` page to the end |
+| An empty verdict is refused | `ParseReviewVerdict`, `ReviewSubmission.Validate` |
+| A later comment does not retract a refusal | `verdictSeverity` |
+| A verdict counts only for the head it names | `ReviewRecord.AppliesTo` |
+
+### `quicbaas/review` — the required check
+
+The default status context is `quicbaas/review` (`DefaultReviewStatusContext`);
+a seat's `status_context` overrides it. Require it in the repository's branch
+protection to make the verdict binding on every route to the branch. The
+verdict and the status come from one decision:
+
+| Verdict | `quicbaas/review` |
+|---|---|
+| `approve` | `success` |
+| `request_changes` | `failure` |
+| `comment` | `pending`: it decided nothing |
+| a review that could not be produced | `failure` |
+| a verdict with no mapping | `failure` |
+
+### Ordering, and what happens when a step fails
+
+- **The review is posted first, the status second.** If the status is not
+  written, the check stays pending and the next run re-asserts it. A status
+  with no verdict behind it could merge a change nobody reviewed.
+- **The pull request is re-read before anything is written.** The verdict still
+  names the head the reviewer read; the gate discards it when that head is
+  superseded.
+- **Every exit releases the session**, including a cancellation or a panic.
+
+### One pull request, one reviewer, one tree
+
+#### The checkout is pinned to the captured head
+
+The reviewer's workspace plan carries the commit, not only the branch
+(`WorkspaceBranchPlan.Commit`). The clone resets onto it, reads `HEAD` back and
+refuses anything else (`CheckoutHeadMismatchError`). A force-push that drops the
+commit fails the checkout.
+
+#### One review job per pull request at a time
+
+Every review job of one pull request contends for the lease
+`review:<projectID>:#<number>`, so a redelivered webhook starts no second
+review.
+
+#### A head that moves under the review is still reviewed
+
+When the head moved, the runner reviews the new one with a fresh session and
+checkout, up to `MaxReviewRounds`. When the rounds are used up it publishes a
+`pending` status on the unjudged head and ends, and the next delivery starts a
+new job.
+
+#### A review does not spend the project's worker budget
+
+A review lease is outside the project's `max_concurrency` in both directions.
+Otherwise a pull request of a project with one slot would wait behind the next
+worker.
+
+### What the runner does not do
+
+It does not merge. It evaluates the gate and records the result on the review
+job.
+
+### Configuring a project
+
+```yaml
+reviewer:
+  agent_id: codex-reviewer            # an Agent with the review role
+  login: agent-reviewer
+  token_secret_ref: sdlc/reviewer/example-app/token
+discovery: both                       # poll | webhook | both (default)
+review:
+  required_approvals: 1
+  require_independent_reviewer: true  # the reviewer's family must differ from the worker's
+  require_green_checks: true
+  reviewers:
+    outside-bot: openai               # the family of a login no profile uses
+```
+
+```bash
+quicbaas sdlc reviewer set example-app 42 qwen   # the alternate reviews this pull request
+quicbaas sdlc reviewer clear example-app 42      # back to the project default
+```
+
+- **A settled red pipeline is reported ahead of a missing approval**, which is
+  what sends the change back to the worker. Checks that have not finished wait
+  behind the approvals.
+- **A skipped check** is finished and passed over: it neither blocks the gate
+  nor counts as green. A head whose every check was skipped reads as "no check
+  covers this head".
+
+The sweeps' intervals are in the [configuration](#configuration):
+`review_sweep_interval`, `triage_sweep_interval` and `unblock_sweep_interval`.
+
+## Triage
+
+Triage decides which open issues are ready to be worked and marks them. The
+`sdlc` runner turns a marked issue into a merged pull request.
+
+### The runner
+
+| | |
+|---|---|
+| Name | `triage` (`sdlc.TriageRunnerName`) |
+| Source | `pkg/sdlc/triage_runner.go` |
+| Scope | one job per project, bound to no task and charging no attempt budget |
+| States | `initializing → executing → cleanup` |
+| Sessions | one, for however many issues it judges; none when there is nothing to judge |
+| Agent | the binding's `triage`, else `sdlc.triage_agent`, else the project's worker |
+
+The charter is `pkg/sdlc/prompts/triage.md`; `triage_prompt_append` adds a
+project's own text after it. How a job runner works is in
+[the job runners](../orchestration/engineering.md).
+
+### The verdicts
+
+| Verdict | What it does |
+|---|---|
+| **ready** | applies the binding's trigger label and clears an earlier `needs_info`. No comment. Held until every candidate is judged, so related issues can share a task |
+| **needs-info** | comments with what is missing, then applies the `needs_info` label |
+| **not-actionable** | comments with the evidence. No label. An already-done issue may also be closed, below |
+
+An issue is **ready** when it states a verifiable objective, fits one pull
+request, has no unresolved dependency on another open issue, is not a duplicate,
+is not already done, and the binding's verification commands apply to it. A
+tracking checklist or an epic is always not-actionable.
+
+#### When triage closes an issue
+
+Only when all of these hold: the verdict is not-actionable, the reply carries
+the line `SDLC-TRIAGE-CLOSE: already-done`, and the binding sets
+`triage_may_close`. A duplicate keeps its comment and stays open.
+
+### The verdict is read from structure, never from prose
+
+The agent ends its reply with marker lines. The last one of each marker counts:
+
+```
+SDLC-TRIAGE-DUPLICATE: #25                          (a duplicate names its original)
+SDLC-TRIAGE-QUESTION: Which overload is affected?   (needs-info asks at least one)
+SDLC-TRIAGE: ready | needs-info | not-actionable | duplicate
+```
+
+Up to five questions are kept, each cut to 300 characters, and the comment
+lists them for the author.
+
+#### The safe direction is "not ready"
+
+| Reply | Outcome | Disposition |
+|---|---|---|
+| `SDLC-TRIAGE: ready` | `ready` | **ready** |
+| `SDLC-TRIAGE: needs-info` | `needs_info` | needs-info |
+| `SDLC-TRIAGE: not-actionable` | `not_actionable` | not-actionable |
+| duplicate with a reference | `duplicate` | not-actionable |
+| duplicate with no reference, or an unknown code | `unreadable` | not-actionable |
+| no declaration at all | `undeclared` | not-actionable |
+
+#### A reply that is not a verdict is not posted
+
+The runner sets a reply aside, audits it as `sdlc:triage_unusable` and writes
+nothing on the forge when the reply is:
+
+- `undeclared` or `unreadable`;
+- any verdict other than `ready` with no text beside the marker lines;
+- a `duplicate` naming the issue itself, or an issue the pass did not list as
+  open;
+- a `duplicate` whose two issues share no file path or backticked identifier;
+- a `needs-info` with no question.
+
+After two such replies for one issue and head the issue is skipped until the
+head moves or somebody comments. The count is kept in process memory.
+
+### What the agent is given
+
+- **A checkout of the default branch**, to find work that is already done.
+- **Repository facts.** Before each prompt the runner takes up to ten file
+  paths and eight backticked identifiers from the issue and asks git which
+  paths are tracked and where the identifiers appear (three matches each). A
+  measurement that fails is audited as `sdlc:triage_facts_failed`.
+- **The other open issues**, by number and title.
+
+### Which issues are candidates
+
+An open issue is judged when it carries neither the trigger label nor a
+progress label of the module.
+
+- **A held issue is never judged and never written to.** `task:blocked`, or the
+  binding's own `blocked` or `escalated` label, is a hold only a person clears.
+  The skip is audited as `sdlc:triage_skipped reason=held label=<label>`. The
+  runner reads the issue again before its first write and drops the verdict
+  when a hold has appeared. The task source refuses a held issue too.
+- **Who spoke last decides whether to judge again.** Triage's comments carry a
+  hidden tag:
+
+  ```
+  <!-- quicbaas-sdlc:triage head=<sha> verdict=<outcome> model=<model> prompt=<revision> -->
+  ```
+
+  No comment, or a newer comment by somebody else: judged. Triage's own comment
+  is the newest: left alone. An edit of the body alone is not noticed.
+- **A merge reopens a verdict**, because it was formed against an older head. A
+  repeated verdict with the same headline is not posted again.
+
+### Clustering — related ready issues become one task
+
+Every pull request pays for a pipeline, a review and a merge. So related issues
+that one pass finds ready become one task, one branch and one pull request that
+closes all of them (`pkg/sdlc/triage_cluster.go`, `triage_cluster_apply.go`).
+
+#### How related is decided — no model turn
+
+The files an issue names, the files its identifiers appear in, and their
+directories are its **footprint** (`TriageFootprint`). Two ready issues whose
+footprints share a file or a directory are related. The repository root does not
+count as a directory. An issue that names no code stays alone.
+
+`PlanClusters` takes the issues in number order. Each joins the first group it
+overlaps that has room, or starts its own. The lowest number is the **anchor**.
+
+#### What a cluster is on the forge
+
+| Issue | Gets |
+| --- | --- |
+| the anchor | a comment naming its members and the shared code, then the trigger label, last |
+| each member | a comment naming the anchor, `needs_info` cleared, the `clustered` label when the binding maps one, never the trigger |
+
+The cluster record (`IssueCluster`) is written first and the trigger last, so a
+pass that dies half way leaves an anchor the next pass judges again.
+
+#### What a cluster is to the rest of the factory
+
+- **The issue source** adopts only the anchor. The task's description is the
+  anchor's contract, then every open member's. Its metadata carries
+  `cluster_issues`.
+- **The delivery's** pull request closes every issue of the cluster, and each
+  member gets the anchor's ending label.
+- **Triage** does not judge a member while its anchor is open. When the anchor
+  closed and the member did not, the cluster is dissolved.
+
+#### Clustering configuration
+
+```json
+"clustering": {"disabled": false, "max_size": 4}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `disabled` | `false` | `true` makes every ready issue its own task |
+| `max_size` | `0` → 4 | issues per task, the anchor included, at most 10 |
+
+Audit: `sdlc:triage_clustered` and `sdlc:triage_cluster_dissolved`.
+
+### Bounding: one per project, and off the worker budget
+
+Every triage job of a project contends for the lease `triage:<projectID>`, so
+one runs at a time across restarts and nodes. The lease does not count against
+the project's `max_concurrency`, so a project at its worker limit still
+triages. Both come from the runner's `orchestration.JobLeasePolicy`.
+
+### What wakes it
+
+| Trigger | Wakes triage |
+|---|---|
+| `issue_opened`, `issue_edited`, `issue_labeled` deliveries | yes |
+| `issue_closed`, pull request, review and check deliveries | no |
+| the periodic sweep, at boot and then every `sdlc.triage_sweep_interval` | yes, every bound project whose `discovery` is not `webhook` |
+
+A nudge that arrives while a job runs leaves one `sdlc_triage_rerun` record for
+the project, and the running job lists the issues again before it ends, at most
+3 extra times. A mark that cannot be written is `TriageRerunUnrecordedError`.
+
+### Failure handling
+
+A failure on one issue is audited as `sdlc:triage_failed` and the pass goes on.
+A project whose job the engine refuses does not stop the sweep. Every verdict is
+audited as `sdlc:triage_verdict`, with the outcome, the disposition, the number
+of tool calls and the stop reason.
+
+### Triage configuration
+
+| Key | Default | Meaning |
+|---|---|---|
+| `sdlc.triage_agent` | empty | the node's default triage Agent or pool, for a tenant that defines it |
+| `sdlc.triage_sweep_interval` | `15m` | how often the sweep visits every bound project |
+| `sdlc.issue_page_limit` | `50` | also bounds one triage job's issue listing |
+
+### How the checkout authenticates
+
+An https remote uses the forge token from a mounted file. An ssh remote needs a
+client key: triage asks for `SigningScopeCheckout`, which serves the project's
+access key and no commit signing key, and the agent is stopped as soon as the
+checkout is made. A project whose access key is also its signing key should set
+a separate `git.ssh_key`. An https-only project gets no agent. A spawn with no
+credential the remote would accept is refused before a container starts
+(`orchestration.RequireCheckoutCredentials`).
+
+**The session must be containerized.** Anybody who can open an issue writes the
+text triage reads, so it is untrusted and never read on the daemon.
+
+### Testing
+
+```
+make test-triage      # the triage tests
+make test-sdlc        # the whole module
+make coverage-triage  # per-file coverage of the triage sources
+```
