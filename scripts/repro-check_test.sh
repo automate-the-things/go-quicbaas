@@ -59,11 +59,13 @@ mkdir -p "$work/r4" && : > "$work/r4/stale"
 refuses "stale output" "not empty" "$work/r4" "$work/r4.id"
 refuses "identity directory missing" "does not exist" "$work/r5" "$work/nowhere/leg.id"
 REPRO_TARGETS='' refuses "no target" "REPRO_TARGETS is empty" "$work/r6" "$work/r6.id"
+REPRO_TARGETS=' ' refuses "blank targets" "REPRO_TARGETS is empty" "$work/r9" "$work/r9.id"
+RELEASE_BUILD_CMDS=' ' refuses "blank commands" "no asset was built" "$work/r10" "$work/r10.id"
 for t in linux/amd64 linux//standard /amd64/standard linux/amd64/ linux/amd64/standard/x linux; do
   REPRO_TARGETS=$t refuses "target $t" "goos/goarch/variant" "$work/r7-${t//\//_}" "$work/r7.id"
 done
 REPRO_TARGETS=windows/amd64/standard refuses "unknown goos" "release-build.sh windows amd64 standard failed (exit 2)" "$work/r8" "$work/r8.id"
-for r in r1 r2 r3 r5 r6 r8; do
+for r in r1 r2 r3 r5 r6 r8 r9 r10; do
   [ ! -e "$work/$r.id" ] && [ ! -e "$work/$r.id.tmp" ] || bad "a refused leg left an identity file $work/$r.id"
 done
 
@@ -78,8 +80,10 @@ sh "$root/scripts/repro-check.sh" HEAD HEAD > "$work/rc.out" 2>&1 || rc=$?
 [ "$rc" = 2 ] || bad "repro-check.sh HEAD HEAD exited $rc, want 2"
 
 # --- two builds of HEAD from two exports are identical -----------------------
+# HOME=/home/agent: quicbaasd holds /home/agent/.config/opencode as a sandbox
+# mount target, so that home is in the source and no leak of the builder.
 rc=0
-sh "$root/scripts/repro-check.sh" > "$work/check.out" 2>&1 || rc=$?
+HOME=/home/agent sh "$root/scripts/repro-check.sh" > "$work/check.out" 2>&1 || rc=$?
 if [ "$rc" != 0 ]; then
   bad "repro-check.sh of HEAD exited $rc: $(tail -n 20 "$work/check.out")"
 else

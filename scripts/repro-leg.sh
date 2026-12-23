@@ -29,7 +29,11 @@
 # scan: a $HOME of one path component (/tmp, /root), and a host name shorter
 # than eight characters or named localhost. The bare user name is never
 # written for the same reason ("runner", "agent" and the like are words in
-# every quicbaasd). A user, host or home that reached a binary any other way
+# every quicbaasd). A $HOME/ or host name that a file of the checkout's cmd,
+# pkg, internal, sdk or deployments directory holds is left out too: the
+# source puts it in the binary whoever builds it (quicbaasd names
+# /home/agent/.config/opencode as a sandbox mount target), so it says nothing
+# of the builder. A user, host or home that reached a binary any other way
 # differs between the two legs, and the byte comparison names the file.
 set -eu
 
@@ -71,12 +75,29 @@ for t in $targets; do
 	split "$t"
 	n=$((n + 1))
 done
+# A list of blanks gets past the check above and would build nothing.
+[ "$n" -gt 0 ] || die "REPRO_TARGETS is empty"
 
 for t in $targets; do
 	split "$t"
 	sh "$here/release-build.sh" "$out" "$goos" "$goarch" "$variant" ||
 		die "release-build.sh $goos $goarch $variant failed (exit $?)"
 done
+# RELEASE_BUILD_CMDS of blanks builds no command: an empty output would
+# compare identical with any other.
+[ -n "$(ls -A "$out")" ] || die "no asset was built: RELEASE_BUILD_CMDS names no command"
+
+# by_chance <string>: the checkout's own source holds <string>, so every
+# binary built from it may hold it too. A grep error counts as not found,
+# so the string is still scanned for.
+by_chance() {
+	for d in cmd pkg internal sdk deployments; do
+		if [ -d "$root/$d" ] && grep -rqF -e "$1" -- "$root/$d" 2>/dev/null; then
+			return 0
+		fi
+	done
+	return 1
+}
 
 goroot=$(go env GOROOT) || die "go env GOROOT failed"
 modcache=$(go env GOMODCACHE) || die "go env GOMODCACHE failed"
@@ -89,12 +110,12 @@ modcache=$(go env GOMODCACHE) || die "go env GOMODCACHE failed"
 	home=${HOME:-}
 	home=${home%/}
 	case $home in
-	/*/*) printf '%s/\n' "$home" ;;
+	/*/*) if ! by_chance "$home/"; then printf '%s/\n' "$home"; fi ;;
 	esac
 	host=$(uname -n 2>/dev/null || true)
 	case $host in
 	localhost*) ;;
-	*) if [ "${#host}" -ge 8 ]; then printf '%s\n' "$host"; fi ;;
+	*) if [ "${#host}" -ge 8 ] && ! by_chance "$host"; then printf '%s\n' "$host"; fi ;;
 	esac
 } >"$id.tmp" || {
 	rm -f "$id.tmp"
