@@ -31,10 +31,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// mixedBatchDenial is the denial the mixed-batch authorizer returns.
-type mixedBatchDenial struct{ subject, action, resource string }
+// mixedBatchDenialError is the denial the mixed-batch authorizer returns.
+type mixedBatchDenialError struct{ subject, action, resource string }
 
-func (e *mixedBatchDenial) Error() string {
+func (e *mixedBatchDenialError) Error() string {
 	return "denied: " + e.subject + " " + e.action + " " + e.resource
 }
 
@@ -55,7 +55,7 @@ func (a *mixedBatchAuthorizer) Authorize(_ context.Context, subject *iam.Subject
 	if subject.ID == "alice" && action == "read" && strings.HasPrefix(resource, "doc-") {
 		return nil
 	}
-	return &mixedBatchDenial{subject: subject.ID, action: action, resource: resource}
+	return &mixedBatchDenialError{subject: subject.ID, action: action, resource: resource}
 }
 
 // TestBatchCheckAccess_MixedItems proves every check of a batch is decided
