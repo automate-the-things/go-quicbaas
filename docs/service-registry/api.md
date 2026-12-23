@@ -1,6 +1,6 @@
 # Service Registry — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > The capability on every transport, with permissions. Feature folder: `docs/service-registry/`.
 
 All verbs are scoped to the authenticated tenant. Lease IDs are 64-bit integers;
@@ -21,12 +21,12 @@ embedded transport calls the service in process.
 
 ```json
 // Register request
-{"instance": {"service": "api", "id": "node-a", "address": "10.0.4.7:8443",
+{"instance": {"service": "api", "id": "node-a", "address": "api.example.com:8443",
               "metadata": {"zone": "z1"}}, "ttl_seconds": 15}
 // Register / Renew response
 {"lease_id": "42", "ttl_seconds": 15}
 // Resolve response
-{"instances": [{"id": "node-a", "service": "api", "address": "10.0.4.7:8443"}], "revision": 118}
+{"instances": [{"id": "node-a", "service": "api", "address": "api.example.com:8443"}], "revision": 118}
 ```
 
 SSE frames: `id: <revision>` / `event: registry` /
@@ -34,8 +34,8 @@ SSE frames: `id: <revision>` / `event: registry` /
 watch closes with `event: error` / `data: {"code":"watch_compacted"|"watch_ended","error":"…"}`.
 Idle streams carry `: ping` comments every 15 s.
 
-MCP `quicbaas_registry_watch` arguments `{service, from_revision, timeout_seconds ≤ 30}`
-return `{events, revision, compacted, ended, error}`; continue with
+MCP `quicbaas_registry_watch` arguments `{service, from_revision, timeout_seconds}`
+(1–30 seconds, default 5) return `{events, revision, compacted, ended, error}`; continue with
 `from_revision = revision + 1`.
 
 ## Errors
