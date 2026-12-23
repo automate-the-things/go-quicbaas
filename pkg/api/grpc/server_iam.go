@@ -1400,6 +1400,9 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 	if len(req.SpecYaml) > 0 && len(req.Rules) > 0 {
 		return nil, status.Error(codes.InvalidArgument, "set spec_yaml or rules, not both")
 	}
+	if req.ClearLabels && len(req.Labels) > 0 {
+		return nil, status.Error(codes.InvalidArgument, "set labels or clear_labels, not both")
+	}
 	var rules []iam.Rule
 	if len(req.Rules) > 0 {
 		var err error
@@ -1443,7 +1446,7 @@ func (s *IAMServer) UpdatePolicy(ctx context.Context, req *iampb.UpdatePolicyReq
 		// and variables stay.
 		policy.Spec.Rules = rules
 	}
-	applyPolicyMetadata(&policy.Metadata, req.Description, req.Labels, req.Priority)
+	applyPolicyMetadata(&policy.Metadata, req)
 
 	updated, err := s.iamService.UpdatePolicy(ctx, &policy)
 	if err != nil {
@@ -1486,18 +1489,22 @@ func parsePolicyDocument(specYAML []byte) (*iam.Policy, error) {
 	return policy, nil
 }
 
-// applyPolicyMetadata overlays the request's metadata fields that are set.
-// proto3 cannot tell an unset field from a zero one, so zero values keep the
-// existing metadata.
-func applyPolicyMetadata(meta *iam.PolicyMetadata, description string, labels map[string]string, priority int32) {
-	if description != "" {
-		meta.Description = description
+// applyPolicyMetadata overlays the request's metadata fields that are
+// present. A present description or priority replaces the stored one, also
+// when empty or zero; non-empty labels replace the stored labels and
+// clear_labels removes them. The caller refuses clear_labels with labels.
+func applyPolicyMetadata(meta *iam.PolicyMetadata, req *iampb.UpdatePolicyRequest) {
+	if req.Description != nil {
+		meta.Description = req.GetDescription()
 	}
-	if len(labels) > 0 {
-		meta.Labels = labels
+	if len(req.Labels) > 0 {
+		meta.Labels = req.Labels
 	}
-	if priority != 0 {
-		meta.Priority = int(priority)
+	if req.ClearLabels {
+		meta.Labels = nil
+	}
+	if req.Priority != nil {
+		meta.Priority = int(req.GetPriority())
 	}
 }
 

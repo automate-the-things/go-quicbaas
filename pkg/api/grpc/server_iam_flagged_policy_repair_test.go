@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -52,7 +53,7 @@ func TestIAMServer_UpdatePolicy_SpecYAMLRepairsFlaggedRecord(t *testing.T) {
 		name string
 		req  *iampb.UpdatePolicyRequest
 	}{
-		{"metadata only", &iampb.UpdatePolicyRequest{Description: "x", Priority: 7}},
+		{"metadata only", &iampb.UpdatePolicyRequest{Description: proto.String("x"), Priority: proto.Int32(7)}},
 		{"rules only", &iampb.UpdatePolicyRequest{Rules: twoProtoRules()}},
 	}
 	for _, tc := range refused {

@@ -123,23 +123,15 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 		return nil, err
 	}
 
-	description, _ := getString(requestData, "description")
-	labels, _ := getStringMap(requestData, "labels")
-	priority, _ := getInt(requestData, "priority")
-	priority32, err := toInt32("handleUpdatePolicy", "priority", priority)
-	if err != nil {
-		return nil, err
-	}
 	specYAML, _ := getBytes(requestData, "spec_yaml")
-
 	pbReq := &iampb.UpdatePolicyRequest{
-		TenantId:    tenantID,
-		PolicyName:  policyName,
-		Description: description,
-		Labels:      labels,
-		Priority:    priority32,
-		Rules:       rules,
-		SpecYaml:    specYAML,
+		TenantId:   tenantID,
+		PolicyName: policyName,
+		Rules:      rules,
+		SpecYaml:   specYAML,
+	}
+	if err := setUpdatePolicyMetadata(pbReq, requestData); err != nil {
+		return nil, err
 	}
 
 	resp, err := client.UpdatePolicy(ctx, pbReq)
@@ -148,6 +140,45 @@ func (h *iamHandler) handleUpdatePolicy(ctx context.Context, client iampb.IAMSer
 	}
 
 	return convertProtoPolicyToSDK(resp), nil
+}
+
+
+// setUpdatePolicyMetadata sends the metadata keys the request carries: a
+// present description or priority is sent also when empty or zero, so it
+// replaces the stored value, and present empty labels send clear_labels.
+// An absent key is not sent, so the server keeps the stored value.
+func setUpdatePolicyMetadata(pbReq *iampb.UpdatePolicyRequest, requestData map[string]interface{}) error {
+	const op = "handleUpdatePolicy"
+	if v, ok := requestData["description"]; ok && v != nil {
+		description, ok := getString(requestData, "description")
+		if !ok {
+			return errors.NewInvalidInput(op, "description must be a string")
+		}
+		pbReq.Description = &description
+	}
+	if v, ok := requestData["priority"]; ok && v != nil {
+		priority, ok := getInt(requestData, "priority")
+		if !ok {
+			return errors.NewInvalidInput(op, "priority must be a number")
+		}
+		priority32, err := toInt32(op, "priority", priority)
+		if err != nil {
+			return err
+		}
+		pbReq.Priority = &priority32
+	}
+	if v, ok := requestData["labels"]; ok && v != nil {
+		labels, ok := getStringMap(requestData, "labels")
+		if !ok {
+			return errors.NewInvalidInput(op, "labels must be a string map")
+		}
+		if len(labels) == 0 {
+			pbReq.ClearLabels = true
+		} else {
+			pbReq.Labels = labels
+		}
+	}
+	return nil
 }
 
 // policyRulesToProto maps a policy request's structured rules to the proto
@@ -203,7 +234,6 @@ func policyRulesToProto(op string, requestData map[string]interface{}) ([]*iampb
 	}
 	return rules, nil
 }
-
 
 // toInt32 narrows a priority to the proto's int32. A value outside the
 // int32 range is refused, so the server never sees a wrapped number.
