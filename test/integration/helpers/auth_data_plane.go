@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"google.golang.org/grpc/credentials"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
@@ -105,10 +106,11 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "system admin login", Cause: err}
 	}
 
-	// The system admin provisions the tenant and its admin; the tenant's
-	// admin then creates the data-plane role and enrolls the PIV user with
-	// that role in the create request (go-quicbaas#2212). The system tenant
-	// has no reach into the tenant's roles or users.
+	// The system admin provisions the tenant and its admin. The tenant's
+	// admin enrolls a security officer (the built-in SO role), who creates
+	// the data-plane role, and then enrolls the PIV user with that role in
+	// the create request (go-quicbaas#2212). The system tenant has no reach
+	// into the tenant's roles or users.
 	tenantID := dataplane.TenantPrefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
@@ -120,7 +122,20 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "tenant admin login", TenantID: tenantID, Cause: err}
 	}
 
-	roleID, err := ensureDataPlaneRole(ctx, baseURL, tenantID, adminBearer, tenantBearer)
+	_, soCertPEM, soKeyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantSecurityOfficerPrincipal, adminBearer,
+		qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameSO))
+	if err != nil {
+		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "enroll security officer", TenantID: tenantID, Cause: err}
+	}
+	so := NewTenantAdminSession(baseURL, &ProvisionedTenant{TenantID: tenantID, AdminCertPEM: soCertPEM, AdminKeyPEM: soKeyPEM})
+	soBearer, err := so.Bearer(ctx)
+	if err != nil {
+		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "security officer login", TenantID: tenantID, Cause: err}
+	}
+
+	// The security officer creates the role; the tenant's admin enrolls the
+	// data-plane user holding only that role.
+	roleID, err := ensureDataPlaneRole(ctx, baseURL, tenantID, soBearer, tenantBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "create role", TenantID: tenantID, Cause: err}
 	}
@@ -160,10 +175,11 @@ func (e *DataPlaneRoleMismatchError) Error() string {
 // id. A 409 means the id is already claimed: the existing role is reused when
 // it is this tenant's role holding exactly dataplane.Permissions (an earlier
 // attempt that created it before failing a later step), and refused otherwise.
-// adminBearer, the tenant admin's, creates the role; the existing role is read
+// creatorBearer, the tenant security officer's, creates the role (role writes
+// belong to the built-in SO role, not the tenant admin); the existing role is read
 // with the bearer tenantBearer returns, an identity inside tenantID, because
 // the system tenant has no reach into another tenant's roles.
-func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, adminBearer string, tenantBearer func(context.Context) (string, error)) (string, error) {
+func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, creatorBearer string, tenantBearer func(context.Context) (string, error)) (string, error) {
 	roleID := dataplane.TenantRoleID(tenantID)
 	role := map[string]interface{}{
 		"id":          roleID,
@@ -171,7 +187,7 @@ func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, adminBearer str
 		"permissions": dataplane.Permissions,
 	}
 	rolesURL := baseURL + "/api/v1/tenants/" + tenantID + "/roles"
-	_, err := postJSON(ctx, rolesURL, adminBearer, role)
+	_, err := postJSON(ctx, rolesURL, creatorBearer, role)
 	var status *AuthBadStatusError
 	if err == nil || !errors.As(err, &status) || status.Status != http.StatusConflict {
 		return roleID, err
