@@ -416,13 +416,6 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/kms/backend/status", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBackendStatus }},
 		{Method: "POST", Pattern: "/api/v1/kms/backend/test", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleBackendTest }},
 		{Method: "POST", Pattern: "/api/v1/kms/decrypt/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleKMSDecrypt }},
-		{Method: "GET", Pattern: "/api/v1/kms/deks/", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListDEKs }},
-		{Method: "POST", Pattern: "/api/v1/kms/deks/", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleCreateDEK }},
-		{Method: "DELETE", Pattern: "/api/v1/kms/deks/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.handleDEKDeleteAction }},
-		{Method: "GET", Pattern: "/api/v1/kms/deks/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.handleDEKGetAction }},
-		{Method: "POST", Pattern: "/api/v1/kms/deks/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.handleDEKPostAction }},
-		{Method: "PUT", Pattern: "/api/v1/kms/deks/*", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.handleDEKPutAction }},
-		{Method: "PUT", Pattern: "/api/v1/kms/deks/default", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSetDefaultDEKFromBody }},
 		{Method: "POST", Pattern: "/api/v1/kms/encrypt/{name}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleKMSEncrypt }},
 		{Method: "GET", Pattern: "/api/v1/kms/keys", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleListKeys }},
 		{Method: "POST", Pattern: "/api/v1/kms/keys", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGenerateKey }},
@@ -719,6 +712,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/xkms/backends/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetBackend }},
 		{Method: "GET", Pattern: "/api/v1/xkms/ca/bundle", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetCABundle }},
 		{Method: "GET", Pattern: "/api/v1/xkms/ca/cert", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetCACertificate }},
+		{Method: "GET", Pattern: "/api/v1/xkms/ca/node-link-trust", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGetNodeLinkTrust }},
 		{Method: "POST", Pattern: "/api/v1/xkms/ca/crl", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSGenerateCRL }},
 		{Method: "POST", Pattern: "/api/v1/xkms/ca/issue", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSIssueCertificate }},
 		{Method: "POST", Pattern: "/api/v1/xkms/ca/revoke", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleXKMSRevokeCertificate }},
@@ -861,8 +855,8 @@ func rawRouteSpecs() []RouteSpec {
 		Method:  "POST",
 		Pattern: "/api/v1/cluster/secret",
 		Group:   GroupAPI,
-		Enabled: func(s *Server) bool { return s.clusterSecretHandler != nil },
-		Handler: func(s *Server) http.HandlerFunc { return s.clusterSecretHandler },
+		Enabled: func(s *Server) bool { return s.hasClusterSecretHandler() },
+		Handler: func(s *Server) http.HandlerFunc { return s.HandleClusterSecret },
 	})
 
 	// RAG surface: contributed by the rag build-tag variant.

@@ -1072,7 +1072,6 @@ Alias: `quicbaas dynsec`. All eight verbs route through
 | Cache | `test/integration/cache/` |
 | Cluster | `test/integration/cluster/` |
 | DAO | `test/integration/dao/` |
-| DEK | `test/integration/dek/` |
 | IAM | `test/integration/iam/` |
 | KMS | `test/integration/kms/` |
 | MCP | `test/integration/mcp/` |

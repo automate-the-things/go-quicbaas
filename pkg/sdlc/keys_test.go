@@ -24,3 +24,17 @@ func TestEntityIDFor_PinnedValue(t *testing.T) {
 		t.Fatalf("entityIDFor = %#x, want %#x", got, want)
 	}
 }
+
+// TestFNV64a_StandardVectors pins the digest to the published FNV-1a 64
+// test vectors, the digest pkg/util/id computed before the factory left it.
+func TestFNV64a_StandardVectors(t *testing.T) {
+	for in, want := range map[string]uint64{
+		"":       0xcbf29ce484222325,
+		"a":      0xaf63dc4c8601ec8c,
+		"foobar": 0x85944171f73967e8,
+	} {
+		if got := fnv64a(in); got != want {
+			t.Errorf("fnv64a(%q) = %#x, want %#x", in, got, want)
+		}
+	}
+}

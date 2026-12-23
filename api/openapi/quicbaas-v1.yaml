@@ -3345,114 +3345,6 @@ paths:
           description: Response of POST /api/v1/kms/decrypt/{name}
       x-quicbaas-auth: permission
       x-quicbaas-permission: keys:create
-  /api/v1/kms/deks/:
-    get:
-      operationId: get_api_v1_kms_deks_slash
-      tags:
-        - kms
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of GET /api/v1/kms/deks/
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:get
-    post:
-      operationId: post_api_v1_kms_deks_slash
-      tags:
-        - kms
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/kms/deks/
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:create
-  /api/v1/kms/deks/{rest}:
-    delete:
-      operationId: delete_api_v1_kms_deks_rest
-      tags:
-        - kms
-      parameters:
-        - name: rest
-          in: path
-          required: true
-          schema:
-            type: string
-          x-quicbaas-wildcard: true
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of DELETE /api/v1/kms/deks/*
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:delete
-    get:
-      operationId: get_api_v1_kms_deks_rest
-      tags:
-        - kms
-      parameters:
-        - name: rest
-          in: path
-          required: true
-          schema:
-            type: string
-          x-quicbaas-wildcard: true
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of GET /api/v1/kms/deks/*
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:get
-    post:
-      operationId: post_api_v1_kms_deks_rest
-      tags:
-        - kms
-      parameters:
-        - name: rest
-          in: path
-          required: true
-          schema:
-            type: string
-          x-quicbaas-wildcard: true
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of POST /api/v1/kms/deks/*
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:create
-    put:
-      operationId: put_api_v1_kms_deks_rest
-      tags:
-        - kms
-      parameters:
-        - name: rest
-          in: path
-          required: true
-          schema:
-            type: string
-          x-quicbaas-wildcard: true
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of PUT /api/v1/kms/deks/*
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:create
-  /api/v1/kms/deks/default:
-    put:
-      operationId: put_api_v1_kms_deks_default
-      tags:
-        - kms
-      security:
-        - bearerAuth: []
-      responses:
-        default:
-          description: Response of PUT /api/v1/kms/deks/default
-      x-quicbaas-auth: permission
-      x-quicbaas-permission: keys:create
   /api/v1/kms/encrypt/{name}:
     post:
       operationId: post_api_v1_kms_encrypt_name
@@ -9641,6 +9533,18 @@ paths:
           description: Response of POST /api/v1/xkms/ca/issue
       x-quicbaas-auth: permission
       x-quicbaas-permission: certs:generate
+  /api/v1/xkms/ca/node-link-trust:
+    get:
+      operationId: get_api_v1_xkms_ca_node_link_trust
+      tags:
+        - xkms
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/xkms/ca/node-link-trust
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: ca:read
   /api/v1/xkms/ca/revoke:
     post:
       operationId: post_api_v1_xkms_ca_revoke
