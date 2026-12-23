@@ -83,6 +83,12 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
 	// POST .../users/{user_id}/gdpr/deletion
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
+	// GET .../users/{user_id}/gdpr/export/{export_id}
+	"/quicbaas.iam.v1.IAMService/GetExportStatus": {"tenants", "read"},
+	// DELETE .../users/{user_id}/gdpr/deletion/{deletion_id}
+	"/quicbaas.iam.v1.IAMService/CancelDeletion": {"users", "delete"},
+	// GET .../users/{user_id}/gdpr/deletion/{deletion_id}
+	"/quicbaas.iam.v1.IAMService/GetDeletionStatus": {"users", "read"},
 	// PUT .../users/{user_id}; a request naming roles also takes roles:assign
 	// and roles:unassign, attributes roles:assign, a lifecycle write
 	// users:enable or users:disable.
@@ -136,11 +142,9 @@ func TestIAMGRPCRequestExportRefusedForTenantsCreate(t *testing.T) {
 }
 
 // TestIAMGRPCTenantUncheckedVerbsStayRefused pins CheckAdminPermission,
-// EndImpersonation, GetActiveImpersonations, GetExportStatus, CancelDeletion
-// and GetDeletionStatus as unmapped and not public. Each handler looks its object
-// up by ID with no tenant check, so no grant is copied onto it: a caller
-// holding the REST route's grant is still refused, before the authorizer is
-// asked anything.
+// EndImpersonation and GetActiveImpersonations as unmapped and not public, so
+// a caller holding the REST route's grant is refused before the authorizer is
+// asked.
 func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 	restGrants := map[string]string{
 		// POST /api/v1/admin/check-permission
@@ -149,12 +153,6 @@ func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 		"/quicbaas.iam.v1.IAMService/EndImpersonation": "users:update",
 		// GET /api/v1/admin/users/{user_id}/impersonations
 		"/quicbaas.iam.v1.IAMService/GetActiveImpersonations": "users:read",
-		// GET .../users/{user_id}/gdpr/export/{export_id}
-		"/quicbaas.iam.v1.IAMService/GetExportStatus": "tenants:read",
-		// DELETE .../users/{user_id}/gdpr/deletion/{deletion_id}
-		"/quicbaas.iam.v1.IAMService/CancelDeletion": "tenants:delete",
-		// GET .../users/{user_id}/gdpr/deletion/{deletion_id}
-		"/quicbaas.iam.v1.IAMService/GetDeletionStatus": "tenants:read",
 	}
 	for method, grant := range restGrants {
 		t.Run(method, func(t *testing.T) {
