@@ -20,8 +20,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -71,36 +73,41 @@ func lockFleetNodeEnrolment(tenantID, appName string) func() {
 
 // fleetNodePriorCredentials is the IAM state an enrolment replaces, read
 // before the enrolment writes anything so it can be put back when the
-// enrolment does not commit, together with what the enrolment itself wrote.
+// enrolment does not commit, together with every record the enrolment asked
+// the store to write.
 //
 // Compensation undoes only this enrolment's own writes: a record is put back
-// only while it still holds exactly what this enrolment wrote. A record
-// another enrolment of the same node has since replaced (on another
-// control-plane instance, which the in-process lock does not reach) is that
-// enrolment's, and is left alone.
+// only while it still holds what this enrolment wrote. Which records those are
+// comes from the intended writes, handed over by each writer just before it
+// writes, never from a read after them: a read that fails, or a write that
+// lands but reports an error, would otherwise leave a write unknown and its
+// record in place. A record another enrolment of the same node has since
+// replaced (on another control-plane instance, which the in-process lock does
+// not reach), or an administrator has since changed, is left alone.
 type fleetNodePriorCredentials struct {
 	appStorage iam.AppStorage
 	identity   *iam.IdentityStore
 	tenantID   string
 	username   string
 
-	// appID, app and wroteApp are the OAuth2 application, its record before
-	// the enrolment (nil when none existed) and the record the enrolment
-	// wrote (nil until it is known).
-	appID    string
-	app      *iam.Application
-	wroteApp *iam.Application
+	// appID, app and wroteApps are the OAuth2 application, its record before
+	// the enrolment (nil when none existed) and every record the enrolment
+	// asked the store to write.
+	appID     string
+	app       *iam.Application
+	wroteApps []*iam.Application
 
-	// mtlsAppID, mtlsApp and wroteMTLSApp are the same for the
+	// mtlsAppID, mtlsApp and wroteMTLSApps are the same for the
 	// self_signed_tls_client_auth application, which holds the pin.
-	mtlsAppID    string
-	mtlsApp      *iam.Application
-	wroteMTLSApp *iam.Application
+	mtlsAppID     string
+	mtlsApp       *iam.Application
+	wroteMTLSApps []*iam.Application
 
 	// user is the complete certificate principal before the enrolment (nil
-	// when none existed) and wroteUser the record the enrolment left.
-	user      *iam.User
-	wroteUser *iam.User
+	// when none existed) and wroteUsers every record of it the enrolment
+	// asked the store to write.
+	user       *iam.User
+	wroteUsers []*iam.User
 }
 
 // scoped binds the enrolling tenant to ctx. The public enrolment route carries
@@ -193,51 +200,73 @@ func (p *fleetNodePriorCredentials) readUser(ctx context.Context) (*iam.User, er
 	return saved, nil
 }
 
-// recordWrittenApp, recordWrittenMTLSApp and recordWrittenUser read back what
-// the enrolment just wrote. A record that cannot be read back is not known to
-// be this enrolment's, so its compensation is skipped (and reported) rather
-// than run over a record it cannot tell apart from another enrolment's.
-func (p *fleetNodePriorCredentials) recordWrittenApp(ctx context.Context) error {
-	app, err := p.readApp(ctx, p.appID)
-	p.wroteApp = app
-	return err
+// recordApp, recordMTLSApp and recordUser take a record the enrolment is
+// about to ask the store to write. They are handed to the writers, which call
+// them before each write, whether or not the write then succeeds.
+func (p *fleetNodePriorCredentials) recordApp(stored *iam.Application) {
+	p.wroteApps = append(p.wroteApps, stored)
 }
 
-func (p *fleetNodePriorCredentials) recordWrittenMTLSApp(ctx context.Context) error {
-	app, err := p.readApp(ctx, p.mtlsAppID)
-	p.wroteMTLSApp = app
-	return err
+func (p *fleetNodePriorCredentials) recordMTLSApp(stored *iam.Application) {
+	p.wroteMTLSApps = append(p.wroteMTLSApps, stored)
 }
 
-func (p *fleetNodePriorCredentials) recordWrittenUser(ctx context.Context) error {
-	user, err := p.readUser(ctx)
-	p.wroteUser = user
-	return err
+func (p *fleetNodePriorCredentials) recordUser(stored *iam.User) {
+	p.wroteUsers = append(p.wroteUsers, stored)
 }
+
+// fleetEnrolmentRestoreAttempts and fleetEnrolmentRestoreBackoff bound the
+// retries of a restore whose read or write failed.
+const (
+	fleetEnrolmentRestoreAttempts = 3
+	fleetEnrolmentRestoreBackoff  = 100 * time.Millisecond
+)
 
 // restore puts back what this enrolment replaced, in the enrolling tenant: each
 // application is rewritten as it was, or removed when the enrolment created
 // it, and the certificate principal is rewritten as its complete prior record,
 // or removed when the enrolment created it. Each is touched only while it
-// still holds what this enrolment wrote.
+// still holds a record this enrolment wrote.
+//
+// A failed restore is tried again, up to fleetEnrolmentRestoreAttempts times
+// while ctx is alive. Every part is safe to repeat: a part already restored no
+// longer holds a record this enrolment wrote, so it is left alone.
 func (p *fleetNodePriorCredentials) restore(ctx context.Context) error {
 	ctx = p.scoped(ctx)
+	var err error
+	for attempt := 0; attempt < fleetEnrolmentRestoreAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return errors.Join(err, ctx.Err())
+			case <-time.After(fleetEnrolmentRestoreBackoff):
+			}
+		}
+		err = p.restoreOnce(ctx)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
+}
+
+func (p *fleetNodePriorCredentials) restoreOnce(ctx context.Context) error {
 	return errors.Join(
-		p.restoreApp(ctx, p.appID, p.app, p.wroteApp),
-		p.restoreApp(ctx, p.mtlsAppID, p.mtlsApp, p.wroteMTLSApp),
+		p.restoreApp(ctx, p.appID, p.app, p.wroteApps),
+		p.restoreApp(ctx, p.mtlsAppID, p.mtlsApp, p.wroteMTLSApps),
 		p.restoreUser(ctx),
 	)
 }
 
-func (p *fleetNodePriorCredentials) restoreApp(ctx context.Context, clientID string, saved, wrote *iam.Application) error {
-	if wrote == nil {
+func (p *fleetNodePriorCredentials) restoreApp(ctx context.Context, clientID string, saved *iam.Application, wrote []*iam.Application) error {
+	if len(wrote) == 0 {
 		return nil
 	}
 	current, err := p.readApp(ctx, clientID)
 	if err != nil || current == nil {
 		return err
 	}
-	if same, err := sameFleetNodeRecord(current, wrote); err != nil || !same {
+	if owned, err := ownsFleetNodeApp(current, wrote); err != nil || !owned {
 		return err
 	}
 	if saved != nil {
@@ -251,15 +280,15 @@ func (p *fleetNodePriorCredentials) restoreApp(ctx context.Context, clientID str
 }
 
 func (p *fleetNodePriorCredentials) restoreUser(ctx context.Context) error {
-	if p.identity == nil || p.wroteUser == nil {
+	if p.identity == nil || len(p.wroteUsers) == 0 {
 		return nil
 	}
 	current, err := p.readUser(ctx)
 	if err != nil || current == nil {
 		return err
 	}
-	if same, err := sameFleetNodeRecord(current, p.wroteUser); err != nil || !same {
-		return err
+	if !ownsFleetNodeUser(current, p.wroteUsers) {
+		return nil
 	}
 	if p.user != nil {
 		return p.identity.ReplaceFleetNodeCertUser(ctx, p.tenantID, p.user)
@@ -270,6 +299,78 @@ func (p *fleetNodePriorCredentials) restoreUser(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+// ownsFleetNodeApp reports whether current holds one of the records this
+// enrolment wrote. Updated is left out: a store may stamp it on write. Both
+// sides are compared as deep copies, so their times have lost any monotonic
+// reading.
+func ownsFleetNodeApp(current *iam.Application, wrote []*iam.Application) (bool, error) {
+	have := &iam.Application{}
+	if err := deepCopyFleetNodeRecord(current, have); err != nil {
+		return false, err
+	}
+	have.Updated = time.Time{}
+	for _, w := range wrote {
+		want := &iam.Application{}
+		if err := deepCopyFleetNodeRecord(w, want); err != nil {
+			return false, err
+		}
+		want.Updated = time.Time{}
+		same, err := sameFleetNodeRecord(have, want)
+		if err != nil {
+			return false, err
+		}
+		if same {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ownsFleetNodeUser reports whether current holds the state one of this
+// enrolment's writes gave the principal: exactly that one certificate
+// binding, its lifecycle, roles and authentication methods. An
+// administrator's disable or role change made since is a difference, so it
+// is never undone.
+func ownsFleetNodeUser(current *iam.User, wrote []*iam.User) bool {
+	if len(current.CertBindings) != 1 {
+		return false
+	}
+	for _, w := range wrote {
+		if len(w.CertBindings) != 1 {
+			continue
+		}
+		have, want := current.CertBindings[0], w.CertBindings[0]
+		if have.Thumbprint != want.Thumbprint || have.Kind != want.Kind ||
+			!have.NotAfter.Truncate(time.Second).Equal(want.NotAfter.Truncate(time.Second)) {
+			continue
+		}
+		if fleetNodeLifecycle(current.Lifecycle) != fleetNodeLifecycle(w.Lifecycle) {
+			continue
+		}
+		if !sameStringSet(current.Roles, w.Roles) || !sameStringSet(current.AuthMethods, w.AuthMethods) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// fleetNodeLifecycle reads an unset lifecycle as active, as the store does.
+func fleetNodeLifecycle(lifecycle iam.Lifecycle) iam.Lifecycle {
+	if lifecycle == "" {
+		return iam.LifecycleActive
+	}
+	return lifecycle
+}
+
+// sameStringSet reports whether a and b hold the same values, in any order.
+func sameStringSet(a, b []string) bool {
+	x, y := slices.Clone(a), slices.Clone(b)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(slices.Compact(x), slices.Compact(y))
 }
 
 // deepCopyFleetNodeRecord copies an IAM record through its JSON form, which is

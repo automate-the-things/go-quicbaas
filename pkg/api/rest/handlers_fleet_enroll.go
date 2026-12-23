@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -101,6 +102,11 @@ type fleetEnrollResponse struct {
 // register endpoint. The body is small (≤ a few KB); this guards a
 // potentially-public endpoint against hostile large uploads.
 const defaultRegisterRequestMaxBytes int64 = 64 * 1024
+
+// fleetEnrolmentRestoreTimeout bounds the rollback of a refused enrolment. It
+// runs without the request's cancellation, so a client that went away does
+// not leave the refused certificate's credentials in place.
+const fleetEnrolmentRestoreTimeout = 20 * time.Second
 
 // registerFleetEnrollmentPublicRoutes wires the mTLS-only register
 // route (POST /api/v1/fleet/enroll) onto the root router. The
@@ -292,7 +298,9 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		if enrolled {
 			return
 		}
-		if err := prior.restore(context.WithoutCancel(ctx)); err != nil {
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fleetEnrolmentRestoreTimeout)
+		defer cancel()
+		if err := prior.restore(restoreCtx); err != nil {
 			s.logger.Warnf("agent register: restoring the credentials of agent_id=%s: %v", appName, err)
 		}
 	}()
@@ -312,19 +320,16 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// register response advertised these entitlements long before anything
 	// conferred them, so an enrolled fleet node authenticated fine and was then
 	// refused 403 on every heartbeat (go-quicbaas#653).
-	app, err := appManager.RegisterAgentApp(ctx, req.TenantID, commonName, iam.RegisterAppOptions{
+	app, err := appManager.RegisterAgentAppRecorded(ctx, req.TenantID, commonName, iam.RegisterAppOptions{
 		Name:           appName,
 		GrantTypes:     []string{iam.GrantTypeClientCredentials},
 		ResponseTypes:  []string{},
 		ResourcePrefix: "agent-runtime",
 		Scopes:         iam.FleetRuntimeGrant(),
-	})
+	}, prior.recordApp)
 	if err != nil {
 		respondFleetEnrollError(w, r, http.StatusInternalServerError, "server_error", err.Error())
 		return
-	}
-	if err := prior.recordWrittenApp(ctx); err != nil {
-		s.logger.Warnf("agent register: reading back the application of agent_id=%s: %v", appName, err)
 	}
 
 	// Confer the SAME grant on the identity the daemon's CERTIFICATE
@@ -339,7 +344,7 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// Fatal, not best-effort: a registration that hands back credentials the
 	// control plane will refuse is not a registration, and the response below
 	// advertises this exact grant.
-	if err := enrollFleetNodeCertIdentity(ctx, s.service, req.TenantID, peer); err != nil {
+	if err := enrollFleetNodeCertIdentity(ctx, s.service, req.TenantID, peer, prior.recordUser); err != nil {
 		var invalid *iam.ValidationError
 		if errors.As(err, &invalid) {
 			respondFleetEnrollError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
@@ -348,19 +353,11 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		respondFleetEnrollError(w, r, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
-	if err := prior.recordWrittenUser(ctx); err != nil {
-		s.logger.Warnf("agent register: reading back the certificate principal of agent_id=%s: %v", appName, err)
-	}
 
 	// Also register a self_signed_tls_client_auth application pinned to the
 	// peer certificate. New fleet nodes use this to fetch tokens at /oauth2/token-mtls
 	// without storing a client_secret on disk. Old fleet nodes ignore mtls_client_id.
-	mtlsClientID := registerMTLSApp(ctx, s.logger, accessor, req.TenantID, appName, peer)
-	if mtlsClientID != "" {
-		if err := prior.recordWrittenMTLSApp(ctx); err != nil {
-			s.logger.Warnf("agent register: reading back the mTLS application of agent_id=%s: %v", appName, err)
-		}
-	}
+	mtlsClientID := registerMTLSApp(ctx, s.logger, accessor, req.TenantID, appName, peer, prior.recordMTLSApp)
 
 	// Publish into the fleet registry so the orchestrator dispatcher
 	// can route work to the daemon immediately. Registration failures
@@ -637,7 +634,7 @@ func mergeRegisterMetadata(req *fleetEnrollRequest, cert *x509.Certificate) map[
 func registerMTLSApp(ctx context.Context, log interface {
 	Warnf(format string, args ...interface{})
 	Infof(format string, args ...interface{})
-}, accessor fleetAppManagerAccessor, tenantID, baseAppName string, peer *x509.Certificate) string {
+}, accessor fleetAppManagerAccessor, tenantID, baseAppName string, peer *x509.Certificate, beforeWrite func(*iam.Application)) string {
 	appStorage, err := accessor.GetAppStorage(ctx)
 	if err != nil || appStorage == nil {
 		log.Warnf("agent register: app storage unavailable, skipping self_signed_tls_client_auth registration: %v", err)
@@ -656,6 +653,13 @@ func registerMTLSApp(ctx context.Context, log interface {
 		TokenEndpointAuthMethod: iam.AuthMethodSelfSignedTLSClientAuth,
 		MTLSCertThumbprint:      thumbprint,
 	}
+	announce := func() {
+		if beforeWrite != nil {
+			stored := *mtlsApp
+			beforeWrite(&stored)
+		}
+	}
+	announce()
 	createErr := appStorage.CreateApp(ctx, mtlsApp)
 	if createErr == nil {
 		log.Infof("agent register: self_signed_tls_client_auth app registered: client_id=%s thumbprint=%s", mtlsAppName, thumbprint)
@@ -676,6 +680,7 @@ func registerMTLSApp(ctx context.Context, log interface {
 	// leaving the old one pinned locks the daemon out of /oauth2/token-mtls --
 	// and hand the id back, so the response is not silently missing the mTLS
 	// credential on every registration after the first (go-quicbaas#644).
+	announce()
 	if updateErr := appStorage.UpdateApp(ctx, mtlsApp); updateErr != nil {
 		log.Warnf("agent register: failed to re-pin self_signed_tls_client_auth app %s: %v", mtlsAppName, updateErr)
 		return ""
@@ -737,7 +742,7 @@ func (e *FleetNodeCertKindError) Error() string {
 // whose users and roles ARE go-qrdb's (pkg/server iam_init.go routes both to
 // the embedded node). See iam.IdentityStore.EnrollFleetNodeCertIdentity for why a
 // certificate principal can hold authority no other way.
-func enrollFleetNodeCertIdentity(ctx context.Context, service interface{}, tenantID string, peer *x509.Certificate) error {
+func enrollFleetNodeCertIdentity(ctx context.Context, service interface{}, tenantID string, peer *x509.Certificate, beforeWrite func(*iam.User)) error {
 	accessor, ok := service.(fleetIdentityStoreAccessor)
 	if !ok {
 		return errFleetNodeIdentityStoreUnavailable
@@ -756,6 +761,7 @@ func enrollFleetNodeCertIdentity(ctx context.Context, service interface{}, tenan
 		// OAuth2 application grant: one daemon, one grant, whichever of its two
 		// credentials it presents.
 		Permissions: iam.FleetRuntimeGrant(),
+		BeforeWrite: beforeWrite,
 	})
 	return err
 }
