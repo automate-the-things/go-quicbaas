@@ -41,6 +41,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **release-readiness** — no private host, path or lab value in the published tree; docs meet the handbook rules; CI mounts no host Docker socket — DC: [#1130](../../issues/1130), [#1258](../../issues/1258), [#1168](../../issues/1168) — open
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, never gating a release date — [#2713](../../issues/2713) — standing
 - **mcp-kv-expected-version** — compare-and-set put and conditional delete on the MCP key-value tools — [#2715](../../issues/2715)
+- **docs-match-main** — the SPEC statuses, the feature folders, the README, the API and SDK reference and the operator guides describe what main does — DC: [#3929](../../issues/3929) — open
 
 ## Next
 - **attestation** — no firmware module in the dependency graph — DC: [#1185](../../issues/1185) — blocked: see issue
