@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
 const fenceTenant = "tenant-fence"
@@ -49,12 +51,12 @@ func TestDeleteFence_SecondDeleteRefusedWhileLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = store.FenceProjectDelete(ctx, fenceTenant, "p1")
-	var inProgress *DeleteInProgressError
+	var inProgress *orchestration.ProjectDeleteInProgressError
 	if !errors.As(err, &inProgress) || !errors.Is(err, ErrVersionConflict) {
-		t.Fatalf("second FenceProjectDelete = %v, want *DeleteInProgressError (a version conflict)", err)
+		t.Fatalf("second FenceProjectDelete = %v, want *orchestration.ProjectDeleteInProgressError (a version conflict)", err)
 	}
 	if inProgress.TenantID != fenceTenant || inProgress.ProjectID != "p1" {
-		t.Fatalf("DeleteInProgressError = %+v", inProgress)
+		t.Fatalf("ProjectDeleteInProgressError = %+v", inProgress)
 	}
 	// The first delete's fence is untouched and still clears with its token.
 	if err := store.ClearProjectDeleteFence(ctx, fenceTenant, "p1", first); err != nil {
@@ -113,9 +115,9 @@ func TestDeleteFence_RenewKeepsItLiveAndRefusesALostFence(t *testing.T) {
 	if fenced, err := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); err != nil || !fenced {
 		t.Fatalf("renewed fence past the original TTL: fenced=%v err=%v, want held", fenced, err)
 	}
-	var inProgress *DeleteInProgressError
+	var inProgress *orchestration.ProjectDeleteInProgressError
 	if _, err := store.FenceProjectDelete(ctx, fenceTenant, "p1"); !errors.As(err, &inProgress) {
-		t.Fatalf("second fence over a renewed fence = %v, want *DeleteInProgressError", err)
+		t.Fatalf("second fence over a renewed fence = %v, want *orchestration.ProjectDeleteInProgressError", err)
 	}
 	var conflict *VersionConflictError
 	if err := store.RenewProjectDeleteFence(ctx, fenceTenant, "p1", "not-the-token"); !errors.As(err, &conflict) {
@@ -240,9 +242,9 @@ func TestDeleteFence_UnsettledNeverGoesStale(t *testing.T) {
 		t.Fatalf("an unsettled fence was cleared: fenced=%v err=%v", fenced, err)
 	}
 	store.now = func() time.Time { return base.Add(DeleteFenceTTL - time.Second) }
-	var inProgress *DeleteInProgressError
+	var inProgress *orchestration.ProjectDeleteInProgressError
 	if _, err := store.FenceProjectDelete(ctx, fenceTenant, "p1"); !errors.As(err, &inProgress) {
-		t.Fatalf("fence over a young unsettled fence = %v, want *DeleteInProgressError", err)
+		t.Fatalf("fence over a young unsettled fence = %v, want *orchestration.ProjectDeleteInProgressError", err)
 	}
 }
 
