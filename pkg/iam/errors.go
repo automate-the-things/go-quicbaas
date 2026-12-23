@@ -1560,7 +1560,10 @@ func (e *HRDNotFoundError) Error() string {
 }
 
 // HRDConflictError is returned when a domain/host is already registered to a
-// different tenant, or an unregister is attempted by a non-owner.
+// different tenant, or an unregister is attempted by a non-owner. On
+// registration, Owner is the holder the store confirmed with a guarded swap;
+// it is empty when the name stayed bound to another tenant but no read named
+// a holder the store confirmed.
 type HRDConflictError struct {
 	Owner string
 }
@@ -1568,6 +1571,20 @@ type HRDConflictError struct {
 // Error implements the error interface.
 func (e *HRDConflictError) Error() string {
 	return "home-realm directory: routing entry owned by another tenant"
+}
+
+// HRDRegistrationContendedError is returned when a domain/host registration
+// could not settle who owns the name: the guarded create found the name bound,
+// yet a later read found it unbound, because the binding kept changing
+// between the two. A name that stays bound to another tenant is an
+// *HRDConflictError instead.
+type HRDRegistrationContendedError struct {
+	Attempts int
+}
+
+// Error implements the error interface.
+func (e *HRDRegistrationContendedError) Error() string {
+	return "home-realm directory: registration contended: ownership unsettled after " + strconv.Itoa(e.Attempts) + " attempts"
 }
 
 // SyncInProgressError is returned when a sync is already in progress.

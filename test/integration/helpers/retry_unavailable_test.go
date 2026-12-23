@@ -18,8 +18,11 @@ package helpers
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,7 +43,8 @@ func postStatus(ctx context.Context, rawURL string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return &AuthBadStatusError{URL: rawURL, Status: resp.StatusCode}
+		body, _ := io.ReadAll(resp.Body)
+		return &AuthBadStatusError{URL: rawURL, Status: resp.StatusCode, Body: string(body)}
 	}
 	return nil
 }
@@ -53,6 +57,7 @@ func TestRetryUnavailable(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if requests.Add(1) <= 2 {
 				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"store unavailable"}`))
 				return
 			}
 			w.WriteHeader(http.StatusOK)
@@ -60,14 +65,33 @@ func TestRetryUnavailable(t *testing.T) {
 		}))
 		defer srv.Close()
 
+		var lines []string
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := retryUnavailable(ctx, func() error { return postStatus(ctx, srv.URL) })
+		ctx = withRetryLog(ctx, func(format string, args ...any) {
+			lines = append(lines, fmt.Sprintf(format, args...))
+		})
+		attempts, err := retryUnavailable(ctx, "provision", func() error { return postStatus(ctx, srv.URL) })
 		if err != nil {
 			t.Fatalf("retryUnavailable = %v, want nil", err)
 		}
 		if got := requests.Load(); got != 3 {
 			t.Errorf("server saw %d requests, want 3", got)
+		}
+		if attempts != 3 {
+			t.Errorf("attempts = %d, want 3", attempts)
+		}
+		// One line per retried attempt, naming the step, the attempt, the
+		// status and the server's reason.
+		if len(lines) != 2 {
+			t.Fatalf("logged %d lines, want 2: %q", len(lines), lines)
+		}
+		for i, line := range lines {
+			for _, want := range []string{"provision", fmt.Sprintf("attempt %d", i+1), "503", "store unavailable"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("line %d = %q, want it to contain %q", i, line, want)
+				}
+			}
 		}
 	})
 
@@ -81,10 +105,13 @@ func TestRetryUnavailable(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := retryUnavailable(ctx, func() error { return postStatus(ctx, srv.URL) })
+		attempts, err := retryUnavailable(ctx, "test", func() error { return postStatus(ctx, srv.URL) })
 		var bad *AuthBadStatusError
 		if !errors.As(err, &bad) || bad.Status != http.StatusInternalServerError {
 			t.Fatalf("retryUnavailable = %v, want *AuthBadStatusError with status 500", err)
+		}
+		if attempts != 1 {
+			t.Errorf("attempts = %d, want 1", attempts)
 		}
 		if got := requests.Load(); got != 1 {
 			t.Errorf("server saw %d requests, want 1", got)
@@ -127,7 +154,7 @@ func TestWithDefaultDeadline(t *testing.T) {
 		ctx, cancel := withDefaultDeadline(context.Background(), bound)
 		defer cancel()
 		start := time.Now()
-		err := retryUnavailable(ctx, func() error { return postStatus(ctx, srv.URL) })
+		_, err := retryUnavailable(ctx, "test", func() error { return postStatus(ctx, srv.URL) })
 		if err == nil {
 			t.Fatal("retryUnavailable = nil, want an error once the deadline passes")
 		}

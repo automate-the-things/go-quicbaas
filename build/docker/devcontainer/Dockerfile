@@ -8,7 +8,11 @@ FROM golang:${GO_VERSION}-trixie@${GO_IMAGE_DIGEST} AS base
 # The caller's module cache reaches the module fetches as the `goproxy`
 # BuildKit secret, never as a build argument: a build argument is recorded in
 # the history entry of every RUN in its scope, and the cache's address stays
-# out of every layer and history entry (scripts/ci-image-history.sh).
+# out of every layer and history entry (scripts/ci-image-history.sh). The apt
+# and npm caches arrive the same way, as the devcache_apt_proxy and
+# devcache_npm_registry secrets: each apt RUN writes the proxy into apt.conf.d
+# and removes it before the layer ends, and an unset cache leaves the build
+# on the public mirrors (go-quicbaas#3162).
 
 ENV GOTOOLCHAIN=local \
     GOPATH=/opt/go \
@@ -17,15 +21,24 @@ ENV GOTOOLCHAIN=local \
     GOWORK=off \
     PATH=/opt/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get upgrade -y; \
     rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
     useradd --uid 1000 --user-group --create-home --home-dir /home/dev dev
 
 # CVE-2026-111497: take the fixed libbrotli1 even when the base digest lags it.
-RUN apt-get update && apt-get install -y --only-upgrade libbrotli1 && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eu; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
+    apt-get update; \
+    apt-get install -y --only-upgrade libbrotli1; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -47,11 +60,14 @@ FROM base AS tools
 ENV GOMODCACHE=/tmp/tools-mod GOBIN=/opt/tools/bin GOFLAGS= CGO_ENABLED=0
 
 # xz-utils unpacks the shellcheck .tar.xz below; the golang base has no xz.
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends xz-utils; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 COPY pkg/version/toolchain.mk /tmp/toolchain.mk
 
@@ -74,8 +90,19 @@ RUN --mount=type=secret,id=goproxy \
         if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
     done; \
     go build -ldflags "-X main.Version=${gosec_version}" -o "${GOBIN}/gosec" github.com/securego/gosec/v2/cmd/gosec; \
-    cd /; rm -rf /tmp/gosec /tmp/tools-mod; \
-    "${GOBIN}/gosec" -version
+    cd /; rm -rf /tmp/gosec; \
+    "${GOBIN}/gosec" -version; \
+    # trivy from source with the image's Go and the floors: the release binary links Go 1.27.4 and x/net v0.62.0.
+    trivy_version="$(pin TRIVY_VERSION)"; \
+    mkdir /tmp/trivy; cd /tmp/trivy; \
+    go mod init build.local/trivy; \
+    go get "github.com/aquasecurity/trivy/cmd/trivy@${trivy_version}"; \
+    for floor in $(pin GO_TOOL_DEPENDENCY_FLOORS); do \
+        if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
+    done; \
+    go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${trivy_version#v}" -o "${GOBIN}/trivy" github.com/aquasecurity/trivy/cmd/trivy; \
+    cd /; rm -rf /tmp/trivy /tmp/tools-mod; \
+    "${GOBIN}/trivy" --version
 
 # The release binaries, each checked against the SHA-256 pinned beside its version.
 RUN set -eu; \
@@ -83,15 +110,10 @@ RUN set -eu; \
         [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
         printf '%s' "$v"; }; \
     case "$(uname -m)" in \
-        x86_64) arch=X86_64; trivy_asset=Linux-64bit; shellcheck_arch=x86_64 ;; \
-        aarch64) arch=AARCH64; trivy_asset=Linux-ARM64; shellcheck_arch=aarch64 ;; \
+        x86_64) arch=X86_64; shellcheck_arch=x86_64 ;; \
+        aarch64) arch=AARCH64; shellcheck_arch=aarch64 ;; \
         *) echo "no tool pins for $(uname -m)" >&2; exit 1 ;; \
     esac; \
-    trivy_version="$(pin TRIVY_VERSION)"; \
-    trivy_tarball="trivy_${trivy_version#v}_${trivy_asset}.tar.gz"; \
-    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${trivy_tarball}" "https://github.com/aquasecurity/trivy/releases/download/${trivy_version}/${trivy_tarball}"; \
-    echo "$(pin TRIVY_SHA256_${arch})  /tmp/${trivy_tarball}" | sha256sum -c -; \
-    tar -xzf "/tmp/${trivy_tarball}" -C "${GOBIN}" trivy; \
     shellcheck_version="$(pin SHELLCHECK_VERSION)"; \
     shellcheck_tarball="shellcheck-${shellcheck_version}.linux.${shellcheck_arch}.tar.xz"; \
     curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "/tmp/${shellcheck_tarball}" "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/${shellcheck_tarball}"; \
@@ -99,18 +121,20 @@ RUN set -eu; \
     tar -xJf "/tmp/${shellcheck_tarball}" -C /tmp; \
     install -m 0755 "/tmp/shellcheck-${shellcheck_version}/shellcheck" "${GOBIN}/shellcheck"; \
     rm -rf /tmp/*.tar.* "/tmp/shellcheck-${shellcheck_version}"; \
-    "${GOBIN}/trivy" --version; \
     "${GOBIN}/shellcheck" --version
 
 FROM base AS toolchain
 
 # jq, make, bash and git for the Makefile's recipes; the golang image carries make, bash, git and gcc.
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends jq xz-utils libnss-wrapper \
         nodejs npm rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 
@@ -118,8 +142,10 @@ COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 COPY sdk/typescript/package.json sdk/typescript/package-lock.json /tmp/npm-seed/sdk/typescript/
 COPY sdk/typescript/svelte-security/package.json /tmp/npm-seed/sdk/typescript/svelte-security/
 COPY sdk/javascript/package.json sdk/javascript/package-lock.json /tmp/npm-seed/sdk/javascript/
-RUN set -eu; \
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -eu; \
     export npm_config_cache=/opt/npm-cache; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
     (cd /tmp/npm-seed/sdk/typescript && npm ci --ignore-scripts --no-audit --no-fund); \
     (cd /tmp/npm-seed/sdk/javascript && npm ci --ignore-scripts --no-audit --no-fund); \
     rm -rf /tmp/npm-seed /opt/npm-cache/_logs; \
@@ -140,16 +166,25 @@ ENV GOPROXY=off HOME=/tmp GOCACHE=/tmp/go-build \
 USER dev
 WORKDIR /src
 
+# The Go build cache the integration builds start from (#3481): empty here;
+# the Makefile passes IT_GOCACHE_DIR in its place as the `gocache` build
+# context (CI restores it from the hosted Go cache main saved). It holds
+# compile results only: the binaries are built from this build's sources.
+FROM scratch AS gocache
+
 FROM base AS integration-build
 
 # The node binaries, built with the tags and flags test/integration/Dockerfile.node uses.
 ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 ARG COVER=""
 
-ENV GOPROXY=off CGO_ENABLED=0 GOOS=linux
+ENV GOPROXY=off CGO_ENABLED=0 GOOS=linux GOCACHE=/root/.cache/go-build
 
 COPY . /src
-RUN set -eu; \
+RUN --mount=type=bind,from=gocache,target=/tmp/gocache-seed \
+    set -eu; \
+    mkdir -p "$GOCACHE"; \
+    cp -a /tmp/gocache-seed/. "$GOCACHE"/; \
     if [ "${COVER}" = "1" ]; then \
         go build -cover -covermode=atomic \
             -coverpkg=github.com/jeremyhahn/go-quicbaas/pkg/server,github.com/jeremyhahn/go-quicbaas/cmd/quicbaasd \
@@ -159,15 +194,23 @@ RUN set -eu; \
     fi; \
     go build -tags "${BUILD_TAGS}" -ldflags "-w -s" -o /out/quicbaas ./cmd/quicbaas
 
+# The Go build cache integration-build left (#3481), which `make
+# it-image-gocache` exports for CI to save; it reaches no image.
+FROM scratch AS integration-gocache
+COPY --from=integration-build /root/.cache/go-build/ /
+
 # The integration image: base plus the node binaries, entrypoint and config.
 FROM base AS integration
 
 # The paths the node writes.
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends netcat-openbsd; \
     rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
     mkdir -p /data /var/log/quicbaas /var/run/quicbaas /etc/quicbaas/certs /covdata; \
     chmod 0777 /covdata
 
