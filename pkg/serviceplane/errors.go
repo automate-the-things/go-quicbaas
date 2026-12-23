@@ -90,6 +90,23 @@ func (e *ConfigRefError) Error() string {
 // Unwrap returns ErrInvalidManifest.
 func (e *ConfigRefError) Unwrap() error { return ErrInvalidManifest }
 
+// ProbeError names the manifest field of a container's probe that failed
+// validation, and why it was refused. It is an invalid manifest:
+// errors.Is(err, ErrInvalidManifest) holds.
+type ProbeError struct {
+	// Field is the refused field's path in the manifest, for example
+	// containers[1].livenessProbe.httpGet.port.
+	Field  string
+	Reason string
+}
+
+func (e *ProbeError) Error() string {
+	return fmt.Sprintf("serviceplane: invalid manifest: probe %s: %s", e.Field, e.Reason)
+}
+
+// Unwrap returns ErrInvalidManifest.
+func (e *ProbeError) Unwrap() error { return ErrInvalidManifest }
+
 // SignatureError says why a signed manifest was refused.
 type SignatureError struct {
 	KeyID  string

@@ -108,6 +108,17 @@ type Container struct {
 	Role ContainerRole `json:"role,omitempty"`
 	// Image is the image the container runs, pinned by digest.
 	Image Image `json:"image"`
+	// LivenessProbe, when set, checks that the container still works; a
+	// failed liveness probe fails the instance. Refused on an init
+	// container.
+	LivenessProbe *Probe `json:"livenessProbe,omitempty"`
+	// ReadinessProbe, when set, checks that the container can be served; an
+	// unready instance is not registered. Refused on an init container.
+	ReadinessProbe *Probe `json:"readinessProbe,omitempty"`
+	// StartupProbe, when set, holds the liveness and readiness probes until
+	// it first succeeds; a failed startup probe fails the instance. Refused
+	// on an init container.
+	StartupProbe *Probe `json:"startupProbe,omitempty"`
 }
 
 // RoleOrMain is the container's role, main when it names none.
@@ -490,7 +501,7 @@ func (m *Manifest) Validate() error {
 	case m.Class != "" && m.Class != ClassStandard && m.Class != ClassBroker:
 		return &ManifestError{Field: "class", Reason: "must be standard or broker"}
 	}
-	if err := validateContainers(m.Containers); err != nil {
+	if err := validateContainers(m.Containers, m.Ports); err != nil {
 		return err
 	}
 	if err := validateRole(m.Role); err != nil {
@@ -518,8 +529,11 @@ func (m *Manifest) Validate() error {
 // validateContainers refuses a unit with no main container, a container
 // whose name is not a DNS label or repeats another's, a role other than
 // main, init or sidecar (empty is main), and an image without a reference,
-// a provenance or a digest. Each refusal names the container's field.
-func validateContainers(cs []Container) error {
+// a provenance or a digest. Each probe a container sets is checked against
+// the manifest's ports (Probe.Validate), and a probe on an init container is
+// refused: an init container runs to completion and is never served. Each
+// refusal names the container's field.
+func validateContainers(cs []Container, ports []Port) error {
 	if len(cs) == 0 {
 		return &ManifestError{Field: "containers", Reason: "is empty: a unit needs one main container"}
 	}
@@ -551,9 +565,38 @@ func validateContainers(cs []Container) error {
 		if err := validateDigest(field+".image.digest", c.Image.Digest); err != nil {
 			return err
 		}
+		if err := validateContainerProbes(field, c, ports); err != nil {
+			return err
+		}
 	}
 	if !hasMain {
 		return &ManifestError{Field: "containers", Reason: "has no main container"}
+	}
+	return nil
+}
+
+// validateContainerProbes checks each probe c sets, at field.livenessProbe,
+// field.readinessProbe and field.startupProbe, and refuses any probe on an
+// init container.
+func validateContainerProbes(field string, c *Container, ports []Port) error {
+	for _, p := range []struct {
+		name  string
+		probe *Probe
+	}{
+		{"livenessProbe", c.LivenessProbe},
+		{"readinessProbe", c.ReadinessProbe},
+		{"startupProbe", c.StartupProbe},
+	} {
+		if p.probe == nil {
+			continue
+		}
+		at := field + "." + p.name
+		if c.RoleOrMain() == RoleInit {
+			return &ProbeError{Field: at, Reason: "is set on an init container, which runs to completion and is never served"}
+		}
+		if err := p.probe.Validate(at, ports); err != nil {
+			return err
+		}
 	}
 	return nil
 }
