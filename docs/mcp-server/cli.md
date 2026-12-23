@@ -1,46 +1,39 @@
 # MCP Server — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/mcp-server/`.
 
 Speak the **Model Context Protocol** to a QuicBaaS server from the CLI.
 
-## Why a bridge
+## The MCP endpoint
 
-The QuicBaaS daemon publishes its full MCP tool registry over HTTP on its
-**own, dedicated listener** — `server.mcp.port`, TLS-terminated like every
-other listener, but a SEPARATE port from REST/gRPC/QUIC/Unix, not a path
-mounted on any of them. The listener does not start at all unless the
-daemon's config also carries `server.mcp.enabled: true`:
+The daemon serves MCP over HTTPS at `/mcp` on its own listener,
+`server.mcp.port` (default `11443`). It is a separate port from REST, gRPC
+and QUIC, not a path on any of them. The listener starts when
+`server.mcp.enabled` is `true`, which is the default:
 
 ```yaml
 server:
   mcp:
     enabled: true
-    port: 18444   # any free port; distinct from server.rest.port etc.
+    port: 11443
 ```
 
-Point `--address` at THIS host:port, never at the REST port. A CLI or an
-MCP host aimed at the wrong port, or at a node with `mcp.enabled: false`,
-sees the identical symptom either way: the very first request 404s (see
-"The `--address` given here" below for how to tell the two apart).
+Point `--address` at this host and port, never at the REST port and never at
+the Unix socket. A wrong port and a node with `server.mcp.enabled: false`
+give the same symptom: the first request gets `404`. See
+[troubleshooting a 404](#troubleshooting-a-404).
 
-MCP hosts — Claude Code, Claude Desktop, opencode — do not dial HTTP: they
-spawn a child process and speak JSON-RPC 2.0 over its stdin/stdout.
+## Why a bridge
 
-`quicbaas mcp serve --stdio` is that missing piece. It relays each
-JSON-RPC message between the host's pipe and the configured server.
+MCP hosts such as Claude Code, Claude Desktop and opencode do not dial HTTP.
+They spawn a child process and speak JSON-RPC 2.0 over its stdin and stdout.
+`quicbaas mcp serve --stdio` is that child process. It relays each JSON-RPC
+message between the host's pipe and the server.
 
-The bridge owns **no** tool registry of its own. Tools, resources, the
-sealed-window gate, and the authorization decision point all live in the
-daemon (`pkg/api/mcp`); a client-side registry would fork that surface and
-drift. `initialize`, `tools/list`, and `tools/call` are forwarded
-verbatim, so the host negotiates directly with the server and sees the
-real tools with the server's own authorization applied.
-
-The MCP endpoint is **its own listener**: it is served on
-`server.mcp.port` at `/mcp`, only when `server.mcp.enabled: true`. It is
-not a path on the REST port, so `--address` must name the MCP port.
+The bridge has no tool registry of its own. Tools, the sealed-window gate and
+authorization all live in the daemon. The host negotiates directly with the
+server and sees the server's real tools.
 
 ## Subcommands
 
@@ -50,16 +43,26 @@ not a path on the REST port, so `--address` must name the MCP port.
 | `tools` | Call `tools/list` and print the server's reply |
 | `call <tool> [--args JSON]` | Call `tools/call` for one tool |
 
-## Transport selection
+## Flags
 
-Every verb in this group speaks MCP, so the group selects the MCP
-transport automatically. An explicit `--transport` always wins — and then
-fails loudly if it cannot carry MCP framing, rather than silently
-switching protocols.
+| Flag | Applies to | Default | Meaning |
+|------|------------|---------|---------|
+| `--stdio` | `serve` | | Serve JSON-RPC over stdin and stdout; required |
+| `--args` | `call` | no arguments | Tool arguments as a JSON object |
+| `--address` | all | | MCP endpoint, `host:port` |
+| `--transport` | all | `mcp` for this group | Transport; `grpc`, `rest`, `quic`, `unix`, `mcp` or `embedded` |
+| `--timeout` | all | `30s` | Timeout for each request |
+| `--tls` | all | | Use TLS |
+| `--tls-ca` | all | found in the data directory | CA certificate that signs the server certificate |
+| `--tls-cert`, `--tls-key` | all | | Client certificate and key for mTLS |
+| `--log-file` | all | stderr | Append logs to this file |
 
-Authentication and TLS use the same material as every other CLI command:
-the stored platform token plus `--tls-ca`, `--tls-cert`, `--tls-key`.
-`--address` and `--timeout` are honoured as usual.
+Every verb in this group speaks MCP, so the group selects the `mcp`
+transport unless `--transport` is given. An explicit `--transport` wins; if
+it cannot carry MCP, the command fails instead of switching protocols.
+
+Authentication and TLS use the same material as every other CLI command: the
+stored platform token plus `--tls-ca`, `--tls-cert` and `--tls-key`.
 
 ## quicbaas mcp serve
 
@@ -91,57 +94,55 @@ Or with any MCP host in `.mcp.json`:
 
 Behaviour:
 
-- Blocks until stdin reaches EOF or the process is interrupted
-  (`SIGINT` / `SIGTERM`).
-- A transport failure becomes a JSON-RPC error response **for that
-  request only**, so one bad call cannot desynchronize the stream.
-- Notifications (messages with no `id`) — including the host's
-  `notifications/initialized`, which completes the MCP handshake — are
-  forwarded on the same session. They take no reply, so a notification
-  the server rejects is reported on stderr, never on stdout.
-- The server's endpoint is session-based: the host's own `initialize`
-  opens the session and every later request carries it. If the server
-  expires the session mid-conversation (`404`, "session terminated"), the
-  bridge replays the handshake **once** — the host's last successful
-  `initialize`, then `notifications/initialized` — and retries the
-  request. If there is no `initialize` to replay, or the
-  recovery fails, the request gets the original error; the bridge never
-  loops.
-- Nothing but well-formed JSON-RPC is ever written to stdout; logs go to
-  stderr (or `--log-file`).
-
-`--stdio` is required. It is the only transport an MCP host can spawn;
-the flag is explicit so future transports can be added without changing
-the default behaviour.
+- Runs until stdin reaches EOF or the process gets `SIGINT` or `SIGTERM`.
+- Requests are forwarded on one session. A transport failure becomes a
+  JSON-RPC error (`-32603`) for that request only, so one bad call cannot
+  desynchronize the stream.
+- A request with no `method` gets `-32600` (`missing method`).
+- Notifications (messages with a `method` and no `id`), including the host's
+  `notifications/initialized`, are forwarded. They take no reply, so a
+  notification the server rejects is reported on stderr.
+- A message with neither `id` nor `method` is ignored, with a note on stderr.
+- The host's `initialize` opens the session. If the server ends the session
+  later, the bridge replays the host's last successful `initialize` and
+  `notifications/initialized` once, then retries the request. If there is no
+  `initialize` to replay, or the replay fails, the request gets the original
+  error; the bridge never loops.
+- Only JSON-RPC is written to stdout. Logs go to stderr, or to `--log-file`.
 
 ## quicbaas mcp tools / call
 
 ```bash
 quicbaas mcp tools
-quicbaas mcp call quicbaas_health
+quicbaas mcp call quicbaas_readiness
 quicbaas mcp call quicbaas_kv_get --args '{"entityType":"user","id":1}'
 ```
 
-Each invocation opens its own MCP session with the full lifecycle
-handshake — `initialize`, then `notifications/initialized` — before the
-real request. `--args` must be a JSON object; anything else is rejected
-locally before a request is sent. Results are printed as re-indented
-JSON — the schema belongs to the server, so the CLI does not impose a
-table shape on it.
+Each invocation opens its own MCP session: `initialize`, then
+`notifications/initialized`, then the request. `--args` must be a JSON
+object; anything else is refused before a request is sent
+(`--args must be a JSON object: ...`). The result is printed as indented
+JSON; a result that is not JSON is printed as it is.
+
+## Errors
+
+| Message | Cause |
+|---------|-------|
+| `MCP initialize failed: ...` | The session could not be opened; often the wrong port or MCP is off (see below) |
+| `the mcp commands need an MCP HTTP endpoint, but --address is the Unix socket ...` | `--address` starts with `/` or ends in `.sock`; pass `--address host:port` |
+| `--args must be a JSON object: ...` | `--args` is not a JSON object |
+| A transport error | `--transport` names a transport that cannot carry MCP |
 
 ## Troubleshooting a 404
 
-A `404` has two very different causes:
+A `404` has two causes:
 
-- **MCP is not served at this address.** The port is wrong (for example
-  the REST port), or `server.mcp.enabled` is `false`. Every request —
-  including `initialize` — gets Go's stock `404 page not found`. Because
-  `initialize` is always the first request, the MCP client reports this
-  as `server returned 4xx for initialize POST, likely a legacy SSE
-  server`. `tools` and `call` print it as
-  `MCP initialize failed: ... likely a legacy SSE server`. The bridge
-  returns it as the JSON-RPC error for the host's `initialize`.
-- **No live session.** A non-`initialize` request without a valid
+- **MCP is not served at this address.** The port is wrong (for example the
+  REST port), or `server.mcp.enabled` is `false`. Every request, including
+  `initialize`, gets `404 page not found`. `tools` and `call` print it as
+  `MCP initialize failed: ...`. The bridge returns it as the JSON-RPC error
+  for the host's `initialize`.
+- **No live session.** A request other than `initialize` without a valid
   `Mcp-Session-Id`. The CLI verbs and the bridge handle this themselves.
 
 Tell them apart by sending `initialize` directly:
@@ -160,8 +161,8 @@ A `200` with an `Mcp-Session-Id` header means the endpoint is correct. A
 
 ## Related
 
-- `quicbaas channel serve` — a *different* stdio MCP process that pushes
-  QuicBaaS events into a Claude Code session. It is an event channel, not
-  a bridge to the server's tool registry.
-- `--transport mcp` on any other command group — routes that command's
-  typed SDK call over MCP tool invocations.
+- `quicbaas channel serve` is a different stdio MCP process. It pushes
+  QuicBaaS events into a Claude Code session; it does not bridge to the
+  server's tools.
+- `--transport mcp` on any other command group sends that command's SDK call
+  as an MCP tool call.

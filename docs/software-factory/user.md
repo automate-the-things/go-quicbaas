@@ -1,107 +1,63 @@
 # Software Factory — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
-> Task-oriented usage, in the order tasks are done: discover and register a
-> project, tune the prompts, manage pooled accounts. Binding the SDLC module,
-> handing over an issue and unblocking the factory are in
-> [../sdlc/user.md](../sdlc/user.md); projects and accounts have their own
-> guides in [../projects/user.md](../projects/user.md) and
-> [../accounts/user.md](../accounts/user.md). Feature folder:
-> `docs/software-factory/`. Conflicts with this document are defects.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+
+This guide shows how to find projects set up for coding agents, how to change
+the instructions agents receive, and how to give them provider accounts.
 
 Starting the server, spawning and prompting sessions, tasks, inference and the
 container and Claude Code setup guides are in
 [../orchestration/user.md](../orchestration/user.md); adding and running fleet
 nodes is in [../agent-fleet/user.md](../agent-fleet/user.md). The tasks below
-assume a running server and a spawned session.
+assume a running server.
 
 ## Discover and register agentic projects
 
-The orchestrator discovers agent-enabled projects by scanning a directory tree
-for convention-based marker files. Discovery is the first step before
-registration, session spawning, or task decomposition; creating the Project
-record itself is `quicbaas project create` ([projects/cli.md](../projects/cli.md)),
-and the record it creates is described in [projects/](../projects/architecture.md).
+Discovery finds directories that are set up for coding agents. It is a tool
+for an agent connected over MCP, and a REST call. It does not create a Project
+record; `quicbaas project create` does ([projects](../projects/user.md)).
 
-### How It Works
-
-The `quicbaas_orchestrator_discover` MCP tool calls `AgentService.DiscoverProjects`, which:
-
-1. Validates and resolves the `root_path` to an absolute path
-2. Reads the immediate children of the root directory
-3. For each child directory, calls `scanProjectDir` which checks for:
-   - `CLAUDE.md` in the directory root (project root marker)
-   - `.claude/agents/*.md` files (agent definitions)
-4. Also checks the root directory itself as a potential project
-5. Returns all directories that contain at least one marker
-
-A directory is considered a project if it has a `CLAUDE.md` file, agent definition files, or both.
-
-### Marker Files
+Call `quicbaas_orchestrator_discover` with `root_path`, the directory to scan.
+The server looks at that directory and its immediate children, no deeper, and
+returns each one that has at least one of these:
 
 | File | Purpose |
-|------|---------|
-| `CLAUDE.md` | Marks a directory as a project root. Contains project instructions and conventions. |
-| `.claude/agents/<name>.md` | Defines a subagent. Each `.md` file in this directory is collected as an agent file. |
+|---|---|
+| `CLAUDE.md` | project instructions and conventions |
+| `.claude/agents/<name>.md` | one agent definition |
 
-### Discovered Project Fields
-
-Each discovered project contains:
-
-```json
-{
-  "name": "software",
-  "path": "/workspace/software",
-  "has_claude_md": true,
-  "has_agents": true,
-  "agent_files": [
-    "/workspace/software/.claude/agents/go-quicbaas.md"
-  ]
-}
-```
-
-### Example Directory Structure
+For example, scanning `/workspace` finds `shop` and `billing` here, and skips
+`notes`:
 
 ```
 /workspace/
-  software/
+  shop/
     CLAUDE.md
-    .claude/agents/
-      backend-architect.md
-      golang-pro.md
-  another-project/
+    .claude/agents/backend.md
+  billing/
     CLAUDE.md
-  not-a-project/
+  notes/
     main.go
 ```
 
-Scanning `/workspace/` discovers `software` (has both markers) and `another-project` (has `CLAUDE.md`). The `not-a-project` directory is skipped.
+Each result looks like this:
 
-### MCP Tool
-
+```json
+{
+  "name": "shop",
+  "path": "/workspace/shop",
+  "has_claude_md": true,
+  "has_agents": true,
+  "agent_files": ["/workspace/shop/.claude/agents/backend.md"]
+}
 ```
-Tool:     quicbaas_orchestrator_discover
-Required: root_path (string) - absolute path to scan
-```
 
-### Registration
+For a deeper tree, call it once for each parent directory.
 
-After discovery, projects are registered via `quicbaas_orchestrator_register` which stores them in a `sync.Map` keyed by a generated project ID. Registration adds configuration that discovery does not capture:
-
-- `dependencies` - IDs of projects this project depends on
-- `default_backend` - preferred agent backend (e.g., "claude", "ollama")
-- `default_model` - preferred model for sessions
-- `labels` - key-value metadata for categorization
-
-Registered projects are stored in-memory. Tenant-scoped persistence is planned for a future release.
-
-### Scan Depth
-
-Discovery scans one level deep from the root path plus the root itself. It does not recurse into nested subdirectories. To discover projects in a deep hierarchy, call discover on each parent directory or restructure projects as immediate children of the scan root.
-
-### Build Tags
-
-Project discovery is always compiled. The MCP tool layer requires the `mcp` build tag.
+`quicbaas_orchestrator_register` then records a project by `name` and `path`,
+and can add `dependencies` (IDs of other registered projects),
+`default_backend`, `default_model` and `labels`. The registration is kept in
+memory and is lost when the server restarts.
 
 ## Bind a project and follow one issue
 
@@ -111,9 +67,9 @@ request and working the attention inbox are in
 
 ## Tune the prompts
 
-Every instruction the Software Factory sends an agent — the worker charter,
-the review framing, the lead's decomposition prompt — belongs to a prompt set.
-The system tenant's defaults are markdown embedded in the binary; a tenant or
+Every instruction the Software Factory sends an agent, except the triage
+charter, belongs to a prompt set.
+The defaults ship with the server; a tenant or
 a project overrides one with `quicbaas prompts`:
 
 ```bash
@@ -126,15 +82,16 @@ quicbaas prompts reset sdlc worker_charter --project my-app --expected-version 1
 ```
 
 Every write is a new revision with its note; `history` lists them and
-`rollback` restores one. The model is in [prompt-sets.md](prompt-sets.md);
+`rollback` restores one. Scopes are explained in
+[Prompt sets](engineering.md#prompt-sets);
 the verbs and flags are in [cli.md](cli.md#quicbaas-prompts).
 
 ## Manage pooled provider accounts
 
-A tenant can hold a pool of provider logins — Anthropic/Claude seats,
-OpenAI/Codex keys, OpenCode provider configs — and spawn a session against one
-instead of the host's shared identity. Import one, make it the default and
-spawn against it:
+A tenant can hold a pool of provider logins (Claude seats, Codex keys,
+OpenCode provider configurations) and spawn a session against one
+instead of the host's shared identity. Import one, then let a
+spawn choose from the pool:
 
 ```bash
 claude setup-token > ./token.txt
