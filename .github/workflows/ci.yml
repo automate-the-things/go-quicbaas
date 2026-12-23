@@ -3022,12 +3022,14 @@ jobs:
         if: ${{ always() && runner.environment == 'self-hosted' }}
         run: scripts/ci-buildx-builder.sh rm
 
-  # CUSTOMIZE (#3000): the secure-analyzer passes and their self-test, split
-  # out of make lint, one matrix leg each (the self-test as three legs, one
-  # per stage), in parallel beside the lint job.
-  # CI Gate needs this job; with lint and lint-vet it runs all of make lint.
+  # CUSTOMIZE (#3000, #3437): the secure analyzer's unit tag sets, split out
+  # of make lint, one step each on one runner, so the passes share one build
+  # cache and one toolchain setup. #3215: a pull_request run runs maximal and
+  # minimal; every other event runs all five, so the merge queue checks every
+  # pass before main moves. CI Gate needs this job; with lint and lint-vet it
+  # runs all of make lint (test/buildgates/ci_lint_fanout_test.go).
   lint-secure-analyzer:
-    name: Lint secure-analyzer (${{ matrix.pass }})
+    name: Lint secure-analyzer (unit tag sets)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
@@ -3041,15 +3043,6 @@ jobs:
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        pass: [maximal, standard, lean, minimal, desktop, integration, self-test-planted, self-test-hardware, self-test-clean]   # CUSTOMIZE (#3000): make secure-analyzer-<pass>
-        # #3215: a pull_request run runs two passes, maximal and minimal; a
-        # merge_group, push, schedule or dispatch run runs all nine, so the
-        # merge queue checks every pass before main moves. CI Gate reads only
-        # this job's aggregate result, so the gate does not change.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pass":"standard"},{"pass":"lean"},{"pass":"desktop"},{"pass":"integration"},{"pass":"self-test-planted"},{"pass":"self-test-hardware"},{"pass":"self-test-clean"}]' || '[]') }}
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -3241,12 +3234,26 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}
             ${{ steps.gocache.outputs.class }}
 
-      # CUSTOMIZE (#3000): one secure-analyzer pass of make lint per leg.
-      - name: make secure-analyzer-${{ matrix.pass }}
+      # CUSTOMIZE (#3000, #3437): one step per target; a failed step stops no other.
+      - name: make secure-analyzer-maximal
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          PASS: ${{ matrix.pass }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-$PASS GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-maximal GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-minimal
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-minimal GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-standard
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-standard GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-lean
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-lean GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-desktop
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-desktop GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Tear down
         if: always()
@@ -3256,11 +3263,13 @@ jobs:
         if: ${{ always() && runner.environment == 'self-hosted' }}
         run: scripts/ci-buildx-builder.sh rm
 
-  # CUSTOMIZE (#3000): the go vet passes (vet-integration) split out of make
-  # lint, one matrix leg each, in parallel beside the lint job. CI Gate needs
-  # this job; with lint and lint-secure-analyzer it runs all of make lint.
+  # CUSTOMIZE (#3000, #3437): the go vet passes (vet-integration), the secure
+  # analyzer's integration pass and its self-test, split out of make lint, one
+  # step each on one runner. #3215: a pull_request run runs the three go vet
+  # passes; every other event runs all seven steps. CI Gate needs this job;
+  # with lint and lint-secure-analyzer it runs all of make lint.
   lint-vet:
-    name: Lint go vet (${{ matrix.pass }})
+    name: Lint go vet, analyzer integration and self-test
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain]   # v1.34; v1.85.0
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
@@ -3274,10 +3283,6 @@ jobs:
     permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
       contents: read
       packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        pass: [tree, hardware, sdk]   # CUSTOMIZE (#3000): make vet-integration-<pass>
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -3469,12 +3474,34 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}
             ${{ steps.gocache.outputs.class }}
 
-      # CUSTOMIZE (#3000): one go vet pass of make lint per leg.
-      - name: make vet-integration-${{ matrix.pass }}
+      # CUSTOMIZE (#3000, #3437): one step per target; a failed step stops no other.
+      - name: make vet-integration-tree
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        env:
-          PASS: ${{ matrix.pass }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet-integration-$PASS GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet-integration-tree GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make vet-integration-hardware
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet-integration-hardware GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make vet-integration-sdk
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make vet-integration-sdk GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-integration
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-integration GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-self-test-planted
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-self-test-planted GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-self-test-hardware
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-self-test-hardware GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+
+      - name: make secure-analyzer-self-test-clean
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name != 'pull_request' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make secure-analyzer-self-test-clean GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Tear down
         if: always()
