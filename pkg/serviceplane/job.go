@@ -257,6 +257,9 @@ func decodeJobManifest(payload []byte) (*JobManifest, error) {
 	if err := checkJobLimits(payload); err != nil {
 		return nil, err
 	}
+	if err := refuseNullHealth(payload); err != nil {
+		return nil, err
+	}
 	return &j, nil
 }
 

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -312,5 +313,128 @@ func TestVerify_RestartPolicyNames(t *testing.T) {
 	var me *ManifestError
 	if !errors.As(err, &me) || me.Field != "restartPolicy" || !errors.Is(err, ErrInvalidManifest) {
 		t.Fatalf("a job with restartPolicy: VerifyJob = %v, want a ManifestError on restartPolicy", err)
+	}
+}
+
+// setRaw returns doc with the value at path, a key per object and an index
+// per array, replaced by raw; a missing last key is added.
+func setRaw(t *testing.T, doc json.RawMessage, path []string, raw string) json.RawMessage {
+	t.Helper()
+	if len(path) == 0 {
+		return json.RawMessage(raw)
+	}
+	var out []byte
+	var err error
+	if i, aerr := strconv.Atoi(path[0]); aerr == nil {
+		var arr []json.RawMessage
+		if err := json.Unmarshal(doc, &arr); err != nil || i >= len(arr) {
+			t.Fatalf("path %v: no element %d in %s", path, i, doc)
+		}
+		arr[i] = setRaw(t, arr[i], path[1:], raw)
+		out, err = json.Marshal(arr)
+	} else {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(doc, &obj); err != nil {
+			t.Fatalf("path %v: %s is not an object: %v", path, doc, err)
+		}
+		obj[path[0]] = setRaw(t, obj[path[0]], path[1:], raw)
+		out, err = json.Marshal(obj)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// execProbed is unitManifest with an exec probe of each kind, each with a
+// timing, which a service, a release and a job (that declares no ports)
+// all accept.
+func execProbed() *Manifest {
+	m := unitManifest()
+	m.Ports = nil
+	m.Containers[1].LivenessProbe = &Probe{Exec: &ExecProbe{Command: []string{"/bin/live"}}, FailureThreshold: intp(4)}
+	m.Containers[2].ReadinessProbe = &Probe{Exec: &ExecProbe{Command: []string{"/bin/ready", "--now"}}, PeriodSeconds: intp(5)}
+	m.Containers[2].StartupProbe = &Probe{Exec: &ExecProbe{Command: []string{"/bin/start"}}, InitialDelaySeconds: intp(2)}
+	return m
+}
+
+// TestVerify_RefusesANullProbeOrPolicy signs, in each of the three signed
+// forms, payloads that write a probe, a field inside one or the restart
+// policy as null, which a struct decode reads as absent, and expects the
+// refusal to name the field; the same payload without the null verifies.
+func TestVerify_RefusesANullProbeOrPolicy(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	marshal := func(v any) json.RawMessage {
+		body, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	rel := validRelease()
+	rel.Manifest = *execProbed()
+	job := &JobManifest{Manifest: *execProbed(), Completions: intp(1)}
+	job.Name = "nightly"
+	forms := []struct {
+		name   string
+		base   json.RawMessage
+		prefix []string
+		verify func([]byte) error
+	}{
+		{"manifest", marshal(execProbed()), nil, func(p []byte) error {
+			_, err := ring.Verify(&SignedManifest{Payload: p, KeyID: "k1", Signature: ed25519.Sign(key, append([]byte(manifestDomain), p...))})
+			return err
+		}},
+		{"release", marshal(rel), []string{"manifest"}, func(p []byte) error {
+			_, err := ring.VerifyRelease(&SignedRelease{Payload: p, KeyID: "k1", Signature: ed25519.Sign(key, append([]byte(releaseDomain), p...))})
+			return err
+		}},
+		{"job", marshal(job), nil, func(p []byte) error {
+			_, err := ring.VerifyJob(&SignedJob{Payload: p, KeyID: "k1", Signature: ed25519.Sign(key, append([]byte(jobDomain), p...))})
+			return err
+		}},
+	}
+	cases := []struct {
+		name  string
+		path  []string
+		raw   string
+		field string
+		probe bool // a ProbeError; else a ManifestError
+	}{
+		{"null liveness probe", []string{"containers", "1", "livenessProbe"}, `null`, "containers[1].livenessProbe", true},
+		{"null readiness probe", []string{"containers", "2", "readinessProbe"}, `null`, "containers[2].readinessProbe", true},
+		{"null startup probe", []string{"containers", "2", "startupProbe"}, `null`, "containers[2].startupProbe", true},
+		{"null probe where none is set", []string{"containers", "1", "readinessProbe"}, `null`, "containers[1].readinessProbe", true},
+		{"null timing", []string{"containers", "2", "readinessProbe", "periodSeconds"}, `null`, "containers[2].readinessProbe.periodSeconds", true},
+		{"null unset timing", []string{"containers", "1", "livenessProbe", "timeoutSeconds"}, `null`, "containers[1].livenessProbe.timeoutSeconds", true},
+		{"null handler beside a set one", []string{"containers", "1", "livenessProbe", "httpGet"}, `null`, "containers[1].livenessProbe.httpGet", true},
+		{"null exec", []string{"containers", "2", "startupProbe", "exec"}, `null`, "containers[2].startupProbe.exec", true},
+		{"null in exec.command", []string{"containers", "2", "readinessProbe", "exec", "command"}, `[null,"--now"]`, "containers[2].readinessProbe.exec.command[0]", true},
+		{"null argument in exec.command", []string{"containers", "2", "readinessProbe", "exec", "command"}, `["/bin/ready",null]`, "containers[2].readinessProbe.exec.command[1]", true},
+		{"null restart policy", []string{"restartPolicy"}, `null`, "restartPolicy", false},
+	}
+	for _, f := range forms {
+		if err := f.verify(f.base); err != nil {
+			t.Fatalf("%s without a null: %v", f.name, err)
+		}
+		for _, tc := range cases {
+			t.Run(f.name+"/"+tc.name, func(t *testing.T) {
+				payload := setRaw(t, f.base, append(append([]string{}, f.prefix...), tc.path...), tc.raw)
+				err := f.verify(payload)
+				if tc.probe {
+					wantProbeField(t, err, tc.field)
+				} else {
+					wantManifestField(t, err, tc.field)
+				}
+			})
+		}
+	}
+
+	// Two nulls in one probe name the first key in sorted order, so the
+	// error does not depend on the order the payload wrote them in.
+	for _, raw := range []string{`{"exec":{"command":["/bin/x"]},"timeoutSeconds":null,"periodSeconds":null}`, `{"periodSeconds":null,"exec":{"command":["/bin/x"]},"timeoutSeconds":null}`} {
+		payload := setRaw(t, forms[0].base, []string{"containers", "1", "livenessProbe"}, raw)
+		wantProbeField(t, forms[0].verify(payload), "containers[1].livenessProbe.periodSeconds")
 	}
 }
