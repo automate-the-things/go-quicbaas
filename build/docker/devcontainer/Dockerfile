@@ -126,13 +126,14 @@ RUN set -eu; \
 FROM base AS toolchain
 
 # jq, make, bash and git for the Makefile's recipes; the golang image carries make, bash, git and gcc.
+# libssl-dev because the tests link against libcrypto (-lcrypto).
 RUN --mount=type=secret,id=devcache_apt_proxy \
     set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends jq xz-utils libnss-wrapper \
-        rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev; \
+        rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev; \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
