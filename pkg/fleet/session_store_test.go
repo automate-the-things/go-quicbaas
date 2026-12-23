@@ -57,11 +57,12 @@ func openTestSessionStore(t *testing.T) (*sessionStore, qrdbsdk.Storage) {
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
-	d, err := qrdbsdk.NewDAO(newStorageKVStore(stg), sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
+	kv := newStorageKVStore(stg)
+	d, err := qrdbsdk.NewDAO(kv, sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
 	if err != nil {
 		t.Fatalf("NewDAO: %v", err)
 	}
-	return &sessionStore{dao: d}, stg
+	return &sessionStore{dao: d, kv: kv}, stg
 }
 
 // TestSessionStore_RecordsSurviveARestart: a record written by one runtime is
@@ -416,7 +417,7 @@ func openHookedSessionStore(t *testing.T, wrap func(qrdbsdk.Storage) qrdbsdk.Sto
 	if err != nil {
 		t.Fatalf("NewDAO: %v", err)
 	}
-	return &sessionStore{dao: d}, hooked, stg
+	return &sessionStore{dao: d, kv: kv}, hooked, stg
 }
 
 // interference is an operation that runs beside the one under test.
@@ -602,5 +603,111 @@ func TestSessionStore_ListIsNotShiftedByARemove(t *testing.T) {
 	}
 	if err != nil || len(got) != sessionLoadPageSize+1 {
 		t.Fatalf("list = %d sessions, %v; want %d and nil", len(got), err, sessionLoadPageSize+1)
+	}
+}
+
+// TestSessionStore_ListKeepsThePagesReadBeforeAFailure: a page that fails
+// after earlier pages were read returns those pages with the typed error.
+func TestSessionStore_ListKeepsThePagesReadBeforeAFailure(t *testing.T) {
+	t.Parallel()
+	store, hooked, _ := openHookedSessionStore(t, nil)
+	putSessions(t, store, sessionLoadPageSize+1)
+	sentinel := errors.New("page 2 cannot be read")
+	// Page 1 makes two scans; the third is the count of page 2.
+	hooked.arm("Scan", 3, func() error { return sentinel })
+
+	got, err := listIDs(t, store)
+	var decodeErr *PersistSessionDecodeError
+	if !errors.As(err, &decodeErr) || !errors.Is(err, sentinel) {
+		t.Fatalf("list over a failed page = %v, want *PersistSessionDecodeError wrapping the page's error", err)
+	}
+	if len(got) != sessionLoadPageSize {
+		t.Fatalf("list returned %d sessions alongside the error, want the %d of page 1", len(got), sessionLoadPageSize)
+	}
+}
+
+// failingGetStorage is a storage engine whose Get fails for one key.
+type failingGetStorage struct {
+	qrdbsdk.Storage
+	failKey atomic.Pointer[string]
+	err     error
+}
+
+func (f *failingGetStorage) Get(key []byte) ([]byte, error) {
+	if k := f.failKey.Load(); k != nil && *k == string(key) {
+		return nil, f.err
+	}
+	return f.Storage.Get(key)
+}
+
+// recordKey finds the storage key of sessionID's record.
+func recordKey(t *testing.T, stg qrdbsdk.Storage, sessionID string) []byte {
+	t.Helper()
+	keys, err := stg.List(nil)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	for _, k := range keys {
+		if strings.HasSuffix(string(k), fmt.Sprint(sessionEntityID(sessionID))) {
+			return k
+		}
+	}
+	t.Fatalf("no record key of %s in %q", sessionID, keys)
+	return nil
+}
+
+// TestSessionStore_ListKeepsTheRecordsBesideAnUnreadableFile: one record
+// file that cannot be read leaves the others readable, and the error names
+// the read's cause.
+func TestSessionStore_ListKeepsTheRecordsBesideAnUnreadableFile(t *testing.T) {
+	t.Parallel()
+	sentinel := errors.New("record file cannot be read")
+	failing := &failingGetStorage{err: sentinel}
+	store, _, stg := openHookedSessionStore(t, func(inner qrdbsdk.Storage) qrdbsdk.Storage {
+		failing.Storage = inner
+		return failing
+	})
+	putSessions(t, store, 3)
+	key := string(recordKey(t, stg, "ses-1"))
+	failing.failKey.Store(&key)
+
+	got, err := listIDs(t, store)
+	var decodeErr *PersistSessionDecodeError
+	if !errors.As(err, &decodeErr) || !errors.Is(err, sentinel) {
+		t.Fatalf("list over an unreadable file = %v, want *PersistSessionDecodeError wrapping the read's error", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("list returned %v alongside the error, want ses-0 and ses-2", got)
+	}
+	for _, id := range got {
+		if id == "ses-1" {
+			t.Fatalf("list returned the unreadable ses-1: %v", got)
+		}
+	}
+}
+
+// TestSessionStore_AnUnreadableRecordIsReportedAcrossPages: a record that
+// cannot be decoded is reported when the records span more than one page,
+// and no record is returned twice.
+func TestSessionStore_AnUnreadableRecordIsReportedAcrossPages(t *testing.T) {
+	t.Parallel()
+	store, stg := openTestSessionStore(t)
+	ids := putSessions(t, store, sessionLoadPageSize+2)
+	first := firstSessionByEntityID(ids)
+	if err := stg.Set(recordKey(t, stg, first), []byte("{not json")); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+
+	got, err := store.list(context.Background())
+	var decodeErr *PersistSessionDecodeError
+	if !errors.As(err, &decodeErr) {
+		t.Fatalf("list over an unreadable record = %v, want *PersistSessionDecodeError", err)
+	}
+	seen := make(map[string]bool, len(got))
+	for _, p := range got {
+		seen[p.SessionID] = true
+	}
+	if len(got) != sessionLoadPageSize+1 || len(seen) != sessionLoadPageSize+1 || seen[first] {
+		t.Fatalf("list returned %d sessions (%d distinct) alongside the error, want the %d readable", len(got), len(seen), sessionLoadPageSize+1)
 	}
 }

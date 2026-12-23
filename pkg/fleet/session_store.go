@@ -75,6 +75,8 @@ func (e *SessionIDCollisionError) Error() string {
 // through a go-qrdb GenericDAO over go-qrdb's file storage engine.
 type sessionStore struct {
 	dao qrdbsdk.GenericDAO[*sessionRecord]
+	// kv is the key-value store under dao; list reads its scan read error.
+	kv *storageKVStore
 	// mu makes the ownership check and the write that follows it one step,
 	// and keeps the records still while list reads its pages: the DAO's only
 	// guarded write is SaveIfAbsent, so a record could otherwise be stored
@@ -88,12 +90,13 @@ func openSessionStore(dir string) (*sessionStore, error) {
 	if err != nil {
 		return nil, &PersistSessionIOError{Op: "open-store", Path: dir, Err: err}
 	}
-	d, err := qrdbsdk.NewDAO(newStorageKVStore(stg), sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
+	kv := newStorageKVStore(stg)
+	d, err := qrdbsdk.NewDAO(kv, sessionEntityType, func() *sessionRecord { return &sessionRecord{} })
 	if err != nil {
 		_ = stg.Close()
 		return nil, &PersistSessionIOError{Op: "open-dao", Path: dir, Err: err}
 	}
-	return &sessionStore{dao: d}, nil
+	return &sessionStore{dao: d, kv: kv}, nil
 }
 
 // put stores rec. A record already held by the same session is replaced; a
@@ -144,16 +147,25 @@ func (s *sessionStore) remove(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// list returns every record, page by page. When any record cannot be read
-// it returns the readable ones with *PersistSessionDecodeError.
+// list returns every record, page by page. A page that fails, and a record
+// that cannot be read or decoded, both return the readable records with
+// *PersistSessionDecodeError, which wraps the cause.
 func (s *sessionStore) list(ctx context.Context) ([]PersistedSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []PersistedSession
+	seen := make(map[string]bool)
 	total := 0
 	q := qrdbsdk.PageQuery{Page: 1, PageSize: sessionLoadPageSize}
 	err := s.dao.ForEachPage(ctx, q, func(page qrdbsdk.PageResult[*sessionRecord]) error {
+		// A record the DAO cannot decode is not counted towards its page but
+		// is counted in the next page's offset, so the next page can return
+		// a record again; it is kept once.
 		for _, rec := range page.Entities {
+			if seen[rec.SessionID] {
+				continue
+			}
+			seen[rec.SessionID] = true
 			out = append(out, rec.persisted())
 		}
 		if page.Total > total {
@@ -162,12 +174,18 @@ func (s *sessionStore) list(ctx context.Context) ([]PersistedSession, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, &PersistSessionDecodeError{Path: sessionEntityType, Err: err}
+		return out, &PersistSessionDecodeError{Path: sessionEntityType, Err: err}
 	}
 	// The DAO's pages leave out a record they cannot decode but count it in
 	// Total; the shortfall is reported, not lost.
 	if unreadable := total - len(out); unreadable > 0 {
-		return out, &PersistSessionDecodeError{Path: sessionEntityType, Err: fmt.Errorf("%d of %d records unreadable", unreadable, total)}
+		cause := fmt.Errorf("%d of %d records unreadable", unreadable, total)
+		if s.kv != nil {
+			if readErr := s.kv.lastScanReadErr(); readErr != nil {
+				cause = fmt.Errorf("%d of %d records unreadable: %w", unreadable, total, readErr)
+			}
+		}
+		return out, &PersistSessionDecodeError{Path: sessionEntityType, Err: cause}
 	}
 	return out, nil
 }
@@ -179,6 +197,16 @@ func (s *sessionStore) list(ctx context.Context) ([]PersistedSession, error) {
 type storageKVStore struct {
 	mu  sync.Mutex
 	stg qrdbsdk.Storage
+	// scanReadErr is the first value the last Scan could not read, wrapped
+	// with its key; nil when that scan read every value.
+	scanReadErr error
+}
+
+// lastScanReadErr returns the first value the last Scan could not read.
+func (k *storageKVStore) lastScanReadErr() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.scanReadErr
 }
 
 func newStorageKVStore(stg qrdbsdk.Storage) *storageKVStore {
@@ -247,7 +275,10 @@ func (k *storageKVStore) listLocked(prefix string) ([]string, error) {
 
 // Scan calls fn for each pair under prefix in ascending key order. The pairs
 // are read under the lock and fn runs after it is released, so fn may call
-// back into the store.
+// back into the store. A value that cannot be read is passed as nil and the
+// first such error is kept (lastScanReadErr): the DAO counts that record and
+// cannot decode it, so the caller sees it as unreadable beside the readable
+// ones instead of losing every record to one bad file.
 func (k *storageKVStore) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -257,6 +288,7 @@ func (k *storageKVStore) Scan(ctx context.Context, prefix string, fn func(key st
 		value []byte
 	}
 	k.mu.Lock()
+	k.scanReadErr = nil
 	keys, err := k.listLocked(prefix)
 	if err != nil {
 		k.mu.Unlock()
@@ -266,8 +298,11 @@ func (k *storageKVStore) Scan(ctx context.Context, prefix string, fn func(key st
 	for _, key := range keys {
 		value, getErr := k.stg.Get([]byte(key))
 		if getErr != nil {
-			k.mu.Unlock()
-			return getErr
+			if k.scanReadErr == nil {
+				k.scanReadErr = fmt.Errorf("read %q: %w", key, getErr)
+			}
+			pairs = append(pairs, pair{key: key})
+			continue
 		}
 		if value != nil {
 			pairs = append(pairs, pair{key: key, value: value})
