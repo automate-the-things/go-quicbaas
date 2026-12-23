@@ -54,9 +54,10 @@ var (
 
 	// Root command.
 	rootCmd = &cobra.Command{
-		Use:          "quicbaas",
-		Short:        "QuicBaaS CLI - multi-model database, AI platform, and BaaS client",
-		SilenceUsage: true,
+		Use:           "quicbaas",
+		Short:         "QuicBaaS CLI - multi-model database, AI platform, and BaaS client",
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		Long: `QuicBaaS CLI is the command-line client for the QuicBaaS multi-model distributed
 database and Backend-as-a-Service platform.
 
@@ -536,6 +537,7 @@ func main() {
 	}
 
 	if err := rootCmd.Execute(); err != nil {
+		printCommandError(os.Stderr, err)
 		os.Exit(1)
 	}
 }
