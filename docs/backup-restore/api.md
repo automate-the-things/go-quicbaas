@@ -39,7 +39,7 @@ Dedicated transport handlers: rest=yes, grpc=no, mcp=no; embedded routes registe
 |---|---|---|---|---|---|---|
 | `Create` | `POST /api/v1/backups` | yes | MISSING | MISSING | yes | `backup:create` |
 | `List` | `GET /api/v1/backups` | yes | MISSING | MISSING | yes | `backup:list` |
-| `Restore` | `POST /api/v1/backups/{id}/restore` | yes | MISSING | MISSING | yes | `backup:create` |
+| `Restore` | `POST /api/v1/backups/{id}/restore` | yes | MISSING | MISSING | yes | `backup:restore` |
 
 ### go-qrdb's backup service — `Storage().QRDBBackup()`
 
