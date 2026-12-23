@@ -14,6 +14,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,8 @@ import (
 // ObjectSDKClientFactory returns the SDK object-storage client the object
 // verbs use and the function that releases it. A verb defers the release on
 // success and error alike; on --transport embedded it also stops the
-// in-process node and removes its temporary directory. The release is nil
+// in-process node, whose catalog and objects stay under the data directory
+// (embeddedObjectStateDir) for the next invocation. The release is nil
 // only when the error is not.
 type ObjectSDKClientFactory func() (quicbaas.ObjectStorageClient, func(), error)
 
@@ -66,11 +68,13 @@ func createSDKObjectStorageClient() (quicbaas.ObjectStorageClient, func(), error
 	if err != nil {
 		// Building the options may already have started the embedded node.
 		_ = shutdownEmbeddedServer()
+		setEmbeddedStateDir("")
 		return nil, nil, err
 	}
 	client, err := objectSDKNewClient(address, opts...)
 	if err != nil {
 		_ = shutdownEmbeddedServer()
+		setEmbeddedStateDir("")
 		return nil, nil, errors.Wrapf(err, errors.ErrUnavailable, "createSDKObjectStorageClient", "failed to create SDK client")
 	}
 	objectSDKClient = client
@@ -89,10 +93,21 @@ func releaseObjectSDKClient() {
 		_ = client.Close()
 	}
 	_ = shutdownEmbeddedServer()
+	setEmbeddedStateDir("")
 }
 
 // buildObjectSDKClientOptions is the shared SDK client's options followed by
 // the object command's retry policy.
+// embeddedObjectStateDir is where the object verbs' embedded node keeps its
+// state between invocations: <data-dir>/embedded.
+func embeddedObjectStateDir() string {
+	dir := dataDir
+	if dir == "" {
+		dir = "data"
+	}
+	return filepath.Join(dir, "embedded")
+}
+
 func buildObjectSDKClientOptions() ([]quicbaas.Option, error) {
 	if objectMaxRetries < 0 {
 		return nil, errors.Newf(errors.ErrInvalidInput, "object", "--max-retries cannot be negative: %d", objectMaxRetries)
@@ -100,6 +115,10 @@ func buildObjectSDKClientOptions() ([]quicbaas.Option, error) {
 	if objectRetryBackoff < 0 {
 		return nil, errors.Newf(errors.ErrInvalidInput, "object", "--retry-backoff cannot be negative: %s", objectRetryBackoff)
 	}
+	// On --transport embedded the node keeps its catalog and objects under the
+	// data directory, so an object put by one invocation is there for the
+	// next; other transports never start the node and ignore it.
+	setEmbeddedStateDir(embeddedObjectStateDir())
 	opts, err := buildSDKClientOptions()
 	if err != nil {
 		return nil, err

@@ -21,48 +21,35 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
 // useEmbeddedObjectCLI points the object verbs at --transport embedded with
-// the real SDK client, restoring every global in t.Cleanup. The returned
-// pointer holds the temporary directory of the last embedded node a verb
-// started.
-func useEmbeddedObjectCLI(t *testing.T, keepNode bool) *string {
+// the real SDK client and the production release, with --data-dir in a
+// temporary directory, restoring every global in t.Cleanup. It returns the
+// state directory the embedded node keeps its catalog and objects in.
+func useEmbeddedObjectCLI(t *testing.T) string {
 	t.Helper()
 	useFakeObjectSDK(t, &fakeObjectSDK{})
-	origAddr, origTransport, origTimeout := address, transport, globalTimeout
+	origAddr, origTransport, origTimeout, origDataDir := address, transport, globalTimeout, dataDir
 	origClient := objectSDKClient
 	t.Cleanup(func() {
 		releaseObjectSDKClient()
-		address, transport, globalTimeout = origAddr, origTransport, origTimeout
+		address, transport, globalTimeout, dataDir = origAddr, origTransport, origTimeout, origDataDir
 		objectSDKClient = origClient
 	})
 	require.NoError(t, shutdownEmbeddedServer())
 	objectSDKClient = nil
 	address, transport, globalTimeout = "embedded", "embedded", 30*time.Second
-
-	var tempDir string
-	objectSDKClientFactory = func() (quicbaas.ObjectStorageClient, func(), error) {
-		client, release, err := createSDKObjectStorageClient()
-		if es := embeddedServerHolder.Load(); es != nil {
-			tempDir = es.tempDir
-		}
-		if err != nil || !keepNode {
-			return client, release, err
-		}
-		// The test releases the node itself, after the last verb.
-		return client, func() {}, nil
-	}
-	return &tempDir
+	dataDir = t.TempDir()
+	objectSDKClientFactory = createSDKObjectStorageClient
+	return embeddedObjectStateDir()
 }
 
-// Finding 2: the object verbs on --transport embedded reach an object store
-// on the in-process node. A put followed by a get through the CLI verbs
-// returns the bytes put, instead of service-not-configured.
+// P0: an object put by one embedded invocation is there for the next. Each
+// verb runs the production release, which stops the in-process node, so the
+// get below runs on a node started afresh over the same data directory.
 func TestObjectCLI_EmbeddedPutThenGet(t *testing.T) {
-	tempDir := useEmbeddedObjectCLI(t, true)
+	stateDir := useEmbeddedObjectCLI(t)
 
 	dir := t.TempDir()
 	in := filepath.Join(dir, "in.bin")
@@ -72,38 +59,34 @@ func TestObjectCLI_EmbeddedPutThenGet(t *testing.T) {
 
 	objectFile = in
 	require.NoError(t, runObjectPutCommand(nil, []string{"docs/a.txt"}))
+	require.Nil(t, embeddedServerHolder.Load(), "the put's release stops the node")
+
 	objectFile, objectOutputPath = "", out
 	require.NoError(t, runObjectGetCommand(nil, []string{"docs/a.txt"}))
+	require.Nil(t, embeddedServerHolder.Load(), "the get's release stops the node")
 
 	got, err := os.ReadFile(out)
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
-
-	require.NotEmpty(t, *tempDir)
-	releaseObjectSDKClient()
-	assert.NoDirExists(t, *tempDir, "the release removes the embedded node's directory")
+	assert.DirExists(t, filepath.Join(stateDir, "objects"), "the objects live under the data directory")
 }
 
-// Finding 11: a verb releases its client on success and on error, so an
-// embedded invocation leaves no quicbaas-cli-embedded-* directory and no
-// running node behind.
+// A verb releases its client on success and on error: the node stops and the
+// client closes, and the node's state directory stays for the next verb.
 func TestObjectCLI_EmbeddedVerbReleasesNode(t *testing.T) {
-	tempDir := useEmbeddedObjectCLI(t, false)
+	stateDir := useEmbeddedObjectCLI(t)
 
 	in := filepath.Join(t.TempDir(), "in.bin")
 	require.NoError(t, os.WriteFile(in, []byte("x"), 0600))
 	objectFile = in
 	require.NoError(t, runObjectPutCommand(nil, []string{"docs/b.txt"}))
-	require.NotEmpty(t, *tempDir)
-	assert.NoDirExists(t, *tempDir, "a successful verb removes the node's directory")
+	assert.DirExists(t, stateDir, "a successful verb keeps the node's state")
 	assert.Nil(t, embeddedServerHolder.Load(), "a successful verb stops the node")
 	assert.Nil(t, objectSDKClient, "a successful verb closes its client")
+	assert.Empty(t, embeddedStateDir, "a released verb leaves no state dir for other commands")
 
-	*tempDir = ""
 	objectFile, objectOutputPath = "", filepath.Join(t.TempDir(), "out.bin")
 	require.Error(t, runObjectGetCommand(nil, []string{"docs/missing.txt"}))
-	require.NotEmpty(t, *tempDir)
-	assert.NoDirExists(t, *tempDir, "a failed verb removes the node's directory")
 	assert.Nil(t, embeddedServerHolder.Load(), "a failed verb stops the node")
 	assert.Nil(t, objectSDKClient, "a failed verb closes its client")
 }
