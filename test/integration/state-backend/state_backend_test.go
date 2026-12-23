@@ -176,6 +176,15 @@ func (c *stateClient) getState(t *testing.T, name string) (int, []byte) {
 	return c.do(t, http.MethodGet, statePath(name, ""), nil, nil)
 }
 
+// requireNoState requires one raw GET of tenant's state name to answer 404,
+// as a state never stored must, before tofu init reads it. A failure names
+// the status and body the node answered, which tofu does not print.
+func requireNoState(t *testing.T, tenant *stateTenant, name string) {
+	t.Helper()
+	status, body := newStateClient(t, restEndpoint(), tenant).getState(t, name)
+	require.Equal(t, http.StatusNotFound, status, "GET of the never-stored state %s answered %d: %s", name, status, body)
+}
+
 // getObject reads the object name's state is stored under through the
 // object-storage API, as tenant.
 func (c *stateClient) getObject(t *testing.T, name, tenant string) (int, []byte) {
@@ -379,6 +388,7 @@ func TestStateBackend_TofuApplyStoresState(t *testing.T) {
 	marker := uniqueName("marker")
 
 	ws := newTofuWorkspace(t, restEndpoint(), name, tenant)
+	requireNoState(t, tenant, name)
 	ws.initBackend(t)
 	ws.mustRun(t, applyArgs(marker, 0)...)
 
@@ -406,8 +416,10 @@ func TestStateBackend_ConcurrentApplyOneHoldsLock(t *testing.T) {
 	holderMarker := uniqueName("holder")
 
 	holder := newTofuWorkspace(t, restEndpoint(), name, tenant)
+	requireNoState(t, tenant, name)
 	holder.initBackend(t)
 	loser := newTofuWorkspace(t, restEndpoint(), name, tenant)
+	requireNoState(t, tenant, name)
 	loser.initBackend(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), tofuTimeout)
@@ -479,6 +491,7 @@ func TestStateBackend_DeleteRemoves(t *testing.T) {
 	name := uniqueName("delete")
 
 	ws := newTofuWorkspace(t, restEndpoint(), name, tenant)
+	requireNoState(t, tenant, name)
 	ws.initBackend(t)
 	ws.mustRun(t, applyArgs(uniqueName("marker"), 0)...)
 
@@ -507,6 +520,7 @@ func TestStateBackend_NoClientCertRefused(t *testing.T) {
 	marker := uniqueName("marker")
 
 	ws := newTofuWorkspace(t, restEndpoint(), name, tenant)
+	requireNoState(t, tenant, name)
 	ws.initBackend(t)
 	ws.mustRun(t, applyArgs(marker, 0)...)
 	owner := newStateClient(t, restEndpoint(), tenant)
@@ -548,6 +562,7 @@ func TestStateBackend_OtherTenantRefused(t *testing.T) {
 	marker := uniqueName("marker")
 
 	ws := newTofuWorkspace(t, restEndpoint(), name, owner)
+	requireNoState(t, owner, name)
 	ws.initBackend(t)
 	ws.mustRun(t, applyArgs(marker, 0)...)
 	ownerClient := newStateClient(t, restEndpoint(), owner)
