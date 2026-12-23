@@ -62,7 +62,8 @@ func WithHeader(key, value string) Option {
 	}
 }
 
-// WithAuthToken sets a Bearer token for authorization.
+// WithAuthToken sets a Bearer token for authorization. It overrides
+// transport.Config.AuthToken when both are set.
 func WithAuthToken(token string) Option {
 	return func(t *Transport) {
 		if t.headers == nil {
