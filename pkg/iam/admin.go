@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -91,7 +93,7 @@ type AdminManager struct {
 	mu                   sync.RWMutex
 	adminStorage         AdminStorage
 	impersonationStorage ImpersonationStorage
-	auditLogger          AuditLogger // Optional audit logger (defined in audit.go)
+	auditLogger          AuditLogger // Required to store a grant; other operations run without it
 	targetResolver       ImpersonationTargetResolver
 }
 
@@ -1218,12 +1220,17 @@ const grantFollowUpTimeout = 10 * time.Second
 //  3. The grant is stored.
 //  4. A store error is not taken as proof the grant is absent: a write
 //     whose acknowledgement was lost may have committed, so persisted asks
-//     storage for the grant by its ID.
+//     storage for the grant by its ID. After a store error of unknown
+//     outcome (storeOutcomeUnknown) a not-found answer is not proof either,
+//     since the write may still commit after the read: the pending record
+//     is left unresolved.
 //  5. A second record resolves the pending one with the confirmed outcome:
 //     success when the grant is persisted, failure when it is confirmed
 //     absent. When neither can be confirmed nothing more is written: the
 //     pending record stands, an indeterminate outcome rather than a false
-//     one, and the caller gets ErrAdminGrantOutcomeUnconfirmed.
+//     one, and the caller gets ErrAdminGrantOutcomeUnconfirmed. That error
+//     and ErrAdminGrantOutcomeUnrecorded are marked replay-unsafe
+//     (MarkReplayUnsafe), because a retry could make a second grant.
 //
 // If the process stops between the steps, the trail holds a pending record
 // and never a success for a grant that does not exist. It returns nil when
@@ -1240,7 +1247,7 @@ func (m *AdminManager) recordAuditedGrant(
 	}
 	pending.Outcome = AuditOutcomePending
 	if err := m.auditLogger.Log(ctx, pending); err != nil {
-		return api.NewOperationFailedError("audit "+pending.Action, err)
+		return auditWriteFailed("audit "+pending.Action, err)
 	}
 
 	storeErr := store(ctx)
@@ -1251,8 +1258,8 @@ func (m *AdminManager) recordAuditedGrant(
 	if storeErr != nil {
 		failed := api.NewOperationFailedError(storeOp, storeErr)
 		found, lookupErr := persisted(followCtx)
-		if lookupErr != nil {
-			return errors.Join(failed, ErrAdminGrantOutcomeUnconfirmed)
+		if lookupErr != nil || (!found && storeOutcomeUnknown(storeErr)) {
+			return MarkReplayUnsafe(errors.Join(ErrAdminGrantOutcomeUnconfirmed, failed))
 		}
 		if !found {
 			// The store's error text stays with the caller's error, out
@@ -1269,7 +1276,7 @@ func (m *AdminManager) recordAuditedGrant(
 	}
 
 	if err := m.logAuditResolution(followCtx, pending, AuditOutcomeSuccess, ""); err != nil {
-		return errors.Join(ErrAdminGrantOutcomeUnrecorded, err)
+		return MarkReplayUnsafe(errors.Join(ErrAdminGrantOutcomeUnrecorded, err))
 	}
 	return nil
 }
@@ -1284,6 +1291,24 @@ func grantPersisted[T any](get func() (T, error)) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// storeOutcomeUnknown reports whether a store error leaves it open that the
+// write may still commit. The storage layer marks such an error
+// ErrOutcomeUnknown and a proven refusal ErrNotStored; a timeout that lost
+// its marker is treated as open too. For these a not-found answer is only
+// the state at the moment of the read, not a confirmed absence.
+func storeOutcomeUnknown(err error) bool {
+	if errors.Is(err, qrdbservice.ErrNotStored) {
+		return false
+	}
+	if errors.Is(err, qrdbservice.ErrOutcomeUnknown) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var qbErr *dberrors.QBError
+	return errors.As(err, &qbErr) &&
+		(qbErr.Code == dberrors.ErrTimeout || qbErr.Code == dberrors.ErrDeadlineExceeded ||
+			qbErr.Code == dberrors.ErrUnavailable)
 }
 
 // logAuditResolution writes the record that resolves a pending one: the same
@@ -1308,7 +1333,15 @@ func (m *AdminManager) logAuditResolution(ctx context.Context, pending *AuditEve
 		resolved.Details["failure"] = failure
 	}
 	if err := m.auditLogger.Log(ctx, &resolved); err != nil {
-		return api.NewOperationFailedError("audit "+pending.Action+" "+string(outcome), err)
+		return auditWriteFailed("audit "+pending.Action+" "+string(outcome), err)
 	}
 	return nil
+}
+
+// auditWriteFailed reports an audit write the logger refused. It is an
+// internal error whatever class the cause has, so no transport shows the
+// audit store's text to the caller; the cause stays reachable by Unwrap.
+func auditWriteFailed(operation string, cause error) error {
+	return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.admin.audit",
+		Err: &api.OperationFailedError{Operation: operation, Cause: cause}}
 }

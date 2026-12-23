@@ -33,10 +33,16 @@ type orderProbeAuditLogger struct {
 	liveAtLog     map[string]bool
 	// failOutcome makes the sink refuse records with this outcome.
 	failOutcome AuditOutcome
+	// failErr, when set, is the error a refused record returns instead of
+	// errAuditSinkDown.
+	failErr error
 }
 
 func (l *orderProbeAuditLogger) Log(ctx context.Context, event *AuditEvent) error {
 	if l.failOutcome != "" && event.Outcome == l.failOutcome {
+		if l.failErr != nil {
+			return l.failErr
+		}
 		return errAuditSinkDown
 	}
 	// A sink honours its caller's cancellation, as a remote one does.
@@ -72,12 +78,22 @@ type storeFault struct {
 	// cancelOnStore cancels the caller's context during the store, as a
 	// deadline that aborts it would.
 	cancelOnStore context.CancelFunc
+	// failWith makes the store return this error without performing the
+	// write, as a write whose outcome is not yet known does.
+	failWith error
+	// late is set by create when failWith is set; calling it performs the
+	// write, as one that commits after its caller gave up does.
+	late func() error
 }
 
 func (f *storeFault) create(ctx context.Context, put func(context.Context) error) error {
 	if f.cancelOnStore != nil {
 		f.cancelOnStore()
 		return ctx.Err()
+	}
+	if f.failWith != nil {
+		f.late = func() error { return put(context.WithoutCancel(ctx)) }
+		return f.failWith
 	}
 	if f.fail {
 		return errStoreDown
