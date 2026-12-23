@@ -1,12 +1,28 @@
 # Agent Fleet — API Reference
 
-> **Status: NORMATIVE** · Last verified: 2026-11-14
-> The fleet registry, enrollment, MCP and gRPC surfaces, checked against
-> `pkg/api/rest/routes_*.go` and `api/proto`. Conflicts with this document are
-> defects.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
 The tenant is always passed as the query parameter `?tenant_id=`; there is no
 tenant header. Responses are JSON.
+
+## Capabilities and transports
+
+QUIC serves the REST routes and the Unix socket serves the gRPC services.
+Embedded calls the Go SDK client in process: `client.Orchestrator()`, except
+where the row names another.
+
+| Capability | REST and QUIC | gRPC and Unix | MCP | Embedded |
+|---|---|---|---|---|
+| Register a node | `POST /api/v1/fleet` | `RegisterFleetNode` | `quicbaas_fleet_register` | `RegisterFleetNode` |
+| List nodes | `GET /api/v1/fleet` | `ListFleetNodes` | `quicbaas_fleet_list` | `ListFleetNodes` |
+| Get a node | `GET /api/v1/fleet/{nodeID}` | `GetFleetNode` | `quicbaas_fleet_status` | `GetFleetNode` |
+| Remove a node | `DELETE /api/v1/fleet/{nodeID}` | `RemoveFleetNode` | `quicbaas_fleet_remove` | `RemoveFleetNode` |
+| Heartbeat | `POST .../{nodeID}/heartbeat` | `FleetNodeHeartbeat` | `quicbaas_fleet_heartbeat` | `FleetNodeHeartbeat` |
+| Disable or enable a node | `POST .../{nodeID}/disable`, `.../enable` | `MISSING` | `quicbaas_fleet_disable`, `quicbaas_fleet_enable` | `DisableFleetNode`, `EnableFleetNode` |
+| Models a node's backend serves | `GET .../backends/{backendName}/models` | `ListBackendModels` | `quicbaas_orchestrator_list_backend_models` | `ListBackendModels` |
+| Enroll with a certificate | `POST /api/v1/fleet/enroll` | `MISSING` | `MISSING` | `MISSING` |
+| Placement specs, drift, consents, actuations | [Placement specs](#placement-specs) | `DeclareFleetPlacementSpec` and the rest of [gRPC](#grpc) | `quicbaas_fleet_placement_*` | the gRPC names |
+| Worker image | [routes](engineering.md#on-demand) | `SDLCService` | `quicbaas_sdlc_worker_image*` | `client.SDLC()` |
 
 ## REST
 
@@ -58,16 +74,17 @@ response is `201 Created` with the node record.
 
 Both need `?tenant_id=` (400 without). Disable marks the node `disabled` and
 revokes its OAuth2 client and certificate pin; disabling a disabled node
-returns `FleetNodeAlreadyDisabledError`, and enabling a node that is not
-disabled returns `FleetNodeNotDisabledError`. Disable and enable are on REST
-and MCP only, with no CLI verb and no gRPC RPC.
+answers 409 (`FleetNodeAlreadyDisabledError`), enabling a node that is not
+disabled answers 409 (`FleetNodeNotDisabledError`), and an unknown node
+answers 404. There is no gRPC RPC and no CLI verb.
 
 ### Heartbeat
 
 `POST /api/v1/fleet/{nodeID}/heartbeat?tenant_id=acme`. The body is optional:
 an empty body is a valid bare heartbeat (cap 64 KiB). When present it carries
-`bind_addr`, `active_sessions`, `sandbox_policy`, the served `backends`, and
-device telemetry (NVIDIA GPU, Intel NPU, RAPL package power). Served backends
+`bind_addr`, `active_sessions`, `sandbox_policy`, the served `backends`,
+`host_metrics` ([user.md](user.md#host-metrics-and-fleet-health)) and device
+telemetry (NVIDIA GPU, Intel NPU, RAPL package power). Served backends
 let the record be corrected after registration. Response:
 
 ```json
@@ -80,15 +97,22 @@ rather than answered 404 ([architecture.md](architecture.md#liveness-heartbeat-a
 ### Enrollment
 
 `POST /api/v1/fleet/enroll` is authenticated by the mTLS client certificate,
-not a token. Body ≤ 64 KiB; `tenant_id` in the body must match the
-certificate.
+not a token. The body is at most 64 KiB: `tenant_id`, `bind_addr`,
+`advertise_addr`, `sandbox_policy`, `hostname` and `metadata`. The tenant is
+the certificate's subject `OU`, and the body's `tenant_id` must equal it.
 
 | Status | Error | Cause |
 |---|---|---|
 | 201 | | Enrolled |
-| 400 | `invalid_request` | Malformed body |
-| 401 | `invalid_client` | Certificate lacks OU `agents` or the ClientAuth EKU |
-| 403 | `tenant_mismatch` | Body tenant differs from the certificate Organization or SPIFFE SAN |
+| 400 | `invalid_request` | Malformed body or no `tenant_id` |
+| 401 | `invalid_client` | No client certificate, or one without the ClientAuth and ServerAuth EKUs, without its own CN as a verified name, or without a tenant in the `OU` |
+| 403 | `tenant_mismatch` | The body's tenant differs from the certificate's `OU`, or the tenant SPIFFE SAN is missing or names another tenant |
+| 403 | `agent_disabled` | An administrator disabled the node |
+| 409 | `agent_id_conflict` | The node ID is held by another identity |
+| 409 | `agent_name_conflict` | The certificate names the control plane, or a name another node of the tenant holds |
+| 422 | `agent_address_unreachable`, `agent_address_loopback_in_cluster` | The control plane cannot dial the address ([user.md](user.md#the-address-the-control-plane-dials)) |
+| 500 | `server_error` | The identity or its grant could not be stored |
+| 503 | `server_error`, `temporarily_unavailable` | The names could not be reserved, or the credentials could not be read or the node not recorded; the second is retryable and carries `Retry-After: 5` |
 
 Response fields: `client_id`, `client_secret` (plaintext, returned only
 here), `agent_id`, `service_account_id`, `role`, `scopes`, `event_ingest_addr`
@@ -103,7 +127,7 @@ Token endpoints are `/oauth2/token` and `/oauth2/token-mtls`.
 ### Placement specs
 
 A placement spec says where a role's work may run across the fleet's hosts
-(go-quicbaas#1681; design in [docs/scheduler/](../scheduler/)). `tenant_id` is
+([rules](architecture.md#placement-drift-and-actuation)). `tenant_id` is
 optional on these routes: empty is the caller's tenant, and naming another is
 403. The static `placements` segment shadows a node whose ID is literally
 `placements`; node IDs are generated, so none is.
@@ -119,9 +143,9 @@ hosts the spec admits: `observed_work`, `admissible_hosts` and `findings`,
 each with a `kind`, the `host` and `work_id` it is about, and a `remedy`.
 Drift is reported and never acted on here. `actuate` is stored for the
 placement sweep, which actuates only specs declared with it and records the
-drift of every other spec as report-only. The sweep and its actuator are built
-but the server does not run them yet, so no route moves work
-([placement.md](placement.md), slice P5).
+drift of every other spec as report-only. The server does not run the sweep,
+so no route moves work and `placement-actuations` answers an empty list
+([Actuation](architecture.md#actuation)).
 
 `DELETE` answers `{ "name": "agents", "withdrawn": true }` and the list
 answers `{ "specs": [ ... ], "count": 1 }`.
@@ -151,16 +175,16 @@ failed: `id`, `spec_name`, `spec_generation`, `role`, `work_id`, `from_host`,
 is paged like the other fleet lists (`limit` default 25, capped at 100;
 `offset`; `sort` `id` or `ordered_at`, either with `:desc`; `q`) and answers
 `{ "actuations": [ ... ], "count": n, "total": t, "limit": l, "offset": o,
-"next_offset": k }`, 400 for a bad paging parameter or unknown sort field,
-`detail` holding only a tenant-safe reason (the destination's refusal reasons,
-or "relocation failed"; never the raw error), 403 for another tenant and
-503 when the server has no fleet placement service or no ledger is bound.
-Until the server runs the sweep the ledger is empty.
+"next_offset": k }`. `detail` holds only a tenant-safe reason (the
+destination's refusal reasons, or "relocation failed"; never the raw error).
+It answers 400 for a bad paging parameter or unknown sort field, 403 for
+another tenant and 503 when the server has no fleet placement service or no
+ledger is bound.
 
 ### Worker image
 
 `GET /api/v1/sdlc/worker-image` and `POST /api/v1/sdlc/worker-image/refresh`;
-see [worker-image.md](worker-image.md).
+see [The worker image refresh](engineering.md#the-worker-image-refresh).
 
 ## MCP
 
@@ -173,7 +197,8 @@ see [worker-image.md](worker-image.md).
 | `quicbaas_fleet_heartbeat` | `orchestrator:agent_heartbeat` |
 | `quicbaas_fleet_disable` | `orchestrator:agent_remove` |
 | `quicbaas_fleet_enable` | `orchestrator:agent_register` |
-| `project_grant_fleet_node`, `project_revoke_fleet_node` | project grants |
+| `project_grant_fleet_node` | `project:grant` |
+| `project_revoke_fleet_node` | `project:revoke` |
 | `quicbaas_fleet_placement_declare` | `placement:manage` |
 | `quicbaas_fleet_placement_get`, `quicbaas_fleet_placement_list` | `placement:read` |
 | `quicbaas_fleet_placement_withdraw` | `placement:manage` |
@@ -185,10 +210,9 @@ see [worker-image.md](worker-image.md).
 The placement tools other than declare take `tenant_id` (optional, as on
 REST) and `name`. Declare takes `tenant_id` and `spec`, the REST body, which
 names the spec; a top-level `name`, when given, overrides `spec.name`. The
-consent list takes `tenant_id`
-and `state`, and the answer `tenant_id`, `id`, `state` and `reason`. The
-actuation list takes `tenant_id`, `spec` and the paging arguments `limit`, `offset`, `sort`, `q`. Their
-results are the REST responses.
+consent list takes `tenant_id` and `state`, and the answer `tenant_id`, `id`,
+`state` and `reason`. The actuation list takes `tenant_id`, `spec`, `limit`,
+`offset`, `sort` and `q`. Their results are the REST responses.
 
 `quicbaas_fleet_list` takes the same `status`, `backend` (membership), `host`
 and `node_type` filters as `GET /api/v1/fleet`, paged per
@@ -202,17 +226,17 @@ and `node_type` filters as `GET /api/v1/fleet`, paged per
 placement specs: `DeclareFleetPlacementSpec`, `GetFleetPlacementSpec`,
 `ListFleetPlacementSpecs`, `WithdrawFleetPlacementSpec`,
 `GetFleetPlacementDrift`, `ListFleetPlacementConsents`,
-`AnswerFleetPlacementConsent` and `ListFleetPlacementActuations`, with the REST routes' permissions. A stale
-generation and a second answer are `ALREADY_EXISTS`, an incomplete report
-`FAILED_PRECONDITION`,
-and a server without the service `UNAVAILABLE`. `ProjectService`
+`AnswerFleetPlacementConsent` and `ListFleetPlacementActuations`, with the
+REST routes' permissions. A stale generation and a second answer are
+`ALREADY_EXISTS`, an incomplete report `FAILED_PRECONDITION`, and a server
+without the service `UNAVAILABLE`. `ProjectService`
 (`api/proto/project.proto`): `GrantFleetNodeRole`, `RevokeFleetNodeRole`.
 
 The node's own service, `quicbaas.fleet.runtime.v1.FleetRuntime`
 (`api/proto/fleet_runtime.proto`), is served on `--bind` and called by the
 control plane: `Enroll`, `Spawn`, `Prompt`, `Status`, `Close`, `Heartbeat`
-(bidirectional stream), `Infer` (server stream), `ListModels`, `ExecSession`
-and `SigningRelay`.
+(bidirectional stream), `Infer` (server stream), `ListModels`, `ExecSession`,
+`RemoveWorkspace` and `SigningRelay`.
 
 ## See also
 
