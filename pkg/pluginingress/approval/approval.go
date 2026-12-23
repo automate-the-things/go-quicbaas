@@ -81,7 +81,9 @@ type Config struct {
 	Auditor Auditor
 	// Document names the package's approved list in the system tenant.
 	Document string
-	// Unit is the unit the ports are for, as its instance record states it.
+	// Unit is the unit the ports are for, stated as its instance record states
+	// it, tenant included. The list selects units of the system tenant only, so
+	// a unit of any other tenant, or of none, is refused every endpoint.
 	Unit workloadnetwork.Unit
 }
 

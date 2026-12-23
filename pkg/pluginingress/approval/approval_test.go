@@ -21,7 +21,7 @@ import (
 
 const document = "ext.example.dns"
 
-var unit = workloadnetwork.Unit{Labels: map[string]string{"app": "dns"}, Namespace: "default"}
+var unit = workloadnetwork.Unit{Tenant: "system", Labels: map[string]string{"app": "dns"}, Namespace: "default"}
 
 // keys signs and verifies as the tenant key does; once retired is set no
 // signature it made verifies.
@@ -252,6 +252,24 @@ func TestOnlyTheSystemTenantApproves(t *testing.T) {
 	f.approve(t, "acme", 1, tcp)
 	f.wantRefused(t, f.gate.Apply(context.Background(), []pluginingress.Endpoint{tcp}), tcp, policy.ErrNotFound)
 	f.wantOpen(t)
+}
+
+// The list selects units of its own tenant only, and the gate does not supply
+// a tenant the caller left out.
+func TestUnitOfAnotherTenantIsRefused(t *testing.T) {
+	f := newFixture(t)
+	tcp := free(t, pluginingress.TCP)
+	f.approve(t, "system", 1, tcp)
+	for _, tenant := range []string{"acme", ""} {
+		other := unit
+		other.Tenant = tenant
+		gate, err := New(Config{Host: f.host, Docs: f.store, Auditor: f.audit, Document: document, Unit: other})
+		if err != nil {
+			t.Fatalf("New for a unit of tenant %q: %v", tenant, err)
+		}
+		f.wantRefused(t, gate.Apply(context.Background(), []pluginingress.Endpoint{tcp}), tcp, nil)
+		f.wantOpen(t)
+	}
 }
 
 // A port the list no longer holds closes even when another approved port
