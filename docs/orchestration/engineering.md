@@ -1,12 +1,10 @@
 # Orchestration — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract for the orchestration engine (`pkg/orchestration`):
 > exported surface, invariants, errors, configuration, persistence, tests and
 > observability. Feature folder: `docs/orchestration/`. Conflicts with this
 > document are defects.
-
-Agent backends are the execution layer for AI agent orchestration. Each backend implements the `AgentBackend` interface, providing a uniform API for spawning sessions, sending prompts, and managing lifecycle across different AI runtimes.
 
 ## AgentBackend Interface
 
@@ -18,6 +16,7 @@ type AgentBackend interface {
     Close(ctx context.Context, sessionID string) error
     Capabilities() BackendCapabilities
     Type() string
+    ToolGuidance() string
 }
 ```
 
@@ -29,6 +28,7 @@ type AgentBackend interface {
 | `Close` | Terminates a session and cleans up resources. |
 | `Capabilities` | Reports backend feature support. |
 | `Type` | Returns the backend type identifier string (e.g., `"acp"`, `"ollama"`). |
+| `ToolGuidance` | Text about the backend's own tools that the engine adds to a prompt; empty when there is none. |
 
 ## BackendCapabilities
 
@@ -40,6 +40,7 @@ type BackendCapabilities struct {
     FileAccess         bool        `json:"file_access"`
     Streaming          bool        `json:"streaming"`
     ACP                bool        `json:"acp"`
+    TeamManagement     bool        `json:"team_management"`
 }
 ```
 
@@ -50,7 +51,8 @@ type BackendCapabilities struct {
 | `ToolUse` | Backend agent can invoke tools during execution. |
 | `FileAccess` | Backend agent can read/write files. |
 | `Streaming` | Backend supports streaming responses. |
-| `ACP` | Backend speaks the Agent Client Protocol. |
+| `ACP` | Backend speaks an agent protocol over a held-open session. |
+| `TeamManagement` | The CLI runs its own team of agents. |
 
 ## Backend Classification
 
@@ -67,90 +69,62 @@ const (
 
 | Kind | Backends | Description |
 |------|----------|-------------|
-| `agent` | claude, codex, opencode | ACP-compatible. Persistent sessions, tool use, file access. |
-| `model_server` | ollama | Stateless prompt/response only. No sessions or tool use. |
-
-The `Kind` field is included in `BackendCapabilities` and can be used to branch behavior based on whether a backend supports the full agent lifecycle or only stateless inference.
+| `agent` | claude, opencode, openvino, a remote node's backend | Persistent sessions, tool use, file access. |
+| `model_server` | codex, ollama | One request per prompt. No long-lived process. |
 
 ## Built-in Backends
 
 ### Capabilities Summary
 
-| Backend | Kind | PersistentSessions | ToolUse | FileAccess | Streaming | ACP |
-|---------|------|--------------------|---------|------------|-----------|-----|
-| claude | `agent` | Yes | Yes | Yes | No | Yes |
-| codex | `agent` | Yes | Yes | Yes | No | Yes |
-| opencode | `agent` | Yes | Yes | Yes | No | Yes |
-| ollama | `model_server` | No | No | No | No | No |
+| Type | Kind | PersistentSessions | ToolUse | FileAccess | ACP |
+|---------|------|--------------------|---------|------------|-----|
+| `acp` (claude, opencode) | `agent` | Yes | Yes | Yes | Yes |
+| `codex` | `model_server` | No | Yes | Yes | No |
+| `openvino` | `agent` | Yes | Yes | Yes | No |
+| `remote_acp` (a backend on a fleet node) | `agent` | Yes | Yes | Yes | Yes |
+| `ollama` | `model_server` | No | No | No | No |
+
+The daemon registers `ollama`, `claude`, `codex` and `opencode` in code
+(`pkg/server/lifecycle_orchestration.go`). There is no configuration key that
+adds a backend. Backends on a fleet node are chosen on that node; see
+[../agent-fleet/engineering.md](../agent-fleet/engineering.md).
 
 ### ACPBackend
 
 Type identifier: `"acp"`
 
-For ACP-compatible agents such as Claude Code, Codex, and OpenCode. Communicates via JSON-RPC over stdin/stdout using `StdioTransport`.
+Runs an agent CLI as a subprocess. With `CLIMode` (claude) it speaks the CLI's
+stream-JSON protocol; without it (opencode) it speaks ACP JSON-RPC over
+stdin/stdout.
 
-**Capabilities:**
+- `Spawn` starts the subprocess and performs the handshake. Returns a `Session` with the process PID.
+- `Prompt` with `SessionID` routes to an existing session. Without `SessionID`, it creates an ephemeral session (spawn, prompt, close).
+- `Close` shuts the transport down with SIGTERM, then SIGKILL after a grace period.
+- `ACPBackendConfig` (`acp_backend.go`) sets the command, arguments, default model, protocol, credential directory and sandbox network.
 
-| Capability | Supported |
-|------------|-----------|
-| PersistentSessions | Yes |
-| ToolUse | Yes |
-| FileAccess | Yes |
-| Streaming | No |
-| ACP | Yes |
+### CodexExecBackend
 
-**Behavior:**
+Type identifier: `"codex"`
 
-- `Spawn` starts a subprocess, sends `initialize`, then `session/new`. Returns a `Session` with process PID.
-- `Prompt` with `SessionID` routes to an existing session. Without `SessionID`, creates an ephemeral session (spawn, prompt, close).
-- `Close` sends a `session/close` notification, then shuts down the transport with SIGTERM (5s timeout before SIGKILL).
-
-**Configuration:**
-
-```go
-type ACPBackendConfig struct {
-    Command      string   `json:"command"`       // e.g., "claude"
-    Args         []string `json:"args"`           // e.g., ["--agent"]
-    DefaultModel string   `json:"default_model"`  // e.g., "claude-sonnet-4-20250514"
-}
-```
+Each prompt is one `codex exec` run. `Spawn` records a session; there is no
+process between prompts. The daemon names no default model, so the CLI's own
+configuration decides.
 
 ### OllamaBackend
 
 Type identifier: `"ollama"`
 
-For local Ollama LLMs. Stateless -- every prompt is an independent chat request.
-
-**Capabilities:**
-
-| Capability | Supported |
-|------------|-----------|
-| PersistentSessions | No |
-| ToolUse | No |
-| FileAccess | No |
-| Streaming | No |
-| ACP | No |
-
-**Behavior:**
+Stateless: every prompt is an independent chat request.
 
 - `Spawn`, `Status`, `Close` all return `UnsupportedOperationError`.
-- `Prompt` sends a chat request via the Ollama `ChatService`. System prompt is prepended as a system message if provided.
-
-**Configuration:**
-
-```go
-type OllamaBackendConfig struct {
-    ChatService  *ollama.ChatService
-    DefaultModel string  // e.g., "llama3"
-}
-```
+- `Prompt` sends a chat request through the Ollama `ChatService`. A system prompt is prepended as a system message.
 
 ## Implementing a Custom Backend
 
-Implement all six methods of the `AgentBackend` interface. Add a compile-time check:
+Implement every method of the `AgentBackend` interface. Add a compile-time check:
 
 ```go
-var _ acp.AgentBackend = (*MyBackend)(nil)
+var _ orchestration.AgentBackend = (*MyBackend)(nil)
 ```
 
 For stateless backends, return `&UnsupportedOperationError{}` from `Spawn`, `Status`, and `Close`.
@@ -164,76 +138,50 @@ type MyBackend struct {
     defaultModel string
 }
 
-func (b *MyBackend) Spawn(ctx context.Context, req *acp.SpawnRequest) (*acp.Session, error) {
-    return nil, &acp.UnsupportedOperationError{Backend: b.Type(), Operation: "spawn"}
+func (b *MyBackend) Spawn(ctx context.Context, req *orchestration.SpawnRequest) (*orchestration.Session, error) {
+    return nil, &orchestration.UnsupportedOperationError{Backend: b.Type(), Operation: "spawn"}
 }
 
-func (b *MyBackend) Prompt(ctx context.Context, req *acp.PromptRequest) (*acp.PromptResponse, error) {
+func (b *MyBackend) Prompt(ctx context.Context, req *orchestration.PromptRequest) (*orchestration.PromptResponse, error) {
     // Call your LLM API here
-    return &acp.PromptResponse{
-        Content: []acp.ContentBlock{{Type: "text", Text: "response"}},
+    return &orchestration.PromptResponse{
+        Content: []orchestration.ContentBlock{{Type: "text", Text: "response"}},
         Model:   b.defaultModel,
     }, nil
 }
 
-func (b *MyBackend) Status(ctx context.Context, sessionID string) (*acp.SessionStatus, error) {
-    return nil, &acp.UnsupportedOperationError{Backend: b.Type(), Operation: "status"}
+func (b *MyBackend) Status(ctx context.Context, sessionID string) (*orchestration.SessionStatus, error) {
+    return nil, &orchestration.UnsupportedOperationError{Backend: b.Type(), Operation: "status"}
 }
 
 func (b *MyBackend) Close(ctx context.Context, sessionID string) error {
-    return &acp.UnsupportedOperationError{Backend: b.Type(), Operation: "close"}
+    return &orchestration.UnsupportedOperationError{Backend: b.Type(), Operation: "close"}
 }
 
-func (b *MyBackend) Capabilities() acp.BackendCapabilities {
-    return acp.BackendCapabilities{} // all false
+func (b *MyBackend) Capabilities() orchestration.BackendCapabilities {
+    return orchestration.BackendCapabilities{} // all false
 }
 
 func (b *MyBackend) Type() string {
     return "mybackend"
 }
+
+func (b *MyBackend) ToolGuidance() string { return "" }
 ```
 
 ## Model Resolution Chain
 
-When a prompt or spawn request is made, the model is resolved in this order:
+The first non-empty value wins:
 
-1. **Request model** -- `req.Model` field on `SpawnRequest` or `PromptRequest`
-2. **Project default** -- `default_model` set during project registration
-3. **Backend default** -- `DefaultModel` from backend configuration (e.g., `ACPBackendConfig.DefaultModel`)
-4. **Global default** -- server-level default model configuration
+1. **Request model**: `req.Model` on `SpawnRequest` or `PromptRequest`
+2. **Project default**: `default_model` set at project registration
+3. **Backend default**: the backend's `DefaultModel`
 
-The first non-empty value wins. If no model is resolved, stateless backends like Ollama return an `InputValidationError`.
+A workflow role uses its agent's `model`, or the job's lead model for the lead.
 
-## Configuration Example
-
-```yaml
-orchestration:
-  backends:
-    claude:
-      type: acp
-      command: claude
-      args: ["--agent"]
-      default_model: "claude-sonnet-4-20250514"
-
-    codex:
-      type: acp
-      command: codex
-      args: ["--agent"]
-      default_model: "o3"
-
-    opencode:
-      type: acp
-      command: opencode
-      args: []
-      default_model: "anthropic:claude-sonnet-4-5-20250514"
-
-    ollama:
-      type: ollama
-      endpoint: "http://localhost:11434"
-      default_model: "llama3"
-
-  global_default_model: "claude-sonnet-4-20250514"
-```
+The model recorded for a turn is the one the provider says it served; without
+that, the planned one, then the configured one, then
+`ConsumptionModelUnknown`.
 
 ## Session States
 
@@ -251,7 +199,7 @@ Sessions progress through these states:
 
 A session RECORD is durable (`orch/session/{tenant}/{session}`); a session
 PROCESS is not. Reconciliation is what keeps the two from disagreeing: every
-way a session can stop now ends in the same terminal transition, and every
+way a session can stop ends in the same terminal transition, and every
 closed record says why.
 
 ### Conclusion reasons
@@ -342,7 +290,7 @@ looks like.
 #### Sessions bound to no job
 
 A job-less session has no job that will ever conclude it, so the sweep ends it
-on the idle bound alone (#843). The bound is the same longest job idle bound;
+on the idle bound alone. The bound is the same longest job idle bound;
 when every job state is switched off there is no bound and nothing is
 concluded on silence. The finding reads, for example:
 
@@ -423,10 +371,8 @@ draws it for the transcript. That makes `status == closed` mean
 a correct completeness test and no auxiliary scan has to exist to find
 half-finished endings.
 
-The order used to be the other way round, and the failure was unrepairable: a
-record written closed over a log that then failed to close was skipped by
-every subsequent pass, because a pass reads the record, sees closed and
-returns. The inverse window — a record still `active` whose log is already
+The reverse order would be unrepairable: every later pass skips a record it
+reads as closed. The window this order leaves — a record still `active` whose log is already
 closed — is the harmless one: the process is already gone, the shut gate
 refuses further events, and the next pass finishes the record. A false
 `active` is retried; a false `closed` is believed.
@@ -453,8 +399,7 @@ tidy-up that a sweep does.
 
 `ListSessions` merges live entries with durable records, so an unfiltered call
 returns closed sessions too. `ListSessionsRequest.Status` narrows it to one
-lifecycle state; empty means every state, which is what a caller that predates
-the filter sends. It is honoured identically on REST (`?status=`), gRPC
+lifecycle state; empty means every state. It is honoured identically on REST (`?status=`), gRPC
 (`ListSessionsRequest.status`, field 3), MCP (`status`) and the embedded
 transport.
 
@@ -474,12 +419,11 @@ durable value when a live entry carries none. The gRPC mapping renders both
 with `unixNanoTimestamp`; an unset instant is sent as an absent timestamp
 rather than as 1970. Every session RPC uses it — spawn, prompt (synchronous
 turn and async ack), status (including `last_activity`), close, and the list
-and its entries — because each of those responses stamps `UnixNano` and each
-was converted as seconds.
+and its entries.
 
 ## Error Types
 
-All backend operations return typed errors from the `acp` package:
+All backend operations return typed errors from `pkg/orchestration`:
 
 | Error Type | Condition |
 |------------|-----------|
@@ -492,947 +436,162 @@ All backend operations return typed errors from the `acp` package:
 | `PromptError` | Prompt execution failed. |
 | `InputValidationError` | Missing or invalid request parameters. |
 
-
 ---
 
 ## Inference Backends
 
-QuicBaaS supports three backend categories for AI inference: sessionless local servers (Ollama), session-based agent platforms (ACP: Claude Code, Codex, OpenCode), and HTTP API inference providers (Anthropic, OpenAI, xAI, etc.). The `APIInferenceBackend` interface abstracts API-based providers, enabling vendor-neutral integrations without importing provider SDKs.
-
-### Backend Categories
-
-| Category | Examples | Session Model | Authentication |
-|----------|----------|---------------|-----------------|
-| **Sessionless Local** | Ollama | Stateless HTTP requests | Optional (API key) |
-| **Session-Based ACP** | Claude Code, Codex, OpenCode | Persistent agent sessions | OAuth2 + mTLS |
-| **API Inference** | Anthropic, OpenAI, xAI | Stateless HTTP requests | Secret ref (OAuth, API key) |
-
-**Note:** ACP backends belong in the Sessions and Workflows layer, not here. This package covers stateless HTTP API providers only.
-
-### APIInferenceBackend Interface
-
-All API inference providers must implement this contract, defined in `pkg/orchestration/inference/backend.go`:
-
-```go
-type APIInferenceBackend interface {
-    // Provider returns the canonical provider identifier.
-    // Examples: "anthropic", "openai", "xai"
-    Provider() string
-    
-    // BaseURL returns the configured API endpoint.
-    // Used for diagnostics; never used for routing.
-    BaseURL() string
-    
-    // ListModels returns the catalog advertised by the provider instance.
-    // An empty slice means "provider reachable but no models advertised".
-    ListModels(ctx context.Context) ([]Model, error)
-    
-    // Generate executes a non-streaming completion and returns the full
-    // assistant message plus token usage.
-    Generate(ctx context.Context, req GenerateRequest) (*GenerateResponse, error)
-    
-    // Stream executes a streaming completion. Implementations MUST close both
-    // returned channels when the stream drains or context cancels.
-    // The chunk channel emits GenerateChunk values; the error channel emits
-    // at most one error then closes. An empty close indicates clean completion.
-    Stream(ctx context.Context, req GenerateRequest) (<-chan GenerateChunk, <-chan error)
-    
-    // Close releases underlying resources (HTTP clients, goroutines, pools).
-    // Safe to call exactly once.
-    Close() error
-}
-
-type Model struct {
-    ID       string  // Canonical identifier (e.g., "claude-opus-4-1")
-    Name     string  // Display name
-    Provider string  // Provider (echoed from Provider())
-}
-
-type GenerateRequest struct {
-    Model    string         // Model ID
-    Messages []ChatMessage  // Conversation context
-    MaxTokens int          // Max completion tokens
-    // ... other fields ...
-}
-
-type GenerateResponse struct {
-    Content  string         // Full assistant message
-    StopReason string       // "end_turn", "max_tokens", etc.
-    InputTokens int         // Prompt token count
-    OutputTokens int        // Completion token count
-}
-
-type GenerateChunk struct {
-    Delta      string       // Incremental content
-    FinishReason string     // Non-empty on stream end
-}
-```
-
-### Registry & Factory Pattern
-
-Providers are registered at init-time using a map-based dispatcher:
-
-```go
-type ProviderFactory func(ctx context.Context, cfg Config) (APIInferenceBackend, error)
-
-type Registry struct {
-    mu        sync.RWMutex
-    factories map[string]ProviderFactory
-}
-
-// Register adds a provider to the registry.
-func (r *Registry) Register(provider string, factory ProviderFactory) error { ... }
-
-// New constructs a backend instance for a provider.
-func (r *Registry) New(ctx context.Context, provider string, cfg Config) (APIInferenceBackend, error) { ... }
-```
-
-See `pkg/orchestration/inference/registry.go` for the package-level singleton.
-
-### Adding a New Provider
-
-Create one adapter file per provider in `pkg/orchestration/inference/`:
-
-**Example: `pkg/orchestration/inference/anthropic.go`** (pseudocode, not shipped)
-
-```go
-package inference
-
-import (
-    "context"
-    "net/http"
-    "github.com/jeremyhahn/go-quicbaas/pkg/service"
-)
-
-func init() {
-    // Register the factory with the default registry.
-    defaultRegistry.MustRegister("anthropic", newAnthropic)
-}
-
-// anthropicBackend implements APIInferenceBackend.
-type anthropicBackend struct {
-    client  *http.Client
-    baseURL string
-    keyRef  service.SecretRef // Never embed raw API key
-}
-
-// newAnthropic constructs a backend from config.
-func newAnthropic(ctx context.Context, cfg Config) (APIInferenceBackend, error) {
-    // 1. Validate cfg
-    if cfg.BaseURL == "" {
-        cfg.BaseURL = "https://api.anthropic.com"
-    }
-    
-    // 2. Resolve API key from secrets engine (never inline).
-    keyValue, err := cfg.SecretResolver(ctx, cfg.APIKeyRef)
-    if err != nil {
-        return nil, err
-    }
-    
-    // 3. Create HTTP client (reusable).
-    client := &http.Client{
-        Timeout: 30 * time.Second,
-    }
-    
-    // 4. Return backend.
-    return &anthropicBackend{
-        client:  client,
-        baseURL: cfg.BaseURL,
-        keyRef:  cfg.APIKeyRef, // Store ref, not key
-    }, nil
-}
-
-func (b *anthropicBackend) Provider() string { return "anthropic" }
-
-func (b *anthropicBackend) BaseURL() string { return b.baseURL }
-
-func (b *anthropicBackend) ListModels(ctx context.Context) ([]Model, error) {
-    // Fetch model list from Anthropic API or return static catalog.
-    return []Model{
-        {ID: "claude-opus-4-1", Name: "Claude Opus 4.1", Provider: "anthropic"},
-        {ID: "claude-sonnet-4-5", Name: "Claude Sonnet 4.5", Provider: "anthropic"},
-    }, nil
-}
-
-func (b *anthropicBackend) Generate(ctx context.Context, req GenerateRequest) (*GenerateResponse, error) {
-    // POST to https://api.anthropic.com/v1/messages
-    // Use keyRef to fetch key from secrets engine at call time.
-    // Return GenerateResponse with token counts.
-    return &GenerateResponse{...}, nil
-}
-
-func (b *anthropicBackend) Stream(ctx context.Context, req GenerateRequest) (<-chan GenerateChunk, <-chan error) {
-    chunks := make(chan GenerateChunk)
-    errs := make(chan error, 1)
-    
-    go func() {
-        // Stream completion, emit GenerateChunk per delta, close on finish.
-        defer close(chunks)
-        defer close(errs)
-        // ... streaming logic ...
-    }()
-    
-    return chunks, errs
-}
-
-func (b *anthropicBackend) Close() error {
-    b.client.CloseIdleConnections()
-    return nil
-}
-```
-
-### Credential Management
-
-**Critical:** Never embed raw API keys in the backend struct. Always use `SecretRef`:
-
-```go
-type SecretRef struct {
-    // SecretName is the key in the secrets store (e.g., "anthropic-api-key").
-    SecretName string
-    // Version is optional; defaults to latest.
-    Version string
-}
-
-// Resolve at request time (not init time):
-keyValue, err := cfg.SecretResolver(ctx, cfg.APIKeyRef)
-if err != nil {
-    return nil, err
-}
-```
-
-This ensures:
-
-1. Raw keys never appear in config files or logs
-2. Key rotation doesn't require backend restart
-3. Audit trail tracks all key access
-
-### Configuration
-
-Provider backends are configured in `pkg/config/inference.go`:
-
-```go
-type InferenceConfig struct {
-    // Providers is a map of provider_id → provider configuration.
-    Providers map[string]ProviderConfig
-}
-
-type ProviderConfig struct {
-    Provider       string       // "anthropic", "openai", etc.
-    BaseURL        string       // Override default endpoint (optional)
-    APIKeyRef      SecretRef    // Reference to secrets store
-    MaxRetries     int          // HTTP retry policy
-    TimeoutSeconds int          // Request timeout
-}
-```
-
-Example YAML:
-
-```yaml
-inference:
-  providers:
-    anthropic:
-      provider: anthropic
-      base_url: https://api.anthropic.com
-      api_key_ref:
-        secret_name: anthropic-api-key
-        version: latest
-      max_retries: 3
-      timeout_seconds: 30
-```
-
-### Current Status
-
-**No providers are shipped with QuicBaaS.** The interface and registry exist to enable fast integration. To add a provider:
-
-1. Implement `APIInferenceBackend` in `pkg/orchestration/inference/PROVIDER.go`
-2. Call `Register()` from the file's `init()`
-3. Add configuration to the YAML
-4. Test via `pkg/orchestration/inference/PROVIDER_test.go`
-
-### UI Integration
-
-The QuicBaaS Inference view shows a message when no backends are configured:
-
-> No provider configured for this backend — see Settings → Inference Providers
-
-Once a provider is configured, the view auto-discovers models via `ListModels()` and allows users to select a model for generation tasks.
-
-**Note:** ACP backends (Claude Code, Codex) appear in Sessions/Workflows, not the Inference view, because they have persistent session semantics. They are greyed out in the Inference view if presented.
-
-### Error Handling
-
-Adapters should return typed errors from `pkg/orchestration/inference/errors.go`:
-
-```go
-type ProviderUnreachableError struct {
-    Provider string
-    Err      error
-}
-
-type InvalidModelError struct {
-    Model string
-    Err   error
-}
-
-type RateLimitError struct {
-    RetryAfter time.Duration
-}
-
-// ... others ...
-```
-
-This allows callers to distinguish transient (retry) from fatal (give up) errors.
-
-### Performance Considerations
-
-- **HTTP clients**: Reuse across requests (connection pooling)
-- **Context cancellation**: Respect context.Done() in Stream()
-- **Token counting**: Deferred until response to save computation
-- **Model caching**: Cache ListModels() result with TTL (30m default)
-
-### Source Files
-
-- `pkg/orchestration/inference/backend.go:34-74` — APIInferenceBackend interface
-- `pkg/orchestration/inference/registry.go` — Registry and factory pattern
-- `pkg/config/inference.go` — Configuration types
-- `pkg/orchestration/inference/errors.go` — Typed errors
-- `pkg/api/rest/handlers_inference.go` — REST endpoints for discovery
-
-### Cross-References
-
-- Session-based backends (ACP): `docs/orchestration/acp.md`
-- Local model servers: `docs/orchestration/backends.md`
-- Secrets management: `docs/secrets/api-reference.md`
-- Configuration: `docs/configuration/workflow-settings.md`
-
-
----
+`pkg/orchestration/inference` defines an interface for model providers that
+take one request and return one answer. It is a library seam only: **no
+provider ships, and no server path calls its registry.** The stateless
+inference the server offers, `POST /api/v1/orchestrator/inference` (permission
+`orchestrator:inference`), goes through the agent backends above.
+
+| Name | What it is |
+|---|---|
+| `Factory` | Builds a backend from an `InferenceConfig` provider entry |
+| `Registry` | `Register`, `MustRegister`, `Unregister`, `Create`, `Providers`, `HasProvider`; package functions `Register`, `MustRegister`, `Create`, `Providers` use a default registry |
+| `Model` | `ID`, `Name`, `ContextWindow`, `Capabilities` |
+| `GenerateRequest` | `Model`, `Messages`, `MaxTokens`, `Temperature`, `TopP`, `Tools`, `Metadata` |
+| `GenerateResponse` | `Content`, `Model`, `Usage`, `FinishReason` |
+| `GenerateChunk` | `Delta`, `FinishReason` |
+
+`InferenceConfig.Providers` is a list. Each entry has `name`, `provider`,
+`base_url`, `api_key_ref`, `default_model`, `models`, `metadata` and `enabled`.
+The key is a reference, never the value.
+
+| Sentinel | Typed error |
+|---|---|
+| `ErrProviderNotRegistered` | `ProviderNotRegisteredError` |
+| `ErrProviderAlreadyRegistered` | `ProviderAlreadyRegisteredError` |
+| `ErrInvalidProviderConfig` | `InvalidProviderConfigError` |
+| `ErrNilFactory`, `ErrEmptyProvider` | none |
 
 ## Sub-Job Spawning & Typed Artifacts
 
-Sub-job spawning enables massively parallel agentic fan-out across machines. A lead agent in one job spawns multiple child jobs, each potentially running on different hosts with their own task graphs, and coordinates results via typed artifacts.
-
-### Motivation
-
-Traditional sequential workflows scale poorly when a task requires parallel exploration or distributed work. Sub-jobs let a lead agent:
-
-- Spawn N independent job instances from within a running task
-- Assign each to a different agent/host (based on affinity + availability)
-- Let each solve a sub-problem in parallel
-- Gather results via artifacts (commits, KV entries, files)
-
-Example: "Build a trading system" → lead spawns three child jobs ("API service", "data pipeline", "analytics engine") in parallel, each delegated to a different specialized agent.
-
-### Data Model
-
-Job parent-child relationship is tracked in `pkg/orchestration/orchestrator_types.go`:
-
-```go
-type Job struct {
-    // ... other fields ...
-    
-    // ParentJobID is empty for root jobs; set to the spawning job's ID for children.
-    ParentJobID string `json:"parent_job_id,omitempty"`
-    
-    // ChildJobIDs accumulates IDs of jobs spawned by this job.
-    // Appended atomically as children are created.
-    ChildJobIDs []string `json:"child_job_ids,omitempty"`
-}
-
-type SpawnChildJobRequest struct {
-    ParentJobID       string   // required: job whose lead agent is spawning
-    WorkflowID        string   // required: which workflow to run for the child
-    ProjectID         string   // required: project context
-    Tasks             []Task   // required: initial task graph for the child
-    HostAffinity      string   // optional: preferred host
-    GPURequired       bool     // optional: GPU machine only
-    HostAffinityStrict bool    // optional: fail if affinity not available
-}
-```
-
 ### Spawning a Child Job
 
-Only the **registered lead agent** of `parent_job_id` may call `SpawnChildJob`. This is enforced via mTLS-bound OAuth2 scope checks. The orchestrator verifies:
+`SpawnChildJob` starts a job under a parent job. `JobStatus` records the
+relationship: `ParentJobID`, `ChildJobIDs`, `SpawnedBy`, `SpawnedAt`.
 
-1. Caller's certificate matches the lead agent ID
-2. Lead agent has valid OAuth2 token scoped to `orchestrator:write`
-3. Parent job exists and is in a valid state (not failed, not finished)
+| Request field | Use |
+|---|---|
+| `parent_job_id` | The parent; unknown is `ParentJobNotFoundError` |
+| `project_id` | The child's project |
+| `workflow_id` | The child's workflow name |
+| `tasks` | The first task's description becomes the job description, with a count of the rest. The task graph is not used. |
+| `host_affinity`, `host_affinity_strict`, `gpu_required` | Accepted, not applied |
 
-#### gRPC RPC
+The answer carries `child_job_id` only. The caller's identity is set by the
+server. When the parent has a lead agent, only that agent may spawn; another
+caller gets `NotLeadOfParentError` (403). The parent's state is not checked.
 
-```protobuf
-rpc SpawnChildJob(SpawnChildJobRequest) returns (SpawnChildJobResponse) {}
-
-message SpawnChildJobRequest {
-    string parent_job_id = 1;           // UUID of the parent job
-    string workflow_id = 2;             // workflow template to run
-    string project_id = 3;              // project owning the parent job
-    repeated Task tasks = 4;            // initial task graph
-    string host_affinity = 5;           // preferred agent host (optional)
-    bool gpu_required = 6;              // GPU-only constraint (optional)
-    bool host_affinity_strict = 7;      // fail if affinity unavailable (optional)
-}
-
-message SpawnChildJobResponse {
-    string job_id = 1;                  // UUID of newly spawned child job
-    string parent_job_id = 2;           // echoed from request
-    int64 spawned_at_unix = 3;          // creation timestamp
-}
-```
-
-#### Client Code Example
-
-From a running task (agent-side), spawn a child job:
-
-```go
-// Inside an agent's task handler
-resp, err := client.SpawnChildJob(ctx, &pb.SpawnChildJobRequest{
-    ParentJobID:       parentJobID,
-    WorkflowID:        "data-processing",
-    ProjectID:         projectID,
-    Tasks: []*pb.Task{
-        {
-            Subject:        "Process shard 1",
-            SubjectDetails: "Process data shard from row 0-1000",
-            RequiredBackend: "claude",
-        },
-    },
-    HostAffinity:       "gpu-02",
-    GPURequired:        true,
-    HostAffinityStrict: false,
-})
-if err != nil {
-    return fmt.Errorf("spawn child: %w", err)
-}
-childJobID := resp.JobID
-```
+| Transport | Call |
+|---|---|
+| REST | `POST /api/v1/orchestrator/jobs/{jobID}/children` |
+| gRPC | `OrchestratorService/SpawnChildJob` |
 
 ### Artifacts
 
-Artifacts are typed outputs/inputs passed between tasks and jobs. Five artifact kinds support different storage backends:
+Artifacts are typed outputs of a task (`pkg/orchestration/artifact.go`).
 
-| Kind | Storage | Use Case |
-|------|---------|----------|
-| `inline` | Task record | Small blobs (≤ 1 MiB) |
-| `file` | Agent filesystem | Large files (path + agent_id) |
-| `commit` | Git repository | Code snapshots (SHA + branch) |
-| `kv_key` | QuicBaaS KV store | Auto-promoted large inlines |
-| `url` | External (S3, HTTP) | Third-party resources |
+| Kind | Where the content is |
+|------|---------|
+| `inline` | In the task record, up to the inline limit |
+| `file` | An agent's filesystem (`ref.path` and `ref.agent_id`) |
+| `commit` | A git repository (`ref.sha` and `ref.branch`) |
+| `kv_key` | The key-value store; an inline artifact over the limit becomes this |
+| `url` | An external address in `ref.path` |
 
-#### Artifact Data Model
-
-From `pkg/orchestration/artifact.go`:
-
-```go
-type ArtifactKind string
-
-const (
-    ArtifactKindInline  ArtifactKind = "inline"
-    ArtifactKindFile    ArtifactKind = "file"
-    ArtifactKindCommit  ArtifactKind = "commit"
-    ArtifactKindKVKey   ArtifactKind = "kv_key"
-    ArtifactKindURL     ArtifactKind = "url"
-)
-
-type Artifact struct {
-    Kind     ArtifactKind   // Required: kind classifier
-    Name     string         // Required: unique within task
-    MIMEType string         // Optional: e.g., "text/plain"
-    Size     int64          // Byte count
-    Content  []byte         // Inline bytes when Kind=inline
-    Ref      ArtifactRef    // For non-inline kinds
-}
-
-type ArtifactRef struct {
-    AgentID string // For file-kind: agent owning the file
-    Path    string // Filesystem path, KV key, or full URL
-    SHA     string // Content hash or git commit SHA
-    Branch  string // Git branch (commit-kind only)
-}
-```
+An `Artifact` has `kind`, `name` (unique within the task), `mime_type`, `size`,
+`content` (inline only), `ref` and `metadata`.
 
 #### Inline Limit & Auto-Promotion
 
-By default, artifacts larger than 1 MiB are automatically promoted from `inline` to `kv_key` storage:
+The limit is `InlineLimit`, 1 MiB. A store built in code can change it with
+`WithInlineArtifactLimit`. A larger payload is written to
+`orch/taskartifact/{tenant}/{taskID}/{name}`, and the record keeps the kind
+`kv_key` with `ref.path`.
 
-```go
-const InlineLimit int64 = 1 << 20 // 1 MiB
-```
-
-This is configurable at orchestration service setup:
-
-```go
-cfg := &orchestration.Config{
-    Artifacts: orchestration.ArtifactConfig{
-        InlineLimit: 5 << 20, // 5 MiB
-    },
-}
-```
-
-When an inline artifact exceeds the limit, the orchestrator:
-
-1. Stores content in KV under a project-scoped key
-2. Updates the artifact record: `Kind=kv_key`, clears `Content`, sets `Ref.Path`
-3. Task record size remains bounded
-
-#### Artifact REST API
-
-```
-GET /api/v1/tasks/{task_id}/artifacts
-200 OK
-[
-  {
-    "name": "analysis-result",
-    "kind": "inline",
-    "mime_type": "application/json",
-    "size": 2048,
-    "content": "..."
-  },
-  {
-    "name": "compiled-binary",
-    "kind": "file",
-    "mime_type": "application/octet-stream",
-    "size": 45678901,
-    "ref": {
-      "agent_id": "agent-prod-01",
-      "path": "/tmp/output/binary"
-    }
-  }
-]
-
-GET /api/v1/tasks/{task_id}/artifacts/{name}
-200 OK
-{
-  "name": "analysis-result",
-  ...
-}
-```
-
-#### Artifact MCP Tools
-
-Two tools expose artifact operations:
-
-| Tool | Purpose |
-|------|---------|
-| `task_list_artifacts` | List all artifacts for a task |
-| `task_get_artifact` | Retrieve a single artifact by name |
-
-Both enforce project-level authorization. Inline artifacts return full content; non-inline return references.
-
-### Cross-Machine Handoff Pattern
-
-1. **Parent job (lead)** spawns child job on remote host
-2. **Child agent** executes tasks, produces commit artifact (e.g., Git push to `feature/child-work`)
-3. **Parent agent** reads commit artifact reference from child's completed task
-4. **Parent agent** uses SHA to fetch code context on next phase (post-rebase merge, testing, etc.)
-
-Example sequence:
-
-```
-Parent Job (Host A)
-  ├─ Spawn Child Job → "Implement API endpoints" (Host B)
-  │   └─ Child Job completes, produces Artifact(name="code", kind="commit", sha="abc123...")
-  │
-  └─ Parent reads Artifact(name="code") from child task
-      └─ Gets ref.SHA = "abc123", checks out and integrates code
-```
-
-### Service Implementation
-
-The `SpawnChildJob` RPC is implemented in `pkg/orchestration/orchestrator.go`. The service:
-
-1. Validates caller is the registered lead agent (via mTLS OAuth2 scope)
-2. Checks parent job state (must be running or waiting)
-3. Runs scheduler to pick a matching agent (affinity + GPU filter)
-4. Creates child job record with `ParentJobID` set
-5. Appends child job ID to parent's `ChildJobIDs` slice
-6. Returns child job ID to caller
-
-Error scenarios:
-
-- `NoMatchingFleetNodeError`: scheduler found no available agent matching constraints
-- `InvalidParentJobError`: parent job not found or in terminal state
-- `UnauthorizedError`: caller is not the lead agent (mTLS/OAuth2 mismatch)
-
-### Source Files
-
-- `pkg/orchestration/orchestrator_types.go:891-894, 969-970` — Job parent-child fields, SpawnChildJobRequest
-- `pkg/orchestration/artifact.go` — Artifact types and kinds
-- `pkg/orchestration/orchestrator.go` — SpawnChildJob implementation
-- `pkg/api/grpc/server_orchestrator.go` — gRPC RPC handler
-- `pkg/api/rest/handlers_orchestrator.go` — REST endpoint wrapper
-- `pkg/orchestration/spawn_child_job_test.go` — Usage examples and tests
-
-
----
+| Surface | List | Read one | Submit |
+|---|---|---|---|
+| REST | `GET /api/v1/orchestrator/tasks/{taskID}/artifacts` | `GET .../artifacts/{name}` | `POST .../artifacts` |
+| MCP | `quicbaas_task_list_artifacts` | none | `quicbaas_task_submit_artifacts` |
+| Permission | `orchestrator:artifact_read` | `orchestrator:artifact_read` | `orchestrator:artifact_submit` |
 
 ## Auto-Spawn Tasks
 
-Auto-spawn is a task mode that immediately dispatches a job to an available agent, bypassing the manual queue. Paired with job-to-task status mirroring, it enables lightweight fire-and-forget work patterns.
+A task with `AutoSpawn` set runs as a job without waiting for an agent to claim
+it. The verbs are in [api.md](api.md).
 
-### Two Task Modes
+| Mode | Behavior |
+|------|----------|
+| Queued (default) | The task stays `pending` until an agent claims it |
+| Auto-spawn | The engine starts a job for the task |
 
-Tasks can run in one of two modes:
-
-| Mode | Behavior | Use Case |
-|------|----------|----------|
-| **Queued** (default) | Task waits in queue until an agent claims it | Interactive workflows, multi-step orchestration |
-| **Auto-spawn** | Task immediately dispatches as a spawned job | One-off commands, parallel batch work |
-
-### Auto-Spawn Data Model
-
-From `pkg/orchestration/orchestrator_types.go`:
-
-```go
-type Task struct {
-    // ... other fields ...
-    
-    // AutoSpawn, when true, instructs the orchestrator to spawn a job for
-    // this task immediately rather than queue it for claim.
-    AutoSpawn bool `json:"auto_spawn,omitempty"`
-    
-    // SpawnedJobID is populated when a task is auto-spawned. Ignored when
-    // AutoSpawn is false.
-    SpawnedJobID string `json:"spawned_job_id,omitempty"`
-    
-    // SpawnedAt records when the task's job was dispatched.
-    SpawnedAt *time.Time `json:"spawned_at,omitempty"`
-}
-```
-
-### Dispatch Flow
-
-When the scheduler encounters an auto-spawn task:
-
-1. **Scheduler runs** (interval-based, default 5s)
-2. **Filters** matching agents:
-   - Host affinity (if set, filter to that host)
-   - GPU requirement (if set, filter to GPU-capable agents)
-3. **Picks an agent** from the filtered set (round-robin or by load)
-4. **Calls `StartJob`** on the selected agent
-5. **Populates `SpawnedJobID`** with the spawned job ID
-6. **Task status** moves `pending -> in_progress`, in the same claim that
-   records the job (`ClaimTaskSpawn`), and back to `completed` / `failed` /
-   `blocked` when the job concludes. There is no `dispatched` status: the job
-   the engine started IS the claimant (go-quicbaas#966)
+`Task.SpawnedJobID` and `Task.SpawnedAt` name the job and its start. A task is
+`pending`, `claimed`, `in_progress`, `blocked`, `completed`, `failed` or
+`cancelled`. `ClaimTaskSpawn` moves it from `pending` to `in_progress` in the
+same write that records the job, and the job's conclusion moves it on.
 
 #### The project's concurrency quota
 
 An auto-spawn is checked against `Project.Quotas.MaxConcurrency` before the
-attempt is claimed (`agentServiceImpl.checkProjectConcurrency`). It used not to
-be: the quota was enforced only inside the poller and dispatcher sweeps, so a
-caller in a loop could hand a project capped at two twenty concurrent jobs
-(go-quicbaas#898).
+attempt is claimed (`agentServiceImpl.checkProjectConcurrency`).
 
-A refusal is `ProjectCapacityExceededError` — the same type the capacity lease
+A refusal is `ProjectCapacityExceededError`, the same type the capacity lease
 store raises, so the same retryable `project_capacity_exceeded` fault class and
 retry-at apply. The task is still created and still `pending`, carrying the
 refusal as its dispatch reason, and the dispatcher's next sweep starts it once a
 slot frees. No attempt is charged, which is why the check precedes
-`ClaimTaskSpawn`. Details and the full enforcement table:
-[autonomy-and-dispatch.md](autonomy-and-dispatch.md).
-
-#### Failure Modes
-
-If no matching agent is available:
-
-- The task is persisted with `SpawnedJobID` empty
-- Status remains `queued`
-- Scheduler retries on next interval
-- No error is logged (graceful degradation)
-
-If all matching agents are unavailable and `HostAffinityStrict=true`:
-
-- Task transitions to `failed` status
-- Error reason: `NoMatchingFleetNodeError`
-
-### Status Mirroring
-
-When a spawned job completes or fails, the parent task's status is automatically updated:
-
-| Spawned Job Status | Task Status |
-|--------------------|-------------|
-| `succeeded` | `succeeded` |
-| `failed` | `failed` |
-| `cancelled` | `cancelled` |
-
-This mirroring happens via the job event stream. The orchestrator subscribes to job completion events and flips the parent task's status accordingly.
-
-### CLI Usage
-
-Create and auto-spawn a task immediately:
-
-```bash
-# Create and dispatch task to run "fix bug" on an available agent
-quicbaas orchestrator task create \
-  --subject "fix bug" \
-  --auto-spawn \
-  --backend ollama \
-  --gpu
-
-# List tasks by status (the CLI has no spawn-mode filter)
-quicbaas orchestrator task list --status pending
-quicbaas orchestrator task list --statuses in_progress,completed
-```
-
-### UI Integration
-
-The QuicBaaS UI (Svelte) includes auto-spawn controls:
-
-#### CreateTaskDialog
-
-- **"Run immediately"** toggle switches between queued and auto-spawn modes
-- When enabled, task dispatches on submit
-
-#### TasksView
-
-- **Filter buttons**: "All", "Auto-spawned", "Queued"; `#/tasks?project=<id>` narrows to one project
-- **Columns**: Subject (with the forge issue `#N` from `source`) · Project · Status (blocked marker + `blocked_reason`, and a stop badge from `fault_origin` / `block_kind` — "Environment fault: <class>", "Failed on the work", "Node lost", "Awaiting owner ruling") · Attempts (`charged / budget (N dispatched)` from the server's `charged_attempts` and `effective_budget`) · Assigned · Job (`#/jobs/{spawned_job_id}`) · Updated
-- A row opens `#/tasks/{id}` (`TaskDetailView`), which also lists prior attempts through `job.config.task_id`, `retry_not_before`, and `output_artifacts` of kind `pull_request`
-- The pure helpers live in `src/lib/tasks.ts` (`budgetLabel`, `chargedAttempts`, `blockedReason`, `isWaitingOnPerson`, `issueRef`, `loadErrorMessage`, `taskStopKind`, `taskStopPresentation`)
-
-### REST API
-
-#### Create Task with Auto-Spawn
-
-```
-POST /api/v1/tasks
-Content-Type: application/json
-
-{
-  "subject": "fix bug",
-  "auto_spawn": true,
-  "backend": "ollama",
-  "gpu_required": true
-}
-
-201 Created
-{
-  "id": "task-uuid",
-  "subject": "fix bug",
-  "auto_spawn": true,
-  "spawned_job_id": "job-uuid",
-  "spawned_at": "2025-04-26T12:00:00Z",
-  "status": "dispatched"
-}
-```
-
-#### List Tasks with Filter
-
-```
-GET /api/v1/tasks?filter=auto-spawned&project_id=proj-uuid
-
-200 OK
-{
-  "tasks": [
-    {
-      "id": "task-1",
-      "auto_spawn": true,
-      "spawned_job_id": "job-1",
-      "status": "dispatched"
-    },
-    ...
-  ],
-  "total": 42
-}
-```
-
-Valid filter values: `all`, `auto-spawned`, `queued`.
-
-### gRPC API
-
-```protobuf
-rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse) {}
-
-message CreateTaskRequest {
-    string subject = 1;
-    bool auto_spawn = 2;              // Enable immediate dispatch
-    string backend = 3;               // "ollama", "claude", etc.
-    bool gpu_required = 4;            // GPU-only constraint
-    string host_affinity = 5;         // Preferred host
-    bool host_affinity_strict = 6;    // Fail if unavailable
-}
-
-message CreateTaskResponse {
-    string task_id = 1;
-    string spawned_job_id = 2;        // Populated if auto_spawn=true
-    int64 spawned_at_unix = 3;
-}
-
-rpc ListTasks(ListTasksRequest) returns (ListTasksResponse) {}
-
-message ListTasksRequest {
-    string filter = 1;                // "all", "auto-spawned", "queued"
-    string project_id = 2;            // Filter by project
-}
-```
-
-### Service Implementation
-
-The `TaskService` in `pkg/service/task_service.go` handles auto-spawn logic:
-
-1. **On create**: If `AutoSpawn=true`, mark task for immediate dispatch
-2. **Scheduler run**: For each auto-spawn task, execute the dispatch flow above
-3. **On job completion**: Trigger status mirror via event listener
-4. **Error handling**: Log retry attempts without blocking; use exponential backoff
-
-All mutations are audited. See `docs/security/audit.md` for event types.
-
-### Configuration
-
-Auto-spawn behavior is tuned in `Config.Orchestration`:
-
-```go
-type OrchestrationConfig struct {
-    // ... other fields ...
-    
-    // TaskSchedulerInterval is how often the scheduler checks for
-    // auto-spawn tasks and other work. Default: 5 seconds.
-    TaskSchedulerInterval time.Duration
-    
-    // AutoSpawnRetryMax is the maximum number of retry attempts before
-    // giving up on an auto-spawn task. Default: 10.
-    AutoSpawnRetryMax int
-    
-    // AutoSpawnRetryBackoff is the backoff strategy between retries.
-    AutoSpawnRetryBackoff time.Duration
-}
-```
-
-### Cross-References
-
-- Sub-job spawning: `docs/orchestration/sub-jobs.md`
-- Job status lifecycle: `docs/orchestration/state-machine.md`
-- Scheduler architecture: `docs/scheduler/architecture.md`
-- Host affinity: `docs/orchestration/multi-host.md`
-
-### Source Files
-
-- `pkg/orchestration/orchestrator_types.go:783-792` — Task auto-spawn fields
-- `pkg/orchestration/orchestrator.go` — Scheduler and dispatch logic
-- `pkg/orchestration/auto_spawn_test.go` — Usage examples and tests
-- `pkg/api/rest/handlers_orchestrator.go` — REST endpoints
-- `pkg/api/grpc/server_orchestrator.go` — gRPC endpoints
-
-
----
+`ClaimTaskSpawn`. See [Autonomous Projects](#autonomous-projects).
 
 ## Task Tracking and Decomposition
 
-The orchestrator decomposes high-level tasks into discrete work items using an AI agent backend. This enables multi-project planning where a complex objective is broken into trackable, dependency-aware units of work.
-
 ### Task Decomposition
 
-`quicbaas_orchestrator_decompose` sends a structured prompt to any registered fleet node backend, asking it to break a task into work items.
+`DecomposeTask` asks an agent to break a task into work items.
 
-#### Request
+| Request field | Meaning |
+|---|---|
+| `task` | Required |
+| `backend` | The backend to ask; required unless a session is named |
+| `model` | Optional |
+| `project_ids` | Registered projects the work may target |
+| `use_rag` | Add retrieved context |
 
-```json
-{
-  "backend": "claude",
-  "task": "Add WebSocket support to the API gateway and update all client SDKs",
-  "model": "claude-sonnet-4-20250514",
-  "project_ids": ["proj-abc", "proj-def"],
-  "use_rag": true
-}
-```
-
-Required fields: `backend`, `task`. The optional `project_ids` array scopes the decomposition to specific registered projects, and `use_rag` enables RAG context enrichment.
-
-#### How It Works
-
-1. `DecomposeTask` validates the request and looks up the backend
-2. `buildDecompositionPrompt` constructs a structured prompt that includes the task description and target project IDs
-3. The backend receives a system prompt constraining it to respond with valid JSON
-4. The response is parsed via `parseWorkItems`, which extracts the first JSON array from the response text
-5. If JSON parsing fails, a single "raw" work item is returned containing the unparsed response
+1. `buildDecompositionPrompt` builds the prompt from the task and the projects.
+2. The system prompt asks for valid JSON only.
+3. `parseWorkItems` takes the first JSON array in the answer.
+4. If parsing fails, one work item is returned with the raw answer.
 
 ### WorkItem Structure
 
-```go
-type WorkItem struct {
-    ID           string   `json:"id"`
-    ProjectID    string   `json:"project_id"`
-    Title        string   `json:"title"`
-    Description  string   `json:"description"`
-    Priority     int      `json:"priority"`
-    Dependencies []string `json:"dependencies,omitempty"`
-}
-```
-
 | Field | Description |
 |-------|-------------|
-| `id` | Unique identifier for the work item |
-| `project_id` | Target project this work item belongs to |
-| `title` | Short summary of the work |
-| `description` | Detailed description of what needs to be done |
-| `priority` | Numeric priority (1 = highest) |
+| `id` | Identifier within the answer |
+| `project_id` | Target project |
+| `title`, `description` | The work |
+| `priority` | 1 is highest |
 | `dependencies` | IDs of work items that must complete first |
-
-### Example Response
-
-```json
-{
-  "work_items": [
-    {
-      "id": "ws-1",
-      "project_id": "proj-abc",
-      "title": "Implement WebSocket handler",
-      "description": "Add WebSocket upgrade support to the API gateway router",
-      "priority": 1,
-      "dependencies": []
-    },
-    {
-      "id": "ws-2",
-      "project_id": "proj-def",
-      "title": "Update Go SDK with WebSocket client",
-      "description": "Add WebSocket connection and message handling to the Go client SDK",
-      "priority": 2,
-      "dependencies": ["ws-1"]
-    }
-  ],
-  "timestamp": "2026-03-16T10:00:00.000000000Z"
-}
-```
+| `backend`, `fallback_backend` | Where it should run |
+| `required_capabilities`, `required_role` | What the worker must have |
+| `secret_refs` | Secrets by reference |
+| `max_retries` | Attempts allowed |
+| `parallelizable` | May run beside others |
+| `host_affinity`, `host_affinity_strict` | Preferred or required node |
 
 ### Agent Cache
 
-The agent cache tools allow sessions to store and retrieve expensive analysis results via the KV store, avoiding redundant computation across sessions.
-
-#### Tools
+Sessions share results through two MCP tools:
 
 | Tool | Description |
 |------|-------------|
-| `quicbaas_orchestrator_cache_put` | Store a value scoped by project ID and key |
-| `quicbaas_orchestrator_cache_get` | Retrieve a cached value by project ID and key |
+| `quicbaas_orchestrator_cache_put` | Store a value by project ID and key |
+| `quicbaas_orchestrator_cache_get` | Read it back |
 
-#### Storage
-
-Cache entries are stored as KV entities with entity type `agent_cache`. The composite key is formed as `{project_id}:{key}` and hashed via FNV-1a to produce a deterministic uint64 ID. The KV store provides CAS (compare-and-swap) semantics through versioned writes, ensuring safe concurrent updates.
-
-#### Example Usage
-
-```
-# Store a dependency analysis result
-quicbaas_orchestrator_cache_put(
-  project_id: "proj-abc",
-  key: "dependency-analysis",
-  value: "{\"direct\": 12, \"transitive\": 47, ...}"
-)
-
-# Retrieve it in another session
-quicbaas_orchestrator_cache_get(
-  project_id: "proj-abc",
-  key: "dependency-analysis"
-)
-```
-
-### Build Tags
-
-Task decomposition is always compiled. Agent cache MCP tools require the `mcp` build tag.
-
-
----
+An entry is a key-value entity of type `agent_cache`. Its ID is the FNV-1a hash
+of `{project_id}:{key}`. The tools need the `mcp` build tag; decomposition is
+always compiled.
 
 ## Resumable Sessions
 
@@ -1440,15 +599,9 @@ An agent session outlives the daemon that hosted it. The agent process does not.
 
 A persistent session holds a long-running agent subprocess as a child of the
 daemon (`pkg/orchestration/acp_backend.go`). When the daemon restarts, that
-subprocess dies with it. Before this feature the session vanished with the
-process: a prompt against its ID failed with
-`agent: backend is required: either backend or session_id must be provided`,
-because the in-process registry no longer knew the session existed — even
-though its transcript was safely on disk.
-
-Resumable sessions close that gap. The description of a session is durable, so
-after a restart the session is addressable again, and the first prompt that
-needs an agent process creates one and restores the conversation into it.
+subprocess dies with it. The description of the session is durable, so the
+session stays addressable, and the first prompt that needs an agent process
+creates one and restores the conversation into it.
 
 Source: `pkg/orchestration/session_store.go`, `session_resume.go`,
 `orchestrator_resume.go`, `acp_backend_resume.go`.
@@ -1465,14 +618,7 @@ Source: `pkg/orchestration/session_store.go`, `session_resume.go`,
 
 `resumable` is reported by `orchestrator status`, `orchestrator sessions`, and
 every transport (REST/QUIC/MCP/Unix carry the string; gRPC carries
-`SESSION_STATE_RESUMABLE`). No new verb was added: resuming is transparent on
-prompt.
-
-```
-$ quicbaas orchestrator sessions
-SESSION ID          BACKEND  STATUS     LAST ACTIVE
-ses-8f2a...         claude   resumable  2026-08-08T09:14:22Z
-```
+`SESSION_STATE_RESUMABLE`). Resuming is transparent on prompt.
 
 ### The durable record
 
@@ -1484,7 +630,8 @@ account it authenticates as, and the lifecycle status.
 
 It lives under the standard orchestration keyspace, so it inherits the same
 durability, replication, tenant isolation and at-rest encryption as projects,
-agents and tasks (see persistence.md):
+agents and tasks
+(see [architecture.md](architecture.md#orchestration-persistence)):
 
 ```
 orch/session/{tenant}/{sessionID}   -> SessionRecord (JSON)
@@ -1514,7 +661,8 @@ Re-running selection would be a silent correctness bug: a `least_usage` pool
 moves between the spawn and the resume, so the reconstituted process would
 authenticate as a different provider account than the conversation it is
 continuing has been billed to. That breaks a static pin outright and corrupts
-per-account cost attribution (see accounts.md).
+per-account cost attribution
+(see [../accounts/architecture.md](../accounts/architecture.md)).
 
 `AccountStrategy` is retained as audit history — it is what lets a cost anomaly
 be traced back to the policy that produced it — and is deliberately *not*
@@ -1657,19 +805,8 @@ running.
 
 If the **remote daemon** restarts, its own in-process registry is lost and the
 prompt fails with `acp: session not found` from that host. Reconstituting a
-session on a remote daemon needs the same durable record and resume path inside
-`pkg/fleet`'s runtime; that is not implemented. Until it is, a remote daemon
-restart still ends its sessions.
-
-### Related
-
-- persistence.md — the KV keyspace and tenant isolation rules
-  session records inherit.
-- async-turns.md — the turn contract a resumed session serves.
-- recovery.md — crash recovery and auto-restart for workflows.
-
-
----
+session on a remote daemon is not implemented: a remote daemon restart ends its
+sessions.
 
 ## Session Attach & Event Log
 
@@ -1702,10 +839,7 @@ and the read. The resolution happens in `AppendNextSessionEvent`, the single
 write path, and in each log implementation's key builders, so the key a
 transcript is stored under always matches the key it is read back from. An
 event that names a tenant explicitly is left alone; a cross-tenant append is
-still refused. (Before go-quicbaas#793 the producers stamped
-`TenantFromContext`, which is empty for those callers, and the KV log refuses
-an untenanted event — so an untenanted session's whole conversation was
-dropped to a log line while the operator saw an empty page.)
+still refused.
 
 ### Storage bounds
 
@@ -1750,14 +884,13 @@ quicbaas orchestrator attach <session-id> --no-follow
 quicbaas orchestrator attach <session-id> --format json
 ```
 
-The CLI uses the SDK, so `--protocol` selects transport:
-`embedded`, `rest`, `grpc`, `quic`, `mcp`, or `unix`.
+The transport flag and its values are in [cli.md](cli.md).
 
 ### REST
 
 ```
 GET /api/v1/orchestrator/sessions/{id}/events
-  ?tenant_id=<tenant>      (defaults to "default")
+  ?tenant_id=<tenant>      (defaults to the authenticated principal's tenant, then "system")
   &from=<seq>              (replay offset; 0 = from start)
   &follow=0|1              (1 = upgrade to SSE live tail after replay)
   &limit=<N>               (JSON mode only; default 256)
@@ -1780,9 +913,7 @@ The response is a `SessionHistoryPage` — `turns`, `next_cursor`,
 `oldest_sequence` — and the cursor is echoed on the `X-Next-Cursor` response
 header. Permission `orchestrator:status`, the same as `/events`.
 
-The SDK method is `GetSessionConversation`, not `GetSessionHistory`: that name
-was already taken by the raw-event pager. The route names the resource an
-operator reaches for; the method names the shape it returns.
+The SDK method is `GetSessionConversation`; `GetSessionHistory` pages raw events.
 
 SSE frames carry `id: <sequence>`; browsers resume via `Last-Event-ID` on reconnect. Server honors `Last-Event-ID` over the `from` query param so reconnects never miss or duplicate events.
 
@@ -1793,8 +924,7 @@ Three mechanisms keep it alive:
 
 - **No write deadline.** `http.Server.WriteTimeout` arms an absolute write
   deadline when the request is read and never extends it, so a streaming
-  response would be severed exactly `WriteTimeout` (default 30s) after it
-  began. The handler clears the deadline per-connection with
+  response would be cut when it passed. The handler clears the deadline per-connection with
   `http.ResponseController.SetWriteDeadline(time.Time{})`; the global
   `WriteTimeout` still protects every unary route.
 - **Heartbeats.** The live tail emits a `: ping <unix>` comment frame every
@@ -1845,9 +975,11 @@ Each event is one of:
 | `tool_result` | Tool output, paired to the invocation via `invocation_id` |
 | `file_op` | File read/write/edit with optional unified diff |
 | `system_message` | Orchestrator-internal notices (info/warn/error) |
-| `operator_joined` | An operator started watching via CLI/web/signal |
+| `operator_joined` | An operator started watching from any client |
 | `operator_left` | An operator stopped watching |
 | `session_closed` | Terminal event; carries reason |
+| `account_rotated` | The session moved to another pooled account |
+| `inference_submitted`, `inference_completed` | One stateless inference request and its answer |
 | `session_resumed` | Daemon reattach after central or daemon restart |
 | `turn_started` | An agent turn was accepted and dispatched; carries `turn_id`, `backend`, `model` |
 | `turn_completed` | The turn finished; carries `turn_id`, `stop_reason`, `model`, `duration_ms` |
@@ -1856,7 +988,7 @@ Each event is one of:
 `turn_started` / `turn_completed` / `turn_failed` bracket every prompt, so a
 consumer can tell "the agent is working" from "the agent is idle" without
 inferring it from the absence of a `stop_reason`. See
-Asynchronous Agent Turns.
+[Asynchronous Agent Turns](#asynchronous-agent-turns).
 
 Between those brackets, backends stream `assistant_chunk`, `agent_thought`,
 `tool_invocation`, and `tool_result` events into the transcript live as the
@@ -1880,8 +1012,7 @@ never leaves phantom operators in a transcript.
 
 ### Tenant Isolation
 
-The log keys events on `(tenant_id, session_id)` and never leaks across tenants. Cross-tenant attach attempts return an empty stream rather than another tenant's data. At rest, event payloads are encrypted with the tenant's DEK; the session ID is mixed into the AEAD AAD so ciphertexts cannot be relocated across sessions.
-
+The log keys events on `(tenant_id, session_id)` and never leaks across tenants. Cross-tenant attach attempts return an empty stream rather than another tenant's data. At rest, go-qrdb's storage barrier encrypts the log.
 
 ---
 
@@ -1890,20 +1021,14 @@ The log keys events on `(tenant_id, session_id)` and never leaks across tenants.
 Prompting an agent session is asynchronous on every transport. The server
 records the turn, dispatches it in the background, and answers immediately with
 an acknowledgement. The agent's output is delivered on the durable session event
-log, which is the same stream `quicbaas orchestrator attach` and the web UI
-already consume — see Session Attach & Event Log.
+log, the stream `quicbaas orchestrator attach` reads; see
+[Session Attach & Event Log](#session-attach--event-log).
 
 ### Why
 
-A real agent turn runs for minutes. No request/response transport can hold a
-connection open that long, and QuicBaaS does not try: the REST server caps a
-request at 25 seconds (`pkg/server/lifecycle_rest.go`). A synchronous prompt
-contract therefore made real agent work structurally impossible — a prompt
-asking an agent to read a directory and summarise it died with
-`request timeout after 25s` before the agent had finished thinking.
-
-Raising the cap only moves the failure. The turn is decoupled from the request
-instead.
+A real agent turn runs for minutes, and the REST server caps a request at 25
+seconds (`pkg/server/lifecycle_rest.go`). Raising the cap only moves the
+failure, so the turn is decoupled from the request.
 
 ### Contract
 
@@ -1952,7 +1077,7 @@ fallback: the two shapes travel on one wire type and are told apart by `status`.
 |-----------|----------|-------------|
 | REST | `POST .../sessions/{id}/prompt` → `202 Accepted` + ack | SSE at `GET .../sessions/{id}/events?follow=1&from={sequence}` |
 | gRPC | `OrchestratorService/PromptSession` → ack in `PromptSessionResponse` (`status`, `turn_id`, `sequence`) | `OrchestratorService/SubscribeSessionEvents` server stream |
-| QUIC | orchestrator prompt sub-op → ack payload | session event stream |
+| QUIC | the REST route over HTTP/3 | the REST stream over HTTP/3 |
 | Unix | gRPC over a Unix socket; identical to gRPC | identical to gRPC |
 | Embedded | `svc.Agent().PromptSessionAsync` → ack | in-process `SessionEventLog.Subscribe` |
 | MCP | `quicbaas_orchestrator_prompt` → ack | **poll** `quicbaas_orchestrator_session_history` |
@@ -2047,565 +1172,92 @@ minutes, and a shutdown that stalls that long is worse than a transcript that
 resumes on restart. It exists so callers that need a quiescent log — tests above
 all — have a synchronization point instead of a sleep.
 
-
 ---
 
 ## Recovery
 
-Crash recovery and auto-restart configuration for orchestrated AI agent workflows.
+A job is recovered from its record after a restart: see
+[Lifecycle seams](#lifecycle-seams) and
+[Session Reconciliation](#session-reconciliation).
 
-Source: `pkg/orchestration/workflow_types.go`
-
-### Overview
-
-When an orchestrated AI agent (Claude Code, Codex, OpenCode) crashes or becomes unresponsive, the recovery system determines whether and how to restart it. Auto-restart is disabled by default to prevent runaway cost accumulation.
-
-### Recovery Settings
-
-```go
-type RecoverySettings struct {
-    AutoRestart    bool   `yaml:"auto_restart"`     // Enable auto-restart (default: false)
-    MaxRestarts    int    `yaml:"max_restarts"`      // Maximum restart attempts (default: 3)
-    RestartBackoff string `yaml:"restart_backoff"`   // Delay between restarts (default: 30s)
-}
-```
-
-### Bootstrap Ordering
-
-When recovering a workflow, components must be restored in the correct order:
-
-1. **KV Store** -- Ensure the underlying storage is available
-2. **Lease Manager** -- Reconnect or recreate lease state
-3. **File Lock Service** -- Expired locks are cleaned up automatically via lease TTL
-4. **Cost Tracker** -- Read current budget state from KV
-5. **Peer Messaging Service** -- Restore inbox state from KV
-6. **State Machine** -- Transition crashed agents to `error` state using `Force` flag
-7. **Agent Sessions** -- Restart agents if auto-restart is enabled
-
-This ordering ensures that safety checks (budget, locks) are available before any agent resumes work.
-
-### Auto-Restart Logic
-
-When an agent failure is detected:
-
-```
-Agent crash detected
-    |
-    v
-[auto_restart enabled?] --no--> Mark agent as "error", stop
-    |
-    yes
-    v
-[restart_count < max_restarts?] --no--> Mark as "error", stop
-    |
-    yes
-    v
-[budget check: status != exceeded?] --no--> Mark as "error", stop
-    |
-    yes
-    v
-[lead agent healthy?] --no--> Mark as "error", stop
-    |
-    yes
-    v
-Wait restart_backoff duration
-    |
-    v
-Restart agent session
-    |
-    v
-Increment restart counter
-```
-
-#### Safety Conditions
-
-Before restarting an agent, the system verifies:
-
-1. **Budget check**: `CheckBudget()` must not return `BudgetExceeded`
-2. **Lead health**: The lead agent must be in `ready` or `busy` state (not crashed itself)
-3. **Restart count**: Must be below `MaxRestarts`
-
-If any condition fails, the agent is left in `error` state for manual intervention.
-
-### Configuration
-
-```yaml
-settings:
-  recovery:
-    auto_restart: false    # Default: off (explicit opt-in)
-    max_restarts: 3        # Attempts before giving up
-    restart_backoff: 30s   # Delay between restart attempts
-```
-
-#### Conservative (Production)
-
-```yaml
-recovery:
-  auto_restart: false
-```
-
-#### Recommended
-
-```yaml
-recovery:
-  auto_restart: true
-  max_restarts: 3
-  restart_backoff: 30s
-```
-
-#### Aggressive (Development)
-
-```yaml
-recovery:
-  auto_restart: true
-  max_restarts: 10
-  restart_backoff: 5s
-```
-
-### State Machine Integration
-
-On crash detection, the state machine transitions the agent:
-
-- **MemberStatus**: `busy` -> `error` (using `Force` flag to bypass normal validation)
-- **ExecutionStatus**: current state -> `error` (using `Force` flag)
-
-On successful restart:
-
-- **MemberStatus**: `error` -> `ready`
-- **ExecutionStatus**: `error` -> `idle`
-
-
----
+A workflow may carry `settings.recovery` (`auto_restart`, default `false`;
+`max_restarts`, default `3`; `restart_backoff`, default `30s`). The settings
+are parsed, given defaults and stored, but **nothing reads them**: setting
+`auto_restart` restarts no agent.
 
 ## Hooks Integration
 
-### Overview
-
-Claude Code fires hooks at key lifecycle events during agent team coordination. QuicBaaS exposes REST endpoints that receive these hook payloads, persist task state, and publish events to the messaging subsystem for cross-host coordination.
-
-Three hook types are supported:
-
-| Hook Event | Trigger | QuicBaaS Endpoint |
-|---|---|---|
-| `TaskCreated` | A teammate creates a new task | `POST /api/v1/hooks/task-created` |
-| `TaskCompleted` | A teammate finishes a task | `POST /api/v1/hooks/task-completed` |
-| `TeammateIdle` | A teammate has no work to do | `POST /api/v1/hooks/teammate-idle` |
-
-### Configuration
-
-#### `.claude/settings.json`
-
-Configure hooks to POST to QuicBaaS. For local (standalone) mode, use `localhost`. For remote fleet nodes, use the QuicBaaS server address.
-
-**Local hooks:**
-
-```json
-{
-  "hooks": {
-    "TaskCreated": [
-      {
-        "hooks": [
-          {
-            "type": "http",
-            "url": "http://localhost:9090/api/v1/hooks/task-created"
-          }
-        ]
-      }
-    ],
-    "TaskCompleted": [
-      {
-        "hooks": [
-          {
-            "type": "http",
-            "url": "http://localhost:9090/api/v1/hooks/task-completed"
-          }
-        ]
-      }
-    ],
-    "TeammateIdle": [
-      {
-        "hooks": [
-          {
-            "type": "http",
-            "url": "http://localhost:9090/api/v1/hooks/teammate-idle"
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-**Remote hooks (agent on a different machine):**
-
-```json
-{
-  "hooks": {
-    "TaskCreated": [
-      {
-        "hooks": [
-          {
-            "type": "http",
-            "url": "https://quicbaas-server.internal:9090/api/v1/hooks/task-created"
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-### Request/Response Format
-
-#### HookPayload (request body)
-
-All three endpoints accept the same payload shape. Required fields vary by hook type.
-
-```json
-{
-  "hook_event_name": "TaskCreated",
-  "task_id": "task_abc123",
-  "task_subject": "Implement WebSocket transport",
-  "task_description": "Add WebSocket upgrade handler in pkg/api/",
-  "teammate_name": "backend-worker",
-  "team_name": "platform-team",
-  "session_id": "sess_x1y2z3",
-  "cwd": "/home/user/sources/go-quicbaas"
-}
-```
-
-**Required fields by hook type:**
-
-| Field | TaskCreated | TaskCompleted | TeammateIdle |
-|---|---|---|---|
-| `hook_event_name` | required | required | required |
-| `task_id` | required | required | -- |
-| `team_name` | required | required | required |
-| `teammate_name` | required | -- | required |
-
-#### HookResponse (response body)
-
-```json
-{
-  "exit_code": 0,
-  "stderr": ""
-}
-```
-
-- `exit_code: 0` (or omitted) -- allow the action to proceed.
-- `exit_code: 2` -- block the action with feedback in `stderr`.
-
-### Endpoint Behavior
-
-#### POST /api/v1/hooks/task-created
-
-1. Validates required fields (`hook_event_name`, `task_id`, `team_name`, `teammate_name`).
-2. Creates a `Task` record in the distributed task store with status `pending`.
-3. Publishes a `TaskCreated` event to messaging channel `orchestrator:tasks:<team_name>`.
-4. Returns `exit_code: 0` to allow task creation.
-5. If the task ID already exists, returns `exit_code: 2` with feedback.
-
-#### POST /api/v1/hooks/task-completed
-
-1. Validates required fields (`hook_event_name`, `task_id`, `team_name`).
-2. Marks the task as `completed` in the task store with a `TaskResult` containing session and teammate metadata.
-3. Publishes a `TaskCompleted` event to messaging channel `orchestrator:tasks:<team_name>`.
-4. Returns `exit_code: 0`.
-5. Returns 404 if the task ID is not found.
-
-#### POST /api/v1/hooks/teammate-idle
-
-1. Validates required fields (`hook_event_name`, `teammate_name`, `team_name`).
-2. Queries the task store for pending tasks matching the team.
-3. If pending tasks exist, returns `exit_code: 2` with `stderr: "New task available: <subject>"` to prevent the teammate from going idle.
-4. If no pending tasks, returns `exit_code: 0` to allow idle.
-
-### Tenant Resolution
-
-The `X-Tenant-ID` request header sets the tenant namespace. If absent, the `team_name` field from the payload is used as the tenant ID.
-
-### Error Handling
-
-| Condition | HTTP Status | Response |
-|---|---|---|
-| Malformed JSON | 400 | Bad request message |
-| Missing required field | 400 | Field-specific error |
-| Task already exists (TaskCreated) | 200 | `exit_code: 2`, stderr message |
-| Task not found (TaskCompleted) | 404 | Not found message |
-| Task store not configured | 501 | Service not configured |
-| Messaging not configured | 501 | Service not configured |
-| Internal store failure | 500 | Processing error |
-
-Messaging publish failures are logged but do not fail the hook response. The task is already persisted, so the hook returns success.
-
-### Error Types
-
-The hooks handler uses typed errors defined in `pkg/api/rest/handlers_hooks.go`:
-
-- `HookPayloadError` -- invalid or missing required field.
-- `HookProcessingError` -- task store or messaging failure (wraps cause for `errors.Is`/`errors.As`).
-- `HookServiceNotConfiguredError` -- required service dependency (task store, messaging) is nil.
-
-
----
+Claude Code hooks are described in [architecture.md](architecture.md#hooks).
 
 ## File Locking
 
-Lease-based distributed file locks for coordinating file access among orchestrated AI agents.
+`FileLockService` (`pkg/orchestration/file_lock.go`, `file_lock_store.go`) is a
+library for lease-based locks on file paths. **The server does not use it**: no
+job takes a lock, no tool or endpoint offers one, and `settings.file_locking`
+changes nothing.
 
-Source: `pkg/orchestration/file_lock.go`, `pkg/orchestration/file_lock_store.go`
+| Method | Contract |
+|---|---|
+| `Acquire` | Takes the lock for one agent; the same agent may take it again; another agent gets `FileLockedError` |
+| `Renew` | Extends the lease and checks the fencing token |
+| `Release` | Only the holder may release |
+| `IsLocked`, `ListLocks` | Read, and clean up expired locks |
+| `WaitForRelease` | Blocks until the lock is free |
 
-### Overview
-
-When multiple AI agents (Claude Code, Codex, OpenCode) work on the same codebase, file locking prevents destructive concurrent edits. The system uses CAS (compare-and-swap) semantics backed by the KV store, leases for automatic expiry, and optional Raft fencing tokens for split-brain protection.
-
-### Lock Structure
-
-```go
-type FileLock struct {
-    LockKey      string // Deterministic hash: filelock:{tenant}:{project}:{sha256(path)}
-    AgentID      string // Holding agent
-    TenantID     string
-    ProjectID    string
-    FilePath     string
-    LeaseID      string // Lease manager reference
-    FencingToken uint64 // Raft term at acquisition (0 if standalone)
-    AcquiredAt   int64  // Unix nanos
-    Isolation    string // "shared" or "worktree"
-}
-```
-
-### Lock Acquisition Flow
-
-```
-Agent                     FileLockService                 KV Store / LeaseManager
-  |                           |                                |
-  |-- Acquire(path) --------->|                                |
-  |                           |-- loadLock(key) -------------->|
-  |                           |<-- (existing lock or nil) -----|
-  |                           |                                |
-  |                           |   [if exists & lease valid]:   |
-  |                           |     reject if different agent  |
-  |                           |     (every isolation mode)     |
-  |                           |                                |
-  |                           |-- GetShardRaftState() -------->|  (fencing token)
-  |                           |-- CreateLease(key, TTL) ------>|
-  |                           |-- storeLock(lock) ------------>|
-  |                           |                                |
-  |<-- FileLock --------------|                                |
-```
-
-1. Build deterministic lock key from `sha256(filePath)`
-2. Check KV store for existing lock
-3. If lock exists with valid lease: reject with `FileLockedError` if held by a
-   different agent, in **every** isolation mode. Same-agent re-acquire is
-   idempotent.
-4. If lock exists with expired lease: overwrite (crash recovery).
-5. Obtain fencing token from Raft term (or 0 in standalone mode).
-6. Create lease with configurable TTL.
-7. Persist lock to KV store.
-
-### Configurable TTL
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `lease_ttl` | `5m` | How long a lock remains valid without renewal |
-| `heartbeat_interval` | `30s` | How often an agent should renew its lock |
-| `max_renewals` | `60` | Maximum number of lease renewals |
-
-Total maximum hold time: `lease_ttl + (heartbeat_interval * max_renewals)` = 5m + 30m = 35 minutes with defaults.
-
-### Shared vs Worktree Isolation
-
-| Behavior | Shared Mode | Worktree Mode |
-|----------|-------------|---------------|
-| Lock enforcement | Mandatory (reject) | Mandatory (reject) |
-| Re-acquire by different agent | `FileLockedError` | `FileLockedError` |
-| Same-agent re-acquire | Idempotent | Idempotent |
-| Use case | All agents edit same files | Each agent has its own checkout |
-
-The isolation mode is recorded on the lock as provenance and is not consulted
-to decide whether to grant it. Worktree mode once made the lock advisory; why
-that was withdrawn is set out under [Workspace
-Isolation](architecture.md#workspace-isolation).
-
-### Raft vs Standalone Compatibility
-
-**With Raft**: The fencing token is set to the current Raft term at lock acquisition. On renewal, the token is validated against the current term. If the term has advanced (leader changed), the lock is stale and `StaleLockError` is returned.
-
-**Without Raft** (`raftNode == nil`): Fencing tokens are set to 0 and validation is skipped. Lease-based expiry is the sole safety mechanism.
-
-Fencing token validation logic:
-- Token == 0: skip validation (standalone mode)
-- raftNode == nil: skip validation
-- Token < current term: return `StaleLockError`
-- Token >= current term: valid
-
-### Crash Recovery
-
-When an agent crashes, its locks are recovered via lease TTL expiry:
-
-1. Agent crashes -- no explicit release
-2. Heartbeat stops -- lease is not renewed
-3. Lease TTL expires
-4. Next `Acquire()` or `IsLocked()` call detects expired lease
-5. Stale lock is overwritten or cleaned up
-
-`ListLocks()` also cleans up stale locks on read.
-
-### FileLockService Interface
-
-```go
-type FileLockService interface {
-    Acquire(ctx, tenantID, projectID, filePath, agentID) (*FileLock, error)
-    Release(ctx, tenantID, lockKey) error
-    Renew(ctx, tenantID, lockKey) error
-    IsLocked(ctx, tenantID, projectID, filePath) (*FileLock, bool, error)
-    WaitForRelease(ctx, tenantID, lockKey) error
-    ListLocks(ctx, tenantID, projectID) ([]*FileLock, error)
-}
-```
-
-### MCP Tools
-
-| Tool | Description |
-|------|-------------|
-| `quicbaas_orch_file_lock` | Acquire a lock on a file path |
-| `quicbaas_orch_file_unlock` | Release a previously acquired lock |
-| `quicbaas_orch_file_lock_status` | Check lock status and list active locks |
-
-### Configuration
-
-```yaml
-settings:
-  file_locking:
-    lease_ttl: 5m
-    heartbeat_interval: 30s
-    max_renewals: 60
-```
-
-### Error Types
+The key is `filelock:{tenant}:{project}:{sha256(path)}`. The fencing token is
+the Raft term at acquisition; when the term has advanced, renewal returns
+`StaleLockError`. Without Raft the token is 0 and the lease alone protects. The
+recorded isolation mode does not change whether a lock is granted; see
+[Workspace Isolation](architecture.md#workspace-isolation).
 
 | Error | Sentinel | Condition |
 |-------|----------|-----------|
-| `FileLockedError` | `ErrFileLocked` | File locked by another agent (shared mode) |
+| `FileLockedError` | `ErrFileLocked` | Locked by another agent |
 | `LockNotFoundError` | `ErrLockNotFound` | Lock key does not exist |
-| `StaleLockError` | `ErrStaleLock` | Fencing token behind current Raft term |
+| `StaleLockError` | `ErrStaleLock` | Fencing token behind the current Raft term |
 | `LockReleaseNotOwnerError` | `ErrLockReleaseNotOwner` | Release by non-holder |
 | `FileLockValidationError` | `ErrFileLockValidation` | Missing required field |
 
-
----
-
 ## Cost Controls
 
-Token budget tracking for orchestration jobs, with per-job and per-agent limits.
+`CostTracker` (`pkg/orchestration/cost_tracker.go`, `cost_tracker_store.go`)
+counts the tokens of a job's agents. The server records usage at the end of
+each completed turn, and the workflow runner asks for the budget state after
+each execution wave.
 
-Source: `pkg/orchestration/cost_tracker.go`, `pkg/orchestration/cost_tracker_store.go`
+**A workflow's `cost_controls` has no effect today.** Nothing stores
+`max_tokens_per_job` as the job's budget, so `CheckBudget` answers
+`BudgetNotSetError` and no `budget_action` is taken. `max_tokens_per_agent` is
+read by nothing. To limit spending, use the account limits in
+[../accounts/architecture.md](../accounts/architecture.md#spend-limits).
 
-### Overview
+The behaviour once a budget is stored:
 
-The CostTracker monitors token consumption across all orchestrated AI agents in a job. It provides budget status checks, per-agent breakdowns, and configurable actions when budgets are approached or exceeded.
+| Status | Condition | Action |
+|--------|-----------|---|
+| `ok` | Usage below 80% of budget | none |
+| `warning` | Usage at or above 80% | a log line |
+| `exceeded` | Usage at or above 100% | `warn` or empty: a log line; `pause`: the job escalates; `shutdown`: the job fails |
 
-### CostTracker Interface
-
-```go
-type CostTracker interface {
-    RecordTokenUsage(ctx, tenantID, jobID, agentID string, tokens int64) error
-    GetJobUsage(ctx, tenantID, jobID string) (*UsageReport, error)
-    GetAgentUsage(ctx, tenantID, jobID, agentID string) (*UsageReport, error)
-    CheckBudget(ctx, tenantID, jobID string) (BudgetStatus, error)
-}
-```
-
-### Budget Status
-
-| Status | Constant | Condition |
-|--------|----------|-----------|
-| `ok` | `BudgetOK` | Usage < 80% of budget |
-| `warning` | `BudgetWarning` | Usage >= 80% of budget |
-| `exceeded` | `BudgetExceeded` | Usage >= 100% of budget |
-
-The warning threshold is fixed at 80% (`budgetWarningThreshold = 0.80`).
-
-### Budget Actions
-
-Configured via `budget_action` in workflow settings:
-
-| Action | Behavior |
-|--------|----------|
-| `warn` | Log a warning. Job continues. |
-| `pause` | Pause all agents. Requires manual resume. |
-| `shutdown` | Gracefully shut down all agents in the job. |
-
-### Usage Report
-
-```go
-type UsageReport struct {
-    TotalTokens int64            // Total tokens consumed
-    BudgetLimit int64            // Configured budget limit
-    PercentUsed float64          // (TotalTokens / BudgetLimit) * 100
-    ByAgent     map[string]int64 // Per-agent token breakdown
-    LastUpdated int64            // Unix nanos of last update
-}
-```
-
-### KV Storage Layout
-
-Token counters are stored as big-endian int64 values:
+Counters are big-endian int64 values:
 
 | Key Pattern | Description |
 |-------------|-------------|
-| `cost:{tenant}:job:{job}:total` | Aggregate job token count |
+| `cost:{tenant}:job:{job}:total` | Job token count |
 | `cost:{tenant}:job:{job}:agent:{agent}` | Per-agent token count |
-| `cost:{tenant}:job:{job}:budget` | Budget limit for the job |
-
-Budget limits are cached in memory (`sync.Map`) to reduce KV read pressure.
-
-### Configuration
-
-```yaml
-settings:
-  cost_controls:
-    max_tokens_per_job: 1000000     # Total token budget for the entire job
-    max_tokens_per_agent: 200000    # Per-agent token limit
-    budget_action: warn             # warn | pause | shutdown
-```
-
-### Example: Checking Budget in a Control Loop
-
-```go
-status, err := costTracker.CheckBudget(ctx, tenantID, jobID)
-if err != nil {
-    // BudgetNotSetError if no budget configured
-    return err
-}
-
-switch status {
-case orchestration.BudgetWarning:
-    logger.Warn("job approaching budget limit")
-case orchestration.BudgetExceeded:
-    logger.Error("job exceeded budget")
-    // Apply configured budget_action
-}
-```
-
-### Error Types
+| `cost:{tenant}:job:{job}:budget` | Budget limit |
 
 | Error | Sentinel | Condition |
 |-------|----------|-----------|
-| `BudgetExceededError` | `ErrBudgetExceeded` | Job total >= budget limit |
-| `BudgetNotSetError` | `ErrBudgetNotSet` | No budget configured for job |
-| `UsageRecordError` | `ErrUsageRecord` | Failed to write token count |
-| `UsageRetrievalError` | `ErrUsageRetrieval` | Failed to read token count |
-| `CostInvalidInputError` | `ErrCostInvalidInput` | Missing/invalid input field |
-
-
----
+| `BudgetExceededError` | `ErrBudgetExceeded` | Job total at or above the limit |
+| `BudgetNotSetError` | `ErrBudgetNotSet` | No budget stored for the job |
+| `UsageRecordError` | `ErrUsageRecord` | Failed to write a count |
+| `UsageRetrievalError` | `ErrUsageRetrieval` | Failed to read a count |
+| `CostInvalidInputError` | `ErrCostInvalidInput` | Missing or invalid input field |
 
 ## RAG Indexing Pipeline
 
-The RAG (Retrieval-Augmented Generation) indexing pipeline provides cross-project code intelligence for the orchestrator. It scans source files, chunks them by language, generates embeddings, and upserts vectors into namespaced storage for semantic search.
+The indexing tools (`pkg/api/mcp/rag_index_tools.go`) make source files searchable. The pipeline scans source files, chunks them by language, generates embeddings, and upserts vectors into namespaced storage for semantic search.
 
 ### Pipeline Overview
 
@@ -2622,6 +1274,8 @@ Each step:
 5. **Upsert** - Store vectors in the specified namespace with file metadata
 
 ### MCP Tools
+
+The two index tools need `rag:ingest`; the status tool needs `rag:query`.
 
 #### quicbaas_rag_index_file
 
@@ -2706,16 +1360,14 @@ Each chunk is stored with metadata:
 }
 ```
 
-Chunk IDs are deterministic, generated via FNV-1a hash of `{file_path}:{chunk_index}`. This means re-indexing the same file overwrites existing vectors rather than creating duplicates, enabling incremental re-indexing after an agent completes work on a project.
+Chunk IDs are deterministic, generated via FNV-1a hash of `{file_path}:{chunk_index}`. This means re-indexing the same file overwrites existing vectors rather than creating duplicates.
 
 ### Vector Namespaces
 
 Namespaces isolate vectors for different scopes:
 
-- **Per-project**: Use a project-specific namespace (e.g., `project-go-quicbaas`) for project-scoped queries
-- **Cross-project**: Use a shared namespace (e.g., `org-automatethethings`) for cross-project code search
-
-The namespace is caller-specified, giving the orchestrator flexibility to organize vectors by project, team, or organization.
+The caller names the namespace. Use one per project (for example
+`project-example`) or a shared one for search across projects.
 
 ### Error Handling
 
@@ -2734,228 +1386,43 @@ Single-file indexing (`quicbaas_rag_index_file`) fails on the first error. Proje
 
 RAG indexing tools require both the `mcp` and `rag` build tags.
 
-
 ---
 
 ## Peer Messaging
 
-KV-backed agent-to-agent message routing with backpressure, idempotent delivery, and real-time subscriber notifications.
+`PeerMessagingService` (`pkg/orchestration/peer_messaging.go`,
+`peer_messaging_store.go`) is a library for messages between agents over the
+key-value store. **The server does not use it**: no tool or endpoint sends or
+reads a message, and `settings.peer_messaging` changes nothing.
 
-Source: `pkg/orchestration/peer_messaging.go`, `pkg/orchestration/peer_messaging_store.go`
-
-### PeerMessage Format
-
-```go
-type PeerMessage struct {
-    ID        string            `json:"id"`         // Unique message ID (dedup key)
-    From      string            `json:"from"`       // Sender agent ID
-    To        string            `json:"to"`         // Recipient agent ID
-    Action    string            `json:"action"`     // Message type (advisory, progress, assign, etc.)
-    Channel   string            `json:"channel"`    // Optional routing channel
-    Content   string            `json:"content"`    // Message payload
-    Metadata  map[string]string `json:"metadata"`   // Arbitrary key-value metadata
-    Timestamp int64             `json:"timestamp"`  // Unix nanos
-    TTL       int64             `json:"ttl"`        // Optional time-to-live (nanos)
-}
-```
-
-Required fields: `ID`, `From`, `To`, `Action`. Validation returns `PeerMessageValidationError` for missing fields.
-
-### Message Lifecycle
-
-```
-Sender                    KV Store                    Recipient
-  |                          |                           |
-  |-- Send(msg) ------------>|                           |
-  |   [validate]             |                           |
-  |   [size check]           |                           |
-  |   [dedup check]          |                           |
-  |   [inbox capacity]       |                           |
-  |   [write inbox key]----->|                           |
-  |   [write dedup key]----->|                           |
-  |                          |-- notify subscriber ----->|
-  |                          |                           |
-  |                          |<---- Poll(since) ---------|
-  |                          |----> [messages] --------->|
-  |                          |                           |
-  |                          |<---- Acknowledge(id) -----|
-  |                          |   [delete inbox key]      |
-  |                          |   [retain dedup key]      |
-```
-
-#### Send
-
-1. Validate required fields
-2. Marshal and check against `MaxMessageSize`
-3. Check dedup key -- return `ErrDuplicateMessage` if already delivered
-4. Check inbox capacity -- apply overflow action if full
-5. Write message to inbox under key `inbox:{tenant}:{agent}:{timestamp}:{msgID}`
-6. Write dedup key under `dedup:{tenant}:{agent}:{msgID}`
-7. Non-blocking notify to subscriber channel
-
-#### Poll
-
-Returns all messages with `timestamp >= since`, sorted chronologically (oldest first). Ties broken by message ID.
-
-#### Subscribe
-
-Returns a buffered channel (capacity 100) that receives new messages on delivery. One subscription per agent; subsequent calls replace the previous channel.
-
-#### Acknowledge
-
-Removes the message from the inbox. The dedup key is retained permanently to prevent redelivery. Idempotent: returns `nil` if the message does not exist.
-
-### Backpressure
-
-Configured via `InboxPolicy`:
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `MaxMessages` | `int` | Maximum messages in an inbox |
-| `MaxMessageSize` | `int` | Maximum serialized bytes per message |
-| `OverflowAction` | `string` | `"reject"` or `"drop_oldest"` |
-
-**reject** (default): Returns `ErrInboxFull` when the inbox is at capacity. The sender must retry or discard.
-
-**drop_oldest**: Evicts the oldest message (lowest timestamp) to make room. The evicted message is lost.
-
-### Idempotent Delivery
-
-Every message is keyed by its `ID` field. Before writing to the inbox, the service checks whether `dedup:{tenant}:{agent}:{msgID}` exists. If so, `ErrDuplicateMessage` is returned.
-
-Dedup keys are never deleted, even after acknowledgment. This guarantees exactly-once delivery semantics within the lifetime of the KV store.
-
-### Auto-Wake Notification
-
-When a message is delivered, the service sends a non-blocking notification to the subscriber channel:
-
-```go
-select {
-case ch <- msg:
-default:
-    // Buffer full, drop notification (message still in inbox for polling)
-}
-```
-
-The recipient can use `Subscribe()` to avoid polling. If the buffer is full, the notification is dropped but the message remains in the inbox for the next `Poll()`.
-
-### Configuration
-
-```yaml
-settings:
-  peer_messaging:
-    max_message_size: 10240   # bytes (default: 10KB)
-    max_inbox_size: 1000      # messages (default: 1000)
-    overflow_action: reject   # reject | drop_oldest
-    inbox_ttl: 1h             # message retention
-```
-
-### MCP Tools
-
-| Tool | Description |
-|------|-------------|
-| `quicbaas_orch_peer_send` | Send a message to another orchestrated agent's inbox |
-| `quicbaas_orch_peer_inbox` | Poll the calling agent's inbox for new messages |
-
-### Error Types
+- A message needs `ID`, `From`, `To` and `Action`.
+- `Send` checks size, duplicates and inbox capacity, then writes
+  `inbox:{tenant}:{agent}:{timestamp}:{msgID}` and
+  `dedup:{tenant}:{agent}:{msgID}`, and signals the subscriber without blocking.
+- `Poll` returns messages since a time, oldest first.
+- `Subscribe` returns a channel that holds 100 messages, one per agent. When it
+  is full the signal is dropped and the message stays in the inbox.
+- `Acknowledge` removes the message. The `dedup:` key stays, so a message ID is
+  delivered once.
+- `InboxPolicy` sets `MaxMessages`, `MaxMessageSize` and `OverflowAction`:
+  `reject` refuses the new message, `drop_oldest` loses the oldest.
 
 | Error | Sentinel | Condition |
 |-------|----------|-----------|
-| `InboxFullError` | `ErrInboxFull` | Inbox at capacity, overflow=reject |
-| `MessageTooLargeError` | `ErrMessageTooLarge` | Serialized size > MaxMessageSize |
+| `InboxFullError` | `ErrInboxFull` | Inbox at capacity with `reject` |
+| `MessageTooLargeError` | `ErrMessageTooLarge` | Larger than `MaxMessageSize` |
 | `DuplicateMessageError` | `ErrDuplicateMessage` | Message ID already delivered |
 | `PeerMessageValidationError` | `ErrPeerMessageValidation` | Missing required field |
-| `PeerInboxError` | `ErrPeerInbox` | KV store operation failure |
-| `PeerSubscriptionError` | `ErrPeerSubscription` | Subscription setup failure |
-
-
----
-
-## MCP Tool Filtering by Agent Scopes
-
-Agents only see MCP tools they are authorized to use. Unauthorized tools are invisible, not merely denied.
-
-### How MCP Tool Filtering Works
-
-1. Agent presents its OIDC token when connecting to the MCP server.
-2. On `tools/list` request, the server extracts scopes from the token claims.
-3. Each registered MCP tool maps to a `resource:action` pair.
-4. The server iterates all tools, calling `CheckToolAuthorization()` for each.
-5. Only tools where the agent's scopes satisfy the authorization check are included in the response.
-6. Public tools (e.g., `ping`, `version`) are always visible regardless of scopes.
-
-```
-Agent Token (scopes: [kms:read, orchestrator:read])
-     |
-     v
-MCP Server: tools/list
-     |
-     v
-FilterToolsByScopes()
-     |-- kms_get_key      -> requires kms:read     -> VISIBLE
-     |-- kms_create_key   -> requires kms:write    -> HIDDEN
-     |-- orchestrator_health -> requires orchestrator:read -> VISIBLE
-     |-- secrets_get      -> requires secrets:read -> HIDDEN
-     |-- ping             -> public                -> VISIBLE
-     v
-Response: [kms_get_key, orchestrator_health, ping]
-```
-
-### Tool to Resource:Action Mapping
-
-Each MCP tool registers its required scope when added to the tool registry. Examples:
-
-| MCP Tool | Required Scope | Description |
-|----------|---------------|-------------|
-| `kms_get_key` | `kms:read` | Read a KMS key |
-| `kms_create_key` | `kms:write` | Create a KMS key |
-| `kms_rotate_key` | `kms:write` | Rotate a KMS key |
-| `secrets_get` | `secrets:read` | Read a secret |
-| `secrets_put` | `secrets:write` | Write a secret |
-| `orchestrator_health` | `orchestrator:read` | Check orchestrator health |
-| `orchestrator_spawn` | `agent:spawn` | Spawn an agent session |
-| `orchestrator_prompt` | `agent:prompt` | Prompt an agent |
-| `orchestrator_close` | `agent:close` | Close an agent session |
-
-### Security Benefits
-
-**Smaller context window** -- Agents only see tools relevant to their role, reducing prompt size and improving response quality. A reviewer agent with `[orchestrator:read]` sees only read-only tools, not the full tool catalog.
-
-**No prompt injection for unauthorized tools** -- Since unauthorized tools are invisible (not just denied), a malicious prompt cannot reference or attempt to use tools outside the agent's scope. The attack surface is reduced to only the tools the agent can see.
-
-**Principle of least privilege** -- Each agent role receives exactly the permissions it needs. A coder agent does not see admin tools. A reviewer does not see write tools.
-
-**Auditability** -- Every tool invocation is traced back to the agent's ServiceAccount with its specific scopes. The audit trail shows exactly which agent called which tool with what credentials.
-
-### Example: Agent with `["kms:read"]` Scope
-
-An agent provisioned with only `kms:read` scope:
-
-**Sees:**
-- `kms_get_key` (requires `kms:read`)
-- `kms_list_keys` (requires `kms:read`)
-- `ping` (public)
-- `version` (public)
-
-**Does not see:**
-- `kms_create_key` (requires `kms:write`)
-- `kms_rotate_key` (requires `kms:write`)
-- `secrets_get` (requires `secrets:read`)
-- `orchestrator_spawn` (requires `agent:spawn`)
-- All other tools outside `kms:read` scope
-
-The agent's MCP tools/list response contains only the visible tools. From the agent's perspective, the hidden tools do not exist.
-
-
----
+| `PeerInboxError` | `ErrPeerInbox` | Store failure |
+| `PeerSubscriptionError` | `ErrPeerSubscription` | Subscription failed |
 
 ## MCP Preconfiguration for Spawned Agents
 
 A spawned agent (ACP backend — claude / codex / opencode — or a remote
-SSH-deployed daemon) can be handed the QuicBaaS MCP endpoint at spawn time so it
+daemon) can be handed the QuicBaaS MCP endpoint at spawn time so it
 has native access to platform tools (KV, inference, …) over the Model Context
-Protocol. This document describes how that configuration is delivered and how
-the agent authenticates.
+Protocol. A workflow's `mcp_scopes` are recorded with the agent and do **not**
+filter tools; what an agent may do is decided by the role described here.
 
 ### Authentication: a per-session mTLS certificate, enrolled as a principal
 
@@ -3056,11 +1523,8 @@ on every enrollment, so a grant cannot accumulate. The absences are deliberate:
 - **None of the daemon's grant.** The `agent-session` and `agent-runtime` grants
   are disjoint, so neither enrollment is a route to the other's authority.
 
-Measured against the real MCP tool table, an enrolled session is admitted on
-those four tools and refused on the other 331 permissioned tools
-(`pkg/apimodule/module_agent_session_mcp_authz_test.go`, which drives go-qrdb's
-own mTLS authenticator, RBAC authorizer and MCP gate over the record enrollment
-actually writes). Tenant isolation is enforced downstream from the authenticated
+An enrolled session is admitted on those four tools and refused on every other
+permissioned tool (`pkg/apimodule/module_agent_session_mcp_authz_test.go`). Tenant isolation is enforced downstream from the authenticated
 tenant; a session only ever sees its own tenant's data.
 
 Widening this set widens every spawned agent in every tenant at once, which is
@@ -3089,7 +1553,7 @@ prompt-time relaunch. Sessions that do not opt in carry no extra environment,
 and an operator-supplied `QUICBAAS_MCP_SERVERS` value is never silently
 overwritten.
 
-### Configuring it from the UI / SDK
+### Configuring it from the SDK
 
 The `SpawnSessionRequest` carries an optional `mcp_servers` field
 (`MCPServerConfig[]`) across both SDKs (TypeScript and Go) and the REST surface:
@@ -3102,11 +1566,9 @@ await client.orchestrator.spawnSession({
 });
 ```
 
-In the web UI, the **Spawn Session** dialog exposes an opt-in *"Attach QuicBaaS
-MCP endpoint"* checkbox. When selected it sends `mcp_servers: [{ name:
-'quicbaas', url: '' }]`. The empty `url` is a signal that the daemon resolves
-its own MCP endpoint — the browser never needs to know the operator's MCP host
-or port.
+The empty `url` asks the daemon to resolve its own MCP endpoint, so the caller
+does not need to know the host or port. A daemon that serves the embedded fleet
+node resolves it (`pkg/server/embedded_fleet_node.go`).
 
 ### `MCPServerConfig` shape
 
@@ -3123,26 +1585,6 @@ or port.
 `env` round-trips losslessly through the proto bridge (`map<string,string> env`)
 and the SDK, so credential material configured at spawn reaches the agent intact.
 
-### Scope of the current implementation
-
-Wired and tested end-to-end:
-
-- Certificate-identity MCP authorization with the least-privilege scope set.
-- `mcp_servers` across the REST + SDK surfaces and the Spawn dialog.
-- Environment delivery of the configured servers to the agent process.
-
-Follow-ups (tracked separately):
-
-- Daemon-side resolution of the empty-`url` `quicbaas` preset to the configured
-  `Server.MCP` endpoint URL plus injection of the agent's actual cert/key file
-  paths. (Embedded agents currently hold their key in memory only; persisting a
-  disk certificate for the embedded case is an open decision.)
-- MCP preconfiguration for the SSH-deployed **daemon** (as opposed to a single
-  spawned session), which configures the deployed daemon's MCP client.
-
-
----
-
 ## Orchestration Workflows
 
 Workflow definitions control how the orchestration engine decomposes tasks, assigns agents, and reviews results.
@@ -3158,14 +1600,12 @@ agents:
     backend: <string>       # Backend name: claude, codex, ollama
     model: <string>         # Model identifier
     capabilities: [<string>]  # persistent_sessions, tool_use, file_access
-    mcp_scopes: [<string>]  # IAM scopes: orchestrator:read, kms:read, etc.
+    mcp_scopes: [<string>]  # Recorded only; filters no tool
     count: <int>            # Optional: number of agents with this role (default: 1)
 settings:
   max_iterations: <int>    # Max review rounds before escalation
   max_parallelism: <int>   # Max concurrent work items
-  poll_interval: <duration> # Status poll interval (e.g., 5s)
-  timeout_per_item: <duration>  # Max time per work item
-  total_timeout: <duration>     # Max total job time
+  poll_interval: <duration> # Forge review poll interval (e.g., 5s)
   hooks: <string>          # Registered lifecycle hook set (empty = none)
   review_criteria:
     - name: <string>        # Criterion name
@@ -3177,8 +1617,7 @@ settings:
 
 ### A delivery pipeline is NOT a Workflow
 
-This section used to claim the opposite, and the claim was false. A Workflow
-is one shape of job: **a lead agent decomposing a description into a DAG of
+A Workflow is one shape of job: **a lead agent decomposing a description into a DAG of
 work items executed by workers.** `handleDecompose` runs unconditionally,
 nothing skips the lead, and a `canned` or `constrained` workflow is refused at
 validation without a `lead` role. Run a delivery pipeline through it and one
@@ -3188,15 +1627,13 @@ LLM's paraphrase instead of what a person wrote.
 A delivery pipeline is a **different shape over the same envelope**: no lead,
 no decomposition, one persistent worker prompted with the issue contract
 verbatim. That is a `JobRunner`, not a Workflow — see
-[job-runners.md](job-runners.md). Workflows keep every field below and are
-unchanged; what changed is that they are no longer the only shape a job can
-have.
+[Job runners](#job-runners).
 
 A Workflow still supplies, for the jobs that are Workflows:
 
 | Need | Workflow field |
 |---|---|
-| Each job works in its own directory | `settings.isolation` set to the per-job mode (see `WorkspaceIsolation`) |
+| Each job works in its own directory | the hook set's `Prepare`, which returns the directory (`settings.isolation` is checked but not applied) |
 | The agent that makes the change | a worker `agents[]` entry with `persistent_sessions` |
 | What is verified before publishing | `review_criteria` in the `validating` phase (e.g. `command` criteria) |
 | What judges the published work | `review_criteria` in the `reviewing` phase (a module-registered kind) |
@@ -3217,7 +1654,7 @@ how the third seam is reached for a workflow job:
 
 | Seam | Registration | What the engine does with it |
 |---|---|---|
-| `JobRunner` | `RegisterJobRunner(runner)` | Owns the state sequence of one shape of job. `JobConfig.Runner` selects it; empty resolves to the engine's own `workflow` runner. The runner declares its ordered non-terminal states, refuses a configuration it cannot drive before any goroutine or lease exists, and drives the job to a terminal state over the engine's `*JobRun` envelope. Full contract: [job-runners.md](job-runners.md). |
+| `JobRunner` | `RegisterJobRunner(runner)` | Owns the state sequence of one shape of job. `JobConfig.Runner` selects it; empty resolves to the engine's own `workflow` runner. The runner declares its ordered non-terminal states, refuses a configuration it cannot drive before any goroutine or lease exists, and drives the job to a terminal state over the engine's `*JobRun` envelope. Full contract: [Job runners](#job-runners). |
 | `TaskSource` | `RegisterTaskSource(kind, source)` | The task-source poller (`orchestration.sweep_interval`) asks every source, per **autonomous** project (`Project.Autonomous`), for new work and creates auto-spawning tasks, adopting at most what admission left room for — the project quota, the fleet's fairly divided worker capacity, and the provider pool's usage headroom ([admission-and-readiness.md](../software-factory/admission-and-readiness.md)). The source declares the provenance kind its tasks carry and the runner its tasks run under; `TaskSourceKind` is open — the engine only knows `scheduler`, `operator`, `job`. Re-polling is idempotent through the task store's guarded source index. |
 | Validator | `RegisterValidator(kind, fn)` | `review_criteria[].validator` names a kind; `handleValidate` (validating phase) and `handleReview` (reviewing phase) dispatch by kind. Unknown kinds are refused at workflow validation. The built-in `command` kind runs only commands in the operator allowlist `orchestration.verification_commands`, in the job's prepared directory, ON THE DAEMON. A module whose jobs work inside a container registers its own kind instead and runs the command through `JobContext.Container` — the same allowlist, the other side of the boundary; the SDLC module's `container_command` is the one such kind. |
 | `JobLifecycleHooks` | `RegisterJobHooks(name, hooks)` | Five moments. For the `workflow` runner the envelope resolves the set from `WorkflowSettings.Hooks` and `JobRun.SetState` fires the state-keyed moment; a module runner may instead call a moment directly through `JobRun.RunStage`, which still applies the operator's stage timeout, `JobStatus.stage` and the stage event, and which can re-run a moment (the `sdlc` runner re-runs `Reviewable` on each review round). The moments: `Prepare` (entering `initializing`, before any session spawns; returns the directory every session is spawned into), `Reviewable` (entering `reviewing`), `Complete` (entering `completing`), `Blocked` (entering `escalating`), `Discard` (once the job is over, however it ended, on a context detached from the job's own and bounded by `orchestration.stage_timeouts.cleanup`). A hook error fails the job with `failure_class: hook`. `JobStatus.stage` reports the last moment; a `stage` `JobEvent` is emitted per moment. |
@@ -3228,17 +1665,15 @@ a zero bound takes `orchestration.DefaultStageTimeouts`. The operator's policy
 (these bounds, the `ExecutionGuard` allowlist and `agent_config_dir`) has one
 source: `JobRun.Policy` reads it from the agent service the job runs over
 (`JobLifecyclePolicyProvider`, which the daemon's agent service satisfies), and
-validators are judged through the engine's registry. `JobRunConfig` carries
-neither (#724).
+validators are judged through the engine's registry.
 
 **A job that is an attempt at a Task.** `JobConfig.TaskID` names the Task the
 job is an attempt at, and it is an accounting relationship only: it is the
 lease subject and generation, it decides where `concludeAttempt` and the
 reaper write the outcome, and it reaches hooks as `JobContext.TaskID` and
 `Attempt`. The work itself is unchanged — a lead-driven job creates a Task per
-work item whether or not it is an attempt at one. (The earlier "bound-task
-mode", which mapped work items onto the Task instead, is deleted: a module
-that needs a different shape of job registers its own `JobRunner`.)
+work item whether or not it is an attempt at one. A module that
+needs a different shape of job registers its own `JobRunner`.
 
 **Spawn environment.** Every session the control loop spawns — worker, lead
 and reviewer — passes through one preparation (`worker_spawn.go`): the
@@ -3249,7 +1684,7 @@ depends on the daemon host's ambient identity; a pooled backend with no
 account to resolve fails the spawn closed rather than prompting a person to
 log in.
 
-**The grant follows the isolation** (#927). On a Claude Code backend, a request
+**The grant follows the isolation.** On a Claude Code backend, a request
 that states `SandboxMode: Required` takes `--dangerously-skip-permissions` —
 the container is the boundary, and a containerized agent that cannot run a
 command cannot build, test or read a diff. Everything else takes
@@ -3257,10 +1692,10 @@ command cannot build, test or read a diff. Everything else takes
 so the operator's `ExecutionGuard` allowlist remains the authority for what
 runs on the daemon host. An agent spec or runner that states its own
 `--permission-mode` keeps it, which is how a read-only role (triage) narrows
-itself. See `docs/orchestration/sandbox.md` for the container side: the
+itself. See [Sandboxed Agent Execution](architecture.md#sandboxed-agent-execution) for the container side: the
 spawn uid is never root, and privilege inside the image is passwordless `sudo`.
 
-**A host worker's shell is generated** (#250). `acceptEdits` grants file edits
+**A host worker's shell is generated.** `acceptEdits` grants file edits
 and no shell, so a host worker could not run `go`, `gofmt` or `make` on its
 own. When `orchestration.agent_config_dir` is set, the daemon renders
 `<agent_config_dir>/settings.json` at boot, where the job lifecycle policy is
@@ -3286,12 +1721,8 @@ image); revisit it when that pin moves a major version.
 
 #### Canned
 
-**Declared, not implemented — do not select it.** The mode is documented as
-"the lead agent does not decompose tasks; work items are predefined", and
-nothing implements that: `handleDecompose` runs unconditionally and a
-workflow with no `lead` role is refused at validation, so a `canned` workflow
-is decomposed like any other and says nothing about it. Whether it is built
-or removed is open, tracked as issue #619.
+Declared, not implemented: do not select it. `handleDecompose` runs for every
+workflow, so a `canned` workflow is decomposed like any other.
 
 #### Constrained
 
@@ -3299,104 +1730,22 @@ The lead agent decomposes tasks into work items, but operates within the agent r
 
 #### Autonomous
 
-The lead agent has full control over task decomposition, agent spawning, and execution strategy. Minimal guardrails beyond iteration limits and timeouts. Best for exploratory or complex tasks where the optimal approach is unknown.
+The lead agent has full control over task decomposition, agent spawning, and execution strategy. The iteration limit and the validators still apply. Best for exploratory or complex tasks where the optimal approach is unknown.
 
 ### Built-in Workflows
 
-The workflows shipped in `workflows/` are shown below exactly as they ship.
-No role names a `model:`, so each role runs its backend's configured default
-model (`ACPBackendConfig.DefaultModel`). That keeps the coding tier's version in
-one place: the backend configuration, not every workflow file. Name a model only when a role
-really wants a different tier, and name the current one: it must appear in the
-backend's advertised catalog (its `ListModels()`).
-`TestShippedWorkflows_ModelsAreInTheBackendCatalog` fails on any shipped
-workflow that names a model its backend no longer offers.
+The workflows shipped in `workflows/`:
 
-#### software-dev (constrained)
+| Name | Mode | Agents | Gate |
+|---|---|---|---|
+| `software-dev` | constrained | lead, two coders, reviewer | `make test` |
+| `code-review` | constrained | lead, reviewer | `make lint` |
+| `autonomous` | autonomous | lead | none |
 
-Multi-agent software development with lead, coder, and reviewer roles.
-
-```yaml
-name: software-dev
-description: "Multi-agent software development workflow with lead, coder, and reviewer roles"
-mode: constrained
-agents:
-  - role: lead
-    backend: claude
-    capabilities: [persistent_sessions, tool_use]
-    mcp_scopes: [orchestrator:read, orchestrator:write]
-  - role: coder
-    backend: claude
-    capabilities: [persistent_sessions, tool_use, file_access]
-    mcp_scopes: [kms:read]
-    count: 2
-  - role: reviewer
-    backend: claude
-    capabilities: [persistent_sessions, tool_use]
-    mcp_scopes: [orchestrator:read]
-settings:
-  max_iterations: 10
-  max_parallelism: 3
-  poll_interval: 5s
-  timeout_per_item: 10m
-  total_timeout: 30m
-  review_criteria:
-    - name: tests_pass
-      validator: command
-      config: "make test"
-      required: true
-```
-
-#### code-review (constrained)
-
-Code review with lead and reviewer agents, gated on `make lint`.
-
-```yaml
-name: code-review
-description: "Code review workflow with lead and reviewer agents"
-mode: constrained
-agents:
-  - role: lead
-    backend: claude
-    capabilities: [persistent_sessions, tool_use]
-    mcp_scopes: [orchestrator:read, orchestrator:write]
-  - role: reviewer
-    backend: claude
-    capabilities: [persistent_sessions, tool_use]
-    mcp_scopes: [orchestrator:read]
-settings:
-  max_iterations: 5
-  max_parallelism: 2
-  poll_interval: 5s
-  timeout_per_item: 10m
-  total_timeout: 20m
-  review_criteria:
-    - name: lint_pass
-      validator: command
-      config: "make lint"
-      required: true
-```
-
-#### autonomous
-
-A single lead agent with full control over task decomposition and execution.
-
-```yaml
-name: autonomous
-description: "Autonomous single-agent workflow with full control over task decomposition and execution"
-mode: autonomous
-agents:
-  - role: lead
-    backend: claude
-    capabilities: [persistent_sessions, tool_use, file_access]
-    mcp_scopes: [orchestrator:read, orchestrator:write, kms:read]
-settings:
-  max_iterations: 20
-  max_parallelism: 1
-  poll_interval: 5s
-  timeout_per_item: 15m
-  total_timeout: 60m
-```
+A gate command runs only when it is in `orchestration.verification_commands`.
+No role names a `model:`, so each runs its backend's default model. Name a model
+only when a role needs a different one, and name one that the backend's
+`ListModels()` offers.
 
 ### CLI Usage
 
@@ -3421,77 +1770,22 @@ quicbaas orchestrator workflow show code-review --output yaml
 
 ### GPU Profiles
 
-GPU profiles allow workflows to select Ollama models based on available hardware. The tictactoe example demonstrates this with a tier + model-family matrix.
-
-#### Model Matrix
-
-| Tier | VRAM | llama | qwen | deepseek |
-|------|------|-------|------|----------|
-| `cpu` | 0 GB | tinyllama | tinyllama | tinyllama |
-| `gpu-lite` | ~8 GB | llama3 | qwen2.5-coder:7b | deepseek-coder-v2:16b |
-| `gpu-power` | ~48 GB | llama3.3:70b | qwen2.5-coder:72b | deepseek-coder-v2:236b |
-| `gpu-max` | ~90 GB | llama3.3:70b | qwen2.5-coder:72b | deepseek-coder-v2:236b |
-
-`gpu-max` uses the same models as `gpu-power` but with higher iteration limits (10 vs 5) and extended timeouts (60m vs 45m).
-
-#### Template-Based Generation
-
-The tictactoe example uses a workflow template (`workflow-template.yaml`) with placeholders that are resolved at runtime based on the selected profile:
-
-```yaml
-name: tictactoe-{{PROFILE}}
-description: "Tic-tac-toe game development ({{PROFILE_DESC}})"
-mode: constrained
-agents:
-  - role: lead
-    backend: ollama
-    model: {{OLLAMA_MODEL}}
-  - role: coder
-    backend: opencode
-    model: anthropic:claude-sonnet-4-5-20250514
-    capabilities: [persistent_sessions, tool_use, file_access]
-    mcp_scopes: [orchestrator:read]
-  - role: reviewer
-    backend: ollama
-    model: {{OLLAMA_MODEL}}
-settings:
-  max_iterations: {{MAX_ITERATIONS}}
-  max_parallelism: 1
-  poll_interval: 5s
-  total_timeout: {{TOTAL_TIMEOUT}}
-```
-
-The `run.sh` script resolves these placeholders using `--gpu-profile` and `--model-family` flags:
-
-```bash
-./run.sh --gpu-profile gpu-lite --model-family llama
-./run.sh --gpu-profile gpu-power --model-family qwen
-```
-
-#### Tier Settings
-
-| Tier | Max Iterations | Total Timeout |
-|------|---------------|---------------|
-| `cpu` | 5 | 30m |
-| `gpu-lite` | 5 | 30m |
-| `gpu-power` | 5 | 45m |
-| `gpu-max` | 10 | 60m |
+The tic-tac-toe example picks Ollama models by available GPU memory with a
+workflow template; see
+[its README](../../examples/orchestration/tictactoe/README.md).
 
 ### Creating Custom Workflows
 
 1. Create a YAML file following the format above.
 2. Place it in the `workflows/` directory or reference it with `--workflow-file`.
 3. Define agent roles matching your team structure.
-4. Set `mcp_scopes` for each role to control which MCP tools agents can access.
-5. Configure `settings` for iteration limits, parallelism, and timeouts.
+4. Configure `settings` for iteration limits and parallelism.
 
 Validation rules:
 - `name` is required and must be unique.
 - `mode` must be `canned`, `constrained`, or `autonomous`.
 - At least one agent must be defined.
 - `canned` and `constrained` modes require a `lead` role agent.
-- `mcp_scopes` follow the `resource:action` format (e.g., `kms:read`, `secrets:write`).
-
 
 ---
 
@@ -3538,13 +1832,13 @@ node are specified in [../agent-fleet/engineering.md](../agent-fleet/engineering
 | `QUICBAAS_ORCHESTRATION_HEARTBEAT_TIMEOUT` | Silence after which a fleet node counts as gone for session reconciliation | `90s` |
 | `QUICBAAS_ORCHESTRATION_LEAD_AGENT_AGENT_ID` | System-tenant [Agent](../software-factory/agents.md) the lead agent runs as | (none) |
 | `QUICBAAS_ORCHESTRATION_LEAD_AGENT_POOL_ID` | Or the pool it fails over along | (none) |
-| `QUICBAAS_TENANT_ID` | Default tenant for fleet node registration | `"default"` |
 
 Check orchestrator health with `quicbaas orchestrator health --output json`.
 
 ## Agent Roles and Capabilities
 
-When agents are provisioned through a workflow, each agent is assigned a role with specific capabilities and MCP scopes. See Agent Identity for IAM integration details.
+When agents are provisioned through a workflow, each agent is assigned a role with specific capabilities. See
+[Agent Identity](architecture.md#agent-identity-and-iam-integration) for IAM.
 
 ### Role Types
 
@@ -3562,12 +1856,6 @@ Capabilities declared in workflow YAML control what features an agent can use:
 - `tool_use` - Agent can invoke MCP tools
 - `file_access` - Agent can read/write project files
 
-### MCP Scope Assignment
-
-Each role receives IAM scopes that filter which MCP tools are visible. See MCP Permissions for how tool filtering works.
-
----
-
 ## Naming Convention
 
 Strict nomenclature for distinguishing infrastructure agents from AI coding agents, and for naming the QuicBaaS planes.
@@ -3579,7 +1867,7 @@ QuicBaaS as a Backend-as-a-Service spans two planes; the same `quicbaasd` proces
 | Plane | What it does | Who calls it |
 |-------|--------------|--------------|
 | **Data plane** | KV / vector / secrets / KMS / messaging / object storage / time-series CRUD. The actual BaaS workload. | Application clients via the SDK |
-| **Control plane** | IAM (tenants, users, roles, policies, sessions), fleet (enroll, heartbeat, dispatch), orchestrator (jobs, sessions, projects), event log, certificate authority. | `quicbaas fleet serve`, the desktop/web GUI, go-trusted-platform, operator CLI |
+| **Control plane** | IAM (tenants, users, roles, policies, sessions), fleet (enroll, heartbeat, dispatch), orchestrator (jobs, sessions, projects), event log, certificate authority. | `quicbaas fleet serve`, operator tools, the CLI |
 
 The CLI flag is `--server` (it covers both planes — one process, one endpoint). Architecturally, internal narrative uses **control plane** when describing the role the fleet and orchestrator subsystems play, and **server** or **QuicBaaS server** for the addressable endpoint. The server may be a single `quicbaasd` process or a Raft-replicated cluster (via go-qrdb); from the agent's perspective the address is the same.
 
@@ -3587,7 +1875,7 @@ The CLI flag is `--server` (it covers both planes — one process, one endpoint)
 
 | Term | Meaning | Examples |
 |------|---------|---------|
-| **QuicBaaS agent** (daemon) | The infrastructure daemon (`quicbaas fleet serve`) that runs on remote systems. Handles enrollment with the control plane, fleet heartbeat, and gRPC FleetRuntime service for spawn/prompt/status/close RPCs. Self-enrolls using OAuth2 Client Credentials, reuses pkg/orchestration backends (ACPBackend, OllamaBackend, ContainerRuntime), and enforces sandbox-first execution with tenant isolation. | `quicbaas fleet serve` CLI, `pkg/fleet/daemon.go`, FleetRuntime gRPC service on port 9091, heartbeat into fleet registry |
+| **QuicBaaS agent** (daemon) | The infrastructure daemon (`quicbaas fleet serve`) that runs on remote systems. Handles enrollment with the control plane, fleet heartbeat, and gRPC FleetRuntime service for spawn/prompt/status/close RPCs. Reuses pkg/orchestration backends (ACPBackend, OllamaBackend, ContainerRuntime), and enforces sandbox-first execution with tenant isolation. | `quicbaas fleet serve` CLI, `pkg/fleet/daemon.go`, FleetRuntime gRPC service on port 9091, heartbeat into fleet registry |
 | **AI agent** / **orchestrated agent** | An AI coding tool (Claude Code, Codex, OpenCode) managed by the QuicBaaS orchestrator. Runs inside a container or on a developer machine. | Claude Code CLI, Codex CLI, OpenCode CLI |
 
 ### Why This Distinction Matters
@@ -3608,22 +1896,14 @@ Using precise terms prevents miscommunication in docs, code reviews, incident re
 - `pkg/orchestration/agent_identity.go` -- Agent identity and attestation
 - REST API: `/api/v1/fleet` -- Register/deregister QuicBaaS agents
 - MCP tools: `quicbaas_fleet_*` prefix -- Operations on the infrastructure layer
-- Entrypoint scripts: Fleet registration and heartbeat loops
-- Docker healthchecks: Verify the infrastructure agent is responsive
 
 #### AI Agent / Orchestrated Agent
 
 - `pkg/orchestration/state_machine.go` -- MemberStatus and ExecutionStatus track AI agent state
-- `pkg/orchestration/peer_messaging.go` -- AI agents exchange messages
-- `pkg/orchestration/file_lock.go` -- AI agents coordinate file access
 - `pkg/orchestration/cost_tracker.go` -- Token budgets per AI agent
-- MCP tools: `quicbaas_orch_*` prefix -- Coordination between AI agents
+- MCP tools: `quicbaas_orchestrator_*` prefix -- Sessions, jobs and tasks of AI agents
 - Workflow definitions: `AgentRoleSpec` describes AI agent roles (lead, worker, validator)
 - Container Dockerfiles: Package the AI agent CLI tools
-
-#### Overlap
-
-The entrypoint scripts bridge both worlds: they register the container as a QuicBaaS agent (infrastructure) and then exec the AI agent CLI (orchestrated agent). The QuicBaaS agent ID maps to the container hostname; the AI agent session is created separately via `quicbaas_orchestrator_spawn`.
 
 ### Style Guide
 
@@ -3632,249 +1912,1084 @@ The entrypoint scripts bridge both worlds: they register the container as a Quic
 - Never use bare "agent" without qualification in documentation or comments
 - In code, struct/variable names may use `Agent` alone when the context is unambiguous within a single package
 
-
 ---
 
 ## Workflow Settings Reference
 
-Complete configuration reference for `WorkflowSettings` in workflow definitions.
+`WorkflowSettings` (`pkg/orchestration/workflow_types.go`). The file format is
+under [Workflow YAML Format](#workflow-yaml-format).
 
-Source: `pkg/orchestration/workflow_types.go`
+### Settings with an effect
 
-### WorkflowDefinition Structure
+| Field | Default | Effect |
+|-------|---------|-------------|
+| `max_iterations` | the job's value, else 10 | Review rounds before escalation |
+| `max_parallelism` | 0, no limit | Work items run at once |
+| `topology` | `hub_and_spoke` | `hub_and_spoke`, `hybrid` or `peer_to_peer`; checked when the lead assigns and reviews |
+| `review_criteria` | none | Checks judged in the validating and reviewing phases |
+| `hooks` | none | Registered `JobLifecycleHooks` set; an unknown name is refused |
+| `poll_interval` | none | Interval of the forge review poll only. The job's own poll interval comes from the request, default 5s |
 
-```yaml
-name: my-workflow
-description: Description of the workflow
-mode: constrained          # canned | constrained | autonomous
-agents:
-  - role: lead
-    backend: acp
-    model: claude-sonnet-4-20250514
-    capabilities: [code_review, task_decomposition]
-    mcp_scopes: [quicbaas_agent_*, quicbaas_orch_*]
-  - role: worker
-    backend: acp
-    model: claude-sonnet-4-20250514
-    capabilities: [code_write, test_write]
-    mcp_scopes: [quicbaas_orch_peer_*, quicbaas_orch_file_*]
-    count: 3
-settings:
-  # ... (see below)
-```
+### Settings without an effect
 
-### Workflow Modes
+These are parsed, and some are checked and given defaults, but no code acts on
+them:
 
-| Mode | Constant | Description |
-|------|----------|-------------|
-| `canned` | `WorkflowModeCanned` | Declared, not implemented — the lead decomposes anyway (issue #619). Requires lead agent. |
-| `constrained` | `WorkflowModeConstrained` | Lead decomposes tasks within defined agent roles. Requires lead agent. |
-| `autonomous` | `WorkflowModeAutonomous` | Lead has full control over task decomposition and agent spawning. |
-
-### Complete Settings Reference
-
-#### Core Settings
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `max_iterations` | `int` | 0 (unlimited) | Maximum review rounds before escalation |
-| `max_parallelism` | `int` | 0 (unlimited) | Maximum concurrent agent tasks |
-| `poll_interval` | `string` | - | Duration between control loop polls (e.g., `"5s"`) |
-| `timeout_per_item` | `string` | - | Maximum duration per work item (e.g., `"10m"`) |
-| `total_timeout` | `string` | - | Maximum total workflow duration (e.g., `"2h"`) |
-| `review_criteria` | `[]ReviewCriterion` | `[]` | Checks judged in the validating and reviewing phases |
-| `hooks` | `string` | `""` | Registered `JobLifecycleHooks` set every job runs; unknown names are refused at validation |
-
-#### Communication
-
-| Field | Type | Default | Valid Values | Description |
-|-------|------|---------|-------------|-------------|
-| `topology` | `string` | `hub_and_spoke` | `hub_and_spoke`, `hybrid`, `peer_to_peer` | Inter-agent messaging topology |
-| `isolation` | `string` | `shared` | `shared`, `worktree` | Workspace isolation mode |
-
-#### Peer Messaging
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `peer_messaging.max_message_size` | `int` | `10240` | Maximum serialized message size in bytes |
-| `peer_messaging.max_inbox_size` | `int` | `1000` | Maximum messages per agent inbox |
-| `peer_messaging.overflow_action` | `string` | `"reject"` | `"reject"` or `"drop_oldest"` |
-| `peer_messaging.inbox_ttl` | `string` | `"1h"` | Message retention duration |
-
-#### File Locking
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `file_locking.lease_ttl` | `string` | `"5m"` | Lock lease duration |
-| `file_locking.heartbeat_interval` | `string` | `"30s"` | Lease renewal interval |
-| `file_locking.max_renewals` | `int` | `60` | Maximum lease renewals |
-
-#### Vector DB / Auto-Indexing
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `vector_db.enabled` | `bool` | `false` | Enable auto-indexing |
-| `vector_db.index_type` | `string` | `"auto"` | `"auto"`, `"memory"`, `"hnsw"` |
-| `vector_db.auto_index` | `bool` | `false` | Auto-index on file changes |
-| `vector_db.triggers` | `[]string` | `[]` | Indexing triggers |
-| `vector_db.gpu_accelerated` | `bool` | `false` | Request GPU acceleration |
-
-#### Cost Controls
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `cost_controls.max_tokens_per_job` | `int64` | `0` (unlimited) | Total token budget for the job |
-| `cost_controls.max_tokens_per_agent` | `int64` | `0` (unlimited) | Per-agent token limit |
-| `cost_controls.budget_action` | `string` | `""` | `"warn"`, `"pause"`, or `"shutdown"` |
-
-#### Recovery
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `recovery.auto_restart` | `bool` | `false` | Enable automatic agent restart |
-| `recovery.max_restarts` | `int` | `3` | Maximum restart attempts |
-| `recovery.restart_backoff` | `string` | `"30s"` | Delay between restart attempts |
+`timeout_per_item`, `total_timeout`, `isolation`, `peer_messaging`,
+`file_locking`, `recovery`, `cost_controls`, `verbosity`, `num_ctx`,
+`vector_db.enabled`, `vector_db.index_type`, `vector_db.auto_index`,
+`vector_db.gpu_accelerated`.
 
 #### Review Criteria
 
-Each entry in `review_criteria`:
-
 | Field | Type | Description |
 |-------|------|-------------|
-| `name` | `string` | Human-readable criterion name (required) |
-| `validator` | `string` | A registered validator kind: `"agent"`, `"command"`, `"policy"`, or one a module registered with `RegisterValidator`; unknown kinds are refused at validation |
+| `name` | `string` | Criterion name (required) |
+| `validator` | `string` | A registered validator kind: `"agent"`, `"command"`, `"policy"`, or one a module registered with `RegisterValidator`; unknown kinds are refused |
 | `config` | `string` | Validator-specific configuration; for `command`, the exact allowlisted command |
 | `required` | `bool` | Whether failure blocks completion |
 | `phase` | `string` | `"validating"` (default) runs before the work is published; `"reviewing"` runs on the published work and, when any reviewing criteria exist, replaces the engine's agent review |
-
-### Example Configurations
-
-#### Conservative (Production)
 
 ```yaml
 settings:
   max_iterations: 5
   max_parallelism: 2
-  poll_interval: 10s
-  timeout_per_item: 15m
-  total_timeout: 1h
   topology: hub_and_spoke
-  isolation: shared
-  peer_messaging:
-    max_message_size: 10240
-    max_inbox_size: 500
-    overflow_action: reject
-    inbox_ttl: 30m
-  file_locking:
-    lease_ttl: 5m
-    heartbeat_interval: 30s
-    max_renewals: 30
-  cost_controls:
-    max_tokens_per_job: 500000
-    max_tokens_per_agent: 100000
-    budget_action: shutdown
-  recovery:
-    auto_restart: false
-```
-
-#### Recommended
-
-```yaml
-settings:
-  max_iterations: 10
-  max_parallelism: 4
-  poll_interval: 5s
-  timeout_per_item: 10m
-  total_timeout: 2h
-  topology: hybrid
-  isolation: shared
-  peer_messaging:
-    max_message_size: 10240
-    max_inbox_size: 1000
-    overflow_action: reject
-    inbox_ttl: 1h
-  file_locking:
-    lease_ttl: 5m
-    heartbeat_interval: 30s
-    max_renewals: 60
-  vector_db:
-    enabled: true
-    index_type: auto
-    auto_index: true
-    triggers:
-      - file_change
-  cost_controls:
-    max_tokens_per_job: 1000000
-    max_tokens_per_agent: 200000
-    budget_action: warn
-  recovery:
-    auto_restart: true
-    max_restarts: 3
-    restart_backoff: 30s
   review_criteria:
     - name: tests_pass
       validator: command
       config: "make test"
       required: true
-    - name: lint_clean
-      validator: command
-      config: "make lint"
-      required: false
-```
-
-#### Advanced (Autonomous, High Throughput)
-
-```yaml
-settings:
-  max_iterations: 50
-  max_parallelism: 8
-  poll_interval: 2s
-  timeout_per_item: 5m
-  total_timeout: 4h
-  topology: peer_to_peer
-  isolation: worktree
-  peer_messaging:
-    max_message_size: 32768
-    max_inbox_size: 5000
-    overflow_action: drop_oldest
-    inbox_ttl: 2h
-  file_locking:
-    lease_ttl: 2m
-    heartbeat_interval: 15s
-    max_renewals: 120
-  vector_db:
-    enabled: true
-    index_type: hnsw
-    auto_index: true
-    triggers:
-      - file_change
-      - iteration_complete
-  cost_controls:
-    max_tokens_per_job: 5000000
-    max_tokens_per_agent: 500000
-    budget_action: pause
-  recovery:
-    auto_restart: true
-    max_restarts: 10
-    restart_backoff: 10s
 ```
 
 ### Validation
 
-`WorkflowSettings.Validate()` checks:
+`ApplyDefaults()` runs before `Validate()`. `Validate()` refuses an unknown
+topology, isolation mode, overflow action, budget action, validator kind or hook
+set. `WorkflowDefinition.Validate()` also needs a name, a valid mode, at least
+one agent, and a `lead` role for `canned` and `constrained`.
 
-1. Topology is a known value (or empty for default)
-2. Isolation mode is a known value (or empty for default)
-3. Overflow action is `"reject"` or `"drop_oldest"` (or empty for default)
-4. Budget action is `"warn"`, `"pause"`, or `"shutdown"` (or empty for default)
+## Job runners
 
-`WorkflowSettings.ApplyDefaults()` fills zero-value fields before validation.
+A job has ONE envelope and MANY shapes. The envelope — the lease, the
+heartbeat, the attempt accounting, the reaper, the events, the sessions and
+the recovery — is the engine's, and it is identical for every job. The
+*shape* of a job — the sequence of states it moves through and what happens
+in each — is a **`JobRunner`**'s.
 
-`WorkflowDefinition.Validate()` additionally checks:
-- Name is non-empty
-- Mode is valid
-- At least one agent is defined
-- Canned/constrained modes include a `lead` role
+A delivery pipeline (one issue, one persistent worker, no lead and no
+decomposition) is a different runner over the same envelope, not a second
+engine and not a Workflow.
+
+### The seam
+
+`pkg/orchestration/job_runner.go`:
+
+```go
+const JobRunnerWorkflow = "workflow"
+
+type JobStateSpec struct {
+    State         JobState      // as it appears on JobStatus
+    Label         string        // how a consumer names it to a person
+    SessionBacked bool          // an agent session is doing the work here
+    OffProjectBudget bool       // time in this state does not count against the project's concurrency
+    IdleThreshold time.Duration // how long a job may sit here; 0 takes DefaultJobIdleThreshold
+}
+
+type JobRunner interface {
+    Name() string                                       // JobConfig.Runner selects by this
+    States() []JobStateSpec                             // ordered, non-terminal; [0] is the entry state
+    Validate(ctx context.Context, cfg *JobConfig) error // before any goroutine or lease exists
+    Run(ctx context.Context, job *JobRun) error         // nil completes the job, an error fails it
+}
+
+// Optional. A runner without it restarts an interrupted job at States()[0].
+type JobResumer interface{ ResumeState(interrupted JobState) JobState }
+
+// Optional. A runner without it takes the envelope's own answers, which are
+// correct for every runner whose jobs are attempts at a task.
+type JobLeasePolicy interface {
+    LeaseSubject(cfg *JobConfig) string // what the lease serializes on; "" takes the envelope's
+    OffProjectBudget() bool             // this job does not spend a Quotas.MaxConcurrency slot
+}
+```
+
+`JobLeasePolicy` declares the two lease facts that belong to the **runner**.
+
+`LeaseSubject` is what the job is mutually exclusive *with*. The envelope
+names a task-bound job's lease after the task's source reference, so two
+attempts at one issue contend; a job bound to no task falls back to its own
+job id, which contends with nothing. That is right for a one-off and wrong
+for a runner whose jobs are per-subject singletons — there it means every
+duplicate trigger runs a second job that does the same work and writes a
+competing answer. The `review` runner answers `review:<projectID>:#<number>`;
+the `preflight` runner answers `preflight:<projectID>`, and the `triage`
+runner answers `triage:<projectID>`, because a project's triage
+pass is about the project and not about one issue — see
+[triage.md](../sdlc/triage.md).
+
+`OffProjectBudget` says the job does not spend a worker slot. It is carried
+on the record as `JobLease.OffBudget`, because the budget has three readers —
+the capacity store's own admission check and the two callers of
+`CountLiveJobLeases` — and a node counting another node's lease has only the
+record to read. All three answer through `JobLease.CountsAgainstBudget`, so
+they cannot disagree: a budget honoured in one place and ignored in another
+admits a job that then cannot run.
+
+Both are read from **the runner the envelope is about to execute**, not from
+a second lookup by name: one run has one runner, and a lease named after a
+different one would be a record about work nobody does.
+
+`JobConfig.Params` is the runner's own configuration for one job — **the
+subject it is about**, in the vocabulary of whichever runner drives it.
+
+It is **opaque to the engine**, which never reads a key and never defaults
+one. Keys are namespaced by their runner (`review.pull_request`), the runner
+validates them in `Validate` before any goroutine or lease exists, and the
+map is copied on the way in so a caller cannot mutate a running job's
+configuration. It is **persisted and displayed**, so it carries no secret:
+secrets stay in the `SecretsService` and travel as references.
+
+Registry verbs: `RegisterJobRunner`, `LookupJobRunner`, `JobRunners`,
+`KnownJobStates`, `ResolveJobRunnerName`, `ValidateJobRunnerName`.
+Registration is append-only and refuses a nil runner, an empty name, a runner
+declaring no state (`JobRunnerRegistrationError`) and a duplicate name
+(`JobRunnerAlreadyRegisteredError`); a job naming a runner nothing registered
+is refused with `UnknownJobRunnerError` before the job exists.
+
+**Registration order matters.** `Server.Start` runs
+`registerSDLCModule()` → `startOrchestration()` → `startSDLC()`, in that
+order: every runner is in the registry before the engine reads it, and before
+`recoverOrchestrationJobs` resumes a job whose runner would otherwise be
+unknown. Registration needs no runtime — `RunnerStates()` is a package
+function as well as a method precisely so a host can declare a runner's
+states before there is anything to drive them with — and the runtime is
+attached afterwards, through an atomic pointer the registered forwarder
+reads.
+
+The order is also what lets `startOrchestration`'s `SetIdleThresholds`
+validate an operator's threshold against the states the registered runners
+declare: `JobIdleThresholdsFrom` reads the registry, and by then every runner
+is in it.
+
+### The envelope
+
+`pkg/orchestration/job_run.go` — `*JobRun` is the engine's handle to one
+running job, and the only thing a runner is given.
+
+Read-only: `JobID`, `TenantID`, `Config`, `Task` (loaded when
+`Config.TaskID` is set — the SDLC worker reads `Task.Description` straight
+off it), `Project`, `Workflow` (workflow runner only), `StartState`,
+`Resumed`, `Agents`, `Logger`, `CostTracker`.
+
+| Verb | What it does |
+|---|---|
+| `SetState` | the single choke point: heartbeat, snapshot and persist, emit `state_change`, fire the state-keyed lifecycle moment (a hook error is `FailureClassHook`) |
+| `Emit`, `Audit` | job events and the audit trail. The event stream never blocks the job: a full buffer (256) coalesces its **oldest** events so the newest is always delivered, and that event carries the running count under `metadata.coalesced_events`. The audit trail is the durable record |
+| `Spawn`, `Prompt`, `Close`, `CloseAll`, `Sessions` | sessions, with `ApplyWorkerSpawnEnvironment` (`AgentConfigDir`, `AccountAuto`, job/project defaults) applied and each session tracked |
+| `RunStage` | run one lifecycle moment directly: the operator's stage timeout, `JobStatus.stage` and the stage event, without the state→moment table |
+| `Decorate` | the runner adds its own recoverable state to every snapshot (the SDLC runner adds its worker session; `ControlLoop` adds its session ids) |
+| `Validators`, `Guard`, `Policy`, `Memory`, `Context`, `WorkDir`/`SetWorkDir` | what the runner's steps are judged and bounded by |
+| `SetContainer`/`Container` | the containerized worker session the job's work happens in, and the path the CONTAINER calls its checkout. A runner that spawns one records it once; a validator judging the work then runs its command there — `JobContext.Container.Exec`, which pins that directory — instead of on the daemon. The SDLC runner's `container_command` verification is the caller |
+| `Iteration`, `SetIteration`, `NextIteration` | the review round, carried across a resume |
+| `UseHooks` | a runner may name its hook set — refused after the first `SetState` |
+| `Escalate`, `Abort`, `Lease`, `Bound`, `Finished`, `Fault` | escalation, supersession, and what the accounting reads |
+
+`pkg/orchestration/job_envelope.go` — **`launchJob` is the ONE start path.**
+A job started by a caller and a job resumed after a restart differ in exactly
+two values, the job ID and the state it enters, so they are the same call with
+those two as arguments rather than two paths that drift:
+
+1. look up the runner and mint the job ID;
+2. load the Project; for the `workflow` runner only, resolve the Workflow and
+   its hooks from `WorkflowSettings.Hooks` — an unregistered runner, an
+   unknown workflow and an unknown hook set are all refused here, before any
+   goroutine;
+3. build the `JobRun` with leases, node, TTL, persistence, audit and cost
+   tracking; `StartState` = `States()[0]` or `resumeStateFor`. `Policy()` and
+   `Validators()` are resolved lazily on first use rather than wired here;
+4. store the running job **before** the goroutine starts, then
+   `run.execute(ctx, runner)`.
+
+`execute` loads the Task (inside `acquireJobLease` — a task that cannot be
+read fails the run, not the admission) and acquires the lease **before
+`Prepare`**, so the capacity gate is enforced before anything outside the
+daemon has changed.
+It then starts the heartbeat, sets the start state and calls `runner.Run`.
+
+On the way out, in this order: recover a panic as `FailureClassPanic`
+(`JobPanicError`), write `completed`/`failed` if the runner did not, fire
+`Discard`, stop the heartbeat, release the lease (unbound jobs only — a bound
+job's lease is held until `concludeAttempt` has written the Task), mark the
+run finished.
+
+### Recovery
+
+`resumeJob` reads the runner name off the persisted `JobStatus`, looks it up
+and calls `launchJob` with the existing job ID. `resumeStateFor(runner,
+interrupted)` asks `JobResumer` and otherwise restarts at `States()[0]`.
+
+**A terminal answer is not resumed, it is recorded.** `resumeJob` checks
+`IsTerminalJobState` before it launches anything: a runner that answers
+`failed` or `completed` gets the state persisted and no run. That is fine for
+a runner whose terminal states owe nothing to anyone, and wrong for one whose
+last state still has an obligation to discharge — the `sdlc` runner's
+`escalating` owes the person watching the issue the reason the job stopped.
+Such a runner answers with the state itself and lets the step conclude the
+job, which is what `RunnerResumeState`'s `escalating → escalating` does.
+
+**A resumed run holds no session.** Every state a runner resumes at must
+therefore be one it can drive without the sessions the dead daemon spawned,
+or must send the run to a state that spawns fresh ones. Two shapes appear:
+
+- **finishable without a worker** — a forge merge, a teardown, a park
+  comment. Resume there; the work is the daemon's own half and idempotent.
+- **needs a worker** — a prompt, a verification command in the checkout, a
+  commit. Resume at the runner's first state, which spawns one.
+
+A state whose answer depends on the durable record rather than on the state
+name — `sdlc`'s `reviewing`, which is finishable without a worker only when
+the `Delivery` records the head the container pushed — cannot be decided in
+`ResumeState`, whose only input is the interrupted state. It answers with the
+state, and the step reads the record and diverts. See the resume table in
+[../accounts/architecture.md](../accounts/architecture.md#job-admission).
+
+### Runner on the Task
+
+`JobConfig.Runner`, `JobStatus.Runner` and `StartJobRequest.Runner` name the
+runner; empty resolves to `workflow`. `TaskSourceSpec.Runner`, `CreateTaskRequest.Runner` and
+**`Task.Runner`** carry it to the record, because a task requeued after a
+failed attempt must be re-dispatched by the runner that first ran it. The
+placement hints live beside it on `Task.Routing{Backend, HostAffinity,
+GpuRequired}`, so a requeue dispatches under the same
+constraints as the first attempt. `Task.DispatchReason` says why a pending
+task is still pending; see
+[Autonomous projects](#autonomous-projects).
+
+**What it takes to dispatch depends on the runner.** The `workflow` runner
+assigns work items to fleet nodes and runs the project's declared workflow,
+so `autoSpawnTask` refuses without a matching online agent (backend → gpu →
+host affinity) and without `Project.DefaultWorkflow`. A module's runner spawns
+its own sessions and owns its own state sequence, so it needs **neither**: its
+job's lease is the whole capacity check.
+
+`JobConfig.TaskID` is an **accounting** field: lease subject and generation,
+the synchronous `concludeAttempt`, the reaper's conclusion, stall membership,
+and `JobContext.TaskID`/`Attempt`. A workflow job that attempts a Task still
+creates its own per-item Tasks.
+
+### The registered runners
+
+| Runner | Shape | States |
+|---|---|---|
+| `workflow` (`ControlLoop`, registered by the engine's `init`) | a lead agent decomposes a description into a DAG of work items executed by workers | the engine's eleven non-terminal states |
+| `sdlc` (`pkg/sdlc/runner.go`, registered by the module) | one issue, one branch, one worker; no lead, no decomposition | `initializing → executing → validating → reviewing → (re-delegating → executing \| completing) → cleanup`, plus `escalating`. Its recovery answers per state (`runnerResumeStates`); `escalating` resumes at `escalating` so the park is delivered before the job fails |
+| `triage` (`pkg/sdlc/triage_runner.go`, registered by the module) | the front half of the loop: which issues are ready to be worked, and marks them. Per **project**, not per task; one session for however many issues it judges | `initializing → executing → cleanup`. See [triage.md](../sdlc/triage.md) |
+| `review` (`pkg/sdlc/review_runner.go`, registered by the module) | one pull request, one head, one verdict; a reviewer that writes no code | `initializing → executing → completing → cleanup`. Every interrupted review resumes at `initializing`: the forge is the record, and the first step asks it whether this head already carries this reviewer's verdict |
+| `preflight` (`pkg/sdlc/preflight_runner.go`, registered by the module) | runs a project's own verification commands once on its default branch, before autonomy is switched on; no agent session, and off the project's budget | `initializing → validating → cleanup` |
+
+`ControlLoop` does not itself implement `JobRunner`. `workflowRunner{}` is the
+stateless adapter: `Validate` requires a `Description`, `ResumeState` is
+`resolveResumeState`, and `Run` builds a `ControlLoop` and calls `RunJob`.
+
+### Reading the runners from a consumer
+
+```
+GET /api/v1/orchestrator/runners        permission: orchestrator:status
+{"runners":[{"name":"sdlc","states":[{"state":"initializing","label":"Initializing","session_backed":false}, …]},
+            …],
+ "count":5}
+```
+
+This is **registry data, not tenant data** — the runners a daemon can drive
+are the same for every caller, so no tenant is derived — but it is still gated
+on the orchestrator service being present, because a node that runs no
+orchestrator drives no jobs. It reads `orchestrator:status`, the permission
+reading the job already requires, rather than minting a new action.
+
+The same list is on gRPC
+(`quicbaas.orchestrator.v1.OrchestratorService/ListRunners`), MCP
+(`quicbaas_orchestrator_list_runners`), the embedded transport and the SDKs
+(`client.Orchestrator().ListRunners` in Go). The gRPC request carries no
+tenant, for the same reason.
+
+The stall detector reads the registry too. `DefaultJobIdleThresholds()`
+and the detector's session-backed set are derived from `KnownJobStates()`, so
+`JobStateSpec.IdleThreshold` and `.SessionBacked` are what the detector acts
+on and the engine's bounds live on `workflowRunner.States()` — the runner that
+waits is the one that says how long the wait may be. `WatchedJobStates()`,
+which a configuration validator reads, is the same derived set.
+
+**A state two runners share has one envelope-wide answer**, because the
+detector reads `JobStatus.State`. `mergeJobStateSpec` folds the declarations:
+`SessionBacked` is a disjunction (a state any runner drives with a live session
+is session-backed, so a stalled job there is still ended), `IdleThreshold`
+takes the longest declared bound (a shorter one would judge another runner's
+job late by a clock that is not its), and `Label` takes the first non-empty in
+registry order. A state no runner bounds takes `DefaultJobIdleThreshold`.
+
+**The disjunction is a safety net, not a substitute for declaring.** A runner
+that leaves `SessionBacked` off a state it drives with a live session gets the
+right effective answer only for as long as some other runner declares the same
+state, and loses it silently the day that runner changes. Each runner's own
+`States()` is what its tests assert on.
+
+**One copy remains, and it is not the engine's.**
+`config.OrchestrationWatchedJobStates` restates the vocabulary for the early
+refusal in `ValidateOrchestration`, because `pkg/config` cannot read
+`WatchedJobStates()` without an import cycle. The two are held in step by
+`TestJobIdleThresholdsFrom_RefusesAnUnknownState`, which fails on drift.
+
+### The job page is built by runner
+
+A client that shows one job branches on `JobStatus.runner`: an empty value is a
+`workflow` job. A module runner's job has no lead and no task graph; what it
+has is its attempt, stages, verification, delivery and typed end reason.
+
+#### What the record carries
+
+`JobStatus` has a provenance block (`pkg/orchestration/job_provenance.go`).
+Its fields come from three different places:
+
+| Field | Source | Written |
+|---|---|---|
+| `agent_id` | the fleet node the spawn resolved to (`RemoteACPBackend.ResolvedAgentID`) | by `JobRun.Spawn`, first spawn wins |
+| `stages[]` | `{stage, entered_at}` per lifecycle moment | by `JobRun.markStage`, a repeated moment recorded again |
+| `verification[]` | the last validator pipeline's results | by `JobRun.Verify` |
+| `attempts[]`, `attempt_budget` | the task's attempt history and budget | derived on read |
+| `terminal_reason` | `Task.ConclusionReason`, the closed vocabulary | derived on read |
+| `readmit_allowed` | the task is parked (not failed) | derived on read |
+| `delivery` | the task artifacts the runner published | derived on read |
+
+**The first three persist; the last four do not.** They are the TASK's facts,
+laid over a copy of the status by `withTaskProvenance` when `GetJobStatus`
+reads it, because a copy taken when the job last wrote its status would be
+stale for every attempt after it. The published status is immutable — it is
+read by every poll and by the next snapshot — so the enrichment always copies.
+
+**`agent_id` is not `node`.** `node` is the daemon whose control loop drove
+the job; `agent_id` is the fleet node its worker session was dispatched to.
+They differ whenever the work runs anywhere but the control plane, which is
+the normal case.
+
+#### Delivery is read from artifacts, never from the module
+
+`pkg/orchestration` does not import `pkg/sdlc`. The git side of an attempt
+reaches the job page because the module PUBLISHES it as Task artifacts under
+names the engine owns:
+
+| Artifact | Kind | Carries |
+|---|---|---|
+| `ArtifactNamePullRequest` (`pull_request`) | `url` | `Ref.Path` the URL; metadata `number`, `state`, `branch` |
+| `ArtifactNameHead` (`head`) | `commit` | `Ref.SHA`, `Ref.Branch` |
+| `ArtifactNameReviews` (`reviews`) | `inline` | a JSON array of `JobReviewRound` |
+
+**Every name is scoped to the attempt** — `pull_request@a3`,
+`ArtifactNameForAttempt`. `SubmitTaskArtifacts` indexes a task's artifacts by
+name and REPLACES a resubmission in place, while a retried task keeps the same
+record and only increments `Attempts`. With scoped names every attempt's
+delivery survives and each job reads only its own.
+
+`JobDeliveryFromArtifacts(artifacts, attempt)` takes the attempt as part of
+the question rather than filtering afterwards, and returns nil when THAT
+attempt published nothing — so an attempt that died early shows its own
+emptiness instead of borrowing its neighbour's work. An artifact that is
+PRESENT and undecodable is an error, not a silent omission.
+
+**An offloaded artifact is resolved before it is decoded.**
+`SubmitTaskArtifacts` rewrites an inline artifact past the store's inline
+limit to a `kv_key` and clears `Content`, so the rounds of a long review reach
+the record as a reference to bytes elsewhere. `withTaskProvenance` dereferences the reviews
+artifact through the task store first, and `JobDeliveryFromArtifacts` refuses
+an unresolved `kv_key` rather than treating it as absent.
+
+#### Every runner verifies through `JobRun.Verify`
+
+`Verify` is the only path that records what a validator said. A runner that
+calls `Validators().RunPipeline` itself runs the gate and throws the answer
+away, which leaves the verification panel empty on exactly the runs a reader
+needs it for — a review-gate refusal and the redelegation that follows.
+
+The names are constants in `pkg/orchestration`, referenced by `pkg/sdlc`'s
+`Hooks.publish`, so a rename is a compile error.
+
+#### `Task.ConclusionReason` is persisted
+
+`applyConclusion` decides why a task stopped and hands the reason to the
+registered observers. It is also WRITTEN to the record, and cleared
+by a requeue. A reader hours later has no conclusion event to consult, and
+re-deriving the reason from the resting status cannot tell an `abandoned`
+attempt from an operator's hold — the two differ only in what produced them.
+The block and readmit verbs write it from the same vocabulary.
+
+#### The worker's turn
+
+`pkg/sdlc` records each turn as `job.Audit("sdlc:agent_turn", turn.Describe())`:
+a header of `key=value` counts, a blank line, then the reply. A reader splits
+at the FIRST blank line, because the reply has blank lines of its own. The
+counts are the daemon's measurement, not the agent's words. A worker that
+answered nothing has the reply `(the worker answered with no text)`.
+
+**Retry is `readmit_allowed`, not `state == failed`.** The action returns the
+TASK to the queue, and whether that is possible is the server's answer:
+`abandoned` parks and may be readmitted, `budget_exhausted` fails and is
+terminal, and both are "the attempts ran out". A client never re-derives it.
+
+#### Read GetJobStatus, not the list
+
+`ListJobs` returns the raw persisted statuses. Only `GetJobStatus` runs
+`withTaskProvenance`, so **only that path carries the attempt history, the
+budget, the terminal reason, the readmit state and the delivery**. Read the job
+by id before you show its detail.
+
+#### Transports
+
+REST
+serializes `JobStatus` directly; gRPC adds fields 22–29 to
+`OrchestratorGetJobStatusResponse` (`OrchestratorJobStage`,
+`OrchestratorJobAttempt`, `OrchestratorJobDelivery`,
+`OrchestratorJobReviewRound`, `OrchestratorJobVerification`); MCP's
+`quicbaas_orchestrator_get_job_status` returns the same keys.
+
+## Autonomous Projects
+
+How a project runs work on its own: what turns autonomy on, how the engine
+decides which pending Task starts next, and what the daemon hands a worker
+container so the container — never the daemon — can clone the repositories it
+needs. All of it is generic and lives in `pkg/orchestration`.
+
+### The switch
+
+```go
+type Project struct {
+    // ...
+    Autonomous   bool          // the engine adopts and dispatches for this project
+    ContextRepos []ContextRepo // repositories the worker clones beside the project
+    Quotas       ProjectQuotas // MaxConcurrency is the one concurrency number
+}
+```
+
+`Project.Autonomous` is the only thing that turns autonomous development on.
+It gates two loops:
+
+- the **task-source poller** (`task_source.go`), which asks every registered
+  `TaskSource` what work a project has and turns each new answer into a Task;
+- the **task dispatcher** (`task_dispatcher.go`), which starts jobs for the
+  Tasks that are waiting.
+
+A **parked** project (`Project.Parked`) keeps both loops running for the work it
+has already started and refuses everything new; see
+[Parking a project](../projects/architecture.md#parking).
+
+### The loops
+
+The engine is the control loop for every autonomous project. Agents spend
+tokens on code and judgement; every mechanical step is Go.
+
+| loop | what it does | where |
+|---|---|---|
+| inner | a state machine over **one** `JobRun` (initializing → decomposing → scheduling → assigning → executing → validating → reviewing → completing → cleanup); one iteration is one transition, and it never sees another job | `ControlLoop.RunJob`, `pkg/orchestration/control_loop.go` |
+| outer A | forge issues to Tasks: lists the open issues a project's sources report, stamps priority, adopts up to capacity in priority order | `TaskSourcePoller.Sweep`, `pkg/orchestration/task_source.go`; `IssueSource.Poll`, `pkg/sdlc/issue_source.go` |
+| outer B | Tasks to jobs: orders by priority, then age, then ID, and starts as many as admission allows; it retries whatever auto-spawn missed | `TaskDispatcher.Sweep`, `pkg/orchestration/task_dispatcher.go` |
+| maintenance | job-lease death, stall detection, session reconciliation | `agentServiceImpl.Sweep` (`job_admission.go`), `agentServiceImpl.SweepSessions` (`session_reconcile.go`) |
+
+Both outer loops walk every tenant, then every autonomous project, on the
+`DefaultOrchestrationSweepInterval` tick (`pkg/config/config.go`). A verified
+webhook delivery runs them at once ([Nudges](#nudges)); the SDLC module's
+`discovery` setting chooses between polling, webhooks and both
+([review.md](../sdlc/review.md#discovery-modes--poll-webhook-both)).
+
+What the loops deliberately do not do:
+
+- replace `ControlLoop`, which is the inner loop;
+- merge the two outer loops into one: they serve different stages, and the
+  second exists to retry what the first missed;
+- ask an agent for work Go can do: classifying a red check
+  ([ci-failure-classification.md](../sdlc/ci-failure-classification.md)),
+  admission ([admission-and-readiness.md](../software-factory/admission-and-readiness.md)),
+  the merge ([sdlc architecture](../sdlc/architecture.md)) and the credential
+  tier ([the forge credential](#the-forge-credential)) are the engine's.
+
+`Project.DefaultWorkflow` is the workflow a Task under this project is
+auto-spawned into when its work runs the `workflow` runner. A module runner
+such as `sdlc` does not read it. The SDLC module's `Bind` sets
+`Autonomous = true`; it does not require a default workflow.
+
+### Project scoping
+
+A `project_id` on a task or job is the project's UUID, never its name;
+`CreateTask` and `StartJob` refuse anything else with `InvalidProjectIDError`,
+and an empty id means unscoped. The rule and its reasons are in
+[projects/architecture.md](../projects/architecture.md#a-project-id-is-a-uuid).
+
+Work items are scoped by the engine, not by the agent that produced them. A
+lead's decomposition and a reviewer's follow-up items come back as free-form
+text, so `ControlLoop.scopeWorkItems` binds every item to the project the JOB
+runs under, overwriting any project the agent named itself. Each item's Task is
+then created with that project, so a decomposed job's work is visible to the
+project's listing and counted by its quota.
+
+`Quotas.MaxConcurrency` bounds ONE project, and zero means unlimited. It is
+enforced in four places, deliberately — and the fleet's own capacity is enforced
+in a fifth:
+
+| Where | What it does |
+|---|---|
+| `projectCapacityJobLeaseStore.Acquire` (`job_lease.go`) | refuses the lease — the actual boundary |
+| `fleetCapacityJobLeaseStore.Acquire` (`job_lease.go`) | refuses the lease over the **deployment's** worker capacity, whatever any one project's quota permits |
+| `TaskDispatcher.sweepProject` | starts only what admission left room for |
+| `TaskSourcePoller.sweepProject` | adopts only what admission left room for, less the queue |
+| `agentServiceImpl.checkProjectConcurrency` (`orchestrator.go`) | refuses an `AutoSpawn` dispatch at `MaxConcurrency − inflight`, before the claim |
+
+The two lease checks are the boundary; the other three narrow the window the
+lease store already states it has, and keep the queue from filling with work
+nothing will start for hours.
+
+**A per-project number is not the only bound it needs to be.** It cannot stop N
+projects each inside their own quota from oversubscribing the fleet — ten
+projects at three jobs each will run thirty on a fleet with eight worker slots —
+and it says nothing about whether the provider pool can serve another session.
+Both sweeps therefore ask an **admission controller** that considers four inputs
+at once — the project quota, the fleet's worker capacity, provider usage
+headroom, and the project's and tenant's own spend limits — and divides the fleet's free slots by max-min fairness, so the
+aggregate bound cannot let one busy project starve every other. The fleet row
+above is that bound's last-ditch check at the lease, reading the same capacity
+the controller reads. See
+[admission-and-readiness.md](../software-factory/admission-and-readiness.md).
+
+`CreateTask(..., AutoSpawn: true)` goes straight to `autoSpawnTask` and reaches
+neither sweep, so `checkProjectConcurrency` bounds it. The check runs
+**before** `ClaimTaskSpawn`, because the claim charges the task an attempt and
+a task refused for capacity has not been attempted. It computes capacity as the
+dispatcher does: the quota less the project's live leases. The poller also
+subtracts the queued tasks, because it decides whether to *create* work.
+
+The refusal is `ProjectCapacityExceededError`, the same type the lease store
+raises, so a task refused at admission gets the same retryable
+`project_capacity_exceeded` fault class and the same retry-at. The task is
+still created and still pending, with the refusal as its dispatch reason, so
+the dispatcher's next sweep starts it as soon as a slot frees. Where no quota
+can be *decided* — no project store, an unscoped task, no lease store, an
+unknown project, no cap — the dispatch is admitted, because each of those is a
+deployment in which no quota was ever configured; a project store that
+**errors** is returned instead, since dispatching on a guess about a limit is
+how a fleet gets oversubscribed.
+
+### The dispatcher
+
+```go
+NewTaskDispatcher(TaskDispatcherConfig{
+    Tenants, Projects, Tasks, Leases, LeaseTTL, Spawner, Admission, Logger,
+})
+```
+
+`Run(ctx, interval)` sweeps at the poller's cadence beside the poller;
+`Sweep(ctx)` visits every tenant's autonomous projects once; `SweepProject`
+does one project now.
+
+A project that is **not autonomous** dispatches nothing, parked or not. The
+sweep still reads its pending queue so the skip is not silent: every
+auto-spawned, unbound pending task gets the `dispatch_reason` "project autonomy
+is off: nothing dispatches until it is switched on". Like every refusal, the
+reason is written once and warned once. It is cleared when a later sweep
+dispatches the task. A parked project drains only while autonomy is on (see
+[Parking a project](../projects/architecture.md#parking)).
+
+Per autonomous project, one sweep:
+
+1. lists the project's **pending** and **in_progress** Tasks — the queue it
+   dispatches from, plus the running ones, because the sweep is also the only
+   thing that frees a Task bound to a job that no longer exists and a Task
+   whose attempt is under way reads `in_progress`;
+2. counts **inflight** = the project's live job leases;
+3. computes `slots` from the sweep's admission plan — the project quota, the
+   fleet's free capacity divided fairly, and the provider pool's headroom — or
+   from `MaxConcurrency − inflight` alone when no controller is wired, unbounded
+   when the quota is zero
+   ([admission-and-readiness.md](../software-factory/admission-and-readiness.md));
+4. builds the **candidates** — `AutoSpawn && SpawnedJobID == "" &&
+   Status == pending && !Deferred(now) && !BudgetExhausted()` — ordered by
+   `Priority` descending, then `CreatedAt` ascending, then ID;
+5. starts the first `slots` of them through `TaskSpawner.SpawnTask`.
+
+`TaskSpawner` is the seam:
+
+```go
+type TaskSpawner interface {
+    SpawnTask(ctx context.Context, task *Task) (jobID string, err error)
+}
+```
+
+The agent service satisfies it. Both the runner (`Task.Runner`) and the
+routing hints (`Task.Routing{Backend, HostAffinity, GpuRequired}`) are read
+off the **record**, so a Task dispatched an hour later runs under the runner
+and routes under the constraints it would have at creation. See
+[Job runners](#job-runners).
+
+What a refusal means depends on the runner: the `workflow` runner needs a
+matching online fleet node and the project's `default_workflow`, while a
+module runner such as `sdlc` needs neither — it spawns its own sessions and
+the job's lease is the capacity check.
+
+#### One pending Task, one job
+
+Auto-spawn at creation, the dispatcher's sweep and a push sweep can look at one
+pending Task at the same moment, each from its own snapshot.
+
+The **spawn claim** lets one of them start a job. `ClaimTaskSpawn` (`task_dispatcher.go`) mints the
+job's identity, writes it onto `Task.SpawnedJobID` under the task store's
+version check, and charges the attempt in the same write; only the spawner that
+wins that claim starts a job. A spawner whose claim finds a job already there is
+not a failure — it reports the winner's job and starts nothing, which is what
+makes `SpawnTask` idempotent per Task.
+
+The claim holds across nodes, not only within one process. Every task
+record write commits through go-qrdb's compare-and-swap against the bytes it
+read, so when two nodes claim one Task over the same version, the store lands
+exactly one write; the loser re-reads, finds the winner's job, and starts
+nothing. The task store refuses to edit a record over a KV store that cannot
+decide a guarded swap, rather than overwrite it unguarded.
+
+`Task.SpawnedJobID` is the Task's open attempt; `recordAttemptHistory` clears
+it when an attempt concludes. A claim whose job then
+fails to start is given back and the attempt refunded (`ReleaseTaskSpawnClaim`),
+which returns the Task to the queue it was claimed out of. A claim held by a
+process that died between the claim and the run leaves a Task naming a job with
+no live lease, which the sweep's own repair frees
+([the stranded binding](#a-task-bound-to-a-job-that-is-gone)).
+
+#### The claim takes the Task off the queue
+
+The claim is also where the Task's **status** moves, `pending -> in_progress`,
+with the job as the claimant:
+
+| | `pending -> claimed -> in_progress` | `pending -> in_progress` |
+|---|---|---|
+| **who claims** | an agent, through `ClaimTask` | the engine, through `ClaimTaskSpawn` |
+| **why that many steps** | `claimed` means "taken, not started yet": the agent claims, then starts | there is no such gap — the claim and the dispatch are one write |
+
+Both edges go through the one transition table (`taskTransitions`), so the
+engine's claim is audited exactly like an agent's. **The engine dispatches out
+of the queue and nowhere else**: a Task that is parked, already concluded, or
+claimed by an agent in the window between the sweep's listing and the claim is
+refused with `TaskInvalidStateError` and charged nothing, which leaves one
+claimant rather than two.
+
+A conclusion moves the Task on from `in_progress`
+(`completed` / `failed` / `blocked`), and a requeue after a reaped attempt
+returns it to `pending`.
+
+#### A Task bound to a job that is gone
+
+The claim is written **before** the job starts, so a process that dies in
+between leaves a Task naming a job that never ran. The **reaper cannot repair
+it**: `JobReaper.Sweep` lists LEASES and examines the unreleased ones, so a job
+whose lease was never acquired — or whose lease was correctly released — has
+nothing for the reaper to find.
+
+So the sweep repairs it (`repairStrandedBindings`), which is why it lists the
+running Tasks as well as the queued ones:
+
+- **the grace period is the lease TTL** — the same clock the reaper judges
+  staleness by. A binding younger than it is left alone whatever the lease store
+  says, because a Task legitimately names a job whose lease does not exist yet;
+- a binding older than that whose job holds **no live lease** has its attempt
+  closed into `Metadata["attempt_history"]` and the Task requeued, so it is
+  dispatchable again **in the same sweep**;
+- a **lease store that cannot be read** repairs nothing: treating an unreadable
+  store as "no live leases" would free every bound Task in the fleet at once.
+
+The job lease is still the capacity boundary; it was never the deduplicator, and
+by the time it refuses a second job the attempt is already spent.
+
+#### Why a Task is still pending
+
+Every Task the dispatcher looks at and declines carries the answer on the
+record:
+
+```go
+type Task struct {
+    // ...
+    DispatchReason string // why this task is not running
+}
+```
+
+| Reason | Meaning |
+|---|---|
+| `project at capacity: N of M concurrent jobs are running` | the quota is spent |
+| `deferred until <RFC3339>` | `RetryNotBefore` is in the future (an environment fault's hold) |
+| `attempt budget exhausted: N of M attempts charged` | the Task is out of attempts |
+| `spawn refused: <the engine's own explanation>` | the spawner would not start it |
+
+A refusal the engine can NAME is rendered as that name rather than as the
+error's own sentence: `classifyEnvironmentFault` already turns a spent spend
+cap, an account cooldown or a full project into prose written for somebody who
+was not watching, so a spend refusal reads
+
+> spawn refused: the pooled provider account serving this job has spent its
+> tokens allowance for the "five-hour" window (1200 of 1000). Nothing is
+> broken — this is the spend cap configured on the account. …
+
+Everything the classifier does not recognize keeps the error's own text:
+inventing a category for an unrecognized fault is how a real failure stops
+being investigated. See [../accounts/architecture.md](../accounts/architecture.md#spend-limits).
+
+The reason is written through the task store's compare-and-swap and **only
+when it changed**, with one bounded retry when another writer wins the race. A
+WARN is logged on the same condition, so a project sitting at capacity for an
+hour writes nothing and logs nothing after the first sweep. A successful
+dispatch clears the reason.
+
+A Task with `AutoSpawn == false`, one that already has a `SpawnedJobID`, and one
+that is live without one (an agent claimed it) is neither dispatched nor refused
+— the dispatcher has no opinion about it.
+
+#### Nudges
+
+`Server.NudgeProject(ctx, tenant, project)` sweeps the **poller first, then the
+dispatcher**. A verified webhook delivery says work appeared; polling first
+turns that one call into a running job, where dispatching first would start
+whatever was already queued and leave the new issue for the next tick.
+
+### The worker's workspace — cloned by the container, never by the daemon
+
+**The daemon does no clone, copy or worktree.** A daemon that cloned would own
+a filesystem that has to be reaped, kept in step with the record, and reasoned
+about after a crash. A container that clones owns nothing that outlives it.
+
+It is also what keeps parallel workers apart: each has its own HEAD, index and
+stash, so no worker can read another's branch as its own base or pop a stash
+onto someone else's checkout. The charter adds the habit that catches the rest:
+a fact read from a file outside the worker's own diff is confirmed from a ref
+(`git show origin/<base>:<path>`, `git branch --contains <commit>`), not the
+working copy.
+
+What the daemon hands the container at spawn is a **spec**, decided on the
+daemon and written — by the host that executes the session — into a fresh
+per-spawn directory beside the session's workspace, bind-mounted read-only.
+The spawn **names** its workspace rather than giving a host path, because the
+host that runs it may be a fleet node on another machine
+([agent-local workspaces](architecture.md#agent-local-workspaces)).
+
+```go
+spec, err := NewWorkspaceSpec(project, WorkspaceBranchPlan{
+    Name: "issue/601-dispatcher-autonomy", Base: "main", Create: true,
+})
+files, err := NewWorkspaceSpecFiles(spec, forgeToken) // decided on the daemon
+spawnReq.Workspace = &SessionWorkspace{TenantID: t, ProjectID: p, Key: "task-a1"}
+ApplyWorkspaceSpec(spawnReq, files, signingAgentSocket)
+// The executing host: WorkspaceManager.ProvisionSession(spawnReq.Workspace)
+// makes <projects_root>/<t>/<p>/workspace/task-a1 and writes the spec beside it.
+```
+
+The **signing socket goes somewhere else**, and for a different reason. A
+unix socket address is a fixed-size kernel field (`sun_path`, 108 bytes), and
+a managed workspace spends 88 bytes on the tenant and project before a socket
+name is appended, so a socket under the workspace does not fit on any
+realistic projects root. It is bound under `orchestration.sockets_root`
+instead — short, dedicated, created `0700` at startup, measured at startup
+against the kernel's limit, and admitted by the mount policy **by
+construction** rather than by an operator allowlist entry. That grant is the
+narrowest one that works: the socket file itself, one directory below the
+root, read-only, and actually a socket. See
+[SDLC configuration](../sdlc/engineering.md#configuration).
+
+#### The container workspace contract
+
+**Nothing in the image makes the checkout.** The spawn clears the image's
+entrypoint and runs the agent binary as the container's command
+(`spawnContainerJSONRPC`), so an entrypoint that cloned would never run. The
+`sdlc` runner's `initializing` step drives the clone instead, as git commands
+exec'd into the container through `ContainerRuntime.Exec`
+(`pkg/sdlc/checkout.go`) — from the same spec written at the path below, which
+stays the one description of the checkout both sides act on.
+
+| Path in the container | What it is |
+|---|---|
+| `/run/quicbaas/workspace` | the spec directory, mounted **read-only** |
+| `/run/quicbaas/workspace/workspace.json` | the spec; `$QUICBAAS_WORKSPACE_SPEC` names this path |
+| `/run/quicbaas/credentials` | the credential tier: a 1 MiB **tmpfs**, mounted only when the checkout needs a forge token |
+| `/run/quicbaas/credentials/forge-token` | the forge token, mode `0400`, owned by the container's user; written after the container starts and removed when the session closes (see [the forge credential](#the-forge-credential)) |
+| `/run/quicbaas/ssh-agent.sock` | the ephemeral, KMS-backed SSH signing agent, mounted **read-only**; `$SSH_AUTH_SOCK` names this path. The agent is started per attempt with its socket directory at `<orchestration.sockets_root>/<12 hex characters>` (`AgentOptions.SocketDir`, go-xkms `sdk/go/client/ssh`); the directory and the socket are removed when the attempt ends. The derived sockets root is per-daemon, not per-user — see [the signing socket’s root](../sdlc/engineering.md#the-signing-sockets-root) |
+| `/workspace/<project name>` | the project checkout the container makes |
+| `/workspace/<context repo name>` | each context repository, beside it |
+
+`workspace.json`:
+
+```json
+{
+  "project": {
+    "name": "example-app",
+    "repo_url": "https://git.example.com/org/example-app",
+    "ref": "main"
+  },
+  "context_repos": [
+    { "name": "handbook", "repo_url": "https://git.example.com/org/handbook", "ref": "main" }
+  ],
+  "branch": { "name": "issue/601-dispatcher-autonomy", "base": "main", "create": true },
+  "checkout_root": "/workspace",
+  "forge_token_file": "/run/quicbaas/credentials/forge-token"
+}
+```
+
+**What the checkout does**, in order, every command inside the container:
+
+1. Clone `project.repo_url` into `<checkout_root>/<project.name>` — skipped
+   when the directory is already a repository, which is how a resumed attempt
+   adopts the checkout its predecessor's container made.
+2. Write `project.git.author` into that checkout, so a git the WORKER runs
+   commits under the project's identity rather than the image's.
+3. Fetch `branch.base`, and `branch.name` too when `branch.create` is false;
+   then put `branch.name` on the checkout — cut from its base when it is new,
+   continued from its remote when a prior attempt pushed it, so a second
+   attempt keeps the pull request and its reviews.
+4. Clone every entry of `context_repos` into `<checkout_root>/<name>` at its
+   `ref`. They sit **beside** the project, never inside it, so nothing the
+   worker reads can be committed by accident.
+
+Authentication is the same credential-helper shape the publish steps use: the
+helper names `forge_token_file` and reads it at the moment git asks, so the
+value reaches no argument vector and no environment. Commits are signed through
+`$SSH_AUTH_SOCK`; the signing key itself never enters the container, so a
+compromised worker can ask for signatures while its container lives and holds
+nothing afterwards.
+
+Every command and its output is recorded on the job under the
+`sdlc:workspace_checkout` audit event — a clone that could not reach the forge
+is the most common way an attempt dies, and that record is where a person reads
+why.
+
+A session whose container has stopped or been removed is not a failed git
+command. If the runtime refuses an exec because the container has stopped, or
+cannot find the container, no git ran. The checkout and the pre-flight report
+that as `SessionContainerGoneError`, which names the session, the container and
+the runtime's own message. The evidence line starts with `!` and says the
+container was gone, in place of the `$ git …` line for the command that never
+ran. `CheckoutCommandError` is only for a git that ran and exited non-zero. Both are workspace faults, so the task is parked and no
+attempt is charged.
+
+#### The forge credential
+
+The forge token never touches a disk:
+
+- **Not on the spawn request.** The spec files the executing host writes
+  beside the workspace hold `workspace.json` only. No container config,
+  label, environment variable or argument carries the token, and the session
+  runtime refuses a spec that names a token file among its files.
+- **Delivered per session.** Once the container exists, the checkout's first
+  step writes the token over an exec's standard input to
+  `/run/quicbaas/credentials/forge-token`, on the credential tier's tmpfs:
+  `umask 077`, then `chmod 0400`, as the container's user. A container that
+  cannot take it is a workspace fault (`ForgeCredentialDeliveryError`), parked
+  like any other, with the failure in the `sdlc:workspace_checkout` evidence.
+- **Revoked on close.** Every session close — success, failure, a review or
+  triage turn, a merge-train turn — removes the file before the container is
+  closed. A removal that fails is `ForgeCredentialRevokeError`: logged and
+  audited as `forge_credential`, naming the session and exit status, never the
+  token. The close then goes ahead anyway. Releasing the workspace zeroes the
+  daemon's copy.
+- **Crash and reap.** A container the reaper removes takes its tmpfs, and the
+  token, with it. A daemon that dies mid-job leaves the token only in the
+  memory of a container the reaper will remove, and nothing on any host's
+  disk.
+
+**This is the project's stored token, delivered per session, not a token minted
+per job.** What the tier holds is as long-lived as the project's credential.
+
+**What the image must carry**, since the runner runs these in it: `git`,
+`ssh-keygen` (git's `gpg.format=ssh` signing invokes it), and whatever the
+binding's verification commands need — for a Go project, `make`, the Go
+toolchain and the `golangci-lint` / `gosec` / `govulncheck` that `make lint`,
+`make check` and `make security` are made of.
+`deployments/agents/software-factory-worker/` is the one this repository builds;
+see [the worker image](architecture.md#the-worker-image) and
+[its SDLC settings](../sdlc/engineering.md#the-worker-image).
+
+**No credential value ever reaches argv or the environment.** The two
+environment variables the spawn sets — `QUICBAAS_WORKSPACE_SPEC` and
+`SSH_AUTH_SOCK` — carry paths, not secrets.
+
+The daemon creates the empty directory the checkout is bind-mounted through,
+and clones, commits, signs and pushes nothing itself. Each of the module's git
+commands, the clone included, is an argument vector the runner runs through
+`Exec` in the worker's own container.
+
+**Verification is the container's too.** The binding's `verification`
+commands run through the module's `container_command` validator: the
+operator's `ExecutionGuard` admits a command on the daemon, where the
+operator's configuration is, and the admitted command then runs inside the
+worker's container, in the checkout that container made — the same `Exec`
+seam the delivery's git uses. A project whose build needs the worker image's
+toolchain verifies in the environment the work was done in, and a job with no
+container is refused rather than verified on the daemon.
+
+#### Context repositories
+
+```go
+type ContextRepo struct {
+    Name    string // one path segment: the directory it is cloned into
+    RepoURL string
+    Ref     string // branch, tag or commit
+}
+```
+
+`ValidateContextRepos` refuses an empty name, `.`/`..`, a name containing a
+path separator or NUL, an empty `repo_url` or `ref`, and two repositories
+claiming one directory. `NewWorkspaceSpec` additionally refuses a context
+repository that would occupy the project's own directory.
+
+For example:
+
+```
+context_repos:
+  - name: handbook
+    repo_url: https://git.example.com/org/handbook
+    ref: main
+```
+
+The worker reads it at `/workspace/handbook` while the project is at
+`/workspace/example-app`, so `../handbook/...` paths resolve.
+
+**Declare every repository the work needs.** A repository the issues reference
+and the project does not declare is a repository the worker cannot reach.
+
+#### The pre-flight — the workspace is proved before anything is prompted
+
+After the clone and **before the first prompt**, the runner proves the checkout
+is the one the spec described (`pkg/sdlc/preflight.go`). Per repository — the
+project and every declared context repository — three facts, each a git probe
+whose exit status is the answer:
+
+1. the directory is a git repository (`rev-parse --git-dir`);
+2. its `origin` is the remote the spec named (`remote get-url origin`);
+3. `HEAD` resolves to a commit (`rev-parse HEAD`).
+
+And for the project checkout, that `HEAD` is on the planned branch
+(`rev-parse --abbrev-ref HEAD`). The pinned-commit case is the cloner's
+(`verifyPinnedHead`) and is not repeated.
+
+It **writes nothing** — no clone, no fetch, no checkout — and every probe it ran
+is recorded on the job under `sdlc:workspace_preflight`, passing or failing, so
+nobody has to run them again by hand.
+
+It is not redundant with the clone. The clone is idempotent by design, because a
+resumed attempt is bind-mounted through the directory its predecessor cloned
+into; every skip it takes is a fact it did not establish. Three faults reach a
+worker otherwise:
+
+| Fault | Why the clone misses it |
+|---|---|
+| an empty checkout | nothing failed; there was nothing to fail |
+| a directory holding a different repository | `isRepository` answers yes, so the clone is skipped |
+| a clone killed part-way | the directory is a repository and holds no object |
+
+A refusal **names the repository** (`WorkspaceUnfitError`), parks the task with
+`workspace_unfit` — refunded, held for an operator, released by a re-label after
+the repair — and posts the cause to the issue. See
+[Job admission](../accounts/architecture.md#operator-faults).
+
+The reviewer's checkout is pre-flighted the same way. There is no park there — a
+review is not an attempt at a task — but a reviewer is never prompted on a tree
+nobody intended, because a verdict about one is worse than no verdict: it is
+submitted to the forge under a commit status.
+
+#### Running a command inside the container
+
+`ContainerRuntime.Exec(ctx, containerID, *ExecSpec) (*ExecResult, error)` runs
+one command in a container that is already running. It exists for the steps the
+SYSTEM owns rather than the agent — a delivery's commit and push happen once,
+with the identity the project configured, whatever the worker said that turn —
+and it is the only channel into a live session that is not the agent's own
+stdio pipe.
+
+The engine reaches it through `agentServiceImpl.ExecSession`, which resolves
+the container from the session's own record: `Session.ContainerID` is reported
+by the backend that launched it (the ACP backend sets it from the interactive
+process) and copied onto the live record, the durable `SessionRecord` and
+`SpawnSessionResponse`, so it survives a resume. `JobRun.Exec` is the verb a
+runner uses, beside `Spawn` and `Prompt`.
+
+A non-zero exit is REPORTED on `ExecResult`, not raised: a caller frequently
+wants it (`git rev-parse --verify` answers by exit status). An error means the
+command could not be run at all. A session with no container is refused with
+`*SessionNotContainerizedError` — never run on the daemon instead, which is the
+whole thing the container exists to prevent.
+
+`ExecSession` is NOT on the `AgentService` interface and no caller-facing
+transport exposes it: a remote caller able to name a session and a command
+would have code execution inside another tenant's sandbox. It is an optional
+capability a caller type-asserts for (`SessionExecutor`).
+
+#### The container a REMOTE daemon created
+
+A session dispatched to a registered fleet node daemon is sandboxed by THAT daemon:
+its runtime creates the container, from its own image map, under its own mount
+policy. So the container's identity exists only on the worker host, and the
+spawn response is the one place it can come home from.
+
+`SpawnSessionResponse.container_id` carries it. The daemon fills it from the
+session its backend returned (`pkg/fleet` `GRPCSpawnServer.Spawn`) and the
+control plane reads it into the `Session` it builds
+(`RemoteACPBackend.Spawn`), from where the orchestrator copies it onto the live
+record, the durable record and its own `SpawnSessionResponse` — the same three
+places a local spawn writes it to.
+
+The id belongs to the daemon's host. `ExecSession` therefore runs a command for
+a remote session on the node that owns it, over the `FleetRuntime` service's
+`ExecSession` call (`SessionContainerExecutor`, which `RemoteACPBackend`
+implements). A node that cannot be reached fails the command; it never runs on
+the control plane instead. A backend without the seam is refused with
+`SessionExecUnsupportedError`.
+
+#### The backend a REMOTE daemon serves
+
+A daemon registers ONE primary backend and advertises the whole set it serves.
+The heartbeat reports the set (`FleetNodeObservation.Backends`), reconciliation
+writes the first as the registration's `Backend` and all of them into
+`Capabilities`, and `FleetNodeServesBackend` — the one predicate every backend
+filter in the stack shares — admits the daemon for any of them. So one daemon
+answers for claude, codex and opencode, and the scheduler is right to pick it
+for all three.
+
+The name on the WIRE is what the daemon runs. Every `FleetRuntime` request
+carries a backend field, and the daemon looks its runtime's backend up by that
+name — so the control plane's choice of what to put there IS the choice of
+model family. `RemoteACPBackend` therefore serves exactly ONE backend name,
+given at construction (`RemoteACPBackendDeps.Backend`) and stamped on Spawn,
+Prompt, Infer and ListModels alike, and the `Session` it returns reports that
+same field. The resolver's pool consequently caches per `(daemon host,
+requested backend)`: the host is the dialable target, the backend is the name
+on the wire, and both vary independently. Invalidation stays per host — a
+daemon replaced at the same address drops every backend cached for it.
+
+A registration asked for a backend it does not serve is REFUSED, with the
+resolver's own `NoMatchingFleetNodeError` (constraint `backend`), stashed on the
+request so the API answers `no_matching_agent` rather than falling through to
+an in-process backend.
+
+The review module's `require_independent_reviewer` depends on this: it refuses
+an approval from the model family that wrote the code.
+
+#### The bearer token on a remote call
+
+Every `FleetRuntime` call carries a bearer token the control plane gets from
+its own `/oauth2/token` endpoint with the `client_credentials` grant. The token
+is fetched within the CALLER'S context (`RemoteTokenSource.Token(ctx)`), so a
+slow token endpoint cannot hold a REST or gRPC handler past its deadline. A
+valid cached token is reused. An expired one is refreshed by a single exchange
+shared by every caller that needs it; each caller waits on that exchange only
+as long as its own context allows, and the exchange still completes, bounded
+by its HTTP client's timeout, for the callers that remain. A token that cannot
+be had fails the call with `RemoteBackendTokenError` (`errors.Is`
+`ErrRemoteBackendToken`, and the caller's `context.Canceled` or
+`context.DeadlineExceeded` when that came first). The RPC is not sent
+unauthenticated.
+
+#### Refused settings
+
+`sdlc.companions` and `sdlc.worktree_root` are refused by name when the
+configuration loads. Name the repositories under the project's `context_repos`
+instead.
 
 ## Software Factory modules
 
