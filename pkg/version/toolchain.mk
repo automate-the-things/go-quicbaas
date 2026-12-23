@@ -23,7 +23,7 @@ GOPLS_VERSION := v0.24.0
 # Dependency floors for the Go tools the worker image ships, so `trivy image` finds no fixable CVE in them.
 GO_TOOL_DEPENDENCY_FLOORS := github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.61.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
 # trivy, which `make security` ends with.
-# The toolchain image builds trivy from source with its Go and the floors: the release binary carries Go 1.27.4 and x/net v0.62.0; the checksums stay for `make install-trivy` and the trusted-firmware variant.
+# The toolchain image and the trusted-firmware variant build trivy from source with their Go and the floors: the release binary carries Go 1.27.4 and x/net v0.62.0; the checksums stay for `make install-trivy`.
 TRIVY_VERSION := v0.77.0
 TRIVY_SHA256_X86_64 := c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
 TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
