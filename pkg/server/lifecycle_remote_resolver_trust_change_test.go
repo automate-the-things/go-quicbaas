@@ -17,14 +17,13 @@ package server
 import (
 	"bytes"
 	"context"
-	"net"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	ggrpc "google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -254,22 +253,17 @@ func TestRemoteBackendPool_WithdrawalClosesABackendAReEnrollmentDropped(t *testi
 func TestRemoteBackendPool_TrustChangeLeavesEmbeddedLinks(t *testing.T) {
 	t.Parallel()
 	caA := newTestCA(t, "member CA withdrawn")
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	lis := bufconn.Listen(1 << 20)
 	plain := ggrpc.NewServer()
 	go func() { _ = plain.Serve(lis) }()
 	t.Cleanup(plain.Stop)
 
-	reg := linkNodeReg(t, "daemon-embedded", lis.Addr().String(), "agent-embedded", newNodeKey(t))
+	reg := linkNodeReg(t, "daemon-embedded", "embedded-host", "agent-embedded", newNodeKey(t))
 	pool := cachePool(reg)
 	trust := newSwitchableTrust(caA)
 	trust.install(t, pool)
 	pool.embeddedDialers = NewEmbeddedDialerRegistry()
-	pool.embeddedDialers.Register(reg.Host, func(context.Context, string) (*ggrpc.ClientConn, error) {
-		return ggrpc.NewClient(lis.Addr().String(), ggrpc.WithTransportCredentials(insecure.NewCredentials()))
-	})
+	pool.embeddedDialers.Register(reg.Host, lis)
 
 	b := remoteBackendOrFail(t, pool, reg, "codex")
 	t.Cleanup(func() { _ = b.CloseAll() })
