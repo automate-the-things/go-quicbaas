@@ -1,13 +1,15 @@
 # Plugin secrets
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned: nothing on this page is on main yet.
 
 ## Scope
 
 A provider credential a plugin needs (an API token of an outside service) stays in the tenant's secret store. The plugin is bound to a handle and asks the host to use the secret on an outbound call; it never reads the value.
 
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 A plugin holds a handle to a secret, never its value: a tenant administrator stores the secret in the tenant's secret store and binds it to the plugin; the plugin names the handle on an outbound call it makes through the host, the host puts the value into that call, and no call returns the value to the plugin
 
