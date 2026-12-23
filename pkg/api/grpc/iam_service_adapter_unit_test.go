@@ -635,7 +635,8 @@ func (m *adapter91MockDataExportStorage) GetExportRequest(ctx context.Context, i
 	if m.getFunc != nil {
 		return m.getFunc(ctx, id)
 	}
-	return &iam.DataExportRequest{ID: id}, nil
+	// Every record of this suite names tenant-1.
+	return &iam.DataExportRequest{ID: id, TenantID: "tenant-1"}, nil
 }
 
 func (m *adapter91MockDataExportStorage) UpdateExportRequest(ctx context.Context, req *iam.DataExportRequest) error {
@@ -674,7 +675,8 @@ func (m *adapter91MockDeletionStorage) GetDeletionRequest(ctx context.Context, i
 	if m.getFunc != nil {
 		return m.getFunc(ctx, id)
 	}
-	return &iam.DataDeletionRequest{ID: id}, nil
+	// Every record of this suite names tenant-1.
+	return &iam.DataDeletionRequest{ID: id, TenantID: "tenant-1"}, nil
 }
 
 func (m *adapter91MockDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *iam.DataDeletionRequest) error {
@@ -1773,7 +1775,7 @@ func TestAdapter91_GDPRMethods(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			tt.run(t, context.Background(), createTestIAMAdapter91(t))
+			tt.run(t, tenantctx.WithTenant(context.Background(), "tenant-1"), createTestIAMAdapter91(t))
 		})
 	}
 }

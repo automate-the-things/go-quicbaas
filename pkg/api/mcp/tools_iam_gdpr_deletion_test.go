@@ -104,7 +104,7 @@ func TestExecuteIAMGDPRDeletionRequest_GracePeriod(t *testing.T) {
 			id, ok := result.(map[string]interface{})["id"].(string)
 			require.True(t, ok)
 
-			got, err := svc.gdprMgr.GetDeletionStatus(context.Background(), id)
+			got, err := svc.gdprMgr.GetDeletionStatus(gdprCallerContext(50100), id)
 			require.NoError(t, err)
 			assert.Equal(t, iam.DeletionStatusPending, got.Status)
 			require.NotNil(t, got.GracePeriodEndsAt, "a deletion request must carry a grace window")
@@ -233,7 +233,7 @@ func TestExecuteIAMGDPRDeletionCancel_CancelledByIsTheCaller(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Equal(t, mcptransport.MCPAuthenticationRequired, toolErrorCode(err))
-	got, err := svc.gdprMgr.GetDeletionStatus(context.Background(), id)
+	got, err := svc.gdprMgr.GetDeletionStatus(gdprCallerContext(50100), id)
 	require.NoError(t, err)
 	assert.Equal(t, iam.DeletionStatusPending, got.Status, "a refused cancel must leave the request pending")
 
@@ -241,7 +241,7 @@ func TestExecuteIAMGDPRDeletionCancel_CancelledByIsTheCaller(t *testing.T) {
 		"deletion_id": id, "cancelled_by": "50999",
 	})
 	require.NoError(t, err)
-	got, err = svc.gdprMgr.GetDeletionStatus(context.Background(), id)
+	got, err = svc.gdprMgr.GetDeletionStatus(gdprCallerContext(50100), id)
 	require.NoError(t, err)
 	assert.Equal(t, iam.DeletionStatusCancelled, got.Status)
 	assert.Equal(t, "50200", got.CancelledBy)

@@ -3347,7 +3347,7 @@ func TestMarkExportFailed_Success(t *testing.T) {
 
 	manager.markExportFailed(exportReq.ID, "test failure reason")
 
-	updated, err := manager.GetExportStatus(ctx, exportReq.ID)
+	updated, err := manager.GetExportStatus(tenantCtx(tenantID), exportReq.ID)
 	require.NoError(t, err)
 	assert.Equal(t, DataExportStatusFailed, updated.Status)
 	assert.Equal(t, "test failure reason", updated.ErrorMessage)
