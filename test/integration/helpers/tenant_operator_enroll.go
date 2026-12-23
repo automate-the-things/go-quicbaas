@@ -30,13 +30,30 @@ import (
 // the tenant's own admin's: the system tenant has no reach into a tenant's
 // users or roles beyond its first owner invite.
 func EnrollTenantOperatorIn(ctx context.Context, baseURL, tenantID, adminBearer string) (*ProvisionedTenant, error) {
-	// The Operator role is named in the create request. The tenant is fresh,
-	// so its Operator role carries the identifier go-qrdb seeds it under.
-	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, tenantOperatorPrincipal, adminBearer,
-		qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator))
+	enrolled, _, err := enrollBuiltInRoleUser(ctx, baseURL, tenantID, tenantOperatorPrincipal, tenantOperatorName,
+		adminBearer, qrdbsdk.RoleNameOperator)
+	return enrolled, err
+}
+
+// EnrollTenantUserIn enrols a new PIV user named principal in tenantID and
+// binds it to the tenant's built-in roleName role, and nothing more, as
+// EnrollTenantOperatorIn does for the Operator role. It returns the user's
+// credential as a ProvisionedTenant, for NewTenantAdminSession, and the
+// user's ID. adminBearer is the tenant's own admin's.
+func EnrollTenantUserIn(ctx context.Context, baseURL, tenantID, principal, adminBearer, roleName string) (*ProvisionedTenant, string, error) {
+	return enrollBuiltInRoleUser(ctx, baseURL, tenantID, principal, principal, adminBearer, roleName)
+}
+
+// enrollBuiltInRoleUser enrols principal in tenantID bound to the tenant's
+// built-in roleName role; name labels the principal in an error.
+func enrollBuiltInRoleUser(ctx context.Context, baseURL, tenantID, principal, name, adminBearer, roleName string) (*ProvisionedTenant, string, error) {
+	// The role is named in the create request. A built-in role carries the
+	// identifier go-qrdb seeds it under in every tenant.
+	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, principal, adminBearer,
+		qrdbsdk.SystemRoleID(tenantID, roleName))
 	if err != nil {
-		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
+		return nil, "", &PrincipalAuthError{Principal: name, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}
 
-	return &ProvisionedTenant{TenantID: tenantID, AdminCertPEM: certPEM, AdminKeyPEM: keyPEM}, nil
+	return &ProvisionedTenant{TenantID: tenantID, AdminCertPEM: certPEM, AdminKeyPEM: keyPEM}, userID, nil
 }
