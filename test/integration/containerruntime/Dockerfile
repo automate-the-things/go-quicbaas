@@ -4,9 +4,14 @@
 
 FROM golang:1.27.5
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends apparmor busybox-static libseccomp-dev pkg-config \
-    && rm -rf /var/lib/apt/lists/*
+# The apt cache, when the build passes it as the devcache_apt_proxy secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eu; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends apparmor busybox-static libseccomp-dev pkg-config; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 WORKDIR /workspace/go-quicbaas
 
