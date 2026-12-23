@@ -44,9 +44,6 @@ type Field struct {
 	// error, because the server cannot store them. A field with Refuse and
 	// no Value is never stored, so the read never carries it.
 	Refuse []any
-	// EmbeddedNoUpdate, when set, is why the embedded server cannot apply
-	// this field's update; the embedded test leaves the field unchanged.
-	EmbeddedNoUpdate string
 	// Skip, when set, is why the table does not write this field: it needs
 	// a referent (a fleet node, an agent, a KMS key, a secret) the table
 	// does not create. The field is still declared, so its read path is
@@ -82,6 +79,10 @@ type CLIOps struct {
 	// SkipReason saying why.
 	Skip       []cli.Transport
 	SkipReason string
+	// SystemAdminWrites marks a kind whose writes run as the system admin,
+	// so the transports that refuse a system admin acting for another tenant
+	// must refuse them.
+	SystemAdminWrites bool
 }
 
 // SDKOps calls a kind's verbs through sdk/go. Requests and results are
@@ -222,20 +223,6 @@ func (k Kind) UpdateRequestValue(name, tenant string) (any, error) {
 		}
 	}
 	return req.Interface(), nil
-}
-
-// ForEmbedded returns k with the updates the embedded server cannot apply
-// left out (see Field.EmbeddedNoUpdate). Check Coverage on k itself.
-func (k Kind) ForEmbedded() Kind {
-	fields := make([]Field, len(k.Fields))
-	for i, f := range k.Fields {
-		if f.EmbeddedNoUpdate != "" {
-			f.Update, f.UpdateWant = nil, nil
-		}
-		fields[i] = f
-	}
-	k.Fields = fields
-	return k
 }
 
 // updates reports whether the update changes f. A ReplaceOnly field's

@@ -77,6 +77,9 @@ var policyKind = Kind{
 		},
 		Skip:       []cli.Transport{cli.TransportQUIC},
 		SkipReason: "the IAM CLI verbs do not run on QUIC (cli.iamTransportsToSkip)",
+		// A policy write needs tenants:create, which only the system admin
+		// holds, so the runner writes policies as the system admin.
+		SystemAdminWrites: true,
 	},
 	SDK: SDKOps{
 		Create: func(ctx context.Context, c quicbaas.Client, tenant string, req any) (any, error) {
