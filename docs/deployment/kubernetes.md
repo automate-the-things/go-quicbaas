@@ -1,8 +1,8 @@
 # Kubernetes Deployment Guide
 
-> **Status: REFERENCE** · Last verified: 2026-11-14
-> Kubernetes deployment of QuicBaaS: the manifests in
-> [`deployments/kubernetes`](../../deployments/kubernetes).
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+
+The manifests are in [`deployments/kubernetes`](../../deployments/kubernetes).
 
 QuicBaaS runs on Kubernetes as a 3-node Raft cluster. All three nodes run one
 go-quicbaas release tag. The manifests are plain YAML and kustomize; there is
@@ -119,7 +119,7 @@ kubectl apply -k deployments/kubernetes
 kubectl -n quicbaas wait --for=jsonpath='{.status.readyReplicas}'=3 statefulset/quicbaas --timeout=10m
 ```
 
-`rollout status` does not support the OnDelete update strategy, so the check waits for three ready replicas, and the revision check lives in the upgrade procedure below.
+`kubectl rollout status` does not support the OnDelete update strategy, so the check waits for three ready replicas, and the revision check lives in the upgrade procedure below.
 
 ## One release tag
 
@@ -131,10 +131,9 @@ The shipped `newTag` is a placeholder that names no image. Before the first
 apply, set it to a release whose image serves REST, because the probes and
 clients use it: edit the `newTag` line, or run
 `kustomize edit set image ghcr.io/jeremyhahn/quicbaasd:<release>` in
-`deployments/kubernetes`. 0.16.0-alpha and 0.16.1-alpha were built with
-`gms_pure_go` alone. They register no REST routes and never pass a probe, so
-the build gate refuses them. Releases built from this Dockerfile's default
-`BUILD_TAGS` include `rest`.
+`deployments/kubernetes`. The images of 0.16.0-alpha and 0.16.1-alpha register
+no REST routes and never pass a probe, so the build gate refuses them. An image
+built from the default `BUILD_TAGS` of the repository's `Dockerfile` includes `rest`.
 
 `test/buildgates/image_tags_test.go` fails when a published Dockerfile's
 default tags exclude the probe routes. `test/buildgates/kubernetes_test.go`
@@ -259,7 +258,8 @@ sh deployments/kubernetes/renew-raft-cert.sh <n>
 Use the script's path from the repository root, or wherever your checkout is.
 
 - The script exits non-zero before it touches the cluster when the new
-  certificate presents a different key.
+  certificate presents a different key than `old/quicbaas-<n>.crt`, or when the
+  certificate deployed in Secret `quicbaas-raft-keys` presents a different key.
 - It updates Secret `quicbaas-raft-keys`.
 - It evicts the pod through the Eviction API, so the PodDisruptionBudget is
   enforced. A refused eviction stops the script; wait until all three
@@ -295,7 +295,9 @@ keep the keys on the replicas they were issued for.
   keys.
 - `quicbaas-raft-tls` and `quicbaas-server-tls` mount with mode `0440`,
   readable through `fsGroup: 1000`.
-- The data at rest is sealed, and auth is on (`seal.enabled`, `auth.enabled`).
+- The data at rest is sealed and auth is on: the ConfigMap sets `seal.enabled: true`
+  with `seal.strategy: passphrase`, and `auth.enabled: true`. The passphrase
+  arrives as `QUICBAAS_SEAL_PASSPHRASE` from Secret `quicbaas-seal`.
 - Narrow the client ingress rule in `networkpolicy.yaml` to the namespaces
   that call QuicBaaS.
 
