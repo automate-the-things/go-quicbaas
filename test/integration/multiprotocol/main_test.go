@@ -278,6 +278,12 @@ func daemonEnv(d *daemon, dataDir string) []string {
 		"QUICBAAS_KMS_ENABLED=true",
 		"QUICBAAS_KMS_BACKEND=software",
 		"QUICBAAS_SECRETS_ENABLED=true",
+		// A node refuses every secret read and write without a seal, and
+		// this package's secrets calls need one: the MCP probe and the
+		// cross-tenant refusal test store and read secrets on this daemon.
+		"QUICBAAS_SEAL_ENABLED=true",
+		"QUICBAAS_SEAL_STRATEGY=passphrase",
+		"QUICBAAS_SEAL_PASSPHRASE=multiprotocol-integration-test-passphrase",
 	}
 }
 
