@@ -269,13 +269,30 @@ FROM debian:trixie-slim
 # (go-quicbaas#1746). gcovr is the coverage report trusted-firmware's
 # `make test` runs (go-quicbaas#1829).
 # file, cpio and wget are what go-trusted-platform's netboot and iso tests run (go-quicbaas#3117).
+#
+# git refuses a remote URL that carries a credential (go-quicbaas#3467):
+# transfer.credentialsInUrl=die at system scope, so a clone, fetch or push of
+# `https://user:token@host/...` fails before any network call instead of
+# storing the token in .git/config or showing it in output and process
+# listings. Credential helpers and header-based authentication
+# (http.extraHeader) are untouched. A git that drops the system config
+# (GIT_CONFIG_NOSYSTEM, as the merge-result base lookup in pkg/sdlc does) does
+# not see this setting, so that lookup refuses a credentialed URL itself
+# before any git runs (go-quicbaas#3605).
+#
+# DEVCACHE_APT_PROXY: the fleet's apt cache (go-quicbaas#3162), like the Go
+# and npm caches below a BuildKit secret (devcache_apt_proxy), never a build
+# arg or an ENV. Each apt RUN writes it into apt.conf.d when it is set and
+# removes the file before the layer ends; unset, apt uses the public mirrors.
 ARG OPENJDK_MAJOR
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     if [ -z "${OPENJDK_MAJOR}" ]; then \
         echo "OPENJDK_MAJOR is a required build argument. Build with 'make build-worker-image', which passes the repository's pins." >&2; \
         exit 1; \
     fi; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get upgrade -y; \
     apt-get install -y --no-install-recommends \
@@ -300,6 +317,7 @@ RUN set -eux; \
         unzip \
         python3 \
         python3-pip \
+        python3-yaml \
         ruby \
         ruby-dev \
         ruby-bundler \
@@ -311,7 +329,10 @@ RUN set -eux; \
         wget \
         jq; \
     rm -rf /var/lib/apt/lists/*; \
-    java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
+    git config --system transfer.credentialsInUrl die; \
+    java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."; \
+    python3 -c 'import yaml'
 
 # DEVCACHE-ENV, the dev caches' client (../handbook/software/conventions/
 # devops.md section 2a). Embedded byte-for-byte via a BuildKit heredoc so it
@@ -695,7 +716,8 @@ ARG RUST_ANALYZER_SHA256_AARCH64
 ARG MARKSMAN_VERSION
 ARG MARKSMAN_SHA256_X86_64
 ARG MARKSMAN_SHA256_AARCH64
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     for pin in CLANGD_VERSION CLANGD_SHA256_X86_64 RUST_ANALYZER_VERSION RUST_ANALYZER_SHA256_X86_64 RUST_ANALYZER_SHA256_AARCH64 \
                MARKSMAN_VERSION MARKSMAN_SHA256_X86_64 MARKSMAN_SHA256_AARCH64; do \
         if [ -z "$(printenv "$pin")" ]; then \
@@ -720,9 +742,11 @@ RUN set -eux; \
         clangd --version | grep -qF "clangd version ${CLANGD_VERSION}"; \
     else \
         export DEBIAN_FRONTEND=noninteractive; \
+        if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
         apt-get update; \
         apt-get install -y --no-install-recommends clangd; \
         rm -rf /var/lib/apt/lists/*; \
+        rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
         ln -s /usr/bin/clangd /usr/local/bin/clangd; \
         clangd --version; \
     fi; \
@@ -1370,6 +1394,7 @@ RUN set -eux; \
 # leaks anything nor breaks an air-gapped build.
 RUN set -eux; \
     git --version; \
+    test "$(git config --system --get transfer.credentialsInUrl)" = die; \
     ssh -V; \
     golangci-lint --version; \
     gosec -version; \
@@ -1393,14 +1418,17 @@ RUN set -eux; \
 # install of a package already present proves nothing -- and nothing in the
 # image depends on hello (probes.go's installProofPackage names the same package
 # for the runtime probe).
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     sudo -n true; \
     test "$(sudo -n id -u)" = "0"; \
+    if sudo -n test -s /run/secrets/devcache_apt_proxy; then sudo -n sh -c '{ printf "Acquire::http::Proxy \""; cat /run/secrets/devcache_apt_proxy; printf "\";\n"; } > /etc/apt/apt.conf.d/99devcache-proxy'; fi; \
     sudo -n apt-get update -q; \
     sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends hello; \
     hello --version; \
     sudo -n apt-get purge -y -q --autoremove hello; \
     sudo -n rm -rf /var/lib/apt/lists/*; \
+    sudo -n rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
     test ! -e /usr/bin/hello
 
 # JQ SURVIVES THE PROOF. The image carries jq (release scripts run in a worker

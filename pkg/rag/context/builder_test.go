@@ -608,59 +608,36 @@ func TestBuilder_HardTruncationKeepsAPassageThatFits(t *testing.T) {
 	}
 }
 
-
-// TestBuilder_SmartTruncationKeepsAPassageThatFits: at budgets of 200 tokens
-// or fewer, a first passage that fits with its rendered header is returned
-// whole and not reported as truncated; it is shortened only when the
-// rendered output exceeds the budget.
-func TestBuilder_SmartTruncationKeepsAPassageThatFits(t *testing.T) {
+// TestBuilder_SmartTruncationKeepsAShortPassage: with a budget between 201
+// and 250 tokens the fixed overhead estimate leaves no room for the passage,
+// yet a short passage fits the rendered context. Smart truncation keeps it
+// whole instead of reporting a retained result with its passage erased
+// (#3526).
+func TestBuilder_SmartTruncationKeepsAShortPassage(t *testing.T) {
 	config := DefaultConfig().WithTruncationStrategy(TruncationSmart)
-	tokenizer := NewSimpleTokenizer()
-	// The longest passage whose whole render fits 200 tokens.
-	var passage string
-	var whole *BuiltContext
-	for k := 60; k > 0; k-- {
-		passage = strings.TrimSpace(strings.Repeat("fusion ranks passages ", k))
-		var err error
-		whole, err = NewBuilderWithConfig(DefaultConfig().WithTruncationStrategy(TruncationNone)).
-			BuildWithTemplate([]Result{{Content: passage, FusionScore: 0.9}}, TemplateMarkdown, 200)
-		if err != nil {
-			t.Fatalf("untruncated render: %v", err)
-		}
-		if whole.Tokens <= 200 {
-			break
-		}
-	}
-	if n := tokenizer.Count(passage); n <= 100 {
-		t.Fatalf("fixture passage counts %d tokens, want just over 100", n)
-	}
-	for _, maxTokens := range []int{whole.Tokens, 200} {
-		builder := NewBuilderWithConfig(config)
-		results := []Result{{Content: passage, FusionScore: 0.9}}
+	passage := "Hybrid search fuses vector and keyword scores with reciprocal rank fusion, so a passage that matches both ranks first."
+	for _, tmpl := range []Template{config.DefaultTemplate, TemplateMarkdown} {
+		for maxTokens := 201; maxTokens <= 250; maxTokens++ {
+			builder := NewBuilderWithConfig(config)
+			results := []Result{{Content: passage, FusionScore: 0.9, Metadata: Metadata{FilePath: "docs/rag.md"}}}
 
-		got, err := builder.BuildWithTemplate(results, TemplateMarkdown, maxTokens)
-		if err != nil {
-			t.Fatalf("maxTokens %d: BuildWithTemplate() returned error: %v", maxTokens, err)
+			got, err := builder.BuildWithTemplate(results, tmpl, maxTokens)
+			if err != nil {
+				t.Fatalf("%s/%d: BuildWithTemplate() returned error: %v", tmpl, maxTokens, err)
+			}
+			if len(got.Results) != 1 || got.Results[0].Content != passage {
+				t.Fatalf("%s/%d: the passage was not kept whole: %+v", tmpl, maxTokens, got.Results)
+			}
+			if got.Truncated {
+				t.Errorf("%s/%d: Truncated = true for a passage that fits", tmpl, maxTokens)
+			}
+			if !strings.Contains(got.Content, passage) {
+				t.Errorf("%s/%d: the rendered context lacks the passage", tmpl, maxTokens)
+			}
+			if got.Tokens > maxTokens {
+				t.Errorf("%s/%d: Tokens = %d exceeds the budget", tmpl, maxTokens, got.Tokens)
+			}
 		}
-		if got.Tokens > maxTokens {
-			t.Fatalf("maxTokens %d: Tokens = %d exceeds the budget", maxTokens, got.Tokens)
-		}
-		if len(got.Results) != 1 || got.Results[0].Content != passage {
-			t.Fatalf("maxTokens %d: the passage was not kept whole", maxTokens)
-		}
-		if got.Truncated {
-			t.Errorf("maxTokens %d: Truncated = true for a passage that fits", maxTokens)
-		}
-	}
-
-	// A passage that cannot fit is still shortened to the budget.
-	builder := NewBuilderWithConfig(config)
-	got, err := builder.BuildWithTemplate([]Result{{Content: passage, FusionScore: 0.9}}, TemplateMarkdown, 150)
-	if err != nil {
-		t.Fatalf("maxTokens 150: BuildWithTemplate() returned error: %v", err)
-	}
-	if got.Tokens > 150 || !got.Truncated {
-		t.Errorf("maxTokens 150: Tokens = %d, Truncated = %v; want within budget and truncated", got.Tokens, got.Truncated)
 	}
 }
 

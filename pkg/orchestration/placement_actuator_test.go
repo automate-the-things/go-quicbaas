@@ -243,11 +243,47 @@ func TestPlacementActuator_AdmissionRefusalIsRecordedAndNotMoved(t *testing.T) {
 		t.Fatal("a refused destination was relocated to")
 	}
 	rec := res.AdmissionRefused[0]
-	if rec.Outcome != ActuationAdmissionRefused || rec.ToHost != "host-b" || !strings.Contains(rec.Detail, "draining") {
+	if rec.Outcome != ActuationAdmissionRefused || rec.ToHost != "host-b" || rec.Detail != "placement admission refused the destination" {
 		t.Fatalf("record = %+v", rec)
+	}
+	if cause := res.Causes[rec.ID]; cause == nil || !strings.Contains(cause.Error(), "draining") {
+		t.Fatalf("cause of %s = %v, want the raw refusal kept in process", rec.ID, cause)
 	}
 	if _, err := f.ledger.Get(ctx, actuationTenant, rec.ID); err != nil {
 		t.Fatalf("Get: %v", err)
+	}
+}
+
+func TestPlacementActuator_StoredDetailDropsTheRawCause(t *testing.T) {
+	t.Parallel()
+	f := newActuatorFixture(t)
+	ctx := context.Background()
+	f.admission.refuse = map[string]error{"host-b": &PlacementAdmissionRefusedError{
+		TenantID: actuationTenant, Host: "host-b", Reason: "the fleet registry could not be read",
+		Refusals: []FleetNodeRefusal{{NodeID: "n1", Host: "host-b", Reason: FleetAdmissionReason("at_capacity"), Detail: "2 of 2 slots"}},
+		Cause:    errors.New("dial tcp 10.0.0.7:7000: secret-key-path /etc/qb/key"),
+	}}
+
+	res, err := f.actuator.Actuate(ctx, testDriftReport(PlacementAutomatic, "review", relocateFinding("w1", "host-a", "host-b")))
+	if err != nil {
+		t.Fatalf("Actuate: %v", err)
+	}
+	if len(res.AdmissionRefused) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	rec := res.AdmissionRefused[0]
+	if !strings.Contains(rec.Detail, "registry could not be read") || !strings.Contains(rec.Detail, "2 of 2 slots") {
+		t.Fatalf("detail = %q, want the destination's refusal reasons", rec.Detail)
+	}
+	if strings.Contains(rec.Detail, "10.0.0.7") || strings.Contains(rec.Detail, "secret-key-path") {
+		t.Fatalf("detail = %q carries the registry's raw cause", rec.Detail)
+	}
+	stored, err := f.ledger.Get(ctx, actuationTenant, rec.ID)
+	if err != nil || stored.Detail != rec.Detail {
+		t.Fatalf("stored = %+v, %v", stored, err)
+	}
+	if cause := res.Causes[rec.ID]; cause == nil || !strings.Contains(cause.Error(), "10.0.0.7") {
+		t.Fatalf("cause = %v, want the raw error kept in process", cause)
 	}
 }
 
@@ -262,8 +298,11 @@ func TestPlacementActuator_FailureThenRetryLeavesTwoRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Actuate: %v", err)
 	}
-	if len(res.Failed) != 1 || res.Failed[0].Detail != "relocator unavailable" {
+	if len(res.Failed) != 1 || res.Failed[0].Detail != "relocation failed" {
 		t.Fatalf("first result = %+v", res)
+	}
+	if cause := res.Causes[res.Failed[0].ID]; cause == nil || cause.Error() != "relocator unavailable" {
+		t.Fatalf("cause = %v, want the relocator's error kept in process", cause)
 	}
 	res, err = f.actuator.Actuate(ctx, report)
 	if err != nil {

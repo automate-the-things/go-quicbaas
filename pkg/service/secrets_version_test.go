@@ -56,6 +56,24 @@ func (b *metadataRecordingBackend) StoreVersion(ctx context.Context, path string
 	return b.VersionedBackend.StoreVersion(ctx, path, data, metadata)
 }
 
+func (b *metadataRecordingBackend) StoreVersionIfCurrent(ctx context.Context, path string, expected secrets.ReadVersion, data map[string][]byte, metadata map[string]string) (int, error) {
+	b.record(metadata)
+	conditional, ok := b.VersionedBackend.(secrets.ConditionalVersionedBackend)
+	if !ok {
+		return 0, secrets.ErrConditionalWriteUnsupported
+	}
+	return conditional.StoreVersionIfCurrent(ctx, path, expected, data, metadata)
+}
+
+// CurrentLifetime forwards to the wrapped backend's lifetime.
+func (b *metadataRecordingBackend) CurrentLifetime(ctx context.Context, path string) (string, error) {
+	reader, ok := b.VersionedBackend.(secrets.LifetimeReader)
+	if !ok {
+		return "", secrets.ErrConditionalWriteUnsupported
+	}
+	return reader.CurrentLifetime(ctx, path)
+}
+
 // writes returns a snapshot of the recorded write metadata.
 func (b *metadataRecordingBackend) writes() []map[string]string {
 	b.mu.Lock()
