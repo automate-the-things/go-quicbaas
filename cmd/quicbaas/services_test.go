@@ -16,14 +16,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	servicesSDK "github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
 )
 
@@ -109,12 +114,49 @@ const signedManifestJSON = `{"payload":"eyJuYW1lIjoid2ViIn0=","key_id":"k","sign
 func TestServicesCLI_DeployReadsTheSignedManifest(t *testing.T) {
 	fake := &fakeServicesClient{}
 	withFakeServices(t, fake)
-	out, err := runServicesCLI(t, "deploy", "--manifest", writeSignedManifest(t, signedManifestJSON))
+	// The manifest is a unit of an init, a main and a sidecar container,
+	// signed as an operator signs it; the CLI sends it as signed, so the
+	// server verifies every container.
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fake.signed == nil || string(fake.signed.Payload) != `{"name":"web"}` || fake.signed.KeyID != "k" || len(fake.signed.Signature) != 2 {
+	unit := serviceplanetest.Manifest("acme", "web")
+	image := func(name string) serviceplane.Image {
+		return serviceplane.Image{
+			Reference:  "registry.example.internal/" + name,
+			Digest:     "sha256:" + strings.Repeat("cd", 32),
+			Provenance: "slsa://registry.example.internal/" + name,
+		}
+	}
+	unit.Containers = []serviceplane.Container{
+		{Name: "migrate", Role: serviceplane.RoleInit, Image: image("migrate")},
+		{Name: "web", Role: serviceplane.RoleMain, Image: image("web")},
+		{Name: "proxy", Role: serviceplane.RoleSidecar, Image: image("proxy")},
+	}
+	sm, err := serviceplane.Sign(unit, "k", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := json.Marshal(sm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := runServicesCLI(t, "deploy", "--manifest", writeSignedManifest(t, string(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.signed == nil || !bytes.Equal(fake.signed.Payload, sm.Payload) || fake.signed.KeyID != "k" || !bytes.Equal(fake.signed.Signature, sm.Signature) {
 		t.Fatalf("sent %+v", fake.signed)
+	}
+	verified, err := serviceplane.Keyring{"k": pub}.Verify(&serviceplane.SignedManifest{
+		Payload: fake.signed.Payload, KeyID: fake.signed.KeyID, Signature: fake.signed.Signature,
+	})
+	if err != nil {
+		t.Fatalf("the sent manifest does not verify: %v", err)
+	}
+	if !reflect.DeepEqual(verified.Containers, unit.Containers) {
+		t.Fatalf("sent containers = %+v, want %+v", verified.Containers, unit.Containers)
 	}
 	for _, want := range []string{"Name:", "web", "running", "certificate=certificate:acme/web, rbac=rbac:acme/web"} {
 		if !strings.Contains(out, want) {
