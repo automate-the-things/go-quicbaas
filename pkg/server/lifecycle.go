@@ -2267,8 +2267,9 @@ func (s *Server) startService() error {
 	if err != nil {
 		return fmt.Errorf("service plane: %w", err)
 	}
+	var resolve service.ServicePlaneResolver
 	if servicePlane != nil {
-		resolve := s.servicePlaneResolver(*servicePlane)
+		resolve = s.servicePlaneResolver(*servicePlane)
 		builder = builder.WithServicePlane(resolve)
 		// Abandoned claims (a crash mid-verb, a lost settlement) are
 		// settled halted, so their owners can act on them again.
@@ -2359,6 +2360,11 @@ func (s *Server) startService() error {
 	// synchronized, not a bare field assignment.
 	s.mu.Lock()
 	s.quicBaaSService = svc
+	if engine := s.schedulerEngine(); engine != nil {
+		if err := registerServiceJobs(engine, resolve); err != nil {
+			return fmt.Errorf("register the service-job handler: %w", err)
+		}
+	}
 	s.mu.Unlock()
 	s.logger.Info("QuicBaaS facade initialized")
 
