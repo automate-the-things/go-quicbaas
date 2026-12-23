@@ -13,7 +13,7 @@ A registered kind is created, read back field for field, updated, deleted, liste
 
 A kind's schema is a fixed, closed subset of JSON Schema 2020-12 ([plugin-manifest/engineering.md](../plugin-manifest/engineering.md) §6); a keyword outside it refuses the package
 
-An object of a registered kind is the tenant's: it is stored outside the plugin's own prefix and reached only through the kind's API, and the reconciler never writes `spec`. Disabling the plugin keeps the objects; removing it deletes them, and what they own, after the retention of `plugin-data`
+An object of a registered kind is the tenant's: it is stored outside the plugin's own prefix and reached only through the kind's API, and the reconciler never writes `spec`. While the plugin is disabled the objects stay readable and are not writable; removing it deletes them, and what they own, after the retention of `plugin-data`
 
 A document of a registered kind is a native descriptor: the same envelope and signature rule, unknown fields refused against the registered schema, and `apply`, `diff` and prune unchanged; each kind declares its writer class, `descriptor` or `api`, and objects a reconciler creates are class `controller` with an owner reference (`writer-class`)
 

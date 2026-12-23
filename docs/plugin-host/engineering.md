@@ -7,7 +7,8 @@ How the host serves a plugin's services, how a plugin reaches the host, and
 how a plugin's front end, secrets and outbound calls are carried. Rows
 `plugin-host`, `plugin-call-context`, `plugin-kinds`, `plugin-events`,
 `plugin-observability`, `plugin-providers`, `plugin-kit`, `plugin-ui`,
-`plugin-secrets` and `plugin-egress` cite it and do not restate it.
+`plugin-secrets`, `plugin-egress`, `plugin-lifecycle` and `plugin-metering`
+cite it and do not restate it.
 go-trusted-platform registers its extension points with this host and has no
 host of its own.
 
@@ -257,7 +258,22 @@ Rules:
   runs. Secrets appear in it only as handles.
 - Logs, metrics, traces and audit records carry plugin id, version, tenant
   and instance; host health reports each plugin separately
-  (`plugin-observability`).
+  (row `plugin-observability`, plan [3570](../plans/3570.md)).
+- A plugin sends logs, metrics and traces to the host on its channel in the
+  OpenTelemetry protocol. The receiver is a method of the ordinary host API
+  on the unit's socket, open to every unit. An instance's standard output
+  and error are log lines as well.
+- The host writes those labels itself and drops any of those names the
+  plugin set. For an instance shared by tenants the tenant comes from the
+  call a record belongs to; a record that belongs to no call is the
+  operator's only. Audit records are written by the host, never sent by the
+  plugin.
+- A plugin's metrics appear on the daemon's metrics route; its traces and
+  logs go where the daemon's own go. A build without tracing drops a
+  plugin's traces and says so in the status.
+- Defaults an operator's policy changes: an instance sends at most 1 MiB of
+  telemetry a second and holds at most 2000 metric series; over a limit
+  records are dropped and counted.
 
 ## 7. Kinds and change feeds
 
@@ -272,11 +288,14 @@ Kinds (row `plugin-kinds`, plan [3562](../plans/3562.md)):
   the kind's API, under permissions `ext.<id>.<kind>:<action>`.
 - The reconciler writes `status` and finalizers and never `spec`. Objects it
   creates are of class `controller` with an owner reference.
-- A kind exists in a tenant only while the plugin is enabled there.
-  Disabling keeps the objects and stops serving the kind. Removing the
-  plugin starts the retention its manifest states (row `plugin-data`); when
-  it ends the objects are deleted, and what they own goes with them. The
-  removal shows how many.
+- A kind is writable in a tenant only while the plugin is enabled there.
+  While the plugin is disabled for the tenant, or held, the objects of its
+  kinds are readable and not writable: read, list, watch and export work; a
+  create, an update, a delete and an `apply` are refused with the typed
+  disabled error, and prune leaves them alone. Removing the plugin starts
+  the retention its manifest states (row `plugin-data`); when it ends the
+  objects are deleted, and what they own goes with them. The removal shows
+  how many.
 - A delete of an object with finalizers waits for its reconciler. A store
   outage stops reconciliation, not running instances.
 
@@ -303,6 +322,7 @@ At version 1 of the platform every contract of this page is at level
 health and configuration delivery, the front-end bridge), kind registration
 and the schema subset, the provider contracts, the unit runtime contract,
 the change-feed semantics, the two outbound paths with the uses of a secret,
+the telemetry receiver, the usage report, the lifecycle verbs
 and the host API a plugin calls (`sdk/go`). Levels are listed in SPEC row
 `public-surface-stability` and returned by the discovery verb.
 
@@ -464,3 +484,51 @@ listener.
 
 The approval of the ports at install, the hand-off on the plugin channel and
 the placement on each node are later slices of the plan.
+
+## 12. Lifecycle
+
+Row `plugin-lifecycle`, plan [3566](../plans/3566.md). Every verb is served
+on every transport.
+
+- Install, upgrade, hold and uninstall are the operator's. Enable,
+  configure, disable, export and remove are the tenant administrator's, and
+  the operator's for a plugin of scope `system`.
+- One generation of a package is one `Release` of the service plane, and
+  the rollout controller of row `services` moves its instances. The host
+  adds no rollout of its own.
+- An upgrade moves every tenant whose grant covers the new version, one
+  tenant's instances at a time, with health checked and return to the
+  previous generation on failure. A tenant that must approve a wider request
+  keeps the earlier version until it approves. The operator may set a date
+  after which the earlier version is removed; a tenant that has not approved
+  by then has the plugin disabled, its data kept. With no date set the
+  earlier version is kept 30 days.
+- A plugin reads the data its previous version wrote. Otherwise its manifest
+  says the upgrade cannot be returned from; whoever installs confirms that
+  first, and the rollout does not return past it.
+- The host exports a tenant's plugin data with no plugin code: every record
+  under the plugin's prefix and every object of its kinds, in one documented
+  archive. It works for a plugin that is disabled, held or revoked, and
+  through the retention. A plugin may also declare an export of its own
+  ([manifest](../plugin-manifest/engineering.md) §3), run as a job while it
+  is enabled.
+- Removing the plugin from a tenant starts the retention its manifest
+  states. Uninstall is refused while any tenant has the plugin enabled or is
+  inside its retention (row `plugin-data`).
+- States for a tenant: enabled; disabled; removed and inside its retention;
+  gone. For the deployment: installed; held; uninstalled.
+- A plugin compiled in has no lifecycle at run time
+  ([manifest](../plugin-manifest/engineering.md) §1).
+
+## 13. Usage a plugin reports
+
+Row `plugin-metering`, plan [3576](../plans/3576.md).
+
+- A plugin reports a count of a usage dimension its manifest declares,
+  through one method of the host API. An undeclared dimension is refused
+  with a typed error.
+- The tenant comes from the call context or the tenant handle (§5). A report
+  carries an identifier, and a retry is counted once.
+- Counts are kept per tenant, dimension and hour, and every record says the
+  plugin reported it. What the platform measures itself is not reported by
+  a plugin.

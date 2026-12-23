@@ -117,7 +117,7 @@ published the package: the publisher is read from the signature (§5).
 | `provides` | go-quicbaas | Extension points with contract versions; kinds with schemas and writer class (§6); the command table | Each command names a declared API method (`plugin-commands`) |
 | `requests` | go-quicbaas | Devices and mounts | [Capability grant](../plugin-capabilities/engineering.md) §2 |
 | `configuration` | go-quicbaas | A schema for the configuration document | Closed; secrets only by handle |
-| `data` | go-quicbaas | Export format and retention on uninstall | Read by `plugin-lifecycle` |
+| `data` | go-quicbaas | The retention after a tenant removes the plugin; optionally an export of the plugin's own and its format | Read by `plugin-lifecycle`. The host's own export needs no declaration ([extension host](../plugin-host/engineering.md) §12) |
 | `metering` | go-quicbaas | The usage dimensions reported | An undeclared one is refused (`plugin-metering`) |
 
 - The `units` field is a list of paths to service descriptors in the
@@ -178,7 +178,7 @@ guard in `pkg/server/module_host.go` (`plugin-namespace`).
 | Role | names beginning `ext.` | `ext.<id>`, holding exactly the granted permissions | the same |
 | Stored data and keys | prefix `ext/` | `ext/<id>/` in the enabling tenant; the key ring of that prefix | the same |
 | Descriptor namespaces | `sys-` and `ext-` | `sys-<name>` in the system tenant | `ext-<name>` |
-| Kinds | — | API group `<id>`; a kind exists in a tenant only while the plugin is enabled there | the same |
+| Kinds | — | API group `<id>`; a kind is writable in a tenant only while the plugin is enabled there, and its objects stay readable while it is disabled | the same |
 | Repository | — | `plugin-<project>-<name>` | the publisher's |
 
 A catalog shows the full id.

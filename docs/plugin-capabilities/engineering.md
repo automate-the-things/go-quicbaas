@@ -79,7 +79,9 @@ of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
 - A grant covers every installed version whose request lies inside it. A
   version that asks for more waits for a new approval by whoever approved
   that class; until then it is not served to that tenant, and the earlier
-  version keeps serving it.
+  version keeps serving it. An upgrade moves every tenant whose grant covers
+  the new version, and the operator may set a date after which the earlier
+  version is removed (row `plugin-lifecycle`).
 - A node checks a grant with the anchors it already holds and no call to the
   control plane.
 
@@ -120,7 +122,7 @@ of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
 | Publisher class | Who |
 |---|---|
 | Ours | Signed by our release key; id `<project>.<name>` |
-| Verified | An outside publisher whose identity is proven by certificate, whose account was admitted with a hardware authenticator, and whose package passed the conformance run (`plugin-conformance`) |
+| Verified | An outside publisher whose identity is proven by certificate, whose account was admitted with a hardware authenticator, and whose package has a conformance result that counts under the admission policy (`plugin-conformance`) |
 | Any outside | A publisher certificate for a DNS name the publisher controls (go-xkms `publisher-identity`) |
 
 Floors, defaults an operator's policy may raise and never lowers:
@@ -162,6 +164,7 @@ launch. Admission is the operator's act. Each refusal is typed.
 | scope | Whether `system`, `tenant` or both are allowed |
 | tenancy | Whether `tenancy: shared` is allowed |
 | egress | The hosts and ports approved for the package, exact or by pattern: the ceiling for what a tenant may name. Optionally the private address ranges the package may reach; without one a private address is refused |
+| conformance | Whose conformance results count, and which versions of the suite. By default: for a package of ours, the run in our release pipeline; for an outside publisher's, the operator's own run at install. A publisher's own result is its claim and never counts |
 | attestation | Whether instances must run on an attested node; a tenant's policy may require it for every plugin it enables |
 | launch set | Optionally, the set of plugins that may have launched on a node since boot; a key-release policy may require it |
 
