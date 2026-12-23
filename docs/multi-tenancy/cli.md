@@ -1,21 +1,19 @@
 # Multi-Tenancy — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag for tenant lifecycle and per-tenant barrier control.
 > Feature folder: `docs/multi-tenancy/`.
 
-Two command groups matter here, and confusing them is the most consequential
-mistake available in this feature.
+Do not confuse the tenant commands with the system barrier's.
 
-- `quicbaas iam tenant …` — tenant lifecycle (`cmd/quicbaas/iam_tenant.go:41`).
-- `quicbaas iam tenant barrier …` — the **tenant's own** encryption barrier
-  (`cmd/quicbaas/tenant_barrier.go:108`, registered at `iam_tenant.go:64`).
+- `quicbaas iam tenant …` — tenant lifecycle.
+- `quicbaas iam tenant barrier …` — the **tenant's own** encryption barrier.
 - `quicbaas barrier …` — the **system** barrier protecting the control plane.
   Different feature, different keys, different blast radius. See
   [`../barrier/cli.md`](../barrier/cli.md).
 
-Sealing a tenant barrier crypto-shreds that tenant's data. Sealing the system
-barrier stops the control plane. They are one word apart on the command line.
+Sealing a tenant barrier makes that tenant's data unreadable until it is
+unsealed again. Sealing the system barrier stops the control plane.
 
 ## `quicbaas iam tenant`
 
@@ -28,12 +26,25 @@ barrier stops the control plane. They are one word apart on the command line.
 | `update <id>` | tenant id | Modify a tenant |
 | `delete <id>` | tenant id | Remove a tenant |
 
-Inherited from the `iam` group (`cmd/quicbaas/iam.go:79-80`):
+`create` and `update` take these flags. `create` requires `--name`; `update`
+requires at least one of them.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--name` | — | Display name |
+| `--max-users` | `0` on `create` | Maximum number of users; `0` is unlimited |
+| `--mfa-required` | `false` | Require MFA for all users |
+
+`create` has no isolation flag: its tenants share the system barrier
+(`prefix`). To choose another isolation type, use the
+[API](api.md#tenant-lifecycle).
+
+Inherited from the `iam` group:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--output` | string | `table` | `json`, `yaml` or `table` |
-| `--yes`, `-y` | bool | `false` | Skip confirmation prompts |
+| `--output` | string | `table` | `json` for JSON from `create`, `get` and `list`; any other value prints text |
+| `--yes`, `-y` | bool | `false` | Skip the prompt of `delete` |
 
 Plus the root persistent flags — `--transport`, `--address`, `--tenant`,
 `--timeout`, `--tls*` — documented in
@@ -42,7 +53,8 @@ Plus the root persistent flags — `--transport`, `--address`, `--tenant`,
 ### Examples
 
 ```bash
-quicbaas iam tenant create acme-corp
+quicbaas iam tenant create acme-corp --name "Acme Corp"
+quicbaas iam tenant update acme-corp --max-users 50
 quicbaas iam tenant list --output json
 quicbaas iam tenant get acme-corp
 quicbaas iam tenant delete acme-corp --yes
@@ -57,13 +69,13 @@ argument, and an administrative call typically sets neither to the other.
 A system admin's one-step onboarding: the tenant, its tenant-scoped Admin
 role, and the tenant admin. An empty isolation type means a per-tenant
 `barrier` (`create` defaults to `prefix`), but the server accepts only
-`--isolation-type prefix` for now and refuses the others with
+`--isolation-type prefix` and refuses the others with
 `ProvisionBarrierIsolationError`; see [user.md](user.md).
 
 | Flag | Default | Description |
 |---|---|---|
 | `--name` | tenant id | Display name |
-| `--isolation-type` | `barrier` | `prefix`, `barrier`, `volume` or `raft`; only `prefix` is accepted for now |
+| `--isolation-type` | `barrier` | `prefix`, `barrier`, `volume` or `raft`; only `prefix` is accepted |
 | `--admin-username` | `admin` | Tenant admin login name |
 | `--admin-enrollment` | `cert` | `cert` or `invite` |
 | `--admin-csr` | — | Admin's PEM CSR file; required for `cert`, refused for `invite` |
@@ -83,8 +95,7 @@ authoritative. Redeem the token with [`quicbaas iam invite`](#quicbaas-iam-invit
 ## `quicbaas iam invite`
 
 Inspect and redeem the one-time invite that onboards a pending user, such as
-the admin of a tenant provisioned in `invite` mode
-(`cmd/quicbaas/iam_invite.go`). Both verbs call the SDK's `InviteClient`.
+the admin of a tenant provisioned in `invite` mode.
 
 | Verb | Purpose |
 |---|---|
@@ -107,9 +118,8 @@ quicbaas iam invite activate-piv --tenant acme-corp --token "$TOKEN" --cert piv.
 The certificate must chain to a root the server trusts, and the server's
 validation is authoritative. FIDO2 activation is not on the CLI.
 
-**Known gap:** MCP serves no invite tools while a decision is pending, so
-on `--transport mcp` both verbs fail with the SDK's error. Use any other
-transport.
+MCP has no invite tools, so both verbs fail with `--transport mcp`. Use any
+other transport.
 
 ## `quicbaas iam tenant barrier`
 
@@ -119,9 +129,19 @@ transport.
 | `init` | Create the tenant's barrier under its chosen seal strategy |
 | `unseal` | Unseal with the tenant's credential |
 | `unseal-share` | Contribute one Shamir share toward a quorum unseal |
-| `seal` | Seal the barrier — **crypto-shreds the tenant's data** |
+| `seal` | Seal the barrier: the tenant's data is unreadable until it is unsealed |
 | `officer list` | List the tenant's Shamir officers |
 | `officer status` | Report share/quorum status |
+
+| Flag | Verbs | Description |
+|---|---|---|
+| `--tenant` | all | The tenant whose barrier to act on (required) |
+| `--output` | all | `table` (default), `json` or `yaml` |
+| `--strategy` | `init` | Required: `passphrase`, `shamir`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` or `vault` |
+| `--shares`, `--threshold` | `init` | Shamir share count and quorum; the threshold is at least 2 and at most the share count |
+| `--passphrase-stdin`, `--passphrase` | `init`, `unseal` | The passphrase; see below |
+| `--share-stdin`, `--share` | `unseal-share` | One Shamir share |
+| `--yes`, `-y` | `seal` | Required to seal |
 
 ### Examples
 
@@ -140,17 +160,14 @@ argv as `--passphrase`, in that precedence order. Prefer stdin: an argv
 passphrase is readable by every process on the host for the life of the
 call. See [barrier/cli.md §3a](../barrier/cli.md).
 
-### Two behaviours worth knowing before you need them
+### Behaviours to know
 
 - **A tenant on a shared barrier has no barrier to manage.** These calls are
-  rejected as **entitlement** violations, not authorization failures
-  (`cmd/quicbaas/tenant_barrier.go:120-123`). The distinction is deliberate:
-  the caller is permitted, the tenant simply has no such object. Reading it as
-  an authz problem sends you to fix permissions that were never wrong.
-- **The barrier is the tenant's, not the operator's.** An infrastructure
-  operator holding neither the passphrase nor a Shamir quorum cannot unseal it.
-  That is the security property; it is also the reason there is no operator
-  override to reach for at 3am.
+  rejected as entitlement violations. Granting a permission does not help.
+- **The barrier is the tenant's, not the operator's.** An operator holding
+  neither the passphrase nor a Shamir quorum cannot unseal it, and there is no
+  override. Over a network transport, every verb that changes the barrier needs
+  a credential of that tenant; a system credential can only read the status.
 
 ## Exit codes
 
