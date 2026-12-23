@@ -9641,6 +9641,18 @@ paths:
           description: Response of POST /api/v1/xkms/ca/issue
       x-quicbaas-auth: permission
       x-quicbaas-permission: certs:generate
+  /api/v1/xkms/ca/node-link-trust:
+    get:
+      operationId: get_api_v1_xkms_ca_node_link_trust
+      tags:
+        - xkms
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/xkms/ca/node-link-trust
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: ca:read
   /api/v1/xkms/ca/revoke:
     post:
       operationId: post_api_v1_xkms_ca_revoke
