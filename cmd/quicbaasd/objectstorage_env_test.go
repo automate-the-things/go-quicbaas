@@ -15,6 +15,7 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,48 @@ func TestInitConfig_ObjectStorageEnvOverridesFile(t *testing.T) {
 	initConfig()
 
 	assert.True(t, cfg.ObjectStorage.Enabled)
+}
+
+// TestInitConfig_BoolWordsFromEnvironment starts the daemon's configuration
+// with a file that sets each bound enable key and the opposite word in the
+// environment: yes, on and YES enable the key and no and off disable it, as
+// they do for every boolean key the daemon decodes.
+func TestInitConfig_BoolWordsFromEnvironment(t *testing.T) {
+	origCfg, origLog, origCfgFile := cfg, log, cfgFile
+	defer func() {
+		cfg, log, cfgFile = origCfg, origLog, origCfgFile
+		viper.Reset()
+	}()
+
+	keys := []struct {
+		section string
+		env     string
+		got     func(*config.Config) bool
+	}{
+		{"object_storage", config.ObjectStorageEnabledEnv, func(c *config.Config) bool { return c.ObjectStorage.Enabled }},
+		{"timeseries", "QUICBAAS_TIMESERIES_ENABLED", func(c *config.Config) bool { return c.TimeSeries.Enabled }},
+		{"vector", "QUICBAAS_VECTOR_ENABLED", func(c *config.Config) bool { return c.Vector.Enabled }},
+		{"backup", "QUICBAAS_BACKUP_ENABLED", func(c *config.Config) bool { return c.Backup.Enabled }},
+	}
+	for _, key := range keys {
+		for _, tc := range []struct {
+			value string
+			want  bool
+		}{{"yes", true}, {"on", true}, {"YES", true}, {"no", false}, {"off", false}} {
+			t.Run(key.section+"/"+tc.value, func(t *testing.T) {
+				file := fmt.Sprintf("logging:\n  level: error\n  output: stdout\n%s:\n  enabled: %t\n", key.section, !tc.want)
+				path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+				require.NoError(t, os.WriteFile(path, []byte(file), 0o600))
+				t.Setenv(key.env, tc.value)
+
+				cfgFile = path
+				viper.Reset()
+				initConfig()
+
+				assert.Equal(t, tc.want, key.got(cfg), "%s=%s over a file with enabled: %t", key.env, tc.value, !tc.want)
+			})
+		}
+	}
 }
 
 // TestParseSpecialEnvVars_ObjectStorage covers the parse: truthy, falsy and a
