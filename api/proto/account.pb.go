@@ -2349,7 +2349,7 @@ var File_api_proto_account_proto protoreflect.FileDescriptor
 
 const file_api_proto_account_proto_rawDesc = "" +
 	"\n" +
-	"\x17api/proto/account.proto\x12\x13quicbaas.account.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\x1a\x15api/proto/spend.proto\x1a\x14api/proto/sdlc.proto\"\xaa\a\n" +
+	"\x17api/proto/account.proto\x12\x13quicbaas.account.v1\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\x1a\x15api/proto/spend.proto\x1a\x16api/proto/facets.proto\"\xaa\a\n" +
 	"\aAccount\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x1d\n" +
@@ -2442,7 +2442,7 @@ const file_api_proto_account_proto_rawDesc = "" +
 	"\x05limit\x18\x04 \x01(\x05R\x05limit\x12\x16\n" +
 	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x12\n" +
 	"\x04sort\x18\x06 \x01(\tR\x04sort\x12\f\n" +
-	"\x01q\x18\a \x01(\tR\x01q\"\xfc\x02\n" +
+	"\x01q\x18\a \x01(\tR\x01q\"\xfe\x02\n" +
 	"\x14ListAccountsResponse\x128\n" +
 	"\baccounts\x18\x01 \x03(\v2\x1c.quicbaas.account.v1.AccountR\baccounts\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x1c\n" +
@@ -2451,10 +2451,10 @@ const file_api_proto_account_proto_rawDesc = "" +
 	"\x06offset\x18\x05 \x01(\x05R\x06offset\x12\x1f\n" +
 	"\vnext_offset\x18\x06 \x01(\x05R\n" +
 	"nextOffset\x12M\n" +
-	"\x06facets\x18\a \x03(\v25.quicbaas.account.v1.ListAccountsResponse.FacetsEntryR\x06facets\x1aX\n" +
+	"\x06facets\x18\a \x03(\v25.quicbaas.account.v1.ListAccountsResponse.FacetsEntryR\x06facets\x1aZ\n" +
 	"\vFacetsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x123\n" +
-	"\x05value\x18\x02 \x01(\v2\x1d.quicbaas.sdlc.v1.FacetCountsR\x05value:\x028\x01\"\xa4\x04\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x125\n" +
+	"\x05value\x18\x02 \x01(\v2\x1f.quicbaas.common.v1.FacetCountsR\x05value:\x028\x01\"\xa4\x04\n" +
 	"\x14UpdateAccountRequest\x12\x1b\n" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
 	"\n" +
@@ -2647,7 +2647,7 @@ var file_api_proto_account_proto_goTypes = []any{
 	nil,                                          // 34: quicbaas.account.v1.MaterializedAccountCredential.FilesEntry
 	(*AccountSpendPolicy)(nil),                   // 35: quicbaas.spend.v1.AccountSpendPolicy
 	(*SpendHeadroom)(nil),                        // 36: quicbaas.spend.v1.SpendHeadroom
-	(*FacetCounts)(nil),                          // 37: quicbaas.sdlc.v1.FacetCounts
+	(*FacetCounts)(nil),                          // 37: quicbaas.common.v1.FacetCounts
 }
 var file_api_proto_account_proto_depIdxs = []int32{
 	1,  // 0: quicbaas.account.v1.Account.billing:type_name -> quicbaas.account.v1.AccountBilling
@@ -2672,7 +2672,7 @@ var file_api_proto_account_proto_depIdxs = []int32{
 	33, // 19: quicbaas.account.v1.MaterializedAccountCredential.env:type_name -> quicbaas.account.v1.MaterializedAccountCredential.EnvEntry
 	34, // 20: quicbaas.account.v1.MaterializedAccountCredential.files:type_name -> quicbaas.account.v1.MaterializedAccountCredential.FilesEntry
 	22, // 21: quicbaas.account.v1.MaterializeAccountCredentialResponse.credential:type_name -> quicbaas.account.v1.MaterializedAccountCredential
-	37, // 22: quicbaas.account.v1.ListAccountsResponse.FacetsEntry.value:type_name -> quicbaas.sdlc.v1.FacetCounts
+	37, // 22: quicbaas.account.v1.ListAccountsResponse.FacetsEntry.value:type_name -> quicbaas.common.v1.FacetCounts
 	4,  // 23: quicbaas.account.v1.AccountService.CreateAccount:input_type -> quicbaas.account.v1.CreateAccountRequest
 	6,  // 24: quicbaas.account.v1.AccountService.GetAccount:input_type -> quicbaas.account.v1.GetAccountRequest
 	8,  // 25: quicbaas.account.v1.AccountService.ListAccounts:input_type -> quicbaas.account.v1.ListAccountsRequest
@@ -2710,7 +2710,7 @@ func file_api_proto_account_proto_init() {
 		return
 	}
 	file_api_proto_spend_proto_init()
-	file_api_proto_sdlc_proto_init()
+	file_api_proto_facets_proto_init()
 	file_api_proto_account_proto_msgTypes[10].OneofWrappers = []any{}
 	file_api_proto_account_proto_msgTypes[25].OneofWrappers = []any{}
 	type x struct{}

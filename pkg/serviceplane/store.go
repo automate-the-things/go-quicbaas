@@ -9,6 +9,7 @@ import (
 	"time"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // State is where a service is in its lifecycle.
@@ -107,6 +108,11 @@ type Service struct {
 	// undeploy is retired rather than resumed against a service deployed
 	// again under the same name.
 	Generation string `json:"generation,omitempty"`
+	// Writer is the service's manager: the writer-class record of the code
+	// path that deployed it (class api for the services verbs). Every later
+	// verb must come from the same writer, and a status write the platform
+	// makes keeps it; a record with none is refused every class write.
+	Writer writerclass.Record `json:"writer"`
 }
 
 // Guard arbitrates writes: Create writes only an absent key, Swap replaces
@@ -155,7 +161,53 @@ type stored struct {
 	raw []byte
 }
 
+// writerKind is the kind a refused write to a service record names.
+const writerKind = "service"
+
+// platformKey marks a context whose service writes are status the platform
+// sets (recovery, a halt, a renewal, a rollout's slot change), not class
+// writes.
+type platformKey struct{}
+
+// asPlatform returns ctx marking its service writes as platform status
+// writes: swap then runs no writer-class check and keeps the record's
+// writer. Only the plane's status paths set it; it is never read from a
+// request.
+func asPlatform(ctx context.Context) context.Context {
+	return context.WithValue(ctx, platformKey{}, true)
+}
+
+// platformWrite reports whether asPlatform marked ctx.
+func platformWrite(ctx context.Context) bool {
+	v, _ := ctx.Value(platformKey{}).(bool)
+	return v
+}
+
+// checkWriter runs the one-manager check of the class write wop on the
+// service tenant/name, whose stored record holds held (zero for a create),
+// against the writer ctx carries (writerclass.WithWriter). A refusal, a
+// writer with no class included, is ErrConflict wrapping the
+// *writerclass.RefusedError that names the service and both records.
+func (s *Store) checkWriter(ctx context.Context, op string, wop writerclass.Op, tenant, name string, held writerclass.Record) error {
+	writer, _ := writerclass.WriterFrom(ctx)
+	err := writerclass.Check(held, writer, wop)
+	if err == nil {
+		return nil
+	}
+	var refused *writerclass.RefusedError
+	if errors.As(err, &refused) {
+		refused.Kind, refused.Name = writerKind, name
+	}
+	return s.fail(op, tenant, name, ErrConflict, err)
+}
+
+// create stores svc, which must be absent, as a class create: the writer
+// ctx carries becomes the record's manager.
 func (s *Store) create(ctx context.Context, svc *Service) (*stored, error) {
+	if err := s.checkWriter(ctx, "deploy", writerclass.OpCreate, svc.Tenant, svc.Name, writerclass.Record{}); err != nil {
+		return nil, err
+	}
+	svc.Writer, _ = writerclass.WriterFrom(ctx)
 	raw, err := json.Marshal(svc)
 	if err != nil {
 		return nil, s.fail("deploy", svc.Tenant, svc.Name, ErrStore, err)
@@ -191,8 +243,17 @@ func (s *Store) load(ctx context.Context, op, tenant, name string) (*stored, err
 	return &stored{svc: svc, raw: raw}, nil
 }
 
-// swap replaces cur with next; losing the arbitration is ErrConflict.
+// swap replaces cur with next; losing the arbitration is ErrConflict. It
+// is a class write, refused unless the writer ctx carries manages cur,
+// except on a ctx asPlatform marked. Either way next keeps cur's writer:
+// no write changes a service's manager.
 func (s *Store) swap(ctx context.Context, op string, cur *stored, next *Service) (*stored, error) {
+	if !platformWrite(ctx) {
+		if err := s.checkWriter(ctx, op, writerclass.OpUpdate, cur.svc.Tenant, cur.svc.Name, cur.svc.Writer); err != nil {
+			return nil, err
+		}
+	}
+	next.Writer = cur.svc.Writer
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return nil, s.fail(op, next.Tenant, next.Name, ErrStore, err)
@@ -207,8 +268,13 @@ func (s *Store) swap(ctx context.Context, op string, cur *stored, next *Service)
 	return &stored{svc: next, raw: raw}, nil
 }
 
+// remove deletes cur, a class delete refused unless the writer ctx carries
+// manages it.
 func (s *Store) remove(ctx context.Context, op string, cur *stored) error {
 	svc := cur.svc
+	if err := s.checkWriter(ctx, op, writerclass.OpDelete, svc.Tenant, svc.Name, svc.Writer); err != nil {
+		return err
+	}
 	ok, err := s.guard.Delete(ctx, serviceKey(svc.Tenant, svc.Name), cur.raw)
 	if err != nil {
 		return s.fail(op, svc.Tenant, svc.Name, ErrStore, err)

@@ -20,6 +20,7 @@
 package statebackend
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,8 @@ import (
 	"net/http"
 	"regexp"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -36,8 +39,10 @@ const (
 	// methodUnlock is the HTTP method that releases a state's lock.
 	methodUnlock = "UNLOCK"
 
-	// stateNamespace is the object-storage namespace that holds states.
-	stateNamespace = "tfstate"
+	// stateNamespace is the object-storage namespace that holds states: a
+	// reserved one, which no ordinary object can carry and which only a
+	// request marked by objectscope.WithStateScope may write.
+	stateNamespace = objectscope.StateNamespace
 
 	// defaultMaxStateBytes is the state size limit when Config sets none.
 	defaultMaxStateBytes int64 = 64 << 20
@@ -62,8 +67,11 @@ type tenantFunc func(r *http.Request) (string, error)
 type Config struct {
 	// Objects stores the state blobs.
 	Objects service.ObjectStorageService
-	// Locks arbitrates the state locks.
-	Locks LockStore
+	// CatalogKV is the KV that Objects' catalog runs on. The state locks
+	// and write guards are records in it (NewCatalogLockStore), so that a
+	// state write's catalog transaction can be conditional on its write
+	// guard; a lock store kept anywhere else cannot be.
+	CatalogKV catalog.KV
 	// Tenant returns the authenticated tenant of a request.
 	Tenant tenantFunc
 	// Name returns the state name a request addresses, such as the {name}
@@ -83,12 +91,25 @@ type handler struct {
 }
 
 // NewHandler returns the http.Handler of the OpenTofu http state backend
-// protocol over cfg's object store and lock store.
+// protocol over cfg's object store, with its locks kept in the KV of that
+// store's catalog.
 func NewHandler(cfg Config) (http.Handler, error) {
+	if cfg.CatalogKV == nil {
+		return nil, errors.New("statebackend: no catalog KV")
+	}
+	locks, err := NewCatalogLockStore(cfg.CatalogKV)
+	if err != nil {
+		return nil, fmt.Errorf("statebackend: lock store: %w", err)
+	}
+	return newHandler(cfg, locks)
+}
+
+// newHandler returns the handler over cfg with its locks in locks.
+func newHandler(cfg Config, locks LockStore) (*handler, error) {
 	if cfg.Objects == nil {
 		return nil, errors.New("statebackend: no object storage service")
 	}
-	if cfg.Locks == nil {
+	if locks == nil {
 		return nil, errors.New("statebackend: no lock store")
 	}
 	if cfg.Tenant == nil {
@@ -103,7 +124,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	}
 	return &handler{
 		objects:  cfg.Objects,
-		locks:    &locker{store: cfg.Locks},
+		locks:    newLocker(locks),
 		tenant:   cfg.Tenant,
 		name:     cfg.Name,
 		maxState: maxState,
@@ -160,22 +181,30 @@ func (h *handler) get(w http.ResponseWriter, r *http.Request, tenant, name strin
 }
 
 func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name string) {
-	ctx := r.Context()
-	if err := h.locks.admits(ctx, tenant, name, r.URL.Query().Get(lockIDParam)); err != nil {
-		writeError(w, err)
-		return
-	}
+	// The body is read before the lock check: the check and the commit run
+	// together under the write guard, so a slow body cannot hold a lock
+	// check open while another apply takes the lock.
 	body, err := readLimited(r.Body, h.maxState, errStateTooLarge)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if _, err := h.objects.PutObject(ctx, &service.PutObjectRequest{
-		Key:         objectKey(name),
-		Value:       body,
-		ContentType: stateContentType,
-		TenantID:    tenant,
-	}); err != nil {
+	id := r.URL.Query().Get(lockIDParam)
+	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
+		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
+			return err
+		}
+		// The guard is fenced at commit time, after the blob is written and
+		// just before the catalog entry is stored.
+		_, err := h.objects.PutObject(objectscope.WithCommitCheck(objectscope.WithStateScope(ctx), h.locks.fence), &service.PutObjectRequest{
+			Key:         objectKey(name),
+			Value:       body,
+			ContentType: stateContentType,
+			TenantID:    tenant,
+		})
+		return err
+	})
+	if err != nil {
 		writeError(w, err)
 		return
 	}
@@ -183,16 +212,23 @@ func (h *handler) post(w http.ResponseWriter, r *http.Request, tenant, name stri
 }
 
 func (h *handler) delete(w http.ResponseWriter, r *http.Request, tenant, name string) {
-	ctx := r.Context()
-	if err := h.locks.admits(ctx, tenant, name, r.URL.Query().Get(lockIDParam)); err != nil {
-		writeError(w, err)
-		return
-	}
-	_, err := h.objects.DeleteObject(ctx, &service.DeleteObjectRequest{
-		Key:      objectKey(name),
-		TenantID: tenant,
+	id := r.URL.Query().Get(lockIDParam)
+	err := h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
+		if err := h.locks.admits(ctx, tenant, name, id); err != nil {
+			return err
+		}
+		// The guard is fenced at commit time, just before the catalog entry
+		// is removed.
+		_, err := h.objects.DeleteObject(objectscope.WithCommitCheck(objectscope.WithStateScope(ctx), h.locks.fence), &service.DeleteObjectRequest{
+			Key:      objectKey(name),
+			TenantID: tenant,
+		})
+		if err != nil && !service.IsNotFound(err) {
+			return err
+		}
+		return nil
 	})
-	if err != nil && !service.IsNotFound(err) {
+	if err != nil {
 		writeError(w, err)
 		return
 	}
@@ -210,31 +246,39 @@ func (h *handler) lock(w http.ResponseWriter, r *http.Request, tenant, name stri
 		writeError(w, err)
 		return
 	}
-	if err := h.locks.acquire(r.Context(), tenant, name, info); err != nil {
+	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
+		return h.locks.acquire(ctx, tenant, name, info)
+	})
+	if err != nil {
 		writeError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-// unlock releases the lock. A body naming lock info releases only that
-// lock; an empty body, which a force-unlock sends, releases the held one.
+// unlock releases the lock its body names, and only that lock. An empty
+// body, which a force-unlock sends, is refused as invalid lock info (400):
+// releasing another apply's lock without its id is not enabled until the
+// owner decides it (docs/plans/3548.md, owner question 3).
 func (h *handler) unlock(w http.ResponseWriter, r *http.Request, tenant, name string) {
 	body, err := readLimited(r.Body, maxLockInfoBytes, errInvalidLockInfo)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	id := ""
-	if len(body) > 0 {
-		info, err := parseLockInfo(body)
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		id = info.ID
+	if len(body) == 0 {
+		writeError(w, fmt.Errorf("%w: no lock info (force-unlock is not enabled)", errInvalidLockInfo))
+		return
 	}
-	if err := h.locks.release(r.Context(), tenant, name, id); err != nil {
+	info, err := parseLockInfo(body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	err = h.locks.serialize(r.Context(), tenant, name, func(ctx context.Context) error {
+		return h.locks.release(ctx, tenant, name, info.ID)
+	})
+	if err != nil {
 		writeError(w, err)
 		return
 	}
@@ -291,6 +335,8 @@ func statusOf(err error) int {
 		return http.StatusConflict
 	case errors.Is(err, errStateTooLarge):
 		return http.StatusRequestEntityTooLarge
+	case errors.Is(err, errGuardBusy), errors.Is(err, errGuardLost), errors.Is(err, catalog.ErrCommitExpectationFailed):
+		return http.StatusServiceUnavailable
 	case service.IsNotFound(err):
 		return http.StatusNotFound
 	case service.IsForbidden(err), service.IsUnauthorized(err):

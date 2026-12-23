@@ -74,8 +74,25 @@ type Lease struct {
 	// Renewable indicates whether this lease can be renewed.
 	Renewable bool `json:"renewable"`
 
+	// MaxTTL caps the lease's life from IssuedAt: a renewal never sets
+	// ExpiresAt past IssuedAt+MaxTTL. Zero means no cap beyond MaxLeaseTTL
+	// per renewal.
+	MaxTTL time.Duration `json:"max_ttl,omitempty"`
+
 	// RevokedAt is the timestamp when the lease was revoked (nil if not revoked).
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+
+	// ExpiryClaimedAt is when a reaper, on any node, claimed this lapsed
+	// lease's expiry (nil if unclaimed). A claimed lease is being destroyed:
+	// it cannot be renewed, and only the claiming reaper revokes it.
+	ExpiryClaimedAt *time.Time `json:"expiry_claimed_at,omitempty"`
+
+	// ExpiryObservedAt is when a reaper, on any node, first claimed this
+	// lapsed lease's expiry (nil if never). Unlike ExpiryClaimedAt it is
+	// never cleared: a reaper whose expire hook failed releases its claim
+	// but leaves this, so a node whose clock still puts ExpiresAt in the
+	// future sees the lease expired and cannot renew it.
+	ExpiryObservedAt *time.Time `json:"expiry_observed_at,omitempty"`
 
 	// Metadata contains additional key-value data about this lease.
 	Metadata map[string]string `json:"metadata,omitempty"`
@@ -86,7 +103,10 @@ func (l *Lease) State() LeaseState {
 	if l.RevokedAt != nil {
 		return LeaseStateRevoked
 	}
-	if time.Now().After(l.ExpiresAt) {
+	// A durable expiry claim is the cluster's verdict that the lease lapsed:
+	// the claiming reaper is tearing it down, so a node whose clock still
+	// puts ExpiresAt in the future must not treat it as active.
+	if l.ExpiryClaimedAt != nil || l.ExpiryObservedAt != nil || time.Now().After(l.ExpiresAt) {
 		return LeaseStateExpired
 	}
 	return LeaseStateActive
@@ -129,6 +149,10 @@ type LeaseOptions struct {
 	// MaxRenewals is the maximum number of times the lease can be renewed.
 	// A value of 0 means unlimited renewals.
 	MaxRenewals int
+
+	// MaxTTL caps the lease's life from issuance, renewals included. Zero
+	// means no cap.
+	MaxTTL time.Duration
 
 	// Metadata contains additional key-value data to store with the lease.
 	Metadata map[string]string

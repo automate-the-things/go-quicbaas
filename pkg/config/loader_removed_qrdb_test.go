@@ -65,3 +65,70 @@ func TestLoad_AcceptsAConfigWithoutTheQRDBBlock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 7, cfg.Databases.MaxPerTenant)
 }
+
+// The environment set the old qrdb: settings one variable each
+// (QUICBAAS_QRDB_TRANSPORT for qrdb.transport). IsSet on the qrdb block
+// never saw them, so a deployment that still exported one loaded with the
+// setting silently ignored while the changelog said it was removed. Every
+// variable under the block is refused by name now, an empty one included,
+// whether or not a config file is found.
+func TestLoad_RefusesAQRDBVariable(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"QUICBAAS_QRDB_TRANSPORT", "grpc"},
+		{"QUICBAAS_QRDB_ADDRESS", "qrdb.internal:50051"},
+		{"QUICBAAS_QRDB_UNIX_SOCKET_PATH", "/run/qrdb.sock"},
+		{"QUICBAAS_QRDB_TLS_ENABLED", "true"},
+		{"QUICBAAS_QRDB_TRANSPORT", ""},
+	} {
+		for _, file := range []string{"present", "missing"} {
+			t.Run(tc.name+"="+tc.value+"/"+file, func(t *testing.T) {
+				t.Setenv(tc.name, tc.value)
+				path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+				if file == "present" {
+					require.NoError(t, os.WriteFile(path, []byte("databases:\n  max_per_tenant: 7\n"), 0o600))
+				}
+
+				_, err := NewLoader().Load(path)
+				require.Error(t, err)
+				var removed *RemovedKeyError
+				require.True(t, errors.As(err, &removed), "%v", err)
+				assert.Equal(t, "qrdb", removed.Key)
+				assert.Equal(t, tc.name, removed.Variable)
+				assert.True(t, errors.Is(err, ErrRemovedKey))
+				assert.Contains(t, err.Error(), tc.name)
+				assert.Contains(t, err.Error(), "embedded only")
+			})
+		}
+	}
+}
+
+// With two qrdb variables set, the refusal names the first in name order,
+// so the same environment always gets the same error.
+func TestLoad_QRDBVariableRefusalIsDeterministic(t *testing.T) {
+	t.Setenv("QUICBAAS_QRDB_TRANSPORT", "grpc")
+	t.Setenv("QUICBAAS_QRDB_ADDRESS", "qrdb.internal:50051")
+	for i := 0; i < 5; i++ {
+		_, err := NewLoader().Load(filepath.Join(t.TempDir(), "absent.yaml"))
+		var removed *RemovedKeyError
+		require.True(t, errors.As(err, &removed), "%v", err)
+		assert.Equal(t, "QUICBAAS_QRDB_ADDRESS", removed.Variable)
+	}
+}
+
+// Only variables under the block are refused: one whose name merely starts
+// with the same letters belongs to some other key and loads.
+func TestLoad_AcceptsAVariableOutsideTheQRDBBlock(t *testing.T) {
+	t.Setenv("QUICBAAS_QRDBX_TRANSPORT", "grpc")
+	_, err := NewLoader().Load(filepath.Join(t.TempDir(), "absent.yaml"))
+	require.NoError(t, err)
+}
+
+// Every removed block is a removed key, so its refusal has a replacement
+// to name.
+func TestRemovedEnvBlocksAreRemovedKeys(t *testing.T) {
+	require.NotEmpty(t, RemovedEnvBlocks)
+	for _, key := range RemovedEnvBlocks {
+		_, ok := RemovedKeys[key]
+		assert.True(t, ok, "removed env block %q is not in RemovedKeys", key)
+	}
+}
