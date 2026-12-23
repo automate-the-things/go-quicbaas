@@ -494,6 +494,22 @@ func TestDynamicSecrets_GenerateOverAStoreWithoutGuardedCreateMintsNothing(t *te
 			require.Empty(t, f.stores.data[""])
 		})
 	}
+
+	// The same handler over the guarded store mints, and every counter above
+	// sees it: the refusals are the guard's, not counters blind to a mint.
+	f := newCleanupFaultFixture(t)
+	svc, generates := f.overStore(t, f.fault.inner)
+	f.stores.mu.Lock()
+	puts := f.stores.puts
+	f.stores.mu.Unlock()
+	resp, err := svc.GenerateCredential(f.bg, &GenerateCredentialRequest{RoleName: "app-token"})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), generates.Load(), "the generator call was not counted")
+	require.True(t, f.hasMaterial(resp.Credential.CredentialID), "the mint was not seen in the material store")
+	f.stores.mu.Lock()
+	defer f.stores.mu.Unlock()
+	require.Equal(t, puts+1, f.stores.puts, "the material write was not counted")
+	require.NotEmpty(t, f.stores.data[""])
 }
 
 // A lease revoke, or a cleanup pass, over a store with compare-and-swap but
