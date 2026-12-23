@@ -253,7 +253,7 @@ func TestClientCASnapshot_ReadersRacingUpdateCA(t *testing.T) {
 			defer wg.Done()
 			for range cas {
 				_ = s.nodeLinkRootCAs()
-				_ = s.NodeLinkTrustBundle()
+				_, _ = s.NodeLinkTrustBundle(context.Background())
 				_ = s.nodeLinkTrustGeneration()
 				_ = s.clientCASnapshot()
 			}

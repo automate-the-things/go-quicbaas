@@ -883,10 +883,11 @@ func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 // whichever comes last. The CA is wrapped so a CSR signed or a certificate
 // issued with no tenant is recorded for the authenticated caller's tenant.
 func (s *Server) bindCAToXKMSService() {
-	if s.xkmsCA == nil {
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
 		return
 	}
-	pc, ok := s.xkmsCA.(xkmscaprovider.CA)
+	pc, ok := ca.(xkmscaprovider.CA)
 	if !ok {
 		if s.logger != nil {
 			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs stay unconfigured")
@@ -1357,6 +1358,9 @@ func (s *Server) startSecrets() error {
 		Backend: backend,
 		Logger:  logAdapter,
 		Locker:  nil,
+		// Bounds the versions each secret keeps; scheduled rotations
+		// write a version per interval, so without it they grow forever.
+		MaxVersions: secretsMaxVersions(s.config),
 	})
 	if err != nil {
 		return api.NewOperationFailedError("create secrets manager", err)
@@ -1366,6 +1370,17 @@ func (s *Server) startSecrets() error {
 	s.logger.Info("Secrets manager initialized")
 
 	return nil
+}
+
+// secretsMaxVersions is the secrets.versioning.max_versions bound the
+// Manager prunes to; 0 (keep every version) when it is unset or the
+// configuration is absent. The backends version every write whatever
+// versioning.enabled says, so the bound applies either way.
+func secretsMaxVersions(cfg *config.Config) int {
+	if cfg == nil || cfg.Secrets.Versioning.MaxVersions < 0 {
+		return 0
+	}
+	return cfg.Secrets.Versioning.MaxVersions
 }
 
 // startCatalogManager initializes the catalog manager, backend manager, and background workers
@@ -1446,6 +1461,7 @@ func (s *Server) startCatalogManager() error {
 	}
 
 	s.catalogManager = catalogMgr
+	s.catalogKV = catalogKV
 	s.logger.Info("Catalog manager initialized")
 
 	// Create backend manager for storage backends
@@ -1656,6 +1672,7 @@ func (s *Server) stopCatalogManager() error {
 	}
 
 	s.catalogManager = nil
+	s.catalogKV = nil
 	s.logger.Debug("Catalog manager closed")
 	return nil
 }
@@ -2090,10 +2107,14 @@ func (s *Server) startService() error {
 		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil {
 			s.ceremonyServices = &CeremonyServices{
 				Barrier:    svcs.Barrier,
-				Credential: svcs.Credential,
+				Credential: s.guardCredentialServicer(svcs.Credential),
 				Ceremony:   svcs.Ceremony,
 			}
 			s.publishBarrierServicer(svcs.Barrier)
+			// The native listeners serve credentials through the proxy
+			// nodeBarrierServerOptions(true) installs: publish the node's
+			// service to it, so native reads carry the lease check too.
+			s.publishCredentialServicer(svcs.Credential)
 			s.logger.Info("Node barrier/ceremony/credential services wired from qrdb node")
 		} else {
 			// Seal is disabled: the node exposes no seal-layer services and
@@ -2158,6 +2179,8 @@ func (s *Server) startService() error {
 				}
 			}
 
+			// Every direct credential read checks a generated credential's lease.
+			bootstrapServices.Credential = s.guardCredentialServicer(bootstrapServices.Credential)
 			bootstrapClient, clientErr := newBootstrapCeremonyClient(
 				s.GetQRDBKVServicer(), s.GetQRDBAdminServicer(), bootstrapServices, s.pinBackend)
 			if clientErr != nil {
@@ -2297,7 +2320,7 @@ func (s *Server) startService() error {
 			// it is reachable over REST + the embedded transport only. A nil
 			// servicer (ACME not configured) is benign; a construction error
 			// is logged but does not abort startup.
-			acmeSvc, acmeErr := s.buildACMEService(caAdapter)
+			acmeSvc, acmeErr := s.buildACMEService(s.clientCASnapshot().ca, caAdapter)
 			if acmeErr != nil {
 				s.logger.Warnf("Failed to compose ACME service: %v", acmeErr)
 			} else if acmeSvc != nil {

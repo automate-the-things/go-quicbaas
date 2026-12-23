@@ -270,6 +270,33 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// One enrolment of this identity at a time on this instance, from the
+	// first credential read to the registry commit (and its compensation).
+	unlock := lockFleetNodeEnrolment(req.TenantID, appName)
+	defer unlock()
+
+	// The writes below replace the credentials a re-enrolling node is
+	// working with: its client secret, the key its certificate principal
+	// is bound to and the mTLS application's pin. They are read first and
+	// put back when this enrolment does not commit, so a refused
+	// re-enrolment leaves the node holding credentials that still work.
+	prior, err := snapshotFleetNodeCredentials(ctx, s.service, accessor, req.TenantID, commonName, appName)
+	if err != nil {
+		s.logger.Warnf("agent register: reading the current credentials of agent_id=%s: %v", appName, err)
+		w.Header().Set("Retry-After", "5")
+		respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable",
+			"the current credentials could not be read; retry the enrolment")
+		return
+	}
+	defer func() {
+		if enrolled {
+			return
+		}
+		if err := prior.restore(context.WithoutCancel(ctx)); err != nil {
+			s.logger.Warnf("agent register: restoring the credentials of agent_id=%s: %v", appName, err)
+		}
+	}()
+
 	// Create the OAuth2 application the daemon will use for all future
 	// authenticated calls (heartbeat, event forwarding). The app lives
 	// in the claimed tenant; deletion of the tenant or app revokes the
@@ -296,6 +323,9 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		respondFleetEnrollError(w, r, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
+	if err := prior.recordWrittenApp(ctx); err != nil {
+		s.logger.Warnf("agent register: reading back the application of agent_id=%s: %v", appName, err)
+	}
 
 	// Confer the SAME grant on the identity the daemon's CERTIFICATE
 	// authenticates as. The application grant above bounds the daemon's bearer
@@ -318,11 +348,19 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		respondFleetEnrollError(w, r, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
+	if err := prior.recordWrittenUser(ctx); err != nil {
+		s.logger.Warnf("agent register: reading back the certificate principal of agent_id=%s: %v", appName, err)
+	}
 
 	// Also register a self_signed_tls_client_auth application pinned to the
 	// peer certificate. New fleet nodes use this to fetch tokens at /oauth2/token-mtls
 	// without storing a client_secret on disk. Old fleet nodes ignore mtls_client_id.
 	mtlsClientID := registerMTLSApp(ctx, s.logger, accessor, req.TenantID, appName, peer)
+	if mtlsClientID != "" {
+		if err := prior.recordWrittenMTLSApp(ctx); err != nil {
+			s.logger.Warnf("agent register: reading back the mTLS application of agent_id=%s: %v", appName, err)
+		}
+	}
 
 	// Publish into the fleet registry so the orchestrator dispatcher
 	// can route work to the daemon immediately. Registration failures
@@ -341,15 +379,24 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		// than refused (pkg/server fleetRegistrarAdapter), so the failures
 		// that reach here are either a refusal about WHO is registering --
 		// which the response must state, because the caller is being told it
-		// may not have this record -- or an operational fault, which stays
-		// non-fatal: the daemon leaves with credentials it can use and the
-		// heartbeat recovery path re-publishes it.
+		// may not have this record -- or an operational fault.
+		//
+		// An operational fault is RETRYABLE, never a success: the record is
+		// what binds the node's certificate key (runtime dispatch pins it),
+		// and a refresh that did not commit leaves the old key there. A 201
+		// would let the node cache this enrolment under its new key and
+		// heartbeat as healthy while no work can reach it; the 503 makes it
+		// enrol again until the binding is committed.
 		if regErr := registrar.RegisterFleetNode(ctx, regReq); regErr != nil {
 			if status, code, refused := fleetRegistrarRefusal(regErr); refused {
 				respondFleetEnrollError(w, r, status, code, regErr.Error())
 				return
 			}
-			s.logger.Warnf("agent register: registrar failed for agent_id=%s: %v (the heartbeat recovery path will re-publish it)", appName, regErr)
+			s.logger.Warnf("agent register: registrar failed for agent_id=%s: %v (the enrolment is refused as retryable)", appName, regErr)
+			w.Header().Set("Retry-After", "5")
+			respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable",
+				"the fleet registration could not be committed; retry the enrolment")
+			return
 		}
 	}
 
@@ -712,6 +759,10 @@ func enrollFleetNodeCertIdentity(ctx context.Context, service interface{}, tenan
 	})
 	return err
 }
+
+// errFleetNodeAppStorageUnavailable indicates the application storage the
+// node's current credentials are read from is not wired.
+var errFleetNodeAppStorageUnavailable = errors.New("agent register: IAM application storage not available")
 
 // FleetNodeCertTenantMismatchError reports a client certificate whose SPIFFE SAN
 // authenticates into a different tenant than the one being registered.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // TenantClient serves the qrdb per-tenant barrier verbs over the SDK's own
@@ -40,7 +40,7 @@ import (
 // to a non-https URL or to a host:port other than the one the request was
 // sent to: the transport's client refuses such a hop before the bearer is
 // sent and the verb fails with a CodeForbidden error wrapping
-// ErrInsecureRedirect. A same-host https redirect is still followed. They
+// transport.ErrInsecureRedirect. A same-host https redirect is still followed. They
 // never send it on a non-https first hop either: the transport refuses the
 // hop before anything is sent and the verb fails with a CodeForbidden error
 // wrapping ErrPlaintextBearer. Without WithAuthToken they still work over
@@ -64,54 +64,22 @@ func (t *Transport) Tenants(inner qrdbtransport.TenantClient) *TenantClient {
 
 const tenantClientOp = "rest.TenantClient"
 
-// ErrInsecureRedirect is wrapped by the error a credential-carrying tenant
-// verb returns when it refuses a redirect to a non-https URL or to a
-// host:port other than the one the request was sent to. Credentials are any
-// header hasCredentialHeader names: Authorization, Proxy-Authorization,
-// Cookie and the WithBasicAuth headers. It is a plain error, not a QBError,
-// so errors.Is matches it alone and never the secret-hop refusals.
-var ErrInsecureRedirect = stderrors.New("rest: refusing a redirect that would carry credentials over plaintext or to another host")
-
 // ErrPlaintextBearer is wrapped by the error a tenant barrier verb returns
-// when it refuses to send credentials (any header hasCredentialHeader names)
-// on a hop that is not https, the first hop included. Like
-// ErrInsecureRedirect it is a plain error.
+// when it refuses to send credentials (any header
+// transport.HasCredentialHeader names) on a hop that is not https, the first
+// hop included. Like transport.ErrInsecureRedirect it is a plain error.
 var ErrPlaintextBearer = stderrors.New("rest: refusing to send credentials over plaintext http")
 
 // tenantBearerHopKey marks a request context as a tenant barrier verb whose
 // hops secretHopRoundTripper refuses over plaintext http, the first hop
-// included. credentialRedirectPolicy does not read it: the redirect policy
-// applies to every request.
+// included. transport.CredentialRedirectPolicy does not read it: the redirect
+// policy applies to every request.
 type tenantBearerHopKey struct{}
 
 // withTenantBearerHop marks ctx for secretHopRoundTripper's plaintext
 // first-hop check.
 func withTenantBearerHop(ctx context.Context) context.Context {
 	return context.WithValue(ctx, tenantBearerHopKey{}, true)
-}
-
-// credentialRedirectPolicy wraps an http.Client CheckRedirect (prev, nil for
-// net/http's default of stopping after 10 redirects). For every request whose
-// first hop carried a credential header (see hasCredentialHeader), marked or
-// not, it refuses a redirect to a non-https URL or to a host:port other than
-// the first hop's with ErrInsecureRedirect: net/http does not strip the
-// X-QuicBaaS-BasicAuth-* headers on a redirect. Every other redirect goes to
-// prev.
-func credentialRedirectPolicy(prev func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
-	return func(req *http.Request, via []*http.Request) error {
-		if len(via) > 0 && hasCredentialHeader(via[0].Header) {
-			if req.URL.Scheme != "https" || req.URL.Host != via[0].URL.Host {
-				return fmt.Errorf("%w: %s", ErrInsecureRedirect, req.URL.Redacted())
-			}
-		}
-		if prev != nil {
-			return prev(req, via)
-		}
-		if len(via) >= 10 {
-			return stderrors.New("stopped after 10 redirects")
-		}
-		return nil
-	}
 }
 
 // tenantPath returns /v1/tenants/{id}/barrier<suffix>, refusing a nil
@@ -153,7 +121,7 @@ func (c *TenantClient) doTenantRequest(ctx context.Context, verb, method, path s
 	}
 	resp, err := c.t.doRawRequestAnyStatus(withTenantBearerHop(ctx), method, path, body, nil)
 	if err != nil {
-		if stderrors.Is(err, ErrInsecureRedirect) {
+		if stderrors.Is(err, transport.ErrInsecureRedirect) {
 			return nil, errors.Wrap(err, errors.CodeForbidden, tenantClientOp, verb+": refused an insecure redirect")
 		}
 		if stderrors.Is(err, ErrPlaintextBearer) {
