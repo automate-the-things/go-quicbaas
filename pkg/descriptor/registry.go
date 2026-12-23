@@ -6,17 +6,19 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // WriterClass is the class of writer that manages a stored object (§1.4).
-type WriterClass string
+type WriterClass = writerclass.Class
 
 // The writer classes.
 const (
-	ClassSeed       WriterClass = "seed"
-	ClassAPI        WriterClass = "api"
-	ClassDescriptor WriterClass = "descriptor"
-	ClassController WriterClass = "controller"
+	ClassSeed       = writerclass.ClassSeed
+	ClassAPI        = writerclass.ClassAPI
+	ClassDescriptor = writerclass.ClassDescriptor
+	ClassController = writerclass.ClassController
 )
 
 // Kind serves one kind of descriptor. A built-in kind and a registered kind
@@ -104,7 +106,7 @@ func (r *Registry) Lookup(apiVersion, kind string) (Kind, error) {
 	}
 	for _, k := range r.kinds {
 		if k.Name() == kind {
-			return nil, fmt.Errorf("%w: kind %q is not served at %q (served: %s)", ErrAPIVersion, kind, apiVersion, strings.Join(r.versionsLocked(kind), ", "))
+			return nil, fmt.Errorf("%w: %w", ErrAPIVersion, invalid("apiVersion", "kind %q is not served at %q (served: %s)", kind, apiVersion, strings.Join(r.versionsLocked(kind), ", ")))
 		}
 	}
 	return nil, &UnregisteredKindError{APIVersion: apiVersion, Kind: kind}
@@ -171,8 +173,12 @@ func (k *TypedKind[T]) Class() WriterClass { return k.WriterClass }
 // Validate implements Kind.
 func (k *TypedKind[T]) Validate(spec json.RawMessage) error {
 	var v T
-	if err := decodeStrict(spec, &v); err != nil {
-		return invalid("spec", "%v", err)
+	tree, err := parseJSON("spec", spec)
+	if err != nil {
+		return err
+	}
+	if err := decodeTree("spec", tree, &v); err != nil {
+		return err
 	}
 	if k.Check != nil {
 		return k.Check(&v)
