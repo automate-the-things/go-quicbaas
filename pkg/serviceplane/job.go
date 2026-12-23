@@ -17,7 +17,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
-// RestartPolicy says what becomes of a job instance that exits non-zero.
+// RestartPolicy says what becomes of a failed instance. For a job, an
+// instance fails when it exits non-zero; the job takes OnFailure or Never,
+// and empty is OnFailure (JobManifest.RestartPolicy). For a service, an
+// instance fails when a container exits or its liveness or startup probe
+// fails; the service takes Always, OnFailure or Never, and empty is Always
+// (Manifest.RestartPolicy).
 type RestartPolicy string
 
 const (
@@ -128,6 +133,10 @@ func (j *JobManifest) Validate() error {
 		return &ManifestError{Field: "scale", Reason: jobServiceOnly["scale"]}
 	case j.Rollout != nil:
 		return &ManifestError{Field: "rollout", Reason: jobServiceOnly["rollout"]}
+	case j.Manifest.RestartPolicy != "":
+		// The job's own field has the same JSON name and wins in
+		// encoding/json, so the embedded one would be lost on the wire.
+		return &ManifestError{Field: "restart_policy", Reason: "a job sets its own restart policy, JobManifest.RestartPolicy, not the embedded manifest's"}
 	}
 	if err := j.Manifest.Validate(); err != nil {
 		return err

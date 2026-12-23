@@ -64,6 +64,19 @@ type Manifest struct {
 	// Rollout is how a release replaces the running instances. Absent is
 	// ab-switch.
 	Rollout *RolloutSpec `json:"rollout,omitempty"`
+	// RestartPolicy is what becomes of a failed instance of the service:
+	// Always, OnFailure or Never; empty is Always. A job sets its own,
+	// JobManifest.RestartPolicy, and refuses this one. Absent leaves the
+	// signed payload as it was before the policy existed.
+	RestartPolicy RestartPolicy `json:"restart_policy,omitempty"`
+}
+
+// restartPolicyOrDefault is the service's restart policy.
+func (m *Manifest) restartPolicyOrDefault() RestartPolicy {
+	if m.RestartPolicy == "" {
+		return RestartAlways
+	}
+	return m.RestartPolicy
 }
 
 // Class is a service's privilege class.
@@ -500,6 +513,11 @@ func (m *Manifest) Validate() error {
 		return &ManifestError{Field: "resources.memory_bytes", Reason: "must be positive"}
 	case m.Class != "" && m.Class != ClassStandard && m.Class != ClassBroker:
 		return &ManifestError{Field: "class", Reason: "must be standard or broker"}
+	}
+	switch m.restartPolicyOrDefault() {
+	case RestartAlways, RestartOnFailure, RestartNever:
+	default:
+		return &ManifestError{Field: "restart_policy", Reason: "must be Always, OnFailure or Never"}
 	}
 	if err := validateContainers(m.Containers, m.Ports); err != nil {
 		return err

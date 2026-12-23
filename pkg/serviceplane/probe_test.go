@@ -14,7 +14,12 @@
 package serviceplane
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -145,4 +150,98 @@ func TestManifest_ProbesPerContainer(t *testing.T) {
 	m = probedManifest()
 	m.Containers[2].ReadinessProbe.PeriodSeconds = intp(0)
 	wantProbeField(t, m.Validate(), "containers[2].readinessProbe.periodSeconds")
+}
+
+func TestManifest_RestartPolicy(t *testing.T) {
+	m := validManifest()
+	if err := m.Validate(); err != nil {
+		t.Fatalf("a manifest without a restart policy refused: %v", err)
+	}
+	if got := m.restartPolicyOrDefault(); got != RestartAlways {
+		t.Fatalf("default restart policy = %q, want Always", got)
+	}
+	for _, p := range []RestartPolicy{RestartAlways, RestartOnFailure, RestartNever} {
+		m := validManifest()
+		m.RestartPolicy = p
+		if err := m.Validate(); err != nil {
+			t.Errorf("restart policy %q refused: %v", p, err)
+		}
+		if got := m.restartPolicyOrDefault(); got != p {
+			t.Errorf("restart policy %q read as %q", p, got)
+		}
+	}
+	for _, p := range []RestartPolicy{"Sometimes", "always", "onfailure", "NEVER"} {
+		m := validManifest()
+		m.RestartPolicy = p
+		wantManifestField(t, m.Validate(), "restart_policy")
+	}
+}
+
+func TestSign_CoversProbesAndRestartPolicy(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	ring := Keyring{"k1": pub}
+	m := probedManifest()
+	m.RestartPolicy = RestartOnFailure
+	sm, err := Sign(m, "k1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ring.Verify(sm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Containers, m.Containers) || got.RestartPolicy != RestartOnFailure {
+		t.Fatalf("verified containers = %+v, policy %q; want %+v, OnFailure", got.Containers, got.RestartPolicy, m.Containers)
+	}
+
+	// Changing a threshold, a handler's path, a probe's name or the policy
+	// in the signed payload breaks the signature.
+	tampers := map[string][2]string{
+		"threshold":   {`"failureThreshold":4`, `"failureThreshold":5`},
+		"path":        {`"path":"/healthz"`, `"path":"/healthy"`},
+		"probe name":  {`"readinessProbe"`, `"livenessProbe"`},
+		"policy":      {`"restart_policy":"OnFailure"`, `"restart_policy":"Never"`},
+		"tcp startup": {`"startupProbe":{"tcpSocket"`, `"livenessProbe":{"tcpSocket"`},
+	}
+	for name, tm := range tampers {
+		if !strings.Contains(string(sm.Payload), tm[0]) {
+			t.Fatalf("%s: payload lacks %s: %s", name, tm[0], sm.Payload)
+		}
+		tampered := *sm
+		tampered.Payload = []byte(strings.Replace(string(sm.Payload), tm[0], tm[1], 1))
+		if _, err := ring.Verify(&tampered); !errors.Is(err, ErrSignature) {
+			t.Errorf("%s: Verify = %v, want ErrSignature", name, err)
+		}
+	}
+
+	// A manifest without probes or a policy signs a payload without their
+	// names, as before they existed.
+	plain, err := Sign(unitManifest(), "k1", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"livenessProbe", "readinessProbe", "startupProbe", "httpGet", "tcpSocket", "periodSeconds", "restart_policy"} {
+		if strings.Contains(string(plain.Payload), `"`+name+`"`) {
+			t.Errorf("a manifest without probes or a policy signed %q: %s", name, plain.Payload)
+		}
+	}
+
+	// An unknown key inside a probe is refused, even under a good signature.
+	payload, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const probe = `"livenessProbe":{`
+	if !strings.Contains(string(payload), probe) {
+		t.Fatalf("payload lacks %s: %s", probe, payload)
+	}
+	payload = []byte(strings.Replace(string(payload), probe, probe+`"grpc":{"port":"http"},`, 1))
+	unknown := &SignedManifest{
+		Payload:   payload,
+		KeyID:     "k1",
+		Signature: ed25519.Sign(key, append([]byte(manifestDomain), payload...)),
+	}
+	if _, err := ring.Verify(unknown); !errors.Is(err, ErrInvalidManifest) || errors.Is(err, ErrSignature) {
+		t.Fatalf("an unknown key inside a probe: Verify = %v, want an invalid manifest", err)
+	}
 }
