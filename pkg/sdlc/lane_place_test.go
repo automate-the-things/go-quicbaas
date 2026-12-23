@@ -5,6 +5,7 @@ import (
 	"crypto"
 	"encoding/json"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"sort"
 	"strings"
 	"sync"
@@ -87,15 +88,15 @@ func lpNode(host string, memAvailGiB, diskAvailGiB int64) *orchestration.FleetNo
 		LastSeen: lpNow.UnixNano(),
 		HostMetrics: &orchestration.HostMetrics{
 			CollectedAt:        lpNow,
-			CPUUtilization:     orchestration.Measured(0.1),
-			CPUCount:           orchestration.Measured(16),
-			Load1:              orchestration.Measured(1),
-			Load5:              orchestration.Measured(1),
-			Load15:             orchestration.Measured(1),
-			MemTotalBytes:      orchestration.Measured(float64(64 * lpGiB)),
-			MemAvailableBytes:  orchestration.Measured(float64(memAvailGiB * lpGiB)),
-			DiskTotalBytes:     orchestration.Measured(float64(200 * lpGiB)),
-			DiskAvailableBytes: orchestration.Measured(float64(diskAvailGiB * lpGiB)),
+			CPUUtilization:     measure.Measured(0.1),
+			CPUCount:           measure.Measured(16),
+			Load1:              measure.Measured(1),
+			Load5:              measure.Measured(1),
+			Load15:             measure.Measured(1),
+			MemTotalBytes:      measure.Measured(float64(64 * lpGiB)),
+			MemAvailableBytes:  measure.Measured(float64(memAvailGiB * lpGiB)),
+			DiskTotalBytes:     measure.Measured(float64(200 * lpGiB)),
+			DiskAvailableBytes: measure.Measured(float64(diskAvailGiB * lpGiB)),
 		},
 	}
 }
@@ -297,7 +298,7 @@ func TestSF_PL_03_NoAdmittingHostParksAndReadmitPlaces(t *testing.T) {
 			}
 
 			fleet.set("node-a", func(n *orchestration.FleetNode) {
-				n.HostMetrics.MemAvailableBytes = orchestration.Measured(float64(32 * lpGiB))
+				n.HostMetrics.MemAvailableBytes = measure.Measured(float64(32 * lpGiB))
 			})
 			placed, err := placer.Readmit(ctx, lpTenant)
 			if err != nil {
@@ -338,7 +339,7 @@ func TestSF_PL_04_DiskExclusionAndMeasurementRefusals(t *testing.T) {
 			name: "disk not in the node report",
 			node: func() *orchestration.FleetNode {
 				n := lpNode("a", 32, 100)
-				n.HostMetrics.DiskAvailableBytes = orchestration.Unread()
+				n.HostMetrics.DiskAvailableBytes = measure.Unread()
 				return n
 			},
 			reason: LaneHostMeasurementMissing,
@@ -669,10 +670,10 @@ func TestSF_PL_03_ReadmitErrorReturnsHeldPlacements(t *testing.T) {
 		}
 	}
 	fleet.set("node-a", func(n *orchestration.FleetNode) {
-		n.HostMetrics.MemAvailableBytes = orchestration.Measured(float64(32 * lpGiB))
+		n.HostMetrics.MemAvailableBytes = measure.Measured(float64(32 * lpGiB))
 	})
 	fleet.set("node-b", func(n *orchestration.FleetNode) {
-		n.HostMetrics.MemAvailableBytes = orchestration.Measured(float64(16 * lpGiB))
+		n.HostMetrics.MemAvailableBytes = measure.Measured(float64(16 * lpGiB))
 	})
 
 	// l1 reads nodes a and b and takes a; l2 skips held a and fails reading b.

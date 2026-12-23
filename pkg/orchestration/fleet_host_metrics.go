@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"time"
 )
 
@@ -39,35 +40,35 @@ type HostMetrics struct {
 	// the last heartbeat interval, in [0, 1]. Derived from the kernel's
 	// cumulative CPU counters, so it is unread on the daemon's first sample:
 	// a utilisation needs two readings.
-	CPUUtilization Reading `json:"cpu_utilization"`
+	CPUUtilization measure.Reading `json:"cpu_utilization"`
 
 	// CPUCount is the number of online CPUs, the scale load is read against.
-	CPUCount Reading `json:"cpu_count"`
+	CPUCount measure.Reading `json:"cpu_count"`
 
 	// Load1, Load5 and Load15 are the 1-, 5- and 15-minute load averages.
-	Load1  Reading `json:"load1"`
-	Load5  Reading `json:"load5"`
-	Load15 Reading `json:"load15"`
+	Load1  measure.Reading `json:"load1"`
+	Load5  measure.Reading `json:"load5"`
+	Load15 measure.Reading `json:"load15"`
 
 	// MemTotalBytes is the host's memory, and MemAvailableBytes how much of
 	// it new work can have without swapping. Available rather than free:
 	// free memory on a working Linux host is near zero by design, because
 	// the page cache uses what nothing else needs.
-	MemTotalBytes     Reading `json:"mem_total_bytes"`
-	MemAvailableBytes Reading `json:"mem_available_bytes"`
+	MemTotalBytes     measure.Reading `json:"mem_total_bytes"`
+	MemAvailableBytes measure.Reading `json:"mem_available_bytes"`
 
 	// DiskTotalBytes and DiskAvailableBytes are the size of, and the space an
 	// unprivileged writer can still use on, the filesystem holding the
 	// daemon's work directory.
-	DiskTotalBytes     Reading `json:"disk_total_bytes"`
-	DiskAvailableBytes Reading `json:"disk_available_bytes"`
+	DiskTotalBytes     measure.Reading `json:"disk_total_bytes"`
+	DiskAvailableBytes measure.Reading `json:"disk_available_bytes"`
 }
 
 // hostMetricField names one of a sample's readings for validation and for the
 // health verdict's messages.
 type hostMetricField struct {
 	name    string
-	reading Reading
+	reading measure.Reading
 }
 
 // counts are the readings that are sizes or counts and so cannot be negative.
@@ -109,7 +110,7 @@ func (m *HostMetrics) Validate() error {
 	}
 	pairs := []struct {
 		name             string
-		available, total Reading
+		available, total measure.Reading
 	}{
 		{"mem_available_bytes", m.MemAvailableBytes, m.MemTotalBytes},
 		{"disk_available_bytes", m.DiskAvailableBytes, m.DiskTotalBytes},
@@ -126,7 +127,7 @@ func (m *HostMetrics) Validate() error {
 
 // usedFraction is the fraction of total not available, and whether both
 // halves were read and the total is non-zero.
-func usedFraction(available, total Reading) (float64, bool) {
+func usedFraction(available, total measure.Reading) (float64, bool) {
 	a, aok := available.Value()
 	t, tok := total.Value()
 	if !aok || !tok || t <= 0 {

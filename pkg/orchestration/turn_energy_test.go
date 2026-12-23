@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ var energyBase = time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 
 func at(seconds int) time.Time { return energyBase.Add(time.Duration(seconds) * time.Second) }
 
-func points(provenance Provenance, pairs ...float64) []telemetryPoint {
+func points(provenance measure.Provenance, pairs ...float64) []telemetryPoint {
 	out := make([]telemetryPoint, 0, len(pairs)/2)
 	for i := 0; i+1 < len(pairs); i += 2 {
 		out = append(out, telemetryPoint{at: at(int(pairs[i])), value: pairs[i+1], provenance: provenance})
@@ -38,13 +39,13 @@ func points(provenance Provenance, pairs ...float64) []telemetryPoint {
 
 func TestIntegrateDeviceEnergy_ConstantPowerOverTheWindow(t *testing.T) {
 	t.Parallel()
-	gpu := &deviceSeries{device: "GPU-1", power: points(ProvenanceMeasured, 0, 360, 30, 360, 60, 360)}
+	gpu := &deviceSeries{device: "GPU-1", power: points(measure.ProvenanceMeasured, 0, 360, 30, 360, 60, 360)}
 
 	energy, ok := integrateDeviceEnergy([]*deviceSeries{gpu}, DeviceGPU, at(0), at(60), nil, 0)
 	require.True(t, ok)
 	// 360 W for 60 s = 21600 J = 6 Wh = 6000 mWh.
 	assert.InDelta(t, 6000, energy.MilliWh, 1e-6)
-	assert.Equal(t, ProvenanceMeasured, energy.Provenance)
+	assert.Equal(t, measure.ProvenanceMeasured, energy.Provenance)
 	assert.Equal(t, DeviceGPU, energy.Kind)
 	assert.Equal(t, 1, energy.Devices)
 }
@@ -52,7 +53,7 @@ func TestIntegrateDeviceEnergy_ConstantPowerOverTheWindow(t *testing.T) {
 func TestIntegrateDeviceEnergy_StepsFollowTheSamples(t *testing.T) {
 	t.Parallel()
 	// 100 W until t=30, then 300 W: the window [20, 40] is 10 s at each.
-	gpu := &deviceSeries{device: "GPU-1", power: points(ProvenanceMeasured, 0, 100, 30, 300)}
+	gpu := &deviceSeries{device: "GPU-1", power: points(measure.ProvenanceMeasured, 0, 100, 30, 300)}
 	energy, ok := integrateDeviceEnergy([]*deviceSeries{gpu}, DeviceGPU, at(20), at(40), nil, 0)
 	require.True(t, ok)
 	assert.InDelta(t, (100*10+300*10)/3.6, energy.MilliWh, 1e-6)
@@ -60,7 +61,7 @@ func TestIntegrateDeviceEnergy_StepsFollowTheSamples(t *testing.T) {
 
 func TestIntegrateDeviceEnergy_ConcurrentTurnsShareTheDevice(t *testing.T) {
 	t.Parallel()
-	gpu := &deviceSeries{device: "GPU-1", power: points(ProvenanceMeasured, 0, 360, 60, 360)}
+	gpu := &deviceSeries{device: "GPU-1", power: points(measure.ProvenanceMeasured, 0, 360, 60, 360)}
 	// Another turn was on the device for the second half of the window.
 	sharers := []occupancySpan{{start: at(30), end: at(90)}}
 
@@ -72,13 +73,13 @@ func TestIntegrateDeviceEnergy_ConcurrentTurnsShareTheDevice(t *testing.T) {
 
 func TestIntegrateDeviceEnergy_NPUScalesTheDrawByItsBusyFraction(t *testing.T) {
 	t.Parallel()
-	npu := &deviceSeries{device: "accel0", utilization: points(ProvenanceDerived, 0, 0.5, 30, 0.5)}
+	npu := &deviceSeries{device: "accel0", utilization: points(measure.ProvenanceDerived, 0, 0.5, 30, 0.5)}
 
 	energy, ok := integrateDeviceEnergy([]*deviceSeries{npu}, DeviceNPU, at(0), at(36), nil, 10)
 	require.True(t, ok)
 	// 10 W × 0.5 busy × 36 s = 180 J = 50 mWh.
 	assert.InDelta(t, 50, energy.MilliWh, 1e-6)
-	assert.Equal(t, ProvenanceDerived, energy.Provenance)
+	assert.Equal(t, measure.ProvenanceDerived, energy.Provenance)
 
 	_, ok = integrateDeviceEnergy([]*deviceSeries{npu}, DeviceNPU, at(0), at(36), nil, 0)
 	assert.False(t, ok, "a busy fraction with no configured draw is not an energy")
@@ -86,12 +87,12 @@ func TestIntegrateDeviceEnergy_NPUScalesTheDrawByItsBusyFraction(t *testing.T) {
 
 func TestIntegrateDeviceEnergy_SumsDevicesAndKeepsTheWeakestProvenance(t *testing.T) {
 	t.Parallel()
-	a := &deviceSeries{device: "GPU-A", power: points(ProvenanceMeasured, 0, 100)}
-	b := &deviceSeries{device: "GPU-B", power: points(ProvenanceDerived, 0, 200)}
+	a := &deviceSeries{device: "GPU-A", power: points(measure.ProvenanceMeasured, 0, 100)}
+	b := &deviceSeries{device: "GPU-B", power: points(measure.ProvenanceDerived, 0, 200)}
 	energy, ok := integrateDeviceEnergy([]*deviceSeries{a, b}, DeviceGPU, at(0), at(36), nil, 0)
 	require.True(t, ok)
 	assert.InDelta(t, 300*36/3.6, energy.MilliWh, 1e-6)
-	assert.Equal(t, ProvenanceDerived, energy.Provenance)
+	assert.Equal(t, measure.ProvenanceDerived, energy.Provenance)
 	assert.Equal(t, 2, energy.Devices)
 }
 
@@ -103,12 +104,12 @@ func TestIntegrateDeviceEnergy_RefusesWhatItCannotCover(t *testing.T) {
 		to      time.Time
 	}{
 		"no devices":     {nil, at(0), at(60)},
-		"empty window":   {[]*deviceSeries{{device: "g", power: points(ProvenanceMeasured, 0, 1)}}, at(10), at(10)},
-		"inverted":       {[]*deviceSeries{{device: "g", power: points(ProvenanceMeasured, 0, 1)}}, at(10), at(5)},
+		"empty window":   {[]*deviceSeries{{device: "g", power: points(measure.ProvenanceMeasured, 0, 1)}}, at(10), at(10)},
+		"inverted":       {[]*deviceSeries{{device: "g", power: points(measure.ProvenanceMeasured, 0, 1)}}, at(10), at(5)},
 		"no signal":      {[]*deviceSeries{{device: "g"}}, at(0), at(60)},
-		"gap too wide":   {[]*deviceSeries{{device: "g", power: points(ProvenanceMeasured, 0, 1, 300, 1)}}, at(0), at(300)},
-		"stale sample":   {[]*deviceSeries{{device: "g", power: points(ProvenanceMeasured, 0, 1)}}, at(200), at(260)},
-		"one of two bad": {[]*deviceSeries{{device: "a", power: points(ProvenanceMeasured, 0, 1)}, {device: "b"}}, at(0), at(10)},
+		"gap too wide":   {[]*deviceSeries{{device: "g", power: points(measure.ProvenanceMeasured, 0, 1, 300, 1)}}, at(0), at(300)},
+		"stale sample":   {[]*deviceSeries{{device: "g", power: points(measure.ProvenanceMeasured, 0, 1)}}, at(200), at(260)},
+		"one of two bad": {[]*deviceSeries{{device: "a", power: points(measure.ProvenanceMeasured, 0, 1)}, {device: "b"}}, at(0), at(10)},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -121,7 +122,7 @@ func TestIntegrateDeviceEnergy_RefusesWhatItCannotCover(t *testing.T) {
 
 func TestPointAt(t *testing.T) {
 	t.Parallel()
-	series := points(ProvenanceMeasured, 0, 1, 60, 2)
+	series := points(measure.ProvenanceMeasured, 0, 1, 60, 2)
 	tests := map[string]struct {
 		at   time.Time
 		want float64
@@ -209,10 +210,10 @@ func TestPriceBook_StampWithEnergy(t *testing.T) {
 	t.Run("measured energy outranks the configured draw", func(t *testing.T) {
 		t.Parallel()
 		e := entry("ollama")
-		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 5000, Provenance: ProvenanceMeasured, Kind: DeviceGPU}))
+		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 5000, Provenance: measure.ProvenanceMeasured, Kind: DeviceGPU}))
 		assert.Equal(t, int64(5000), e.EnergyMilliWh)
 		assert.Equal(t, int64(1000), e.EquivalentMicros, "5 Wh at $0.20/kWh is $0.001")
-		assert.Equal(t, ProvenanceMeasured, e.EnergyProvenance)
+		assert.Equal(t, measure.ProvenanceMeasured, e.EnergyProvenance)
 		assert.Equal(t, PriceBasisElectricity, e.PriceBasis)
 		assert.Contains(t, e.PriceRef, "measured:gpu@gpu-01:9091")
 		assert.Equal(t, localProvider, e.Provider)
@@ -220,21 +221,21 @@ func TestPriceBook_StampWithEnergy(t *testing.T) {
 	t.Run("measured energy needs no configured draw", func(t *testing.T) {
 		t.Parallel()
 		e := entry("openvino")
-		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 50, Provenance: ProvenanceDerived, Kind: DeviceNPU}))
-		assert.Equal(t, ProvenanceDerived, e.EnergyProvenance)
+		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 50, Provenance: measure.ProvenanceDerived, Kind: DeviceNPU}))
+		assert.Equal(t, measure.ProvenanceDerived, e.EnergyProvenance)
 	})
 	t.Run("no measurement is estimated and says so", func(t *testing.T) {
 		t.Parallel()
 		e := entry("ollama")
 		require.True(t, book.StampWithEnergy(e, nil, nil))
 		assert.Equal(t, int64(10_000), e.EnergyMilliWh, "600 W for 60 s")
-		assert.Equal(t, ProvenanceEstimated, e.EnergyProvenance)
+		assert.Equal(t, measure.ProvenanceEstimated, e.EnergyProvenance)
 	})
 	t.Run("an energy with no telemetry provenance is not a measurement", func(t *testing.T) {
 		t.Parallel()
 		e := entry("ollama")
-		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 1, Provenance: ProvenanceEstimated}))
-		assert.Equal(t, ProvenanceEstimated, e.EnergyProvenance)
+		require.True(t, book.StampWithEnergy(e, nil, &MeasuredEnergy{MilliWh: 1, Provenance: measure.ProvenanceEstimated}))
+		assert.Equal(t, measure.ProvenanceEstimated, e.EnergyProvenance)
 		assert.Equal(t, int64(10_000), e.EnergyMilliWh)
 	})
 	t.Run("nil entry", func(t *testing.T) {
@@ -246,12 +247,12 @@ func TestPriceBook_StampWithEnergy(t *testing.T) {
 func TestConsumptionTotals_CountsMeasuredEnergy(t *testing.T) {
 	t.Parallel()
 	var totals ConsumptionTotals
-	priced := func(p Provenance) ConsumptionEntry {
+	priced := func(p measure.Provenance) ConsumptionEntry {
 		return ConsumptionEntry{PriceBasis: PriceBasisElectricity, PriceRef: "r", EnergyMilliWh: 10, EnergyProvenance: p, Outcome: ConsumptionOutcomeSuccess}
 	}
-	totals.add(priced(ProvenanceMeasured))
-	totals.add(priced(ProvenanceDerived))
-	totals.add(priced(ProvenanceEstimated))
+	totals.add(priced(measure.ProvenanceMeasured))
+	totals.add(priced(measure.ProvenanceDerived))
+	totals.add(priced(measure.ProvenanceEstimated))
 	assert.Equal(t, 3, totals.ElectricityEntries)
 	assert.Equal(t, 2, totals.MeasuredEnergyEntries)
 	assert.Equal(t, int64(30), totals.EnergyMilliWh)

@@ -11,7 +11,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package orchestration
+// Package measure holds Reading, a value that carries how it came to be known
+// (measured, derived, estimated or never read). Fleet telemetry, host metrics
+// and the agent base's energy and spend figures share it, so it lives in core
+// rather than in the agent base.
+package measure
 
 import (
 	"encoding/json"
@@ -86,6 +90,13 @@ var provenanceByName = func() map[string]Provenance {
 	}
 	return byName
 }()
+
+// ProvenanceFromName returns the provenance whose wire spelling is name, and
+// ProvenanceUnknown for any other name, the empty one included: a spelling
+// this package does not know never reads as a measurement.
+func ProvenanceFromName(name string) Provenance {
+	return provenanceByName[name]
+}
 
 // String implements fmt.Stringer.
 func (p Provenance) String() string {

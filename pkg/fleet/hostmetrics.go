@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"io/fs"
 	"os"
 	"strconv"
@@ -75,7 +76,7 @@ type hostMetricsSampler struct {
 	lastCPU *cpuTimes
 	// lastUtilization is the latest utilisation derived, at lastUtilizationAt;
 	// it answers a sample whose counters have not advanced since lastCPU.
-	lastUtilization   orchestration.Reading
+	lastUtilization   measure.Reading
 	lastUtilizationAt time.Time
 
 	// warned holds the sources already logged as unreadable, so a host
@@ -133,7 +134,7 @@ func (s *hostMetricsSampler) sampleCPU(sample *orchestration.HostMetrics) {
 		s.warnOnce("stat", err)
 		return
 	}
-	sample.CPUCount = orchestration.Measured(float64(count))
+	sample.CPUCount = measure.Measured(float64(count))
 	sample.CPUUtilization = s.advanceCPU(current, sample.CollectedAt)
 }
 
@@ -147,17 +148,17 @@ const cpuUtilizationFreshFor = 30 * time.Second
 // at, and makes current the next baseline. Counters that have not advanced
 // keep the baseline, so the next interval spans real ticks, and answer with
 // the last derived utilisation while it is fresh. The caller holds cpuTurn.
-func (s *hostMetricsSampler) advanceCPU(current cpuTimes, at time.Time) orchestration.Reading {
+func (s *hostMetricsSampler) advanceCPU(current cpuTimes, at time.Time) measure.Reading {
 	previous := s.lastCPU
 	if previous != nil && current.total == previous.total {
 		if s.lastUtilization.Known() && at.Sub(s.lastUtilizationAt) <= cpuUtilizationFreshFor {
 			return s.lastUtilization
 		}
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	s.lastCPU = &current
 	if previous == nil {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	utilization := cpuUtilization(*previous, current)
 	if utilization.Known() {
@@ -169,13 +170,13 @@ func (s *hostMetricsSampler) advanceCPU(current cpuTimes, at time.Time) orchestr
 // cpuUtilization is the busy fraction between two counter readings. No
 // elapsed ticks, or counters that went backwards, give no utilisation: an
 // unread reading rather than a division by zero.
-func cpuUtilization(previous, current cpuTimes) orchestration.Reading {
+func cpuUtilization(previous, current cpuTimes) measure.Reading {
 	if current.total <= previous.total || current.busy < previous.busy {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
 	busy := float64(current.busy - previous.busy)
 	total := float64(current.total - previous.total)
-	return orchestration.Derived(min(busy/total, 1))
+	return measure.Derived(min(busy/total, 1))
 }
 
 // sampleLoad reads /proc/loadavg.
@@ -186,7 +187,7 @@ func (s *hostMetricsSampler) sampleLoad(sample *orchestration.HostMetrics) {
 		return
 	}
 	fields := strings.Fields(string(raw))
-	loads := []*orchestration.Reading{&sample.Load1, &sample.Load5, &sample.Load15}
+	loads := []*measure.Reading{&sample.Load1, &sample.Load5, &sample.Load15}
 	for i, load := range loads {
 		if i >= len(fields) {
 			s.warnOnce("loadavg", ErrHostMetricsMalformed)
@@ -197,7 +198,7 @@ func (s *hostMetricsSampler) sampleLoad(sample *orchestration.HostMetrics) {
 			s.warnOnce("loadavg", err)
 			return
 		}
-		*load = orchestration.Measured(value)
+		*load = measure.Measured(value)
 	}
 }
 
@@ -211,10 +212,10 @@ func (s *hostMetricsSampler) sampleMemory(sample *orchestration.HostMetrics) {
 	}
 	fields := parseMeminfo(raw)
 	if total, ok := fields["MemTotal"]; ok {
-		sample.MemTotalBytes = orchestration.Measured(total)
+		sample.MemTotalBytes = measure.Measured(total)
 	}
 	if available, ok := fields["MemAvailable"]; ok {
-		sample.MemAvailableBytes = orchestration.Measured(available)
+		sample.MemAvailableBytes = measure.Measured(available)
 	}
 }
 
@@ -225,8 +226,8 @@ func (s *hostMetricsSampler) sampleDisk(sample *orchestration.HostMetrics) {
 		s.warnOnce("statfs", err)
 		return
 	}
-	sample.DiskTotalBytes = orchestration.Measured(usage.total)
-	sample.DiskAvailableBytes = orchestration.Measured(usage.available)
+	sample.DiskTotalBytes = measure.Measured(usage.total)
+	sample.DiskAvailableBytes = measure.Measured(usage.available)
 }
 
 // warnOnce logs the first failure to read source. The signal is unread for

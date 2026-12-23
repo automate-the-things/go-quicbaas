@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"sync"
 	"testing"
 	"time"
@@ -77,10 +78,10 @@ func gpuSample(id string, watts float64) DeviceSample {
 		Kind:             DeviceGPU,
 		ID:               id,
 		Name:             "RTX",
-		PowerWatts:       Measured(watts),
-		Utilization:      Measured(0.9),
-		MemoryUsedBytes:  Measured(1024),
-		MemoryTotalBytes: Measured(4096),
+		PowerWatts:       measure.Measured(watts),
+		Utilization:      measure.Measured(0.9),
+		MemoryUsedBytes:  measure.Measured(1024),
+		MemoryTotalBytes: measure.Measured(4096),
 	}
 }
 
@@ -94,9 +95,9 @@ func TestDeviceSample_Validate(t *testing.T) {
 		"unread signals":      {DeviceSample{Kind: DeviceNPU, ID: "accel0"}, ""},
 		"unknown kind":        {DeviceSample{Kind: "fpga", ID: "x"}, "kind"},
 		"missing id":          {DeviceSample{Kind: DeviceGPU, ID: " "}, "id"},
-		"negative power":      {DeviceSample{Kind: DeviceGPU, ID: "g", PowerWatts: Measured(-1)}, "power_watts"},
-		"negative memory":     {DeviceSample{Kind: DeviceGPU, ID: "g", MemoryUsedBytes: Measured(-1)}, "memory_used_bytes"},
-		"utilization above 1": {DeviceSample{Kind: DeviceGPU, ID: "g", Utilization: Measured(1.5)}, "utilization"},
+		"negative power":      {DeviceSample{Kind: DeviceGPU, ID: "g", PowerWatts: measure.Measured(-1)}, "power_watts"},
+		"negative memory":     {DeviceSample{Kind: DeviceGPU, ID: "g", MemoryUsedBytes: measure.Measured(-1)}, "memory_used_bytes"},
+		"utilization above 1": {DeviceSample{Kind: DeviceGPU, ID: "g", Utilization: measure.Measured(1.5)}, "utilization"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -136,7 +137,7 @@ func TestFleetTelemetryStore_RecordFilesKnownReadingsOnly(t *testing.T) {
 	require.NoError(t, err)
 	at := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
 
-	npu := DeviceSample{Kind: DeviceNPU, ID: "accel0", Utilization: Derived(0.25)}
+	npu := DeviceSample{Kind: DeviceNPU, ID: "accel0", Utilization: measure.Derived(0.25)}
 	require.NoError(t, store.Record(context.Background(), "t1", "node-1", "gpu-01:9091", at,
 		[]DeviceSample{gpuSample("GPU-1", 300), npu}))
 
