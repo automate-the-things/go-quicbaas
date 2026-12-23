@@ -1,540 +1,126 @@
 # Security Hardening — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design, component boundaries and data flow. Feature folder: `docs/security-hardening/`.
 
-QuicBaaS implements defense-in-depth security with encryption, authentication, and compliance features.
+Hardening is a set of defaults and gates spread across the transports, the
+configuration validator and the server start. This page says where each one
+sits. Key management, the barrier, secrets and audit have their own folders:
+[`../kms/`](../kms/), [`../barrier/`](../barrier/), [`../secrets/`](../secrets/)
+and [`../audit-logging/`](../audit-logging/). Authorization decisions are made
+by go-qrdb ([docs](https://github.com/automate-the-things/go-qrdb/tree/main/docs));
+keys and certificates are held by go-xkms
+([docs](https://github.com/automate-the-things/go-xkms/tree/main/docs)).
 
-## Overview
-
-Security is built into every layer of QuicBaaS, from network encryption to field-level data protection.
-
-**Security Features:**
-- TLS 1.3 for data in crypto
-- Field-level encryption for data at rest
-- Integrated Key Management System (KMS)
-- FIPS 140-3 compliance mode
-- Authentication and authorization
-- Audit logging
-- Secrets management
-
-## Encryption
-
-### Data in Crypto
-
-All network communication is encrypted using TLS 1.3.
-
-**Configuration:**
-```yaml
-server:
-  tls:
-    enabled: true
-    cert_file: /path/to/cert.pem
-    key_file: /path/to/key.pem
-    ca_file: /path/to/ca.pem  # For mTLS
-    min_version: "1.3"
-```
-
-**Features:**
-- Perfect Forward Secrecy (PFS)
-- Strong cipher suites only
-- Certificate validation
-- mTLS for mutual authentication
-
-**Supported Protocols:**
-- gRPC over TLS
-- HTTPS for REST API
-- QUIC with built-in TLS 1.3
-
-### Data at Rest
-
-Field-level encryption protects sensitive data in storage.
-
-**Architecture:**
-```
-┌──────────────────────────────────────┐
-│         Application Data              │
-│  ┌────────────────────────────────┐  │
-│  │  Public Fields                 │  │
-│  │  • ID: 12345                   │  │
-│  │  • Type: "user"                │  │
-│  └────────────────────────────────┘  │
-│                                       │
-│  ┌────────────────────────────────┐  │
-│  │  Encrypted Fields              │  │
-│  │  • SSN: [encrypted]            │  │
-│  │  • CreditCard: [encrypted]     │  │
-│  │  • Email: [encrypted]          │  │
-│  └────────────────────────────────┘  │
-└──────────────────────────────────────┘
-           ↓
-┌──────────────────────────────────────┐
-│         Encryption Layer              │
-│  • AES-128-GCM or AES-256-GCM        │
-│  • Per-field encryption keys         │
-│  • Automatic key rotation            │
-└──────────────────────────────────────┘
-           ↓
-┌──────────────────────────────────────┐
-│         PebbleDB Storage              │
-│  • Binary encoding (MessagePack)     │
-│  • Compressed with Snappy/Zstd       │
-└──────────────────────────────────────┘
-```
-
-**Entity-Level Configuration:**
-```go
-type User struct {
-    ID        uint64 `json:"id"`
-    Email     string `json:"email" encrypt:"true"`
-    SSN       string `json:"ssn" encrypt:"true"`
-    CreditCard string `json:"credit_card" encrypt:"true"`
-    Name      string `json:"name"` // Not encrypted
-}
-```
-
-**Encryption Algorithms:**
-- AES-128-GCM (default)
-- AES-256-GCM (high security mode)
-- ChaCha20-Poly1305 (alternative)
-
-## Key Management System (KMS)
-
-Integrated KMS manages encryption keys with automatic rotation and auditing.
-
-### Architecture
+## Layers
 
 ```
-┌─────────────────────────────────────────────┐
-│          KMS Components                      │
-│  ┌────────────────────────────────────────┐ │
-│  │  Key Manager                            │ │
-│  │  • DEK (Data Encryption Keys)          │ │
-│  │  • KEK (Key Encryption Keys)           │ │
-│  │  • Master Key                          │ │
-│  └────────────────────────────────────────┘ │
-│                                              │
-│  ┌────────────────────────────────────────┐ │
-│  │  Key Rotation Engine                   │ │
-│  │  • Automatic rotation schedule         │ │
-│  │  • Background re-encryption            │ │
-│  │  • Version tracking                    │ │
-│  └────────────────────────────────────────┘ │
-│                                              │
-│  ┌────────────────────────────────────────┐ │
-│  │  Storage Backends                      │ │
-│  │  • Raft-based distributed storage     │ │
-│  │  • HashiCorp Vault integration        │ │
-│  │  • AWS/GCP/Azure KMS integration      │ │
-│  └────────────────────────────────────────┘ │
-└─────────────────────────────────────────────┘
+client
+  │ TLS (the node's listeners are TLS-only)
+  ▼
+listener on server.host (or the per-protocol bind_address), loopback by default
+  │
+  ▼
+transport protections (REST middleware / gRPC interceptors)   — api.md
+  │
+  ▼
+sealed-window gate: while the barrier is sealed, only the allowlist answers
+  │
+  ▼
+authorization gate: default-deny, decided by go-qrdb
+  │
+  ▼
+handlers and services
 ```
 
-### Key Hierarchy
+## Configuration gates at start
 
-```
-Master Key (HSM or secure storage)
-    ↓
-Key Encryption Keys (KEK)
-    ↓
-Data Encryption Keys (DEK)
-    ↓
-Encrypted Application Data
-```
+`pkg/config/validator.go` refuses to start a node whose configuration would
+weaken this posture:
 
-### Configuration
+| Gate | Refuses when | Key reported |
+|---|---|---|
+| Fail-open authorization | `security.require_authz` is false, REST, gRPC or MCP is enabled, and `security.insecure_dev_mode` is not true | `security.require_authz` |
+| TLS for network serving | REST, gRPC or MCP is enabled without TLS | `security.tls_enabled` |
+| One listen host | Two enabled listeners among REST, gRPC and MCP resolve to different hosts (`ServerConfig.NodeListenHost`) | the first disagreeing `server.*.bind_address` |
+| Rate limit | `server.rest.rate_limit` is below `-1` | `server.rest.rate_limit` |
 
-```yaml
-kms:
-  enabled: true
-  backend: "raft"  # or "vault"
-  master_key_path: /secure/master.key
-  rotation:
-    enabled: true
-    interval: 720h  # 30 days
-  backends:
-    vault:
-      address: https://vault.example.com
-      token: ${VAULT_TOKEN}
-      mount: quicbaas/kms
-```
+TLS has no configuration key (`SecurityConfig.TLSEnabled` is not read from
+the file or the environment), so the TLS gate only fires for an in-process
+caller that clears the field. The Unix socket is not a network transport and
+does not trigger the authorization gate.
 
-### Operations
+## Transport security
 
-**Create Encryption Key:**
-```go
-key, err := kmsClient.CreateKey(ctx, &pb.CreateKeyRequest{
-    Name: "user-data-key",
-    Algorithm: pb.Algorithm_AES_256_GCM,
-    RotationPeriod: 30 * 24 * time.Hour,
-})
-```
+- The REST, gRPC and MCP listeners run on the embedded go-qrdb node's unified
+  server, whose transports are TLS-only.
+- The REST server's own TLS configuration (`pkg/api/rest/server.go`), the gRPC
+  server and client (`pkg/api/grpc/tls.go`, `client_options.go`) and the REST
+  client (`pkg/api/rest/client.go`) set TLS 1.3 as the minimum version. So
+  does the fleet spawn server (`pkg/fleet/spawn_server_auth.go`).
+- The fleet enrollment client (`pkg/fleet/enrollment.go`) and the deploy
+  preflight check (`pkg/fleet/deploy/preflight.go`) accept TLS 1.2.
+- Client certificates: `security.tls_client_auth` turns on client
+  authentication; by default a certificate is verified if given.
+  `security.require_mtls` requires one that chains to the trusted CA.
+- Raft traffic between nodes uses mutual TLS by default (`raft.mutual_tls`),
+  with `raft.tls_cert_file`, `raft.tls_key_file` and `raft.tls_ca_file`.
 
-**Encrypt Data:**
-```go
-ciphertext, err := kmsClient.Encrypt(ctx, &pb.EncryptRequest{
-    KeyName: "user-data-key",
-    Plaintext: []byte("sensitive data"),
-})
-```
+## Ingress
 
-**Rotate Key:**
-```go
-err := kmsClient.RotateKey(ctx, &pb.RotateKeyRequest{
-    KeyName: "user-data-key",
-})
-```
-
-## FIPS 140-3 Compliance
-
-QuicBaaS supports FIPS mode for government and regulated environments.
-
-### FIPS Mode
-
-When compiled with FIPS support:
-- Uses BoringSSL (FIPS 140-3 validated)
-- Enforces FIPS-approved algorithms
-- Validates kernel FIPS mode
-- Rejects non-compliant operations
-
-**Build with FIPS:**
-```bash
-make build-fips
-```
-
-**Runtime Check:**
-```go
-if security.IsFIPSMode() {
-    // Running in FIPS mode
-    log.Info("FIPS 140-3 mode enabled")
-}
-```
-
-**FIPS-Approved Algorithms:**
-- AES-128-GCM, AES-256-GCM
-- SHA-256, SHA-384, SHA-512
-- RSA 2048/3072/4096
-- ECDSA P-256/P-384
-- TLS 1.3
-
-## Authentication
-
-### API Keys
-
-Token-based authentication for programmatic access.
-
-**Key Format:**
-```
-sk_live_<random>     # Production keys
-sk_test_<random>     # Test environment keys
-```
-
-**Configuration:**
-```yaml
-security:
-  api_keys:
-    enabled: true
-    key_file: /etc/quicbaas/api_keys.yaml
-    rotation_days: 90
-```
-
-**API Keys File:**
-```yaml
-keys:
-  - key: sk_live_abc123xyz
-    name: production-app
-    permissions:
-      - kv:read
-      - kv:write
-    expires: 2025-12-31
-
-  - key: sk_test_def456uvw
-    name: test-environment
-    permissions:
-      - kv:*
-    expires: never
-```
-
-**Usage:**
-```bash
-# REST API
-curl -H "Authorization: Bearer sk_live_abc123xyz" \
-  http://localhost:8080/api/v1/kv/user:123
-
-# gRPC
-md := metadata.New(map[string]string{
-    "authorization": "Bearer sk_live_abc123xyz",
-})
-ctx := metadata.NewOutgoingContext(context.Background(), md)
-```
-
-### mTLS (Mutual TLS)
-
-Certificate-based authentication for service-to-service communication.
-
-**Server Configuration:**
-```yaml
-server:
-  tls:
-    enabled: true
-    cert_file: /path/to/server.crt
-    key_file: /path/to/server.key
-    client_ca_file: /path/to/client-ca.crt
-    require_client_cert: true
-```
-
-**Client Configuration:**
-```go
-// Load client certificate
-cert, _ := tls.LoadX509KeyPair("client.crt", "client.key")
-
-// Load CA cert
-caCert, _ := os.ReadFile("ca.crt")
-caCertPool := x509.NewCertPool()
-caCertPool.AppendCertsFromPEM(caCert)
-
-// Configure TLS
-tlsConfig := &tls.Config{
-    Certificates: []tls.Certificate{cert},
-    RootCAs:      caCertPool,
-}
-
-// Connect with mTLS
-creds := credentials.NewTLS(tlsConfig)
-conn, _ := grpc.Dial("localhost:50051",
-    grpc.WithTransportCredentials(creds))
-```
+- `server.host` defaults to `127.0.0.1`. `quicbaasd --http-address` sets it.
+- `server.rest.bind_address`, `server.grpc.bind_address` and
+  `server.mcp.bind_address` may override it, but the enabled listeners must
+  agree on one host.
+- `server.sealed_bind_host` binds the pre-unseal surface independently and
+  defaults to loopback, so a node that serves its API on every interface does
+  not also publish the unseal surface.
+- `server.trusted_proxies` lists the proxies whose `X-Forwarded-For` and
+  `X-Real-IP` headers are believed. Every other request is attributed to its
+  transport peer.
 
 ## Authorization
 
-### Role-Based Access Control (RBAC)
+- `security.require_authz` (default `true`) puts a default-deny scope and RBAC
+  gate on the network transports: a request that is not public and not
+  cluster mTLS must carry a valid platform token with the required scope.
+- `security.authz_mode` sets whether a token's liveness is checked online in
+  addition to its signed scopes: `offline`, `online`, or `hybrid` (the
+  default), which caches a positive answer for `security.liveness_cache_ttl`
+  (15 s by default). A tenant setting can override the mode.
+- On MCP, a tool with no permission mapping is denied and is not listed in
+  `tools/list`.
 
-RBAC provides fine-grained permissions for QuicBaaS operations. The IAM service (`pkg/service/iam_service.go`) implements user, role, and group management with the authorization framework defined in `pkg/interfaces/authz.go`.
+## FIPS 140-3 mode
 
-**Roles:**
-```yaml
-roles:
-  - name: admin
-    permissions:
-      - kv:*
-      - cluster:*
-      - vector:*
+`security.fips_mode` (or `--fips`) asks for FIPS mode. At start the server
+checks `crypto/fips140.Enabled()` (`pkg/fips`):
 
-  - name: developer
-    permissions:
-      - kv:read
-      - kv:write
-      - vector:read
-      - vector:write
+- In a build made with `GOFIPS140` (`make build-fips`, which writes
+  `quicbaasd-fips` and the matching CLI), the check passes and the server logs
+  the crypto provider and the kernel FIPS status.
+- In any other build the server logs a warning and **starts anyway**.
 
-  - name: read-only
-    permissions:
-      - kv:read
-      - vector:read
-```
+With FIPS mode on, these parts refuse what FIPS does not approve:
 
-**User Assignment:**
-```yaml
-users:
-  - email: alice@example.com
-    roles: [admin]
+- DEK algorithms, at config validation (`pkg/config/kms_fips.go`) and in the
+  KMS service (`pkg/service/kms_dek_fips.go`);
+- the WebSocket transport, which is unavailable in FIPS-only mode
+  (`pkg/api/websocket`);
+- the signal bridge (`pkg/signalbridge/fips.go`);
+- the SSH algorithms of a remote deploy (`pkg/fleet/deploy/fips.go`);
+- HMAC secrets for JWTs below the FIPS minimum (`pkg/xkms/jwt_fips.go`).
 
-  - email: bob@example.com
-    roles: [developer]
-```
+## Remote deploy host keys
 
-## Secrets Management
+`pkg/fleet/deploy` verifies SSH host keys fail-closed: a dial with no host-key
+policy is refused unless the spec sets `InsecureHostKey`, which accepts any
+host key.
 
-Secure storage and management of application secrets.
+## Agent image trust
 
-### Crypto Encryption
-
-Encrypt/decrypt data without storing it.
-
-**Use Cases:**
-- Payment processing
-- PII encryption
-- Temporary data encryption
-
-**API:**
-```bash
-# Encrypt data
-quicbaas kms encrypt --key payment-key --plaintext "4111-1111-1111-1111"
-
-# Decrypt data
-quicbaas kms decrypt --key payment-key --ciphertext "..."
-```
-
-### Static Secrets
-
-Store secrets with versioning and audit trail.
-
-**API:**
-```bash
-# Store secret
-quicbaas secrets put database/password --value "super-secret"
-
-# Retrieve secret
-quicbaas secrets get database/password
-
-# List secret versions
-quicbaas secrets versions database/password
-
-# Rotate secret
-quicbaas secrets rotate database/password --value "new-secret"
-```
-
-**Configuration:**
-```yaml
-secrets:
-  enabled: true
-  encryption_key: /secure/secrets-key
-  versioning: true
-  max_versions: 10
-```
-
-## Audit Logging
-
-Track all security-relevant operations.
-
-### Logged Events
-
-```go
-type AuditEvent struct {
-    Timestamp   time.Time
-    User        string
-    Operation   string
-    Resource    string
-    Result      string  // success, failure
-    IPAddress   string
-    Details     map[string]interface{}
-}
-```
-
-**Logged Operations:**
-- Key creation/rotation
-- Secret access
-- Encryption/decryption
-- Authentication attempts
-- Permission changes
-- Cluster configuration changes
-
-### Configuration
-
-```yaml
-audit:
-  enabled: true
-  log_file: /var/log/quicbaas/audit.log
-  log_level: info
-  format: json
-  retention_days: 365
-```
-
-### Example Log Entry
-
-```json
-{
-  "timestamp": "2025-12-19T10:30:45Z",
-  "user": "alice@example.com",
-  "operation": "kms.encrypt",
-  "resource": "user-data-key",
-  "result": "success",
-  "ip_address": "203.0.113.100",
-  "details": {
-    "key_version": 3,
-    "algorithm": "AES-256-GCM"
-  }
-}
-```
-
-## Security Best Practices
-
-### Network Security
-
-1. **Always use TLS** - Enable TLS for all deployments
-2. **Use mTLS for services** - Mutual authentication between services
-3. **Firewall rules** - Restrict access to QuicBaaS ports
-4. **Network segmentation** - Isolate database network
-
-### Key Management
-
-1. **Rotate keys regularly** - Enable automatic key rotation
-2. **Secure master key** - Store master key in HSM or secure vault
-3. **Separate DEKs** - Use different keys for different data types
-4. **Backup keys securely** - Encrypted backups with offline storage
-
-### Access Control
-
-1. **Principle of least privilege** - Grant minimum required permissions
-2. **Strong API keys** - Use cryptographically random keys
-3. **Key expiration** - Set expiration dates for all keys
-4. **Regular audits** - Review access logs periodically
-
-### Compliance
-
-1. **Enable audit logging** - Track all security events
-2. **Data retention policies** - Define and enforce retention
-3. **Encryption at rest** - Encrypt sensitive fields
-4. **FIPS mode for regulated environments**
-
-## Troubleshooting
-
-### TLS Issues
-
-**Problem:** Certificate validation failures
-
-**Solution:**
-```bash
-# Check certificate
-openssl x509 -in cert.pem -text -noout
-
-# Verify certificate chain
-openssl verify -CAfile ca.pem cert.pem
-
-# Test TLS connection
-openssl s_client -connect localhost:50051 -showcerts
-```
-
-### KMS Issues
-
-**Problem:** Key not found
-
-**Solution:**
-```bash
-# List all keys
-quicbaas kms list-keys
-
-# Check key status
-quicbaas kms describe-key --name user-data-key
-```
-
-### FIPS Mode
-
-**Problem:** Algorithm not FIPS-compliant
-
-**Solution:**
-- Check `/proc/sys/crypto/fips_enabled` (should be 1)
-- Review algorithm configuration
-- Rebuild with FIPS-compliant BoringSSL
-
-## References
-
-### Implementation
-- **Security Package** - `pkg/security/`
-- **KMS** - `pkg/kms/` (being removed; key management is go-xkms's, see [SPEC](../SPEC.md) row `kms`)
-- **TLS Configuration** - `pkg/config/tls.go`
-- **Audit Logging** - `pkg/audit/`
-
-### Documentation
-- **KMS Design** - [Key Management — Architecture](../../../go-xkms/docs/key-management/architecture.md) (go-xkms); QuicBaaS's surface: [../kms/architecture.md](../kms/architecture.md)
-- **Secrets Management** - `../features/SECRETS.md`
-- **Security Features** - `../features/SECURITY_FEATURES.md`
-
-### Standards
-- **FIPS 140-3** - [NIST Standard](https://csrc.nist.gov/publications/detail/fips/140/3/final)
-- **TLS 1.3** - [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446)
-
----
-
-**Last Updated:** 2025-12-19
-**Version:** 0.3.0
+`pkg/orchestration` resolves a trust level for each agent execution: `none`,
+`pinned` (an immutable image digest, checked after launch, with optional
+detached signature material), `attested` (plus a host TPM quote) or
+`measured` (plus the image and configuration digest extended into a PCR). A
+required level that the host cannot meet is refused.
