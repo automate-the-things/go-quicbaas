@@ -348,14 +348,16 @@ message GetTLSConfigRequest {
   // IsServer indicates if this is a server-side configuration.
   bool is_server = 3;
 
-  // Field 4 was min_version. Every configuration is TLS 1.3 and no request
-  // selects a version; a request that still sets it is refused.
+  // Field 4 was the minimum TLS version. The configuration is TLS 1.3 only,
+  // and a request that still carries the field is refused.
   reserved 4;
   reserved "min_version";
 }
 
 // GetTLSConfigResponse returns TLS configuration details.
 // Note: The actual tls.Config is constructed client-side from these parameters.
+// The configuration is TLS 1.3 only: it carries no version, and a client
+// builds it with a minimum of TLS 1.3.
 message GetTLSConfigResponse {
   // CertificatePEM is the certificate in PEM format.
   string certificate_pem = 1;
@@ -375,7 +377,7 @@ message GetTLSConfigResponse {
   // IsServer indicates if this is server-side config.
   bool is_server = 6;
 
-  // Field 7 was min_version. Every configuration is TLS 1.3.
+  // Field 7 was the minimum TLS version. The configuration is TLS 1.3 only.
   reserved 7;
   reserved "min_version";
 

@@ -27,6 +27,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -830,19 +831,14 @@ func TestHandleGetCACertificate(t *testing.T) {
 // Test HandleGetTLSConfig
 // =============================================================================
 
-// acceptingTLSConfigService answers every GetTLSConfig, so a refusal in a test
-// is the handler's.
-func acceptingTLSConfigService() *MockCertificateService {
-	svc := &MockCertificateService{}
-	svc.On("GetTLSConfig", mock.Anything, mock.Anything).Return(&service.GetTLSConfigResponse{Config: &tls.Config{}}, nil).Maybe()
-	return svc
-}
-
 func TestHandleGetTLSConfig(t *testing.T) {
 	tests := []struct {
-		name           string
-		body           interface{}
-		setupMock      func(*testutil.MockQuicBaaS)
+		name      string
+		body      interface{}
+		setupMock func(*testutil.MockQuicBaaS)
+		// refused marks a request that must be answered without a call to the
+		// certificate service.
+		refused        bool
 		expectedStatus int
 		checkResponse  func(*testing.T, *httptest.ResponseRecorder)
 	}{
@@ -893,9 +889,7 @@ func TestHandleGetTLSConfig(t *testing.T) {
 		},
 		{
 			name: "get TLS config with minimal settings",
-			body: GetTLSConfigRESTRequest{
-				ServerName: "example.com",
-			},
+			body: GetTLSConfigRESTRequest{},
 			setupMock: func(m *testutil.MockQuicBaaS) {
 				mockCertSvc := &MockCertificateService{}
 				mockCertSvc.On("GetTLSConfig", mock.Anything, mock.Anything).Return(&service.GetTLSConfigResponse{
@@ -918,21 +912,29 @@ func TestHandleGetTLSConfig(t *testing.T) {
 			},
 		},
 		{
-			name:           "min_version is an unknown field",
-			body:           `{"server_name":"example.com","min_version":"1.3"}`,
-			setupMock:      func(m *testutil.MockQuicBaaS) { m.CertificateSvc = acceptingTLSConfigService() },
+			name:           "min_version 1.2 is refused",
+			body:           `{"server_name":"example.com","min_version":"1.2"}`,
+			refused:        true,
+			expectedStatus: http.StatusBadRequest,
+			checkResponse:  checkRefusedField("min_version"),
+		},
+		{
+			name:           "min_version 1.3 is refused",
+			body:           `{"min_version":"1.3"}`,
+			refused:        true,
+			expectedStatus: http.StatusBadRequest,
+			checkResponse:  checkRefusedField("min_version"),
+		},
+		{
+			name:           "trailing data is refused",
+			body:           `{"server_name":"example.com"} {"is_server":true}`,
+			refused:        true,
 			expectedStatus: http.StatusBadRequest,
 			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
 				var errResp ErrorResponse
-				assert.NoError(t, json.NewDecoder(w.Body).Decode(&errResp))
-				assert.Contains(t, errResp.Error, "min_version")
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp))
+				assert.Contains(t, errResp.Error, "trailing data")
 			},
-		},
-		{
-			name:           "data after the JSON body",
-			body:           `{"server_name":"example.com"}{"min_version":"1.2"}`,
-			setupMock:      func(m *testutil.MockQuicBaaS) { m.CertificateSvc = acceptingTLSConfigService() },
-			expectedStatus: http.StatusBadRequest,
 		},
 		{
 			name: "certificate service not available",
@@ -966,7 +968,13 @@ func TestHandleGetTLSConfig(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			server, mockService, cleanup := setupMockServer(t)
 			defer cleanup()
-			tt.setupMock(mockService)
+			var refusedSvc *MockCertificateService
+			if tt.refused {
+				refusedSvc = &MockCertificateService{}
+				mockService.CertificateSvc = refusedSvc
+			} else {
+				tt.setupMock(mockService)
+			}
 
 			var bodyBytes []byte
 			if tt.body == nil {
@@ -987,7 +995,20 @@ func TestHandleGetTLSConfig(t *testing.T) {
 			if tt.checkResponse != nil {
 				tt.checkResponse(t, w)
 			}
+			if refusedSvc != nil {
+				refusedSvc.AssertNotCalled(t, "GetTLSConfig", mock.Anything, mock.Anything)
+			}
 		})
+	}
+}
+
+// checkRefusedField asserts that a 400 answer names the refused field.
+func checkRefusedField(field string) func(*testing.T, *httptest.ResponseRecorder) {
+	return func(t *testing.T, w *httptest.ResponseRecorder) {
+		t.Helper()
+		var errResp ErrorResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp))
+		assert.Contains(t, errResp.Error, field)
 	}
 }
 

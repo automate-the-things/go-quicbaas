@@ -448,12 +448,16 @@ func TestCertificateRESTHandler_GetTLSConfig_HappyPath(t *testing.T) {
 		if r.URL.Path != "/api/v1/certificate/tls-config" {
 			t.Errorf("expected /api/v1/certificate/tls-config, got %s", r.URL.Path)
 		}
-		var req getTLSConfigRESTRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Fatalf("failed to decode request: %v", err)
+		var raw map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("failed to decode request: %v", err)
+			return
 		}
-		if req.ServerName != "node1.example.com" {
-			t.Errorf("expected ServerName 'node1.example.com', got %q", req.ServerName)
+		if raw["server_name"] != "node1.example.com" {
+			t.Errorf("expected server_name 'node1.example.com', got %v", raw["server_name"])
+		}
+		if _, ok := raw["min_version"]; ok {
+			t.Errorf("request body must not carry min_version, got %v", raw)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(getTLSConfigRESTResponse{Configured: true})

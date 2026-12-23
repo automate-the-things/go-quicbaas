@@ -28,7 +28,6 @@ import (
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
-	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -764,6 +763,35 @@ func TestCertificateGetTLSConfig(t *testing.T) {
 		mockCertSvc.AssertExpectations(t)
 	})
 
+	t.Run("refuses an undeclared argument", func(t *testing.T) {
+		log := createTestLogger(t)
+		mockCertSvc := new(MockCertificateService)
+		mockSvc := newTestQuicBaaSWithCertificateService(mockCertSvc)
+		registry := NewToolRegistry(mockSvc, log)
+
+		for _, version := range []string{"1.2", "1.3"} {
+			args := map[string]interface{}{
+				"server_name": "test.example.com",
+				"min_version": version,
+			}
+			result, err := registry.ExecuteTool(context.Background(), "quicbaas_certificate_get_tls_config", args)
+			require.Error(t, err, "min_version %s", version)
+			assert.Nil(t, result)
+			assert.Contains(t, err.Error(), "min_version")
+			assert.Contains(t, err.Error(), "unknown argument")
+		}
+
+		// Several undeclared names: the first in sorted order is the one named.
+		_, err := registry.ExecuteTool(context.Background(), "quicbaas_certificate_get_tls_config", map[string]interface{}{
+			"zz_extra": "x", "min_version": "1.3", "aa_extra": "y",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "aa_extra")
+		assert.NotContains(t, err.Error(), "min_version")
+
+		mockCertSvc.AssertNotCalled(t, "GetTLSConfig", mock.Anything, mock.Anything)
+	})
+
 	t.Run("success with nil config", func(t *testing.T) {
 		log := createTestLogger(t)
 		mockCertSvc := new(MockCertificateService)
@@ -785,21 +813,6 @@ func TestCertificateGetTLSConfig(t *testing.T) {
 		assert.Equal(t, false, resultMap["configured"])
 
 		mockCertSvc.AssertExpectations(t)
-	})
-
-	t.Run("min_version is an unknown argument", func(t *testing.T) {
-		mockCertSvc := new(MockCertificateService)
-		mockCertSvc.On("GetTLSConfig", mock.Anything, mock.Anything).Return(&service.GetTLSConfigResponse{
-			Config: &tls.Config{MinVersion: tls.VersionTLS13},
-		}, nil).Maybe()
-		registry := NewToolRegistry(newTestQuicBaaSWithCertificateService(mockCertSvc), createTestLogger(t))
-
-		_, err := registry.ExecuteTool(context.Background(), "quicbaas_certificate_get_tls_config",
-			map[string]interface{}{"server_name": "test.example.com", "min_version": "1.3"})
-		var invalid *api.InvalidInputError
-		require.ErrorAs(t, err, &invalid)
-		assert.Contains(t, invalid.Message, "min_version")
-		mockCertSvc.AssertNotCalled(t, "GetTLSConfig", mock.Anything, mock.Anything)
 	})
 
 	t.Run("error from service", func(t *testing.T) {

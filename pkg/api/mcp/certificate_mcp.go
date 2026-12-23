@@ -19,7 +19,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"sort"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -252,14 +252,13 @@ func (r *ToolRegistry) handleCertificateGetCA(ctx context.Context, svc service.C
 	}, nil
 }
 
-// handleCertificateGetTLSConfig handles the quicbaas_certificate_get_tls_config
-// tool. An argument the tool's schema does not define, such as the removed
-// min_version, is refused.
+// handleCertificateGetTLSConfig handles the quicbaas_certificate_get_tls_config tool.
 func (r *ToolRegistry) handleCertificateGetTLSConfig(ctx context.Context, svc service.CertificateService, args map[string]interface{}) (interface{}, error) {
-	for _, name := range toolArgNames(args) {
-		if _, ok := CertificateGetTLSConfigTool.InputSchema.Properties[name]; !ok {
-			return nil, api.NewInvalidInputError(fmt.Sprintf("unknown argument %q", name))
-		}
+	// The configuration is TLS 1.3 only. An argument the tool does not
+	// declare, min_version among them, is refused rather than ignored; the
+	// names are taken in sorted order so that the answer is the same each time.
+	if unknown := undeclaredArguments(args, CertificateGetTLSConfigTool.InputSchema.Properties); len(unknown) > 0 {
+		return nil, api.NewInvalidFormatMessageError(unknown[0], "unknown argument")
 	}
 
 	req := &service.GetTLSConfigRequest{
@@ -288,6 +287,19 @@ func (r *ToolRegistry) handleCertificateGetTLSConfig(ctx context.Context, svc se
 	}
 
 	return result, nil
+}
+
+// undeclaredArguments returns, in sorted order, the names in args that are not
+// properties of the tool's input schema.
+func undeclaredArguments(args map[string]interface{}, properties map[string]Property) []string {
+	var unknown []string
+	for name := range args {
+		if _, ok := properties[name]; !ok {
+			unknown = append(unknown, name)
+		}
+	}
+	sort.Strings(unknown)
+	return unknown
 }
 
 // isCertificateTool returns true if the tool name is a Certificate tool.
