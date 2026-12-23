@@ -118,11 +118,13 @@ func TestXKMSLoginExchangePIVTenantBearer(t *testing.T) {
 	})
 }
 
-// TestXKMSLoginExchangePasskey creates a system-tenant user active through
-// REST as the system admin, enrolls a passkey for it at the system tenant's
-// passkey route, logs in with it and checks the platform tokens the exchange answers: token equals access_token, the kid
-// is in the JWKS, userinfo accepts the bearer, refresh rotates and logout
-// revokes.
+// TestXKMSLoginExchangePasskey has the system admin create, through REST, a
+// role holding users:list in the system tenant and a system-tenant user
+// holding it, since a user is created with at least one role. It enrolls a
+// passkey for that user at the system tenant's passkey route, logs in with it
+// and checks the platform tokens the exchange answers: token equals
+// access_token, the kid is in the JWKS, userinfo accepts the bearer, refresh
+// rotates and logout revokes.
 func TestXKMSLoginExchangePasskey(t *testing.T) {
 	rest := xkxRESTEndpoint(t)
 
@@ -130,8 +132,7 @@ func TestXKMSLoginExchangePasskey(t *testing.T) {
 		client := helpers.NewHTTPClient(xkxRequestTimeout)
 		email := UniqueKey("xkx-passkey") + "@example.com"
 
-		sysBearer := helpers.AuthPIV(t, rest)
-		invite := xkxCreateTenantUserAs(t, client, rest, tenantctx.SystemTenantID, sysBearer, email)
+		invite := xkxCreateUserWithRole(t, client, rest, tenantctx.SystemTenantID, email)
 
 		access, refresh := xkxPasskeyLoginAt(t, client, rest, email, tenantctx.SystemTenantID, invite)
 
@@ -174,48 +175,28 @@ func TestXKMSLoginExchangePasskeyTenantBearer(t *testing.T) {
 	})
 }
 
-// xkxCreateTenantUser creates the user email in tenant through REST as the
-// tenant's admin and has the system admin bind it to a fresh role holding users:list, so the
-// tenant's user list is a route the user's own bearer may reach. It returns
-// the user's one-time invite token.
+// xkxCreateTenantUser has the system admin create a role holding users:list
+// in tenant and the user email holding it, so the tenant's user list is a
+// route the user's own bearer may reach. It returns the user's one-time
+// invite token.
 func xkxCreateTenantUser(t *testing.T, client *http.Client, rest string, tenant *helpers.ProvisionedTenant, email string) string {
 	t.Helper()
-	return xkxCreateTenantUserAs(t, client, rest, tenant.TenantID, tenant.AdminBearer, email)
+	return xkxCreateUserWithRole(t, client, rest, tenant.TenantID, email)
 }
 
-// xkxCreateTenantUserAs creates the user email, enabled, in tenantID through
-// REST with bearer and, as the system admin, binds it to a fresh role holding
-// users:list. It returns the invite token the create answer carries: the
-// account is pending until its holder activates it with a first credential.
-func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, bearer, email string) string {
+// xkxCreateUserWithRole has the system admin create, in tenantID through
+// REST, a fresh role holding users:list and then the user email, enabled,
+// holding that role: a user is created with at least one role, and roles,
+// like a create that names them, are the system admin's to write. It returns
+// the invite token the create answer carries: the account is pending until
+// its holder activates it with a first credential.
+func xkxCreateUserWithRole(t *testing.T, client *http.Client, rest, tenantID, email string) string {
 	t.Helper()
-	headers := map[string]string{"Authorization": "Bearer " + bearer}
+	headers := map[string]string{"Authorization": "Bearer " + helpers.AuthPIV(t, rest)}
 	base := rest + "/api/v1/tenants/" + tenantID
 
-	// A user is created with a username (3-64 letters, digits, dashes or
-	// underscores): the email's unique local part.
-	username, _, _ := strings.Cut(email, "@")
-	status, _, raw := xkxDo(t, client, http.MethodPost, base+"/users", headers, map[string]any{
-		"username": username,
-		"email":    email,
-		"name":     "XKMS Tenant Passkey",
-		"enabled":  true,
-	})
-	if status != http.StatusOK && status != http.StatusCreated {
-		t.Fatalf("POST %s/users: status %d: %s", base, status, raw)
-	}
-	var user map[string]any
-	if err := json.Unmarshal(raw, &user); err != nil {
-		t.Fatalf("decode user create answer: %v: %s", err, raw)
-	}
-	userID := xkxStringField(t, user, "id")
-	invite := xkxStringField(t, user, "invite_token")
-
-	// Roles and their bindings are the system admin's to write: a tenant
-	// admin is refused them as a system-tenant permission.
-	sysHeaders := map[string]string{"Authorization": "Bearer " + helpers.AuthPIV(t, rest)}
 	roleID := UniqueKey("xkx-users-list")
-	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/roles", sysHeaders, map[string]any{
+	status, _, raw := xkxDo(t, client, http.MethodPost, base+"/roles", headers, map[string]any{
 		"id":          roleID,
 		"name":        roleID,
 		"permissions": []string{"users:list"},
@@ -224,11 +205,24 @@ func xkxCreateTenantUserAs(t *testing.T, client *http.Client, rest, tenantID, be
 		t.Fatalf("POST %s/roles: status %d: %s", base, status, raw)
 	}
 
-	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/users/"+userID+"/roles", sysHeaders, map[string]any{"role_id": roleID})
-	if status != http.StatusOK && status != http.StatusCreated && status != http.StatusNoContent {
-		t.Fatalf("POST %s/users/%s/roles: status %d: %s", base, userID, status, raw)
+	// A user is created with a username (3-64 letters, digits, dashes or
+	// underscores): the email's unique local part.
+	username, _, _ := strings.Cut(email, "@")
+	status, _, raw = xkxDo(t, client, http.MethodPost, base+"/users", headers, map[string]any{
+		"username": username,
+		"email":    email,
+		"name":     "XKMS Tenant Passkey",
+		"enabled":  true,
+		"roles":    []string{roleID},
+	})
+	if status != http.StatusOK && status != http.StatusCreated {
+		t.Fatalf("POST %s/users: status %d: %s", base, status, raw)
 	}
-	return invite
+	var user map[string]any
+	if err := json.Unmarshal(raw, &user); err != nil {
+		t.Fatalf("decode user create answer: %v: %s", err, raw)
+	}
+	return xkxStringField(t, user, "invite_token")
 }
 
 // xkxPasskeyLoginAt activates the pending account email of tenantID with a
