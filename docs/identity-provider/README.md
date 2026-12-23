@@ -18,7 +18,7 @@ The contract is the protobuf service `IdentityProvider` in `api/proto/idp/idp.pr
 | `OffboardTenant` | Remove the tenant's application and groups at the provider. |
 | `Health` | Report whether the provider can serve the tenant's organisation. |
 
-The host hands the provider the secret for each call (`ProviderCredential`); the provider stores none.
+The host hands the provider the secret for each call (`ProviderCredential`).
 
 A provider returns claims only: the contract has no call that writes a role, and a user's roles come only from the stored mappings.
 
