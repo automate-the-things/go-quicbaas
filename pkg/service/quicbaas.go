@@ -5574,10 +5574,10 @@ func (s *quicBaaS) SetPolicyDocumentService(svc documents.Servicer) {
 	s.policyDocumentService.Store(&policyDocumentsHolder{servicer: svc})
 }
 
-// SetProjectInUseChecker wires the checker project deletes are checked
-// against, so a project in use is refused rather than deleted out from under
-// the layer that uses it.
-func (s *quicBaaS) SetProjectInUseChecker(checker ProjectInUseChecker) {
+// SetProjectBindingReader wires the project-in-use checker project deletes
+// are checked against (the SDLC's binding store on a node today), so a
+// project in use is refused rather than deleted out from under its use.
+func (s *quicBaaS) SetProjectBindingReader(checker ProjectInUseChecker) {
 	projects, ok := s.projectService.(*projectServiceImpl)
 	if !ok {
 		return

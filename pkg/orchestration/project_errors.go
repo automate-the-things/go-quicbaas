@@ -28,29 +28,7 @@ var (
 
 	// ErrProjectStore indicates an internal project store failure.
 	ErrProjectStore = errors.New("project: store error")
-
-	// ErrProjectDeleteInProgress indicates another delete of the project
-	// holds its delete fence.
-	ErrProjectDeleteInProgress = errors.New("project: delete in progress")
 )
-
-// ProjectDeleteInProgressError refuses a project delete while another delete
-// of the same project holds a live delete fence (go-quicbaas#1303). It is a
-// conflict, not a fault: the caller retries once the other delete settles,
-// and then finds the project gone or deletes it. The engine's delete-fence
-// implementations return it, whichever layer holds the fence.
-type ProjectDeleteInProgressError struct {
-	TenantID  string
-	ProjectID string
-}
-
-// Error implements the error interface.
-func (e *ProjectDeleteInProgressError) Error() string {
-	return "project " + e.ProjectID + " is already being deleted; retry once that delete settles"
-}
-
-// Unwrap returns the sentinel error for errors.Is support.
-func (e *ProjectDeleteInProgressError) Unwrap() error { return ErrProjectDeleteInProgress }
 
 // Note: ErrProjectNotFound and ProjectNotFoundError are declared in
 // orchestrator_types.go (agent domain). The project store uses a richer

@@ -26,17 +26,16 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// bindingReaderRecorder is a facade that records the project-in-use checker
-// the server hands it. Every other facade method is unused by
-// wireProjectBindings.
+// bindingReaderRecorder is a facade that records the binding reader the
+// server hands it. Every other facade method is unused by wireProjectBindings.
 type bindingReaderRecorder struct {
 	service.QuicBaaS
 	reader service.ProjectInUseChecker
 	calls  int
 }
 
-func (r *bindingReaderRecorder) SetProjectInUseChecker(checker service.ProjectInUseChecker) {
-	r.reader = checker
+func (r *bindingReaderRecorder) SetProjectBindingReader(bindings service.ProjectInUseChecker) {
+	r.reader = bindings
 	r.calls++
 }
 
@@ -64,14 +63,14 @@ func TestWireProjectBindings_BindsWithSDLCDisabled(t *testing.T) {
 	}
 
 	if facade.calls != 1 {
-		t.Fatalf("SetProjectInUseChecker called %d times, want 1", facade.calls)
+		t.Fatalf("SetProjectBindingReader called %d times, want 1", facade.calls)
 	}
 	if _, ok := facade.reader.(*sdlc.Store); !ok {
 		t.Fatalf("binding reader = %T, want *sdlc.Store", facade.reader)
 	}
 	inUse, err := facade.reader.ProjectInUse(context.Background(), "tenant-a", "project-a")
 	if err != nil || inUse {
-		t.Fatalf("ProjectInUse on an empty tenant keyspace = %v, %v, want false, nil", inUse, err)
+		t.Fatalf("ProjectInUse on an empty tenant keyspace = %v, %v; want false, nil", inUse, err)
 	}
 }
 
@@ -86,7 +85,7 @@ func TestWireProjectBindings_NoResolverLeavesReaderUnwired(t *testing.T) {
 			t.Fatalf("wireProjectBindings: %v", err)
 		}
 		if facade.calls != 0 {
-			t.Fatalf("SetProjectInUseChecker called %d times with no node", facade.calls)
+			t.Fatalf("SetProjectBindingReader called %d times with no node", facade.calls)
 		}
 	})
 	t.Run("no resolver", func(t *testing.T) {
@@ -99,7 +98,7 @@ func TestWireProjectBindings_NoResolverLeavesReaderUnwired(t *testing.T) {
 			t.Fatalf("wireProjectBindings: %v", err)
 		}
 		if facade.calls != 0 {
-			t.Fatalf("SetProjectInUseChecker called %d times with no resolver", facade.calls)
+			t.Fatalf("SetProjectBindingReader called %d times with no resolver", facade.calls)
 		}
 	})
 }

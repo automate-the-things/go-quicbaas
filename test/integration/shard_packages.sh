@@ -81,7 +81,7 @@ unknown() {
 cli_files() {
 	case "$1" in
 	cli-1)
-		echo account_test.go attestation_measured_launch_test.go attestation_verifier_test.go \
+		echo account_test.go agent_catalog_test.go attestation_measured_launch_test.go attestation_verifier_test.go \
 			barrier_start_config_test.go ca_test.go call_deadline_test.go \
 			ceremony_test.go cli_e2e_test.go command_output_test.go \
 			credential_probe_test.go \
@@ -89,12 +89,13 @@ cli_files() {
 			iam_audit_test.go \
 			iam_federation_test.go iam_policy_test.go iam_session_test.go iam_tenant_test.go \
 			orchestrator_inference_test.go orchestrator_test.go \
-			runner_admin_cert_test.go runner_trust_paths_test.go \
+			runner_admin_cert_test.go runner_tenant_admin_test.go runner_trust_paths_test.go \
 			scheduler_test.go session_token_write_test.go vector_test.go
 		;;
 	cli-2)
 		echo backup_test.go cache_test.go credential_test.go data_crosstransport_test.go data_test.go \
-			dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
+			dek_path_retired_test.go dek_tenant_test.go iam_admin_test.go \
+			iam_app_test.go iam_gdpr_test.go \
 			iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
 			kms_test.go plaintext_credentials_test.go rag_test.go registry_test.go
 		;;
@@ -199,7 +200,7 @@ in_shard() {
 	*/test/integration/iam) owners=iam ;;
 	*/test/integration/secrets) owners=secrets ;;
 	*/test/integration/api/rest | */test/integration/batch | \
-		*/test/integration/certfixture/cmd | */test/integration/dek | \
+		*/test/integration/certfixture/cmd | \
 		*/test/integration/durability | */test/integration/embedded | \
 		*/test/integration/helpers | */test/integration/kms | \
 		*/test/integration/lifecycle | */test/integration/placement | \

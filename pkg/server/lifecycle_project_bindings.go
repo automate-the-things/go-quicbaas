@@ -18,7 +18,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// wireProjectBindings wires the SDLC binding store onto the project service
+// wireProjectBindings binds the SDLC binding store onto the project service
 // as its project-in-use checker, so deleting a bound project is refused
 // (go-quicbaas#891).
 //
@@ -26,7 +26,7 @@ import (
 // tenant keyspace, and a node with the module off still serves deletes of
 // projects another node, or an earlier boot, bound. A node with no qrdb node,
 // or one with no tenant store resolver, has no binding store, so no binding
-// can exist and the checker is left unwired.
+// can exist and the reader is left unwired.
 func (s *Server) wireProjectBindings(svc service.QuicBaaS) error {
 	node := s.getQRDBNode()
 	if node == nil || svc == nil {
@@ -40,6 +40,6 @@ func (s *Server) wireProjectBindings(svc service.QuicBaaS) error {
 	if err != nil {
 		return &SDLCInitError{Component: "project binding reader", Cause: err}
 	}
-	svc.SetProjectInUseChecker(store)
+	svc.SetProjectBindingReader(store)
 	return nil
 }
