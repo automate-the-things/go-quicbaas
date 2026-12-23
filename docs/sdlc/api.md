@@ -1,6 +1,6 @@
 # SDLC — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every transport the SDLC module and its attention inbox are served on:
 > REST, gRPC/Unix, MCP, QUIC, the embedded transport and the Go and
 > TypeScript SDKs. The CLI is [cli.md](cli.md); the design is
@@ -14,14 +14,13 @@ The module's own surface is grouped by what it acts on: a project's binding
 request's reviewer override (read, set, clear), a task's delivery, the
 build's forge adapters, the host's worker image (status, refresh) and the
 webhook. Tasks, Jobs and Sessions are the orchestrator's on every transport;
-readmitting a blocked task is `orchestrator:task_readmit`. The REST table
-below is the authoritative list.
+readmitting a blocked task is `orchestrator:task_readmit`. The table under
+[REST](#rest) is the authoritative list.
 
 ### Transports
-
 Every transport serves the same verbs with the same permissions. Each row
-names the test that fails when a verb the Go SDK declares (`sdlc.Client`,
-`sdk/go/client/sdlc/client.go`) stops reaching the module on it.
+names the test that holds the transport to the verbs the Go SDK declares
+(`sdlc.Client`, `sdk/go/client/sdlc/client.go`).
 `TestSDLCTransportParity_RoundTrip` (`pkg/apimodule/module_sdlc_parity_test.go`)
 also drives one round trip through the real server on REST, gRPC, Unix, MCP
 and the embedded transport and requires the same answer from each.
@@ -35,7 +34,7 @@ and the embedded transport and requires the same answer from each.
 | MCP | the `sdlc_*` tools ([MCP](#mcp)) | `sdk/go/transport/mcp/sdlc_parity_test.go` `TestSDLCMCPHandler_CarriesEveryVerb` |
 | embedded | in-process calls on the node's service facade | `sdk/go/transport/embedded/sdlc_parity_test.go` `TestSDLCEmbeddedHandlers_CarryEveryVerb` |
 | Go SDK | `client.SDLC()` on any of the transports above ([Go SDK](#go-sdk)) | the six transport rows above, and `pkg/apimodule/module_sdlc_parity_test.go` `TestSDLCTransportParity_RoundTrip` |
-| CLI | `quicbaas sdlc`, through the Go SDK ([cli.md](cli.md)) | still to come: the CLI parity suite is plan slice 11 |
+| CLI | `quicbaas sdlc`, through the Go SDK ([cli.md](cli.md)) | none |
 
 ### Permissions
 
@@ -49,36 +48,43 @@ and the embedded transport and requires the same answer from each.
 | `worker_images:read` | admin, operator — **cross-tenant** | read the worker image refresh's status and last pass |
 | `worker_images:refresh` | admin — **cross-tenant** | queue a worker image refresh pass |
 
-The two `worker_images:*` permissions are cross-tenant (qrdb `ScopeCross`):
+The two `worker_images:*` permissions are cross-tenant:
 the refresh rebinds images in EVERY tenant's bindings, so only a system-tenant
 identity exercises them. See [the worker image refresh](../agent-fleet/worker-image.md).
 
-Onboarding sits under `sdlc:bind` and conformance under `sdlc:read`, and the
-split is the point rather than a convention: an operator auditing a fleet must
-be able to ASK what state a repository is in without being able to change it.
+Onboarding sits under `sdlc:bind` and conformance under `sdlc:read`: an
+operator auditing a fleet must be able to ASK what state a repository is in
+without being able to change it.
 
 ### REST
 
-| method | path | permission |
-|---|---|---|
-| `GET` | `/api/v1/sdlc/projects/{projectID}/binding` | `sdlc:read` |
-| `PUT` | `/api/v1/sdlc/projects/{projectID}/binding` | `sdlc:bind` |
-| `DELETE` | `/api/v1/sdlc/projects/{projectID}/binding` | `sdlc:unbind` |
-| `POST` | `/api/v1/sdlc/projects/{projectID}/onboarding` | `sdlc:bind` |
-| `GET` | `/api/v1/sdlc/projects/{projectID}/conformance` | `sdlc:read` |
-| `POST` | `/api/v1/sdlc/repos/{repo}/onboarding` | `sdlc:bind` |
-| `POST` | `/api/v1/sdlc/projects/{projectID}/adopt` | `orchestrator:task_create` |
-| `GET` | `/api/v1/sdlc/projects/{projectID}/open-work` | `sdlc:read` |
-| `GET` | `/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer` | `sdlc:read` |
-| `PUT` | `/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer` | `sdlc:bind` |
-| `DELETE` | `/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer` | `sdlc:bind` |
-| `POST` | `/api/v1/sdlc/projects/{projectID}/issues` | `sdlc:issue_create` — 201 |
-| `GET` | `/api/v1/sdlc/projects/{projectID}/collaborators` | `sdlc:read` |
-| `GET` | `/api/v1/sdlc/tasks/{taskID}/delivery` | `sdlc:read` |
-| `GET` | `/api/v1/sdlc/forges` | `sdlc:read` |
-| `GET` | `/api/v1/sdlc/worker-image` | `worker_images:read` |
-| `POST` | `/api/v1/sdlc/worker-image/refresh` | `worker_images:refresh` — 202; 409 while a pass runs or is queued |
-| `POST` | `/api/v1/sdlc/webhook/{projectID}` | public — HMAC over the body |
+QUIC serves the REST routes over HTTP/3, and Unix serves the gRPC methods.
+The Go SDK method works on every transport, the embedded one included. Paths
+are relative to `/api/v1/sdlc`; gRPC methods belong to
+`quicbaas.sdlc.v1.SDLCService`.
+
+| capability | REST, QUIC | gRPC, Unix | MCP | embedded, Go SDK | permission |
+|---|---|---|---|---|---|
+| read a binding | `GET /projects/{projectID}/binding` | `GetBinding` | `sdlc_binding` | `Binding` | `sdlc:read` |
+| bind a project | `PUT /projects/{projectID}/binding` | `BindProject` | `sdlc_bind` | `Bind` | `sdlc:bind` |
+| unbind a project | `DELETE /projects/{projectID}/binding` | `UnbindProject` | `sdlc_unbind` | `Unbind` | `sdlc:unbind` |
+| provision a bound repository | `POST /projects/{projectID}/onboarding` | `Onboard` | `sdlc_onboard` | `Onboard` | `sdlc:bind` |
+| read conformance | `GET /projects/{projectID}/conformance` | `GetConformance` | `sdlc_conformance` | `Conformance` | `sdlc:read` |
+| onboard a new repository | `POST /repos/{repo}/onboarding` | `OnboardRepo` | `sdlc_project_onboard` | `OnboardRepo` | `sdlc:bind` |
+| adopt an issue | `POST /projects/{projectID}/adopt` (201) | `AdoptIssue` | `sdlc_adopt_issue` | `AdoptIssue` | `orchestrator:task_create` |
+| read open work | `GET /projects/{projectID}/open-work` | `GetOpenWork` | `sdlc_open_work` | `OpenWork` | `sdlc:read` |
+| read a pull request's reviewer | `GET /projects/{projectID}/pulls/{number}/reviewer` | `GetReviewerSelection` | `sdlc_reviewer` | `Reviewer` | `sdlc:read` |
+| override the reviewer | `PUT /projects/{projectID}/pulls/{number}/reviewer` | `SetReviewerOverride` | `sdlc_reviewer_set` | `SetReviewer` | `sdlc:bind` |
+| clear the override | `DELETE /projects/{projectID}/pulls/{number}/reviewer` | `ClearReviewerOverride` | `sdlc_reviewer_clear` | `ClearReviewer` | `sdlc:bind` |
+| file an issue | `POST /projects/{projectID}/issues` (201) | `FileIssue` | `sdlc_issue_create` | `FileIssue` | `sdlc:issue_create` |
+| list collaborators | `GET /projects/{projectID}/collaborators` | `ListCollaborators` | `sdlc_collaborators` | `Collaborators` | `sdlc:read` |
+| read a delivery | `GET /tasks/{taskID}/delivery` | `GetDelivery` | `sdlc_delivery` | `Delivery` | `sdlc:read` |
+| list the forges | `GET /forges` | `ListForges` | `sdlc_forges` | `ListForges` | `sdlc:read` |
+| read the worker image status | `GET /worker-image` | `GetWorkerImageStatus` | `quicbaas_sdlc_worker_image` | `WorkerImageStatus` | `worker_images:read` |
+| refresh the worker image | `POST /worker-image/refresh` (202; 409 while a pass runs or is queued) | `RefreshWorkerImage` | `quicbaas_sdlc_worker_image_refresh` | `RefreshWorkerImage` | `worker_images:refresh` |
+| receive a forge webhook | `POST /webhook/{projectID}` (202) | MISSING | MISSING | MISSING | public: the forge's signature over the body |
+
+The [attention inbox](#attention-inbox) has its own table.
 
 A delivery's event, delivery id and signature are read from the headers of
 the forge the project is BOUND to — `X-Gitea-Event`, `X-Gitea-Delivery`,
@@ -106,18 +112,18 @@ MCP as the `sdlc_bind` boolean argument `paused`, and the SDKs as
 {
   "forge": {
     "type": "gitea", "base_url": "https://git.example.com/api/v1",
-    "owner": "example", "repo": "go-truststrap",
+    "owner": "example", "repo": "example-app",
     "trigger_label": "task:ready",
     "labels": {"in_progress": "factory:in-progress", "in_review": "factory:in-review",
                "merged": "factory:merged", "blocked": "factory:blocked",
                "needs_info": "factory:needs-info", "escalated": "factory:escalated"},
-    "token_secret_ref": "sdlc/forge/go-truststrap/token",
-    "webhook_secret_ref": "sdlc/webhook/go-truststrap",
+    "token_secret_ref": "sdlc/forge/example-app/token",
+    "webhook_secret_ref": "sdlc/webhook/example-app",
     "ssh_host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
   },
   "strategy": "github-flow",
   "worker": {"pool_id": "coders"},
-  "triage": {"agent_id": "openvino-triage"},
+  "triage": {"agent_id": "triage-small"},
   "verification": ["make build", "make test", "make lint"],
   "modules": {"rewrite_prefix": "https://github.com/example/"},
   "review": {"required_approvals": 1, "require_independent_reviewer": true,
@@ -135,7 +141,7 @@ The `onboarding` block is optional and every field of it defaults; see
 The `modules` block is optional: set `rewrite_prefix` when the project
 depends on private Go modules the forge hosts under its owner; see
 [private modules](engineering.md#modulesrewrite_prefix--private-go-modules-resolve-at-the-forge).
-`worker` and `triage` are [Agent references](../software-factory/agents.md): `{"agent_id": ...}`
+`worker` and `triage` are [Agent references](../software-factory/engineering.md#agents): `{"agent_id": ...}`
 or `{"pool_id": ...}`. The runtime, model, image and reasoning effort live on
 the Agent, not the binding. `triage` is optional. When it is absent, the
 node's `sdlc.triage_agent` is used, and failing that the worker.
@@ -146,32 +152,35 @@ alternates. Each alternate needs a `name`, an `agent_id` (an Agent with the
 failover chain; `counts_toward_merge` is unset (advisory) unless
 stated. A bind replaces the whole record, so every client must write back
 `reviewers` exactly as it read them. See
-[review.md](review.md#reviewer-profiles--a-default-alternates-and-whose-verdict-counts).
+[Reviewer profiles](engineering.md#reviewer-profiles--a-default-alternates-and-whose-verdict-counts).
 
 ```json
-"reviewer":  {"agent_id": "codex-reviewer", "login": "codex", "token_secret_ref": "sdlc/reviewer/go-quicbaas/token"},
+"reviewer":  {"agent_id": "codex-reviewer", "login": "codex", "token_secret_ref": "sdlc/reviewer/example-app/token"},
 "reviewers": [{"name": "qwen", "agent_id": "qwen-reviewer",
-               "login": "qwen-reviewer", "token_secret_ref": "sdlc/reviewer/go-quicbaas/qwen-token"}]
+               "login": "qwen-reviewer", "token_secret_ref": "sdlc/reviewer/example-app/qwen-token"}]
 ```
 
 `clustering` is the throughput policy. It is **on by default**, so it is
 switched by `disabled`; `max_size` of zero takes the default (4 issues per
 task). A bind replaces the whole record, so a client that read
 `"disabled": true` must write it back. See
-[triage.md](triage.md#clustering--related-ready-issues-become-one-task).
-The retired `merge_train` setting is gone: a client that still sends it is
-not refused, and the field is neither stored nor returned
-([merge-train.md](merge-train.md)).
+[Clustering](engineering.md#clustering--related-ready-issues-become-one-task).
 
 ```json
 "clustering": {"disabled": false, "max_size": 4}
 ```
 
 `open_pr_cap` is **required**: the most non-draft open pull requests the
-repository may hold (SF-TR-01). It has no default. A bind without a positive
-value is refused with `400` on `open_pr_cap`, and a binding stored before the
-field existed is refused on its next write until the cap is set. See
-[merge-train.md](merge-train.md#the-open-pr-cap).
+repository may hold. It has no default, and a bind without a positive
+value is refused with `400` on `open_pr_cap`. See
+[the open-PR cap](architecture.md#the-open-pr-cap).
+
+The binding also takes `worker_prompt_append`, `triage_prompt_append`,
+`triage_may_close`, `discovery`, `readiness`, `rulers`, `profile`,
+`review.checks_settle_window`, and per reviewer `status_context`, `endpoint`,
+`host_affinity` and `prompt_append`; [the project binding](engineering.md#the-project-binding)
+describes them. `epoch`, `write_token`, `provisioned_webhook_url`, `created_at`
+and `updated_at` are the module's own.
 
 #### `/api/v1/sdlc/projects/{projectID}/pulls/{number}/reviewer`
 
@@ -180,18 +189,19 @@ selection, `PUT {"profile": "qwen"}` records an operator override, and
 `DELETE` clears it. All three answer the selection that now holds:
 
 ```json
-{"project_id": "go-quicbaas", "pull_request": 1075, "profile": "qwen",
+{"project_id": "example-app", "pull_request": 42, "profile": "qwen",
  "overridden": true, "counts_toward_merge": false,
- "status_context": "quicbaas/review/qwen", "updated_at": "2026-09-23T23:00:00Z"}
+ "status_context": "quicbaas/review/qwen", "updated_at": "2030-01-01T00:00:00Z"}
 ```
 
-A profile the binding does not carry is a `400`, and so is a project that
+`PUT` and `DELETE` also carry `redispatched`, true when the change started a
+new review. A profile the binding does not carry is a `400`, and so is a project that
 binds no reviewer. An unbound project is a `404`.
 
 #### `POST /api/v1/sdlc/projects/{projectID}/issues`
 
-Files an issue on the bound repository through the binding's own forge token
-— how the lead splits an issue into follow-ups. Body:
+Files an issue on the bound repository through the binding's own forge
+token. Body:
 
 ```json
 {"title": "Split: the codec half", "body": "…", "labels": ["task:ready"], "parent": 1075}
@@ -255,8 +265,8 @@ repairing drift a conformance report named, and re-running a fleet loop
 without re-sending every binding.
 
 ```json
-{"project_id": "go-truststrap", "repo": "example/go-truststrap",
- "webhook_url": "https://factory.example.com/api/v1/sdlc/webhook/go-truststrap",
+{"project_id": "example-app", "repo": "example/example-app",
+ "webhook_url": "https://factory.example.com/api/v1/sdlc/webhook/example-app",
  "webhook_ensured": true, "labels_created": ["factory:in-review"],
  "conformance": {"conformant": true, "checks": [{"name": "webhook", "status": "pass", "findings": 0}]}}
 ```
@@ -274,7 +284,7 @@ verification commands pass; see below). `repo` may be omitted from the body
 and must otherwise match the path.
 
 ```json
-{"like": "go-truststrap", "max_concurrency": 2, "paused": true, "preflight": true}
+{"like": "example-app", "max_concurrency": 2, "paused": true, "preflight": true}
 ```
 
 Every step checks before it acts, so a second run finds everything in place
@@ -285,17 +295,17 @@ finding is itself a finding (`blocked: …`) whose remedy is to rerun. In order:
 | step | acts | finding when |
 |---|---|---|
 | `signing_key` | never — key material is not imported | the SSH key `agent-<repo>-signing` is absent |
-| `forge_token` | never — tokens are not created | `sdlc/forge/<repo>/token` is absent |
-| `webhook_secret` | creates `sdlc/webhook/<repo>`, a random HMAC secret, in the tenant keyspace | — |
+| `forge_token` | never — tokens are not created | `sdlc/forge/<repo>/token` is absent or empty and the node has no `sdlc.forge.token_commands` entry for the forge type, or that entry's grants do not cover the repository |
+| `webhook_secret` | creates `sdlc/webhook/<repo>`, a random HMAC secret, in the tenant keyspace; `unchanged` when the template is poll-only | — |
 | `project` | creates the project from the template | the signing key or forge token is missing |
-| `binding` | binds the template's binding, retargeted | the project or forge token is missing |
+| `binding` | binds the template's binding, retargeted; the required status contexts always include `CI / CI Gate (pull_request)` and `quicbaas/review` | the project or forge token is missing, or the operator's allowlist refuses a verification command |
 | `forge` | provisions the webhook and labels, as `onboarding` above | the project is not bound |
-| `protection` | never — protection is the owner's setting | `CI / CI Gate (pull_request)` or `quicbaas/review` is not required |
+| `protection` | never — protection is set on the forge | `CI / CI Gate (pull_request)` or `quicbaas/review` is not required |
 | `workflows` | never — nothing is committed | an orchestration workflow is still in the repository |
 | `preflight` | only with `preflight`: runs the verification commands, then switches autonomy on | a command fails, the guard refuses one, or no verdict was reached |
 
 ```json
-{"tenant_id": "acme", "project_id": "…", "repo": "example/go-luks2",
+{"tenant_id": "acme", "project_id": "…", "repo": "example/example-lib",
  "steps": [{"step": "signing_key", "outcome": "unchanged"},
            {"step": "forge_token", "outcome": "unchanged"},
            {"step": "webhook_secret", "outcome": "created"},
@@ -310,7 +320,7 @@ finding is itself a finding (`blocked: …`) whose remedy is to rerun. In order:
 ```
 
 **`preflight`.** The project binds paused, then the binding's
-`verification_commands` run once as a `preflight` job: on the default branch,
+`verification` commands run once as a `preflight` job: on the default branch,
 in the bound worker's container image, with no agent turn and nothing run on
 the daemon. Each command passes the same `container_command` guard as
 delivery verification. The call returns when the job ends.
@@ -347,14 +357,13 @@ Answers "is this project correctly onboarded, and if not, what is wrong".
 
 A non-conformant project is still a `200`: the report IS the answer, and a
 status code cannot carry which of several things went wrong. A project that
-has no binding is also a report (`binding_invalid`), because a fleet
-dashboard asking about twenty-eight projects needs that rendered as a row; a
+has no binding is also a report (`binding_invalid`), so a dashboard can render it as a row; a
 project that does not exist at all is a `404`.
 
 ```json
-{"project_id": "go-truststrap", "repo": "example/go-truststrap",
+{"project_id": "example-app", "repo": "example/example-app",
  "conformant": false,
- "webhook_url": "https://factory.example.com/api/v1/sdlc/webhook/go-truststrap",
+ "webhook_url": "https://factory.example.com/api/v1/sdlc/webhook/example-app",
  "checks": [{"name": "binding", "status": "pass", "findings": 0},
             {"name": "webhook", "status": "fail", "findings": 1},
             {"name": "labels", "status": "pass", "findings": 0},
@@ -362,7 +371,7 @@ project that does not exist at all is a `404`.
             {"name": "protection", "status": "fail", "findings": 1}],
  "findings": [
    {"class": "webhook_missing", "check": "webhook",
-    "subject": "https://factory.example.com/api/v1/sdlc/webhook/go-truststrap",
+    "subject": "https://factory.example.com/api/v1/sdlc/webhook/example-app",
     "detail": "the repository has no delivery to …", "remedy": "onboard the project to provision it"},
    {"class": "stale_workflow", "check": "workflows",
     "subject": ".github/workflows/automerge.yml",
@@ -371,12 +380,12 @@ project that does not exist at all is a `404`.
    {"class": "protection_context_missing", "check": "protection", "subject": "quicbaas/review",
     "detail": "the protection on main does not require quicbaas/review, so a change can land past it",
     "remedy": "require quicbaas/review on the forge's protection rule for main"}],
- "checked_at": "2026-09-12T12:00:00Z"}
+ "checked_at": "2030-01-01T00:00:00Z"}
 ```
 
 Every finding carries a `remedy`, because the repairs differ: a missing
 webhook is an `Onboard` call, a stale workflow is a commit, a missing
-protection context is a setting only the repository's owner may change. The
+protection context is a setting only a repository administrator may change. The
 classes are listed in [architecture.md](architecture.md#what-conformance-checks).
 
 #### `GET /api/v1/sdlc/projects/{projectID}/open-work`
@@ -395,38 +404,42 @@ the request rather than being reported in an unknown state. An unbound
 project is a `404`: it has no forge to read.
 
 ```json
-{"project_id": "go-luks2", "repo": "example/go-luks2", "agent": "agent-luks2",
+{"project_id": "example-lib", "repo": "example/example-lib", "agent": "agent-example-lib",
  "pull_requests": [{"number": 210, "title": "…", "head_ref": "issue/209-…", "head_sha": "6a0be839…",
                     "ci_state": "success", "review_state": "approved",
-                    "created": "2026-09-22T22:10:00Z", "age_seconds": 259200}],
+                    "created": "2030-01-01T00:00:00Z", "age_seconds": 259200}],
  "issues": [{"number": 141, "title": "coverage gate", "labels": ["factory:escalated"],
-             "created": "2026-09-20T10:00:00Z", "age_seconds": 453600}],
- "read_at": "2026-09-25T20:00:00Z"}
+             "created": "2030-01-01T00:00:00Z", "age_seconds": 259200}],
+ "read_at": "2030-01-04T00:00:00Z"}
 ```
 
 #### `GET /api/v1/sdlc/forges`
 
 The forge adapters this build actually carries, so a selector can show an
-unavailable platform DISABLED with the reason rather than hide it: a project
-may only bind to a forge some adapter serves (`NewForgeBackend` is
-fail-closed), and a selector that silently omits `github` says nothing about
-why.
+unavailable platform disabled with the reason rather than hide it: a project
+may only bind to a forge some adapter serves.
 
 ```json
 {"forges": ["gitea", "github", "gitlab"], "count": 3}
 ```
 
-BUILD capability, not tenant data, so no tenant is derived and the request
-carries no field on any transport. It is still gated on the module running: a
-node without it answers `503` / `Unavailable`, which is deliberately distinct
-from a `200` listing nothing. Wired on **every** transport (#606) — REST,
-gRPC, Unix, QUIC, MCP (`sdlc_forges`) and the embedded transport — plus the Go
-SDK (`client.SDLC().ListForges`).
+Build capability, not tenant data, so no tenant is derived and the request
+carries no field on any transport. A node without the module running answers
+`503` / `Unavailable`, which is distinct from a `200` listing nothing.
 
-The webhook responds `202 {"accepted":true,"nudged":true}`; every
-authentication failure — unknown project, missing secret, bad signature — is
-the same `401 unauthenticated`, and a node with the module disabled answers
-`503` so the forge retries.
+#### `POST /api/v1/sdlc/webhook/{projectID}`
+
+An accepted delivery answers `202 {"accepted":true,"nudged":true}`. The answer
+carries `parked` when the project is parked, and `ignored` when the binding's
+discovery mode does not admit deliveries. Refusals:
+
+| status | when |
+|---|---|
+| `400` | the body cannot be read or parsed, names another repository, or carries no signature |
+| `401` | the project is unknown, its secret is missing, or the signature is wrong: one answer for all three |
+| `405`, `413` | not a `POST`; a body over the size limit |
+| `501`, `502` | no adapter for the forge; an upstream failure |
+| `503` | the module is disabled on this node, so the forge retries |
 
 ### gRPC / Unix
 
@@ -441,12 +454,7 @@ gRPC verbatim. A node with the module disabled answers `Unavailable`.
 
 ### MCP
 
-Tools `sdlc_bind`, `sdlc_unbind`, `sdlc_binding`, `sdlc_delivery`,
-`sdlc_forges`, `sdlc_onboard`, `sdlc_project_onboard`, `sdlc_conformance`, `sdlc_open_work`, `sdlc_reviewer`,
-`sdlc_reviewer_set`, `sdlc_reviewer_clear`, `sdlc_issue_create`,
-`sdlc_collaborators`, `quicbaas_sdlc_worker_image`,
-`quicbaas_sdlc_worker_image_refresh`, `sdlc_adopt_issue`, mapped to the same
-permissions.
+The tools are the MCP column of [the table](#rest), under the same permissions.
 
 ### Go SDK
 
@@ -461,13 +469,13 @@ delivery, err := client.SDLC().Delivery(ctx, tenant, taskID)
 err = client.SDLC().Unbind(ctx, tenant, projectID)
 forges, err := client.SDLC().ListForges(ctx)
 report, err := client.SDLC().Onboard(ctx, tenant, projectID)
-onboarded, err := client.SDLC().OnboardRepo(ctx, &sdlc.RepoOnboardRequest{TenantID: tenant, Repo: "go-luks2", Like: projectID, Paused: true})
+onboarded, err := client.SDLC().OnboardRepo(ctx, &sdlc.RepoOnboardRequest{TenantID: tenant, Repo: "example-lib", Like: projectID, Paused: true})
 conformance, err := client.SDLC().Conformance(ctx, tenant, projectID)
 work, err := client.SDLC().OpenWork(ctx, tenant, projectID)
-selection, err := client.SDLC().Reviewer(ctx, tenant, projectID, 1075)
-selection, err = client.SDLC().SetReviewer(ctx, &sdlc.SetReviewerRequest{TenantID: tenant, ProjectID: projectID, PullRequest: 1075, Profile: "qwen"})
-selection, err = client.SDLC().ClearReviewer(ctx, tenant, projectID, 1075)
-issue, err := client.SDLC().FileIssue(ctx, &sdlc.FileIssueRequest{TenantID: tenant, ProjectID: projectID, Title: "Follow-up", Labels: []string{"task:ready"}, Parent: 1075})
+selection, err := client.SDLC().Reviewer(ctx, tenant, projectID, 42)
+selection, err = client.SDLC().SetReviewer(ctx, &sdlc.SetReviewerRequest{TenantID: tenant, ProjectID: projectID, PullRequest: 42, Profile: "qwen"})
+selection, err = client.SDLC().ClearReviewer(ctx, tenant, projectID, 42)
+issue, err := client.SDLC().FileIssue(ctx, &sdlc.FileIssueRequest{TenantID: tenant, ProjectID: projectID, Title: "Follow-up", Labels: []string{"task:ready"}, Parent: 42})
 users, err := client.SDLC().Collaborators(ctx, tenant, projectID)
 adoption, err := client.SDLC().AdoptIssue(ctx, &sdlc.AdoptIssueRequest{TenantID: tenant, ProjectID: projectID, Issue: 209, PullRequest: 210})
 status, err := client.SDLC().WorkerImageStatus(ctx)   // host verb: no tenant
@@ -476,7 +484,7 @@ status, err = client.SDLC().RefreshWorkerImage(ctx)   // queues a pass, returns 
 
 ### TypeScript SDK
 
-`client.sdlc.bind(tenantId, projectId, binding)`, `.binding(tenantId,
+`client.sdlc.bind(tenantId, projectId, binding, paused?)`, `.binding(tenantId,
 projectId)`, `.delivery(tenantId, taskId)`, `.unbind(tenantId, projectId)`,
 `.onboard(tenantId, projectId)`, `.conformance(tenantId, projectId)`,
 `.openWork(tenantId, projectId)`,
@@ -499,10 +507,12 @@ image* panel.
 
 ### Task artifacts
 
-Every `Reviewable` and `Complete` publishes two artifacts on the Task so the
-generic UI shows the pull request without a module client: `pull_request`
-(kind `url`, `ref.path` = the PR URL, metadata `number`, `state`, `branch`)
-and `head` (kind `commit`, `ref.sha`, `ref.branch`).
+`Reviewable` and `Complete` publish artifacts on the Task, so the generic UI
+shows the pull request without a module client: `pull_request` (kind `url`,
+`ref.path` = the PR URL, metadata `number`, `state`, `branch`, `attempt`),
+`head` (kind `commit`, `ref.sha`, `ref.branch`) and, once a reviewer has
+spoken, `reviews` (inline JSON, one entry per round). Each name ends in
+`@a<attempt>`, so a later attempt does not replace an earlier one's.
 
 ## Attention inbox
 
@@ -527,13 +537,13 @@ message. Filters: `project_id`, `kind` (`parked_task`, `agent_offline`,
   "items": [{
     "id": "90394657c977f059938a426f7cc785c8",
     "kind": "parked_task",
-    "project_id": "cc9c12ee-…", "project_name": "go-quicbaas",
+    "project_id": "cc9c12ee-…", "project_name": "example-app",
     "subject": "a container-backed spawn cannot mount the workspace",
-    "issue_ref": "example/go-quicbaas#981",
-    "issue_url": "https://forge.example.com/example/go-quicbaas/issues/981",
+    "issue_ref": "example/example-app#7",
+    "issue_url": "https://git.example.com/example/example-app/issues/7",
     "block_kind": "blocked", "condition": "owner_ruling",
     "question": "…", "recommendation": "…", "truncated": false, "ruling_posted": false,
-    "status_changed_at": 1758000000000000000, "attempts": 2,
+    "status_changed_at": 1893456000000000000, "attempts": 2,
     "actions": ["approve_recommendation", "answer", "readmit", "close_as_done", "note"]
   }],
   "total": 4, "limit": 25, "offset": 0,
@@ -563,7 +573,9 @@ than failing the listing.
 
 `POST /api/v1/orchestrator/attention/{taskID}/resolve` — body `{"action":
 "…", "answer": "…"}`, `action` one of `approve_recommendation`, `answer`,
-`allow_another_round`, `close_as_done`, `readmit`, `note`. `note` is
+`allow_another_round`, `close_as_done`, `readmit`, `note`. An item lists the
+actions it takes: `approve_recommendation` only with a recommendation, and
+`allow_another_round` only on an `escalated` park. `note` is
 accepted on any live task (`pending`, `claimed`, `in_progress`, `blocked`);
 every other action only on a `blocked` one. Anything else is refused with
 `TaskInvalidStateError` (409) and posts nothing. Posts the ruling
@@ -584,21 +596,15 @@ ahead of the grant. Returns the
 resolved `AttentionItem`. `409` when the task is no longer blocked (another
 caller already resolved it); `404` when the task does not exist.
 
-Permissions: `orchestrator:task_list` (list) / `orchestrator:task_readmit`
-(resolve) on MCP; the REST route table freezes list at
-`orchestrator:status` and resolve at `orchestrator:task_readmit`, matching
-the legacy PEP mapper's read/write split for this surface (see
-`routes_permissions_generated.go`).
+| capability | REST, QUIC | gRPC, Unix | MCP | embedded, Go SDK | permission |
+|---|---|---|---|---|---|
+| list the inbox | `GET /api/v1/orchestrator/attention` | `SDLCService/ListAttention` | `quicbaas_orchestrator_attention_list` | `AttentionList` | `orchestrator:status`; on MCP `orchestrator:task_list` |
+| resolve one item | `POST /api/v1/orchestrator/attention/{taskID}/resolve` | `SDLCService/ResolveAttention` | `quicbaas_orchestrator_attention_resolve` | `AttentionResolve` | `orchestrator:task_readmit` |
 
 ### Transports
 
-Every transport. REST, and QUIC (the REST handlers over HTTP/3); MCP
-(`quicbaas_orchestrator_attention_list`,
-`quicbaas_orchestrator_attention_resolve`); gRPC as
-`quicbaas.sdlc.v1.SDLCService/ListAttention` (`orchestrator:status`) and
-`ResolveAttention` (`orchestrator:task_readmit`) — on `SDLCService` because
-the SDLC module serves the inbox — and therefore Unix, which delegates to
-gRPC; the embedded transport; and the Go and TypeScript SDKs. The gRPC list
+The gRPC methods are on `SDLCService` because
+the SDLC module serves the inbox. The gRPC list
 carries the same paging fields and envelope, facets included; resolve records
 the verified principal as the ruling's actor, never a request field.
 
@@ -617,7 +623,6 @@ item, err := client.Orchestrator().AttentionResolve(ctx, &orchestrator.Attention
 
 `client.orchestrator.listAttention(tenantID, page?)` /
 `.resolveAttention(req)` (`sdk/typescript/src/interfaces.ts`; implemented on
-the `rest` and `wails` transports, stubbed elsewhere). The desktop binding
+the `rest`, `mcp` and `wails` transports; the others refuse). The desktop binding
 (`OrchestratorBinding.AttentionList`) returns the full paged envelope
-(`items`/`total`/`facets`), unlike the older task/job/session bindings,
-which return a bare array the TS client re-pages client-side.
+(`items`/`total`/`facets`).

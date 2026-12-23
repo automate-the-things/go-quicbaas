@@ -1,6 +1,6 @@
 # Projects — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every `quicbaas project` verb and flag, verified against
 > `cmd/quicbaas/project.go`. Conflicts with this document are defects.
 
@@ -29,7 +29,9 @@ tenant named by the global `--tenant` flag (default `system`).
 
 ## Shared mutation flags (`create` and `update`)
 
-Registered by `addProjectMutationFlags` (`cmd/quicbaas/project.go:249`).
+Registered by `addProjectMutationFlags` (`cmd/quicbaas/project.go`). No flag
+sets a managed workspace or its clone credential; those are set on create over
+an API ([api.md](api.md#the-wire-shape-is-flat)).
 
 | Flag | Type | Meaning |
 | --- | --- | --- |
@@ -73,7 +75,7 @@ a field.
 
 ```bash
 quicbaas project create --tenant acme --name backend-service \
-  --git-repo https://git.quicbaas.example.com/acme/backend.git --git-branch main \
+  --git-repo https://git.example.com/acme/backend.git --git-branch main \
   --git-author-name agent-backend --git-author-email agent-backend@quicbaas.example.com \
   --git-signing --git-signing-key backend-signing \
   --git-signing-key-scope tenant --git-signing-key-owner acme \
