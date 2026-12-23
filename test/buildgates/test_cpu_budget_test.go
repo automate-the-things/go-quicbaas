@@ -121,8 +121,13 @@ func makePrint(t *testing.T, env []string, variable string, vars ...string) stri
 // CPU budget (GOMAXPROCS, TEST_CPU_BUDGET, TEST_P, TEST_CPU_MAX_FILE) or
 // that carry a calling make's command-line variables into a nested make
 // (MAKEFLAGS, MFLAGS, MAKELEVEL), plus GOPROXY=off and extra.
-func cleanMakeEnv(extra ...string) []string {
-	strip := []string{"GOMAXPROCS=", "TEST_CPU_BUDGET=", "TEST_P=", "TEST_CPU_MAX_FILE=", "MAKEFLAGS=", "MFLAGS=", "MAKELEVEL="}
+// strippedMakeEnv is the process environment without the names that steer
+// the CPU budget (GOMAXPROCS, TEST_CPU_BUDGET, TEST_P, TEST_CPU_MAX_FILE) or
+// that carry a calling make's command-line variables into a nested make
+// (MAKEFLAGS, MFLAGS, GNUMAKEFLAGS, MAKELEVEL), plus extra. It keeps the
+// caller's module proxy: use it for a make or command that runs go list.
+func strippedMakeEnv(extra ...string) []string {
+	strip := []string{"GOMAXPROCS=", "TEST_CPU_BUDGET=", "TEST_P=", "TEST_CPU_MAX_FILE=", "MAKEFLAGS=", "MFLAGS=", "GNUMAKEFLAGS=", "MAKELEVEL="}
 	var cmdEnv []string
 	for _, kv := range os.Environ() {
 		keep := true
@@ -136,8 +141,14 @@ func cleanMakeEnv(extra ...string) []string {
 			cmdEnv = append(cmdEnv, kv)
 		}
 	}
-	cmdEnv = append(cmdEnv, "GOPROXY=off")
 	return append(cmdEnv, extra...)
+}
+
+// cleanMakeEnv is strippedMakeEnv plus GOPROXY=off and extra: use it for a
+// make that only parses the Makefile or prints a value, never for one that
+// runs go list.
+func cleanMakeEnv(extra ...string) []string {
+	return strippedMakeEnv(append([]string{"GOPROXY=off"}, extra...)...)
 }
 
 // TestCPUBudgetDerivation pins how the Makefile derives the test CPU budget:
