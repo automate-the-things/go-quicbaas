@@ -5656,6 +5656,10 @@ integration-test-attestation: ## Run attestation Verifier CLI integration tests 
 integration-test-account: ## Run pooled provider account CLI integration tests (all transports, in the devcontainer)
 	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAgentAccount ./test/integration/cli/..."
 
+.PHONY: integration-test-agent-catalog
+integration-test-agent-catalog: ## Run tenant Agent catalog CLI integration tests: own agents, each with its account and model (all transports, in the devcontainer)
+	@$(MAKE) integration-test WITH_REST=1 WITH_QUIC=1 WITH_MCP=1 QUICBAAS_TEST_FILTER="-run TestAgentCatalog ./test/integration/cli/..."
+
 # SPEC row kubernetes-build-tag is a property of the build, not of a running
 # node, so its suite drives the Go toolchain on the default tag set
 # (BUILD_TAGS, without kubernetes) and on it plus kubernetes: no k8s.io module
