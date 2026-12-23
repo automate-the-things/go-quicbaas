@@ -88,15 +88,15 @@ func TestHasCredentialHeader(t *testing.T) {
 		"X-QuicBaaS-BasicAuth-User", "X-QuicBaaS-BasicAuth-Pass", "x-quicbaas-basicauth-pass"} {
 		h := http.Header{}
 		h.Set(name, "v")
-		if !hasCredentialHeader(h) {
-			t.Errorf("hasCredentialHeader(%s) = false, want true", name)
+		if !transport.HasCredentialHeader(h) {
+			t.Errorf("HasCredentialHeader(%s) = false, want true", name)
 		}
 	}
 	h := http.Header{}
 	h.Set("Content-Type", "application/json")
 	h.Set("Accept", "application/json")
-	if hasCredentialHeader(h) {
-		t.Errorf("hasCredentialHeader(no credentials) = true, want false")
+	if transport.HasCredentialHeader(h) {
+		t.Errorf("HasCredentialHeader(no credentials) = true, want false")
 	}
 }
 
@@ -153,7 +153,7 @@ func TestCredentialGuard_Redirects(t *testing.T) {
 						before, beforeCred := target.hits.Load(), target.credHits.Load()
 						err := tenantStatus(tr)
 						if row.refuse {
-							checkRefusal(t, err, ErrInsecureRedirect)
+							checkRefusal(t, err, transport.ErrInsecureRedirect)
 							if n := target.hits.Load() - before; n != 0 {
 								t.Errorf("redirect target received %d requests (%d with credentials), want 0",
 									n, target.credHits.Load()-beforeCred)
@@ -281,7 +281,7 @@ func TestCredentialGuard_UnmarkedRedirects(t *testing.T) {
 							before, beforeCred := target.hits.Load(), target.credHits.Load()
 							err := call(tr)
 							if row.refuse {
-								checkRefusal(t, err, ErrInsecureRedirect)
+								checkRefusal(t, err, transport.ErrInsecureRedirect)
 								if n := target.hits.Load() - before; n != 0 {
 									t.Errorf("redirect target received %d requests (%d with credentials), want 0",
 										n, target.credHits.Load()-beforeCred)

@@ -172,8 +172,8 @@ case "$(cat "$work/err")" in
 *) fail "--run with a missing cli file does not name it: $(cat "$work/err")" ;;
 esac
 for f in backup_test.go cache_test.go credential_test.go data_crosstransport_test.go data_test.go \
-	dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
-	iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
+	dek_path_retired_test.go dek_tenant_test.go iam_admin_test.go \
+	iam_app_test.go iam_gdpr_test.go iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
 	kms_test.go plaintext_credentials_test.go rag_test.go registry_test.go; do
 	printf 'package cli\n\nfunc helper() {}\n' >"$work/fx/cli/$f"
 done
@@ -231,7 +231,10 @@ got=$(files test/integration/raft/a_test.go test/integration/cluster/b_test.go t
 mkdir "$work/fy" "$work/fy/cli"
 cp "$script" "$work/fy/shard_packages.sh"
 fy() {
-	printf 'test/integration/cli/%s\n' "$@" | sh "$work/fy/shard_packages.sh" --select | tr '\n' ' '
+	printf 'test/integration/cli/%s\n' "$@" | SHARD_SELECT_BASE=$fybase sh "$work/fy/shard_packages.sh" --select | tr '\n' ' '
+}
+fygit() {
+	git -C "$work/fy" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false "$@"
 }
 fyw() { # <file> <content>
 	printf 'package cli\n\nimport "testing"\n\n%s\n' "$2" >"$work/fy/cli/$1"
@@ -274,18 +277,48 @@ fyw unlisted_test.go 'func TestUnlistedFixture(t *testing.T) {}'
 fyw runner.go 'func cliRunnerFixture() {}'
 fyw barrier_ports_test.go 'func TestBarrierPortsFixture(t *testing.T) {}'
 every='cli-1 cli-2 cli-3 '
+# The base revision: every fixture file as it is, plus a TestMain and an init
+# that the change below removes.
+git init -q "$work/fy" || fail "git init of the --select fixture failed"
+fyw ceremony_test.go 'func TestMain(m *testing.M) {}
+
+func TestCeremonyFixture(t *testing.T) {}'
+fyw config_test.go 'func init() {}
+
+func TestConfigFixture(t *testing.T) {}'
+fygit add -A >/dev/null && fygit commit -q -m base || fail "the --select fixture's base commit failed"
+fybase=$(fygit rev-parse HEAD) || fail "the --select fixture has no base commit"
+fyw ceremony_test.go 'func TestCeremonyFixture(t *testing.T) {}'
+fyw config_test.go 'func TestConfigFixture(t *testing.T) {}'
+# A file the base lacks is new: it removed nothing.
+fyw ca_test.go 'func TestCAFixture(t *testing.T) {}'
 for c in 'backup_test.go:cli-2 ' 'data_test.go:cli-2 ' 'rag_test.go:cli-2 ' \
 	"cache_test.go:$every" "registry_test.go:$every" "credential_test.go:$every" \
 	"kms_test.go:$every" "main_test.go:$every" "cluster_ops_test.go:$every" \
 	"iam_mfa_test.go:$every" "secrets_test.go:$every" "unlisted_test.go:$every" \
-	"account_test.go:$every" "runner.go:$every" "testdata/x.json:$every"; do
+	"account_test.go:$every" "runner.go:$every" "testdata/x.json:$every" \
+	"ceremony_test.go:$every" "config_test.go:$every" 'ca_test.go:cli-1 '; do
 	f=${c%%:*} want=${c#*:}
 	got=$(fy "$f")
 	[ "$got" = "$want" ] || fail "--select cli/$f printed '$got', want '$want'"
 done
 got=$(fy backup_test.go barrier_ports_test.go)
 [ "$got" = 'cli-2 cli-3 ' ] || fail "--select two narrowed cli files printed '$got', want 'cli-2 cli-3 '"
-got=$(printf '%s\n' test/integration/cli/backup_test.go test/integration/raft/a_test.go | sh "$work/fy/shard_packages.sh" --select | tr '\n' ' ')
+got=$(printf '%s\n' test/integration/cli/backup_test.go test/integration/raft/a_test.go | SHARD_SELECT_BASE=$fybase sh "$work/fy/shard_packages.sh" --select | tr '\n' ' ')
 [ "$got" = 'cli-2 rest1 ' ] || fail "--select cli/backup_test.go and raft/ printed '$got', want 'cli-2 rest1 '"
+# Without a base revision to read, a narrowable file selects every cli shard.
+for b in '' 0000000000000000000000000000000000000000; do
+	got=$(printf 'test/integration/cli/backup_test.go\n' | SHARD_SELECT_BASE=$b sh "$work/fy/shard_packages.sh" --select | tr '\n' ' ')
+	[ "$got" = "$every" ] || fail "--select cli/backup_test.go with base '$b' printed '$got', want '$every'"
+done
+# A base whose tree lists the file but whose content cannot be read (a
+# partial clone, a missing object) is no new file: the TestMain the base
+# revision of ceremony_test.go declared may be the one the change removed.
+blob=$(fygit rev-parse "$fybase:cli/ceremony_test.go") || fail "the --select fixture has no base ceremony_test.go"
+rm -f "$work/fy/.git/objects/$(printf '%s' "$blob" | cut -c1-2)/$(printf '%s' "$blob" | cut -c3-)" ||
+	fail "the base ceremony_test.go blob could not be removed"
+! fygit cat-file -e "$blob" 2>/dev/null || fail "the base ceremony_test.go blob is still readable"
+got=$(fy ceremony_test.go)
+[ "$got" = "$every" ] || fail "--select cli/ceremony_test.go with an unreadable base printed '$got', want '$every'"
 
 echo "shard_packages_test: ok"
