@@ -29,11 +29,12 @@ import (
 
 // embeddedServer manages the lifecycle of an embedded QuicBaaS server for CLI use.
 type embeddedServer struct {
-	server  *server.Server
-	service service.QuicBaaS
-	tempDir string
-	started atomic.Bool
-	mu      sync.Mutex
+	server   *server.Server
+	service  service.QuicBaaS
+	tempDir  string // removed on shutdown; "" when stateDir persists
+	stateDir string // where the node keeps its data, WAL and objects
+	started  atomic.Bool
+	mu       sync.Mutex
 }
 
 // embeddedServerHolder holds the singleton embedded server for the CLI.
@@ -101,8 +102,10 @@ func embeddedServerConfig(tempDir string) *config.Config {
 	// The object verbs run on this node too. With object storage off the
 	// server skips the catalog manager and the embedded handler answers every
 	// object verb with service-not-configured. Enabled with no backend, the
-	// server creates one memory backend as the primary, so objects live and
-	// die with this throwaway node.
+	// server creates one memory backend as the primary; the object verbs
+	// replace it with a store kept under the data directory
+	// (persistEmbeddedObjectStorage), so an object outlives the invocation
+	// that put it.
 	cfg.ObjectStorage.Enabled = true
 	return cfg
 }
@@ -137,19 +140,68 @@ func getOrCreateEmbeddedServer() (*embeddedServer, error) {
 }
 
 // createEmbeddedServer creates and starts a new embedded QuicBaaS server.
+// embeddedStateDir is the directory the next embedded node keeps its data,
+// WAL and objects in, kept across CLI invocations. Empty means a throwaway
+// temporary directory removed on shutdown. Guarded by embeddedServerInitMu.
+var embeddedStateDir string
+
+// setEmbeddedStateDir sets the directory the next embedded node keeps its
+// state in ("" for a throwaway one). A node already running keeps its own.
+func setEmbeddedStateDir(dir string) {
+	embeddedServerInitMu.Lock()
+	defer embeddedServerInitMu.Unlock()
+	embeddedStateDir = dir
+}
+
+// persistEmbeddedObjectStorage gives the embedded node an object store that
+// outlives it: a local backend under stateDir/objects as the primary, beside
+// the catalog the node keeps in stateDir/data. Without it the node would
+// create a memory backend and an object put by one invocation would be gone
+// in the next.
+func persistEmbeddedObjectStorage(cfg *config.Config, stateDir string) {
+	cfg.ObjectStorage.Backends = map[string]*config.StorageBackendConfig{
+		"primary": {
+			Type:        "local",
+			Config:      map[string]string{"path": filepath.Join(stateDir, "objects")},
+			Description: "embedded CLI object store",
+		},
+	}
+	cfg.ObjectStorage.PrimaryBackend = "primary"
+}
+
+// removeEmbeddedTempDir removes a throwaway node directory; "" (a persistent
+// state directory) is left alone.
+func removeEmbeddedTempDir(dir string) {
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
 func createEmbeddedServer() (*embeddedServer, error) {
-	// Create temporary directory for embedded data
-	tempDir, err := os.MkdirTemp("", "quicbaas-cli-embedded-*")
-	if err != nil {
-		return nil, &EmbeddedServerFailedError{Reason: "failed to create temp dir: " + err.Error()}
+	// The node keeps its state in embeddedStateDir when a verb asked for
+	// state that outlives the process (see setEmbeddedStateDir), else in a
+	// throwaway temporary directory removed on shutdown.
+	stateDir := embeddedStateDir
+	var tempDir string
+	if stateDir == "" {
+		dir, err := os.MkdirTemp("", "quicbaas-cli-embedded-*")
+		if err != nil {
+			return nil, &EmbeddedServerFailedError{Reason: "failed to create temp dir: " + err.Error()}
+		}
+		tempDir, stateDir = dir, dir
+	} else if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, &EmbeddedServerFailedError{Reason: "failed to create state dir " + stateDir + ": " + err.Error()}
 	}
 
-	cfg := embeddedServerConfig(tempDir)
+	cfg := embeddedServerConfig(stateDir)
+	if tempDir == "" {
+		persistEmbeddedObjectStorage(cfg, stateDir)
+	}
 
 	// Create server
 	srv, err := server.NewServer(cfg)
 	if err != nil {
-		os.RemoveAll(tempDir)
+		removeEmbeddedTempDir(tempDir)
 		return nil, &EmbeddedServerFailedError{Reason: "failed to create server: " + err.Error()}
 	}
 
@@ -159,7 +211,7 @@ func createEmbeddedServer() (*embeddedServer, error) {
 	// dir is removed, so no store is still open over the files being deleted.
 	if err := srv.Start(); err != nil {
 		srv.Shutdown(context.Background())
-		os.RemoveAll(tempDir)
+		removeEmbeddedTempDir(tempDir)
 		return nil, &EmbeddedServerFailedError{Reason: "failed to start server: " + err.Error()}
 	}
 
@@ -187,7 +239,7 @@ func createEmbeddedServer() (*embeddedServer, error) {
 		// Server is ready
 	case <-ctx.Done():
 		srv.Shutdown(context.Background())
-		os.RemoveAll(tempDir)
+		removeEmbeddedTempDir(tempDir)
 		return nil, &EmbeddedServerFailedError{Reason: "server startup timed out"}
 	}
 
@@ -196,7 +248,7 @@ func createEmbeddedServer() (*embeddedServer, error) {
 	case <-time.After(2 * time.Second):
 	case <-ctx.Done():
 		srv.Shutdown(context.Background())
-		os.RemoveAll(tempDir)
+		removeEmbeddedTempDir(tempDir)
 		return nil, &EmbeddedServerFailedError{Reason: "server startup timed out waiting for leader election"}
 	}
 
@@ -204,14 +256,15 @@ func createEmbeddedServer() (*embeddedServer, error) {
 	svc := srv.Service()
 	if svc == nil {
 		srv.Shutdown(context.Background())
-		os.RemoveAll(tempDir)
+		removeEmbeddedTempDir(tempDir)
 		return nil, &EmbeddedServerFailedError{Reason: "service is nil after server start"}
 	}
 
 	es := &embeddedServer{
-		server:  srv,
-		service: svc,
-		tempDir: tempDir,
+		server:   srv,
+		service:  svc,
+		tempDir:  tempDir,
+		stateDir: stateDir,
 	}
 	es.started.Store(true)
 
