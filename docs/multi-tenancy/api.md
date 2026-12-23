@@ -1,69 +1,76 @@
 # Multi-Tenancy — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > The capability on every transport, with permissions. Feature folder: `docs/multi-tenancy/`.
 
-## Transport matrix
+How to read the tables:
 
-Every row below is derived from source, not from prose. The columns mean:
+- **Unix** serves the gRPC column over `AF_UNIX`, and **QUIC** serves the REST
+  column over HTTP/3, so neither has a column of its own. Where the gRPC column
+  has a method, Unix has it too.
+- **Embedded** is the `service/method` key the SDK's embedded transport accepts.
+- `MISSING` means the transport does not offer the capability.
+- A tenant's own principal reaches only its own tenant. A system principal with
+  the permission reaches any tenant, except where a row says otherwise.
 
-- **SDK method** — the method name `sdk/go/client/<pkg>` passes to
-  `transport.Request(ctx, serviceName, "<method>", req)`.
-- **REST route (transport)** — where `sdk/go/transport/rest` sends it.
-- **Served?** — whether that exact method+path pair is registered in the
-  server's route table (`pkg/api/rest/*.go`). A **no** is a live SDK-to-server
-  mismatch, not a documentation gap.
-- **gRPC** — whether `sdk/go/transport/grpc` routes the service through a typed
-  handler. **Unix inherits this column exactly**: the Unix transport is gRPC
-  over `AF_UNIX` and delegates every `Request` to it
-  (`sdk/go/transport/unix/transport.go:114`).
-- **QUIC** is likewise not a separate column: `sdk/go/transport/quic` embeds
-  `*rest.Transport` and swaps only the `http.Client` for an `http3.Transport`
-  (`sdk/go/transport/quic/transport.go:86`), so every QUIC row is its REST row
-  carried over HTTP/3. See the caveat in
-  [../multiprotocol-api/architecture.md](../multiprotocol-api/architecture.md):
-  **no component in this repository serves HTTP/3 today.**
-- **MCP** — whether the SDK routes the service to an MCP tool; the registered
-  server-side tool names are listed above the table.
-- **Embedded** — the `service/method` key registered in
-  `sdk/go/transport/embedded/transport.go`.
-- **Permission** — `resource:action` from
-  `pkg/api/rest/routes_permissions_generated.go`.
+Request and response fields: [../iam/api.md](../iam/api.md#tenants).
 
-## Tenant provisioning
+## Tenant lifecycle
 
-`TenantClient.Provision` creates a tenant and its first admin in one call. It
-is the onboarding path when public registration is off. Server-side tool:
-`quicbaas_iam_tenant_provision`.
+The gRPC methods belong to `IAMService`. The SDK client is `TenantClient` in
+`sdk/go/client/iam`, with the methods named in the Embedded column.
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `quicbaas.IAM.Tenant` / `Provision` | `POST /api/v1/tenants/{tenant_id}/provision` | yes | `IAMService/ProvisionTenant` | `quicbaas_iam_tenant_provision` | `quicbaas.IAM.Tenant/Provision` | `tenants:create` |
+| Capability | REST and QUIC | gRPC and Unix | MCP | Embedded | Permission |
+|---|---|---|---|---|---|
+| List | `GET /api/v1/tenants/` | `ListTenants` | `quicbaas_iam_tenant_list` | `quicbaas.IAM.Tenant/List` | `tenants:list` |
+| Create | `POST /api/v1/tenants/` | `CreateTenant` | `quicbaas_iam_tenant_create` | `quicbaas.IAM.Tenant/Create` | `tenants:create` |
+| Read | `GET /api/v1/tenants/{tenant_id}` | `GetTenant` | `quicbaas_iam_tenant_get` | `quicbaas.IAM.Tenant/Get` | `tenants:read` |
+| Update | `PUT /api/v1/tenants/{tenant_id}` | `UpdateTenant` | `quicbaas_iam_tenant_update` | `quicbaas.IAM.Tenant/Update` | REST `tenants:create`; MCP `tenants:update` |
+| Delete | `DELETE /api/v1/tenants/{tenant_id}` | `DeleteTenant` | `quicbaas_iam_tenant_delete` | `quicbaas.IAM.Tenant/Delete` | `tenants:delete` |
+| Provision with a first admin | `POST /api/v1/tenants/{tenant_id}/provision` | `ProvisionTenant` | `quicbaas_iam_tenant_provision` | `quicbaas.IAM.Tenant/Provision` | `tenants:create` |
 
-QUIC carries the REST row over HTTP/3, and Unix carries the gRPC column over
-`AF_UNIX`. The `*provision*` tests under
-`sdk/go/transport/{rest,quic,grpc,mcp,unix}` cover provisioning on every SDK
-transport. Except for gRPC, which tests `invite` mode only, they cover both
-enrollment modes.
+`POST /api/v1/tenants/` requires `id` and `name`, and takes `settings`,
+`quotas`, `isolation_type`, `engine_quotas` and `engine_entitlements`. An
+unknown field inside the last two is refused.
 
-Request and response fields:
-[../iam/api.md](../iam/api.md#tenants) (**Provision Tenant**).
+## Quotas, entitlements and the tenant barrier
+
+The gRPC methods belong to `quicbaas.tenant.v1.TenantBarrier`. The embedded
+transport has no key for these capabilities; an embedding host sets engine
+quotas and entitlements when it creates the tenant.
+
+| Capability | REST and QUIC, under `/api/v1/tenants/{tenant_id}` | gRPC and Unix | MCP | Embedded | Permission |
+|---|---|---|---|---|---|
+| Update engine quotas | `PATCH /quotas` | `UpdateQuotas` | `qrdb_tenant_update_quotas` | MISSING | `tenants:set_quotas` |
+| Update entitlements | `PATCH /entitlements` | `UpdateEntitlements` | `qrdb_tenant_update_entitlements` | MISSING | `tenants:set_entitlements` |
+| Barrier status | `GET /barrier/status` | `Status` | `qrdb_tenant_barrier_status` | MISSING | `tenant_barrier:status` |
+| Initialize the barrier | `POST /barrier/init` | `Init` | `qrdb_tenant_barrier_init` | MISSING | `tenant_barrier:init` |
+| Unseal | `POST /barrier/unseal` | `Unseal` | `qrdb_tenant_barrier_unseal` | MISSING | `tenant_barrier:unseal` |
+| Submit a Shamir share | `POST /barrier/unseal-share` | `UnsealShare` | `qrdb_tenant_barrier_unseal_share` | MISSING | `tenant_barrier:unseal` |
+| Seal | `POST /barrier/seal` | `Seal` | `qrdb_tenant_barrier_seal` | MISSING | `tenant_barrier:seal` |
+| Enable encryption | `POST /barrier/enable-encryption` | `EnableEncryption` | `qrdb_tenant_barrier_enable_encryption` | MISSING | `tenant_barrier:enable_encryption` |
+
+The verbs that change a tenant barrier accept only a principal of that tenant.
+A system principal is refused with 403 and may read the status only.
+
+`GET` and `PUT /api/v1/tenants/{tenant}/quotas`, and
+`GET /api/v1/tenants/{tenant}/usage`, are object storage quotas and usage, not
+engine quotas.
 
 ## Invite activation
 
-A pending user, including an `invite`-mode tenant admin, activates with its
-one-time token. These verbs are pre-auth: the token is the credential, so they
-carry no permission and the gRPC methods are in the public method set. QUIC
-carries the REST column over HTTP/3 and Unix the gRPC column; the `*invite*`
-tests under `sdk/go/transport/{quic,unix}` pin both. There are no MCP invite
-tools yet; they wait on a decision about public MCP tools.
+A pending user, including a tenant admin provisioned in `invite` mode,
+activates with a one-time token. The token is the credential, so these
+capabilities need no permission. The REST paths start with
+`/api/v1/iam/{tenant_id}/invites/{token}`; the gRPC methods belong to
+`IAMService`.
 
-| SDK method | REST route (transport) | Served? | gRPC | MCP | Embedded | Permission |
-|---|---|---|---|---|---|---|
-| `quicbaas.IAM.Invite` / `GetInvite` | `GET /api/v1/iam/{tenant_id}/invites/{token}` | yes | `IAMService/GetInvite` | — | `quicbaas.IAM.Invite/GetInvite` | public |
-| `quicbaas.IAM.Invite` / `ActivateFIDO2Begin` | `POST /api/v1/iam/{tenant_id}/invites/{token}/activate/fido2/begin` | yes | `IAMService/ActivateFIDO2Begin` | — | `quicbaas.IAM.Invite/ActivateFIDO2Begin` | public |
-| `quicbaas.IAM.Invite` / `ActivateFIDO2Finish` | `POST /api/v1/iam/{tenant_id}/invites/{token}/activate/fido2/finish` | yes | `IAMService/ActivateFIDO2Finish` | — | `quicbaas.IAM.Invite/ActivateFIDO2Finish` | public |
-| `quicbaas.IAM.Invite` / `ActivatePIV` | `POST /api/v1/iam/{tenant_id}/invites/{token}/activate/piv` | yes | `IAMService/ActivatePIV` | — | `quicbaas.IAM.Invite/ActivatePIV` | public |
+| Capability | REST and QUIC | gRPC and Unix | MCP | Embedded | Permission |
+|---|---|---|---|---|---|
+| Read the invite | `GET` (the path above) | `GetInvite` | MISSING | `quicbaas.IAM.Invite/GetInvite` | public |
+| Begin passkey activation | `POST …/activate/fido2/begin` | `ActivateFIDO2Begin` | MISSING | `quicbaas.IAM.Invite/ActivateFIDO2Begin` | public |
+| Finish passkey activation | `POST …/activate/fido2/finish` | `ActivateFIDO2Finish` | MISSING | `quicbaas.IAM.Invite/ActivateFIDO2Finish` | public |
+| Activate with a PIV certificate | `POST …/activate/piv` | `ActivatePIV` | MISSING | `quicbaas.IAM.Invite/ActivatePIV` | public |
 
 Request, response and error fields:
 [../iam/api.md](../iam/api.md#invite-activation).
