@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -371,4 +372,312 @@ func TestDeleteProvider_DelayedPastReRegister_KeepsNewProvider(t *testing.T) {
 			require.False(t, stored.DeletePending, "the delayed delete leaves no marker on the new provider")
 		})
 	}
+}
+
+// staleNameFixture registers provider p and deletes it with a failed name
+// index release, so the index of p's name outlives its provider.
+func staleNameFixture(t *testing.T) (*failFirstDeleteKV, *BackendProviderStorage, context.Context, string) {
+	t.Helper()
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	p := linksTestProvider("acme", "p")
+	failing := &failFirstDeleteKV{KVStore: kv, key: providerNameIdxKey(p.Name)}
+	providers := NewBackendProviderStorage(failing)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	require.NoError(t, providers.CreateProvider(ctx, p))
+	stored, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+	require.Error(t, providers.DeleteProviderIf(ctx, "acme", "p", stored.Created))
+	require.True(t, failing.failed, "the name index release failed")
+	idx, err := failing.Get(ctx, providerNameIdxKey(p.Name))
+	require.NoError(t, err, "the name index outlived its provider")
+	require.Equal(t, "p", string(idx))
+	return failing, providers, ctx, p.Name
+}
+
+// requireProviderNameExists asserts err is the typed name-in-use conflict.
+func requireProviderNameExists(t *testing.T, err error) {
+	t.Helper()
+	requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+	var nameErr *ProviderNameExistsError
+	require.ErrorAs(t, err, &nameErr)
+}
+
+// readFailKV fails every Get of key with err and passes every other call
+// through.
+type readFailKV struct {
+	*failFirstDeleteKV
+	key string
+	err error
+}
+
+func (k *readFailKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == k.key {
+		return nil, k.err
+	}
+	return k.failFirstDeleteKV.Get(ctx, key)
+}
+
+// nameBarrierKV holds the first two reservations of key until both have
+// arrived, so two registrations pass their name checks before either
+// reserves the index.
+type nameBarrierKV struct {
+	*failFirstDeleteKV
+	key     string
+	arrived atomic.Int32
+	both    chan struct{}
+}
+
+func (k *nameBarrierKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if key == k.key {
+		switch k.arrived.Add(1) {
+		case 1:
+			select {
+			case <-k.both:
+			case <-time.After(10 * time.Second):
+			}
+		case 2:
+			close(k.both)
+		}
+	}
+	return k.failFirstDeleteKV.PutIfAbsent(ctx, key, value)
+}
+
+// reRegisterBeforeReleaseKV runs hook once, just before the first conditional
+// delete of key.
+type reRegisterBeforeReleaseKV struct {
+	*failFirstDeleteKV
+	key  string
+	hook func()
+}
+
+func (k *reRegisterBeforeReleaseKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if key == k.key && k.hook != nil {
+		hook := k.hook
+		k.hook = nil
+		hook()
+	}
+	return k.failFirstDeleteKV.CompareAndDelete(ctx, key, expected)
+}
+
+// TestBackendProviderName_RegisterAfterFailedRelease checks that a name whose
+// index outlived its provider can be registered again, under a new provider
+// ID and under the same one.
+func TestBackendProviderName_RegisterAfterFailedRelease(t *testing.T) {
+	for _, id := range []string{"q", "p"} {
+		t.Run("id="+id, func(t *testing.T) {
+			_, providers, ctx, name := staleNameFixture(t)
+			again := linksTestProvider("acme", id)
+			again.Name = name
+			require.NoError(t, providers.CreateProvider(ctx, again))
+			got, err := providers.GetProviderByName(ctx, "acme", name)
+			require.NoError(t, err)
+			require.Equal(t, id, got.ID)
+			require.Equal(t, again.Created.UnixNano(), got.Created.UnixNano())
+		})
+	}
+}
+
+// TestBackendProviderName_StaleNameReadErrorRefuses checks that a store error
+// on the index read, or on the read of the record it names, refuses the
+// registration and leaves the index and the records as they were.
+func TestBackendProviderName_StaleNameReadErrorRefuses(t *testing.T) {
+	injected := errors.New("store read failed")
+	for _, tc := range []struct{ name, key string }{
+		{"index", providerNameIdxKey(linksTestProvider("acme", "p").Name)},
+		{"record", providerRecKey("p")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failing, _, ctx, name := staleNameFixture(t)
+			providers := NewBackendProviderStorage(&readFailKV{failFirstDeleteKV: failing, key: tc.key, err: injected})
+			again := linksTestProvider("acme", "q")
+			again.Name = name
+			err := providers.CreateProvider(ctx, again)
+			require.ErrorIs(t, err, injected)
+
+			idx, err := failing.Get(ctx, providerNameIdxKey(name))
+			require.NoError(t, err, "the index stays")
+			require.Equal(t, "p", string(idx))
+			_, err = failing.Get(ctx, providerRecKey("q"))
+			require.True(t, dberrors.IsNotFound(err), "no record is written")
+			_, err = failing.Get(ctx, providerRecKey("p"))
+			require.True(t, dberrors.IsNotFound(err), "the deleted record stays deleted")
+		})
+	}
+}
+
+// TestBackendProviderName_LiveNameStillRefused checks that a name whose
+// provider exists is refused by create and by both rename paths.
+func TestBackendProviderName_LiveNameStillRefused(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	providers := NewBackendProviderStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	live := linksTestProvider("acme", "p")
+	require.NoError(t, providers.CreateProvider(ctx, live))
+
+	dup := linksTestProvider("acme", "q")
+	dup.Name = live.Name
+	requireProviderNameExists(t, providers.CreateProvider(ctx, dup))
+	_, err := providers.GetProvider(ctx, "acme", "q")
+	require.ErrorIs(t, err, ErrProviderNotFound)
+
+	other := linksTestProvider("acme", "r")
+	require.NoError(t, providers.CreateProvider(ctx, other))
+	read, err := providers.GetProvider(ctx, "acme", "r")
+	require.NoError(t, err)
+	rename := *read
+	rename.Name = live.Name
+	requireProviderNameExists(t, providers.UpdateProvider(ctx, &rename))
+	rename = *read
+	rename.Name = live.Name
+	requireProviderNameExists(t, providers.updateProviderAt(ctx, &rename,
+		providerVersion{Created: read.Created, Updated: read.Updated}))
+
+	got, err := providers.GetProviderByName(ctx, "acme", live.Name)
+	require.NoError(t, err)
+	require.Equal(t, "p", got.ID)
+	got, err = providers.GetProvider(ctx, "acme", "r")
+	require.NoError(t, err)
+	require.Equal(t, other.Name, got.Name, "a refused rename leaves the record")
+}
+
+// TestBackendProviderName_StaleNameHasOneWinner checks that two concurrent
+// registrations over one stale name, both past the name check, leave exactly
+// one provider holding the name.
+func TestBackendProviderName_StaleNameHasOneWinner(t *testing.T) {
+	failing, _, ctx, name := staleNameFixture(t)
+	barrier := &nameBarrierKV{failFirstDeleteKV: failing, key: providerNameIdxKey(name), both: make(chan struct{})}
+	providers := NewBackendProviderStorage(barrier)
+
+	ids := []string{"q", "r"}
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		p := linksTestProvider("acme", id)
+		p.Name = name
+		wg.Add(1)
+		go func(i int, p *ExternalProvider) {
+			defer wg.Done()
+			errs[i] = providers.CreateProvider(ctx, p)
+		}(i, p)
+	}
+	wg.Wait()
+	require.Equal(t, int32(2), barrier.arrived.Load(), "both registrations reached the reservation")
+
+	winner, loser := -1, -1
+	for i, err := range errs {
+		if err == nil {
+			require.Equal(t, -1, winner, "only one registration succeeds")
+			winner = i
+			continue
+		}
+		requireProviderNameExists(t, err)
+		loser = i
+	}
+	require.NotEqual(t, -1, winner)
+	require.NotEqual(t, -1, loser)
+	got, err := providers.GetProviderByName(ctx, "acme", name)
+	require.NoError(t, err)
+	require.Equal(t, ids[winner], got.ID, "the index names the winner")
+	_, err = providers.GetProvider(ctx, "acme", ids[loser])
+	require.ErrorIs(t, err, ErrProviderNotFound, "the loser leaves no record")
+}
+
+// TestBackendProviderName_RenameFailedReleaseFreesOldName checks that a
+// rename whose old-index release fails still lands, the old name no longer
+// resolves to the renamed provider, and another provider can take it.
+func TestBackendProviderName_RenameFailedReleaseFreesOldName(t *testing.T) {
+	renames := map[string]func(*BackendProviderStorage, context.Context, *ExternalProvider, *ExternalProvider) error{
+		"UpdateProvider": func(s *BackendProviderStorage, ctx context.Context, next, _ *ExternalProvider) error {
+			return s.UpdateProvider(ctx, next)
+		},
+		"updateProviderAt": func(s *BackendProviderStorage, ctx context.Context, next, read *ExternalProvider) error {
+			return s.updateProviderAt(ctx, next, providerVersion{Created: read.Created, Updated: read.Updated})
+		},
+	}
+	for name, rename := range renames {
+		t.Run(name, func(t *testing.T) {
+			kv := newRoutingTestKV()
+			kv.barrierTenant("acme")
+			p := linksTestProvider("acme", "p")
+			oldName := p.Name
+			failing := &failFirstDeleteKV{KVStore: kv, key: providerNameIdxKey(oldName)}
+			providers := NewBackendProviderStorage(failing)
+			ctx := tenantctx.WithTenant(context.Background(), "acme")
+			require.NoError(t, providers.CreateProvider(ctx, p))
+			read, err := providers.GetProvider(ctx, "acme", "p")
+			require.NoError(t, err)
+
+			next := *read
+			next.Name = "renamed"
+			require.NoError(t, rename(providers, ctx, &next, read), "the rename lands")
+			require.True(t, failing.failed, "the old-index release failed")
+
+			_, err = providers.GetProviderByName(ctx, "acme", oldName)
+			require.ErrorIs(t, err, ErrProviderNotFound)
+			got, err := providers.GetProviderByName(ctx, "acme", "renamed")
+			require.NoError(t, err)
+			require.Equal(t, "p", got.ID)
+
+			taker := linksTestProvider("acme", "q")
+			taker.Name = oldName
+			require.NoError(t, providers.CreateProvider(ctx, taker))
+			got, err = providers.GetProviderByName(ctx, "acme", oldName)
+			require.NoError(t, err)
+			require.Equal(t, "q", got.ID)
+		})
+	}
+}
+
+// TestBackendProviderName_DeleteProviderReportsReleaseFailure checks that
+// DeleteProvider returns a failed name release and that the name can be
+// registered afterwards.
+func TestBackendProviderName_DeleteProviderReportsReleaseFailure(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	p := linksTestProvider("acme", "p")
+	failing := &failFirstDeleteKV{KVStore: kv, key: providerNameIdxKey(p.Name)}
+	providers := NewBackendProviderStorage(failing)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	require.NoError(t, providers.CreateProvider(ctx, p))
+
+	err := providers.DeleteProvider(ctx, "acme", "p")
+	require.True(t, failing.failed)
+	requireErrorCode(t, err, dberrors.ErrInternal)
+
+	again := linksTestProvider("acme", "q")
+	again.Name = p.Name
+	require.NoError(t, providers.CreateProvider(ctx, again))
+	got, err := providers.GetProviderByName(ctx, "acme", p.Name)
+	require.NoError(t, err)
+	require.Equal(t, "q", got.ID)
+}
+
+// TestBackendProviderName_ReleaseKeepsReRegisteredIndex checks that a
+// provider written again under the same ID and name just before the release's
+// conditional delete keeps its name index.
+func TestBackendProviderName_ReleaseKeepsReRegisteredIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	p := linksTestProvider("acme", "p")
+	base := &failFirstDeleteKV{KVStore: kv, key: "never"}
+	hooked := &reRegisterBeforeReleaseKV{failFirstDeleteKV: base, key: providerNameIdxKey(p.Name)}
+	providers := NewBackendProviderStorage(hooked)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	require.NoError(t, providers.CreateProvider(ctx, p))
+	stored, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+	raw, err := kv.Get(ctx, providerRecKey("p"))
+	require.NoError(t, err)
+
+	hooked.hook = func() {
+		require.NoError(t, kv.Put(ctx, providerRecKey("p"), raw))
+	}
+	require.NoError(t, providers.DeleteProviderIf(ctx, "acme", "p", stored.Created))
+	require.Nil(t, hooked.hook, "the release ran its conditional delete")
+
+	got, err := providers.GetProviderByName(ctx, "acme", p.Name)
+	require.NoError(t, err, "the index still resolves after the release")
+	require.Equal(t, "p", got.ID)
 }
