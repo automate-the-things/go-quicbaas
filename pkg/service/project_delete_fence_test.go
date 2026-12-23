@@ -25,14 +25,14 @@ type bindAfterCheckReader struct {
 	afterCheck func()
 }
 
-func (r *bindAfterCheckReader) GetBinding(ctx context.Context, tenantID, projectID string) (*sdlc.ProjectBinding, error) {
-	binding, err := r.Store.GetBinding(ctx, tenantID, projectID)
-	if errors.Is(err, sdlc.ErrNotFound) && r.afterCheck != nil {
+func (r *bindAfterCheckReader) ProjectInUse(ctx context.Context, tenantID, projectID string) (bool, error) {
+	inUse, err := r.Store.ProjectInUse(ctx, tenantID, projectID)
+	if err == nil && !inUse && r.afterCheck != nil {
 		hook := r.afterCheck
 		r.afterCheck = nil
 		hook()
 	}
-	return binding, err
+	return inUse, err
 }
 
 // bindDeleteRig wires a project service and an SDLC service over ONE binding
@@ -47,7 +47,7 @@ func newBindDeleteRig(t *testing.T) *bindDeleteRig {
 	t.Helper()
 	srig := newSDLCServiceRig(t)
 	projects, _, _ := newManagedProjectService(t)
-	projects.(*projectServiceImpl).SetBindingReader(srig.store)
+	projects.(*projectServiceImpl).SetInUseChecker(srig.store)
 	resp, err := projects.CreateProject(context.Background(), &CreateProjectRequest{
 		TenantID: sdlcTestTenant,
 		Name:     "bind-delete",
@@ -84,7 +84,7 @@ func (r *bindDeleteRig) delete() error {
 
 // hookCheck runs hook once the delete's binding check answered "not bound".
 func (r *bindDeleteRig) hookCheck(hook func()) {
-	r.projects.(*projectServiceImpl).SetBindingReader(&bindAfterCheckReader{Store: r.sdlc.store, afterCheck: hook})
+	r.projects.(*projectServiceImpl).SetInUseChecker(&bindAfterCheckReader{Store: r.sdlc.store, afterCheck: hook})
 }
 
 // assertUnbound fails unless neither the binding nor its route remains.
@@ -233,7 +233,7 @@ func TestBind_AfterACompletedDeleteSeesTheTombstone(t *testing.T) {
 
 // failingTombstoneFence is the SDLC store with a tombstone write that always
 // fails. Every other method is the store's own, so it is still a
-// sdlc.BindingReader and a ProjectDeleteFence.
+// ProjectInUseChecker and a ProjectDeleteFence.
 type failingTombstoneFence struct{ *sdlc.Store }
 
 func (failingTombstoneFence) MarkProjectDeleted(context.Context, string, string, string) error {
@@ -246,7 +246,7 @@ func (failingTombstoneFence) MarkProjectDeleted(context.Context, string, string,
 // record delete), and a late bind is refused.
 func TestDeleteProject_UnsettledTombstoneIsReportedAndALateBindWithdraws(t *testing.T) {
 	rig := newBindDeleteRig(t)
-	rig.projects.(*projectServiceImpl).SetBindingReader(&failingTombstoneFence{Store: rig.sdlc.store})
+	rig.projects.(*projectServiceImpl).SetInUseChecker(&failingTombstoneFence{Store: rig.sdlc.store})
 	ctx := context.Background()
 
 	err := rig.delete()
@@ -412,7 +412,7 @@ func TestSDLCService_BindFencedBeforeItsWriteIsRefusedUnwritten(t *testing.T) {
 }
 
 // TestDeleteProject_SecondDeleteRefusedWhileFirstInFlight: a second delete
-// is refused with *sdlc.DeleteInProgressError while the first's fence is
+// is refused with *ProjectDeleteInProgressError while the first's fence is
 // live, and the first completes.
 func TestDeleteProject_SecondDeleteRefusedWhileFirstInFlight(t *testing.T) {
 	rig := newBindDeleteRig(t)
@@ -422,9 +422,9 @@ func TestDeleteProject_SecondDeleteRefusedWhileFirstInFlight(t *testing.T) {
 	if err := rig.delete(); err != nil {
 		t.Fatalf("first DeleteProject: %v", err)
 	}
-	var inProgress *sdlc.DeleteInProgressError
+	var inProgress *ProjectDeleteInProgressError
 	if !errors.As(secondErr, &inProgress) || !errors.Is(secondErr, sdlc.ErrVersionConflict) {
-		t.Fatalf("second DeleteProject = %v, want *sdlc.DeleteInProgressError", secondErr)
+		t.Fatalf("second DeleteProject = %v, want *ProjectDeleteInProgressError", secondErr)
 	}
 }
 
@@ -795,7 +795,7 @@ func TestDeleteProject_PendingDeleteCannotLandAfterTheFenceClears(t *testing.T) 
 	projects := orchestration.NewProjectStore(kv)
 	rig := newSDLCServiceRig(t)
 	svc := NewProjectService(projects)
-	svc.(*projectServiceImpl).SetBindingReader(rig.store)
+	svc.(*projectServiceImpl).SetInUseChecker(rig.store)
 	resp, err := svc.CreateProject(ctx, &CreateProjectRequest{TenantID: sdlcTestTenant, Name: "held-delete"})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -835,7 +835,7 @@ func deleteThroughFailingStore(t *testing.T, store *failingDeleteStore) (*sdlc.S
 	ctx := context.Background()
 	bindings := newSDLCServiceRig(t).store
 	svc := NewProjectService(store)
-	svc.(*projectServiceImpl).SetBindingReader(bindings)
+	svc.(*projectServiceImpl).SetInUseChecker(bindings)
 	resp, err := svc.CreateProject(ctx, &CreateProjectRequest{TenantID: sdlcTestTenant, Name: "failing-delete"})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -885,7 +885,7 @@ func TestDeleteProject_FailedDeleteAndFailedReReadLeaveTheFenceHeld(t *testing.T
 	if fenced, err := bindings.ProjectDeleteFenced(ctx, sdlcTestTenant, projectID); err != nil || !fenced {
 		t.Fatalf("after the failed delete: fenced=%v err=%v, want the fence held", fenced, err)
 	}
-	var inProgress *sdlc.DeleteInProgressError
+	var inProgress *ProjectDeleteInProgressError
 	if _, err := bindings.FenceProjectDelete(ctx, sdlcTestTenant, projectID); !errors.As(err, &inProgress) {
 		t.Fatalf("FenceProjectDelete after the failed delete = %v, want the live fence, not a tombstone", err)
 	}
@@ -913,7 +913,7 @@ func heldDeleteRig(t *testing.T, wrap func(orchestration.ProjectStore) orchestra
 	projects := orchestration.NewProjectStore(kv)
 	rig := newSDLCServiceRig(t)
 	svc := NewProjectService(wrap(projects))
-	svc.(*projectServiceImpl).SetBindingReader(rig.store)
+	svc.(*projectServiceImpl).SetInUseChecker(rig.store)
 	resp, err := svc.CreateProject(ctx, &CreateProjectRequest{TenantID: sdlcTestTenant, Name: "held-delete"})
 	if err != nil {
 		t.Fatalf("CreateProject: %v", err)
@@ -966,7 +966,7 @@ func TestDeleteProject_RetriedDeleteSettlesAnUnsettledDelete(t *testing.T) {
 
 	ageSDLCRecord(t, rig, "sdlc_delete_fence", projectID, sdlc.DeleteFenceTTL+time.Second)
 	svc2 := NewProjectService(projects)
-	svc2.(*projectServiceImpl).SetBindingReader(rig.store)
+	svc2.(*projectServiceImpl).SetInUseChecker(rig.store)
 	if _, err := svc2.DeleteProject(ctx, &DeleteProjectRequest{TenantID: sdlcTestTenant, ProjectID: projectID}); err != nil {
 		t.Fatalf("retried DeleteProject: %v", err)
 	}
@@ -1034,7 +1034,7 @@ func TestDeleteProject_StaleDeleteCannotRemoveAProjectBoundAfterItsFenceWasTaken
 	releaseA := func() { releaseOnce.Do(func() { close(paused.release) }) }
 	t.Cleanup(releaseA)
 	svcA := NewProjectService(paused)
-	svcA.(*projectServiceImpl).SetBindingReader(rig.store)
+	svcA.(*projectServiceImpl).SetInUseChecker(rig.store)
 	svcA.(*projectServiceImpl).fenceRenewTicks = make(chan time.Time)
 	resp, err := svcA.CreateProject(ctx, &CreateProjectRequest{TenantID: sdlcTestTenant, Name: "stale-delete"})
 	if err != nil {
@@ -1051,7 +1051,7 @@ func TestDeleteProject_StaleDeleteCannotRemoveAProjectBoundAfterItsFenceWasTaken
 
 	ageSDLCRecord(t, rig, "sdlc_delete_fence", projectID, sdlc.DeleteFenceTTL+time.Second)
 	svcB := NewProjectService(&failingDeleteStore{ProjectStore: projects})
-	svcB.(*projectServiceImpl).SetBindingReader(rig.store)
+	svcB.(*projectServiceImpl).SetInUseChecker(rig.store)
 	if _, err := svcB.DeleteProject(ctx, &DeleteProjectRequest{TenantID: sdlcTestTenant, ProjectID: projectID}); err == nil {
 		t.Fatal("delete B succeeded with its record delete failing")
 	}
@@ -1192,9 +1192,9 @@ func TestDeleteProject_UpdateAfterMarkDeletingIsRefused(t *testing.T) {
 	if _, err := svc.DeleteProject(ctx, &DeleteProjectRequest{TenantID: "tenant-a", ProjectID: projectID}); err != nil {
 		t.Fatalf("DeleteProject: %v", err)
 	}
-	var inProgress *sdlc.DeleteInProgressError
+	var inProgress *ProjectDeleteInProgressError
 	if !errors.As(updateErr, &inProgress) {
-		t.Fatalf("UpdateProject of a deleting project = %v, want a DeleteInProgressError", updateErr)
+		t.Fatalf("UpdateProject of a deleting project = %v, want a ProjectDeleteInProgressError", updateErr)
 	}
 	if _, err := os.Stat(projectDir); !os.IsNotExist(err) {
 		t.Fatalf("workspace after the delete: stat err %v, want it removed", err)

@@ -1791,6 +1791,7 @@ type (
 	GrantFleetNodeRoleResponse  = pkgservice.GrantFleetNodeRoleResponse
 	ListProjectsRequest         = pkgservice.ListProjectsRequest
 	ListProjectsResponse        = pkgservice.ListProjectsResponse
+	ProjectInUseChecker         = pkgservice.ProjectInUseChecker
 	ProjectService              = pkgservice.ProjectService
 	RevokeFleetNodeRoleRequest  = pkgservice.RevokeFleetNodeRoleRequest
 	RevokeFleetNodeRoleResponse = pkgservice.RevokeFleetNodeRoleResponse
