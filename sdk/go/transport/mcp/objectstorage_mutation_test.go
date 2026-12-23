@@ -50,8 +50,9 @@ func newUnavailableObjectToolServer(t *testing.T, tool string) (*transport.Confi
 	}, &calls
 }
 
-// An object put or delete is sent once even when the error is retryable: a
-// replay after a lost reply could undo a later write to the same key.
+// Every object mutation is sent once even when the error is retryable: a
+// replay after a lost reply could undo or repeat a write the server already
+// made.
 func TestRequest_ObjectMutationsAreSentOnce(t *testing.T) {
 	cases := []struct {
 		tool   string
@@ -60,6 +61,15 @@ func TestRequest_ObjectMutationsAreSentOnce(t *testing.T) {
 	}{
 		{"quicbaas_object_delete", "DeleteObject", &osclient.DeleteObjectRequest{Key: "ns:a", TenantID: "t1", Permanent: true}},
 		{"quicbaas_object_put", "PutObject", &osclient.PutObjectRequest{Key: "ns:a", TenantID: "t1", Value: []byte("v")}},
+		{"quicbaas_object_copy", "CopyObject", &osclient.CopyObjectRequest{SourceKey: "ns:a", DestinationKey: "ns:b", TenantID: "t1"}},
+		{"quicbaas_object_replicate", "ReplicateObject", &osclient.ReplicateObjectRequest{Key: "ns:a", Targets: []string{"s2"}, TenantID: "t1"}},
+		{"quicbaas_object_migrate", "MigrateObject", &osclient.MigrateObjectRequest{Key: "ns:a", TargetBackend: "s2", TenantID: "t1"}},
+		{"quicbaas_object_archive", "ArchiveObject", &osclient.ArchiveObjectRequest{Key: "ns:a", TenantID: "t1"}},
+		{"quicbaas_object_restore", "RestoreObject", &osclient.RestoreObjectRequest{Key: "ns:a", TenantID: "t1"}},
+		{"quicbaas_object_set_policy", "SetObjectPolicy", &osclient.SetObjectPolicyRequest{Key: "ns:a", TenantID: "t1"}},
+		{"quicbaas_object_set_tenant_quotas", "SetTenantQuotas", &osclient.SetTenantQuotasRequest{TenantID: "t1", MaxObjectCount: 10}},
+		{"quicbaas_object_batch_put", "BatchPutObjects", &osclient.BatchPutObjectsRequest{Objects: []*osclient.PutObjectRequest{{Key: "ns:a", TenantID: "t1", Value: []byte("v")}}}},
+		{"quicbaas_object_batch_delete", "BatchDeleteObjects", &osclient.BatchDeleteObjectsRequest{Keys: []string{"ns:a"}, TenantID: "t1"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.method, func(t *testing.T) {
@@ -94,5 +104,35 @@ func TestRequest_ObjectReadsRetry(t *testing.T) {
 	}
 	if got := calls.Load(); got != 4 {
 		t.Errorf("quicbaas_object_get called %d times, want 4 (1 + 3 retries)", got)
+	}
+}
+
+// Every ObjectStorage verb the MCP transport maps onto a tool is a read that
+// may be retried or a mutation that is sent once, never both and never
+// neither. A verb added to objectStorageMethodToTool fails here until it is
+// placed in mcpObjectStorageReads or in sentOnce below.
+func TestObjectStorageVerbs_AreClassified(t *testing.T) {
+	sentOnce := map[string]bool{
+		"PutObject": true, "DeleteObject": true, "CopyObject": true,
+		"ReplicateObject": true, "MigrateObject": true, "ArchiveObject": true,
+		"RestoreObject": true, "SetObjectPolicy": true, "SetTenantQuotas": true,
+		"BatchPutObjects": true, "BatchDeleteObjects": true,
+	}
+	for _, read := range mcpObjectStorageReads {
+		if sentOnce[read] {
+			t.Errorf("%s is both a read and sent once", read)
+		}
+		if _, ok := objectStorageMethodToTool[read]; !ok {
+			t.Errorf("read %s maps onto no MCP tool", read)
+		}
+	}
+	for method := range objectStorageMethodToTool {
+		read := isMCPObjectStorageRead(method)
+		if !read && !sentOnce[method] {
+			t.Errorf("%s is in neither mcpObjectStorageReads nor the sent-once list", method)
+		}
+		if mutation := isMCPObjectStorageMutation("quicbaas.ObjectStorage", method); mutation != sentOnce[method] {
+			t.Errorf("isMCPObjectStorageMutation(%s) = %v, want %v", method, mutation, sentOnce[method])
+		}
 	}
 }
