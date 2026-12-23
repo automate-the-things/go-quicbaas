@@ -513,7 +513,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	isFIDO2 := isMCPFIDO2Service(service)
 	isTrustedCA := isMCPTrustedCAService(service)
 
-	// The re-exported go-xkms CA is the closed xkms.ca.* tool set (#1330).
+	// The re-exported go-xkms CA is the closed xkms_ca_* tool set (#1330).
 	if isTrustedCA {
 		if _, ok := trustedCAToolName(method); !ok {
 			return nil, errors.NewUnimplemented("mcp.trustedca."+method,
