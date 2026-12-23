@@ -49,6 +49,13 @@ func (a *recordingAuditor) all() []StoreAuditEvent {
 	return append([]StoreAuditEvent(nil), a.events...)
 }
 
+// RecordStoreEventDurably records event as RecordStoreEvent does: an
+// in-memory trail is written before it returns.
+func (a *recordingAuditor) RecordStoreEventDurably(ctx context.Context, event StoreAuditEvent) error {
+	a.RecordStoreEvent(ctx, event)
+	return nil
+}
+
 // newTestLeaseManager returns a real lease manager over qrdb's memory engine.
 // The production type is used deliberately: the tombstone semantics revocation
 // depends on are the manager's, and a stand-in would let this package's tests

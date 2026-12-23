@@ -158,6 +158,10 @@ type agentServiceImpl struct {
 	// node; its turn admissions and presence record name it.
 	incarnation string
 
+	// incarnationStarted is when SetNode drew the incarnation; the node's
+	// presence record carries it (account_admission_orphans.go).
+	incarnationStarted time.Time
+
 	// auditor records the service's own audited actions; see
 	// SetStoreAuditor. Nil disables them.
 	auditor StoreAuditor
