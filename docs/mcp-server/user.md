@@ -1,17 +1,17 @@
 # MCP Server — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Task-oriented guide to connecting an AI assistant to QuicBaaS over the Model
 > Context Protocol. Feature folder: `docs/mcp-server/`.
 
-MCP is how an AI assistant reaches this server with a tool list it can
-enumerate, argument schemas it can fill, and an OAuth token scoped to what the
-calling principal may do. **459 tools are registered**; a given principal sees
-only the subset it is permitted to call.
+MCP lets an AI assistant call QuicBaaS operations as tools. Each tool has a
+name and an argument schema the assistant can read. A default build registers
+491 QuicBaaS tools (496 with RAG); the server's own `qrdb_*` tools are served
+alongside them.
 
 ## Prerequisites
 
-- A server with the MCP listener enabled:
+- A server with the MCP listener on. It is on by default, on port `11443`:
 
   ```yaml
   server:
@@ -20,111 +20,106 @@ only the subset it is permitted to call.
       port: 11443
   ```
 
-  These two accept environment overrides — `QUICBAAS_SERVER_MCP_ENABLED` and
-  `QUICBAAS_SERVER_MCP_PORT` are in the explicit list `pkg/config/loader.go`
-  reads.
-- TLS. The MCP listener serves HTTPS.
-- Credentials: either a stored platform token (the CLI's usual login) or an
-  OAuth 2.1 client for an external assistant. See
+  The environment variables `QUICBAAS_SERVER_MCP_ENABLED` and
+  `QUICBAAS_SERVER_MCP_PORT` override these two keys. The development
+  profile turns the listener off.
+- TLS. The MCP listener serves HTTPS only.
+- A credential: the CLI's stored platform token, or an mTLS client
+  certificate. Log in over REST or gRPC; MCP refuses the login tools. See
   [`../oauth2-oidc/user.md`](../oauth2-oidc/user.md).
 
-## First run — see what is there
+## First run
 
 ```bash
-# List the tools this principal may call.
+# List every registered tool with its argument schema.
 quicbaas mcp tools --address quicbaas.example.com:11443
 
-# Invoke one.
-quicbaas mcp call quicbaas_readiness
-quicbaas mcp call quicbaas_scheduler_list_jobs --args '{}'
-quicbaas mcp call quicbaas_iam_user_get --args '{"id":"user-4f2a"}'
+# Call one.
+quicbaas mcp call quicbaas_readiness --address quicbaas.example.com:11443
+quicbaas mcp call quicbaas_scheduler_list_jobs --address quicbaas.example.com:11443
 ```
 
-`--args` takes a JSON object. The shape it must have is the tool's
-`InputSchema`, which is what `mcp tools` prints — read it there rather than
-guessing.
+`--args` takes a JSON object shaped by the tool's `inputSchema`, which
+`quicbaas mcp tools` prints. Read it there rather than guessing.
 
-## Connecting an assistant
+## Common tasks
 
-`quicbaas mcp serve` bridges an MCP host's stdio pipe onto the server:
+### Connect an assistant
+
+An MCP host (Claude Code, Claude Desktop, opencode) spawns
+`quicbaas mcp serve --stdio`, which relays its messages to the server:
 
 ```bash
-quicbaas mcp serve --stdio --address quicbaas.example.com:11443
-quicbaas mcp serve --stdio --address localhost:11443 --tls-ca ./data/certs/ca-chain.crt
+claude mcp add quicbaas -s user -- \
+  quicbaas mcp serve --stdio --address quicbaas.example.com:11443 \
+  --tls --tls-ca /path/to/server-ca.crt \
+  --tls-cert /path/to/agent.crt --tls-key /path/to/agent.key
 ```
 
-Four things about the bridge, from its own documentation
-(`cmd/quicbaas/mcp.go:174-196`):
+The bridge:
 
-- **It is transparent.** `initialize`, `tools/list`, `tools/call` and everything
-  else reach the server verbatim, so the host negotiates directly with the
-  server rather than with the bridge.
-- **It uses the same credentials as every other CLI command** — the stored
-  platform token and the same TLS material, honouring `--address`, `--tls-ca`,
-  `--tls-cert`, `--tls-key` and `--timeout`.
-- **Notifications are not forwarded.** JSON-RPC messages with no `id` are
-  acknowledged locally, because each bridged call is an independent HTTP
-  request and there is no client session for a notification to update.
-- **It blocks until stdin reaches EOF** or the process is interrupted. That is
-  the correct shape for an MCP host that spawns it as a child process.
+- forwards every request and notification to the server, so the host talks
+  to the server directly;
+- uses the same credentials and TLS flags as every other CLI command;
+- reopens the session once if the server ends it;
+- runs until stdin closes or the process is stopped.
 
-## What an assistant can and cannot see
+See [`cli.md`](cli.md#quicbaas-mcp-serve) for the flags and a `.mcp.json`
+example.
 
-`tools/list` is **filtered per principal**. An agent is an IAM principal like
-any other, so the tool list it receives reflects its permissions rather than the
-full registry. Giving an assistant an MCP endpoint is therefore not equivalent
-to giving it a token against the REST API — the containment is in the listing as
-well as the invocation.
+### Call a tool with arguments
 
-Three tools are public and need no token: `qrdb_health`, `quicbaas_liveness`,
-`quicbaas_readiness`. Health has to be reachable or a probe needs a token
-during exactly the states it exists to report.
+```bash
+quicbaas mcp call quicbaas_iam_user_get \
+  --args '{"tenant_id":"acme","user_id":"30001"}'
+```
 
-The login tools are refused for now; log in over REST or gRPC.
-`quicbaas_login_finish` binds the login to the caller's verified mTLS
-certificate, and the MCP listener is go-qrdb's: that certificate reaches a tool
-only through go-qrdb's verified-chain seam (go-qrdb#1181), which the pinned
-go-qrdb SDK does not carry yet. `quicbaas_login_begin` starts an attempt that
-only `quicbaas_login_finish` ends, and the pinned SDK keeps an abandoned
-attempt for ever, so it stays refused until that is bounded.
+The result is printed as indented JSON. A failed call prints an error with a
+code; the codes are listed in [api.md](api.md#tool-error-codes).
 
-> **Known gap (go-quicbaas#1127).** The endpoint does not yet behave as this
-> section requires, because the gate is go-qrdb's MCP server. With
-> authentication on, it answers any request that carries no credential with
-> `401` before `initialize` or `tools/list`, so the public tools are not
-> reachable anonymously. It also has no per-principal `tools/list` filter, so an
-> authenticated principal is shown every registered tool and is refused only
-> when it calls one. Fixing either needs go-qrdb support.
+### Give an assistant narrow access
 
-## Before you point an assistant at production
+1. Create a dedicated identity with the narrowest role that covers the task.
+2. Connect the assistant with that identity's credential.
+3. Call a tool the role should not allow and confirm it is refused with
+   `-32003`.
 
-- **Scope the principal first.** Create a dedicated identity with the narrowest
-  role that covers the task, and confirm with `mcp tools` that its listing is
-  what you expect. Verify the *listing*, not just that a call is refused — a
-  tool the model can see is a tool it will try.
-- **Read the tool descriptions.** They are, in effect, instructions to a model.
-  A vague description gets a tool chosen wrongly.
-- **Turn on audit.** For an autonomous agent, the audit trail is the only
-  reconstruction of what it did. See
-  [`../audit-logging/user.md`](../audit-logging/user.md).
+Every call is checked against the tool's permission, and a tool with no
+permission is refused. The tool list is not filtered: the assistant sees
+every tool name, including ones it may not call. Containment is the
+permission check on each call.
+
+Three tools need only an authenticated caller and no permission:
+`qrdb_health`, `quicbaas_liveness` and `quicbaas_readiness`. A request with
+no credential at all gets `401`.
+
+### Keep a record of what an agent did
+
+Turn on audit logging. For an autonomous agent, the audit trail is the record
+of what it did. See [`../audit-logging/user.md`](../audit-logging/user.md).
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
-| `tools/list` is much shorter than expected | Correct behaviour: it is filtered to the principal's permissions. |
-| A tool call fails with an argument error | The `--args` object does not match the tool's `InputSchema`. Print it with `mcp tools`. |
-| Authentication fails and a token is being sent | Tokens go in the `Authorization: Bearer` header. Body parameters (`_token`, `accessToken`) were removed in v1.1.0. |
-| Token valid, call still rejected | Audience mismatch. Resource Indicators bind a token to a resource. |
-| A tool answers on a sealed server | Only the sealed-window subset should. Report it — everything else must fail closed. |
-| Notifications from the host appear to be ignored | They are, deliberately, by the stdio bridge. |
-| The bridge exits immediately | stdin reached EOF. It is meant to be spawned by an MCP host that holds the pipe open. |
+| `404 page not found`, or `MCP initialize failed: ...` | `--address` is not the MCP port, or `server.mcp.enabled` is `false`. See [troubleshooting a 404](cli.md#troubleshooting-a-404). |
+| `the mcp commands need an MCP HTTP endpoint, but --address is the Unix socket ...` | Pass `--address host:port` of the MCP listener. |
+| HTTP `401` before `initialize` | No credential, or the server does not accept it. Send a bearer token in `Authorization: Bearer`, or an mTLS client certificate. |
+| A call fails with `-32003` | The caller lacks the tool's permission, or the call crosses tenants. |
+| A call fails with `-32012` | The arguments do not match the tool's `inputSchema`, or tenant or user context is missing. |
+| A call fails with `-32006` while the barrier is sealed | Only allowlisted tools answer while sealed. Unseal the barrier. |
+| `quicbaas_login_begin` or `quicbaas_login_finish` is refused | MCP refuses them. Log in over REST or gRPC. |
+| `--args must be a JSON object: ...` | `--args` is not a JSON object. |
+| The bridge exits at once | stdin reached EOF. An MCP host must spawn it and hold the pipe open. |
+| The daemon will not start and names a `bind_address` key | The REST, gRPC and MCP listeners must use the same bind host. Set the same `bind_address` on each. |
 
 ## What this feature does not do
 
-- **It does not add capabilities.** Every tool fronts something another feature
-  owns; the per-feature `api.md` files list their tools.
-- **It does not mirror the REST surface.** 459 tools against 567 permissioned
-  routes is a deliberate difference.
+- **It does not add capabilities.** Every tool fronts a feature documented on
+  its own pages.
+- **It does not mirror the REST surface.** Some routes have no tool.
 - **It is not a second authorization engine.** Decisions come from the same
   policy decision point as every other transport.
+- **It does not own go-xkms's key, PIV and FIDO2 tools.** go-xkms's module
+  serves them and go-xkms documents them: see
+  [Key Management — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md).
