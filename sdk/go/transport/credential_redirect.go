@@ -88,35 +88,56 @@ func redirectHostPort(u *url.URL) string {
 // net/http's default of stopping after ten redirects). When the first request
 // of the chain carried a credential header (see HasCredentialHeader), or the
 // SDK marked it as carrying a secret in its body or URL (a refresh token, a
-// one-time code, an invite token, an unseal share), a redirect is refused with ErrInsecureRedirect, before anything is sent to
-// it, when its URL is not https, when its host differs from the first hop's
-// as written, or when its host:port (default port filled in) differs from
-// the first hop's: a 307 or 308 would send the body again. There is no
-// opt-in. Every other redirect goes to prev. The REST and MCP
-// transports both install it on every client they use.
+// one-time code, an invite token, an unseal share), a redirect is refused
+// with ErrInsecureRedirect, before anything is sent to it, when its URL is
+// not https, when its host differs from the first hop's as written, or when
+// its host:port (default port filled in) differs from the first hop's: a
+// 307 or 308 would send the body again. There is no opt-in. Every other
+// redirect goes to prev. When prev accepts it, the same rule is checked
+// again on the URL prev left in the request, against the first hop's URL as
+// it was before prev ran; an error of prev is returned as is. The REST and
+// MCP transports both install it on every client they use.
 //
 // The policy's other half, PlaintextCredentialGuard, refuses credentials on
 // a plaintext hop; what differs between transports there (the caller's
 // opt-in, REST's marked hops) is one of its CredentialPolicyOptions.
 func CredentialRedirectPolicy(prev func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		if len(via) > 0 && carriesCredential(via[0]) {
-			first := via[0].URL
-			if req.URL.Scheme != "https" {
-				return fmt.Errorf("%w: scheme %q: %s", ErrInsecureRedirect, req.URL.Scheme, bodysecret.Origin(req.URL))
-			}
-			if req.URL.Host != first.Host || redirectHostPort(req.URL) != redirectHostPort(first) {
-				return fmt.Errorf("%w: host %q differs from %q: %s", ErrInsecureRedirect, req.URL.Host, first.Host, bodysecret.Origin(req.URL))
+		// Decided, and the first URL copied, before prev can edit via.
+		credentialed := len(via) > 0 && carriesCredential(via[0])
+		var first url.URL
+		if credentialed {
+			first = *via[0].URL
+			if err := checkCredentialRedirect(&first, req.URL); err != nil {
+				return err
 			}
 		}
 		if prev != nil {
-			return prev(req, via)
+			if err := prev(req, via); err != nil {
+				return err
+			}
+			if credentialed {
+				return checkCredentialRedirect(&first, req.URL)
+			}
+			return nil
 		}
 		if len(via) >= maxRedirects {
 			return fmt.Errorf("stopped after %d redirects", maxRedirects)
 		}
 		return nil
 	}
+}
+
+// checkCredentialRedirect is the redirect rule for a credentialed chain: to
+// must be https, on the host and port of first, the first hop's URL.
+func checkCredentialRedirect(first, to *url.URL) error {
+	if to.Scheme != "https" {
+		return fmt.Errorf("%w: scheme %q: %s", ErrInsecureRedirect, to.Scheme, bodysecret.Origin(to))
+	}
+	if to.Host != first.Host || redirectHostPort(to) != redirectHostPort(first) {
+		return fmt.Errorf("%w: host %q differs from %q: %s", ErrInsecureRedirect, to.Host, first.Host, bodysecret.Origin(to))
+	}
+	return nil
 }
 
 // CredentialPolicyOption is a transport-specific option of the shared

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -172,5 +173,44 @@ func TestIntrospectionLivenessChecker_RefusesInsecureHops(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestIntrospectionLivenessChecker_CallerRedirectCallback pins that a
+// caller's CheckRedirect cannot send the token to another host by rewriting
+// a redirect the rule accepted.
+func TestIntrospectionLivenessChecker_CallerRedirectCallback(t *testing.T) {
+	target := &introspectionTarget{}
+	other := httptest.NewTLSServer(target)
+	defer other.Close()
+	otherURL, err := url.Parse(other.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://"+r.Host+"/next", http.StatusTemporaryRedirect)
+	}))
+	defer front.Close()
+
+	client := front.Client()
+	rewrites := 0
+	client.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		rewrites++
+		req.URL.Host = otherURL.Host
+		return nil
+	}
+	active, err := NewIntrospectionLivenessChecker(front.URL, client).CheckLiveness(context.Background(), "raw-token", &Claims{})
+	if active {
+		t.Error("a refused check reported the token active")
+	}
+	var lce *LivenessCheckError
+	if !errors.As(err, &lce) || !errors.Is(err, sdktransport.ErrInsecureRedirect) {
+		t.Fatalf("err = %v, want a *LivenessCheckError wrapping ErrInsecureRedirect", err)
+	}
+	if rewrites != 1 {
+		t.Fatalf("the caller's callback ran %d times, want 1", rewrites)
+	}
+	if n := target.hits.Load(); n != 0 {
+		t.Fatalf("the other host received %d requests, want 0", n)
 	}
 }
