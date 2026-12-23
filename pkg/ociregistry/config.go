@@ -32,9 +32,6 @@ type RegistryConfig struct {
 	// Storage holds QuicBaaS storage configuration
 	Storage StorageConfig `yaml:"storage" json:"storage"`
 
-	// Encryption holds encryption configuration for images
-	Encryption EncryptionConfig `yaml:"encryption" json:"encryption"`
-
 	// ReadTimeout is the maximum duration for reading requests
 	ReadTimeout time.Duration `yaml:"read_timeout" json:"read_timeout"`
 
@@ -49,6 +46,12 @@ type RegistryConfig struct {
 
 	// MaxConcurrentPushes limits concurrent push operations
 	MaxConcurrentPushes int `yaml:"max_concurrent_pushes" json:"max_concurrent_pushes"`
+
+	// RequireEncryptedLayers refuses a manifest that lists a layer whose
+	// media type is not an ocicrypt encrypted-layer media type (one ending
+	// in +encrypted). Only the layer media types of the pushed manifest are
+	// read. Default: false.
+	RequireEncryptedLayers bool `yaml:"require_encrypted_layers" json:"require_encrypted_layers"`
 }
 
 // TLSConfig holds TLS configuration for the registry.
@@ -113,12 +116,6 @@ type StorageConfig struct {
 	// Namespace is the QuicBaaS namespace for registry blobs
 	Namespace string `yaml:"namespace" json:"namespace"`
 
-	// Encrypted indicates whether blobs should be encrypted at rest
-	Encrypted bool `yaml:"encrypted" json:"encrypted"`
-
-	// KeyID is the encryption key ID in QuicBaaS for blob encryption
-	KeyID string `yaml:"key_id" json:"key_id"`
-
 	// ConnectionTimeout is the timeout for connecting to QuicBaaS
 	ConnectionTimeout time.Duration `yaml:"connection_timeout" json:"connection_timeout"`
 
@@ -132,35 +129,6 @@ type StorageConfig struct {
 	RetryBackoff time.Duration `yaml:"retry_backoff" json:"retry_backoff"`
 }
 
-// EncryptionConfig holds encryption configuration for images.
-type EncryptionConfig struct {
-	// QuicBaaSAddr is the QuicBaaS address for key management
-	QuicBaaSAddr string `yaml:"quicbaas_addr" json:"quicbaas_addr"`
-
-	// KeyNamespace is the QuicBaaS namespace for encryption keys
-	KeyNamespace string `yaml:"key_namespace" json:"key_namespace"`
-
-	// Algorithm is the encryption algorithm (e.g., "AES-256-GCM")
-	Algorithm string `yaml:"algorithm" json:"algorithm"`
-
-	// EncryptByDefault encrypts every image Registry.Push stores, under a key the
-	// registry obtains from its KMS (WithKMS or WithEncryptor). It is on by default
-	// and fails closed: with no KMS, or when the key cannot be obtained, Push is
-	// refused and nothing is stored. The OCI distribution (/v2) route stores
-	// blobs and manifests encrypted under the same key while it is on, and
-	// refuses writes without a KMS. Changing this default is the owner's call.
-	EncryptByDefault bool `yaml:"encrypt_by_default" json:"encrypt_by_default"`
-
-	// KeyRotationInterval is how often to rotate encryption keys
-	KeyRotationInterval time.Duration `yaml:"key_rotation_interval" json:"key_rotation_interval"`
-
-	// DEKCacheSize is the size of the data encryption key cache
-	DEKCacheSize int `yaml:"dek_cache_size" json:"dek_cache_size"`
-
-	// DEKCacheTTL is the time-to-live for cached DEKs
-	DEKCacheTTL time.Duration `yaml:"dek_cache_ttl" json:"dek_cache_ttl"`
-}
-
 // DefaultRegistryConfig returns a RegistryConfig with sensible defaults.
 func DefaultRegistryConfig() RegistryConfig {
 	return RegistryConfig{
@@ -168,7 +136,6 @@ func DefaultRegistryConfig() RegistryConfig {
 		TLS:                 DefaultTLSConfig(),
 		Attestation:         DefaultAttestationConfig(),
 		Storage:             DefaultStorageConfig(),
-		Encryption:          DefaultEncryptionConfig(),
 		ReadTimeout:         30 * time.Second,
 		WriteTimeout:        60 * time.Second,
 		IdleTimeout:         120 * time.Second,
@@ -210,25 +177,10 @@ func DefaultStorageConfig() StorageConfig {
 	return StorageConfig{
 		Addr:              "localhost:9000",
 		Namespace:         "registry",
-		Encrypted:         true,
-		KeyID:             "",
 		ConnectionTimeout: 10 * time.Second,
 		RequestTimeout:    30 * time.Second,
 		MaxRetries:        3,
 		RetryBackoff:      100 * time.Millisecond,
-	}
-}
-
-// DefaultEncryptionConfig returns an EncryptionConfig with sensible defaults.
-func DefaultEncryptionConfig() EncryptionConfig {
-	return EncryptionConfig{
-		QuicBaaSAddr:        "localhost:9000",
-		KeyNamespace:        "registry-keys",
-		Algorithm:           "AES-256-GCM",
-		EncryptByDefault:    true,
-		KeyRotationInterval: 30 * 24 * time.Hour, // 30 days
-		DEKCacheSize:        1000,
-		DEKCacheTTL:         1 * time.Hour,
 	}
 }
 
@@ -247,10 +199,6 @@ func (c *RegistryConfig) Validate() error {
 	}
 
 	if err := c.Storage.Validate(); err != nil {
-		return err
-	}
-
-	if err := c.Encryption.Validate(); err != nil {
 		return err
 	}
 
@@ -325,10 +273,6 @@ func (c *StorageConfig) Validate() error {
 		return InvalidConfigError{Field: "storage.namespace", Reason: "namespace cannot be empty"}
 	}
 
-	if c.Encrypted && c.KeyID == "" {
-		return InvalidConfigError{Field: "storage.key_id", Reason: "key ID required when encryption is enabled"}
-	}
-
 	if c.ConnectionTimeout <= 0 {
 		return InvalidConfigError{Field: "storage.connection_timeout", Reason: "must be positive"}
 	}
@@ -339,39 +283,6 @@ func (c *StorageConfig) Validate() error {
 
 	if c.MaxRetries < 0 {
 		return InvalidConfigError{Field: "storage.max_retries", Reason: "cannot be negative"}
-	}
-
-	return nil
-}
-
-// Validate checks if the encryption configuration is valid.
-func (c *EncryptionConfig) Validate() error {
-	if c.QuicBaaSAddr == "" {
-		return InvalidConfigError{Field: "encryption.quicbaas_addr", Reason: "QuicBaaS address cannot be empty"}
-	}
-
-	if c.KeyNamespace == "" {
-		return InvalidConfigError{Field: "encryption.key_namespace", Reason: "key namespace cannot be empty"}
-	}
-
-	if c.Algorithm == "" {
-		return InvalidConfigError{Field: "encryption.algorithm", Reason: "algorithm cannot be empty"}
-	}
-
-	// Validate supported algorithms
-	switch c.Algorithm {
-	case "AES-256-GCM", "AES-128-GCM":
-		// Valid algorithms
-	default:
-		return InvalidConfigError{Field: "encryption.algorithm", Reason: "unsupported algorithm: " + c.Algorithm}
-	}
-
-	if c.DEKCacheSize <= 0 {
-		return InvalidConfigError{Field: "encryption.dek_cache_size", Reason: "must be positive"}
-	}
-
-	if c.DEKCacheTTL <= 0 {
-		return InvalidConfigError{Field: "encryption.dek_cache_ttl", Reason: "must be positive"}
 	}
 
 	return nil

@@ -61,6 +61,9 @@ type CommandDef struct {
 	// environment the runner would give it. It carries secrets (an SO PIN)
 	// that must stay off argv.
 	Env []string
+	// RedactStdout keeps stdout out of the test log: set it on a command
+	// whose output carries a secret value.
+	RedactStdout bool
 
 	// Stdin, when non-empty, is piped into the CLI process: answers to a
 	// prompt, kept off argv like Env.

@@ -55,6 +55,10 @@ var (
 
 	// ErrBackendManagerNilForWorker indicates a nil backend manager for worker.
 	ErrBackendManagerNilForWorker = errors.New("backend manager cannot be nil")
+
+	// ErrReplicaSourceSuperseded indicates that the object a replica was
+	// copied from was replaced before the replica was published.
+	ErrReplicaSourceSuperseded = errors.New("replica source superseded")
 )
 
 // Worker error codes.

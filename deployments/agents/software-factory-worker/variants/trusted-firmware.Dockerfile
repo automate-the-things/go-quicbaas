@@ -1,10 +1,25 @@
 # trusted-firmware lane image: the published worker plus cppcheck, trivy and the OP-TEE QEMU build's host tools; trivy's pins match pkg/version/toolchain.mk (variants_test.go).
 ARG BASE=ghcr.io/jeremyhahn/quicbaas-software-factory-worker:current
-FROM ${BASE}
+FROM ${BASE} AS trivy
 USER root
 ARG TRIVY_VERSION=v0.77.0
-ARG TRIVY_SHA256_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
-ARG TRIVY_SHA256_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+ARG GO_TOOL_DEPENDENCY_FLOORS="github.com/klauspost/compress@v1.20.5 golang.org/x/crypto@v0.61.0 golang.org/x/mod@v0.43.0 golang.org/x/net@v0.65.0 golang.org/x/text@v0.45.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0"
+RUN set -eu; \
+    export PATH="/usr/local/go/bin:$PATH" CGO_ENABLED=0 GOFLAGS=; \
+    tmp="$(mktemp -d)"; \
+    export GOMODCACHE="$tmp/mod" GOCACHE="$tmp/cache"; \
+    mkdir "$tmp/work"; cd "$tmp/work"; \
+    go mod init build.local/trivy; \
+    go get "github.com/aquasecurity/trivy/cmd/trivy@${TRIVY_VERSION}"; \
+    set -- ${GO_TOOL_DEPENDENCY_FLOORS}; \
+    for floor do \
+      if go list -m "${floor%@*}" >/dev/null 2>&1; then go get "$floor"; fi; \
+    done; \
+    go build -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" -o /out/trivy github.com/aquasecurity/trivy/cmd/trivy; \
+    cd /; go clean -modcache; rm -rf "$tmp"; \
+    case "$(/out/trivy --version)" in *"Version: ${TRIVY_VERSION#v}"*) ;; *) echo "trivy does not match ${TRIVY_VERSION}" >&2; exit 1 ;; esac
+FROM ${BASE}
+USER root
 RUN apt-get -o Acquire::ForceIPv4=true update \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true upgrade -y \
  && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends cppcheck ca-certificates curl \
@@ -28,19 +43,7 @@ RUN apt-get -o Acquire::ForceIPv4=true update \
  && cppcheck --version && test -x /usr/bin/file \
  && python3 -c 'import ensurepip, cryptography, elftools' \
  && dtc --version && ninja --version
-RUN set -eu; \
-    case "$(dpkg --print-architecture)" in \
-      amd64) a=64bit; sha="${TRIVY_SHA256_AMD64}" ;; \
-      arm64) a=ARM64; sha="${TRIVY_SHA256_ARM64}" ;; \
-      *) echo "unsupported architecture" >&2; exit 1 ;; \
-    esac; \
-    dl="$(mktemp -d)"; \
-    curl -4 -fsSL -o "$dl/trivy.tar.gz" \
-      "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/trivy_${TRIVY_VERSION#v}_Linux-${a}.tar.gz"; \
-    echo "${sha}  $dl/trivy.tar.gz" | sha256sum -c -; \
-    tar -xzf "$dl/trivy.tar.gz" -C "$dl" trivy; \
-    install -m 0755 "$dl/trivy" /usr/local/bin/trivy; \
-    rm -rf "$dl"; \
-    case "$(trivy --version)" in *"Version: ${TRIVY_VERSION#v}"*) ;; *) echo "trivy does not match ${TRIVY_VERSION}" >&2; exit 1 ;; esac
+COPY --from=trivy /out/trivy /usr/local/bin/trivy
+RUN trivy --version
 USER 1000:1000
 LABEL io.quicbaas.worker.project="trusted-firmware"
