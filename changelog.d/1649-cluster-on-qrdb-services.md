@@ -1,7 +1,9 @@
 ### Changed
 
 - `quicbaas cluster status` reads the members and leader of one shard
-  (`--shard`, default 1) and prints each replica's ID, address and role
+  (`--shard`, default 1) and prints each replica's ID, address and role.
+  On a node that runs without Raft (`quicbaasd start`) it exits 0, says that
+  the system shard is absent, and no longer reports the node as healthy
   (#1649).
 - `quicbaas rebalance plan`, `start` and `status` call go-qrdb's rebalance
   service. go-qrdb's rebalance has no operation ID or progress stream, so

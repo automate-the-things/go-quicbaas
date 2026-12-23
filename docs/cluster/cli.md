@@ -19,6 +19,7 @@ quicbaas cluster status
 - `--address string`: QuicBaaS server address (default: "localhost:50051")
 - `--timeout duration`: Request timeout (default: 10s)
 - `--output string`: Output format (json, table) (default: "table")
+- `--shard uint`: Shard to show (default: 1, the system shard)
 
 #### Examples
 
@@ -34,29 +35,26 @@ quicbaas cluster status --output json
 
 # Show status with custom timeout
 quicbaas cluster status --timeout 30s
+
+# Show another shard as JSON
+quicbaas cluster status --shard 2 --output json
 ```
 
 ## Output
 
-The cluster status command displays:
-- **Cluster Health**: Overall cluster health status
-- **Leader ID**: Current Raft leader node ID
-- **Total Nodes**: Total number of nodes in the cluster
-- **Ready Nodes**: Number of nodes ready to serve traffic
-- **Node Details**: Individual node information including:
-  - Node ID
-  - Address
-  - Role (Leader/Follower)
-  - Health status
-  - Last seen timestamp
-- **Raft Groups**: Information about Raft groups if available
+The command shows one shard: its number, its leader (or none), and each
+replica's ID, address and role (leader or follower).
 
-## Notes
+With `--output json` the fields are `shard_id`, `shard_present`, `leader_id`,
+`has_leader` and `members`; each member has `replica_id`, `address` and
+`leader`.
 
-- Cluster status is retrieved from the server's Raft implementation
-- Leader election is handled automatically by the Raft protocol
-- Nodes are considered healthy if they respond to heartbeat messages
-- Use this command to monitor cluster health and troubleshoot issues
+A node that runs without Raft (`quicbaasd start`) has no system shard. The
+command then exits 0, says that the shard is absent, and lists no leader and
+no replicas; in JSON, `shard_present` is false. Any other shard the node does
+not have is an error.
+
+The command does not report health.
 
 
 ---
