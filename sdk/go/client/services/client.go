@@ -21,7 +21,9 @@ import (
 )
 
 // Client is the service plane client: the seven lifecycle verbs over the
-// caller tenant's signed services, and reads.
+// caller tenant's signed services, and reads. The verbs write as class api:
+// a verb on a service another writer class manages fails with
+// *errors.WriterClassRefusedError (errors.IsWriterClassRefused).
 type Client interface {
 	// Deploy verifies a signed manifest, grants the service its identity,
 	// certificate, name, RBAC and secrets, and launches it.
@@ -69,7 +71,7 @@ func (c *client) Undeploy(ctx context.Context, name string) error {
 		return errors.NewInvalidInput("services.Undeploy", "name is required")
 	}
 	_, err := c.t.Request(ctx, ServiceName, "Undeploy", &NameRequest{Name: name})
-	return err
+	return errors.AsWriterClassRefused(err)
 }
 
 func (c *client) Start(ctx context.Context, name string) (*Record, error) {
@@ -107,7 +109,9 @@ func (c *client) named(ctx context.Context, method, name string) (*Record, error
 func record(op string) func(interface{}, error) (*Record, error) {
 	return func(resp interface{}, err error) (*Record, error) {
 		if err != nil {
-			return nil, err
+			// A write the service's writer class refuses is a conflict on
+			// every transport; the client answers it typed.
+			return nil, errors.AsWriterClassRefused(err)
 		}
 		out, ok := resp.(*Record)
 		if !ok {

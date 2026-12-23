@@ -7,7 +7,7 @@
 # or pkg/version/toolchain.mk (GOPLS_VERSION, SERENA_VERSION); a build with no
 # build arguments (docker-compose.yml) installs them, and the buildgate
 # TestAgentImageDockerfilesPinned holds the defaults to the pins.
-ARG CLAUDE_CODE_VERSION=2.1.336
+ARG CLAUDE_CODE_VERSION=2.1.355
 ARG GOPLS_VERSION=v0.24.0
 ARG SERENA_VERSION=v2.1.0
 ARG UV_VERSION=0.13.13

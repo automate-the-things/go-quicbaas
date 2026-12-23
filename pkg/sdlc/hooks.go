@@ -810,7 +810,7 @@ func (h *Hooks) merge(ctx context.Context, forge ForgeBackend, repo RepoRef, num
 // whole backoff, about a minute by default. A mergeability check takes
 // seconds, so this is the forge's settled verdict and not a check still in
 // progress. Measured on go-truststrap#64 (2026-09-22): the PR was
-// codex-approved and green, main was five commits ahead with a real conflict,
+// reviewer-approved and green, main was five commits ahead with a real conflict,
 // and the merge retried to exhaustion twice. Both times the attempt was charged
 // as a failure of the work. Reported as a MergeConflictError, it becomes a
 // merge round for the worker instead: the base is merged into the branch.

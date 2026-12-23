@@ -180,7 +180,7 @@ func TestTheGateCatchesWhatTheFirstAuditFound(t *testing.T) {
 		},
 		{
 			name:    "the private registry in a captured runner log",
-			file:    "pkg/cifault/testdata/registry-unreachable.log",
+			file:    "pkg/sdlc/cifault/testdata/registry-unreachable.log",
 			content: "image: 203.0.113.91:3000/example/ci-runner:latest\n",
 			want:    ClassLabAddress,
 		},

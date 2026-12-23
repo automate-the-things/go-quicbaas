@@ -38,7 +38,7 @@ func nodeUpgradeFixture(t *testing.T, kind ReleaseKind) (NodeUpgrader, *recordin
 
 func TestUpgradeNode_StagesAVerifiedReleaseNode(t *testing.T) {
 	u, stager, sr := nodeUpgradeFixture(t, ReleaseNode)
-	rel, err := u.UpgradeNode(context.Background(), sr)
+	rel, err := u.UpgradeNode(apiCtx(), sr)
 	if err != nil {
 		t.Fatalf("UpgradeNode: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestUpgradeNode_StagesAVerifiedReleaseNode(t *testing.T) {
 func TestUpgradeNode_RefusesATamperedReleaseNodeBeforeStaging(t *testing.T) {
 	u, stager, sr := nodeUpgradeFixture(t, ReleaseNode)
 	sr.Payload = []byte(strings.Replace(string(sr.Payload), `"v2"`, `"v3"`, 1))
-	_, err := u.UpgradeNode(context.Background(), sr)
+	_, err := u.UpgradeNode(apiCtx(), sr)
 	var sigErr *SignatureError
 	if !errors.As(err, &sigErr) {
 		t.Fatalf("UpgradeNode: %v, want a SignatureError", err)
@@ -65,7 +65,7 @@ func TestUpgradeNode_RefusesATamperedReleaseNodeBeforeStaging(t *testing.T) {
 
 func TestUpgradeNode_RefusesAServiceRelease(t *testing.T) {
 	u, stager, sr := nodeUpgradeFixture(t, ReleaseService)
-	_, err := u.UpgradeNode(context.Background(), sr)
+	_, err := u.UpgradeNode(apiCtx(), sr)
 	var relErr *ReleaseError
 	if !errors.As(err, &relErr) || relErr.Field != "kind" {
 		t.Fatalf("UpgradeNode: %v, want a kind ReleaseError", err)
@@ -77,7 +77,7 @@ func TestUpgradeNode_RefusesAServiceRelease(t *testing.T) {
 
 func TestUpgradeNode_RefusesWithoutAVerifier(t *testing.T) {
 	_, stager, sr := nodeUpgradeFixture(t, ReleaseNode)
-	if _, err := (NodeUpgrader{Stager: stager}).UpgradeNode(context.Background(), sr); err == nil {
+	if _, err := (NodeUpgrader{Stager: stager}).UpgradeNode(apiCtx(), sr); err == nil {
 		t.Fatal("an upgrader with no verifier staged a release")
 	}
 	if len(stager.staged) != 0 {

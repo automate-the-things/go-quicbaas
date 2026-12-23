@@ -13,7 +13,11 @@ RUN apk add --no-cache \
     && npm --version
 
 # Install Claude Code CLI globally
-RUN npm install -g @anthropic-ai/claude-code@latest \
+# The npm cache, when the build passes it as the devcache_npm_registry secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -e; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
+    npm install -g @anthropic-ai/claude-code@latest \
     && claude --version
 
 # Create non-root agent user

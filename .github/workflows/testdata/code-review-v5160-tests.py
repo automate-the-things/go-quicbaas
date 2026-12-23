@@ -513,7 +513,7 @@ def section_h():
 # not in this checkout (a shallow clone). Recompute with `git show`.
 DIGESTS = {
     # LOCAL (go-quicbaas): this repository's CONFIG_ONLY_PATHS / CONFIG_ONLY_EXCLUDE lines (the template's is aea45941...).
-    "env CONFIG_ONLY_*": "70eb99a1343a0a09ce48559e7b3300f33ea1b211ec4ef49424543b37c4869efe",
+    "env CONFIG_ONLY_*": "ee28ee37ec838a39c0362d6c1f874c9e010eca95927bd3f394f832455b4b3110",
     "hosted gate: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
     "folded gate step: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
     "queue job: the config-only reader": "d0cdcb5880c146a57a34489c349c6aac30e3f78b933323075bfd5c877e595721",
