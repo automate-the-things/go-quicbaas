@@ -19,8 +19,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cifault"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault"
 )
 
 // =============================================================================
@@ -203,6 +203,7 @@ func (v *ReviewValidator) round(ctx context.Context, job *orchestration.JobConte
 		Reviews:             delivery.Reviews,
 		Checks:              delivery.Checks,
 		AuthorModelFamilies: agents.authorFamilies,
+		AuthorLogin:         pr.Author,
 		Draft:               delivery.PullRequest.Draft,
 		Advisory:            advisory,
 	})

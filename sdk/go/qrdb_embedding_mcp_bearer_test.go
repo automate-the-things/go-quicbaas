@@ -76,7 +76,7 @@ func serveQRDBEmbeddingMCP(t *testing.T, token string) (string, func() []string)
 func TestQRDBEmbedding_MCPSendsBearer(t *testing.T) {
 	url, called := serveQRDBEmbeddingMCP(t, "t")
 
-	c, err := NewClient(url, WithMCP(), WithAuthToken("t"))
+	c, err := NewClient(url, WithMCP(), WithAuthToken("t"), WithInsecurePlaintextCredentials())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 

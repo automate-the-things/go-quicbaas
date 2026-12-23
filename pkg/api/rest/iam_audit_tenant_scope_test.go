@@ -175,7 +175,7 @@ func TestDeleteOldAuditEvents_TenantScoping(t *testing.T) {
 		// The grant exists and names the target tenant, so this proves the
 		// tenant-scope gate fires first: the denial is the operator-isolation
 		// rule (no system-tenant lift), not a missing permission.
-		_, err := admin.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+		_, err := admin.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 			UserID:      70010,
 			AdminRole:   iam.AdminRoleTenantAdmin,
 			TenantIDs:   []string{"tenant-b"},
@@ -199,7 +199,7 @@ func TestDeleteOldAuditEvents_TenantScoping(t *testing.T) {
 		handler, admin, cleanup := setupAuditDeleteHandler(t)
 		defer cleanup()
 
-		_, err := admin.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+		_, err := admin.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
 			UserID:      70010,
 			AdminRole:   iam.AdminRoleTenantAdmin,
 			TenantIDs:   []string{qrdbsdk.SystemTenantID},

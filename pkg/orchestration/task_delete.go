@@ -16,6 +16,8 @@ package orchestration
 import (
 	"context"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 )
 
 // =============================================================================
@@ -79,8 +81,10 @@ func (s *agentServiceImpl) DeleteTask(ctx context.Context, tenantID, taskID stri
 
 	s.discardAttemptWorkspaces(ctx, tenantID, taskID, attempts)
 
+	// deleted_by is the principal the transport authenticated, as CreateTask's created_by; empty for an unauthenticated in-process caller.
 	s.publishEvent(ctx, tenantID, "task_deleted", map[string]string{
-		"task_id": taskID,
+		"task_id":    taskID,
+		"deleted_by": auth.PrincipalFromContext(ctx),
 	})
 
 	return nil

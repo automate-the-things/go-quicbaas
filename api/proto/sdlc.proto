@@ -13,6 +13,7 @@ option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 import "api/proto/agents.proto";
+import "api/proto/facets.proto";
 
 // =============================================================================
 // SDLCService — forge bindings and deliveries
@@ -230,16 +231,6 @@ message OnboardingConfig {
     map<string, string> label_colors         = 6;
 }
 
-// MergeTrainPolicy is a project's merge train: approved pull requests are
-// queued and landed together, CI running once per train. The zero value is ON
-// with the default size; disabled merges changes one at a time.
-message MergeTrainPolicy {
-    bool  disabled = 1;
-    // max_size bounds how many changes one train carries; zero takes the
-    // default.
-    int32 max_size = 2;
-}
-
 // ClusteringPolicy is a project's issue clustering: related ready issues are
 // adopted as one task and one pull request. The zero value is ON with the
 // default size; disabled makes every ready issue its own task.
@@ -285,10 +276,10 @@ message ProjectBinding {
     // default. A bind replaces the whole record, so a transport that did not
     // carry this field would erase every alternate on a rebind.
     repeated ReviewerConfig reviewers = 16;
-    // merge_train decides whether approved changes land through the train.
-    // A bind replaces the whole record, so a transport that did not carry it
-    // would turn an operator's disabled train back on at the next rebind.
-    MergeTrainPolicy merge_train      = 17;
+    // 17 was merge_train, the retired merge train's setting (SF-TR-01): an
+    // epic lands on its one pull request and no train exists.
+    reserved 17;
+    reserved "merge_train";
     // clustering decides whether triage adopts related issues as one task.
     ClusteringPolicy clustering       = 18;
     // rulers are forge logins, beyond the repository's owner and the node's
@@ -300,6 +291,16 @@ message ProjectBinding {
     // session of that slot. At most 64 KiB each.
     string worker_prompt_append       = 20;
     string triage_prompt_append       = 21;
+
+    // profile is the SDLC profile the binding is held to: empty for the
+    // standard profile, or "ai-native". A bind replaces the whole record, so
+    // a transport that did not carry it would drop the profile on a rebind.
+    string profile                    = 22;
+
+    // open_pr_cap is the largest number of open, non-draft pull requests the
+    // repository may hold (SF-TR-01); a pull request opened at the cap stays
+    // draft. Required and positive: there is no default.
+    int32 open_pr_cap                 = 23;
 }
 
 // PullRequest is the pull request an attempt opened.
@@ -824,11 +825,6 @@ message ListAttentionRequest {
     string q          = 7;
 }
 
-// FacetCounts is how many records carry each value of one faceted field.
-message FacetCounts {
-    map<string, int32> counts = 1;
-}
-
 // ListAttentionResponse is one page of the inbox with the paging envelope.
 // next_offset is zero on the last page.
 message ListAttentionResponse {
@@ -837,7 +833,7 @@ message ListAttentionResponse {
     int32 limit                        = 3;
     int32 offset                       = 4;
     int32 next_offset                  = 5;
-    map<string, FacetCounts> facets    = 6;
+    map<string, quicbaas.common.v1.FacetCounts> facets = 6;
 }
 
 // ResolveAttentionRequest applies one decision to one parked task. answer is

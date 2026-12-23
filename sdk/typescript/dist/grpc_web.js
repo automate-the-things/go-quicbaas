@@ -207,61 +207,54 @@ export class GrpcWebClient {
     connection;
     orchestrator;
     auth;
-    // Data sub-clients are not implemented for gRPC-Web — all methods throw
+    // These families are not implemented for gRPC-Web: every verb rejects with
     // GrpcWebNotImplementedError until the transport is wired in.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    data = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vectors = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    timeseries = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    objects = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    rag = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    embeddings = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    messaging = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    scheduler = null;
+    data = grpcWebNotImplementedClient('data');
+    vectors = grpcWebNotImplementedClient('vectors');
+    timeseries = grpcWebNotImplementedClient('timeseries');
+    objects = grpcWebNotImplementedClient('objects');
+    rag = grpcWebNotImplementedClient('rag');
+    embeddings = grpcWebNotImplementedClient('embeddings');
+    messaging = grpcWebNotImplementedClient('messaging');
+    scheduler = grpcWebNotImplementedClient('scheduler');
     projects = unsupportedClient('grpc-web', 'projects', grpcWebUnsupported);
     sdlc = unsupportedClient('grpc-web', 'sdlc', grpcWebUnsupported);
     accounts = unsupportedClient('grpc-web', 'accounts', grpcWebUnsupported);
     prompts = grpcWebNotImplementedClient('prompts');
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    agents = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    iam = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    kms = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    secrets = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ca = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    trust = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    crypto = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dek = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    dynamicSecrets = null;
+    agents = grpcWebNotImplementedClient('agents');
+    iam = grpcWebNotImplementedClient('iam');
+    kms = grpcWebNotImplementedClient('kms');
+    secrets = grpcWebNotImplementedClient('secrets');
+    ca = grpcWebNotImplementedClient('ca');
+    trust = grpcWebNotImplementedClient('trust');
+    crypto = grpcWebNotImplementedClient('crypto');
+    dek = grpcWebNotImplementedClient('dek');
+    entities = grpcWebNotImplementedClient('entities');
+    attestation = grpcWebNotImplementedClient('attestation');
+    xkmsKeys = grpcWebNotImplementedClient('xkmsKeys');
+    piv = grpcWebNotImplementedClient('piv');
+    xkms = grpcWebNotImplementedClient('xkms');
+    clusterNodes = grpcWebNotImplementedClient('clusterNodes');
+    kmsAdmin = grpcWebNotImplementedClient('kmsAdmin');
+    objectStorageAdmin = grpcWebNotImplementedClient('objectStorageAdmin');
+    parameters = grpcWebNotImplementedClient('parameters');
+    vectorAdmin = grpcWebNotImplementedClient('vectorAdmin');
+    xkmsFido2 = grpcWebNotImplementedClient('xkmsFido2');
+    registry = grpcWebNotImplementedClient('registry');
+    cache = grpcWebNotImplementedClient('cache');
+    dynamicSecrets = grpcWebNotImplementedClient('dynamicSecrets');
     barrier;
-    // Per-tenant barrier is a REST-only surface; non-REST transports stub it.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    tenantBarrier = null;
+    tenantBarrier = grpcWebNotImplementedClient('tenantBarrier');
     ceremony;
-    // cluster status/management is exposed over the REST transport; not wired here.
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    cluster = null;
-    backups = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    seal = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    sshKeys = null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ssh = null;
+    cluster = grpcWebNotImplementedClient('cluster');
+    backups = grpcWebNotImplementedClient('backups');
+    seal = grpcWebNotImplementedClient('seal');
+    sshKeys = grpcWebNotImplementedClient('sshKeys');
+    ssh = {
+        keys: this.sshKeys,
+        knownHosts: grpcWebNotImplementedClient('ssh.knownHosts'),
+        authorized: grpcWebNotImplementedClient('ssh.authorized'),
+    };
     constructor(baseUrl, _config = {}) {
         this.connection = new GrpcWebConnectionClient(baseUrl);
         this.orchestrator = new GrpcWebOrchestratorClient();

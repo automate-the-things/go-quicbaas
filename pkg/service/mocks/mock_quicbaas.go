@@ -45,9 +45,10 @@ type MockQuicBaaS struct {
 	ListEntityTypesFunc func(ctx context.Context, req *service.ListEntityTypesRequest) (*service.ListEntityTypesResponse, error)
 
 	// Batch Service function fields
-	BatchPutFunc    func(ctx context.Context, req *service.BatchPutRequest) (*service.BatchPutResponse, error)
-	BatchGetFunc    func(ctx context.Context, req *service.BatchGetRequest) (*service.BatchGetResponse, error)
-	BatchDeleteFunc func(ctx context.Context, req *service.BatchDeleteRequest) (*service.BatchDeleteResponse, error)
+	BatchPutFunc     func(ctx context.Context, req *service.BatchPutRequest) (*service.BatchPutResponse, error)
+	BatchGetFunc     func(ctx context.Context, req *service.BatchGetRequest) (*service.BatchGetResponse, error)
+	BatchDeleteFunc  func(ctx context.Context, req *service.BatchDeleteRequest) (*service.BatchDeleteResponse, error)
+	BatchExecuteFunc func(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error)
 
 	// Transaction Service function fields
 	TransactionFunc func(ctx context.Context, req *service.TransactionRequest) (*service.TransactionResponse, error)
@@ -127,6 +128,7 @@ type MockQuicBaaS struct {
 	TrustServiceFunc              func() service.TrustService
 	AttestationServiceFunc        func() service.AttestationService
 	RegistryServiceFunc           func() service.RegistryService
+	ServicesServiceFunc           func() service.ServicesService
 	PIVServiceFunc                func() service.PIVService
 	FIDO2ServiceFunc              func() service.FIDO2Service
 	ACMEServiceFunc               func() service.ACMEServicer
@@ -248,6 +250,13 @@ func (m *MockQuicBaaS) BatchDelete(ctx context.Context, req *service.BatchDelete
 		return m.BatchDeleteFunc(ctx, req)
 	}
 	return &service.BatchDeleteResponse{}, nil
+}
+
+func (m *MockQuicBaaS) BatchExecute(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error) {
+	if m.BatchExecuteFunc != nil {
+		return m.BatchExecuteFunc(ctx, req)
+	}
+	return &service.BatchExecuteResponse{}, nil
 }
 
 // =============================================================================
@@ -715,6 +724,14 @@ func (m *MockQuicBaaS) Attestation() service.AttestationService {
 func (m *MockQuicBaaS) Registry() service.RegistryService {
 	if m.RegistryServiceFunc != nil {
 		return m.RegistryServiceFunc()
+	}
+	return nil
+}
+
+// Services returns the configured ServicesService stub, or nil.
+func (m *MockQuicBaaS) Services() service.ServicesService {
+	if m.ServicesServiceFunc != nil {
+		return m.ServicesServiceFunc()
 	}
 	return nil
 }

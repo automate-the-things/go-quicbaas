@@ -476,7 +476,7 @@ func TestReadSpendReportNamesProjects(t *testing.T) {
 	seedSpendFixture(t, ledger)
 	projects := NewInMemoryProjectStore()
 	ctx := context.Background()
-	if err := projects.Create(ctx, &Project{ID: "p1", TenantID: "t1", Name: "go-truststrap"}); err != nil {
+	if err := projects.Create(asAPIWriter(ctx), &Project{ID: "p1", TenantID: "t1", Name: "go-truststrap"}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 

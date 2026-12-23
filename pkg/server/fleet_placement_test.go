@@ -104,6 +104,47 @@ func TestBindFleetPlacement(t *testing.T) {
 	}
 }
 
+// The server binds the actuation ledger over the same KV the actuator
+// writes, so a record the actuator stores is listed through the facade.
+func TestBindFleetPlacement_BindsActuationLedger(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+	facade := fleetPlacementFacade{service.NewFleetPlacementService(nil, nil)}
+	if _, err := facade.FleetPlacement().ListActuations(acme, "", ""); !stderrors.Is(err, service.ErrFleetPlacementActuationsUnbound) {
+		t.Fatalf("actuation list before bind = %v, want ErrFleetPlacementActuationsUnbound", err)
+	}
+
+	kv := orchestration.NewMemoryTaskKV()
+	if err := bindFleetPlacement(facade, kv, orchestration.NewInMemoryFleetRegistry(), orchestration.NewInMemoryAgentStore()); err != nil {
+		t.Fatalf("bindFleetPlacement: %v", err)
+	}
+	empty, err := facade.FleetPlacement().ListActuations(acme, "", "")
+	if err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("actuation list after bind = %#v, %v; want an empty, non-nil slice", empty, err)
+	}
+
+	ledger, err := orchestration.NewActuationLedger(kv)
+	if err != nil {
+		t.Fatalf("NewActuationLedger: %v", err)
+	}
+	rec, stored, err := ledger.Record(orchestration.ContextWithTenant(ctx, "acme"), orchestration.ActuationRecord{
+		TenantID: "acme", SpecName: "agents", SpecGeneration: 1, Role: "agent", WorkID: "s2",
+		FromHost: "h9", ToHost: "h1", FindingKind: orchestration.DriftHostNotAdmitted,
+		Outcome: orchestration.ActuationRelocated,
+	})
+	if err != nil || !stored {
+		t.Fatalf("Record = %v, %v", stored, err)
+	}
+	listed, err := facade.FleetPlacement().ListActuations(acme, "", "agents")
+	if err != nil {
+		t.Fatalf("ListActuations after bind: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != rec.ID || listed[0].Outcome != orchestration.ActuationRelocated {
+		t.Fatalf("listed = %+v, want the one record %s", listed, rec.ID)
+	}
+}
+
 // wantPlacementPrecondition checks err is a precondition failure wrapping a
 // *T and returns it.
 func wantPlacementPrecondition[T error](t *testing.T, what string, err error) T {

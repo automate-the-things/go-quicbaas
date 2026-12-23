@@ -54,7 +54,8 @@ import (
 //     (hex doubles, base64 ~= ceil(n*4/3), raw is exact).
 //   - For numeric: Length is the number of output digits directly.
 //
-// A zero or negative Length is invalid.
+// A zero or negative Length is invalid; a Length above MaxSpecLength is
+// valid for reading an existing value but is never generated.
 type SecretSpec struct {
 	// Length is the entropy length (bytes for base64/hex/raw, digits for
 	// numeric).
@@ -98,6 +99,13 @@ const (
 // caller's expected spec).
 var ErrSecretSpecMismatch = errors.New("secrets: stored secret spec does not match requested spec")
 
+// MaxSpecLength is the largest SecretSpec.Length a rotation generates: 4096
+// random bytes, or 4096 digits for numeric. It bounds what the rotation job
+// allocates and stores (at most 8192 bytes, for hex) whatever length a
+// stored secret's spec_length metadata asks for. Ordinary provisioning
+// (Generate, EnsureSecret) is not bound by it.
+const MaxSpecLength = 4096
+
 // ErrInvalidSpec indicates the SecretSpec is malformed (e.g. zero
 // length, unknown encoding).
 var ErrInvalidSpec = errors.New("secrets: invalid secret spec")
@@ -120,6 +128,20 @@ func (s *SecretSpec) Validate() error {
 		return &SpecInvalidError{Reason: fmt.Sprintf("unsupported encoding %q (supported: %s, %s, %s, %s)",
 			s.Encoding, EncodingBase64, EncodingHex, EncodingNumeric, EncodingRaw)}
 	}
+}
+
+// ValidateForRotation checks the spec as Validate does and also bounds its
+// Length by MaxSpecLength. It is the check before a rotation generates a
+// value from a stored spec; Generate and EnsureSecret check only Validate,
+// so ordinary provisioning accepts every spec it accepted before.
+func (s *SecretSpec) ValidateForRotation() error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	if s.Length > MaxSpecLength {
+		return &SpecInvalidError{Reason: fmt.Sprintf("length %d exceeds the maximum of %d", s.Length, MaxSpecLength)}
+	}
+	return nil
 }
 
 // Equal returns true when two specs have identical length and encoding.
@@ -195,6 +217,14 @@ func specFromMetadata(metadata map[string]string) (*SecretSpec, error) {
 		return nil, &SpecMetadataError{Message: "secrets: stored spec metadata is invalid", Cause: err}
 	}
 	return spec, nil
+}
+
+// RecordedSpec returns the SecretSpec recorded in a stored secret's
+// metadata: the generation policy a scheduled rotation makes the
+// replacement value with. It returns nil, nil for a secret with no
+// recorded spec, and an error for one whose spec metadata is malformed.
+func RecordedSpec(metadata map[string]string) (*SecretSpec, error) {
+	return specFromMetadata(metadata)
 }
 
 // specToMetadata merges the spec + auto-generated marker into the

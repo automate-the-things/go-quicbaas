@@ -32,14 +32,16 @@ import (
 // the integration suite.
 const IntegrationCAPath = "/etc/quicbaas/certs/ca.crt"
 
-// IntegrationCAFileEnv names a host file holding the integration CA; when set it replaces IntegrationCAPath, so a host-side test trusts a stack whose CA is not installed at the in-container path.
+// IntegrationCAFileEnv names a host file holding the integration CA; when set
+// it replaces IntegrationCAPath, so a host-side test trusts a stack whose CA is
+// not installed at the in-container path.
 const IntegrationCAFileEnv = "QUICBAAS_INTEGRATION_CA_FILE"
 
-// integrationCAFile returns the integration CA path: IntegrationCAFileEnv
-// when set, else IntegrationCAPath.
+// integrationCAFile returns the CA file to trust: IntegrationCAFileEnv when
+// set, IntegrationCAPath otherwise.
 func integrationCAFile() string {
-	if p := os.Getenv(IntegrationCAFileEnv); p != "" {
-		return p
+	if path := os.Getenv(IntegrationCAFileEnv); path != "" {
+		return path
 	}
 	return IntegrationCAPath
 }

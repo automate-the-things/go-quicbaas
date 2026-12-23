@@ -367,3 +367,29 @@ func TestUnsupportedEncryptionAlgorithmError(t *testing.T) {
 		}
 	})
 }
+
+func TestGarbageCollectionAgeUnsupportedError(t *testing.T) {
+	t.Run("Error", func(t *testing.T) {
+		e := &GarbageCollectionAgeUnsupportedError{Backend: "b1"}
+		want := "garbage collection cannot read object ages on backend b1: the object store reports no modification time"
+		if got := e.Error(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+	t.Run("Constructor", func(t *testing.T) {
+		de := NewGarbageCollectionAgeUnsupportedError("admin.RunGarbageCollection", "b1")
+		if de.Code != dberrors.ErrUnimplemented {
+			t.Errorf("code = %v", de.Code)
+		}
+		if de.Op != "admin.RunGarbageCollection" {
+			t.Errorf("op = %q", de.Op)
+		}
+		var target *GarbageCollectionAgeUnsupportedError
+		if !errors.As(de, &target) {
+			t.Fatalf("errors.As failed for %v", de)
+		}
+		if target.Backend != "b1" {
+			t.Errorf("backend = %q", target.Backend)
+		}
+	})
+}

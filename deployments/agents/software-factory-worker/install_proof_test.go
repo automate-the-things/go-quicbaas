@@ -107,6 +107,28 @@ func TestDockerfile_BaseImageCarriesTheJDK(t *testing.T) {
 	}
 }
 
+// TestDockerfile_BaseImageCarriesPyYAML proves python3-yaml is in the image's
+// package list and that the same RUN fails the build when `import yaml`
+// fails: the template's build-gate tests import yaml (go-quicbaas#3657).
+func TestDockerfile_BaseImageCarriesPyYAML(t *testing.T) {
+	packages := baseAptPackages(string(Dockerfile))
+	if len(packages) == 0 {
+		t.Fatal("the Dockerfile's base apt-get install list was not found")
+	}
+	if !slices.Contains(packages, "python3-yaml") {
+		t.Errorf("the image's apt list %v does not carry python3-yaml", packages)
+	}
+	_, stage, _ := strings.Cut(string(Dockerfile), baseStageFrom)
+	_, install, found := strings.Cut(stage, "apt-get install -y --no-install-recommends \\\n")
+	if !found {
+		t.Fatal("the Dockerfile's base apt-get install was not found")
+	}
+	run, _, _ := strings.Cut(install, "\n\n")
+	if !strings.HasSuffix(run, "; \\\n    python3 -c 'import yaml'") {
+		t.Error("the base apt-get install RUN does not end with python3 -c 'import yaml'")
+	}
+}
+
 // TestDockerfile_NodeWebStorageIsOffAfterTheNodeInstall pins #2391: Node 26's
 // global localStorage shadows jsdom's, so the image must set
 // NODE_OPTIONS=--no-experimental-webstorage, after Node is installed.

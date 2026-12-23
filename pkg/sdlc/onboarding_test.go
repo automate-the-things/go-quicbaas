@@ -66,7 +66,7 @@ func (f *giteaForges) ForgeFor(context.Context, string, ForgeConfig) (ForgeBacke
 // zeroizes what it is given, and a shared slice would empty on the first pass
 // and make the second look like a missing secret.
 func onboardingSecrets() *staticSecrets {
-	return &staticSecrets{secrets: map[string][]byte{"wh": []byte("hmac")}}
+	return &staticSecrets{secrets: map[string][]byte{"wh": []byte("hmac-hook-value")}}
 }
 
 // newOnboarderAgainstGitea wires an onboarder onto a fresh stateful Gitea.
@@ -100,7 +100,6 @@ func TestNewOnboarder_RefusesAnUnusableConfiguration(t *testing.T) {
 	}{
 		"no forges":        {nil, secrets, onboardingHookBase},
 		"no secrets":       {forges, nil, onboardingHookBase},
-		"no public url":    {forges, secrets, "  "},
 		"relative url":     {forges, secrets, "/api"},
 		"scheme only":      {forges, secrets, "https://"},
 		"not a url at all": {forges, secrets, "node.test"},
@@ -377,6 +376,104 @@ func TestOnboard_RefusesAnEmptyWebhookSecret(t *testing.T) {
 	}
 }
 
+// newPollOnlyOnboarder is an onboarder on a node with no webhook public URL,
+// which takes no webhook deliveries (go-quicbaas#2225).
+func newPollOnlyOnboarder(t *testing.T, secrets WebhookSecretResolver) (*Onboarder, *fakeForge) {
+	t.Helper()
+	forge := newFakeForge()
+	onboarder, err := NewOnboarder(&fakeForges{forge: forge}, secrets, "")
+	if err != nil {
+		t.Fatalf("NewOnboarder with no public URL: %v", err)
+	}
+	return onboarder, forge
+}
+
+// TestNewOnboarder_AcceptsNoPublicURL proves a node with no public URL can
+// onboard at all: empty means poll-only, not misconfigured.
+func TestNewOnboarder_AcceptsNoPublicURL(t *testing.T) {
+	for name, base := range map[string]string{"absent": "", "blank": "  "} {
+		t.Run(name, func(t *testing.T) {
+			onboarder, err := NewOnboarder(&giteaForges{}, onboardingSecrets(), base)
+			if err != nil {
+				t.Fatalf("NewOnboarder(%q): %v", base, err)
+			}
+			if onboarder == nil {
+				t.Fatal("NewOnboarder returned no onboarder")
+			}
+		})
+	}
+}
+
+// TestOnboard_APollOnlyBindingNeedsNoPublicURL proves a binding that names no
+// webhook secret onboards on a node with no public URL and provisions nothing.
+func TestOnboard_APollOnlyBindingNeedsNoPublicURL(t *testing.T) {
+	onboarder, forge := newPollOnlyOnboarder(t, onboardingSecrets())
+	binding := testBinding()
+	binding.Forge.WebhookSecretRef = ""
+
+	if _, err := onboarder.Onboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Onboard: %v", err)
+	}
+	if forge.ensureWebhookSeen != 0 || len(forge.webhooks) != 0 {
+		t.Errorf("EnsureWebhook calls = %d, hooks = %+v, want none", forge.ensureWebhookSeen, forge.webhooks)
+	}
+	report := onboarder.Check(context.Background(), testTenant, binding)
+	if got := statusOf(report, CheckWebhook); got != StatusNotApplicable {
+		t.Errorf("webhook check = %q, want not applicable", got)
+	}
+}
+
+// TestOnboard_AWebhookBindingIsRefusedWithNoPublicURL proves a binding that
+// asks for deliveries is refused on a node that takes none, before its secret
+// is resolved and without touching the forge's webhooks: nothing is
+// provisioned into the void and reported provisioned.
+func TestOnboard_AWebhookBindingIsRefusedWithNoPublicURL(t *testing.T) {
+	// No secrets at all: reaching the resolver would answer
+	// ErrWebhookSecretMissing instead.
+	onboarder, forge := newPollOnlyOnboarder(t, &staticSecrets{})
+	binding := testBinding()
+
+	_, err := onboarder.Onboard(context.Background(), testTenant, binding)
+	var missing *WebhookPublicURLMissingError
+	if !errors.As(err, &missing) {
+		t.Fatalf("error = %v, want WebhookPublicURLMissingError", err)
+	}
+	if missing.ProjectID != binding.ProjectID {
+		t.Errorf("ProjectID = %q, want %q", missing.ProjectID, binding.ProjectID)
+	}
+	if !errors.Is(err, ErrWebhookPublicURLMissing) {
+		t.Errorf("error = %v, want ErrWebhookPublicURLMissing", err)
+	}
+	if !strings.Contains(err.Error(), "sdlc.webhook.public_url") {
+		t.Errorf("error %q does not name the setting", err)
+	}
+	if forge.ensureWebhookSeen != 0 {
+		t.Errorf("EnsureWebhook calls = %d, want none", forge.ensureWebhookSeen)
+	}
+}
+
+// TestCheck_AWebhookBindingWithNoPublicURLIsAFinding proves conformance does
+// not call a binding healthy when it asks for deliveries this node cannot take.
+func TestCheck_AWebhookBindingWithNoPublicURLIsAFinding(t *testing.T) {
+	onboarder, forge := newPollOnlyOnboarder(t, onboardingSecrets())
+	forge.caps = ForgeCapabilities{BranchProtectionContexts: true}
+
+	report := onboarder.Check(context.Background(), testTenant, testBinding())
+	if got := statusOf(report, CheckWebhook); got != StatusFail {
+		t.Fatalf("webhook check = %q, want fail", got)
+	}
+	if report.Conformant {
+		t.Error("the project was reported conformant")
+	}
+	findings := report.FindingsOfClass(ConformanceWebhookMissing)
+	if len(findings) != 1 {
+		t.Fatalf("findings = %+v, want one webhook_missing", report.Findings)
+	}
+	if !strings.Contains(findings[0].Remedy, "sdlc.webhook.public_url") {
+		t.Errorf("remedy %q does not name the setting", findings[0].Remedy)
+	}
+}
+
 // TestOnboard_SurfacesAForgeFailure: a provisioning pass that could not write
 // must fail loudly, because the alternative is a project the operator
 // believes is onboarded.
@@ -439,6 +536,120 @@ func TestOffboard_RefusesBadInput(t *testing.T) {
 	}
 	if err := onboarder.Offboard(context.Background(), testTenant, nil); !errors.Is(err, ErrInvalidInput) {
 		t.Errorf("no binding: error = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestOffboard_WithNoPublicURLRetiresTheProvisionedDelivery(t *testing.T) {
+	backend, gitea := newStatefulGitea(t)
+	binding := onboardTestBinding()
+	provisioner, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), onboardingHookBase)
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if _, err := provisioner.Onboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Onboard: %v", err)
+	}
+	other := "https://old-node.test" + WebhookPathPrefix + "other-project"
+	gitea.PutHook(other, true, "issues")
+
+	noPublicURL, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), "")
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if err := noPublicURL.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Offboard: %v", err)
+	}
+	if got := gitea.HookURLs(); len(got) != 1 || got[0] != other {
+		t.Errorf("hooks = %v, want only %q; the provisioned delivery was left live", got, other)
+	}
+}
+
+func TestOffboard_WithNoPublicURLIsSafeOnAPollOnlyRepository(t *testing.T) {
+	backend, gitea := newStatefulGitea(t)
+	noPublicURL, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), "")
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	binding := onboardTestBinding()
+
+	for i := 0; i < 2; i++ {
+		if err := noPublicURL.Offboard(context.Background(), testTenant, binding); err != nil {
+			t.Fatalf("Offboard #%d: %v", i+1, err)
+		}
+	}
+	if got := gitea.HookURLs(); len(got) != 0 {
+		t.Errorf("hooks = %v, want none", got)
+	}
+}
+
+func TestOffboard_APollOnlyBindingLeavesEveryDelivery(t *testing.T) {
+	backend, gitea := newStatefulGitea(t)
+	binding := onboardTestBinding()
+	binding.Forge.WebhookSecretRef = ""
+	if err := binding.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	other := "https://other-deploy.test" + WebhookPathPrefix + binding.ProjectID
+	gitea.PutHook(other, true, "issues")
+
+	noPublicURL, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), "")
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if err := noPublicURL.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Offboard: %v", err)
+	}
+	if got := gitea.HookURLs(); len(got) != 1 || got[0] != other {
+		t.Errorf("hooks = %v, want only %q; a poll-only binding deleted a delivery it never made", got, other)
+	}
+
+	unreachable, err := NewOnboarder(&giteaForges{err: errors.New("forge unreachable")}, onboardingSecrets(), "")
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if err := unreachable.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Errorf("Offboard with an unreachable forge = %v, want nil: the forge is never resolved", err)
+	}
+}
+
+// TestOffboard_WithNoPublicURLLeavesAnotherDeploymentsDelivery: a binding
+// that recorded no provisioned delivery deletes nothing on offboarding, even
+// a hook on its own project's ingress path: that hook is another
+// deployment's. And a node whose public URL is gone still deletes exactly
+// the URL it recorded, and only that.
+func TestOffboard_WithNoPublicURLLeavesAnotherDeploymentsDelivery(t *testing.T) {
+	backend, gitea := newStatefulGitea(t)
+	binding := onboardTestBinding()
+	other := "https://other-deploy.test" + WebhookPathPrefix + binding.ProjectID
+	gitea.PutHook(other, true, "issues")
+
+	noPublicURL, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), "")
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if err := noPublicURL.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Offboard (nothing recorded): %v", err)
+	}
+	if got := gitea.HookURLs(); len(got) != 1 || got[0] != other {
+		t.Fatalf("hooks = %v, want only %q; offboarding deleted another deployment's delivery", got, other)
+	}
+
+	provisioner, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), onboardingHookBase)
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if _, err := provisioner.Onboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Onboard: %v", err)
+	}
+	want := onboardingHookBase + WebhookPathPrefix + binding.ProjectID
+	if binding.ProvisionedWebhookURL != want {
+		t.Fatalf("ProvisionedWebhookURL = %q, want %q", binding.ProvisionedWebhookURL, want)
+	}
+	if err := noPublicURL.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Offboard (recorded): %v", err)
+	}
+	if got := gitea.HookURLs(); len(got) != 1 || got[0] != other {
+		t.Errorf("hooks = %v, want only %q; offboarding must delete exactly the recorded delivery", got, other)
 	}
 }
 
@@ -915,7 +1126,9 @@ func TestOffboard_SurfacesAnUnresolvableAdapter(t *testing.T) {
 		t.Fatalf("NewOnboarder: %v", err)
 	}
 
-	if err := onboarder.Offboard(context.Background(), testTenant, onboardTestBinding()); !errors.Is(err, ErrBackend) {
+	binding := onboardTestBinding()
+	binding.ProvisionedWebhookURL = onboardingHookBase + WebhookPathPrefix + binding.ProjectID
+	if err := onboarder.Offboard(context.Background(), testTenant, binding); !errors.Is(err, ErrBackend) {
 		t.Fatalf("error = %v, want ErrBackend", err)
 	}
 }

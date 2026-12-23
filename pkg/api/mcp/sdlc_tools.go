@@ -72,6 +72,10 @@ var sdlcBindingSchema = map[string]interface{}{
 			"type":        "string",
 			"description": "The registered SDLC the project follows: github-flow, trunk-based or gitflow",
 		},
+		"profile": map[string]interface{}{
+			"type":        "string",
+			"description": "The SDLC profile the binding is held to: empty for the standard profile, or ai-native, which refuses a binding that leaves any link of the factory's artifact chain off",
+		},
 		"worker": agentRefSchema("The Agent or pool that writes the code; every Agent it names declares the coding role."),
 		"worker_prompt_append": map[string]interface{}{
 			"type":        "string",
@@ -115,14 +119,6 @@ var sdlcBindingSchema = map[string]interface{}{
 				"declared_dependents": map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
 			},
 		},
-		"merge_train": map[string]interface{}{
-			"type":        "object",
-			"description": "The merge train: approved pull requests land together, CI running once per train. On by default for a self-reviewed project.",
-			"properties": map[string]interface{}{
-				"disabled": map[string]interface{}{"type": "boolean", "description": "Merge approved pull requests one at a time instead"},
-				"max_size": map[string]interface{}{"type": "integer", "description": "Changes per train; zero takes the default (5)"},
-			},
-		},
 		"rulers": map[string]interface{}{
 			"type":        "array",
 			"description": "Forge logins, beyond the repository owner and the node's configured rulers, whose comment on a parked issue is an owner ruling. Each must be the owner or a collaborator of the repository (see sdlc_collaborators).",
@@ -135,6 +131,11 @@ var sdlcBindingSchema = map[string]interface{}{
 				"disabled": map[string]interface{}{"type": "boolean", "description": "Make every ready issue its own task"},
 				"max_size": map[string]interface{}{"type": "integer", "description": "Issues per task, the anchor included; zero takes the default (4)"},
 			},
+		},
+		"open_pr_cap": map[string]interface{}{
+			"type":        "integer",
+			"minimum":     1,
+			"description": "Required. The largest number of open, non-draft pull requests the repository may hold; a pull request opened or marked ready at the cap stays draft. There is no default: a missing, zero or negative cap is refused.",
 		},
 	},
 }

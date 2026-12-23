@@ -76,10 +76,8 @@ type ProvisionedTenant struct {
 	// The server binds it to TenantID.
 	AdminBearer string
 
-	// AdminBearerExpiresAt is when AdminBearer must no longer be used, with
-	// the same safety margin LoginWithCertSession applies. A
-	// TenantAdminSession for the tenant starts with AdminBearer until then,
-	// so the provisioning login is the session's first login too.
+	// AdminBearerExpiresAt is when AdminBearer expires, as
+	// LoginWithCertSession reports it.
 	AdminBearerExpiresAt time.Time
 }
 
@@ -117,7 +115,7 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 	}
 	endpoint := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
 	var body []byte
-	err = retryUnavailable(ctx, func() error {
+	_, err = retryUnavailable(ctx, "provision", func() error {
 		var postErr error
 		body, postErr = postJSON(ctx, endpoint, systemBearer, reqBody)
 		return postErr
@@ -140,7 +138,7 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 	certPEM := []byte(resp.AdminCertPEM)
 	var bearer string
 	var expiresAt time.Time
-	err = retryUnavailable(ctx, func() error {
+	_, err = retryUnavailable(ctx, "admin PIV login", func() error {
 		var loginErr error
 		bearer, expiresAt, loginErr = LoginWithCertSession(ctx, baseURL, certPEM, keyPEM)
 		return loginErr

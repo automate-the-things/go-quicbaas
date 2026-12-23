@@ -106,13 +106,13 @@ spec:
 	return tmpFile.Name()
 }
 
-// createPolicyTestTenant provisions a tenant for policy tests, makes the runner
-// act as its admin. helpers.TenantAdmin, which provisions the tenant on the
-// first command, registers the tenant delete.
-// Returns the tenant ID.
+// createPolicyTestTenant makes the runner act as admin of a tenant shared by
+// the transport subtests of the calling test, provisioned on first use and
+// deleted when the test ends. It returns the tenant ID, or "" when the
+// transport skips tenant commands.
 func createPolicyTestTenant(t *testing.T, runner *TestRunner) string {
 	t.Helper()
-	tenantID := UniqueKey("pol-tenant")
+	tenantID := SharedTenantKey(t, "pol-tenant")
 	cmd := IAMTenantCreateCommand(tenantID, tenantID+"-name")
 	if runner.IsSkipped(cmd) {
 		return ""
@@ -122,13 +122,10 @@ func createPolicyTestTenant(t *testing.T, runner *TestRunner) string {
 }
 
 // createEmptyPolicyTestTenant is createPolicyTestTenant for a test that never
-// creates a policy, without the CLI tenant-delete cleanup. helpers.TenantAdmin,
-// which provisions the tenant on the first command, registers its own delete;
-// cleanups run last-in-first-out, so it removes the empty tenant first and a
-// second delete answers NOT_FOUND.
+// creates a policy.
 func createEmptyPolicyTestTenant(t *testing.T, runner *TestRunner) string {
 	t.Helper()
-	tenantID := UniqueKey("pol-tenant")
+	tenantID := SharedTenantKey(t, "pol-tenant")
 	cmd := IAMTenantCreateCommand(tenantID, tenantID+"-name")
 	if runner.IsSkipped(cmd) {
 		return ""

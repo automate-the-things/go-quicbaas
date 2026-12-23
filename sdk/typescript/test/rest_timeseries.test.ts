@@ -72,6 +72,33 @@ describe('RestTimeSeriesClient', () => {
     expect(body).not.toHaveProperty('percentile');
   });
 
+  it('query forwards percentile with the percentile aggregation', async () => {
+    const fetchMock = install({ metric: 'cpu.usage', points: [] });
+    const client = new RestClient('https://example');
+    await client.timeseries.query({
+      metric: 'cpu.usage',
+      start_time: '2026-01-01T00:00:00.000Z',
+      end_time: '2026-01-01T01:00:00.000Z',
+      aggregation: 'percentile',
+      percentile: 95,
+    });
+
+    const { url, init } = call(fetchMock);
+    expect(url).toBe('https://example/api/v1/timeseries/query');
+    expect(init.method).toBe('POST');
+    // Same literal as sdkPercentileQueryBody in pkg/api/rest/timeseries_handlers_test.go.
+    expect(String(init.body)).toBe(
+      '{"metric":"cpu.usage","start_time":"2026-01-01T00:00:00.000Z","end_time":"2026-01-01T01:00:00.000Z","aggregation":"percentile","percentile":95}',
+    );
+    expect(JSON.parse(String(init.body))).toEqual({
+      metric: 'cpu.usage',
+      start_time: '2026-01-01T00:00:00.000Z',
+      end_time: '2026-01-01T01:00:00.000Z',
+      aggregation: 'percentile',
+      percentile: 95,
+    });
+  });
+
   it('query derives count from points and passes aggregates through', async () => {
     const points = [
       { metric: 'cpu.usage', timestamp: '2026-01-01T00:00:00Z', value: 1, tags: {} },

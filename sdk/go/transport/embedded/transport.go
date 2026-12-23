@@ -17,12 +17,16 @@ import (
 	"context"
 	"sync/atomic"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/capabilities"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	sdkcapabilities "github.com/jeremyhahn/go-quicbaas/sdk/go/client/capabilities"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/policydocuments"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -36,6 +40,120 @@ type streamHandlerFunc func(ctx context.Context, svc service.QuicBaaS, req inter
 type Transport struct {
 	service service.QuicBaaS
 	closed  atomic.Bool
+	// defaultTenant is the tenant an in-process call binds when its context
+	// names none (the client's WithTenant). Empty keeps the system tenant.
+	defaultTenant string
+}
+
+// Option configures a Transport built by New.
+type Option func(*Transport)
+
+// WithDefaultTenant makes every in-process call whose context names no
+// tenant (neither a bound tenantctx tenant nor transport.ContextWithTenant)
+// run as tenantID instead of the system tenant. A tenant the call names
+// itself still wins.
+func WithDefaultTenant(tenantID string) Option {
+	return func(t *Transport) {
+		t.defaultTenant = tenantID
+	}
+}
+
+// callTenant resolves the tenant an embedded call acts for from its four
+// tenant carriers: the go-qrdb identity, the go-quicbaas subject, the go-qrdb
+// tenant binding and the SDK's tenant metadata (transport.ContextWithTenant).
+// An identity that carries no tenant is refused, and so is an authenticated
+// subject that carries none when no other carrier and no default tenant names
+// the call (it is never run as the system tenant), as is any pair of carriers
+// that name different tenants (go-quicbaas#3107): the call is never bound to
+// whichever carrier happens to be read first. An identity-only or
+// subject-only call acts for that carrier's tenant; a call with no carrier at
+// all falls back to the transport's default tenant, before inProcessTenant
+// binds it. The resolved tenant is also bound as the SDK's tenant metadata,
+// which the FIDO2 handlers read, and under the orchestrator's key
+// (bindResolvedTenant).
+func (t *Transport) callTenant(ctx context.Context, op string) (context.Context, error) {
+	bound, boundOK := tenantctx.Lookup(ctx)
+	named := transport.TenantFromContext(ctx)
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	subject, subjectOK := auth.SubjectFromContext(ctx)
+
+	if identity != nil && identity.TenantID == "" {
+		return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+			Err: &tenantctx.MissingTenantError{Operation: op}}
+	}
+
+	sources := make([]string, 0, 4)
+	if identity != nil {
+		sources = append(sources, identity.TenantID)
+	}
+	if subjectOK && subject.TenantID != "" {
+		sources = append(sources, subject.TenantID)
+	}
+	if bound != "" {
+		sources = append(sources, bound)
+	}
+	if named != "" {
+		sources = append(sources, named)
+	}
+	for _, other := range sources[min(1, len(sources)):] {
+		if other != sources[0] {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+				Err: &tenantctx.CrossTenantError{Operation: op, CallerTenant: sources[0], TargetTenant: other}}
+		}
+	}
+
+	switch {
+	case boundOK || named != "":
+		tenant := named
+		if boundOK {
+			tenant = bound
+		}
+		return bindResolvedTenant(ctx, op, tenant)
+	case identity != nil:
+		return bindResolvedTenant(tenantctx.WithTenant(ctx, identity.TenantID), op, identity.TenantID)
+	case subjectOK && subject.TenantID != "":
+		return bindResolvedTenant(tenantctx.WithTenant(ctx, subject.TenantID), op, subject.TenantID)
+	case t.defaultTenant != "":
+		return bindResolvedTenant(transport.ContextWithTenant(ctx, t.defaultTenant), op, t.defaultTenant)
+	default:
+		if subjectOK && subject.Authenticated && subject.TenantID == "" {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+				Err: &tenantctx.MissingTenantError{Operation: op}}
+		}
+		return ctx, nil
+	}
+}
+
+// bindOrchestrationTenant binds tenantID, the tenant callTenant resolved,
+// under the orchestrator's own key (orchestration.ContextWithTenant), which
+// its tenant guard and record scoping read, as the gRPC transport does. A
+// context already carrying a different orchestration tenant is refused like
+// any other pair of disagreeing carriers.
+// bindResolvedTenant binds tenantID, the tenant callTenant resolved, as the
+// SDK's tenant metadata (transport.ContextWithTenant) when the call carried
+// none, so a handler that reads only that metadata (the FIDO2 handlers) acts
+// for the same tenant as every other service, and under the orchestrator's
+// key (bindOrchestrationTenant). An empty tenantID (a system binding) binds
+// nothing new.
+func bindResolvedTenant(ctx context.Context, op, tenantID string) (context.Context, error) {
+	if tenantID == "" {
+		return ctx, nil
+	}
+	if transport.TenantFromContext(ctx) == "" {
+		ctx = transport.ContextWithTenant(ctx, tenantID)
+	}
+	return bindOrchestrationTenant(ctx, op, tenantID)
+}
+
+func bindOrchestrationTenant(ctx context.Context, op, tenantID string) (context.Context, error) {
+	if stamped := orchestration.TenantFromContext(ctx); stamped != "" {
+		if stamped != tenantID {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+				Err: &tenantctx.CrossTenantError{Operation: op, CallerTenant: tenantID, TargetTenant: stamped}}
+		}
+		return ctx, nil
+	}
+	return orchestration.ContextWithTenant(ctx, tenantID), nil
 }
 
 // unaryHandlers maps service/method to handler functions for O(1) dispatch.
@@ -48,15 +166,19 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.KV/ListEntityTypes": handleListEntityTypes,
 
 	// Batch operations
-	"quicbaas.Batch/Put":    handleBatchPut,
-	"quicbaas.Batch/Get":    handleBatchGet,
-	"quicbaas.Batch/Delete": handleBatchDelete,
+	"quicbaas.Batch/Put":     handleBatchPut,
+	"quicbaas.Batch/Get":     handleBatchGet,
+	"quicbaas.Batch/Delete":  handleBatchDelete,
+	"quicbaas.Batch/Execute": handleBatchExecute,
 
 	// Transaction operations
 	"quicbaas.Transaction/Execute": handleTransaction,
 
 	// Capabilities report
 	"quicbaas.Capabilities/Get": handleCapabilitiesGet,
+
+	// Query operations (Query and ScanIndex are streams)
+	"quicbaas.Query/Execute": handleQueryExecute,
 
 	// Cluster operations
 	"quicbaas.Cluster/Status":             handleClusterStatus,
@@ -340,6 +462,26 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.PIV/ExportPIVCertificate": handlePIVExportCertificate,
 	"quicbaas.PIV/GeneratePIVCSR":       handlePIVGenerateCSR,
 
+	// TPMPolicy: Security().TPMPolicy(), answered by the go-xkms
+	// TPMPolicyService the node composes.
+	"quicbaas.TPMPolicy/TPMPolicyCreate":          tpmPolicyHandler("TPMPolicyCreate"),
+	"quicbaas.TPMPolicy/TPMPolicyGet":             tpmPolicyHandler("TPMPolicyGet"),
+	"quicbaas.TPMPolicy/TPMPolicyList":            tpmPolicyHandler("TPMPolicyList"),
+	"quicbaas.TPMPolicy/TPMPolicyUpdate":          tpmPolicyHandler("TPMPolicyUpdate"),
+	"quicbaas.TPMPolicy/TPMPolicyRevoke":          tpmPolicyHandler("TPMPolicyRevoke"),
+	"quicbaas.TPMPolicy/TPMPolicyVerify":          tpmPolicyHandler("TPMPolicyVerify"),
+	"quicbaas.TPMPolicy/TPMPolicyDelete":          tpmPolicyHandler("TPMPolicyDelete"),
+	"quicbaas.TPMPolicy/TPMPolicyObjects":         tpmPolicyHandler("TPMPolicyObjects"),
+	"quicbaas.TPMPolicy/TPMPolicySetAutoUnseal":   tpmPolicyHandler("TPMPolicySetAutoUnseal"),
+	"quicbaas.TPMPolicy/TPMPolicySetDescription":  tpmPolicyHandler("TPMPolicySetDescription"),
+	"quicbaas.TPMPolicy/TPMObjectPolicy":          tpmPolicyHandler("TPMObjectPolicy"),
+	"quicbaas.TPMPolicy/TPMPolicyRotateAuthority": tpmPolicyHandler("TPMPolicyRotateAuthority"),
+	"quicbaas.TPMPolicy/GetTenantTPMMode":         tpmPolicyHandler("GetTenantTPMMode"),
+	"quicbaas.TPMPolicy/SetTenantTPMMode":         tpmPolicyHandler("SetTenantTPMMode"),
+	"quicbaas.TPMPolicy/TenantVTPMStatus":         tpmPolicyHandler("TenantVTPMStatus"),
+	"quicbaas.TPMPolicy/TenantVTPMStart":          tpmPolicyHandler("TenantVTPMStart"),
+	"quicbaas.TPMPolicy/TenantVTPMStop":           tpmPolicyHandler("TenantVTPMStop"),
+
 	// FIDO2: the tenant-scoped WebAuthn ceremony surface
 	// (Security().Auth().FIDO2()), xkms wire types verbatim; the tenant
 	// rides the context (transport.ContextWithTenant).
@@ -437,13 +579,14 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.Orchestrator/GetCostSettings":   handleOrchestratorGetCostSettings,
 	"quicbaas.Orchestrator/SetCostSettings":   handleOrchestratorSetCostSettings,
 
-	"quicbaas.Orchestrator/DeclareFleetPlacementSpec":   handleOrchestratorDeclareFleetPlacementSpec,
-	"quicbaas.Orchestrator/GetFleetPlacementSpec":       handleOrchestratorGetFleetPlacementSpec,
-	"quicbaas.Orchestrator/ListFleetPlacementSpecs":     handleOrchestratorListFleetPlacementSpecs,
-	"quicbaas.Orchestrator/WithdrawFleetPlacementSpec":  handleOrchestratorWithdrawFleetPlacementSpec,
-	"quicbaas.Orchestrator/GetFleetPlacementDrift":      handleOrchestratorGetFleetPlacementDrift,
-	"quicbaas.Orchestrator/ListFleetPlacementConsents":  handleOrchestratorListFleetPlacementConsents,
-	"quicbaas.Orchestrator/AnswerFleetPlacementConsent": handleOrchestratorAnswerFleetPlacementConsent,
+	"quicbaas.Orchestrator/DeclareFleetPlacementSpec":    handleOrchestratorDeclareFleetPlacementSpec,
+	"quicbaas.Orchestrator/GetFleetPlacementSpec":        handleOrchestratorGetFleetPlacementSpec,
+	"quicbaas.Orchestrator/ListFleetPlacementSpecs":      handleOrchestratorListFleetPlacementSpecs,
+	"quicbaas.Orchestrator/WithdrawFleetPlacementSpec":   handleOrchestratorWithdrawFleetPlacementSpec,
+	"quicbaas.Orchestrator/GetFleetPlacementDrift":       handleOrchestratorGetFleetPlacementDrift,
+	"quicbaas.Orchestrator/ListFleetPlacementConsents":   handleOrchestratorListFleetPlacementConsents,
+	"quicbaas.Orchestrator/AnswerFleetPlacementConsent":  handleOrchestratorAnswerFleetPlacementConsent,
+	"quicbaas.Orchestrator/ListFleetPlacementActuations": handleOrchestratorListFleetPlacementActuations,
 
 	// Project operations
 	"quicbaas.Project/Create":              handleProjectCreate,
@@ -499,11 +642,24 @@ var unaryHandlers = map[string]handlerFunc{
 	promptsServiceName + "/Rollback":  handlePromptRollback,
 	promptsServiceName + "/Reset":     handlePromptReset,
 
+	// Policy documents
+	policydocuments.ServiceName + "/Put": handlePolicyDocumentPut,
+	policydocuments.ServiceName + "/Get": handlePolicyDocumentGet,
+
 	// Service registry
 	registryService + "/Register":   handleRegistryRegister,
 	registryService + "/Renew":      handleRegistryRenew,
 	registryService + "/Deregister": handleRegistryDeregister,
 	registryService + "/Resolve":    handleRegistryResolve,
+
+	// Service plane (#1687)
+	servicesService + "/Deploy":   servicesManifestHandler("Deploy", service.ServicesService.Deploy),
+	servicesService + "/Redeploy": handleServicesRedeploy,
+	servicesService + "/Undeploy": handleServicesUndeploy,
+	servicesService + "/Start":    servicesNameHandler("Start", service.ServicesService.Start),
+	servicesService + "/Stop":     servicesNameHandler("Stop", service.ServicesService.Stop),
+	servicesService + "/Resume":   servicesNameHandler("Resume", service.ServicesService.Resume),
+	servicesService + "/Restart":  servicesNameHandler("Restart", service.ServicesService.Restart),
 
 	// ObjectStorage operations
 	"quicbaas.ObjectStorage/PutObject":          handleObjPutObject,
@@ -529,6 +685,7 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.ObjectStorage/BatchPutObjects":    handleObjBatchPutObjects,
 	"quicbaas.ObjectStorage/BatchGetObjects":    handleObjBatchGetObjects,
 	"quicbaas.ObjectStorage/BatchDeleteObjects": handleObjBatchDeleteObjects,
+	"quicbaas.ObjectTransfer/FetchObject":       handleTransferFetchObject,
 
 	// Messaging service handlers
 	"quicbaas.Messaging/CreateChannel":   handleMessagingCreateChannel,
@@ -547,24 +704,33 @@ var unaryHandlers = map[string]handlerFunc{
 
 // streamHandlers maps service/method to stream handler functions for O(1) dispatch.
 var streamHandlers = map[string]streamHandlerFunc{
-	"quicbaas.KV/List":                         handleListStream,
-	"quicbaas.KV/Watch":                        handleWatchStream,
-	"quicbaas.Query/Query":                     handleQueryStream,
-	"quicbaas.Query/ScanIndex":                 handleScanIndexStream,
-	"quicbaas.TimeSeries/Query":                handleTimeSeriesQueryStream,
-	"quicbaas.Orchestrator/SubscribeJobEvents": handleSubscribeJobEventsStream,
-	"quicbaas.Orchestrator/InferenceStream":    handleOrchestratorInferenceStream,
-	registryService + "/Watch":                 handleRegistryWatchStream,
+	"quicbaas.KV/List":                           handleListStream,
+	"quicbaas.KV/Watch":                          handleWatchStream,
+	"quicbaas.Query/Query":                       handleQueryStream,
+	"quicbaas.Query/ScanIndex":                   handleScanIndexStream,
+	"quicbaas.TimeSeries/Query":                  handleTimeSeriesQueryStream,
+	"quicbaas.Orchestrator/SubscribeJobEvents":   handleSubscribeJobEventsStream,
+	"quicbaas.Orchestrator/InferenceStream":      handleOrchestratorInferenceStream,
+	registryService + "/Watch":                   handleRegistryWatchStream,
+	"quicbaas.ObjectStorage/StreamPutObject":     handleObjStreamPutObject,
+	"quicbaas.ObjectStorage/StreamGetObject":     handleObjStreamGetObject,
+	"quicbaas.ObjectTransfer/StreamFetchObjects": handleTransferStreamFetchObjects,
 }
 
 // New creates a new embedded transport with the given service.
-func New(svc service.QuicBaaS) (*Transport, error) {
+func New(svc service.QuicBaaS, opts ...Option) (*Transport, error) {
 	if svc == nil {
 		return nil, ErrNilService
 	}
-	return &Transport{
+	t := &Transport{
 		service: svc,
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(t)
+		}
+	}
+	return t, nil
 }
 
 // Request sends a unary request and returns the response.
@@ -584,9 +750,17 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 		return nil, classifyServiceError(svcName, method, err)
 	}
 
+	ctx, err := t.callTenant(ctx, key)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	ctx = inProcessTenant(ctx)
 	if keyAuthorizedServices[svcName] {
 		ctx = inProcessPrincipal(ctx)
+	}
+	req, err = orchestratorRequestTenant(ctx, svcName, key, req)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
 	}
 	resp, err := handler(ctx, t.service, req)
 	return resp, classifyServiceError(svcName, method, err)
@@ -651,7 +825,15 @@ func (t *Transport) RequestStream(ctx context.Context, svcName, method string, r
 		return nil, NewStreamNotSupportedError(svcName, method)
 	}
 
+	ctx, err := t.callTenant(ctx, key)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	ctx = inProcessTenant(ctx)
+	req, err = orchestratorRequestTenant(ctx, svcName, key, req)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	s := newStream(ctx, 100)
 
 	go runStreamHandler(ctx, svcName, method, handler, t.service, req, s)

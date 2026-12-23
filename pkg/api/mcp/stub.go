@@ -19,6 +19,7 @@ package mcp
 
 import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/documents"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -50,3 +51,6 @@ func (s *Server) SetCeremonyService(_ service.CeremonyServicer) {}
 
 // SetTenantBarrierService is a no-op because MCP support is not compiled.
 func (s *Server) SetTenantBarrierService(_ service.TenantBarrierServicer) {}
+
+// SetPolicyDocumentService is a no-op in non-MCP builds.
+func (s *Server) SetPolicyDocumentService(_ documents.Servicer) {}

@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 )
 
@@ -76,44 +77,14 @@ func TestKMSService_StartReencryption_InvalidVersionOrder(t *testing.T) {
 	assert.Contains(t, err.Error(), "to_version must be greater")
 }
 
-func TestKMSService_StartReencryption_AlreadyInProgress(t *testing.T) {
+func TestKMSService_StartReencryption_FailsClosed(t *testing.T) {
 	mockMgr := newMockKMSManager()
 	logger := newMockLogger()
 	svc := newKMSService(mockMgr, logger)
 
-	svc.reencryptionState.mu.Lock()
-	svc.reencryptionState.inProgress = true
-	svc.reencryptionState.mu.Unlock()
-
-	req := &StartReencryptionRequest{FromVersion: 1, ToVersion: 2}
-	resp, err := svc.StartReencryption(systemTenantCtx(), req)
-	assert.Nil(t, resp)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "already in progress")
-}
-
-func TestKMSService_StartReencryption_ListKeysError(t *testing.T) {
-	mockMgr := newMockKMSManager()
-	logger := newMockLogger()
-	svc := newKMSService(mockMgr, logger)
-
+	listCalled := false
 	mockMgr.listKeysFn = func(ctx context.Context, prefix string) ([]interface{}, error) {
-		return nil, errors.New("storage failure")
-	}
-
-	req := &StartReencryptionRequest{FromVersion: 1, ToVersion: 2}
-	resp, err := svc.StartReencryption(systemTenantCtx(), req)
-	assert.Nil(t, resp)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to list keys")
-}
-
-func TestKMSService_StartReencryption_WithKeys(t *testing.T) {
-	mockMgr := newMockKMSManager()
-	logger := newMockLogger()
-	svc := newKMSService(mockMgr, logger)
-
-	mockMgr.listKeysFn = func(ctx context.Context, prefix string) ([]interface{}, error) {
+		listCalled = true
 		return []interface{}{
 			&kms.KeyMetadata{KeyID: "key-1", State: kms.KeyStateEnabled},
 			&kms.KeyMetadata{KeyID: "key-2", State: kms.KeyStateEnabled},
@@ -127,139 +98,19 @@ func TestKMSService_StartReencryption_WithKeys(t *testing.T) {
 		Concurrency: 2,
 	}
 	resp, err := svc.StartReencryption(systemTenantCtx(), req)
+	assert.Nil(t, resp)
+	require.Error(t, err)
+	var qbErr *quicbaasErrors.QBError
+	require.True(t, errors.As(err, &qbErr), "error %v is not a QBError", err)
+	assert.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
+	assert.False(t, listCalled, "StartReencryption must not list keys")
+
+	progress, err := svc.GetReencryptionProgress(systemTenantCtx(), nil)
 	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.True(t, resp.Started)
-	assert.NotEmpty(t, resp.OperationID)
-	assert.Equal(t, int64(2), resp.TotalEntities)
-}
-
-func TestKMSService_StartReencryption_DefaultBatchSizeAndConcurrency(t *testing.T) {
-	mockMgr := newMockKMSManager()
-	logger := newMockLogger()
-	svc := newKMSService(mockMgr, logger)
-
-	mockMgr.listKeysFn = func(ctx context.Context, prefix string) ([]interface{}, error) {
-		return []interface{}{}, nil
-	}
-
-	req := &StartReencryptionRequest{
-		FromVersion: 1,
-		ToVersion:   2,
-		BatchSize:   0,
-		Concurrency: 0,
-	}
-	resp, err := svc.StartReencryption(systemTenantCtx(), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	assert.True(t, resp.Started)
-}
-
-// =============================================================================
-// runReencryption Tests
-// =============================================================================
-
-func TestKMSService_RunReencryption_CompletesSuccessfully(t *testing.T) {
-	mockMgr := newMockKMSManager()
-	logger := newMockLogger()
-	svc := newKMSService(mockMgr, logger)
-
-	svc.reencryptionState.mu.Lock()
-	svc.reencryptionState.inProgress = true
-	svc.reencryptionState.status = "running"
-	svc.reencryptionState.operationID = "test-op"
-	svc.reencryptionState.totalKeys = 3
-	svc.reencryptionState.processedKeys.Store(0)
-	svc.reencryptionState.failedKeys.Store(0)
-	svc.reencryptionState.mu.Unlock()
-
-	keys := []interface{}{
-		&kms.KeyMetadata{KeyID: "k1"},
-		&kms.KeyMetadata{KeyID: "k2"},
-		&kms.KeyMetadata{KeyID: "k3"},
-	}
-	req := &StartReencryptionRequest{BatchSize: 2}
-
-	svc.runReencryption(systemTenantCtx(), req, keys)
-
-	svc.reencryptionState.mu.RLock()
-	defer svc.reencryptionState.mu.RUnlock()
-	assert.Equal(t, "completed", svc.reencryptionState.status)
-	assert.False(t, svc.reencryptionState.inProgress)
-	assert.Equal(t, uint64(3), svc.reencryptionState.processedKeys.Load())
-}
-
-func TestKMSService_RunReencryption_Cancelled(t *testing.T) {
-	mockMgr := newMockKMSManager()
-	logger := newMockLogger()
-	svc := newKMSService(mockMgr, logger)
-
-	svc.reencryptionState.mu.Lock()
-	svc.reencryptionState.inProgress = true
-	svc.reencryptionState.status = "running"
-	svc.reencryptionState.operationID = "cancel-op"
-	svc.reencryptionState.totalKeys = 5
-	svc.reencryptionState.processedKeys.Store(0)
-	svc.reencryptionState.failedKeys.Store(0)
-	svc.reencryptionState.mu.Unlock()
-
-	keys := make([]interface{}, 100)
-	for i := range keys {
-		keys[i] = &kms.KeyMetadata{KeyID: "key"}
-	}
-
-	ctx, cancel := context.WithCancel(systemTenantCtx())
-	cancel()
-
-	req := &StartReencryptionRequest{BatchSize: 10}
-	svc.runReencryption(ctx, req, keys)
-
-	svc.reencryptionState.mu.RLock()
-	defer svc.reencryptionState.mu.RUnlock()
-	assert.Equal(t, "cancelled", svc.reencryptionState.status)
-	assert.False(t, svc.reencryptionState.inProgress)
-}
-
-func TestKMSService_RunReencryption_WithFailedKeys(t *testing.T) {
-	mockMgr := newMockKMSManager()
-	logger := newMockLogger()
-	svc := newKMSService(mockMgr, logger)
-
-	svc.reencryptionState.mu.Lock()
-	svc.reencryptionState.inProgress = true
-	svc.reencryptionState.status = "running"
-	svc.reencryptionState.totalKeys = 2
-	svc.reencryptionState.processedKeys.Store(0)
-	svc.reencryptionState.failedKeys.Store(1)
-	svc.reencryptionState.mu.Unlock()
-
-	keys := []interface{}{&kms.KeyMetadata{KeyID: "k1"}, &kms.KeyMetadata{KeyID: "k2"}}
-	req := &StartReencryptionRequest{BatchSize: 100}
-
-	svc.runReencryption(systemTenantCtx(), req, keys)
-
-	svc.reencryptionState.mu.RLock()
-	defer svc.reencryptionState.mu.RUnlock()
-	assert.Equal(t, "completed_with_errors", svc.reencryptionState.status)
-}
-
-func TestKMSService_RunReencryption_DefaultBatchSize(t *testing.T) {
-	mockMgr := newMockKMSManager()
-	svc := newKMSService(mockMgr, nil)
-
-	svc.reencryptionState.mu.Lock()
-	svc.reencryptionState.inProgress = true
-	svc.reencryptionState.status = "running"
-	svc.reencryptionState.processedKeys.Store(0)
-	svc.reencryptionState.failedKeys.Store(0)
-	svc.reencryptionState.mu.Unlock()
-
-	keys := []interface{}{&kms.KeyMetadata{KeyID: "k1"}}
-	req := &StartReencryptionRequest{BatchSize: 0}
-
-	svc.runReencryption(systemTenantCtx(), req, keys)
-
-	assert.Equal(t, uint64(1), svc.reencryptionState.processedKeys.Load())
+	require.NotNil(t, progress)
+	require.NotNil(t, progress.Progress)
+	assert.False(t, progress.Progress.InProgress)
+	assert.Equal(t, "idle", progress.Progress.Status)
 }
 
 // =============================================================================
@@ -278,6 +129,16 @@ func TestKMSService_GetReencryptionProgress_Idle(t *testing.T) {
 	assert.Equal(t, "idle", resp.Progress.Status)
 	assert.False(t, resp.Progress.InProgress)
 	assert.Equal(t, float64(0), resp.Progress.PercentComplete)
+	assert.Equal(t, "idle", resp.Status)
+	assert.Empty(t, resp.Path)
+
+	resp, err = svc.GetReencryptionProgress(systemTenantCtx(), &GetReencryptionProgressRequest{Path: "app/orders"})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Equal(t, "idle", resp.Status)
+	assert.Equal(t, "app/orders", resp.Path)
+	require.NotNil(t, resp.Progress)
+	assert.Equal(t, "idle", resp.Progress.Status)
 }
 
 func TestKMSService_GetReencryptionProgress_InProgress(t *testing.T) {

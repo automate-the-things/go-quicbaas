@@ -23,7 +23,9 @@ package mcp
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
+	"strconv"
 	"strings"
 
 	attestationclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/attestation"
@@ -220,7 +222,69 @@ func (h *attestationHandler) transformAttestContainerResponse(result interface{}
 	resp.Nonce = decodeResultBase64(m, "nonce")
 	resp.Quoted = decodeResultBase64(m, "quoted")
 	resp.Signature = decodeResultBase64(m, "signature")
+	resp.PCRBank = getResultString(m, "pcr_bank")
+	resp.LaunchMeasurement = decodeResultBase64(m, "launch_measurement")
+	resp.EventLog = decodeResultBase64(m, "event_log")
+	resp.PCRs = decodeResultPCRs(m["pcrs"])
+	if raw, ok := m["measurement_log"]; ok && raw != nil {
+		log, err := decodeResultMeasurementLog(raw)
+		if err != nil {
+			return nil, errors.New(errors.CodeInternal, "mcp.attestation.AttestContainer",
+				"invalid measurement_log in MCP tool result: "+err.Error())
+		}
+		resp.MeasurementLog = log
+	}
 	return resp, nil
+}
+
+// decodeResultPCRs decodes the "pcrs" result field: decimal-string PCR
+// indices mapped to base64 digests. A key that is not a uint32, or a value
+// that is not valid base64, is skipped. It returns nil when nothing decodes.
+func decodeResultPCRs(raw interface{}) map[uint32][]byte {
+	values := map[string]string{}
+	switch v := raw.(type) {
+	case map[string]string:
+		values = v
+	case map[string]interface{}:
+		for key, value := range v {
+			if s, ok := value.(string); ok {
+				values[key] = s
+			}
+		}
+	default:
+		return nil
+	}
+	pcrs := make(map[uint32][]byte, len(values))
+	for key, value := range values {
+		index, err := strconv.ParseUint(key, 10, 32)
+		if err != nil {
+			continue
+		}
+		digest, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			continue
+		}
+		pcrs[uint32(index)] = digest
+	}
+	if len(pcrs) == 0 {
+		return nil
+	}
+	return pcrs
+}
+
+// decodeResultMeasurementLog decodes the "measurement_log" result field by
+// re-marshalling it and unmarshalling into the SDK entry type, whose JSON
+// keys the server emits. A malformed log is an error, never dropped.
+func decodeResultMeasurementLog(raw interface{}) ([]attestationclient.MeasurementLogEntry, error) {
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+	var log []attestationclient.MeasurementLogEntry
+	if err := json.Unmarshal(data, &log); err != nil {
+		return nil, err
+	}
+	return log, nil
 }
 
 // joinPEMBundle concatenates a chain of PEM- or DER-encoded certificates into

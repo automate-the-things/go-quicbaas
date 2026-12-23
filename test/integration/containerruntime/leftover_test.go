@@ -304,6 +304,170 @@ func TestReclaimLeftover_ContainerOfAKilledOwner(t *testing.T) {
 	}
 }
 
+// killedOwnerContainer runs an owner process that starts a container in mode
+// and kills it with SIGKILL once it has reported, as a crashed or restarted
+// agent leaves its units. It returns the runtime layout the owner used and
+// its report. Whatever the test leaves is reclaimed at its end.
+func killedOwnerContainer(t *testing.T, mode string) (*containerruntime.RuntimeConfig, ownerReport) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "policy.json"), []byte(acceptAnythingPolicy), 0o600))
+	config := leftoverRuntimeConfig(dir, registryHost(t))
+	image, _ := pushShellImage(t, "containerruntime/adopt-"+mode)
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.Command(exe, "-test.run=^$")
+	cmd.Env = append(os.Environ(),
+		leftoverOwnerDirEnv+"="+dir,
+		leftoverOwnerImageEnv+"="+image,
+		leftoverOwnerModeEnv+"="+mode,
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	require.NoError(t, cmd.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	ownerDone := false
+	t.Cleanup(func() {
+		if !ownerDone {
+			_ = cmd.Process.Signal(syscall.SIGKILL)
+			<-exited
+		}
+		reclaimAll(config)
+	})
+
+	report := waitForOwnerReport(t, dir, exited, &stderr)
+	require.NotEmpty(t, report.ID)
+	require.Positive(t, report.PID)
+	require.NoError(t, cmd.Process.Signal(syscall.SIGKILL))
+	<-exited
+	ownerDone = true
+	return config, report
+}
+
+// reapInit reaps an adopted init the test binary inherited: the runner's
+// test binary is PID 1 of its container, so the killed owner's container
+// init is reparented to it and stays a zombie until reaped.
+func reapInit(pid int) {
+	_, _ = unix.Wait4(pid, nil, unix.WNOHANG, nil)
+}
+
+// A container whose owner was killed with SIGKILL keeps running and is
+// adopted by a fresh runtime on the same root: it is registered as running
+// with the same init, no longer a leftover, and is stopped and removed as a
+// container of the new runtime, its libcontainer state, bundle and rootfs
+// layer with it. A container whose init had exited is refused as gone and
+// is still reclaimed.
+func TestAdoptLeftover_ContainerOfAKilledOwner(t *testing.T) {
+	t.Run("running", func(t *testing.T) {
+		config, report := killedOwnerContainer(t, "running")
+		requireAlive(t, report.PID, "after its owner was killed")
+
+		rt, err := containerruntime.NewRuntime(testContext(t), config)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, rt.Close()) })
+
+		leftovers, err := rt.ListLeftovers()
+		require.NoError(t, err)
+		require.Len(t, leftovers, 1)
+		require.NotNil(t, leftovers[0].Unit, "the owner recorded no unit state")
+		assert.Equal(t, report.PID, leftovers[0].Unit.InitPID)
+
+		require.NoError(t, rt.AdoptLeftover(report.ID))
+		requireAlive(t, report.PID, "after its adoption")
+
+		state, err := rt.InspectContainer(testContext(t), "leftover-running")
+		require.NoError(t, err)
+		assert.Equal(t, report.ID, state.ID)
+		assert.Equal(t, containerruntime.ContainerStateRunning, state.State)
+		assert.Equal(t, report.PID, state.PID)
+		leftovers, err = rt.ListLeftovers()
+		require.NoError(t, err)
+		assert.Empty(t, leftovers, "an adopted container is the runtime's own")
+
+		layersDir := filepath.Join(config.Root, "storage", "vfs", "dir")
+		stateDir := filepath.Join(config.RunRoot, "libcontainer", report.ID)
+		bundleDir := filepath.Join(config.RunRoot, "bundles", report.ID)
+
+		require.NoError(t, rt.StopContainer(testContext(t), report.ID, 1))
+		if state, ok := procState(report.PID); ok {
+			assert.Equal(t, "Z", state, "init %d still runs after stop", report.PID)
+		}
+		reapInit(report.PID)
+		require.NoError(t, rt.RemoveContainer(testContext(t), report.ID, false))
+		assert.NoDirExists(t, stateDir)
+		assert.NoDirExists(t, bundleDir)
+		assert.Len(t, layerEntries(t, layersDir), 1, "only the image layer is left")
+	})
+
+	t.Run("exited", func(t *testing.T) {
+		config, report := killedOwnerContainer(t, "exited")
+
+		rt, err := containerruntime.NewRuntime(testContext(t), config)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, rt.Close()) })
+
+		err = rt.AdoptLeftover(report.ID)
+		require.ErrorIs(t, err, containerruntime.ErrUnitGone)
+		_, err = rt.InspectContainer(testContext(t), report.ID)
+		require.ErrorIs(t, err, containerruntime.ErrContainerNotFound)
+
+		leftovers, err := rt.ListLeftovers()
+		require.NoError(t, err)
+		require.Len(t, leftovers, 1, "a refused container stays listed for its clean-up")
+		require.NoError(t, rt.ReclaimLeftover(report.ID))
+		assert.NoDirExists(t, filepath.Join(config.RunRoot, "bundles", report.ID))
+	})
+}
+
+// An adopted container's init that exits on its own, here killed from
+// outside the runtime, is reported: a wait on the container returns, with
+// code -1 since the init is not the runtime's child, and the container is
+// exited with no pid.
+func TestAdoptLeftover_ReportsExit(t *testing.T) {
+	config, report := killedOwnerContainer(t, "running")
+	requireAlive(t, report.PID, "after its owner was killed")
+
+	rt, err := containerruntime.NewRuntime(testContext(t), config)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, rt.Close()) })
+	require.NoError(t, rt.AdoptLeftover(report.ID))
+
+	type waited struct {
+		code int32
+		err  error
+	}
+	done := make(chan waited, 1)
+	go func() {
+		code, err := rt.WaitContainer(testContext(t), report.ID)
+		done <- waited{code, err}
+	}()
+	select {
+	case w := <-done:
+		require.FailNow(t, "the wait returned while the init ran", "%+v", w)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	require.NoError(t, unix.Kill(report.PID, unix.SIGKILL))
+	select {
+	case w := <-done:
+		require.NoError(t, w.err)
+		assert.Equal(t, int32(-1), w.code)
+	case <-time.After(testTimeout):
+		t.Fatal("the adopted container's exit was never reported")
+	}
+	reapInit(report.PID)
+
+	state, err := rt.InspectContainer(testContext(t), report.ID)
+	require.NoError(t, err)
+	assert.Equal(t, containerruntime.ContainerStateExited, state.State)
+	assert.Zero(t, state.PID)
+	assert.NotNil(t, state.FinishedAt)
+	require.NoError(t, rt.RemoveContainer(testContext(t), report.ID, false))
+	assert.NoDirExists(t, filepath.Join(config.RunRoot, "bundles", report.ID))
+}
+
 // layerEntries lists the vfs layer directories under dir.
 func layerEntries(t *testing.T, dir string) []string {
 	t.Helper()

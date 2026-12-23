@@ -30,6 +30,8 @@ import (
 
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/bootstrapdecode"
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -206,6 +208,7 @@ func init() {
 	addServerFlags(nodeCmd)
 	addServerFlags(clusterCmd)
 	addAddressFlags(startCmd, nodeCmd, clusterCmd)
+	addSDLCFlags(startCmd, nodeCmd, clusterCmd)
 
 	// Raft-specific flags for node and cluster commands.
 	addRaftFlags(nodeCmd)
@@ -280,6 +283,10 @@ func initConfig() {
 	viper.SetDefault("backup.default_compression", "zstd")
 	viper.SetDefault("backup.default_encryption", "aes-256-gcm")
 
+	// The decode keeps a bare bootstrap.seed or seed_trust key present, in
+	// viper's own single read of the file, so the bootstrap guard refuses it.
+	viper.SetOptions(bootstrapdecode.Option())
+
 	if cfgFile != "" {
 		// If config file is explicitly specified, use it.
 		viper.SetConfigFile(cfgFile)
@@ -298,16 +305,16 @@ func initConfig() {
 			viper.AddConfigPath(p)
 		}
 
-		found := false
-		for _, name := range configNames {
-			viper.SetConfigName(name)
-			if err := viper.ReadInConfig(); err == nil {
-				fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
-				found = true
-				break
-			}
+		// Config file is optional; defaults are used if none is found. One
+		// that is found but cannot be parsed refuses the boot.
+		found, err := discoverConfigFile(viper.GetViper(), configNames)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error reading config file: %v\n", err)
+			os.Exit(1)
 		}
-		_ = found // Config file is optional; defaults used if not found.
+		if found {
+			fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
+		}
 	}
 
 	// Environment variables.
@@ -318,6 +325,10 @@ func initConfig() {
 	// Bind environment variables to config keys.
 	bindEnvVars()
 	if err := bindAddressKeys(viper.GetViper()); err != nil {
+		fmt.Fprintf(os.Stderr, "Invalid configuration: %v\n", err)
+		os.Exit(1)
+	}
+	if err := bindSDLCKeys(viper.GetViper()); err != nil {
 		fmt.Fprintf(os.Stderr, "Invalid configuration: %v\n", err)
 		os.Exit(1)
 	}
@@ -337,8 +348,9 @@ func initConfig() {
 		os.Exit(1)
 	}
 
-	// Unmarshal config into struct.
-	if err := viper.Unmarshal(cfg); err != nil {
+	// Unmarshal config into struct, through the decode the Loader shares, so
+	// a bare bootstrap.seed or seed_trust key stays present and is refused.
+	if err := bootstrapdecode.Decode(viper.GetViper(), cfg, &cfg.Bootstrap.Seed, &cfg.Bootstrap.SeedTrust); err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to unmarshal configuration: %v\n", err)
 		os.Exit(1)
 	}
@@ -384,6 +396,26 @@ func initConfig() {
 	}
 }
 
+// discoverConfigFile reads the first config file found under names in v's
+// config paths. Only a missing file moves the search on: a file that was
+// found but cannot be read or parsed returns its error, so a broken file
+// (a mis-indented seed_trust, say) cannot be skipped and its settings,
+// the bootstrap block included, silently replaced by defaults.
+func discoverConfigFile(v *viper.Viper, names []string) (bool, error) {
+	for _, name := range names {
+		v.SetConfigName(name)
+		err := v.ReadInConfig()
+		if err == nil {
+			return true, nil
+		}
+		var notFound viper.ConfigFileNotFoundError
+		if !errors.As(err, &notFound) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 // bindEnvVars binds environment variables to config keys.
 func bindEnvVars() {
 	// The retry behind a parked task's delivery to its forge issue. Bound
@@ -395,7 +427,7 @@ func bindEnvVars() {
 	config.BindSDLCLabelReconcileEnv(viper.GetViper())
 	config.BindSDLCWorkerImageEnv(viper.GetViper())
 	config.BindIAMSelfServiceRegistrationEnv(viper.GetViper())
-	config.BindIAMTrustDomainEnv(viper.GetViper())
+	config.BindIAMScalarEnv(viper.GetViper())
 
 	// Server configuration - nested protocol configs. server.host and the
 	// other address keys are bound by bindAddressKeys.
@@ -526,6 +558,9 @@ func bindEnvVars() {
 	_ = viper.BindEnv("server.embedded_fleet_node.sandbox_policy")
 	_ = viper.BindEnv("server.embedded_fleet_node.image_registry")
 	_ = viper.BindEnv("server.embedded_fleet_node.auto_pull")
+
+	// RAG index tools' ingest root (empty: the tools refuse every path).
+	_ = viper.BindEnv("rag.ingest_root")
 }
 
 // splitEnvList returns the trimmed, non-empty entries of the comma-separated
@@ -886,6 +921,15 @@ func prepareDaemon(modeName string) error {
 
 // runDaemon runs the daemon with the configured storage backend.
 func runDaemon(modeName string) error {
+	// The bootstrap block is checked before anything else, before
+	// prepareDaemon creates the data and socket directories and before
+	// config.Validate probes storage: a node refusing its configured seed
+	// writes nothing (docs/SPEC.md, bootstrap.seed).
+	if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
+		log.WithError(err).Error("Invalid configuration")
+		return &OpError{Op: "start: check bootstrap", Cause: err}
+	}
+
 	// Install the process-wide locked-memory budget first, before anything
 	// below can allocate protected memory and lazily install a default.
 	budget, err := installSecureMemoryBudget(cfg.Server.SecureMemoryBudgetMiB)
