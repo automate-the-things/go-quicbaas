@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"reflect"
 	"strconv"
 	"strings"
@@ -502,8 +503,41 @@ func ResolveContainerConfig(ctx context.Context, spec *ContainerSpec) (*Containe
 			return nil, &InputValidationError{Field: "config_refs", Message: "the resolver delivered environment variable " + name + ", which no reference names"}
 		}
 	}
-	out.Mounts = append(append([]ContainerMount(nil), spec.Mounts...), resolved.Mounts...)
+	if out.Mounts, err = resolvedConfigMounts(spec, resolved.Mounts); err != nil {
+		return nil, err
+	}
 	return &out, nil
+}
+
+// resolvedConfigMounts answers spec's mounts followed by the delivered ones:
+// exactly one read-only bind mount at each mount path a reference names, and
+// no other.
+func resolvedConfigMounts(spec *ContainerSpec, delivered []ContainerMount) ([]ContainerMount, error) {
+	pending := make(map[string]bool, len(spec.ConfigRefs))
+	for _, ref := range spec.ConfigRefs {
+		if ref.MountPath != "" {
+			pending[ref.MountPath] = true
+		}
+	}
+	for i := range delivered {
+		m := &delivered[i]
+		if !pending[m.Target] {
+			return nil, &InputValidationError{Field: "config_refs", Message: "the resolver delivered a mount at " + strconv.Quote(m.Target) + ", which no reference names or which it already delivered"}
+		}
+		if m.Type != MountTypeBind || !m.ReadOnly {
+			return nil, &InputValidationError{Field: "config_refs", Message: "the resolver delivered a mount at " + strconv.Quote(m.Target) + " that is not a read-only " + MountTypeBind + " mount"}
+		}
+		if err := m.Validate(); err != nil {
+			return nil, err
+		}
+		delete(pending, m.Target)
+	}
+	for _, ref := range spec.ConfigRefs {
+		if pending[ref.MountPath] {
+			return nil, fmt.Errorf("%w: no mount delivered at %q (%s %s)", ErrConfigUnresolved, ref.MountPath, ref.Source, ref.Path)
+		}
+	}
+	return append(append([]ContainerMount(nil), spec.Mounts...), delivered...), nil
 }
 
 // configRefsNameEnv reports whether one of refs is delivered as name.
@@ -518,7 +552,8 @@ func configRefsNameEnv(refs []ContainerConfigRef, name string) bool {
 
 // validateConfigRefs checks spec's references: each names a known source
 // and a path, and exactly one of an environment variable no other entry
-// sets or a mount path; a spec with references names its resolver.
+// sets or a clean absolute mount path nothing else is mounted at; a spec
+// with references names its resolver.
 func validateConfigRefs(spec *ContainerSpec) error {
 	if len(spec.ConfigRefs) == 0 {
 		return nil
@@ -527,6 +562,10 @@ func validateConfigRefs(spec *ContainerSpec) error {
 		return fmt.Errorf("%w: %d reference(s) and no resolver", ErrConfigUnresolved, len(spec.ConfigRefs))
 	}
 	seen := make(map[string]bool, len(spec.ConfigRefs))
+	mounted := make(map[string]bool, len(spec.Mounts)+len(spec.ConfigRefs))
+	for _, m := range spec.Mounts {
+		mounted[path.Clean(m.Target)] = true
+	}
 	for i, ref := range spec.ConfigRefs {
 		field := "config_refs[" + intToStr(i) + "]"
 		switch ref.Source {
@@ -544,6 +583,10 @@ func validateConfigRefs(spec *ContainerSpec) error {
 			return &InputValidationError{Field: field, Message: "exactly one of env and mount_path must be set"}
 		}
 		if ref.Env == "" {
+			if err := validateConfigMountPath(field+".mount_path", ref.MountPath, mounted); err != nil {
+				return err
+			}
+			mounted[ref.MountPath] = true
 			continue
 		}
 		if _, set := spec.Env[ref.Env]; set || seen[ref.Env] {
@@ -553,6 +596,22 @@ func validateConfigRefs(spec *ContainerSpec) error {
 			return err
 		}
 		seen[ref.Env] = true
+	}
+	return nil
+}
+
+// validateConfigMountPath checks a reference's mount path: a clean absolute
+// path other than /, that a --mount value can carry, and that is not in
+// mounted.
+func validateConfigMountPath(field, target string, mounted map[string]bool) error {
+	if !path.IsAbs(target) || path.Clean(target) != target || target == "/" {
+		return &InputValidationError{Field: field, Message: "must be a clean absolute path other than /"}
+	}
+	if strings.ContainsAny(target, mountSpecReserved) {
+		return &InputValidationError{Field: field, Message: mountSpecReservedMessage}
+	}
+	if mounted[target] {
+		return &InputValidationError{Field: field, Message: "is mounted twice"}
 	}
 	return nil
 }
@@ -627,6 +686,14 @@ func (s *ContainerSpec) validateLaunch() error {
 	return s.validateTrust()
 }
 
+// mountSpecReserved holds the characters that end or quote a field of the
+// CSV value MountSpec renders. A path that carries one would add mount
+// options of its own, another source among them.
+const (
+	mountSpecReserved        = ",\"\r\n"
+	mountSpecReservedMessage = "cannot contain a comma, a double quote or a line break"
+)
+
 // Validate checks that the ContainerMount has all required fields.
 func (m *ContainerMount) Validate() error {
 	if m.Type != "" {
@@ -661,6 +728,21 @@ func (m *ContainerMount) Validate() error {
 	}
 	if m.Target == "" {
 		return &InputValidationError{Field: "target", Message: "cannot be empty"}
+	}
+	return m.validateMountSpec()
+}
+
+// validateMountSpec refuses a typed mount whose paths MountSpec cannot carry.
+// An untyped mount is rendered by Format, which has no fields.
+func (m *ContainerMount) validateMountSpec() error {
+	if m.Type == "" {
+		return nil
+	}
+	if strings.ContainsAny(m.Source, mountSpecReserved) {
+		return &InputValidationError{Field: "source", Message: mountSpecReservedMessage}
+	}
+	if strings.ContainsAny(m.Target, mountSpecReserved) {
+		return &InputValidationError{Field: "target", Message: mountSpecReservedMessage}
 	}
 	return nil
 }

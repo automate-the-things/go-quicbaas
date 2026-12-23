@@ -42,6 +42,12 @@ func (r *staticConfigResolver) ResolveConfig(_ context.Context, refs []Container
 	return &ResolvedConfig{Env: r.env, Mounts: r.mounts}, nil
 }
 
+// configRefsTestMount is the mount a resolver delivers for the volume
+// reference of configRefsTestSpec.
+func configRefsTestMount() ContainerMount {
+	return ContainerMount{Source: "/var/lib/conf/web", Target: "/etc/web", ReadOnly: true, Type: MountTypeBind}
+}
+
 func configRefsTestSpec(label string, resolver ConfigResolver) *ContainerSpec {
 	spec := measuredTestSpec(label)
 	spec.ConfigRefs = []ContainerConfigRef{
@@ -64,7 +70,10 @@ func TestContainerConfigDigest_ConfigRefsNotValues(t *testing.T) {
 		}
 		return d
 	}
-	one := configRefsTestSpec("refs", &staticConfigResolver{env: map[string]string{"DB_URL": "postgres://one"}})
+	one := configRefsTestSpec("refs", &staticConfigResolver{
+		env:    map[string]string{"DB_URL": "postgres://one"},
+		mounts: []ContainerMount{configRefsTestMount()},
+	})
 	two := configRefsTestSpec("refs", &staticConfigResolver{env: map[string]string{"DB_URL": "postgres://two"}})
 	if digest(one) != digest(two) {
 		t.Fatal("the digest changed with the values a resolver delivers")
@@ -229,5 +238,106 @@ func TestContainerSpecValidate_RefusesUnresolvedConfigRefs(t *testing.T) {
 	dup.Env = map[string]string{"DB_URL": "literal"}
 	if err := dup.validateMeasured(); err == nil {
 		t.Fatal("a reference to a variable the spec already sets was accepted")
+	}
+}
+
+// A reference is resolved only after its launch is measured: at a trust
+// level that measures nothing, the attesting runtime refuses it and no value
+// is read.
+func TestMeasuredLaunch_RefusesRefsItDoesNotMeasure(t *testing.T) {
+	for name, level := range map[string]TrustLevel{"Pinned": TrustLevelPinned, "Attested": TrustLevelAttested} {
+		t.Run(name, func(t *testing.T) {
+			resolver := &staticConfigResolver{
+				env:    map[string]string{"DB_URL": "postgres://db"},
+				mounts: []ContainerMount{configRefsTestMount()},
+			}
+			spec := configRefsTestSpec("unmeasured", resolver)
+			spec.TrustLevel = level
+			tpm := newFakeHostTPM()
+			rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: make([]byte, sha256.Size)})
+			if _, err := rt.Run(t.Context(), spec); !errors.Is(err, ErrConfigUnresolved) {
+				t.Fatalf("Run = %v, want ErrConfigUnresolved", err)
+			}
+			if _, err := rt.RunInteractive(t.Context(), spec); !errors.Is(err, ErrConfigUnresolved) {
+				t.Fatalf("RunInteractive = %v, want ErrConfigUnresolved", err)
+			}
+			if len(resolver.asked) != 0 || tpm.extendCalls != 0 || base.launchCount() != 0 {
+				t.Fatalf("resolved %d extended %d started %d, want none", len(resolver.asked), tpm.extendCalls, base.launchCount())
+			}
+		})
+	}
+}
+
+// A mount path that would add options to the --mount value, or cover
+// another mount, is refused before the launch is measured.
+func TestContainerSpec_RefusesUnsafeConfigMountPaths(t *testing.T) {
+	for name, target := range map[string]string{
+		"injected source": "/etc/web,source=/",
+		"quote":           `/etc/"web"`,
+		"line break":      "/etc/web\nsource=/",
+		"relative":        "etc/web",
+		"not clean":       "/etc/web/../shadow",
+		"root":            "/",
+		"already mounted": "/run/identity",
+	} {
+		spec := configRefsTestSpec("mount-path", &staticConfigResolver{})
+		spec.Mounts = []ContainerMount{{Source: "/srv/identity", Target: "/run/identity", ReadOnly: true, Type: MountTypeBind}}
+		if err := spec.validateMeasured(); err != nil {
+			t.Fatalf("%s: the valid spec is refused: %v", name, err)
+		}
+		spec.ConfigRefs[1].MountPath = target
+		var invalid *InputValidationError
+		if err := spec.validateMeasured(); !errors.As(err, &invalid) || invalid.Field != "config_refs[1].mount_path" {
+			t.Fatalf("%s: validateMeasured = %v, want config_refs[1].mount_path refused", name, err)
+		}
+	}
+	twice := configRefsTestSpec("twice", &staticConfigResolver{})
+	twice.ConfigRefs = append(twice.ConfigRefs, twice.ConfigRefs[1])
+	if err := twice.validateMeasured(); err == nil {
+		t.Fatal("two references at one mount path were accepted")
+	}
+}
+
+// A typed mount whose path would add options to its --mount value is
+// refused.
+func TestContainerMountValidate_RefusesMountSpecOptions(t *testing.T) {
+	for name, m := range map[string]ContainerMount{
+		"target":       {Source: "/srv/conf", Target: "/etc/web,source=/", Type: MountTypeBind},
+		"source":       {Source: "/srv/conf,source=/", Target: "/etc/web", Type: MountTypeBind},
+		"volume":       {Source: "conf", Target: "/etc/web,volume-driver=local", Type: MountTypeVolume},
+		"tmpfs target": {Target: "/scratch,tmpfs-mode=1777", Type: MountTypeTmpfs},
+	} {
+		if err := m.Validate(); err == nil {
+			t.Fatalf("%s: %q was accepted", name, m.MountSpec())
+		}
+	}
+}
+
+// The resolver delivers one read-only bind mount for each volume reference
+// and nothing else.
+func TestResolveContainerConfig_ChecksDeliveredMounts(t *testing.T) {
+	good := configRefsTestMount()
+	writable, volume, other := good, good, good
+	writable.ReadOnly = false
+	volume.Type = MountTypeVolume
+	other.Target = "/etc/other"
+	for name, tc := range map[string]struct {
+		mounts     []ContainerMount
+		unresolved bool
+	}{
+		"none delivered":  {nil, true},
+		"writable":        {[]ContainerMount{writable}, false},
+		"not a bind":      {[]ContainerMount{volume}, false},
+		"not referenced":  {[]ContainerMount{good, other}, false},
+		"delivered twice": {[]ContainerMount{good, good}, false},
+	} {
+		spec := configRefsTestSpec("mounts", &staticConfigResolver{env: map[string]string{"DB_URL": "x"}, mounts: tc.mounts})
+		out, err := ResolveContainerConfig(t.Context(), spec)
+		if err == nil || out != nil {
+			t.Fatalf("%s: resolved to %+v, want it refused", name, out)
+		}
+		if tc.unresolved && !errors.Is(err, ErrConfigUnresolved) {
+			t.Fatalf("%s: %v, want ErrConfigUnresolved", name, err)
+		}
 	}
 }

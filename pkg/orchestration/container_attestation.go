@@ -19,6 +19,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/x509"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -548,6 +549,11 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 		return nil, &LaunchTrustFloorError{Requested: spec.TrustLevel, Floor: r.minLevel}
 	}
 	if !spec.TrustLevel.RequiresMeasuredLaunch() {
+		// A value is read only after its launch is measured: a spec whose
+		// launch is not measured gets none.
+		if len(spec.ConfigRefs) > 0 {
+			return nil, fmt.Errorf("%w: %d reference(s) on a launch that is not measured", ErrConfigUnresolved, len(spec.ConfigRefs))
+		}
 		return nil, nil
 	}
 
