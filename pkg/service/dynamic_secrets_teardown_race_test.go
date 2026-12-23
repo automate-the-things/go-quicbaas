@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -304,6 +305,95 @@ func TestDynamicSecrets_LostParkingGivesUpTheClaim(t *testing.T) {
 	require.NoError(t, json.Unmarshal(mustFields(t, after)[credentialTeardownClaimField], &claim))
 	assert.Empty(t, claim.Token, "the finished teardown still holds the claim")
 	assert.Empty(t, claim.Superseded, "the stopped claimer's report was lost")
+
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	_, err = f.kv.Get(ctx, CredentialPrefix+id)
+	assert.True(t, errors.IsNotFound(err), "the record outlived every revoke: %v", err)
+}
+
+// retireStormStore, once a teardown parks, lands one queued superseded
+// claimer's report right before each compare-and-swap of the record, so
+// the parking and every retry of the finished teardown's own report lose to
+// a concurrent retirement until the queue is empty.
+type retireStormStore struct {
+	*dsGuardedStore
+	mu     sync.Mutex
+	armed  bool
+	nested bool
+	queue  []string
+	retire func(token string)
+}
+
+func (s *retireStormStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.mu.Lock()
+	if !s.armed && !s.nested && parksATeardown(next) {
+		s.armed = true
+	}
+	var token string
+	if s.armed && !s.nested && len(s.queue) > 0 {
+		token, s.queue = s.queue[0], s.queue[1:]
+		s.nested = true
+	}
+	s.mu.Unlock()
+	if token != "" {
+		s.retire(token)
+		s.mu.Lock()
+		s.nested = false
+		s.mu.Unlock()
+	}
+	return s.dsGuardedStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestDynamicSecrets_RetirementStormLeavesNoFinishedClaimer: a teardown
+// that took a lapsed claim over destroys the material and parks the record
+// while its superseded claimers report one after another, each landing
+// right before the teardown's next swap: more lost swaps than a fixed retry
+// count allows. The finished teardown still gives up its claim, so the retry
+// deletes the record and revokes the lease at once instead of taking the
+// finished teardown over as one more superseded claimer, for another
+// quarantine.
+func TestDynamicSecrets_RetirementStormLeavesNoFinishedClaimer(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	superseded := []string{"s1", "s2", "s3", "s4", "s5"}
+	kv := &retireStormStore{
+		dsGuardedStore: &dsGuardedStore{Store: kvstore.NewMemory()},
+		queue:          append(slices.Clone(superseded), "stopped"),
+	}
+	f := newMaterialFixtureOver(t, kv)
+	resp := f.generate(t, ctx, time.Hour)
+	id := resp.Credential.CredentialID
+	kv.retire = func(token string) { f.svc.retireCredentialTeardown(ctx, id, token) }
+
+	_, raw, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	fields := map[string]json.RawMessage{}
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	lapsed, err := json.Marshal(teardownClaim{
+		Token:        "stopped",
+		Until:        time.Now().Add(-credentialTeardownClaimSkew - time.Second),
+		Superseded:   superseded,
+		SupersededAt: time.Now().Add(-mintCleanupSupersededQuarantine - time.Second),
+	})
+	require.NoError(t, err)
+	fields[credentialTeardownClaimField] = lapsed
+	stale, err := json.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(ctx, CredentialPrefix+id, stale))
+
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	requireConflict(t, err)
+	kv.mu.Lock()
+	require.True(t, kv.armed, "the teardown never parked the record")
+	require.Empty(t, kv.queue, "not every superseded claimer reported during the parking")
+	kv.mu.Unlock()
+
+	_, after, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	claim := teardownClaim{}
+	require.NoError(t, json.Unmarshal(mustFields(t, after)[credentialTeardownClaimField], &claim))
+	assert.Empty(t, claim.Token, "the finished teardown still holds the claim")
+	assert.Empty(t, claim.Superseded, "a superseded claimer's report was lost")
 
 	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
 	require.NoError(t, err)
