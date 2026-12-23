@@ -1,7 +1,7 @@
 # Extension host and call context
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned. Only the parts under [On main](#on-main) exist.
 
 How the host serves a plugin's services, how a plugin reaches the host, and
 how a plugin's front end, secrets and outbound calls are carried. Rows
@@ -18,7 +18,21 @@ capability grant
 the unit runtime contract
 ([native-descriptor/engineering.md](../native-descriptor/engineering.md) §4.7);
 the policy model ([service-policy/engineering.md](../service-policy/engineering.md));
-the cryptographic agility contract (go-xkms `docs/crypto-agility/engineering.md`).
+the cryptographic agility contract (planned in [go-xkms](https://github.com/automate-the-things/go-xkms/blob/main/docs/README.md)).
+
+## On main
+
+- §11: the listener of `pkg/pluginingress`. Nothing in quicbaasd or the node
+  agent uses it yet.
+- §4: `pluginset.NotCompiledError` (`pkg/pluginset`), the answer for an
+  in-process plugin whose build tag is off. Every transport maps it to its
+  unimplemented code.
+- §2: the names a plugin may use are reserved ([Plugin namespace](../plugin-namespace/README.md)).
+
+The plugin channel, the handshake, the proxy, the call context, kinds, change
+feeds, front ends, secret handles, egress and the build tag
+`quicbaas_plugin_host` do not exist. The rest of this page is the contract
+they are built to.
 
 ## 1. One front door
 
@@ -112,10 +126,7 @@ A sandboxed instance has one route to anything: the plugin channel.
   the control plane over the mutually authenticated link between nodes
   (`orchestration`).
 - That the node agent is the host on a node that runs no control plane is
-  not settled: the candidate is that it is, and the `plugin-host` plan
-  settles it.
-- The order in which placement per unit and `node` points are built is not
-  settled: the slices are in the `plugin-host` plan.
+  not settled: the candidate is that it is.
 
 Identity:
 
@@ -318,8 +329,8 @@ Egress:
 
 A plugin instance holds no listener (row `plugin-ingress`, plan
 [3842](../plans/3842.md)). The host holds it: package `pkg/pluginingress`,
-pure Go with no build tag, so quicbaasd and the node agent link the same
-listener.
+pure Go with no build tag, so quicbaasd and the node agent can link the same
+listener. Neither does yet.
 
 - The host opens a TCP or UDP socket on each endpoint (address, port,
   protocol) of the list it is given, and closes an endpoint that leaves the
