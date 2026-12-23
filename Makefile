@@ -2141,7 +2141,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup barrier
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
-	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \\
+	standalone state-backend storage storage-file tenantbarrier timeseries transactions transport vector \
 	workerimage kubernetes-build-tag kubernetes-cri plugin-namespace plugin-ingress
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
