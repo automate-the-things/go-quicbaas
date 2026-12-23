@@ -323,12 +323,17 @@ type retireStormStore struct {
 	nested bool
 	queue  []string
 	retire func(token string)
+	// onArm, when set, runs once as the teardown parks the record: a caller
+	// that gives up mid-teardown.
+	onArm func()
 }
 
 func (s *retireStormStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	s.mu.Lock()
+	var onArm func()
 	if !s.armed && !s.nested && parksATeardown(next) {
 		s.armed = true
+		onArm, s.onArm = s.onArm, nil
 	}
 	var token string
 	if s.armed && !s.nested && len(s.queue) > 0 {
@@ -336,6 +341,9 @@ func (s *retireStormStore) CompareAndSwap(ctx context.Context, key string, expec
 		s.nested = true
 	}
 	s.mu.Unlock()
+	if onArm != nil {
+		onArm()
+	}
 	if token != "" {
 		s.retire(token)
 		s.mu.Lock()
@@ -394,6 +402,62 @@ func TestDynamicSecrets_RetirementStormLeavesNoFinishedClaimer(t *testing.T) {
 	require.NoError(t, json.Unmarshal(mustFields(t, after)[credentialTeardownClaimField], &claim))
 	assert.Empty(t, claim.Token, "the finished teardown still holds the claim")
 	assert.Empty(t, claim.Superseded, "a superseded claimer's report was lost")
+
+	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.NoError(t, err)
+	_, err = f.kv.Get(ctx, CredentialPrefix+id)
+	assert.True(t, errors.IsNotFound(err), "the record outlived every revoke: %v", err)
+}
+
+// TestDynamicSecrets_TeardownRetiresAfterTheCallerCancels: the caller of a
+// revoke gives up as the teardown parks the record, after the material is
+// destroyed, while a superseded claimer's report makes the parking lose its
+// swap. The teardown still gives up its claim on a context of its own, so
+// the next revoke deletes the record at once instead of waiting out a
+// quarantine behind a claimer that already returned.
+func TestDynamicSecrets_TeardownRetiresAfterTheCallerCancels(t *testing.T) {
+	ctx := tenantctx.WithSystem(context.Background())
+	superseded := []string{"s1"}
+	kv := &retireStormStore{
+		dsGuardedStore: &dsGuardedStore{Store: kvstore.NewMemory()},
+		queue:          append(slices.Clone(superseded), "stopped"),
+	}
+	f := newMaterialFixtureOver(t, kv)
+	resp := f.generate(t, ctx, time.Hour)
+	id := resp.Credential.CredentialID
+	kv.retire = func(token string) { f.svc.retireCredentialTeardown(ctx, id, token) }
+	callerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	kv.onArm = cancel
+
+	_, raw, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	fields := map[string]json.RawMessage{}
+	require.NoError(t, json.Unmarshal(raw, &fields))
+	lapsed, err := json.Marshal(teardownClaim{
+		Token:        "stopped",
+		Until:        time.Now().Add(-credentialTeardownClaimSkew - time.Second),
+		Superseded:   superseded,
+		SupersededAt: time.Now().Add(-mintCleanupSupersededQuarantine - time.Second),
+	})
+	require.NoError(t, err)
+	fields[credentialTeardownClaimField] = lapsed
+	stale, err := json.Marshal(fields)
+	require.NoError(t, err)
+	require.NoError(t, f.kv.Put(ctx, CredentialPrefix+id, stale))
+
+	_, err = f.svc.RevokeLease(callerCtx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
+	require.Error(t, err)
+	require.Error(t, callerCtx.Err(), "the caller never gave up during the teardown")
+	kv.mu.Lock()
+	require.True(t, kv.armed, "the teardown never parked the record")
+	kv.mu.Unlock()
+
+	_, after, err := f.svc.loadCredentialRaw(ctx, id)
+	require.NoError(t, err)
+	claim := teardownClaim{}
+	require.NoError(t, json.Unmarshal(mustFields(t, after)[credentialTeardownClaimField], &claim))
+	assert.Empty(t, claim.Token, "the teardown whose caller gave up still holds the claim")
 
 	_, err = f.svc.RevokeLease(ctx, &RevokeLeaseRequest{LeaseID: resp.LeaseID})
 	require.NoError(t, err)
