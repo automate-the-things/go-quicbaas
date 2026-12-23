@@ -458,6 +458,7 @@ COMPOSE_PROJECT_E2E := $(COMPOSE_PROJECT)-e2e
 COMPOSE_PROJECT_AGENT := $(COMPOSE_PROJECT)-agent
 COMPOSE_PROJECT_FLEET := $(COMPOSE_PROJECT)-fleet
 COMPOSE_PROJECT_CONTAINERRUNTIME := $(COMPOSE_PROJECT)-containerruntime
+COMPOSE_PROJECT_KUBERNETES_CRI := $(COMPOSE_PROJECT)-kubernetes-cri
 export RUN_ID RUN_ID_SLUG
 export QUICBAAS_IMAGE ?= $(DOCKER_IMAGE):$(DOCKER_LATEST_TAG)
 export QUICBAAS_DEV_IMAGE ?= $(DOCKER_IMAGE):$(DOCKER_DEV_TAG)
@@ -2121,7 +2122,7 @@ INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag plugin-namespace plugin-ingress
+	workerimage kubernetes-build-tag kubernetes-cri plugin-namespace plugin-ingress
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2185,6 +2186,7 @@ FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
 FEATURE_PATHS_workerimage       := test/integration/workerimage/
 FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
+FEATURE_PATHS_kubernetes-cri    := test/integration/kubernetes-cri/ pkg/kubernetes/cri/ internal/containerruntime/
 FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
 	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
 FEATURE_PATHS_plugin-ingress    := test/integration/plugin_ingress/ pkg/pluginingress/
@@ -6536,6 +6538,13 @@ test-containerruntime: ## Run in-process container runtime unit tests (cgo)
 	CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(TEST_TAGS)' ./internal/containerruntime/...
 	@echo "$(GREEN)Container runtime unit tests passed$(NC)"
 
+# The CRI server is served over that runtime, so it is linux && cgo too.
+.PHONY: test-cri
+test-cri: ## Run Kubernetes CRI server unit tests (cgo)
+	@echo "$(BLUE)Running CRI server tests...$(NC)"
+	CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -race -count=1 -tags '$(TEST_TAGS)' ./pkg/kubernetes/cri/...
+	@echo "$(GREEN)CRI server unit tests passed$(NC)"
+
 .PHONY: coverage-containerruntime
 coverage-containerruntime: ## Generate coverage report for the in-process container runtime (cgo)
 	@mkdir -p $(COVERAGE_DIR)
@@ -6568,6 +6577,28 @@ integration-test-containerruntime: ## Run in-process container runtime integrati
 		echo "$(GREEN)Container runtime integration tests passed$(NC)"; \
 	else \
 		echo "$(RED)Container runtime integration tests failed (exit $$RESULT)$(NC)"; \
+	fi; \
+	exit $$RESULT
+
+# Runs an agent built with the kubernetes tag in a privileged container and
+# drives its CRI endpoint with the upstream k8s.io/cri-api client. Torn down
+# as integration-test-containerruntime is.
+.PHONY: integration-test-kubernetes-cri
+integration-test-kubernetes-cri: ## Run Kubernetes CRI endpoint integration tests in Docker (privileged)
+	@echo "$(BLUE)Running Kubernetes CRI integration tests...$(NC)"
+	@$(MAKE) --no-print-directory stage-gomodauth
+	@COMPOSE_FILE="test/integration/kubernetes-cri/docker-compose.yml"; \
+	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_KUBERNETES_CRI)"; \
+	apt_proxy=$$(mktemp) || exit 1; \
+	trap 'rm -f "$$apt_proxy"; $(GOMODAUTH_CLEAR); $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	printf '%s' "$$DEVCACHE_APT_PROXY" > "$$apt_proxy"; \
+	KUBERNETES_CRI_APT_PROXY_FILE="$$apt_proxy" GOMODAUTH_ENV="$(GOMODAUTH_ENV)" $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE \
+		up --build --abort-on-container-exit --exit-code-from test; \
+	RESULT=$$?; \
+	if [ $$RESULT -eq 0 ]; then \
+		echo "$(GREEN)Kubernetes CRI integration tests passed$(NC)"; \
+	else \
+		echo "$(RED)Kubernetes CRI integration tests failed (exit $$RESULT)$(NC)"; \
 	fi; \
 	exit $$RESULT
 
