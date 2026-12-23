@@ -1,45 +1,52 @@
 # Go SDK — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> The capability on every transport, with permissions. Feature folder: `docs/go-sdk/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
-This document provides a complete API reference for the QuicBaaS Go SDK.
-
-## Installation
+The Go SDK is the module `github.com/jeremyhahn/go-quicbaas/sdk/go`, package `quicbaas`. This page names every client package under `sdk/go/client`, every option and the types a caller needs.
 
 ```go
-import "github.com/jeremyhahn/go-quicbaas/sdk/go"
+import quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 ```
 
-## Client
+## Transports
 
-### NewClient
+A client is built over one transport, chosen at `NewClient`. Every accessor below exists on every transport; a transport that cannot serve a verb returns an error with `CodeUnimplemented`, or a typed "transport unsupported" error (`AgentsTransportUnsupportedError`, `PromptTransportUnsupportedError`, `SDLCTransportUnsupportedError`).
 
-Creates a new QuicBaaS client connected to the specified address.
+| Capability | REST | gRPC | QUIC | MCP | Unix | Embedded | Permission |
+|---|---|---|---|---|---|---|---|
+| Every client accessor below (the accessor exists; a verb the transport does not serve returns `CodeUnimplemented`) | yes | yes | yes | yes | yes | yes | the verb's permission, checked by the server; see the feature's `api.md` |
+| `Agents()`, `Prompts()`, `SDLC()`, `PolicyDocuments()` | yes | yes | yes (through REST) | yes | yes | yes | as above |
+| `ClusterMgmt().QRDBCluster()`, `QRDBRebalance()` with a bearer (`WithAuthToken`, `WithMCPAuthToken` or `WithMCPCredentials`) | MISSING | yes | MISSING | MISSING | yes | yes, with `WithEmbeddedQRDB` | as above |
+| `Security().TenantDEK()` on a client from `NewClientWithTransport` | MISSING | MISSING | MISSING | MISSING | MISSING | MISSING | as above |
+
+`QRDBCluster()` and `QRDBRebalance()` with a bearer token on REST, QUIC or MCP return an invalid-input error that names gRPC and Unix. `QRDBRebalance()` returns `QRDBRebalanceUnsupportedError` when the embedded go-qrdb services have no rebalance service.
+
+| Constant | Transport | Option |
+|---|---|---|
+| `TransportGRPC` | gRPC (the default) | none |
+| `TransportREST` | REST | `WithREST()`, or an `http://` or `https://` address |
+| `TransportQUIC` | QUIC | `WithQUIC()` |
+| `TransportUnix` | gRPC over a Unix socket | `WithUnix(path)` |
+| `TransportMCP` | MCP | `WithMCP()` |
+| `TransportEmbedded` | in-process | `WithEmbedded(svc)` |
+
+## Creating a client
 
 ```go
 func NewClient(address string, opts ...Option) (Client, error)
+func NewClientWithTransport(t transport.Transport) Client
 ```
 
-**Parameters:**
+Address forms:
 
-| Name | Type | Description |
-|------|------|-------------|
-| address | string | Server address (TCP, Unix socket, or HTTP URL) |
-| opts | ...Option | Optional configuration options |
-
-**Address Formats:**
-
-- TCP: `"localhost:50051"`
-- Unix socket: `"/var/run/quicbaas.sock"` (auto-detected)
-- Unix socket (explicit): `"unix:///var/run/quicbaas.sock"`
-- Unix abstract: `"unix-abstract://quicbaas"`
-- HTTP/HTTPS: `"http://localhost:8080"` (triggers REST transport)
-
-**Example:**
+- `host:port`: TCP.
+- `/var/run/quicbaas.sock`: a Unix socket path.
+- `unix:///var/run/quicbaas.sock`: a Unix socket, explicit.
+- `unix-abstract://quicbaas`: a Linux abstract socket.
+- `http://host:8080`, `https://host:8443`: switches a gRPC client to REST.
 
 ```go
-client, err := quicbaas.NewClient("localhost:50051",
+client, err := quicbaas.NewClient("kms.example.com:50051",
     quicbaas.WithTimeout(10*time.Second),
     quicbaas.WithTLS(quicbaas.TLSConfig{
         CertFile: "/path/to/client.crt",
@@ -53,349 +60,541 @@ if err != nil {
 defer client.Close()
 ```
 
----
+## Options
 
-### Client Interface
+Each option is a `func(...) Option`.
+
+| Option | Effect |
+|---|---|
+| `WithTimeout(d time.Duration)` | Request timeout. Default 30s. |
+| `WithKeepalive(time, timeout time.Duration)` | Keepalive. Default: keepalive time 0 (off), timeout 20s. |
+| `WithRetry(maxRetries int, backoff time.Duration)` | Retries. Default 3 retries, 100ms backoff. |
+| `WithMaxRetryBackoff(d time.Duration)` | Longest backoff between retries. Default 5s. |
+| `WithTLS(cfg TLSConfig)` | mTLS from certificate files; see `TLSConfig` below. |
+| `WithTLSConfig(cfg *tls.Config)` | A `tls.Config` set directly. |
+| `WithInsecure()` | Refused: it returns an invalid-input error. Use `WithTLSConfig` with `RootCAs` set. |
+| `WithConnectionPool(minSize, maxSize int)` | Connection pooling. Off by default; sizes default to 5 and 50. |
+| `WithPoolMaxAge(d time.Duration)` | Longest life of a pooled connection. Default 1h. |
+| `WithPoolHealthInterval(d time.Duration)` | Health check interval of pooled connections. Default 30s. |
+| `WithREST()` | REST transport. |
+| `WithQUIC()` | QUIC transport. |
+| `WithUnix(socketPath string)` | Unix socket transport (gRPC over the socket). An empty path is refused. |
+| `WithMCP()` | MCP transport. |
+| `WithMCPCredentials(username, password string)` | Credentials for the MCP transport. |
+| `WithMCPAuthToken(token string)` | A token for the MCP transport. |
+| `WithEmbedded(svc interface{})` | In-process access to a `service.QuicBaaS`. It does not wire the go-qrdb sub-client; add `WithEmbeddedQRDB` for `Security().Barrier()`, `Security().Ceremony()`, `Security().Credentials()` and the other go-qrdb accessors. |
+| `WithEmbeddedQRDB(servicers QRDBEmbeddedServicers)` | Runs the go-qrdb sub-client in-process against the given go-qrdb services. |
+| `WithAuthToken(token string)` | A bearer token sent with every request on REST, gRPC, QUIC and Unix. The embedded transport ignores it; MCP uses `WithMCPAuthToken` or `WithMCPCredentials`. |
+| `WithInsecurePlaintextCredentials()` | Lets REST and MCP send a credential header over plaintext `http`. Off by default: such a request is refused before it is sent. For local development only; no environment variable or configuration key turns it on. |
+| `WithTenant(tenantID string)` | Scopes the client's requests to one tenant. A verb whose route is mounted per tenant reads the tenant from it. |
+| `WithSecretRegistry(reg *qrdbsecret.ResolverRegistry)` | Makes `Security().SecretResolver()` return the registry, which resolves `credential://`, `kms://` and `remote-kms://` references. A nil registry is accepted. |
+
+`TLSConfig` has `CertFile`, `KeyFile`, `CAFile` and `ServerName`.
+
+`WithVerifiedPeerCert(ctx, cert *x509.Certificate) context.Context` is not an option: it puts a verified peer certificate on a context.
+
+## Accessors
+
+`Client` groups its clients by area. Each line is a method of `Client` or of the group it returns.
+
+| Group | Methods |
+|---|---|
+| `Client` | `CoreData()`, `ClusterMgmt()`, `Security()`, `Identity()`, `Search()`, `Storage()`, `Async()`, `AI()`, `BarrierCeremonyMgmt()`, `TenantMgmtService()`, `Compute()`, `KV()`, `Batch()`, `Transaction()`, `Query()`, `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Vector()`, `TimeSeries()`, `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `Scheduler()`, `Messaging()`, `Embedding()`, `Ollama()`, `RAG()`, `Project()`, `SDLC()`, `Prompts()`, `PolicyDocuments()`, `Agents()`, `Account()`, `Orchestrator()`, `SealStore()`, `TenantMgmt()`, `CustodianGroup()`, `Share()`, `QRDBMembership()`, `QRDBRebalance()`, `Registry()`, `Services()`, `DataStore()`, `QRDBData()`, `Transport()`, `Close()` |
+| `CoreData()` | `KV()`, `Batch()`, `Transaction()`, `Query()` |
+| `ClusterMgmt()` | `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Registry()`, `QRDBCluster()`, `Services()` |
+| `Security()` | `Auth()`, `KMS()`, `Secrets()`, `Crypto()`, `Certificate()`, `CertificateExt()`, `DEK()`, `DynamicSecrets()`, `RBAC()`, `SealStore()`, `TenantDEK()`, `ACME()`, `Trust()`, `Attestation()`, `TPMPolicy()`, `SSH()`, `Barrier()`, `Ceremony()`, `Credentials()`, `QRDBAudit()`, `SecretResolver()` |
+| `Identity()` | `IAM()` |
+| `Search()` | `Vector()`, `TimeSeries()`, `QRDBTimeSeries()` |
+| `Storage()` | `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `QRDBBackup()` |
+| `Async()` | `Scheduler()`, `Messaging()` |
+| `AI()` | `Embedding()`, `QRDBEmbedding()`, `Ollama()`, `RAG()` |
+| `BarrierCeremonyMgmt()` | `Ceremony()`, `CustodianGroup()`, `Share()` |
+| `TenantMgmtService()` | `Tenant()` |
+| `Compute()` | `Images()`, `Services()` |
+
+There is no flat `Client.Auth()`, `Client.KMS()`, `Client.Secrets()`, `Client.Crypto()` or `Client.IAM()`: security clients are reached through `Security()`, and IAM through `Identity().IAM()`. An accessor that returns `(X, error)` builds a go-qrdb sub-client on first use.
+
+## Client packages
+
+Each package under `sdk/go/client` holds one area's client. The listings are the package's interfaces; the types they name are the package's own.
+
+### account
+
+`client.Account()`: Pooled provider accounts an agent session can be spawned against.
 
 ```go
 type Client interface {
-    // Core data operations
-    KV() KVClient
-    Batch() BatchClient
-    Transaction() TransactionClient
-    Query() QueryClient
+    Create(ctx context.Context, req *CreateAccountRequest) (*AccountInfo, error)
+    Get(ctx context.Context, tenantID, accountID string) (*AccountInfo, error)
+    List(ctx context.Context, req *ListAccountsRequest) (*ListAccountsResponse, error)
+    Update(ctx context.Context, req *UpdateAccountRequest) (*AccountInfo, error)
+    Delete(ctx context.Context, tenantID, accountID string) (*DeleteAccountResponse, error)
+    RotateCredential(ctx context.Context, req *RotateCredentialRequest) (*AccountAckResponse, error)
+    Revoke(ctx context.Context, req *RevokeAccountRequest) (*AccountInfo, error)
+    SetDefault(ctx context.Context, tenantID, accountID string) (*AccountAckResponse, error)
+    Usage(ctx context.Context, tenantID, accountID string) (*UsageReport, error)
+    Materialize(ctx context.Context, req *MaterializeCredentialRequest) (*MaterializedCredential, error)
+    ReserveSession(ctx context.Context, req *ReserveSessionRequest) (*SessionReservation, error)
+    ReleaseSession(ctx context.Context, req *ReleaseSessionRequest) (*SessionReservation, error)
+}
+```
 
-    // Cluster operations
-    Cluster() ClusterClient
-    Health() HealthClient
+### acme
 
-    // Security operations
-    Auth() AuthClient
-    KMS() KMSClient
-    Secrets() SecretsClient
-    Crypto() CryptoClient
+`client.Security().ACME()`: Request and response types of the ACME service. `Security().ACME()` returns `ACMEService`, with `Server()` and `Client()`.
 
-    // Identity and Access Management
-    IAM() IAMClient
+### agents
 
-    // Specialized data operations
-    Vector() VectorClient
-    TimeSeries() TimeSeriesClient
-    Backup() BackupClient
+`client.Agents()`: The tenant's AI agent catalog and the pools a role slot fails over along.
 
-    // Connection management
-    Transport() Transport
+```go
+type Client interface {
+    ListAgents(ctx context.Context, tenantID string) ([]*Agent, error)
+    GetAgent(ctx context.Context, tenantID, agentID string) (*Agent, error)
+    CreateAgent(ctx context.Context, tenantID string, agent *Agent) (*Agent, error)
+    UpdateAgent(ctx context.Context, tenantID, agentID string, agent *Agent) (*Agent, error)
+    DeleteAgent(ctx context.Context, tenantID, agentID string) error
+    AgentUsedBy(ctx context.Context, tenantID, agentID string) ([]Usage, error)
+    ListPools(ctx context.Context, tenantID string) ([]*Pool, error)
+    GetPool(ctx context.Context, tenantID, poolID string) (*Pool, error)
+    CreatePool(ctx context.Context, tenantID string, pool *Pool) (*Pool, error)
+    UpdatePool(ctx context.Context, tenantID, poolID string, pool *Pool) (*Pool, error)
+    DeletePool(ctx context.Context, tenantID, poolID string) error
+    PoolUsedBy(ctx context.Context, tenantID, poolID string) ([]Usage, error)
+}
+```
+
+### attestation
+
+`client.Security().Attestation()`: Request and response types of the attestation service. `Security().Attestation()` returns `AttestationService`: `Verify`, `VerifyChain`, `VerifyImageSignature`, `AttestContainer`, `PutEndorsement`, `ListEndorsements`, `DeleteEndorsement`, `PutReferenceValues`, `GetReferenceValues`, `ListReferenceValues`, `DeleteReferenceValues`, `AppraiseQuote`.
+
+### auth
+
+`client.Security().Auth()`: Tokens, federated login, sessions and the OpenID metadata. `Security().Auth()` returns `AuthService`, which adds `FIDO2()`, `PIV()`, `Devices()`, `Factors()`, `AdminFactors()`, `BeginLogin`, `FinishLogin`, `UserByCertificate`, `UserByCertThumbprint` and `PrincipalByCertificate`.
+
+```go
+type Client interface {
+    Login(ctx context.Context, req *service.ExtendedLoginRequest) (*service.ExtendedLoginResponse, error)
+    RefreshToken(ctx context.Context, refreshToken string) (*service.ExtendedRefreshTokenResponse, error)
+    ValidateToken(ctx context.Context, accessToken string) (*service.TokenClaims, error)
+    Logout(ctx context.Context, accessToken string) error
+    BeginFederatedLogin(ctx context.Context, req *service.BeginFederatedLoginRequest) (*service.BeginFederatedLoginResponse, error)
+    HandleFederatedCallback(ctx context.Context, req *service.HandleFederatedCallbackRequest) (*service.HandleFederatedCallbackResponse, error)
+    ListProviders(ctx context.Context, tenantID string) (*service.AuthListProvidersResponse, error)
+    GetProvider(ctx context.Context, tenantID, providerID string) (*service.AuthProvider, error)
+    GetSession(ctx context.Context, sessionID string) (*service.AuthSession, error)
+    ListSessions(ctx context.Context) (*service.AuthListSessionsResponse, error)
+    RevokeSession(ctx context.Context, sessionID string) error
+    RevokeAllSessions(ctx context.Context) error
+    IntrospectToken(ctx context.Context, token string) (*service.TokenIntrospection, error)
+    GetJWKS(ctx context.Context) (*service.JWKS, error)
+    GetOpenIDConfiguration(ctx context.Context) (*service.OpenIDConfiguration, error)
+}
+```
+
+### backup
+
+`client.Backup()`: Backup create, restore and list.
+
+```go
+type Client interface {
+    Create(ctx context.Context, req *BackupRequest) (*BackupResponse, error)
+    Restore(ctx context.Context, req *RestoreRequest) (*RestoreResponse, error)
+    List(ctx context.Context) (*ListBackupsResponse, error)
+}
+```
+
+### batch
+
+`client.Batch()`: Several writes in one call.
+
+```go
+type Client interface {
+    Execute(ctx context.Context, req *BatchRequest) (*BatchResponse, error)
+    Put(ctx context.Context, requests []*service.PutRequest) (*BatchPutResponse, error)
+    Get(ctx context.Context, requests []*service.GetRequest) (*BatchGetResponse, error)
+    Delete(ctx context.Context, requests []*service.DeleteRequest) (*BatchDeleteResponse, error)
+}
+```
+
+### cache
+
+`client.Cache()`: The cache.
+
+```go
+type Client interface {
+    GetCacheStats(ctx context.Context, req *GetCacheStatsRequest) (*GetCacheStatsResponse, error)
+    ClearCache(ctx context.Context, req *ClearCacheRequest) (*ClearCacheResponse, error)
+    GetCacheConfig(ctx context.Context, req *GetCacheConfigRequest) (*GetCacheConfigResponse, error)
+    UpdateCacheConfig(ctx context.Context, req *UpdateCacheConfigRequest) (*UpdateCacheConfigResponse, error)
+}
+```
+
+### capabilities
+
+`quicbaas.NewCapabilitiesClient(t)`: The server's capability list.
+
+```go
+type Client interface {
+    Get(ctx context.Context) (*Report, error)
+}
+```
+
+### certificate
+
+`client.Security().Certificate()`: Certificates.
+
+```go
+type Client interface {
+    IssueCertificate(ctx context.Context, req *IssueCertificateRequest) (*IssueCertificateResponse, error)
+    SignCSR(ctx context.Context, req *SignCSRRequest) (*SignCSRResponse, error)
+    RevokeCertificate(ctx context.Context, req *RevokeCertificateRequest) (*RevokeCertificateResponse, error)
+    VerifyCertificate(ctx context.Context, req *VerifyCertificateRequest) (*VerifyCertificateResponse, error)
+    GetCACertificate(ctx context.Context, req *GetCACertificateRequest) (*GetCACertificateResponse, error)
+    GetCABundle(ctx context.Context, req *GetCABundleRequest) (*GetCABundleResponse, error)
+    GetTLSConfig(ctx context.Context, req *GetTLSConfigRequest) (*GetTLSConfigResponse, error)
+    IsInitialized(ctx context.Context) (bool, error)
+    GenerateCRL(ctx context.Context, req *GenerateCRLRequest) (*GenerateCRLResponse, error)
+    IsRevoked(ctx context.Context, req *IsRevokedRequest) (*IsRevokedResponse, error)
+    CAInfo(ctx context.Context, req *CAInfoRequest) (*CAInfoResponse, error)
+    ListCertificates(ctx context.Context, req *ListCertificatesRequest) (*ListCertificatesResponse, error)
+}
+```
+
+### cluster
+
+`client.Cluster()`: Cluster status and membership.
+
+```go
+type Client interface {
+    Status(ctx context.Context) (*ClusterStatus, error)
+    Nodes(ctx context.Context) (*NodesResponse, error)
+    AddNode(ctx context.Context, req *AddNodeRequest) error
+    RemoveNode(ctx context.Context, req *RemoveNodeRequest) error
+    RebalanceCluster(ctx context.Context, req *RebalanceClusterRequest) (*RebalanceClusterResponse, error)
+    GetRebalanceProgress(ctx context.Context, req *GetRebalanceProgressRequest) (*GetRebalanceProgressResponse, error)
+}
+```
+
+### crypto
+
+`client.Security().Crypto()`: Encryption, decryption, signing and verification as a service.
+
+```go
+type Client interface {
+    Encrypt(ctx context.Context, req *EncryptRequest) (*EncryptResponse, error)
+    Decrypt(ctx context.Context, req *DecryptRequest) (*DecryptResponse, error)
+    Sign(ctx context.Context, req *SignRequest) (*SignResponse, error)
+    Verify(ctx context.Context, req *VerifyRequest) (*VerifyResponse, error)
+    Rewrap(ctx context.Context, req *RewrapRequest) (*RewrapResponse, error)
+    EncryptBatch(ctx context.Context, req *EncryptBatchRequest) (*EncryptBatchResponse, error)
+    DecryptBatch(ctx context.Context, req *DecryptBatchRequest) (*DecryptBatchResponse, error)
+    GenerateDataKey(ctx context.Context, req *GenerateDataKeyRequest) (*GenerateDataKeyResponse, error)
+    GenerateWrappedDataKey(ctx context.Context, req *GenerateWrappedDataKeyRequest) (*GenerateWrappedDataKeyResponse, error)
+    GenerateHMAC(ctx context.Context, req *GenerateHMACRequest) (*GenerateHMACResponse, error)
+    VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) (*VerifyHMACResponse, error)
+    GenerateRandom(ctx context.Context, req *GenerateRandomRequest) (*GenerateRandomResponse, error)
+    Hash(ctx context.Context, req *HashRequest) (*HashResponse, error)
+}
+```
+
+### dek
+
+`client.Security().DEK()`: Data encryption keys; see [DEKClient](#dekclient).
+
+```go
+type Client interface {
+    CreateDEK(ctx context.Context, req *CreateDEKRequest) (*CreateDEKResponse, error)
+    GetDEK(ctx context.Context, path string) (*DEKInfo, error)
+    ListDEKs(ctx context.Context, req *ListDEKsRequest) (*ListDEKsResponse, error)
+    RotateDEK(ctx context.Context, req *RotateDEKRequest) (*RotateDEKResponse, error)
+    DeleteDEK(ctx context.Context, req *DeleteDEKRequest) (*DeleteDEKResponse, error)
+    GetDEKStatus(ctx context.Context, path string) (*DEKStatusResponse, error)
+    SetDefaultDEK(ctx context.Context, path string) (*SetDefaultDEKResponse, error)
+    SetDEKSafety(ctx context.Context, req *SetDEKSafetyRequest) error
+    ClearDEKSafety(ctx context.Context, path string) error
+    StartReencryption(ctx context.Context, req *StartReencryptionRequest) (*StartReencryptionResponse, error)
+    GetReencryptionProgress(ctx context.Context, req *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)
+}
+```
+
+### dynamicsecrets
+
+`client.Security().DynamicSecrets()`: Dynamic secrets.
+
+```go
+type Client interface {
+    CreateRole(ctx context.Context, req *CreateRoleRequest) (*CreateRoleResponse, error)
+    GetRole(ctx context.Context, req *GetRoleRequest) (*GetRoleResponse, error)
+    ListRoles(ctx context.Context, req *ListRolesRequest) (*ListRolesResponse, error)
+    DeleteRole(ctx context.Context, req *DeleteRoleRequest) (*DeleteRoleResponse, error)
+    GenerateCredential(ctx context.Context, req *GenerateCredentialRequest) (*GenerateCredentialResponse, error)
+    RenewLease(ctx context.Context, req *RenewLeaseRequest) (*RenewLeaseResponse, error)
+    RevokeLease(ctx context.Context, req *RevokeLeaseRequest) (*RevokeLeaseResponse, error)
+    ListLeases(ctx context.Context, req *ListLeasesRequest) (*ListLeasesResponse, error)
+}
+```
+
+### embedding
+
+`client.Embedding()`: Embeddings.
+
+```go
+type Client interface {
+    GenerateEmbedding(ctx context.Context, req *GenerateEmbeddingRequest) (*GenerateEmbeddingResponse, error)
+    BatchGenerateEmbeddings(ctx context.Context, req *BatchGenerateEmbeddingsRequest) (*BatchGenerateEmbeddingsResponse, error)
+    ListProviders(ctx context.Context, req *ListProvidersRequest) (*ListProvidersResponse, error)
+    GetProviderInfo(ctx context.Context, req *GetProviderInfoRequest) (*GetProviderInfoResponse, error)
+    SetDefaultProvider(ctx context.Context, req *SetDefaultProviderRequest) (*SetDefaultProviderResponse, error)
+    GetCacheStats(ctx context.Context, req *GetEmbeddingCacheStatsRequest) (*GetEmbeddingCacheStatsResponse, error)
+    ClearCache(ctx context.Context, req *ClearEmbeddingCacheRequest) (*ClearEmbeddingCacheResponse, error)
+}
+```
+
+### health
+
+`client.Health()`: Liveness and readiness.
+
+```go
+type Client interface {
+    Ping(ctx context.Context) error
+    Liveness(ctx context.Context) (*HealthResponse, error)
+    Readiness(ctx context.Context) (*HealthResponse, error)
+}
+```
+
+### iam
+
+`client.Identity().IAM()`: Identity and access management: tenants, users, roles, policies, the policy enforcement point, apps, GDPR, audit, admin, sessions, invites and user-role bindings.
+
+```go
+type AdminClient interface {
+    CreateAssignment(ctx context.Context, req *CreateAdminAssignmentRequest) (*AdminAssignment, error)
+    GetAssignment(ctx context.Context, assignmentID string) (*AdminAssignment, error)
+    UpdateAssignment(ctx context.Context, assignmentID string, req *UpdateAdminAssignmentRequest) (*AdminAssignment, error)
+    DeleteAssignment(ctx context.Context, assignmentID string) error
+    ListAssignments(ctx context.Context, req *ListAdminAssignmentsRequest) (*ListAdminAssignmentsResponse, error)
+    CheckPermission(ctx context.Context, req *AdminCheckRequest) (*AdminCheckResponse, error)
+    StartImpersonation(ctx context.Context, req *ImpersonationRequest) (*ImpersonationSession, error)
+    EndImpersonation(ctx context.Context, sessionID string) error
+    ListActiveImpersonations(ctx context.Context, adminUserID string) (*ListImpersonationsResponse, error)
+}
+```
+
+```go
+type AppClient interface {
+    Register(ctx context.Context, tenantID string, req *RegisterAppRequest) (*Application, error)
+    Get(ctx context.Context, tenantID, clientID string) (*Application, error)
+    Update(ctx context.Context, tenantID, clientID string, req *UpdateAppRequest) (*Application, error)
+    Delete(ctx context.Context, tenantID, clientID string) error
+    List(ctx context.Context, tenantID string) (*ListAppsResponse, error)
+    RotateSecret(ctx context.Context, tenantID, clientID string) (*RotateSecretResponse, error)
+}
+```
+
+```go
+type AuditClient interface {
+    Query(ctx context.Context, filter *AuditFilter) (*AuditQueryResponse, error)
+    Get(ctx context.Context, tenantID, eventID string) (*AuditEvent, error)
+    Delete(ctx context.Context, req *AuditDeleteRequest) error
+    Record(ctx context.Context, event *AuditEvent) (string, error)
+    RecordAsync(ctx context.Context, event *AuditEvent) error
+}
+```
+
+```go
+type Client interface {
+    Tenant() TenantClient
+    User() UserClient
+    UserRoleBindings() UserRoleBindingClient
+    Role() RoleClient
+    Policy() PolicyClient
+    PEP() PEPClient
+    App() AppClient
+    Session() SessionClient
+    Audit() AuditClient
+    GDPR() GDPRClient
+    Admin() AdminClient
+    Invite() InviteClient
+    CreateProvider(ctx context.Context, opts *cli.CreateProviderOptions) (*cli.Provider, error)
+    GetProvider(ctx context.Context, tenantID, providerID string) (*cli.Provider, error)
+    UpdateProvider(ctx context.Context, opts *cli.UpdateProviderOptions) (*cli.Provider, error)
+    DeleteProvider(ctx context.Context, tenantID, providerID string) error
+    ListProviders(ctx context.Context, tenantID string) ([]*cli.Provider, error)
+    LinkIdentity(ctx context.Context, opts *cli.LinkIdentityOptions) (*cli.FederatedIdentity, error)
+    UnlinkIdentity(ctx context.Context, tenantID, userID, providerID string) error
+    ListUserIdentities(ctx context.Context, tenantID, userID string) ([]*cli.FederatedIdentity, error)
+    ListWebAuthnCredentials(ctx context.Context, tenantID, userID string) ([]*cli.WebAuthnCredential, error)
+    DeleteWebAuthnCredential(ctx context.Context, tenantID, userID, credentialID string) error
+    DeleteWebAuthnCredentials(ctx context.Context, tenantID, userID string) (int, error)
+    GetMFAStatus(ctx context.Context, tenantID, userID string) (*cli.MFAStatus, error)
+    BeginMFAEnrollment(ctx context.Context, tenantID, userID, method string) (*cli.MFAEnrollment, error)
+    CompleteMFAEnrollment(ctx context.Context, enrollmentID, code string) error
+    DisableMFA(ctx context.Context, tenantID, userID string) error
+    GetBackupCodeStatus(ctx context.Context, tenantID, userID string) (*cli.BackupCodeStatus, error)
+    GenerateBackupCodes(ctx context.Context, tenantID, userID string) ([]string, error)
     Close() error
 }
 ```
 
----
-
-## Client Options
-
-### WithTimeout
-
-Sets the request timeout.
-
 ```go
-func WithTimeout(d time.Duration) Option
-```
-
-**Default:** 30 seconds
-
-### WithKeepalive
-
-Sets the keepalive parameters.
-
-```go
-func WithKeepalive(time, timeout time.Duration) Option
-```
-
-**Default:** time=10s, timeout=5s
-
-### WithRetry
-
-Configures retry behavior.
-
-```go
-func WithRetry(maxRetries int, backoff time.Duration) Option
-```
-
-**Default:** maxRetries=3, backoff=100ms
-
-### WithMaxRetryBackoff
-
-Sets the maximum retry backoff duration.
-
-```go
-func WithMaxRetryBackoff(d time.Duration) Option
-```
-
-**Default:** 5 seconds
-
-### WithTLS
-
-Configures mTLS authentication using certificate files.
-
-```go
-func WithTLS(cfg TLSConfig) Option
-```
-
-**TLSConfig:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| CertFile | string | Path to client certificate file |
-| KeyFile | string | Path to client private key file |
-| CAFile | string | Path to CA certificate file |
-| ServerName | string | Override server name for verification |
-| InsecureSkipVerify | bool | Disable server certificate verification |
-
-### WithTLSConfig
-
-Sets a custom tls.Config directly.
-
-```go
-func WithTLSConfig(cfg *tls.Config) Option
-```
-
-### WithInsecure
-
-Disables TLS (development only).
-
-```go
-func WithInsecure() Option
-```
-
-### WithConnectionPool
-
-Enables connection pooling (gRPC only).
-
-```go
-func WithConnectionPool(minSize, maxSize int) Option
-```
-
-**Default:** minSize=5, maxSize=50
-
-### WithPoolMaxAge
-
-Sets the maximum age of pooled connections.
-
-```go
-func WithPoolMaxAge(d time.Duration) Option
-```
-
-**Default:** 1 hour
-
-### WithPoolHealthInterval
-
-Sets the health check interval for pooled connections.
-
-```go
-func WithPoolHealthInterval(d time.Duration) Option
-```
-
-**Default:** 30 seconds
-
-### WithREST
-
-Configures the client to use REST transport.
-
-```go
-func WithREST() Option
-```
-
-### WithQUIC
-
-Configures the client to use QUIC transport.
-
-```go
-func WithQUIC() Option
-```
-
----
-
-## KVClient
-
-Provides key-value storage operations.
-
-### Put
-
-Stores a key-value pair.
-
-```go
-func Put(ctx context.Context, req *PutRequest) (*PutResponse, error)
-```
-
-**PutRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| EntityType | string | Entity type/namespace (required) |
-| Key | string | Key identifier (required) |
-| Value | []byte | Value to store |
-| TTL | time.Duration | Optional time-to-live |
-
-**PutResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Revision | uint64 | Revision number after the operation |
-
-**Example:**
-
-```go
-resp, err := client.KV().Put(ctx, &quicbaas.PutRequest{
-    EntityType: "users",
-    Key:        "user-123",
-    Value:      []byte(`{"name": "John"}`),
-    TTL:        24 * time.Hour,
-})
-```
-
-### Get
-
-Retrieves a value by key.
-
-```go
-func Get(ctx context.Context, req *GetRequest) (*GetResponse, error)
-```
-
-**GetRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| EntityType | string | Entity type/namespace (required) |
-| Key | string | Key identifier (required) |
-| Revision | uint64 | Optional: get value at specific revision |
-
-**GetResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Found | bool | Whether the key was found |
-| Value | []byte | The stored value |
-| Revision | uint64 | Current revision number |
-
-**Example:**
-
-```go
-resp, err := client.KV().Get(ctx, &quicbaas.GetRequest{
-    EntityType: "users",
-    Key:        "user-123",
-})
-if resp.Found {
-    fmt.Printf("Value: %s\n", resp.Value)
+type GDPRClient interface {
+    GrantConsent(ctx context.Context, tenantID, userID string, req *GrantConsentRequest) error
+    WithdrawConsent(ctx context.Context, tenantID, userID, purpose string) error
+    GetConsent(ctx context.Context, tenantID, userID, purpose string) (*Consent, error)
+    ListConsents(ctx context.Context, tenantID, userID string) (*ListConsentsResponse, error)
+    RequestExport(ctx context.Context, tenantID, userID string, req *ExportRequest) (*DataExportRequest, error)
+    GetExportStatus(ctx context.Context, tenantID, userID, exportID string) (*DataExportRequest, error)
+    GenerateExport(ctx context.Context, tenantID, userID, exportID string) (*UserDataExport, error)
+    RequestDeletion(ctx context.Context, tenantID, userID string, req *DeletionRequest) (*DataDeletionRequest, error)
+    CancelDeletion(ctx context.Context, tenantID, userID, deletionID string) error
+    GetDeletionStatus(ctx context.Context, tenantID, userID, deletionID string) (*DataDeletionRequest, error)
 }
 ```
 
-### Delete
-
-Removes a key.
-
 ```go
-func Delete(ctx context.Context, req *DeleteRequest) (*DeleteResponse, error)
-```
-
-**DeleteRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| EntityType | string | Entity type/namespace (required) |
-| Key | string | Key identifier (required) |
-
-**DeleteResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Deleted | bool | Whether the key was deleted |
-| Revision | uint64 | Revision number after the operation |
-
-### List
-
-Lists keys matching a prefix.
-
-```go
-func List(ctx context.Context, req *ListRequest) (*ListResponse, error)
-```
-
-**ListRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| EntityType | string | Entity type/namespace (required) |
-| Prefix | string | Key prefix filter |
-| Limit | int | Maximum number of keys to return |
-| Cursor | string | Pagination cursor |
-
-**ListResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Keys | []string | List of matching keys |
-| NextCursor | string | Cursor for next page |
-| HasMore | bool | Whether more results exist |
-
-**Example:**
-
-```go
-resp, err := client.KV().List(ctx, &quicbaas.ListRequest{
-    EntityType: "users",
-    Prefix:     "user-",
-    Limit:      100,
-})
-for _, key := range resp.Keys {
-    fmt.Println(key)
+type InviteClient interface {
+    GetInvite(ctx context.Context, tenantID, token string) (*InviteMetadata, error)
+    ActivateFIDO2Begin(ctx context.Context, tenantID, token string) (map[string]interface{}, error)
+    ActivateFIDO2Finish(ctx context.Context, tenantID, token string, credential map[string]interface{}) (*ActivationResponse, error)
+    ActivatePIV(ctx context.Context, tenantID, token, certPEM string) (*ActivationResponse, error)
 }
 ```
 
-### Watch
-
-Watches a specific key for changes.
-
 ```go
-func Watch(ctx context.Context, key string, opts ...WatchOption) (Watcher, error)
-```
-
-**WatchOptions:**
-
-| Option | Description |
-|--------|-------------|
-| WithStartRevision(rev uint64) | Start watching from a specific revision |
-| WithPrevKV() | Include previous value in events |
-| WithProgressNotify() | Enable periodic progress notifications |
-| WithFilterPut() | Filter out PUT events |
-| WithFilterDelete() | Filter out DELETE events |
-
-**Example:**
-
-```go
-watcher, err := client.KV().Watch(ctx, "config/settings",
-    quicbaas.WithPrevKV(),
-)
-if err != nil {
-    log.Fatal(err)
-}
-defer watcher.Close()
-
-for event := range watcher.Events() {
-    fmt.Printf("Event: %s Key: %s\n", event.Type, event.Key)
+type PEPClient interface {
+    Check(ctx context.Context, req *CheckRequest) (*CheckResponse, error)
+    CheckBatch(ctx context.Context, req *CheckBatchRequest) (*CheckBatchResponse, error)
 }
 ```
 
-### WatchPrefix
-
-Watches all keys with a given prefix.
-
 ```go
-func WatchPrefix(ctx context.Context, prefix string, opts ...WatchOption) (Watcher, error)
+type PolicyClient interface {
+    Create(ctx context.Context, tenantID string, req *CreatePolicyRequest) (*Policy, error)
+    Get(ctx context.Context, tenantID, policyName string) (*Policy, error)
+    Update(ctx context.Context, tenantID, policyName string, req *UpdatePolicyRequest) (*Policy, error)
+    Delete(ctx context.Context, tenantID, policyName string) error
+    List(ctx context.Context, tenantID string, req *ListPoliciesRequest) (*ListPoliciesResponse, error)
+    Validate(ctx context.Context, tenantID string, policy *Policy) (*ValidationResult, error)
+    Test(ctx context.Context, tenantID string, req *TestPolicyRequest) (*TestPolicyResponse, error)
+    Simulate(ctx context.Context, tenantID string, req *SimulateRequest) (*SimulateResponse, error)
+    GetEffectivePermissions(ctx context.Context, tenantID string, req *EffectivePermissionsRequest) (*EffectivePermissionsResponse, error)
+}
 ```
 
-Uses the same options as Watch.
+```go
+type RoleClient interface {
+    Create(ctx context.Context, tenantID string, req *CreateRoleRequest) (*Role, error)
+    Get(ctx context.Context, tenantID, roleID string) (*Role, error)
+    Update(ctx context.Context, tenantID, roleID string, req *UpdateRoleRequest) (*Role, error)
+    Delete(ctx context.Context, tenantID, roleID string) error
+    List(ctx context.Context, tenantID string, req *ListRolesRequest) (*ListRolesResponse, error)
+    Reconcile(ctx context.Context, tenantID string) (*ReconcileRolesResponse, error)
+}
+```
 
----
+```go
+type SessionClient interface {
+    Get(ctx context.Context, sessionID string) (*Session, error)
+    List(ctx context.Context, req *ListSessionsRequest) (*ListSessionsResponse, error)
+    Revoke(ctx context.Context, sessionID string) error
+    RevokeAll(ctx context.Context, tenantID, userID string) error
+    RevokeOthers(ctx context.Context, tenantID, keepSessionID string) error
+    Touch(ctx context.Context, sessionID string) error
+}
+```
 
-### Watcher Interface
+```go
+type TenantClient interface {
+    Create(ctx context.Context, req *CreateTenantRequest) (*Tenant, error)
+    Get(ctx context.Context, tenantID string) (*Tenant, error)
+    Update(ctx context.Context, tenantID string, req *UpdateTenantRequest) (*Tenant, error)
+    Delete(ctx context.Context, tenantID string) error
+    List(ctx context.Context, req *ListTenantsRequest) (*ListTenantsResponse, error)
+    Provision(ctx context.Context, req *ProvisionTenantRequest) (*ProvisionTenantResponse, error)
+}
+```
+
+```go
+type UserClient interface {
+    Create(ctx context.Context, tenantID string, req *CreateUserRequest) (*User, error)
+    Get(ctx context.Context, tenantID, userID string) (*User, error)
+    GetByEmail(ctx context.Context, tenantID, email string) (*User, error)
+    FindByUsername(ctx context.Context, tenantID, username string) (*User, error)
+    Update(ctx context.Context, tenantID, userID string, req *UpdateUserRequest) (*User, error)
+    Delete(ctx context.Context, tenantID, userID string) error
+    List(ctx context.Context, tenantID string, req *ListUsersRequest) (*ListUsersResponse, error)
+    AssignRole(ctx context.Context, tenantID, userID, roleID string) error
+    RevokeRole(ctx context.Context, tenantID, userID, roleID string) error
+    Suspend(ctx context.Context, tenantID, userID string) error
+    Unsuspend(ctx context.Context, tenantID, userID string) error
+    Approve(ctx context.Context, tenantID, userID string) error
+    Reject(ctx context.Context, tenantID, userID, reason string) error
+}
+```
+
+```go
+type UserRoleBindingClient interface {
+    List(ctx context.Context, tenantID, userID string) ([]RoleBinding, error)
+    Add(ctx context.Context, tenantID, userID string, b RoleBinding) error
+    Remove(ctx context.Context, tenantID, userID string, b RoleBinding) error
+}
+```
+
+### images
+
+`client.Compute().Images()`: The OCI image registry. `images.NewClient(baseURL, opts...)` returns a `*images.Client` with `Ping`, `Catalog`, `Tags`, `GetManifest`, `PutManifest`, `DeleteManifest`, `GetBlob`, `PushBlob`, `BlobExists`, `Referrers`, `Challenge`, `Attest` and `Session`; options `WithHTTPClient`, `WithMaxBlobBytes`, `WithSession`.
+
+### kms
+
+`client.Security().KMS()`: Key management.
+
+```go
+type Client interface {
+    GenerateKey(ctx context.Context, req *GenerateKeyRequest) (*GenerateKeyResponse, error)
+    GetKey(ctx context.Context, keyID string) (*KeyInfo, error)
+    GetPublicKey(ctx context.Context, keyID string) (*GetPublicKeyResponse, error)
+    ListKeys(ctx context.Context) (*ListKeysResponse, error)
+    RotateKey(ctx context.Context, keyID string) (*RotateKeyResponse, error)
+    DeleteKey(ctx context.Context, keyID string) error
+    ImportKey(ctx context.Context, req *ImportKeyRequest) (*ImportKeyResponse, error)
+    ExportKey(ctx context.Context, req *ExportKeyRequest) (*ExportKeyResponse, error)
+    RevokeKey(ctx context.Context, keyID, reason string) error
+    ListKeyVersions(ctx context.Context, keyID string) (*ListKeyVersionsResponse, error)
+    UpdateKeyStatus(ctx context.Context, req *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error)
+    GetKeyMetadata(ctx context.Context, keyID string) (*KeyMetadataResponse, error)
+    UpdateKeyMetadata(ctx context.Context, req *UpdateKeyMetadataRequest) (*KeyMetadataResponse, error)
+    SetKeyPolicy(ctx context.Context, req *SetKeyPolicyRequest) error
+    GetKeyPolicy(ctx context.Context, keyID string) (*KeyPolicy, error)
+    SetKeyRotationPolicy(ctx context.Context, req *SetKeyRotationPolicyRequest) (*KeyRotationPolicy, error)
+    GetKeyRotationPolicy(ctx context.Context, keyID string) (*KeyRotationPolicy, error)
+    DeleteKeyRotationPolicy(ctx context.Context, keyID string) error
+    GetSupportedAlgorithms(ctx context.Context) (*SupportedAlgorithmsResponse, error)
+    BackendStatus(ctx context.Context) (*BackendStatusResponse, error)
+    UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (*UnwrapKeyResponse, error)
+}
+```
+
+```go
+type PublicKeyVersionGetter interface {
+    GetPublicKeyVersion(ctx context.Context, keyID string, version int) (*GetPublicKeyResponse, error)
+}
+```
+
+### kv
+
+`client.KV()`: Key-value storage, with watches.
+
+```go
+type Client interface {
+    Put(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error)
+    Get(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error)
+    Delete(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error)
+    List(ctx context.Context, req *service.ListRequest) (*service.ListResponse, error)
+    Watch(ctx context.Context, key string, opts ...WatchOption) (Watcher, error)
+    WatchPrefix(ctx context.Context, prefix string, opts ...WatchOption) (Watcher, error)
+}
+```
 
 ```go
 type Watcher interface {
@@ -405,804 +604,497 @@ type Watcher interface {
 }
 ```
 
-**WatchEvent:**
+### messaging
 
-| Field | Type | Description |
-|-------|------|-------------|
-| Type | EventType | EventPut or EventDelete |
-| Key | string | The affected key |
-| Value | []byte | New value (for PUT events) |
-| PrevValue | []byte | Previous value (if WithPrevKV used) |
-| Revision | uint64 | Event revision number |
-| Timestamp | time.Time | Event timestamp |
-
----
-
-## BatchClient
-
-Provides atomic batch operations.
-
-### Execute
-
-Executes multiple operations atomically.
+`client.Messaging()`: Messaging.
 
 ```go
-func Execute(ctx context.Context, req *BatchRequest) (*BatchResponse, error)
-```
-
-**BatchRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Operations | []BatchOperation | List of operations to execute |
-
-**BatchOperation:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Type | BatchOpType | BatchOpPut or BatchOpDelete |
-| EntityType | string | Entity type/namespace |
-| Key | string | Key identifier |
-| Value | []byte | Value (for PUT operations) |
-
-**BatchResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Revision | uint64 | Revision after batch execution |
-| Results | []BatchResult | Result for each operation |
-
-**Example:**
-
-```go
-resp, err := client.Batch().Execute(ctx, &quicbaas.BatchRequest{
-    Operations: []quicbaas.BatchOperation{
-        {Type: quicbaas.BatchOpPut, EntityType: "users", Key: "user-1", Value: []byte("data1")},
-        {Type: quicbaas.BatchOpPut, EntityType: "users", Key: "user-2", Value: []byte("data2")},
-        {Type: quicbaas.BatchOpDelete, EntityType: "users", Key: "user-old"},
-    },
-})
-```
-
----
-
-## TransactionClient
-
-Provides compare-and-swap transactions.
-
-### Execute
-
-Executes a conditional transaction.
-
-```go
-func Execute(ctx context.Context, req *TxnRequest) (*TxnResponse, error)
-```
-
-**TxnRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Compare | []Compare | Conditions that must be true |
-| Success | []TxnOp | Operations if all conditions pass |
-| Failure | []TxnOp | Operations if any condition fails |
-
-**Compare:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Key | string | Key to compare |
-| Target | CompareTarget | CompareVersion, CompareValue, CompareModRevision, CompareCreateRevision |
-| Result | CompareResult | CompareEqual, CompareNotEqual, CompareLess, CompareGreater |
-| Value | []byte | Value for comparison |
-| Revision | uint64 | Revision for comparison |
-
-**TxnOp:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Type | TxnOpType | TxnOpPut, TxnOpDelete (a transaction refuses TxnOpGet with invalid input; read with the KV client's Get) |
-| EntityType | string | Entity type/namespace |
-| Key | string | Key identifier |
-| Value | []byte | Value (for PUT operations) |
-
-**TxnResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Succeeded | bool | Whether conditions were satisfied |
-| Revision | uint64 | Revision after transaction |
-| Responses | []TxnOpResponse | Results of executed operations |
-
-**Example:**
-
-```go
-resp, err := client.Transaction().Execute(ctx, &quicbaas.TxnRequest{
-    Compare: []quicbaas.Compare{
-        {Key: "counter", Target: quicbaas.CompareValue, Result: quicbaas.CompareEqual, Value: []byte("5")},
-    },
-    Success: []quicbaas.TxnOp{
-        {Type: quicbaas.TxnOpPut, Key: "counter", Value: []byte("6")},
-    },
-    Failure: []quicbaas.TxnOp{
-        {Type: quicbaas.TxnOpPut, Key: "counter-conflicts", Value: []byte("1")},
-    },
-})
-```
-
----
-
-## QueryClient
-
-Provides secondary index queries.
-
-### Execute
-
-Executes a query against secondary indexes.
-
-```go
-func Execute(ctx context.Context, req *QueryRequest) (*QueryResponse, error)
-```
-
-**QueryRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| EntityType | string | Entity type to query |
-| Index | string | Index name |
-| Value | interface{} | Value to match |
-| Operator | QueryOperator | Comparison operator |
-| Limit | int | Maximum results |
-| Cursor | string | Pagination cursor |
-
-**QueryOperator values:**
-
-- QueryEqual
-- QueryNotEqual
-- QueryLessThan
-- QueryLessThanOrEqual
-- QueryGreaterThan
-- QueryGreaterThanOrEqual
-- QueryPrefix
-- QueryRange
-
-**QueryResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Results | []QueryResult | Matching results |
-| NextCursor | string | Cursor for next page |
-| HasMore | bool | Whether more results exist |
-
----
-
-## ClusterClient
-
-Provides cluster management operations.
-
-### Status
-
-Returns the current cluster status.
-
-```go
-func Status(ctx context.Context) (*ClusterStatus, error)
-```
-
-**ClusterStatus:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ClusterID | string | Unique cluster identifier |
-| LeaderID | string | Current leader node ID |
-| Members | []ClusterMember | List of cluster members |
-| Healthy | bool | Overall cluster health |
-
-### Nodes
-
-Returns information about all cluster nodes.
-
-```go
-func Nodes(ctx context.Context) (*NodesResponse, error)
-```
-
-**NodesResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Nodes | []NodeInfo | List of node information |
-
-**NodeInfo:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Node identifier |
-| Name | string | Node name |
-| Address | string | Node address |
-| State | NodeState | NodeStateHealthy, NodeStateUnhealthy, NodeStateLeaving |
-
-### AddNode
-
-Adds a new node to the cluster.
-
-```go
-func AddNode(ctx context.Context, req *AddNodeRequest) error
-```
-
-**AddNodeRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Address | string | Address of the new node |
-| Name | string | Optional node name |
-
-### RemoveNode
-
-Removes a node from the cluster.
-
-```go
-func RemoveNode(ctx context.Context, req *RemoveNodeRequest) error
-```
-
-**RemoveNodeRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| NodeID | string | ID of the node to remove |
-
----
-
-## HealthClient
-
-Provides health check operations.
-
-### Ping
-
-Checks basic connectivity.
-
-```go
-func Ping(ctx context.Context) error
-```
-
-Returns nil if the server is reachable.
-
-### Liveness
-
-Returns liveness probe status.
-
-```go
-func Liveness(ctx context.Context) (*HealthResponse, error)
-```
-
-### Readiness
-
-Returns readiness probe status.
-
-```go
-func Readiness(ctx context.Context) (*HealthResponse, error)
-```
-
-**HealthResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Healthy | bool | Whether the check passed |
-| Status | string | Status message |
-| Details | map[string]interface{} | Additional details |
-
----
-
-## AuthClient
-
-Provides OAuth2 / OIDC authentication, WebAuthn/FIDO2 for users, and mTLS for service accounts.
-
-**Note:** QuicBaaS is passwordless. Users authenticate via WebAuthn or smartcard (see Passwordless Authentication). Service accounts use OAuth2 client credentials with mTLS. Direct `Login` method is deprecated.
-
-### ClientCredentials
-
-Obtain an access token for a service account via OAuth2 client credentials flow (RFC 6749 §4.4). The client must present an mTLS certificate matching the enrolled `cnf.x5t#S256`.
-
-```go
-func ClientCredentials(ctx context.Context, req *ClientCredentialsRequest) (*TokenResponse, error)
-```
-
-**ClientCredentialsRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ClientID | string | Service account client ID |
-| Scope | string | Optional scopes (space-separated) |
-
-**TokenResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| AccessToken | string | JWT access token (bound to mTLS certificate via `cnf.x5t#S256`) |
-| TokenType | string | Always `Bearer` |
-| ExpiresIn | int | Token expiration in seconds |
-| Scope | string | Granted scopes |
-| CNF | *CNF | Certificate binding info (`x5t#S256`) |
-
-**Example:**
-
-```go
-resp, err := client.Auth().ClientCredentials(ctx, &quicbaas.ClientCredentialsRequest{
-    ClientID: "svc_abc123xyz",
-})
-if err != nil {
-    log.Fatal(err)
+type Client interface {
+    CreateChannel(ctx context.Context, req *CreateChannelRequest) (*Channel, error)
+    DeleteChannel(ctx context.Context, name string) error
+    GetChannel(ctx context.Context, name string) (*Channel, error)
+    ListChannels(ctx context.Context) (*ListChannelsResponse, error)
+    Subscribe(ctx context.Context, req *SubscribeRequest) (*Subscription, error)
+    Unsubscribe(ctx context.Context, subscriptionID string) error
+    Publish(ctx context.Context, req *PublishRequest) error
+    PublishDelta(ctx context.Context, req *PublishDeltaRequest) error
+    WatchChannel(ctx context.Context, req *WatchChannelRequest) (*Subscription, error)
+    GetStats(ctx context.Context) (*Stats, error)
+    GetDedupStats(ctx context.Context, channel string) (*DedupStats, error)
+    GetChannelStats(ctx context.Context, channel string) (*ChannelStats, error)
 }
-fmt.Printf("Access Token: %s (expires in %d seconds)\n", resp.AccessToken, resp.ExpiresIn)
 ```
 
-### RefreshToken
+### objectstorage
 
-Refreshes an access token using a refresh token.
+`client.ObjectStorage()`: Object storage.
 
 ```go
-func RefreshToken(ctx context.Context, refreshToken string) (*RefreshTokenResponse, error)
+type Client interface {
+    PutObject(ctx context.Context, req *PutObjectRequest) (*PutObjectResponse, error)
+    GetObject(ctx context.Context, req *GetObjectRequest) (*GetObjectResponse, error)
+    DeleteObject(ctx context.Context, req *DeleteObjectRequest) (*DeleteObjectResponse, error)
+    HeadObject(ctx context.Context, req *HeadObjectRequest) (*HeadObjectResponse, error)
+    ListObjects(ctx context.Context, req *ListObjectsRequest) (*ListObjectsResponse, error)
+    ListByTag(ctx context.Context, req *ListByTagRequest) (*ListByTagResponse, error)
+    ListByTenant(ctx context.Context, req *ListByTenantRequest) (*ListByTenantResponse, error)
+    CopyObject(ctx context.Context, req *CopyObjectRequest) (*CopyObjectResponse, error)
+    ReplicateObject(ctx context.Context, req *ReplicateObjectRequest) (*ReplicateObjectResponse, error)
+    MigrateObject(ctx context.Context, req *MigrateObjectRequest) (*MigrateObjectResponse, error)
+    ArchiveObject(ctx context.Context, req *ArchiveObjectRequest) (*ArchiveObjectResponse, error)
+    RestoreObject(ctx context.Context, req *RestoreObjectRequest) (*RestoreObjectResponse, error)
+    VerifyObject(ctx context.Context, req *VerifyObjectRequest) (*VerifyObjectResponse, error)
+    SetObjectPolicy(ctx context.Context, req *SetObjectPolicyRequest) (*SetObjectPolicyResponse, error)
+    GetObjectPolicy(ctx context.Context, req *GetObjectPolicyRequest) (*GetObjectPolicyResponse, error)
+    ListBackends(ctx context.Context, req *ListBackendsRequest) (*ListBackendsResponse, error)
+    GetBackendHealth(ctx context.Context, req *GetBackendHealthRequest) (*GetBackendHealthResponse, error)
+    GetTenantUsage(ctx context.Context, req *GetTenantUsageRequest) (*GetTenantUsageResponse, error)
+    GetTenantQuotas(ctx context.Context, req *GetTenantQuotasRequest) (*GetTenantQuotasResponse, error)
+    SetTenantQuotas(ctx context.Context, req *SetTenantQuotasRequest) (*SetTenantQuotasResponse, error)
+    BatchPutObjects(ctx context.Context, req *BatchPutObjectsRequest) (*BatchPutObjectsResponse, error)
+    BatchGetObjects(ctx context.Context, req *BatchGetObjectsRequest) (*BatchGetObjectsResponse, error)
+    BatchDeleteObjects(ctx context.Context, req *BatchDeleteObjectsRequest) (*BatchDeleteObjectsResponse, error)
+    StreamPutObject(ctx context.Context, opts StreamPutOptions) (StreamPutWriter, error)
+    StreamGetObject(ctx context.Context, req *GetObjectRequest) (StreamGetReader, error)
+}
 ```
-
-**RefreshTokenResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| AccessToken | string | New JWT access token |
-| RefreshToken | string | New refresh token (if rotation enabled) |
-| ExpiresAt | time.Time | New token expiration |
-
-### ValidateToken
-
-Validates an access token and returns its claims.
 
 ```go
-func ValidateToken(ctx context.Context, accessToken string) (*TokenClaims, error)
+type StreamPutWriter interface {
+    Write(p []byte) (n int, err error)
+    Close() (*PutObjectResponse, error)
+    Abort() error
+    BytesWritten() int64
+}
 ```
-
-**TokenClaims:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Valid | bool | Whether the token is valid |
-| Subject | string | User ID |
-| Username | string | Username |
-| Roles | []string | User's roles |
-| Permissions | []string | User's permissions |
-| ExpiresAt | time.Time | Token expiration |
-| IssuedAt | time.Time | Token issue time |
-
-### Logout
-
-Invalidates an access token.
 
 ```go
-func Logout(ctx context.Context, accessToken string) error
+type StreamGetReader interface {
+    Read(p []byte) (n int, err error)
+    Close() error
+    Metadata() *ObjectMetadata
+    ReadMetadata() (*ObjectMetadata, error)
+    TotalSize() int64
+    BytesRead() int64
+}
 ```
 
-### BeginFederatedLogin
+### objectstorageadmin
 
-Initiates an OIDC/OAuth2 federated login flow.
+`client.ObjectStorageAdmin()`: Object storage administration.
 
 ```go
-func BeginFederatedLogin(ctx context.Context, req *BeginFederatedLoginRequest) (*BeginFederatedLoginResponse, error)
+type Client interface {
+    CreateBackend(ctx context.Context, req *CreateBackendRequest) (*CreateBackendResponse, error)
+    UpdateBackend(ctx context.Context, req *UpdateBackendRequest) (*UpdateBackendResponse, error)
+    DeleteBackend(ctx context.Context, req *DeleteBackendRequest) (*DeleteBackendResponse, error)
+    SetBackendStatus(ctx context.Context, req *SetBackendStatusRequest) (*SetBackendStatusResponse, error)
+    GetStorageStats(ctx context.Context, req *GetStorageStatsRequest) (*GetStorageStatsResponse, error)
+    RunGarbageCollection(ctx context.Context, req *RunGarbageCollectionRequest) (*RunGarbageCollectionResponse, error)
+    GetGarbageCollectionProgress(ctx context.Context, req *GetGarbageCollectionProgressRequest) (*GetGarbageCollectionProgressResponse, error)
+    RepairObject(ctx context.Context, req *RepairObjectRequest) (*RepairObjectResponse, error)
+    CompactBackend(ctx context.Context, req *CompactBackendRequest) (*CompactBackendResponse, error)
+}
 ```
 
-**BeginFederatedLoginRequest:**
+### objecttransfer
 
-| Field | Type | Description |
-|-------|------|-------------|
-| TenantID | string | Tenant identifier |
-| ProviderID | string | Identity provider ID (e.g., "google", "okta") |
-| RedirectURI | string | Callback URL after authentication |
-| Scopes | []string | OAuth2 scopes to request |
-| State | string | Optional state parameter (auto-generated if empty) |
-
-**BeginFederatedLoginResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| AuthorizationURL | string | URL to redirect user to |
-| State | string | State parameter for verification |
-
-### HandleFederatedCallback
-
-Handles the callback from an identity provider.
+`client.ObjectTransfer()`: Object transfer.
 
 ```go
-func HandleFederatedCallback(ctx context.Context, req *HandleFederatedCallbackRequest) (*HandleFederatedCallbackResponse, error)
+type Client interface {
+    FetchObject(ctx context.Context, req *FetchObjectRequest) (*FetchObjectResponse, error)
+    StreamFetchObjects(ctx context.Context, req *StreamFetchObjectsRequest) (<-chan *FetchObjectResponse, error)
+}
 ```
 
-**HandleFederatedCallbackRequest:**
+### ollama
 
-| Field | Type | Description |
-|-------|------|-------------|
-| TenantID | string | Tenant identifier |
-| ProviderID | string | Identity provider ID |
-| Code | string | Authorization code from callback |
-| State | string | State parameter for verification |
-| RedirectURI | string | Callback URL (must match begin request) |
-
-**HandleFederatedCallbackResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| AccessToken | string | JWT access token |
-| RefreshToken | string | JWT refresh token |
-| ExpiresAt | time.Time | Token expiration |
-| UserID | string | User identifier |
-| NewUser | bool | Whether this is a new user |
-
-### ListProviders
-
-Lists available identity providers for a tenant.
+`client.Ollama()`: Ollama models.
 
 ```go
-func ListProviders(ctx context.Context, tenantID string) (*ListProvidersResponse, error)
+type Client interface {
+    Embed(ctx context.Context, req *EmbedRequest) (*EmbedResponse, error)
+    EmbedWithModel(ctx context.Context, req *EmbedWithModelRequest) (*EmbedResponse, error)
+    EmbedBatch(ctx context.Context, req *EmbedBatchRequest) (*EmbedBatchResponse, error)
+    ListModels(ctx context.Context, req *ListModelsRequest) (*ListModelsResponse, error)
+    GetModelInfo(ctx context.Context, req *GetModelInfoRequest) (*GetModelInfoResponse, error)
+    Health(ctx context.Context, req *HealthRequest) (*HealthResponse, error)
+    IsAvailable() bool
+}
 ```
 
-**ListProvidersResponse:**
+### operations
 
-| Field | Type | Description |
-|-------|------|-------------|
-| Providers | []Provider | List of available providers |
-
-### GetProvider
-
-Gets details about a specific identity provider.
+`client.Operations()`: Data migration, node replacement and upgrades.
 
 ```go
-func GetProvider(ctx context.Context, tenantID, providerID string) (*Provider, error)
+type Client interface {
+    MigrateData(ctx context.Context, req *MigrateDataRequest) (*MigrateDataResponse, error)
+    GetMigrationProgress(ctx context.Context, req *GetMigrationProgressRequest) (*GetMigrationProgressResponse, error)
+    ReplaceNode(ctx context.Context, req *ReplaceNodeRequest) (*ReplaceNodeResponse, error)
+    UpgradeNode(ctx context.Context, req *UpgradeNodeRequest) (*UpgradeNodeResponse, error)
+    GetUpgradeStatus(ctx context.Context, req *GetUpgradeStatusRequest) (*GetUpgradeStatusResponse, error)
+}
 ```
 
-**Provider:**
+### orchestrator
 
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Provider identifier |
-| Name | string | Display name |
-| Type | string | Provider type (oidc, oauth2, saml) |
-| Enabled | bool | Whether provider is enabled |
-| IssuerURL | string | OIDC issuer URL |
-| AuthURL | string | Authorization endpoint |
-| Scopes | []string | Supported scopes |
-
-### GetSession
-
-Retrieves details about a specific session.
+`client.Orchestrator()`: Fleet management: sessions, tasks, fleet nodes, jobs, placement, spend and cost settings.
 
 ```go
-func GetSession(ctx context.Context, sessionID string) (*Session, error)
+type Client interface {
+    SpawnSession(ctx context.Context, req *SpawnSessionRequest) (*SpawnSessionResponse, error)
+    PromptSession(ctx context.Context, req *PromptSessionRequest) (*PromptSessionResponse, error)
+    SessionStatus(ctx context.Context, req *SessionStatusRequest) (*SessionStatusResponse, error)
+    CloseSession(ctx context.Context, req *CloseSessionRequest) (*CloseSessionResponse, error)
+    ListSessions(ctx context.Context, req *ListSessionsRequest) (*ListSessionsResponse, error)
+    RotateSessionAccount(ctx context.Context, req *RotateSessionAccountRequest) (*RotateSessionAccountResponse, error)
+    CreateTask(ctx context.Context, req *CreateTaskRequest) (*Task, error)
+    GetTask(ctx context.Context, req *GetTaskRequest) (*Task, error)
+    ListTasks(ctx context.Context, req *ListTasksRequest) (*ListTasksResponse, error)
+    ClaimTask(ctx context.Context, req *ClaimTaskRequest) (*ClaimTaskResponse, error)
+    CompleteTask(ctx context.Context, req *CompleteTaskRequest) (*CompleteTaskResponse, error)
+    BlockTask(ctx context.Context, req *BlockTaskRequest) (*BlockTaskResponse, error)
+    ReadmitTask(ctx context.Context, req *ReadmitTaskRequest) (*ReadmitTaskResponse, error)
+    AttentionList(ctx context.Context, req *AttentionListRequest) (*AttentionListResponse, error)
+    AttentionResolve(ctx context.Context, req *AttentionResolveRequest) (*AttentionItem, error)
+    DeleteTask(ctx context.Context, req *DeleteTaskRequest) (*DeleteTaskResponse, error)
+    ListBackends(ctx context.Context, params ...page.Params) (*ListBackendsResponse, error)
+    ListRunners(ctx context.Context, params ...page.Params) (*ListJobRunnersResponse, error)
+    ListBackendModels(ctx context.Context, req *ListBackendModelsRequest) (*ListBackendModelsResponse, error)
+    Health(ctx context.Context) (*HealthCheckReport, error)
+    RegisterFleetNode(ctx context.Context, req *RegisterFleetNodeRequest) (*RegisterFleetNodeResponse, error)
+    GetFleetNode(ctx context.Context, req *GetFleetNodeRequest) (*FleetNode, error)
+    ListFleetNodes(ctx context.Context, req *ListFleetNodesRequest) (*ListFleetNodesResponse, error)
+    RemoveFleetNode(ctx context.Context, req *RemoveFleetNodeRequest) (*RemoveFleetNodeResponse, error)
+    FleetNodeHeartbeat(ctx context.Context, req *FleetNodeHeartbeatRequest) (*FleetNodeHeartbeatResponse, error)
+    DecomposeTask(ctx context.Context, req *DecomposeTaskRequest) (*DecomposeTaskResponse, error)
+    SpawnChildJob(ctx context.Context, req *SpawnChildJobRequest) (*SpawnChildJobResponse, error)
+    StartJob(ctx context.Context, req *StartJobRequest) (*StartJobResponse, error)
+    GetJobStatus(ctx context.Context, req *GetJobStatusRequest) (*JobStatus, error)
+    ListJobs(ctx context.Context, req *ListJobsRequest) (*ListJobsResponse, error)
+    CancelJob(ctx context.Context, req *CancelJobRequest) (*CancelJobResponse, error)
+    SubscribeJobEvents(ctx context.Context, req *SubscribeJobEventsRequest) (<-chan *JobEvent, error)
+    GetSessionHistory(ctx context.Context, req *GetSessionHistoryRequest) (*GetSessionHistoryResponse, error)
+    GetSessionConversation(ctx context.Context, req *GetSessionConversationRequest) (*GetSessionConversationResponse, error)
+    GetSpendReport(ctx context.Context, req *GetSpendReportRequest) (*GetSpendReportResponse, error)
+    GetTenantSpendPolicy(ctx context.Context, req *GetTenantSpendPolicyRequest) (*TenantSpendPolicy, error)
+    SetTenantSpendPolicy(ctx context.Context, req *SetTenantSpendPolicyRequest) (*TenantSpendPolicy, error)
+    SubscribeSessionEvents(ctx context.Context, req *SubscribeSessionEventsRequest) (<-chan *SessionEventEnvelope, error)
+    Inference(ctx context.Context, req *InferenceRequest) (*InferenceResponse, error)
+    InferenceStream(ctx context.Context, req *InferenceRequest) (<-chan *InferenceChunk, error)
+    CreateWorkflow(ctx context.Context, req *CreateWorkflowRequest) (*WorkflowDefinition, error)
+    ListWorkflows(ctx context.Context, req *ListWorkflowsRequest) (*ListWorkflowsResponse, error)
+    GetWorkflow(ctx context.Context, req *GetWorkflowRequest) (*WorkflowDefinition, error)
+    UpdateWorkflow(ctx context.Context, req *UpdateWorkflowRequest) (*WorkflowDefinition, error)
+    DeleteWorkflow(ctx context.Context, req *DeleteWorkflowRequest) error
+    DisableFleetNode(ctx context.Context, req *DisableFleetNodeRequest) (*DisableFleetNodeResponse, error)
+    EnableFleetNode(ctx context.Context, req *EnableFleetNodeRequest) (*EnableFleetNodeResponse, error)
+    SubmitTaskArtifacts(ctx context.Context, req *SubmitTaskArtifactsRequest) (*SubmitTaskArtifactsResponse, error)
+    GetTaskArtifact(ctx context.Context, req *GetTaskArtifactRequest) (*TaskArtifact, error)
+    ListTaskArtifacts(ctx context.Context, req *ListTaskArtifactsRequest) (*ListTaskArtifactsResponse, error)
+    GetCostSettings(ctx context.Context, req *GetCostSettingsRequest) (*CostSettings, error)
+    SetCostSettings(ctx context.Context, req *SetCostSettingsRequest) (*CostSettings, error)
+    DeclareFleetPlacementSpec(ctx context.Context, req *DeclareFleetPlacementSpecRequest) (*FleetPlacementSpec, error)
+    GetFleetPlacementSpec(ctx context.Context, req *FleetPlacementSpecRequest) (*FleetPlacementSpec, error)
+    ListFleetPlacementSpecs(ctx context.Context, req *ListFleetPlacementSpecsRequest) (*ListFleetPlacementSpecsResponse, error)
+    WithdrawFleetPlacementSpec(ctx context.Context, req *FleetPlacementSpecRequest) (*WithdrawFleetPlacementSpecResponse, error)
+    GetFleetPlacementDrift(ctx context.Context, req *FleetPlacementSpecRequest) (*FleetPlacementDrift, error)
+    ListFleetPlacementConsents(ctx context.Context, req *ListFleetPlacementConsentsRequest) (*ListFleetPlacementConsentsResponse, error)
+    AnswerFleetPlacementConsent(ctx context.Context, req *AnswerFleetPlacementConsentRequest) (*FleetPlacementConsentRequest, error)
+    ListFleetPlacementActuations(ctx context.Context, req *ListFleetPlacementActuationsRequest) (*ListFleetPlacementActuationsResponse, error)
+}
 ```
 
-**Session:**
+### page
 
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Session identifier |
-| UserID | string | User identifier |
-| IPAddress | string | Client IP address |
-| UserAgent | string | Client user agent |
-| CreatedAt | time.Time | Session creation time |
-| LastActive | time.Time | Last activity time |
-| ExpiresAt | time.Time | Session expiration |
-| MFAVerified | bool | Whether MFA was completed |
+Shared pagination types: `Params` and `Envelope` (`HasMore()`).
 
-### ListSessions
+### parameterstore
 
-Lists all active sessions for the current user.
+`client.ParameterStore()`: The parameter store.
 
 ```go
-func ListSessions(ctx context.Context) (*ListSessionsResponse, error)
+type Client interface {
+    GetParameter(ctx context.Context, req *GetParameterRequest) (*GetParameterResponse, error)
+    SetParameter(ctx context.Context, req *SetParameterRequest) (*SetParameterResponse, error)
+    DeleteParameter(ctx context.Context, req *DeleteParameterRequest) (*DeleteParameterResponse, error)
+    GetParameters(ctx context.Context, req *GetParametersRequest) (*GetParametersResponse, error)
+    SetParameters(ctx context.Context, req *SetParametersRequest) (*SetParametersResponse, error)
+    DeleteParameters(ctx context.Context, req *DeleteParametersRequest) (*DeleteParametersResponse, error)
+    ListParameters(ctx context.Context, req *ListParametersRequest) (*ListParametersResponse, error)
+    SearchByTags(ctx context.Context, req *SearchByTagsRequest) (*SearchByTagsResponse, error)
+}
 ```
 
-**ListSessionsResponse:**
+### policydocuments
 
-| Field | Type | Description |
-|-------|------|-------------|
-| Sessions | []Session | List of active sessions |
-
-### RevokeSession
-
-Revokes a specific session.
+`client.PolicyDocuments()`: A tenant's signed policy documents.
 
 ```go
-func RevokeSession(ctx context.Context, sessionID string) error
+type Client interface {
+    Put(ctx context.Context, req *PutRequest) (*Document, error)
+    Get(ctx context.Context, req *GetRequest) (*Document, error)
+}
 ```
 
-### RevokeAllSessions
+### project
 
-Revokes all sessions for the current user.
+`client.Project()`: Projects.
 
 ```go
-func RevokeAllSessions(ctx context.Context) error
+type Client interface {
+    Create(ctx context.Context, req *CreateProjectRequest) (*ProjectInfo, error)
+    Get(ctx context.Context, tenantID, projectID string) (*ProjectInfo, error)
+    GetByName(ctx context.Context, tenantID, name string) (*ProjectInfo, error)
+    Update(ctx context.Context, req *UpdateProjectRequest) (*ProjectInfo, error)
+    Delete(ctx context.Context, tenantID, projectID string) error
+    List(ctx context.Context, req *ListProjectsRequest) (*ListProjectsResponse, error)
+    GrantFleetNodeRole(ctx context.Context, req *GrantFleetNodeRoleRequest) (*GrantFleetNodeRoleResponse, error)
+    RevokeFleetNodeRole(ctx context.Context, req *RevokeFleetNodeRoleRequest) (*RevokeFleetNodeRoleResponse, error)
+}
 ```
 
-### IntrospectToken
+### prompt
 
-Introspects a token (RFC 7662).
+`client.Prompts()`: A tenant's prompt overrides at the tenant and project scopes.
 
 ```go
-func IntrospectToken(ctx context.Context, token string) (*TokenIntrospection, error)
+type Client interface {
+    List(ctx context.Context, req *ListRequest) (*ListResponse, error)
+    Get(ctx context.Context, req *GetRequest) (*Record, error)
+    Effective(ctx context.Context, addr *Address) (*EffectivePrompt, error)
+    Diff(ctx context.Context, addr *Address) (*Diff, error)
+    History(ctx context.Context, addr *Address) (*History, error)
+    Put(ctx context.Context, req *PutRequest) (*Record, error)
+    Rollback(ctx context.Context, req *RollbackRequest) (*Record, error)
+    Reset(ctx context.Context, req *ResetRequest) (*Record, error)
+}
 ```
 
-**TokenIntrospection:**
+### query
 
-| Field | Type | Description |
-|-------|------|-------------|
-| Active | bool | Whether the token is active |
-| Scope | string | Token scope |
-| ClientID | string | Client identifier |
-| Username | string | Username |
-| TokenType | string | Token type (Bearer) |
-| ExpiresAt | time.Time | Token expiration |
-| IssuedAt | time.Time | Token issue time |
-| Subject | string | Subject (user ID) |
-| Audience | string | Token audience |
-| Issuer | string | Token issuer |
-
-### GetJWKS
-
-Retrieves the JSON Web Key Set for token verification.
+`client.Query()`: Queries over stored entities.
 
 ```go
-func GetJWKS(ctx context.Context) (*JWKS, error)
+type Client interface {
+    Execute(ctx context.Context, req *QueryRequest) (*QueryResponse, error)
+}
 ```
 
-**JWKS:**
+### rag
 
-| Field | Type | Description |
-|-------|------|-------------|
-| Keys | []JWK | List of public keys |
-
-**JWK:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| KTY | string | Key type (RSA, EC) |
-| Use | string | Key use (sig) |
-| KID | string | Key identifier |
-| ALG | string | Algorithm |
-| N | string | RSA modulus (for RSA keys) |
-| E | string | RSA exponent (for RSA keys) |
-| CRV | string | Curve name (for EC keys) |
-| X | string | X coordinate (for EC keys) |
-| Y | string | Y coordinate (for EC keys) |
-
-### GetOpenIDConfiguration
-
-Retrieves the OpenID Connect discovery document.
+`client.RAG()`: Retrieval-augmented generation.
 
 ```go
-func GetOpenIDConfiguration(ctx context.Context) (*OpenIDConfiguration, error)
+type Client interface {
+    Query(ctx context.Context, req *QueryRequest) (*QueryResponse, error)
+    BuildContext(ctx context.Context, req *BuildContextRequest) (*BuildContextResponse, error)
+}
 ```
 
-**OpenIDConfiguration:**
+### rbac
 
-| Field | Type | Description |
-|-------|------|-------------|
-| Issuer | string | Authorization server issuer |
-| AuthorizationEndpoint | string | OAuth2 authorization endpoint |
-| TokenEndpoint | string | OAuth2 token endpoint |
-| UserinfoEndpoint | string | OIDC userinfo endpoint |
-| JWKSURI | string | JSON Web Key Set URL |
-| ScopesSupported | []string | Supported OAuth2 scopes |
-| ResponseTypesSupported | []string | Supported response types |
-| GrantTypesSupported | []string | Supported grant types |
-| TokenEndpointAuthMethodsSupported | []string | Supported token auth methods |
-| ClaimsSupported | []string | Supported claims |
-| MFASupported | bool | Whether MFA is supported |
+`client.Security().RBAC()`: Role-based access control.
 
----
+```go
+type Client interface {
+    CreateRole(ctx context.Context, req *CreateRoleRequest) (*CreateRoleResponse, error)
+    DeleteRole(ctx context.Context, req *DeleteRoleRequest) (*DeleteRoleResponse, error)
+    ListRoles(ctx context.Context, req *ListRolesRequest) (*ListRolesResponse, error)
+    AssignRole(ctx context.Context, req *AssignRoleRequest) (*AssignRoleResponse, error)
+    RevokeRole(ctx context.Context, req *RevokeRoleRequest) (*RevokeRoleResponse, error)
+}
+```
+
+### registry
+
+`client.Registry()`: Lease-based service-instance endpoints: register, renew, deregister, resolve, watch.
+
+```go
+type Client interface {
+    Register(ctx context.Context, req *RegisterRequest) (*RegisterResponse, error)
+    Renew(ctx context.Context, leaseID int64) (*RenewResponse, error)
+    Deregister(ctx context.Context, leaseID int64) error
+    Resolve(ctx context.Context, service string) (*ResolveResponse, error)
+    Watch(ctx context.Context, req *WatchRequest) (<-chan Event, error)
+}
+```
+
+### scheduler
+
+`client.Scheduler()`: The scheduler.
+
+```go
+type Client interface {
+    CreateJob(ctx context.Context, req *CreateJobRequest) (*CreateJobResponse, error)
+    GetJob(ctx context.Context, jobID uint64) (*JobInfo, error)
+    UpdateJob(ctx context.Context, req *UpdateJobRequest) (*JobInfo, error)
+    DeleteJob(ctx context.Context, jobID uint64) error
+    DeleteJobWithOptions(ctx context.Context, req *DeleteJobRequest) (*DeleteJobResponse, error)
+    ListJobs(ctx context.Context, opts *ListJobsOptions) (*ListJobsResponse, error)
+    TriggerJob(ctx context.Context, jobID uint64) (*TriggerJobResponse, error)
+    PauseJob(ctx context.Context, jobID uint64) (*PauseJobResponse, error)
+    ResumeJob(ctx context.Context, jobID uint64) (*ResumeJobResponse, error)
+    CancelJob(ctx context.Context, jobID uint64, reason string) (*CancelJobResponse, error)
+    GetJobHistory(ctx context.Context, jobID uint64, opts *HistoryOptions) (*JobHistoryResponse, error)
+    GetStatus(ctx context.Context) (*SchedulerStatus, error)
+    RegisterNode(ctx context.Context, req *RegisterNodeRequest) (*NodeInfo, error)
+    RenewNode(ctx context.Context, nodeID string) error
+    DeregisterNode(ctx context.Context, nodeID string) error
+    GetNode(ctx context.Context, nodeID string) (*NodeInfo, error)
+    ListNodes(ctx context.Context) ([]*NodeInfo, error)
+    CordonNode(ctx context.Context, nodeID string) (*NodeInfo, error)
+    UncordonNode(ctx context.Context, nodeID string) (*NodeInfo, error)
+    DrainNode(ctx context.Context, nodeID string) ([]*Placement, error)
+    Place(ctx context.Context, req *PlacementRequest) (*PlaceResult, error)
+    Release(ctx context.Context, workloadID string) error
+    GetPlacement(ctx context.Context, workloadID string) (*Placement, error)
+    ListPlacements(ctx context.Context, filter *PlacementFilter) ([]*Placement, error)
+}
+```
+
+```go
+type RemoteRunClient interface {
+    ListRemoteRuns(ctx context.Context, handlers []string) ([]*RemoteRun, error)
+    CompleteRemoteRun(ctx context.Context, req *CompleteRemoteRunRequest) error
+}
+```
+
+### sdlc
+
+`client.SDLC()`: SDLC forge bindings and deliveries.
+
+```go
+type Client interface {
+    Bind(ctx context.Context, req *BindRequest) (*ProjectBinding, error)
+    Unbind(ctx context.Context, tenantID, projectID string) error
+    Binding(ctx context.Context, tenantID, projectID string) (*ProjectBinding, error)
+    Delivery(ctx context.Context, tenantID, taskID string) (*Delivery, error)
+    ListForges(ctx context.Context) (*ListForgesResponse, error)
+    Onboard(ctx context.Context, tenantID, projectID string) (*OnboardingReport, error)
+    OnboardRepo(ctx context.Context, req *RepoOnboardRequest) (*RepoOnboardingReport, error)
+    Conformance(ctx context.Context, tenantID, projectID string) (*ConformanceReport, error)
+    OpenWork(ctx context.Context, tenantID, projectID string) (*OpenWork, error)
+    Reviewer(ctx context.Context, tenantID, projectID string, pullRequest int) (*ReviewerSelection, error)
+    SetReviewer(ctx context.Context, req *SetReviewerRequest) (*ReviewerSelection, error)
+    ClearReviewer(ctx context.Context, tenantID, projectID string, pullRequest int) (*ReviewerSelection, error)
+    FileIssue(ctx context.Context, req *FileIssueRequest) (*ForgeIssue, error)
+    Collaborators(ctx context.Context, tenantID, projectID string) (*CollaboratorsResponse, error)
+    AdoptIssue(ctx context.Context, req *AdoptIssueRequest) (*Adoption, error)
+    WorkerImageStatus(ctx context.Context) (*WorkerImageStatus, error)
+    RefreshWorkerImage(ctx context.Context) (*WorkerImageStatus, error)
+}
+```
+
+### secrets
+
+`client.Security().Secrets()`: Secrets.
+
+```go
+type Client interface {
+    Store(ctx context.Context, req *StoreSecretRequest) (*StoreSecretResponse, error)
+    Get(ctx context.Context, path string, opts ...GetOption) (*Secret, error)
+    GetWithBytes(ctx context.Context, path, field string, fn func([]byte) error, opts ...GetOption) error
+    List(ctx context.Context, prefix string) (*ListSecretsResponse, error)
+    Delete(ctx context.Context, path string) error
+    Ensure(ctx context.Context, req *EnsureSecretRequest) (*EnsureSecretResponse, error)
+    GetVersion(ctx context.Context, req *GetSecretVersionRequest) (*SecretVersionInfo, error)
+    ListVersions(ctx context.Context, secretID string) (*ListSecretVersionsResponse, error)
+    Rotate(ctx context.Context, req *RotateSecretRequest) (*RotateSecretResponse, error)
+    Rollback(ctx context.Context, req *RollbackSecretRequest) (*RollbackSecretResponse, error)
+    UpdateStatus(ctx context.Context, req *UpdateSecretStatusRequest) error
+    SetRotationPolicy(ctx context.Context, req *SetRotationPolicyRequest) error
+    GetRotationPolicy(ctx context.Context, secretID string) (*RotationPolicy, error)
+}
+```
+
+### services
+
+`client.Services()`: The service plane: deploy, undeploy, redeploy, start, stop, resume, restart, and reads.
+
+```go
+type Client interface {
+    Deploy(ctx context.Context, manifest *SignedManifest) (*Record, error)
+    Redeploy(ctx context.Context, release *SignedRelease) (*Record, error)
+    Undeploy(ctx context.Context, name string) error
+    Start(ctx context.Context, name string) (*Record, error)
+    Stop(ctx context.Context, name string) (*Record, error)
+    Resume(ctx context.Context, name string) (*Record, error)
+    Restart(ctx context.Context, name string) (*Record, error)
+}
+```
+
+### spend
+
+Shared spend-policy types: `AccountPolicy`, `Limits`, `Window`, `BreakerPolicy`.
+
+### ssh
+
+`client.Security().SSH()`: SSH keys, known hosts, authorized keys and sessions. `ssh.Client` is an alias of the go-xkms SSH client; `ssh.NewClient(t)` builds it over a transport.
+
+### timeseries
+
+`client.TimeSeries()`: Time-series writes and queries.
+
+```go
+type Client interface {
+    Write(ctx context.Context, req *WriteRequest) error
+    Query(ctx context.Context, req *QueryRequest) (*QueryResponse, error)
+    SetRetention(ctx context.Context, req *SetRetentionRequest) error
+    GetRetention(ctx context.Context, req *GetRetentionRequest) (*GetRetentionResponse, error)
+}
+```
+
+### transaction
+
+`client.Transaction()`: Compare-and-swap transactions.
+
+```go
+type Client interface {
+    Execute(ctx context.Context, req *TxnRequest) (*TxnResponse, error)
+}
+```
+
+### trust
+
+`client.Security().Trust()`: Request and response types of the trust service. `Security().Trust()` returns `TrustService`: `PublishDANE`, `CrossSignedRootPool`, `CrossSignedRoots`, `AutoImportAIA`, `Bootstrap()`.
+
+### vector
+
+`client.Vector()`: Vector collections and search.
+
+```go
+type Client interface {
+    CreateNamespace(ctx context.Context, req *CreateNamespaceRequest) (*CreateNamespaceResponse, error)
+    DeleteNamespace(ctx context.Context, req *DeleteNamespaceRequest) (*DeleteNamespaceResponse, error)
+    ListNamespaces(ctx context.Context, req *ListNamespacesRequest) (*ListNamespacesResponse, error)
+    GetNamespaceInfo(ctx context.Context, req *GetNamespaceInfoRequest) (*GetNamespaceInfoResponse, error)
+    Upsert(ctx context.Context, req *UpsertRequest) (*UpsertResponse, error)
+    BatchUpsert(ctx context.Context, req *BatchUpsertRequest) (*BatchUpsertResponse, error)
+    Get(ctx context.Context, req *GetRequest) (*GetResponse, error)
+    Delete(ctx context.Context, req *DeleteRequest) (*DeleteResponse, error)
+    BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*BatchDeleteResponse, error)
+    List(ctx context.Context, req *ListVectorsRequest) (*ListVectorsResponse, error)
+    UpdateMetadata(ctx context.Context, req *UpdateMetadataRequest) (*UpdateMetadataResponse, error)
+    SearchSimilar(ctx context.Context, req *SearchSimilarRequest) (*SearchSimilarResponse, error)
+    SearchByID(ctx context.Context, req *SearchByIDRequest) (*SearchByIDResponse, error)
+    HybridSearch(ctx context.Context, req *HybridSearchRequest) (*HybridSearchResponse, error)
+    SearchByMetadata(ctx context.Context, req *SearchByMetadataRequest) (*SearchByMetadataResponse, error)
+    RebuildIndex(ctx context.Context, req *RebuildIndexRequest) (*RebuildIndexResponse, error)
+    GetIndexProgress(ctx context.Context, req *GetIndexProgressRequest) (*GetIndexProgressResponse, error)
+    Export(ctx context.Context, req *ExportRequest) ([]*ExportResponse, error)
+    Import(ctx context.Context, batches []*ImportRequest) (*ImportResponse, error)
+    Compact(ctx context.Context, req *CompactRequest) (*CompactResponse, error)
+    GetCompactionProgress(ctx context.Context, req *GetCompactionProgressRequest) (*GetCompactionProgressResponse, error)
+    GetStats(ctx context.Context, req *GetStatsRequest) (*GetStatsResponse, error)
+}
+```
 
 ## Seal and unseal
 
-There is no `SealClient` (#1559). Seal, unseal, init, rekey and status go
-through `Security().Barrier()`, which returns `QRDBBarrierClient`, the
-re-export of go-qrdb's `BarrierClient`.
-
----
-
-## KMSClient
-
-Provides key management operations.
-
-### GenerateKey
-
-Generates a new encryption key.
-
-```go
-func GenerateKey(ctx context.Context, req *GenerateKeyRequest) (*GenerateKeyResponse, error)
-```
-
-**GenerateKeyRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Name | string | Key name |
-| Algorithm | KeyAlgorithm | Key algorithm |
-| Usage | []KeyUsage | Permitted key usages |
-
-**KeyAlgorithm values:**
-
-- AlgorithmAES256GCM
-- AlgorithmChaCha20Poly1305
-- AlgorithmRSA2048
-- AlgorithmRSA4096
-- AlgorithmECDSAP256
-- AlgorithmECDSAP384
-- AlgorithmED25519
-
-**KeyUsage values:**
-
-- KeyUsageEncrypt
-- KeyUsageDecrypt
-- KeyUsageSign
-- KeyUsageVerify
-- KeyUsageWrap
-- KeyUsageUnwrap
-
-**GenerateKeyResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| KeyID | string | Generated key identifier |
-| Version | int | Key version (starts at 1) |
-| Algorithm | KeyAlgorithm | Algorithm used |
-
-### GetKey
-
-Retrieves key metadata.
-
-```go
-func GetKey(ctx context.Context, keyID string) (*KeyInfo, error)
-```
-
-**KeyInfo:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| KeyID | string | Key identifier |
-| Name | string | Key name |
-| Algorithm | KeyAlgorithm | Key algorithm |
-| Version | int | Current version |
-| Usage | []KeyUsage | Permitted usages |
-| CreatedAt | time.Time | Creation timestamp |
-| RotatedAt | time.Time | Last rotation timestamp |
-
-### ListKeys
-
-Lists all keys.
-
-```go
-func ListKeys(ctx context.Context) (*ListKeysResponse, error)
-```
-
-**ListKeysResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Keys | []KeyInfo | List of key metadata |
-
-### RotateKey
-
-Rotates a key to a new version.
-
-```go
-func RotateKey(ctx context.Context, keyID string) (*RotateKeyResponse, error)
-```
-
-**RotateKeyResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| KeyID | string | Key identifier |
-| NewVersion | int | New version number |
-
-### DeleteKey
-
-Deletes a key.
-
-```go
-func DeleteKey(ctx context.Context, keyID string) error
-```
-
----
-
-## SecretsClient
-
-Provides secrets management operations.
-
-`client.Security().Secrets()` returns the client of a connected `Client`. A consumer that
-owns its own `quicbaas.Transport` builds the same client with
-`quicbaas.NewSecretsClient(t)` (nil for a nil transport). Every request and
-response type, including `EnsureSecretRequest`, `EnsureSecretResponse` and
-`SecretStatus` (`SecretStatusEnabled`, `SecretStatusDisabled`,
-`SecretStatusDeleted`), is named from the root package, so no generated
-`api/proto` type is needed.
-
-A custom transport answers the `GetData` verb behind `GetWithBytes` with a
-`*quicbaas.GetSecretDataResponse` holding the stored payload; any other
-response type is refused.
-
-### Store
-
-Stores a secret.
-
-```go
-func Store(ctx context.Context, req *StoreSecretRequest) (*StoreSecretResponse, error)
-```
-
-**StoreSecretRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Path | string | Secret path |
-| Data | map[string]interface{} | Secret data |
-| Metadata | map[string]string | Optional metadata |
-
-**StoreSecretResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Version | int | Secret version |
-
-**Example:**
-
-```go
-resp, err := client.Security().Secrets().Store(ctx, &quicbaas.StoreSecretRequest{
-    Path: "database/postgres",
-    Data: map[string]interface{}{
-        "username": "admin",
-        "password": "secret123",
-    },
-})
-```
-
-### Get
-
-Retrieves a secret.
-
-```go
-func Get(ctx context.Context, path string, opts ...SecretOption) (*Secret, error)
-```
-
-**SecretOption:**
-
-| Option | Description |
-|--------|-------------|
-| WithSecretVersion(version int) | Retrieve a specific version |
-
-**Secret:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Path | string | Secret path |
-| Data | map[string]interface{} | Secret data |
-| Metadata | map[string]string | Associated metadata |
-| Version | int | Secret version |
-| CreatedAt | time.Time | Creation timestamp |
-
-### List
-
-Lists secrets under a path prefix.
-
-```go
-func List(ctx context.Context, prefix string) (*ListSecretsResponse, error)
-```
-
-**ListSecretsResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Paths | []string | List of secret paths |
-
-### Delete
-
-Deletes a secret.
-
-```go
-func Delete(ctx context.Context, path string) error
-```
-
----
+There is no seal client. Seal, unseal, init, rekey and status go through `Security().Barrier()`, which returns `QRDBBarrierClient`, the re-export of go-qrdb's `BarrierClient`.
 
 ## DEKClient
 
@@ -1252,13 +1144,11 @@ err = deks.SetDEKSafety(ctx, &quicbaas.SetDEKSafetyRequest{
 })
 ```
 
----
-
 ## QRDBDEKClient
 
 The re-export of go-qrdb's DEK service (`transport.DEKClient`): the caller's
 per-tenant data encryption keyring, a versioned set of AES-256-GCM keys that
-never leave the server (#1653).
+never leave the server.
 
 `client.Security().TenantDEK()` returns it on all six transports. gRPC, Unix
 and embedded reach the go-qrdb SDK client's `DEK()`; REST, QUIC and MCP reach
@@ -1289,1204 +1179,27 @@ if err != nil {
 status, err := dek.TenantDEKRotate(ctx, &quicbaas.QRDBTenantDEKRequest{})
 ```
 
----
+## Errors
 
-## CryptoClient
+Package `sdk/go/errors` returns `*QBError` (`Code`, `Op`, `Message`, `Err`, `Context`). `Code(err)` returns the `ErrorCode`, and the `Is*` helpers test for one: `IsNotFound`, `IsAlreadyExists`, `IsConflict`, `IsInvalidInput`, `IsUnauthorized`, `IsForbidden`, `IsTimeout`, `IsCanceled`, `IsUnavailable`, `IsUnimplemented`, `IsSealed`, `IsRetryable`, `IsClientError`, `IsServerError`, `IsPasswordLoginUnsupported`, `IsWriterClassRefused`.
 
-Provides encryption/decryption as a service.
-
-### Encrypt
-
-Encrypts data using a managed key.
-
-```go
-func Encrypt(ctx context.Context, req *EncryptRequest) (*EncryptResponse, error)
-```
-
-**EncryptRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| KeyID | string | Key identifier |
-| Plaintext | []byte | Data to encrypt |
-| Context | []byte | Optional additional authenticated data (AAD) |
-
-**EncryptResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Ciphertext | []byte | Encrypted data |
-| KeyVersion | int | Key version used |
-
-### Decrypt
-
-Decrypts data using a managed key.
-
-```go
-func Decrypt(ctx context.Context, req *DecryptRequest) (*DecryptResponse, error)
-```
-
-**DecryptRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| KeyID | string | Key identifier |
-| Ciphertext | []byte | Data to decrypt |
-| Context | []byte | AAD used during encryption |
-
-**DecryptResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Plaintext | []byte | Decrypted data |
-
-### Sign
-
-Signs data using a managed key.
-
-```go
-func Sign(ctx context.Context, req *SignRequest) (*SignResponse, error)
-```
-
-**SignRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| KeyID | string | Key identifier |
-| Data | []byte | Data to sign |
-| HashAlg | HashAlgorithm | HashSHA256, HashSHA384, or HashSHA512 |
-
-**SignResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Signature | []byte | Digital signature |
-| KeyVersion | int | Key version used |
-
-### Verify
-
-Verifies a signature.
-
-```go
-func Verify(ctx context.Context, req *VerifyRequest) (*VerifyResponse, error)
-```
-
-**VerifyRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| KeyID | string | Key identifier |
-| Data | []byte | Original data |
-| Signature | []byte | Signature to verify |
-| HashAlg | HashAlgorithm | Hash algorithm used |
-
-**VerifyResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Valid | bool | Whether signature is valid |
-
----
-
-## VectorClient
-
-Provides vector similarity search operations.
-
-### Insert
-
-Inserts a vector into a collection.
-
-```go
-func Insert(ctx context.Context, req *VectorInsertRequest) (*VectorInsertResponse, error)
-```
-
-**VectorInsertRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Collection | string | Collection name |
-| ID | string | Vector identifier |
-| Vector | []float32 | Vector embedding |
-| Metadata | map[string]interface{} | Optional metadata |
-
-**VectorInsertResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Inserted vector ID |
-
-**Example:**
-
-```go
-resp, err := client.Vector().Insert(ctx, &quicbaas.VectorInsertRequest{
-    Collection: "documents",
-    ID:         "doc-123",
-    Vector:     []float32{0.1, 0.2, 0.3, ...},
-    Metadata: map[string]interface{}{
-        "title": "Example Document",
-    },
-})
-```
-
-### Search
-
-Searches for similar vectors.
-
-```go
-func Search(ctx context.Context, req *VectorSearchRequest) (*VectorSearchResponse, error)
-```
-
-**VectorSearchRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Collection | string | Collection name |
-| Vector | []float32 | Query vector |
-| TopK | int | Number of results to return |
-| Filter | map[string]interface{} | Optional metadata filter |
-
-**VectorSearchResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Results | []VectorSearchResult | Matching vectors |
-
-**VectorSearchResult:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Vector identifier |
-| Score | float32 | Similarity score |
-| Vector | []float32 | The vector |
-| Metadata | map[string]interface{} | Associated metadata |
-
-**Example:**
-
-```go
-resp, err := client.Vector().Search(ctx, &quicbaas.VectorSearchRequest{
-    Collection: "documents",
-    Vector:     queryVector,
-    TopK:       10,
-})
-for _, result := range resp.Results {
-    fmt.Printf("ID: %s, Score: %f\n", result.ID, result.Score)
-}
-```
-
-### Delete
-
-Deletes a vector from a collection.
-
-```go
-func Delete(ctx context.Context, req *VectorDeleteRequest) error
-```
-
-**VectorDeleteRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Collection | string | Collection name |
-| ID | string | Vector identifier |
-
----
-
-## TimeSeriesClient
-
-Provides time-series data operations.
-
-### Write
-
-Writes a time-series data point.
-
-```go
-func Write(ctx context.Context, req *TimeSeriesWriteRequest) error
-```
-
-**TimeSeriesWriteRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Metric | string | Metric name (required) |
-| Tags | map[string]string | Optional key-value tags |
-| Timestamp | time.Time | Data point timestamp (required) |
-| Value | float64 | Numeric value |
-
-**Example:**
-
-```go
-err := client.TimeSeries().Write(ctx, &quicbaas.TimeSeriesWriteRequest{
-    Metric:    "cpu_usage",
-    Tags:      map[string]string{"host": "server-1"},
-    Timestamp: time.Now(),
-    Value:     75.5,
-})
-```
-
-### Query
-
-Queries time-series data with optional aggregation.
-
-```go
-func Query(ctx context.Context, req *TimeSeriesQueryRequest) (*TimeSeriesQueryResponse, error)
-```
-
-**TimeSeriesQueryRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Metric | string | Metric name (required) |
-| Tags | map[string]string | Optional tag filters |
-| Start | time.Time | Start of time range (required) |
-| End | time.Time | End of time range (required) |
-| Aggregate | AggregateFunction | Aggregation function |
-| Interval | time.Duration | Aggregation bucket size |
-
-**AggregateFunction values:**
-
-- AggregateNone - Raw data points
-- AggregateSum - Sum of values
-- AggregateAvg - Average of values
-- AggregateMin - Minimum value
-- AggregateMax - Maximum value
-- AggregateCount - Count of values
-
-**TimeSeriesQueryResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Series | []TimeSeriesPoint | Resulting data points |
-
-**TimeSeriesPoint:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Timestamp | time.Time | Data point timestamp |
-| Value | float64 | Numeric value |
-
-**Example:**
-
-```go
-resp, err := client.TimeSeries().Query(ctx, &quicbaas.TimeSeriesQueryRequest{
-    Metric:    "cpu_usage",
-    Tags:      map[string]string{"host": "server-1"},
-    Start:     time.Now().Add(-1 * time.Hour),
-    End:       time.Now(),
-    Aggregate: quicbaas.AggregateAvg,
-    Interval:  5 * time.Minute,
-})
-for _, point := range resp.Series {
-    fmt.Printf("%s: %f\n", point.Timestamp, point.Value)
-}
-```
-
----
-
-## BackupClient
-
-Provides backup and restore operations.
-
-### Create
-
-Asks the backup service for a full backup in its configured backup storage.
-
-```go
-func Create(ctx context.Context, req *BackupRequest) (*BackupResponse, error)
-```
-
-**BackupRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Destination | string | Must be left unset |
-| Compress | bool | Must be left unset |
-| Encrypt | bool | Must be left unset |
-
-The service writes to its configured backup storage with its configured compression and encryption settings, so `Create` refuses a request that sets `Destination`, `Compress` or `Encrypt` with an `InvalidInput` error. `&BackupRequest{}` requests a full backup.
-
-**BackupResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| BackupID | string | Unique backup identifier |
-| Size | int64 | Backup size in bytes |
-| Duration | time.Duration | Always zero: the service does not report it |
-| CreatedAt | time.Time | Creation timestamp |
-| Status | string | The service's status for the backup, such as `completed` |
-
-**Example:**
-
-```go
-resp, err := client.Backup().Create(ctx, &quicbaas.BackupRequest{})
-fmt.Printf("Backup created: %s (%d bytes)\n", resp.BackupID, resp.Size)
-```
-
-### Restore
-
-Restores data from a backup.
-
-```go
-func Restore(ctx context.Context, req *RestoreRequest) (*RestoreResponse, error)
-```
-
-**RestoreRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| BackupID | string | Backup ID to restore (required) |
-| Source | string | Not supported: the service restores only by backup ID, so a non-empty Source is refused with an invalid-input error before any call; restore by BackupID |
-
-**RestoreResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Restored | bool | True only when the service reports the restore as completed (status "completed") |
-| JobID | string | Restore job ID, as the service reports it |
-| Status | string | Restore job status, as the service reports it; a restore still running returns Restored false and no error |
-| Duration | time.Duration | Always zero: the service reports no restore duration |
-
-### List
-
-Lists all available backups.
-
-```go
-func List(ctx context.Context) (*ListBackupsResponse, error)
-```
-
-**ListBackupsResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Backups | []BackupInfo | List of available backups |
-
-**BackupInfo:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Backup identifier |
-| Size | int64 | Backup size in bytes |
-| CreatedAt | time.Time | Creation timestamp |
-| Encrypted | bool | Always false: the service does not report a backup's encryption state |
-
----
-
-## IAMClient
-
-The IAMClient provides Identity and Access Management (IAM) with Attribute-Based Access Control (ABAC).
-
-```go
-iam := client.Identity().IAM()
-```
-
-### IAMClient Interface
-
-```go
-type IAMClient interface {
-    Tenant() TenantClient   // Multi-tenant management
-    User() UserClient       // User CRUD and role assignment
-    Role() RoleClient       // Role CRUD with permissions
-    Policy() PolicyClient   // ABAC policy management
-    PEP() PEPClient         // Policy Enforcement Point (authorization)
-    App() AppClient         // OAuth2 application management
-    Session() SessionClient // Session management
-    Audit() AuditClient     // Audit log queries
-    GDPR() GDPRClient       // GDPR compliance (consent, export, deletion)
-    Admin() AdminClient     // Delegated administration
-}
-```
-
----
-
-### TenantClient
-
-Manages multi-tenant operations.
-
-```go
-tenant := client.Identity().IAM().Tenant()
-```
-
-#### Create
-
-Creates a new tenant.
-
-```go
-func Create(ctx context.Context, req *CreateTenantRequest) (*Tenant, error)
-```
-
-**CreateTenantRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Tenant identifier (optional; generated when empty) |
-| Name | string | Tenant name |
-| DisplayName | string | Human-readable display name (optional) |
-| Description | string | Free-form description (optional) |
-| Settings | map[string]string | Tenant settings |
-| Metadata | map[string]string | Custom metadata |
-| IsolationType | TenantIsolationType | Engine isolation strategy. **Create-only** |
-| EngineQuotas | *EngineQuotas | Engine-level resource limits applied at creation |
-| EngineEntitlements | *EngineEntitlements | Engine-level feature entitlements applied at creation |
-
-The last three are the engine-side provisioning knobs. They are optional and
-default to the engine's configured behavior, so existing callers are
-unaffected; they travel identically on every transport (embedded, gRPC, Unix,
-REST, QUIC, MCP).
-
-`IsolationType` is create-only because the engine binds a tenant's isolation
-when the tenant is created — there is no update path, since changing strategy
-would mean relocating the tenant's data. `TenantIsolationPrefix` is the
-default; `TenantIsolationBarrier`, `TenantIsolationVolume` and
-`TenantIsolationRaft` give successively stronger separation.
-
-A nil `EngineQuotas`/`EngineEntitlements` means "leave the engine's configured
-defaults alone". That is deliberately distinct from a non-nil empty struct,
-which sets every limit to the system default and denies every feature.
-
-`EngineQuotas` is a **limits-only** view of the engine's `Quotas`, not an alias
-of it. The engine's struct also carries the `Current*` usage counters it
-maintains as consumption changes; those are outputs, and the gRPC create
-request models limits only. Naming just the limits makes the accepted
-create-time field set identical on every transport by construction: a Go caller
-cannot set a counter, and strict decoding rejects `current_*` on the wire.
-`(*EngineQuotas).Quotas()` widens it to the engine struct with the counters at
-zero. Correct a counter with `UpdateQuotas`, never with tenant create.
-
-`EngineEntitlements` stays a direct alias of the engine's `Entitlements`: every
-field on it is a grant, so there is nothing output-only to exclude.
-
-```go
-tenant, err := client.Identity().IAM().Tenant().Create(ctx, &iam.CreateTenantRequest{
-    ID:            "acme-corp",
-    Name:          "Acme Corporation",
-    IsolationType: iam.TenantIsolationBarrier,
-    EngineQuotas: &iam.EngineQuotas{
-        MaxDatabases:    20,
-        MaxStorageBytes: 100 << 30,
-    },
-    EngineEntitlements: &iam.EngineEntitlements{
-        AllowedIsolationModes: []string{"prefix", "barrier"},
-        AllowDedicatedRaft:    true,
-    },
-})
-```
-
-All three names are exported by `sdk/go/client/iam`, so a consumer that may
-only import `quicbaas/sdk/go/*` can name them. `TenantIsolationType` and
-`EngineEntitlements` are aliases of the engine's own types and are therefore
-assignable to and from them; `EngineQuotas` is a distinct limits-only struct
-(see above) — convert with `(*EngineQuotas).Quotas()` when an engine `Quotas`
-value is needed.
-
-#### Get
-
-Retrieves a tenant by ID.
-
-```go
-func Get(ctx context.Context, tenantID string) (*Tenant, error)
-```
-
-#### Update
-
-Updates an existing tenant.
-
-```go
-func Update(ctx context.Context, tenantID string, req *UpdateTenantRequest) (*Tenant, error)
-```
-
-#### Delete
-
-Deletes a tenant.
-
-```go
-func Delete(ctx context.Context, tenantID string) error
-```
-
-#### List
-
-Lists all tenants.
-
-```go
-func List(ctx context.Context, opts ...ListOption) (*ListTenantsResponse, error)
-```
-
----
-
-### UserClient
-
-Manages user operations and role assignments.
-
-```go
-user := client.Identity().IAM().User()
-```
-
-#### Create
-
-Creates a new user.
-
-```go
-func Create(ctx context.Context, req *CreateUserRequest) (*User, error)
-```
-
-**CreateUserRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Username | string | Unique username |
-| Email | string | Email address |
-| FirstName | string | First name |
-| LastName | string | Last name |
-| Password | string | Initial password |
-| TenantID | string | Tenant ID |
-| Enabled | bool | Whether user is enabled |
-
-#### Get
-
-Retrieves a user by ID.
-
-```go
-func Get(ctx context.Context, userID string) (*User, error)
-```
-
-#### Update
-
-Updates an existing user.
-
-```go
-func Update(ctx context.Context, userID string, req *UpdateUserRequest) (*User, error)
-```
-
-#### Delete
-
-Deletes a user.
-
-```go
-func Delete(ctx context.Context, userID string) error
-```
-
-#### List
-
-Lists users with pagination.
-
-```go
-func List(ctx context.Context, opts ...ListOption) (*ListUsersResponse, error)
-```
-
-#### AssignRole
-
-Assigns a role to a user.
-
-```go
-func AssignRole(ctx context.Context, userID, roleID string) error
-```
-
-#### RemoveRole
-
-Removes a role from a user.
-
-```go
-func RemoveRole(ctx context.Context, userID, roleID string) error
-```
-
-#### ListRoles
-
-Lists roles assigned to a user.
-
-```go
-func ListRoles(ctx context.Context, userID string) (*ListRolesResponse, error)
-```
-
----
-
-### RoleClient
-
-Manages role operations with permission bundles.
-
-```go
-role := client.Identity().IAM().Role()
-```
-
-#### Create
-
-Creates a new role.
-
-```go
-func Create(ctx context.Context, req *CreateRoleRequest) (*Role, error)
-```
-
-**CreateRoleRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Name | string | Role name |
-| Description | string | Description |
-| Permissions | []string | Permission strings |
-| TenantID | string | Tenant ID |
-
-#### Get
-
-Retrieves a role by ID.
-
-```go
-func Get(ctx context.Context, roleID string) (*Role, error)
-```
-
-#### Update
-
-Updates an existing role.
-
-```go
-func Update(ctx context.Context, roleID string, req *UpdateRoleRequest) (*Role, error)
-```
-
-#### Delete
-
-Deletes a role.
-
-```go
-func Delete(ctx context.Context, roleID string) error
-```
-
-#### List
-
-Lists roles with pagination.
-
-```go
-func List(ctx context.Context, opts ...ListOption) (*ListRolesResponse, error)
-```
-
-#### AddPermission
-
-Adds a permission to a role.
-
-```go
-func AddPermission(ctx context.Context, roleID, permission string) error
-```
-
-#### RemovePermission
-
-Removes a permission from a role.
-
-```go
-func RemovePermission(ctx context.Context, roleID, permission string) error
-```
-
-#### ListPermissions
-
-Lists permissions in a role.
-
-```go
-func ListPermissions(ctx context.Context, roleID string) (*ListPermissionsResponse, error)
-```
-
----
-
-### PolicyClient
-
-Manages ABAC (Attribute-Based Access Control) policies.
-
-```go
-policy := client.Identity().IAM().Policy()
-```
-
-#### Create
-
-Creates a new ABAC policy.
-
-```go
-func Create(ctx context.Context, req *CreatePolicyRequest) (*Policy, error)
-```
-
-**CreatePolicyRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Name | string | Policy name |
-| Description | string | Description |
-| Effect | string | "allow" or "deny" |
-| Priority | int | Evaluation priority (higher first) |
-| Subjects | PolicySubjects | Who the policy applies to |
-| Actions | []string | Actions to match |
-| Resources | []string | Resources to match |
-| Conditions | []PolicyCondition | Conditions for evaluation |
-| TenantID | string | Tenant ID |
-
-**PolicySubjects:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Users | []string | User IDs |
-| Groups | []string | Names matched against the subject's `groups` claim (the names of its roles) |
-| Roles | []string | Role IDs |
-| Attributes | map[string]string | Attribute requirements |
-
-**PolicyCondition:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Field | string | Attribute field to check |
-| Operator | string | Comparison operator (eq, ne, in, contains, etc.) |
-| Value | interface{} | Value to compare against |
-
-#### Get
-
-Retrieves a policy by ID.
-
-```go
-func Get(ctx context.Context, policyID string) (*Policy, error)
-```
-
-#### Update
-
-Updates an existing policy.
-
-```go
-func Update(ctx context.Context, policyID string, req *UpdatePolicyRequest) (*Policy, error)
-```
-
-#### Delete
-
-Deletes a policy.
-
-```go
-func Delete(ctx context.Context, policyID string) error
-```
-
-#### List
-
-Lists policies with pagination.
-
-```go
-func List(ctx context.Context, opts ...ListOption) (*ListPoliciesResponse, error)
-```
-
-#### Validate
-
-Validates a policy for correctness without saving.
-
-```go
-func Validate(ctx context.Context, policy *Policy) (*ValidationResult, error)
-```
-
-#### Test
-
-Tests a policy against sample authorization requests.
-
-```go
-func Test(ctx context.Context, policyID string, testCases []PolicyTestCase) (*PolicyTestResult, error)
-```
-
-**Example - Creating an ABAC Policy:**
-
-```go
-policy, err := client.Identity().IAM().Policy().Create(ctx, &iam.CreatePolicyRequest{
-    Name:        "engineering-data-access",
-    Description: "Allow engineers to read data resources",
-    Effect:      "allow",
-    Priority:    100,
-    Subjects: iam.PolicySubjects{
-        Roles: []string{"engineer"},
-    },
-    Actions:   []string{"read", "list"},
-    Resources: []string{"data/*"},
-    Conditions: []iam.PolicyCondition{
-        {
-            Field:    "request.ip",
-            Operator: "in_cidr",
-            Value:    "10.0.0.0/8",
-        },
-        {
-            Field:    "time.hour",
-            Operator: "between",
-            Value:    []int{9, 17}, // Business hours
-        },
-    },
-    TenantID: "tenant-123",
-})
-```
-
----
-
-### PEPClient (Policy Enforcement Point)
-
-Provides sub-5μs authorization checks for enforcing ABAC policies.
-
-```go
-pep := client.Identity().IAM().PEP()
-```
-
-#### Check
-
-Checks if a single authorization request is allowed.
-
-```go
-func Check(ctx context.Context, req *CheckRequest) (*CheckResponse, error)
-```
-
-**CheckRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Subject | string | User or service making the request |
-| Action | string | Action being performed |
-| Resource | string | Resource being accessed |
-| Context | map[string]interface{} | Additional context attributes |
-
-**CheckResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Allowed | bool | Whether access is allowed |
-| Reason | string | Explanation of decision |
-| PolicyID | string | ID of matching policy |
-| EvaluationTime | time.Duration | Time to evaluate |
-
-#### CheckBatch
-
-Checks multiple authorization requests in a single call.
-
-```go
-func CheckBatch(ctx context.Context, requests []*CheckRequest) ([]*CheckResponse, error)
-```
-
-**Example - Authorization Check:**
-
-```go
-resp, err := client.Identity().IAM().PEP().Check(ctx, &iam.CheckRequest{
-    Subject:  "user-456",
-    Action:   "read",
-    Resource: "data/customer-records",
-    Context: map[string]interface{}{
-        "ip":         "10.0.1.5",
-        "department": "engineering",
-    },
-})
-if err != nil {
-    log.Fatal(err)
-}
-
-if resp.Allowed {
-    fmt.Println("Access granted")
-} else {
-    fmt.Printf("Access denied: %s\n", resp.Reason)
-}
-```
-
----
-
-### AppClient
-
-Manages OAuth2 application registration for client credentials flow.
-
-```go
-app := client.Identity().IAM().App()
-```
-
-#### Create
-
-Registers a new OAuth2 application.
-
-```go
-func Create(ctx context.Context, req *CreateAppRequest) (*App, error)
-```
-
-**CreateAppRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Name | string | Application name |
-| RedirectURIs | []string | Allowed redirect URIs |
-| Scopes | []string | Allowed scopes |
-| TenantID | string | Tenant ID |
-
-**App Response:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ClientID | string | OAuth2 client ID |
-| ClientSecret | string | OAuth2 client secret (returned once) |
-
-#### Get
-
-Retrieves an application by ID.
-
-```go
-func Get(ctx context.Context, appID string) (*App, error)
-```
-
-#### Update
-
-Updates an existing application.
-
-```go
-func Update(ctx context.Context, appID string, req *UpdateAppRequest) (*App, error)
-```
-
-#### Delete
-
-Deletes an application.
-
-```go
-func Delete(ctx context.Context, appID string) error
-```
-
-#### List
-
-Lists applications with pagination.
-
-```go
-func List(ctx context.Context, opts ...ListOption) (*ListAppsResponse, error)
-```
-
-#### RotateSecret
-
-Rotates the client secret for an application.
-
-```go
-func RotateSecret(ctx context.Context, appID string) (*RotateSecretResponse, error)
-```
-
----
-
-### GDPRClient
-
-Provides GDPR compliance features.
-
-```go
-gdpr := client.Identity().IAM().GDPR()
-```
-
-#### RecordConsent
-
-Records user consent for data processing.
-
-```go
-func RecordConsent(ctx context.Context, req *RecordConsentRequest) error
-```
-
-**RecordConsentRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| UserID | string | User ID |
-| Purpose | string | Purpose of consent |
-| Granted | bool | Whether consent was granted |
-| ExpiresAt | time.Time | Consent expiration |
-
-#### GetConsent
-
-Retrieves consent status for a user.
-
-```go
-func GetConsent(ctx context.Context, userID, purpose string) (*Consent, error)
-```
-
-#### RevokeConsent
-
-Revokes previously granted consent.
-
-```go
-func RevokeConsent(ctx context.Context, userID, purpose string) error
-```
-
-#### ExportData
-
-Exports all user data (data portability).
-
-```go
-func ExportData(ctx context.Context, userID string) (*DataExport, error)
-```
-
-#### DeleteData
-
-Deletes all user data (right to be forgotten).
-
-```go
-func DeleteData(ctx context.Context, userID string) error
-```
-
-#### ListConsents
-
-Lists all consent records for a user.
-
-```go
-func ListConsents(ctx context.Context, userID string) (*ListConsentsResponse, error)
-```
-
----
-
-### AuditClient
-
-Queries audit logs for compliance and security.
-
-```go
-audit := client.Identity().IAM().Audit()
-```
-
-#### Query
-
-Queries audit log entries.
-
-```go
-func Query(ctx context.Context, req *AuditQueryRequest) (*AuditQueryResponse, error)
-```
-
-**AuditQueryRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| StartTime | time.Time | Query start time |
-| EndTime | time.Time | Query end time |
-| Actor | string | Filter by actor |
-| Action | string | Filter by action |
-| Resource | string | Filter by resource |
-| Limit | int | Max results |
-| Cursor | string | Pagination cursor |
-
-**AuditEntry:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| ID | string | Entry ID |
-| Timestamp | time.Time | When event occurred |
-| Actor | string | Who performed action |
-| Action | string | What action |
-| Resource | string | On what resource |
-| Success | bool | Whether action succeeded |
-| Details | map[string]interface{} | Additional details |
-
-#### GetEntry
-
-Retrieves a specific audit entry.
-
-```go
-func GetEntry(ctx context.Context, entryID string) (*AuditEntry, error)
-```
-
----
-
-### AdminClient
-
-Provides delegated administration and impersonation.
-
-```go
-admin := client.Identity().IAM().Admin()
-```
-
-#### CanManage
-
-Checks if an admin can manage a target user.
-
-```go
-func CanManage(ctx context.Context, adminID, targetUserID string) (*CanManageResponse, error)
-```
-
-#### AssignAdmin
-
-Assigns admin rights to a user for a scope.
-
-```go
-func AssignAdmin(ctx context.Context, req *AssignAdminRequest) error
-```
-
-**AssignAdminRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| UserID | string | User to grant admin rights |
-| Scope | string | Scope of admin rights |
-| Permissions | []string | Specific permissions |
-
-#### RemoveAdmin
-
-Removes admin rights from a user.
-
-```go
-func RemoveAdmin(ctx context.Context, userID, scope string) error
-```
-
-#### ListAdmins
-
-Lists users with admin rights for a scope.
-
-```go
-func ListAdmins(ctx context.Context, scope string) (*ListAdminsResponse, error)
-```
-
-#### Impersonate
-
-Creates an impersonation token to act as another user.
-
-```go
-func Impersonate(ctx context.Context, req *ImpersonateRequest) (*ImpersonateResponse, error)
-```
-
-**ImpersonateRequest:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| TargetUserID | string | User to impersonate |
-| Reason | string | Reason for impersonation |
-| Duration | time.Duration | Token validity |
-
-**ImpersonateResponse:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| Token | string | Impersonation token |
-| ExpiresAt | time.Time | Token expiration |
-
----
-
-## Error Handling
-
-The SDK returns typed errors that can be inspected for specific error conditions:
-
 ```go
-import "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+import sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 resp, err := client.KV().Get(ctx, req)
 if err != nil {
-    var qbErr *errors.Error
-    if errors.As(err, &qbErr) {
-        switch qbErr.Code {
-        case errors.CodeNotFound:
-            // Handle not found
-        case errors.CodeTimeout:
-            // Handle timeout
-        case errors.CodeUnavailable:
-            // Handle server unavailable
-        default:
-            // Handle other errors
-        }
+    switch sdkerrors.Code(err) {
+    case sdkerrors.CodeNotFound:
+        // not found
+    case sdkerrors.CodeTimeout:
+        // timed out
+    case sdkerrors.CodeUnavailable:
+        // server unavailable
     }
 }
 ```
 
----
-
-## Transport Types
-
-The SDK supports multiple transport protocols:
-
-| Type | Description |
-|------|-------------|
-| TransportGRPC | gRPC protocol (default) |
-| TransportREST | REST/HTTP protocol |
-| TransportQUIC | QUIC protocol |
-
-Select transport using options:
-
-```go
-// gRPC (default)
-client, _ := quicbaas.NewClient("localhost:50051")
-
-// REST
-client, _ := quicbaas.NewClient("http://localhost:8080", quicbaas.WithREST())
-
-// QUIC
-client, _ := quicbaas.NewClient("localhost:50051", quicbaas.WithQUIC())
-```
-
----
+The codes are `CodeUnknown`, `CodeInvalidInput`, `CodeNotFound`, `CodeAlreadyExists`, `CodeConflict`, `CodePreconditionFailed`, `CodeUnauthorized`, `CodeForbidden`, `CodeTimeout`, `CodeCanceled`, `CodeUnavailable`, `CodeRateLimited`, `CodeResourceExhausted`, `CodeConnection`, `CodeTransport`, `CodeConfiguration`, `CodeNotInitialized`, `CodeSealed`, `CodeInternal` and `CodeUnimplemented`.
 
 ## Mounting a host ServiceModule
 
@@ -2604,8 +1317,7 @@ defined before routes on a mux"*). Calling `r.Use(...)` fails the mount with
 
 ### What the guard does not cover
 
-Two residuals belong to go-qrdb, which owns the live registrar (tracked in
-go-qrdb#194):
+Two residuals belong to go-qrdb, which owns the live registrar:
 
 - **go-qrdb's built-in routes** are not checked — see below.
 - **`RegisterHTTP` must be repeatable.** Validating a module's REST surface
@@ -2616,8 +1328,7 @@ go-qrdb#194):
   and a module that stashed the live `chi.Router` and added routes later from
   `Start` would not be described by what was validated. This is a requirement
   of mounting through `WithModule`, not of go-qrdb's `ServiceModule` interface;
-  `quicbaas`'s module and `xkms`'s both satisfy it, pinned by a test. Lifting
-  it needs a registration-time introspection hook from go-qrdb (go-qrdb#194).
+  `quicbaas`'s module and `xkms`'s both satisfy it, pinned by a test.
 
 ### Namespace your routes
 
@@ -2641,9 +1352,7 @@ The mount refuses a host route inside the node's own namespaces, with
 
 This costs you nothing: `/api/v1/<your-module>/...` — the shape shown above —
 never touches either, and the check applies to host modules only. What remains
-uncovered is a plane go-qrdb adds under a *new* top-level segment after this
-snapshot; go-qrdb#194 asks for the built-in table itself, which removes the
-drift. **Put every route under a prefix of your own.**
+uncovered is a plane go-qrdb adds under a *new* top-level segment later. **Put every route under a prefix of your own.**
 
 ### Transport gaps
 
@@ -2765,41 +1474,31 @@ never a wrapper, so a value crosses the boundary without conversion and
 |---|---|
 | `sdk/go/xkms` | The general go-xkms SDK surface (TPM, key attributes, sealing, PIV, peer attestation, DICE, TPM lifecycle and EK credential challenge, TPM policies and `TPMPolicyPlatform`, the built-in policy every scope has) |
 | `sdk/go/xkms/acme` | ACME entities, client and server types, challenge verifiers, the TPM enrollment adapter (`ACMETPMModule`, `ACMEXKMSTPMAdapter`, `NewACMEXKMSTPMAdapter`), and the External Account Binding vocabulary: `EABPurposeAccountBinding`, `EABPurposeEndorse01`, `EABPurposeEnroll01`, `EABStatusActive`, `EABStatusUsed`, `EABStatusRevoked`, `EABStatusExpired`, `EABDeviceInfo` |
-| `sdk/go/xkms/acme/http01` | The client-side ACME http-01 challenge responder (go-quicbaas#560): `Responder`, `ResponderConfig`, `NewResponder`, the typed errors `ResponderConfigError`, `ResponderBindError`, `ResponderShutdownError`, and the `Default*Timeout` constants. `NewResponder` binds before returning, so a held or privileged port surfaces as `ResponderBindError` at challenge setup |
+| `sdk/go/xkms/acme/http01` | The client-side ACME http-01 challenge responder: `Responder`, `ResponderConfig`, `NewResponder`, the typed errors `ResponderConfigError`, `ResponderBindError`, `ResponderShutdownError`, and the `Default*Timeout` constants. `NewResponder` binds before returning, so a held or privileged port surfaces as `ResponderBindError` at challenge setup |
 | `sdk/go/xkms/ca` | TrustedCA types and certificate-profile selection: `ProfileName*` (including `ProfileNameIPsecVTEP` and `ProfileNameX509SVID`), `NewIPsecVTEPProfile`, `NewX509SVIDProfile`, `ProfileProvider`, `ProfileRegistry`, `NewDefaultProfileRegistry`, `NameConstraints`, `SubordinateCARequest`, `SubordinateIssuer`, `DefaultSubordinateLifetime`, `CallerSANProfile`, `LifetimeBoundedProfile`, `TemplateValidator`, `OIDIPsecIKE`, `AttestationEvidence`, `OIDAttestationEvidence`, `CreateAttestationEvidenceExtension`, `ParseAttestationEvidenceExtension`, `ErrCA*` |
 | `sdk/go/xkms/evidence` | RFC 9334 evidence primitives: `ParseQuote`, `VerifyQuote`, `ComparePCRs`, AK/EK certificate checks, `ParseEventLog`, `VerifyEventLog`, `VerifyCertify*`, `VerifyIAK`, `VerifyIDevID`, and signed reference values (`VerifySignedCoRIM`, `CoRIMVerifyOptions`, `ReferenceManifest`, `ReferenceValue`, `ErrCoRIM*`). Appraisal is the Verifier's job, not this package's |
 | `sdk/go/xkms/signserver` | The node-local, sign-only xkms server a remote-mode PKCS#11 module signs through (`Server`, `Config`, `Slot`, `New`), and KMS key-create with PKCS#11 identity: `ProvisionECKeyPair`, `KeyRequest`, `KeyPairRequest`, `ProvisionConfig`, `NewRemoteStorage` create a key with exactly the `CKA_LABEL` and `CKA_ID` the module exposes |
 | `sdk/go/xkms/spiffe` | SPIFFE IDs: `ParseTrustDomain`, `ParseWorkloadID`, `WorkloadIDFromURL`, `BuildURI`, `ParseID`, `TenantFromURIs`, `ID`, `WorkloadID`, `TrustDomain` |
-| `sdk/go/xkms/ssh/knownhosts` | The known_hosts store (`Store`, `NewBackendStore`, `Pin`, `PinFromPublicKey`, `ImportKnownHostsFile`) and the OpenSSH fingerprint validator (go-quicbaas#382): `ValidateFingerprint` accepts the `SHA256:<base64>` form `ssh-keygen -lf` prints and returns `*InvalidFingerprintError` otherwise |
+| `sdk/go/xkms/ssh/knownhosts` | The known_hosts store (`Store`, `NewBackendStore`, `Pin`, `PinFromPublicKey`, `ImportKnownHostsFile`) and the OpenSSH fingerprint validator: `ValidateFingerprint` accepts the `SHA256:<base64>` form `ssh-keygen -lf` prints and returns `*InvalidFingerprintError` otherwise |
 | `sdk/go/xkms/trust/fetcher` | The SPKI-pinned CA-bundle fetcher's defaults: `DefaultBundlePath` (`/v1/ca/bootstrap`) and `DefaultTimeout`, so the server that serves the bundle and the client that fetches it name one endpoint |
 | `sdk/go/xkms/{backend,certstore,fido2,luks,secure,ssh,storage,transport,trust}` | Keystore backends, certificate stores, FIDO2, LUKS, protected memory, SSH, storage, transport and trust bootstrap |
 
 The aliased names behave exactly as go-xkms documents them:
-[TPM 2.0](../../../go-xkms/docs/tpm2/api.md),
-[TPM Policies](../../../go-xkms/docs/tpm-policies/api.md),
-[Certificate Authority](../../../go-xkms/docs/certificate-authority/api.md),
-[ACME Issuance](../../../go-xkms/docs/acme-issuance/api.md),
-[Attestation Evidence](../../../go-xkms/docs/attestation-evidence/api.md) and
-[Trust Bootstrap](../../../go-xkms/docs/trust-bootstrap/api.md).
+[TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/api.md),
+[TPM Policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md),
+[Certificate Authority](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/api.md),
+[ACME Issuance](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/api.md),
+[Attestation Evidence](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-evidence/api.md) and
+[Trust Bootstrap](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/api.md).
 
 ### Obtaining the PKCS#11 provider module (`libxkms_pkcs11.so`)
 
-The module the `signserver` keys are used through is **not** a published
-go-xkms release asset: every go-xkms release carries only the `xkmsd`,
-`xkmsctl` and `xkey` binaries and their checksums (measured against the Gitea
-releases of v0.42.0-alpha through v0.46.0-alpha). A consumer builds it from
-the go-xkms source at the tag it pins, with go-xkms's own target:
+The module the `signserver` keys are used through is not a go-xkms release asset: a go-xkms release carries the `xkmsd`, `xkmsctl` and `xkey` binaries and their checksums. Build the module from the go-xkms source at the tag you pin, with go-xkms's own target:
 
 ```bash
-git clone --branch <go-xkms tag> <go-xkms repository> go-xkms
+git clone --branch <go-xkms tag> https://github.com/automate-the-things/go-xkms go-xkms
 make -C go-xkms build-pkcs11-module          # CGO_ENABLED=1, -buildmode=c-shared ./cmd/pkcs11-module
 # or build-pkcs11-module-fips for libxkms_pkcs11_fips.so
 ```
 
-Build it against **glibc**. A Go c-shared object cannot be `dlopen`ed by a musl
-process (golang/go#13492; musl rejects initial-exec TLS at `dlopen`, measured
-in go-xkms#1387), so an IKE daemon on musl (strongSwan `charon` in Alpine)
-loads `p11-kit-client.so`, and `p11-kit server`, running on glibc, hosts
-`libxkms_pkcs11.so`. `p11-kit server` initializes, finalizes and
-re-initializes the module, which needs go-xkms#1387 (offline re-initialization
-after `C_Finalize`, and raw `CKM_ECDSA` signing) in the tag that is built.
+Build it against glibc. A musl process cannot `dlopen` a Go c-shared object, so an IKE daemon on musl (strongSwan `charon` on Alpine) loads `p11-kit-client.so`, and a `p11-kit server` running on glibc hosts `libxkms_pkcs11.so`. `p11-kit server` initializes, finalizes and re-initializes the module, so the go-xkms tag you build must support re-initialization after `C_Finalize` and raw `CKM_ECDSA` signing.
