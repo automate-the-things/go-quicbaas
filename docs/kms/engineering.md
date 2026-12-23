@@ -1,22 +1,17 @@
 # KMS — Engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Implementation contract: exported surface, invariants, errors, configuration, tests. Feature folder: `docs/kms/`.
 
 Backends, their configuration, key identifiers, AEAD safety limits and
 algorithms are go-xkms's and are documented there:
-[Key Management — Engineering](../../../go-xkms/docs/key-management/engineering.md),
-[Crypto Backends — Engineering](../../../go-xkms/docs/crypto-backends/engineering.md),
-[Backends](../../../go-xkms/docs/backends/README.md),
-[AEAD bytes tracking](../../../go-xkms/docs/configuration/aead-bytes-tracking.md),
-[xkmsd configuration](../../../go-xkms/docs/xkmsd-configuration/user.md).
-This page records only the QuicBaaS configuration keys and how the primary
-backend is chosen.
-
-> **Being removed.** The `kms:` block configures QuicBaaS's own key store and
-> backend router (`pkg/kms`), a parallel implementation removed on the owner's
-> word ([SPEC](../SPEC.md) row `kms`). Its multi-backend routing, failover,
-> health checks and key cache go with it; they are not documented here.
+[Key Management — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/engineering.md),
+[Crypto Backends — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md),
+[Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md),
+[AEAD bytes tracking](https://github.com/automate-the-things/go-xkms/blob/main/docs/configuration/aead-bytes-tracking.md),
+[xkmsd configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md).
+This page records the QuicBaaS configuration keys, how a backend is chosen
+and how key export is decided.
 
 ## Configuration keys (`kms:`)
 
@@ -31,9 +26,10 @@ From `KMSConfig` (`pkg/config/kms.go`):
 | `safety.usage_warning`, `safety.auto_rotate`, `safety.check_interval` | AEAD usage thresholds (percent) and scan interval |
 | `cache.enabled`, `cache.ttl`, `cache.max_keys` | In-memory key cache |
 | `raft.*` | Replication settings for the key store |
-| `software`, `tpm2`, `pkcs11`, `aws_kms`, `azure_kv`, `gcp_kms` | Per-backend settings; each backend's fields are go-xkms's ([Backends](../../../go-xkms/docs/backends/README.md)) |
+| `software`, `tpm2`, `pkcs11`, `aws_kms`, `azure_kv`, `gcp_kms`, `avr` | Per-backend settings; each backend's fields are go-xkms's ([Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md)) |
 
-The DEK keys are in [`../data-encryption-keys/engineering.md`](../data-encryption-keys/engineering.md).
+Data encryption keys have no configuration key
+([`../data-encryption-keys/engineering.md`](../data-encryption-keys/engineering.md)).
 
 ## Backend selection (the `crypto:` block)
 
@@ -46,7 +42,7 @@ central `BackendResolver` (`pkg/server/backend_resolver.go`). `startKMS`
 
 1. `crypto.subsystems.kms.backend` — per-subsystem override
 2. `crypto.backend` — process-wide crypto default (applied when the KMS spec is unset/`auto`)
-3. `kms.backend` — the legacy singular default-backend field, honored only when **no** `crypto.*` backend is configured at all
+3. `kms.backend` — the singular default-backend field, honored only when **no** `crypto.*` backend is configured at all
 4. `auto` — hardware-prefer (TPM2 if present, else software)
 
 An unset chain leaves the spec at `auto`, which resolves to software on a host
@@ -54,8 +50,6 @@ with no TPM. A configured-but-not-compiled backend (e.g. `awskms` without
 `-tags awskms`) is a **typed `BackendNotCompiledError` that fails daemon
 start** — it is never silently downgraded to software. Build tags are in
 [architecture.md](architecture.md#build-tags).
-
----
 
 ## Key Exportability
 
@@ -95,12 +89,10 @@ keys. The key type does not decide export: the quicbaas `ExportKey` refuses a
 key only when the backend's exportability record says it is not exportable, or
 cannot be read.
 
----
-
 ## Crypto Backend Selection — BackendResolver
 
 Every backend is a go-xkms backend and behaves as go-xkms documents it (for
-example [TPM 2.0](../../../go-xkms/docs/tpm2/api.md)). Operators choose backends
+example [TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/api.md)). Operators choose backends
 in the `crypto:` block, documented in
 [composition](../composition/engineering.md#crypto-backend-selection-crypto)
 and defined in `pkg/config/crypto.go`. This section covers only the go-quicbaas
