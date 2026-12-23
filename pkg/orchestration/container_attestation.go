@@ -662,7 +662,12 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	if spec == nil {
 		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
-	if err := spec.Validate(); err != nil {
+	// An attestation covers the references the launch measured and resolves
+	// none, so it needs no resolver.
+	if err := validateConfigRefShapes(spec); err != nil {
+		return nil, err
+	}
+	if err := spec.validateLaunch(); err != nil {
 		return nil, err
 	}
 	// A restarted node agent's evidence carries the log it measured before

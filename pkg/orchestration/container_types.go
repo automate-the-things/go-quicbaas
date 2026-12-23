@@ -454,9 +454,16 @@ type ConfigResolvingRuntime interface {
 	ResolvesConfigAfterMeasure() bool
 }
 
-// ResolvesConfig reports whether rt resolves a spec's ConfigRefs itself.
+// ResolvesConfig reports whether rt, or the runtime it wraps
+// (RuntimeUnwrapper), resolves a spec's ConfigRefs itself.
 func ResolvesConfig(rt any) bool {
 	r, ok := rt.(ConfigResolvingRuntime)
+	if !ok {
+		var u RuntimeUnwrapper
+		if u, ok = rt.(RuntimeUnwrapper); ok {
+			r, ok = RuntimeAs[ConfigResolvingRuntime](u.Unwrap())
+		}
+	}
 	return ok && r.ResolvesConfigAfterMeasure()
 }
 
@@ -550,16 +557,35 @@ func configRefsNameEnv(refs []ContainerConfigRef, name string) bool {
 	return false
 }
 
-// validateConfigRefs checks spec's references: each names a known source
-// and a path, and exactly one of an environment variable no other entry
-// sets or a clean absolute mount path nothing else is mounted at; a spec
-// with references names its resolver.
+// validateConfigRefs checks spec's references (validateConfigRefShapes) and
+// that a spec with references names its resolver.
 func validateConfigRefs(spec *ContainerSpec) error {
+	if len(spec.ConfigRefs) > 0 && nilConfigResolver(spec.ConfigResolver) {
+		return fmt.Errorf("%w: %d reference(s) and no resolver", ErrConfigUnresolved, len(spec.ConfigRefs))
+	}
+	return validateConfigRefShapes(spec)
+}
+
+// nilConfigResolver reports whether r is nil or holds a nil value. The zero
+// value of a type that needs no state is a resolver.
+func nilConfigResolver(r ConfigResolver) bool {
+	if r == nil {
+		return true
+	}
+	switch v := reflect.ValueOf(r); v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+// validateConfigRefShapes checks spec's references: each names a known source
+// and a path, and exactly one of an environment variable no other entry
+// sets or a clean absolute mount path nothing else is mounted at.
+func validateConfigRefShapes(spec *ContainerSpec) error {
 	if len(spec.ConfigRefs) == 0 {
 		return nil
-	}
-	if spec.ConfigResolver == nil || reflect.ValueOf(spec.ConfigResolver).IsZero() {
-		return fmt.Errorf("%w: %d reference(s) and no resolver", ErrConfigUnresolved, len(spec.ConfigRefs))
 	}
 	seen := make(map[string]bool, len(spec.ConfigRefs))
 	mounted := make(map[string]bool, len(spec.Mounts)+len(spec.ConfigRefs))

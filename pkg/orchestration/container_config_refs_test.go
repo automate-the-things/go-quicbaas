@@ -341,3 +341,81 @@ func TestResolveContainerConfig_ChecksDeliveredMounts(t *testing.T) {
 		}
 	}
 }
+
+// A launch with references is attested from the same spec, with or without
+// its resolver: the evidence carries the digest of the references.
+func TestAttest_LaunchWithConfigRefs(t *testing.T) {
+	resolver := &staticConfigResolver{
+		env:    map[string]string{"DB_URL": "postgres://db"},
+		mounts: []ContainerMount{configRefsTestMount()},
+	}
+	spec := configRefsTestSpec("attest", resolver)
+	want, err := ContainerConfigDigest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measurement, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	rt, _ := newAttestingTestRuntime(t, newFakeHostTPM(), map[uint32][]byte{
+		7:                             zero,
+		uint32(MeasurementPCRDefault): expectedExtend(zero, measurement),
+	})
+	id, err := rt.Run(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for name, r := range map[string]ConfigResolver{"with its resolver": resolver, "without a resolver": nil} {
+		request := *spec
+		request.ConfigResolver = r
+		evidence, err := rt.Attest(t.Context(), &request, id)
+		if err != nil {
+			t.Fatalf("Attest %s: %v", name, err)
+		}
+		if evidence.ConfigDigest != want {
+			t.Fatalf("Attest %s: config digest %s, want %s", name, evidence.ConfigDigest, want)
+		}
+	}
+	if len(resolver.asked) != 1 {
+		t.Fatalf("resolved %d times, want once, at the launch", len(resolver.asked))
+	}
+}
+
+// A runtime that wraps a measuring one resolves references; one that wraps
+// a plain runtime does not.
+func TestResolvesConfig_FollowsWrappers(t *testing.T) {
+	measuring, plain := newAttestingTestRuntime(t, newFakeHostTPM(), nil)
+	for name, tc := range map[string]struct {
+		rt   ContainerRuntime
+		want bool
+	}{
+		"measuring":         {measuring, true},
+		"wrapped measuring": {&VolumeRuntime{ContainerRuntime: measuring}, true},
+		"plain":             {plain, false},
+		"wrapped plain":     {&VolumeRuntime{ContainerRuntime: plain}, false},
+	} {
+		if got := ResolvesConfig(tc.rt); got != tc.want {
+			t.Fatalf("%s: ResolvesConfig = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// statelessConfigResolver is a resolver whose zero value is ready to use.
+type statelessConfigResolver struct{}
+
+func (statelessConfigResolver) ResolveConfig(context.Context, []ContainerConfigRef) (*ResolvedConfig, error) {
+	return &ResolvedConfig{Env: map[string]string{"DB_URL": "x"}, Mounts: []ContainerMount{configRefsTestMount()}}, nil
+}
+
+func TestResolveContainerConfig_ZeroValueResolver(t *testing.T) {
+	if _, err := ResolveContainerConfig(t.Context(), configRefsTestSpec("stateless", statelessConfigResolver{})); err != nil {
+		t.Fatalf("a stateless resolver was refused: %v", err)
+	}
+	for name, r := range map[string]ConfigResolver{"nil": nil, "typed nil": (*staticConfigResolver)(nil)} {
+		if _, err := ResolveContainerConfig(t.Context(), configRefsTestSpec("none", r)); !errors.Is(err, ErrConfigUnresolved) {
+			t.Fatalf("%s: %v, want ErrConfigUnresolved", name, err)
+		}
+	}
+}
