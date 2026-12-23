@@ -120,9 +120,9 @@ published the package: the publisher is read from the signature (§5).
 | `data` | go-quicbaas | Export format and retention on uninstall | Read by `plugin-lifecycle` |
 | `metering` | go-quicbaas | The usage dimensions reported | An undeclared one is refused (`plugin-metering`) |
 
-- The form of the `units` field is not settled: the candidate is a list of
-  paths to service descriptors in the package, and the `plugin-host` plan
-  settles it with the slices that build placement per unit.
+- The `units` field is a list of paths to service descriptors in the
+  package. The slices that build placement per unit are in the plan of row
+  `plugin-host` ([3557](../plans/3557.md)).
 
 A complete manifest of an outside publisher's plugin:
 

@@ -97,9 +97,12 @@ A sandboxed instance has one route to anything: the plugin channel.
   inside that instance's sandbox. It is made when the instance starts and is
   gone when it stops; it has no name on the node. Calls in both directions
   use it. The instance has no network interface and opens no port.
-- How the host's calls into the plugin travel on the one socket is not
-  settled: the candidate is a stream the plugin opens, so that the plugin
-  listens on nothing, and go-qrdb `plugin-contract` settles it.
+- The host listens on the socket and the plugin dials it. The plugin
+  listens on nothing. The host's calls into the plugin travel on a stream
+  the plugin opens after it registers: each call is a call id, the method,
+  the call context, the deadline, the request and the end of the call; a
+  streaming method is more messages of the same call, and a cancel is a
+  message. The messages are part of `plugin.v1` (go-qrdb `plugin-contract`).
 - Three independent checks precede every call served: the kernel's report of
   who connected is that instance; mutual TLS with the instance's
   certificate; the grant ([capability grant](../plugin-capabilities/engineering.md) §4).
@@ -107,15 +110,30 @@ A sandboxed instance has one route to anything: the plugin channel.
   and its identity. In a virtual machine a relay inside the guest carries the
   bytes over the hypervisor's private channel (go-trusted-platform
   `plugin-unit-isolation`); TLS still ends in the plugin.
-- On a node the node agent is the host. It serves the host socket, hands
-  out the providers of `node` points on that node, and passes API calls to
-  the control plane over the mutually authenticated link between nodes
-  (`orchestration`).
-- That the node agent is the host on a node that runs no control plane is
-  not settled: the candidate is that it is, and the `plugin-host` plan
-  settles it.
-- The order in which placement per unit and `node` points are built is not
-  settled: the slices are in the `plugin-host` plan.
+- On a node the node agent is the host, on a node that runs no control
+  plane as well. The host is one package, linked into the daemon and into
+  the node agent. It serves the host socket, hands out the providers of
+  `node` points on that node, and passes API calls to the control plane over
+  the mutually authenticated link between nodes (`node-link`).
+- A node agent vouches for the units placed on its node and for no others.
+  A call it passes to a member names the instance as the caller and the node
+  as the carrier. The member accepts it only when its placement record puts
+  that instance on that node and the node has standing, authorizes it by the
+  instance's own grant and never the node's, and names both in the audit
+  record. A compromised node agent can therefore act as any instance placed
+  on its node, and as no other.
+- A host on a node holds the signed grant record of each instance placed
+  there ([capability grant](../plugin-capabilities/engineering.md) §3),
+  delivered with the placement, and checks a call to a `node` point against
+  it with no call to the control plane. It holds no role store and no tenant
+  store.
+- A plugin's services are mounted on the control-plane members only. A
+  member forwards a call to a ready instance: to its own host, or over the
+  link to the host on the instance's node. A node with no link answers
+  `extension unavailable`.
+- The slices, and the order in which placement per unit and `node` points
+  are built, are in the plan of row `plugin-host`
+  ([3557](../plans/3557.md)).
 
 Identity:
 
@@ -239,11 +257,11 @@ Rules:
 
 ## 8. Levels
 
-At version 1 of the platform: the extension host protocol (the handshake, the
-call context, health and configuration delivery, the front-end bridge), kind
-registration and the provider contracts are at level `preview`; the unit
-runtime contract, the change-feed semantics and the host API a plugin calls
-(`sdk/go`) are `stable`. Levels are listed in SPEC row
+At version 1 of the platform every contract of this page is at level
+`stable`: the extension host protocol (the handshake, the call context,
+health and configuration delivery, the front-end bridge), kind registration,
+the provider contracts, the unit runtime contract, the change-feed semantics
+and the host API a plugin calls (`sdk/go`). Levels are listed in SPEC row
 `public-surface-stability` and returned by the discovery verb.
 
 ## 9. Front ends
