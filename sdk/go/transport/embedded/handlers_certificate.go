@@ -234,7 +234,6 @@ func handleCertGetTLSConfig(ctx context.Context, svc service.QuicBaaS, req inter
 		ServerName:        sdkReq.ServerName,
 		RequireClientCert: sdkReq.RequireClientCert,
 		IsServer:          sdkReq.IsServer,
-		MinVersion:        sdkReq.MinVersion,
 	}
 	return certSvc.GetTLSConfig(ctx, svcReq)
 }
