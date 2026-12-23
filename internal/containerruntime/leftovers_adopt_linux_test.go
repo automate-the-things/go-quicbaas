@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -373,6 +374,54 @@ func TestAdoptInit_RefusesAnExitedUnreapedInit(t *testing.T) {
 	_, err := adoptInit("c", pid, 777)
 	require.ErrorIs(t, err, ErrUnitGone)
 	assert.NotErrorIs(t, err, ErrUnitPidReused)
+}
+
+func TestRuntime_LeftoverAdoptAndReclaimAreSerialized(t *testing.T) {
+	t.Run("adopt then reclaim", func(t *testing.T) {
+		unit := leaveAdoptableUnit(t, fakeInitStartTime, fakeInitStartTime)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+		unit.engine.adopt = func(id string, pid int, startTime uint64) (containerProcess, error) {
+			close(entered)
+			<-release
+			return adoptInit(id, pid, startTime)
+		}
+
+		adopted := make(chan error, 1)
+		go func() { adopted <- unit.later.AdoptLeftover(unit.id) }()
+		<-entered
+		reclaimed := make(chan error, 1)
+		go func() { reclaimed <- unit.later.ReclaimLeftover(unit.id) }()
+		select {
+		case err := <-reclaimed:
+			t.Fatalf("the reclaim finished while the adoption ran: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		releaseOnce.Do(func() { close(release) })
+		require.NoError(t, <-adopted)
+		err := <-reclaimed
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "the container belongs to this process")
+
+		unit.engine.mu.Lock()
+		assert.Empty(t, unit.engine.reclaimed)
+		unit.engine.mu.Unlock()
+		assert.True(t, unit.running())
+		assert.DirExists(t, unit.bundle)
+	})
+
+	t.Run("reclaim then adopt", func(t *testing.T) {
+		unit := leaveAdoptableUnit(t, fakeInitStartTime, fakeInitStartTime)
+		require.NoError(t, unit.later.ReclaimLeftover(unit.id))
+		err := unit.later.AdoptLeftover(unit.id)
+		require.ErrorIs(t, err, ErrUnitStateUnreadable)
+		unit.engine.mu.Lock()
+		assert.Empty(t, unit.engine.adopted)
+		unit.engine.mu.Unlock()
+	})
 }
 
 // fakeSignal is an os.Signal that is not a syscall.Signal.
