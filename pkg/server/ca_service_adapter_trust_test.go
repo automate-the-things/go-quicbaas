@@ -23,9 +23,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -254,6 +258,59 @@ func TestCAServiceAdapter_ImportIssuingCAs(t *testing.T) {
 			t.Fatalf("want ErrCAServiceAdapterNilCA, got %v", err)
 		}
 	})
+}
+
+// TestCAServiceAdapter_ImportIssuingCAsRefusesLoopback pins that the AIA walk
+// never connects to a loopback address named by a certificate: whoever issued
+// the certificate chose that URL.
+func TestCAServiceAdapter_ImportIssuingCAsRefusesLoopback(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	newKey := func() *ecdsa.PrivateKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("generate key: %v", err)
+		}
+		return key
+	}
+	rootKey, leafKey := newKey(), newKey()
+	root := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "AIA Root"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	// The leaf is signed by the root: a self-signed certificate has no issuer
+	// to fetch, so its AIA URL would never be followed.
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "AIA Leaf"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IssuingCertificateURL: []string{srv.URL},
+	}, root, &leafKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("create leaf: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse leaf: %v", err)
+	}
+
+	err = newRealAdapter(t).ImportIssuingCAs(context.Background(), leaf)
+	if !errors.Is(err, xkmsca.ErrPKIFetchRefused) {
+		t.Fatalf("want ErrPKIFetchRefused, got %v", err)
+	}
+	if got := requests.Load(); got != 0 {
+		t.Fatalf("the loopback server got %d requests, want 0", got)
+	}
 }
 
 // buildSelfSignedRoot creates a throwaway self-signed CA certificate for tests
