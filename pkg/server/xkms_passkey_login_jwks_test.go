@@ -209,11 +209,16 @@ func newPasskeyJWKSNode(t *testing.T) (*Server, service.IAMComponents) {
 }
 
 // newXKMSPasskeyLoginModule builds the go-xkms module with its passkey
-// ceremony, configured as the node configures it.
+// ceremony, configured as the node configures it except that public
+// registration is open: the tests register their passkey through the
+// ceremony before they log in with it.
 func newXKMSPasskeyLoginModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule {
 	t.Helper()
 	decorator, err := srv.xkmsModuleWebAuthnCredentialStoreDecorator()
 	require.NoError(t, err)
+	webAuthn := quicbaasWebAuthnConfigToXKMS(srv.config.IAM.WebAuthn)
+	openRegistration := true
+	webAuthn.AllowPublicRegistration = &openRegistration
 	module, err := xkmssdk.NewServiceModule(
 		func() *xkmslib.XKMSService {
 			svc, getErr := xkmssdk.Get()
@@ -223,7 +228,7 @@ func newXKMSPasskeyLoginModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule 
 			return svc
 		},
 		xkmssdk.WithServiceModuleQRDBClient(srv.GetQRDBNodeClient),
-		xkmssdk.WithServiceModuleWebAuthn(quicbaasWebAuthnConfigToXKMS(srv.config.IAM.WebAuthn)),
+		xkmssdk.WithServiceModuleWebAuthn(webAuthn),
 		xkmssdk.WithServiceModuleWebAuthnCredentialStoreDecorator(decorator),
 		xkmssdk.WithServiceModuleSession(&xkmssdk.ServiceModuleSessionOptions{}),
 	)
