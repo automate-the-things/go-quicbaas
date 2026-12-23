@@ -26,6 +26,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -162,6 +163,9 @@ func TestAdminFactors_EnrollPIVThroughEmbeddedTransport(t *testing.T) {
 	if len(results) != 1 || results[0].Factor != qrdbsdk.FactorPIV {
 		t.Fatalf("results = %+v, want one piv enrollment", results)
 	}
+	if got := results[0].Enrollment.TenantID; got != adminTenant {
+		t.Errorf("enrollment reports tenant %q, want the requested %q", got, adminTenant)
+	}
 
 	cert, err := parseAdminFactorCertificate(results[0].Enrollment.PublicKey)
 	if err != nil {
@@ -219,6 +223,36 @@ func TestAdminFactors_EnrollPIVBindsRequestedTenant(t *testing.T) {
 	}
 }
 
+// A PIV enrollment that names no tenant, from a context bound to one, issues
+// the certificate in the bound tenant: the system tenant go-xkms needs on the
+// card's temporary certificate never reaches the CA call.
+func TestAdminFactors_EnrollPIVKeepsContextTenantOnCA(t *testing.T) {
+	const tenantID = "acme"
+	signer := &caSigningClient{ca: xkmsca.NewCAService(t, t.Name())}
+	// The subject lookup runs in the request's tenant, which names none, so
+	// the directory holds the administrator there.
+	c, _ := buildAdminEnrollerClient(t, adminTenant, signer)
+	factors := &tenantRecordingFactors{AuthFactorsClient: c.Security().Auth().Factors()}
+	enroller := newAdminFactorEnroller(c, factors, nil)
+	ctx := transport.ContextWithTenant(context.Background(), tenantID)
+
+	results, err := enroller.Enroll(ctx, &AdminFactorEnrollRequest{
+		Factors:      []string{"piv"},
+		Subject:      "root",
+		PIVGenerator: xkmssdk.NewSoftwarePIVKeyGenerator(),
+		PIVCertStore: newPIVCertStore(t),
+	})
+	if err != nil {
+		t.Fatalf("Enroll: %v", err)
+	}
+	if len(results) != 1 || results[0].Factor != qrdbsdk.FactorPIV {
+		t.Fatalf("results = %+v, want one piv enrollment", results)
+	}
+	if len(signer.signedIn) != 1 || signer.signedIn[0] != tenantID {
+		t.Errorf("certificate issued in %v, want exactly [%s], not the system tenant", signer.signedIn, tenantID)
+	}
+}
+
 // A context already bound to another tenant is refused, never overridden,
 // before a certificate is issued or a factor stored.
 func TestAdminFactors_EnrollRefusesConflictingTenant(t *testing.T) {
@@ -255,14 +289,13 @@ func TestAdminFactors_EnrollRefusesConflictingTenant(t *testing.T) {
 // certificates, which login reads.
 func newPIVCertStore(t *testing.T) backend.PIVCertificateStorage {
 	t.Helper()
-	mem, err := xkmssdk.NewMemoryBackend()
-	if err != nil {
-		t.Fatalf("NewMemoryBackend: %v", err)
-	}
-	daos, err := xkmssdk.NewBackendDAOFactory(mem)
-	if err != nil {
-		t.Fatalf("NewBackendDAOFactory: %v", err)
-	}
+	mem := kvstore.NewMemoryKVStore()
+	// The pinned go-qrdb opens a named database (the PIV backend's
+	// "pivcert") only through the factory's partitioned provider.
+	daos := qrdbsdk.NewDAOFactoryWithConfig(&qrdbsdk.DAOFactoryConfig{
+		KVStoreProvider:     func(uint64) kvstore.KVStore { return mem },
+		PartitionedProvider: func(string, uint64) kvstore.KVStore { return mem },
+	})
 	store, err := xkmssdk.NewPIVFileBackend(&xkmssdk.PIVFileStorageConfig{DAOs: daos})
 	if err != nil {
 		t.Fatalf("NewPIVFileBackend: %v", err)
