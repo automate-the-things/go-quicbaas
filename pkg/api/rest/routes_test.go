@@ -193,6 +193,7 @@ import (
 // MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
 // and POST /v1/barrier/shamir/initialize), removed by #1830.
 const baseRouteTableSize = 691
+
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
 // on every entry.
