@@ -18,6 +18,7 @@ package grpc
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginset"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag/ragservice"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
@@ -230,6 +232,38 @@ func TestRAGServer_ClassifiedServerFailureIsSanitized(t *testing.T) {
 		assert.Equal(t, want, status.Code(err), "%s: the status code is kept", code)
 		assert.NotContains(t, status.Convert(err).Message(), ragLeakMarker, code.String())
 		assert.Equal(t, "rag query failed", status.Convert(err).Message(), code.String())
+	}
+}
+
+// TestRAGServer_UnclassifiedErrors: an error with no class keeps its message
+// only when it describes the caller's request or names a plugin this build
+// lacks; a deadline, exhaustion or data loss from the backend returns the
+// generic message with its status code kept.
+func TestRAGServer_UnclassifiedErrors(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		code     codes.Code
+		message  string
+		contains bool
+	}{
+		{"plugin not compiled", fmt.Errorf("embed: %w", pluginset.NotCompiled("x", "y")), codes.Unimplemented, `plugin "x"`, true},
+		{"deadline exceeded", status.Error(codes.DeadlineExceeded, ragLeakMarker), codes.DeadlineExceeded, "rag query failed", false},
+		{"resource exhausted", status.Error(codes.ResourceExhausted, ragLeakMarker), codes.ResourceExhausted, "rag query failed", false},
+		{"data loss", status.Error(codes.DataLoss, ragLeakMarker), codes.DataLoss, "rag query failed", false},
+		{"invalid argument", status.Error(codes.InvalidArgument, "bad template"), codes.InvalidArgument, "bad template", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := newTestRAGServer(t, ragTestBackends{}).ragError("Query", "rag query failed", tc.err)
+			require.Error(t, err)
+			assert.Equal(t, tc.code, status.Code(err))
+			if tc.contains {
+				assert.Contains(t, status.Convert(err).Message(), tc.message)
+				return
+			}
+			assert.Equal(t, tc.message, status.Convert(err).Message())
+		})
 	}
 }
 
