@@ -2,13 +2,127 @@ package serviceplane
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
+
+// ServiceJobHandler names the scheduler's built-in handler that runs a
+// deployed job. Only the plane files scheduler jobs of it, at DeployJob; the
+// scheduler API refuses the name.
+const ServiceJobHandler = "service-job"
+
+// The terms of the scheduler job DeployJob files.
+const (
+	// jobStartDelay is how long after its deploy a job with no schedule runs.
+	jobStartDelay = time.Second
+	// jobTimeoutGrace is what the scheduler job's timeout allows past the
+	// active deadline, so the plane, not the scheduler's timer, concludes a
+	// run at its deadline and its result reaches the run history.
+	jobTimeoutGrace = time.Minute
+	// jobNoDeadline is the timeout of a job with no active deadline: the
+	// scheduler reads a zero timeout as its own short default.
+	jobNoDeadline = 365 * 24 * time.Hour
+	// jobAttempts is the scheduler's attempts at a firing. One is no retry:
+	// the backoff limit is the job's only retry budget, and the scheduler
+	// reads zero as its own default.
+	jobAttempts = 1
+)
+
+// JobScheduler files and deletes the scheduler jobs that start job runs;
+// *scheduler.SchedulerEngine is one.
+type JobScheduler interface {
+	// ScheduleJob files job and sets its ID.
+	ScheduleJob(ctx context.Context, job *scheduler.Job) error
+	// DeleteJob deletes the tenant's job; one already gone answers a
+	// scheduler.JobNotFoundError.
+	DeleteJob(ctx context.Context, jobID uint64, tenantID string, force bool) error
+}
+
+// ServiceJobPayload is the payload of a ServiceJobHandler scheduler job: the
+// name of the deployed job to run, in the scheduler job's own tenant.
+type ServiceJobPayload struct {
+	Job string `json:"job"`
+}
+
+// schedulerJob is the scheduler job that starts j's runs: a recurring one on
+// its schedule, or one delayed run when it has none. The job's tenant owns
+// it.
+func schedulerJob(j *JobManifest) (*scheduler.Job, error) {
+	payload, err := json.Marshal(ServiceJobPayload{Job: j.Name})
+	if err != nil {
+		return nil, fmt.Errorf("encode the scheduler job's payload: %w", err)
+	}
+	job := &scheduler.Job{
+		Name: ServiceJobHandler + ":" + j.FullName(), Description: "runs the service job " + j.FullName(),
+		OwnerType: scheduler.OwnerTypeTenant, OwnerID: j.Tenant, TargetTenantID: j.Tenant,
+		Type: scheduler.JobTypeDelayed, Delay: jobStartDelay,
+		Handler: ServiceJobHandler, Payload: payload, Timeout: jobNoDeadline, MaxRetries: jobAttempts,
+	}
+	if j.Schedule != "" {
+		job.Type, job.Schedule, job.Delay = scheduler.JobTypeRecurring, j.Schedule, 0
+	}
+	// A deadline past jobNoDeadline would overflow or outlast it: the
+	// scheduler's timer is then the bound.
+	if d := j.ActiveDeadlineSeconds; d != nil && *d < int64(jobNoDeadline/time.Second) {
+		job.Timeout = time.Duration(*d)*time.Second + jobTimeoutGrace
+	}
+	return job, nil
+}
+
+// scheduleJob files the job's scheduler job and records its ID. The run it
+// starts may count itself on the record first, so a lost write is applied
+// again to the record as it then stands. A scheduler job whose ID cannot be
+// recorded is deleted.
+func (p *Plane) scheduleJob(ctx context.Context, cur *storedJob) (*storedJob, error) {
+	sj, err := schedulerJob(&cur.job.Manifest)
+	if err != nil {
+		return cur, err
+	}
+	if err := p.scheduler.ScheduleJob(ctx, sj); err != nil {
+		return cur, fmt.Errorf("file the scheduler job: %w", err)
+	}
+	gen := cur.job.Generation
+	for attempt := 0; ; attempt++ {
+		next := *cur.job
+		next.SchedulerJob, next.UpdatedAt = sj.ID, p.now()
+		st, err := p.store.swapJob(ctx, "deploy", cur, &next)
+		if err == nil {
+			return st, nil
+		}
+		if errors.Is(err, ErrConflict) && attempt < runUpdateAttempts {
+			fresh, lerr := p.store.loadJob(ctx, "deploy", cur.job.Tenant, cur.job.Name)
+			if lerr == nil && fresh.job.Generation == gen {
+				cur = fresh
+				continue
+			}
+			err = errors.Join(err, lerr)
+		}
+		sctx, cancel := settleCtx(ctx)
+		defer cancel()
+		return cur, errors.Join(fmt.Errorf("record the scheduler job: %w", err), p.unscheduleJob(sctx, cur.job.Tenant, sj.ID))
+	}
+}
+
+// unscheduleJob deletes the scheduler job id, a running one included; one
+// already gone, or never filed, is deleted.
+func (p *Plane) unscheduleJob(ctx context.Context, tenant string, id uint64) error {
+	if id == 0 {
+		return nil
+	}
+	err := p.scheduler.DeleteJob(ctx, id, tenant, true)
+	var nf scheduler.JobNotFoundError
+	var pnf *scheduler.JobNotFoundError
+	if err == nil || errors.As(err, &nf) || errors.As(err, &pnf) {
+		return nil
+	}
+	return fmt.Errorf("delete the scheduler job %d: %w", id, err)
+}
 
 // The job run sentinels, for errors.Is.
 var (
@@ -81,8 +195,10 @@ func (p *Plane) jobsServed(op, tenant, name string) error {
 // DeployJob verifies sj, records the job in tenant and grants its unit
 // what a service's unit is granted, the name excepted: a job declares no
 // ports and is never registered. Each grant is checkpointed on the record
-// as it is made, so UndeployJob revokes every grant in force; a grant that
-// fails revokes the ones made and removes the record.
+// as it is made, so UndeployJob revokes every grant in force. Last, it files
+// the scheduler job that starts the job's runs: on its schedule, or once
+// when it has none. A grant or a filing that fails revokes the grants made
+// and removes the record.
 func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*Job, error) {
 	if err := p.jobsServed("deploy", tenant, ""); err != nil {
 		return nil, err
@@ -127,7 +243,11 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 		}
 		cur = st
 	}
-	return cur.job, nil
+	st, err := p.scheduleJob(ctx, cur)
+	if err != nil {
+		return nil, p.unwindJobDeploy(ctx, st, refs, err)
+	}
+	return st.job, nil
 }
 
 // unwindJobDeploy revokes the grants a failed deploy made and removes its
@@ -173,7 +293,9 @@ func (p *Plane) revokeJobGrants(ctx context.Context, m *Manifest, refs map[Grant
 	return left, errors.Join(errs...)
 }
 
-// UndeployJob revokes the job's grants and removes its record. A grant
+// UndeployJob deletes the job's scheduler job, so no further run starts,
+// revokes its grants and removes its record. A scheduler job that cannot be
+// deleted leaves the job as it was and answers ErrStore. A grant
 // that cannot be revoked keeps the record, with the grants still in force,
 // and answers ErrGrant. A run still going concludes failed: its controller
 // finds the job gone, and each node halts the instances it runs.
@@ -184,6 +306,9 @@ func (p *Plane) UndeployJob(ctx context.Context, tenant, name string) error {
 	cur, err := p.store.loadJob(ctx, "undeploy", tenant, name)
 	if err != nil {
 		return exportJobErr(err)
+	}
+	if err := p.unscheduleJob(ctx, tenant, cur.job.SchedulerJob); err != nil {
+		return p.jobFail("undeploy", tenant, name, "", ErrStore, err)
 	}
 	left, err := p.revokeJobGrants(ctx, &cur.job.Manifest.Manifest, cur.job.Grants)
 	if err != nil {

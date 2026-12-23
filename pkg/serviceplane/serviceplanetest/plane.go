@@ -12,6 +12,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
@@ -224,6 +227,8 @@ func Grants() []serviceplane.Grant {
 // stub grants and the keyring that trusts Key.
 type Runtime struct {
 	Launcher *Launcher
+	// Scheduler records the scheduler jobs a JobPlane files.
+	Scheduler JobScheduler
 	Grants   []serviceplane.Grant
 	Verifier serviceplane.Keyring
 	Key      ed25519.PrivateKey
@@ -404,6 +409,59 @@ func Store(t testing.TB) *serviceplane.Store {
 	return store
 }
 
+// JobScheduler is a serviceplane.JobScheduler that holds the jobs filed on
+// it and runs none.
+type JobScheduler struct {
+	// OnSchedule, when set, is called with each job once it is filed; its
+	// error is ScheduleJob's.
+	OnSchedule func(*scheduler.Job) error
+	// DeleteErr, when set, is what DeleteJob answers.
+	DeleteErr error
+
+	mu   sync.Mutex
+	last uint64
+	jobs map[uint64]scheduler.Job
+}
+
+// ScheduleJob implements serviceplane.JobScheduler.
+func (f *JobScheduler) ScheduleJob(_ context.Context, job *scheduler.Job) error {
+	if f.OnSchedule != nil {
+		if err := f.OnSchedule(job); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.jobs == nil {
+		f.jobs = map[uint64]scheduler.Job{}
+	}
+	f.last++
+	job.ID = f.last
+	f.jobs[job.ID] = *job
+	return nil
+}
+
+// DeleteJob implements serviceplane.JobScheduler.
+func (f *JobScheduler) DeleteJob(_ context.Context, id uint64, tenant string, _ bool) error {
+	if f.DeleteErr != nil {
+		return f.DeleteErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if job, ok := f.jobs[id]; !ok || job.OwnerID != tenant {
+		return scheduler.JobNotFoundError{JobID: id}
+	}
+	delete(f.jobs, id)
+	return nil
+}
+
+// Jobs answers the jobs filed and not deleted.
+func (f *JobScheduler) Jobs() []scheduler.Job {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Collect(maps.Values(f.jobs))
+}
+
 // JobPoll is how often a JobPlane's RunJob reads its run.
 const JobPoll = 5 * time.Millisecond
 
@@ -414,7 +472,7 @@ func (r *Runtime) JobPlane(t testing.TB, placer serviceplane.Placer, node string
 	t.Helper()
 	plane, err := serviceplane.NewPlane(serviceplane.Config{
 		Store: r.store(t), Verifier: r.Verifier, Launcher: r.Launcher, Grants: r.Grants,
-		Now: r.Now, Placer: placer, Node: node, JobPoll: JobPoll,
+		Now: r.Now, Placer: placer, Node: node, JobPoll: JobPoll, Scheduler: &r.Scheduler,
 	})
 	if err != nil {
 		t.Fatal(err)

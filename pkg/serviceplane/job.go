@@ -329,9 +329,12 @@ type Job struct {
 	// Grants holds, per kind, the reference the grant returned for the
 	// job's unit; UndeployJob revokes them. A job takes no name grant: it
 	// declares no ports and is never registered.
-	Grants    map[GrantKind]string `json:"grants,omitempty"`
-	CreatedAt time.Time            `json:"created_at"`
-	UpdatedAt time.Time            `json:"updated_at"`
+	Grants map[GrantKind]string `json:"grants,omitempty"`
+	// SchedulerJob is the ID of the scheduler job that starts the job's
+	// runs; UndeployJob deletes it.
+	SchedulerJob uint64    `json:"scheduler_job,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // runPhase is where a run is: running until its completions succeed, its
