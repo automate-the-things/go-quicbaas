@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 const (
@@ -182,13 +183,23 @@ func objectStorageKeyCollision(method string, segments []string) int {
 	return -1
 }
 
-// objectStorageTenantHeaders carries the request's tenant, when it names one.
-func objectStorageTenantHeaders(tenantID string) map[string]string {
+// objectStorageTenantHeaders carries the target tenant: the request's, else
+// the one bound to ctx by transport.ContextWithTenant. A request and a
+// context naming different tenants are refused before anything is sent.
+func objectStorageTenantHeaders(ctx context.Context, method, tenantID string) (map[string]string, error) {
+	bound := transport.TenantFromContext(ctx)
+	if tenantID != "" && bound != "" && tenantID != bound {
+		return nil, errors.NewInvalidInput("rest.objectstorage."+method,
+			"the request names tenant "+strconv.Quote(tenantID)+" and the context is bound to tenant "+strconv.Quote(bound))
+	}
+	if tenantID == "" {
+		tenantID = bound
+	}
 	headers := map[string]string{}
 	if tenantID != "" {
 		headers[objectStorageTenantHeader] = tenantID
 	}
-	return headers
+	return headers, nil
 }
 
 // objectStoragePagingQuery encodes the listing parameters the server reads.
@@ -218,7 +229,10 @@ func handleObjectStoragePutObject(t *Transport, ctx context.Context, req interfa
 			"per-object policies are not accepted by the REST object upload")
 	}
 
-	headers := objectStorageTenantHeaders(r.TenantID)
+	headers, err := objectStorageTenantHeaders(ctx, "PutObject", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	headers["Content-Type"] = objectStorageDefaultType
 	if r.ContentType != "" {
 		headers["Content-Type"] = r.ContentType
@@ -268,7 +282,10 @@ func handleObjectStorageGetObject(t *Transport, ctx context.Context, req interfa
 	if r.IncludeMetadata {
 		endpoint += "?metadata=true"
 	}
-	headers := objectStorageTenantHeaders(r.TenantID)
+	headers, err := objectStorageTenantHeaders(ctx, "GetObject", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	headers["Accept"] = "*/*"
 	raw, err := t.doRawRequest(ctx, http.MethodGet, endpoint, nil, headers)
 	if err != nil {
@@ -302,9 +319,12 @@ func handleObjectStorageDeleteObject(t *Transport, ctx context.Context, req inte
 	if err != nil {
 		return nil, err
 	}
+	headers, err := objectStorageTenantHeaders(ctx, "DeleteObject", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	var resp objectstorage.DeleteObjectResponse
-	if err := t.doJSONRequestWithHeaders(ctx, http.MethodDelete, endpoint, nil, &resp,
-		objectStorageTenantHeaders(r.TenantID)); err != nil {
+	if err := t.doJSONRequestWithHeaders(ctx, http.MethodDelete, endpoint, nil, &resp, headers); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -319,8 +339,11 @@ func handleObjectStorageHeadObject(t *Transport, ctx context.Context, req interf
 	if err != nil {
 		return nil, err
 	}
-	raw, err := t.doRawRequestAnyStatus(ctx, http.MethodHead, endpoint, nil,
-		objectStorageTenantHeaders(r.TenantID))
+	headers, err := objectStorageTenantHeaders(ctx, "HeadObject", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := t.doRawRequestAnyStatus(ctx, http.MethodHead, endpoint, nil, headers)
 	if err != nil {
 		return nil, err
 	}
@@ -366,9 +389,12 @@ func handleObjectStorageListObjects(t *Transport, ctx context.Context, req inter
 		q.Set("prefix", r.Prefix)
 	}
 	endpoint := objectStorageObjectsPath + objectStoragePagingQuery(q, r.Limit, r.Cursor, r.IncludeTags)
+	headers, err := objectStorageTenantHeaders(ctx, "ListObjects", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	var resp objectstorage.ListObjectsResponse
-	if err := t.doJSONRequestWithHeaders(ctx, http.MethodGet, endpoint, nil, &resp,
-		objectStorageTenantHeaders(r.TenantID)); err != nil {
+	if err := t.doJSONRequestWithHeaders(ctx, http.MethodGet, endpoint, nil, &resp, headers); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -382,7 +408,14 @@ func handleObjectStorageListByTenant(t *Transport, ctx context.Context, req inte
 	if !ok || r == nil {
 		return nil, objectStorageInvalidRequest("ListByTenant")
 	}
-	endpoint := objectStorageByTenantPath + url.PathEscape(r.TenantID) +
+	// The listed tenant is the request's, else the one bound to ctx; the two
+	// naming different tenants are refused like every other object verb.
+	headers, err := objectStorageTenantHeaders(ctx, "ListByTenant", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	tenantID := headers[objectStorageTenantHeader]
+	endpoint := objectStorageByTenantPath + url.PathEscape(tenantID) +
 		objectStoragePagingQuery(url.Values{}, r.Limit, r.Cursor, r.IncludeTags)
 	var resp objectstorage.ListByTenantResponse
 	if err := t.doJSONRequest(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {

@@ -1069,7 +1069,6 @@ func convertSvcDeleteObjectResponse(r *service.DeleteObjectResponse) *objclient.
 	}
 }
 
-
 // svcDeletePermanent reads the service's Permanent delete outcome by name.
 // The field is newer than the root release sdk/go/go.mod requires, and a
 // consumer module builds against that release, not this repository's replace
