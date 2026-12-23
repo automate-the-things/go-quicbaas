@@ -166,11 +166,11 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
 	// A credential header never goes out over plaintext http unless the
-	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
-	// beneath the PIN guards, which keep their typed refusals first.
-	if !t.insecurePlaintextCredentials {
-		base = plaintextCredentialRoundTripper{base: base}
-	}
+	// caller set WithInsecurePlaintextCredentials (#3200): the shared
+	// policy's plaintext refusal, with the opt-in as its option. The guard
+	// sits beneath the PIN guards, which keep their typed refusals first.
+	base = transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
+		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
@@ -1704,6 +1704,14 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 		return errors.Wrap(err, errors.CodeCanceled, op, "request interrupted")
 	case stderrors.Is(err, mcp.ErrInternalError):
 		return errors.Wrap(err, errors.CodeInternal, op, "internal error")
+	}
+
+	// An HTTP 401 surfaces as transport.ErrAuthorizationRequired (mcp-go
+	// v1.6.0+, via *AuthorizationRequiredError) or transport.ErrUnauthorized
+	// (older paths); both map to the SDK's unauthorized code, as on the other
+	// transports. The cause stays reachable through Unwrap.
+	if stderrors.Is(err, mcptransport.ErrAuthorizationRequired) || stderrors.Is(err, mcptransport.ErrUnauthorized) {
+		return errors.Wrap(err, errors.CodeUnauthorized, op, "unauthorized")
 	}
 
 	// Check for network errors

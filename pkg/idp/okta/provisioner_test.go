@@ -3,7 +3,7 @@
 //
 // This file is part of go-quicbaas.
 
-package oktaprovision
+package okta
 
 import (
 	"context"

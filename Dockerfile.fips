@@ -14,12 +14,14 @@ ARG BUILD_TAGS="local quic raft rest rag timeseries qrdb_ts vector qrdb_vector i
 FROM golang:${GO_VERSION}-bookworm AS builder
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    git \
-    make \
-    ca-certificates \
-    file \
-    && rm -rf /var/lib/apt/lists/*
+# The apt cache, when the build passes it as the devcache_apt_proxy secret (go-quicbaas#3162).
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eu; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends git make ca-certificates file; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 # Set working directory
 WORKDIR /build
