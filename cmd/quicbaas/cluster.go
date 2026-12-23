@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,10 +61,13 @@ type clusterMemberView struct {
 // clusterStatusView is a shard's membership and leader as cluster status
 // prints it.
 type clusterStatusView struct {
-	ShardID   uint64              `json:"shard_id"`
-	LeaderID  uint64              `json:"leader_id"`
-	HasLeader bool                `json:"has_leader"`
-	Members   []clusterMemberView `json:"members"`
+	ShardID uint64 `json:"shard_id"`
+	// ShardPresent is false when the node reports no such shard, as a node
+	// that runs without Raft does.
+	ShardPresent bool                `json:"shard_present"`
+	LeaderID     uint64              `json:"leader_id"`
+	HasLeader    bool                `json:"has_leader"`
+	Members      []clusterMemberView `json:"members"`
 }
 
 // qrdbClusterClients returns go-qrdb's cluster clients from the SDK client.
@@ -83,10 +87,16 @@ func qrdbClusterClients(client quicbaas.Client) (*qrdbcluster.Clients, error) {
 }
 
 // readClusterStatus reads the shard's members and leader from go-qrdb's
-// membership client.
+// membership client. A node without the system shard, as a node that runs
+// without Raft is, gets a view with ShardPresent false and no error; any
+// other missing shard is an error.
 func readClusterStatus(ctx context.Context, m qrdbcluster.Membership, shardID uint64) (*clusterStatusView, error) {
 	members, err := m.Members(ctx, shardID)
 	if err != nil {
+		var absent *qrdbcluster.ShardNotFoundError
+		if shardID == systemShardID && errors.As(err, &absent) {
+			return &clusterStatusView{ShardID: shardID, Members: []clusterMemberView{}}, nil
+		}
 		return nil, api.NewOperationFailedError("get cluster members", err)
 	}
 	leaderID, hasLeader, err := m.Leader(ctx, shardID)
@@ -94,9 +104,10 @@ func readClusterStatus(ctx context.Context, m qrdbcluster.Membership, shardID ui
 		return nil, api.NewOperationFailedError("get cluster leader", err)
 	}
 	view := &clusterStatusView{
-		ShardID:   shardID,
-		HasLeader: hasLeader,
-		Members:   make([]clusterMemberView, 0, len(members)),
+		ShardID:      shardID,
+		ShardPresent: true,
+		HasLeader:    hasLeader,
+		Members:      make([]clusterMemberView, 0, len(members)),
 	}
 	if hasLeader {
 		view.LeaderID = leaderID
@@ -128,6 +139,10 @@ Calls go-qrdb's membership service: Members and Leader for the shard
   - Replica ID
   - Address
   - Role (leader/follower)
+
+A node that runs without Raft (quicbaasd start) has no system shard. The
+command then succeeds, says that the shard is absent, and lists no leader and
+no replicas; in JSON, shard_present is false.
 
 Note: Use the global --address flag to specify the server address.
 
@@ -190,6 +205,9 @@ func printClusterStatusTable(out io.Writer, view *clusterStatusView) error {
 		fmt.Fprintf(w, "Leader:\t%d\n", view.LeaderID)
 	} else {
 		fmt.Fprintln(w, "Leader:\tnone")
+	}
+	if !view.ShardPresent {
+		fmt.Fprintf(w, "This node reports no Raft shard %d: it runs without Raft (quicbaasd start), or the shard is not loaded.\n", view.ShardID)
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "REPLICA\tADDRESS\tROLE")

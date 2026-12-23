@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -49,12 +50,13 @@ func (m *fakeQRDBClusterMgmt) QRDBCluster() (*qrdbcluster.Clients, error) { retu
 // fakeQRDBMembership answers Members and Leader with fixed values.
 type fakeQRDBMembership struct {
 	qrdbcluster.Membership
-	members    []qrdbcluster.Member
-	leaderID   uint64
-	hasLeader  bool
-	membersErr error
-	leaderErr  error
-	shards     []uint64
+	members     []qrdbcluster.Member
+	leaderID    uint64
+	hasLeader   bool
+	membersErr  error
+	leaderErr   error
+	shards      []uint64
+	leaderCalls int
 }
 
 func (m *fakeQRDBMembership) Members(_ context.Context, shardID uint64) ([]qrdbcluster.Member, error) {
@@ -63,6 +65,7 @@ func (m *fakeQRDBMembership) Members(_ context.Context, shardID uint64) ([]qrdbc
 }
 
 func (m *fakeQRDBMembership) Leader(_ context.Context, shardID uint64) (uint64, bool, error) {
+	m.leaderCalls++
 	return m.leaderID, m.hasLeader, m.leaderErr
 }
 
@@ -153,6 +156,7 @@ func TestClusterStatusTable(t *testing.T) {
 	assert.Regexp(t, `2\s+node-2:7000\s+leader`, out)
 	assert.Regexp(t, `1\s+node-1:7000\s+follower`, out)
 	assert.Regexp(t, `Leader:\s+2`, out)
+	assert.NotContains(t, out, "reports no Raft shard")
 }
 
 // TestClusterStatusJSON prints the shard view as JSON for the --shard given.
@@ -166,10 +170,11 @@ func TestClusterStatusJSON(t *testing.T) {
 	assert.Equal(t, []uint64{7}, m.shards)
 
 	var view struct {
-		ShardID   uint64 `json:"shard_id"`
-		LeaderID  uint64 `json:"leader_id"`
-		HasLeader bool   `json:"has_leader"`
-		Members   []struct {
+		ShardID      uint64 `json:"shard_id"`
+		ShardPresent bool   `json:"shard_present"`
+		LeaderID     uint64 `json:"leader_id"`
+		HasLeader    bool   `json:"has_leader"`
+		Members      []struct {
 			ReplicaID uint64 `json:"replica_id"`
 			Address   string `json:"address"`
 			Leader    bool   `json:"leader"`
@@ -177,6 +182,7 @@ func TestClusterStatusJSON(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(out), &view))
 	assert.Equal(t, uint64(7), view.ShardID)
+	assert.True(t, view.ShardPresent)
 	assert.Equal(t, uint64(2), view.LeaderID)
 	assert.True(t, view.HasLeader)
 	require.Len(t, view.Members, 3)
@@ -208,6 +214,60 @@ func TestClusterStatusMembersError(t *testing.T) {
 	_, err := runClusterStatus(t)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "shard 1 not found")
+}
+
+// TestClusterStatusNoSystemShardJSON answers a node without the system
+// shard, as a node without Raft is, with an absent shard and no error.
+func TestClusterStatusNoSystemShardJSON(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	m := threeReplicaMembership()
+	m.membersErr = fmt.Errorf("members: %w", &qrdbcluster.ShardNotFoundError{ShardID: 1})
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: m}, nil)
+
+	out, err := runClusterStatus(t, "--output", "json")
+	require.NoError(t, err)
+
+	var view map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &view))
+	assert.Equal(t, float64(1), view["shard_id"])
+	assert.Equal(t, false, view["shard_present"])
+	assert.Equal(t, false, view["has_leader"])
+	assert.Equal(t, float64(0), view["leader_id"])
+	members, ok := view["members"].([]any)
+	require.True(t, ok, "members is a list, not null: %v", view["members"])
+	assert.Empty(t, members)
+	assert.Equal(t, 0, m.leaderCalls, "Leader is not called when the shard is absent")
+}
+
+// TestClusterStatusNoSystemShardTable says in the table that the system
+// shard is absent, with no leader and no replica.
+func TestClusterStatusNoSystemShardTable(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	m := threeReplicaMembership()
+	m.membersErr = &qrdbcluster.ShardNotFoundError{ShardID: 1}
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: m}, nil)
+
+	out, err := runClusterStatus(t)
+	require.NoError(t, err)
+	assert.Contains(t, out, "This node reports no Raft shard 1")
+	assert.Regexp(t, `Leader:\s+none`, out)
+	assert.Contains(t, out, "REPLICA")
+	assert.NotContains(t, out, "ealthy")
+}
+
+// TestClusterStatusOtherShardNotFound keeps a missing shard other than the
+// system shard an error.
+func TestClusterStatusOtherShardNotFound(t *testing.T) {
+	log = createTestLoggerForCluster(t)
+	m := threeReplicaMembership()
+	m.membersErr = &qrdbcluster.ShardNotFoundError{ShardID: 7}
+	useFakeQRDBCluster(t, &qrdbcluster.Clients{Membership: m}, nil)
+
+	_, err := runClusterStatus(t, "--shard", "7")
+	require.Error(t, err)
+	var absent *qrdbcluster.ShardNotFoundError
+	require.ErrorAs(t, err, &absent)
+	assert.Equal(t, uint64(7), absent.ShardID)
 }
 
 // TestClusterStatusLeaderError returns the Leader error.
