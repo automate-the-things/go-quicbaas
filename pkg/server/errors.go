@@ -15,6 +15,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,11 @@ import (
 var (
 	// ErrDataDirRequired indicates a data directory path is required but was not provided.
 	ErrDataDirRequired = errors.New("data directory is required")
+
+	// ErrSecretsNeedNode indicates the secrets manager was started before the
+	// embedded qrdb node's client exists. Secrets live only on the node: there
+	// is no in-memory fallback store beside it.
+	ErrSecretsNeedNode = errors.New("secrets manager needs the embedded qrdb node")
 
 	// ErrEmbeddingNotCompiled is returned when embedding operations are attempted
 	// but the binary was not compiled with the vector build tag.
@@ -135,6 +141,27 @@ func (e *LoginCeremonyUnavailableError) Error() string {
 	return "quicbaas/server: login ceremony unavailable (OIDC provider not yet bound)"
 }
 
+// FactorOwnerUnresolvedError is returned when a login names a verified
+// factor whose owning account could not be read: the lookup failed, the
+// record is absent, or it names no account. The factor's owner is the
+// account the session is issued to, so the login fails rather than resolve
+// the account from the subject string.
+type FactorOwnerUnresolvedError struct {
+	FactorID string
+	Cause    error
+}
+
+// Error implements the error interface.
+func (e *FactorOwnerUnresolvedError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf("quicbaas/server: owner of login factor %q could not be read: %v", e.FactorID, e.Cause)
+	}
+	return fmt.Sprintf("quicbaas/server: login factor %q names no account", e.FactorID)
+}
+
+// Unwrap returns the lookup failure.
+func (e *FactorOwnerUnresolvedError) Unwrap() error { return e.Cause }
+
 // EmptyLoginTenantError is returned by the tenant-aware WebAuthn login
 // verifier when a challenge or verification is attempted without a tenant id.
 // WebAuthn proofs MUST be verified against the exact login tenant's
@@ -176,6 +203,27 @@ type NonTenantWebAuthnVerifyError struct{}
 func (e *NonTenantWebAuthnVerifyError) Error() string {
 	return "quicbaas/server: webauthn login verification requires a tenant; use the tenant-scoped login ceremony"
 }
+
+// FIDO2CredentialEncodingError is returned by the tenant-aware WebAuthn login
+// verifier when the fido2 factor's stored Credential is not the base64url
+// (unpadded, URL alphabet) text of a non-empty credential ID. The factor is
+// refused before any relying-party verifier sees it.
+type FIDO2CredentialEncodingError struct {
+	// Cause is the decode failure; nil when the text decoded to zero bytes.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *FIDO2CredentialEncodingError) Error() string {
+	msg := "quicbaas/server: the fido2 factor's credential is not a base64url credential id"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the decode failure.
+func (e *FIDO2CredentialEncodingError) Unwrap() error { return e.Cause }
 
 // UnboundPIVVerifierError is returned by the PIV login verifier when a
 // verification runs before the xkms PIV verifier has been built from the CA

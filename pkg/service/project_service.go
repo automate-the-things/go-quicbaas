@@ -22,9 +22,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -598,6 +600,14 @@ func projectStoreContext(ctx context.Context, tenantID string) context.Context {
 	return orchestration.ContextWithTenant(ctx, tenantID)
 }
 
+// projectWriteContext is projectStoreContext for the project verbs that
+// write: ctx also carries the writer class api, what an
+// infrastructure-as-code client manages. The class is set here, by the code
+// path, never read from the request.
+func projectWriteContext(ctx context.Context, tenantID string) context.Context {
+	return writerclass.WithWriter(projectStoreContext(ctx, tenantID), apiWriter)
+}
+
 // NewProjectService creates a new ProjectService backed by the given store.
 func NewProjectService(store orchestration.ProjectStore) ProjectService {
 	return &projectServiceImpl{
@@ -1083,7 +1093,7 @@ func (s *projectServiceImpl) CreateProject(ctx context.Context, req *CreateProje
 	if req.Name == "" {
 		return nil, &ProjectInvalidError{Field: "name", Message: "project name is required"}
 	}
-	ctx = projectStoreContext(ctx, req.TenantID)
+	ctx = projectWriteContext(ctx, req.TenantID)
 
 	if err := s.validateWorkspaceRequest(req); err != nil {
 		return nil, err
@@ -1308,7 +1318,7 @@ func (s *projectServiceImpl) UpdateProject(ctx context.Context, req *UpdateProje
 		return nil, &ProjectInvalidError{Field: "project_id", Message: "project ID is required"}
 	}
 
-	ctx = projectStoreContext(ctx, req.TenantID)
+	ctx = projectWriteContext(ctx, req.TenantID)
 
 	// Load the existing project.
 	existing, err := s.store.Get(ctx, req.TenantID, req.ProjectID)
@@ -1492,7 +1502,7 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 		return nil, &ProjectInvalidError{Field: "project_id", Message: "project ID is required"}
 	}
 
-	ctx = projectStoreContext(ctx, req.TenantID)
+	ctx = projectWriteContext(ctx, req.TenantID)
 
 	project, err := s.store.Get(ctx, req.TenantID, req.ProjectID)
 	if err != nil {
@@ -1626,6 +1636,12 @@ func (s *projectServiceImpl) convertStoreError(err error) error {
 		invalid       *orchestration.ProjectInvalidError
 		deleting      *orchestration.ProjectDeletingError
 	)
+	// A write the project's writer class refuses is the typed refusal on
+	// every transport.
+	var refused *writerclass.RefusedError
+	if stderrors.As(err, &refused) {
+		return api.NewWriterClassRefusedError("ProjectService", refused)
+	}
 	switch {
 	case stderrors.As(err, &deleting):
 		// A delete is tearing the project down: a version conflict the
@@ -1719,7 +1735,7 @@ func (s *projectServiceImpl) GrantFleetNodeRole(ctx context.Context, req *GrantF
 		return nil, &ProjectInvalidError{Field: "agent_id", Message: "agent ID is required"}
 	}
 
-	ctx = projectStoreContext(ctx, req.TenantID)
+	ctx = projectWriteContext(ctx, req.TenantID)
 
 	project, err := s.store.Get(ctx, req.TenantID, req.ProjectID)
 	if err != nil {

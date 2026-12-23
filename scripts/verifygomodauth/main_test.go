@@ -47,8 +47,6 @@ var fixtureFiles = []string{
 	"test/integration/Dockerfile",
 	"test/integration/Dockerfile.node",
 	"test/integration/Dockerfile.seal",
-	"test/e2e/docker-compose.e2e.yml",
-	"test/e2e/Dockerfile",
 }
 
 // mutatedRepo copies fixtureFiles into a fixture tree after applying one
@@ -165,9 +163,9 @@ func TestCheckFailsOnEachWayTheContractCanBreak(t *testing.T) {
 		{
 			name:        "a target that never stages",
 			file:        "Makefile",
-			old:         "\t@$(MAKE) --no-print-directory stage-gomodauth\n\t@COMPOSE_FILE=\"test/e2e/docker-compose.e2e.yml\"; \\",
-			replacement: "\t@COMPOSE_FILE=\"test/e2e/docker-compose.e2e.yml\"; \\",
-			want:        "test-e2e-docker never staged the secret file",
+			old:         "\t@$(MAKE) --no-print-directory stage-gomodauth\n\t@COMPOSE_FILE=\"test/integration/docker-compose.seal.yml\"; \\\n\tCOMPOSE_PROJECT_NAME=\"$(COMPOSE_PROJECT_SEAL)\"; \\",
+			replacement: "\t@COMPOSE_FILE=\"test/integration/docker-compose.seal.yml\"; \\\n\tCOMPOSE_PROJECT_NAME=\"$(COMPOSE_PROJECT_SEAL)\"; \\",
+			want:        "integration-test-seal never staged the secret file",
 		},
 		{
 			name:        "never clearing the staged file",
@@ -486,14 +484,14 @@ func TestCheckWiringReportsAnUnreadableComposeFile(t *testing.T) {
 }
 
 func TestCheckWiringReportsAShorthandBuild(t *testing.T) {
-	root := mutatedRepo(t, "test/e2e/docker-compose.e2e.yml",
-		"    build:\n      context: ../..\n      dockerfile: test/e2e/Dockerfile\n",
-		"    build: ../..\n    x-unused:\n      dockerfile: test/e2e/Dockerfile\n")
+	root := mutatedRepo(t, "test/integration/docker-compose.integration.yml",
+		"    build:\n      context: ../..\n      dockerfile: test/integration/Dockerfile\n",
+		"    build: ../..\n    x-unused:\n      dockerfile: test/integration/Dockerfile\n")
 	findings, err := checkWiring(root)
 	if err != nil {
 		t.Fatalf("checkWiring: %v", err)
 	}
-	if len(findings) != 1 || !strings.Contains(findings[0], "service e2e builds without declaring the gomodauth secret") {
+	if len(findings) != 1 || !strings.Contains(findings[0], "service integration-test builds without declaring the gomodauth secret") {
 		t.Fatalf("findings = %q, want the shorthand build reported", findings)
 	}
 }

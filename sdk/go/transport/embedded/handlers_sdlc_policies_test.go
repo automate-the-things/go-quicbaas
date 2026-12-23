@@ -20,21 +20,24 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 )
 
-// TestSDLCEmbedded_TheTrainAndClusteringSurviveARebind proves the in-process
-// hop carries both throughput policies in both directions.
-func TestSDLCEmbedded_TheTrainAndClusteringSurviveARebind(t *testing.T) {
+// TestSDLCEmbedded_ClusteringAndTheOpenPRCapSurviveARebind proves the
+// in-process hop carries both throughput policies in both directions: the
+// clustering policy and the open-PR cap (SF-TR-01).
+func TestSDLCEmbedded_ClusteringAndTheOpenPRCapSurviveARebind(t *testing.T) {
 	sdk := &sdlc.ProjectBinding{
 		ProjectID:  "p1",
-		MergeTrain: sdlc.MergeTrainPolicy{Disabled: true, MaxSize: 7},
 		Clustering: sdlc.ClusteringPolicy{MaxSize: 3},
+		OpenPRCap:  3,
 	}
 	domain := sdlcBindingToDomain(sdk)
-	if domain.MergeTrain != (pkgsdlc.MergeTrainPolicy{Disabled: true, MaxSize: 7}) ||
-		domain.Clustering != (pkgsdlc.ClusteringPolicy{MaxSize: 3}) {
-		t.Fatalf("to the module: %+v %+v", domain.MergeTrain, domain.Clustering)
+	if domain.Clustering != (pkgsdlc.ClusteringPolicy{MaxSize: 3}) {
+		t.Fatalf("to the module: %+v", domain.Clustering)
 	}
 	back := sdlcBindingFromDomain(domain)
-	if back.MergeTrain != sdk.MergeTrain || back.Clustering != sdk.Clustering {
-		t.Fatalf("back to the SDK: %+v %+v", back.MergeTrain, back.Clustering)
+	if back.Clustering != sdk.Clustering {
+		t.Fatalf("back to the SDK: %+v", back.Clustering)
+	}
+	if domain.OpenPRCap != 3 || back.OpenPRCap != 3 {
+		t.Fatalf("open_pr_cap: to the module %d, back to the SDK %d, want 3", domain.OpenPRCap, back.OpenPRCap)
 	}
 }

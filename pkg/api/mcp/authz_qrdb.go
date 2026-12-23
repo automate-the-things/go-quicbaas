@@ -41,7 +41,7 @@ import (
 //
 // The surfaces below are mapped onto the SAME qrdb permission their REST and
 // gRPC siblings require, so one grant authorizes the same operation identically
-// on every transport (KMS / crypto / DEK -> keys:* + backends:read, the tenant
+// on every transport (KMS / crypto -> keys:* + backends:read, the tenant
 // secret vault -> secrets:*, messaging -> messaging:*, embedding ->
 // embedding:*, RAG -> rag:*, the go-xkms compatibility tools -> the xkmsOps
 // families, and the IAM sub-surfaces that have a REST rule).
@@ -86,6 +86,16 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_registry_deregister": toolPerm(quicbaaspermission.ServiceRegistryRegister),
 	"quicbaas_registry_resolve":    toolPerm(quicbaaspermission.ServiceRegistryRead),
 	"quicbaas_registry_watch":      toolPerm(quicbaaspermission.ServiceRegistryRead),
+
+	// Service plane (#1687): the same services:* permissions as gRPC and
+	// the REST frozen route table.
+	"quicbaas_services_deploy":   toolPerm(quicbaaspermission.ServicesDeploy),
+	"quicbaas_services_redeploy": toolPerm(quicbaaspermission.ServicesDeploy),
+	"quicbaas_services_undeploy": toolPerm(quicbaaspermission.ServicesDeploy),
+	"quicbaas_services_start":    toolPerm(quicbaaspermission.ServicesControl),
+	"quicbaas_services_stop":     toolPerm(quicbaaspermission.ServicesControl),
+	"quicbaas_services_resume":   toolPerm(quicbaaspermission.ServicesControl),
+	"quicbaas_services_restart":  toolPerm(quicbaaspermission.ServicesControl),
 
 	// KV. The quicbaas_ names here are the ones the registry actually
 	// registers; the quicbaas_get / quicbaas_put / quicbaas_set /
@@ -192,7 +202,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 
 	// Cache (admin capabilities)
 	"quicbaas_cache_stats": toolPerm(qrdbsdk.PermissionAdminStatus),
-	"quicbaas_cache_clear": {"admin", "capabilities"},
+	// The flush acts on the cache every tenant shares: the Security
+	// Officer's cross-tenant shared-state permission (#1656).
+	"quicbaas_cache_clear": toolPerm(quicbaaspermission.SharedStateManage),
 
 	// Aggregate / time-series
 	"quicbaas_aggregate": {"timeseries", "aggregate"},
@@ -257,19 +269,22 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_orchestrator_cost_settings_set": toolPerm(quicbaaspermission.CostSettingsWrite),
 	// The tenant AI agent catalog, mirroring /api/v1/agents and
 	// /api/v1/agent-pools: reads agents:read, every change agents:write.
-	"quicbaas_agents_list":         toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_get":          toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_used_by":      toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agents_create":       toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agents_update":       toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agents_delete":       toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_list":    toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_get":     toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_used_by": toolPerm(quicbaaspermission.AgentsRead),
-	"quicbaas_agent_pools_create":  toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_update":  toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_agent_pools_delete":  toolPerm(quicbaaspermission.AgentsWrite),
-	"quicbaas_orchestrator_close":  {"orchestrator", "close"},
+	// Signed policy documents of the caller's own tenant.
+	"quicbaas_policy_documents_get": toolPerm(quicbaaspermission.PolicyDocumentsRead),
+	"quicbaas_policy_documents_put": toolPerm(quicbaaspermission.PolicyDocumentsWrite),
+	"quicbaas_agents_list":          toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agents_get":           toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agents_used_by":       toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agents_create":        toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agents_update":        toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agents_delete":        toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agent_pools_list":     toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agent_pools_get":      toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agent_pools_used_by":  toolPerm(quicbaaspermission.AgentsRead),
+	"quicbaas_agent_pools_create":   toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agent_pools_update":   toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_agent_pools_delete":   toolPerm(quicbaaspermission.AgentsWrite),
+	"quicbaas_orchestrator_close":   {"orchestrator", "close"},
 	// Rotation closes the session's agent process and reconstitutes it against
 	// a newly selected pooled credential — a spawn's authority, not a close's.
 	// Mirrors the gRPC canon (RotateSessionAccount), the REST PEP rule
@@ -581,6 +596,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_fleet_placement_drift":          toolPerm(quicbaaspermission.PlacementRead),
 	"quicbaas_fleet_placement_consent_list":   toolPerm(quicbaaspermission.PlacementRead),
 	"quicbaas_fleet_placement_consent_answer": toolPerm(quicbaaspermission.PlacementConsent),
+	"quicbaas_fleet_placement_actuation_list": toolPerm(quicbaaspermission.PlacementRead),
 
 	// PEP access checks -> permissions:resolve, matching the REST rules for
 	// POST /api/v1/iam/check and /check/batch.
@@ -639,20 +655,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_crypto_datakey":         {"keys", "derive"},
 	"quicbaas_crypto_datakey_wrapped": {"keys", "wrap"},
 	"quicbaas_crypto_random":          {"keys", "derive"},
-
-	// Per-path DEK management -> keys. The tools stay served while the REST
-	// "/api/v1/kms/deks/" routes (pkg/api/rest/routes.go) do.
-	"quicbaas_dek_create":                    {"keys", "create"},
-	"quicbaas_dek_get":                       {"keys", "get"},
-	"quicbaas_dek_status":                    {"keys", "get"},
-	"quicbaas_dek_get_reencryption_progress": {"keys", "get"},
-	"quicbaas_dek_list":                      {"keys", "list"},
-	"quicbaas_dek_rotate":                    {"keys", "rotate"},
-	"quicbaas_dek_set_default":               {"keys", "rotate"},
-	"quicbaas_dek_set_safety":                {"keys", "rotate"},
-	"quicbaas_dek_clear_safety":              {"keys", "rotate"},
-	"quicbaas_dek_start_reencryption":        {"keys", "rotate"},
-	"quicbaas_dek_delete":                    {"keys", "delete"},
 
 	// The tenant secret vault -> secrets, taken from the
 	// quicbaas.kms.v1.SecretsManagement gRPC block verbatim
@@ -791,6 +793,11 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_user_delete":      {"users", "delete"},
 	"quicbaas_iam_user_assign_role": {"roles", "assign"},
 	"quicbaas_iam_user_revoke_role": {"roles", "unassign"},
+	// A user's role bindings: listing reads the user, as user_get; adding and
+	// removing a binding is assigning and unassigning a role.
+	"quicbaas_iam_user_list_role_bindings":  {"users", "read"},
+	"quicbaas_iam_user_add_role_binding":    {"roles", "assign"},
+	"quicbaas_iam_user_remove_role_binding": {"roles", "unassign"},
 	// Approve and reject mirror REST's /iam/users/{id}/approve and /reject routes.
 	"quicbaas_iam_user_approve": {"users", "enable"},
 	"quicbaas_iam_user_reject":  {"users", "disable"},
@@ -825,11 +832,14 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// Provisioning creates the tenant and its first admin in one call.
 	"quicbaas_iam_tenant_provision": toolPerm(qrdbsdk.PermissionTenantsCreate),
 
-	"quicbaas_iam_app_register":      toolPerm(qrdbsdk.PermissionTenantsCreate),
-	"quicbaas_iam_app_get":           {"tenants", "read"},
-	"quicbaas_iam_app_list":          {"tenants", "list"},
-	"quicbaas_iam_app_update":        {"tenants", "update"},
-	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
+	"quicbaas_iam_app_register": toolPerm(qrdbsdk.PermissionTenantsCreate),
+	"quicbaas_iam_app_get":      {"tenants", "read"},
+	"quicbaas_iam_app_list":     {"tenants", "list"},
+	"quicbaas_iam_app_update":   {"tenants", "update"},
+	// REST POST .../apps/{client_id}/rotate-secret and gRPC RotateAppSecret
+	// take tenants:create, the stricter grant (#2865): in the built-in roles
+	// it takes effect only for the system tenant's Admin.
+	"quicbaas_iam_app_rotate_secret": toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner
