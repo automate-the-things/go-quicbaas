@@ -45,7 +45,8 @@ jobs:
       # a cap or share that is unset, 0 or not a whole number (no HS=12). The
       # use-ratio balance and the v1.62 WAIT_LIMIT overflow described above
       # are replaced. #2427's refusal is kept: every event but a push to
-      # main and a same-repository pull_request stays hosted under every value.
+      # main, a same-repository pull_request and a merge_group run with the
+      # queue label (#3979) stays hosted under every value.
       - name: Balanced runner pool (ruling 1137)
         id: runner
         env:
@@ -149,11 +150,12 @@ jobs:
             exit 0
           fi
           # v1.52: a fork's pull request runs every job on GitHub-hosted runners.
-          # #2427: so does every event but a push to main and a same-repository
-          # pull_request, which the Dells' runner image's job hook refuses.
+          # #2427: so does every event but a push to main, a same-repository
+          # pull_request and a merge_group run (#3979), which the Dells' runner
+          # image's job hook refuses.
           # refused <why>: the hosted default, with the reason shown.
           refused() {
-            echo "::notice::runner selection: $1, which the Dells' runner image refuses (it takes a push to main or a same-repository pull_request only); every job of this run takes the GitHub-hosted default, ubuntu-latest (#2427)"
+            echo "::notice::runner selection: $1, which the Dells' runner image refuses (it takes a push to main, a same-repository pull_request or a merge_group on the merge-queue runners only); every job of this run takes the GitHub-hosted default, ubuntu-latest (#2427)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           }
@@ -167,6 +169,17 @@ jobs:
               [ "$EVENT" = pull_request ] || refused "a $EVENT event" ;;
             push)
               [ "$REF" = refs/heads/main ] || refused "a push to $REF, not to refs/heads/main" ;;
+            merge_group)
+              # #3979: the merge-queue runners take a merge_group run. With no
+              # valid CI_QUEUE_RUNNER_LABEL there is no such runner to name, so
+              # the run stays hosted. emit adds the label to both lists.
+              if [ -z "$QEXTRA" ]; then
+                echo "::notice::runner selection: a merge_group run with no valid CI_QUEUE_RUNNER_LABEL; every job of this run takes the GitHub-hosted default, ubuntu-latest (#3979)"
+                emit "$HOSTED" "$HOSTED"
+                exit 0
+              fi
+              emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"
+              exit 0 ;;
             *)
               refused "a $EVENT event" ;;
           esac

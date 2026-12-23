@@ -85,9 +85,10 @@
 # stay full. The Makefile takes both variables with #3353; without them the
 # selector answers `full` and every PR job runs every package. LOCAL parts kept: WEB_PATTERN and
 # web_paths beside the component scope (the image job runs test-sdk-js),
-# the #2427 refusal of every event but a push to main and a same-repository
-# pull request in the runner step, the per-run integration image (no
-# publish-integration-image), lint split in three jobs, the unit split.
+# the #2427 refusal of every event but a push to main, a same-repository pull
+# request and a merge_group run (#3979) in the runner step, the per-run
+# integration image (no publish-integration-image), lint split in three
+# jobs, the unit split.
 # There is no affected-audit job: ci.yml has no schedule trigger.
 # Every job's own free-disk step is scripts/ci-free-disk.sh (start early,
 # wait before the first disk-heavy step). The guard's main-push proof
@@ -200,8 +201,9 @@
 # review read holds nothing. Tests: testdata/hold-tests.py H12-H26.
 # v1.82.0 (delta port): on a merge_group run CI_QUEUE_RUNNER_LABEL is
 # appended to each self-hosted list beside the pool label (v1.68 replaced
-# it). Here #2427 keeps merge_group hosted, so no list takes it; the step
-# and integration.yml's copy stay equal (runner-select-tests.py G, Q).
+# it). Here #3979 sends merge_group to the queue runners when the label is
+# set; without a valid label it stays hosted. The step and
+# integration.yml's copy stay equal (runner-select-tests.py G, Q).
 # v1.81.1 (#3201, delta port): run-name, cancel-in-progress false on push,
 # merge_group and schedule, the failure-issue job (schedule only; ci.yml
 # has no schedule here) and govulncheck when go.mod or go.sum changes.
@@ -270,7 +272,7 @@
 # blocks and the #2427 event rule are kept): v1.68, on a merge_group run
 # CI_QUEUE_RUNNER_LABEL replaces each self-hosted list's pool label
 # (<label>-docker for bigdisk-docker) and a push to main never takes it; here
-# #2427 keeps merge_group hosted, so the label is never used (integration.yml's
+# #3979 uses the label on a merge_group run (integration.yml's
 # copy of the step takes the same change). v1.69, the hold step's
 # HOLD_LABELS is needs-owner only. v1.70, CI Gate's held branch is its own
 # first step, `Report a held run (v1.70)`: a held pull request run passes
@@ -313,8 +315,8 @@
 # (ruling 1137)` validates only inside preflight. The later jobs still take
 # the main-only runners from that step. The template's other v1.66 delta,
 # a merge_group run placed like a same-repository pull request, is not
-# taken: the Dells' runner image refuses it (#2427), so merge_group stays
-# on ubuntu-latest in preflight and hosted in the selection step. The
+# taken: merge_group stays on ubuntu-latest in preflight, and the selection
+# step gives it the queue runners, or hosted with no valid label (#3979). The
 # template's runner-labels lint hunk is not taken (see v1.49 below).
 # v1.60 to v1.64 (handbook 129788e, delta port; the CUSTOMIZE blocks and
 # the #2427 event rule are kept): v1.60, a selection tie goes self-hosted
@@ -345,9 +347,9 @@
 # and integration: they build the toolchain image and run their target in it
 # on either pool (IN_IMAGE_MEMORY caps it on the Dells: 16g for unit and
 # unit-passes, 8g for coverage), and their native setup-go steps for the
-# bigdisk pool are removed. The selection step and preflight's runs-on take
-# the Dells only for a push to main or a same-repository pull_request, since
-# the runner image's job hook refuses every other event: workflow_dispatch,
+# bigdisk pool are removed. The selection step takes the Dells only for a
+# push to main, a same-repository pull_request or a merge_group run with the
+# queue label (#3979); the job hook refuses every other event: workflow_dispatch,
 # schedule, pull_request_target and a push to another ref go hosted, with a
 # ::notice naming why. integration.yml's Integration Tests job gets a
 # preflight carrying the same step, copied verbatim, and the same runs-on.
@@ -1664,9 +1666,11 @@ jobs:
       # it makes no call and outputs the hosted default with a ::notice: a
       # fork never reaches a self-hosted runner.
       # #2427 (owner order): the Dells' runner image's job hook refuses every
-      # event but a push to main and a same-repository pull_request. Only
-      # those two (EVENT push with REF refs/heads/main; EVENT pull_request
-      # with HEAD_REPO equal to REPO) are balanced; every other event
+      # event but a push to main, a same-repository pull_request and a
+      # merge_group run. Only the first two (EVENT push with REF
+      # refs/heads/main; EVENT pull_request with HEAD_REPO equal to REPO) are
+      # balanced; a merge_group run takes the queue runners with no count, or
+      # hosted with no valid CI_QUEUE_RUNNER_LABEL (#3979); every other event
       # (workflow_dispatch, schedule, pull_request_target, a push to another
       # ref) makes no call and outputs the hosted default with a ::notice
       # naming why. integration.yml's preflight carries this step verbatim.
@@ -1685,8 +1689,9 @@ jobs:
       # CI_RUNNER_POOL is `balanced`, which keeps the selection above.
       # v1.68: on a merge_group run, CI_QUEUE_RUNNER_LABEL
       # replaces the pool label in each self-hosted list (<label>-docker for
-      # bigdisk-docker); a push to main never takes it. Here #2427 keeps
-      # merge_group hosted. Tests: runner-select-tests.py part Q.
+      # bigdisk-docker); a push to main never takes it. Here #3979
+      # keeps merge_group hosted only with no valid label. Tests:
+      # runner-select-tests.py part Q.
       # v1.82 (Tenant Agent order 2026-12-09 03:34Z): it is appended to each
       # self-hosted list instead, beside the pool label.
       # v1.86.1 (owner order 12-11, ruling 1959; handbook ci-template
@@ -1702,7 +1707,8 @@ jobs:
       # a cap or share that is unset, 0 or not a whole number (no HS=12). The
       # use-ratio balance and the v1.62 WAIT_LIMIT overflow described above
       # are replaced. #2427's refusal is kept: every event but a push to
-      # main and a same-repository pull_request stays hosted under every value.
+      # main, a same-repository pull_request and a merge_group run with the
+      # queue label (#3979) stays hosted under every value.
       - name: Balanced runner pool (ruling 1137)
         id: runner
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1807,11 +1813,12 @@ jobs:
             exit 0
           fi
           # v1.52: a fork's pull request runs every job on GitHub-hosted runners.
-          # #2427: so does every event but a push to main and a same-repository
-          # pull_request, which the Dells' runner image's job hook refuses.
+          # #2427: so does every event but a push to main, a same-repository
+          # pull_request and a merge_group run (#3979), which the Dells' runner
+          # image's job hook refuses.
           # refused <why>: the hosted default, with the reason shown.
           refused() {
-            echo "::notice::runner selection: $1, which the Dells' runner image refuses (it takes a push to main or a same-repository pull_request only); every job of this run takes the GitHub-hosted default, ubuntu-latest (#2427)"
+            echo "::notice::runner selection: $1, which the Dells' runner image refuses (it takes a push to main, a same-repository pull_request or a merge_group on the merge-queue runners only); every job of this run takes the GitHub-hosted default, ubuntu-latest (#2427)"
             emit "$HOSTED" "$HOSTED"
             exit 0
           }
@@ -1825,6 +1832,17 @@ jobs:
               [ "$EVENT" = pull_request ] || refused "a $EVENT event" ;;
             push)
               [ "$REF" = refs/heads/main ] || refused "a push to $REF, not to refs/heads/main" ;;
+            merge_group)
+              # #3979: the merge-queue runners take a merge_group run. With no
+              # valid CI_QUEUE_RUNNER_LABEL there is no such runner to name, so
+              # the run stays hosted. emit adds the label to both lists.
+              if [ -z "$QEXTRA" ]; then
+                echo "::notice::runner selection: a merge_group run with no valid CI_QUEUE_RUNNER_LABEL; every job of this run takes the GitHub-hosted default, ubuntu-latest (#3979)"
+                emit "$HOSTED" "$HOSTED"
+                exit 0
+              fi
+              emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)"
+              exit 0 ;;
             *)
               refused "a $EVENT event" ;;
           esac
@@ -3855,7 +3873,8 @@ jobs:
     # #2427 (owner order): every shard runs on the preflight runner_docker
     # pool, as lint, image and integration do: ubuntu-latest, or the Dells'
     # bigdisk-docker when the balanced selector picks them (only for a push
-    # to main or a same-repository pull_request). On either it builds the
+    # to main or a same-repository pull_request) or, on a merge_group run,
+    # with the queue label (#3979). On either it builds the
     # toolchain image and runs the target in it; only the disk cleanup is
     # hosted-only.
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
@@ -5545,8 +5564,9 @@ jobs:
     # (test/integration/shard_packages.sh), each on its own compose stack
     # within its own limit, and gates: CI Gate needs every shard and checks
     # the job as `selected`. v1.26: never on a draft; v1.30: only on the
-    # guard's `run`. The merge_group run always runs every shard (on a hosted
-    # runner here, #2427). #3518: a pull request runs the shards
+    # guard's `run`. The merge_group run always runs every shard (on the
+    # queue runners when their label is set, #3979). #3518: a pull request
+    # runs the shards
     # integration-shards selects (every shard under ci:full) and skips when
     # it selects none; a docs-only pull request still skips it. The name
     # says which: `Integration [integration image]` on a run of every shard,
