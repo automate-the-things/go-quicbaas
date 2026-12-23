@@ -1,0 +1,51 @@
+# Upgrading a node and a cluster
+
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+
+How an operator moves a node, and a 3-node Raft cluster, to a newer release. Each step names what supports it. A step nothing supports is marked **Not supported**.
+
+## What a release is
+
+- A release is a git tag `v<major>.<minor>.<patch>-alpha`; the `VERSION` file holds the same number without the `v`. `make release-alpha` writes `VERSION`, tags the commit and tags each submodule with the same version.
+- `make release` builds the binaries for linux/amd64, darwin/amd64, darwin/arm64 and windows/amd64, packs them into `dist/`, builds the image and scans it.
+- The container image is `ghcr.io/jeremyhahn/quicbaasd:<release>`.
+- `quicbaasd version` prints the version, git commit, build time, Go version and platform of the binary.
+
+## Before an upgrade
+
+1. Take a backup: `quicbaas backup create <name>`, then `quicbaas backup verify <backup-id>`.
+2. Check that every node is healthy: `quicbaas cluster status`, and `/api/v1/health/ready` on each node's REST port.
+3. Keep the seal passphrase and the Raft certificates and keys outside the cluster. A node that restarts must unseal, and a Raft member is admitted only with the key it was first admitted with.
+4. Read `CHANGELOG.md` of the new release for removed configuration keys. `quicbaasd` refuses to start on a removed key and names it; rename the key before the restart.
+
+**Not supported:** a command that checks a configuration file against a release before the restart. The start is the check.
+
+## One node
+
+1. Stop `quicbaasd`.
+2. Replace the binary, or the image tag, with the new release.
+3. Start it with the same configuration file, `storage.data_dir` and `raft.node_id`.
+4. Wait until `/api/v1/health/ready` answers on the REST port.
+
+The node keeps its data directory, so a Raft member rejoins as the same member with its log.
+
+**Not supported:** a data migration command, a downgrade path, and a version check between the data on disk and the binary. To go back, restore the previous binary and the backup.
+
+## A 3-node cluster
+
+Upgrade one node at a time, so two of three hold the Raft quorum.
+
+1. Upgrade one node as in [One node](#one-node).
+2. Wait until all three nodes are ready before the next one.
+
+The cluster runs mixed releases while this happens. **Not supported:** a stated rule for which releases may run together in one cluster; the formation, smoke and failover tests (`make integration-test-cluster`, `make integration-test-cluster-failover`) run three nodes of one build.
+
+## On Kubernetes
+
+The manifests in `deployments/kubernetes` do this for you:
+
+1. Set `newTag` in `deployments/kubernetes/kustomization.yaml` to the new release and run `kubectl apply -k deployments/kubernetes`. The StatefulSet uses `updateStrategy: OnDelete`, so no pod changes yet.
+2. Run `sh deployments/kubernetes/rolling-upgrade.sh`. It replaces the replicas one at a time, highest ordinal first, through the Eviction API, so the PodDisruptionBudget (`minAvailable: 2`) is enforced. It stops on a refused eviction, on replicas that are not ready within 5 minutes, and on a replacement that does not run the new revision.
+3. After a stop, wait until all three replicas are ready and run the script again; it skips replicas already on the new revision.
+
+See [Upgrades in the Kubernetes guide](kubernetes.md#upgrades).

@@ -1,20 +1,39 @@
 # Identity provider contract
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
-What an identity provider implements and what the host keeps. A provider verifies a login and manages its own side of a tenant; the host owns every route, binding, secret and audit record, and go-qrdb's stored mappings alone set roles. Okta is the first provider; every later one implements the same contract.
+What an identity provider implements and what the host keeps. A provider verifies a login and manages its own side of a tenant; the host owns every route, binding, secret and audit record, and go-qrdb's stored mappings alone set roles.
+
+## The contract
+
+The contract is the protobuf service `IdentityProvider` in `api/proto/idp/idp.proto`. A provider implements its generated `IdentityProviderServer`:
+
+| RPC | What the provider does |
+|---|---|
+| `VerifyLogin` | Verify one login (an OIDC ID token or a SAML assertion) and return the claims it proves; a login it cannot verify is refused with no claims. |
+| `OnboardTenant` | Create or reuse the tenant's application and groups at the provider, and return what the host needs to register the tenant's federation provider. |
+| `OffboardTenant` | Remove the tenant's application and groups at the provider. |
+| `Health` | Report whether the provider can serve the tenant's organisation. |
+
+The host hands the provider the secret for each call (`ProviderCredential`).
+
+A provider returns claims only: the contract has no call that writes a role, and a user's roles come only from the stored mappings.
+
+## Host side
+
+- `pkg/idp` holds the `Registry` of providers by kind. `Register` refuses an invalid kind (`InvalidKindError`), a nil provider (`NilProviderError`) and a kind already registered (`DuplicateKindError`); `Lookup` of an unregistered kind returns `UnknownKindError`; `Kinds` lists the registered kinds, sorted.
+- A kind is lower-case ASCII letters, digits and hyphens, starts with a letter, and is at most 63 bytes long (`okta`, for example).
+- `pkg/idp/idptest` has an in-memory `Provider` that implements the contract and `RunContract`, the test every provider passes.
+
+## Okta
+
+Okta is the first provider. Today Okta onboarding is reached through `OktaOnboarder.OnboardTenant` in `pkg/iam`, which provisions through `pkg/iam/oktaprovision`; no Okta `IdentityProviderServer` is registered with the host yet. Routing Okta through the contract, with an import guard so that no package outside the provider imports it (`extract-okta`), is planned.
 
 ## Acceptance
 
-An identity provider is one contract with four parts: verify a login and return verified claims (OIDC or SAML), onboard a tenant at the provider (create the application and its groups, and register the mappings through go-qrdb's call), offboard a tenant, and report health. The host owns the routes, the tenant binding, the secrets and the audit record. A provider returns claims only: it has no call that writes a role, and a user's roles come only from the stored mappings
+Login, tenant onboarding and tenant offboarding pass through the contract with Okta and, in the same tests, with a second provider written as a test double; a provider that returns a role outside the stored mappings changes no role.
 
-Okta is the first provider and is reached only through this contract: no package outside the provider's own imports it, proven by an import guard, so moving it to its own repository changes no caller (`extract-okta`)
-
-Acceptance: login, tenant onboarding and tenant offboarding pass through the contract with Okta and, in the same tests, with a second provider written as a test double; a provider that returns a role outside the stored mappings changes no role
-
-Seam (consumer row): go-qrdb `idp-role-mapping`
-
-Depends on `oauth2-oidc`
+Seam (consumer row): go-qrdb `idp-role-mapping`. Depends on `oauth2-oidc`.
