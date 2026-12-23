@@ -833,3 +833,20 @@ func TestContainerLauncher_SandboxedUnitTakesParameters(t *testing.T) {
 		}
 	})
 }
+
+// A launch whose configuration this node cannot deliver fails after the
+// identity was delivered, and removes the delivered credentials.
+func TestContainerLauncher_RefusedConfigRemovesCredentials(t *testing.T) {
+	svc := standaloneUnit()
+	forged := "/tmp/forged.pem"
+	svc.Manifest.Env = []serviceplane.EnvVar{{Name: serviceEnvSVID, Value: &forged}}
+	engine := &fakeServiceContainers{}
+	l := testLauncher(t, engine)
+	err := l.Launch(context.Background(), svc)
+	if !errors.Is(err, errServiceUnenforceable) || !strings.Contains(err.Error(), "set by the platform") {
+		t.Fatalf("Launch = %v, want the platform's variable refused", err)
+	}
+	if _, err := os.Stat(l.credentialDir(svc)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("credentials after a refused configuration: stat = %v, want them removed", err)
+	}
+}
