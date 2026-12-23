@@ -1537,7 +1537,7 @@ ARG QUICBAAS_VERSION
 LABEL org.opencontainers.image.title="QuicBaaS Software Factory Worker" \
       org.opencontainers.image.description="Worker container for the sdlc runner: claude-code, codex, gemini, opencode, gh, serena and its language servers, git, ssh, ssh-keygen, make, the Go toolchain, node, python, a JDK, protoc and the golangci-lint/gosec/govulncheck/actionlint/shellcheck verification tools" \
       org.opencontainers.image.vendor="QuicBaaS" \
-      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="${QUICBAAS_VERSION}" \
       io.quicbaas.worker.base.version="${QUICBAAS_VERSION}" \
       io.quicbaas.worker.claude-code.version="${CLAUDE_CODE_VERSION}" \
