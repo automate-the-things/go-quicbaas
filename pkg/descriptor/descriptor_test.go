@@ -141,9 +141,9 @@ func TestAPIVersionNotServedRefused(t *testing.T) {
 func TestParseRefusals(t *testing.T) {
 	f := newFixture(t)
 	cases := map[string]struct{ doc, field string }{
-		"unknown envelope field": {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"a"},"spec":{"image":"x"},"status":{}}`, ""},
-		"unknown metadata field": {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"a","uid":"1"},"spec":{"image":"x"}}`, ""},
-		"unknown spec field":     {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"a"},"spec":{"image":"x","hostNetwork":true}}`, "spec"},
+		"unknown envelope field": {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"a"},"spec":{"image":"x"},"status":{}}`, "status"},
+		"unknown metadata field": {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"a","uid":"1"},"spec":{"image":"x"}}`, "metadata.uid"},
+		"unknown spec field":     {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"a"},"spec":{"image":"x","hostNetwork":true}}`, "spec.hostNetwork"},
 		"spec check":             {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"a"},"spec":{}}`, "spec.image"},
 		"no spec":                {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"a"}}`, "spec"},
 		"bad name":               {`{"apiVersion":"platform.test/v1","kind":"Service","metadata":{"name":"A_b"},"spec":{"image":"x"}}`, "metadata.name"},
