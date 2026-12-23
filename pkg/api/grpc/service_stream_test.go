@@ -226,6 +226,13 @@ func TestConvertIAMError_RequestClassesAreREST(t *testing.T) {
 
 	msg = requireStatus(t, convertIAMError(&errors.QBError{Code: errors.ErrStorage, Op: "iam.Grant", Err: stderrors.New(deploymentDetail)}), errorCodeToGRPCCode(errors.ErrStorage))
 	assert.Equal(t, errMsgServerFailure, msg)
+
+	// REST answers the timeout classes with a fixed text, never the cause.
+	msg = requireStatus(t, convertIAMError(&errors.QBError{Code: errors.ErrTimeout, Op: "iam.Grant", Err: stderrors.New(deploymentDetail)}), codes.DeadlineExceeded)
+	assert.Equal(t, errMsgServerFailure, msg)
+
+	msg = requireStatus(t, convertIAMError(&errors.QBError{Code: errors.ErrDeadlineExceeded, Op: "iam.Grant", Err: stderrors.New(deploymentDetail)}), codes.DeadlineExceeded)
+	assert.Equal(t, errMsgServerFailure, msg)
 }
 
 func TestStartServiceStream(t *testing.T) {
