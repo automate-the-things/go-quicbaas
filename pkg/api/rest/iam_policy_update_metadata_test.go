@@ -1,3 +1,5 @@
+//go:build rest
+
 // Copyright (c) 2025 Automate The Things, LLC
 //
 // This file is part of go-quicbaas.
