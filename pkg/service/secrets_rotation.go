@@ -53,6 +53,22 @@ func rotationKeep(metadata map[string]string) int {
 	return retain + 1
 }
 
+// rotationDeadlineToKeep is the deadline an enabled policy whose caller
+// named none is written with. When the stored policy is already enabled at
+// interval with a readable deadline, that deadline is kept, so an edit that
+// changes only retention never moves the next rotation; otherwise the first
+// deadline is one interval from now.
+func rotationDeadlineToKeep(metadata map[string]string, interval time.Duration) time.Time {
+	if metadata[secretRotationEnabledKey] == "true" {
+		if stored, err := time.ParseDuration(metadata[secretRotationIntervalKey]); err == nil && stored == interval {
+			if next, err := time.Parse(time.RFC3339Nano, metadata[secretRotationNextKey]); err == nil && !next.IsZero() {
+				return next.UTC()
+			}
+		}
+	}
+	return time.Now().UTC().Add(interval)
+}
+
 // secretsVersionPruner is the Manager surface a rotation uses to bound the
 // versions each scheduled rotation adds.
 type secretsVersionPruner interface {
