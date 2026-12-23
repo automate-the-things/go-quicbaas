@@ -8,7 +8,11 @@ FROM golang:${GO_VERSION}-trixie@${GO_IMAGE_DIGEST} AS base
 # The caller's module cache reaches the module fetches as the `goproxy`
 # BuildKit secret, never as a build argument: a build argument is recorded in
 # the history entry of every RUN in its scope, and the cache's address stays
-# out of every layer and history entry (scripts/ci-image-history.sh).
+# out of every layer and history entry (scripts/ci-image-history.sh). The apt
+# and npm caches arrive the same way, as the devcache_apt_proxy and
+# devcache_npm_registry secrets: each apt RUN writes the proxy into apt.conf.d
+# and removes it before the layer ends, and an unset cache leaves the build
+# on the public mirrors (go-quicbaas#3162).
 
 ENV GOTOOLCHAIN=local \
     GOPATH=/opt/go \
@@ -17,15 +21,24 @@ ENV GOTOOLCHAIN=local \
     GOWORK=off \
     PATH=/opt/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get upgrade -y; \
     rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
     useradd --uid 1000 --user-group --create-home --home-dir /home/dev dev
 
 # CVE-2026-111497: take the fixed libbrotli1 even when the base digest lags it.
-RUN apt-get update && apt-get install -y --only-upgrade libbrotli1 && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eu; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
+    apt-get update; \
+    apt-get install -y --only-upgrade libbrotli1; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -47,11 +60,14 @@ FROM base AS tools
 ENV GOMODCACHE=/tmp/tools-mod GOBIN=/opt/tools/bin GOFLAGS= CGO_ENABLED=0
 
 # xz-utils unpacks the shellcheck .tar.xz below; the golang base has no xz.
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends xz-utils; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 COPY pkg/version/toolchain.mk /tmp/toolchain.mk
 
@@ -110,12 +126,15 @@ RUN set -eu; \
 FROM base AS toolchain
 
 # jq, make, bash and git for the Makefile's recipes; the golang image carries make, bash, git and gcc.
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends jq xz-utils libnss-wrapper \
         nodejs npm rsync pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy
 
 COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 
@@ -123,8 +142,10 @@ COPY --from=tools /opt/tools/bin/ /opt/go/bin/
 COPY sdk/typescript/package.json sdk/typescript/package-lock.json /tmp/npm-seed/sdk/typescript/
 COPY sdk/typescript/svelte-security/package.json /tmp/npm-seed/sdk/typescript/svelte-security/
 COPY sdk/javascript/package.json sdk/javascript/package-lock.json /tmp/npm-seed/sdk/javascript/
-RUN set -eu; \
+RUN --mount=type=secret,id=devcache_npm_registry \
+    set -eu; \
     export npm_config_cache=/opt/npm-cache; \
+    if [ -s /run/secrets/devcache_npm_registry ]; then npm_config_registry="$(cat /run/secrets/devcache_npm_registry)"; export npm_config_registry; fi; \
     (cd /tmp/npm-seed/sdk/typescript && npm ci --ignore-scripts --no-audit --no-fund); \
     (cd /tmp/npm-seed/sdk/javascript && npm ci --ignore-scripts --no-audit --no-fund); \
     rm -rf /tmp/npm-seed /opt/npm-cache/_logs; \
@@ -182,11 +203,14 @@ COPY --from=integration-build /root/.cache/go-build/ /
 FROM base AS integration
 
 # The paths the node writes.
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_apt_proxy \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    if [ -s /run/secrets/devcache_apt_proxy ]; then { printf 'Acquire::http::Proxy "'; cat /run/secrets/devcache_apt_proxy; printf '";\n'; } > /etc/apt/apt.conf.d/99devcache-proxy; fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends netcat-openbsd; \
     rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/apt.conf.d/99devcache-proxy; \
     mkdir -p /data /var/log/quicbaas /var/run/quicbaas /etc/quicbaas/certs /covdata; \
     chmod 0777 /covdata
 

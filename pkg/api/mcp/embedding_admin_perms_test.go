@@ -30,15 +30,15 @@ import (
 // go-quicbaas#3104 and #3156 — the MCP tools that change state every tenant
 // shares (the embedding cache flush, the default provider, the query cache
 // flush and the cache configuration) require the cross-tenant
-// shared_state:write, as REST and gRPC do; admin:capabilities, which a tenant
+// shared_state:manage, as REST and gRPC do; admin:capabilities, which a tenant
 // Admin holds, and an embedding:embed or embedding:list_models grant do not
 // satisfy them. The read and generate tools keep their grants.
-func TestEmbeddingAdminTools_RequireSharedStateWrite(t *testing.T) {
+func TestEmbeddingAdminTools_RequireSharedStateManage(t *testing.T) {
 	want := map[string]string{
-		"quicbaas_embedding_cache_clear":    "shared_state:write",
-		"quicbaas_embedding_set_default":    "shared_state:write",
-		"quicbaas_cache_clear":              "shared_state:write",
-		"quicbaas_cache_config_update":      "shared_state:write",
+		"quicbaas_embedding_cache_clear":    "shared_state:manage",
+		"quicbaas_embedding_set_default":    "shared_state:manage",
+		"quicbaas_cache_clear":              "shared_state:manage",
+		"quicbaas_cache_config_update":      "shared_state:manage",
 		"quicbaas_cache_stats":              "admin:status",
 		"quicbaas_cache_config_get":         "admin:status",
 		"quicbaas_embedding_generate":       "embedding:embed",
@@ -57,7 +57,7 @@ func TestEmbeddingAdminTools_RequireSharedStateWrite(t *testing.T) {
 		if got != perm {
 			t.Errorf("tool %q requires %s, want %s", tool, got, perm)
 		}
-		if perm == "shared_state:write" && (got == "admin:capabilities" || got == "embedding:embed" || got == "embedding:list_models") {
+		if perm == "shared_state:manage" && (got == "admin:capabilities" || got == "embedding:embed" || got == "embedding:list_models") {
 			t.Errorf("tool %q is satisfied by a tenant-held grant %s", tool, got)
 		}
 	}
@@ -93,7 +93,7 @@ func authorizeEmbeddingAdminTool(t *testing.T, servicer role.RoleServicer, tool,
 // string compare, whether the shared-state tools refuse an embedding-only
 // caller and a tenant Admin, and admit a system-tenant Admin (#3104, #3156).
 func TestEmbeddingAdminTools_RealAuthorizer(t *testing.T) {
-	shared := quicbaaspermission.SharedStateWrite
+	shared := quicbaaspermission.SharedStateManage
 	for _, tool := range []string{"quicbaas_embedding_cache_clear", "quicbaas_embedding_set_default", "quicbaas_cache_clear", "quicbaas_cache_config_update"} {
 		t.Run(tool, func(t *testing.T) {
 			for _, grant := range []permission.Permission{"embedding:embed", "embedding:list_models", "admin:capabilities"} {

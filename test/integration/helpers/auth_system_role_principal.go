@@ -26,39 +26,16 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-// systemSecurityOfficerName and systemAdminOnlyName name the system-tenant
-// role principals in their errors.
-const (
-	systemSecurityOfficerName = "system security officer"
-	systemAdminOnlyName       = "system admin-only"
-)
+// systemAdminOnlyName names the system-tenant Admin-only principal in its
+// errors.
+const systemAdminOnlyName = "system admin-only"
 
-// systemSecurityOfficerAuth and systemAdminOnlyAuth memoise, per cluster, a
-// user of the system tenant bound to exactly one built-in role: the Security
-// Officer, or the Admin. Neither holds Owner, whatever the cluster's
-// first-boot posture gave the bootstrap admin.
-var (
-	systemSecurityOfficerAuth = newPrincipalRegistry(systemSecurityOfficerName,
-		enrollSystemRolePrincipal(systemSecurityOfficerName, "so", qrdbsdk.RoleNameSO), loginWithPIVCA)
-	systemAdminOnlyAuth = newPrincipalRegistry(systemAdminOnlyName,
-		enrollSystemRolePrincipal(systemAdminOnlyName, "sysadmin", qrdbsdk.RoleNameAdmin), loginWithPIVCA)
-)
-
-// SystemSecurityOfficerGRPCCredentials returns per-RPC credentials that send
-// the bearer of a system-tenant user bound to the Security Officer role alone.
-// A suite that changes state every tenant shares (shared_state:write, #3156)
-// acts as this principal.
-func SystemSecurityOfficerGRPCCredentials(t *testing.T) credentials.PerRPCCredentials {
-	t.Helper()
-	return systemSecurityOfficerAuth.grpcCredentials(t)
-}
-
-// NewSystemSecurityOfficerHTTPClient returns NewHTTPClient's client with every
-// request carrying the system Security Officer principal's bearer.
-func NewSystemSecurityOfficerHTTPClient(t *testing.T, timeout time.Duration) *http.Client {
-	t.Helper()
-	return systemSecurityOfficerAuth.httpClient(t, timeout)
-}
+// systemAdminOnlyAuth memoises, per cluster, a user of the system tenant
+// bound to the built-in Admin role alone. It holds neither Owner nor
+// Security Officer, whatever the cluster's first-boot posture gave the
+// bootstrap admin.
+var systemAdminOnlyAuth = newPrincipalRegistry(systemAdminOnlyName,
+	enrollSystemRolePrincipal(systemAdminOnlyName, "sysadmin", qrdbsdk.RoleNameAdmin), loginWithPIVCA)
 
 // SystemAdminOnlyGRPCCredentials returns per-RPC credentials that send the
 // bearer of a system-tenant user bound to the Admin role alone: no Owner and
@@ -76,15 +53,12 @@ func NewSystemAdminOnlyHTTPClient(t *testing.T, timeout time.Duration) *http.Cli
 	return systemAdminOnlyAuth.httpClient(t, timeout)
 }
 
-// ReleaseSystemRolePrincipals forgets the system-tenant role principals. The
-// system tenant is never deleted; the users stay in it, each under a name
-// unique to its process.
-func ReleaseSystemRolePrincipals() error {
+// ReleaseSystemAdminOnly forgets the system Admin-only principal. The system
+// tenant is never deleted; the user stays in it, under a name unique to its
+// process.
+func ReleaseSystemAdminOnly() error {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
-	if err := systemSecurityOfficerAuth.release(ctx, forgetTenant); err != nil {
-		return err
-	}
 	return systemAdminOnlyAuth.release(ctx, forgetTenant)
 }
 
