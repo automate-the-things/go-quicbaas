@@ -263,3 +263,86 @@ func TestResolve_NodeRemovedBeforeBindingSelectsAnother(t *testing.T) {
 		t.Fatalf("pool entries = %d (remaining node bound: %v), want only %s", n, bound, remaining)
 	}
 }
+
+// TestSpawn_RetiredSpawnRetryOnAOneSlotNodeIsNotReadmitted pins, with the
+// production placement logic, that a spawn whose instance is retired between
+// its placement and its RPC rebinds on the same node without being admitted
+// again: on a node with room for exactly one spawn, the retry is not refused
+// for the slot its own first lookup reserved, and one placement is recorded.
+func TestSpawn_RetiredSpawnRetryOnAOneSlotNodeIsNotReadmitted(t *testing.T) {
+	t.Parallel()
+
+	// Never dialled successfully: the RPC fails fast, after the retry.
+	agent := seenAgo("agent-oneslot", "127.0.0.1:19998", time.Second)
+	agent.HostMetrics.CPUCount = orchestration.Measured(2) // (0.90-0.25)*2 cores: room for one
+	pool := balancingPool(map[string]int{}, agent)
+	pool.nodeLinkTLS = constructionNodeLinkTLS
+	var generation atomic.Value
+	generation.Store("trust-1")
+	pool.trustGeneration = func() string { return generation.Load().(string) }
+	admission, err := pool.admissionLocked()
+	if err != nil {
+		t.Fatalf("admission: %v", err)
+	}
+	if room := admission.MeasuredRoom(agent.HostMetrics); room != 1 {
+		t.Fatalf("measured room = %d, want a node with room for one spawn", room)
+	}
+
+	var mu sync.Mutex
+	var placing []bool
+	var once sync.Once
+	resolve := func(ctx context.Context, backend, projectID string) (orchestration.AgentBackend, bool) {
+		mu.Lock()
+		placing = append(placing, orchestration.SpawnPlacementFromContext(ctx))
+		mu.Unlock()
+		got, ok := pool.resolve(ctx, backend, projectID)
+		if remote, isRemote := got.(*orchestration.RemoteACPBackend); ok && isRemote {
+			// The node's trust changes after the placement: the instance
+			// handed out is retired before the spawn RPC is sent.
+			once.Do(func() {
+				generation.Store("trust-2")
+				remote.Retire()
+			})
+		}
+		return got, ok
+	}
+
+	local := &countingLocalBackend{}
+	svc, err := orchestration.NewAgentService(
+		orchestration.NewInMemoryAgentStore(),
+		map[string]orchestration.AgentBackend{"codex": local},
+		logger.NewAdapter(newDrainTestLogger(t)),
+	)
+	if err != nil {
+		t.Fatalf("NewAgentService: %v", err)
+	}
+	wirer, ok := svc.(interface {
+		SetRemoteBackendResolver(orchestration.RemoteBackendResolver)
+	})
+	if !ok {
+		t.Fatalf("%T cannot take a remote backend resolver", svc)
+	}
+	wirer.SetRemoteBackendResolver(resolve)
+
+	ctx := orchestration.ContextWithTenant(context.Background(), "tenant-a")
+	_, err = svc.SpawnSession(ctx, &orchestration.SpawnSessionRequest{Backend: "codex", ProjectID: "proj-1"})
+	var refused *orchestration.FleetCapacityRefusedError
+	if errors.As(err, &refused) {
+		t.Fatalf("the retry was refused for capacity its own placement reserved: %v", err)
+	}
+	if n := local.spawns.Load(); n != 0 {
+		t.Fatalf("the local backend was asked for %d spawns, want none", n)
+	}
+	mu.Lock()
+	lookups := append([]bool(nil), placing...)
+	mu.Unlock()
+	if len(lookups) != 2 || !lookups[0] || lookups[1] {
+		t.Fatalf("lookups placing = %v, want one placement and one rebinding", lookups)
+	}
+	pool.placeMu.Lock()
+	placed := len(pool.placements[agent.Host])
+	pool.placeMu.Unlock()
+	if placed != 1 {
+		t.Fatalf("%d placements recorded for one spawn, want 1", placed)
+	}
+}

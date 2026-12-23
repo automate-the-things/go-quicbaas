@@ -1487,8 +1487,16 @@ func (s *agentServiceImpl) resolveRetiredSessionBackend(
 		return nil, errRemoteBackendRetired
 	}
 	host := remote.registration.Host
-	routed := withRemoteSessionPin(WithHostAffinityStrict(WithHostAffinity(ctx, host)), sessionID, host)
-	return s.lookupBackendCtx(routed, remote.backend, "")
+	backend, err := s.lookupBackendCtx(sessionCleanupContext(ctx, sessionID, host), remote.backend, "")
+	if err != nil {
+		return nil, err
+	}
+	// The session runs on this node; a backend for another agent at the same
+	// host never held it.
+	if spawnAgentID(backend) != remote.registration.ID {
+		return nil, errRemoteBackendRetired
+	}
+	return backend, nil
 }
 
 // resolveRetiredSpawnBackend resolves a spawn's backend again when the
@@ -1499,15 +1507,19 @@ func (s *agentServiceImpl) resolveRetiredSessionBackend(
 // it lands on the same agent.
 func (s *agentServiceImpl) resolveRetiredSpawnBackend(
 	ctx context.Context, req *SpawnSessionRequest, host, agentID string) (AgentBackend, error) {
-	if host == "" {
+	if host == "" || s.remoteResolver == nil {
 		return nil, errRemoteBackendRetired
 	}
-	pinned := WithHostAffinityStrict(WithHostAffinity(ctx, host))
-	backend, fromRemote, err := s.resolveBackendForSpawn(pinned, req.Backend, req.ProjectID)
+	// THE RETRY REBINDS, IT DOES NOT PLACE AGAIN. The first lookup admitted
+	// the spawn on this node and reserved its slot; a second admission would
+	// count that reservation against the spawn itself (refusing it on a node
+	// with room for one) or record two placements for one spawn.
+	pinned := WithHostAffinityStrict(WithHostAffinity(withoutSpawnAdmission(ctx), host))
+	backend, err := s.resolveRemoteBackend(pinned, req.Backend, req.ProjectID)
 	if err != nil {
 		return nil, err
 	}
-	if !fromRemote || spawnAgentID(backend) != agentID {
+	if backend == nil || spawnAgentID(backend) != agentID {
 		return nil, errRemoteBackendRetired
 	}
 	return backend, nil
