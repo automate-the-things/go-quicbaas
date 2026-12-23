@@ -111,6 +111,22 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 		opt(t)
 	}
 
+	// The bearer set in Config.AuthToken goes on every request, as on the
+	// other transports. An Authorization header set by an option, in any
+	// spelling, wins over it.
+	if cfg.AuthToken != "" {
+		set := false
+		for k := range t.headers {
+			if strings.EqualFold(k, "Authorization") {
+				set = true
+				break
+			}
+		}
+		if !set {
+			t.headers["Authorization"] = "Bearer " + cfg.AuthToken
+		}
+	}
+
 	// Build base URL. It comes before the HTTP client, whose SO PIN guard
 	// names the base URL's host as the only one a bound PIN may reach.
 	if t.baseURL == "" {

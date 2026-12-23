@@ -153,7 +153,7 @@ func TestParseSpecialEnvVars_ObjectStorage(t *testing.T) {
 
 // TestIntegrationCompose_ObjectStorageEnvIsTheDaemonsName is the check that
 // would have caught #1673: the integration nodes enabled object storage with
-// QUICBAAS_OBJECTSTORAGE_ENABLED, a name quicbaasd never read, so every node
+// QUICBAAS_OBJECTSTORAGE_ENABLED, a name quicbaasd did not read, so every node
 // ran without the service. Every object storage enable variable the compose
 // file sets must be the one the daemon reads.
 func TestIntegrationCompose_ObjectStorageEnvIsTheDaemonsName(t *testing.T) {
