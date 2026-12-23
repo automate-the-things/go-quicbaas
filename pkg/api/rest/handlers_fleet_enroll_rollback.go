@@ -83,12 +83,21 @@ func lockFleetNodeEnrolment(tenantID, appName string) func() {
 // lands but reports an error, would otherwise leave a write unknown and its
 // record in place. A record another enrolment of the same node has since
 // replaced (on another control-plane instance, which the in-process lock does
-// not reach), or an administrator has since changed, is left alone.
+// not reach), or an administrator has since changed, is left alone: the
+// applications are restored by conditional writes the store decides, and the
+// principal only while this enrolment still holds the node's claim.
 type fleetNodePriorCredentials struct {
 	appStorage iam.AppStorage
+	guarded    iam.ConditionalAppStorage
+	claim      *iam.FleetEnrolmentClaim
 	identity   *iam.IdentityStore
 	tenantID   string
 	username   string
+
+	// lostClaim is the error of a renewal that found the claim taken: the
+	// principal is no longer this enrolment's to restore, and the renewal is
+	// not tried again.
+	lostClaim error
 
 	// appID, app and wroteApps are the OAuth2 application, its record before
 	// the enrolment (nil when none existed) and every record the enrolment
@@ -110,6 +119,33 @@ type fleetNodePriorCredentials struct {
 	wroteUsers []*iam.User
 }
 
+// errFleetNodeStorageUnguarded refuses an enrolment whose IAM store cannot
+// claim a node and change an application conditionally: its rollback could
+// overwrite another replica's enrolment.
+var errFleetNodeStorageUnguarded = errors.New("agent register: the IAM application storage has no guarded writes")
+
+// claimFleetEnrolment takes the claim of (tenantID, appName) in the tenant's
+// store, which serialises the enrolments of one node across every replica.
+// A store that cannot claim a node or change an application conditionally is
+// refused here, before anything is written.
+func claimFleetEnrolment(ctx context.Context, accessor fleetAppManagerAccessor, tenantID, appName string) (*iam.FleetEnrolmentClaim, error) {
+	appStorage, err := accessor.GetAppStorage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if appStorage == nil {
+		return nil, errFleetNodeAppStorageUnavailable
+	}
+	claimer, ok := appStorage.(iam.FleetEnrolmentClaimer)
+	if !ok {
+		return nil, errFleetNodeStorageUnguarded
+	}
+	if _, ok := appStorage.(iam.ConditionalAppStorage); !ok {
+		return nil, errFleetNodeStorageUnguarded
+	}
+	return claimer.ClaimFleetEnrolment(ctx, tenantID, appName, fleetEnrolmentClaimTTL)
+}
+
 // scoped binds the enrolling tenant to ctx. The public enrolment route carries
 // none, and an application or principal of a barrier-isolated tenant is only
 // found in that tenant's store.
@@ -122,7 +158,7 @@ func (p *fleetNodePriorCredentials) scoped(ctx context.Context) context.Context 
 // record that does not exist is recorded as absent; any other read failure is
 // returned, because an enrolment that cannot put the credentials back must not
 // replace them.
-func snapshotFleetNodeCredentials(ctx context.Context, service interface{}, accessor fleetAppManagerAccessor, tenantID, commonName, appName string) (*fleetNodePriorCredentials, error) {
+func snapshotFleetNodeCredentials(ctx context.Context, service interface{}, accessor fleetAppManagerAccessor, claim *iam.FleetEnrolmentClaim, tenantID, commonName, appName string) (*fleetNodePriorCredentials, error) {
 	appStorage, err := accessor.GetAppStorage(ctx)
 	if err != nil {
 		return nil, err
@@ -130,8 +166,14 @@ func snapshotFleetNodeCredentials(ctx context.Context, service interface{}, acce
 	if appStorage == nil {
 		return nil, errFleetNodeAppStorageUnavailable
 	}
+	guarded, ok := appStorage.(iam.ConditionalAppStorage)
+	if !ok {
+		return nil, errFleetNodeStorageUnguarded
+	}
 	prior := &fleetNodePriorCredentials{
 		appStorage: appStorage,
+		guarded:    guarded,
+		claim:      claim,
 		tenantID:   tenantID,
 		username:   strings.TrimSpace(commonName),
 		appID:      iam.FleetNodeClientID(tenantID, commonName),
@@ -230,7 +272,8 @@ const (
 //
 // A failed restore is tried again, up to fleetEnrolmentRestoreAttempts times
 // while ctx is alive. Every part is safe to repeat: a part already restored no
-// longer holds a record this enrolment wrote, so it is left alone.
+// longer holds a record this enrolment wrote, so it is left alone. A lost
+// claim is not retried.
 func (p *fleetNodePriorCredentials) restore(ctx context.Context) error {
 	ctx = p.scoped(ctx)
 	var err error
@@ -242,46 +285,68 @@ func (p *fleetNodePriorCredentials) restore(ctx context.Context) error {
 			case <-time.After(fleetEnrolmentRestoreBackoff):
 			}
 		}
-		err = p.restoreOnce(ctx)
-		if err == nil || ctx.Err() != nil {
+		var retry bool
+		retry, err = p.restoreOnce(ctx)
+		if !retry || ctx.Err() != nil {
 			return err
 		}
 	}
 	return err
 }
 
-func (p *fleetNodePriorCredentials) restoreOnce(ctx context.Context) error {
-	return errors.Join(
+// restoreOnce runs every part of the restore once and reports whether a part
+// failed in a way another attempt can mend.
+func (p *fleetNodePriorCredentials) restoreOnce(ctx context.Context) (bool, error) {
+	appErr := errors.Join(
 		p.restoreApp(ctx, p.appID, p.app, p.wroteApps),
 		p.restoreApp(ctx, p.mtlsAppID, p.mtlsApp, p.wroteMTLSApps),
-		p.restoreUser(ctx),
 	)
+	userErr := p.restoreUser(ctx)
+	retry := appErr != nil || (userErr != nil && p.lostClaim == nil)
+	return retry, errors.Join(appErr, userErr)
 }
 
+// restoreApp puts clientID back to saved, or removes it when saved is nil,
+// by a conditional write the store decides: only while the stored record is
+// one this enrolment wrote. Another replica's write in between is kept.
 func (p *fleetNodePriorCredentials) restoreApp(ctx context.Context, clientID string, saved *iam.Application, wrote []*iam.Application) error {
 	if len(wrote) == 0 {
 		return nil
 	}
-	current, err := p.readApp(ctx, clientID)
-	if err != nil || current == nil {
-		return err
-	}
-	if owned, err := ownsFleetNodeApp(current, wrote); err != nil || !owned {
-		return err
+	owned := func(current *iam.Application) bool {
+		ok, err := ownsFleetNodeApp(current, wrote)
+		return err == nil && ok
 	}
 	if saved != nil {
 		restored := *saved
-		return p.appStorage.UpdateApp(ctx, &restored)
-	}
-	if err := p.appStorage.DeleteApp(ctx, clientID); err != nil && !dberrors.IsNotFound(err) {
+		_, err := p.guarded.ReplaceAppIf(ctx, p.tenantID, clientID, owned, &restored)
 		return err
 	}
-	return nil
+	_, err := p.guarded.DeleteAppIf(ctx, p.tenantID, clientID, owned)
+	return err
 }
 
+// restoreUser puts the certificate principal back while it holds a record
+// this enrolment wrote.
+//
+// The node's enrolment claim serialises enrolments across replicas: it is
+// renewed first, and when it is no longer this enrolment's the principal is
+// not touched, since another replica's enrolment may own it now. The user
+// store has no conditional write, so the comparison and the write below are
+// two steps: an administrator's edit landing in the moment between them is
+// not covered.
 func (p *fleetNodePriorCredentials) restoreUser(ctx context.Context) error {
 	if p.identity == nil || len(p.wroteUsers) == 0 {
 		return nil
+	}
+	if p.lostClaim != nil {
+		return p.lostClaim
+	}
+	if err := p.claim.Renew(ctx, fleetEnrolmentClaimTTL); err != nil {
+		if errors.Is(err, iam.ErrFleetEnrolmentClaimLost) {
+			p.lostClaim = err
+		}
+		return err
 	}
 	current, err := p.readUser(ctx)
 	if err != nil || current == nil {

@@ -211,16 +211,17 @@ type AppStorage interface {
 	ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error)
 }
 
-// guardedDeleteUnsupportedError reports a store that cannot delete a key only
-// while it holds an expected value. A one-time record is never taken from such
-// a store: a read followed by a plain delete cannot decide which caller took it.
+// guardedDeleteUnsupportedError reports a store without a guarded write an
+// operation needs: a delete, create or replace that acts only while the key
+// holds what the caller expects. A one-time record is never taken from such a
+// store: a read followed by a plain delete cannot decide which caller took it.
 type guardedDeleteUnsupportedError struct {
 	op string
 }
 
 // Error implements the error interface.
 func (e *guardedDeleteUnsupportedError) Error() string {
-	return e.op + ": the store has no guarded delete"
+	return e.op + ": the store has no guarded writes"
 }
 
 // TokenStorage defines the interface for OAuth2 token persistence.

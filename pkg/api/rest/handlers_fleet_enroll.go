@@ -103,10 +103,23 @@ type fleetEnrollResponse struct {
 // potentially-public endpoint against hostile large uploads.
 const defaultRegisterRequestMaxBytes int64 = 64 * 1024
 
-// fleetEnrolmentRestoreTimeout bounds the rollback of a refused enrolment. It
-// runs without the request's cancellation, so a client that went away does
-// not leave the refused certificate's credentials in place.
-const fleetEnrolmentRestoreTimeout = 20 * time.Second
+// The time limits of one enrolment. Its work and its rollback each stay below
+// fleetEnrolmentClaimTTL, so neither runs after its claim could have expired
+// and been taken by another replica's enrolment of the node.
+const (
+	// fleetEnrolmentClaimTTL is how long an enrolment's claim on its node
+	// holds before another replica may take it over.
+	fleetEnrolmentClaimTTL = 60 * time.Second
+	// fleetEnrolmentWorkTimeout bounds the enrolment's own writes and its
+	// registry commit.
+	fleetEnrolmentWorkTimeout = 40 * time.Second
+	// fleetEnrolmentRestoreTimeout bounds the rollback of a refused
+	// enrolment. It runs without the request's cancellation, so a client that
+	// went away does not leave the refused certificate's credentials in place.
+	fleetEnrolmentRestoreTimeout = 20 * time.Second
+	// fleetEnrolmentReleaseTimeout bounds the release of the claim.
+	fleetEnrolmentReleaseTimeout = 5 * time.Second
+)
 
 // registerFleetEnrollmentPublicRoutes wires the mTLS-only register
 // route (POST /api/v1/fleet/enroll) onto the root router. The
@@ -281,12 +294,35 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	unlock := lockFleetNodeEnrolment(req.TenantID, appName)
 	defer unlock()
 
+	// The enrolment's own work ends before its claim can expire, so no write
+	// of this request runs beside another replica's enrolment of the node.
+	ctx, cancelWork := context.WithTimeout(ctx, fleetEnrolmentWorkTimeout)
+	defer cancelWork()
+	claim, err := claimFleetEnrolment(ctx, accessor, req.TenantID, appName)
+	if err != nil {
+		s.logger.Warnf("agent register: claiming the enrolment of agent_id=%s: %v", appName, err)
+		w.Header().Set("Retry-After", "5")
+		message := "the enrolment could not be started; retry the enrolment"
+		if errors.Is(err, iam.ErrFleetEnrolmentClaimed) {
+			message = "another enrolment of this node is in progress; retry the enrolment"
+		}
+		respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable", message)
+		return
+	}
+	defer func() {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fleetEnrolmentReleaseTimeout)
+		defer cancel()
+		if err := claim.Release(releaseCtx); err != nil {
+			s.logger.Warnf("agent register: releasing the enrolment claim of agent_id=%s: %v", appName, err)
+		}
+	}()
+
 	// The writes below replace the credentials a re-enrolling node is
 	// working with: its client secret, the key its certificate principal
 	// is bound to and the mTLS application's pin. They are read first and
 	// put back when this enrolment does not commit, so a refused
 	// re-enrolment leaves the node holding credentials that still work.
-	prior, err := snapshotFleetNodeCredentials(ctx, s.service, accessor, req.TenantID, commonName, appName)
+	prior, err := snapshotFleetNodeCredentials(ctx, s.service, accessor, claim, req.TenantID, commonName, appName)
 	if err != nil {
 		s.logger.Warnf("agent register: reading the current credentials of agent_id=%s: %v", appName, err)
 		w.Header().Set("Retry-After", "5")

@@ -32,6 +32,9 @@ import (
 type MemoryStorage struct {
 	mu sync.RWMutex
 
+	// fleetClaims holds the fleet enrolment claims, under its own lock.
+	fleetClaims memoryFleetClaimStore
+
 	// revocationGenerations holds each account's revocation generation,
 	// keyed by tenant and uid.
 	revocationGenerations map[string]uint64
@@ -1101,6 +1104,55 @@ func (m *MemoryStorage) DeleteApp(ctx context.Context, clientID string) error {
 	delete(m.apps, clientID)
 	return nil
 }
+
+// ReplaceAppIf stores a copy of next over (tenantID, clientID) while owned
+// accepts a copy of the stored record, checked and written in one hold of the
+// storage lock.
+func (m *MemoryStorage) ReplaceAppIf(_ context.Context, tenantID, clientID string, owned func(*Application) bool, next *Application) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, ok := m.apps[clientID]
+	if !ok || current.TenantID != tenantID {
+		return false, nil
+	}
+	shown := *current
+	if !owned(&shown) {
+		return false, nil
+	}
+	stored := *next
+	m.apps[clientID] = &stored
+	return true, nil
+}
+
+// DeleteAppIf removes (tenantID, clientID) under the same condition as
+// ReplaceAppIf.
+func (m *MemoryStorage) DeleteAppIf(_ context.Context, tenantID, clientID string, owned func(*Application) bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, ok := m.apps[clientID]
+	if !ok || current.TenantID != tenantID {
+		return false, nil
+	}
+	shown := *current
+	if !owned(&shown) {
+		return false, nil
+	}
+	delete(m.apps, clientID)
+	return true, nil
+}
+
+// ClaimFleetEnrolment takes the enrolment claim of (tenantID, nodeName) for
+// ttl. It returns ErrFleetEnrolmentClaimed while another enrolment holds it.
+func (m *MemoryStorage) ClaimFleetEnrolment(ctx context.Context, tenantID, nodeName string, ttl time.Duration) (*FleetEnrolmentClaim, error) {
+	return acquireFleetEnrolmentClaim(ctx, &m.fleetClaims, fleetEnrolmentClaimKey(tenantID, nodeName), ttl, time.Now)
+}
+
+// Compile-time checks: MemoryStorage decides conditional application writes
+// and fleet enrolment claims under its locks.
+var (
+	_ ConditionalAppStorage = (*MemoryStorage)(nil)
+	_ FleetEnrolmentClaimer = (*MemoryStorage)(nil)
+)
 
 func (m *MemoryStorage) ListApps(ctx context.Context, tenantID string, opts ListOptions) ([]*Application, error) {
 	m.mu.RLock()

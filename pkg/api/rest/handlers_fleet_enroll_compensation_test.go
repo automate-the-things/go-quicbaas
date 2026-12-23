@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -360,4 +361,106 @@ func TestHandleAgentRegister_RollbackKeepsAnAdministratorsDisable(t *testing.T) 
 	user, err := store.MemoryStorage.GetUserByUsername(tctx, "acme", "agent23")
 	require.NoError(t, err)
 	assert.Equal(t, iam.LifecycleDisabled, user.Lifecycle, "the administrator's disable must stay")
+}
+
+// claimHeldElsewhere takes the enrolment claim of cn through the storage, as
+// an enrolment on another replica would. A second server in this process
+// would wait on the in-process lock instead.
+func claimHeldElsewhere(t *testing.T, store *faultingEnrolStorage, cn string) *iam.FleetEnrolmentClaim {
+	t.Helper()
+	claim, err := store.ClaimFleetEnrolment(context.Background(), "acme", iam.FleetNodeAppName("acme", cn), time.Minute)
+	require.NoError(t, err)
+	return claim
+}
+
+// assertNoClaim checks no enrolment of cn holds its claim any more.
+func assertNoClaim(t *testing.T, store *faultingEnrolStorage, cn string) {
+	t.Helper()
+	claim, err := store.ClaimFleetEnrolment(context.Background(), "acme", iam.FleetNodeAppName("acme", cn), time.Minute)
+	require.NoError(t, err, "a finished enrolment must leave no claim behind")
+	require.NoError(t, claim.Release(context.Background()))
+}
+
+// While another replica's enrolment of the node holds its claim, an
+// enrolment is refused as retryable and writes nothing. Once the claim is
+// released it goes through, and a finished enrolment, committed or refused,
+// leaves no claim.
+func TestHandleAgentRegister_ClaimHeldByAnotherReplicaRefusesTheEnrolment(t *testing.T) {
+	srv, _, store, registrar := newFaultingEnrolServer(t)
+	const cn = "agent24"
+	held := claimHeldElsewhere(t, store, cn)
+
+	w := enrolWithCert(srv, cn, agentOAuthSignedPeerCert(t, "acme", cn))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
+	assert.Equal(t, "5", w.Header().Get("Retry-After"))
+	assert.Contains(t, w.Body.String(), "another enrolment of this node is in progress")
+	assertNoCredentials(t, nil, store, cn)
+
+	require.NoError(t, held.Release(context.Background()))
+	enrolCommitted(t, srv, registrar, cn)
+	assertNoClaim(t, store, cn)
+
+	registrar.hook = retryableRegistryFault
+	w = enrolWithCert(srv, cn, agentOAuthSignedPeerCert(t, "acme", cn))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
+	assertNoClaim(t, store, cn)
+}
+
+// When the enrolment's claim was taken by another replica before the
+// rollback, the rollback leaves the certificate principal alone (it may be
+// the other enrolment's now) and still restores the applications, whose
+// writes the store guards.
+func TestHandleAgentRegister_LostClaimLeavesThePrincipalAndRestoresTheApplications(t *testing.T) {
+	f := newAgentOAuthFixture(t)
+	registrar := &hookRegistrar{}
+	f.server.SetFleetRegistrar(registrar)
+	tctx := tenantctx.WithTenant(context.Background(), agentOAuthTestTenant)
+
+	enrolled := agentOAuthSignedPeerCert(t, agentOAuthTestTenant, "agent-gpu-03")
+	first := f.registerWithCert(t, enrolled)
+	require.NotEmpty(t, first.MTLSClientID)
+
+	renewed := agentOAuthSignedPeerCert(t, agentOAuthTestTenant, "agent-gpu-03")
+	registrar.hook = func() error {
+		keys, err := f.kv.List(tctx, "__iam:fleet-enrolment:")
+		require.NoError(t, err)
+		require.Len(t, keys, 1, "the enrolment must hold exactly one claim")
+		taken := []byte(`{"holder":"another replica","expires_at":"2099-01-01T00:00:00Z"}`)
+		require.NoError(t, f.kv.Put(tctx, keys[0], taken))
+		return retryableRegistryFault()
+	}
+	w := enrolInOAuthFixture(f, renewed)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
+
+	user, err := f.identity.GetUserByUsername(tctx, agentOAuthTestTenant, "agent-gpu-03")
+	require.NoError(t, err)
+	require.Len(t, user.CertBindings, 1)
+	assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(renewed), user.CertBindings[0].Thumbprint,
+		"the principal must not be touched once the claim is another enrolment's")
+
+	ctx := loginContextWithTenant(context.Background(), agentOAuthTestTenant)
+	mtls, err := f.storage.GetAppByTenant(ctx, agentOAuthTestTenant, first.MTLSClientID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.CertThumbprintS256(enrolled), mtls.MTLSCertThumbprint, "the pin must be restored")
+	valid, err := f.storage.ValidateClientSecret(ctx, first.ClientID, first.ClientSecret)
+	require.NoError(t, err)
+	assert.True(t, valid, "the secret the node enrolled with must be restored")
+}
+
+// appStorageOnly exposes nothing beyond iam.AppStorage: no claim, no
+// conditional write.
+type appStorageOnly struct {
+	iam.AppStorage
+}
+
+// A store without guarded writes is refused before anything is written: its
+// rollback could overwrite another replica's enrolment.
+func TestHandleAgentRegister_UnguardedStorageIsRefusedBeforeAnyWrite(t *testing.T) {
+	srv, svc, store, _ := newFaultingEnrolServer(t)
+	svc.appStorage = appStorageOnly{AppStorage: store}
+
+	w := enrolWithCert(srv, "agent25", agentOAuthSignedPeerCert(t, "acme", "agent25"))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
+	assert.Equal(t, "5", w.Header().Get("Retry-After"))
+	assertNoCredentials(t, svc, store, "agent25")
 }
