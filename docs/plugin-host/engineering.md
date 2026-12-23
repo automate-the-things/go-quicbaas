@@ -98,39 +98,56 @@ A sandboxed instance has one route to anything: the plugin channel.
   gone when it stops; it has no name on the node. Calls in both directions
   use it. The instance has no network interface and opens no port.
 - The host listens on the socket and the plugin dials it. The plugin
-  listens on nothing. The host's calls into the plugin travel on a stream
-  the plugin opens after it registers: each call is a call id, the method,
-  the call context, the deadline, the request and the end of the call; a
-  streaming method is more messages of the same call, and a cancel is a
-  message. The messages are part of `plugin.v1` (go-qrdb `plugin-contract`).
-- Three independent checks precede every call served: the kernel's report of
-  who connected is that instance; mutual TLS with the instance's
-  certificate; the grant ([capability grant](../plugin-capabilities/engineering.md) §4).
+  listens on nothing. Every session the plugin opens begins with the
+  `plugin.v1` register step, with whichever host ends it.
+- Each call the host makes into the plugin is one stream of its own, which
+  the plugin opened and kept waiting: the method, the call context and the
+  deadline first, then the messages. The deadline, the cancel and the flow
+  control are the transport's own. The plugin sets its concurrency by how
+  many streams it keeps waiting; with none free the host answers
+  `extension unavailable` at the deadline. The messages are part of
+  `plugin.v1` (go-qrdb `plugin-contract`).
+- Three independent checks precede every call served: the socket's listener
+  checks that the kernel's report of who connected is that instance; the
+  host that ends the TLS checks the instance's certificate in mutual TLS;
+  the grant ([capability grant](../plugin-capabilities/engineering.md) §4).
+- TLS on the channel ends in the plugin and in the host that serves the
+  call. The platform's API is served by a control-plane member, so a
+  plugin's session with the platform ends in the daemon on a member. What is
+  served on the node itself (a `node` point, the hand-off of an inbound
+  connection, outbound calls) ends in the host on that node. The plugin
+  names which it wants by the TLS server name.
 - The plugin sees the same thing in every isolation class: one socket path
   and its identity. In a virtual machine a relay inside the guest carries the
   bytes over the hypervisor's private channel (go-trusted-platform
   `plugin-unit-isolation`); TLS still ends in the plugin.
 - On a node the node agent is the host, on a node that runs no control
-  plane as well. The host is one package, linked into the daemon and into
-  the node agent. It serves the host socket, hands out the providers of
-  `node` points on that node, and passes API calls to the control plane over
-  the mutually authenticated link between nodes (`node-link`).
-- A node agent vouches for the units placed on its node and for no others.
-  A call it passes to a member names the instance as the caller and the node
-  as the carrier. The member accepts it only when its placement record puts
-  that instance on that node and the node has standing, authorizes it by the
-  instance's own grant and never the node's, and names both in the audit
-  record. A compromised node agent can therefore act as any instance placed
-  on its node, and as no other.
+  plane as well. The node agent is the process `quicbaas fleet serve`; the
+  daemon on a control-plane member is `quicbaasd`. The host is one package,
+  linked into both. On a node it serves the host socket, hands out the
+  providers of `node` points on that node, and passes a plugin's session
+  with the platform to a member over the mutually authenticated link between
+  nodes (`node-link`).
+- The node agent carries that session's bytes and cannot read or change
+  them. The member ends the TLS, authenticates the instance by its own
+  certificate, and also checks that its placement record puts that instance
+  on the node whose link carried the session. The call is authorized by the
+  instance's own grant. A node agent never speaks for an instance.
+- A call context (§5) is signed only by a control-plane member. A node agent
+  signs none.
+- Where the node can read an instance's memory, in isolation class `node`,
+  it can take the instance's key. In class `confidential-vm` it cannot, and
+  there the node can neither read a plugin's traffic with the platform nor
+  act in its name.
 - A host on a node holds the signed grant record of each instance placed
   there ([capability grant](../plugin-capabilities/engineering.md) §3),
   delivered with the placement, and checks a call to a `node` point against
   it with no call to the control plane. It holds no role store and no tenant
   store.
 - A plugin's services are mounted on the control-plane members only. A
-  member forwards a call to a ready instance: to its own host, or over the
-  link to the host on the instance's node. A node with no link answers
-  `extension unavailable`.
+  call reaches a ready instance through a member that holds one of its
+  sessions, on a stream the instance keeps waiting there. An instance no
+  member holds a session of answers `extension unavailable`.
 - The slices, and the order in which placement per unit and `node` points
   are built, are in the plan of row `plugin-host`
   ([3557](../plans/3557.md)).
