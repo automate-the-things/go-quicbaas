@@ -340,3 +340,18 @@ func TestCredentialGuard_NoCredentialRedirectUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// TestErrInsecureRedirect_AliasOfShared pins the exported name this package
+// had before the policy moved: rest.ErrInsecureRedirect is the shared error,
+// so errors.Is matches a refusal under either name.
+func TestErrInsecureRedirect_AliasOfShared(t *testing.T) {
+	if ErrInsecureRedirect != transport.ErrInsecureRedirect {
+		t.Fatal("rest.ErrInsecureRedirect is not transport.ErrInsecureRedirect")
+	}
+	first, _ := http.NewRequest(http.MethodGet, "https://h.example/", nil)
+	first.Header.Set("Authorization", "Bearer tok")
+	next, _ := http.NewRequest(http.MethodGet, "http://h.example/", nil)
+	if err := transport.CredentialRedirectPolicy(nil)(next, []*http.Request{first}); !stderrors.Is(err, ErrInsecureRedirect) {
+		t.Fatalf("err = %v, want rest.ErrInsecureRedirect", err)
+	}
+}

@@ -89,13 +89,14 @@ cli_files() {
 			iam_audit_test.go \
 			iam_federation_test.go iam_policy_test.go iam_session_test.go iam_tenant_test.go \
 			orchestrator_inference_test.go orchestrator_test.go \
-			runner_admin_cert_test.go runner_trust_paths_test.go \
+			runner_admin_cert_test.go runner_tenant_admin_test.go runner_trust_paths_test.go \
 			scheduler_test.go session_token_write_test.go vector_test.go \
 			xkms_login_exchange_test.go
 		;;
 	cli-2)
 		echo backup_test.go cache_test.go credential_test.go data_crosstransport_test.go data_test.go \
-			dek_tenant_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
+			dek_path_retired_test.go dek_tenant_test.go iam_admin_test.go \
+			iam_app_test.go iam_gdpr_test.go \
 			iam_invite_test.go iam_user_ids_test.go iam_user_role_bindings_test.go \
 			kms_test.go plaintext_credentials_test.go rag_test.go registry_test.go
 		;;
@@ -200,7 +201,7 @@ in_shard() {
 	*/test/integration/iam) owners=iam ;;
 	*/test/integration/secrets) owners=secrets ;;
 	*/test/integration/api/rest | */test/integration/batch | \
-		*/test/integration/certfixture/cmd | */test/integration/dek | \
+		*/test/integration/certfixture/cmd | \
 		*/test/integration/durability | */test/integration/embedded | \
 		*/test/integration/helpers | */test/integration/kms | \
 		*/test/integration/lifecycle | */test/integration/placement | \
@@ -246,13 +247,15 @@ narrowable() {
 # needs (#3499). It prints the one cli shard whose cli_files lists FILE when
 # FILE is there, is narrowable (above) as it is now, and was narrowable in
 # the base revision SHARD_SELECT_BASE names (a git commit; a FILE the base
-# lacks is new and has nothing to remove): then only that shard's tests can
+# lacks is new and has nothing to remove; one its tree lists but whose
+# content cannot be read is not new): then only that shard's tests can
 # reach the change, and the change removed no TestMain, init, var or method
 # the other shards ran with. A change that breaks the package's build still
 # fails in that shard, which compiles every file. It prints every cli shard
 # when FILE is in no list or in more than one, is missing (deleted), either
 # revision of it is not narrowable, or the base revision cannot be read
-# (SHARD_SELECT_BASE unset or not a commit of the repository holding FILE).
+# (SHARD_SELECT_BASE unset or not a commit of the repository holding FILE,
+# or FILE listed there but its content unreadable).
 cli_owners() {
 	every='cli-1 cli-2 cli-3'
 	base=$1
@@ -276,7 +279,14 @@ cli_owners() {
 		echo "$every"
 		return 0
 	fi
-	if git -C "$cdir" cat-file -e "$rev:./$base" 2>/dev/null; then
+	# The base tree says whether FILE was there: a FILE it lists must be read
+	# and narrowable, and a blob that cannot be read (a partial clone, a
+	# missing object) is no new file.
+	if ! listed=$(git -C "$cdir" ls-tree --name-only "$rev" -- "./$base" 2>/dev/null); then
+		echo "$every"
+		return 0
+	fi
+	if [ -n "$listed" ]; then
 		old=$(mktemp) || {
 			echo "$every"
 			return 0

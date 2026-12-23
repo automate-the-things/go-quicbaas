@@ -1467,6 +1467,35 @@ func (m *DefaultTenantManager) CheckQuota(ctx context.Context, tenantID string, 
 	return nil
 }
 
+// CheckPolicyQuota is the policy create's write gate. It refuses a write into
+// a tenant whose abandoned self-registration is being discarded, and a create
+// that would take the tenant past its MaxPolicies, judged against stored, the
+// number of policies the tenant holds now as the policy engine counts them.
+// The usage counter in the tenant's quota record is not read: no policy write
+// keeps it in step, so it stays zero and would admit every create.
+func (m *DefaultTenantManager) CheckPolicyQuota(ctx context.Context, tenantID string, stored int64) error {
+	if err := validateTenantIDPattern(tenantID); err != nil {
+		return err
+	}
+	if err := m.checkTenantNotDiscarding(ctx, tenantID); err != nil {
+		return err
+	}
+
+	quota, err := m.storage.GetQuota(ctx, tenantID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return NewTenantNotFoundError(tenantID)
+		}
+		return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CheckPolicyQuota", "failed to get quota")
+	}
+
+	// A limit of zero means unlimited.
+	if quota.MaxPolicies > 0 && stored >= quota.MaxPolicies {
+		return NewQuotaExceededError(tenantID, QuotaResourcePolicies, quota.MaxPolicies, stored)
+	}
+	return nil
+}
+
 // UpdateEngineQuotas updates the engine-side numeric resource limits for the
 // tenant by delegating to the QRDBTenantProvisioner. Returns nil when no
 // engine provisioner is wired (backwards-compatible no-op).
