@@ -26,6 +26,7 @@ DELETE /api/v1/messaging/channels/{name}
 DELETE /api/v1/messaging/subscribe/{id}
 DELETE /api/v1/metrics/
 DELETE /api/v1/objects/*
+DELETE /api/v1/state/{name}
 DELETE /api/v1/fleet/placements/{name}
 DELETE /api/v1/fleet/{nodeID}
 DELETE /api/v1/orchestrator/jobs/{jobID}
@@ -168,6 +169,7 @@ GET /api/v1/object-backends
 GET /api/v1/object-backends/{name}/health
 GET /api/v1/objects/
 GET /api/v1/objects/*
+GET /api/v1/state/{name}
 GET /api/v1/objects/by-tag
 GET /api/v1/objects/by-tenant/{tenant}
 GET /api/v1/ollama/health
@@ -287,6 +289,7 @@ GET /api/v1/xkms/backends
 GET /api/v1/xkms/backends/{id}
 GET /api/v1/xkms/ca/bundle
 GET /api/v1/xkms/ca/cert
+GET /api/v1/xkms/ca/node-link-trust
 GET /api/v1/xkms/ca/revoked/{serial}
 GET /api/v1/xkms/certs
 GET /api/v1/xkms/certs/{id}
@@ -322,6 +325,9 @@ HEAD /acme/directory
 HEAD /acme/new-nonce
 HEAD /api/v1/metrics/
 HEAD /api/v1/objects/*
+LOCK /api/v1/metrics/
+LOCK /api/v1/state/{name}
+LOCK /ui/*
 HEAD /api/v1/xkms/certs/{id}
 HEAD /ui/*
 HEAD /v2
@@ -471,6 +477,7 @@ POST /api/v1/metrics/
 POST /api/v1/object-transfer/fetch
 POST /api/v1/object-transfer/stream-fetch
 POST /api/v1/objects/*
+POST /api/v1/state/{name}
 POST /api/v1/objects/batch
 POST /api/v1/objects/batch/delete
 POST /api/v1/objects/batch/get
@@ -716,3 +723,6 @@ GET /api/v1/scheduler/placements/{id}
 DELETE /api/v1/scheduler/placements/{id}
 GET /api/v1/scheduler/remote-runs
 POST /api/v1/scheduler/remote-runs/complete
+UNLOCK /api/v1/metrics/
+UNLOCK /api/v1/state/{name}
+UNLOCK /ui/*

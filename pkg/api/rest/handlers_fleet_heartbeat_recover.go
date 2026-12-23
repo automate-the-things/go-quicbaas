@@ -75,14 +75,19 @@ type IAMHeartbeatRecovererDeps struct {
 	// operators can audit which fleet nodes the central re-published after a
 	// restart. Required.
 	Logger recoverLogger
+
+	// TrustDomain is the operator's configured SPIFFE trust domain. A peer
+	// certificate whose SAN names another domain is refused.
+	TrustDomain string
 }
 
 // IAMHeartbeatRecoverer implements FleetHeartbeatRecoverer using the
 // request's mTLS peer certificate to re-publish a missing fleet node into
 // the fleet registry. Safe for concurrent callers.
 type IAMHeartbeatRecoverer struct {
-	registrar iam.FleetRegistrar
-	logger    recoverLogger
+	registrar   iam.FleetRegistrar
+	logger      recoverLogger
+	trustDomain string
 }
 
 // Compile-time interface satisfaction check.
@@ -99,17 +104,20 @@ func NewIAMHeartbeatRecoverer(deps IAMHeartbeatRecovererDeps) (*IAMHeartbeatReco
 		return nil, ErrHeartbeatRecoverNoLogger
 	}
 	return &IAMHeartbeatRecoverer{
-		registrar: deps.Registrar,
-		logger:    deps.Logger,
+		registrar:   deps.Registrar,
+		logger:      deps.Logger,
+		trustDomain: deps.TrustDomain,
 	}, nil
 }
 
 // Recover walks the recovery decision tree:
 //
-//  1. Extract & validate the mTLS peer certificate (OU=fleet nodes stamp +
-//     fleetnodecert.Check). Missing/invalid → return false.
-//  2. Read the certificate tenant from Subject.Organization. Missing or
-//     not matching the supplied tenantID → return false.
+//  1. Extract & validate the mTLS peer certificate (fleetnodecert.Check:
+//     the CN as its name, clientAuth and serverAuth). Missing/invalid →
+//     return false.
+//  2. Read the certificate tenant from the subject OU (#1388). Missing,
+//     not matching the supplied tenantID, or disagreeing with the SPIFFE
+//     SAN (tenant, or a kind other than svc) → return false.
 //  3. Derive the canonical AgentID from (certTenant, cert CN) via
 //     iam.FleetNodeAppName. Mismatch with the supplied nodeID → return
 //     false (defence: a stolen cert for one daemon must not heartbeat
@@ -141,6 +149,12 @@ func (h *IAMHeartbeatRecoverer) Recover(ctx context.Context, r *http.Request, te
 	if certTenant != tenantID {
 		h.logger.Warnf("agent heartbeat recover: cert tenant=%q does not match request tenant=%q for agent=%s",
 			certTenant, tenantID, nodeID)
+		return false
+	}
+	// The SPIFFE SAN must name the OU's tenant and the agent kind (#1388).
+	// A certificate with no tenant SAN is refused, as enrolment refuses it.
+	if err := assertCertAuthenticatesInto(peer, certTenant, h.trustDomain); err != nil {
+		h.logger.Warnf("agent heartbeat recover: %v: agent=%s tenant=%s", err, nodeID, tenantID)
 		return false
 	}
 
@@ -204,24 +218,15 @@ func recoveredNodeMetadata(payload *heartbeatBody, peer *x509.Certificate) map[s
 	return mergeRegisterMetadata(req, peer)
 }
 
-// validateRecoveryPeerCert applies the OU stamp and the fleet node
-// certificate check (fleetnodecert.Check) the mTLS register handler applies, so a cert that was minted for any
+// validateRecoveryPeerCert applies the fleet node certificate check (fleetnodecert.Check) the mTLS register handler applies, so a cert that was minted for any
 // other purpose cannot drive a recovery. Returns the cert verbatim on
 // success.
 func validateRecoveryPeerCert(peer *x509.Certificate) (*x509.Certificate, error) {
 	if peer == nil {
 		return nil, ErrHeartbeatRecoverNoPeerCert
 	}
-	hasOU := false
-	for _, ou := range peer.Subject.OrganizationalUnit {
-		if ou == fleetRegistrarOU {
-			hasOU = true
-			break
-		}
-	}
-	if !hasOU {
-		return nil, ErrHeartbeatRecoverInvalidPeerOU
-	}
+	// The subject OU carries the tenant (#1388), not a role stamp: Recover
+	// reads it, and checks the SPIFFE SAN's tenant and kind against it.
 	if err := fleetnodecert.Check(peer, peer.Subject.CommonName); err != nil {
 		return nil, fmt.Errorf("agent heartbeat recover: %w", err)
 	}
@@ -373,10 +378,6 @@ var ErrHeartbeatRecoverNoLogger = errors.New("agent heartbeat recover: logger re
 // ErrHeartbeatRecoverNoPeerCert indicates the request did not present
 // any mTLS peer certificate; recovery cannot authenticate the fleet node.
 var ErrHeartbeatRecoverNoPeerCert = errors.New("agent heartbeat recover: missing mTLS peer certificate")
-
-// ErrHeartbeatRecoverInvalidPeerOU indicates the peer cert is missing
-// the canonical "agents" OU stamp.
-var ErrHeartbeatRecoverInvalidPeerOU = errors.New("agent heartbeat recover: peer certificate missing required OU=agents stamp")
 
 // ErrHeartbeatRecoverIdentityMismatch indicates the cert's
 // (tenant, CN) pair does not derive the supplied nodeID via

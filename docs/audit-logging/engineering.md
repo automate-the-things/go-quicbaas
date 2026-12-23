@@ -51,8 +51,17 @@ with `AUDIT_SIGN_KEY_REQUIRED`. Use a random 32-byte key.
 The HMAC-SHA256 covers every persisted field of the event except
 `signature` (timestamp, event ID, user ID, username, action, resource,
 result, IP address, node ID, shard ID, error message and every detail, in
-sorted key order), each length-prefixed after a version tag, so changing any
-field or shifting text across a field boundary fails `VerifySignature`.
+sorted key order), each length-prefixed after the version tag
+`quicbaas-audit-sig-v2`, so changing any field or shifting text across a
+field boundary fails `VerifySignature`.
+
+**Signature format cut-over (#3060).** `quicbaas-audit-sig-v2` replaced
+the earlier pipe-separated, six-field encoding with no fallback:
+`VerifySignature` checks v2 only and never v1. The project keeps no
+backward compatibility in its development phases, so a log signed in the
+old format is wiped with the install it belongs to, not migrated. A v1
+record that is still present reports unverified (see Verify Log Integrity
+below); it reads as tampered only because its format is no longer checked.
 
 Signed log entries include:
 
@@ -325,6 +334,13 @@ SIEM events include signature IDs for correlation:
 | backup | Backup operation |
 | restore | Restore operation |
 
+An admin role assignment (`admin.assignment.create`) and an impersonation
+session (`admin.impersonation.start`) are audited before they are stored,
+so neither is usable before its record exists. A failed audit write stores
+nothing. A store that fails after the record is written stores nothing and
+writes a second record for the same action and resource with outcome
+`failure` and `corrects_event_id` set to the first record's ID (#3060).
+
 ### Tenant Operations
 
 | Action | Description |
@@ -434,9 +450,10 @@ compared in constant time. An event with an empty signature reports unverified, 
 stripping the signature cannot hide a tampered field.
 
 Records written before `SignLogs` was enabled carry no signature, and
-records signed with the earlier six-field encoding carry a signature the
-current encoding does not reproduce, so both report unverified once signing
-is on. Treat them as unverified, not as
+records signed with the earlier six-field encoding (v1) carry a signature
+the v2 encoding does not reproduce, so both report unverified once signing
+is on. No v1 verifier exists: the cut-over is final, and v1 logs are wiped
+rather than verified (see the cut-over under Log Signing). Treat them as unverified, not as
 an error: they are still readable, and the query path does not filter on
 verification.
 

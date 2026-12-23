@@ -2721,6 +2721,26 @@ system tenant. `Target` refuses a request naming any tenant other than the
 caller's, the system tenant included. Both refusals carry `ErrForbidden`, so
 every transport maps them to 403 / PermissionDenied.
 
+### Which call sets the tenant the IAM and PEP layers read
+
+`tenantctx.WithTenant(ctx, id)` is the one call a host makes before it calls
+the IAM or policy (PEP) layer in process. It binds go-qrdb's central tenant
+key, the same key `qrdbsdk.ContextWithTenant` writes, so:
+
+- every `pkg/iam` tenant check (`iam.ResolveRequestTenant`, and each service
+  that reads `pkg/tenantctx.FromContext`) acts for `id` and refuses any other
+  tenant;
+- a go-qrdb PEP check scoped by the context reads `id`; the host needs no
+  separate `qrdbsdk.ContextWithTenant` call.
+
+`transport.ContextWithTenant(ctx, id)` is the SDK's request metadata: the
+tenant a call through an `sdk/go` transport names. A call through a transport
+needs only it: the embedded transport binds it as the server's tenant (and
+refuses it when it names a tenant other than the caller's authenticated one),
+and the network transports send it on the wire. It never writes go-qrdb's key
+itself, so a named tenant cannot overwrite an authenticated one, and a host
+calling the IAM or PEP layer directly binds with `tenantctx.WithTenant`.
+
 ## Secret value re-exports (`sdk/go/secret`)
 
 `sdk/go/secret` aliases go-qrdb's `sdk/go/secret`: the resolver, config

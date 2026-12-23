@@ -87,8 +87,11 @@ func (s *AuditServer) QueryAuditEvents(ctx context.Context, req *iampb.QueryAudi
 
 	events, total, err := s.auditService.QueryAuditEvents(ctx, tenantID, filter)
 	if err != nil {
+		// The sink's cause is the operator's: a server-class error answers
+		// its code with a stable sentence, as REST's handleServiceError
+		// does, and only a request-class error keeps its text.
 		s.logger.WithError(err).Error("Failed to query audit events")
-		return nil, status.Errorf(codes.Internal, "failed to query audit events: %v", err)
+		return nil, toSanitizedServiceError(err)
 	}
 
 	pbEvents := make([]*iampb.AuditEvent, len(events))
@@ -149,8 +152,12 @@ func (s *AuditServer) RecordAuditEvent(ctx context.Context, req *iampb.RecordAud
 
 	eventID, err := s.auditService.RecordAuditEvent(ctx, tenantID, event, req.Async)
 	if err != nil {
+		// Since #2449 the sink's own error reaches here (NodeAuditLogger.Log
+		// returns it): it is logged for the operator and classified as
+		// REST's handleServiceError does, so no internal text of the sink
+		// reaches the caller.
 		s.logger.WithError(err).Error("Failed to record audit event")
-		return nil, status.Errorf(codes.Internal, "failed to record audit event: %v", err)
+		return nil, toSanitizedServiceError(err)
 	}
 
 	return &iampb.RecordAuditEventResponse{EventId: eventID}, nil

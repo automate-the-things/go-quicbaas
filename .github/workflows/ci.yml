@@ -2359,6 +2359,18 @@ jobs:
       - name: Code review workflow tests (v5.20.6)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
+      # Continuation passes repeat while each reads some of its files (code-review v5.21.1).
+      - name: Code review workflow tests (v5.21.1)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml
+      # A failed continuation pass keeps the findings of the passes before it (code-review v5.21.2).
+      - name: Code review workflow tests (v5.21.2)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml
+      # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
+      - name: Code review workflow tests (v5.22.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
