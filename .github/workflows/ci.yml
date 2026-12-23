@@ -5899,6 +5899,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The script masks the addresses in the runner's environment and prints nothing on a GitHub-hosted runner.
+      - name: Mask the LAN addresses
+        env:
+          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
+        run: scripts/ci-mask-lan.sh
+
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}

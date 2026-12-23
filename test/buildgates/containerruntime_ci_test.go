@@ -57,8 +57,11 @@ func TestContainerRuntimeIntegrationRunsInCI(t *testing.T) {
 			if job.ContinueOnError {
 				t.Error("the runtime suite job must fail when a test fails")
 			}
-			docker, suite := -1, -1
+			docker, suite, mask := -1, -1, -1
 			for i, step := range job.Steps {
+				if mask < 0 && strings.TrimSpace(step.Run) == "scripts/ci-mask-lan.sh" {
+					mask = i
+				}
 				if strings.Contains(step.Run, "docker info") && strings.Contains(step.Run, "docker compose version") {
 					docker = i
 					if step.ContinueOnError {
@@ -71,6 +74,9 @@ func TestContainerRuntimeIntegrationRunsInCI(t *testing.T) {
 						t.Error("the suite log pipeline must propagate a failed make")
 					}
 				}
+			}
+			if mask < 0 || mask > suite {
+				t.Error("the job must run scripts/ci-mask-lan.sh before running the runtime integration target")
 			}
 			if docker < 0 || suite <= docker {
 				t.Error("the job must require Docker and Compose before running the runtime integration target")
