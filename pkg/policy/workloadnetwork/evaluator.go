@@ -95,6 +95,17 @@ type Flow struct {
 	Port      int
 }
 
+// Listener is the decision a host's listener asks for (docs/plugin-host/
+// engineering.md §11): may the host hold Protocol/Port open for Unit to every
+// client outside the platform? An empty Protocol is TCP; IPv6 names the address
+// family of the listener's address.
+type Listener struct {
+	Unit     Unit
+	Protocol string
+	Port     int
+	IPv6     bool
+}
+
 // Evaluator is the workload-network kind.
 type Evaluator struct{}
 
@@ -115,14 +126,22 @@ func (Evaluator) Validate(raw json.RawMessage) error {
 // Evaluate decides a Flow: allowed when the document selects the unit and a
 // rule of the flow's direction lists the peer and the port. A document that
 // does not select the unit allows nothing (default deny; documents add up).
+//
+// It also decides a Listener: allowed when the document selects the unit and an
+// ingress rule lists the port and every address of the listener's family. The
+// listener admits any client, so a rule that names no port, or narrower
+// clients, does not open it: it is never opened wider than the rule says.
 func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (policy.Decision, error) {
 	spec, err := parseSpec(raw)
 	if err != nil {
 		return policy.Decision{}, err
 	}
+	if l, ok := input.(Listener); ok {
+		return spec.evaluateListener(l), nil
+	}
 	flow, ok := input.(Flow)
 	if !ok {
-		return policy.Decision{}, fmt.Errorf("workload-network: input is %T, want workloadnetwork.Flow", input)
+		return policy.Decision{}, fmt.Errorf("workload-network: input is %T, want workloadnetwork.Flow or workloadnetwork.Listener", input)
 	}
 	var rules []Rule
 	switch flow.Direction {
@@ -148,6 +167,30 @@ func (Evaluator) Evaluate(_ context.Context, raw json.RawMessage, input any) (po
 		}
 	}
 	return policy.Decision{Reason: fmt.Sprintf("no %s rule allows the peer on %s/%d", flow.Direction, protocol, flow.Port)}, nil
+}
+
+func (s Spec) evaluateListener(l Listener) policy.Decision {
+	if !s.Selector.matches(l.Unit) {
+		return policy.Decision{Reason: "the document does not select the unit"}
+	}
+	protocol := normalizeProtocol(l.Protocol)
+	reason := fmt.Sprintf("no ingress rule lists %s/%d", protocol, l.Port)
+	for i, r := range s.Ingress {
+		if !r.allowsPort(protocol, l.Port) {
+			continue
+		}
+		if len(r.Ports) == 0 {
+			reason = fmt.Sprintf("ingress rule %d names no port, and a listener opens a listed port only", i)
+			continue
+		}
+		for _, p := range r.Peers {
+			if p.everyAddress(l.IPv6) {
+				return policy.Decision{Allow: true, Reason: fmt.Sprintf("ingress rule %d opens %s/%d", i, protocol, l.Port)}
+			}
+		}
+		reason = fmt.Sprintf("ingress rule %d does not list every client address of %s/%d, and a listener admits any client", i, protocol, l.Port)
+	}
+	return policy.Decision{Reason: reason}
 }
 
 func parseSpec(raw json.RawMessage) (Spec, error) {
@@ -300,4 +343,11 @@ func isServiceIdentity(id string) bool {
 	}
 	name, namespace, ok := strings.Cut(path, ".")
 	return ok && name != "" && namespace != "" && !strings.ContainsAny(path, "/")
+}
+
+// everyAddress reports whether the peer is the prefix that holds every address
+// of the family: 0.0.0.0/0, or ::/0 for IPv6.
+func (p Peer) everyAddress(ipv6 bool) bool {
+	prefix, err := netip.ParsePrefix(p.CIDR)
+	return err == nil && prefix.Bits() == 0 && prefix.Addr().Is6() == ipv6
 }

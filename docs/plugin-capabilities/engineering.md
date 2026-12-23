@@ -87,7 +87,7 @@ audited:
 | Data | The role confined to the prefix `ext/<id>/` in the enabling tenant's store and object storage | go-qrdb `namespace-scoped-grants` |
 | Key ring | Keys under `ext/<id>/` in the tenant's key ring, usable only by the plugin's principal | go-xkms `key-ring-namespaces` |
 | Secrets | A binding of a stored secret to the plugin; the plugin holds the handle | the host ([extension host](../plugin-host/engineering.md) §10) |
-| Egress, mounts, devices, isolation class | Signed policy documents of the kinds `workload-network`, `mount` and `admission`, and the unit template's isolation class; default deny | the policy engine (`service-policy`), at its enforcement points |
+| Egress, the ports the host listens on, mounts, devices, isolation class | Signed policy documents of the kinds `workload-network`, `mount` and `admission`, and the unit template's isolation class; default deny | the policy engine (`service-policy`), at its enforcement points |
 
 - A plugin has no call that writes a role, a grant or a delegation.
 - The plugin's permissions are ordinary permissions with the ordinary rate
