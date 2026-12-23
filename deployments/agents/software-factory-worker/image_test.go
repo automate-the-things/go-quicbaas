@@ -563,6 +563,37 @@ func TestAgentsFromLabels(t *testing.T) {
 	}
 }
 
+// CLIs is the one list a consumer walks: every CLI, its label and its tagging
+// agree with the labels the build writes, the content tag and the versions
+// AgentsFromVersions reads back.
+func TestAgents_CLIsListEveryCLIAsTheBuildNamesIt(t *testing.T) {
+	build := testBuild()
+	labels := build.Labels()
+	versions := map[string]string{}
+	var tagged []string
+	for _, cli := range build.Agents.CLIs() {
+		if cli.Version == "" || labels[cli.Label] != cli.Version || cli.Key == "" {
+			t.Fatalf("CLI %+v disagrees with the build's labels", cli)
+		}
+		if cli.Tagged {
+			tagged = append(tagged, cli.Version)
+			if !strings.Contains(build.Tag(), cli.Version) {
+				t.Fatalf("tagged CLI %s is not in the content tag %q", cli.Package, build.Tag())
+			}
+		}
+		versions[cli.Package] = cli.Version
+	}
+	if len(build.Agents.CLIs()) != 3 || len(tagged) != 2 {
+		t.Fatalf("CLIs = %+v, want three CLIs of which two are tagged", build.Agents.CLIs())
+	}
+	if got := AgentsFromVersions(versions); got != build.Agents {
+		t.Fatalf("AgentsFromVersions = %+v, want %+v", got, build.Agents)
+	}
+	if got := AgentsFromVersions(nil); got != (Agents{}) {
+		t.Fatalf("no versions must read as unknown, got %+v", got)
+	}
+}
+
 func TestLanguagesFromLabels_SplitsTheList(t *testing.T) {
 	got := LanguagesFromLabels(map[string]string{LabelLanguages: " go  typescript\tyaml "})
 	if !slices.Equal(got, []string{"go", "typescript", "yaml"}) {
@@ -719,6 +750,55 @@ func TestDockerfile_RemovesNpmAfterTheLastGlobalInstall(t *testing.T) {
 	}
 }
 
+// TestDockerfile_SerenaTypeScriptIsInstalledWhereSerenaPinsIt proves the image
+// carries serena's own TypeScript installation, where serena pins tsserver for
+// an untrusted project, under a SERENA_HOME that does not follow the spawn's
+// HOME, and that the build proves serena starts the TypeScript server from it.
+func TestDockerfile_SerenaTypeScriptIsInstalledWhereSerenaPinsIt(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	useradd := strings.Index(dockerfile, "useradd ")
+	user := strings.Index(dockerfile, "\nUSER ${AGENT_UID}:${AGENT_GID}")
+	if useradd == -1 || user == -1 {
+		t.Fatalf("want the agent user's useradd and USER lines; got offsets %d, %d", useradd, user)
+	}
+	env := strings.Index(dockerfile, "\nENV SERENA_HOME=/home/agent/.serena\n")
+	if env == -1 || env < useradd {
+		t.Fatalf("want ENV SERENA_HOME=/home/agent/.serena declared after the useradd; got offsets %d, %d", env, useradd)
+	}
+	const tsLsp = "$SERENA_HOME/language_servers/static/TypeScriptLanguageServer/ts-lsp"
+	afterEnv := dockerfile[env:]
+	for _, piece := range []struct{ what, text string }{
+		{"the ts-lsp install directory", `ts_lsp="` + tsLsp + `"`},
+		{"the typescript and typescript-language-server copy into ts-lsp/node_modules", `cp -a /opt/serena/language-servers/lib/node_modules/typescript /opt/serena/language-servers/lib/node_modules/typescript-language-server "$ts_lsp/node_modules/"`},
+		{"the typescript-language-server bin link", `"$ts_lsp/node_modules/.bin/typescript-language-server"`},
+		{"the TypeScript version assertion", `= "${TYPESCRIPT_VERSION}"`},
+		{"the typescript-language-server version assertion", `= "${TYPESCRIPT_LANGUAGE_SERVER_VERSION}"`},
+		{"serena's own install-dir assertion", "from solidlsp.language_servers.typescript_language_server import _get_install_dir, DEFAULT_TYPESCRIPT_VERSION, DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION"},
+		{"the SERENA_HOME ownership", `chown -R "${AGENT_UID}:${AGENT_GID}" "$SERENA_HOME"`},
+	} {
+		at := strings.Index(afterEnv, piece.text)
+		if at == -1 || env+at > user {
+			t.Errorf("%s is missing between ENV SERENA_HOME and USER: want %q", piece.what, piece.text)
+		}
+	}
+	afterUser := dockerfile[user:]
+	for _, piece := range []struct{ what, text string }{
+		{"the temporary SERENA_HOME linked to the image's language servers", `ln -s "$SERENA_HOME/language_servers" "$t/serena/language_servers"`},
+		{"the start check's project create", `SERENA_HOME="$t/serena" serena project create "$t/project" --language typescript`},
+		{"the start check's index-file on a .ts file", `SERENA_HOME="$t/serena" timeout 300 serena project index-file "$t/project/greeter.ts" "$t/project" -v`},
+		{"the start check's symbol assertion", `grep -qF -- '- greet at line' "$t/index.log"`},
+		{"the start check's download check", `find -L "$SERENA_HOME/language_servers" -type f -newer "$t/marker"`},
+		{"the start check's clean SERENA_HOME assertion", `test "$(ls -A "$SERENA_HOME")" = "language_servers"`},
+	} {
+		if !strings.Contains(afterUser, piece.text) {
+			t.Errorf("%s does not run after USER: want %q", piece.what, piece.text)
+		}
+	}
+	if strings.Contains(dockerfile, "trusted_project_path_patterns") {
+		t.Error("the image must not mark any project trusted: serena pins tsserver only for an untrusted one")
+	}
+}
+
 // TestProbes_AssertNpmIsAbsent pins the offline probe that holds the image
 // without npm, and that no probe still runs npm.
 func TestProbes_AssertNpmIsAbsent(t *testing.T) {
@@ -736,5 +816,35 @@ func TestProbes_AssertNpmIsAbsent(t *testing.T) {
 	}
 	if len(absent) != 1 || !absent[0].NetworkNone {
 		t.Fatalf("want exactly one offline npm-absent probe, got %+v", absent)
+	}
+}
+
+// TestDockerfile_GitRefusesCredentialsInURL pins that the image's git refuses
+// a remote URL that carries a credential (go-quicbaas#3467): the setting is
+// made at system scope in the layer that installs git, after git is installed,
+// and the image's tool check asserts it.
+func TestDockerfile_GitRefusesCredentialsInURL(t *testing.T) {
+	dockerfile := string(Dockerfile)
+	const (
+		gitPackage = "        git \\\n"
+		setConfig  = "git config --system transfer.credentialsInUrl die; \\\n"
+		assertConf = `test "$(git config --system --get transfer.credentialsInUrl)" = die; \`
+	)
+	pkg := strings.Index(dockerfile, gitPackage)
+	if pkg < 0 {
+		t.Fatalf("the Dockerfile has no %q package line", gitPackage)
+	}
+	set := strings.Index(dockerfile, setConfig)
+	if set < 0 {
+		t.Fatalf("the Dockerfile does not run %q; git would accept a remote URL that carries a credential", setConfig)
+	}
+	if set <= pkg {
+		t.Fatalf("%q runs before git is installed (offset %d, git package at %d)", setConfig, set, pkg)
+	}
+	if next := strings.Index(dockerfile[pkg:], "\nRUN "); next >= 0 && set > pkg+next {
+		t.Fatalf("%q is not in the RUN that installs git", setConfig)
+	}
+	if !strings.Contains(dockerfile, assertConf) {
+		t.Fatalf("the Dockerfile's tool check does not assert %q", assertConf)
 	}
 }

@@ -231,8 +231,9 @@ func (e *DeleteInProgressError) Error() string {
 // Unwrap returns the sentinel for errors.Is support.
 func (e *DeleteInProgressError) Unwrap() error { return ErrVersionConflict }
 
-// BindInProgressError refuses a bind or unbind while another bind or unbind
-// of the same project holds a live bind lease (go-quicbaas#1679). It is a
+// BindInProgressError refuses a bind, unbind or onboard while another bind,
+// unbind or onboard of the same project holds a live bind lease
+// (go-quicbaas#1679, #3146). It is a
 // version conflict: the caller retries once the other settles.
 type BindInProgressError struct {
 	TenantID  string

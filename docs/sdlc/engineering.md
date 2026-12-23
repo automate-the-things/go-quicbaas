@@ -62,7 +62,7 @@ the operator has to fix.
 | Error | HTTP | gRPC |
 |---|---|---|
 | `sdlc.ErrNotFound`, an orchestration not-found error, `service.ProjectNotFoundError` | `404` | `NotFound` |
-| `sdlc.BindInProgressError` (another bind or unbind holds the project's bind lease) | `409` | `FailedPrecondition` |
+| `sdlc.BindInProgressError` (another bind, unbind or onboard holds the project's bind lease) | `409` | `FailedPrecondition` |
 | `sdlc.ErrAlreadyExists`, `sdlc.ErrVersionConflict`, `sdlc.ErrWebhookRouteConflict`, `orchestration.ErrTaskSourceAlreadyAdopted` | `409` | `AlreadyExists` |
 | `sdlc.ErrAdoptionRefused`, `orchestration.ErrTaskInvalidState` (an attention item another caller already resolved) | `409` | `FailedPrecondition` |
 | `sdlc.ErrInvalidInput`, `sdlc.ForgeNotRegisteredError`, `sdlc.StrategyNotRegisteredError`, `orchestration.ErrWorkflowValidation`, `orchestration.ErrInvalidInput` | `400` | `InvalidArgument` |
@@ -336,11 +336,19 @@ sdlc:
     registry_username: ""           # these three together, or none
     registry_token_secret: ""       # a tenant secret name, never a file
     registry_token_tenant: ""
-    npm_registry_url: https://registry.npmjs.org
+    npm_registry_url: https://registry.npmjs.org  # must be https; an http URL is refused
     refresh_interval: 24h
     pass_timeout: 1h
+    smoke_backend: claude
     smoke_model: claude-opus-5-5
     smoke_host: ""
+  inference:                        # the providers and model families; the factory names none
+    providers:                      # at least one, or the module refuses to start
+      - {id: ollama, local: true, reviewer_backend: opencode, display_name: Ollama}
+    families:                       # see review.md, "Providers and families"
+      - {name: anthropic, backends: [claude, claude-code], prefixes: ["anthropic/", "claude-"], refuses_review: true}
+      - {name: openai, backends: [codex], prefixes: ["openai/", "gpt-"]}
+      - {name: qwen, backends: [qwen], prefixes: ["qwen/", "qwen", "review-"]}
   surfacing:                        # the Blocked hook's post to the issue
     retry_attempts: 5
     retry_interval: 2m

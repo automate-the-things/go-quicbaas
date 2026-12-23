@@ -538,6 +538,7 @@ func TestAgentTokenExchange_PrefersMTLS_WhenAvailable(t *testing.T) {
 		Scopes:           []string{"agent:runtime:spawn"},
 		MTLSClientID:     "agent-mtls-001-mtls",
 	}
+	stampNodeKey(t, cfg, creds)
 	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("write creds: %v", err)
 	}
@@ -598,6 +599,7 @@ func TestAgentTokenExchange_FallsBackToClientSecret_WhenNoMTLS(t *testing.T) {
 		ServiceAccountID: "sa-legacy-001",
 		Scopes:           []string{"agent:runtime:spawn"},
 	}
+	stampNodeKey(t, cfg, creds)
 	if err := writeCredentials(credentialsPath(cfg), creds); err != nil {
 		t.Fatalf("write creds: %v", err)
 	}
