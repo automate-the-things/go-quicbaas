@@ -1,117 +1,161 @@
 # OAuth 2.1 / OIDC — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/oauth2-oidc/`.
 
-Manage OAuth2 clients (applications) for service-account and web-app
-access to QuicBaaS. Clients are tenant-scoped via the global `--tenant`
-flag.
+`quicbaas oauth2 client` manages OAuth clients. `quicbaas iam app` manages the same
+records with fewer flags; it has no certificate or scope flags. Providers, linked
+identities and sessions are under `quicbaas iam`.
 
-`quicbaas oauth2 client` is the mTLS-aware counterpart of
-`quicbaas iam app`: it exposes the same OAuth2 application lifecycle plus
-the RFC 8705 certificate-binding verbs.
+The commands connect over the Unix socket unless `--transport` names another
+transport. `--tenant` selects the tenant; `register` and `list` require it.
 
-Group-level flags:
-
-| Flag | Description |
-|------|-------------|
-| `--output json\|table` | Output format (default `table`) |
+| Group flag | Description |
+|---|---|
+| `--output json\|yaml\|table` | Output format (default `table`) |
 | `-y`, `--yes` | Skip confirmation prompts |
 
 ## Subcommands
 
 | Command | Description |
-|---------|-------------|
-| `client register` (alias `create`) | Register a new OAuth2 client |
-| `client list` | List clients in the tenant |
+|---|---|
+| `client register` (alias `create`) | Register a client |
+| `client list` | List the tenant's clients |
 | `client show <client-id>` | Show one client |
-| `client update <client-id>` | Update client metadata |
+| `client update <client-id>` | Change a client |
 | `client rotate-secret <client-id>` | Issue a new client secret |
-| `client delete <client-id>` | Delete a client and revoke its credentials |
-| `client pin-cert <client-id>` | Pin or rotate the mTLS certificate |
+| `client pin-cert <client-id>` | Replace the certificate of an mTLS client |
+| `client delete <client-id>` | Delete a client |
 
-## quicbaas oauth2 client create
+## quicbaas oauth2 client register
 
 | Flag | Description |
-|------|-------------|
-| `--name <name>` | Client display name (**required**) |
-| `--grant-type <type>` | Allowed grant type, repeatable (default `client_credentials`) |
-| `--redirect-uri <uri>` | Allowed redirect URI, repeatable (required for `authorization_code`) |
-| `--response-type <type>` | Allowed response type, repeatable (e.g. `code`) |
-| `--resource-prefix <prefix>` | Resource namespace the client owns, used by ABAC policies |
-| `--scope <scope>` | Allowed scope, repeatable |
-| `--auth-method <method>` | `client_secret_basic` (default), `client_secret_post`, `tls_client_auth`, `self_signed_tls_client_auth` |
-| `--cert-pem <path>` | PEM client certificate for the mTLS auth methods |
-| `--cert-thumbprint <b64url>` | SHA-256 thumbprint, as an alternative to `--cert-pem` |
+|---|---|
+| `--name <name>` | Display name (**required**) |
+| `--grant-type <type>` | Grant type, repeatable (default `client_credentials`) |
+| `--redirect-uri <uri>` | Redirect URI, repeatable; required for `authorization_code`, and for every client over `--transport rest` or `quic` |
+| `--response-type <type>` | Response type, repeatable (`code`) |
+| `--resource-prefix <prefix>` | Resource namespace of the client, for attribute policies |
+| `--auth-method <method>` | `client_secret_basic` (default), `client_secret_post` or `tls_client_auth` |
 
-Valid `--grant-type` values: `authorization_code`,
-`client_credentials`, `refresh_token`, `implicit`, `password`,
-`urn:ietf:params:oauth:grant-type:device_code`. An unrecognized value is
-rejected — it is **not** silently coerced to `authorization_code`.
+The server accepts the grant types `authorization_code`, `client_credentials`,
+`refresh_token` and `urn:ietf:params:oauth:grant-type:device_code`. It refuses
+`implicit` and `password`.
 
 ```bash
-# Machine-to-machine client
-quicbaas oauth2 client create --tenant acme --name "my-service" \
+# Service client
+quicbaas oauth2 client register --tenant acme --name "my-service" \
   --grant-type client_credentials
 
 # Web application
-quicbaas oauth2 client create --tenant acme --name "portal" \
+quicbaas oauth2 client register --tenant acme --name "portal" \
   --grant-type authorization_code --grant-type refresh_token \
-  --redirect-uri https://portal.acme.com/callback \
+  --redirect-uri https://portal.example.com/callback \
   --response-type code
-
-# Self-signed mTLS client (RFC 8705 §2.2)
-quicbaas oauth2 client create --tenant acme --name "gpu-agent" \
-  --auth-method self_signed_tls_client_auth --cert-pem ./client.pem
 ```
+
+Registration does not store `--scope`, `--cert-pem` or `--cert-thumbprint`. Set
+them with `client update` after registration. Registration with
+`--auth-method self_signed_tls_client_auth` is refused for the same reason.
 
 ### The client secret is shown once
 
-Secret-based clients print their `client_secret` exactly once, with a
-`!! STORE THIS SECRET NOW !!` warning. The server persists only a hash;
-the secret cannot be recovered or redisplayed. The only remedy for a lost
-secret is `rotate-secret`, which invalidates the current one.
+`register` and `rotate-secret` print the `client_secret` once. The server keeps
+only a digest, so the secret cannot be shown again. If it is lost, rotate it.
 
 ## quicbaas oauth2 client update
 
-Accepts the same metadata flags as `create`. Only the flags you pass are
-applied; repeatable flags **replace** the stored list rather than
-appending to it. An omitted `--grant-type` leaves the stored grant types
-untouched.
+`update` takes the flags of `register` and also `--scope`, `--cert-pem` and
+`--cert-thumbprint`. Only the flags that you pass are applied. A repeatable flag
+**replaces** the stored list.
 
 ```bash
-quicbaas oauth2 client update app_abc123 --name "Portal (prod)"
-quicbaas oauth2 client update app_abc123 \
-  --redirect-uri https://portal.acme.com/callback \
-  --redirect-uri https://portal.acme.com/callback2
+quicbaas oauth2 client update app_acme_ABC123 --name "Portal"
+
+# Grant scopes. You can grant only scopes that you hold yourself.
+quicbaas oauth2 client update app_acme_ABC123 --scope projects:read
+
+# Change to a self-signed client certificate (RFC 8705)
+quicbaas oauth2 client update app_acme_ABC123 \
+  --auth-method self_signed_tls_client_auth --cert-pem ./client.pem
+```
+
+`--cert-thumbprint` is the unpadded base64url SHA-256 of the certificate, as an
+alternative to `--cert-pem`.
+
+## quicbaas oauth2 client pin-cert
+
+Replaces the pinned certificate of a client that already uses an mTLS method.
+Give `--cert-pem` or `--cert-thumbprint`.
+
+```bash
+quicbaas oauth2 client pin-cert app_acme_ABC123 --cert-pem ./client-new.pem
 ```
 
 ## quicbaas oauth2 client rotate-secret
 
 ```bash
-quicbaas oauth2 client rotate-secret app_abc123 --tenant acme --yes
+quicbaas oauth2 client rotate-secret app_acme_ABC123 --yes
 ```
 
-Prompts for confirmation unless `--yes` is passed. Any deployment still
-using the previous secret stops authenticating as soon as the command
-succeeds.
+Asks for confirmation unless `--yes` is given. The previous secret stops working
+when the command succeeds.
 
-## Known server-side limitations
+## quicbaas oauth2 client delete
 
-The SDK request carries more metadata than the current server accepts.
-These fields are transmitted but **not persisted** by the REST or gRPC
-application handlers, so the CLI deliberately does not expose flags for
-them:
+```bash
+quicbaas oauth2 client delete app_acme_ABC123 --yes
+```
 
-- `description`, `contacts`, `logo_uri`, `policy_uri`, `tos_uri`
-- `access_token_ttl`, `refresh_token_ttl`, `id_token_ttl` — token
-  lifetimes are configured per tenant, not per client
-- `scopes` — accepted by the SDK and sent on the wire, but the REST
-  application handler does not store them yet
-- `token_endpoint_auth_method` and the mTLS binding fields
-  (`mtls_cert_thumbprint`, `mtls_subject_dn`) — honoured by the agent
-  registration path, not yet by the generic application handler
-- `pkce_required` — accepted by REST, dropped by the gRPC handler
+The client can get no new tokens. Tokens that it already has stay valid until they
+expire or are revoked.
 
-Until those handlers are extended, `--auth-method` and `--cert-pem`
-affect the request the CLI builds but may not change stored state.
+## Identity providers
+
+Every command except `operator` requires `--tenant`.
+
+| Command | Description |
+|---|---|
+| `iam provider create` | Register a provider |
+| `iam provider list` | List the tenant's providers |
+| `iam provider get --provider-id <id>` | Show one provider |
+| `iam provider update --provider-id <id>` | Change a provider |
+| `iam provider delete --provider-id <id>` | Delete a provider |
+| `iam provider operator` | Register a provider for operators, in the system tenant |
+
+| `create` flag | Description |
+|---|---|
+| `--provider <preset>` | `google`, `microsoft`, `azure`, `okta`, `auth0`, `github`, `gitlab` or `keycloak`; fills in the type, issuer and scopes |
+| `--domain <domain>` | Provider domain; required for `okta`, `auth0`, `azure` and `keycloak` |
+| `--provider-id <id>`, `--name <name>` | Identifier and display name |
+| `--type <type>` | `oidc` or `oauth2`, without a preset |
+| `--client-id <id>`, `--client-secret <secret>` | Credentials from the provider; the id is required |
+| `--issuer-url <url>` | Issuer; required for `oidc` without a preset |
+| `--scopes <list>` | Scopes to request |
+| `--auto-provision` | Create a user on first login |
+| `--default-roles <list>` | Roles of a new user |
+
+`--allow-linking` needs `--allowed-email-domains`. gRPC and the Unix socket refuse
+that list, and REST does not apply it, so these two flags work only with
+`--transport embedded`.
+
+```bash
+quicbaas iam provider create --tenant acme \
+  --provider okta --domain example.okta.com \
+  --client-id "$OKTA_CLIENT_ID" --client-secret "$OKTA_CLIENT_SECRET" \
+  --auto-provision --default-roles <role>
+```
+
+## Linked identities and sessions
+
+The `iam identity` commands require `--tenant`.
+
+| Command | Description |
+|---|---|
+| `iam identity link --user-id <id> --provider-id <id> --auth-code <code>` | Link an external identity to a user |
+| `iam identity list --user-id <id>` | List a user's external identities |
+| `iam identity unlink --user-id <id> --provider-id <id>` | Remove a link |
+| `iam session list` | List sessions; `--user`, `--limit` |
+| `iam session get <id>` | Show one session |
+| `iam session revoke <id>` | Revoke one session |
+| `iam session revoke-all` | Revoke all sessions; `--keep-current`, `--user` |
