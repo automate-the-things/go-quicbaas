@@ -28,10 +28,13 @@ func TestIAMHandler_UpdateUserAccountStateRequiresItsPermission(t *testing.T) {
 		t.Cleanup(cleanup)
 		ctx := context.Background()
 		_ = memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "Tenant 1"})
+		// User create refuses a user without a role, and naming one needs
+		// roles:assign.
+		require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-auditor", TenantID: "tenant1", Name: "auditor"}))
 
-		server.SetBarrierScopeAuthorizer(&grantSetAuthorizer{tenant: "tenant1", granted: map[string]bool{"users:create": true}})
+		server.SetBarrierScopeAuthorizer(&grantSetAuthorizer{tenant: "tenant1", granted: map[string]bool{"users:create": true, "roles:assign": true}})
 		w := httptest.NewRecorder()
-		handler.CreateUser(w, roleAssignCreateRequest(`{"email": "`+email+`", "username": "pending"}`))
+		handler.CreateUser(w, roleAssignCreateRequest(`{"email": "`+email+`", "username": "pending", "roles": ["role-auditor"]}`))
 		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
 		stored, err := memStorage.GetUserByEmail(ctx, "tenant1", email)
 		require.NoError(t, err)

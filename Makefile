@@ -10,8 +10,11 @@ SHELL := /bin/bash
 # Variables
 APP_NAME := quicbaas
 VERSION := $(shell cat VERSION 2>/dev/null | tr -d '\n' || git describe --tags --always --dirty 2>/dev/null || echo "0.1.0-dev")
-BUILD_TIME := $(shell date -u '+%Y-%m-%d_%H:%M:%S')
-GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+# The stamps are the commit's, never the clock's (SPEC row reproducible-builds):
+# the full commit hash, and as BUILD_TIME the commit time in UTC, the values
+# scripts/release-build.sh stamps on the release binaries.
+GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
+BUILD_TIME := $(shell TZ=UTC0 git log -1 --date=format-local:'%Y-%m-%dT%H:%M:%SZ' --format=%cd 2>/dev/null || echo "unknown")
 # The toolchain pins (GO_VERSION, GOLANGCI_VERSION, GOSEC_VERSION,
 # GOVULNCHECK_VERSION, SERENA_VERSION, GOPLS_VERSION) live in ONE file that both
 # this Makefile and the Go binaries read — see pkg/version/toolchain.mk for why.
@@ -675,7 +678,7 @@ proto-gen: check-proto-tools ## Generate protobuf code from .proto files
 		--go_out=. --go_opt=paths=source_relative \
 		--go-grpc_out=. --go-grpc_opt=paths=source_relative \
 		--go-grpc_opt=require_unimplemented_servers=false \
-		$(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto
+		$(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto $(PROTO_DIR)/idp/*.proto
 	@echo "$(GREEN)Protobuf code generated successfully$(NC)"
 
 .PHONY: proto-lint
@@ -683,7 +686,7 @@ proto-lint: ## Lint proto files
 	@echo "$(BLUE)Linting proto files...$(NC)"
 	@if ! command -v buf > /dev/null; then \
 		echo "$(YELLOW)buf not installed, using protoc lint...$(NC)"; \
-		$(PROTOC) --descriptor_set_out=/dev/null $(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto; \
+		$(PROTOC) --descriptor_set_out=/dev/null $(PROTO_DIR)/*.proto $(PROTO_DIR)/iam/*.proto $(PROTO_DIR)/idp/*.proto; \
 	else \
 		$(BUF) lint; \
 	fi
@@ -706,6 +709,23 @@ proto-format: ## Format proto files
 	else \
 		$(BUF) format -w; \
 	fi
+
+.PHONY: proto-publish
+# The API proto artifact a release publishes (plugin-kit, #3571): api/proto and
+# the go-qrdb protos they import, at their import paths, with a descriptor set
+# and VERSION, as one tarball with its .sha256. A plugin in any language
+# compiles against it with `protoc -I <unpacked>` and needs no SDK of ours.
+# scripts/release/protopack refuses an artifact missing an imported file.
+PROTO_PUBLISH_VERSION ?= $(VERSION)
+PROTO_PUBLISH_OUT ?= go-quicbaas-protos-$(PROTO_PUBLISH_VERSION).tgz
+proto-publish: check-proto-tools ## Pack the API protos and their imports as the release proto artifact
+	@if [ ! -f "$(PROTO_QRDB_DIR)/pkg/api/grpc/proto/qrdbv1/authz.proto" ]; then \
+		echo "$(RED)qrdb authz.proto not found under PROTO_QRDB_DIR=$(PROTO_QRDB_DIR)$(NC)"; \
+		echo "$(RED)Fetch the pinned release: go mod download github.com/jeremyhahn/go-qrdb$(NC)"; \
+		exit 1; \
+	fi
+	@$(GOCMD) run ./scripts/release/protopack -root . -qrdb "$(PROTO_QRDB_DIR)" -protoc $(PROTOC) \
+		-version "$(PROTO_PUBLISH_VERSION)" -out "$(PROTO_PUBLISH_OUT)"
 
 .PHONY: proto-clean
 proto-clean: ## Remove generated protobuf files
@@ -1507,7 +1527,7 @@ IAM_TEST_TAGS := $(TEST_TAGS)
 # TEST_CHECKS are the repository validations every unit-test pass runs first.
 # Both `test` and `coverage` (the CI test stage) list this one variable, so
 # CI cannot drop a check that `make test` runs.
-TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map
+TEST_CHECKS := check-insecure-tls check-build-tags check-coded-sentinels check-local-keygen check-case-collisions check-library-pins check-workspace-script check-package-targets check-ci-image-cache check-feature-map check-release-build check-repro-compare
 
 .PHONY: test
 test: $(TEST_CHECKS) ## Run unit tests (excludes integration tests)
@@ -1632,6 +1652,27 @@ check-ci-image-cache: ## Prove ci-image-cache.sh v9's ghcr.io pull/publish and f
 	@bash scripts/ci-buildx-builder_test.sh
 	@bash scripts/ci-image-history_test.sh
 	@bash scripts/ci-image-history.sh --tree .
+
+.PHONY: check-release-build
+# scripts/release-build_test.sh proves scripts/release-build.sh, the one build
+# of the release binaries (SPEC row reproducible-builds): bad legs and stamps
+# are refused, two builds of one leg from this commit in another directory,
+# time zone, umask and locale are byte-identical, the binaries carry
+# -trimpath, -buildvcs=false and CGO_ENABLED=0 and no checkout path, and
+# `version` reports the commit's full hash and time.
+check-release-build: ## Prove scripts/release-build.sh builds a release leg as a function of the commit alone
+	@echo "$(BLUE)Checking two release builds of one commit are identical...$(NC)"
+	@bash scripts/release-build_test.sh
+
+.PHONY: check-repro-compare
+# scripts/repro-compare_test.sh proves scripts/repro-compare.sh, the comparison
+# of two builds of one commit (SPEC row reproducible-builds): identical builds
+# pass; a changed byte, a missing file and an extra file each fail naming the
+# file, all of them in one run; a file holding a builder's checkout path, user
+# or host name fails naming the file; an input it cannot stand on is refused.
+check-repro-compare: ## Prove scripts/repro-compare.sh names every file two builds disagree on or leak a builder into
+	@echo "$(BLUE)Checking the build comparison names every differing file...$(NC)"
+	@bash scripts/repro-compare_test.sh
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
@@ -2074,13 +2115,13 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 # or a path matches no tracked file. A change to a path no row owns runs
 # every feature.
 INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
-	cache-redis cli cluster containerruntime dataplane dek durability embedded \
+	cache-redis cli cluster containerruntime dataplane durability embedded \
 	fleet-enrollment fleet-runtime forge-gitea forge-github iam init kms lifecycle login mcp merge-result messaging \
 	multiprotocol observability openapi-generated orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server services session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
-	workerimage kubernetes-build-tag
+	workerimage kubernetes-build-tag plugin-namespace plugin-ingress
 FEATURE_PATHS_account           := test/integration/cli/account_test.go
 FEATURE_PATHS_agent             := test/integration/agent/
 FEATURE_PATHS_agents            := test/integration/agents/
@@ -2094,7 +2135,6 @@ FEATURE_PATHS_cli               := test/integration/cli/
 FEATURE_PATHS_cluster           := test/integration/cluster/
 FEATURE_PATHS_containerruntime  := test/integration/containerruntime/ internal/containerruntime/
 FEATURE_PATHS_dataplane         := test/integration/dataplane/
-FEATURE_PATHS_dek               := test/integration/dek/
 FEATURE_PATHS_durability        := test/integration/durability/
 FEATURE_PATHS_embedded          := test/integration/embedded/
 FEATURE_PATHS_fleet-enrollment  := test/integration/fleet_enrollment/
@@ -2118,7 +2158,7 @@ FEATURE_PATHS_orchestrator      := test/integration/orchestrator/ test/integrati
 FEATURE_PATHS_parameter_store   := test/integration/parameter_store/
 FEATURE_PATHS_placement         := test/integration/placement/ pkg/scheduler/placement/
 FEATURE_PATHS_project           := test/integration/project/
-FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go
+FEATURE_PATHS_quicbaasd         := cmd/quicbaasd/sdlc_loop_e2e_test.go cmd/quicbaasd/sdlc_webhook_e2e_test.go cmd/quicbaasd/sdlc_git_http_e2e_test.go cmd/quicbaasd/sdlc_triage_e2e_test.go cmd/quicbaasd/sdlc_loop_e2e_armmerge_test.go
 FEATURE_PATHS_raft              := test/integration/raft/
 FEATURE_PATHS_rag               := test/integration/rag/
 FEATURE_PATHS_registry          := test/integration/cli/registry_test.go pkg/registry/ sdk/go/client/registry/
@@ -2144,6 +2184,9 @@ FEATURE_PATHS_transport         := test/integration/transport/
 FEATURE_PATHS_vector            := test/integration/vector/
 FEATURE_PATHS_workerimage       := test/integration/workerimage/
 FEATURE_PATHS_kubernetes-build-tag := test/integration/kubernetes_build_tag/ pkg/kubernetes/
+FEATURE_PATHS_plugin-namespace  := test/integration/plugin_namespace/ pkg/pluginns/ pkg/apimodule/plugin_namespace*_test.go \
+	pkg/permission/plugin_namespace_test.go pkg/server/module_host_plugin_namespace_test.go test/buildgates/plugin_namespace_test.go
+FEATURE_PATHS_plugin-ingress    := test/integration/plugin_ingress/ pkg/pluginingress/
 # Support code every feature uses: a change here runs every feature, and its
 # own tests belong to every feature (they run in `make integration-test`).
 INTEGRATION_SHARED_PATHS := test/integration/helpers/ test/integration/certfixture/ test/integration/authzfake/
@@ -3742,8 +3785,9 @@ lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer s
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
 # both ship in the devcontainer toolchain image). ACTIONLINT_FILES names the
-# workflows held to it: ci.yml and release.yml (#3466).
-ACTIONLINT_FILES ?= .github/workflows/ci.yml .github/workflows/release.yml
+# workflows held to it: ci.yml, release.yml (#3466) and release-on-push.yml
+# (#3846).
+ACTIONLINT_FILES ?= .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/release-on-push.yml
 actionlint: ## Lint the GitHub Actions workflows with actionlint and shellcheck
 	@actionlint $(ACTIONLINT_FILES)
 
@@ -5080,11 +5124,11 @@ integration-bench: ## Run integration benchmarks
 # IAM is always compiled (no build tag), so these targets use the standard
 # test tag set.
 .PHONY: test-iam
-# pkg/iam's secret tests each derive PBKDF2-SHA256 at the production 600,000
-# iterations, which the race detector slows down a lot. Most of them run in
-# parallel, but on a small runner the package can still pass go test's
-# default 10m timeout.
-IAM_RACE_TIMEOUT := 30m
+# pkg/iam's test binary issues and verifies client secrets at a lowered
+# PBKDF2 work factor (secret_kdf_workfactor_test.go, #721); only the tests
+# about the production factor pay 600,000 iterations. The race pass took
+# 48s on 2026-11-13 (570s before), so it runs in go test's ordinary 10m.
+IAM_RACE_TIMEOUT := 10m
 
 test-iam: ## Run IAM unit tests
 	go test -v -race -count=1 -timeout=$(IAM_RACE_TIMEOUT) -tags '$(IAM_TEST_TAGS)' ./pkg/iam/...
@@ -5614,6 +5658,16 @@ integration-test-kubernetes-build-tag: ## Run the kubernetes build tag integrati
 	@echo "$(BLUE)Running kubernetes build tag integration tests...$(NC)"
 	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/kubernetes_build_tag/...
 
+.PHONY: integration-test-plugin-namespace
+integration-test-plugin-namespace: ## Run the plugin namespace guard suite (guards pass on the shipped tags; a planted reserved name fails the build). No Docker.
+	@echo "$(BLUE)Running plugin namespace guard integration tests...$(NC)"
+	QUICBAAS_BUILD_TAGS='$(strip $(BUILD_TAGS))' GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 15m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_namespace/...
+
+.PHONY: integration-test-plugin-ingress
+integration-test-plugin-ingress: ## Run the plugin ingress host listener suite (TCP and UDP on loopback: client address delivered, rate limit, removed port). No Docker.
+	@echo "$(BLUE)Running plugin ingress host listener integration tests...$(NC)"
+	GOTOOLCHAIN=go$(GO_VERSION) $(GOTEST) -count=1 -timeout 10m -tags 'integration $(strip $(BUILD_TAGS))' ./test/integration/plugin_ingress/...
+
 # =============================================================================
 # KV Store Adapter Tests
 # =============================================================================
@@ -5674,6 +5728,15 @@ test-sdk-go-coverage-html: test-sdk-go-coverage ## Generate HTML coverage report
 	@echo "$(GREEN)Coverage report generated: sdk/go/coverage.html$(NC)"
 
 # Note: integration-test-sdk-go is defined in the dynamic section above
+
+.PHONY: integration-test-plugin-kit
+# plugin-kit (#3571): the release proto artifact is packed from this tree and a
+# plugin proto outside the repository compiles against it alone. protoc is
+# required here; the unit run skips those tests without it.
+integration-test-plugin-kit: ## Run the plugin-kit integration tests (proto artifact)
+	@echo "$(BLUE)Running plugin-kit integration tests...$(NC)"
+	@PROTOPACK_REQUIRE_PROTOC=1 $(GOTEST) -count=1 ./scripts/release/protopack/...
+	@echo "$(GREEN)✓ plugin-kit integration tests passed$(NC)"
 
 .PHONY: integration-test-sdk-go-mock
 integration-test-sdk-go-mock: ## Run Go SDK mock-based tests only (no Docker required)

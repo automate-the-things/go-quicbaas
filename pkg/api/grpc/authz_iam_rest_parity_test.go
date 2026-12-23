@@ -33,12 +33,13 @@ import (
 var iamRESTParityGrants = map[string]methodPermission{
 	// App, policy and GDPR consent/deletion RPCs mirror in-tenant REST
 	// routes and take their permission from pkg/authzmap.
-	"/quicbaas.iam.v1.IAMService/RegisterApp":      sharedGrant("/quicbaas.iam.v1.IAMService/RegisterApp"),
-	"/quicbaas.iam.v1.IAMService/GetApp":           sharedGrant("/quicbaas.iam.v1.IAMService/GetApp"),
-	"/quicbaas.iam.v1.IAMService/ListApps":         sharedGrant("/quicbaas.iam.v1.IAMService/ListApps"),
-	"/quicbaas.iam.v1.IAMService/UpdateApp":        sharedGrant("/quicbaas.iam.v1.IAMService/UpdateApp"),
-	"/quicbaas.iam.v1.IAMService/DeleteApp":        sharedGrant("/quicbaas.iam.v1.IAMService/DeleteApp"),
-	"/quicbaas.iam.v1.IAMService/RotateAppSecret":  sharedGrant("/quicbaas.iam.v1.IAMService/RotateAppSecret"),
+	"/quicbaas.iam.v1.IAMService/RegisterApp": sharedGrant("/quicbaas.iam.v1.IAMService/RegisterApp"),
+	"/quicbaas.iam.v1.IAMService/GetApp":      sharedGrant("/quicbaas.iam.v1.IAMService/GetApp"),
+	"/quicbaas.iam.v1.IAMService/ListApps":    sharedGrant("/quicbaas.iam.v1.IAMService/ListApps"),
+	"/quicbaas.iam.v1.IAMService/UpdateApp":   sharedGrant("/quicbaas.iam.v1.IAMService/UpdateApp"),
+	"/quicbaas.iam.v1.IAMService/DeleteApp":   sharedGrant("/quicbaas.iam.v1.IAMService/DeleteApp"),
+	// Secret rotation keeps tenants:create, pinned in authz_mapping.go.
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret":  {"tenants", "create"},
 	"/quicbaas.iam.v1.IAMService/CreatePolicy":     sharedGrant("/quicbaas.iam.v1.IAMService/CreatePolicy"),
 	"/quicbaas.iam.v1.IAMService/GetPolicy":        sharedGrant("/quicbaas.iam.v1.IAMService/GetPolicy"),
 	"/quicbaas.iam.v1.IAMService/ListPolicies":     sharedGrant("/quicbaas.iam.v1.IAMService/ListPolicies"),

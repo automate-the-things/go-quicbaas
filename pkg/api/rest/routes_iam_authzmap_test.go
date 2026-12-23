@@ -26,6 +26,10 @@ const inTenantPrefix = "/api/v1/tenants/{tenant_id}/"
 // name an in-tenant IAM resource.
 var inTenantIAMGroups = []string{"users", "roles", "apps", "policies", "providers"}
 
+// appRotateSecretRoute is the one in-tenant IAM route that keeps a
+// tenant-level permission (tenants:create) rather than its pkg/authzmap one.
+const appRotateSecretRoute = "POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret"
+
 func isInTenantIAMPattern(pattern string) bool {
 	if !strings.HasPrefix(pattern, inTenantPrefix) {
 		return false
@@ -77,6 +81,15 @@ func TestInTenantIAMRoutes_PermissionFromAuthzmap(t *testing.T) {
 			_, inTable := authzmap.RESTOperation(key)
 			assert.False(t, inTable, "tenant-admin route %s must not be in pkg/authzmap", key)
 			assert.Equal(t, grant, spec.Resource+":"+spec.Action, key)
+			continue
+		}
+		if key == appRotateSecretRoute {
+			// App secret rotation keeps tenants:create on every transport and
+			// stays out of pkg/authzmap.
+			_, inTable := authzmap.RESTOperation(key)
+			assert.False(t, inTable, "%s must not be in pkg/authzmap", key)
+			assert.Equal(t, RouteAuthPermission, spec.Auth, key)
+			assert.Equal(t, "tenants:create", spec.Resource+":"+spec.Action, key)
 			continue
 		}
 		op, inTable := authzmap.RESTOperation(key)
