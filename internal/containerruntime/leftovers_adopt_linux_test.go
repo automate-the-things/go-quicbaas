@@ -348,6 +348,33 @@ func TestAdoptInit_SignalsOnlyTheLiveInit(t *testing.T) {
 	assert.Equal(t, -1, code)
 }
 
+// writeFakeStat makes procRoot/<pid>/stat give the pid the start time.
+func writeFakeStat(t *testing.T, pid int, startTime uint64) {
+	t.Helper()
+	pidDir := filepath.Join(procRoot, strconv.Itoa(pid))
+	require.NoError(t, os.MkdirAll(pidDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(pidDir, "stat"),
+		[]byte(strconv.Itoa(pid)+" (sleep) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 "+
+			strconv.FormatUint(startTime, 10)+" 0 0 0\n"), 0o644))
+}
+
+func TestAdoptInit_RefusesAnExitedUnreapedInit(t *testing.T) {
+	fakeUnitProc(t, 1000)
+	init := exec.Command("sleep", "600")
+	require.NoError(t, init.Start())
+	pid := init.Process.Pid
+	t.Cleanup(func() { _ = init.Process.Kill(); _, _ = init.Process.Wait() })
+	writeFakeStat(t, pid, 777)
+
+	require.NoError(t, init.Process.Kill())
+	// The child has exited and is a zombie until the cleanup reaps it.
+	require.NoError(t, waitExited(pid))
+
+	_, err := adoptInit("c", pid, 777)
+	require.ErrorIs(t, err, ErrUnitGone)
+	assert.NotErrorIs(t, err, ErrUnitPidReused)
+}
+
 // fakeSignal is an os.Signal that is not a syscall.Signal.
 type fakeSignal struct{}
 
