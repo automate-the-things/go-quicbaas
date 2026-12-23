@@ -1,13 +1,16 @@
-# Coded sentinels: why `errors.Is` does not mean what it reads
+# Errors: engineering
 
-> **Status: REFERENCE** · Last verified: 2026-09-14
-> Behaviour of `pkg/errors.QBError` sentinels.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Why `errors.Is` on a coded sentinel matches more than it reads, and the rule.
 
 `pkg/errors.QBError` is a **type alias** for go-qrdb's `errors.QRDBError`, and
 `QRDBError.Is` compares the error **code**:
 
 ```go
 func (e *QRDBError) Is(target error) bool {
+	if target == nil {
+		return false
+	}
 	var de *QRDBError
 	if errors.As(target, &de) {
 		return e.Code == de.Code // code, not identity
@@ -19,7 +22,7 @@ func (e *QRDBError) Is(target error) bool {
 }
 ```
 
-Every `Err*` value in `pkg/iam` and `pkg/service` is a `*QBError`. So:
+Most `Err*` values in `pkg/iam` are a `*QBError`. So:
 
 ```go
 errors.Is(err, iam.ErrInviteExpired) // true for ANY error carrying Forbidden
@@ -79,9 +82,8 @@ Two constraints on doing this:
 
 - **Every producer must return the sentinel.** `NewIAMError(ErrUserNotFound, …)`
   copies the code and replaces the inner error, so a caller constructing one that
-  way will not be recognised by the predicate. `pkg/iam/storage_memory.go` was
-  answering absent users with a bare `QBError{ErrNotFound}` for this reason and
-  now returns `ErrUserNotFound`, matching the qrdb-backed store.
+  way will not be recognised by the predicate. A store answers an absent user
+  with `ErrUserNotFound`, not with a bare `QBError`.
 - **Test positively.** Assert the narrow predicate accepts its own condition and
   refuses a *different* error carrying the *same code*. Written that way, a
   failure mode added later lands in the caller's default bucket rather than
@@ -90,8 +92,8 @@ Two constraints on doing this:
 
 ## The guard
 
-`scripts/codedsentinel` fails the build on any `errors.Is` in `pkg/`, `cmd/` or
-`sdk/` whose target is a qrdb-coded sentinel and which carries no
+`scripts/codedsentinel` fails the build on any `errors.Is` in `pkg/`, `cmd/`,
+`internal/` or `sdk/` whose target is a qrdb-coded sentinel and which carries no
 `coded-sentinel-ok:` reason. It runs from `make check-coded-sentinels`, which
 `make test` depends on.
 
@@ -104,11 +106,3 @@ package **clause** name, which errs toward reporting.
 It scans non-test files. A test asserting `ErrorIs` against a coded sentinel is a
 weaker assertion than it looks, but it is an assertion, not a branch: it cannot
 mis-route a request or admit a token. `-include-tests` reports them for an audit.
-
-## Origin
-
-go-quicbaas#398 / #411 (MFA verification), then the repo-wide audit in
-go-quicbaas#434, which found three consequential instances: a 422 branch on the
-PIV activation route that could never run, an authentication route that described
-why a proof failed, and a token-liveness rule that read a store's not-found as
-"this subject is a service principal" and kept the token live.

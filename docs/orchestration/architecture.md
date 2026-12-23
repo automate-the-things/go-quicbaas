@@ -1,6 +1,6 @@
 # Orchestration — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Design, component boundaries, data flow and rejected alternatives for the
 > orchestration engine (`pkg/orchestration`): agent sessions, backends, the job
 > envelope, fleet, containment and the transports that reach them. The modules
@@ -61,16 +61,11 @@ embedded transport; the per-transport routes are in [api.md](api.md).
 
 ## Build tags
 
-The ACP and agent service packages are always compiled in. Only RAG indexing
-and MCP tool registration need optional tags:
-
-```bash
-make build WITH_RAG=1 WITH_VECTOR=1 WITH_MCP=1
-```
-
-This sets `rag`, `vector`, `qrdb_vector` and `mcp`. Without `WITH_RAG=1` and
-`WITH_VECTOR=1` the RAG tools are excluded; without `WITH_MCP=1` the MCP tool
-layer is excluded.
+The ACP and agent service packages are always compiled in. RAG indexing and
+MCP tool registration need the `rag`, `vector`, `qrdb_vector` and `mcp` tags.
+`make build` sets them by default (`WITH_RAG=1`, `WITH_VECTOR=1`,
+`WITH_MCP=1`). With `WITH_RAG=0` or `WITH_VECTOR=0` the RAG tools are
+excluded; with `WITH_MCP=0` the MCP tool layer is excluded.
 
 ## Package layout
 
@@ -172,14 +167,14 @@ and `closed` are flagged.
 Backends are classified by `BackendKind`: **agent** (ACP-compatible,
 persistent sessions, tool use) or **model_server** (stateless prompt and
 response). Stateless inference, including embeddings, is routable to a fleet
-node daemon; see [Inference Backends](engineering.md).
+node daemon; see [Inference Backends](engineering.md#inference-backends).
 
 ## Job records
 
 A job's record has more than one writer: the run publishes whole snapshots, and
 child spawns and session conclusions amend the same record in between. Writes
 are compare-and-swap with the amendments folded into the snapshot, not plain
-puts; see [Job Records and Amendments](engineering.md).
+puts; see [Job Records and Amendments](engineering.md#job-records-and-amendments).
 
 ## Real-time event streaming
 
@@ -192,7 +187,8 @@ server-side and survive the CLI disconnecting.
 Every list verb (sessions, jobs, backends, fleet nodes, projects) shares one
 paging, sorting, filtering and facet contract implemented once in `page*.go`
 and applied identically on every transport. A malformed page request is a typed
-`MalformedPageError`, never an empty page. The fields per endpoint are in
+error (`InvalidPageParamError`, `UnknownSortFieldError`,
+`InvalidFilterParamError`), never an empty page. The fields per endpoint are in
 [api.md](api.md#list-paging-sorting-and-search).
 
 ## Session lifecycle
@@ -219,33 +215,16 @@ pre-side-effect chokepoint and both deny-by-default:
 
 | Axis | Question | Reference |
 |------|----------|-----------|
-| Sandbox | Is the agent isolated from the host? | [sandbox.md](sandbox.md) |
-| Trust | Is the agent the code we approved, and can the host prove it? | Container Trust, below |
+| Sandbox | Is the agent isolated from the host? | [Sandboxed Agent Execution](#sandboxed-agent-execution) |
+| Trust | Is the agent the code we approved, and can the host prove it? | [Container Trust](#container-trust) |
 
 ## Tenant Agent
 
-Planned, not yet implemented: the Tenant Agent row is `future` (see
-[SPEC.md](../SPEC.md)), and go-quicbaas keeps no identity, role or
-credential model of its own for it. The design below is what the
-successor PR to PR #2462 builds, after go-qrdb#1877 is pinned. See the
+Planned; no code exists. Each tenant will have exactly one Tenant Agent, which
+keeps the tenant's priorities and milestones and reports to the owner.
+go-quicbaas keeps no identity, role or credential model of its own for it: the
+role and its grant belong to go-qrdb. The design is in the
 [plan](../plans/1695.md).
-
-Each tenant will have exactly one Tenant Agent. It keeps the tenant's
-priorities and milestones and reports to the owner. Its appointment and
-its plan are records in `pkg/orchestration`, one of each per tenant.
-
-- Identity: an mTLS-only go-qrdb certificate principal holding the
-  per-tenant role `tenant-agent` (`role-tenant-agent-<tenant>`), defined
-  by go-qrdb, with a read-only grant (no `kv:put`).
-- Signing key: `tenant-agent-signing-<tenant>` in go-xkms, separate from
-  the policy-signing key.
-- Decision (D9): go-qrdb defines the `tenant-agent` role, in
-  automate-the-things/go-qrdb#1877. This repository's go-qrdb pin moves
-  only after that lands; until then go-quicbaas has no tenant-agent role,
-  grant or Tenant Agent code.
-- Dependency: binding the first Admin at tenant creation, atomically, is
-  automate-the-things/go-qrdb#1876. Both go-qrdb issues land before
-  PR #2462.
 
 ## Rejected alternatives
 
@@ -257,7 +236,7 @@ its plan are records in `pkg/orchestration`, one of each per tenant.
   session is refused rather than run locally.
 - **Model a delivery pipeline as a Workflow.** A Workflow is a lead agent
   decomposing work into a DAG; an issue is not a DAG. Other shapes of job plug
-  in at the `JobRunner` seam ([job-runners.md](job-runners.md)) rather than
+  in at the `JobRunner` seam ([Job runners](engineering.md#job-runners)) rather than
   bending the workflow runner.
 - **Keep the transcript on the session record.** Conversation content has one
   source of truth, the append-only event log, which is what makes sequence
@@ -273,785 +252,74 @@ its plan are records in `pkg/orchestration`, one of each per tenant.
 
 ## See also
 
-- Container Trust, below: digest pinning, host attestation, measured launch.
-- Agent Orchestration Security, below: multi-tenancy, ACLs, sandbox and trust
-  policy.
+- [Container Trust](#container-trust): digest pinning, host attestation, measured launch.
+- [Agent Orchestration Security](#agent-orchestration-security): tenancy, bind
+  mounts, sandbox network and trust policy.
 - [Job Admission, Attempt Accounting, and Reaping](../accounts/architecture.md#job-admission):
   durable job leases, environment-fault refunds, the reaper and stall detector.
-- [Autonomous Projects](autonomy-and-dispatch.md): `Project.Autonomous`, the
+- [Autonomous Projects](engineering.md#autonomous-projects): `Project.Autonomous`, the
   task dispatcher, context repositories and the container workspace contract.
-- [Fleet](../agent-fleet/architecture.md) and [Job runners](job-runners.md).
-- [Volumes](volumes.md): go-blockstore volumes, broker-class devices and the
+- [Fleet](../agent-fleet/architecture.md) and [Job runners](engineering.md#job-runners).
+- [Volumes](#volumes): go-blockstore volumes, broker-class devices and the
   NBD volume store.
 - The Software Factory modules: [SDLC](../sdlc/architecture.md),
   [projects](../projects/architecture.md),
   [pooled accounts](../accounts/architecture.md) and
   [prompt sets](../software-factory/prompt-sets.md).
 
-
----
-
 ## Distributed coordination: why QuicBaaS, and how it connects
 
-### Context
+Claude Code's own agent teams keep their task lists and mailboxes in local
+files, so they cannot span hosts. QuicBaaS gives agents on several hosts one
+task store and one set of messaging channels. An agent connects in two ways:
 
-Claude Code has built-in agent teams (experimental, local-only) with task lists, mailboxes, and teammate coordination. However, teams are **strictly local** - file-based storage at `~/.claude/teams/` and `~/.claude/tasks/`, subprocesses on the same machine. They cannot span physical hosts.
+1. **Hooks.** Claude Code posts its `TaskCreated`, `TaskCompleted` and
+   `TeammateIdle` events to QuicBaaS over HTTP.
+2. **MCP tools.** `quicbaas mcp serve` gives the agent the task, RAG, KV,
+   secrets and messaging tools. The tools are listed in
+   [api.md](api.md#mcp-tools-reference).
 
-QuicBaaS fills this gap as the **distributed coordination layer** by integrating with Claude Code through three official extension points:
+On a cluster, tasks and sessions are records in the replicated store, so a
+task created through one node can be read through another.
 
-1. **Hooks** (`TaskCreated`, `TaskCompleted`, `TeammateIdle`) - HTTP hooks POST task events to QuicBaaS
-2. **Channels** - QuicBaaS runs as an MCP channel server, pushing events INTO Claude Code sessions
-3. **MCP Tools** - Claude Code agents use QuicBaaS tools for RAG, KV, secrets, messaging, vector search
+### Hooks
+
+All three routes need the `orchestrator:hook` permission.
+
+| Route | Required fields | Effect |
+|-------|-----------------|--------|
+| `POST /api/v1/hooks/task-created` | `hook_event_name`, `task_id`, `team_name`, `teammate_name` | Stores the task as `pending` and publishes to the channel `orchestrator:tasks:<team_name>`. A task that exists already is answered 200 with `exit_code` 2 and the reason in `stderr`. |
+| `POST /api/v1/hooks/task-completed` | `hook_event_name`, `task_id`, `team_name` | Completes the task (404 when unknown) and publishes. |
+| `POST /api/v1/hooks/teammate-idle` | `hook_event_name`, `teammate_name`, `team_name` | Answers `exit_code` 2 and names a pending task of the team when there is one, so the teammate keeps working. |
+
+The task belongs to the caller's tenant. An `X-Tenant-ID` header may name
+another tenant only when the caller may act for it; otherwise the answer is
+403. A failed publish is logged and does not fail the hook. Without a task
+store or messaging the routes answer 501.
+
+### The channel command
+
+`quicbaas channel serve --address <server>` speaks MCP on stdio, but it answers
+only `initialize` and `ping`. It does not connect to the server, pushes no
+event into the session and offers no reply tool, so agents must poll the task
+tools or subscribe to messaging. `orchestration.ChannelServer` holds the event
+and reply types; no server code creates one.
 
 The naming convention that separates a QuicBaaS agent from an AI agent is in
 [engineering.md](engineering.md#naming-convention).
 
-### Deployment Modes
-
-The architecture works at every scale - from a single laptop to a multi-datacenter Raft cluster. Agents do NOT need to run on QuicBaaS servers.
-
-#### Mode 1: Standalone (Single Machine, No Raft)
-
-A single QuicBaaS instance (PebbleDB backend) coordinates agents on the same machine. No cluster needed. This is the `quicbaasd start` mode.
-
-```
-┌─ Laptop / Workstation ──────────────────────────────────┐
-│                                                          │
-│  Claude Code (lead + workers)                            │
-│       │                                                  │
-│       ├── Hooks → HTTP → QuicBaaS (standalone, PebbleDB) │
-│       ├── MCP Tools → QuicBaaS (RAG, KV, secrets)        │
-│       └── Channel ← QuicBaaS pushes events               │
-│                                                          │
-│  Ollama (local GPU or CPU)                               │
-└──────────────────────────────────────────────────────────┘
-```
-
-**Use case**: Solo developer, local agent teams, no network required.
-
-#### Mode 2: Remote Agents (Agents NOT on QuicBaaS servers)
-
-Agents run on machines that do NOT have QuicBaaS installed. They connect to a remote QuicBaaS server over gRPC/QUIC/REST. The agent machine only needs Claude Code and network access.
-
-```
-┌─ Mac with Secure Enclave ───┐     ┌─ x86 TPM Machine ──────────┐
-│                              │     │                              │
-│  Claude Code Agent           │     │  Claude Code Agent           │
-│       │                      │     │       │                      │
-│       ├── Hooks → HTTP ──────┤     │       ├── Hooks → HTTP ──────┤
-│       ├── MCP → gRPC/QUIC ──┤     │       ├── MCP → gRPC/QUIC ──┤
-│       └── Channel ← ────────┤     │       └── Channel ← ────────┤
-│                              │     │                              │
-│  (no QuicBaaS installed)     │     │  (no QuicBaaS installed)     │
-└──────────────┬───────────────┘     └──────────────┬───────────────┘
-               │ network                             │ network
-               ▼                                     ▼
-┌──────────────────────────────────────────────────────────────────┐
-│  QuicBaaS Server (standalone OR cluster)                         │
-│  KV, Messaging, RAG, Secrets, Task Store                         │
-│  Ollama (GPU-accelerated inference)                              │
-└──────────────────────────────────────────────────────────────────┘
-```
-
-**Use case**: Heterogeneous hardware (Mac + x86), specialized security enclaves, edge devices. Agents run anywhere with network access.
-
-**How hooks work remotely**: Claude Code hooks support `type: http` with a URL. The URL points to the remote QuicBaaS server instead of localhost:
-```json
-{
-  "hooks": {
-    "TaskCreated": [{
-      "hooks": [{
-        "type": "http",
-        "url": "https://quicbaas-server.internal:9090/api/v1/hooks/task-created"
-      }]
-    }]
-  }
-}
-```
-
-**How channels work remotely**: The QuicBaaS channel server runs as a local MCP process on the agent machine, but connects to the remote QuicBaaS server via gRPC/QUIC for event sourcing. The channel server is a thin proxy:
-```
-Claude Code ←stdio→ QuicBaaS Channel Proxy ←gRPC→ Remote QuicBaaS Server
-```
-
-**How workspaces work remotely** (go-quicbaas#981): a factory spawn *names*
-its workspace (tenant, project, key) instead of giving a server path. The agent
-that runs the session provisions it under **its own** projects root
-(`quicbaas fleet serve --projects-root`, default `<--work-dir>/projects`),
-writes the workspace spec beside it, and reports the directory
-back; the server records it on the session. The job's later sessions — review
-rounds, a rolled-over worker, the respawn after a restart — are pinned to that
-agent with strict host affinity, and a pinned agent that is gone is a typed
-refusal (`WorkspaceFleetNodeUnavailableError`), never a fresh clone elsewhere. The
-checkout, commit and push all run inside the session's container on that
-agent. See [sandbox.md § Agent-local workspaces](sandbox.md#agent-local-workspaces);
-the KMS signing agent stays daemon-local: a spawn that signs or clones over
-ssh mounts it on an agent co-located with the daemon, and on any other agent
-advertising `signing-relay` it is served over the agent's FleetRuntime link
-(`SigningRelay` stream), the key never leaving the daemon host
-(go-quicbaas#1013; [sandbox.md](sandbox.md#agent-local-workspaces)). Placement
-ranks every eligible agent by live jobs against its `max_concurrent_jobs` and
-takes the least loaded, skipping a full one; host affinity stays strict. An
-agent silent past `orchestration.heartbeat_timeout` is not dispatched to.
-
-#### Mode 3: Multi-Node Raft Cluster
-
-Full distributed mode with Raft consensus. Multiple QuicBaaS nodes, agents on any machine.
-
-```
-  Agent Machine 1          Agent Machine 2          Agent Machine N
-  (any hardware)           (any hardware)           (any hardware)
-  ┌────────────┐           ┌────────────┐           ┌────────────┐
-  │Claude Code │           │Claude Code │           │Claude Code │
-  │  Hooks→HTTP│           │  Hooks→HTTP│           │  Hooks→HTTP│
-  │  MCP→gRPC  │           │  MCP→QUIC  │           │  MCP→REST  │
-  │  Channel←  │           │  Channel←  │           │  Channel←  │
-  └─────┬──────┘           └─────┬──────┘           └─────┬──────┘
-        │                        │                        │
-        ▼                        ▼                        ▼
-  ┌──────────┐  Raft  ┌──────────┐  Raft  ┌──────────┐
-  │QuicBaaS  │◄──────►│QuicBaaS  │◄──────►│QuicBaaS  │
-  │Node 1    │        │Node 2    │        │Node 3    │
-  └──────────┘        └──────────┘        └──────────┘
-```
-
-**Use case**: Production, HA, multi-datacenter, large agent teams across many machines.
-
-#### Mode 4: Remote Daemon with Container Sandboxing (DEFAULT)
-
-A long-lived daemon (`quicbaas fleet serve`) runs on remote GPU hosts and exposes a FleetRuntime gRPC service. The central orchestrator calls this service to spawn sandboxed (containerized) sessions. This is the **sandbox-first** default.
-
-```
-  CENTRAL QUICBAAS               REMOTE GPU HOST (gpu-01.example.com)
-┌────────────────────────┐     ┌──────────────────────────────────────┐
-│                        │     │                                       │
-│ BackendDispatcher      │     │  quicbaas fleet serve                 │
-│  │                     │     │  (daemon process)                     │
-│  ├─ LocalACPBackend    │     │  ┌─────────────────────────────────┐ │
-│  │  (local spawn)      │     │  │ FleetRuntime gRPC Service       │ │
-│  │                     │     │  │ (port 9091)                     │ │
-│  ├─ RemoteACPBackend   │────────→│ ┌─────────────────────────────┐│ │
-│  │  (call daemon)      │gRPC+QUIC││ Runtime (reuses pkg/orch):    ││ │
-│  │                     │     │  │ │  - ACPBackend                ││ │
-│  └─ OllamaBackend      │     │  │ │  - OllamaBackend             ││ │
-│     (Ollama API)       │     │  │ │  - ContainerRuntime          ││ │
-│                        │     │  │ │  - SandboxResolver           ││ │
-│                        │     │  │ └─────────────────────────────┘│ │
-│                        │     │  │ ┌─────────────────────────────┐│ │
-│                        │     │  │ │ Enrolled identity (OAuth2)  ││ │
-│                        │     │  │ │ JWT scp = the GRANT on its   ││ │
-│                        │     │  │ │ app record (never requested):││ │
-│                        │     │  │ │  - agent:runtime:spawn      ││ │
-│                        │     │  │ │  - agent:runtime:prompt     ││ │
-│                        │     │  │ │  - agent:runtime:status     ││ │
-│                        │     │  │ │  - orchestrator:agent_hea…  ││ │
-│                        │     │  │ │  - orchestrator:hook        ││ │
-│                        │     │  │ └─────────────────────────────┘│ │
-│                        │     │  └─────────────────────────────────┘ │
-│                        │     │          ↓                           │
-│                        │     │  Docker daemon (host socket mount)   │
-│                        │     │  Ollama (http://localhost:11434)    │
-└────────────────────────┘     └──────────────────────────────────────┘
-```
-
-**Key features:**
-- The daemon enrolls with its certificate, holds an OAuth2 grant and a
-  certificate identity, and heartbeats into the fleet registry; see
-  [agent-fleet architecture § Identity](../agent-fleet/architecture.md#identity).
-- Sandbox policy: **required** (default; container-only) — raw exec forbidden unless explicitly allowed
-- Reuses existing `ACPBackend`, `OllamaBackend`, `ContainerRuntime` (no parallel spawn logic)
-- Session state encrypted with tenant DEK; audit logging per RPC
-- Graceful shutdown drains in-flight sessions with configurable timeout
-
-**Operator's guide**: [agent-fleet user guide](../agent-fleet/user.md).
-
-**Use case**: Production GPU hosts, compliance-sensitive tenants (FedRAMP/HIPAA), central orchestrator needs direct control of session lifecycle.
-
-#### Mode 5: Remote Daemon with Raw Process Execution (OPT-IN)
-
-Same architecture as Mode 4, but with sandbox policy `opt-in` or `preferred`, allowing clients to explicitly request raw process execution (no container). This is less secure but useful for legacy systems or trusted development environments.
-
-```
-  CENTRAL QUICBAAS               REMOTE HOST
-┌────────────────────────┐     ┌──────────────────────────────────────┐
-│                        │     │                                       │
-│ BackendDispatcher      │     │  quicbaas fleet serve                 │
-│  │                     │     │  --sandbox-policy=opt-in              │
-│  ├─ LocalACPBackend    │     │  (daemon process)                     │
-│  │                     │     │  ┌─────────────────────────────────┐ │
-│  ├─ RemoteACPBackend   │────────→│ FleetRuntime gRPC Service       │ │
-│  │  (call daemon)      │     │  │ ┌─────────────────────────────┐│ │
-│  │                     │     │  │ │ SandboxResolver:            ││ │
-│  └─ OllamaBackend      │     │  │ │ - DEFAULT → raw exec        ││ │
-│                        │     │  │ │ - REQUIRED → container ✓    ││ │
-│                        │     │  │ │ - NONE → raw exec ✓         ││ │
-│                        │     │  │ └─────────────────────────────┘│ │
-│                        │     │  │ ┌─────────────────────────────┐│ │
-│                        │     │  │ │ Execution paths:            ││ │
-│                        │     │  │ │  - exec.Command() [raw]     ││ │
-│                        │     │  │ │  - Docker [sandboxed]       ││ │
-│                        │     │  │ └─────────────────────────────┘│ │
-│                        │     │  └─────────────────────────────────┘ │
-│                        │     │          ↓                           │
-│                        │     │  stdio transport (local process)      │
-│                        │     │  OR docker socket (containerized)     │
-└────────────────────────┘     └──────────────────────────────────────┘
-```
-
-**Policy override by tenant:** Even if daemon is set to `opt-in`, the central can force `required` policy per tenant during enrollment, ensuring FedRAMP/HIPAA tenants always run in containers regardless of daemon setting.
-
-**Security note:** Raw exec is less secure. Use only for:
-- Development/testing environments
-- Trusted code (internal teams, proprietary software)
-- Legacy systems that require direct process access
-
-**Use case**: Development environments, internal automation, mixed workloads where some sessions need sandbox and others don't.
-
-#### Backend-Agnostic Orchestration
-
-The orchestrator is NOT married to Claude Code. It works with ANY backend implementing the `AgentBackend` interface (`pkg/acp/backend.go`):
-
-| Backend | Protocol | Sessions | Tool Use | Extra Features |
-|---------|----------|----------|----------|----------------|
-| **ACP** (Claude Code, Codex) | JSON-RPC over stdio | Persistent | Yes | Hooks, Channels, Teams |
-| **Ollama** | HTTP REST | Stateless | No | GPU inference |
-| **Custom** | Implement `AgentBackend` | Configurable | Configurable | User-defined |
-
-Claude Code-specific features (hooks, channels, permission relay) are additive enhancements that only activate when using an ACP backend. The core orchestration (task store, messaging coordination, RAG sharing, session management) works identically across ALL backends.
-
-E2E tests validate **Claude Code, Ollama, AND Codex/OpenCode backends** to prove backend-agnostic operation.
-
-#### Containerized Agent Runtimes (Sandboxed Execution)
-
-Inspired by [cs50victor/claude-code-teams-mcp](https://github.com/cs50victor/claude-code-teams-mcp) which reverse-engineered Claude Code teams and supports both Claude Code and OpenCode, we create lightweight Docker containers for each agent type. These serve dual purposes: **secure production runtime** AND **integration test infrastructure**.
-
-```
-test/integration/containers/
-├── claude-code/
-│   ├── Dockerfile          # Alpine + Node.js + claude CLI + QuicBaaS MCP config
-│   └── entrypoint.sh       # Configure Ollama backend, start agent
-├── codex/
-│   ├── Dockerfile          # Alpine + Node.js + codex CLI + QuicBaaS MCP config
-│   └── entrypoint.sh
-├── opencode/
-│   ├── Dockerfile          # Alpine + Go + opencode binary + QuicBaaS MCP config
-│   └── entrypoint.sh
-└── docker-compose.agents.yml  # All agent containers + Ollama + QuicBaaS
-```
-
-**Container features:**
-- Minimal Alpine base (small attack surface)
-- Pre-configured `.mcp.json` pointing to QuicBaaS MCP server
-- Pre-configured hooks (TaskCreated, TaskCompleted → QuicBaaS)
-- Pre-configured channel server (QuicBaaS → agent)
-- Auth credentials injected via environment/secrets
-- GPU passthrough for Ollama inference
-- Read-only filesystem except designated work directories
-- Network restricted to QuicBaaS + Ollama only (no internet in production)
-- Each agent runs as non-root user
-
-**Integration test scenario:**
-```
-┌──────────────────────────────────────────────────────────────────┐
-│ Docker Compose Test Environment                                   │
-│                                                                    │
-│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
-│  │ Claude Code  │  │   Codex     │  │  OpenCode   │              │
-│  │ Container    │  │ Container   │  │ Container   │              │
-│  │ (worker)     │  │ (worker)    │  │ (worker)    │              │
-│  └──────┬───────┘  └──────┬──────┘  └──────┬──────┘              │
-│         │                  │                 │                     │
-│         └──────────┬───────┴─────────────────┘                    │
-│                    ▼                                               │
-│  ┌──────────────────────────────────────────┐                    │
-│  │ QuicBaaS (orchestrator + infra)          │                    │
-│  │ Task Store, Messaging, RAG, Auth         │                    │
-│  └──────────────┬───────────────────────────┘                    │
-│                 ▼                                                  │
-│  ┌──────────────────────────────────────────┐                    │
-│  │ Ollama (GPU-accelerated inference)       │                    │
-│  └──────────────────────────────────────────┘                    │
-└──────────────────────────────────────────────────────────────────┘
-
-Test: Each agent type takes a turn as team lead, delegates work to
-the other two, and proves cross-backend orchestration works.
-```
-
-**Key insight from claude-code-teams-mcp**: The spawning mechanism uses tmux for local agents and HTTP API for OpenCode. We can adapt this:
-- **Local agents**: tmux spawning (same as claude-code-teams-mcp)
-- **Containerized agents**: Docker exec / API spawning
-- **Remote fleet nodes**: QuicBaaS gRPC/QUIC session management
-
-The containers are ALSO usable in production for sandboxed agent execution with strict security controls.
-
-#### Container Runtime: Simple OCI Exec (Docker/Podman)
-
-go-quicbaas does NOT depend on any container orchestration library. It shells out to whatever OCI-compliant runtime is installed (docker, podman, etc.). go-trusted-platform can later extend this with its advanced `ContainerOrchestrator`, TPM attestation, and OPA policy engine via the `ContainerRuntime` interface.
-
-**Interface designed for extensibility by go-trusted-platform:**
-```go
-// ContainerRuntime abstracts OCI container operations.
-// Default implementation: exec.Command("docker"/"podman").
-// go-trusted-platform can provide an advanced implementation with
-// TPM attestation, OPA policies, and podman rootless support.
-type ContainerRuntime interface {
-    Run(ctx context.Context, spec *ContainerSpec) (containerID string, err error)
-    Stop(ctx context.Context, containerID string) error
-    Remove(ctx context.Context, containerID string) error
-    Logs(ctx context.Context, containerID string) (io.ReadCloser, error)
-    IsAvailable() bool  // checks if docker/podman is installed
-}
-
-// ContainerSpec - simple, no external deps
-type ContainerSpec struct {
-    Name       string
-    Image      string
-    Env        map[string]string
-    Mounts     []Mount       // host:container:ro/rw
-    Ports      []string      // host:container
-    WorkDir    string
-    Command    []string
-    Labels     map[string]string
-    Remove     bool          // --rm flag
-}
-```
-
-**Default implementation**: `exec.CommandContext(ctx, "docker", "run", ...)` - no Go library dependencies, works anywhere docker or podman is installed. The runtime command is configurable (default: auto-detect docker → podman).
-
-**Secrets Flow (Closed Loop):**
-```
-1. Admin stores agent secrets in QuicBaaS Secrets Manager:
-   quicbaas secrets put orchestrator/claude-code/anthropic-base-url --data value=http://ollama:11434
-   quicbaas secrets put orchestrator/claude-code/auth-token --data value=ollama
-   quicbaas secrets put orchestrator/openai-api-key --from-stdin
-
-2. Orchestrator receives SpawnSession request
-   → Resolves secrets for the agent backend from QuicBaaS Secrets Manager
-   → Builds ContainerSpec:
-     - Image: quicbaas/claude-code-agent:latest
-     - Env: resolved secrets (ANTHROPIC_BASE_URL, auth tokens)
-     - Mounts: work dir (rw), .mcp.json (ro), .claude/settings.json (ro)
-     - Labels: tenant-id, session-id, backend-type
-   → Calls ContainerRuntime.Run() (shells out to docker/podman)
-
-3. Container starts, agent launches
-   → Reads .mcp.json pointing to QuicBaaS MCP server (host networking or NAT)
-   → Reads hook config pointing to QuicBaaS
-   → Authenticates to QuicBaaS via OAuth2 (credentials from env)
-   → Ready to receive tasks
-
-4. All subsequent operations go through QuicBaaS MCP tools
-   → Agent never sees raw secrets beyond initial env injection
-```
-
-**Non-Sandboxed Mode:**
-When `sandboxed: false`, the orchestrator spawns the agent as a local subprocess (existing ACP/StdioTransport path) instead of a container. Secrets injected via process environment. Works on machines without container runtime.
-
-### How Every Piece Communicates (Detailed)
-
-#### Integration Architecture
-
-```
-HOST A                                         HOST B
-┌──────────────────────────────┐               ┌──────────────────────────────┐
-│ Claude Code Session          │               │ Claude Code Session          │
-│ (Lead Agent + Workers)       │               │ (Workers)                    │
-│                              │               │                              │
-│ ┌──────────────────────────┐ │               │ ┌──────────────────────────┐ │
-│ │ .claude/settings.json    │ │               │ │ .claude/settings.json    │ │
-│ │ hooks:                   │ │               │ │ hooks:                   │ │
-│ │   TaskCreated:           │ │               │ │   TaskCreated:           │ │
-│ │     type: http           │ │               │ │     type: http           │ │
-│ │     url: localhost:9090  │ │               │ │     url: localhost:9090  │ │
-│ │   TaskCompleted:         │ │               │ │   TaskCompleted:         │ │
-│ │     type: http           │ │               │ │     type: http           │ │
-│ │     url: localhost:9090  │ │               │ │     url: localhost:9090  │ │
-│ │   TeammateIdle:          │ │               │ │   TeammateIdle:          │ │
-│ │     type: http           │ │               │ │     type: http           │ │
-│ │     url: localhost:9090  │ │               │ │     url: localhost:9090  │ │
-│ └──────────────────────────┘ │               │ └──────────────────────────┘ │
-│                              │               │                              │
-│ ┌──────────────────────────┐ │               │ ┌──────────────────────────┐ │
-│ │ QuicBaaS MCP Server      │ │               │ │ QuicBaaS MCP Server      │ │
-│ │ (.mcp.json config)       │ │               │ │ (.mcp.json config)       │ │
-│ │                          │ │               │ │                          │ │
-│ │ Tools available:         │ │               │ │ Tools available:         │ │
-│ │  quicbaas_orchestrator_* │ │               │ │  quicbaas_orchestrator_* │ │
-│ │  quicbaas_rag_*          │ │               │ │  quicbaas_rag_*          │ │
-│ │  quicbaas data ops       │ │               │ │  quicbaas data ops       │ │
-│ │  quicbaas secrets        │ │               │ │  quicbaas secrets        │ │
-│ │  quicbaas kms            │ │               │ │  quicbaas kms            │ │
-│ └────────────┬─────────────┘ │               │ └────────────┬─────────────┘ │
-│              │ MCP stdio     │               │              │ MCP stdio     │
-│              ▼               │               │              ▼               │
-│ ┌──────────────────────────┐ │               │ ┌──────────────────────────┐ │
-│ │ QuicBaaS Channel Server  │ │               │ │ QuicBaaS Channel Server  │ │
-│ │ (claude/channel MCP)     │ │               │ │ (claude/channel MCP)     │ │
-│ │                          │ │               │ │                          │ │
-│ │ Pushes:                  │ │               │ │ Pushes:                  │ │
-│ │ - Cross-host task events │ │               │ │ - Cross-host task events │ │
-│ │ - Agent messages         │ │               │ │ - Agent messages         │ │
-│ │ - RAG results            │ │               │ │ - RAG results            │ │
-│ │ - Permission relay       │ │               │ │ - Permission relay       │ │
-│ └────────────┬─────────────┘ │               │ └────────────┬─────────────┘ │
-└──────────────┼───────────────┘               └──────────────┼───────────────┘
-               │                                               │
-               ▼                                               ▼
-┌──────────────────────────────────────────────────────────────────────────────┐
-│                        QuicBaaS Distributed Services                        │
-│                        (Raft-replicated across all nodes)                   │
-│                                                                              │
-│  ┌─────────────┐  ┌─────────────┐  ┌───────────┐  ┌──────────┐            │
-│  │ KV Store    │  │ Messaging   │  │ Vector    │  │ Secrets  │            │
-│  │ (Tasks,     │  │ (Pub/Sub    │  │ (RAG      │  │ (API     │            │
-│  │  Config,    │  │  Channels,  │  │  Pipeline,│  │  Keys,   │            │
-│  │  State)     │  │  Broadcast) │  │  Search)  │  │  Certs)  │            │
-│  └─────────────┘  └─────────────┘  └───────────┘  └──────────┘            │
-│                                                                              │
-│  Transport: gRPC + QUIC + REST + MCP + Unix                                │
-│  Replication: Multi-Raft consensus                                          │
-│  GPU: Ollama (NVIDIA RTX 6000 Pro) for local LLM inference                 │
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-
-#### Data Flow: Task Created on Host A → Executed on Host B
-
-```
-Step 1: Claude Code Lead Agent on Host A creates a task
-        └─► Claude Code calls TaskCreate tool
-            └─► TaskCreated hook fires (configured in .claude/settings.json)
-                └─► HTTP POST to QuicBaaS at localhost:9090/hooks/task-created
-                    Body: {"task_id":"t1", "task_subject":"Write hello world", "team_name":"dev"}
-
-Step 2: QuicBaaS receives the hook event
-        └─► Stores task in KV: key="agent:tasks:dev:t1" value={...}
-        └─► Publishes to messaging channel: "agent:tasks:dev"
-        └─► Raft replicates KV write + message to Host B
-
-Step 3: QuicBaaS on Host B receives the replicated data
-        └─► Channel server detects new task via messaging subscription
-        └─► Pushes into Claude Code session on Host B:
-            notification: {
-              method: "notifications/claude/channel",
-              params: {
-                content: "New task available: Write hello world",
-                meta: { task_id: "t1", team: "dev", type: "task_created" }
-              }
-            }
-
-Step 4: Claude Code Worker on Host B receives the channel event
-        └─► Sees <channel source="quicbaas" task_id="t1" type="task_created">
-        └─► Uses QuicBaaS MCP tool to claim the task:
-            quicbaas_agent_task_claim(task_id="t1", agent_id="worker-b")
-        └─► Executes the work (writes code, runs tests)
-        └─► Marks task complete via TaskCreate tool
-
-Step 5: TaskCompleted hook fires on Host B
-        └─► HTTP POST to QuicBaaS at localhost:9090/hooks/task-completed
-        └─► QuicBaaS updates KV, publishes to messaging channel
-        └─► Raft replicates to Host A
-
-Step 6: QuicBaaS Channel Server on Host A pushes completion event
-        └─► Lead Agent sees task completed, continues orchestration
-```
-
-#### Data Flow: Shared RAG Across Hosts
-
-```
-Step 1: Agent on Host A indexes codebase
-        └─► Uses MCP tool: quicbaas_rag_index_project(path="/project", namespace="codebase")
-        └─► QuicBaaS chunks, embeds (via Ollama GPU), stores vectors
-        └─► Vectors replicated to all nodes via Raft
-
-Step 2: Agent on Host B queries the RAG pipeline
-        └─► Uses MCP tool: quicbaas_rag_query(query="auth implementation", namespace="codebase")
-        └─► QuicBaaS searches local vector store (same data via Raft)
-        └─► Returns ranked results to the agent
-```
-
-#### Data Flow: Direct Agent-to-Agent Messaging
-
-```
-Step 1: Agent A broadcasts via MCP tool
-        └─► quicbaas_orchestrator_broadcast(channel="agent:review-request", message="Review PR #42")
-        └─► QuicBaaS publishes to messaging channel
-        └─► Replicated to all nodes
-
-Step 2: QuicBaaS Channel Server on Host B pushes to Claude Code
-        └─► Agent B receives: <channel source="quicbaas" type="broadcast">Review PR #42</channel>
-        └─► Agent B acts on the message
-```
-
-### Configuration Files (What Gets Installed)
-
-#### Per-Project `.claude/settings.json` (Claude Code hooks → QuicBaaS)
-
-```json
-{
-  "hooks": {
-    "TaskCreated": [{
-      "hooks": [{
-        "type": "http",
-        "url": "http://localhost:9090/api/v1/hooks/task-created",
-        "timeout": 10
-      }]
-    }],
-    "TaskCompleted": [{
-      "hooks": [{
-        "type": "http",
-        "url": "http://localhost:9090/api/v1/hooks/task-completed",
-        "timeout": 10
-      }]
-    }],
-    "TeammateIdle": [{
-      "hooks": [{
-        "type": "http",
-        "url": "http://localhost:9090/api/v1/hooks/teammate-idle",
-        "timeout": 10
-      }]
-    }]
-  }
-}
-```
-
-#### Per-Project `.mcp.json` (QuicBaaS as MCP server + Channel)
-
-```json
-{
-  "mcpServers": {
-    "quicbaas": {
-      "command": "quicbaas",
-      "args": ["mcp", "serve", "--address", "localhost:9090"],
-      "env": {
-        "QUICBAAS_ADDRESS": "localhost:9090"
-      }
-    }
-  }
-}
-```
-
-#### Claude Code launch command (channels enabled)
-
-```bash
-claude --channels server:quicbaas \
-       --model qwen3:8b \
-       --agent software-developer
-```
-
-### Security Architecture: Enterprise Agent Authorization
-
-QuicBaaS already has production-grade security infrastructure. The agent orchestration engine integrates with ALL of it:
-
-#### MCP OAuth 2.1 Authorization (per spec at modelcontextprotocol.io)
-
-QuicBaaS ALREADY implements:
-- OAuth2 Authorization Code Grant + Client Credentials Grant (`pkg/iam/oidc.go`)
-- RFC 8414 OAuth AS Metadata (`pkg/api/mcp/oauth_metadata.go`)
-- JWT token generation with ES256 signing, xkms-held key (`pkg/iam/oidc_tokens.go`, `pkg/iam/oidc_keymanager.go`)
-- Token validation and introspection
-- MCP-specific scopes: `mcp:tools`, `mcp:resources`, `mcp:admin`
-
-**What needs to be added for agents:**
-- RFC 9728 Protected Resource Metadata endpoint (`/.well-known/oauth-protected-resource`)
-- RFC 7591 Dynamic Client Registration (for agent self-registration)
-- Agent-specific OAuth scopes: `agent:spawn`, `agent:prompt`, `agent:task`, `agent:broadcast`
-- Per-agent service accounts with Client Credentials Grant (machine-to-machine auth)
-- Audience validation for agent tokens (ensures token was meant for THIS QuicBaaS instance)
-
-#### ABAC/PEP for Agent Operations
-
-QuicBaaS already has sub-5μs ABAC policy evaluation (`pkg/iam/pep*.go`). Add agent-specific policies:
-
-```yaml
-# Example: Agent can only access tools in its tenant namespace
-policy:
-  name: agent-tool-access
-  subjects:
-    - role: agent-worker
-      tenant: engineering
-  resources:
-    - agent:task:*       # Can manage tasks
-    - agent:broadcast:*  # Can broadcast messages
-    - vector:namespace:codebase  # Can query RAG
-    - kms:key:agent-dek  # Can use agent encryption key
-  actions:
-    - read
-    - write
-  conditions:
-    - when: request.tenant == subject.tenant  # Tenant isolation enforced
-```
-
-#### Multi-Tenant LLM Agent Isolation (FedRAMP / HIPAA / PCI DSS Compliant)
-
-**STRICT ISOLATION - NO EXCEPTIONS:**
-- Each tenant gets its own orchestrator namespace (tasks, sessions, messaging channels)
-- Per-tenant DEK encrypts ALL orchestrator data at rest (`pkg/iam/tenant_dek.go`)
-- Cross-tenant LLM agent communication is **PROHIBITED** - no ABAC override, no exceptions
-- **SuperAdmin CANNOT access LLM agent data across tenants** - this differs from other QuicBaaS services where SuperAdmin has cross-tenant access. LLM agents process potentially sensitive data (code, documents, PII) and must remain under full tenant control
-- Tenant admin is the highest authority for their LLM orchestration namespace
-- All LLM agent prompts, responses, task data, and session state are encrypted with tenant-specific DEKs
-- Tenant deletion cascades to destroy ALL LLM agent data (sessions, tasks, RAG indices, cached embeddings)
-
-**Compliance Controls:**
-
-| Requirement | Control | Implementation |
-|-------------|---------|----------------|
-| **FedRAMP** Data Residency | Tenant data stays on tenant-assigned nodes | Raft shard pinning per tenant |
-| **HIPAA** PHI Protection | All agent prompts/responses encrypted at rest | Per-tenant DEK via KMS |
-| **HIPAA** Audit Trail | Every agent operation logged with tenant context | `pkg/security/audit.go` |
-| **HIPAA** Access Control | Minimum necessary access per agent role | ABAC policies with tenant scope |
-| **PCI DSS** Segmentation | Tenant network isolation for agent traffic | Per-tenant messaging channels |
-| **PCI DSS** Key Management | Unique encryption keys per tenant | Tenant DEK provisioner |
-| **SOC 2** Access Reviews | Agent permission audit reports | ABAC policy export + audit logs |
-| **GDPR** Right to Deletion | Tenant deletion destroys all agent data | Cascade delete on tenant removal |
-| **GDPR** Data Portability | Export all agent session/task data per tenant | Export API |
-
-**What SuperAdmin CAN do (operational only):**
-- View aggregate metrics (sessions count, task count) without data content
-- Manage tenant quotas (max sessions, max tasks, rate limits)
-- Monitor system health across tenants (without seeing prompts/responses)
-- Enable/disable orchestration features per tenant
-
-**What SuperAdmin CANNOT do (enforced at code level, not policy):**
-- Read LLM agent prompts or responses from another tenant
-- Access tenant-specific RAG indices or embeddings
-- View task descriptions or results from another tenant
-- Impersonate a tenant's LLM agent sessions
-- Decrypt tenant agent data (no access to tenant DEK)
-
-#### Configurable Authentication per Backend/Session
-
-Auth is configurable at three levels with cascading defaults:
-
-```
-Global Default → Backend Config → Session Override
-```
-
-**Configuration structure:**
-```yaml
-orchestration:
-  auth:
-    default_method: auto          # auto, oauth2, device_cert, api_key, mtls
-    auto_strategy:                # when method=auto
-      prefer_device_cert: true    # use TPM/Secure Enclave cert if available
-      fallback: oauth2            # fall back to OAuth2 if no device cert
-    oauth2:
-      issuer: https://quicbaas.internal/oauth
-      scopes: [orchestrator:spawn, orchestrator:prompt, orchestrator:task]
-    device_cert:
-      ca_cert: /path/to/ca.crt
-      verify_chain: true
-  backends:
-    claude-code:
-      auth_method: auto           # inherits global default if not set
-    ollama:
-      auth_method: api_key        # Ollama may use simpler auth
-    codex:
-      auth_method: oauth2         # Codex uses OAuth2
-```
-
-**Auth methods supported:**
-
-| Method | Use Case | Mechanism |
-|--------|----------|-----------|
-| `auto` | Default - auto-detect best method | Try device cert → fall back to OAuth2 |
-| `oauth2` | Standard for cloud/remote fleet nodes | OAuth 2.1 Client Credentials + JWT |
-| `device_cert` | Hardware-bound identity (TPM, Secure Enclave) | mTLS with device cert → maps to service account |
-| `mtls` | Mutual TLS without device binding | Client cert + server cert verification |
-| `api_key` | Simple auth for local/trusted agents | API key in header (for Ollama, dev environments) |
-
-**Per-session override:**
-```go
-SpawnSessionRequest{
-    Backend: "claude-code",
-    Auth: &SessionAuthConfig{
-        Method: "device_cert",      // override backend default
-        CertPath: "/path/to/cert",  // session-specific cert
-    },
-}
-```
-
-#### Device Certificate Authentication (TPM 2.0 / Secure Enclave)
-
-For agents on specialized hardware:
-- Agent authenticates with device certificate signed by TPM-backed CA
-- QuicBaaS validates certificate chain via existing KMS/XKMS infrastructure
-- Device certificate maps to service account in IAM
-- mTLS between agent and QuicBaaS (already supported in all transports)
-- **Auto-detection**: if machine has `/dev/tpmrm0` (Linux) or Secure Enclave (macOS), default to device cert
-
-#### Enterprise Security Controls
-
-| Control | Mechanism | Existing Code |
-|---------|-----------|---------------|
-| Agent authentication | OAuth2 Client Credentials + JWT | `pkg/iam/oidc.go` |
-| Tool authorization | ABAC policies per agent role | `pkg/iam/pep*.go` |
-| Tenant isolation | Per-tenant namespaces + DEK | `pkg/iam/tenant*.go` |
-| Message encryption | Per-tenant DEK for agent data | `pkg/iam/tenant_dek.go` |
-| Audit trail | All agent operations logged | `pkg/security/audit.go` |
-| Rate limiting | Per-client-IP token bucket | `pkg/api/rest/middleware.go` |
-| Device auth | TPM 2.0 / Secure Enclave certs | `pkg/config/kms.go` (TPM config) |
-| Permission control | Configurable tool allowlists per agent | `pkg/api/mcp/authz.go` |
-| Token scoping | Agent-specific OAuth scopes | `pkg/api/mcp/oauth_metadata.go` |
-| Session management | JWT with nonce + refresh + revocation | `pkg/iam/oidc_tokens.go` |
-
-
 ## Communication Topology
 
-Inter-agent messaging topology that controls how orchestrated AI agents (Claude Code, Codex, OpenCode) communicate during a workflow.
-
-Source: `pkg/orchestration/workflow_types.go`, `pkg/orchestration/communication_policy.go`
+A workflow names how its agents may talk to each other. The types and rules are
+in `pkg/orchestration/communication_policy.go` and `workflow_types.go`.
 
 ### Topology Modes
 
 | Mode | Constant | Worker-to-Worker | Use Case |
 |------|----------|-----------------|----------|
-| `hub_and_spoke` | `TopologyHubAndSpoke` | Blocked | Default. Safest. All coordination flows through the lead agent. |
+| `hub_and_spoke` | `TopologyHubAndSpoke` | Blocked | Default. All coordination flows through the lead agent. |
 | `hybrid` | `TopologyHybrid` | Advisory only | Workers share observations (progress, findings, conflict warnings) directly; control actions route through lead. |
 | `peer_to_peer` | `TopologyPeerToPeer` | Unrestricted | Full mesh. Workers can assign, cancel, or request work from each other. |
-
-### When to Use Each
-
-**hub_and_spoke** -- Use when you need deterministic control flow or are running untrusted agent configurations. The lead agent sees every message and can enforce ordering.
-
-```
-     +---------+
-     |  Lead   |
-     +----+----+
-      /   |   \
-     v    v    v
-  +---+ +---+ +---+
-  | W1| | W2| | W3|
-  +---+ +---+ +---+
-  (no cross-links)
-```
-
-**hybrid** -- Use when workers benefit from sharing progress or conflict warnings without waiting for the lead to relay. Control flow (assign, cancel, complete) still goes through the lead.
-
-```
-     +---------+
-     |  Lead   |   <-- control flow
-     +----+----+
-      /   |   \
-     v    v    v
-  +---+ +---+ +---+
-  | W1|<-->| W2|<-->| W3|   <-- advisory only
-  +---+ +---+ +---+
-```
-
-**peer_to_peer** -- Use for autonomous workflows where agents self-organize. Requires careful budget and lock configuration to prevent runaway behavior.
-
-```
-  +---+     +---+
-  | W1|<--->| W2|
-  +---+\   /+---+
-    ^   \ /   ^
-    |    X    |
-    v   / \   v
-  +---+/   \+---+
-  | W3|<--->|Lead|
-  +---+     +----+
-```
 
 ### Advisory vs Control Actions
 
@@ -1081,345 +349,26 @@ Policies define whether a message is fire-and-forget or blocking:
 | Lead -> Worker | `cancel` | Fire-and-forget | Cancellation is best-effort |
 | Worker -> Lead | `complete` | Blocking | Completion must be acknowledged |
 | Worker -> Lead | `failed` | Blocking | Failure must be acknowledged |
-| Worker -> Lead | `question` | Fire-and-forget | Questions are advisory |
+| Worker -> Lead | `question` | Fire-and-forget | A question asks for no acknowledgement |
 | Validator -> Lead | `result` | Blocking | Review results must be acknowledged |
 
 Unknown combinations default to fire-and-forget to prevent accidental deadlocks. Blocking messages time out after `MaxBlockDuration` (5 minutes).
 
-### Configuration
+### What the engine applies
 
-Set in `WorkflowSettings`:
+`ValidateCommunication` applies the topology and the advisory rule to one
+message. The control loop calls it before the lead assigns work to a worker,
+which every topology allows. Messages between workers need the peer messaging
+service (`NewPeerMessagingService`). The server does not create that service,
+so today no topology delivers worker-to-worker messages.
+
+A workflow sets the topology in its settings. The default is `hub_and_spoke`,
+and `ValidateTopology` rejects an unknown value:
 
 ```yaml
 settings:
   topology: hybrid   # hub_and_spoke | hybrid | peer_to_peer
 ```
-
-Default: `hub_and_spoke` (applied by `ApplyDefaults()`).
-
-Validation rejects unknown values via `ValidateTopology()`.
-
-
----
-
-## Coordination Modes
-
-### Overview
-
-QuicBaaS supports multiple coordination patterns for orchestrating agent teams. The pattern determines how tasks are assigned, claimed, and tracked across agents.
-
-### Direct Orchestration
-
-A lead agent decomposes work and assigns tasks directly to specific teammates.
-
-```
-Lead Agent
-    |
-    +-- assign task A --> Worker 1
-    +-- assign task B --> Worker 2
-    +-- assign task C --> Worker 3
-```
-
-**How it works:**
-
-1. Lead agent calls `quicbaas_orchestrator_decompose` to break work into prioritized items.
-2. Lead agent calls `quicbaas_orchestrator_spawn` for each worker session.
-3. Lead agent calls `quicbaas_orchestrator_prompt` to assign specific tasks to specific workers.
-4. Workers fire `TaskCompleted` hooks when done. Lead receives completion events via channel server.
-5. Lead assigns follow-up work based on results.
-
-**Best for**: Well-defined tasks with clear ownership. The lead agent has full visibility and control.
-
-### Pub/Sub Coordination
-
-Tasks are broadcast to a coordination channel. Any available agent claims the work.
-
-```
-Task Store (pending tasks)
-    |
-    +-- broadcast --> Channel: orchestrator:tasks:team-x
-                        |
-                        +-- Worker 1 (claims task A)
-                        +-- Worker 2 (claims task B)
-                        +-- Worker 3 (idle, waiting)
-```
-
-**How it works:**
-
-1. Tasks enter the task store via hooks or direct API calls (status: `pending`).
-2. QuicBaaS publishes task events to the team's messaging channel.
-3. Channel servers push events into all active Claude Code sessions for that team.
-4. The `TeammateIdle` hook checks for pending tasks. When a teammate goes idle, QuicBaaS responds with `exit_code: 2` and the next available task, preventing idle state.
-5. The teammate picks up the task and fires `TaskCompleted` when done.
-
-**Best for**: Elastic workloads where any worker can handle any task. Self-balancing across available agents.
-
-### Hybrid Coordination
-
-The lead agent assigns high-priority or specialized tasks directly. Remaining tasks go into the pub/sub pool for workers to claim.
-
-```
-Lead Agent
-    |
-    +-- assign critical task --> Worker 1 (specialist)
-    |
-    +-- publish remaining tasks --> Channel: orchestrator:tasks:team-x
-                                      |
-                                      +-- Worker 2 (claims)
-                                      +-- Worker 3 (claims)
-```
-
-**How it works:**
-
-1. Lead agent decomposes work, tagging items with priority and required capabilities.
-2. High-priority or specialized tasks are assigned directly to specific workers.
-3. General tasks are left in `pending` status for pub/sub claiming.
-4. `TeammateIdle` hooks distribute pending work to free agents automatically.
-5. Lead agent monitors progress via channel events and reassigns as needed.
-
-**Best for**: Teams with specialized agents (e.g., one agent for database work, others for general tasks).
-
-### Task Dependencies and Blocking
-
-Tasks support dependency chains via the `dependencies` field on work items produced by `quicbaas_orchestrator_decompose`.
-
-```json
-{
-  "work_items": [
-    {"id": "wi_001", "title": "Define interface", "priority": 1, "dependencies": []},
-    {"id": "wi_002", "title": "Implement handler", "priority": 2, "dependencies": ["wi_001"]},
-    {"id": "wi_003", "title": "Add tests", "priority": 3, "dependencies": ["wi_002"]}
-  ]
-}
-```
-
-**Dependency resolution:**
-
-- A task with unmet dependencies stays in `pending` status but is not assigned to workers.
-- When a dependency completes (`TaskCompleted` hook), the task store evaluates blocked tasks.
-- Newly unblocked tasks are published to the messaging channel for assignment or claiming.
-- Circular dependencies are rejected at decomposition time.
-
-### Agent-to-Agent Messaging
-
-Agents communicate directly through QuicBaaS messaging channels using the broadcast tool and channel server reply tool.
-
-#### Broadcasting
-
-Any agent can publish to a coordination channel:
-
-```json
-{
-  "tool": "quicbaas_orchestrator_broadcast",
-  "arguments": {
-    "channel": "agent-updates",
-    "message": "Found breaking API change in pkg/api/, all agents should re-read interfaces.",
-    "metadata": {
-      "session_id": "sess_x1y2z3",
-      "severity": "high"
-    }
-  }
-}
-```
-
-All agents subscribed to `agent-updates` receive this via their channel servers.
-
-#### Replying
-
-Agents with the reply tool enabled can send messages back through the channel server:
-
-```json
-{
-  "name": "reply",
-  "arguments": {
-    "channel": "agent-updates",
-    "message": "Acknowledged, re-reading pkg/api/ interfaces."
-  }
-}
-```
-
-#### Channel Naming Conventions
-
-| Channel Pattern | Purpose |
-|---|---|
-| `orchestrator:tasks:<team>` | Task lifecycle events (created, completed) |
-| `agent-updates` | Cross-agent status broadcasts |
-| `orchestrator:health:<team>` | Health check results |
-
-### Choosing a Coordination Mode
-
-| Factor | Direct | Pub/Sub | Hybrid |
-|---|---|---|---|
-| Task assignment control | High | Low | Medium |
-| Load balancing | Manual | Automatic | Mixed |
-| Specialized workers | Supported | All workers equal | Supported |
-| Lead agent required | Yes | No | Yes |
-| Complexity | Low | Low | Medium |
-| Best scale | Small teams | Elastic pools | Mixed workloads |
-
-
----
-
-## State Machine
-
-Two-level state machine for tracking orchestrated AI agent lifecycle and task execution.
-
-Source: `pkg/orchestration/state_machine.go`
-
-### Why Two Levels
-
-A single state machine cannot capture both "is this agent available?" and "what is this agent doing right now?" without an explosion of combined states. The two-level design separates:
-
-- **MemberStatus** (fleet-level): Is the agent registered, busy, shutting down, or crashed?
-- **ExecutionStatus** (task-level): Is the agent idle, processing, calling a tool, or done?
-
-This means an agent can be `busy` (fleet) and `calling_tool` (execution) simultaneously, and each level transitions independently.
-
-### MemberStatus (Fleet-Level)
-
-5 states representing the agent's lifecycle within the fleet.
-
-```
-                  +-------+
-           +----->| ready |<-----+
-           |      +---+---+      |
-           |        |   |        |
-           |        v   v        |
-           |   +------+ +---+   |
-           +---| busy | |err|---+
-               +--+---+ +---+
-                  |   |
-                  v   v
-         +-----------+----------+
-         | shutdown_  | shutdown |
-         | requested  |          |
-         +-----+------+----------+
-               |
-               v
-          +---------+
-          |shutdown  |
-          +---------+
-```
-
-#### Transitions
-
-| From | To | Trigger |
-|------|----|---------|
-| `ready` | `busy` | Task assigned |
-| `ready` | `shutdown_requested` | Graceful shutdown initiated |
-| `ready` | `error` | Health check failure |
-| `busy` | `ready` | Task completed |
-| `busy` | `shutdown_requested` | Graceful shutdown during work |
-| `busy` | `error` | Agent crash or timeout |
-| `shutdown_requested` | `shutdown` | Shutdown complete |
-| `shutdown_requested` | `error` | Shutdown failure |
-| `shutdown` | (terminal) | No transitions out |
-| `error` | `ready` | Recovery / restart |
-
-### ExecutionStatus (Task-Level)
-
-10 states representing the agent's current execution phase.
-
-```
-        +------+
-  +---->| idle |<---------+---------+
-  |     +--+---+          |         |
-  |        |              |         |
-  |        v              |         |
-  |  +-----------+        |         |
-  |  | awaiting  |        |         |
-  |  | _input    |        |         |
-  |  +-----+-----+        |         |
-  |        |              |         |
-  |        v              |         |
-  |  +------------+       |         |
-  |  | processing |<--+   |         |
-  |  +--+--+--+---+   |   |         |
-  |     |  |  |       |   |         |
-  |     v  v  v       |   |         |
-  |  +----+ +-----+  |   |         |
-  |  |call| |gen-  |  |   |         |
-  |  |tool| |erate |--+   |         |
-  |  +-+--+ +--+---+      |         |
-  |    |        |          |         |
-  |    +---+----+          |         |
-  |        |               |         |
-  |        v               |         |
-  |  +----------+    +-----------+   |
-  |  | completed|--->|           |   |
-  |  +----------+    |           |   |
-  |                  |  (back    |   |
-  |  +----------+    |  to idle) |   |
-  +--| cancelled|<---|           |   |
-     +----------+    +-----------+   |
-                                     |
-     +-------+                       |
-     | error |-->--------------------+
-     +-------+
-```
-
-#### Transitions
-
-| From | Valid Targets |
-|------|--------------|
-| `idle` | `awaiting_input`, `processing`, `error` |
-| `awaiting_input` | `processing`, `cancelling`, `error` |
-| `processing` | `calling_tool`, `generating`, `paused`, `cancelling`, `completed`, `error` |
-| `calling_tool` | `processing`, `cancelling`, `error` |
-| `generating` | `processing`, `completed`, `cancelling`, `error` |
-| `paused` | `processing`, `cancelling`, `error` |
-| `cancelling` | `cancelled`, `error` |
-| `cancelled` | `idle` |
-| `completed` | `idle` |
-| `error` | `idle` |
-
-### Transition Options
-
-```go
-type TransitionOption struct {
-    Guard bool  // Idempotent: same-state transition returns nil
-    Force bool  // Bypass validation (post-crash recovery only)
-}
-```
-
-#### Guard Flag
-
-When `Guard` is true and `from == to`, the transition succeeds with no-op. This prevents errors when setting a state that is already set (idempotent operations).
-
-Use case: Heartbeat updates that re-confirm the current state.
-
-#### Force Flag
-
-When `Force` is true, all transitions are allowed regardless of the transition map. This is exclusively for crash recovery where the state machine may be in an inconsistent state.
-
-Use case: Moving a crashed agent from any state to `error`.
-
-### Validation Functions
-
-```go
-ValidateMemberTransition(from, to MemberStatus, opts TransitionOption) error
-ValidateExecTransition(from, to ExecutionStatus, opts TransitionOption) error
-```
-
-Both use O(1) map lookups against pre-built transition tables. Invalid transitions return `MemberTransitionError` or `ExecTransitionError` with the sentinel errors `ErrInvalidMemberTransition` or `ErrInvalidExecTransition`.
-
-### Example
-
-```go
-// Normal transition
-err := ValidateMemberTransition(MemberStatusReady, MemberStatusBusy, TransitionOption{})
-
-// Idempotent guard
-err := ValidateExecTransition(ExecStatusProcessing, ExecStatusProcessing, TransitionOption{Guard: true})
-// err == nil (no-op)
-
-// Crash recovery
-err := ValidateMemberTransition(MemberStatusBusy, MemberStatusError, TransitionOption{Force: true})
-// err == nil (always succeeds)
-```
-
-
----
 
 ## Container Trust
 
@@ -1446,14 +395,14 @@ counterpart of `SandboxMode`.
 | Level | Wire name | Tier | Requires |
 |-------|-----------|------|----------|
 | `TrustLevelDefault` | `default` | — | Nothing; defers to the server's `TrustPolicy`. Zero value. |
-| `TrustLevelNone` | `none` | — | Nothing. Mutable tags allowed, no attestation. What every execution did before the trust axis existed. |
+| `TrustLevelNone` | `none` | — | Nothing. Mutable tags allowed, no attestation. |
 | `TrustLevelPinned` | `pinned` | 0 | Launch from an immutable content digest (`repository@sha256:<hex>`), verified after launch. No hardware. |
 | `TrustLevelAttested` | `attested` | 1 | Tier 0 plus a host TPM quote appraised by the Verifier against the spec's named reference values. |
 | `TrustLevelMeasured` | `measured` | 2 | Tier 1 plus measured launch: image and configuration digest extended into a PCR *before* the container starts. |
 
-Because `TrustLevelDefault` is the Go zero value and `TrustPolicyOptIn` is the
-zero-value policy, a deployment that has never been configured for trusted
-computing behaves exactly as it did before the trust axis existed.
+`TrustLevelDefault` is the Go zero value and `TrustPolicyOptIn` is the
+zero-value policy, so a deployment that configures nothing requires no trust
+tier.
 
 #### Capabilities
 
@@ -1640,7 +589,7 @@ The Verifier checks that the AK certificate chains to a tenant `ak-root`
 endorsement, that the quote signature verifies under that certificate, and that
 the quoted PCR set equals the reference set. The comparison is an equal set: a
 measured launch's reference values must therefore include the measurement PCR
-(16 by default) with its expected post-launch value.
+(23 by default) with its expected post-launch value.
 
 A host whose firmware, bootloader or kernel changed produces different PCRs and
 is refused before an agent is scheduled onto it. Any verdict short of verified
@@ -1819,9 +768,8 @@ does not have to infer it.
 
 ### Spec Fields
 
-Every trust field on `ContainerSpec` is inert at its zero value, so a spec
-written before the trust dimension existed launches byte-for-byte the same
-command line it always did.
+Every trust field on `ContainerSpec` is inert at its zero value: it adds nothing
+to the command line.
 
 | Field | Tier | Purpose |
 |-------|------|---------|
@@ -1927,93 +875,35 @@ Full operator reference: [Fleet node daemon](../agent-fleet/engineering.md#sandb
 
 ### See Also
 
-- Agent Orchestration Security — the security surface this
-  document expands on.
-- Agent Orchestration Overview — the orchestration layer as a
-  whole.
+- [Agent Orchestration Security](#agent-orchestration-security): the policies
+  that admit a spawn.
 - [Fleet node daemon](../agent-fleet/engineering.md#sandbox) — operator reference for the
   sandbox axis.
-
-
----
 
 ## Agent Orchestration Security
 
 ### Multi-Tenancy
 
-All orchestration data is tenant-scoped. The tenant ID is extracted from the request context via `iam.TenantFromContext(ctx)`. Projects, sessions, cache entries, and vector namespaces are isolated per tenant. Cross-tenant access is not possible through the MCP tool interface.
-
-### Encryption at Rest
-
-| Data Type          | Storage Backend    | Encryption                          |
-|--------------------|--------------------|-------------------------------------|
-| Project catalog    | KV Store           | ObjectEncryption (AES-256-GCM)      |
-| Backend credentials| Secrets Store      | Envelope encryption                 |
-| Backend config     | Parameter Store    | Encrypted parameters                |
-| Cache entries      | KV Store           | ObjectEncryption (AES-256-GCM)      |
-| Vector embeddings  | Vector Store       | Namespace-level encryption           |
-
-Backend API keys (Anthropic, Ollama endpoints) are stored in the Secrets Store and never exposed through MCP tool responses.
+Projects, sessions, tasks and accounts belong to a tenant, and every request is
+answered for the caller's tenant only. How the stores keep tenants apart is in
+[Tenant isolation](#tenant-isolation).
 
 ### Access Control
 
-#### Per-Object ACL
-
-Every stored object (project registrations, cache entries) supports per-object ACL through the standard quicbaas ObjectEncryption and ACL mechanisms. The service layer enforces ACL checks before returning data.
-
-#### RBAC Permissions
-
-The following permissions govern agent orchestration operations:
-
-| Permission            | Grants Access To                              |
-|-----------------------|-----------------------------------------------|
-| `agent:discover`      | Scan directories for agent-enabled projects    |
-| `agent:register`      | Register and list projects                     |
-| `agent:spawn`         | Create persistent agent sessions               |
-| `agent:prompt`        | Send prompts to sessions or backends           |
-| `agent:close`         | Terminate active sessions                      |
-| `agent:decompose`     | Decompose tasks into work items                |
-| `agent:cache:read`    | Read from the agent cache                      |
-| `agent:cache:write`   | Write to the agent cache                       |
-| `agent:admin`         | Full access including backend registration     |
-
-Assign permissions through IAM roles. A typical developer role includes `agent:discover`, `agent:register`, `agent:spawn`, `agent:prompt`, `agent:close`, and `agent:cache:read`. Admin operations like `agent:admin` should be restricted to platform operators.
+The transports check the permission of each operation before the service runs.
+The names are in the [capability matrix](api.md#capability-matrix). Provider
+credentials are kept in the secrets store and are never part of a response.
 
 ### Callback Path Validation
 
-When ACP backends (Claude Code, Codex) request file system operations via callbacks, the `CallbackHandler` enforces strict path-based access control.
-
-#### Validation Steps
-
-1. **Path cleaning** -- `filepath.Clean()` normalizes the requested path, removing `.` and collapsing `..` segments.
-
-2. **Symlink resolution** -- `filepath.EvalSymlinks()` resolves the real path. If the target file does not exist yet (write operations), the parent directory is resolved instead.
-
-3. **Traversal detection** -- `filepath.Rel()` computes the relative path from each allowed directory to the resolved path. If the relative path starts with `..`, access is denied.
-
-4. **Allowed directory check** -- The handler is initialized with a list of allowed paths (typically project work directories). Only paths within these directories pass validation.
-
-#### Supported Callbacks
-
-| Callback                       | Path Validated | Action                      |
-|--------------------------------|----------------|-----------------------------|
-| `fs/read_text_file`            | Yes            | Read file contents          |
-| `fs/write_text_file`           | Yes            | Write file contents         |
-| `session/request_permission`   | Yes (if path)  | Approve/deny path access    |
-
-#### Example
-
-```go
-// pkg/orchestration/callbacks.go — there is no pkg/acp; the callback
-// handler is a file inside pkg/orchestration.
-handler := orchestration.NewCallbackHandler([]string{
-    "/home/user/projects/my-service",
-    "/home/user/projects/shared-lib",
-})
-// Requests to /home/user/projects/my-service/main.go --> allowed
-// Requests to /etc/passwd --> denied
-// Requests to /home/user/projects/my-service/../../etc/passwd --> denied
-```
+`CallbackHandler` (`pkg/orchestration/callbacks.go`) answers an agent's
+`fs/read_text_file`, `fs/write_text_file` and `session/request_permission`
+callbacks for a fixed list of allowed directories. It cleans the path, resolves
+symbolic links (for a new file, those of its parent directory) and refuses a
+path that leaves every allowed directory with
+`access denied: path outside allowed directories`. A permission request that
+names no path is approved. No backend creates this handler today: what an
+agent may touch is decided by its container, its mounts and its tool grant.
 
 ### Sandbox Bind Mounts
 
@@ -2108,23 +998,19 @@ Operator notes:
 #### Policy denials on the wire
 
 A refused mount, sandbox mode, network, or trust tier is an authorization
-decision about the request, not a server fault, and every transport says so.
-`orchestration.IsPolicyDenial` is the single classifier all of them share:
+decision about the request, not a server fault. `orchestration.IsPolicyDenial`
+is the classifier; REST and gRPC apply it:
 
 | Transport | Status | Message |
 |-----------|--------|---------|
-| REST | `403 Forbidden` | The typed error's own text |
+| REST, and QUIC (REST over HTTP/3) | `403 Forbidden` | The typed error's own text |
 | gRPC | `PermissionDenied` | The typed error's own text |
-| QUIC | `StatusPermissionDenied` | The typed error's own text |
-| MCP | `OperationNotAllowed` (-32010) | The typed error's own text |
 | Fleet node daemon (gRPC) | `PermissionDenied` for a refused mount; the control plane re-surfaces it as 403 | The typed error's own text |
 
 The message names the offending field (`work_dir`, `extra_mounts`,
 `container_config.mounts`), the tenant, the path, and the reason, so an operator
-can tell a missing `allowed_mount_roots` entry from an outage. MCP deliberately
-uses `OperationNotAllowed` rather than `PermissionDenied`: the latter answers
-with an OAuth `insufficient_scope` challenge, which would send a client off to
-acquire a broader token for a denial no token can lift.
+can tell a missing `allowed_mount_roots` entry from an outage. The MCP tools do not
+apply the classifier, so a refusal there has no code of its own.
 
 ### Sandbox Network
 
@@ -2187,18 +1073,7 @@ policy. A weaker override is ignored.
 This section covers the policy that admits a spawn. The tiers themselves --
 digest pinning and detached signatures, the deterministic configuration digest,
 the host quote and its binding to the PCR read, measured launch, and the SDK
-seams a fleet operator fills -- are documented in
-Container Trust.
-
-### Service Integration Pattern
-
-Agent orchestration follows the same service integration pattern as Secrets and Scheduler:
-
-1. The `AgentService` interface is defined in `pkg/service/`
-2. The implementation resides behind the service layer with proper encapsulation
-3. MCP tools in `pkg/api/mcp/` call the service layer (never business logic directly)
-4. IAM enforcement occurs at the service layer before any data access
-5. All errors are typed (never inline `fmt.Errorf`)
+seams a fleet operator fills -- are in [Container Trust](#container-trust).
 
 ### Sandboxed Session Isolation
 
@@ -2222,12 +1097,11 @@ a looser pids bound.
 Provider credentials in a sandboxed session's environment are passed to the
 container runtime through a private `0600` `--env-file`, never as command-line
 arguments, because `/proc/<pid>/cmdline` is world readable on a default Linux
-host. See `docs/orchestration/accounts.md` and
-`pkg/orchestration/container_env_file.go`.
+host (`pkg/orchestration/container_env_file.go`). See
+[pooled accounts](../accounts/architecture.md).
 
 ### Recommendations
 
-- Scope allowed callback paths to project work directories only
 - Prefer managed project workspaces over `allowed_mount_roots`: a managed
   workspace is already tenant-scoped, an allowlist root is not
 - Set `orchestration.trust_policy: pinned` wherever the container runtime can
@@ -2238,528 +1112,15 @@ host. See `docs/orchestration/accounts.md` and
 - Monitor session lifecycle events for anomalous activity
 - Leave `sandbox_network` at `bridge`; reach for `host` only when the host's
   loopback services are already inside the agent's trust boundary
-- Set TTL on cache entries to limit data retention
-
-
----
 
 ## Workspace Isolation
 
-Controls how orchestrated AI agents share or isolate their working copies of the codebase.
-
-Source: `pkg/orchestration/workflow_types.go`
-
-### Modes
-
-| Mode | Constant | Description |
-|------|----------|-------------|
-| `shared` | `IsolationShared` | All agents edit the same files in a single workspace. |
-| `worktree` | `IsolationWorktree` | Each agent works in its own checkout, merged back on completion. |
-
-Default: `shared` (applied by `ApplyDefaults()`).
-
-**File locks are mandatory in every mode.** `Acquire` refuses a path whose
-lease is live and held by another agent whoever asks, and the isolation mode
-is recorded on the lock as provenance rather than consulted to decide it
-(`pkg/orchestration/file_lock_store.go`). Worktree mode once made the lock
-advisory — a second agent took it with only a warning logged — on the
-reasoning that separate worktrees cannot collide on a file. Three things are
-wrong with that reasoning:
-
-- The service locks an opaque `(tenant, project, path)` triple. It cannot tell
-  a path a per-agent worktree privatises from one that stays shared, and the
-  shared surfaces are not marginal: refs, the object database and a
-  submodule's checkout are shared by construction however the working
-  directories are split.
-- An override rebound the lock key to the newcomer's lease while the original
-  holder, told nothing, still believed it held the lock. The original holder's
-  `Release` then revoked the *newcomer's* lease and deleted the newcomer's
-  lock mid-edit; its `Renew` extended a lease it did not hold; and the fencing
-  token recorded for the key described only the last writer.
-- Nothing in the daemon provisions a worktree. The daemon hands a container a
-  workspace spec and the container clones (`pkg/orchestration/workspace_spec.go`),
-  so `isolation: worktree` names a mechanism that is not there. Weakening a
-  lock against that promise is the worse failure, because it is silent.
-
-The semantics are asserted under both modes in
-`pkg/orchestration/file_lock_test.go`; reintroducing the mode-check fails
-`TestFileLock_Acquire_LiveLockOfAnotherAgentIsRefusedInEveryIsolationMode`.
-
-### Shared Mode
-
-All agents operate on the same filesystem directory. Concurrent edits to the same file will cause data corruption unless coordinated.
-
-**Requirements:**
-- File locking must be enforced (use `quicbaas_orch_file_lock` before editing)
-- Agents must check lock status before writing
-- The lead agent should assign non-overlapping file sets when possible
-
-**When to use:**
-- Simple workflows where agents work on different files
-- Small teams (2-3 agents) with clear task boundaries
-- When merge conflicts are unacceptable
-
-```
-/workspace/
-  main.go        <-- locked by agent-1
-  handler.go     <-- locked by agent-2
-  service.go     <-- unlocked (available)
-```
-
-### Worktree Mode
-
-Each agent receives its own git worktree branched from the main working tree. Changes are merged back after task completion.
-
-**Behavior:**
-- File locks are enforced exactly as in shared mode (see above)
-- Each agent's edits are isolated until merge
-- Merge conflicts are surfaced at merge time, not during editing
-
-**When to use:**
-- Large workflows with many agents editing overlapping files
-- When agents need to experiment without affecting others
-- When merge-at-completion is acceptable
-
-```
-/workspace/              <-- main worktree (lead agent)
-/workspace/.worktrees/
-  agent-1/               <-- isolated copy
-  agent-2/               <-- isolated copy
-  agent-3/               <-- isolated copy
-```
-
-### Merge Conflict Handling (Worktree Mode)
-
-When a worktree is merged back:
-
-1. The orchestrator attempts a fast-forward merge
-2. If fast-forward fails, a three-way merge is attempted
-3. If conflicts occur, the lead agent (or a designated validator) receives the conflict details
-4. Resolution strategy depends on workflow configuration:
-   - **Manual**: Lead agent resolves conflicts
-   - **Rebase**: Worker rebases onto the latest main and retries
-   - **Abort**: The worker's changes are discarded
-
-### Configuration
-
-```yaml
-settings:
-  isolation: shared    # shared | worktree
-  file_locking:
-    lease_ttl: 5m      # More important in shared mode
-    heartbeat_interval: 30s
-    max_renewals: 60
-```
-
-### Decision Matrix
-
-| Factor | Shared | Worktree |
-|--------|--------|----------|
-| File conflict risk | High (mitigated by locks) | Low (isolated until merge) |
-| Lock enforcement | Mandatory | Mandatory |
-| Disk usage | 1x | Nx (one copy per agent) |
-| Merge step required | No | Yes |
-| Agent count | 2-3 recommended | Any |
-| Real-time visibility | Immediate | At merge time |
-
-
----
-
-## Multi-Host Coordination
-
-### Overview
-
-QuicBaaS supports three deployment modes that scale from a single laptop to a multi-datacenter Raft cluster. Agents (Claude Code, Codex, Ollama) do not need to run on QuicBaaS servers -- they connect over the network.
-
-### Mode 1: Standalone (Single Machine)
-
-A single QuicBaaS instance with PebbleDB storage coordinates all agents on the same machine. No cluster or network required.
-
-```
-+-- Laptop / Workstation ------------------------------------------+
-|                                                                   |
-|  Claude Code (lead + workers)                                     |
-|       |                                                           |
-|       +-- Hooks -> HTTP -> QuicBaaS (standalone, PebbleDB)        |
-|       +-- MCP Tools -> QuicBaaS (RAG, KV, secrets)                |
-|       +-- Channel <- QuicBaaS pushes events                       |
-|                                                                   |
-|  Ollama (local GPU or CPU)                                        |
-+-------------------------------------------------------------------+
-```
-
-Start with:
-
-```bash
-quicbaasd start
-```
-
-All communication is localhost. Hooks target `http://localhost:9090/api/v1/hooks/*`. The channel server runs in-process with no `--address` flag.
-
-### Mode 2: Remote Agents
-
-Agents run on machines without QuicBaaS installed. They connect to a remote QuicBaaS server over the network.
-
-```
-+-- Agent Machine (Mac) ---+     +-- Agent Machine (x86) --+
-|                           |     |                          |
-|  Claude Code              |     |  Claude Code             |
-|    Hooks -> HTTP ---------|--+  |    Hooks -> HTTP --------|--+
-|    MCP -> gRPC/QUIC ------|--+  |    MCP -> gRPC/QUIC -----|--+
-|    Channel <- ------------|--+  |    Channel <- -----------|--+
-|                           |  |  |                          |  |
-|  (no QuicBaaS installed)  |  |  |  (no QuicBaaS installed) |  |
-+---------------------------+  |  +--------------------------+  |
-                               v                                v
-         +--------------------------------------------------+
-         |  QuicBaaS Server (standalone or cluster)          |
-         |  KV, Messaging, RAG, Secrets, Task Store          |
-         +--------------------------------------------------+
-```
-
-#### Hook Configuration (Remote)
-
-Point hook URLs to the remote QuicBaaS server:
-
-```json
-{
-  "hooks": {
-    "TaskCreated": [
-      {
-        "hooks": [
-          {
-            "type": "http",
-            "url": "https://quicbaas-server.internal:9090/api/v1/hooks/task-created"
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-#### Workspace Configuration (Remote Fleet Node)
-
-A fleet node provisions every job workspace it runs under its own projects
-root; the server never names a path on the agent's host.
-
-```bash
-quicbaas fleet serve ... \
-  --work-dir /var/lib/quicbaas-agent \
-  --projects-root /srv/quicbaas/projects   # optional; default <work-dir>/projects
-```
-
-The root is admitted for mounts tenant-scoped, as the server's own projects
-root is, so it needs no `--allowed-mount-root` entry. It must survive
-restarts: a job whose checkout vanished is refused (`WorkspaceStaleError`)
-rather than re-cloned. See [sandbox.md § Agent-local workspaces](sandbox.md#agent-local-workspaces).
-
-#### Channel Configuration (Remote Proxy)
-
-The channel server runs locally on the agent machine as a stdio MCP process but connects to the remote QuicBaaS server for event sourcing:
-
-```
-Claude Code <--stdio--> ChannelServer <--gRPC/QUIC--> Remote QuicBaaS
-```
-
-```json
-{
-  "mcpServers": {
-    "quicbaas-channel": {
-      "command": "quicbaas",
-      "args": [
-        "channel", "serve",
-        "--address", "quicbaas-server.internal:9090",
-        "--enable-reply"
-      ],
-      "type": "stdio"
-    }
-  }
-}
-```
-
-#### MCP Tools (Remote)
-
-The MCP tool server also supports remote mode, connecting to QuicBaaS over gRPC/QUIC:
-
-```json
-{
-  "mcpServers": {
-    "quicbaas": {
-      "command": "quicbaas",
-      "args": ["mcp", "serve", "--address", "quicbaas-server.internal:9090"],
-      "type": "stdio"
-    }
-  }
-}
-```
-
-### Mode 3: Multi-Node Raft Cluster
-
-Full distributed mode with Raft consensus across multiple QuicBaaS nodes. Agents connect to any node.
-
-```
-  Agent Machine 1          Agent Machine 2          Agent Machine N
-  +------------+           +------------+           +------------+
-  |Claude Code |           |Claude Code |           |Claude Code |
-  | Hooks->HTTP|           | Hooks->HTTP|           | Hooks->HTTP|
-  | MCP->gRPC  |           | MCP->QUIC  |           | MCP->REST  |
-  | Channel<-  |           | Channel<-  |           | Channel<-  |
-  +-----+------+           +-----+------+           +-----+------+
-        |                        |                        |
-        v                        v                        v
-  +----------+  Raft  +----------+  Raft  +----------+
-  |QuicBaaS  |<------>|QuicBaaS  |<------>|QuicBaaS  |
-  |Node 1    |        |Node 2    |        |Node 3    |
-  +----------+        +----------+        +----------+
-```
-
-#### Raft Guarantees
-
-- **Task store** is replicated via Raft consensus. A task created on Node 1 is readable from Node 2 after commit.
-- **Messaging** channels are cluster-wide. Events published on any node reach all subscribers.
-- **RAG vectors** are stored in the replicated KV layer.
-- **Session metadata** (active sessions, health state) is replicated for failover.
-
-#### Network Partition Handling
-
-During a network partition:
-
-- Nodes in the majority partition continue serving reads and writes normally.
-- Nodes in the minority partition reject writes and serve stale reads (if configured for read-only degradation).
-- Hooks targeting a minority-partition node receive 503 responses. Claude Code retries or the agent's hook configuration should include multiple QuicBaaS endpoints.
-- When the partition heals, Raft reconciles state automatically.
-
-### Cross-Host Data Flow
-
-A task created on Host A and executed on Host B:
-
-1. **Host A**: Claude Code fires `TaskCreated` hook to QuicBaaS Node 1.
-2. **Node 1**: Stores task in Raft-replicated task store (status: `pending`). Publishes event to messaging channel `orchestrator:tasks:<team>`.
-3. **Node 2**: Messaging subscriber receives the event. Channel server on Host B pushes the event into Claude Code's session.
-4. **Host B**: Claude Code agent picks up the task, begins work.
-5. **Host B**: Claude Code fires `TaskCompleted` hook to QuicBaaS Node 2.
-6. **Node 2**: Marks task `completed` in the replicated store. Publishes completion event.
-7. **Host A**: Lead agent receives completion notification through its channel server.
-
-### Shared RAG Across Hosts
-
-RAG vectors are stored in the replicated KV/vector store. Any agent on any host can:
-
-- Index files via `quicbaas_rag_index_project` -- vectors replicate across nodes.
-- Query context via RAG-enabled prompts -- reads from the local node's replica.
-
-This means an agent on Host B benefits from codebase indexing performed by an agent on Host A without re-indexing.
-
-### Deployment Recommendations
-
-| Scale | Mode | Nodes | Notes |
-|---|---|---|---|
-| Solo developer | Standalone | 1 | No network, minimal config |
-| Small team, mixed hardware | Remote fleet nodes | 1 | Single QuicBaaS server, agents on any machine |
-| Production, HA | Raft cluster | 3+ | Odd number of nodes for quorum |
-| Multi-datacenter | Raft cluster | 5+ | Cross-region replication, latency-aware routing |
-
-
----
-
-## MCP Channel Server
-
-### Overview
-
-The channel server pushes events into active Claude Code sessions. While hooks flow from Claude Code to QuicBaaS (inbound), channels flow from QuicBaaS to Claude Code (outbound). This enables real-time coordination: task assignments, status updates, and cross-agent messaging arrive in the agent's context without polling.
-
-```
-QuicBaaS Messaging ──> ChannelServer ──stdio──> Claude Code Session
-                                     <──stdio── (reply tool)
-```
-
-Events appear as `<channel source="quicbaas">` tags inside the Claude Code session.
-
-### Architecture
-
-`ChannelServer` (`pkg/orchestration/channel_server.go`) implements the MCP protocol over stdio using JSON-RPC 2.0. Claude Code spawns it as a subprocess and communicates via newline-delimited JSON on stdin/stdout.
-
-The server runs two concurrent loops:
-
-- **Read loop** -- reads JSON-RPC requests from stdin (initialize handshake, tool calls, pings).
-- **Drain loop** -- dequeues buffered `ChannelEvent` structs and writes them as `notifications/claude/channel` JSON-RPC notifications to stdout.
-
-Events are buffered until the MCP initialization handshake completes. The default buffer size is 256 events.
-
-### Channel Server Modes
-
-#### Local Mode (in-process)
-
-The channel server subscribes directly to QuicBaaS messaging channels in the same process. No network required.
-
-```
-Claude Code <--stdio--> ChannelServer <--in-process--> QuicBaaS Messaging
-```
-
-Set `QuicBaaSAddress` to empty in the config.
-
-#### Remote Proxy Mode
-
-The channel server runs as a local process on the agent machine but connects to a remote QuicBaaS server via gRPC/QUIC for event sourcing. Acts as a thin proxy between Claude Code and the remote QuicBaaS instance.
-
-```
-Claude Code <--stdio--> ChannelServer <--gRPC/QUIC--> Remote QuicBaaS Server
-```
-
-Set `QuicBaaSAddress` to the remote server address.
-
-### Configuration
-
-#### ChannelServerConfig
-
-```go
-type ChannelServerConfig struct {
-    ServerName            string // MCP server name (channel source identifier)
-    Instructions          string // Added to Claude's system prompt
-    EnableReply           bool   // Enable the reply tool for two-way communication
-    EnablePermissionRelay bool   // Enable remote permission approval/denial
-    EventBufferSize       int    // Event channel buffer size (default: 256)
-    QuicBaaSAddress       string // Remote server address (empty = in-process)
-}
-```
-
-#### `.mcp.json`
-
-Register the channel server as an MCP server in your project:
-
-```json
-{
-  "mcpServers": {
-    "quicbaas-channel": {
-      "command": "quicbaas",
-      "args": ["channel", "serve", "--server-name", "quicbaas", "--enable-reply"],
-      "type": "stdio"
-    }
-  }
-}
-```
-
-For remote proxy mode:
-
-```json
-{
-  "mcpServers": {
-    "quicbaas-channel": {
-      "command": "quicbaas",
-      "args": [
-        "channel", "serve",
-        "--server-name", "quicbaas",
-        "--enable-reply",
-        "--address", "quicbaas-server.internal:9090"
-      ],
-      "type": "stdio"
-    }
-  }
-}
-```
-
-### CLI Command
-
-```bash
-quicbaas channel serve [flags]
-```
-
-| Flag | Default | Description |
-|---|---|---|
-| `--server-name` | `quicbaas` | MCP server name (appears as channel source) |
-| `--enable-reply` | `false` | Enable the reply tool for two-way communication |
-| `--enable-permission-relay` | `false` | Enable remote permission approval/denial |
-| `--buffer-size` | `256` | Event channel buffer size |
-| `--address` | (empty) | Remote QuicBaaS address (empty = in-process) |
-| `--instructions` | (empty) | Instructions added to Claude's system prompt |
-
-### Event Types
-
-Events pushed through the channel carry a content string and optional metadata:
-
-```go
-type ChannelEvent struct {
-    Content  string            `json:"content"`
-    Metadata map[string]string `json:"meta,omitempty"`
-}
-```
-
-Common event categories:
-
-| Event | Source | Description |
-|---|---|---|
-| Task assignment | Task store | A new task is available for this agent |
-| Task status change | Messaging | Another agent completed/failed a task |
-| Agent broadcast | Messaging | Cross-agent coordination message |
-| RAG update | Vector store | New codebase context indexed |
-
-Events are serialized as JSON-RPC notifications:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "method": "notifications/claude/channel",
-  "params": {
-    "content": "New task available: Implement WebSocket transport",
-    "meta": {
-      "task_id": "task_abc123",
-      "team_name": "platform-team",
-      "priority": "1"
-    }
-  }
-}
-```
-
-### Two-Way Communication (Reply Tool)
-
-When `EnableReply` is true, the channel server exposes a `reply` tool that Claude Code can invoke to send messages back through QuicBaaS messaging:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 5,
-  "method": "tools/call",
-  "params": {
-    "name": "reply",
-    "arguments": {
-      "channel": "orchestrator:tasks:platform-team",
-      "message": "Task task_abc123 accepted, starting work."
-    }
-  }
-}
-```
-
-The `ReplyHandler` callback processes replies. Set it before calling `Start`:
-
-```go
-srv.SetReplyHandler(func(ctx context.Context, channel string, message string) error {
-    return messagingSvc.Publish(ctx, channel, []byte(message))
-})
-```
-
-### MCP Initialization Handshake
-
-The channel server follows the standard MCP initialization sequence:
-
-1. Claude Code sends `initialize` request.
-2. Server responds with capabilities (including `claude/channel` experimental capability).
-3. Claude Code sends `notifications/initialized` notification.
-4. Server begins draining buffered events as channel notifications.
-
-Events queued before initialization completes are re-buffered and delivered once the handshake finishes.
-
-### Lifecycle
-
-- `NewChannelServer(config, reader, writer, logger)` -- creates the server.
-- `SetReplyHandler(handler)` -- registers the reply callback (before Start).
-- `Start(ctx)` -- blocks, running read and drain loops until context cancellation or Stop.
-- `PushEvent(ctx, event)` -- queues an event for delivery.
-- `Stop()` -- gracefully shuts down (idempotent).
-- `Initialized()` -- reports whether the MCP handshake completed.
-
-
----
+A workflow's `isolation` setting is validated and defaults to `shared`; the
+engine does nothing else with it. It creates no git worktree and merges no
+branches. Agents of one job share the job's workspace. The file lock service
+(`NewFileLockService`, defaults: lease 5 minutes, heartbeat 30 seconds, 60
+renewals) is a library that the server does not create, so nothing arbitrates
+two agents that write the same file: give parallel tasks separate files.
 
 ## Orchestration Persistence
 
@@ -2791,7 +1152,7 @@ implement a storage engine of its own.
 | --- | --- |
 | `NewProjectStore(kv, opts...)` | caller's KV |
 | `NewFleetRegistry(kv, opts...)` | caller's KV |
-| `NewTaskStore(kv, opts...)` | caller's KV |
+| `NewTaskStore(kv, arbiter, opts...)` | caller's KV |
 | `NewAgentStore(kv, opts...)` | caller's KV |
 | `NewInMemoryProjectStore()` | `kvstore.NewMemory()` |
 | `NewInMemoryFleetRegistry()` | `kvstore.NewMemory()` |
@@ -2812,7 +1173,12 @@ orch/projectname/{tenant}/{name}             -> projectID (name index)
 orch/agent/{tenant}/{agentID}                -> FleetNode (JSON)
 orch/task/{tenant}/{taskID}                  -> Task (JSON)
 orch/taskartifact/{tenant}/{taskID}/{name}   -> artifact payload (bytes)
+orch/task-source/{tenant}/...                -> task source index
 orch/session/{tenant}/{sessionID}            -> SessionRecord (JSON)
+orch/account/{tenant}/...                    -> pooled account
+orch/accountdefault/{tenant}/...             -> default account per provider
+orch/agentdef/{tenant}/...                   -> agent definition
+orch/agentpool/{tenant}/...                  -> agent pool
 ```
 
 Keys carry identifiers only — no secret, token or payload value is ever encoded
@@ -2846,10 +1212,7 @@ Cross-tenant access is prevented by construction, not by convention:
    [Encryption at rest](#encryption-at-rest)). The tenant segment is a label
    the router never reads. A verb that names tenant T while its context is
    scoped to another tenant would therefore file T's record in the wrong
-   namespace — the state go-quicbaas#535 measured: a pooled account tagged
-   `tenant_id=automatethethings`, physically in the system namespace,
-   listable by the admin who created it and invisible to the tenant's SDLC
-   module. Two controls close it. `service.AccountService` scopes every
+   namespace. Two controls close it. `service.AccountService` scopes every
    request's context to the request's tenant on **both** keys the router
    honours (`accountTenantContext`), so the system admin provisioning a
    tenant's account writes into that tenant's namespace. And
@@ -2858,12 +1221,6 @@ Cross-tenant access is prevented by construction, not by convention:
    so a mis-scoped caller fails loudly instead of reading or writing the
    wrong namespace. An unscoped context is served — in-process embedded
    callers and tests carry none.
-
-The store layer's own tests assert these properties directly, including the
-case where one tenant ID is a lexical prefix of another (`t1` and `t10`), and
-`pkg/service`'s tenant-namespace tests cross the boundary end to end: an
-account created through the service under a system context is selected by
-`AccountResolver` under the tenant's own context.
 
 ### Encryption at rest
 
@@ -2878,12 +1235,10 @@ so a barrier-isolated tenant's orchestration records live inside that tenant's
 own barrier with its own DEK and namespace. A sealed barrier tenant **fails
 closed** — the operation errors and never falls back to the shared store.
 
-Every qrdb node exposes a resolver since go-qrdb v0.10.0 (#41) — a
-seal-disabled node routes through a confined `"{tenant}/"` view of the shared
-store rather than a barrier — so the fallback to the raw platform shard is
-reached only on a storage-less boot, where the tenant-first key layout still
-keeps records separated. Anything reading IAM records from outside the IAM
-components goes through `Server.IAMKVStore()`, which is the same seam.
+A node with sealing disabled routes through a confined `"{tenant}/"` view of the
+shared store rather than a barrier. A server started without durable storage
+keeps orchestration state in memory and logs a warning; that state is lost at a
+restart.
 
 The routing store reads the request tenant from either the IAM or the
 orchestration context key, because the two packages deliberately keep separate
@@ -2894,8 +1249,7 @@ unexported keys carrying the same value.
 Every create, update and delete emits one `orchestration.StoreAuditEvent`
 through the `StoreAuditor` sink. The server binds that sink to the platform
 `iam.AuditLogger` (`pkg/server/orchestration_store_auditor.go`), so
-orchestration mutations land on the same tamper-evident trail as IAM changes —
-what FedRAMP AU-2/AU-3, PCI-DSS 10.2 and HIPAA 164.312(b) each require.
+orchestration mutations land on the same tamper-evident trail as IAM changes.
 
 - Rejected mutations are recorded with `Success: false`; a denied change is
   itself an auditable event.
@@ -2909,192 +1263,53 @@ what FedRAMP AU-2/AU-3, PCI-DSS 10.2 and HIPAA 164.312(b) each require.
 
 ### Concurrency
 
-`interfaces.KVStore` exposes no compare-and-swap verb, and neither does qrdb's
-re-exported `kvstore.KVStore`. Atomic transitions therefore use two mechanisms
+A record update is a read, a change and a guarded write. Two mechanisms work
 together:
 
-- a `keyedMutex` lock held across the whole read-modify-write, which makes the
-  update atomic against other writers **in this process**; and
-- the record's `Version` counter, which **detects** a writer that raced from
-  another process or Raft node and surfaces `ErrTaskVersionConflict`.
+- a `keyedMutex` per record orders the writers of **this process**; and
+- the store's compare-and-swap commits only over the value that was read, so a
+  writer on another node cannot be overwritten. A lost race is retried or
+  surfaces as `ErrTaskVersionConflict`; the task's `Version` counts its writes.
 
-Cross-record writes stay parallel. A true multi-writer CAS needs a
-compare-and-swap verb that qrdb's SDK does not currently re-export; when it
-does, the read-modify-write is replaced by it and `Version` keeps its meaning.
-
-### Still in memory
-
-Two orchestration components remain process-local and reset on restart:
-
-- the job KV store (`pkg/server/lifecycle_orchestration.go`), which also backs
-  the session event log — so `RecoverJobs` runs against a store that is empty
-  by construction at boot; and
-- the agent session store (`orchestration.NewInMemoryAgentStore`).
-
-Both are separate from the project, agent-registry and task state described
-here.
-
-The session event log is the full live transcript of a turn: backends stream
-`assistant_chunk`, `agent_thought` (chain-of-thought), `tool_invocation`, and
-`tool_result` events into it as they happen, rather than recording only the
-prompt and the final response.
-
+A task **claim** is decided separately, by a `TaskClaimArbiter` over go-qrdb's
+transaction plane, so two nodes that claim one task get one winner and the
+loser learns who holds it. Writes to different records stay parallel.
 
 ### Session records
 
 `AgentStore` (`NewAgentStore`) persists the durable description of an agent
 session: enough to address it after a restart and, for a persistent session, to
 reconstitute the agent process that served it. See
-session-resume.md.
+[Session lifecycle](#session-lifecycle). Backends stream a turn's text, reasoning,
+tool calls and tool results into the session event log as they happen.
 
 `ListAllSessions` is the one cross-tenant scan in the orchestration stores. It
 exists for boot-time restoration, which runs before any tenant context is
 available; every request-scoped caller uses the tenant-scoped `ListSessions`.
 
-
----
-
 ## Agent Identity and IAM Integration
 
-Orchestration agents do not currently have the service-account provisioning lifecycle this section used to describe. The planned lifecycle is not implemented: `provisionAgentIdentity()` and `revokeAgentIdentity()` do not exist, and `OrchestratorAuthService.CreateServiceAccount()` has no production caller. Keep any future wiring tied to the SDK boundary decision for IAM and credential verification; do not treat the planned service-account flow as current behavior.
+`AgentIdentity` names who a turn is charged to. Two parts of the code fill it:
 
-### What Fills `AgentIdentity` Today
+- **Fleet enrollment** (`pkg/fleet`). A daemon enrolls at
+  `POST /api/v1/fleet/enroll`, which registers or rotates an OIDC application
+  for it, and then takes tokens through `client_credentials`.
+- **The control loop.** It creates a record named `agent-<role>-<jobID>` in
+  memory with the workflow role and its `mcp_scopes`, and uses it only to
+  charge token usage. These scopes do not limit which MCP tools the agent sees.
 
-`AgentIdentity` is populated by two different mechanisms today:
-
-1. **Fleet daemon enrollment** -- `pkg/fleet.ProductionEnroller.buildIdentity` builds an `AgentIdentity` from persisted enrollment credentials and the token exchange that follows. It fills `AgentID`, `ServiceAccountID`, `TenantID`, `Role`, `Scopes`, `ClientID`, and `ClientSecret`; `OIDCSubject` remains empty. Those credentials come from `POST /api/v1/fleet/enroll`, where the REST handler registers or rotates an OIDC application with `pkg/iam.AppManager.RegisterAgentApp`. The live `client_credentials` flow validates the presented secret through `pkg/iam` OIDC application storage (`ValidateClientSecret`) against the OIDC application store, not through `OrchestratorAuthService` service accounts.
-2. **Orchestration control loop attribution** -- `pkg/orchestration.ControlLoop.handleAssign` creates a role-keyed in-memory `AgentIdentity` when a job assigns work. It fills `AgentID` as `agent-<role>-<jobID>`, plus `TenantID`, `Role`, and `Scopes` from the workflow role. It leaves `ServiceAccountID`, `OIDCSubject`, `ClientID`, and `ClientSecret` empty. The control loop uses that record only for `turnAttribution`, so token usage is charged to a stable agent ID.
-
-Spawned session authorization does not come from the control-loop `AgentIdentity`. It comes from the qrdb user record written by `pkg/iam.IdentityStore.EnrollAgentSessionIdentity` for the session certificate, with qrdb's canonical SPKI thumbprint binding and `AgentSessionGrant()` permissions.
-
-### Planned Service-Account Lifecycle (Not Implemented)
-
-The intended service-account lifecycle remains design intent only:
-
-| Phase | Planned action | Current status |
-|-------|----------------|----------------|
-| Provision | `provisionAgentIdentity()` creates an IAM service account through `OrchestratorAuthService.CreateServiceAccount()` | Not implemented; no such orchestration entry point exists |
-| Scope assignment | The service account receives role scopes from workflow YAML `mcp_scopes` | Not implemented for service accounts; the control loop only copies scopes into its in-memory attribution record |
-| Token issuance | A short-lived OIDC token is issued through `client_credentials` for that service account | Not implemented for service accounts; current `client_credentials` validates OIDC applications through `ValidateClientSecret` |
-| Session binding | The token is injected into the agent session context for MCP tool calls | Not implemented |
-| Cleanup | `revokeAgentIdentity()` revokes the token and deletes the service account | Not implemented; no such orchestration entry point exists |
-
-### Client Credential Storage
-
-The dormant `OrchestratorAuthService` service-account path stores client secrets as PBKDF2-HMAC-SHA256 digests. If that path is wired in the future, `CreateServiceAccount` and `RotateCredentials` return the client secret to the caller exactly once; what the store keeps in `ServiceAccount.SecretHash` yields no usable credential if compromised.
-The stored form is self-describing:
-
-```
-$pbkdf2-sha256$i=<iterations>$<base64 salt>$<base64 derived key>
-```
-
-Exactly one work factor is accepted, and a digest carrying any other iteration
-count is refused. That is a security property, not a simplification: an
-ineligible account is verified against a fixed-cost equalizer digest, so a
-record holding a cheaper work factor would answer measurably faster than an
-unknown client ID and disclose that it exists, while a dearer one would let a
-tampered record decide how long a request worker is occupied.
-
-**Raising the work factor therefore does not migrate existing secrets.** Digests
-at the previous count stop parsing, so they are treated as legacy and fail
-closed. The procedure is mandatory and deliberate:
-
-1. Raise `pbkdf2Iterations` and regenerate `timingEqualizerDigest` to match —
-   `TestTimingEqualizerDigest_MatchesCurrentParameters` fails until you do.
-2. Run `InvalidateLegacySecretHashes(ctx, tenantID)` for each tenant. Every
-   account written under the old count now reads as legacy and is cleared.
-3. Reissue with `RotateCredentials(ctx, accountID)` and distribute the new
-   secrets.
-
-Between steps 1 and 3 the affected service accounts cannot authenticate. This
-is cheap in practice because service accounts are short-lived machine
-identities the orchestrator creates and deletes per job, but it is a real
-outage for any long-lived account and has to be scheduled rather than
-discovered.
-
-PBKDF2 is also the only choice here that satisfies the repository's own
-compliance gate: CI runs under `GODEBUG=fips140=only`, and PBKDF2-HMAC-SHA256
-is approved under SP 800-132. The derivation uses the standard library's
-`crypto/pbkdf2`, which is served by the Go Cryptographic Module.
-
-Within the planned service-account path, `OrchestratorAuthService.AuthenticateServiceAccount(ctx, clientID, clientSecret)` is the verifier for a presented pair. It fails closed and is non-enumerating: an unknown client ID, a revoked or expired account, a legacy or cleared hash, and a wrong secret all return the same detail-free `*ServiceAccountAuthFailedError` and all perform exactly one key derivation, so neither the error nor the time taken reveals which client IDs exist. The specific reason goes only to the audit log. This is separate from today's OIDC application `client_credentials` path, which validates through `ValidateClientSecret`.
-
-#### Migrating pre-KDF records
-
-Service accounts written before the KDF landed stored the hex-encoded client
-secret in `SecretHash`, which is a recoverable credential rather than a digest.
-Those records are treated as compromised, never migrated in place:
-
-1. `AuthenticateServiceAccount` rejects any account whose stored hash does not
-   parse as a digest, and logs a warning naming the account.
-2. `InvalidateLegacySecretHashes(ctx, tenantID)` clears every legacy hash in a
-   tenant — revoked accounts included, since their stored secret is just as
-   readable — and reports how many it cleared. The accounts survive; their
-   credentials stop working.
-3. `RotateCredentials(ctx, accountID)` issues a fresh secret, hashed with the
-   current KDF, and hands the plaintext back to the operator once.
-
-### Scope-Based MCP Permissions
-
-Each agent role specifies `mcp_scopes` in the workflow YAML. These scopes follow the `resource:action` format:
-
-```yaml
-mcp_scopes: [orchestrator:read, kms:read, secrets:read]
-```
-
-The MCP server filters the tools/list response based on the agent's scopes. An agent only sees tools it is authorized to use. See MCP Permissions for details.
-
-### Permission Matrix by Role
-
-| Role | Typical Scopes | Purpose | Charter |
-|------|---------------|---------|---------|
-| lead | `orchestrator:read`, `orchestrator:write`, `agent:spawn`, `agent:prompt`, `agent:close` | Full orchestration control, manages other agents | `charter_lead` |
-| coder | `kms:read`, `secrets:read`, `orchestrator:read` | Read secrets and keys for development, read job status | `charter_worker` |
-| reviewer | `orchestrator:read` | Read-only access to review task status and artifacts | `charter_reviewer` |
-
-Each session starts with its charter from the job's `workflow` prompt set,
-chosen by what the session does (every worker role, whatever its name, gets
-`charter_worker`); an `agent` validator prompts with `charter_validator`. A
-role definition carries no `system_prompt` — the loader refuses one. See
-[../software-factory/prompt-sets.md](../software-factory/prompt-sets.md#role-charters).
-
-### Defining Custom Scopes in Workflow YAML
-
-Scopes are defined per agent role in the workflow definition:
-
-```yaml
-agents:
-  - role: lead
-    backend: claude
-    mcp_scopes:
-      - orchestrator:read
-      - orchestrator:write
-      - agent:spawn
-      - agent:prompt
-      - agent:close
-  - role: coder
-    backend: claude
-    mcp_scopes:
-      - kms:read
-      - secrets:read
-      - orchestrator:read
-  - role: auditor
-    backend: ollama
-    mcp_scopes:
-      - orchestrator:read
-      - audit:read
-```
-
-The `resource:action` format accepts any valid resource and action combination. The IAM system validates scopes against the registered resource types during service account creation.
-
-
----
+A spawned session is authorized by neither. Its permissions come from the user
+record that `IdentityStore.EnrollAgentSessionIdentity` writes for the session's
+certificate, with the grant of `AgentSessionGrant()`. The engine creates no
+service account for a role.
 
 ## Agent Client Protocol (ACP)
 
 ACP is an open standard ([agentclientprotocol.com](https://agentclientprotocol.com)) for communicating with AI coding agents. It defines a JSON-RPC 2.0 based protocol for session management and prompt execution over stdin/stdout.
 
-go-quicbaas implements an ACP client through the `ACPBackend` and `StdioTransport` types in `pkg/orchestration` (`acp_backend.go` and `transport.go`).
+go-quicbaas implements an ACP client through the `ACPBackend` and `StdioTransport` types in `pkg/orchestration` (`acp_backend.go` and `transport.go`). Claude Code is driven over its own
+stream-json protocol and Codex through one `codex exec` per turn
+(`CodexExecBackend`), so on the server only OpenCode speaks ACP JSON-RPC.
 
 ### Architecture
 
@@ -3108,7 +1323,7 @@ ACPBackend (session management)
 StdioTransport (JSON-RPC over stdio)
     |
     v
-Agent subprocess (Claude Code, Codex, etc.)
+Agent subprocess (OpenCode)
 ```
 
 The `ACPBackend` manages sessions as a `sync.Map` of `acpSession` structs. Each session owns a `StdioTransport` connected to a single agent subprocess.
@@ -3136,119 +1351,17 @@ The `ACPBackend` manages sessions as a `sync.Map` of `acpSession` structs. Each 
 
 ### Session Lifecycle
 
-#### 1. Initialize
+One request and one answer per step, all in camelCase:
 
-The first message sent after subprocess start. Establishes the ACP connection.
+| Step | Method | Parameters | Result |
+|------|--------|------------|--------|
+| 1 | `initialize` | `protocolVersion`, `clientInfo` (`name`, `version`), `capabilities` | `protocolVersion`, `agentCapabilities`, `agentInfo` |
+| 2 | `session/new` | `cwd`, `mcpServers`, `model`, `systemPrompt` | `sessionId` |
+| 3 | `session/prompt` | `sessionId`, `prompt` (a list of `type` and `text`) | `sessionId`, `content`, `model`, `stopReason`, `usage` |
+| 4 | `session/close` | `sessionId` | none: it is a notification |
 
-```json
-// Request
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "method": "initialize",
-  "params": {
-    "client_info": {
-      "name": "go-quicbaas",
-      "version": "1.0.0"
-    }
-  }
-}
-
-// Response
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "server_info": {
-      "name": "claude-code",
-      "version": "1.0.0"
-    },
-    "capabilities": {},
-    "instructions": ""
-  }
-}
-```
-
-#### 2. Session New
-
-Creates a named session with optional system prompt, model, MCP servers, and working directory.
-
-```json
-// Request
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "session/new",
-  "params": {
-    "system_prompt": "You are a Go backend engineer.",
-    "model": "claude-sonnet-4-20250514",
-    "work_dir": "/home/user/project",
-    "mcp_servers": [
-      {
-        "name": "quicbaas",
-        "command": "quicbaas",
-        "args": ["mcp", "serve"]
-      }
-    ]
-  }
-}
-
-// Response
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "result": {
-    "session_id": "sess_abc123"
-  }
-}
-```
-
-#### 3. Session Prompt
-
-Sends a prompt to an existing session. The agent processes the prompt and returns content blocks.
-
-```json
-// Request
-{
-  "jsonrpc": "2.0",
-  "id": 3,
-  "method": "session/prompt",
-  "params": {
-    "session_id": "sess_abc123",
-    "prompt": "Add unit tests for the UserService."
-  }
-}
-
-// Response
-{
-  "jsonrpc": "2.0",
-  "id": 3,
-  "result": {
-    "session_id": "sess_abc123",
-    "content": [
-      {"type": "text", "text": "I've added tests in user_service_test.go..."}
-    ],
-    "model": "claude-sonnet-4-20250514",
-    "stop_reason": "end_turn"
-  }
-}
-```
-
-#### 4. Session Close
-
-Terminates a session. Sent as a notification (no response expected).
-
-```json
-{
-  "jsonrpc": "2.0",
-  "method": "session/close",
-  "params": {
-    "session_id": "sess_abc123"
-  }
-}
-```
-
-After the notification, the transport is closed (stdin EOF, SIGTERM, then SIGKILL after 5s timeout).
+While a prompt runs, the agent sends `session/update` notifications with text
+and tool calls. After `session/close` the transport is shut down.
 
 ### Turn Contract
 
@@ -3300,7 +1413,7 @@ The stream-json and one-shot paths normalise a completed turn to
 identically. An agent-reported stop reason (for example `max_tokens`) is always
 preserved; the CLI prints it whenever it is not an ordinary end of turn.
 
-#### Tool use in a turn's content (go-quicbaas#799)
+#### Tool use in a turn's content
 
 `PromptResponse.Content` holds every block of the turn, in order. Text
 blocks carry their words. A `tool_use`, `tool_result`, `thinking` or
@@ -3334,69 +1447,876 @@ The sdlc turn census (`pkg/sdlc/turn.go`) takes its tool count from
 classified as a non-answer, because "used no tool" is one of that rule's
 measured conditions.
 
-### Protocol Types
-
-#### Core Message Types
-
-| Type | Description |
-|------|-------------|
-| `JSONRPCMessage` | Base JSON-RPC 2.0 envelope with `jsonrpc`, `id`, `method`, `params`, `result`, `error`. |
-| `JSONRPCError` | Error object with `code`, `message`, `data`. |
-| `InitializeParams` | Client info sent during connection init. |
-| `InitializeResult` | Server info and capabilities returned from init. |
-| `SessionNewParams` | System prompt, model, MCP servers, work dir. |
-| `SessionNewResult` | Contains the assigned `session_id`. |
-| `SessionPromptParams` | Session ID and prompt text. |
-| `SessionPromptResult` | Content blocks, model, stop reason. |
-| `SessionCloseParams` | Session ID to close. |
-
-#### Event Types
-
-| Type | Description |
-|------|-------------|
-| `SessionUpdate` | Event from agent during prompt execution. Contains content or a tool call. |
-| `ToolCall` | Agent requesting tool execution: `id`, `name`, `arguments`. |
-| `ToolResult` | Response sent back to agent: `tool_call_id`, `content`, `is_error`. |
-| `ContentBlock` | One block of a turn: `type` (`text`, `tool_use`, `tool_result`, `thinking`, `unreadable`), `text` for words, and `tool_name`, `tool_use_id`, `is_error` and `bytes` for the rest. |
-
-### Callback Handling
-
-During prompt execution, agents may issue callbacks requesting file system operations or permissions. The `CallbackHandler` processes these.
-
-#### Supported Callbacks
-
-| Callback | Arguments | Description |
-|----------|-----------|-------------|
-| `fs/read_text_file` | `path` (string) | Read a file and return its contents. |
-| `fs/write_text_file` | `path` (string), `content` (string) | Write content to a file. |
-| `session/request_permission` | `path` (string, optional) | Request permission for an operation. Auto-approved if path is within allowed directories. |
-
-#### IAM Enforcement
-
-The `CallbackHandler` enforces path-based access control:
-
-1. Allowed paths are configured at handler creation via `NewCallbackHandler(allowedPaths)`.
-2. All paths are resolved through `filepath.EvalSymlinks` to prevent symlink traversal.
-3. `filepath.Rel` is used to verify the target path does not escape allowed directories (no `..` prefix).
-4. For files that do not yet exist (write operations), the parent directory is resolved instead.
-
-Unauthorized access returns an error result: `"access denied: path outside allowed directories"`.
-
-```go
-handler := acp.NewCallbackHandler([]string{
-    "/home/user/projects/myapp",
-    "/tmp/agent-workspace",
-})
-
-result, err := handler.HandleCallback(ctx, toolCall)
-```
-
 ### Transport Details
 
 - **Protocol:** JSON-RPC 2.0 over newline-delimited JSON on stdin/stdout.
-- **Stderr:** Discarded (piped to `io.Discard`) to prevent blocking.
+- **Stderr:** Written to a temporary file (`acp-stderr-*.log`), so a full pipe never blocks the agent.
 - **ID generation:** Atomic int64 counter, monotonically increasing.
 - **ID matching:** JSON numbers unmarshal as `float64`; the transport handles both `float64` and `int64` ID types.
 - **Pending requests:** Stored in a `sync.Map` keyed by request ID, with buffered channels (capacity 1) for responses.
 - **Shutdown sequence:** Close stdin, close done channel, drain pending channels, SIGTERM, wait 5s, SIGKILL.
-- **Environment:** Subprocess inherits `os.Environ()` plus any additional env vars from the spawn request.
+- **Environment:** The daemon's environment without its `CLAUDE_*` variables, plus the variables of the spawn request.
+
+## Sandboxed Agent Execution
+
+How a spawn becomes a container, what the container gets, and what happens when
+it cannot be one.
+
+- Policy semantics (`required` / `preferred` / `opt-in`, tenant overrides) —
+  [Sandbox Policy Reference](../agent-fleet/engineering.md#policy)
+- Network isolation — [Sandbox Network Reference](../agent-fleet/engineering.md#network)
+- Bind-mount allowlist — [Bind-Mount Allowlist Reference](../agent-fleet/engineering.md#bind-mount-allowlist)
+- Image integrity (a separate axis) — [Container Trust](#container-trust)
+- Where the checkout physically lives, and what bounds it —
+  [Workspace Storage Tiers](../software-factory/storage-tiers.md)
+
+### The rule
+
+**`required` fails closed.** A spawn whose effective sandbox mode is `required`
+either runs in a container or returns a typed
+`orchestration.SandboxModeViolationError`. It never degrades to a host process.
+
+### How a spawn is routed
+
+The sandbox mode is resolved first, and it selects the path:
+
+| Effective mode | Backend | Path | Process |
+|---|---|---|---|
+| `required` | CLI mode (`claude`) | `spawnContainerCLI` | agent CLI as the container's command |
+| `required` | ACP JSON-RPC (`opencode`) | `spawnContainerJSONRPC` | ACP peer as the container's command |
+| `required` | exec (`codex` on `fleet serve`) | `spawnContainerExec` | the container is the session; each turn is a command run in it |
+| `required` | any, no container runtime | — | `SandboxModeViolationError` |
+| `none` / `default` | CLI mode, persistent | `spawnCLI` | host subprocess |
+| `none` / `default` | CLI mode, one-shot | `spawnOneShotCLI` | a fresh host process per prompt |
+| `none` / `default` | ACP JSON-RPC | `spawnJSONRPC` | host subprocess |
+
+`SandboxModeDefault` is resolved against the policy by
+`Runtime.Spawn` (remote daemon) or `Orchestrator` (control plane) before the
+backend is reached, so the backend only ever sees `required` or `none`. The
+legacy `Sandboxed: true` flag maps to `required` via
+`SpawnRequest.EffectiveSandboxMode()`.
+
+The resume path (`resumeStarter`) applies the identical ordering: a sandboxed
+session is reconstituted in a fresh container, never as a host process.
+
+### The containerized CLI session
+
+`spawnContainerCLI` speaks exactly the protocol `spawnCLI` speaks — Claude
+Code's `--print --input-format stream-json --output-format stream-json` — over
+the stdio of a container instead of the stdio of a subprocess. The argument
+vector is built by the same `cliArgs`, and the opening exchange by the same
+`openStreamJSON`, so a session cannot behave differently because it was
+sandboxed.
+
+What the container gets:
+
+| | How |
+|---|---|
+| **Credential** | Container **environment**, written by the runtime to a private 0600 `--env-file`. Never a bind-mounted file, never a value in argv (`/proc/<pid>/cmdline` is world-readable). |
+| **Workspace** | Bind-mounted at `/workspace` from a host path the mount policy authorized *before* the backend was called. |
+| **Extra mounts** | Only those the mount policy authorized; appended verbatim. |
+| **Network** | The daemon's configured `--sandbox-network`. |
+| **Identity** | The daemon's own `uid:gid` — never root. Files written through a bind mount are therefore owned by the daemon, and Claude Code still accepts its tool grant (it refuses `--dangerously-skip-permissions` at uid 0). Privilege is reached by passwordless `sudo` inside the image instead. |
+| **Tool grant** | `--dangerously-skip-permissions`, because the container **is** the boundary. See below. |
+| **Lifetime** | `docker run -i --rm`, detached from the Spawn RPC context and torn down by `Close`. |
+
+Both container paths build their spec through one function,
+`ACPBackend.sandboxSpec`, so a change to the isolation cannot reach one protocol
+and miss the other.
+
+#### One reader per session, and the replies it is owed
+
+The agent's stdout is read by **exactly one goroutine** for the life of the
+session (`streamJSONReader`), which feeds one channel every consumer takes
+records from. A `bufio.Scanner` is not safe for concurrent use, and the
+stream's order carries meaning: a `result` belongs to the prompt written
+before it.
+
+The session counts the replies still owed (`pending`): one when the open
+handed the session over with the handshake reply still in flight, and one for
+every turn whose caller gave up on its context before the reply. A prompt
+**settles what is owed before it writes** — reads up to and including each
+owed `result` — so every result is attributed to the prompt that asked for it.
+A caller that gives up leaves the records where they are; nothing is read
+behind anyone's back, and nothing is lost.
+
+#### Full control inside the container
+
+**The container is the boundary, and a second boundary inside it only costs
+attempts.** A sandboxed session has its own root filesystem, its own network
+policy, its own memory cgroup and no credential the engine did not put there.
+The operator exercises authority by deciding that the session is containerized
+at all — not by rationing tools inside it.
+
+Two things follow:
+
+**The tool grant is `--dangerously-skip-permissions`, not
+`--permission-mode acceptEdits`.** `acceptEdits` grants the file-editing tools
+and withholds Bash, so a containerized worker could edit files and run nothing
+— no build, no test, no `git diff` — and in a non-interactive `--print` session
+there is nobody to approve the command it would have to ask for.
+
+`WorkerSpawnArgs(backend, sandboxed)` (`pkg/orchestration/worker_spawn.go`)
+returns the wide grant only for a request whose own `SandboxMode` is
+`SandboxModeRequired`. An unresolved mode takes the host grant, because the
+narrower grant is the safe reading of an answer that is not yet known, and a
+host session keeps `acceptEdits` — the operator's `ExecutionGuard` allowlist
+remains the authority for what runs on the daemon.
+
+**A role narrows itself by stating its own grant.** `ApplyWorkerSpawnEnvironment`
+leaves an `ExtraArgs` that already names a permission mode alone, and that is
+the opt-out triage uses (`pkg/sdlc/triage_runner.go`): triage reads a repository
+at its default branch and writes nothing, so it keeps the narrower grant even
+though it is containerized.
+
+**Privilege is passwordless `sudo`, not `USER root`.** The image installs `sudo`
+with `ALL ALL=(ALL:ALL) NOPASSWD: ALL`, so the agent installs a toolchain the
+image does not carry with `sudo apk add` and runs anything else it needs. Root
+was rejected for two concrete reasons:
+
+- **File ownership on bind mounts.** Anything root writes through a bind mount
+  is root-owned on the host, and a root-owned tree in the workspace root is one
+  the daemon can neither clean up nor re-clone into. The ephemeral storage tier
+  moves the checkout to a tmpfs and narrows this, but the tier is per project.
+  The two remaining bind mounts — the workspace spec staging directory and the
+  signing agent's socket — are mounted **read-only**, so no bind mount can
+  receive an agent's write at all.
+- **The tool grant itself.** Claude Code refuses
+  `--dangerously-skip-permissions` at uid 0, so a root container would have
+  taken back the grant that makes the agent useful.
+
+**The uid must exist in the image's `/etc/passwd`, and that is load-bearing.**
+`git` invokes `ssh-keygen` for every `gpg.format=ssh` signature, `ssh-keygen`
+calls `getpwuid`, and without an entry it exits `"No user exists for uid"` — so
+**every signed commit fails**, after the work is done and before it is pushed.
+`sudo` resolves the invoking user the same way and refuses outright. The image
+takes the uid as `AGENT_UID`, and the build asserts both properties as the uid
+the spawn will run as: a real signed commit with a real read-back verification,
+and `sudo -n apk add`. `make test-worker-image` asserts the same three
+properties against the built image, plus that a bind-mounted write stays owned
+by the spawning uid.
+
+#### The boundary around root
+
+Passwordless `sudo` makes root inside the container reachable by design, so
+**what root holds there is the width of the boundary**. Docker's own default is a wide
+capability set and no process bound.
+
+Every sandboxed container runs under one privilege policy,
+`orchestration.SandboxSecurity` (`pkg/orchestration/sandbox_security.go`):
+
+```
+--cap-drop ALL
+--cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETGID --cap-add SETUID
+--pids-limit 4096
+--ulimit memlock=4294967296:4294967296
+```
+
+It is applied in the places every sandboxed spawn builds its spec:
+`ACPBackend.sandboxSpec`, shared by the CLI, JSON-RPC and exec transports;
+the orchestrator's detached sandbox (`spawnSandboxedSession`); and the
+OpenVINO/ollama-agent/vLLM tool container. So the embedded fleet node and a remote
+`quicbaas fleet serve` get it through the same code. The policy **overrides**
+the spec. A caller's `ContainerConfig` cannot ask for `--privileged`, a wider
+capability set, a different process bound or its own ulimits.
+`ContainerSpec.PidsLimit` and `ContainerSpec.Ulimits` are measured by
+`ContainerConfigDigest`, like the capability lists.
+
+**Each add-back is there because a command fails without it:**
+
+| Missing        | What fails                                                               |
+|----------------|--------------------------------------------------------------------------|
+| `SETUID`       | `sudo: setresuid() [0, 0, 0] -> [1000, -1, -1]: Operation not permitted` |
+| `SETGID`       | `sudo: unable to change to root gid: Operation not permitted`            |
+| `CHOWN`        | `apk: ERROR: Failed to set ownership on etc/.apk.…`                      |
+| `FOWNER`       | `apk: ERROR: Failed to preserve modification time on etc/.apk.…`         |
+| `DAC_OVERRIDE` | root writing a file whose mode bits exclude it, e.g. the agent's 0600 files |
+
+`NET_RAW`, `MKNOD`, `SETFCAP`, `SYS_CHROOT`, `KILL`, `AUDIT_WRITE`,
+`NET_BIND_SERVICE`, `FSETID` and `SETPCAP` are dropped. `sudo mknod` is refused.
+`ping` still works through the kernel's unprivileged ICMP sockets. Add a
+capability back only for a command shown to fail without it.
+
+**Two things are deliberately not done.** No `--security-opt` of any kind, so
+the runtime's default seccomp and AppArmor profiles stay in force. And no
+`no-new-privileges`: that flag stops a setuid binary from gaining privilege,
+and `sudo` is a setuid binary.
+
+**The pids limit counts threads as well as processes.** Go's thread
+count grows with the host's core count, and the agent CLI, `gopls` and
+`golangci-lint` run alongside the tests, so the default is 4096. A fork past the limit fails with `EAGAIN` inside the
+container. It does not use up the host's pid space.
+
+**Locked memory gets the CI runners' limit**. Docker's
+default `RLIMIT_MEMLOCK` is 8 MiB. A suite that holds its secrets in `mlock`ed
+memory runs out after a few hundred keys, so it failed in the worker and passed
+in CI. Root in the worker cannot raise the hard limit, because that takes
+`CAP_SYS_RESOURCE`, which the policy drops. So every sandboxed container gets
+`memlock=4294967296` soft and hard (4 GiB), what the CI runners pass. Locked
+pages still count against the container's memory cgroup, so the limit grants
+no memory the container did not already have.
+
+**Configuration** (operator only; a spawn request cannot change it):
+
+| Where                          | Capabilities                              | Pids limit                           | Ulimits                                  |
+|--------------------------------|-------------------------------------------|--------------------------------------|------------------------------------------|
+| Embedded fleet node (`server.embedded_fleet_node`) | `sandbox_cap_add: [...]`         | `sandbox_pids_limit: N`              | `sandbox_ulimits: ["memlock=N"]`         |
+| Remote fleet node config            | `sandbox_cap_add`                         | `sandbox_pids_limit`                 | `sandbox_ulimits`                        |
+| `quicbaas fleet serve`         | `--sandbox-cap-add CHOWN,...` (repeatable) | `--sandbox-pids-limit N`             | `--sandbox-ulimit name=soft[:hard]` (repeatable) |
+| Fleet node daemon unit / image env  | `QUICBAAS_SANDBOX_CAP_ADD`                | `QUICBAAS_SANDBOX_PIDS_LIMIT`        | `QUICBAAS_SANDBOX_ULIMITS`               |
+
+An empty capability list keeps the default set. A non-empty one **replaces**
+it. Ulimits use the runtime's own `name=soft[:hard]` syntax and apply **by
+name** over the default: an entry naming `memlock` replaces the 4 GiB default,
+any other name is added. `ALL`, a malformed capability, a negative limit, an
+unknown ulimit, a soft limit above its hard limit and a ulimit named twice are
+refused at startup, not at the first spawn. There is no "unlimited".
+
+`make test-worker-image` — and the daemon's worker image refresh gate, which
+runs the same probes (`deployments/agents/software-factory-worker/probes.go`) —
+proves the policy against the built image. The probe runner renders the flags
+with the same two calls the spawn makes (`SandboxSecurity.Apply`,
+`ContainerSpec.PrivilegeRunArgs`), so the gate cannot check a policy production
+does not use. It asserts that `sudo apk add` works, that root's `CapEff` is exactly `0xcb` (no
+`NET_RAW`, no `MKNOD`), that `mknod` is refused, and, using
+`pids-limit-probe.py` under a lowered bound, that a fork past the limit gets
+`EAGAIN` and the container recovers after its processes are reaped. It also
+checks that `ulimit -l` reports the policy's memlock, soft and hard, and that
+64 MiB can really be locked. The runner takes the expected value from the
+policy it launches the probe under, so the number is not written down twice.
+
+#### The worker image
+
+The image must carry the agent CLI on the `PATH` of the uid the daemon runs as.
+The spawn clears the image's `ENTRYPOINT` and supplies its own command, so an
+image entrypoint never runs — see
+`deployments/agents/software-factory-worker/Dockerfile`, built by
+`make build-worker-image`.
+
+**It must also carry the toolchain the binding's verification commands need**,
+because those commands run inside this container too
+(`ContainerRuntime.Exec`), not on the daemon host. For a Go project that is
+`git`, `ssh`, `make`, the Go toolchain, a C compiler for `go test -race` — and
+**`golangci-lint`, `gosec` and `govulncheck`**, which are what `make lint`,
+`make check` and `make security` are made of. An image missing them does not
+fail visibly: `make lint` exits non-zero with *"golangci-lint is required but
+not installed"* on a tree that is perfectly clean, so every review round fails
+and every Go job escalates to a human. Where `make lint`
+also lints workflows it needs **`actionlint`** and **`shellcheck`**: without
+shellcheck actionlint silently skips every SC* rule, so the fleet's target
+fails closed on a clean tree. The
+image carries both at the Makefile's `ACTIONLINT_VERSION` /
+`SHELLCHECK_VERSION`.
+
+**And the build's own tools, GNU where the Makefile assumes GNU.** A project
+that embeds a frontend copies it with `rsync`; its Makefile checks use
+`grep --include`, `--exclude-dir` and `-E`, which busybox grep rejects — and a
+rejected grep inside a `|| true` pipeline *passes* a security check that never
+ran. The image carries GNU `grep` and `rsync`, and sets **no `NODE_ENV`**:
+under `NODE_ENV=production` `npm ci` omits devDependencies, `tsc` never
+installs, and `make build` fails on a missing module.
+It also carries `pkgconf`, `gtk+3.0-dev` and `webkit2gtk-4.1-dev`, because
+`make build` links the client with its embedded desktop GUI and `build-cli`
+guards that with `pkg-config --exists webkit2gtk-4.1` — the same packages CI's
+Build job installs, for the reason CI gives: provision the toolchain rather
+than narrow what the gate covers. `make test-worker-image` probes all of
+these. The cheapest way to find the next gap is to run the project's
+`make build` inside the image on a clone of main:
+
+```sh
+docker run --rm -e HOME=/tmp -v "$PWD":/src:ro \
+  quicbaas-software-factory-worker:<tag> \
+  sh -lc 'git clone -q /src /tmp/w/p && cd /tmp/w/p && make build'
+```
+
+They are installed **at `$(go env GOPATH)/bin`, not merely on the `PATH`**. A Go
+project's Makefile resolves the linter as `$(shell go env GOPATH)/bin/golangci-lint`
+and `test -x`es it, so a binary reachable only through `PATH` still reads as
+missing. The image therefore declares `GOPATH` rather than inheriting it from a
+`$HOME` the spawn does not promise.
+
+**The versions are the repository's, passed in at build time.** `make
+build-worker-image` supplies `GOLANGCI_VERSION`, `GOSEC_VERSION` and
+`GOVULNCHECK_VERSION` from `pkg/version/toolchain.mk`, which the Makefile
+includes and the daemon's worker image refresh embeds — the same variables CI reads
+(`make print-GOLANGCI_VERSION`) and `make install-tools` installs. There is one
+copy of each pin in the repository, because a worker that lints with a
+different version than CI produces a review verdict the merge then contradicts.
+`make test-worker-image` proves it on the built image: the tools resolve where a
+Makefile looks for them, `golangci-lint` reports the pinned version, and it
+lints a vendored module clean **and** reports a finding on a bad one, with the
+container on `--network none`.
+
+Trivy — the fourth member of `make security` — is deliberately **not** in the
+image: it downloads a vulnerability database on every run, so in a sandbox whose
+network policy is the operator's to decide it would fail for the environment
+rather than for the diff. A binding that needs it must name an image carrying it.
+
+#### No supervisor, by design
+
+A containerized session has no `*exec.Cmd`: the `docker run` process belongs to
+the container runtime, which returns pipes, a container id and a `Wait` that
+reaps the client. The session calls that `Wait` once, when it is torn down, so
+an exited client never stays a zombie of the daemon. There is still no
+`procReaper` watching the process, and a containerized agent's death is
+observed as EOF on its stdio rather than as an exit code. It is reported as
+`ContainerStreamClosedError`, which names the container and the image and
+deliberately carries **no** exit code — a fabricated `0` would read as success.
+Host sessions keep the supervisor and `StreamJSONProcessExitedError`
+(exit code + stderr tail) unchanged.
+
+### The container id is load-bearing
+
+`Session.ContainerID` is what lets the sdlc runner run the checkout, the
+verification commands and the publish *inside* the sandbox
+(`ContainerRuntime.Exec`). A worker session that reports no container id is
+refused by the runner before it is prompted. If a required spawn comes back with
+an empty `ContainerID`, the sandbox was not applied — treat it as a security
+defect, not a cosmetic one.
+
+### Agent-local workspaces
+
+A spawn **names** the directory its session works in; it never gives a host
+path. The host that executes the session — this daemon's in-process backend or
+a fleet node (`quicbaas fleet serve`) — provisions it under **its own**
+projects root and reports where:
+
+```
+<projects_root>/<tenant_id>/<project_id>/workspace/<key>          # the checkout, mounted at /workspace
+<projects_root>/<tenant_id>/<project_id>/workspace/quicbaas-workspace-*   # the spec, read-only at /run/quicbaas/workspace
+```
+
+| Piece | Where it lives |
+|---|---|
+| `SpawnSessionRequest.Workspace` (`tenant`, `project`, `key`) | the spawn; mutually exclusive with `WorkDir` |
+| workspace spec (`WorkspaceSpecFiles`) | decided on the daemon, carried on the authenticated spawn RPC, **written by the executing host** beside the workspace; never serialized into a durable record. It carries no forge token: a spec that names one among its files is refused |
+| forge token | held by the daemon and delivered per session to a tmpfs inside the container — [the forge credential](engineering.md#the-forge-credential) |
+| `WorkspaceManager.ProvisionSession` | the one provisioner, run by the daemon for in-process spawns and by every agent for its own |
+| `SpawnSessionResponse.Workspace` (`agent_host`, `key`, `dir`) | reported back; `dir` is recorded as the session's `WorkDir` |
+| `JobStatus.WorkspacePin` | the job's first placement, stored **strictly** the moment the spawn returns — before the checkout. A store that refuses it closes the session and returns `WorkspacePinPersistError` (parked), so no checkout is ever made that a recovery could not locate |
+
+**Workspace keys.** Delivery `<task>-a<attempt>` (one checkout per attempt,
+shared by its rounds and rolled-over sessions), review `review-<pr>-<head>`,
+triage `triage-<project>`.
+
+**A job stays where its checkout is.** `JobRun.Spawn` stamps every later spawn
+of the job that names a workspace — the next review round, a session rolled over
+on a full context, the respawn after a daemon restart — with the job's pin. The
+orchestrator resolves a pinned spawn with **strict** host affinity to that agent
+(or to the in-process backend when the daemon holds it) and checks the result
+after resolution, because the dispatcher's soft fallback (an offline pinned host
+falls through to the in-process backend) is exactly a fresh clone somewhere
+else. What cannot be honoured is refused, typed, before any container starts:
+
+| Refusal | When |
+|---|---|
+| `WorkspaceFleetNodeUnavailableError` | the pinned agent is deregistered, offline, or no longer serves the backend — or it resolved (heartbeat still fresh) and then never answered the spawn |
+| `WorkspaceStaleError` | the pinned agent is there but the checkout is not where the pin says (removed, or its projects root moved) |
+| `SessionWorkspaceUnsupportedError` | the executing host has no projects root, or is an agent build that predates named workspaces (the daemon closes that session again) |
+| `SessionWorkspaceTenantError` | the workspace names a tenant other than the one the spawn runs under |
+| `WorkspaceLinkError` | a level of the workspace is a symbolic link |
+
+All unwrap to `orchestration.ErrSessionWorkspace`, which crosses the agent
+wire as spawn-fault evidence (`session_workspace`), and the sdlc runners report
+them as `WorkspaceUnavailableError` → `ErrWorkspaceUnfit`: the attempt is parked
+for an operator (`workspace_unfit`, `operator_repair`) with no tokens spent and
+no attempt charged. Restart the agent, or readmit the task — a readmitted task
+is a new attempt with a new key, which may land anywhere.
+
+**Provisioning never leaves the tenant's subtree.** A tenant can mount its own
+workspaces read-write, so anything under `<projects_root>/<tenant>` may be a
+link it planted. Every create, chmod, write and removal the provisioner and the
+sweep make goes through an `os.Root` opened at `<projects_root>/<tenant>`,
+which refuses a path resolving outside it, race-free. Every level of a
+workspace must be a directory — a link there is `WorkspaceLinkError` — and a
+mode is set through a handle opened inside the root and proved to be the
+directory at that name, never by name (`Root.Chmod` is documented as racy).
+
+**The forge token never reaches a host's disk.** The spec
+directory holds the spec alone. The token goes from the daemon, over an exec's
+standard input, to a `0400` file on the container's credential tier — a tmpfs
+at `/run/quicbaas/credentials` — after the container starts. It is removed
+before the session closes, and in any case it goes with the container, which
+the reaper removes after a crash. The daemon zeroes its own copy when the
+workspace is released. See
+[the forge credential](engineering.md#the-forge-credential).
+
+The spec directory is still swept like the session it belongs to:
+
+- the executing host removes it when the session closes, and when a spawn fails
+  after writing it;
+- **at startup**, before it accepts a spawn, every host removes every spec
+  directory under its projects root (`WorkspaceManager.SweepSessionSpecs`,
+  run by `fleet serve`, the embedded fleet node and the daemon). No session
+  survives a restart — the agent's container sweep ends them — so each one is
+  an orphan no `Close` will ever release.
+
+What an agent persists about a session (`<work-dir>/sessions/*.json`) is the
+workspace path and nothing more; the token is re-delivered by the control plane
+on every spawn. The checkout stays for the job's next session.
+
+#### Workspace teardown
+
+A checkout is removed by the **discard** stage, after the session is closed and
+its container is gone. It is removed on the host that holds
+it: the daemon through its own `WorkspaceManager`, a fleet node through its
+`RemoveWorkspace` RPC, reached with strict host affinity over the backend the
+pin records (`WorkspacePlacement.Backend`). The daemon's own backend is never a
+fallback for a fleet node's workspace.
+
+| The attempt ended | Removed at discard |
+|---|---|
+| delivered (task `completed`) | this attempt's workspace and every earlier one |
+| parked (task `escalated`) | the earlier attempts' only; the last is kept for the person the task waits on |
+| cancelled, or failed for any other reason | the earlier attempts' only; the task's conclusion decides the rest |
+
+The kept workspace of an escalated task is removed when the task is
+**readmitted** (the next attempt checks out under a new key) or **deleted**.
+The daemon also sweeps at startup and every 15 minutes
+(`WorkspaceManager.SweepConcludedWorkspaces`), removing a workspace whose task
+is `completed`, `failed` or `cancelled`, or unknown to the task store. It never
+removes a review workspace, a spec directory, or a workspace a live session
+holds. That sweep is what removes the last workspace of a task that ran out of
+attempts. Fleet nodes have no task store, so they sweep only spec directories;
+their workspaces go through `RemoveWorkspace`.
+
+Every removal stays inside `<projects_root>/<tenant>` through `os.Root`,
+refuses a link or non-directory at any level (`WorkspaceLinkError`,
+`WorkspaceIOError`), and checks the directory against the mount policy as the
+bind-mount source it was (`MountNotAllowedError`). A workspace a live session
+holds is refused with `WorkspaceHeldError`, which a fleet node returns as
+`FailedPrecondition`. Each failure is a `WorkspaceRemovalError`
+(`errors.Is(err, ErrWorkspaceRemoval)`) naming the job and path. It is logged
+and never changes the task's conclusion; the next sweep retries it.
+
+**The mount grant.** An agent's projects root is admitted **tenant-scoped** by
+its mount policy, exactly as the control plane admits its own, so it needs no
+`--allowed-mount-root` entry. It defaults to `<--work-dir>/projects`; set
+`--projects-root` to put checkouts on a larger or faster disk. It must persist
+across restarts — a root on tmpfs makes every restart a `WorkspaceStaleError`.
+
+**The signing agent is mounted where it is local, relayed where it is not.** A
+container that signs commits — the delivery worker — or clones an **ssh**
+remote is handed the KMS-backed ssh agent's socket, which is bound on the
+**daemon** host. An agent that can reach it mounts it; one that cannot is
+served the same agent **over its FleetRuntime link**. The key
+never leaves the daemon host either way.
+
+*Local.* An agent proves it can reach the daemon's sockets root:
+
+- The daemon writes a random identifier into its sockets root
+  (`<sockets_root>/.quicbaas-signing-root`, `orchestration.EnsureSigningRootID`).
+- An agent looks for that marker in, and one level below, each of its
+  `--allowed-mount-root` directories (`DiscoverSigningRootIDs`) and advertises
+  `signing-agent:<id>` for each one it finds — at registration and on every
+  heartbeat (`signing_agents`), so the trait follows a daemon that re-created
+  its root. An agent on another host finds none. A path would not do as the
+  identifier: two daemons with the same data directory on two hosts derive the
+  same sockets root.
+
+*Relayed.* Every `quicbaas fleet serve` advertises `signing-relay` — at
+registration and on every heartbeat (`signing_relay`). For a spawn placed on
+such an agent that holds no `signing-agent:<id>` for this daemon, the control
+plane's `RemoteACPBackend`:
+
+1. drops the signing-socket mount (`SSH_AUTH_SOCK` stays), reads the public
+   keys off the session's own daemon-local agent, and sends them on the spawn
+   (`SpawnSessionRequest.signing_relay`);
+2. the agent binds a socket of its own — `xkmsssh.StartNode` under its
+   **sockets root** (`--sockets-root`, derived like the server's:
+   `$XDG_RUNTIME_DIR/quicbaas/<instance>` or `<--work-dir>/s`) — whose signers
+   hold only those public keys, and mounts it read-only at the same target;
+3. after the spawn returns, the control plane opens
+   `FleetRuntime.SigningRelay` and waits for `attached` **before** Spawn
+   returns, so no checkout can ask for a signature the relay is not yet there
+   to carry;
+4. every signature the container asks for travels as a `sign` frame; the
+   control plane answers it by dialing the session's daemon-local socket with
+   a fresh connection, so a reader's `StopSigning` still closes the window;
+5. every relayed signature is audited on the control plane — session, tenant,
+   agent, key fingerprint and the SHA-256 of the data, never the data
+   (`orchestration_signing_relay:sign`).
+
+The refusals are typed and final. The control plane refuses a `sign` for
+another tenant, session or key (`SigningRelayMismatchError`). The agent
+authorizes the stream for the session's tenant under the spawn scope and
+refuses an unknown session, another tenant's, one spawned with no relay, and a
+second attach (`SigningRelayAttachError`). A sign before the attach, or after
+the stream dropped, fails (`SigningRelayLinkError`): a dropped link is never
+re-established and nothing falls back to another key. Closing the session
+releases the relay socket; the agent sweeps the relay directories a killed
+predecessor left at startup (`orchestration.EnsureSigningSocketRoot`, the same
+rules as the daemon's own root) and refuses to start on a root it cannot vouch
+for.
+
+*Placement.* A spawn that mounts the signing socket
+(`WorkspaceSigningAgentSocket`) is resolved with the requirement on its
+context; the fleet resolver takes an embedded fleet node, one advertising **this**
+daemon's `signing-agent:<id>`, or one advertising `signing-relay`, and
+otherwise this daemon's own backend. With none of those it refuses with
+`SigningAgentUnavailableError` — parked `workspace_unfit`, uncharged.
+
+**Commands run where the container is.** The checkout, the verification and
+the publish are commands the engine runs in a session's container
+(`JobRun.Exec`). For a session on a fleet node the daemon's container runtime
+does not know that container, so `ExecSession` routes the command to the agent
+that holds it over the `FleetRuntime.ExecSession` RPC — authenticated as the
+agent's tenant under the spawn scope, resolved from the SESSION (the caller
+never names a container), refused for a session the agent did not spawn, of
+another tenant (answered as not found), or with no container. The command is
+validated exactly as on the local path, and the engine's command allowlist is
+applied before either path; on the agent it runs under a deadline (30 minutes
+when the caller set none) and each of stdout and stderr is bounded to 1 MiB,
+keeping the end and cutting on a UTF-8 rune boundary. Output travels as
+protobuf bytes and is returned byte for byte, exactly as the local exec path
+returns it — output that is not UTF-8 is neither rejected nor rewritten. An agent that cannot be reached is `SessionHostUnavailableError`
+— the daemon's runtime is never asked.
+
+**A silent agent is not placed on.** A crashed daemon cannot mark itself
+offline, so its record keeps its last status; when **placing a new session**
+the resolver skips any daemon-kind registration whose last heartbeat is older
+than `orchestration.heartbeat_timeout` (default 90s, `orchestration.FleetNodeAlive`,
+the predicate the fleet capacity sum already used). **Routing an existing
+session is different:** its prompt, status, exec and close go to the host it
+was spawned on or fail with `SessionHostUnavailableError` — never to the local
+backend, whose "not found" would conclude a session still running on the
+agent. A missed heartbeat is not evidence the session is gone.
+
+**Work spreads across the fleet.** Among **every** agent that serves the
+backend and meets the spawn's constraints, the resolver takes the least loaded
+(`remoteBackendPool.leastLoaded`):
+
+1. the jobs live on the agent — counted from the control plane's own live
+   session records by the host each was placed on
+   (`orchestration.FleetLoadReporter`; a job's several sessions are one slot) —
+   relative to its advertised `max_concurrent_jobs`;
+2. then fewest placements in the last ten minutes, so a burst placed before any
+   session exists goes round the fleet;
+3. then name.
+
+An agent already at its `max_concurrent_jobs` is skipped; a fleet full
+everywhere is refused with the `capacity` constraint. An agent advertising no
+capacity is ranked as one slot and never skipped. **Host affinity stays
+strict:** a pinned workspace goes to its host whatever the load. The embedded
+agent is ranked like any other.
+
+### Container lifecycle and labels
+
+**A session that ends removes its container.** `Close` removes the container by
+name (`docker rm -f`), then cancels and reaps the `docker run -i --rm` client.
+The sdlc runner issues it on every exit it takes: success, failure, a refusal
+after the spawn, a checkout that would not run, a cancellation, a panic, a
+rolled or superseded session, and the park. A spawn whose
+handshake fails tears its container down the same way.
+
+Killing the client alone is not enough. A killed client closes the container's stdin, and `--rm`
+fires only when the container's process exits. An agent that does not exit on
+EOF keeps the container running, for example one mid-turn or one waiting on its
+MCP servers. After that, nothing knows the container exists.
+
+**Every sandbox container is labelled with who it runs for**, before it is
+launched:
+
+| Label              | Value                                                     |
+|--------------------|-----------------------------------------------------------|
+| `quicbaas.agent`   | the backend type (`claude`, `opencode`, ...)              |
+| `quicbaas.session` | the session ID the session is registered under            |
+| `quicbaas.job`     | the job that spawned it (absent when no job did)          |
+| `quicbaas.tenant`  | the tenant it belongs to                                  |
+| `quicbaas.owner`   | the daemon that launched it (see below)                   |
+
+The session ID is decided before the launch, because a container cannot be
+relabelled once it exists. The agent CLI reports its own
+session ID in its handshake. For an ACP agent that ID is kept as the session's
+wire ID, as on a resume. For this reason a sandboxed session always resumes by
+transcript replay, never with the CLI's `--resume`: the CLI's session store died
+with the previous container anyway.
+
+To map a container to its session and job:
+
+```bash
+docker ps --filter label=quicbaas.agent \
+  --format '{{.Names}}\t{{.Label "quicbaas.session"}}\t{{.Label "quicbaas.job"}}\t{{.RunningFor}}'
+```
+
+### The orphan sweep and the reaper
+
+What no teardown survives is the process not running any more. A daemon
+**killed** between a spawn and its close leaves its worker container running,
+with nothing left that knows which session it belonged to. A running daemon can
+also lose track of a container, for example when a removal failed during
+`Close`. Two passes cover these cases: the startup sweep and the running reaper.
+
+**Startup sweeps.** It is the one moment a daemon knows which containers could
+be its own and is holding none of them, so it removes the containers a previous
+run of itself left and then starts its spawn server. A sweep that cannot be
+completed — the runtime refusing to enumerate, or an identified orphan refusing
+to be removed — is a startup failure, for the same reason the signing-socket
+sweep's is: an orphan that survives its sweep accumulates without bound.
+
+**What makes the sweep exact is a label.** Every sandbox container carries
+
+```
+quicbaas.owner=<the daemon's work directory>
+```
+
+and the sweep asks the container runtime for exactly that label. A container
+this daemon did not launch has no such label and is never enumerated, let alone
+removed — an operator's own containers, and another daemon's live workers, are
+untouched. The owner is the daemon's work directory for the same reason the
+signing sockets root carries a per-daemon segment derived from
+`storage.data_dir` (see [../sdlc/engineering.md](../sdlc/engineering.md#configuration)): it is the one setting two
+daemons on one host cannot share, and it survives a restart, so a restarted
+daemon recognises its predecessor's containers and nobody else's.
+
+The label is part of the container **spec**, not something the runtime adds at
+launch: `ContainerConfigDigest` measures `spec.Labels`, and a label injected
+below the measurement would make an attested container disagree with the
+configuration that was attested. A backend that was never told which daemon it
+serves stamps no owner label at all, so no sweep can ever claim its containers
+— an unswept container is an operator's problem, a container the wrong process
+sweeps is a running worker killed under someone else.
+
+Three kinds of daemon launch sandbox containers, and each claims its own:
+
+| Launcher                                  | Owner label                     |
+|-------------------------------------------|---------------------------------|
+| `quicbaas fleet serve`                    | its `--work-dir`                |
+| the embedded fleet node inside `quicbaasd`     | its data directory              |
+| `quicbaasd`'s own orchestration backends  | `orchestrator:<data_dir>`       |
+
+The owner of `quicbaasd`'s own backends differs from the embedded
+agent's because the two hold different sessions. A reaper that asked one of them
+about the other's sessions would reap live workers.
+
+**The running reaper** runs every 5 minutes (`DefaultContainerReapInterval`) in
+all three daemons. It lists the containers carrying the daemon's owner label and
+removes a container only when both of these are true:
+
+- none of the daemon's backends holds a live session with the container's
+  `quicbaas.session` ID, and
+- the container is older than the 15-minute grace period
+  (`DefaultContainerReapGrace`).
+
+A container whose session is held is never touched. The grace period protects an
+in-flight spawn: its container exists before the handshake that registers the
+session. A container whose creation time cannot be read is kept. So is a
+container that carries no session ID and is younger than the grace period; one
+that is older is reaped. One removal that fails does not stop the pass.
+
+Every removal is audited as a `WARN` log line that names the container, its
+session, job and tenant, its age and the reason. The pass returns the same
+record as `ContainerSweep.Removals`.
+
+### The shared Go cache
+
+Go's module and build caches are safe for concurrent use, so every container a
+daemon launches mounts one host-side copy instead of filling its own writable
+layer:
+
+```
+<go_cache_dir>/<tenant>/mod    ->  /var/cache/quicbaas/go/mod    (GOMODCACHE)
+<go_cache_dir>/<tenant>/build  ->  /var/cache/quicbaas/go/build  (GOCACHE)
+```
+
+| Daemon                 | Setting                              | Default                |
+|------------------------|--------------------------------------|------------------------|
+| `quicbaas fleet serve` | `--go-cache-dir` / `go_cache_dir`    | `<work_dir>/cache/go`  |
+| `quicbaasd`            | `orchestration.sandbox.go_cache_dir` | `<data_dir>/cache/go`  |
+
+**The cache is keyed by tenant.** A worker has full control of its container,
+and the toolchain trusts both caches once they are written. An extracted module
+is not re-checked against `go.sum` on each build, and a build-cache entry is
+reused by its action ID alone. A cache shared across tenants would let one
+tenant's worker plant code that another tenant's build then compiles and runs.
+Workers within one tenant already share that tenant's forge identity and
+credentials, so sharing a cache between them gives a worker nothing it could not
+already do.
+
+**The mount policy admits no request mount of the cache.** The daemon mounts the
+cache itself after the request's mounts were authorized, as it does with the
+credential directory. The daemon refuses to start if the cache root is inside,
+or contains, the projects root or any allowed mount root. So no spawn can name a
+cache directory, its own tenant's or another's, as an extra mount.
+
+The build cache trims entries unused for five days on its own. The module cache
+grows only with the distinct module versions a tenant's builds fetch. To reset
+a tenant's cache, stop the daemon and remove its `<go_cache_dir>/<tenant>`.
+
+### Verifying a deployment
+
+```bash
+# The daemon's own view: every session it spawned.
+quicbaas orchestrator sessions
+
+# The host's view: a required-mode daemon must have NO agent processes as children.
+ps --ppid "$(pgrep -f 'quicbaas fleet serve')" -o pid,comm --no-headers
+
+# And a container per live session.
+docker ps --filter label=quicbaas.agent
+
+# Nothing this daemon owns should outlive a finished or refused attempt.
+docker ps -a --filter "label=quicbaas.owner=$WORK_DIR"
+
+# The writable layer holds no Go cache: a few hundred MB, not 10 GB.
+docker ps --size --filter label=quicbaas.agent
+```
+
+## Volumes
+
+Persistent block volumes for containers, supplied by
+[go-blockstore](https://github.com/jeremyhahn/go-blockstore) over its
+`VolumeProvider` surface: create, grow-only resize, attach to a device path,
+and promote/demote for replicated volumes. go-blockstore supplies the volumes and adds no NBD code; go-quicbaas
+adds no NBD server.
+
+### Declaring volumes
+
+A container declares its volumes in `ContainerSpec.Volumes`, one
+`VolumeClaim` each (`pkg/orchestration/volumes.go`):
+
+| Field | Meaning |
+|-------|---------|
+| `name` | The volume's name. A relaunch finds the volume by name and reattaches it. |
+| `size_bytes` | Usable capacity. A smaller existing volume is grown; a larger one is left alone (resize never shrinks). |
+| `fs_type` | `ext4` or `xfs`: a filesystem volume, bind-mounted at `target`. Empty: a raw block device. |
+| `target` | The absolute path in the container: the mount point (required with `fs_type`) or the device node's path (optional for a raw volume; empty keeps the host path). |
+| `readonly` | Mount or pass the device read-only. |
+| `replicas` | Passed to the provider; zero means its natural count. |
+| `labels` | Passed to the provider as the volume's labels. |
+
+```json
+{"volumes": [
+  {"name": "pgdata", "size_bytes": 10737418240, "fs_type": "ext4", "target": "/var/lib/postgresql/data"}
+]}
+```
+
+Service manifests (SPEC row `services`) map onto the same claims once that row
+defines the manifest.
+
+### Launch
+
+The fleet node agent enables volumes with a `volumes` block in its config
+(`pkg/fleet/volumes.go`):
+
+```yaml
+volumes:
+  provider: local          # or drbd
+  settings: {}             # the provider's snake_case settings
+  node_id: ""              # default: settings.node_id (drbd: settings.node_name), then the host name; given to the local provider too
+  staging_dir: ""          # default: <work_dir>/volumes; the provider name is appended
+  lock_dir: ""             # default: /run/lock/quicbaas/volumes; must be the same for every daemon on the host
+```
+
+`fleet serve` wraps the node's container runtime in `VolumeRuntime`, the
+outermost wrapper. Before a container starts it provisions or grows each
+claim, attaches it, mounts filesystem volumes under the staging directory and
+rewrites the spec with the resulting bind mounts and devices. The measured
+launch digest is taken over that resolved spec. Volumes are released in reverse
+order when the container stops, is removed or fails to start, and a failed
+attach rolls back the claims already attached. A node without a volume
+provider refuses any spec that still carries claims.
+
+The wrapper keeps the wrapped runtime's capabilities (image listing, the
+orphan sweep, the reaper, trust tiers): callers find them through
+`RuntimeAs`, and the reaper still removes through the wrapper. Its teardown
+releases volumes even when the container is already gone (an interactive
+container runs with `--rm`) and keeps whatever failed to release for the next
+Stop or Remove. A release that fails after the container is gone (removed, by
+the agent or by the reaper) moves to the retry list instead, which each reaper
+pass and each volume launch retries. A rollback runs on a bounded context of its own, so a
+cancelled launch still releases; what it cannot release is retried before the
+next launch. After mounting a writable claim on an existing volume, the agent
+re-runs Resize at the volume's size, so a filesystem grow left undone while
+unmounted (XFS grows only mounted) completes. A volume the provider will not
+grow while detached is grown right after Attach, before it is mounted, and a
+refused grow rolls the attach back. A `node_id` that differs from
+`settings.node_id` is refused at startup.
+
+A volume has one owner on a node. A launch whose claim names a volume another
+container holds is refused with `ErrVolumeInUse` before anything is attached.
+The owner is recorded under both the container's name and its ID, so the
+reaper, which lists full IDs, releases a container launched by name. Ownership
+is also written to `.quicbaas-attachments.json` in the staging directory; after
+a restart the agent holds those volumes until its startup orphan sweep has
+removed the old containers, then releases them. Each attachment is written to
+the state file before its Attach and again after it, so a node killed part way
+through a launch recovers what it attached; a recovered volume that was never
+attached counts as released when Detach reports it not attached. The state file lives in the
+staging directory, which is scoped to the daemon's work dir and provider, and
+one volume runtime holds it exclusively (a lock on
+`.quicbaas-attachments.lock`): a second daemon given the same `staging_dir` is
+refused with `ErrVolumeStateLocked` at startup. Each owned volume also holds a
+host-wide lock, `<lock_dir>/<provider>-<hash of the provider and the settings
+that select its backing storage>/<claim>.lock`, from its reservation until its
+release, so two daemons with their own work dirs over the same backing storage
+never own one volume at once: a launch whose volume another daemon holds is
+refused with `ErrVolumeInUse`, and so is a restart that recovers one. For the
+local provider that is the volume group alone, and drbd volumes share one
+namespace per host, so daemons whose wipe, preflight, encryption or mount
+settings differ still share each volume's lock. Beside each lock, a
+`<claim>.owner` marker names the owning daemon's state file until the volume's
+release, so ownership outlives the daemon process: when a daemon dies while its
+containers keep running, another daemon is still refused the volume with
+`ErrVolumeInUse` until the owner restarts and releases its recovered volumes.
+An operator clears a marker only after confirming the owner's containers are
+gone. The agent refuses a
+volume launch whose `quicbaas.owner` label is not its work dir
+(`ErrVolumeOwnerLabel`), so every volume container is one the startup sweep
+removes before the recovered volumes are released.
+
+Spawn requests are not volume launches: a sandboxed spawn whose
+`container_config` asks for a privilege class, a device or a volume is refused,
+and the sandbox policy clears the class and devices it is given.
+
+### Raw devices and the broker class
+
+A raw claim reaches the container as a device (`--device`), and only a spec in
+the broker privilege class (`privilege_class: broker`) may carry devices. Any
+other spec's raw claim is refused with `ErrDevicePassthroughDenied` before
+anything is provisioned. The class and its devices are part of the measured
+digest.
+
+### Replicated volumes
+
+go-blockstore's HA controller (`NewVolumeHAController`) elects each replicated
+volume's primary through a `VolumeCoordinator`:
+
+- `QRDBVolumeCoordinator`, over a raft-mode go-qrdb. Its leases are cross-node
+  ownership arbitrated by a quorum, which a replicated pair managed from both
+  of its nodes needs.
+- `LocalVolumeCoordinator`, in-process. Its arbitration stops at the process
+  boundary, so it is safe only where one process manages the volume.
+
+A standalone go-qrdb keeps no leases; use the local coordinator there.
+
+A launch over the `drbd` provider promotes each of its volumes itself. A drbd
+volume attaches as a Secondary, whose device cannot be opened, so the order is
+attach, promote, grow, mount, for raw and read-only claims too. On release the
+order is unmount, demote, detach, because Detach refuses a Primary.
+
+- The promotion is journaled before `Promote` runs, so a node that stops part
+  way demotes the volume when it recovers (a demote of a Secondary is
+  harmless).
+- A failed demote keeps the volume held, unmounted and still promoted, and the
+  reaper retries the demote and detach. A demote that fails while the volume
+  reports a role other than primary counts as done.
+- Cross-node exclusion for a launch is DRBD's single-primary rule: `Promote`
+  fails while the peer is Primary, and the launch rolls back.
+
+The drbd provider's node is `settings.node_name` (default: the host name);
+its `node_id` is a DRBD integer id and is passed through unchanged. The fleet
+node agent runs no HA controller, so failover belongs to the `services`
+rollout.
+
+### The NBD volume store and diskless boot
+
+The boot node (go-trusted-platform) runs on go-quicbaas as a broker-class
+service. It declares the root and data volumes of the diskless nodes it serves
+as raw claims, receives them as devices and exports them over NBD. A diskless
+node boots over the network from the boot node and attaches its root and data
+volumes from that NBD export.
+
+go-trusted-platform's NBD export consumes these types through `sdk/go`
+(`sdk/go/orchestration`): the claim, attacher, provider, device, coordinator
+and HA controller types are aliases of the server's, so the two never drift.

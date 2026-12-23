@@ -1,50 +1,28 @@
 # Signal Bridge — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Feature folder: `docs/signal-bridge/`.
 
-## The command group exists only behind a build tag
-
-`registerSignalBridgeCommand(rootCmd)` is called unconditionally at
-`cmd/quicbaas/main.go:246`, but it is a **no-op stub** unless the binary was
-built with the `quicbaas_signal` build tag
-(`cmd/quicbaas/signalbridge_register_stub.go`). A stock `quicbaas` binary has no
-signal bridge verbs at all, and `--help` will not list them.
-
-That is the first thing to check when a documented verb "does not exist": it is
-not missing, it was not compiled in.
+The commands exist only in a `quicbaas` binary built with the `quicbaas_signal`
+tag:
 
 ```bash
-# Build with the bridge.
-go build -tags quicbaas_signal ./cmd/quicbaas
-
-# Confirm.
-quicbaas --help | grep -i signal
+go build -tags quicbaas_signal -o quicbaas ./cmd/quicbaas
 ```
 
-## Why it is tagged
+| Command | Purpose |
+|---|---|
+| `quicbaas signalbridge register` | Register the bot's Signal account; prompts for the verification code and writes the account to the state directory |
+| `quicbaas signalbridge serve` | Run the bot until SIGINT or SIGTERM |
+| `quicbaas signalbridge status` | Print a summary of the saved state |
 
-The bridge imports `go-signal` packages directly. Keeping it behind a tag means
-a deployment that does not want a Signal dependency does not carry one — and it
-keeps the coupling visible rather than ambient. `architecture.md` covers the
-import boundary and why it is unusual; `engineering.md` covers configuration.
+| Command | Flag | Default | Meaning |
+|---|---|---|---|
+| `register` | `--bot-identity` | required | Phone number (E.164) or username of the bot |
+| `register` | `--go-signal-url` | required | Base URL of the go-signal server |
+| `register` | `--device-name` | `orchestrator-bot` | Device name shown to peers |
+| `register` | `--config` | empty | Configuration file that supplies `statePath` |
+| `register` | `--state-path` | empty | State directory; required when `--config` gives none |
+| `serve`, `status` | `--config` | `/etc/quicbaas/signalbridge.yaml` | Configuration file |
 
-## Verbs
-
-The registered surface is defined in `cmd/quicbaas/signalbridge.go` and
-`cmd/quicbaas/signalbridge_register.go`, both of which are compiled only under
-the tag. Because the verb set is build-gated, it is not reproduced here as a
-fixed list: run `quicbaas signalbridge --help` against a tagged binary, which is
-the only authoritative answer for the binary you actually have.
-
-This is a deliberate departure from the convention that `cli.md` enumerates
-every verb. Enumerating a set that a default build does not have would be worse
-than pointing at the binary — the reader's most likely question is "why is this
-not there", and the answer is above.
-
-## Related
-
-- [`../messaging/cli.md`](../messaging/cli.md) — the native messaging surface,
-  which is not build-gated.
-- [`architecture.md`](architecture.md) — what the bridge connects and where the
-  boundary sits.
+Configuration keys are in [engineering.md](engineering.md).
