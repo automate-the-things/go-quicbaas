@@ -2464,7 +2464,10 @@ func (s *Server) startService() error {
 				// ours, so the concrete type is asserted exactly as
 				// bindLoginCeremonyProvider asserts it for SetProvider.
 				if issuer, ok := s.loginSessionIssuer.(*oidcSessionIssuer); ok && issuer != nil {
-					issuer.SetAuthFactorClient(factors)
+					issuer.SetAuthFactorClient(&loginFactorClient{
+						UserAuthFactorClient: factors,
+						ceremony:             s.webauthnCeremonyClient,
+					})
 				}
 			}
 			s.logger.Info("embedded qrdb node's user/role clients wired into xkms service")

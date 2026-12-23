@@ -337,8 +337,11 @@ func TestNodeDerivedSurface_AllowsTheGrantAndRefusesOthers_TT(t *testing.T) {
 			require.NoError(t, err, "create role for %s", name)
 			require.NoError(t, identities.AssignRole(writer, tenantID, user.ID, role.ID), "assign role to %s", name)
 		}
+		// The session names its user by id: a username subject resolves to
+		// no principal (ruling 254 option 1).
 		token, _, err := provider.IssueSessionToken(writer, iam.SessionIdentity{
 			Subject:    user.Username,
+			UserID:     user.ID,
 			TenantID:   tenantID,
 			AuthMethod: "mtls",
 		})
