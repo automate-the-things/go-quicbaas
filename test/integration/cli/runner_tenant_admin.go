@@ -101,6 +101,10 @@ type tenantAdminSession struct {
 
 	// bearer is the bearer last written to tokenPath.
 	bearer string
+
+	// restEndpoint is the REST URL of the node the tenant is provisioned on;
+	// empty for the first configured REST endpoint.
+	restEndpoint string
 }
 
 func newTenantAdminSession(dir, tenantID string) *tenantAdminSession {
@@ -445,27 +449,31 @@ func startTenantAdminSession(t *testing.T, tenantID string) *tenantAdminSession 
 // authenticated.
 func (s *tenantAdminSession) prepare(t *testing.T) error {
 	if s.admin == nil {
-		restEndpoints := helpers.GetRESTEndpoints()
-		if len(restEndpoints) == 0 {
-			return &TenantAdminModeError{Step: "find REST endpoint", TenantID: s.tenantID, Cause: &MissingRESTEndpointError{}}
+		restEndpoint := s.restEndpoint
+		if restEndpoint == "" {
+			restEndpoints := helpers.GetRESTEndpoints()
+			if len(restEndpoints) == 0 {
+				return &TenantAdminModeError{Step: "find REST endpoint", TenantID: s.tenantID, Cause: &MissingRESTEndpointError{}}
+			}
+			restEndpoint = restEndpoints[0]
 		}
 		var admin *helpers.TenantAdminSession
 		if s.shared != nil {
-			tenant, err := s.shared.provision(restEndpoints[0])
+			tenant, err := s.shared.provision(restEndpoint)
 			if err != nil {
 				return err
 			}
 			if s.reuseShared {
 				// RunForTransportsAsTenantAdmin: its subtests never log out
 				// or revoke, so they share the tenant's one session.
-				admin = s.shared.adminSession(restEndpoints[0], tenant)
+				admin = s.shared.adminSession(restEndpoint, tenant)
 			} else {
 				// A session of its own, so this subtest logs in for its own
 				// bearer and a logout in one transport leaves the next alone.
-				admin = helpers.NewTenantAdminSession(restEndpoints[0], tenant)
+				admin = helpers.NewTenantAdminSession(restEndpoint, tenant)
 			}
 		} else {
-			admin = helpers.TenantAdmin(t, restEndpoints[0], s.tenantID)
+			admin = helpers.TenantAdmin(t, restEndpoint, s.tenantID)
 		}
 		tenant := admin.Tenant()
 		if err := os.WriteFile(s.certPath, tenant.AdminCertPEM, 0o600); err != nil {
