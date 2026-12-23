@@ -200,6 +200,7 @@ func TestPIVCertificateNamingAnotherUser(t *testing.T) {
 
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
+	admin := base.asTenantAdmin(t, tenantID)
 	usersPath := fmt.Sprintf("/api/v1/tenants/%s/users", tenantID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -254,7 +255,7 @@ func TestPIVCertificateNamingAnotherUser(t *testing.T) {
 	require.Equal(t, http.StatusConflict, activateErr.Status, "activation body: %s", activateErr.Body)
 
 	var readB uniquenessUser
-	require.NoError(t, cluster.getJSON(usersPath+"/"+userB.ID, &readB), "read B")
+	require.NoError(t, admin.getJSON(usersPath+"/"+userB.ID, &readB), "read B")
 	require.Equal(t, string(iam.LifecyclePending), readB.Lifecycle, "B after the refused activation")
 
 	_, err = helpers.LoginWithCert(ctx, base.httpEndpoint, forged.CertificatePEM, forged.PrivateKeyPEM)
