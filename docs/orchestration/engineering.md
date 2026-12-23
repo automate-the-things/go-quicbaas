@@ -681,6 +681,8 @@ func (b *anthropicBackend) Close() error {
 }
 ```
 
+An adapter outside this repository imports `sdk/go/inference`, which re-exports the same types and the same registry.
+
 ### Credential Management
 
 **Critical:** Never embed raw API keys in the backend struct. Always use `SecretRef`:

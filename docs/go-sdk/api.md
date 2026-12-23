@@ -2726,6 +2726,20 @@ if errors.As(err, &unsupported) {
 }
 ```
 
+## Inference provider re-exports (`sdk/go/inference`)
+
+`sdk/go/inference` serves an inference provider adapter that may import only
+the quicbaas SDK.
+
+| Package | Re-exports | Upstream |
+|---|---|---|
+| `sdk/go/inference` | Types: `APIInferenceBackend`, `Factory`, `Registry`, `Role`, `FinishReason`, `Capability`, `Model`, `Message`, `Tool`, `GenerateRequest`, `Usage`, `GenerateResponse`, `GenerateChunk`, `SecretRef`, `Config`, `ProviderNotRegisteredError`, `ProviderAlreadyRegisteredError`, `InvalidProviderConfigError` | go-quicbaas `pkg/inference` |
+| `sdk/go/inference` | Constants and errors: `RoleSystem`, `RoleUser`, `RoleAssistant`, `RoleTool`, `FinishReasonStop`, `FinishReasonLength`, `FinishReasonToolUse`, `FinishReasonError`, `CapabilityTools`, `CapabilityVision`, `CapabilityThinking`, `CapabilityStreaming`, `ErrProviderNotRegistered`, `ErrProviderAlreadyRegistered`, `ErrInvalidProviderConfig`, `ErrNilFactory`, `ErrEmptyProvider` | go-quicbaas `pkg/inference` |
+| `sdk/go/inference` | Functions and the registry: `NewRegistry`, `Register`, `MustRegister`, `Create`, `Providers`, `Default` | go-quicbaas `pkg/inference` |
+
+An adapter registered through it is found by the server that links it.
+quicbaas ships no provider adapter.
+
 ## Tenant context re-exports (`sdk/go/tenantctx`)
 
 `sdk/go/tenantctx` serves a host that may import only the quicbaas SDK. It
