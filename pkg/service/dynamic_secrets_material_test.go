@@ -213,6 +213,25 @@ func (s *materialStore) Retrieve(_ context.Context, name string) ([]byte, error)
 	return append([]byte(nil), value...), nil
 }
 
+// ListVersions reports the current value as the one version: the fixture
+// retains no history.
+func (s *materialStore) ListVersions(_ context.Context, name string) ([]qrdbsdk.CredentialVersion, error) {
+	s.f.mu.Lock()
+	defer s.f.mu.Unlock()
+	if _, ok := s.f.data[s.tenant][name]; !ok {
+		return nil, qrdbsdk.ErrCredentialNotFound
+	}
+	return []qrdbsdk.CredentialVersion{{Version: 1, IsCurrent: true}}, nil
+}
+
+// RetrieveVersion reads the one version the fixture holds.
+func (s *materialStore) RetrieveVersion(ctx context.Context, name string, version uint64) ([]byte, error) {
+	if version != 1 {
+		return nil, qrdbsdk.ErrVersionNotFound
+	}
+	return s.Retrieve(ctx, name)
+}
+
 type materialFixture struct {
 	svc    *dynamicSecretsHandler
 	kv     interfaces.KVStore
