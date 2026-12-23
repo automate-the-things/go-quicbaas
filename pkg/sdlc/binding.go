@@ -254,7 +254,7 @@ type ReviewPolicy struct {
 // ReviewerModelFamily returns the model family recorded for a reviewer login.
 //
 // FORGE LOGINS ARE CASE-INSENSITIVE, so the lookup is too: a binding naming
-// "CODEX" and a forge reporting "codex" are one account, and an exact-match
+// "Reviewer-Bot" and a forge reporting "reviewer-bot" are one account, and an exact-match
 // miss would leave that account's approval with no family — never counted,
 // holding the independence gate shut for good.
 func (p ReviewPolicy) ReviewerModelFamily(login string) string {

@@ -985,6 +985,15 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 	if err != nil {
 		return nil, err
 	}
+	// A repair copies bytes over a replica, so a state is refused before
+	// any backend is read or written: only the state backend writes one,
+	// under its lock (refuseStateWrites), for a tenant or the system scope.
+	if err := refuseStateWrites(ctx, "admin.RepairObject", req.Key); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "forbidden").Inc()
+		}
+		return nil, err
+	}
 
 	// A tenant caller repairs only its own objects: its key is scoped to its
 	// tenant like every object method, so another tenant's object is not

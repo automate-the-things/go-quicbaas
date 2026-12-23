@@ -379,6 +379,36 @@ func TestStoreCompareAndSwapDetectsAConflict(t *testing.T) {
 	}
 }
 
+func TestStoreCompareAndDeleteRemovesOnlyTheHeldValue(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemory()
+	if err := store.Put(ctx, "k", []byte("v2")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+
+	deleted, err := store.CompareAndDelete(ctx, "k", []byte("v1"))
+	if err != nil || deleted {
+		t.Fatalf("delete on a stale value = (%v, %v), want (false, nil)", deleted, err)
+	}
+	if got, _ := store.Get(ctx, "k"); string(got) != "v2" {
+		t.Fatalf("value = %q, want v2 kept", got)
+	}
+	deleted, err = store.CompareAndDelete(ctx, "k", []byte("v2"))
+	if err != nil || !deleted {
+		t.Fatalf("delete on the held value = (%v, %v), want (true, nil)", deleted, err)
+	}
+	if exists, _ := store.Exists(ctx, "k"); exists {
+		t.Fatal("the held value survived its delete")
+	}
+	deleted, err = store.CompareAndDelete(ctx, "k", []byte("v2"))
+	if err != nil || deleted {
+		t.Fatalf("delete on an absent key = (%v, %v), want (false, nil)", deleted, err)
+	}
+	if _, err := store.CompareAndDelete(ctx, "", nil); err == nil {
+		t.Fatal("an empty key was accepted")
+	}
+}
+
 // Writers racing increments through the swap must each land exactly once.
 func TestStoreCompareAndSwapConcurrentIncrements(t *testing.T) {
 	ctx := context.Background()

@@ -794,16 +794,25 @@ func (m *DefaultFederationManager) beginLoginForProvider(ctx context.Context, pr
 
 // takeStateFailure classifies a failed state take other than not-found. The
 // failure is the server's (a storage error, or a store without a guarded
-// delete), never the request's, so it keeps a server-class code: a transport
+// delete), never the request's, so it keeps a server-class 5xx code: a transport
 // then logs the cause and answers the caller a stable sentence instead of
 // echoing the backend's text as a validation message.
 func takeStateFailure(err error) error {
 	code := dberrors.ErrStorage
 	var qbErr *dberrors.QBError
-	if errors.As(err, &qbErr) && !dberrors.DescribesRequest(qbErr.Code) {
+	if errors.As(err, &qbErr) && serverFailureCode(qbErr.Code) {
 		code = qbErr.Code
 	}
 	return dberrors.Wrapf(err, code, "iam.federation.callback", "failed to take state")
+}
+
+// serverFailureCode reports whether a cause's code may stand for a failure
+// of the server: it must not describe the request (so its text is withheld)
+// and must map to a 5xx status. A code such as precondition-failed is
+// neither request-class nor 5xx; kept, it would answer a storage failure
+// with a 4xx, so it gives way to ErrStorage and survives only as the cause.
+func serverFailureCode(code dberrors.ErrorCode) bool {
+	return !dberrors.DescribesRequest(code) && code.HTTPStatus() >= 500
 }
 
 // HandleCallback processes the OAuth2 callback.

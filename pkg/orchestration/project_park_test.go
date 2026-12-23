@@ -190,7 +190,7 @@ func newParkedSpawnerService(t *testing.T, tenantID, projectID string) (*agentSe
 	t.Helper()
 	impl, tasks := newSpawnerService(t, tenantID)
 	projects := NewInMemoryProjectStore()
-	if err := projects.Create(ContextWithTenant(context.Background(), tenantID), parkedProject(tenantID, projectID)); err != nil {
+	if err := projects.Create(asAPIWriter(ContextWithTenant(context.Background(), tenantID)), parkedProject(tenantID, projectID)); err != nil {
 		t.Fatalf("create project: %v", err)
 	}
 	impl.SetProjectStore(projects)
@@ -352,7 +352,7 @@ func TestTaskDispatcher_ParkedProjectDispatchesOnlyStartedTasks(t *testing.T) {
 		t.Fatalf("get project: %v", err)
 	}
 	project.Park("ops", parkClock)
-	if err := f.projects.Update(ctx, project); err != nil {
+	if err := f.projects.Update(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("park project: %v", err)
 	}
 
@@ -372,7 +372,7 @@ func TestTaskDispatcher_ParkedProjectDispatchesOnlyStartedTasks(t *testing.T) {
 		t.Fatalf("get project: %v", err)
 	}
 	project.Resume()
-	if err := f.projects.Update(ctx, project); err != nil {
+	if err := f.projects.Update(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("resume project: %v", err)
 	}
 	if err := f.dispatcher.Sweep(context.Background()); err != nil {
@@ -398,7 +398,7 @@ func TestTaskSourcePoller_ParkedProjectAdoptsNothing(t *testing.T) {
 		t.Fatalf("get project: %v", err)
 	}
 	project.Park("ops", parkClock)
-	if err := f.projects.Update(ctx, project); err != nil {
+	if err := f.projects.Update(asAPIWriter(ctx), project); err != nil {
 		t.Fatalf("park project: %v", err)
 	}
 
