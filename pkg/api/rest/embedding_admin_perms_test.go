@@ -33,8 +33,8 @@ import (
 // go-quicbaas#3104 and #3156 — the operations that change state every tenant
 // shares (the embedding cache flush, the default provider, a provider's
 // status, the query cache flush and the cache configuration) require
-// shared_state:manage, which qrdb scopes ScopeCross: only a system-tenant
-// Admin holds it. A tenant Admin, which holds admin:capabilities, is refused,
+// shared_state:manage, which qrdb scopes ScopeCross: only the
+// system-tenant Security Officer holds it. A tenant Admin, which holds admin:capabilities, is refused,
 // as is a caller holding only embedding:embed or embedding:list_models.
 //
 // The gRPC and MCP planes pin the same grant:
@@ -149,7 +149,7 @@ func authorizeEmbeddingAdminRoute(t *testing.T, servicer role.RoleServicer, meth
 
 // TestEmbeddingAdminRoutes_RealAuthorizer asks the real RBAC authorizer, not
 // a string compare, whether each shared-state route refuses an embedding-only
-// caller and a tenant Admin, and admits a system-tenant Admin (#3104, #3156).
+// caller and a tenant Admin, and admits a system-tenant holder of the permission (#3104, #3156).
 func TestEmbeddingAdminRoutes_RealAuthorizer(t *testing.T) {
 	shared := quicbaaspermission.SharedStateManage
 	for _, r := range embeddingAdminRoutes {

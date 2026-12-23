@@ -91,7 +91,7 @@ func authorizeEmbeddingAdminTool(t *testing.T, servicer role.RoleServicer, tool,
 
 // TestEmbeddingAdminTools_RealAuthorizer asks the real RBAC authorizer, not a
 // string compare, whether the shared-state tools refuse an embedding-only
-// caller and a tenant Admin, and admit a system-tenant Admin (#3104, #3156).
+// caller and a tenant Admin, and admit a system-tenant holder of the permission (#3104, #3156).
 func TestEmbeddingAdminTools_RealAuthorizer(t *testing.T) {
 	shared := quicbaaspermission.SharedStateManage
 	for _, tool := range []string{"quicbaas_embedding_cache_clear", "quicbaas_embedding_set_default", "quicbaas_cache_clear", "quicbaas_cache_config_update"} {
