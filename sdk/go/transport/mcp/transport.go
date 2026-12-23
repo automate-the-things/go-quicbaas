@@ -706,7 +706,15 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	if isMCPKVService(service) || isObjectStorage || (isOrchestrator && method == "GetJobStatus") {
 		call = t.callToolExact
 	}
-	result, err := call(ctx, toolName, arguments)
+	// An object tool call carries the object body and tenant in its
+	// arguments; the mark keeps every redirect of it on the origin of the
+	// hop it came from (pinHopRoundTripper), whether or not it carries a
+	// credential header.
+	callCtx := ctx
+	if isObjectStorage {
+		callCtx = withObjectHopGuard(ctx)
+	}
+	result, err := call(callCtx, toolName, arguments)
 	if err != nil {
 		return nil, err
 	}
@@ -1718,6 +1726,13 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 	// transports. The cause stays reachable through Unwrap.
 	if stderrors.Is(err, mcptransport.ErrAuthorizationRequired) || stderrors.Is(err, mcptransport.ErrUnauthorized) {
 		return errors.Wrap(err, errors.CodeUnauthorized, op, "unauthorized")
+	}
+
+	// A redirect the credential redirect policy or the object hop guard
+	// refused is a refusal, not an outage: retrying it cannot succeed and
+	// must not resend the request.
+	if stderrors.Is(err, transport.ErrInsecureRedirect) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "redirect refused")
 	}
 
 	// Check for network errors

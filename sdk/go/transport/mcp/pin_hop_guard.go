@@ -15,7 +15,10 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // pinHopKey marks the context of one barrier or ceremony tool call whose
@@ -32,6 +35,39 @@ func withPINHopGuard(ctx context.Context) context.Context {
 func pinHopGuarded(ctx context.Context) bool {
 	v, _ := ctx.Value(pinHopKey{}).(bool)
 	return v
+}
+
+// objectHopKey marks the context of one object storage tool call, whose
+// arguments carry the object body and tenant. The marker holds no secret.
+type objectHopKey struct{}
+
+// withObjectHopGuard marks ctx so that a redirect of a request made with it
+// must stay on the origin (scheme, host and port) of the hop it came from.
+func withObjectHopGuard(ctx context.Context) context.Context {
+	return context.WithValue(ctx, objectHopKey{}, true)
+}
+
+func objectHopGuarded(ctx context.Context) bool {
+	v, _ := ctx.Value(objectHopKey{}).(bool)
+	return v
+}
+
+// checkObjectHop refuses a redirect hop of a marked object tool call whose
+// origin differs from the previous hop's, with an error wrapping
+// transport.ErrInsecureRedirect. The shared CredentialRedirectPolicy stops
+// such a redirect only when the call carries a credential header; a client
+// that authenticates with mutual TLS only sends none, so without this its
+// object body would go to the other host.
+func checkObjectHop(req *http.Request) error {
+	if !objectHopGuarded(req.Context()) || req.Response == nil || req.Response.Request == nil {
+		return nil
+	}
+	prev := req.Response.Request.URL
+	if transport.SameOrigin(req.URL, prev) {
+		return nil
+	}
+	return fmt.Errorf("%w: an object request redirected from %s to %s stays on its origin",
+		transport.ErrInsecureRedirect, prev.Host, req.URL.Redacted())
 }
 
 // PINRequiresTLSError is returned when a barrier or ceremony call that
@@ -70,6 +106,12 @@ func (rt *pinHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			}
 			return nil, hopErr
 		}
+	}
+	if hopErr := checkObjectHop(req); hopErr != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, hopErr
 	}
 	if !pinHopGuarded(req.Context()) {
 		return rt.base.RoundTrip(req)
