@@ -188,7 +188,6 @@ func checkBodyPolicyName(body []byte, policy *iam.Policy, requested string) erro
 	return iam.CheckPolicyName(policy, requested)
 }
 
-
 // sdkPolicyUpdateKeys are the keys of the SDK's UpdatePolicyRequest, and the
 // body's name.
 var sdkPolicyUpdateKeys = map[string]bool{
