@@ -44,6 +44,22 @@ func (e *InvalidEnvValueError) Unwrap() error {
 	return ErrInvalidEnvValue
 }
 
+// envStringList sets *dst to the named variable's comma-separated value
+// when it is set and non-empty. Each entry is trimmed of surrounding space;
+// an empty entry is kept, so the section's validator refuses it instead of
+// a typo silently shortening the list.
+func envStringList(name string, dst *[]string) {
+	val := os.Getenv(name)
+	if val == "" {
+		return
+	}
+	parts := strings.Split(val, ",")
+	for i, p := range parts {
+		parts[i] = strings.TrimSpace(p)
+	}
+	*dst = parts
+}
+
 // envString sets *dst to the named variable's value when it is set and
 // non-empty.
 func envString(name string, dst *string) {

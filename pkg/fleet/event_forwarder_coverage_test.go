@@ -457,8 +457,8 @@ func (failingTokenSource) Token() (*oauth2.Token, error) {
 }
 
 // TestEventForwarder_Dial_TLSPath covers the dial() TLS branch (tlsConfig
-// non-nil) and the insecure branch. grpc.NewClient is lazy, so no real
-// connection is required — we only assert a client is returned and closed.
+// non-nil) and the refusal without one: the link has no plain-text branch.
+// grpc.NewClient is lazy, so no real connection is required.
 func TestEventForwarder_Dial_TLSPath(t *testing.T) {
 	tlsForwarder := newTestForwarder(t, EventForwarderConfig{
 		ServerAddr: "127.0.0.1:9",
@@ -472,8 +472,10 @@ func TestEventForwarder_Dial_TLSPath(t *testing.T) {
 
 	plainForwarder := newTestForwarder(t, EventForwarderConfig{ServerAddr: "127.0.0.1:9"})
 	conn2, err := plainForwarder.dial(context.Background())
-	if err != nil {
-		t.Fatalf("dial (insecure): %v", err)
+	if !errors.Is(err, ErrForwarderTLSRequired) {
+		t.Fatalf("dial without TLS: error = %v, want ErrForwarderTLSRequired", err)
 	}
-	_ = conn2.Close()
+	if conn2 != nil {
+		t.Fatal("dial without TLS returned a connection alongside the refusal")
+	}
 }

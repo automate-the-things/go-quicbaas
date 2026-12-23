@@ -94,10 +94,10 @@ type tenantAdminSession struct {
 	// for a tenant of this subtest alone.
 	shared *sharedTenant
 
-	// reuseShared makes this session use the shared tenant's one admin
-	// session instead of logging in for a bearer of its own. Only callers
-	// that never log out, revoke sessions or change MFA set it.
-	reuseShared bool
+	// ownLogin makes this session log in for a bearer of its own instead of
+	// using the shared tenant's one admin session
+	// (ActAsTenantAdminWithOwnLogin).
+	ownLogin bool
 
 	// bearer is the bearer last written to tokenPath.
 	bearer string
@@ -140,10 +140,23 @@ func (s *tenantAdminSession) env() []string {
 // transport that skips every command leaves no tenant behind. A tenant
 // SharedTenantKey minted is deleted when the package's tests end
 // (deleteFixtureTenants); any other is deleted when the test ends.
+//
+// The runners of one shared tenant use one admin session, and so one bearer:
+// a login is a replicated write (#3465). A test that logs out, revokes
+// sessions or changes MFA calls ActAsTenantAdminWithOwnLogin instead.
 func (r *TestRunner) ActAsTenantAdmin(tenantID string) {
 	r.t.Helper()
 	r.tenantAdmin = newTenantAdminSession(r.t.TempDir(), tenantID)
 	r.tenantAdmin.shared = lookupSharedTenant(tenantID)
+}
+
+// ActAsTenantAdminWithOwnLogin is ActAsTenantAdmin with an admin session of
+// this runner's own, so a session it ends leaves the tenant's other runners
+// logged in.
+func (r *TestRunner) ActAsTenantAdminWithOwnLogin(tenantID string) {
+	r.t.Helper()
+	r.ActAsTenantAdmin(tenantID)
+	r.tenantAdmin.ownLogin = true
 }
 
 // TenantAdminID returns the tenant the runner's tenant admin acts in, or ""
@@ -155,21 +168,41 @@ func (r *TestRunner) TenantAdminID() string {
 	return r.tenantAdmin.tenantID
 }
 
+// NoTenantAdminSessionError reports that the runner has no provisioned
+// tenant-admin session yet: it does not act as a tenant admin, or it has run
+// no tenant command, which is what provisions the tenant.
+type NoTenantAdminSessionError struct{}
+
+func (e *NoTenantAdminSessionError) Error() string {
+	return "no tenant-admin session: the runner has not provisioned its tenant"
+}
+
+// TenantAdminBearer returns a bearer of the runner's tenant admin from the
+// session the runner provisioned its tenant with, so a test can call a
+// tenant-scoped REST route as the same admin without provisioning the tenant
+// a second time. Call it after the runner's first tenant command.
+func (r *TestRunner) TenantAdminBearer(ctx context.Context) (string, error) {
+	if r.tenantAdmin == nil || r.tenantAdmin.admin == nil {
+		return "", &TenantAdminModeError{Step: "tenant admin bearer", TenantID: r.TenantAdminID(), Cause: &NoTenantAdminSessionError{}}
+	}
+	return r.tenantAdmin.admin.Bearer(ctx)
+}
+
 // RunForTransportsAsTenantAdmin is RunForTransports with each transport
-// subtest acting as the admin of a tenant of its own, minted from
-// UniqueKey(tenantPrefix). The messaging, scheduler, orchestrator and fleet
+// subtest acting as the admin of the package's tenant for tenantPrefix
+// (PackageTenantKey). The messaging, scheduler, orchestrator and fleet
 // verbs are tenant-only: go-qrdb's ScopeTenantOnly refuses them to the system
 // tenant on purpose, so a test of them must act as a tenant admin. The tenant
 // is provisioned on the first command (see ActAsTenantAdmin).
 //
-// Its transport subtests also share one admin session, and so one bearer:
-// these tests never log out, revoke sessions or change MFA. A test that does
-// calls ActAsTenantAdmin(SharedTenantKey(...)) itself, and each of its
-// subtests logs in for a session of its own.
+// Every test that passes the same prefix, which a test file's tests do, acts
+// in the same tenant and shares its admin session. So these tests name their
+// objects uniquely, never log out, revoke sessions or change MFA, and assert
+// nothing about the tenant's whole contents. A test that finds its object on
+// the first page of a listing passes a prefix of its own.
 func RunForTransportsAsTenantAdmin(t *testing.T, name, tenantPrefix string, excludeTransports []Transport, fn func(t *testing.T, runner *TestRunner)) {
 	RunForTransports(t, name, excludeTransports, func(t *testing.T, runner *TestRunner) {
-		runner.ActAsTenantAdmin(SharedTenantKey(t, tenantPrefix))
-		runner.tenantAdmin.reuseShared = true
+		runner.ActAsTenantAdmin(PackageTenantKey(tenantPrefix))
 		fn(t, runner)
 	})
 }
@@ -185,8 +218,9 @@ func RunForAllTransportsAsTenantAdmin(t *testing.T, name, tenantPrefix string, f
 const sharedTenantSetupTimeout = 30 * time.Second
 
 // sharedTenants records the parent test of every running RunForTransports
-// call and the tenants SharedTenantKey minted under it, so the transport
-// subtests of one test act on one provisioned tenant.
+// call, the tenants SharedTenantKey minted under it, so the transport
+// subtests of one test act on one provisioned tenant, and the tenants
+// PackageTenantKey minted for the whole package.
 var sharedTenants = struct {
 	sync.Mutex
 	// parents maps a parent test's name to the parent.
@@ -194,24 +228,26 @@ var sharedTenants = struct {
 	// keys maps parent name, subtest name without its transport, and
 	// prefix to the minted tenant ID.
 	keys map[string]string
+	// packageKeys maps a PackageTenantKey prefix to the minted tenant ID.
+	packageKeys map[string]string
 	// tenants maps a minted tenant ID to its shared tenant.
 	tenants map[string]*sharedTenant
 }{
-	parents: make(map[string]*testing.T),
-	keys:    make(map[string]string),
-	tenants: make(map[string]*sharedTenant),
+	parents:     make(map[string]*testing.T),
+	keys:        make(map[string]string),
+	packageKeys: make(map[string]string),
+	tenants:     make(map[string]*sharedTenant),
 }
 
-// sharedTenant is a tenant shared by the transport subtests of one test: it
-// is provisioned on first use and deleted when the package's tests end.
+// sharedTenant is a tenant shared by the transport subtests of one test
+// (SharedTenantKey) or by the package's tests (PackageTenantKey): it is
+// provisioned on first use and deleted when the package's tests end.
 type sharedTenant struct {
-	owner    *testing.T
 	tenantID string
 
-	mu     sync.Mutex
-	tenant *helpers.ProvisionedTenant
-	// admin is the one admin session the subtests that set reuseShared
-	// share; nil until the first of them asks for it.
+	mu sync.Mutex
+	// admin is the provisioned tenant's one admin session, which starts with
+	// the bearer provisioning logged in for; nil until the first use.
 	admin *helpers.TenantAdminSession
 }
 
@@ -277,49 +313,57 @@ func SharedTenantKey(t *testing.T, prefix string) string {
 	}
 	tenantID := UniqueKey(prefix)
 	sharedTenants.keys[key] = tenantID
-	sharedTenants.tenants[tenantID] = &sharedTenant{owner: parent, tenantID: tenantID}
+	sharedTenants.tenants[tenantID] = &sharedTenant{tenantID: tenantID}
 	return tenantID
 }
 
-// lookupSharedTenant returns the shared tenant SharedTenantKey minted
-// tenantID for, or nil.
+// PackageTenantKey returns the tenant ID for a tenant admin shared by every
+// test of the package that passes prefix: the first call mints it with
+// UniqueKey(prefix), the later ones get the same ID. The tenant is
+// provisioned once, on first use, and deleted when the package's tests end
+// (deleteFixtureTenants).
+func PackageTenantKey(prefix string) string {
+	sharedTenants.Lock()
+	defer sharedTenants.Unlock()
+	if tenantID, ok := sharedTenants.packageKeys[prefix]; ok {
+		return tenantID
+	}
+	tenantID := UniqueKey(prefix)
+	sharedTenants.packageKeys[prefix] = tenantID
+	sharedTenants.tenants[tenantID] = &sharedTenant{tenantID: tenantID}
+	return tenantID
+}
+
+// lookupSharedTenant returns the shared tenant SharedTenantKey or
+// PackageTenantKey minted tenantID for, or nil.
 func lookupSharedTenant(tenantID string) *sharedTenant {
 	sharedTenants.Lock()
 	defer sharedTenants.Unlock()
 	return sharedTenants.tenants[tenantID]
 }
 
-// provision provisions the shared tenant on its first call and returns it.
-// It runs in a subtest's goroutine, so it reports errors to the caller and
-// never fails the owning parent test. The tenant is recorded for
+// provision provisions the shared tenant on its first call and returns its
+// admin session. It logs each step through logf, the calling test's: the test
+// that minted the tenant may have ended. The tenant is recorded for
 // deleteFixtureTenants, which TestMain runs once the package's tests end.
-func (s *sharedTenant) provision(baseURL string) (*helpers.ProvisionedTenant, error) {
+func (s *sharedTenant) provision(baseURL string, logf func(format string, args ...any)) (*helpers.TenantAdminSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.tenant != nil {
-		return s.tenant, nil
+	if s.admin != nil {
+		return s.admin, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), sharedTenantSetupTimeout)
 	defer cancel()
 
-	start := time.Now()
-	systemBearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
-	if err != nil {
-		return nil, &TenantAdminModeError{Step: "system admin login", TenantID: s.tenantID, Cause: err}
-	}
-	s.owner.Logf("tenant %s: system admin login took %s", s.tenantID, time.Since(start))
-
-	start = time.Now()
-	tenant, err := helpers.ProvisionTenant(ctx, baseURL, s.tenantID, systemBearer)
+	tenant, err := helpers.ProvisionTenantLogged(ctx, baseURL, s.tenantID, logf)
 	if err != nil {
 		return nil, &TenantAdminModeError{Step: "provision shared tenant", TenantID: s.tenantID, Cause: err}
 	}
-	s.owner.Logf("tenant %s: provision and first admin login took %s", s.tenantID, time.Since(start))
 
 	recordFixtureTenant(baseURL, s.tenantID)
-	s.tenant = tenant
-	return tenant, nil
+	s.admin = helpers.NewProvisionedTenantAdminSession(baseURL, tenant)
+	return s.admin, nil
 }
 
 // fixtureTenantDeleteWorkers bounds how many fixture tenants
@@ -404,18 +448,6 @@ func deleteFixtureTenants() error {
 	return errors.Join(errs...)
 }
 
-// adminSession returns the shared tenant's one admin session, making it on
-// the first call. helpers.TenantAdminSession guards its cached bearer, so the
-// transport subtests can share it.
-func (s *sharedTenant) adminSession(baseURL string, tenant *helpers.ProvisionedTenant) *helpers.TenantAdminSession {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.admin == nil {
-		s.admin = helpers.NewTenantAdminSession(baseURL, tenant)
-	}
-	return s.admin
-}
-
 // startTenantAdminSession provisions tenantID now, deleting it when t ends,
 // and returns its admin's session for runCommandAs. It calls t.Fatal on any
 // failure.
@@ -440,18 +472,13 @@ func (s *tenantAdminSession) prepare(t *testing.T) error {
 		}
 		var admin *helpers.TenantAdminSession
 		if s.shared != nil {
-			tenant, err := s.shared.provision(restEndpoints[0])
+			var err error
+			admin, err = s.shared.provision(restEndpoints[0], t.Logf)
 			if err != nil {
 				return err
 			}
-			if s.reuseShared {
-				// RunForTransportsAsTenantAdmin: its subtests never log out
-				// or revoke, so they share the tenant's one session.
-				admin = s.shared.adminSession(restEndpoints[0], tenant)
-			} else {
-				// A session of its own, so this subtest logs in for its own
-				// bearer and a logout in one transport leaves the next alone.
-				admin = helpers.NewTenantAdminSession(restEndpoints[0], tenant)
+			if s.ownLogin {
+				admin = helpers.NewTenantAdminSession(restEndpoints[0], admin.Tenant())
 			}
 		} else {
 			admin = helpers.TenantAdmin(t, restEndpoints[0], s.tenantID)

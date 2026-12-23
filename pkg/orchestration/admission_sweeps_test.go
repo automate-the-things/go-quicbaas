@@ -47,7 +47,7 @@ func newTwoProjectSweepRig(t *testing.T, perProjectQuota int) *twoProjectSweepRi
 	projects := NewInMemoryProjectStore()
 	ctx := ContextWithTenant(context.Background(), admissionTenant)
 	for _, id := range []string{"alpha", "bravo"} {
-		if err := projects.Create(ctx, &Project{
+		if err := projects.Create(asAPIWriter(ctx), &Project{
 			ID: id, TenantID: admissionTenant, Name: id, Autonomous: true,
 			Quotas: ProjectQuotas{MaxConcurrency: perProjectQuota},
 		}); err != nil {
