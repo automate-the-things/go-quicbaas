@@ -107,7 +107,15 @@ type tenantContextKey struct{}
 
 // ContextWithTenant returns a new context with the tenant ID set.
 // Transports that send requests over the wire (e.g., MCP) can extract the
-// tenant from context and include it in the request payload.
+// tenant from context and include it in the request payload, and the embedded
+// transport binds it as the server's tenant, refusing it when it names a
+// tenant other than the caller's authenticated one. A call through an sdk/go
+// transport needs only this.
+//
+// It is request metadata, not the server's tenant binding: it never writes
+// go-qrdb's central tenant key, so a named tenant cannot overwrite an
+// authenticated one. A host that calls the IAM or policy (PEP) layer in
+// process binds the tenant those layers read with sdk/go/tenantctx.WithTenant.
 func ContextWithTenant(ctx context.Context, tenantID string) context.Context {
 	return context.WithValue(ctx, tenantContextKey{}, tenantID)
 }

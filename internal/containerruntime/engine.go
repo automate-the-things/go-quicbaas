@@ -91,6 +91,18 @@ type containerEngine interface {
 	// Nothing of it is registered in this process. A container the engine
 	// no longer knows is already reclaimed.
 	Reclaim(id string) error
+
+	// Adopt takes back a running container that an earlier process of the
+	// runtime created under the same state directory: the init recorded
+	// as pid, started at startTime (clock ticks since boot), still runs
+	// and is the container's init. The container is registered in this
+	// process and the returned process is its init, which is not this
+	// process's child: Wait reports its exit with no known code (-1).
+	// Adopt refuses, with a *UnitAdoptError, a container whose init is
+	// gone (ErrUnitGone), whose pid names another process
+	// (ErrUnitPidReused), or whose engine state is missing or disagrees
+	// with the record (ErrUnitStateUnreadable).
+	Adopt(id string, pid int, startTime uint64) (containerProcess, error)
 }
 
 // imageRecord is an image held in local storage.
