@@ -54,7 +54,7 @@ func compareTypes(t *testing.T, path string, server, sdk reflect.Type) {
 		return
 	}
 	switch server.Kind() {
-	case reflect.Ptr, reflect.Slice:
+	case reflect.Pointer, reflect.Slice:
 		compareTypes(t, path+"[elem]", server.Elem(), sdk.Elem())
 	case reflect.Struct:
 		sf, kf := exportedFields(server), exportedFields(sdk)
