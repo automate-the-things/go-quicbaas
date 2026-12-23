@@ -2144,8 +2144,17 @@ func Check(ctx context.Context, req *CheckRequest) (*CheckResponse, error)
 Checks multiple authorization requests in a single call.
 
 ```go
-func CheckBatch(ctx context.Context, requests []*CheckRequest) ([]*CheckResponse, error)
+func CheckBatch(ctx context.Context, req *CheckBatchRequest) (*CheckBatchResponse, error)
 ```
+
+Each request is decided with its own subject, tenant, action and context.
+The results are in request order: `Results[i]` answers `Requests[i]`. With
+`StopOnDeny` the results end with the first denial, so there may be fewer
+results than requests. Over gRPC and Unix a batch takes one RPC for each run
+of consecutive requests that share a subject, tenant, action and context, so
+put equal requests next to each other. A malformed request, or an answer with
+the wrong number of results, is an error and returns no results. A result
+that carries no decision counts as a denial.
 
 **Example - Authorization Check:**
 
@@ -2760,9 +2769,11 @@ How far it reaches depends on the transport:
   FIDO2, KV, secrets and agents tool calls whose arguments name no tenant.
 
 No network transport scopes a PEP call with it. A PEP call over the network
-names its tenant in the request: set both `CheckRequest.TenantID` and
-`CheckRequest.Subject.TenantID`, because gRPC `CheckBatch` and the REST calls
-read only the subject's.
+names its tenant in the request. Over gRPC and Unix, each `CheckBatch` request
+is decided in its `CheckRequest.TenantID` when that is set, else in its
+`CheckRequest.Subject.TenantID`; the MCP transport does the same. The REST
+calls, and QUIC, which speaks the REST dialect, read only the subject's. So
+still set both `CheckRequest.TenantID` and `CheckRequest.Subject.TenantID`.
 
 ## Secret value re-exports (`sdk/go/secret`)
 
