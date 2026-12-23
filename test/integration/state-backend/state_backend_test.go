@@ -507,8 +507,15 @@ func TestStateBackend_DeleteRemoves(t *testing.T) {
 	status, body = client.getObject(t, name, tenant.id)
 	assert.Equal(t, http.StatusNotFound, status, "GET the object after DELETE: %s", body)
 
-	out := ws.mustRun(t, "state", "list", "-no-color")
-	assert.Empty(t, strings.TrimSpace(out), "tofu sees no resources once the state is deleted")
+	out, err := ws.run(t, "state", "list", "-no-color")
+	require.Error(t, err, "tofu state list after DELETE: %s", out)
+	assert.Contains(t, out, "No state file was found", "tofu finds no state once it is deleted")
+
+	fresh := uniqueName("marker")
+	ws.mustRun(t, applyArgs(fresh, 0)...)
+	status, body = client.getState(t, name)
+	require.Equal(t, http.StatusOK, status, "GET the state after a new apply: %s", body)
+	assertStateHolds(t, body, fresh)
 }
 
 // TestStateBackend_NoClientCertRefused calls the endpoint over TLS that
