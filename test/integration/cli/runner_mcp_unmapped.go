@@ -44,3 +44,29 @@ func refusedAsUnmappedOnMCP(t *testing.T, runner *TestRunner, err error, output 
 		"[%s] the refusal should name the missing permission registration: %s", runner.transport, output)
 	return true
 }
+
+// mcpCrossScopeRefusal is the text with which the server refuses, for a caller
+// outside the system tenant, an MCP tool whose permission is cross-scope.
+const mcpCrossScopeRefusal = "cross-scope permission requires system tenant"
+
+// appRegisterRefusedOnMCP asserts, when the runner's transport is MCP, that the
+// runner's caller is refused an app register in tenantID because the MCP tool
+// takes a cross-scope permission, and reports whether it asserted that (the
+// caller then skips the rest of its app checks). On every other transport it
+// runs nothing and returns false.
+func appRegisterRefusedOnMCP(t *testing.T, runner *TestRunner, tenantID string) bool {
+	t.Helper()
+	if runner.transport != TransportMCP {
+		return false
+	}
+	cmd := IAMAppRegisterCommand(tenantID, UniqueKey("mcp-refused-app"))
+	cmd.ExpectSuccess = false
+	stdout, stderr, err := runner.Run(cmd)
+	output := stdout + stderr
+	require.Error(t, err, "[%s] app register must be refused: %s", runner.transport, output)
+	require.True(t, strings.Contains(output, "FORBIDDEN"),
+		"[%s] the refusal should be FORBIDDEN: %s", runner.transport, output)
+	require.True(t, strings.Contains(output, mcpCrossScopeRefusal),
+		"[%s] the refusal should name the cross-scope permission: %s", runner.transport, output)
+	return true
+}

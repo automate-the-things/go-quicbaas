@@ -51,6 +51,9 @@ func TestIAMProviderLifecycle(t *testing.T) {
 			tenantID, providerID, "Lifecycle OIDC Provider", "oidc",
 			"lifecycle-client-id", "lifecycle-client-secret",
 			"https://idp.lifecycle.example.com")
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Get provider
@@ -109,6 +112,9 @@ func TestIAMProviderCreateCustom(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Verify the provider was created with correct details
@@ -150,11 +156,15 @@ func TestIAMProviderCreateWithAutoProvision(t *testing.T) {
 				"--issuer-url", "https://idp.autoprov.example.com",
 				"--auto-provision",
 				"--allow-linking",
+				"--allowed-email-domains", "example.com",
 			},
 			ExpectSuccess:  true,
 			ExpectOutput:   []string{providerID},
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
+		}
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
+			return
 		}
 		runner.RunAndAssert(createProvider)
 
@@ -187,6 +197,9 @@ func TestIAMProviderGet(t *testing.T) {
 			tenantID, providerID, "Get Test Provider", "oidc",
 			"get-client-id", "get-client-secret",
 			"https://idp.get.example.com")
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Get provider and verify details
@@ -219,6 +232,9 @@ func TestIAMProviderGetJSON(t *testing.T) {
 			tenantID, providerID, "JSON Get Provider", "oidc",
 			"json-get-client-id", "json-get-client-secret",
 			"https://idp.json-get.example.com")
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Get provider with JSON output
@@ -262,6 +278,9 @@ func TestIAMProviderUpdate(t *testing.T) {
 			tenantID, providerID, "Original Provider Name", "oidc",
 			"update-client-id", "update-client-secret",
 			"https://idp.update.example.com")
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Update provider name
@@ -299,6 +318,9 @@ func TestIAMProviderUpdateEnabled(t *testing.T) {
 			tenantID, providerID, "Enabled Toggle Provider", "oidc",
 			"enabled-client-id", "enabled-client-secret",
 			"https://idp.enabled.example.com")
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Disable provider
@@ -358,6 +380,9 @@ func TestIAMProviderDelete(t *testing.T) {
 			tenantID, providerID, "Delete Test Provider", "oidc",
 			"del-client-id", "del-client-secret",
 			"https://idp.del.example.com")
+		if providerCreateRefusedOnMCP(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Delete provider
@@ -406,6 +431,9 @@ func TestIAMProviderList(t *testing.T) {
 			tenantID, providerID1, "List Provider One", "oidc",
 			"list1-client-id", "list1-client-secret",
 			"https://idp.list1.example.com")
+		if providerCreateRefusedOnMCP(t, runner, createProvider1) {
+			return
+		}
 		runner.RunAndAssert(createProvider1)
 
 		createProvider2 := IAMProviderCreateCustomCommand(
@@ -446,6 +474,9 @@ func TestIAMProviderListJSON(t *testing.T) {
 			tenantID, providerID1, "JSON List Provider One", "oidc",
 			"listjson1-client-id", "listjson1-client-secret",
 			"https://idp.listjson1.example.com")
+		if providerCreateRefusedOnMCP(t, runner, createProvider1) {
+			return
+		}
 		runner.RunAndAssert(createProvider1)
 
 		createProvider2 := IAMProviderCreateCustomCommand(
@@ -719,4 +750,17 @@ func TestIAMIdentityLinkRefusedWhenLinkingDisabled(t *testing.T) {
 				"error should name the refusal, got: stdout=%s stderr=%s", stdout, stderr)
 		}
 	})
+}
+
+// providerCreateRefusedOnMCP runs create on an MCP runner and asserts the
+// server refuses it as a tool with no permission registration, reporting
+// true so the caller stops there. On every other transport it runs nothing
+// and returns false.
+func providerCreateRefusedOnMCP(t *testing.T, runner *TestRunner, create CommandDef) bool {
+	t.Helper()
+	if runner.transport != TransportMCP {
+		return false
+	}
+	stdout, stderr, err := runner.Run(create)
+	return refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr)
 }

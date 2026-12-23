@@ -107,6 +107,9 @@ func TestIAMAppLifecycle(t *testing.T) {
 
 		// Create tenant
 		tenantID := createTestTenant(t, runner, "app-lifecycle")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("lifecycle-app")
 
@@ -162,6 +165,9 @@ func TestIAMAppRegister(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-register")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("register-app")
 		cmd := IAMAppRegisterCommand(tenantID, appName)
@@ -187,6 +193,9 @@ func TestIAMAppRegisterWithRedirectURI(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-redirect")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("redirect-app")
 		redirectURI := "https://example.com/callback"
@@ -206,6 +215,9 @@ func TestIAMAppRegisterJSON(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-register-json")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("json-app")
 		result := registerAppJSON(t, runner, tenantID, appName)
@@ -237,6 +249,9 @@ func TestIAMAppGet(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-get")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("get-app")
 		result := registerAppJSON(t, runner, tenantID, appName)
@@ -260,6 +275,9 @@ func TestIAMAppGetJSON(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-get-json")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("getjson-app")
 		registerResult := registerAppJSON(t, runner, tenantID, appName)
@@ -302,6 +320,9 @@ func TestIAMAppUpdate(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-update")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("update-app")
 		result := registerAppJSON(t, runner, tenantID, appName)
@@ -344,6 +365,9 @@ func TestIAMAppUpdateRedirectURI(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-update-uri")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("uri-app")
 		result := registerAppJSON(t, runner, tenantID, appName)
@@ -406,6 +430,9 @@ func TestIAMAppDelete(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-delete")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("delete-app")
 		result := registerAppJSON(t, runner, tenantID, appName)
@@ -442,6 +469,9 @@ func TestIAMAppList(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-list")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		// Register two apps
 		app1Name := UniqueKey("list-app-1")
@@ -471,6 +501,9 @@ func TestIAMAppListJSON(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-list-json")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		// Register two apps
 		app1Name := UniqueKey("listjson-app-1")
@@ -518,6 +551,9 @@ func TestIAMAppRotateSecret(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-rotate")
+		if appRegisterRefusedOnMCP(t, runner, tenantID) {
+			return
+		}
 
 		appName := UniqueKey("rotate-app")
 		result := registerAppJSON(t, runner, tenantID, appName)
