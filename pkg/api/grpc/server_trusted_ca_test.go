@@ -15,6 +15,12 @@ package grpc
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"testing"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -24,7 +30,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 // trustedCAFacade answers TrustedCA with the given CA.
@@ -250,4 +259,94 @@ func TestTrustedCAServer_TCGUnavailable(t *testing.T) {
 	assert.Equal(t, codes.Unimplemented, status.Code(err))
 	_, err = (&trustedCAServer{service: &trustedCAFacade{ca: &grpcFakeCA{}}}).EnrollDevice(ctx, nil)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// newGRPCTestCSR returns a PEM certificate request for the tenant tests.
+func newGRPCTestCSR(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "alice"},
+	}, key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+}
+
+// TestTrustedCAServer_TenantCannotUseAnotherTenantsCA drives the gRPC CA
+// service against a real CA: a tenant cannot issue or sign in another
+// tenant's name, nor revoke another tenant's certificate. Naming another
+// tenant is refused as PermissionDenied; the revoke refusal is checked by its
+// effect, since the certificate stays unrevoked until its own tenant revokes
+// it.
+func TestTrustedCAServer_TenantCannotUseAnotherTenantsCA(t *testing.T) {
+	s := &trustedCAServer{service: &trustedCAFacade{ca: xkmsca.New(testca.New(t, "grpc-ca-tenant"), "example.test")}}
+	ctxA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	ctxB := tenantctx.WithTenant(context.Background(), "tenant-b")
+
+	issued, err := s.IssueCertificate(ctxA, &pb.TrustedCAIssueCertificateRequest{
+		Profile: "client", CommonName: "bob", ValidityDays: 1, TenantId: "tenant-b",
+	})
+	require.Error(t, err)
+	assert.Nil(t, issued)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "IssueCertificate for another tenant: %v", err)
+
+	signed, err := s.SignCSR(ctxA, &pb.TrustedCASignCSRRequest{
+		CsrPem: newGRPCTestCSR(t), Profile: "client", ValidityDays: 1, TenantId: "tenant-b",
+	})
+	require.Error(t, err)
+	assert.Nil(t, signed)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "SignCSR for another tenant: %v", err)
+
+	own, err := s.IssueCertificate(ctxA, &pb.TrustedCAIssueCertificateRequest{
+		Profile: "client", CommonName: "alice", ValidityDays: 1, TenantId: "tenant-a",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, own.SerialNumber)
+
+	revoked, err := s.RevokeCertificate(ctxB, &pb.TrustedCARevokeCertificateRequest{SerialNumber: own.SerialNumber, Reason: 1})
+	require.Error(t, err)
+	assert.Nil(t, revoked)
+	assert.NotEqual(t, codes.OK, status.Code(err), "RevokeCertificate of another tenant's certificate: %v", err)
+	t.Logf("RevokeCertificate of another tenant's certificate: %s", status.Code(err))
+
+	is, err := s.IsRevoked(ctxA, &pb.TrustedCAIsRevokedRequest{SerialNumber: own.SerialNumber})
+	require.NoError(t, err)
+	assert.False(t, is.Revoked, "another tenant's revoke took effect")
+
+	revoked, err = s.RevokeCertificate(ctxA, &pb.TrustedCARevokeCertificateRequest{SerialNumber: own.SerialNumber, Reason: 1})
+	require.NoError(t, err)
+	assert.True(t, revoked.Success)
+}
+
+// TestTrustedCAServer_TCGRefusesATenant: the CA issues TCG certificates in
+// the system tenant only, so each TCG verb called as a tenant is refused.
+func TestTrustedCAServer_TCGRefusesATenant(t *testing.T) {
+	s := &trustedCAServer{service: &trustedCAFacade{ca: xkmsca.New(testca.New(t, "grpc-ca-tcg-tenant"), "example.test")}}
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+	want := xkmsca.ErrXKMSCATCGTenantUnsupported.Error()
+
+	ek, err := s.IssueEKCertificate(ctx, &pb.TrustedCAIssueEKCertificateRequest{CommonName: "ek", EkPublicKey: []byte("EKPUB")})
+	require.Error(t, err)
+	assert.Nil(t, ek)
+	assert.Contains(t, err.Error(), want, "IssueEKCertificate")
+	t.Logf("IssueEKCertificate: %s", status.Code(err))
+
+	ak, err := s.IssueAKCertificate(ctx, &pb.TrustedCAIssueAKCertificateRequest{CommonName: "ak", PublicKey: []byte("AKPUB")})
+	require.Error(t, err)
+	assert.Nil(t, ak)
+	assert.Contains(t, err.Error(), want, "IssueAKCertificate")
+	t.Logf("IssueAKCertificate: %s", status.Code(err))
+
+	signed, err := s.SignTCGCSR(ctx, &pb.TrustedCASignTCGCSRRequest{CommonName: "dev", TcgCsr: []byte("CSR")})
+	require.Error(t, err)
+	assert.Nil(t, signed)
+	assert.Contains(t, err.Error(), want, "SignTCGCSR")
+	t.Logf("SignTCGCSR: %s", status.Code(err))
+
+	enrolled, err := s.EnrollDevice(ctx, &pb.TrustedCAEnrollDeviceRequest{CommonName: "dev", PackedCsr: []byte("PACKED")})
+	require.Error(t, err)
+	assert.Nil(t, enrolled)
+	assert.Contains(t, err.Error(), want, "EnrollDevice")
+	t.Logf("EnrollDevice: %s", status.Code(err))
 }
