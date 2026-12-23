@@ -1,0 +1,185 @@
+// QuicBaaS Identity Provider Contract v1
+//
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+syntax = "proto3";
+
+package quicbaas.idp.v1;
+
+option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto/idp;idp";
+
+// IdentityProvider is the one contract every identity provider implements
+// (docs/identity-provider/README.md). It is host-to-provider plumbing: the
+// host calls it, and no client transport serves it, so its rpcs carry no
+// permission option.
+//
+// A provider returns claims only. No rpc writes a role and no response
+// carries one: a user's roles come only from the mappings stored in go-qrdb.
+// The host owns the routes, the tenant binding, the secrets and the audit
+// record; a provider gets its credential from the call input and keeps none.
+service IdentityProvider {
+  // VerifyLogin verifies one login (an OIDC ID token or a SAML assertion)
+  // and returns the claims it proves. A login the provider cannot verify is
+  // refused with an error and no claims.
+  rpc VerifyLogin(VerifyLoginRequest) returns (VerifyLoginResponse);
+
+  // OnboardTenant creates or reuses the tenant's application and its groups
+  // at the provider and returns what the host needs to register the tenant's
+  // federation provider.
+  rpc OnboardTenant(OnboardTenantRequest) returns (OnboardTenantResponse);
+
+  // OffboardTenant removes the tenant's application and groups at the
+  // provider.
+  rpc OffboardTenant(OffboardTenantRequest) returns (OffboardTenantResponse);
+
+  // Health reports whether the provider can serve the tenant's organisation.
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+// ProviderCredential is the secret the host hands a provider for one call
+// (an Okta Management-API token, for example). The provider uses it for that
+// call only and never stores it.
+message ProviderCredential {
+  string api_token = 1;
+}
+
+// OidcLogin is an OIDC login to verify: the ID token from the provider's
+// token endpoint and what the host expects of it.
+message OidcLogin {
+  // issuer is the issuer the token must name.
+  string issuer = 1;
+  // client_id is the audience the token must name.
+  string client_id = 2;
+  // id_token is the compact-serialised ID token.
+  string id_token = 3;
+  // nonce is the nonce the host sent with the authorisation request.
+  string nonce = 4;
+}
+
+// SamlLogin is a SAML login to verify: the assertion from the provider and
+// what the host expects of it.
+message SamlLogin {
+  // assertion is the SAML response or assertion as the provider posted it.
+  bytes assertion = 1;
+  // audience is the service provider entity ID the assertion must name.
+  string audience = 2;
+  // request_id is the ID of the AuthnRequest the assertion answers.
+  string request_id = 3;
+}
+
+message VerifyLoginRequest {
+  // tenant_id is the tenant the host bound the login to.
+  string tenant_id = 1;
+  // org is the tenant's organisation at the provider (for Okta, the org
+  // subdomain label: "acme" for acme.okta.com).
+  string org = 2;
+  // login is the login to verify; exactly one is set.
+  oneof login {
+    OidcLogin oidc = 3;
+    SamlLogin saml = 4;
+  }
+}
+
+// VerifiedClaims are the claims a provider proved for one login. They are
+// identity data only; the host maps groups to roles through go-qrdb's stored
+// mappings.
+message VerifiedClaims {
+  string issuer = 1;
+  string subject = 2;
+  string email = 3;
+  bool email_verified = 4;
+  string name = 5;
+  // groups are the provider's group names the login carries.
+  repeated string groups = 6;
+}
+
+message VerifyLoginResponse {
+  VerifiedClaims claims = 1;
+}
+
+// GroupSpec is a group the provider creates or reuses for the tenant.
+message GroupSpec {
+  string name = 1;
+  string description = 2;
+}
+
+// GroupsClaimFilter scopes which group names the provider emits in the
+// groups claim. An empty type configures no filter.
+message GroupsClaimFilter {
+  // type is the provider's filter type (for Okta: STARTS_WITH, EQUALS,
+  // CONTAINS or REGEX).
+  string type = 1;
+  string value = 2;
+}
+
+message OnboardTenantRequest {
+  string tenant_id = 1;
+  string org = 2;
+  // app_label is the label of the application to create or reuse.
+  string app_label = 3;
+  // callback_url is the redirect URI registered on the application.
+  string callback_url = 4;
+  // app_url is the application's base URL.
+  string app_url = 5;
+  repeated GroupSpec groups = 6;
+  GroupsClaimFilter groups_claim_filter = 7;
+  // seed_admin_group, when set, names the group in groups into which the
+  // credential's owner is seeded so an administrator can sign in at once.
+  string seed_admin_group = 8;
+  ProviderCredential credential = 9;
+}
+
+// ProvisionedGroup is a group the provider created or reused, by name and by
+// the provider's own ID.
+message ProvisionedGroup {
+  string name = 1;
+  string id = 2;
+}
+
+message OnboardTenantResponse {
+  string issuer = 1;
+  string client_id = 2;
+  // client_secret is the application's client secret; the host stores it.
+  string client_secret = 3;
+  repeated ProvisionedGroup groups = 4;
+}
+
+message OffboardTenantRequest {
+  string tenant_id = 1;
+  string org = 2;
+  // client_id names the application onboarding created.
+  string client_id = 3;
+  // groups are the groups onboarding created.
+  repeated ProvisionedGroup groups = 4;
+  ProviderCredential credential = 5;
+}
+
+message OffboardTenantResponse {}
+
+message HealthRequest {
+  string org = 1;
+  ProviderCredential credential = 2;
+}
+
+enum HealthStatus {
+  HEALTH_STATUS_UNSPECIFIED = 0;
+  HEALTH_STATUS_HEALTHY = 1;
+  HEALTH_STATUS_UNHEALTHY = 2;
+}
+
+message HealthResponse {
+  HealthStatus status = 1;
+  // detail says why the provider is unhealthy; empty when healthy.
+  string detail = 2;
+}

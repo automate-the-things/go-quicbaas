@@ -12,26 +12,29 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// integrationShard is one entry of the integration job's matrix include list.
+// integrationShard is one entry of the integration-shards job's IT_SHARDS
+// table, from which the integration job's matrix include list is built.
 type integrationShard struct {
 	Shard   string `yaml:"shard"`
 	Minutes int    `yaml:"minutes"`
 }
 
-// TestIntegrationMatrixNamesEveryShard proves the integration job's matrix
-// runs exactly the shards test/integration/shard_packages.sh defines, in its
-// order, each within the job's former 120-minute ceiling, and that every
-// shard names its own compose project and image so the stacks never collide.
-func TestIntegrationMatrixNamesEveryShard(t *testing.T) {
+// integrationMatrixExpr is the integration job's matrix (#3518): the
+// IT_SHARDS entries integration-shards selected.
+const integrationMatrixExpr = "${{ fromJSON(needs.integration-shards.outputs.matrix) }}"
+
+// integrationShards returns the integration-shards job's IT_SHARDS table
+// (#3518) and the env of the integration job, whose matrix it feeds.
+func integrationShards(t *testing.T) ([]integrationShard, map[string]string) {
+	t.Helper()
+	type ciJob struct {
+		Strategy struct {
+			Matrix any `yaml:"matrix"`
+		} `yaml:"strategy"`
+		Env map[string]string `yaml:"env"`
+	}
 	var wf struct {
-		Jobs map[string]struct {
-			Strategy struct {
-				Matrix struct {
-					Include []integrationShard `yaml:"include"`
-				} `yaml:"matrix"`
-			} `yaml:"strategy"`
-			Env map[string]string `yaml:"env"`
-		} `yaml:"jobs"`
+		Jobs map[string]ciJob `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(readCI(t), &wf); err != nil {
 		t.Fatalf("parse ci.yml: %v", err)
@@ -40,6 +43,27 @@ func TestIntegrationMatrixNamesEveryShard(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no integration job")
 	}
+	if m, _ := job.Strategy.Matrix.(string); m != integrationMatrixExpr {
+		t.Errorf("integration job's matrix is %v; want %s", job.Strategy.Matrix, integrationMatrixExpr)
+	}
+	sel, ok := wf.Jobs["integration-shards"]
+	if !ok {
+		t.Fatal("ci.yml has no integration-shards job")
+	}
+	var shards []integrationShard
+	if err := yaml.Unmarshal([]byte(sel.Env["IT_SHARDS"]), &shards); err != nil {
+		t.Fatalf("parse integration-shards' IT_SHARDS: %v", err)
+	}
+	return shards, job.Env
+}
+
+// TestIntegrationMatrixNamesEveryShard proves the integration-shards job's
+// IT_SHARDS table, the integration job's matrix, names exactly the shards
+// test/integration/shard_packages.sh defines, in its order, each within the
+// job's former 120-minute ceiling, and that every shard names its own compose
+// project and image so the stacks never collide.
+func TestIntegrationMatrixNamesEveryShard(t *testing.T) {
+	shards, env := integrationShards(t)
 
 	cmd := exec.Command("sh", "test/integration/shard_packages.sh", "--list")
 	cmd.Dir = repoRoot
@@ -50,24 +74,24 @@ func TestIntegrationMatrixNamesEveryShard(t *testing.T) {
 	want := strings.Fields(string(out))
 
 	var got []string
-	for _, e := range job.Strategy.Matrix.Include {
+	for _, e := range shards {
 		got = append(got, e.Shard)
 		if e.Minutes <= 0 || e.Minutes > 120 {
 			t.Errorf("shard %q has minutes %d; want 1 to 120", e.Shard, e.Minutes)
 		}
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("integration matrix shards = %v; want %v (shard_packages.sh --list)", got, want)
+		t.Errorf("integration-shards' IT_SHARDS shards = %v; want %v (shard_packages.sh --list)", got, want)
 	}
 
 	// The Makefile's host-side run id is per shard through
 	// QUICBAAS_TEST_SHARD (TestIntegrationShardsGetTheirOwnRunID).
-	if v, ok := job.Env["RUN_ID"]; ok && !strings.Contains(v, "matrix.shard") {
+	if v, ok := env["RUN_ID"]; ok && !strings.Contains(v, "matrix.shard") {
 		t.Errorf("integration job's RUN_ID (%q) does not contain matrix.shard; the shards' host files would collide", v)
 	}
 	for _, k := range []string{"IT_PROJECT", "IT_IMAGE"} {
-		if !strings.Contains(job.Env[k], "matrix.shard") {
-			t.Errorf("integration job's %s (%q) does not contain matrix.shard; the shards' stacks would collide", k, job.Env[k])
+		if !strings.Contains(env[k], "matrix.shard") {
+			t.Errorf("integration job's %s (%q) does not contain matrix.shard; the shards' stacks would collide", k, env[k])
 		}
 	}
 }

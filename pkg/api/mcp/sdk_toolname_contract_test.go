@@ -74,6 +74,11 @@ const (
 	// secret fetched over MCP would already be an unwipeable Go string, and
 	// registering a tool would defeat the protected read it exists for.
 	gapRefusedOverMCP = "refused by the SDK MCP transport: MCP results are text strings, so protected-memory reads fail closed"
+
+	// gapRetired: the verb is retired on every transport and its MCP tool is
+	// deleted; the SDK client that still issues it is removed in a later
+	// commit of the same retirement.
+	gapRetired = "retired: the server registers no tool for this verb on any transport"
 )
 
 // sdkCallsWithoutMCPTool is the ledger of SDK verbs that cannot currently be
@@ -120,16 +125,29 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Certificate", "GenerateCRL"}:      gapAmbiguous + "xkms.ca.generateCRL",
 	{"quicbaas.Certificate", "GetCABundle"}:      gapAmbiguous + "quicbaas_certificate_chain",
 
-	// --- Cluster -----------------------------------------------------------
-	{"quicbaas.Cluster", "AddNode"}:    gapNameDrift + "quicbaas_add_node",
-	{"quicbaas.Cluster", "RemoveNode"}: gapNameDrift + "quicbaas_remove_node",
-	{"quicbaas.Cluster", "Nodes"}:      gapNoTool,
-
 	// --- Crypto ------------------------------------------------------------
 	{"quicbaas.Crypto", "GenerateDataKey"}:        gapNameDrift + "quicbaas_crypto_datakey",
 	{"quicbaas.Crypto", "GenerateWrappedDataKey"}: gapNameDrift + "quicbaas_crypto_datakey_wrapped",
 	{"quicbaas.Crypto", "GenerateHMAC"}:           gapNameDrift + "quicbaas_crypto_hmac",
 	{"quicbaas.Crypto", "GenerateRandom"}:         gapNameDrift + "quicbaas_crypto_random",
+
+	// --- DEK ---------------------------------------------------------------
+	// The path-addressed DEK verbs are retired (owner decision 2026-12-09,
+	// row #1653 R4): the server no longer registers a quicbaas_dek_* tool.
+	// sdk/go/client/dek still issues them until slice 7 step 2 removes that
+	// client, and TestSDKToolNameContract_NoStaleExemptions then requires
+	// these entries to go with it.
+	{"quicbaas.DEK", "CreateDEK"}:               gapRetired,
+	{"quicbaas.DEK", "GetDEK"}:                  gapRetired,
+	{"quicbaas.DEK", "ListDEKs"}:                gapRetired,
+	{"quicbaas.DEK", "RotateDEK"}:               gapRetired,
+	{"quicbaas.DEK", "DeleteDEK"}:               gapRetired,
+	{"quicbaas.DEK", "GetDEKStatus"}:            gapRetired,
+	{"quicbaas.DEK", "SetDefaultDEK"}:           gapRetired,
+	{"quicbaas.DEK", "SetDEKSafety"}:            gapRetired,
+	{"quicbaas.DEK", "ClearDEKSafety"}:          gapRetired,
+	{"quicbaas.DEK", "StartReencryption"}:       gapRetired,
+	{"quicbaas.DEK", "GetReencryptionProgress"}: gapRetired,
 
 	// --- Health ------------------------------------------------------------
 	{"quicbaas.Health", "Ping"}: gapAmbiguous + "quicbaas_liveness",
@@ -265,42 +283,6 @@ func TestSDKToolNameContract_NoStaleExemptions(t *testing.T) {
 				t.Errorf("unnecessary exemption %s: tool %q is registered - remove it",
 					call, sdkmcp.ToolName(call.Service, call.Method))
 			}
-		}
-	}
-}
-
-// TestSDKToolNameContract_DEKSurface pins the DEK surface explicitly. The
-// generic contract test above would catch a regression here too, but DEK is the
-// surface that actually shipped broken, and its method names embed the resource
-// noun ("CreateDEK"), so the generic quicbaas_<service>_<method> derivation
-// doubles it. Pinning the exact names documents the intent.
-func TestSDKToolNameContract_DEKSurface(t *testing.T) {
-	want := map[string]string{
-		"CreateDEK":               "quicbaas_dek_create",
-		"GetDEK":                  "quicbaas_dek_get",
-		"ListDEKs":                "quicbaas_dek_list",
-		"RotateDEK":               "quicbaas_dek_rotate",
-		"DeleteDEK":               "quicbaas_dek_delete",
-		"GetDEKStatus":            "quicbaas_dek_status",
-		"SetDefaultDEK":           "quicbaas_dek_set_default",
-		"SetDEKSafety":            "quicbaas_dek_set_safety",
-		"ClearDEKSafety":          "quicbaas_dek_clear_safety",
-		"StartReencryption":       "quicbaas_dek_start_reencryption",
-		"GetReencryptionProgress": "quicbaas_dek_get_reencryption_progress",
-	}
-
-	registered := make(map[string]struct{})
-	for _, name := range registeredToolNames(t) {
-		registered[name] = struct{}{}
-	}
-
-	for method, toolName := range want {
-		got := sdkmcp.ToolName("quicbaas.DEK", method)
-		if got != toolName {
-			t.Errorf("ToolName(quicbaas.DEK, %s) = %q, want %q", method, got, toolName)
-		}
-		if _, ok := registered[toolName]; !ok {
-			t.Errorf("tool %q is not registered by the MCP server", toolName)
 		}
 	}
 }

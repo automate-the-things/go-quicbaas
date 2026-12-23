@@ -79,8 +79,8 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 
 	// Wire the embedded TrustedCA behind the xkms.ca.* tools through the
 	// same xkmsca adapter the REST CA routes use (go-quicbaas#1631).
-	if s.xkmsCA != nil {
-		mcpServer.SetCAService(xkmsca.New(s.xkmsCA, s.config.IAM.SPIFFETrustDomain,
+	if ca := s.clientCASnapshot().ca; ca != nil {
+		mcpServer.SetCAService(xkmsca.New(ca, s.config.IAM.SPIFFETrustDomain,
 			xkmsca.RefuseServiceKind(),
 			// The MCP server is memoized, so it resolves the CA per call
 			// and follows UpdateCA's rotation instead of keeping the old CA.

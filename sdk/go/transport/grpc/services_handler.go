@@ -110,5 +110,11 @@ func servicesRecordFromProto(rec *pb.ServiceRecord) *servicesclient.Record {
 	if rec.UpdatedAtUnixNano != 0 {
 		out.UpdatedAt = time.Unix(0, rec.UpdatedAtUnixNano).UTC()
 	}
+	if w := rec.GetWriter(); w != nil {
+		out.Writer = &servicesclient.WriterRecord{Class: w.Class}
+		if w.OwnerKind != "" || w.OwnerName != "" {
+			out.Writer.Owner = &servicesclient.WriterOwner{Kind: w.OwnerKind, Name: w.OwnerName}
+		}
+	}
 	return out
 }

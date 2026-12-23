@@ -85,11 +85,20 @@ import (
 //
 // IDEMPOTENCY
 //
-// Re-registering the same credential id must not error the ceremony: qrdb
-// answers the duplicate enroll with FactorAlreadyEnrolledError, which is
-// treated as success. Credential ids are authenticator-generated and
-// unforgeable without the private key, so a duplicate is always the same
-// authenticator re-running the ceremony.
+// Re-registering the same credential id for the SAME account must not error
+// the ceremony: qrdb answers the duplicate enroll with
+// FactorAlreadyEnrolledError, which is success once the registrant's own
+// factors are shown to hold that credential.
+//
+// A credential id is not a secret — a relying party hands it out in every
+// allowCredentials list — so a duplicate is NOT proof of the same
+// authenticator. qrdb's fido2 lookup index is unique per credential id across
+// accounts, so "already enrolled" is also the answer when ANOTHER account holds
+// the id. That registration is refused with WebAuthnCredentialHeldError and
+// rolled back (go-quicbaas#2887): before anything is written when the xkms
+// credential store already holds the id for another account, and after the
+// write, compensating it, when only the factor store does. A factor listing
+// that cannot be read fails the ceremony closed the same way.
 //
 // ACCOUNT DELETION (go-quicbaas#290)
 //
@@ -180,8 +189,10 @@ type WebAuthnCredentialOwnedElsewhereError struct {
 	// the rollback failed.
 	Compensated bool
 
-	// Cause is the failure that kept the ownership check from completing;
-	// nil when the check completed and found another owner.
+	// Cause is the failure that kept the ownership check from completing, or
+	// the WebAuthnCredentialHeldError this error wraps when the check
+	// completed and found another owner. It is nil when a concurrent
+	// registration replaced the credential after the write.
 	Cause error
 }
 
@@ -335,6 +346,43 @@ func (e *WebAuthnRegistrantDeletingError) Error() string {
 		return "iam.webauthn.registration: the account is being deleted"
 	}
 	msg := "iam.webauthn.registration: refused, the account is being deleted (user " +
+		strconv.FormatUint(e.UserID, 10) + ")"
+	if e.CredentialID != "" {
+		msg += " (credential " + e.CredentialID + ")"
+	}
+	if e.Compensated {
+		msg += "; the credential was rolled back"
+	}
+	return msg
+}
+
+// WebAuthnCredentialHeldError reports that a WebAuthn registration was refused
+// because its credential id is already held by another account: the xkms
+// credential store holds it for a different user handle, or qrdb's fido2
+// lookup index binds it to a factor the registrant does not own. Accepting it
+// would complete a ceremony for a credential that logs in as somebody else.
+// The other account is deliberately not named. Save returns it wrapped as the
+// Cause of a WebAuthnCredentialOwnedElsewhereError, so errors.As finds either.
+type WebAuthnCredentialHeldError struct {
+	// CredentialID is the base64url WebAuthn credential id the registration
+	// was for.
+	CredentialID string
+
+	// UserID is the qrdb user id of the registrant that was refused.
+	UserID uint64
+
+	// Compensated reports whether a credential this registration had already
+	// written was removed again. It is false when the refusal came before
+	// anything was written, and when the removal itself failed.
+	Compensated bool
+}
+
+// Error implements error.
+func (e *WebAuthnCredentialHeldError) Error() string {
+	if e == nil {
+		return "iam.webauthn.registration: the credential is held by another account"
+	}
+	msg := "iam.webauthn.registration: refused, the credential is held by another account (user " +
 		strconv.FormatUint(e.UserID, 10) + ")"
 	if e.CredentialID != "" {
 		msg += " (credential " + e.CredentialID + ")"
@@ -557,15 +605,23 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	if getErr != nil && !errors.Is(getErr, xkmswebauthn.ErrCredentialNotFound) {
 		return &WebAuthnCredentialSnapshotError{CredentialID: lookupKey, Cause: getErr}
 	}
+	if getErr == nil && prior == nil {
+		// Neither a credential nor not-found: nothing says who holds the id.
+		return &WebAuthnCredentialSnapshotError{CredentialID: lookupKey, Cause: errNoCredentialInLookup}
+	}
 	if getErr != nil {
 		prior = nil
 	}
 	credentialExisted := prior != nil
 	// A credential ID already stored for another account is refused BEFORE
 	// the write: overwriting it would replace that account's passkey (owner
-	// and public key) even though the ceremony is refused afterwards.
+	// and public key) even though the ceremony is refused afterwards, and a
+	// compensation could then delete it.
 	if prior != nil && !bytes.Equal(prior.UserID, cred.UserID) {
-		return &WebAuthnCredentialOwnedElsewhereError{CredentialID: lookupKey}
+		return &WebAuthnCredentialOwnedElsewhereError{
+			CredentialID: lookupKey,
+			Cause:        &WebAuthnCredentialHeldError{CredentialID: lookupKey, UserID: userID},
+		}
 	}
 
 	if saveErr := s.CredentialStore.Save(ctx, cred); saveErr != nil {
@@ -583,7 +639,7 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 		return &WebAuthnCredentialOwnedElsewhereError{CredentialID: lookupKey}
 	}
 
-	enrollErr := s.enrollFactor(ctx, userID, lookupKey, cred, attestation)
+	enrollErr := s.enrollFactor(ctx, userID, cred, attestation)
 	if enrollErr == nil {
 		return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
 	}
@@ -593,17 +649,34 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// account must not complete a ceremony here, and an ownership check that
 	// cannot complete fails closed the same way.
 	if isFactorAlreadyEnrolled(enrollErr) {
-		owned, ownErr := s.registrantHoldsFactor(ctx, userID, lookupKey)
+		owned, ownErr := s.registrantHoldsFactor(ctx, userID, cred.ID)
 		if owned {
 			return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
 		}
+		compensated := s.compensateCredential(ctx, cred, lookupKey, prior)
+		if ownErr != nil {
+			// The ownership check could not complete: the enrollment fails
+			// closed, carrying the listing failure.
+			return &WebAuthnFactorEnrollError{
+				CredentialID: lookupKey,
+				Compensated:  compensated,
+				Cause: &WebAuthnCredentialOwnedElsewhereError{
+					CredentialID: lookupKey,
+					Compensated:  compensated,
+					Cause:        ownErr,
+				},
+			}
+		}
 		return &WebAuthnCredentialOwnedElsewhereError{
 			CredentialID: lookupKey,
-			Compensated:  s.compensateCredential(ctx, cred, lookupKey, prior),
-			Cause:        ownErr,
+			Compensated:  compensated,
+			Cause: &WebAuthnCredentialHeldError{
+				CredentialID: lookupKey,
+				UserID:       userID,
+				Compensated:  compensated,
+			},
 		}
 	}
-
 	return &WebAuthnFactorEnrollError{
 		CredentialID: lookupKey,
 		Compensated:  s.compensateCredential(ctx, cred, lookupKey, prior),
@@ -612,18 +685,21 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 }
 
 // registrantHoldsFactor reports whether the registrant's own fido2 factors
-// hold the credential, whose stored form is its base64url lookup key. A
-// listing that fails reports false with the cause, so the caller fails closed.
-func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, lookupKey string) (bool, error) {
+// hold the credential, compared in the stored form webAuthnFactorCredential
+// derives. A listing that fails, or answers with no result, reports false
+// with the cause, so the caller fails closed: absence of the registrant's
+// factor has to be read, not inferred.
+func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, credentialID []byte) (bool, error) {
 	list, err := s.factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: userID})
 	if err != nil {
 		return false, err
 	}
 	if list == nil {
-		return false, nil
+		return false, errNoFactorListing
 	}
+	want := webAuthnFactorCredential(credentialID)
 	for _, factor := range list.Factors {
-		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && string(factor.Credential) == lookupKey {
+		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && bytes.Equal(factor.Credential, want) {
 			return true, nil
 		}
 	}
@@ -892,7 +968,7 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 		if factor.Type != string(qrdbtransport.FactorTypeFIDO2) {
 			continue
 		}
-		if string(factor.Credential) != lookupKey {
+		if !bytes.Equal(factor.Credential, webAuthnFactorCredential(cred.ID)) {
 			continue
 		}
 		if factor.RevokedAt != nil {
@@ -914,7 +990,6 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 func (s *webAuthnFactorWriteThrough) enrollFactor(
 	ctx context.Context,
 	userID uint64,
-	lookupKey string,
 	cred *xkmswebauthn.Credential,
 	attestation *AttestationResult,
 ) error {
@@ -934,7 +1009,7 @@ func (s *webAuthnFactorWriteThrough) enrollFactor(
 		UserID:     userID,
 		Type:       qrdbsdk.AuthFactorFIDO2,
 		Label:      s.factorLabel(ctx, cred.UserID),
-		Credential: []byte(lookupKey),
+		Credential: webAuthnFactorCredential(cred.ID),
 		Metadata:   s.factorMetadata(cred),
 		CreatedBy:  webAuthnFactorCreatedBy,
 	}, VerifiedAttestationFor(attestation, aaguidHex))
@@ -1046,3 +1121,19 @@ func isFactorAlreadyEnrolled(err error) bool {
 	}
 	return errors.Is(err, qrdbsdk.ErrFactorAlreadyExists)
 }
+
+// errNoCredentialInLookup is the cause recorded when a credential store answers
+// a lookup with neither a credential nor ErrCredentialNotFound.
+var errNoCredentialInLookup = errors.New("credential store answered the lookup with no credential and no error")
+
+// webAuthnFactorCredential is the credential blob a fido2 factor is enrolled
+// with for a WebAuthn credential id — the bytes qrdb's fido2 lookup index is
+// keyed on. Enrollment and the ownership check both derive it here, so they
+// cannot compare different encodings.
+func webAuthnFactorCredential(credentialID []byte) []byte {
+	return []byte(webAuthnCredentialLookupKey(credentialID))
+}
+
+// errNoFactorListing is the cause recorded when the factor store answers a
+// listing with neither factors nor an error.
+var errNoFactorListing = errors.New("factor store answered the listing with no result and no error")

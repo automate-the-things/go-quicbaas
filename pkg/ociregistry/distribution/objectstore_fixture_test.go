@@ -31,6 +31,14 @@ import (
 // "primary", as docs/SPEC.md requires of registry blobs and metadata.
 func newWireObjectStorage(t *testing.T) *ociregistry.QuicBaaSStorage {
 	t.Helper()
+	storage, err := ociregistry.NewObjectStorage(newWireObjects(t), nil)
+	require.NoError(t, err)
+	return storage
+}
+
+// newWireObjects returns an object-storage service over one memory backend.
+func newWireObjects(t *testing.T) ociregistry.ObjectStore {
+	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "warn", Format: "json", Output: "stdout", Component: "ociregistry-wire"})
 	require.NoError(t, err)
 	logAdapter := logger.NewAdapter(log)
@@ -58,7 +66,5 @@ func newWireObjectStorage(t *testing.T) *ociregistry.QuicBaaSStorage {
 		assert.NoError(t, catalogManager.Close())
 	})
 
-	storage, err := ociregistry.NewObjectStorage(objects, nil)
-	require.NoError(t, err)
-	return storage
+	return objects
 }
