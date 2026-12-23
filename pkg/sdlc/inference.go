@@ -150,8 +150,10 @@ func (inf Inference) validateFamilies() error {
 			}
 			backends[backend] = name
 		}
-		if slices.Contains(family.Prefixes, "") {
-			return &InvalidInputError{Field: field + ".prefixes", Message: "must not hold an empty prefix, which would match every model"}
+		for _, prefix := range family.Prefixes {
+			if strings.TrimSpace(prefix) == "" {
+				return &InvalidInputError{Field: field + ".prefixes", Message: "must not hold an empty prefix, which would match every model"}
+			}
 		}
 	}
 	return nil
@@ -174,17 +176,22 @@ func UseInference(inf Inference) error {
 		Providers: slices.Clone(inf.Providers),
 		Families:  make([]ModelFamilyRule, len(inf.Families)),
 	}
-	// Installed as validated: a backend is compared trimmed there, so it is
-	// stored trimmed, and the session's backend finds its family.
+	// Installed as validated: a backend and a prefix are compared trimmed
+	// there, so each is stored trimmed, and the session's backend and model
+	// find their family. Fresh slices: the caller's are not written.
 	for i, family := range inf.Families {
 		backends := make([]string, len(family.Backends))
 		for j, backend := range family.Backends {
 			backends[j] = strings.TrimSpace(backend)
 		}
+		prefixes := make([]string, len(family.Prefixes))
+		for j, prefix := range family.Prefixes {
+			prefixes[j] = strings.TrimSpace(prefix)
+		}
 		installed.Families[i] = ModelFamilyRule{
 			Name:          strings.TrimSpace(family.Name),
 			Backends:      backends,
-			Prefixes:      slices.Clone(family.Prefixes),
+			Prefixes:      prefixes,
 			RefusesReview: family.RefusesReview,
 		}
 	}
