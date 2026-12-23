@@ -17,7 +17,6 @@ DELETE /api/v1/entities/{type}/{id}
 DELETE /api/v1/iam/audit
 DELETE /api/v1/iam/sessions
 DELETE /api/v1/iam/sessions/{id}
-DELETE /api/v1/kms/deks/*
 DELETE /api/v1/kms/keys/{name}
 DELETE /api/v1/kms/keys/{name}/rotation-policy
 DELETE /api/v1/kms/keys/{name}/safety
@@ -145,8 +144,6 @@ GET /api/v1/init/officers
 GET /api/v1/init/status
 GET /api/v1/kms/algorithms
 GET /api/v1/kms/backend/status
-GET /api/v1/kms/deks/
-GET /api/v1/kms/deks/*
 GET /api/v1/kms/keys
 GET /api/v1/kms/keys/{name}
 GET /api/v1/kms/keys/{name}/metadata
@@ -393,7 +390,6 @@ POST /api/v1/barrier/recovery/recover
 POST /api/v1/barrier/rekey
 POST /api/v1/barrier/root-token
 POST /api/v1/barrier/seal
-POST /api/v1/barrier/shamir/initialize
 POST /api/v1/barrier/shamir/unseal-share
 POST /api/v1/barrier/shamir/unseal-shares
 POST /api/v1/barrier/unseal
@@ -458,8 +454,6 @@ POST /api/v1/init/officer-share/complete
 POST /api/v1/init/sign-csr
 POST /api/v1/kms/backend/test
 POST /api/v1/kms/decrypt/{name}
-POST /api/v1/kms/deks/
-POST /api/v1/kms/deks/*
 POST /api/v1/kms/encrypt/{name}
 POST /api/v1/kms/keys
 POST /api/v1/kms/keys/import
@@ -641,7 +635,6 @@ POST /v1/barrier/recovery/recover
 POST /v1/barrier/rekey
 POST /v1/barrier/root-token
 POST /v1/barrier/seal
-POST /v1/barrier/shamir/initialize
 POST /v1/barrier/shamir/unseal-share
 POST /v1/barrier/shamir/unseal-shares
 POST /v1/barrier/unseal
@@ -667,8 +660,6 @@ PUT /api/v1/embedding/providers/default
 PUT /api/v1/embedding/providers/{name}/status
 PUT /api/v1/entities/{type}/{id}
 PUT /api/v1/fleet/placements/{name}
-PUT /api/v1/kms/deks/*
-PUT /api/v1/kms/deks/default
 PUT /api/v1/kms/keys/{name}/default
 PUT /api/v1/kms/keys/{name}/metadata
 PUT /api/v1/kms/keys/{name}/policy
