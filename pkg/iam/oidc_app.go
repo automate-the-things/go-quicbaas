@@ -36,6 +36,11 @@ type AppManager struct {
 	// the grantor gate on application updates (authorizeScopeGrant). When
 	// nil, an update that submits permission scopes is refused.
 	grantor PermissionResolver
+	// grantorUsers looks up a bearer-token caller's stored user, so the
+	// grantor gate resolves that user's current roles (the token's identity
+	// carries none). When nil, a bearer-token caller's update that submits
+	// permission scopes is refused.
+	grantorUsers GrantorUserLookup
 }
 
 // NewAppManager creates a new application manager.
