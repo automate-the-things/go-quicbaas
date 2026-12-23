@@ -2,6 +2,7 @@ package buildgates
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -115,5 +116,14 @@ func TestHostedGoCachesAreSaved_Mutations(t *testing.T) {
 				t.Fatalf("want a problem containing %q, got %v", c.want, p)
 			}
 		})
+	}
+}
+
+// TestReleaseBuildsLeaveTheActionsCacheAlone keeps the release image builds
+// out of the repository's Actions cache: a tag's entries are unreadable to
+// every other ref, and they evict the Go caches main saves.
+func TestReleaseBuildsLeaveTheActionsCacheAlone(t *testing.T) {
+	if strings.Contains(readFile(t, filepath.Join(repoRoot, releaseWorkflowPath)), "type=gha") {
+		t.Error("release.yml reads or writes the Actions cache (type=gha)")
 	}
 }
