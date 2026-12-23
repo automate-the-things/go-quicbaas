@@ -58,6 +58,7 @@ func TestFleetServeCRIEndpointFlag(t *testing.T) {
 	if !kubernetes.Enabled {
 		_, err := startCRIEndpoint(cfg, newFleetServeLogger())
 		require.ErrorIs(t, err, kubernetes.ErrNotBuilt)
+		assert.ErrorContains(t, err, socket)
 		assert.NoFileExists(t, socket)
 		assert.NoDirExists(t, filepath.Join(cfg.WorkDir, inProcessRuntimeDirName), "a refused endpoint starts no runtime")
 		return
