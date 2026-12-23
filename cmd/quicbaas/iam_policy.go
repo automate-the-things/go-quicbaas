@@ -245,6 +245,12 @@ func runIAMPolicyUpdateCommand(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// Check the output format before the update: a bad format must not
+	// fail a command that has already changed the policy.
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
 
 	iamClient, err := createIAMClient()
 	if err != nil {
@@ -259,10 +265,6 @@ func runIAMPolicyUpdateCommand(cmd *cobra.Command, args []string) error {
 		return formatError(err)
 	}
 
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
-		return err
-	}
 	switch format {
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(os.Stdout)
