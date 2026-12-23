@@ -2,9 +2,11 @@ package serviceplane
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -33,6 +35,11 @@ type Manifest struct {
 	Policy PolicyRefs `json:"policy"`
 	// Resources bounds what the service may use.
 	Resources Resources `json:"resources"`
+	// Env is the service's environment: each variable a literal value or a
+	// reference to a parameter or a secret, resolved at launch for that
+	// instance (row unit-config). Names are unique. Absent leaves the signed
+	// payload as it was before env existed.
+	Env []EnvVar `json:"env,omitempty"`
 	// Volumes the node agent attaches at launch.
 	Volumes []Volume `json:"volumes,omitempty"`
 	// Ports the service listens on.
@@ -92,7 +99,50 @@ type Resources struct {
 type Volume struct {
 	Name      string `json:"name"`
 	MountPath string `json:"mount_path"`
-	SizeBytes int64  `json:"size_bytes"`
+	// SizeBytes sizes a volume the node provisions. It is the volume's
+	// source unless Secret or Parameters is set, and then it is zero.
+	SizeBytes int64 `json:"size_bytes"`
+	// Secret delivers a secret as read-only files at MountPath, resolved at
+	// launch through go-xkms key release.
+	Secret *SecretRef `json:"secret,omitempty"`
+	// Parameters delivers parameters as read-only files at MountPath,
+	// resolved at launch from the tenant's parameter store.
+	Parameters *ParameterRef `json:"parameters,omitempty"`
+}
+
+// EnvVar is one environment variable of the service. Exactly one of Value
+// and ValueFrom is set; an empty literal is a Value pointing at "".
+type EnvVar struct {
+	Name      string       `json:"name"`
+	Value     *string      `json:"value,omitempty"`
+	ValueFrom *ValueSource `json:"valueFrom,omitempty"`
+}
+
+// ValueSource is where an environment variable's value comes from: exactly
+// one of ParameterRef and SecretRef.
+type ValueSource struct {
+	ParameterRef *ParameterRef `json:"parameterRef,omitempty"`
+	SecretRef    *SecretRef    `json:"secretRef,omitempty"`
+}
+
+// ParameterRef names a path in the tenant's parameter store. The manifest
+// carries the reference only; the value is read at launch for the instance.
+type ParameterRef struct {
+	Path string `json:"path"`
+	// RollOnChange starts a rollout of the service when the referenced
+	// value changes. Default false.
+	RollOnChange bool `json:"rollOnChange,omitempty"`
+}
+
+// SecretRef names a path in the tenant's secret store. The manifest carries
+// the reference only; the value is released at launch to the instance.
+type SecretRef struct {
+	Path string `json:"path"`
+	// Version pins the secret's version; zero is the current version.
+	Version int64 `json:"version,omitempty"`
+	// RollOnChange starts a rollout of the service when the referenced
+	// value changes. Default false.
+	RollOnChange bool `json:"rollOnChange,omitempty"`
 }
 
 // Port is a port the service listens on.
@@ -403,6 +453,9 @@ func (m *Manifest) Validate() error {
 	if err := validateRole(m.Role); err != nil {
 		return err
 	}
+	if err := validateEnv(m.Env); err != nil {
+		return err
+	}
 	if err := validateVolumes(m.Volumes); err != nil {
 		return err
 	}
@@ -456,7 +509,7 @@ func (m *Manifest) NamespaceOrDefault() string {
 
 func validateVolumes(vols []Volume) error {
 	seen := make(map[string]bool, len(vols))
-	for _, v := range vols {
+	for i, v := range vols {
 		switch {
 		case !dnsLabel.MatchString(v.Name):
 			return &ManifestError{Field: "volumes.name", Reason: "is not a DNS label"}
@@ -464,10 +517,93 @@ func validateVolumes(vols []Volume) error {
 			return &ManifestError{Field: "volumes.name", Reason: "is repeated"}
 		case !strings.HasPrefix(v.MountPath, "/"):
 			return &ManifestError{Field: "volumes.mount_path", Reason: "is not absolute"}
+		}
+		seen[v.Name] = true
+		field := fmt.Sprintf("volumes[%d]", i)
+		switch {
+		case v.Secret != nil && v.Parameters != nil:
+			return &ConfigRefError{Field: field, Reason: "sets both secret and parameters: exactly one source"}
+		case (v.Secret != nil || v.Parameters != nil) && v.SizeBytes != 0:
+			return &ConfigRefError{Field: field + ".size_bytes", Reason: "is set beside a secret or parameters source: exactly one source"}
+		case v.Secret != nil:
+			if err := v.Secret.validate(field + ".secret"); err != nil {
+				return err
+			}
+		case v.Parameters != nil:
+			if err := v.Parameters.validate(field + ".parameters"); err != nil {
+				return err
+			}
 		case v.SizeBytes <= 0:
 			return &ManifestError{Field: "volumes.size_bytes", Reason: "must be positive"}
 		}
-		seen[v.Name] = true
+	}
+	return nil
+}
+
+// validateEnv checks each variable has a usable, unique name and exactly
+// one of a literal value and a reference.
+func validateEnv(env []EnvVar) error {
+	seen := make(map[string]bool, len(env))
+	for i, e := range env {
+		field := fmt.Sprintf("env[%d]", i)
+		switch {
+		case e.Name == "":
+			return &ConfigRefError{Field: field + ".name", Reason: "is empty"}
+		case strings.ContainsAny(e.Name, "=\x00"):
+			return &ConfigRefError{Field: field + ".name", Reason: "contains '=' or a NUL byte"}
+		case seen[e.Name]:
+			return &ConfigRefError{Field: field + ".name", Reason: fmt.Sprintf("%q is repeated", e.Name)}
+		case e.Value != nil && e.ValueFrom != nil:
+			return &ConfigRefError{Field: field, Reason: "sets both value and valueFrom: exactly one"}
+		case e.Value == nil && e.ValueFrom == nil:
+			return &ConfigRefError{Field: field, Reason: "sets neither value nor valueFrom: exactly one"}
+		}
+		seen[e.Name] = true
+		if e.ValueFrom != nil {
+			if err := e.ValueFrom.validate(field + ".valueFrom"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *ValueSource) validate(field string) error {
+	switch {
+	case s.ParameterRef != nil && s.SecretRef != nil:
+		return &ConfigRefError{Field: field, Reason: "sets both parameterRef and secretRef: exactly one"}
+	case s.ParameterRef != nil:
+		return s.ParameterRef.validate(field + ".parameterRef")
+	case s.SecretRef != nil:
+		return s.SecretRef.validate(field + ".secretRef")
+	}
+	return &ConfigRefError{Field: field, Reason: "sets neither parameterRef nor secretRef: exactly one"}
+}
+
+func (r *ParameterRef) validate(field string) error {
+	return validateRefPath(field+".path", r.Path)
+}
+
+func (r *SecretRef) validate(field string) error {
+	if err := validateRefPath(field+".path", r.Path); err != nil {
+		return err
+	}
+	if r.Version < 0 {
+		return &ConfigRefError{Field: field + ".version", Reason: "is negative: omit it for the current version"}
+	}
+	return nil
+}
+
+// validateRefPath refuses an empty path, or one with a surrounding space or
+// a control character, which no store resolves to the value meant.
+func validateRefPath(field, path string) error {
+	switch {
+	case strings.TrimSpace(path) == "":
+		return &ConfigRefError{Field: field, Reason: "is empty"}
+	case strings.TrimSpace(path) != path:
+		return &ConfigRefError{Field: field, Reason: "has leading or trailing space"}
+	case strings.IndexFunc(path, unicode.IsControl) >= 0:
+		return &ConfigRefError{Field: field, Reason: "contains a control character"}
 	}
 	return nil
 }

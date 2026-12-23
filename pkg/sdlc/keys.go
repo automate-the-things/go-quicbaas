@@ -17,10 +17,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"hash/fnv"
 	"path/filepath"
 	"strings"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
 )
 
 // =============================================================================
@@ -89,13 +88,21 @@ func SegmentHash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// fnv64a is the 64-bit FNV-1a digest of s. Entity ids already stored are
+// this digest, so it must never change.
+func fnv64a(s string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(s)) // hash.Hash.Write never returns an error
+	return h.Sum64()
+}
+
 // entityIDFor derives the DAO entity id of a record from the orchestration id
 // it references, so a binding is addressed by its Project and a delivery by
 // its Task with no secondary index. The record also carries the referenced id
 // in full, and every read compares the two, so a digest collision is refused
 // rather than answered with someone else's record.
 func entityIDFor(ref string) uint64 {
-	entityID := id.HashString(ref)
+	entityID := fnv64a(ref)
 	if entityID == 0 {
 		// The DAO treats zero as "unset" and would assign a fresh id.
 		return 1

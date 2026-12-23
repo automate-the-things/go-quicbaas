@@ -7116,6 +7116,92 @@ paths:
           description: Response of POST /api/v1/ssh/known-hosts/{host}/verify
       x-quicbaas-auth: permission
       x-quicbaas-permission: keys:verify
+  /api/v1/state/{name}:
+    delete:
+      operationId: delete_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of DELETE /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:delete
+    get:
+      operationId: get_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:get
+    post:
+      operationId: post_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of POST /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:put
+    x-quicbaas-lock:
+      operationId: lock_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of LOCK /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:put
+    x-quicbaas-unlock:
+      operationId: unlock_api_v1_state_name
+      tags:
+        - state
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of UNLOCK /api/v1/state/{name}
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: objstore:put
   /api/v1/tenants/:
     get:
       operationId: get_api_v1_tenants_slash
@@ -9555,6 +9641,18 @@ paths:
           description: Response of POST /api/v1/xkms/ca/issue
       x-quicbaas-auth: permission
       x-quicbaas-permission: certs:generate
+  /api/v1/xkms/ca/node-link-trust:
+    get:
+      operationId: get_api_v1_xkms_ca_node_link_trust
+      tags:
+        - xkms
+      security:
+        - bearerAuth: []
+      responses:
+        default:
+          description: Response of GET /api/v1/xkms/ca/node-link-trust
+      x-quicbaas-auth: permission
+      x-quicbaas-permission: ca:read
   /api/v1/xkms/ca/revoke:
     post:
       operationId: post_api_v1_xkms_ca_revoke
