@@ -30,7 +30,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	tfw "github.com/jeremyhahn/trusted-firmware/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
@@ -161,9 +161,9 @@ func mintDeviceAlias(t *testing.T, nonce []byte) (der, point []byte, devPub *ecd
 	if err != nil {
 		t.Fatalf("parse the DeviceID certificate: %v", err)
 	}
-	ext, err := dice.CreateUccsEvidenceExtension(&dice.ClaimsSet{Nonce: nonce})
+	ext, err := xkmssdk.DICECreateUccsEvidenceExtension(&xkmssdk.DICEClaimsSet{Nonce: nonce})
 	if err != nil {
-		t.Fatalf("CreateUccsEvidenceExtension: %v", err)
+		t.Fatalf("DICECreateUccsEvidenceExtension: %v", err)
 	}
 	aliasTmpl := &x509.Certificate{
 		SerialNumber:    big.NewInt(2),
