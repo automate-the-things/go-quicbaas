@@ -188,7 +188,10 @@ import (
 // under objstore:get, objstore:put and objstore:delete.
 // MINUS 7 for the path-addressed DEK routes (/api/v1/kms/deks…), retired by
 // row #1653 (R4, owner decision 2026-12-09).
-const baseRouteTableSize = 704
+// PLUS 1 for a role's lookup by name
+// (GET /api/v1/tenants/{tenant_id}/roles/by-name/{name}, go-quicbaas#3524)
+// under tenants:read.
+const baseRouteTableSize = 705
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
