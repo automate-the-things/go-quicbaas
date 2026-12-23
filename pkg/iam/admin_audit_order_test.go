@@ -16,8 +16,10 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -72,11 +74,14 @@ var errStoreDown = errors.New("store down")
 // acknowledgement was lost does; getFail makes the read that would confirm
 // the grant fail with an error other than not-found.
 type storeFault struct {
+	// fail makes the store refuse the write; its error carries
+	// qrdbservice.ErrNotStored, the proof that nothing was stored.
 	fail           bool
 	commitThenFail bool
 	getFail        bool
 	// cancelOnStore cancels the caller's context during the store, as a
-	// deadline that aborts it would.
+	// deadline that aborts it before any write would; its error carries
+	// qrdbservice.ErrNotStored, the proof that nothing was stored.
 	cancelOnStore context.CancelFunc
 	// failWith makes the store return this error without performing the
 	// write, as a write whose outcome is not yet known does.
@@ -89,14 +94,14 @@ type storeFault struct {
 func (f *storeFault) create(ctx context.Context, put func(context.Context) error) error {
 	if f.cancelOnStore != nil {
 		f.cancelOnStore()
-		return ctx.Err()
+		return fmt.Errorf("%w: %w", ctx.Err(), qrdbservice.ErrNotStored)
 	}
 	if f.failWith != nil {
 		f.late = func() error { return put(context.WithoutCancel(ctx)) }
 		return f.failWith
 	}
 	if f.fail {
-		return errStoreDown
+		return fmt.Errorf("%w: %w", errStoreDown, qrdbservice.ErrNotStored)
 	}
 	if err := put(ctx); err != nil {
 		return err

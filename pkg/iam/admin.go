@@ -1294,21 +1294,32 @@ func grantPersisted[T any](get func() (T, error)) (bool, error) {
 }
 
 // storeOutcomeUnknown reports whether a store error leaves it open that the
-// write may still commit. The storage layer marks such an error
-// ErrOutcomeUnknown and a proven refusal ErrNotStored; a timeout that lost
-// its marker is treated as open too. For these a not-found answer is only
-// the state at the moment of the read, not a confirmed absence.
+// write may still commit. An error is taken as proof that nothing was stored
+// only when the storage layer marks it ErrNotStored, or when its class
+// refuses the request before any write (invalid input, validation,
+// authorization, cross-tenant access, an existing record). Every other
+// error, a timeout, a cancellation or an unmarked one, leaves the outcome
+// open, so a not-found answer is only the state at the moment of the read,
+// not a confirmed absence.
 func storeOutcomeUnknown(err error) bool {
 	if errors.Is(err, qrdbservice.ErrNotStored) {
 		return false
 	}
-	if errors.Is(err, qrdbservice.ErrOutcomeUnknown) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, qrdbservice.ErrOutcomeUnknown) {
 		return true
 	}
 	var qbErr *dberrors.QBError
-	return errors.As(err, &qbErr) &&
-		(qbErr.Code == dberrors.ErrTimeout || qbErr.Code == dberrors.ErrDeadlineExceeded ||
-			qbErr.Code == dberrors.ErrUnavailable)
+	if errors.As(err, &qbErr) {
+		switch qbErr.Code {
+		case dberrors.ErrInvalidInput, dberrors.ErrValidation, dberrors.ErrUnauthorized,
+			dberrors.ErrForbidden, dberrors.ErrNotAllowed, dberrors.ErrCrossTenantAccess,
+			dberrors.ErrAlreadyExists:
+			return false
+		default:
+			return true
+		}
+	}
+	return true
 }
 
 // logAuditResolution writes the record that resolves a pending one: the same
