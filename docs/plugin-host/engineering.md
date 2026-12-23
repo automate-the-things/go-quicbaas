@@ -113,10 +113,11 @@ A sandboxed instance has one route to anything: the plugin channel.
   the grant ([capability grant](../plugin-capabilities/engineering.md) §4).
 - TLS on the channel ends in the plugin and in the host that serves the
   call. The platform's API is served by a control-plane member, so a
-  plugin's session with the platform ends in the daemon on a member. What is
-  served on the node itself (a `node` point, the hand-off of an inbound
-  connection, outbound calls) ends in the host on that node. The plugin
-  names which it wants by the TLS server name.
+  plugin's session with the platform ends in the daemon on a member. A
+  request that uses a stored secret is a call to the platform and ends in a
+  member (§10). What is served on the node itself (a `node` point, the
+  hand-off of an inbound connection, an outbound connection) ends in the
+  host on that node. The plugin names which it wants by the TLS server name.
 - The plugin sees the same thing in every isolation class: one socket path
   and its identity. In a virtual machine a relay inside the guest carries the
   bytes over the hypervisor's private channel (go-trusted-platform
@@ -260,24 +261,48 @@ Rules:
 
 ## 7. Kinds and change feeds
 
-- The host serves every registered kind from its schema; no plugin code is in
+Kinds (row `plugin-kinds`, plan [3562](../plans/3562.md)):
+
+- The host serves every registered kind from its schema
+  ([manifest](../plugin-manifest/engineering.md) §6); no plugin code is in
   the request path. Validation is the schema; a reconciler rejects through
   `status`.
-- A change feed is list-then-watch with a resume revision: at least once,
-  ordered per object. A consumer behind the compaction point receives the
-  compaction error, lists, and resumes.
-- Back-pressure is a bounded window per consumer. A consumer that stalls is
-  disconnected and resumes from its cursor; the host never buffers without
-  bound.
+- An object of a registered kind is the tenant's. It is stored in the
+  tenant's store outside the plugin's own prefix and reached only through
+  the kind's API, under permissions `ext.<id>.<kind>:<action>`.
+- The reconciler writes `status` and finalizers and never `spec`. Objects it
+  creates are of class `controller` with an owner reference.
+- A kind exists in a tenant only while the plugin is enabled there.
+  Disabling keeps the objects and stops serving the kind. Removing the
+  plugin starts the retention its manifest states (row `plugin-data`); when
+  it ends the objects are deleted, and what they own goes with them. The
+  removal shows how many.
 - A delete of an object with finalizers waits for its reconciler. A store
   outage stops reconciliation, not running instances.
+
+Change feeds (row `plugin-events`, plan [3563](../plans/3563.md)):
+
+- A plugin follows its own kinds, its own data, and any built-in kind for
+  which its grant holds the `watch` permission. `Watch` is a verb of the
+  descriptor API and of every kind in the kind table (`iac-contract`), for
+  every client. A feed delivers only what a read of the same object would
+  return to the same caller.
+- A change feed is list-then-watch with a resume revision: at least once,
+  ordered per object. The consumer keeps its revision. A consumer behind the
+  compaction point receives the compaction error, lists, and resumes.
+- A feed is go-qrdb's watch. Its buffer per watcher is the window, and the
+  host adds no buffer. A consumer that stalls is evicted with a typed error
+  and resumes from its revision.
+- A feed is opened under a call context or a tenant handle (§5) and ends
+  when that tenant's enablement ends.
 
 ## 8. Levels
 
 At version 1 of the platform every contract of this page is at level
 `stable`: the extension host protocol (the handshake, the call context,
-health and configuration delivery, the front-end bridge), kind registration,
-the provider contracts, the unit runtime contract, the change-feed semantics
+health and configuration delivery, the front-end bridge), kind registration
+and the schema subset, the provider contracts, the unit runtime contract,
+the change-feed semantics, the two outbound paths with the uses of a secret,
 and the host API a plugin calls (`sdk/go`). Levels are listed in SPEC row
 `public-surface-stability` and returned by the discovery verb.
 
@@ -323,31 +348,80 @@ any other type is dropped.
 - go-trusted-platform `plugin-console` shows the same frame in the platform
   console and holds no bridge, token or serving rule of its own.
 
-## 10. Secrets by handle and egress
+## 10. Egress and secrets by handle
 
-Secrets:
+An instance has no network interface. It has two outbound paths, both
+methods of the ordinary host API and both on the plugin channel.
 
-- A tenant administrator stores the secret in the tenant's secret store and
-  binds it to the plugin. The plugin holds a handle, never the value.
-- The plugin names the handle on an outbound call it makes through the host;
-  the host puts the value into that call. No call returns the value to the
-  plugin, and the value is in none of its environment, files or logs.
-- Where the secret's key policy says so, it is released only to an attested
-  instance (go-xkms `attested-key-release`).
+| Path | Served by | Carries |
+|---|---|---|
+| A connection | The host on the instance's node | A TCP stream or a UDP flow to a name and a port. Any protocol and any SDK; any TLS is the plugin's own. No stored secret |
+| A request with a handle | A control-plane member, inside the plugin's TLS session with it | One HTTPS request into which the member puts a stored secret. The node agent carries it and cannot read it |
+
+Egress (row `plugin-egress`, plan [3813](../plans/3813.md)):
+
+- A manifest entry is an exact host and port, or a pattern: a name with one
+  leading wildcard label, or `*` for a host the tenant names freely. The
+  operator approves the entry at install. Under a pattern the tenant's
+  administrator names the hosts at enable; they are in the tenant's signed
+  grant, and the instance, serving that tenant, reaches only those.
+- The host resolves the name through go-xkms `validating-resolver`. A
+  `bogus` or `indeterminate` result is refused; an `insecure` result, a
+  proof that the zone is unsigned, is accepted. The host dials the address
+  it checked; there is no second lookup.
+- The address is checked after the lookup. Loopback, link-local, multicast
+  and unspecified addresses, this node's and the cluster's are refused
+  always, an IPv4 address written as IPv6 included. A private or
+  unique-local address is refused unless the operator's admission policy
+  names its range for that package
+  ([capability grant](../plugin-capabilities/engineering.md) §7).
+- Every refusal is a typed error and an audit record.
+- The approved list is enforced as `workload-network` egress rules with the
+  peer form `host` ([policy model](../service-policy/engineering.md) §4),
+  written for each instance from the grant; default deny. A wider list in
+  an upgrade holds the upgrade until it is approved.
+- The connection path is the one `unit-network` uses for every unit's
+  outbound connections.
+- Defaults an operator's policy changes: 64 open connections for an
+  instance; a connection idle for 5 minutes is closed.
+
+Secrets (row `plugin-secrets`, plan [3814](../plans/3814.md)):
+
+- A secret a tenant stored is never read by a plugin and never leaves the
+  control plane. A tenant administrator stores it in the tenant's secret
+  store and binds it to the plugin; the plugin holds a handle.
+- A stored secret is used in two ways, and the manifest declares which
+  beside the handle:
+
+  | Use | What happens | What the plugin holds |
+  |---|---|---|
+  | Send | A member puts the secret into one HTTPS request to the host the handle names, at the place the manifest declares (a named header after a fixed prefix, basic authentication, or a field of the body), and returns the response | Nothing, or the short-lived credential a login or a token call returns |
+  | Sign | The secret is a key in the plugin's key ring that cannot be exported; the plugin asks the key API for a signature or a message authentication code | The signature |
+
+- No form names a provider. Helpers for OAuth 2 client credentials, a
+  session login, an AWS session and Signature V4 are in the plugin kit,
+  built on send and sign.
+- A provider that accepts federation needs no stored secret: the platform's
+  identity is exchanged for the provider's short-lived credential (go-xkms
+  `provider-identity`).
+- No call returns a stored value. The plugin's role holds no permission on
+  the secret store. The member reads the value as the outbound service's
+  own principal, whose one permission is to read a secret a standing grant
+  binds.
+- A request with a handle is `https` and TLS 1.3 only. The member checks the
+  outside host's certificate. A redirect is not followed with the secret; a
+  secret is sent only to the host its handle names.
+- A response that carries the value's bytes is cut off with a typed error
+  and audited.
+- Where the secret's key policy carries a release condition, the member uses
+  the secret only for an instance whose evidence meets it (go-xkms
+  `attested-key-release`).
 - A handle of another tenant or of another plugin is refused with a typed
   error.
-
-Egress:
-
-- The instance has no network interface. An outbound call goes through the
-  host's egress path on the plugin channel.
-- Only a host and port that the manifest lists and an operator approved at
-  install is reached. Every other destination, each address of the node and
-  of the cluster and a name that resolves to a private address included, is
-  refused with a typed error and audited.
-- The approved list is bound as a signed policy document (`service-policy`),
-  default deny. A wider list in an upgrade holds the upgrade until it is
-  approved.
+- Defaults an operator's policy changes: a request with a handle carries at
+  most 32 MiB each way and runs at most 5 minutes.
+- A plugin compiled in is part of the daemon and takes a provider's
+  credential from go-xkms `provider-identity`; it holds no handle.
 
 ## 11. Ingress
 

@@ -47,8 +47,8 @@ The manifest's `permissions`, `egress`, `secrets`, `requests`, `isolation`,
 | Data | the plugin's own prefix `ext/<id>/` | that prefix only; there is no request for any other prefix | implied by enable |
 | Core data | a host API permission that reads or writes it | none | as host API permissions |
 | Key ring | the tenant's key ring `ext/<id>/` | none | tenant administrator at enable |
-| Secrets | handles, by name | none | tenant administrator, by binding a stored secret |
-| Egress | host and port | none: default deny | operator at install |
+| Secrets | handles, by name, each with its use, send or sign | none | tenant administrator, by binding a stored secret the binder is allowed to read |
+| Egress | host and port; the host exact or a pattern | none: default deny | operator at install; under a pattern the tenant administrator names the hosts at enable |
 | Devices | device classes | none | operator at install |
 | Mounts | paths and modes | none | operator at install |
 | Isolation | a minimum isolation class | the floor of §6 | operator; never below the floor |
@@ -66,7 +66,7 @@ of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
 |---|---|
 | plugin | The plugin id and the package digest the request was shown for |
 | scope, tenant | `system`, or the enabling tenant |
-| capabilities | The approved subset, by the classes of §2 |
+| capabilities | The approved subset, by the classes of §2. For egress under a pattern, the hosts the tenant named. For each secret handle, the binding: the secret's path and field, and its use |
 | isolation | The class the instance runs in: the manifest's minimum, raised by the operator or by the admission floor |
 | tenancy | `tenant`, or `shared` where the operator's policy allows it |
 | placement | For a unit placed one per node, the node selector granted: the manifest's or a narrower one |
@@ -91,7 +91,7 @@ of kind `plugin-grant` ([policy model](../service-policy/engineering.md) §1,
 | Acting inside a tenant (scope `system`) | That tenant's delegation to the plugin's principal: it only narrows, the tenant revokes it, and calls land in the tenant's audit trail | go-qrdb `delegation-principals`, `tenant-delegation` |
 | Data | The role confined to the prefix `ext/<id>/` in the enabling tenant's store and object storage | go-qrdb `namespace-scoped-grants` |
 | Key ring | Keys under `ext/<id>/` in the tenant's key ring, usable only by the plugin's principal | go-xkms `key-ring-namespaces` |
-| Secrets | A binding of a stored secret to the plugin; the plugin holds the handle | the host ([extension host](../plugin-host/engineering.md) §10) |
+| Secrets | A binding in the grant record; the plugin holds the handle. A secret bound for sign is a key in the plugin's key ring that cannot be exported | a control-plane member ([extension host](../plugin-host/engineering.md) §10); go-xkms `key-ring-namespaces` for sign |
 | Egress, mounts, devices, isolation class | Signed policy documents of the kinds `workload-network`, `mount` and `admission`, and the unit template's isolation class; default deny | the policy engine (`service-policy`), at its enforcement points |
 
 - A plugin has no call that writes a role, a grant or a delegation.
@@ -161,7 +161,7 @@ launch. Admission is the operator's act. Each refusal is typed.
 | ceiling | The capabilities no grant may exceed |
 | scope | Whether `system`, `tenant` or both are allowed |
 | tenancy | Whether `tenancy: shared` is allowed |
-| egress | The hosts and ports approved for the package |
+| egress | The hosts and ports approved for the package, exact or by pattern: the ceiling for what a tenant may name. Optionally the private address ranges the package may reach; without one a private address is refused |
 | attestation | Whether instances must run on an attested node; a tenant's policy may require it for every plugin it enables |
 | launch set | Optionally, the set of plugins that may have launched on a node since boot; a key-release policy may require it |
 
