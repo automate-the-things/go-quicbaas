@@ -584,7 +584,8 @@ func TestIAMPolicyValidateValid(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("val-tenant")
+		tenantID := SharedTenantKey(t, "val-tenant")
+		runner.ActAsTenantAdmin(tenantID)
 		policyName := UniqueKey("valid-policy")
 		policyFile := writeTempPolicyFile(t, tenantID, policyName)
 

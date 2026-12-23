@@ -334,7 +334,13 @@ func TestIAMGDPRExportRequest(t *testing.T) {
 
 		// Request JSON export
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "json")
-		stdout, _, err := runner.Run(exportCmd)
+		if expectGRPCUnmappedRefusal(t, runner, exportCmd) {
+			return
+		}
+		stdout, stderr, err := runner.Run(exportCmd)
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		if !runner.IsSkipped(exportCmd) {
 			require.NoError(t, err, "export request should succeed")
 			assert.Contains(t, stdout, userID,
@@ -362,7 +368,13 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "csv")
 		// A data export request accepts JSON only, so a CSV request is refused as invalid input.
 		exportCmd.ExpectSuccess = false
+		if expectGRPCUnmappedRefusal(t, runner, exportCmd) {
+			return
+		}
 		stdout, stderr, err := runner.Run(exportCmd)
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		if !runner.IsSkipped(exportCmd) {
 			require.Error(t, err, "a CSV export request must be refused: %s", stdout)
 			assert.Contains(t, stderr, "INVALID_INPUT",
@@ -387,7 +399,13 @@ func TestIAMGDPRExportStatus(t *testing.T) {
 
 		// Request export to get an export ID
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "json")
-		stdout, _, err := runner.Run(exportCmd)
+		if expectGRPCUnmappedRefusal(t, runner, exportCmd) {
+			return
+		}
+		stdout, stderr, err := runner.Run(exportCmd)
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		if runner.IsSkipped(exportCmd) {
 			return
 		}
@@ -539,7 +557,13 @@ func TestIAMGDPRDeletionCancel(t *testing.T) {
 
 		// Cancel the deletion
 		cancelCmd := IAMGDPRDeletionCancelCommand(tenantID, userID, deletionID)
-		stdout, _, err = runner.Run(cancelCmd)
+		if expectGRPCUnmappedRefusal(t, runner, cancelCmd) {
+			return
+		}
+		stdout, stderr, err := runner.Run(cancelCmd)
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		if !runner.IsSkipped(cancelCmd) {
 			require.NoError(t, err, "deletion cancellation should succeed")
 			assert.Contains(t, stdout, deletionID,
@@ -576,7 +600,13 @@ func TestIAMGDPRDeletionStatus(t *testing.T) {
 
 		// Check deletion status
 		statusCmd := IAMGDPRDeletionStatusCommand(tenantID, userID, deletionID)
-		stdout, _, err = runner.Run(statusCmd)
+		if expectGRPCUnmappedRefusal(t, runner, statusCmd) {
+			return
+		}
+		stdout, stderr, err := runner.Run(statusCmd)
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		if !runner.IsSkipped(statusCmd) {
 			require.NoError(t, err, "deletion status check should succeed")
 			assert.Contains(t, stdout, deletionID,

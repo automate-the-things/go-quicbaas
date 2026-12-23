@@ -1159,10 +1159,13 @@ func TestCLIIAMPolicyOperations(t *testing.T) {
 	// Use the base REST host:port without http:// prefix (CLI adds scheme based on transport)
 	serverAddr := "test-node1:8080"
 
-	tenantID := "test-tenant"
+	// A tenant of its own, listed by its admin as a production caller does.
+	// The tenant is deleted when the test ends.
+	tenantID := fmt.Sprintf("cli-policy-test-%d", time.Now().UnixNano())
+	admin := startTenantAdminSession(t, tenantID)
 
 	// List policies (this should work even without creating any)
-	output, err := runCommand(ctx, binary, "iam", "policy", "list",
+	output, err := runCommandAs(ctx, admin, binary, "iam", "policy", "list",
 		"--tenant", tenantID,
 		"--address", serverAddr,
 		"--transport", "rest")
