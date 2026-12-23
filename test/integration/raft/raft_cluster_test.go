@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // isStandaloneCluster reads the platform shard's membership through
@@ -44,7 +45,13 @@ func isStandaloneCluster(ctx context.Context, t *testing.T, endpoint string) boo
 	statusCtx, statusCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer statusCancel()
 
-	view, err := helpers.ShardView(statusCtx, helpers.OperatorClient(t, endpoint), 1)
+	view, err := helpers.ShardView(statusCtx, helpers.MembershipClient(t, endpoint), 1)
+	// A refused read says nothing about the mode: it fails the test, so a
+	// caller that returns early on standalone never passes because it was
+	// refused.
+	if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) {
+		t.Fatalf("isStandaloneCluster: %s refused the tenant admin's membership read: %v", endpoint, err)
+	}
 	if err != nil {
 		t.Logf("isStandaloneCluster: membership read returned error: %v (assuming standalone)", err)
 		return true
@@ -109,8 +116,8 @@ func TestRaftClusterLeaderElection(t *testing.T) {
 	defer cancel()
 
 	endpoints := helpers.GetClusterEndpoints()
-	// Membership reads require admin:status, which the Operator role holds.
-	view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, endpoints[0]), 1)
+	// Membership reads require admin:peers, which the tenant admin holds.
+	view, err := helpers.ShardView(ctx, helpers.MembershipClient(t, endpoints[0]), 1)
 	require.NoError(t, err, "Failed to read the shard's membership")
 	require.NotNil(t, view, "Membership view must not be nil")
 

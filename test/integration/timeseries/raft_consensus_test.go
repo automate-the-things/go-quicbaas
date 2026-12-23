@@ -266,9 +266,9 @@ func waitForReplication(ctx context.Context, t *testing.T, metric string, expect
 func getLeaderNode(ctx context.Context, t *testing.T) (string, string) {
 	t.Helper()
 
-	// Membership reads require admin:status, which the Operator role holds.
+	// Membership reads require admin:peers, which the tenant admin holds.
 	for _, endpoint := range helpers.GetClusterEndpoints() {
-		view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, endpoint), 1)
+		view, err := helpers.ShardView(ctx, helpers.MembershipClient(t, endpoint), 1)
 		if err != nil {
 			continue
 		}

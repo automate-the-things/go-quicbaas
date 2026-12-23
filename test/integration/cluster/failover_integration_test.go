@@ -109,7 +109,7 @@ func TestFailoverScenarios(t *testing.T) {
 
 		// Simulate leader failover
 		t.Logf("Simulating leader failover...")
-		member := helpers.OperatorClient(t, endpoints[0])
+		member := helpers.MembershipClient(t, endpoints[0])
 		holdSteady(t, simulatedFailureWindow, "node keeps answering membership reads during the failover",
 			func(ctx context.Context) error {
 				_, err := helpers.ShardView(ctx, member, 1)

@@ -167,7 +167,7 @@ func TestE2ELeaderElection(t *testing.T) {
 	// running Raft cluster has members and a leader among them.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	view, err := helpers.ShardView(ctx, helpers.OperatorClient(t, helpers.GetClusterEndpoints()[0]), 1)
+	view, err := helpers.ShardView(ctx, helpers.MembershipClient(t, helpers.GetClusterEndpoints()[0]), 1)
 	if err != nil {
 		t.Fatalf("Failed to read shard membership: %v", err)
 	}

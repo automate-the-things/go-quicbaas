@@ -28,7 +28,7 @@ import (
 // TestClusterCrossNodeToken proves that every node signs and verifies with
 // one replicated key (pkg/server/iam_init.go): a bearer issued at the first
 // node is accepted, as is, by a protected call at the second node. The call
-// is go-qrdb's membership read, which needs admin:status.
+// is go-qrdb's membership read, which needs admin:peers.
 func TestClusterCrossNodeToken(t *testing.T) {
 	rest := helpers.GetRESTEndpoints()
 	nodes := helpers.GetClusterEndpoints()
@@ -37,9 +37,9 @@ func TestClusterCrossNodeToken(t *testing.T) {
 	require.GreaterOrEqual(t, len(nodes), 2,
 		"cross-node token verification needs at least two node endpoints")
 
-	// OperatorClient logs in at the first REST endpoint, so the bearer is
+	// MembershipClient logs in at the first REST endpoint, so the bearer is
 	// issued at the first node and presented, unchanged, to the second.
-	client := helpers.OperatorClient(t, nodes[1])
+	client := helpers.MembershipClient(t, nodes[1])
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()

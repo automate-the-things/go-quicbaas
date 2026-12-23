@@ -23,7 +23,11 @@ import (
 	"testing"
 	"time"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"google.golang.org/grpc/codes"
+
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // MemberView is one replica of a shard as go-qrdb's membership service
@@ -66,13 +70,13 @@ func shardView(ctx context.Context, c quicbaas.Client, shardID uint64) (*Cluster
 		return nil, errNoMembership
 	}
 
-	// Members reads qrdb.v1 Peers, which go-qrdb leaves tenant scoped, and
-	// reports the leader on each member. Membership.Leader is not called: it
-	// reads GetShardState, which only the system tenant may call, and this
-	// view is read as the tenant operator.
+	// Members reads qrdb.v1 Peers, which requires admin:peers, and reports
+	// the leader on each member. Membership.Leader is not called: it reads
+	// GetShardState, which only the system tenant may call, and this view
+	// is read as the tenant admin (MembershipClient).
 	members, err := clients.Membership.Members(ctx, shardID)
 	if err != nil {
-		return nil, fmt.Errorf("shard %d members: %w", shardID, err)
+		return nil, fmt.Errorf("shard %d members: %w", shardID, recognisedRefusal("Members", err))
 	}
 
 	view := &ClusterView{
@@ -115,40 +119,64 @@ func ShardView(ctx context.Context, c quicbaas.Client, shardID uint64) (*Cluster
 	return shardView(ctx, c, shardID)
 }
 
-// OperatorClient opens an SDK client on endpoint as the tenant operator,
-// whose Operator role holds admin:status, the permission go-qrdb's
-// membership reads require. The client closes when the test ends. It must
-// be called from the test goroutine.
-func OperatorClient(t *testing.T, endpoint string) quicbaas.Client {
-	t.Helper()
-	return operatorClient(t, endpoint, tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0]))
-}
-
-// OperatorClientAt is OperatorClient with the bearer logged in at loginURL,
-// the REST endpoint of the node at endpoint, so the node called is the node
-// that issued the bearer.
-func OperatorClientAt(t *testing.T, endpoint, loginURL string) quicbaas.Client {
-	t.Helper()
-	bearer, err := tenantOperatorAuth.bearerAt(context.Background(), GetRESTEndpoints()[0], loginURL)
-	if err != nil {
-		t.Fatalf("OperatorClientAt: %s bearer at %s: %v", tenantOperatorAuth.name, loginURL, err)
+// recognisedRefusal returns err so that the SDK's predicates recognise a
+// refusal by go-qrdb's own client: that client reports a refused call as a
+// go-qrdb transport.RequestError whose StatusCode is the gRPC code, which
+// sdkerrors.IsForbidden and sdkerrors.IsUnauthorized do not see. A
+// PermissionDenied or Unauthenticated refusal is wrapped in the matching
+// SDK error, the cause still wrapped; any other error is returned as is.
+func recognisedRefusal(op string, err error) error {
+	var reqErr *qrdbtransport.RequestError
+	if !errors.As(err, &reqErr) {
+		return err
 	}
-	return operatorClient(t, endpoint, bearer)
+	switch codes.Code(reqErr.StatusCode) {
+	case codes.PermissionDenied:
+		return sdkerrors.Wrap(err, sdkerrors.CodeForbidden, op, "go-qrdb refused the call")
+	case codes.Unauthenticated:
+		return sdkerrors.Wrap(err, sdkerrors.CodeUnauthorized, op, "go-qrdb refused the credential")
+	default:
+		return err
+	}
 }
 
-// OperatorClientAtWithin is OperatorClientAt for a node that is still
+// MembershipClient opens an SDK client on endpoint as the tenant admin,
+// whose Admin role holds admin:peers, the permission go-qrdb's membership
+// reads require; the tenant operator's Operator role holds admin:status but
+// not admin:peers. The Admin role holds no KV verb, so a test that also
+// reads or writes data does that on a tenant operator's client of its own.
+// The client closes when the test ends. It must be called from the test
+// goroutine.
+func MembershipClient(t *testing.T, endpoint string) quicbaas.Client {
+	t.Helper()
+	return membershipClient(t, endpoint, tenantPrincipalAuth.mustBearer(t, GetRESTEndpoints()[0]))
+}
+
+// MembershipClientAt is MembershipClient with the bearer logged in at
+// loginURL, the REST endpoint of the node at endpoint, so the node called is
+// the node that issued the bearer.
+func MembershipClientAt(t *testing.T, endpoint, loginURL string) quicbaas.Client {
+	t.Helper()
+	bearer, err := tenantPrincipalAuth.bearerAt(context.Background(), GetRESTEndpoints()[0], loginURL)
+	if err != nil {
+		t.Fatalf("MembershipClientAt: %s bearer at %s: %v", tenantPrincipalAuth.name, loginURL, err)
+	}
+	return membershipClient(t, endpoint, bearer)
+}
+
+// MembershipClientAtWithin is MembershipClientAt for a node that is still
 // starting, such as right after a container restart: until within has passed
 // it logs in at loginURL and connects to endpoint, waiting 2 seconds between
 // failed attempts, and fails the test with the attempt count and the last
 // error when the deadline passes. The client closes when the test ends.
-func OperatorClientAtWithin(t *testing.T, endpoint, loginURL string, within time.Duration) quicbaas.Client {
+func MembershipClientAtWithin(t *testing.T, endpoint, loginURL string, within time.Duration) quicbaas.Client {
 	t.Helper()
 	deadline := time.Now().Add(within)
 	var lastErr error
 	for attempt := 1; ; attempt++ {
-		bearer, err := tenantOperatorAuth.bearerAt(context.Background(), GetRESTEndpoints()[0], loginURL)
+		bearer, err := tenantPrincipalAuth.bearerAt(context.Background(), GetRESTEndpoints()[0], loginURL)
 		if err != nil {
-			lastErr = fmt.Errorf("%s bearer at %s: %w", tenantOperatorAuth.name, loginURL, err)
+			lastErr = fmt.Errorf("%s bearer at %s: %w", tenantPrincipalAuth.name, loginURL, err)
 		} else {
 			client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,
 				quicbaas.WithAuthToken(bearer))
@@ -159,13 +187,13 @@ func OperatorClientAtWithin(t *testing.T, endpoint, loginURL string, within time
 			lastErr = fmt.Errorf("connect to %s: %w", endpoint, err)
 		}
 		if !time.Now().Before(deadline) {
-			t.Fatalf("OperatorClientAtWithin: no client within %v after %d attempts: %v", within, attempt, lastErr)
+			t.Fatalf("MembershipClientAtWithin: no client within %v after %d attempts: %v", within, attempt, lastErr)
 		}
 		time.Sleep(2 * time.Second)
 	}
 }
 
-func operatorClient(t *testing.T, endpoint, bearer string) quicbaas.Client {
+func membershipClient(t *testing.T, endpoint, bearer string) quicbaas.Client {
 	t.Helper()
 	client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,
 		quicbaas.WithAuthToken(bearer))

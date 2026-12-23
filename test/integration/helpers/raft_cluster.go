@@ -165,7 +165,9 @@ type clusterModeProbe func(ctx context.Context, endpoint string) (nodeClusterVie
 func RequireRaftCluster(t *testing.T, endpoints []string, timeout time.Duration) {
 	t.Helper()
 
-	bearer := tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
+	// The membership read needs admin:peers, which the tenant admin holds
+	// and the tenant operator does not.
+	bearer := tenantPrincipalAuth.mustBearer(t, GetRESTEndpoints()[0])
 	tlsCfg, err := IntegrationTLSConfig()
 	if err != nil {
 		t.Fatalf("RequireRaftCluster: TLS config: %v", err)
@@ -238,7 +240,7 @@ func awaitClusterMode(ctx context.Context, endpoints []string, probe clusterMode
 			view, err := probe(ctx, endpoint)
 			if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) ||
 				grpcstatus.Code(err) == codes.Unauthenticated || grpcstatus.Code(err) == codes.PermissionDenied {
-				return ClusterModeUnknown, fmt.Errorf("%s refused the tenant operator's cluster status call: %w", endpoint, err)
+				return ClusterModeUnknown, fmt.Errorf("%s refused the tenant admin's membership read: %w", endpoint, err)
 			}
 			if err != nil {
 				lastErr[endpoint] = err

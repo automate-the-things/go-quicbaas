@@ -28,15 +28,15 @@ import (
 // leaderReadTimeout bounds one membership read on one node.
 const leaderReadTimeout = 10 * time.Second
 
-// leaderClients opens one SDK client per node as the tenant operator, whose
-// Operator role holds admin:status, the permission go-qrdb's membership
-// reads need. It must be called from the test goroutine.
+// leaderClients opens one SDK client per node as the tenant admin, whose
+// Admin role holds admin:peers, the permission go-qrdb's membership reads
+// need. It must be called from the test goroutine.
 func leaderClients(t *testing.T) []quicbaas.Client {
 	t.Helper()
 	endpoints := helpers.GetClusterEndpoints()
 	clients := make([]quicbaas.Client, 0, len(endpoints))
 	for _, endpoint := range endpoints {
-		clients = append(clients, helpers.OperatorClient(t, endpoint))
+		clients = append(clients, helpers.MembershipClient(t, endpoint))
 	}
 	return clients
 }

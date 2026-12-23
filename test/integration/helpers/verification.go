@@ -101,7 +101,7 @@ func WaitForLeaderElection(t *testing.T, cluster *TestCluster, timeout time.Dura
 func VerifyClusterSize(t *testing.T, cluster *TestCluster, expectedSize int) {
 	t.Helper()
 
-	for i, client := range cluster.Clients {
+	for i, client := range cluster.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		status, err := shardView(ctx, client, 1)
 		cancel()
@@ -121,7 +121,7 @@ func VerifyClusterSize(t *testing.T, cluster *TestCluster, expectedSize int) {
 func VerifyClusterSizeAtLeast(t *testing.T, cluster *TestCluster, minSize int) {
 	t.Helper()
 
-	for i, client := range cluster.Clients {
+	for i, client := range cluster.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		status, err := shardView(ctx, client, 1)
 		cancel()
@@ -145,7 +145,7 @@ func VerifyLeaderConsistency(t *testing.T, cluster *TestCluster) uint64 {
 	err := Poll(context.Background(), time.Second, 10*time.Second, func(ctx context.Context) (bool, error) {
 		leaders := make(map[string]int) // leaderID -> count
 
-		for i, client := range cluster.Clients {
+		for i, client := range cluster.MembershipClients {
 			statusCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			status, err := shardView(statusCtx, client, 1)
 			cancel()
@@ -553,7 +553,7 @@ func VerifyShardDistribution(t *testing.T, tc *TestCluster, expectedShards []uin
 	// when different nodes hold stale election data.
 	var queryNodeIndex int
 	var queried bool
-	for i, client := range tc.Clients {
+	for i, client := range tc.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		views, err := shardViews(ctx, client, expectedShards)
 		cancel()
@@ -689,7 +689,7 @@ func findMultiLeaderShards(shardMap map[uint64]*ShardInfo) []uint64 {
 func querySingleNodeShardLeaders(t *testing.T, tc *TestCluster, current map[uint64]*ShardInfo) map[uint64]*ShardInfo {
 	t.Helper()
 
-	for i, client := range tc.Clients {
+	for i, client := range tc.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		shardIDs := make([]uint64, 0, len(current))
 		for shardID := range current {
@@ -763,7 +763,7 @@ func WaitForAllShardLeaders(t *testing.T, tc *TestCluster, expectedShards []uint
 		// produced false "shard has no leader" timeouts even though writes
 		// to those shards succeeded. A shard counts as having a leader when
 		// ANY node reports one.
-		for _, client := range tc.Clients {
+		for _, client := range tc.MembershipClients {
 			statusCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			views, err := shardViews(statusCtx, client, expectedShards)
 			cancel()
@@ -949,8 +949,8 @@ func contains(slice []uint64, val uint64) bool {
 // found across all nodes or the cluster status API returns errors, the cluster
 // is considered to be in standalone mode.
 //
-// The probe acts as the tenant operator, whose Operator role holds
-// admin:status, the permission ClusterStatus requires. A node that refuses
+// The probe acts as the tenant admin, whose Admin role holds admin:peers,
+// the permission go-qrdb's membership read requires. A node that refuses
 // the call as unauthenticated or forbidden says nothing about the cluster's
 // mode, so a refusal fails the test instead of answering standalone: a caller
 // that returns early on standalone must never pass because it was refused.
@@ -958,7 +958,7 @@ func contains(slice []uint64, val uint64) bool {
 func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 	t.Helper()
 
-	bearer := tenantOperatorAuth.mustBearer(t, GetRESTEndpoints()[0])
+	bearer := tenantPrincipalAuth.mustBearer(t, GetRESTEndpoints()[0])
 
 	for _, endpoint := range endpoints {
 		client, err := connectToNode(context.Background(), endpoint, 10*time.Second, 1, 500*time.Millisecond,
@@ -974,7 +974,7 @@ func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 		_ = client.Close()
 
 		if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) {
-			t.Fatalf("IsStandaloneMode: %s refused the tenant operator's cluster status call: %v", endpoint, err)
+			t.Fatalf("IsStandaloneMode: %s refused the tenant admin's membership read: %v", endpoint, err)
 		}
 		if err != nil {
 			t.Logf("IsStandaloneMode: cluster status error from %s: %v", endpoint, err)
@@ -999,15 +999,20 @@ func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 
 // IsStandaloneModeFromCluster probes an already-connected TestCluster to
 // determine if it is running in standalone/embedded mode. Returns true if no
-// leader is found across all nodes.
+// leader is found across all nodes. It reads through the membership clients,
+// and a refusal fails the test, as in IsStandaloneMode: a refused read says
+// nothing about the mode. It must be called from the test goroutine.
 func IsStandaloneModeFromCluster(t *testing.T, tc *TestCluster) bool {
 	t.Helper()
 
-	for i, client := range tc.Clients {
+	for i, client := range tc.MembershipClients {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		status, err := shardView(ctx, client, 1)
 		cancel()
 
+		if sdkerrors.IsUnauthorized(err) || sdkerrors.IsForbidden(err) {
+			t.Fatalf("IsStandaloneModeFromCluster: node %d refused the tenant admin's membership read: %v", i+1, err)
+		}
 		if err != nil {
 			t.Logf("IsStandaloneModeFromCluster: cluster status error from node %d: %v", i+1, err)
 			continue

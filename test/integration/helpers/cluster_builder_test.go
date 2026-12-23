@@ -31,7 +31,7 @@ import (
 // fakeMembership answers Members with a fixed shard view, the leader marked
 // on its member as go-qrdb's Peers reports it, or an error. Every other
 // membership call, Leader included, panics through the nil embedded
-// interface: the views are read as the tenant operator, who may not call
+// interface: the views are read as the tenant admin, who may not call
 // GetShardState, which Leader reads.
 type fakeMembership struct {
 	qrdbcluster.Membership
@@ -83,11 +83,20 @@ type fakeMembershipClient struct {
 
 func (c *fakeMembershipClient) ClusterMgmt() quicbaas.ClusterManagementService { return c.mgmt }
 
+// fakeDataClient is a node's data client. Every call panics through the nil
+// embedded interface, so a membership read made on it fails the test.
+type fakeDataClient struct {
+	quicbaas.Client
+}
+
+// newFakeCluster builds a cluster whose membership clients answer with
+// answers, one node each, and whose data clients are distinct fakeDataClients.
 func newFakeCluster(answers ...*fakeMembership) *TestCluster {
 	tc := &TestCluster{}
 	for i, a := range answers {
 		tc.Nodes = append(tc.Nodes, &TestNode{ID: uint64(i + 1)})
-		tc.Clients = append(tc.Clients, &fakeMembershipClient{mgmt: &fakeClusterMgmt{membership: a}})
+		tc.Clients = append(tc.Clients, &fakeDataClient{})
+		tc.MembershipClients = append(tc.MembershipClients, &fakeMembershipClient{mgmt: &fakeClusterMgmt{membership: a}})
 	}
 	return tc
 }
@@ -101,7 +110,7 @@ func healthyShardFromNode3() *fakeMembership {
 func TestShardView_MapsMembersAndLeader(t *testing.T) {
 	tc := newFakeCluster(healthyShardFromNode3())
 
-	view, err := shardView(context.Background(), tc.Clients[0], 1)
+	view, err := shardView(context.Background(), tc.MembershipClients[0], 1)
 
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), view.ShardID)
@@ -112,7 +121,7 @@ func TestShardView_MapsMembersAndLeader(t *testing.T) {
 func TestShardView_NoLeaderLeavesLeaderIDEmpty(t *testing.T) {
 	tc := newFakeCluster(&fakeMembership{members: []uint64{1, 2}})
 
-	view, err := shardView(context.Background(), tc.Clients[0], 1)
+	view, err := shardView(context.Background(), tc.MembershipClients[0], 1)
 
 	require.NoError(t, err)
 	assert.Empty(t, view.LeaderID)
@@ -170,7 +179,7 @@ func TestFindLeader_LeaderNotAmongMembers(t *testing.T) {
 func TestFindLeader_SurfacesRefusedStatus(t *testing.T) {
 	for _, refusal := range []error{
 		sdkerrors.NewUnauthorized("cluster.Members", "missing bearer"),
-		sdkerrors.NewForbidden("cluster.Members", "admin:status not granted"),
+		sdkerrors.NewForbidden("cluster.Members", "admin:peers not granted"),
 	} {
 		tc := newFakeCluster(&fakeMembership{err: refusal}, &fakeMembership{err: refusal}, &fakeMembership{err: refusal})
 
@@ -349,6 +358,24 @@ func TestClusterBuilderAuthToken(t *testing.T) {
 		assert.Nil(t, cluster)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, sourceErr)
+		assert.NotContains(t, err.Error(), "failed to connect")
+	})
+
+	// The membership clients carry the tenant admin's bearer; a bearer the
+	// membership source cannot supply fails Build before it connects, even
+	// when WithAuthToken sets the data clients' bearer.
+	t.Run("MembershipSourceErrorFailsBuild", func(t *testing.T) {
+		sourceErr := errors.New("fake tenant admin failure")
+		cb := NewClusterBuilder().WithEndpoints([]string{"127.0.0.1:1"}).WithAuthToken("explicit")
+		cb.membershipBearerSource = func(context.Context) (string, error) {
+			return "", sourceErr
+		}
+
+		cluster, err := cb.Build(context.Background())
+		assert.Nil(t, cluster)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, sourceErr)
+		assert.Contains(t, err.Error(), "tenant admin bearer")
 		assert.NotContains(t, err.Error(), "failed to connect")
 	})
 }

@@ -441,14 +441,14 @@ func TestClusterComposeNodesShareOneTrustDomain(t *testing.T) {
 
 // TestClusterDeploymentProofAuthenticatesAndPinsTheCommit guards that the
 // deployment proof reads the platform shard's membership through go-qrdb's
-// membership service (admin:status) as the tenant operator, not anonymously,
+// membership service (admin:peers) as the tenant admin, not anonymously,
 // and requires the nodes to report this checkout's commit
 // (QUICBAAS_EXPECTED_COMMIT).
 func TestClusterDeploymentProofAuthenticatesAndPinsTheCommit(t *testing.T) {
 	src := readRepoFile(t, "test", "integration", "cluster", "deployment_proof_test.go")
 	for _, want := range []string{
 		`"QUICBAAS_EXPECTED_COMMIT"`,
-		"helpers.OperatorClientAt(t, endpoints[i], url)",
+		"helpers.MembershipClientAt(t, endpoints[i], url)",
 		"helpers.ShardView(ctx, client, shards.PlatformShardID)",
 	} {
 		if !strings.Contains(src, want) {

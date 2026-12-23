@@ -207,8 +207,8 @@ func TestLeaderElectionAfterLeaderFailure(t *testing.T) {
 	client := pb.NewQuicBaaSClient(conn)
 
 	// Get initial leader with timeout. Membership reads require
-	// admin:status, which the Operator role holds.
-	sdkClient := helpers.OperatorClient(t, endpoints[0])
+	// admin:peers, which the tenant admin's Admin role holds.
+	sdkClient := helpers.MembershipClient(t, endpoints[0])
 	statusCtx, statusCancel := context.WithTimeout(ctx, 10*time.Second)
 	view, err := helpers.ShardView(statusCtx, sdkClient, 1)
 	statusCancel()
@@ -359,9 +359,9 @@ func TestNodeReplacement(t *testing.T) {
 
 	client := pb.NewQuicBaaSClient(conn)
 
-	// Get initial shard membership. Membership reads require admin:status,
-	// which the Operator role holds.
-	sdkClient := helpers.OperatorClient(t, endpoints[0])
+	// Get initial shard membership. Membership reads require admin:peers,
+	// which the tenant admin's Admin role holds.
+	sdkClient := helpers.MembershipClient(t, endpoints[0])
 	statusCtx, statusCancel := context.WithTimeout(ctx, 10*time.Second)
 	initialView, err := helpers.ShardView(statusCtx, sdkClient, 1)
 	statusCancel()

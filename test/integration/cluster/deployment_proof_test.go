@@ -66,6 +66,8 @@ const (
 	deploymentProofKeyTenantID     = "DEPLOYMENT_PROOF_TENANT_ID"
 	deploymentProofKeyOperatorCert = "DEPLOYMENT_PROOF_OPERATOR_CERT"
 	deploymentProofKeyOperatorKey  = "DEPLOYMENT_PROOF_OPERATOR_KEY"
+	deploymentProofKeyAdminCert    = "DEPLOYMENT_PROOF_ADMIN_CERT"
+	deploymentProofKeyAdminKey     = "DEPLOYMENT_PROOF_ADMIN_KEY"
 
 	deploymentProofRequestTimeout = 30 * time.Second
 )
@@ -73,8 +75,10 @@ const (
 // dpState is what the formation run hands to the leader-stop run. It is
 // written as KEY=value lines so the Makefile can source it. Besides the
 // leader and the smoke key, it names the tenant the formation run kept and
-// the files holding its tenant operator's PIV certificate and key, so the
-// leader-stop run reads the key in the tenant it was written to.
+// the files holding its tenant operator's and tenant admin's PIV
+// certificates and keys, so the leader-stop run reads the key in the tenant
+// it was written to and reads membership as the admin without provisioning
+// a tenant while the old leader is down.
 type dpState struct {
 	leaderNodeID     uint64
 	leaderURL        string
@@ -82,6 +86,8 @@ type dpState struct {
 	tenantID         string
 	operatorCertPath string
 	operatorKeyPath  string
+	adminCertPath    string
+	adminKeyPath     string
 }
 
 // dpShard is the platform shard's members and leader (0 for none) as one
@@ -165,6 +171,14 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 	keyPath := filepath.Join(filepath.Dir(statePath), "deployment-proof-operator.key")
 	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600), "write %s", certPath)
 	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600), "write %s", keyPath)
+	// Hand over the tenant admin too, who reads the membership: otherwise the
+	// leader-stop run would provision a tenant while the old leader is down.
+	_, adminCertPEM, adminKeyPEM, err := helpers.ExportTenantAdmin(helpers.GetRESTEndpoints()[0])
+	require.NoError(t, err, "export the tenant admin")
+	adminCertPath := filepath.Join(filepath.Dir(statePath), "deployment-proof-admin.crt")
+	adminKeyPath := filepath.Join(filepath.Dir(statePath), "deployment-proof-admin.key")
+	require.NoError(t, os.WriteFile(adminCertPath, adminCertPEM, 0o600), "write %s", adminCertPath)
+	require.NoError(t, os.WriteFile(adminKeyPath, adminKeyPEM, 0o600), "write %s", adminKeyPath)
 	dpWriteState(t, statePath, dpState{
 		leaderNodeID:     leaderID,
 		leaderURL:        leaderURL,
@@ -172,6 +186,8 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 		tenantID:         tenantID,
 		operatorCertPath: certPath,
 		operatorKeyPath:  keyPath,
+		adminCertPath:    adminCertPath,
+		adminKeyPath:     adminKeyPath,
 	})
 	// The next phase reads this process's tenant, so TestMain keeps it.
 	keepDataPlaneTenants = true
@@ -201,6 +217,11 @@ func TestDeploymentProof_AfterLeaderStop(t *testing.T) {
 	keyPEM, err := os.ReadFile(state.operatorKeyPath)
 	require.NoError(t, err, "read %s", state.operatorKeyPath)
 	helpers.AdoptTenantOperator(survivors[0], state.tenantID, certPEM, keyPEM)
+	adminCertPEM, err := os.ReadFile(state.adminCertPath)
+	require.NoError(t, err, "read %s", state.adminCertPath)
+	adminKeyPEM, err := os.ReadFile(state.adminKeyPath)
+	require.NoError(t, err, "read %s", state.adminKeyPath)
+	helpers.AdoptTenantAdmin(survivors[0], state.tenantID, adminCertPEM, adminKeyPEM)
 
 	newLeader, newLeaderURL := dpWaitForLeader(t, survivors, state.leaderNodeID)
 	t.Logf("node %d (%s) leads the platform shard after node %d was stopped",
@@ -294,8 +315,8 @@ func dpPlatformShard(ctx context.Context, client quicbaas.Client) (*dpShard, err
 }
 
 // dpOperatorClients opens one SDK client per node URL as the tenant
-// operator, whose Operator role holds admin:status, the permission
-// membership reads need. Node N's URL is QUICBAAS_NODE<N>_URL and its SDK
+// admin, whose Admin role holds admin:peers, the permission membership
+// reads need. Node N's URL is QUICBAAS_NODE<N>_URL and its SDK
 // endpoint is the Nth of helpers.GetClusterEndpoints. Each client logs in at
 // its own node, so a stopped node 1 does not stop the others' logins.
 func dpOperatorClients(t *testing.T, urls []string) map[string]quicbaas.Client {
@@ -306,7 +327,7 @@ func dpOperatorClients(t *testing.T, urls []string) map[string]quicbaas.Client {
 		for _, want := range urls {
 			if want == url {
 				require.Less(t, i, len(endpoints), "no SDK endpoint for node %s", url)
-				clients[url] = helpers.OperatorClientAt(t, endpoints[i], url)
+				clients[url] = helpers.MembershipClientAt(t, endpoints[i], url)
 			}
 		}
 	}
@@ -370,13 +391,15 @@ func dpNodeIDs(t *testing.T) map[string]uint64 {
 // dpWriteState records the leader and the key for the leader-stop run.
 func dpWriteState(t *testing.T, path string, state dpState) {
 	t.Helper()
-	content := fmt.Sprintf("%s=%d\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n",
+	content := fmt.Sprintf("%s=%d\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n",
 		deploymentProofKeyLeaderNodeID, state.leaderNodeID,
 		deploymentProofKeyLeaderURL, state.leaderURL,
 		deploymentProofKeyKey, state.key,
 		deploymentProofKeyTenantID, state.tenantID,
 		deploymentProofKeyOperatorCert, state.operatorCertPath,
-		deploymentProofKeyOperatorKey, state.operatorKeyPath)
+		deploymentProofKeyOperatorKey, state.operatorKeyPath,
+		deploymentProofKeyAdminCert, state.adminCertPath,
+		deploymentProofKeyAdminKey, state.adminKeyPath)
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600), "write %s", path)
 }
 
@@ -406,6 +429,7 @@ func dpReadState(t *testing.T) dpState {
 	for _, key := range []string{
 		deploymentProofKeyLeaderURL, deploymentProofKeyKey,
 		deploymentProofKeyTenantID, deploymentProofKeyOperatorCert, deploymentProofKeyOperatorKey,
+		deploymentProofKeyAdminCert, deploymentProofKeyAdminKey,
 	} {
 		require.NotEmpty(t, values[key], "%s in %s", key, path)
 	}
@@ -418,5 +442,7 @@ func dpReadState(t *testing.T) dpState {
 		tenantID:         values[deploymentProofKeyTenantID],
 		operatorCertPath: values[deploymentProofKeyOperatorCert],
 		operatorKeyPath:  values[deploymentProofKeyOperatorKey],
+		adminCertPath:    values[deploymentProofKeyAdminCert],
+		adminKeyPath:     values[deploymentProofKeyAdminKey],
 	}
 }

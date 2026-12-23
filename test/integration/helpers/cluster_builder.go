@@ -39,22 +39,29 @@ type ClusterBuilder struct {
 	// of the one bearerSource supplies.
 	authToken string
 	// bearerSource supplies the bearer Build sends when authToken is unset.
-	bearerSource   func(ctx context.Context) (string, error)
-	endpoints      []string
-	timeout        time.Duration
-	retries        int
-	retryBackoff   time.Duration
-	healthTimeout  time.Duration
-	healthInterval time.Duration
+	bearerSource func(ctx context.Context) (string, error)
+	// membershipBearerSource supplies the bearer of the membership clients:
+	// the tenant admin's, whatever authToken is.
+	membershipBearerSource func(ctx context.Context) (string, error)
+	endpoints              []string
+	timeout                time.Duration
+	retries                int
+	retryBackoff           time.Duration
+	healthTimeout          time.Duration
+	healthInterval         time.Duration
 }
 
 // NewClusterBuilder creates a new ClusterBuilder with default values. Its
-// clients carry the tenant operator's bearer for the first REST endpoint's
-// cluster unless WithAuthToken sets another.
+// data clients carry the tenant operator's bearer for the first REST
+// endpoint's cluster unless WithAuthToken sets another; its membership
+// clients always carry the tenant admin's.
 func NewClusterBuilder() *ClusterBuilder {
 	return &ClusterBuilder{
 		bearerSource: func(ctx context.Context) (string, error) {
 			return tenantOperatorAuth.bearer(ctx, GetRESTEndpoints()[0])
+		},
+		membershipBearerSource: func(ctx context.Context) (string, error) {
+			return tenantPrincipalAuth.bearer(ctx, GetRESTEndpoints()[0])
 		},
 		endpoints:      GetClusterEndpoints(),
 		timeout:        30 * time.Second,
@@ -117,25 +124,32 @@ func (cb *ClusterBuilder) resolveAuthToken(ctx context.Context) (string, error) 
 	return token, nil
 }
 
-// Build creates a TestCluster with the configured settings. Every node client
-// carries the bearer resolveAuthToken returns; if it cannot get one, Build
-// fails before it connects to any node.
+// Build creates a TestCluster with the configured settings. Every node gets
+// a data client, which carries the bearer resolveAuthToken returns, and a
+// membership client, which carries the tenant admin's bearer; if it cannot
+// get either bearer, Build fails before it connects to any node.
 func (cb *ClusterBuilder) Build(ctx context.Context) (*TestCluster, error) {
 	token, err := cb.resolveAuthToken(ctx)
 	if err != nil {
 		return nil, err
 	}
+	membershipToken, err := cb.membershipBearerSource(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("tenant admin bearer: %w", err)
+	}
 
 	tc := &TestCluster{
-		Endpoints:      cb.endpoints,
-		Nodes:          make([]*TestNode, len(cb.endpoints)),
-		Clients:        make([]quicbaas.Client, len(cb.endpoints)),
-		Timeout:        cb.timeout,
-		healthTimeout:  cb.healthTimeout,
-		healthInterval: cb.healthInterval,
+		Endpoints:         cb.endpoints,
+		Nodes:             make([]*TestNode, len(cb.endpoints)),
+		Clients:           make([]quicbaas.Client, len(cb.endpoints)),
+		MembershipClients: make([]quicbaas.Client, len(cb.endpoints)),
+		Timeout:           cb.timeout,
+		healthTimeout:     cb.healthTimeout,
+		healthInterval:    cb.healthInterval,
 	}
 
 	opts := []quicbaas.Option{quicbaas.WithAuthToken(token)}
+	membershipOpts := []quicbaas.Option{quicbaas.WithAuthToken(membershipToken)}
 
 	// Connect to all nodes
 	for i, endpoint := range cb.endpoints {
@@ -145,8 +159,15 @@ func (cb *ClusterBuilder) Build(ctx context.Context) (*TestCluster, error) {
 			tc.Close()
 			return nil, fmt.Errorf("failed to connect to node %d (%s): %w", i+1, endpoint, err)
 		}
-
 		tc.Clients[i] = client
+
+		membership, err := connectToNode(ctx, endpoint, cb.timeout, cb.retries, cb.retryBackoff, membershipOpts...)
+		if err != nil {
+			tc.Close()
+			return nil, fmt.Errorf("failed to connect the membership client to node %d (%s): %w", i+1, endpoint, err)
+		}
+		tc.MembershipClients[i] = membership
+
 		tc.Nodes[i] = &TestNode{
 			ID:          uint64(i + 1),
 			GRPCAddress: endpoint,
@@ -158,12 +179,19 @@ func (cb *ClusterBuilder) Build(ctx context.Context) (*TestCluster, error) {
 
 // TestCluster represents a cluster of QuicBaaS nodes for testing.
 type TestCluster struct {
-	Endpoints      []string
-	Nodes          []*TestNode
-	Clients        []quicbaas.Client
-	Timeout        time.Duration
-	healthTimeout  time.Duration
-	healthInterval time.Duration
+	Endpoints []string
+	Nodes     []*TestNode
+	// Clients are the data clients, one per node, as the tenant operator or
+	// with the WithAuthToken token.
+	Clients []quicbaas.Client
+	// MembershipClients are the membership clients, one per node, as the
+	// tenant admin, whose Admin role holds admin:peers, which go-qrdb's
+	// membership reads require. They read every shard view; data calls stay
+	// on Clients.
+	MembershipClients []quicbaas.Client
+	Timeout           time.Duration
+	healthTimeout     time.Duration
+	healthInterval    time.Duration
 }
 
 // TestNode represents a single node in a test cluster.
@@ -189,19 +217,26 @@ func (tc *TestCluster) Close() error {
 			}
 		}
 	}
+	for i, client := range tc.MembershipClients {
+		if client != nil {
+			if err := client.Close(); err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("failed to close membership client %d: %w", i, err)
+			}
+		}
+	}
 
 	return firstErr
 }
 
-// FindLeader returns the leader node and client.
-// It queries Members from cluster status to find which node is the leader,
-// then returns that node and its client.
+// FindLeader returns the leader node and its data client. It reads each
+// node's shard view through the node's membership client to find which node
+// is the leader.
 func (tc *TestCluster) FindLeader(ctx context.Context) (*TestNode, quicbaas.Client, error) {
 	var lastErr error
 	// reasons records, for each node, why it did not name a leader, so the
 	// final error says what each node answered instead of only "no leader".
-	reasons := make([]string, 0, len(tc.Clients))
-	for i, client := range tc.Clients {
+	reasons := make([]string, 0, len(tc.MembershipClients))
+	for i, client := range tc.MembershipClients {
 		name := fmt.Sprintf("node%d", i+1)
 		if i < len(tc.Nodes) && tc.Nodes[i] != nil {
 			name = fmt.Sprintf("node%d", tc.Nodes[i].ID)
