@@ -289,7 +289,7 @@ func TestDaemon_SendHeartbeatCarriesDeviceTelemetry(t *testing.T) {
 				Enroller:    &fakeEnroller{identity: identity},
 				Heartbeat:   hb,
 				SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-				Logger:      &testLogger{t: t},
+				Logger:      newTestLogger(t),
 				Devices:     devices,
 			})
 			require.NoError(t, err)

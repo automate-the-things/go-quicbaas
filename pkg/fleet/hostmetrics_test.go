@@ -312,7 +312,7 @@ func TestDaemon_SendHeartbeatCarriesHostMetrics(t *testing.T) {
 				Enroller:    &fakeEnroller{identity: identity},
 				Heartbeat:   hb,
 				SpawnServer: &fakeSpawnServer{addr: "127.0.0.1:0"},
-				Logger:      &testLogger{t: t},
+				Logger:      newTestLogger(t),
 				HostMetrics: sampler,
 			})
 			require.NoError(t, err)

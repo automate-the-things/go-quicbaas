@@ -122,7 +122,7 @@ func newTestForwarder(t *testing.T, cfg EventForwarderConfig) *EventForwarder {
 		cfg.ServerAddr = "bufnet"
 	}
 	if cfg.Logger == nil {
-		cfg.Logger = &testLogger{t: t}
+		cfg.Logger = newTestLogger(t)
 	}
 	f, err := NewEventForwarder(cfg)
 	if err != nil {
@@ -136,7 +136,7 @@ func newTestForwarder(t *testing.T, cfg EventForwarderConfig) *EventForwarder {
 // -----------------------------------------------------------------------------
 
 func TestNewEventForwarder_Errors(t *testing.T) {
-	if _, err := NewEventForwarder(EventForwarderConfig{Logger: &testLogger{t: t}}); !errors.Is(err, ErrForwarderNoServer) {
+	if _, err := NewEventForwarder(EventForwarderConfig{Logger: newTestLogger(t)}); !errors.Is(err, ErrForwarderNoServer) {
 		t.Fatalf("want ErrForwarderNoServer, got %v", err)
 	}
 	if _, err := NewEventForwarder(EventForwarderConfig{ServerAddr: "x"}); !errors.Is(err, ErrForwarderNoLogger) {
