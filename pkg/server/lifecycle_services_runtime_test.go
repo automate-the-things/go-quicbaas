@@ -175,7 +175,7 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 		t.Fatalf("runs = %d, want 1", len(fake.runs))
 	}
 	spec := fake.runs[0]
-	if spec.Name != serviceContainerName(svc) || spec.Image != "registry.example/web" || spec.ImageDigest != "sha256:abcd" {
+	if spec.Name != serviceInstanceName(svc) || spec.Image != "registry.example/web" || spec.ImageDigest != "sha256:abcd" {
 		t.Fatalf("spec name/image = %q %q %q", spec.Name, spec.Image, spec.ImageDigest)
 	}
 	// Each container port is published at a host port of the instance's own
@@ -208,10 +208,10 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	if err := l.Halt(context.Background(), svc); err != nil {
 		t.Fatalf("Halt of a gone container: %v", err)
 	}
-	if name := serviceContainerName(svc); fake.stopped[0] != name || fake.removed[len(fake.removed)-1] != name {
+	if name := serviceInstanceName(svc); fake.stopped[0] != name || fake.removed[len(fake.removed)-1] != name {
 		t.Fatalf("halt stopped %v removed %v", fake.stopped, fake.removed)
 	}
-	if got := serviceContainerName(&serviceplane.Service{Tenant: "acme", Name: "web"}); !strings.HasPrefix(got, "qbsvc-") || !strings.HasSuffix(got, "-live") {
+	if got := serviceInstanceName(&serviceplane.Service{Tenant: "acme", Name: "web"}); !strings.HasPrefix(got, "qbsvc-") || !strings.HasSuffix(got, "-live") {
 		t.Fatalf("unslotted name = %q", got)
 	}
 }
@@ -355,24 +355,32 @@ func TestContainerLauncher_RefusesAUnitItCannotRunWhole(t *testing.T) {
 // TestServiceContainerName_HyphensDoNotCollide: tenant/name pairs that join
 // to the same hyphenated text still name different containers.
 func TestServiceContainerName_HyphensDoNotCollide(t *testing.T) {
-	a := serviceContainerName(&serviceplane.Service{Tenant: "a-b", Name: "c", Slot: "a"})
-	b := serviceContainerName(&serviceplane.Service{Tenant: "a", Name: "b-c", Slot: "a"})
+	a := serviceInstanceName(&serviceplane.Service{Tenant: "a-b", Name: "c", Slot: "a"})
+	b := serviceInstanceName(&serviceplane.Service{Tenant: "a", Name: "b-c", Slot: "a"})
 	if a == b {
 		t.Fatalf("a-b/c and a/b-c share the container name %q", a)
 	}
-	if again := serviceContainerName(&serviceplane.Service{Tenant: "a-b", Name: "c", Slot: "a"}); again != a {
+	if again := serviceInstanceName(&serviceplane.Service{Tenant: "a-b", Name: "c", Slot: "a"}); again != a {
 		t.Fatalf("the same service named %q then %q", a, again)
 	}
 }
 
 func TestContainerLauncher_HaltReportsOtherErrors(t *testing.T) {
 	l := testLauncher(t, &failingStop{})
-	if err := l.Halt(context.Background(), &serviceplane.Service{Tenant: "acme", Name: "web", Node: testServiceNode}); err == nil {
+	if err := l.Halt(context.Background(), oneContainerService(testServiceNode)); err == nil {
 		t.Fatal("Halt hid a stop failure")
 	}
 }
 
 const testServiceNode = "node-a"
+
+// oneContainerService is acme/web placed on node, a unit of one main
+// container named web.
+func oneContainerService(node string) *serviceplane.Service {
+	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Node: node}
+	svc.Manifest.Containers = []serviceplane.Container{{Name: "web"}}
+	return svc
+}
 
 // A launch records its node as the owner; later verbs go to that owner
 // only, and a service another agent owns is refused, never run or halted
@@ -424,11 +432,12 @@ func TestContainerLauncher_RecoverRunningCheck(t *testing.T) {
 	l := testLauncher(t, fake)
 	var _ serviceplane.RunningChecker = l
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Node: testServiceNode}
+	svc.Manifest.Containers = []serviceplane.Container{{Name: "web"}}
 
 	if running, err := l.Running(ctx, svc); err != nil || !running {
 		t.Fatalf("Running of a live container = %v, %v", running, err)
 	}
-	if len(fake.inspected) != 1 || fake.inspected[0] != serviceContainerName(svc) {
+	if len(fake.inspected) != 1 || fake.inspected[0] != serviceInstanceName(svc) {
 		t.Fatalf("inspected %v, want the service's container", fake.inspected)
 	}
 	fake.exited = true
@@ -461,6 +470,64 @@ func TestContainerLauncher_RecoverRunningCheck(t *testing.T) {
 	}
 }
 
+// A container that runs alone, on an engine without sandboxes, keeps the
+// instance's name, the name it had before units: after an upgrade the
+// launcher still finds, halts and replaces the container an earlier release
+// launched, whatever the container is named in the manifest.
+func TestContainerLauncher_StandaloneKeepsTheInstanceName(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeServiceContainers{}
+	l := testLauncher(t, fake)
+	svc := &serviceplane.Service{Tenant: "acme", Name: "api", Slot: "a", Node: testServiceNode}
+	svc.Manifest.Containers = []serviceplane.Container{{Name: "web", Image: serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}}}
+	svc.Manifest.Resources.MilliCPU = 250
+	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-allow"}
+	want := serviceInstanceName(svc)
+	every := func(what string, got []string) {
+		t.Helper()
+		if len(got) == 0 {
+			t.Fatalf("%s nothing, want %q", what, want)
+		}
+		for _, name := range got {
+			if name != want {
+				t.Fatalf("%s %v, want only the instance's name %q", what, got, want)
+			}
+		}
+	}
+
+	if err := l.Launch(ctx, svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if len(fake.runs) != 1 || fake.runs[0].Name != want {
+		t.Fatalf("launched %d containers, first named %q; want one named %q", len(fake.runs), fake.runs[0].Name, want)
+	}
+	every("removed before the launch", fake.removed)
+
+	if running, err := l.Running(ctx, svc); err != nil || !running {
+		t.Fatalf("Running = %v, %v", running, err)
+	}
+	every("Running inspected", fake.inspected)
+
+	fake.removed = nil
+	if err := l.Halt(ctx, svc); err != nil {
+		t.Fatalf("Halt: %v", err)
+	}
+	every("Halt stopped", fake.stopped)
+	every("Halt removed", fake.removed)
+	if len(fake.stopped) != 1 || len(fake.removed) != 1 {
+		t.Fatalf("Halt stopped %v removed %v, want the instance once each", fake.stopped, fake.removed)
+	}
+
+	fake.removed = nil
+	if err := l.Launch(ctx, svc); err != nil {
+		t.Fatalf("relaunch: %v", err)
+	}
+	every("removed before the relaunch", fake.removed)
+	if len(fake.runs) != 2 || fake.runs[1].Name != want {
+		t.Fatalf("relaunch ran %d containers, want the second named %q", len(fake.runs), want)
+	}
+}
+
 func TestContainerLauncher_WaitExitCode(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeServiceContainers{}
@@ -471,7 +538,7 @@ func TestContainerLauncher_WaitExitCode(t *testing.T) {
 	if st, err := l.Wait(ctx, svc); err != nil || st.Exited {
 		t.Fatalf("Wait of a running instance = %+v, %v, want not exited", st, err)
 	}
-	if len(fake.inspected) != 1 || fake.inspected[0] != serviceContainerName(svc) {
+	if len(fake.inspected) != 1 || fake.inspected[0] != serviceInstanceName(svc) {
 		t.Fatalf("inspected %v, want the instance's container", fake.inspected)
 	}
 	fake.exited, fake.exitCode = true, 7
@@ -555,7 +622,7 @@ func TestLifecycleServicesLauncher_HaltErrorPaths(t *testing.T) {
 			if tc.noRoot {
 				l.credentialRoot = ""
 			}
-			err := l.Halt(context.Background(), &serviceplane.Service{Tenant: "acme", Name: "web", Node: tc.svcNode})
+			err := l.Halt(context.Background(), oneContainerService(tc.svcNode))
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Halt: err = %v, want error %v", err, tc.wantErr)
 			}
@@ -588,13 +655,13 @@ func TestLifecycleServicesLauncher_RunningErrorPaths(t *testing.T) {
 		{name: "running", svcNode: testServiceNode, engine: &fakeServiceContainers{}, want: true},
 		{name: "missing container", svcNode: testServiceNode, engine: &fakeServiceContainers{missing: true}},
 		{name: "exited", svcNode: testServiceNode, engine: &fakeServiceContainers{exited: true}},
-		{name: "inspect failure", svcNode: testServiceNode, engine: &fakeServiceContainers{inspectErr: inspectErr}, want: true, wantErr: inspectErr},
+		{name: "inspect failure", svcNode: testServiceNode, engine: &fakeServiceContainers{inspectErr: inspectErr}, wantErr: inspectErr},
 		{name: "other node", svcNode: "node-elsewhere", engine: &fakeServiceContainers{}, wantRefuse: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			l := testLauncher(t, tc.engine)
-			got, err := l.Running(context.Background(), &serviceplane.Service{Tenant: "acme", Name: "web", Node: tc.svcNode})
+			got, err := l.Running(context.Background(), oneContainerService(tc.svcNode))
 			if tc.wantRefuse {
 				var unreachable *ServiceNodeUnreachableError
 				if !errors.As(err, &unreachable) {

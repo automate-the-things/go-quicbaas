@@ -116,6 +116,24 @@ func (e *TransitionError) Error() string {
 // Unwrap returns ErrTransition.
 func (e *TransitionError) Unwrap() error { return ErrTransition }
 
+// UnitInitFailedError reports an init container of a unit that exited with
+// a code other than zero: the launch stops there, the instance's sandbox is
+// removed and no later container of the unit starts. It is a launch failure:
+// errors.Is(err, ErrLaunch) holds.
+type UnitInitFailedError struct {
+	Tenant    string
+	Name      string
+	Container string
+	ExitCode  int
+}
+
+func (e *UnitInitFailedError) Error() string {
+	return fmt.Sprintf("serviceplane: init container %q of %s/%s exited with code %d", e.Container, e.Tenant, e.Name, e.ExitCode)
+}
+
+// Unwrap returns ErrLaunch.
+func (e *UnitInitFailedError) Unwrap() error { return ErrLaunch }
+
 // ServiceError carries the tenant and name a verb acted on, the sentinel that
 // classifies the failure and the cause below it.
 type ServiceError struct {
