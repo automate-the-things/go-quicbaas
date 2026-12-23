@@ -89,12 +89,12 @@ func (c *client) qrdbRAG() (QRDBRAGClient, error) {
 			}
 		}
 		// Never fall through to go-qrdb's own REST or MCP sub-client: it
-		// sends no platform bearer. A transport supplied through
-		// NewClientWithTransport that has no RAG adapter is refused too:
-		// its options name the default transport, and a qrdb sub-client
-		// dialled from them would bypass the supplied connection and its
-		// authentication.
-		if c.opts == nil || c.opts.injectedTransport || (c.opts.transportType != TransportGRPC &&
+		// sends no platform bearer. A transport installed by
+		// NewClientWithTransport carries no address, so no sub-client is
+		// dialled on its behalf; without a RAG adapter it is refused,
+		// because a sub-client dialled from default options would bypass
+		// the supplied connection and its authentication.
+		if c.opts == nil || (c.transport != nil && c.address == "") || (c.opts.transportType != TransportGRPC &&
 			c.opts.transportType != TransportUnix &&
 			c.opts.transportType != TransportEmbedded) {
 			return nil, sdkerrors.NewInvalidInput("QRDBRAG",
