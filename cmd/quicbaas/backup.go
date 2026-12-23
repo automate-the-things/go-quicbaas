@@ -380,9 +380,10 @@ func newBackupRestoreCommand() *cobra.Command {
 		Short: "Restore from a backup",
 		Long: `Restore data from a backup.
 
-This command restores data from a previously created backup. It supports
-point-in-time recovery if a timestamp is specified, and can verify backup
-integrity before restoring.
+This command restores data from a previously created backup, and can verify
+backup integrity before restoring. The node restores the whole backup and
+overwrites existing keys: --skip-existing and --point-in-time are refused,
+and nothing is restored.
 
 WARNING: This operation will overwrite existing data in the database!
 Use with caution and ensure you have recent backups before restoring.
@@ -394,21 +395,15 @@ Examples:
   # Restore with checksum verification
   quicbaas backup restore backup-prod-1729123456 --verify
 
-  # Restore without overwriting existing keys
-  quicbaas backup restore backup-prod-1729123456 --skip-existing
-
   # Restore from specific storage path
-  quicbaas backup restore backup-prod-1729123456 --storage-path /var/backups/quicbaas
-
-  # Point-in-time restore (requires timestamp in RFC3339 format)
-  quicbaas backup restore backup-prod-1729123456 --point-in-time 2025-10-14T12:00:00Z`,
+  quicbaas backup restore backup-prod-1729123456 --storage-path /var/backups/quicbaas`,
 		Args: cobra.ExactArgs(1),
 		RunE: runBackupRestoreCommand,
 	}
 
-	cmd.Flags().StringVar(&backupRestorePointInTime, "point-in-time", "", "Restore to specific timestamp (RFC3339 format)")
+	cmd.Flags().StringVar(&backupRestorePointInTime, "point-in-time", "", "Not supported: the node restores the whole backup; nothing is restored")
 	cmd.Flags().BoolVar(&backupRestoreVerify, "verify", true, "Verify backup integrity before restoring")
-	cmd.Flags().BoolVar(&backupRestoreSkipExisting, "skip-existing", false, "Skip keys that already exist")
+	cmd.Flags().BoolVar(&backupRestoreSkipExisting, "skip-existing", false, "Not supported: the node overwrites existing keys and cannot skip them; nothing is restored")
 	cmd.Flags().StringVar(&backupStoragePath, "storage-path", "", "Storage path for backups (default: /var/lib/quicbaas/backups)")
 	cmd.Flags().StringVar(&backupEncryptKey, "encrypt-key", "", "Encryption key if backup is encrypted (32 bytes for AES-256)")
 
@@ -435,6 +430,16 @@ func runBackupRestoreCommand(cmd *cobra.Command, args []string) error {
 				Message: fmt.Sprintf("invalid point-in-time timestamp: %v (use RFC3339 format: 2025-10-14T12:00:00Z)", err),
 			}
 		}
+	}
+
+	// The node's restore overwrites existing keys and restores the whole
+	// backup on every transport: an option it does not carry out is refused
+	// before any client is built, so nothing is restored.
+	if backupRestoreSkipExisting {
+		return &BackupCLIError{Op: "restore", Message: restoreSkipExistingRefusal}
+	}
+	if !pitTimestamp.IsZero() {
+		return &BackupCLIError{Op: "restore", Message: restorePointInTimeRefusal}
 	}
 
 	// Create context with timeout
@@ -474,8 +479,6 @@ func runBackupRestoreCommand(cmd *cobra.Command, args []string) error {
 	req := &BackupRestoreRequest{
 		BackupID:       backupID,
 		VerifyChecksum: backupRestoreVerify,
-		SkipExisting:   backupRestoreSkipExisting,
-		PointInTime:    pitTimestamp,
 		StoragePath:    storagePath,
 		StorageType:    storageType,
 		StorageConfig:  storageConfig,
@@ -483,11 +486,7 @@ func runBackupRestoreCommand(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Fprintf(os.Stdout, "Restoring from backup '%s'...\n", backupID)
-	if !pitTimestamp.IsZero() {
-		fmt.Fprintf(os.Stdout, "  Point-in-time: %s\n", pitTimestamp.Format(time.RFC3339))
-	}
 	fmt.Fprintf(os.Stdout, "  Verify checksums: %v\n", backupRestoreVerify)
-	fmt.Fprintf(os.Stdout, "  Skip existing keys: %v\n", backupRestoreSkipExisting)
 	fmt.Fprintf(os.Stdout, "  Storage path: %s\n", storagePath)
 
 	// Execute restore via REST API
