@@ -64,7 +64,7 @@ go-qrdb's MCP server answers a request that carries no credential with
 `401` before `initialize`. `tools/list` is not filtered per principal: an
 authenticated caller is shown every registered tool, and each call is
 authorized on its own. See
-> [what an assistant can and cannot see](user.md#what-an-assistant-can-and-cannot-see).
+> [what an assistant can and cannot see](user.md#give-an-assistant-narrow-access).
 
 `quicbaas_login_begin` and `quicbaas_login_finish` are refused on MCP (see
 [`engineering.md`](engineering.md#public-tools)); log in over REST or gRPC.
@@ -156,7 +156,7 @@ quicbaas mcp serve --stdio --address quicbaas.example.com:11443
 
 The bridge forwards `initialize`, `tools/list` and `tools/call` verbatim and
 uses the CLI's stored credentials and TLS material. See
-[connecting an assistant](user.md#connecting-an-assistant).
+[connecting an assistant](user.md#connect-an-assistant).
 
 ## JSON-RPC Protocol
 
