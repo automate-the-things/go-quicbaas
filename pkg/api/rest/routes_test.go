@@ -182,7 +182,12 @@ import (
 // PLUS 4 for the go-xkms TCG CA routes (/api/v1/xkms/ca/tcg/{ak,ek,enroll,sign-csr}) under certs:generate.
 // PLUS 1 for the placement actuation list
 // (GET /api/v1/fleet/placement-actuations, go-quicbaas#1681).
-const baseRouteTableSize = 709
+// PLUS 1 for the control-plane member CAs a remote fleet deploy writes
+// (GET /api/v1/xkms/ca/node-link-trust, go-quicbaas#3762).
+// PLUS 5 for the OpenTofu http state backend (GET, POST, DELETE, LOCK and
+// UNLOCK /api/v1/state/{name}, stateBackendRouteSpecs, go-quicbaas#3548)
+// under objstore:get, objstore:put and objstore:delete.
+const baseRouteTableSize = 715
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder

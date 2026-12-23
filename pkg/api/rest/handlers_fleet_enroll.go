@@ -102,12 +102,6 @@ type fleetEnrollResponse struct {
 // potentially-public endpoint against hostile large uploads.
 const defaultRegisterRequestMaxBytes int64 = 64 * 1024
 
-// fleetRegistrarOU is the Organizational Unit the server requires on
-// fleet node mTLS certificates. The deploy-service cert issuer stamps this
-// value by default; anything else is rejected to stop a client cert
-// that was minted for a different purpose from authenticating here.
-const fleetRegistrarOU = "agents"
-
 // registerFleetEnrollmentPublicRoutes wires the mTLS-only register
 // route (POST /api/v1/fleet/enroll) onto the root router. The
 // endpoint is public with respect to the server-side authorization
@@ -166,12 +160,12 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The cert Organization carries the tenant claim. Cross-check
+	// The cert's subject OU carries the tenant (#1388). Cross-check
 	// against the request body so a valid cert cannot be used to
 	// register a daemon for an unintended tenant.
 	certTenant := extractCertTenant(peer)
 	if certTenant == "" {
-		respondFleetEnrollError(w, r, http.StatusUnauthorized, "invalid_client", "peer certificate missing tenant claim (Organization)")
+		respondFleetEnrollError(w, r, http.StatusUnauthorized, "invalid_client", "peer certificate missing tenant claim (OU)")
 		return
 	}
 	if certTenant != req.TenantID {
@@ -186,19 +180,13 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 	// tenant-scoped SPIFFE SAN (pkg/auth MTLSAuthenticator.TenantFromCert), so
 	// that SAN — not the Organization claim cross-checked above — is the
 	// authority when both are present.
-	if err := assertCertAuthenticatesInto(peer, req.TenantID); err != nil {
-		// A certificate carrying NO tenant SPIFFE SAN is reported, not
-		// refused: it is a certificate this build's issuer would not mint, and
-		// turning it into a registration failure would lock out a fleet that
-		// enrolled with one. Its consequence is stated instead, because the
-		// enrollment below cannot help it.
-		var noTenantSAN *FleetNodeCertNoSPIFFETenantError
-		if !errors.As(err, &noTenantSAN) {
-			respondFleetEnrollError(w, r, http.StatusForbidden, "tenant_mismatch", err.Error())
-			return
-		}
-		s.logger.Warnf("agent register: %v; re-issue the certificate with a tenant-scoped SPIFFE SAN or its"+
-			" control-plane calls will stay unauthorized", err)
+	// A certificate with no tenant SPIFFE SAN is refused like any other
+	// mismatch: it authenticates into no tenant, and the issuer never mints
+	// one, so enrolling it would hand credentials to an identity nothing can
+	// authorize.
+	if err := assertCertAuthenticatesInto(peer, req.TenantID, s.config.SPIFFETrustDomain); err != nil {
+		respondFleetEnrollError(w, r, http.StatusForbidden, "tenant_mismatch", err.Error())
+		return
 	}
 
 	// The address is checked before anything is issued: a node the control
@@ -282,6 +270,33 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// One enrolment of this identity at a time on this instance, from the
+	// first credential read to the registry commit (and its compensation).
+	unlock := lockFleetNodeEnrolment(req.TenantID, appName)
+	defer unlock()
+
+	// The writes below replace the credentials a re-enrolling node is
+	// working with: its client secret, the key its certificate principal
+	// is bound to and the mTLS application's pin. They are read first and
+	// put back when this enrolment does not commit, so a refused
+	// re-enrolment leaves the node holding credentials that still work.
+	prior, err := snapshotFleetNodeCredentials(ctx, s.service, accessor, req.TenantID, commonName, appName)
+	if err != nil {
+		s.logger.Warnf("agent register: reading the current credentials of agent_id=%s: %v", appName, err)
+		w.Header().Set("Retry-After", "5")
+		respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable",
+			"the current credentials could not be read; retry the enrolment")
+		return
+	}
+	defer func() {
+		if enrolled {
+			return
+		}
+		if err := prior.restore(context.WithoutCancel(ctx)); err != nil {
+			s.logger.Warnf("agent register: restoring the credentials of agent_id=%s: %v", appName, err)
+		}
+	}()
+
 	// Create the OAuth2 application the daemon will use for all future
 	// authenticated calls (heartbeat, event forwarding). The app lives
 	// in the claimed tenant; deletion of the tenant or app revokes the
@@ -308,6 +323,9 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		respondFleetEnrollError(w, r, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
+	if err := prior.recordWrittenApp(ctx); err != nil {
+		s.logger.Warnf("agent register: reading back the application of agent_id=%s: %v", appName, err)
+	}
 
 	// Confer the SAME grant on the identity the daemon's CERTIFICATE
 	// authenticates as. The application grant above bounds the daemon's bearer
@@ -330,11 +348,19 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		respondFleetEnrollError(w, r, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
+	if err := prior.recordWrittenUser(ctx); err != nil {
+		s.logger.Warnf("agent register: reading back the certificate principal of agent_id=%s: %v", appName, err)
+	}
 
 	// Also register a self_signed_tls_client_auth application pinned to the
 	// peer certificate. New fleet nodes use this to fetch tokens at /oauth2/token-mtls
 	// without storing a client_secret on disk. Old fleet nodes ignore mtls_client_id.
 	mtlsClientID := registerMTLSApp(ctx, s.logger, accessor, req.TenantID, appName, peer)
+	if mtlsClientID != "" {
+		if err := prior.recordWrittenMTLSApp(ctx); err != nil {
+			s.logger.Warnf("agent register: reading back the mTLS application of agent_id=%s: %v", appName, err)
+		}
+	}
 
 	// Publish into the fleet registry so the orchestrator dispatcher
 	// can route work to the daemon immediately. Registration failures
@@ -353,15 +379,24 @@ func (s *Server) HandleFleetEnroll(w http.ResponseWriter, r *http.Request) {
 		// than refused (pkg/server fleetRegistrarAdapter), so the failures
 		// that reach here are either a refusal about WHO is registering --
 		// which the response must state, because the caller is being told it
-		// may not have this record -- or an operational fault, which stays
-		// non-fatal: the daemon leaves with credentials it can use and the
-		// heartbeat recovery path re-publishes it.
+		// may not have this record -- or an operational fault.
+		//
+		// An operational fault is RETRYABLE, never a success: the record is
+		// what binds the node's certificate key (runtime dispatch pins it),
+		// and a refresh that did not commit leaves the old key there. A 201
+		// would let the node cache this enrolment under its new key and
+		// heartbeat as healthy while no work can reach it; the 503 makes it
+		// enrol again until the binding is committed.
 		if regErr := registrar.RegisterFleetNode(ctx, regReq); regErr != nil {
 			if status, code, refused := fleetRegistrarRefusal(regErr); refused {
 				respondFleetEnrollError(w, r, status, code, regErr.Error())
 				return
 			}
-			s.logger.Warnf("agent register: registrar failed for agent_id=%s: %v (the heartbeat recovery path will re-publish it)", appName, regErr)
+			s.logger.Warnf("agent register: registrar failed for agent_id=%s: %v (the enrolment is refused as retryable)", appName, regErr)
+			w.Header().Set("Retry-After", "5")
+			respondFleetEnrollError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable",
+				"the fleet registration could not be committed; retry the enrolment")
+			return
 		}
 	}
 
@@ -439,18 +474,8 @@ func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error)
 		return nil, errMissingPeerCertificate
 	}
 
-	// Require the "agents" OU stamp — defence-in-depth against
-	// operator misuse of a cert the same CA minted for another role.
-	found := false
-	for _, ou := range peer.Subject.OrganizationalUnit {
-		if ou == fleetRegistrarOU {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return nil, errInvalidPeerOU
-	}
+	// The subject OU carries the tenant (#1388), not a role stamp: the agent
+	// role is the SPIFFE SAN's kind, checked by assertCertAuthenticatesInto.
 
 	// The certificate a deploy issued the node: its own common name as a
 	// name it verifies for, clientAuth and serverAuth.
@@ -464,10 +489,7 @@ func extractFleetNodePeerCertificate(r *http.Request) (*x509.Certificate, error)
 // certificate's Organization field. Empty return means the claim is
 // missing and registration must be rejected.
 func extractCertTenant(cert *x509.Certificate) string {
-	if cert == nil || len(cert.Subject.Organization) == 0 {
-		return ""
-	}
-	return strings.TrimSpace(cert.Subject.Organization[0])
+	return iam.TenantFromSubjectOU(cert)
 }
 
 // sanitizeAppName delegates to iam.SanitizeAppName so the REST handler
@@ -671,15 +693,23 @@ func registerMTLSApp(ctx context.Context, log interface {
 // requires OU=fleet nodes, so that fallback can never name a tenant: a certificate
 // carrying no SPIFFE SAN authenticates into a tenant called "agents" and its
 // principal is unresolvable wherever this enrollment writes it. Both
-// conditions are reported rather than papered over.
+// conditions refuse the certificate.
 //
 // A malformed SAN fails closed, exactly as qrdb's authenticator does with it.
-func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID string) error {
-	id, err := qrdbsdk.TenantFromCert(peer, "")
+//
+// trustDomain is the operator's configured SPIFFE trust domain: a service SAN
+// from any other domain is refused, as normal authentication refuses it.
+func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID, trustDomain string) error {
+	id, err := qrdbsdk.TenantFromCert(peer, trustDomain)
 	switch {
 	case err == nil:
 		if id.TenantID != tenantID {
 			return &FleetNodeCertTenantMismatchError{Certificate: id.TenantID, Registering: tenantID}
+		}
+		// The SAN's kind marks the certificate as an agent's (ruling 62(a)):
+		// a fleet node is a machine identity, never a human user's.
+		if id.Kind != qrdbsdk.SpiffeKindService {
+			return &FleetNodeCertKindError{Kind: id.Kind}
 		}
 		return nil
 	case errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID):
@@ -687,6 +717,19 @@ func assertCertAuthenticatesInto(peer *x509.Certificate, tenantID string) error 
 	default:
 		return &FleetNodeCertSPIFFEInvalidError{Cause: err}
 	}
+}
+
+// FleetNodeCertKindError reports a client certificate whose tenant SPIFFE SAN
+// names a workload kind other than svc. The kind is what marks a certificate
+// as a fleet node's (ruling 62(a)); a user's certificate cannot register one.
+type FleetNodeCertKindError struct {
+	// Kind is the SPIFFE kind the certificate's SAN names.
+	Kind string
+}
+
+func (e *FleetNodeCertKindError) Error() string {
+	return fmt.Sprintf("agent register: peer certificate's SPIFFE SAN names kind %q, want %q",
+		e.Kind, qrdbsdk.SpiffeKindService)
 }
 
 // enrollFleetNodeCertIdentity confers the fleet node runtime grant on the identity the
@@ -716,6 +759,10 @@ func enrollFleetNodeCertIdentity(ctx context.Context, service interface{}, tenan
 	})
 	return err
 }
+
+// errFleetNodeAppStorageUnavailable indicates the application storage the
+// node's current credentials are read from is not wired.
+var errFleetNodeAppStorageUnavailable = errors.New("agent register: IAM application storage not available")
 
 // FleetNodeCertTenantMismatchError reports a client certificate whose SPIFFE SAN
 // authenticates into a different tenant than the one being registered.
@@ -795,10 +842,6 @@ var (
 	// errMissingPeerCertificate indicates the TLS handshake did not
 	// present a peer certificate. Surfaced to operators as 401.
 	errMissingPeerCertificate = errors.New("agent register: missing mTLS peer certificate")
-
-	// errInvalidPeerOU indicates the peer certificate's OU value is not
-	// the canonical "agents" stamp.
-	errInvalidPeerOU = errors.New("agent register: peer certificate missing required OU=agents stamp")
 )
 
 // dialableFleetNodeHost returns a "host:port" string the orchestrator can
