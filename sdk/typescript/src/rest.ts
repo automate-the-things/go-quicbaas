@@ -531,8 +531,6 @@ import type {
   BarrierInitRequest,
   BarrierUnsealRequest,
   BarrierSealRequest,
-  BarrierShamirInitRequest,
-  BarrierShamirInitResponse,
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
@@ -6773,13 +6771,6 @@ export class RestBarrierClient implements BarrierClient {
     await this.http.fetchVoid('/api/v1/barrier/seal', {
       method: 'POST',
       body: JSON.stringify({ so_pin: req?.so_pin }),
-    });
-  }
-
-  async initializeShamir(req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> {
-    return this.http.fetchJSON<BarrierShamirInitResponse>('/api/v1/barrier/shamir/initialize', {
-      method: 'POST',
-      body: JSON.stringify({ ...req, secret: bytesToBase64(req.secret) }),
     });
   }
 
