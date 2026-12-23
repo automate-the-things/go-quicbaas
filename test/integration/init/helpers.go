@@ -736,7 +736,6 @@ func startDaemonWithConfig(
 	return spawnDaemon(t, binary, dataDir, args, env)
 }
 
-
 // unsealOverAPI unseals a passphrase daemon that booted sealed, the way an
 // operator does: `quicbaas barrier unseal --passphrase` over REST, which the
 // sealed window serves. It retries until the sealed window answers (its CA
