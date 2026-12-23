@@ -919,11 +919,11 @@ func prepareDaemon(modeName string) error {
 	return nil
 }
 
-// runDaemon runs the daemon with the configured storage backend.
 // newDaemonServer builds the server runDaemon runs. It is a package variable
 // so a test can see the options runDaemon passes without starting a node.
 var newDaemonServer = server.NewServer
 
+// runDaemon runs the daemon with the configured storage backend.
 func runDaemon(modeName string) error {
 	// The bootstrap block is checked before anything else, before
 	// prepareDaemon creates the data and socket directories and before
