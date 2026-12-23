@@ -25,8 +25,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -61,6 +65,24 @@ func auditSinkErrorCases() []struct {
 		{"internal status", status.Error(codes.Internal, sinkSecret), codes.Internal, errMsgServerFailure},
 		{"wrapped unavailable status", fmt.Errorf("audit.append: %w", status.Error(codes.Unavailable, sinkSecret)), codes.Unavailable, errMsgServerFailure},
 		{"request status keeps its text", status.Error(codes.InvalidArgument, "limit must be at most 1000"), codes.InvalidArgument, "limit must be at most 1000"},
+		// A wrapped context error answers the sentinel's text, never the
+		// wrapper's.
+		{"wrapped deadline", fmt.Errorf("%s: %w", sinkSecret, context.DeadlineExceeded), codes.DeadlineExceeded, context.DeadlineExceeded.Error()},
+		{"wrapped cancel", fmt.Errorf("%s: %w", sinkSecret, context.Canceled), codes.Canceled, context.Canceled.Error()},
+		// An upstream timeout status is the upstream's text.
+		{"deadline status", status.Error(codes.DeadlineExceeded, sinkSecret), codes.DeadlineExceeded, errMsgServerFailure},
+		// REST answers a timeout class with a fixed text.
+		{"timeout class", errors.Wrap(stderrors.New(sinkSecret), errors.ErrTimeout, "audit.append"), codes.DeadlineExceeded, errMsgServerFailure},
+		// A leader loss is transient whatever server class wraps it, as on REST.
+		{"service leader loss in storage class", errors.Wrap(&qrdbservice.NotLeaderError{ShardID: 7, LeaderAddress: sinkSecret}, errors.ErrStorage, "audit.append"), codes.Unavailable, errMsgServerFailure},
+		{"transport leader loss in storage class", errors.Wrap(&qrdbtransport.NotLeaderError{ShardID: 7, LeaderAddress: sinkSecret}, errors.ErrStorage, "audit.append"), codes.Unavailable, errMsgServerFailure},
+		{"bare leader loss", &qrdbservice.NotLeaderError{ShardID: 7, LeaderAddress: sinkSecret}, codes.Unavailable, errMsgServerFailure},
+		// A failure that must not be replayed is final, even after a leader loss.
+		{"replay-unsafe leader loss", iam.MarkReplayUnsafe(errors.Wrap(&qrdbservice.NotLeaderError{ShardID: 7, LeaderAddress: sinkSecret}, errors.ErrStorage, "audit.append")), codes.Internal, errMsgServerFailure},
+		// A request-class status inside a server-class error is the server's.
+		{"request status in storage class", errors.Wrap(status.Error(codes.InvalidArgument, sinkSecret), errors.ErrStorage, "audit.append"), codes.Internal, errMsgServerFailure},
+		// A wrapped request-class status keeps its own text, not the wrapper's.
+		{"wrapped request status", fmt.Errorf("%s: %w", sinkSecret, status.Error(codes.InvalidArgument, "limit must be at most 1000")), codes.InvalidArgument, "limit must be at most 1000"},
 	}
 }
 
