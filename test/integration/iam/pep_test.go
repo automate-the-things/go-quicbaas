@@ -19,6 +19,7 @@ package iam_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -88,6 +89,85 @@ func TestPEPSingleCheck(t *testing.T) {
 	assert.True(t, response.Allowed)
 	assert.Equal(t, "pep-test-policy", response.MatchedPolicy)
 	assert.NotZero(t, response.EvaluationTimeNs)
+}
+
+// TestPEPCheck_TenantCallerGrantedBySystemPolicy_NamesWithheld drives the
+// REST PEP check as a tenant caller whose subject, of the caller's own
+// tenant, is allowed by a system-tenant policy: a system-tenant policy
+// applies to every tenant. Who sees the policy's names follows the
+// authenticated caller, so the response carries the system-policy label, no
+// rule and no policy name in the reason (#2944). A check that names a
+// subject of the system tenant is refused with 403: a check is answered only
+// for the caller's own tenant (#2745).
+func TestPEPCheck_TenantCallerGrantedBySystemPolicy_NamesWithheld(t *testing.T) {
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+	admin := cluster.asSystemAdmin()
+
+	tenantID := setupTenantForTests(t, admin)
+	defer deleteTenantUnlessShared(admin, tenantID)
+	resolver := cluster.asResolver(t, tenantID)
+
+	policyName := fmt.Sprintf("attribution-visibility-%d", time.Now().UnixNano())
+	resourcePrefix := policyName + "/"
+	policy := map[string]interface{}{
+		"apiVersion": "abac.quicbaas.io/v1",
+		"kind":       "Policy",
+		"metadata": map[string]interface{}{
+			"name":   policyName,
+			"tenant": iam.SystemTenantID,
+		},
+		"spec": map[string]interface{}{
+			"subjects": map[string]interface{}{
+				"authenticated": true,
+			},
+			"rules": []map[string]interface{}{
+				{
+					"name":      "platform-read",
+					"effect":    "allow",
+					"actions":   []string{"read"},
+					"resources": []string{resourcePrefix + "**"},
+				},
+			},
+		},
+	}
+	policiesPath := fmt.Sprintf("/api/v1/tenants/%s/policies", iam.SystemTenantID)
+	require.NoError(t, admin.postJSON(policiesPath, policy, nil))
+	defer func() {
+		assert.NoError(t, admin.deleteJSON(policiesPath+"/"+policyName))
+	}()
+
+	checkReq := map[string]interface{}{
+		"subject": map[string]interface{}{
+			"id":            "platform-user",
+			"tenant_id":     tenantID,
+			"authenticated": true,
+		},
+		"action":   "read",
+		"resource": resourcePrefix + "file.txt",
+	}
+
+	var response iam.CheckResponse
+	require.NoError(t, resolver.postJSON("/api/v1/iam/check", checkReq, &response))
+	require.True(t, response.Allowed, "the system-tenant policy grants the subject")
+	assert.Equal(t, "(system tenant policy)", response.MatchedPolicy)
+	assert.Empty(t, response.MatchedRule)
+	assert.NotContains(t, response.Reason, policyName)
+
+	// A check naming a subject of the system tenant is refused.
+	systemCheckReq := map[string]interface{}{
+		"subject": map[string]interface{}{
+			"id":            "platform-user",
+			"tenant_id":     iam.SystemTenantID,
+			"authenticated": true,
+		},
+		"action":   "read",
+		"resource": resourcePrefix + "file.txt",
+	}
+	resp, err := resolver.doHTTPRequest(http.MethodPost, "/api/v1/iam/check", systemCheckReq)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, "a check is answered only for the caller's own tenant")
 }
 
 // TestPEPBatchCheck tests batch policy enforcement checks.

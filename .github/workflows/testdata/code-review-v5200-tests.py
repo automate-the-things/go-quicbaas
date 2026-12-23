@@ -1,8 +1,9 @@
 """Tests for code-review v5.20.0 and code-review-claude.yml v1.3.0 (owner order
 12-09: labels and variables choose the review, with no workflow change), and
-v5.20.1 / v1.3.1 (the security re-review of #253, N1-N5), and v5.20.2 / v1.3.2
-(ruling 1900: a pull request comment needs pull-requests: write), and v5.20.5
-(the codex job only on a round or carry event).
+v5.20.1 / v1.3.1 (the security re-review of #253, N1-N5), v5.20.2 / v1.3.2
+(ruling 1900: a pull request comment needs pull-requests: write), v5.20.5
+(the codex job only on a round or carry event), and v1.3.3 (the two trust
+lists may come from repository variables; carried from #254).
 
 Behavioural: REVIEW_ROUTE_JQ is read from the workflow env and run with jq;
 the runner job's route step, the codex guard's label filter, the norunner step
@@ -40,6 +41,11 @@ code-review-v5190-tests.py's stubbed curl (read from that file, not copied).
      what the token lacks, on the summary too; cr_notice says a comment it
      cannot write; a review:claude label on an event that starts no round
      says how to start one
+  T  v1.3.3: TRUSTED_AUTHORS and REVIEW_LABELERS may come from the variables
+     of the same names, only when the default branch's code-review.yml env
+     names exactly `KEY: ${{ vars.KEY }}`; an empty variable fails closed; any
+     other expression, and any other key from a variable (CLAUDE_DEEP_MODEL,
+     N1), is still refused
   E  v5.20.5: the review and gate jobs' if: and name:, evaluated per event:
      the codex job only on ready_for_review, synchronize, labeled
      code-review and unlabeled needs-owner; every other event the hosted
@@ -715,7 +721,18 @@ def claude_step(rt, lag_rt=None):
         so.bind(sp)
         lag = os.path.join(d, "lag.json")
         json.dump(lag_rt or {}, open(lag, "w"))
-        script = ('sleep() { if [ "$1" = 15 ] && [ -s "$LAG" ] && [ "$(cat "$LAG")" != "{}" ]; then cp "$LAG" "$ROUTES"; fi; }\n' + CLAUDE_STEP)
+        # Only the review-list retry changes the mock response. The executor's
+        # one-second polling sleeps must yield to the background curl (#3828).
+        script = ('''sleep() {
+  if [ "$1" = 15 ]; then
+    if [ -s "$LAG" ] && [ "$(cat "$LAG")" != "{}" ]; then
+      cp "$LAG" "$ROUTES.next" && mv "$ROUTES.next" "$ROUTES"
+    fi
+  else
+    command sleep "$@"
+  fi
+}
+''' + CLAUDE_STEP)
         global CURL
         keep, CURL = CURL, CURL_EX
         try:
@@ -728,7 +745,7 @@ def claude_step(rt, lag_rt=None):
         finally:
             CURL = keep
             so.close()
-        return dict(l.split("=", 1) for l in out.splitlines() if "=" in l), log
+        return dict(l.split("=", 1) for l in out.splitlines() if "=" in l), log, calls
 
 
 def rv(i, login="someone", body="x", sha=SHA):
@@ -737,12 +754,14 @@ def rv(i, login="someone", body="x", sha=SHA):
 
 FILED = rv(1000, REV, f"<!-- claude-review:verdict head={SHA} model=claude-opus-5-5 -->\nVERDICT: APPROVE") | {"state": "APPROVED"}
 OTHERS = [rv(i) for i in range(100)]
-o, log = claude_step({"GET /pulls/9/reviews?per_page=100": [200, OTHERS], "GET /pulls/9/reviews?per_page=100&page=2": [200, [FILED]]})
+o, log, _ = claude_step({"GET /pulls/9/reviews?per_page=100": [200, OTHERS], "GET /pulls/9/reviews?per_page=100&page=2": [200, [FILED]]})
 check("V N4 the filed review on the second page of reviews is found (more than 100 reviews)", o.get("verdict") == "APPROVE", str(o) + log[-400:])
 lagged = {"POST /v1/review": [200, {"exit": 0, "stdout": "{}"}], "GET /pulls/9/reviews?per_page=100": [200, [FILED]]}
-o, log = claude_step({"GET /pulls/9/reviews?per_page=100": [200, []]}, lag_rt=lagged)
-check("V N4 a filed review that the list shows only after a pause is found on the second read", o.get("verdict") == "APPROVE", str(o) + log[-400:])
-o, log = claude_step({"GET /pulls/9/reviews?per_page=100": [200, []]})
+o, log, calls = claude_step({"GET /pulls/9/reviews?per_page=100": [200, []]}, lag_rt=lagged)
+reads = [c["p"] for c in calls if c["m"] == "GET" and c["p"].startswith("/pulls/9/reviews?")]
+check("V N4 a filed review that the list shows only after a pause is found on the second read",
+      o.get("verdict") == "APPROVE" and len(reads) == 2, str(o) + str(reads) + log[-400:])
+o, log, _ = claude_step({"GET /pulls/9/reviews?per_page=100": [200, []]})
 check("V N4 no filed review after the second read: unavailable (the fallback)", o.get("verdict") == "unavailable" and "filed no review" in o.get("why", ""), str(o))
 
 # N5: the fallback re-runs the Code Review run that carried the round (norunner's marker names it), not the head's newest.
@@ -1038,8 +1057,9 @@ check("E the gate's step is unchanged: a skipped review job still reads the stan
       _rr is not None and re.findall(r"^            ([a-z|]+)\)", _rr.group(1), re.M) == ["failure", "cancelled"], _rr and _rr.group(1))
 
 # ---- W: wiring and documentation ----------------------------------------------------------
-check("W code-review.yml is v5.21.0", WF.startswith("# code-review-template: v5.21.0 "), WF[:40])
-check("W code-review-claude.yml is v1.3.6", CLL.startswith("# code-review-claude-template: v1.3.6 "), CLL[:40])
+check("W code-review.yml is v5.21.0 or later", re.match(r"# code-review-template: v5\.(21\.[0-9]+|(2[2-9]|[3-9][0-9])\.[0-9]+) ", WF) is not None, WF[:40])
+CV = r"v1\.(3\.([6-9]|[1-9][0-9])|([4-9]|[1-9][0-9])\.[0-9]+)"  # v1.3.6 or later
+check("W code-review-claude.yml is v1.3.6 or later", re.match(r"# code-review-claude-template: " + CV + " ", CLL) is not None, CLL[:40])
 check("W the route step runs first and the probe is skipped on the route to Claude",
       RUNNER.index("id: route") < RUNNER.index("id: probe") and "        if: steps.route.outputs.reviewer != 'claude'\n" in RUNNER)
 check("W route is claude when chosen or when the runner is absent",
@@ -1065,13 +1085,14 @@ if HANDBOOK:
 else:
     check(f"W the repository's copy, with its local lines, is under the ceiling: {size} bytes, at most 480,000",
           size <= 480_000)
-check("W the changelog beside the workflow has the v5.21.0 entry first, then v5.20.8, v5.20.7, v5.20.6, v5.20.5, v5.20.4, v5.20.3, v5.20.2, v5.20.1 and v5.20.0",
-      CHANGELOG.split("```text\n", 1)[-1].startswith("# v5.21.0 ") and "\n# v5.20.8 " in CHANGELOG and "\n# v5.20.7 " in CHANGELOG and "\n# v5.20.6 " in CHANGELOG and "\n# v5.20.5 " in CHANGELOG and "\n# v5.20.4 " in CHANGELOG and "\n# v5.20.3 " in CHANGELOG and "\n# v5.20.2 " in CHANGELOG and "\n# v5.20.1 " in CHANGELOG and "\n# v5.20.0 " in CHANGELOG)
+check("W the changelog beside the workflow has the v5.21.0 entry, after any later ones, then v5.20.8, v5.20.7, v5.20.6, v5.20.5, v5.20.4, v5.20.3, v5.20.2, v5.20.1 and v5.20.0",
+      re.match(r"# v5\.(21\.[0-9]+|(2[2-9]|[3-9][0-9])\.[0-9]+) ", CHANGELOG.split("```text\n", 1)[-1]) is not None and "\n# v5.21.0 " in "\n" + CHANGELOG.split("```text\n", 1)[-1]
+      and "\n# v5.20.8 " in CHANGELOG and CHANGELOG.index("# v5.21.0 ") < CHANGELOG.index("\n# v5.20.8 ") and "\n# v5.20.7 " in CHANGELOG and "\n# v5.20.6 " in CHANGELOG and "\n# v5.20.5 " in CHANGELOG and "\n# v5.20.4 " in CHANGELOG and "\n# v5.20.3 " in CHANGELOG and "\n# v5.20.2 " in CHANGELOG and "\n# v5.20.1 " in CHANGELOG and "\n# v5.20.0 " in CHANGELOG)
 if HANDBOOK:
     root = HERE.parents[3]
     rd = (HERE.parent / "README.md").read_text()
-    check("W the README rows are v5.21.0 and v1.3.6 and it has the routing section",
-          "| `code-review.yml` | v5.21.0 |" in rd and "| `code-review-claude.yml` | v1.3.6 |" in rd
+    check("W the README rows are v5.21.0 or later and v1.3.6 or later and it has the routing section",
+          re.search(r"\| `code-review\.yml` \| v5\.(21\.[0-9]+|(2[2-9]|[3-9][0-9])\.[0-9]+) \|", rd) is not None and re.search(r"\| `code-review-claude\.yml` \| " + CV + r" \|", rd) is not None
           and "\n## Review routing\n" in rd and "CHANGELOG-code-review.md" in rd, "")
     check("V N6 the README's executor section requires runs of code-review-claude.yml on the default branch only",
           "(N6) the executor accepts a request only when its `run_id` is a run of" in rd)

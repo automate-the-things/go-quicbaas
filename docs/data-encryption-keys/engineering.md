@@ -50,9 +50,14 @@ Two DEK surfaces reach users through `sdk/go`:
 
 The rest of this page is about the path-addressed store.
 
-A DEK is addressed by **path**, not by id. Every CLI verb but `list` takes a
-`<path>` positional (`cmd/quicbaas/dek.go:180-717`), and the REST routes are
-mounted as a wildcard subtree under `/api/v1/kms/deks/*` for the same reason.
+A DEK is addressed by **path**, not by id. No transport serves the store any
+more (row #1653, R4): the path-addressed CLI verbs, the gRPC `DEKManagement`
+service, the `quicbaas_dek_*` MCP tools, the `/api/v1/kms/deks` REST
+routes and the embedded transport's `quicbaas.DEK/*` and `quicbaas.KMS/*DEK`
+routes are retired, and no capabilities report advertises the `dek` family.
+The SDK's `Security().DEK()` is retired next, and over the embedded
+transport it already answers unknown method; the store itself stays until
+the owner's word removes it.
 
 ## The safety interlock
 
@@ -144,14 +149,12 @@ one explicit list of environment variables and no DEK key appears in it.
   `TestDEKHop_RefusalIsForbidden`), each over all six verbs where it applies,
   and by `TestTenantDEK_MCP_SendsBearer` (over TLS) and
   `TestTenantDEK_MCP_RefusesPlaintextHTTP` in `sdk/go/qrdb_dek_client_test.go`.
-- `make integration-test-dek` drives create, get, list, rotate, delete, status,
-  set default, set and clear safety (rotating under the bound), start
-  re-encryption and progress over REST and the embedded transport where it is
-  available. `TestDEKReencryption_MultiProtocol`
-  (`test/integration/dek/multiprotocol_test.go`) proves the re-encryption
-  refusal against a running server: `StartReencryption` is refused with
-  not-implemented and returns no response, and progress reports the idle
-  state.
+- `TestDEKPathAddressedSurfaceRetired` (`test/integration/cli`) proves the
+  path-addressed surface is retired (R4): every `/api/v1/kms/deks` request of
+  an authenticated system admin answers 404 on REST and QUIC, and a
+  `tools/call` of each former `quicbaas_dek_*` tool answers unknown tool on
+  MCP. The `test/integration/dek` suite that drove those routes is deleted
+  with them.
 - The keyring re-export is proven by `sdk/go/qrdb_dek_reexport_test.go`,
   `sdk/go/qrdb_embedded_dek_test.go` and `cmd/quicbaas/embedded_qrdb_test.go`
   (rotation on a real node's keyring).

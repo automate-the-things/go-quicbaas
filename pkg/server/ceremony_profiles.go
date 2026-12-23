@@ -109,10 +109,14 @@ type profileRegistryProvider interface {
 // that exposes no profile registry is left untouched — its own typed
 // profile-not-found error surfaces if a ceremony profile is ever needed.
 func (s *Server) registerCeremonyProfiles() error {
-	if s == nil || s.xkmsCA == nil {
+	if s == nil {
 		return nil
 	}
-	provider, ok := s.xkmsCA.(profileRegistryProvider)
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
+		return nil
+	}
+	provider, ok := ca.(profileRegistryProvider)
 	if !ok {
 		return nil
 	}
@@ -130,10 +134,14 @@ func (s *Server) registerCeremonyProfiles() error {
 // own certificate carries. Called when the CA is adopted. A CA that exposes no
 // profile registry is left untouched.
 func (s *Server) registerFleetNodeProfile() error {
-	if s == nil || s.xkmsCA == nil {
+	if s == nil {
 		return nil
 	}
-	provider, ok := s.xkmsCA.(profileRegistryProvider)
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
+		return nil
+	}
+	provider, ok := ca.(profileRegistryProvider)
 	if !ok {
 		return nil
 	}

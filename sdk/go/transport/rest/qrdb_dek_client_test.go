@@ -234,7 +234,7 @@ func TestQRDBDEKClient_RefusesRedirects(t *testing.T) {
 							return
 						}
 						qrdbDEKRefusal(t, err)
-						if !v.secret && !stderrors.Is(err, ErrInsecureRedirect) {
+						if !v.secret && !stderrors.Is(err, transport.ErrInsecureRedirect) {
 							t.Errorf("err = %v, want ErrInsecureRedirect", err)
 						}
 						if saw.Load() {

@@ -15,6 +15,7 @@ package catalog
 
 import (
 	"context"
+	"time"
 )
 
 // Storage provides low-level catalog storage operations: entries, their
@@ -155,6 +156,8 @@ const maxCommitAttempts = 32
 // changed one of them between the read and the commit makes Apply commit
 // nothing; the batch is then rebuilt from a fresh read and applied again, so
 // the index rows deleted are always those of the entry actually replaced.
+// The batch is also conditional on ctx's commit expectations
+// (WithCommitExpectation); one that fails ends the write.
 // The caller holds the storage gate.
 func (s *kvStorage) commitConditional(ctx context.Context, op string, build func() (*KVBatch, error)) error {
 	var lastConflict error
@@ -169,12 +172,18 @@ func (s *kvStorage) commitConditional(ctx context.Context, op string, build func
 		if batch.empty() {
 			return nil
 		}
+		addCommitExpectations(ctx, batch)
 		err = s.kv.Apply(ctx, batch)
 		if err == nil {
 			return nil
 		}
 		if !isKVConflict(err) {
 			return NewStorageError(op, err)
+		}
+		// A commit expectation that no longer holds ends the write: no
+		// rebuild can make it hold again.
+		if expErr := s.failedCommitExpectation(ctx); expErr != nil {
+			return expErr
 		}
 		lastConflict = err
 	}
@@ -248,6 +257,79 @@ func (s *kvStorage) DeleteEntry(ctx context.Context, key string) error {
 		expectStored(batch, objKey, raw)
 		batch.Delete(objKey.CatalogKey())
 		if err := s.indexManager.DeleteIndexes(batch, existing); err != nil {
+			return nil, err
+		}
+		return batch, nil
+	})
+}
+
+// entryUpdater is the conditional update a Storage may offer beyond the
+// interface; the KV storage does. The manager's Update uses it when the
+// storage has it, so Storage implementations without it still satisfy the
+// interface.
+type entryUpdater interface {
+	// UpdateEntry applies fn to the entry stored under key and stores the
+	// result, conditional on the stored entry being the one fn saw; on a
+	// conflict fn runs again on the entry that is now stored.
+	UpdateEntry(ctx context.Context, key string, fn func(*CatalogEntry) error) error
+}
+
+var _ entryUpdater = (*kvStorage)(nil)
+
+// UpdateEntry applies fn to a fresh copy of the entry stored under key and
+// stores the result with its version incremented. The write is conditional
+// on the stored bytes fn's copy was decoded from, on any node sharing the
+// KV: when another writer changed the entry in between, nothing is written,
+// the entry is read again and fn runs again on it, so every check fn makes
+// holds against the entry the write replaces. An error from fn is returned
+// as is and nothing is written. A missing entry is a not-found error.
+func (s *kvStorage) UpdateEntry(ctx context.Context, key string, fn func(*CatalogEntry) error) error {
+	if err := s.gate.enter(); err != nil {
+		return err
+	}
+	defer s.gate.leave()
+	if err := ctx.Err(); err != nil {
+		return NewStorageError("update", err)
+	}
+	if fn == nil {
+		return ErrUpdaterNil
+	}
+	objKey, err := ParseKey(key)
+	if err != nil {
+		return err
+	}
+
+	return s.commitConditional(ctx, "update", func() (*KVBatch, error) {
+		existing, raw, err := s.storedEntry(ctx, objKey, "update")
+		if err != nil {
+			return nil, err
+		}
+		if existing == nil {
+			return nil, NewEntryNotFoundError(key)
+		}
+		updated, err := DecodeCatalogEntry(raw)
+		if err != nil {
+			return nil, NewDecodingError(key, err)
+		}
+		if err := fn(updated); err != nil {
+			return nil, err
+		}
+		if updated.Key != existing.Key {
+			return nil, NewInvalidEntryError("key", "an update cannot change the entry's key")
+		}
+		if err := updated.Validate(); err != nil {
+			return nil, err
+		}
+		updated.Version = existing.Version + 1
+		updated.ModifiedAt = time.Now().UnixNano()
+		data, err := updated.Encode()
+		if err != nil {
+			return nil, NewEncodingError(key, err)
+		}
+		batch := &KVBatch{}
+		expectStored(batch, objKey, raw)
+		batch.Set(objKey.CatalogKey(), data)
+		if err := s.writeEntryIndexes(batch, existing, updated); err != nil {
 			return nil, err
 		}
 		return batch, nil

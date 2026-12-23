@@ -8,7 +8,7 @@
 # dependency floors); a build with no
 # build arguments (docker-compose.yml) installs them, and the buildgate
 # TestAgentImageDockerfilesPinned holds the defaults to the pins.
-ARG CODEX_VERSION=0.174.0
+ARG CODEX_VERSION=0.179.0
 ARG GOPLS_VERSION=v0.24.0
 ARG SERENA_VERSION=v2.1.0
 ARG UV_VERSION=0.13.13

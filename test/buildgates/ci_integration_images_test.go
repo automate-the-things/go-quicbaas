@@ -147,8 +147,8 @@ func TestIntegrationTestPrebuiltBuildsNothing(t *testing.T) {
 // checks both jobs.
 func TestCIIntegrationImageBuiltOnce(t *testing.T) {
 	const (
-		uploadPin   = "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f"
-		downloadPin = "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131"
+		uploadPin   = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+		downloadPin = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
 		artifact    = "integration-test-image-${{ github.run_attempt }}"
 		hosted      = "runner.environment == 'github-hosted'"
 		shardMake   = `make integration-test IT_PREBUILT="${IT_PREBUILT:-0}"`
@@ -432,13 +432,8 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 		Run  string `yaml:"run"`
 	}
 	type job struct {
-		Env      map[string]string `yaml:"env"`
-		Strategy struct {
-			Matrix struct {
-				Include []map[string]any `yaml:"include"`
-			} `yaml:"matrix"`
-		} `yaml:"strategy"`
-		Steps []step `yaml:"steps"`
+		Env   map[string]string `yaml:"env"`
+		Steps []step            `yaml:"steps"`
 	}
 	var wf struct {
 		Env  map[string]string `yaml:"env"`
@@ -473,14 +468,14 @@ func TestIntegrationImagesShareShardTagSet(t *testing.T) {
 		}
 	}
 
+	// #3518: the matrix is the integration-shards job's IT_SHARDS table.
+	table, _ := integrationShards(t)
 	var shards []string
-	for _, inc := range shard.Strategy.Matrix.Include {
-		if s, ok := inc["shard"].(string); ok {
-			shards = append(shards, s)
-		}
+	for _, e := range table {
+		shards = append(shards, e.Shard)
 	}
 	if len(shards) == 0 {
-		t.Fatal("the integration job's matrix lists no shard")
+		t.Fatal("the integration-shards job's IT_SHARDS lists no shard")
 	}
 	want, _ := integrationImagesBuild(t)
 	for _, s := range shards {

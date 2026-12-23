@@ -811,6 +811,23 @@ type SpawnSessionRequest struct {
 	// prompt_append.go.
 	PromptAppend string `json:"prompt_append,omitempty"`
 
+	// --- Session-only options (see withSessionOptions in agent_spawn.go) ------
+	//
+	// They apply to this session alone: they override the Agent's own setting
+	// for it, are rendered onto the backend's command line, which the session
+	// record keeps and its resume replays, and never change the Agent. A
+	// backend that cannot apply one refuses the spawn rather than drop it.
+
+	// ReasoningEffort is how hard the model thinks per turn in this session:
+	// minimal, low, medium, high or xhigh. Empty keeps the Agent's effort, or
+	// the runtime's default.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+
+	// ContextTokens is the context window, in tokens, this session runs
+	// with. Zero keeps the runtime's own. It may not exceed the
+	// ContextTokens the Agent declares its model accepts.
+	ContextTokens int `json:"context_tokens,omitempty"`
+
 	MCPServers      []MCPServerConfig `json:"mcp_servers,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`              // env vars for agent
 	WorkDir         string            `json:"work_dir,omitempty"`         // explicit work directory
