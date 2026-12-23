@@ -54,7 +54,8 @@ type RegistryConfig struct {
 	RequireEncryptedLayers bool `yaml:"require_encrypted_layers" json:"require_encrypted_layers"`
 }
 
-// TLSConfig holds TLS configuration for the registry.
+// TLSConfig holds TLS configuration for the registry. Every connection is
+// TLS 1.3, so it has no version setting.
 type TLSConfig struct {
 	// Enabled indicates whether TLS is enabled
 	Enabled bool `yaml:"enabled" json:"enabled"`
@@ -70,9 +71,6 @@ type TLSConfig struct {
 
 	// ClientAuth specifies the TLS client authentication policy
 	ClientAuth tls.ClientAuthType `yaml:"client_auth" json:"client_auth"`
-
-	// MinVersion is the minimum TLS version (e.g., tls.VersionTLS12)
-	MinVersion uint16 `yaml:"min_version" json:"min_version"`
 
 	// CipherSuites is the list of allowed cipher suites
 	CipherSuites []uint16 `yaml:"cipher_suites" json:"cipher_suites"`
@@ -149,7 +147,6 @@ func DefaultTLSConfig() TLSConfig {
 	return TLSConfig{
 		Enabled:    true,
 		ClientAuth: tls.RequireAndVerifyClientCert,
-		MinVersion: tls.VersionTLS12,
 		CipherSuites: []uint16{
 			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
@@ -233,10 +230,6 @@ func (c *TLSConfig) Validate() error {
 
 	if c.KeyFile == "" {
 		return InvalidConfigError{Field: "tls.key_file", Reason: "cannot be empty when TLS is enabled"}
-	}
-
-	if c.MinVersion < tls.VersionTLS12 {
-		return InvalidConfigError{Field: "tls.min_version", Reason: "minimum TLS version must be TLS 1.2 or higher"}
 	}
 
 	return nil
