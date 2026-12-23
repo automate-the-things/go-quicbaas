@@ -189,30 +189,38 @@ func TestVariantDockerfiles_FloorCheckRejectsBelowFloor(t *testing.T) {
 	}
 }
 
-// variantTrivyArgPattern captures the trusted-firmware variant's trivy pin.
-var variantTrivyArgPattern = regexp.MustCompile(`(?m)^ARG (TRIVY_VERSION|TRIVY_SHA256_AMD64|TRIVY_SHA256_ARM64)=(\S+)$`)
+// variantTrivyArgPattern captures the trusted-firmware variant's trivy version
+// and the Go dependency floors it builds trivy with.
+var variantTrivyArgPattern = regexp.MustCompile(`(?m)^ARG (TRIVY_VERSION|GO_TOOL_DEPENDENCY_FLOORS)=(.+)$`)
 
-// TestTrustedFirmwareVariant_TrivyPinIsTheToolchainPin proves the variant's
-// trivy is the repository's one trivy pin (pkg/version/toolchain.mk): the
-// same release and the same two release SHA-256s.
+// TestTrustedFirmwareVariant_TrivyPinIsTheToolchainPin proves the variant builds
+// toolchain.mk's trivy version from source with toolchain.mk's dependency
+// floors, with the checksum database on, and downloads no release binary.
 func TestTrustedFirmwareVariant_TrivyPinIsTheToolchainPin(t *testing.T) {
 	dockerfile := readVariantDockerfile(t, "trusted-firmware.Dockerfile")
 	args := map[string]string{}
 	for _, match := range variantTrivyArgPattern.FindAllStringSubmatch(dockerfile, -1) {
-		args[match[1]] = match[2]
+		args[match[1]] = strings.Trim(strings.TrimSpace(match[2]), `"`)
 	}
 	toolchain, err := version.Toolchain()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, pair := range [][2]string{
-		{"TRIVY_VERSION", "TRIVY_VERSION"},
-		{"TRIVY_SHA256_AMD64", "TRIVY_SHA256_X86_64"},
-		{"TRIVY_SHA256_ARM64", "TRIVY_SHA256_AARCH64"},
-	} {
-		variant, pin := args[pair[0]], toolchain[pair[1]]
+	for _, name := range []string{"TRIVY_VERSION", "GO_TOOL_DEPENDENCY_FLOORS"} {
+		variant, pin := args[name], toolchain[name]
 		if variant == "" || variant != pin {
-			t.Errorf("trusted-firmware.Dockerfile ARG %s = %q, toolchain.mk %s = %q", pair[0], variant, pair[1], pin)
+			t.Errorf("trusted-firmware.Dockerfile ARG %s = %q, toolchain.mk %s = %q", name, variant, name, pin)
+		}
+	}
+	if strings.Contains(dockerfile, "aquasecurity/trivy/releases/download") {
+		t.Error("trusted-firmware.Dockerfile downloads trivy's release binary; it must build trivy from source")
+	}
+	if !strings.Contains(dockerfile, "COPY --from=trivy /out/trivy /usr/local/bin/trivy") {
+		t.Error("trusted-firmware.Dockerfile does not copy the trivy it builds into /usr/local/bin")
+	}
+	for _, env := range []string{"GOSUMDB", "GONOSUMDB", "GOPRIVATE", "GOPROXY"} {
+		if strings.Contains(dockerfile, env) {
+			t.Errorf("trusted-firmware.Dockerfile sets %s; the trivy build keeps the default proxy and checksum database", env)
 		}
 	}
 }
