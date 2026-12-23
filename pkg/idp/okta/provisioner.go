@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package oktaprovision
+package okta
 
 import (
 	"bytes"
@@ -145,7 +145,7 @@ func (p *Provisioner) ProvisionApp(ctx context.Context, req ProvisionRequest) (*
 		return nil, &InvalidConfigError{Reason: "callback URL is required"}
 	}
 
-	baseURL := fmt.Sprintf("https://%s.okta.com", req.OrgName)
+	baseURL := orgBaseURL(req.OrgName)
 
 	p.logger.InfoContext(ctx, "provisioning okta app", "org", req.OrgName, "label", req.AppLabel)
 
