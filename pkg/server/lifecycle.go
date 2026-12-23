@@ -899,10 +899,11 @@ func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 // whichever comes last. The CA is wrapped so a CSR signed or a certificate
 // issued with no tenant is recorded for the authenticated caller's tenant.
 func (s *Server) bindCAToXKMSService() {
-	if s.xkmsCA == nil {
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
 		return
 	}
-	pc, ok := s.xkmsCA.(xkmscaprovider.CA)
+	pc, ok := ca.(xkmscaprovider.CA)
 	if !ok {
 		if s.logger != nil {
 			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs stay unconfigured")
@@ -2349,7 +2350,7 @@ func (s *Server) startService() error {
 			// it is reachable over REST + the embedded transport only. A nil
 			// servicer (ACME not configured) is benign; a construction error
 			// is logged but does not abort startup.
-			acmeSvc, acmeErr := s.buildACMEService(caAdapter)
+			acmeSvc, acmeErr := s.buildACMEService(s.clientCASnapshot().ca, caAdapter)
 			if acmeErr != nil {
 				s.logger.Warnf("Failed to compose ACME service: %v", acmeErr)
 			} else if acmeSvc != nil {

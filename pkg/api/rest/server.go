@@ -288,7 +288,9 @@ type Server struct {
 
 	// clusterSecretHandler serves the cluster CA secret-delivery endpoint
 	// (tpm-kek). Nil unless a cluster CA key strategy delivers enrollment
-	// material; set via SetClusterSecretHandler before setupRouter.
+	// material; set via SetClusterSecretHandler, under mu. The mounted route
+	// is HandleClusterSecret, which loads it on each request, so a handler
+	// replaced after the route is bound (UpdateCA) serves the next request.
 	clusterSecretHandler http.HandlerFunc
 
 	// sdlcWebhookHandler serves the forge webhook ingress. Nil until the SDLC
@@ -419,6 +421,11 @@ type Server struct {
 	// they return 503 Service Unavailable. Typed as an interface so
 	// server.go does not import the go-xkms rest package directly.
 	xkmsCAHandlers caHandlerSet
+
+	// nodeLinkTrust, when set via SetNodeLinkTrustSource, reads the CA
+	// certificates (PEM) of every control-plane member that may dial a
+	// fleet node's link. GET /api/v1/xkms/ca/node-link-trust serves it.
+	nodeLinkTrust func(context.Context) ([]byte, error)
 
 	// iamHandler holds the *IAMHandler created during route registration under
 	// the rest build tag. Typed as interface{} so server.go does not need to
@@ -858,12 +865,37 @@ func (s *Server) SetShardRouter(r interface{ Route(string, uint64) uint64 }) {
 }
 
 // SetClusterSecretHandler registers the cluster CA secret-delivery handler
-// (tpm-kek). It must be called before setupRouter mounts routes. Nil leaves the
-// endpoint unmounted (barrier/hsm).
+// (tpm-kek). A handler set before setupRouter mounts the route; a later call
+// replaces the handler the mounted route serves. Nil before setupRouter leaves
+// the endpoint unmounted (barrier/hsm).
 func (s *Server) SetClusterSecretHandler(h http.HandlerFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.clusterSecretHandler = h
+}
+
+// hasClusterSecretHandler reports whether a cluster CA secret-delivery
+// handler is set; the route is mounted only then.
+func (s *Server) hasClusterSecretHandler() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.clusterSecretHandler != nil
+}
+
+// HandleClusterSecret serves the cluster CA secret-delivery route (tpm-kek)
+// with the handler set now. It is the stable handler the route binds: the
+// unified module memoizes and chi captures a bound handler, so binding the
+// field's value would keep serving the handler of the CA current at the
+// first bind after SetClusterSecretHandler replaced it.
+func (s *Server) HandleClusterSecret(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	h := s.clusterSecretHandler
+	s.mu.RUnlock()
+	if h == nil {
+		http.Error(w, "cluster secret delivery is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	h(w, r)
 }
 
 // SetSDLCWebhookHandler registers the forge webhook ingress handler.
