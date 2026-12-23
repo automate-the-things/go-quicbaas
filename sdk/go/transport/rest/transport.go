@@ -614,9 +614,6 @@ func (t *Transport) withRetry(ctx context.Context, attempt func() (interface{}, 
 	}
 
 	maxRetries := t.cfg.MaxRetries
-	if maxRetries == 0 {
-		maxRetries = 3
-	}
 
 	for try := 0; try <= maxRetries; try++ {
 		if try > 0 {

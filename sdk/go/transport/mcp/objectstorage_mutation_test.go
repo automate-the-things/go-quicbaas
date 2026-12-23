@@ -136,3 +136,27 @@ func TestObjectStorageVerbs_AreClassified(t *testing.T) {
 		}
 	}
 }
+
+// MaxRetries counts retries after the first attempt: 0 calls the tool once
+// and 3 calls it four times. 0 is not replaced by a default.
+func TestRequest_ObjectGetMaxRetries(t *testing.T) {
+	for _, tc := range []struct {
+		maxRetries int
+		want       int32
+	}{{0, 1}, {3, 4}} {
+		cfg, calls := newUnavailableObjectToolServer(t, "quicbaas_object_get")
+		cfg.MaxRetries = tc.maxRetries
+		tr, err := New(cfg)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		_, err = tr.Request(context.Background(), "quicbaas.ObjectStorage", "GetObject", &osclient.GetObjectRequest{Key: "ns:a", TenantID: "t1"})
+		_ = tr.Close()
+		if err == nil {
+			t.Fatalf("MaxRetries %d: GetObject succeeded against an unavailable tool", tc.maxRetries)
+		}
+		if got := calls.Load(); got != tc.want {
+			t.Errorf("MaxRetries %d: quicbaas_object_get called %d times, want %d", tc.maxRetries, got, tc.want)
+		}
+	}
+}

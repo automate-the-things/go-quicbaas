@@ -271,9 +271,6 @@ func (t *Transport) requestWithRetry(ctx context.Context, service, method string
 	}
 
 	maxRetries := t.cfg.MaxRetries
-	if maxRetries == 0 {
-		maxRetries = 3
-	}
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
