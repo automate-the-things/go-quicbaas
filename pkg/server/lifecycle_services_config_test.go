@@ -173,7 +173,7 @@ func TestContainerLauncher_Launch_ParameterFiles(t *testing.T) {
 		t.Fatalf("Launch: %v", err)
 	}
 	run := fake.runs[0]
-	if len(run.Volumes) != 1 || run.Volumes[0].Name != "data" {
+	if len(run.Volumes) != 1 || run.Volumes[0].Name != serviceVolumeName("acme", "web", "data") {
 		t.Fatalf("volumes = %+v, want only the data volume claimed", run.Volumes)
 	}
 	var mount *orchestration.ContainerMount

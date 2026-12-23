@@ -516,9 +516,12 @@ const (
 
 // applyServiceIsolation maps the manifest's sandbox, mount and network
 // policies, CPU limit and volume claims onto spec, or refuses with
-// errServiceUnenforceable. Volume claims are carried as claims: a runtime
+// errServiceUnenforceable. Volume claims are carried as claims, each named
+// by the manifest's tenant, service and volume (serviceVolumeName), so a
+// relaunch finds the same data and no two services share a volume: a runtime
 // without a volume attacher refuses a spec that carries them rather than
-// launch the service without its storage.
+// launch the service without its storage. A manifest without a tenant or a
+// name cannot scope its claims and is refused.
 func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.ContainerSpec) error {
 	switch m.Policy.Sandbox {
 	case serviceSandboxDefault:
@@ -571,8 +574,11 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		if v.Parameters != nil {
 			continue
 		}
+		if m.Tenant == "" || m.Name == "" {
+			return fmt.Errorf("%w: volume %q: the manifest names no tenant or service to scope it by", errServiceUnenforceable, v.Name)
+		}
 		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
-			Name:      v.Name,
+			Name:      serviceVolumeName(m.Tenant, m.Name, v.Name),
 			SizeBytes: v.SizeBytes,
 			FSType:    fsType,
 			Target:    v.MountPath,
