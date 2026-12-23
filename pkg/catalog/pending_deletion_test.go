@@ -197,6 +197,25 @@ func TestKVStorage_ClearPendingDeletion_Twice(t *testing.T) {
 	}
 }
 
+// Closed storage refuses every pending-deletion verb.
+func TestKVStorage_PendingDeletions_AfterClose(t *testing.T) {
+	st, storage, _ := newPendingDeletionStorage(t)
+	if err := storage.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	ctx := context.Background()
+
+	if _, err := st.DeleteEntryRecordingBlobs(ctx, "ns1:pending/closed.bin"); err == nil {
+		t.Fatal("DeleteEntryRecordingBlobs on closed storage succeeded")
+	}
+	if _, err := st.PendingDeletions(ctx, 10); err == nil {
+		t.Fatal("PendingDeletions on closed storage succeeded")
+	}
+	if err := st.ClearPendingDeletion(ctx, PendingDeletion{Key: "ns1:x", Store: "s", ObjectRef: "o"}); err == nil {
+		t.Fatal("ClearPendingDeletion on closed storage succeeded")
+	}
+}
+
 func TestManager_PendingDeletions_RoundTrip(t *testing.T) {
 	cm, cleanup := setupTestManager(t)
 	defer cleanup()
