@@ -59,3 +59,74 @@ const RegistryKeyspace = RegistryScope + ":"
 func IsRegistryKey(key string) bool {
 	return strings.HasPrefix(key, RegistryKeyspace)
 }
+
+// StateNamespace is the catalog namespace of OpenTofu states, which the
+// state backend (pkg/statebackend) stores. Like RegistryScope it starts with
+// an underscore, which no ordinary namespace may, so no tenant object can
+// predate it or collide with a state.
+const StateNamespace = "_tfstate"
+
+// StateKeyspace prefixes every object key of a state.
+const StateKeyspace = StateNamespace + ":"
+
+// tenantNamespacePrefix starts a tenant-qualified namespace,
+// tenant/{tenant}/{namespace}; it is the catalog's TenantNamespacePrefix,
+// which this package cannot import.
+const tenantNamespacePrefix = "tenant/"
+
+// IsStateKey reports whether key lies in the state keyspace, which only a
+// request marked by WithStateScope may write. Both forms the catalog
+// accepts count: _tfstate:{name}, and the tenant-qualified
+// tenant/{tenant}/_tfstate:{name} that a system-scope caller passes through
+// unscoped.
+func IsStateKey(key string) bool {
+	ns, _, ok := strings.Cut(key, ":")
+	if !ok {
+		return false
+	}
+	if rest, scoped := strings.CutPrefix(ns, tenantNamespacePrefix); scoped {
+		_, inner, found := strings.Cut(rest, "/")
+		if !found {
+			return false
+		}
+		ns = inner
+	}
+	return ns == StateNamespace
+}
+
+type stateKey struct{}
+
+// WithStateScope marks ctx as a request of the state backend, the one
+// writer of the state keyspace. The tenant's object API still reads a state
+// back; it cannot overwrite, delete or otherwise change one.
+func WithStateScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, stateKey{}, true)
+}
+
+// IsStateScope reports whether ctx carries the state backend's marker.
+func IsStateScope(ctx context.Context) bool {
+	v, _ := ctx.Value(stateKey{}).(bool)
+	return v
+}
+
+type commitCheckKey struct{}
+
+// WithCommitCheck attaches check to ctx: the object service runs it at
+// commit time, after a PutObject's blob is written and just before its
+// catalog entry is stored, and just before a DeleteObject removes its
+// catalog entry. A check that fails aborts the commit: the put's blob is
+// discarded, nothing in the catalog changes, and the call returns the
+// check's error. The state backend fences its writes with it, so a write
+// whose write guard was lost while its blob was written does not commit.
+func WithCommitCheck(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, commitCheckKey{}, check)
+}
+
+// CommitCheck runs the commit check attached to ctx, if any.
+func CommitCheck(ctx context.Context) error {
+	check, _ := ctx.Value(commitCheckKey{}).(func(context.Context) error)
+	if check == nil {
+		return nil
+	}
+	return check(ctx)
+}

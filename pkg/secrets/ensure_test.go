@@ -70,6 +70,55 @@ func TestEnsureSecret_GenerateThenRead(t *testing.T) {
 
 // TestEnsureSecret_AllEncodings verifies every spec encoding is
 // accepted and produces the right shape.
+// TestEnsureSecret_VersionIsTheReadValues: EnsureSecretVersion reports the
+// version of the bytes it returns, so after a rotation writes a new value
+// it reports the rotated version, not 1.
+func TestEnsureSecret_VersionIsTheReadValues(t *testing.T) {
+	m := newTestManagerForEnsure(t)
+	ctx := context.Background()
+	path := "ensure/versioned"
+	spec := &SecretSpec{Length: 16, Encoding: EncodingHex}
+
+	first, v1, generated, err := m.EnsureSecretVersion(ctx, path, spec)
+	if err != nil || !generated || v1 != 1 {
+		t.Fatalf("first EnsureSecretVersion = v%d generated=%v, %v; want v1 generated", v1, generated, err)
+	}
+	rotated := []byte("rotated-value-0123456789abcdef01")
+	if _, err := m.StoreVersion(ctx, path, map[string][]byte{EnsureSecretDataKey: rotated}, specToMetadata(spec, nil)); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	got, v2, generated, err := m.EnsureSecretVersion(ctx, path, spec)
+	if err != nil || generated {
+		t.Fatalf("EnsureSecretVersion after rotation: generated=%v, %v", generated, err)
+	}
+	if string(got) != string(rotated) || string(got) == string(first) {
+		t.Fatalf("EnsureSecretVersion after rotation returned the wrong bytes")
+	}
+	if v2 != 2 {
+		t.Fatalf("EnsureSecretVersion after rotation reports v%d, want v2", v2)
+	}
+}
+
+// TestEnsureSecret_LongStoredSpecStillReads: a value whose spec is above
+// MaxSpecLength is returned to a matching EnsureSecret, and a first
+// EnsureSecret of such a spec generates it: the bound is rotation's only.
+func TestEnsureSecret_LongStoredSpecStillReads(t *testing.T) {
+	m := newTestManagerForEnsure(t)
+	ctx := context.Background()
+	long := &SecretSpec{Length: 2 * MaxSpecLength, Encoding: EncodingHex}
+	stored := []byte(strings.Repeat("ab", long.Length))
+	if err := m.backend.Store(ctx, "ensure/long", map[string][]byte{EnsureSecretDataKey: stored}, specToMetadata(long, nil)); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	got, generated, err := m.EnsureSecret(ctx, "ensure/long", long)
+	if err != nil || generated || string(got) != string(stored) {
+		t.Fatalf("EnsureSecret of a stored long spec: %d bytes generated=%v, %v; want the stored value", len(got), generated, err)
+	}
+	if v, generated, err := m.EnsureSecret(ctx, "ensure/long-fresh", long); err != nil || !generated || len(v) != 2*long.Length {
+		t.Fatalf("EnsureSecret generating a long spec = %d bytes generated=%v, %v; want a fresh value", len(v), generated, err)
+	}
+}
+
 func TestEnsureSecret_AllEncodings(t *testing.T) {
 	cases := []struct {
 		name     string

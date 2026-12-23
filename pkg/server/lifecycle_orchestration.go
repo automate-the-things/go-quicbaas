@@ -243,6 +243,7 @@ func (s *Server) startOrchestration() error {
 		SetAccountCredentialLeaser(leases orchestration.AccountCredentialLeaser)
 		SetJobLifecyclePolicy(policy orchestration.JobLifecyclePolicy)
 		SetNode(node string)
+		SetStoreAuditor(auditor orchestration.StoreAuditor)
 		SetJobLeaseStore(store orchestration.JobLeaseStore, ttl time.Duration)
 		SetIdleThresholds(thresholds orchestration.JobIdleThresholds)
 		SetFleetHeartbeatTimeout(timeout time.Duration)
@@ -397,7 +398,8 @@ func (s *Server) startOrchestration() error {
 		// registrations are immediately visible to dispatch. Builds one over
 		// the same durable store only if IAM init never ran.
 		if s.fleetRegistry == nil {
-			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV, orchStoreOpts...)
+			s.fleetRegistry = orchestration.NewFleetRegistry(orchKV,
+				append(orchStoreOpts, orchestration.WithFleetControlPlaneNames(s.controlPlaneCertNames))...)
 		}
 		wirer.SetFleetRegistry(s.fleetRegistry)
 		s.logger.Info("Fleet registry attached to orchestration service")
@@ -539,6 +541,7 @@ func (s *Server) startOrchestration() error {
 		s.orchJobLeaseStore = admitted
 		s.orchLeaseTTL = leaseTTL
 		wirer.SetNode(node)
+		wirer.SetStoreAuditor(storeAuditor)
 		wirer.SetJobLeaseStore(admitted, leaseTTL)
 		wirer.SetIdleThresholds(idle)
 		// The age past which a registered agent's silence counts as absence.

@@ -81,7 +81,7 @@
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/signal
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/api/unix/messaging
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/rag/indexing
-1.1 github.com/jeremyhahn/go-quicbaas/pkg/cifault
+1.1 github.com/jeremyhahn/go-quicbaas/pkg/sdlc/cifault
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/testutil/prompttest
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/uicontract
 1.1 github.com/jeremyhahn/go-quicbaas/pkg/interfaces

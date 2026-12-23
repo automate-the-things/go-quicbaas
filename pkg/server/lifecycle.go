@@ -171,6 +171,36 @@ func (s *Server) appendPlatformClientCAs(tlsConfig *tls.Config) error {
 	return nil
 }
 
+// applyClientCertPosture trusts the operator's client trust anchors and the
+// platform xkms CA on tlsConfig and sets its client-auth mode: every client
+// must present a certificate with Security.TLSClientAuth, otherwise one is
+// requested whenever a client CA is configured.
+func (s *Server) applyClientCertPosture(tlsConfig *tls.Config) error {
+	// Trust the operator's security.tls_ca_file set in the handshake,
+	// with optional mTLS unless full mTLS is configured.
+	if s.clientTrustAnchors != nil {
+		s.appendClientTrustAnchors(tlsConfig)
+		if !s.config.Security.TLSClientAuth {
+			tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+		}
+	}
+	// Both postures trust the platform xkms CA alongside the operator's
+	// client CAs, so the certificates this node issues (agent mTLS certs,
+	// cert-mode tenant admins) verify on its own listener. Full-mTLS
+	// clusters also require every client to present a cert
+	// (go-quicbaas#1727).
+	if s.config.Security.TLSClientAuth {
+		return s.appendPlatformClientCAs(tlsConfig)
+	}
+	if err := s.trustPlatformClientCAs(tlsConfig); err != nil {
+		return err
+	}
+	if tlsConfig.ClientCAs != nil {
+		tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+	}
+	return nil
+}
+
 // trustPlatformClientCAs appends the platform xkms CA bundle to
 // tlsConfig.ClientCAs without changing the client-auth mode. The CA signs the
 // certificates this node hands out itself (cert-mode tenant admins, agent mTLS
@@ -279,6 +309,12 @@ func (s *Server) initializeCA() error {
 	// intact. In production this is always a first build.
 	if s.secretRegistry == nil {
 		s.secretRegistry = s.buildSecretRegistry()
+	}
+
+	// Load the operator's security.tls_ca_file before the path is defaulted
+	// below. A configured file that cannot be read is a boot error.
+	if err := s.loadOperatorClientTrustAnchors(); err != nil {
+		return err
 	}
 
 	// When the caller provides an external CA, adopt it. This MUST happen
@@ -650,7 +686,8 @@ func (s *Server) initializeCA() error {
 		s.config.Security.TLSKeyFile = filepath.Join(certsDir, "server.key")
 	}
 	if s.config.Security.TLSCAFile == "" {
-		s.config.Security.TLSCAFile = filepath.Join(certsDir, "ca-chain.crt")
+		s.config.Security.TLSCAFile = s.defaultTLSCAFile()
+		s.tlsCAFileDefaulted = true
 	}
 	s.config.Security.TLSEnabled = true
 
@@ -669,36 +706,8 @@ func (s *Server) initializeCA() error {
 			MinVersion:   tls.VersionTLS13,
 			NextProtos:   []string{"h2", "http/1.1"},
 		}
-		// Wire the operator-provided CA for optional mTLS so per-route
-		// client-cert validation still works with externally-managed
-		// chains.
-		if s.config.Security.TLSCAFile != "" {
-			if caBytes, caErr := os.ReadFile(s.config.Security.TLSCAFile); caErr == nil {
-				pool := x509.NewCertPool()
-				if pool.AppendCertsFromPEM(caBytes) {
-					s.tlsConfig.ClientCAs = pool
-					if !s.config.Security.TLSClientAuth {
-						s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
-					}
-				}
-			}
-		}
-		// Both postures trust the platform xkms CA alongside the operator's
-		// client CAs, so the certificates this node issues (agent mTLS certs,
-		// cert-mode tenant admins) verify on its own listener. Full-mTLS
-		// clusters also require every client to present a cert
-		// (go-quicbaas#1727).
-		if s.config.Security.TLSClientAuth {
-			if err := s.appendPlatformClientCAs(s.tlsConfig); err != nil {
-				return err
-			}
-		} else {
-			if err := s.trustPlatformClientCAs(s.tlsConfig); err != nil {
-				return err
-			}
-			if s.tlsConfig.ClientCAs != nil {
-				s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
-			}
+		if err := s.applyClientCertPosture(s.tlsConfig); err != nil {
+			return err
 		}
 		s.logger.Infof("TLS configured from operator-provided cert: %s", s.config.Security.TLSCertFile)
 		return nil
@@ -757,17 +766,25 @@ func (s *Server) initializeCA() error {
 	//   - TLSClientAuth=true  → RequireAndVerifyClientCert: every connection must
 	//     present a CA-signed client cert, with the platform CA appended to any
 	//     operator-supplied client CAs (appendPlatformClientCAs).
+	// The operator's security.tls_ca_file set is trusted alongside the
+	// platform CA in both postures.
 	if !s.config.Security.TLSClientAuth {
+		pool := x509.NewCertPool()
+		platformTrusted := false
 		if caBundle, caErr := xkmsCA.CABundle(); caErr == nil && len(caBundle) > 0 {
-			pool := x509.NewCertPool()
-			if pool.AppendCertsFromPEM(caBundle) {
-				s.tlsConfig.ClientCAs = pool
-				s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
-				s.logger.Info("TLS configured with optional mTLS (per-route client cert validation)")
-			}
+			platformTrusted = pool.AppendCertsFromPEM(caBundle)
 		}
-	} else if err := s.appendPlatformClientCAs(s.tlsConfig); err != nil {
-		return err
+		s.clientTrustAnchors.appendTo(pool)
+		if platformTrusted || s.clientTrustAnchors != nil {
+			s.tlsConfig.ClientCAs = pool
+			s.tlsConfig.ClientAuth = s.optionalMTLSClientAuth()
+			s.logger.Info("TLS configured with optional mTLS (per-route client cert validation)")
+		}
+	} else {
+		s.appendClientTrustAnchors(s.tlsConfig)
+		if err := s.appendPlatformClientCAs(s.tlsConfig); err != nil {
+			return err
+		}
 	}
 
 	// Advertise gRPC ALPN (h2) on the in-memory TLS config so gRPC
@@ -789,17 +806,22 @@ func (s *Server) initializeCA() error {
 	// only when the leaf is issued: a deleted chain file, or a newly configured
 	// chain path, would otherwise stay missing on a restart that keeps the
 	// leaf, and clients could not load the configured trust chain.
-	caBundle, err := xkmsCA.CABundle()
-	if err != nil {
-		return api.NewOperationFailedError("get CA bundle", err)
-	}
-	onDisk, readErr := os.ReadFile(s.config.Security.TLSCAFile)
-	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
-		return api.NewDataDirOperationError("server.initializeCA", "write CA chain", s.config.Security.TLSCAFile, readErr)
-	}
-	if readErr != nil || !bytes.Equal(onDisk, caBundle) {
-		if err := os.WriteFile(s.config.Security.TLSCAFile, caBundle, 0600); err != nil {
-			return api.NewDataDirOperationError("server.initializeCA", "write CA chain", s.config.Security.TLSCAFile, err)
+	// The chain is written only to the path this boot defaulted: an
+	// operator's tls_ca_file, even at the same path, is their trust-anchor
+	// set and is never overwritten.
+	if s.tlsCAFileDefaulted {
+		caBundle, err := xkmsCA.CABundle()
+		if err != nil {
+			return api.NewOperationFailedError("get CA bundle", err)
+		}
+		onDisk, readErr := os.ReadFile(s.config.Security.TLSCAFile)
+		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+			return api.NewDataDirOperationError("server.initializeCA", "write CA chain", s.config.Security.TLSCAFile, readErr)
+		}
+		if readErr != nil || !bytes.Equal(onDisk, caBundle) {
+			if err := os.WriteFile(s.config.Security.TLSCAFile, caBundle, 0600); err != nil {
+				return api.NewDataDirOperationError("server.initializeCA", "write CA chain", s.config.Security.TLSCAFile, err)
+			}
 		}
 	}
 
@@ -836,8 +858,17 @@ func (s *Server) initializeCA() error {
 // served (the unified listeners start before initializeCA) see either no CA
 // and fail closed, or this one. It also hands the CA to the composed XKMS
 // service through bindCAToXKMSService.
+//
+// The CA is changed under the node-link credential's lock, the lock its
+// issuance holds, and the cached credential is dropped with it, so no
+// credential the previous CA issued is stored after the change.
 func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
-	s.xkmsCA = ca
+	s.nodeLinkCredential.adoptCA(&s.xkmsCA, ca)
+	if err := s.registerFleetNodeProfile(); err != nil && s.logger != nil {
+		// Fleet node certificates requested by profile name then fail with
+		// the CA's typed profile-not-found error; nothing else depends on it.
+		s.logger.Warnf("Fleet node certificate profile not registered: %v", err)
+	}
 	if s.caAdapter != nil {
 		s.caAdapter.SetCA(ca)
 	}
@@ -852,10 +883,11 @@ func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 // whichever comes last. The CA is wrapped so a CSR signed or a certificate
 // issued with no tenant is recorded for the authenticated caller's tenant.
 func (s *Server) bindCAToXKMSService() {
-	if s.xkmsCA == nil {
+	ca := s.clientCASnapshot().ca
+	if ca == nil {
 		return
 	}
-	pc, ok := s.xkmsCA.(xkmscaprovider.CA)
+	pc, ok := ca.(xkmscaprovider.CA)
 	if !ok {
 		if s.logger != nil {
 			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs stay unconfigured")
@@ -886,7 +918,7 @@ func (s *Server) issueTLSCertFromExternalCA() error {
 			MinVersion:   tls.VersionTLS13,
 			NextProtos:   []string{"h2", "http/1.1"},
 		}
-		return nil
+		return s.applyClientCertPosture(s.tlsConfig)
 	}
 
 	// Issue a server TLS certificate through the external CA
@@ -956,6 +988,9 @@ func (s *Server) issueTLSCertFromExternalCA() error {
 	// the gRPC server's TLS handshake completes for clients that
 	// negotiate HTTP/2.
 	s.tlsConfig.NextProtos = []string{"h2", "http/1.1"}
+	if err := s.applyClientCertPosture(s.tlsConfig); err != nil {
+		return err
+	}
 
 	s.logger.Info("TLS certificate issued from external CA")
 	return nil
@@ -1327,9 +1362,12 @@ func (s *Server) startSecrets() error {
 	}
 	logAdapter := logger.NewAdapter(s.logger)
 	secretsMgr, err := newSecretsMgr(&secrets.ManagerOptions{
-		Backend:         backend,
-		Logger:          logAdapter,
-		Locker:          nil,
+		Backend: backend,
+		Logger:  logAdapter,
+		Locker:  nil,
+		// Bounds the versions each secret keeps; scheduled rotations
+		// write a version per interval, so without it they grow forever.
+		MaxVersions:     secretsMaxVersions(s.config),
 		AtRestEncrypted: atRestEncrypted,
 	})
 	if err != nil {
@@ -1340,6 +1378,17 @@ func (s *Server) startSecrets() error {
 	s.logger.Info("Secrets manager initialized")
 
 	return nil
+}
+
+// secretsMaxVersions is the secrets.versioning.max_versions bound the
+// Manager prunes to; 0 (keep every version) when it is unset or the
+// configuration is absent. The backends version every write whatever
+// versioning.enabled says, so the bound applies either way.
+func secretsMaxVersions(cfg *config.Config) int {
+	if cfg == nil || cfg.Secrets.Versioning.MaxVersions < 0 {
+		return 0
+	}
+	return cfg.Secrets.Versioning.MaxVersions
 }
 
 // startCatalogManager initializes the catalog manager, backend manager, and background workers
@@ -1420,6 +1469,7 @@ func (s *Server) startCatalogManager() error {
 	}
 
 	s.catalogManager = catalogMgr
+	s.catalogKV = catalogKV
 	s.logger.Info("Catalog manager initialized")
 
 	// Create backend manager for storage backends
@@ -1630,6 +1680,7 @@ func (s *Server) stopCatalogManager() error {
 	}
 
 	s.catalogManager = nil
+	s.catalogKV = nil
 	s.logger.Debug("Catalog manager closed")
 	return nil
 }
@@ -2064,10 +2115,14 @@ func (s *Server) startService() error {
 		if svcs := node.Services(); svcs != nil && svcs.Barrier != nil {
 			s.ceremonyServices = &CeremonyServices{
 				Barrier:    svcs.Barrier,
-				Credential: svcs.Credential,
+				Credential: s.guardCredentialServicer(svcs.Credential),
 				Ceremony:   svcs.Ceremony,
 			}
 			s.publishBarrierServicer(svcs.Barrier)
+			// The native listeners serve credentials through the proxy
+			// nodeBarrierServerOptions(true) installs: publish the node's
+			// service to it, so native reads carry the lease check too.
+			s.publishCredentialServicer(svcs.Credential)
 			s.logger.Info("Node barrier/ceremony/credential services wired from qrdb node")
 		} else {
 			// Seal is disabled: the node exposes no seal-layer services and
@@ -2132,6 +2187,8 @@ func (s *Server) startService() error {
 				}
 			}
 
+			// Every direct credential read checks a generated credential's lease.
+			bootstrapServices.Credential = s.guardCredentialServicer(bootstrapServices.Credential)
 			bootstrapClient, clientErr := newBootstrapCeremonyClient(
 				s.GetQRDBKVServicer(), s.GetQRDBAdminServicer(), bootstrapServices, s.pinBackend)
 			if clientErr != nil {
@@ -2271,7 +2328,7 @@ func (s *Server) startService() error {
 			// it is reachable over REST + the embedded transport only. A nil
 			// servicer (ACME not configured) is benign; a construction error
 			// is logged but does not abort startup.
-			acmeSvc, acmeErr := s.buildACMEService(caAdapter)
+			acmeSvc, acmeErr := s.buildACMEService(s.clientCASnapshot().ca, caAdapter)
 			if acmeErr != nil {
 				s.logger.Warnf("Failed to compose ACME service: %v", acmeErr)
 			} else if acmeSvc != nil {
