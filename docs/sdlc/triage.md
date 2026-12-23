@@ -344,8 +344,7 @@ itself; an unrelated issue is admitted regardless.
   somebody triggered by hand is not adopted on its own — its work is the
   anchor's task.
 - **The delivery's** pull request body, commit message and merge message close
-  every issue in the cluster; the merge train carries all of them; and when it
-  lands each member is labelled with the anchor's ending.
+  every issue in the cluster, and when it lands each member is labelled with the anchor's ending.
 - **Triage** does not judge a member while its anchor is open. A member still
   open after its anchor closed was left behind — the change was abandoned, or
   the anchor closed by hand — so the cluster is dissolved and the member is

@@ -166,17 +166,17 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
 	// A credential header never goes out over plaintext http unless the
-	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
-	// beneath the PIN guards, which keep their typed refusals first.
-	if !t.insecurePlaintextCredentials {
-		base = plaintextCredentialRoundTripper{base: base}
-	}
+	// caller set WithInsecurePlaintextCredentials (#3200): the shared
+	// policy's plaintext refusal, with the opt-in as its option. The guard
+	// sits beneath the PIN guards, which keep their typed refusals first.
+	base = transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
+		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
 	// a redirect to http or to another host:port. c is the built client or
 	// the shallow copy, so the caller's client is never mutated.
-	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
+	c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
 	t.client = c
 
 	// Mark as healthy initially
@@ -306,6 +306,11 @@ func canceledDuringRetryMessage(lastErr error) string {
 		return "request canceled during retry"
 	}
 	return "request canceled during retry; last attempt: " + lastErr.Error()
+}
+
+// isMCPSecretsService reports whether service is the static secrets service.
+func isMCPSecretsService(service string) bool {
+	return service == "quicbaas.Secrets" || service == "Secrets"
 }
 
 // doRequest executes a single MCP request via JSON-RPC.
@@ -456,6 +461,10 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Health probes decode into the health client's response type.
 	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
 		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
+	}
+	// ClearCache decodes into the cache client's response type.
+	if verb, ok := cacheVerbs[method]; ok && isMCPCacheService(service) {
+		return t.requestToolVerb(ctx, "mcp.cache."+method, verb, reqBody)
 	}
 
 	// Batch Execute decodes into the client type; the rest keep the generic
@@ -668,8 +677,22 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
 		preserveEnvArgument(reqBody, arguments)
+	} else if isCluster {
+		// The membership tools read camelCase arguments (shardID, nodeID)
+		// the generic snake_case conversion does not produce.
+		arguments, err = clusterArguments(method, reqBody, t.convertToArguments)
+		if err != nil {
+			return nil, err
+		}
 	} else if isMCPKVService(service) {
-		arguments = t.kvArguments(method, reqBody)
+		// The named tenant travels as tenant_id; the server refuses any
+		// tenant but the caller's own.
+		arguments = applyTenantFromContext(ctx, t.kvArguments(method, reqBody))
+	} else if isMCPSecretsService(service) {
+		// The secrets tools take the named tenant as tenant_id, like KV; the
+		// server refuses any tenant but the caller's own. Without it a
+		// WithTenant client would run every call in its own tenant silently.
+		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
 	} else {
 		// Convert request to tool arguments using generic conversion
 		arguments = t.convertToArguments(reqBody)
@@ -1270,6 +1293,11 @@ func ToolName(service, method string) string {
 			return verb.tool
 		}
 	}
+	if isMCPCacheService(service) {
+		if verb, ok := cacheVerbs[method]; ok {
+			return verb.tool
+		}
+	}
 	if isMCPPromptsService(service) {
 		if verb, ok := promptVerbs[method]; ok {
 			return verb.tool
@@ -1318,7 +1346,13 @@ func ToolName(service, method string) string {
 			return "quicbaas_health_" + camelToSnake(method)
 		}
 	case "Cluster":
+		// The cluster client's Nodes is served from the status tool, as
+		// the gRPC transport serves it; node membership tools carry no
+		// "cluster" segment (pkg/api/mcp/tools.go).
 		clusterToolMap := map[string]string{
+			"Nodes":              "quicbaas_cluster_status",
+			"AddNode":            "quicbaas_add_node",
+			"RemoveNode":         "quicbaas_remove_node",
 			"Rebalance":          "quicbaas_rebalance_cluster",
 			"GetRebalanceStatus": "quicbaas_rebalance_status",
 		}
@@ -1679,6 +1713,14 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 		return errors.Wrap(err, errors.CodeCanceled, op, "request interrupted")
 	case stderrors.Is(err, mcp.ErrInternalError):
 		return errors.Wrap(err, errors.CodeInternal, op, "internal error")
+	}
+
+	// An HTTP 401 surfaces as transport.ErrAuthorizationRequired (mcp-go
+	// v1.6.0+, via *AuthorizationRequiredError) or transport.ErrUnauthorized
+	// (older paths); both map to the SDK's unauthorized code, as on the other
+	// transports. The cause stays reachable through Unwrap.
+	if stderrors.Is(err, mcptransport.ErrAuthorizationRequired) || stderrors.Is(err, mcptransport.ErrUnauthorized) {
+		return errors.Wrap(err, errors.CodeUnauthorized, op, "unauthorized")
 	}
 
 	// Check for network errors

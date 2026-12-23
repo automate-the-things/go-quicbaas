@@ -139,6 +139,32 @@ type WebhookIngestResult struct {
 	// ruling. It does not fail the delivery: the unblock sweep reads the
 	// same comments on its next pass. Carried for the caller to log.
 	RulingError error
+
+	// Disarmed says the delivery was a push to a pull request the factory
+	// had armed, and that arming was undone.
+	Disarmed bool
+
+	// DisarmErr is why such a disarm, or the read of the factory's arming
+	// record, failed. It does not fail the delivery: the record is kept and
+	// ReconcileMergeArming retries the disarm on the next poll. Carried for
+	// the caller to log.
+	DisarmErr error
+}
+
+// ArmedMergeRecords holds the merges the factory armed, one record per pull
+// request, written when the merge gate calls ArmMerge. The webhook reads it
+// so a push disarms only what the factory armed, and drops a record once
+// its arming is undone; ReconcileMergeArming reads the same records on the
+// poll.
+type ArmedMergeRecords interface {
+	// ArmedMerge returns the record for the pull request, and false when
+	// the factory armed nothing on it.
+	ArmedMerge(ctx context.Context, tenantID, projectID string, number int) (ArmedMerge, bool, error)
+	// ForgetArmedMerge drops the record once its arming is undone, but
+	// only while the stored record is still the one given (the same pull
+	// request and head): a record re-armed on another head since it was
+	// read is kept, and that is not an error.
+	ForgetArmedMerge(ctx context.Context, tenantID, projectID string, record ArmedMerge) error
 }
 
 // RulingReadmitter readmits the parked task an issue's owner ruling clears.
@@ -171,6 +197,15 @@ type WebhookIngestor struct {
 	// reason as triage: a node without it still ingests every delivery, and
 	// the unblock sweep still finds the ruling on its own pass.
 	rulings RulingReadmitter
+
+	// armed holds the merges the factory armed. Set rather than
+	// constructed: a node that arms no merge has no records, and a push
+	// then disarms nothing, since nothing the factory armed can be on it.
+	armed ArmedMergeRecords
+
+	// arming serializes a disarm with the re-arming of the same pull
+	// request; ArmingLocks hands it to the arm pass.
+	arming MergeArmingLocks
 }
 
 // NewWebhookIngestor wires the ingestor.
@@ -208,6 +243,20 @@ func (i *WebhookIngestor) SetTriageNudger(triage ProjectNudger) {
 // verified issue-comment delivery. nil leaves rulings to the unblock sweep.
 func (i *WebhookIngestor) SetRulingReadmitter(rulings RulingReadmitter) {
 	i.rulings = rulings
+}
+
+// SetArmedMergeRecords gives the ingestor the factory's arming records, so
+// a push to a pull request the factory armed disarms it. nil leaves the
+// disarm to ReconcileMergeArming on the poll.
+func (i *WebhookIngestor) SetArmedMergeRecords(armed ArmedMergeRecords) {
+	i.armed = armed
+}
+
+// ArmingLocks returns the locks the webhook disarm holds per pull request.
+// The arm pass holds the same pull request's lock from ArmMerge until its
+// record is written, so a late push cannot cancel that arming mid-way.
+func (i *WebhookIngestor) ArmingLocks() *MergeArmingLocks {
+	return &i.arming
 }
 
 // Ingest verifies one delivery and nudges the poller for its project.
@@ -268,6 +317,19 @@ func (i *WebhookIngestor) Ingest(ctx context.Context, delivery WebhookDelivery) 
 		return nil, err
 	}
 	result := &WebhookIngestResult{TenantID: tenantID, ProjectID: binding.ProjectID, Event: event}
+	// A PUSH DISARMS THE FACTORY'S OWN ARMING, WHATEVER THE DISCOVERY MODE.
+	// ArmMerge pins the head only when it arms: a forge's auto-merge can
+	// stay armed across a later push, and would then land a commit nobody
+	// reviewed once its checks pass. So a push to a pull request the
+	// factory armed undoes that arming, and the merge gate re-arms only a
+	// head that is reviewed again. Only head-moving deliveries are
+	// EventPullRequestUpdated (every adapter maps a label, title or body
+	// edit to nothing), and only a merge the factory recorded is touched,
+	// so an arming a person set is never cancelled. A disarm that fails
+	// does not fail the delivery: it is carried in DisarmErr, the record
+	// is kept, and ReconcileMergeArming retries it on the poll, as it does
+	// for a delivery that is lost, late or never configured.
+	result.Disarmed, result.DisarmErr = i.disarmOnPush(ctx, forge, tenantID, binding, event)
 	// THE MODE IS ASKED AFTER THE DELIVERY IS PROVEN, never before: an
 	// unsigned or misrouted delivery is refused whatever the project's mode,
 	// and only a genuine one is answered "ignored".
@@ -375,4 +437,59 @@ func matchRepo(binding *ProjectBinding, delivered RepoRef) error {
 		return nil
 	}
 	return &WebhookRepoMismatchError{ProjectID: binding.ProjectID, Configured: configured, Delivered: delivered}
+}
+
+// disarmOnPush undoes the factory's arming on the pull request a push
+// delivery names, and drops its record. A delivery that is not a push, a
+// pull request the factory armed nothing on, or a delivery that names the
+// armed head itself is left alone.
+//
+// A delivery can arrive late, after the pull request was re-armed on a
+// newer head, so the delivery's head is not trusted: the forge's current
+// head is read, and an open pull request whose head is still the armed one
+// stays armed. The whole step holds the pull request's arming lock, so the
+// arm pass cannot re-arm between that read and the disarm, and only the
+// record version read here is forgotten. A merged, closed or vanished pull
+// request, or a forge that cannot arm at all, has nothing armed to undo,
+// and its record is dropped too.
+func (i *WebhookIngestor) disarmOnPush(ctx context.Context, forge ForgeBackend, tenantID string, binding *ProjectBinding, event *ForgeEvent) (bool, error) {
+	if i.armed == nil || event.Kind != EventPullRequestUpdated || event.PullRequestNumber <= 0 {
+		return false, nil
+	}
+	unlock := i.arming.Lock(tenantID, binding.ProjectID, event.PullRequestNumber)
+	defer unlock()
+	record, ok, err := i.armed.ArmedMerge(ctx, tenantID, binding.ProjectID, event.PullRequestNumber)
+	if err != nil {
+		return false, backendError("ArmedMerge", err)
+	}
+	if !ok || (event.HeadSHA != "" && event.HeadSHA == record.Head) {
+		return false, nil
+	}
+	repo := binding.Repo()
+	pull, err := forge.GetPullRequest(ctx, repo, event.PullRequestNumber)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return false, i.forgetArmed(ctx, tenantID, binding.ProjectID, record)
+	case err != nil:
+		return false, err
+	case pull == nil:
+		return false, &IncompleteResponseError{Op: "GetPullRequest", Missing: "pull request"}
+	case mergeLanded(pull) || strings.EqualFold(pull.State, "closed"):
+		return false, i.forgetArmed(ctx, tenantID, binding.ProjectID, record)
+	case pull.HeadSHA == record.Head:
+		return false, nil
+	}
+	err = forge.DisarmMerge(ctx, repo, event.PullRequestNumber)
+	if err != nil && !errors.Is(err, ErrForgeUnsupported) && !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	return true, i.forgetArmed(ctx, tenantID, binding.ProjectID, record)
+}
+
+// forgetArmed drops the record read as record, and no newer one.
+func (i *WebhookIngestor) forgetArmed(ctx context.Context, tenantID, projectID string, record ArmedMerge) error {
+	if err := i.armed.ForgetArmedMerge(ctx, tenantID, projectID, record); err != nil {
+		return backendError("ForgetArmedMerge", err)
+	}
+	return nil
 }

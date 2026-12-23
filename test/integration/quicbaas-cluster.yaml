@@ -37,6 +37,10 @@ server:
 # transport uses mTLS (required by quicraft).
 security:
   tls_enabled: false
+  # The client trust-anchor set: PIV login verifies the fixture admin
+  # certificate against the cluster CA (cluster-certs, mounted at
+  # /etc/quicbaas/certs).
+  tls_ca_file: /etc/quicbaas/certs/ca.crt
 
 # Auth enabled, as on the standalone stack (quicbaas.yaml): the bootstrap
 # admin is the fixture admin certificate, which logs in with PIV.
@@ -98,7 +102,6 @@ iam:
   spiffe_trust_domain: quicbaas.integration
   piv_login:
     enabled: true
-    ca_file: /etc/quicbaas/certs/ca.crt
     # The fixtures are ordinary PKI client certificates with no smartcard
     # attestation; tokens record attest_level=software. Never in a deployment.
     allow_unattested: true

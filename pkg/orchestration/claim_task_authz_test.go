@@ -41,7 +41,7 @@ func claimAuthzSetup(t *testing.T, roles map[string]ProjectRole) (AgentService, 
 			FleetNodeRoles: roles,
 		},
 	}
-	if err := projectStore.Create(context.Background(), proj); err != nil {
+	if err := projectStore.Create(asAPIWriter(context.Background()), proj); err != nil {
 		t.Fatalf("failed to seed project store: %v", err)
 	}
 
