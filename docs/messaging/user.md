@@ -1,133 +1,90 @@
 # Messaging — User Guide
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Task-oriented guide to channels, publish/subscribe, delta publishing and
-> deduplication. Package internals live in `engineering.md`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Turning messaging on, publishing and receiving. Feature folder: `docs/messaging/`.
 
-Messaging is QuicBaaS's pub/sub layer: named channels, subscribers that receive
-what is published to them, an optional delta mode for sending only what changed,
-and deduplication so a message replayed by a retrying client is delivered once.
+Messaging sends messages to everyone who is subscribed to a named channel at that
+moment. A message is not kept for later, and channels are lost when the server
+restarts.
 
-## Prerequisites
+## Settings
 
-- A running server. Messaging is a server subsystem, not a client-side library:
-  every verb below reaches `quicbaasd` over the transport selected by
-  `--transport` and `--address`.
-- Messaging enabled in the server config:
+Messaging is on by default.
 
-  ```yaml
-  messaging:
-    enabled: true        # default false — messaging is off unless you turn it on
-    buffer_size: 4096    # default 4096, the notification hub buffer
-    dedup_enabled: true  # default true
-    dedup_window: 1m     # default 1m
-  ```
-
-  These four are among the settings that also accept an environment override,
-  because they appear in the explicit list `pkg/config/loader.go` reads:
-  `QUICBAAS_MESSAGING_ENABLED`, `QUICBAAS_MESSAGING_BUFFER_SIZE`,
-  `QUICBAAS_MESSAGING_DEDUP_ENABLED`, `QUICBAAS_MESSAGING_DEDUP_WINDOW`.
-  Settings *not* in that list are config-file-only — see `engineering.md`.
-- Credentials with the messaging permissions. The route table requires
-  `messaging:channel_create`, `messaging:publish`, `messaging:subscribe` and so
-  on per verb; `api.md` has the full per-route mapping.
-
-## First run
-
-```bash
-# 1. Create a channel.
-quicbaas msg create-channel orders
-
-# 2. Confirm it exists.
-quicbaas msg list-channels
-quicbaas msg channel-info orders
-
-# 3. Register a subscription. The command prints the subscription id and
-#    exits; the CLI does not stream messages.
-quicbaas msg subscribe orders
-
-# 4. Publish.
-quicbaas msg publish orders --payload '{"id":"ord-1","total":42.00}'
+```yaml
+messaging:
+  enabled: true
+  buffer_size: 4096
 ```
 
-To subscribe to KV changes under a key prefix rather than to a channel, use
-`watch`. Like `subscribe`, it registers and exits. The REST and QUIC
-transports do not serve it.
+| Key | Environment variable | Default | Meaning |
+|-----|----------------------|---------|---------|
+| `enabled` | `QUICBAAS_MESSAGING_ENABLED` | `true` | Run the messaging service |
+| `buffer_size` | `QUICBAAS_MESSAGING_BUFFER_SIZE` | `4096` | Messages that may wait in the server |
+| `dedup_enabled` | `QUICBAAS_MESSAGING_DEDUP_ENABLED` | `true` | No effect in the server |
+| `dedup_window` | `QUICBAAS_MESSAGING_DEDUP_WINDOW` | `1m` | No effect in the server |
+| `watch_bridge.enabled` | `QUICBAAS_MESSAGING_WATCH_BRIDGE_ENABLED` | `false` | Start the watch bridge; it delivers no events today |
+
+The server does not detect duplicate messages. If a publisher can send the same
+message twice, let the receiver recognise it by the message ID.
+
+## Publish
 
 ```bash
-quicbaas msg watch orders/
+quicbaas msg create-channel orders --max-subscribers 500
+quicbaas msg publish orders --payload '{"id":"1042","status":"paid"}'
 ```
 
-## Common tasks
-
-### Publish only what changed
-
-Delta publishing sends a patch rather than a whole document, which matters when
-subscribers hold large objects and updates are small.
+Or with REST:
 
 ```bash
-quicbaas msg publish-delta orders --old '{"total":42.00}' --new '{"total":45.00}'
+curl -X POST https://kms.example.com:8443/api/v1/messaging/publish/orders \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"payload":{"id":"1042","status":"paid"}}'
 ```
 
-The subscriber receives the delta, not a merged document; merging is the
-subscriber's job. `architecture.md` describes the delta representation.
+The channel must exist. A channel name has 1 to 256 characters: letters, digits
+and `_ - . / : *`.
 
-### Stop receiving
+To send only what changed, give both states:
 
 ```bash
-quicbaas msg unsubscribe <subscription-id>
+quicbaas msg publish-delta orders \
+  --old '{"id":"1042","status":"paid"}' \
+  --new '{"id":"1042","status":"shipped"}'
 ```
 
-`unsubscribe` takes the **subscription id**, not the channel name. That is the
-single most common mistake with this command group: the id is printed by
-`subscribe` (`list-subscriptions` shows only subscriber counts per channel), and
-passing a channel name gets you a not-found error that does not say "you passed
-the wrong kind of identifier".
+## Receive
 
-### Check that deduplication is working
+Receiving needs two gRPC calls:
 
-```bash
-quicbaas msg dedup-stats orders
-```
+1. `Subscribe` with the channel name. It returns a subscription ID, and creates
+   the channel when it does not exist.
+2. `StreamNotifications` with that ID. The server sends each message on this
+   stream.
 
-A publisher that retries after a timeout will send the same message twice. With
-`dedup_enabled: true`, the second copy is suppressed inside `dedup_window` and
-the counter here goes up. If the counter stays at zero while you know you are
-retrying, the window is shorter than your retry backoff.
+Read the stream without long pauses. A subscriber that falls behind by more than
+its buffer is disconnected, and must subscribe again.
 
-### Remove a channel
+REST, the MCP tools, the command line and the SDK can create a subscription but
+cannot receive its messages. In a cluster, subscribe on the same server that the
+messages are published to.
 
-```bash
-quicbaas msg delete-channel orders
-```
+## Channels for AI Coding Tools
 
-Deleting a channel drops its subscriptions. There is no undo and no soft-delete.
+`quicbaas channel serve` is a different feature. It starts an MCP server on
+standard input and output that sends events to an MCP client, such as an AI
+coding tool. It does not use messaging channels.
 
-### Serve the MCP channel bridge
+## Problems
 
-```bash
-quicbaas channel serve
-```
+| What you see | Why |
+|--------------|-----|
+| "messaging notification service is not configured" (501) | `messaging.enabled` is `false` |
+| "channel not found" on publish | Create the channel, or subscribe to it first |
+| The stream ends by itself | The subscriber was too slow, or the channel was deleted |
+| Persistence, time-to-live or filters change nothing | These options are accepted but have no effect: see [architecture.md](architecture.md#settings-without-an-effect) |
 
-This exposes channels to MCP clients. It is a separate command group from `msg`
-because it runs a server rather than issuing one request.
+## Related
 
-## Troubleshooting
-
-| Symptom | Likely cause |
-|---|---|
-| `subscribe` returns immediately with no error | The channel does not exist. `create-channel` first — subscribing does not auto-create. |
-| Publishes succeed but no subscriber sees them | Subscribers attached after the publish. Messaging is not a durable log; there is no replay of messages published before a subscriber connected. |
-| Messages stop arriving under load | The per-client send buffer filled and messages were **dropped**, not queued. `pkg/messaging/client.go:542` applies backpressure by discarding and incrementing `MessagesDropped`; a slow subscriber loses messages rather than stalling the publisher. Raise `messaging.buffer_size` (hub) or drain faster; `DefaultClientSendBufferSize` is 256 per client. |
-| Duplicate deliveries | `dedup_enabled` is false, or `dedup_window` is shorter than the publisher's retry interval. |
-| `permission denied` on a verb that used to work | The route's required permission is per-verb, not per-group. Check the exact `resource:action` pair for that route in `api.md` rather than granting the whole group. |
-| Every call fails over `--transport quic` | QUIC carries the REST routes over HTTP/3, and `quicbaasd` has no HTTP/3 listener of its own. Point the client at an endpoint that serves the REST API over HTTP/3. See `../multiprotocol-api/architecture.md`. |
-
-## What this feature does not do
-
-- **No durable message log.** There is no offset, no replay, no consumer group.
-  A subscriber sees what is published while it is attached.
-- **No ordering guarantee across channels.** Order is per channel.
-- **No Push API.** Push over REST, gRPC, QUIC, MCP and Unix is designed but not
-  implemented; only the WebSocket delivery path exists. It is deliberately not
-  documented in this folder — a feature folder describes what is built.
+[cli.md](cli.md) · [api.md](api.md) · [engineering.md](engineering.md)

@@ -1,9 +1,9 @@
 # Identity refactor: architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-12-16
-> The design for the SPEC row `identity-refactor`. The UI route guard is
-> built; since #3459 it lives in the console's own repository,
-> quicbaas-console. The layering is future work; its order is in
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> The design for the SPEC row `identity-refactor`. The UI route guard is built,
+> in the console's own repository. The layering is mostly future work: see
+> [What the code has today](#what-the-code-has-today) and
 > [The layering plan](#the-layering-plan).
 
 ## The problem
@@ -47,6 +47,29 @@ go-qrdb       login resolver, factors, RBAC, session lifecycle, registration pri
 
 Moving a concern down to go-qrdb or go-xkms removes the go-quicbaas copy once
 the go-quicbaas side consumes the lower layer through `sdk/go`.
+
+### Rules of the layering
+
+- **An application declares its own permissions.** go-quicbaas declares the
+  permissions of its domain in `pkg/permission` and registers them in go-qrdb's
+  permission registry. A new go-quicbaas permission needs no go-qrdb release.
+- **The cross-tenant rule belongs to go-qrdb.** Only an identity of the
+  `system` tenant has cross-tenant scope. An application's role map cannot
+  grant it.
+- **WebAuthn credentials belong to go-xkms.** go-quicbaas stores none of its
+  own. The ceremony resolves the account by email, not by user id.
+
+### What the code has today
+
+| Part | State |
+|---|---|
+| WebAuthn ceremonies and credentials | go-xkms's, through a multi-tenant adapter (`webauthn_xkms_factory.go`, `webauthn_xkms_manager.go`). See [WebAuthn / FIDO2 authentication](../iam/engineering.md#webauthn--fido2-authentication) |
+| Role storage | go-qrdb's, through the adapter `qrdb_role_storage.go` |
+| Sessions, login tokens, other factors, users, registration | go-quicbaas's own copies in `pkg/iam`; no slice of the plan below has removed one |
+
+A personal data export (`pkg/iam/gdpr.go`) does not contain the WebAuthn
+credentials, because no export hook into go-xkms exists. Erasure removes them
+through `WebAuthnCredentialReaper`.
 
 ## The layering plan
 
@@ -136,8 +159,9 @@ with the tests that pin it, which pass before and after the slice.
 
 ## Authentication on UI routes
 
-The web console lives in its own repository, quicbaas-console (#3459). In it,
-every route except `login`, `register` and `invite-activate` requires a valid
+The web console lives in its own repository,
+[quicbaas-console](https://github.com/automate-the-things/quicbaas-console).
+In it, every route except `login`, `register` and `invite-activate` requires a valid
 session. Those three are its `PUBLIC_ROUTES` set.
 
 - **Validating the token.** On load, the console validates the stored

@@ -1,12 +1,15 @@
 # Object Storage — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-12
-> Every verb and flag, with runnable examples. Feature folder: `docs/object-storage/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Every verb and flag. Feature folder: `docs/object-storage/`.
 
-`quicbaas object` (aliases `obj`, `os`) routes through the active `--transport`
-and acts on the tenant named by the global `--tenant`. Object arguments are a
-single key, written `<bucket>/<key>` by convention; the CLI sends the whole
-string as the key.
+**No verb reaches a server.** Every `quicbaas object` command (aliases `obj`,
+`os`) checks its arguments and then ends with `unsupported transport`, whatever
+`--transport` names. Use the REST, gRPC or MCP forms in [api.md](api.md). This
+page describes the arguments the commands accept.
+
+An object argument is one key. It is written `<bucket>/<key>` by convention;
+there are no buckets.
 
 ## Command Overview
 
@@ -31,9 +34,7 @@ string as the key.
 | `object lifecycle get <bucket>` | Get a bucket's lifecycle policy |
 | `object stats` | List storage backends with their health |
 
-There is no search, catalog, backend or per-tenant usage verb. Use
-`object list --prefix` or `object list-by-tag` to find objects, `object head`
-or `object metadata get` for an object's entry, and `object stats` for backends.
+There is no search, catalog, backend or per-tenant usage verb.
 
 ## Options
 
@@ -85,11 +86,10 @@ quicbaas object get docs/report.pdf -o report.pdf
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--permanent` | Bypass soft delete | `false` |
+| `--permanent` | No effect: every delete is permanent | `false` |
 
 ```bash
 quicbaas object delete docs/report.pdf
-quicbaas object delete docs/report.pdf --permanent
 ```
 
 ### object head
@@ -145,7 +145,7 @@ quicbaas object list-by-tenant --tenant tenant-acme
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--copy-tags` | Copy tags to the destination | `true` |
+| `--copy-tags` | No effect | `true` |
 
 ```bash
 quicbaas object copy docs/report.pdf backup/report.pdf
@@ -155,12 +155,12 @@ quicbaas object copy docs/report.pdf backup/report.pdf
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--target-store` | Archive backend | policy default |
+| `--target-store` | Archive backend | — |
 | `--delete-from-primary` | Delete from primary after archival | `false` |
-| `--compression-level` | 0–9; 0 uses the default | `0` |
+| `--compression-level` | No effect | `0` |
 
 ```bash
-quicbaas object archive backup/2025-12.tar --delete-from-primary
+quicbaas object archive backup/2025-12.tar --target-store archive --delete-from-primary
 ```
 
 ### object restore
@@ -168,11 +168,11 @@ quicbaas object archive backup/2025-12.tar --delete-from-primary
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--target-backend` | Backend to restore to | — |
-| `--restore-days` | Days the restored copy stays accessible | `7` |
-| `--tier` | `hot` or `warm` | — |
+| `--restore-days` | No effect | `7` |
+| `--tier` | No effect | — |
 
 ```bash
-quicbaas object restore backup/2025-12.tar --tier warm --restore-days 3
+quicbaas object restore backup/2025-12.tar --target-backend hot
 ```
 
 ### object verify
@@ -180,10 +180,10 @@ quicbaas object restore backup/2025-12.tar --tier warm --restore-days 3
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--check-all` | Verify every replica location | `true` |
-| `--repair` | Repair inconsistent replicas | `false` |
+| `--repair` | No effect: verify reports and never repairs | `false` |
 
 ```bash
-quicbaas object verify docs/report.pdf --repair
+quicbaas object verify docs/report.pdf
 ```
 
 ### object replicate
@@ -191,7 +191,7 @@ quicbaas object verify docs/report.pdf --repair
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--dest` | Destination backend(s), comma-separated (required) | — |
-| `--sync` | Wait for replication to complete | `false` |
+| `--sync` | No effect: replication always completes in the request | `false` |
 
 ```bash
 quicbaas object replicate docs/report.pdf --dest s3-dr,azure-backup --sync
@@ -238,9 +238,7 @@ quicbaas object stats --output json
 
 ## Error Handling
 
-| Error | Resolution |
+| Error | Meaning |
 |-------|------------|
-| `object not found` | Check the key; `object list <bucket> --prefix` |
 | `no data provided` | Pass `--file` or pipe data to stdin |
-| `permission denied` | Verify the caller's role and `--tenant` |
-| backend errors | Check backend health with `object stats` |
+| `unsupported transport` | The command cannot reach a server; use the [API](api.md) |

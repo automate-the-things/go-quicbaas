@@ -1,26 +1,17 @@
 # SSH — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-09-24
-> Design and boundaries of the server-held SSH key surface. Feature folder:
-> `docs/ssh/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Design and boundaries of the server-held SSH keys. Feature folder: `docs/ssh/`.
 
-## The problem
+## Purpose
 
-Agent deployment and fleet operations need SSH keys. The naive shape — write a
-private key to disk on the machine that runs the deploy — puts long-lived
-credential material on whichever host happens to be orchestrating, and leaves it
-there.
+Agent deployment and fleet work need SSH keys. This feature keeps the private
+half in the server. A caller asks for a key to be generated and later for a
+digest to be signed. It never holds the key.
 
-This feature exists so the private half never leaves the key store. A caller
-asks for a key to be *generated* and later for a digest to be *signed*; it never
-holds the key.
+## Shape
 
-## The shape chosen
-
-A vault-side key store with a signing operation, not a key-handing-out service.
-
-`quicbaas.SSH` (`sdk/go/client/ssh/types.go:155`) carries fourteen methods
-across three resource groups:
+The service (`quicbaas.SSH`) has 14 methods:
 
 | Group | Methods |
 |---|---|
@@ -28,140 +19,81 @@ across three resource groups:
 | Known hosts | `AddKnownHost`, `ListKnownHosts`, `RemoveKnownHost` |
 | Authorized keys | `AddAuthorizedKey`, `ListAuthorizedKeys`, `RemoveAuthorizedKey`, `EmitAuthorizedKey` |
 
-Note what is present and what is not: `ExportPublicKey` exists; there is no
-`ExportPrivateKey`. `SignDigest` exists; there is no "give me the key so I can
-sign locally". That asymmetry is the whole design.
+No method exports a private key. Every item is addressed by scope (`user`,
+`tenant` or `service`), owner and name.
 
-### Alternatives rejected
+## Component Boundaries
 
-- **Handing the private key to the caller.** Rejected: it makes every consumer a
-  place a key can leak from, and it makes revocation a question of trusting
-  every host to have deleted its copy.
-- **A generic crypto signing surface with SSH as a key type.** Rejected because
-  the SSH resources — known hosts, authorized-keys lines — are not crypto
-  operations and have nowhere to live in such a surface. Generic signing is
-  `../kms/`'s; this feature is the SSH-shaped surface on top.
-- **An SSH jump host.** Making the vault a jump host would put an interactive
-  shell path inside the process holding every key, which is the opposite of
-  what the key store is for. `Session().Dial` therefore dials from the
-  caller's own process, as go-xkms's does: the server only signs digests
-  (`Keys().Signer`) and serves host pins (`KnownHosts().Callback`); the SSH
-  byte stream never reaches it. `Console` stays unimplemented: it needs a
-  persistent byte stream no QuicBaaS transport carries.
+- **go-xkms** owns the key store, the crypto and the client contract. See its
+  [SSH keys documentation](https://github.com/automate-the-things/go-xkms/blob/main/docs/ssh-keys/architecture.md).
+- **This project** composes the go-xkms client in the server
+  (`pkg/server/ssh_store.go`) and offers it on its own transports
+  (`pkg/service/ssh_service.go`). This facade is a parallel implementation that
+  the [SPEC](../SPEC.md) row `ssh` removes.
+- **[Software factory](../software-factory/)** uses the keys:
+  `quicbaas fleet deploy --ssh-key-name` names a key held here.
 
-## Component boundaries
+## Where the Keys Live
 
-- **This repository** — the SSH service surface: the API, the CLI, the tenanted
-  storage of keys and host records.
-- **go-xkms** — the crypto. Keys can be held by a hardware or cloud backend
-  through the composed stack; this feature does not implement key storage
-  primitives. Reached through the composition seam (`../composition/`).
-- **`sdk/go/transport/rest/ssh_handler.go`** — mounts everything under
-  `/api/v1/ssh` (`sshRESTBasePath`, `:28`), the same mount the go-xkms REST SSH
-  client alias targets, so the SDK and that client observe one server surface
-  rather than two that drift.
-- **`../software-factory/`** — the largest consumer. `quicbaas fleet deploy
-  --ssh-key-name` names a key held here; the private half stays here for the
-  whole deployment.
+- **Storage** is the platform shard of the embedded go-qrdb node, under
+  `__sys:ssh/`. It is replicated, and the barrier encrypts it at rest. Tenant
+  data operations cannot reach it. No private key is written to a file.
+- **Backend keys**: a key generated with a `Backend` is created and used on that
+  registered crypto backend. A hardware-backed private key does not leave the
+  device. The CLI has no flag for it; the SDK request has the field.
+- **`xkms.url`**, when set, replaces the local store with a remote go-xkms
+  server. `xkms.token` is the bearer token for it. The remote connection serves
+  SSH only.
 
-## Where the keys live
-
-quicbaasd composes the go-xkms embedded SSH client the way xkmsd does
-(`pkg/server/ssh_store.go`):
-
-- **Storage** is the embedded qrdb node's platform shard, under the system
-  keyspace prefix `__sys:ssh/`. That keyspace is replicated and encrypted at
-  rest by the barrier, and tenant KV operations cannot reach it. Private keys
-  are never written to the filesystem.
-- **Backend provider**: a key generated with a `Backend` is minted and signed
-  on that registered xkms crypto backend (software, tpm2, pkcs11, cloud). A
-  hardware-backed private key never leaves the device.
-- **`xkms.url`**, when set, replaces all of this with the REST client for a
-  remote xkmsd, which holds the keys in its own sealed storage. This remote
-  client serves SSH only; one client for every go-xkms operation is SPEC row
-  `remote-xkms`.
-
-**Fail closed.** A node whose seal is disabled has no barrier and so no SSH
-key store. Every SSH verb returns `SSHNotConfiguredError` (HTTP 503), and boot
-logs `SSH key store unavailable`. There is no file-backed fallback. The
-throwaway embedded server the CLI starts for `--transport embedded` is
-unsealed, so SSH verbs must target a real quicbaasd with `--server`.
+**Fail closed.** A server with its seal disabled and no `xkms.url` has no SSH
+key store. Every call then fails with `SSHNotConfiguredError` (status 503).
+There is no file-backed fallback.
 
 ### Migration from the plaintext store
 
-Older builds kept the store as plaintext files in `<data-dir>/xkms-ssh`. On the
-first sealed boot that finds that directory, `pkg/sshstore` migrates it:
+A sealed server that finds a store in `<data-dir>/xkms-ssh` moves it at start:
 
-1. It copies every record (keys, host pins, authorized-keys entries) byte for
-   byte into the sealed store and reads each one back.
-2. It proves every key: the public key and fingerprint must match, and a
-   signature the sealed key makes over a random challenge must verify against
-   the legacy public key.
-3. It renames the directory to `xkms-ssh.wiping`, overwrites each file with
-   random bytes, fsyncs it and unlinks it, then removes the tree. A boot
-   interrupted mid-wipe finishes the wipe the next time it starts.
+1. It copies each record into the sealed store and reads it back.
+2. It proves each key: the public key and fingerprint must match, and a
+   signature made with the sealed key must verify against the old public key.
+3. It renames the directory to `xkms-ssh.wiping`, overwrites and removes each
+   file. A start after an interrupted wipe finishes the wipe.
 
-On success, boot logs one line:
+A failure stops the start with `SSHStoreMigrationError` and leaves the old store
+as it was. A record that the sealed store already holds with other bytes is a
+`RecordConflictError`; nothing is overwritten. A server that is not sealed warns
+and leaves the old store in place.
 
-```
-SSH key store migrated into barrier-sealed storage; legacy plaintext store destroyed
-  legacy_dir=<data-dir>/xkms-ssh keys=N known_hosts=N authorized_keys=N other_records=0 resumed_wipe=false
-```
+Overwriting destroys the live copy only. Snapshots, backups and some file
+systems and disks can keep old blocks, so replace every migrated key.
 
-Any failure stops the boot with `SSHStoreMigrationError` and leaves the legacy
-store untouched. The run is idempotent: records already copied with identical
-bytes are accepted. A record the sealed store already holds with *different*
-bytes is a `RecordConflictError`, and nothing is overwritten. On an unsealed
-node the legacy store is neither served nor migrated; boot warns that it is
-still on disk.
-
-The overwrite destroys the live copy. Copy-on-write filesystems, SSD wear
-levelling and earlier snapshots or backups can still hold old blocks, so treat
-every migrated key as exposed and rotate it.
-
-## Data flow — deploying with a server-held key
+## Signing
 
 ```
-operator                     quicbaasd                        target host
-   │                             │                                 │
-   │ ssh keys generate ─────────►│ key created, private half        │
-   │                             │ stored server-side               │
-   │ ssh keys export-public ────►│                                  │
-   │◄──── public key ────────────│                                  │
-   │                                                                │
-   │ (operator installs the public key in authorized_keys) ────────►│
-   │                                                                │
-   │ agent deploy --ssh-key-name │                                  │
-   │ ───────────────────────────►│ SignDigest during the handshake  │
-   │                             │ ────────────────────────────────►│
+operator ── fleet deploy --ssh-key-name ──▶ SSH handshake with the target host
+   │                                             │ needs a signature
+   └── SignDigest(digest) ──▶ server ── signature ──▶ handshake continues
 ```
 
-The operator never sees the private key, and neither does the deploy path: the
-handshake's signature is produced by the server.
+The SSH connection runs from the caller's process to the target host. The server
+receives a digest, signs it and returns the signature. The SSH stream never
+passes through the server, so it is not a jump host.
 
-## Trust boundaries
+Each signature, and each refused one, is written to the audit log with the
+caller's name.
 
-- **The key store is the trust root for fleet access.** Compromising it is
-  equivalent to compromising every host that trusts a key it holds.
-- **`SignDigest` is a signing oracle.** Any principal permitted to call it can
-  authenticate as that key without ever holding it. The permission on that route
-  is therefore the real access-control boundary, not possession of key material.
-  `api.md` records the `resource:action` for every route.
-- **Known hosts are an integrity boundary.** A writable known-hosts store means
-  an attacker who can add a record can present a substituted host without
-  tripping verification.
-- **Tenancy.** Keys and host records are tenant-scoped; see
-  `../multi-tenancy/`.
+## Trust Boundaries
 
-## What this feature deliberately does not do
+- **`SignDigest` is a signing service.** Whoever may call it can authenticate as
+  the key without holding it. The permission `keys:sign` is the control: grant it
+  as carefully as you would hand out the key.
+- **Known hosts decide which host is trusted.** Whoever can add a pin can make a
+  substituted host look right.
 
-- **No server-side SSH.** The server never terminates or relays an SSH
-  connection: `Session().Dial` connects from the caller's process, and there
-  is no `Console` and no port forwarding. The vault is not a jump host.
-- **No agent forwarding.** There is no `ssh-agent` protocol surface.
-- **No key rotation policy engine.** Rotation is generate-plus-redistribute,
-  driven by the operator. Automatic rotation belongs to `../kms/` for the key
-  types it manages.
-- **No config management.** Installing a public key into a target host's
-  `authorized_keys` is the operator's step; `EmitAuthorizedKey` renders the
-  line, it does not deliver it.
+## What This Feature Does Not Do
+
+- No interactive console and no port forwarding.
+- No agent forwarding. `quicbaas ssh agent` serves one stored key on a local
+  agent socket; it does not forward an existing agent.
+- No automatic rotation. Generate a new key, distribute it, delete the old one.
+- No delivery of public keys to hosts. `EmitAuthorizedKey` only formats the line.

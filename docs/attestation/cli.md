@@ -1,6 +1,6 @@
 # Attestation — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 > Every verb and flag, with runnable examples. Feature folder: `docs/attestation/`.
 
 `quicbaas attestation` routes through the active `--transport` and acts on the
@@ -10,7 +10,7 @@ selects `table` (default), `json` or `yaml`.
 
 | Command | Flags |
 |---|---|
-| `attestation endorsement put <name>` | `--kind ak-root\|reference-signer`, `--certificate FILE` or `--public-key FILE` |
+| `attestation endorsement put <name>` | `--kind ak-root\|reference-signer\|image-signer\|manifest-signer`, `--certificate FILE` or `--public-key FILE` (`reference-signer` only) |
 | `attestation endorsement list` | `--kind` |
 | `attestation endorsement delete <name>` | — |
 | `attestation reference-values put <name>` | `--corim FILE` (COSE_Sign1 signed CoRIM) |
@@ -50,6 +50,7 @@ error: the `baseline` check reports `absent`.
 
 ## Verbs with no CLI
 
-`Verify`, `VerifyChain`, `VerifyImageSignature` and `AttestContainer` have no
+No flag sends a launch log. `Verify`, `VerifyChain`, `VerifyImageSignature` and `AttestContainer` have no
 `quicbaas attestation` verb. Call them through the SDK
-(`client.Security().Attestation()`), REST or MCP; see [api.md](api.md).
+(`client.Security().Attestation()`). The first two and `AttestContainer` are also
+on REST, gRPC and MCP; see [api.md](api.md).
