@@ -1262,7 +1262,9 @@ func TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel(t *testing.T) {
 
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// Reads and writes run as the tenant's admin.
+	// cluster is now the tenant's admin: its bearer's account is the caller
+	// the cancellation must record. The request itself is submitted by
+	// another account of the tenant (inTenant).
 	cluster = cluster.asGDPRCaller(t, tenantID)
 	adminBearer, err := cluster.bearer(context.Background())
 	require.NoError(t, err, "tenant admin bearer")
@@ -1296,7 +1298,7 @@ func TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel(t *testing.T) {
 	require.Equal(t, "pending", result.Status)
 	assertDeletionRequester(t, result)
 	require.NotEqual(t, result.RequestedBy, adminID,
-		"the system admin submits the request, not the tenant admin")
+		"another account of the tenant submits the request, not the tenant admin")
 
 	// Nothing processes the request on submission: for a short while it
 	// stays pending, with no processing timestamps.
@@ -1323,11 +1325,11 @@ func TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel(t *testing.T) {
 
 	// Cancel it, naming another canceller in the query: the record names
 	// the authenticated caller instead. The DELETE runs as the tenant's
-	// admin (asGDPRCaller sends only POST and PUT as the system admin).
+	// admin, the caller of cluster.bearer.
 	req, err := http.NewRequest(http.MethodDelete, deletionURL+"?cancelled_by="+userID, nil)
 	require.NoError(t, err)
 
-	resp, err = cluster.inTenant(t, tenantID).rawDo(req)
+	resp, err = cluster.rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -1355,11 +1357,12 @@ func TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel(t *testing.T) {
 	assert.Equal(t, "cancelled", storedResult.Status)
 	assert.Equal(t, adminID, storedResult.CancelledBy, "The stored request should record the tenant admin as canceller")
 
-	// The request is no longer pending, so it cannot be cancelled again.
+	// The request is no longer pending, so the tenant's admin cannot cancel
+	// it again.
 	req, err = http.NewRequest(http.MethodDelete, deletionURL, nil)
 	require.NoError(t, err)
 
-	resp, err = cluster.inTenant(t, tenantID).rawDo(req)
+	resp, err = cluster.rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
