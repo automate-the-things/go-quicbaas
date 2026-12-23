@@ -172,9 +172,11 @@
 #     volume from main's read-only. A pool job scopes CI_HOST_CACHE by class.
 # (4) Hosted Go cache: classes lint (lint saves; lint-secure-analyzer,
 #     lint-vet and lint-gates restore), build (image), race (unit; leg 0
-#     saves) and passes (unit-pass; leg 0 saves). Every job restores; only a
-#     push to main saves, bounded by CI_GO_CACHE_MAX_MB 1200 (4 classes x 2
-#     generations x 1200 MB stays under the 10 GB repository limit).
+#     saves) and tag-passes (unit-pass; the unit-pass-standard leg saves).
+#     Every job restores; only a push to main saves. Each class has its own
+#     bound, CI_GO_CACHE_MAX_MB, above the size main's runs report. The bound
+#     counts uncompressed MB; the 10 GB repository limit counts compressed
+#     entries (#3437).
 # CI Gate checks toolchain as `once` (a skip passes, a failure fails) and
 # integration-image as `code`. testdata/ci-v185-tests.py (go-quicbaas's
 # adaptation) holds the cases.
@@ -2785,7 +2787,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -2995,7 +2997,7 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         env:
-          CI_GO_CACHE_MAX_MB: 1200   # CUSTOMIZE (go-quicbaas): 4 classes x 2 generations x 1200 MB stay under 10 GB
+          CI_GO_CACHE_MAX_MB: 6000   # CUSTOMIZE (go-quicbaas): uncompressed MB; main reports 4892 MB (#3437)
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
           find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
@@ -3211,7 +3213,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -3451,7 +3453,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -3746,7 +3748,7 @@ jobs:
         id: gocache
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: build   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: build   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -3800,7 +3802,7 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
         env:
-          CI_GO_CACHE_MAX_MB: 1200   # CUSTOMIZE (go-quicbaas): 4 classes x 2 generations x 1200 MB stay under 10 GB
+          CI_GO_CACHE_MAX_MB: 4000   # CUSTOMIZE (go-quicbaas): uncompressed MB; main reports 3171 MB (#3437)
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
           find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
@@ -4047,7 +4049,7 @@ jobs:
         id: gocache
         if: ${{ env.DOCS_ONLY != 'true' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: race   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: race   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -4138,7 +4140,7 @@ jobs:
         id: gobound
         if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && strategy.job-index == 0 }}
         env:
-          CI_GO_CACHE_MAX_MB: 1200   # CUSTOMIZE (go-quicbaas): 4 classes x 2 generations x 1200 MB stay under 10 GB
+          CI_GO_CACHE_MAX_MB: 2500   # CUSTOMIZE (go-quicbaas): uncompressed MB; main reports 1843 MB (#3437)
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
           find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
@@ -4606,7 +4608,7 @@ jobs:
         id: gocache
         if: ${{ env.DOCS_ONLY != 'true' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: passes   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: tag-passes   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
@@ -4658,9 +4660,9 @@ jobs:
 
       - name: Bound the hosted Go cache (v1.85.0)
         id: gobound
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && strategy.job-index == 0 }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && matrix.pass == 'unit-pass-standard' }}
         env:
-          CI_GO_CACHE_MAX_MB: 1200   # CUSTOMIZE (go-quicbaas): 4 classes x 2 generations x 1200 MB stay under 10 GB
+          CI_GO_CACHE_MAX_MB: 4000   # CUSTOMIZE (go-quicbaas): uncompressed MB; the standard pass's cache (#3437)
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$CI_GO_CACHE_DIR"
           find "$CI_GO_CACHE_DIR" -type f ! -newermt "@$((GO_CACHE_T0 - 7200))" -delete
@@ -4673,7 +4675,7 @@ jobs:
           echo "Go cache: $mb MB"
 
       - name: Save the hosted Go cache (v1.85.0)
-        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && strategy.job-index == 0 && steps.gobound.outputs.save == 'true' }}
+        if: ${{ steps.gocache.outputs.prefix != '' && steps.gorestore.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && matrix.pass == 'unit-pass-standard' && steps.gobound.outputs.save == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-cache
@@ -4925,7 +4927,7 @@ jobs:
         id: gocache
         if: ${{ steps.probe.outputs.has_target == 'true' && !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.server_url == 'https://github.com' && runner.environment == 'github-hosted' }}
         env:
-          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, passes: one class per build-flag set
+          GO_CACHE_JOB: lint   # CUSTOMIZE (go-quicbaas): lint, build, race, tag-passes: one class per build-flag set
         run: |
           tags=$(printf '%s' "$GO_BUILD_TAGS" | sha256sum | cut -c1-12)
           hash=$(scripts/ci-image-cache.sh hash toolchain)   # v1.85.2: no -pr/-main suffix
