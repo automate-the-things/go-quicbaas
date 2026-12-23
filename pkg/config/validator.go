@@ -668,14 +668,17 @@ func (v *Validator) validateCA(cfg *CAConfig) {
 }
 
 // caRootSubject is the common name and organization of a go-quicbaas root.
+// An empty organization is a root whose subject names none.
 type caRootSubject struct {
 	commonName   string
 	organization string
 }
 
-// caRootSubjects returns the root subject the server creates from cfg (an
-// empty name or organization takes the default, as the server's start does)
-// and the default root subject.
+// caRootSubjects returns the root subjects the server creates from cfg and
+// the default root subject. An empty name takes the default. An empty
+// organization takes the default on a standalone start, and is left out of
+// the subject when a cluster's first node creates the root, so both forms
+// are returned.
 func caRootSubjects(cfg *CAConfig) []caRootSubject {
 	def := DefaultCAConfig()
 	configured := caRootSubject{commonName: cfg.RootCommonName, organization: cfg.RootOrganization}
@@ -685,10 +688,14 @@ func caRootSubjects(cfg *CAConfig) []caRootSubject {
 	if configured.organization == "" {
 		configured.organization = def.RootOrganization
 	}
-	return []caRootSubject{
+	roots := []caRootSubject{
 		configured,
 		{commonName: def.RootCommonName, organization: def.RootOrganization},
 	}
+	if cfg.RootOrganization == "" {
+		roots = append(roots, caRootSubject{commonName: configured.commonName})
+	}
+	return roots
 }
 
 // checkTCGTrustAnchorFile reads one anchor file and checks every PEM block
@@ -697,7 +704,7 @@ func checkTCGTrustAnchorFile(path string, roots []caRootSubject) error {
 	if path == "" {
 		return fmt.Errorf("%w: the path is empty", ErrTCGAnchorUnreadable)
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // operator-configured anchor path
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrTCGAnchorUnreadable, path, err)
 	}
@@ -738,7 +745,13 @@ func isCARootSubject(cert *x509.Certificate, roots []caRootSubject) bool {
 		return false
 	}
 	for _, r := range roots {
-		if cert.Subject.CommonName == r.commonName && slices.Contains(cert.Subject.Organization, r.organization) {
+		if cert.Subject.CommonName != r.commonName {
+			continue
+		}
+		if r.organization == "" && len(cert.Subject.Organization) == 0 {
+			return true
+		}
+		if slices.Contains(cert.Subject.Organization, r.organization) {
 			return true
 		}
 	}

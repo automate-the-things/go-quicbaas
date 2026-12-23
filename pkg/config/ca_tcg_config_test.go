@@ -179,6 +179,7 @@ func TestValidateCA_TCGTrustAnchors(t *testing.T) {
 	leaf := newTCGTestCert(t, "TPM Manufacturer Leaf", "Example TPM Vendor", false, manufacturer)
 	defaultRoot := newTCGTestCert(t, "QuicBaaS Root CA", "QuicBaaS", true, nil)
 	customRoot := newTCGTestCert(t, "Acme Platform Root", "Acme", true, nil)
+	noOrgRoot := newTCGTestCert(t, "Acme Platform Root", "", true, nil)
 	keyBlock := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte{1, 2, 3}})
 	badCert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{1, 2, 3}})
 
@@ -285,6 +286,21 @@ func TestValidateCA_TCGTrustAnchors(t *testing.T) {
 			name:  "custom-subject root accepted under the default subject",
 			files: map[string][]byte{"root.pem": customRoot.pem},
 			paths: []string{"root.pem"},
+		},
+		{
+			name:      "go-quicbaas root with no organization, organization configured empty",
+			files:     map[string][]byte{"root.pem": noOrgRoot.pem},
+			paths:     []string{"root.pem"},
+			rootCN:    "Acme Platform Root",
+			wantErr:   ErrTCGAnchorIsPlatformRoot,
+			wantField: "ca.tcg.trust_anchor_paths[0]",
+		},
+		{
+			name:    "root with no organization accepted under a configured organization",
+			files:   map[string][]byte{"root.pem": noOrgRoot.pem},
+			paths:   []string{"root.pem"},
+			rootCN:  "Acme Platform Root",
+			rootOrg: "Acme",
 		},
 		{
 			name: "empty list accepted",
