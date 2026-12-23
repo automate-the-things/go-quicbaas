@@ -16,7 +16,8 @@ node. With no qrdb node it returns `BackupStoreUnavailableError`
 The server passes a nil raft node, so `CreateBackup` takes one whole-store
 snapshot as shard `wholeStoreShardID` (0), `NumShards` 1, with zero Raft index
 and term. With a raft node the manager snapshots each shard the node reports.
-`RestoreBackup` writes each record back with `Set`, honours
+`RestoreBackup` writes the records back through the adapter's `WriteBatch`
+(chunks of at most 512 records or 2 MiB, one Raft proposal each), honours
 `RestoreOptions.SkipExisting`, and deletes nothing, so keys created after the
 backup remain. `Compact`, `Flush` and `Close` on the adapter are no-ops: the
 node owns its storage.
@@ -34,7 +35,7 @@ QuicBaaS node configures a durable sink for it.
 | `(*BackupManager).RestoreBackup(ctx, id, *RestoreOptions)` | `VerifyChecksum`, `TargetShards`, `SkipExisting`. |
 | `(*BackupManager).VerifyBackup(ctx, id)` | Returns `*VerificationResult` (`Valid`, `ChecksumValid`, `Message`, `Errors`). |
 | `(*BackupManager).ListBackups(ctx, limit)`, `DeleteBackup(ctx, id)` | — |
-| `(*BackupManager).ApplyRetentionPolicy(ctx)` | Applies `Schedule.RetentionPolicy`. |
+| `(*BackupManager).ApplyRetentionPolicy(ctx)` | Applies `Schedule.RetentionPolicy` by `MaxBackups` and `MaxAge`; the `Keep*` fields are not applied. |
 | `StopScheduledBackups`, `GetNextScheduledBackup`, `IsSchedulerRunning`, `Close` | Scheduler control and shutdown. |
 | `ValidateBackupID`, `ValidateBackupPrefix` | Reject IDs and prefixes that could leave the backup directory. |
 | `NewStorageBackend(*Config)` | Opens the backup object store through go-qrdb's object-storage engine. |
