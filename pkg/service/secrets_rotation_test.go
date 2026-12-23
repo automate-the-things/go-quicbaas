@@ -441,6 +441,82 @@ func TestSecretsService_RetentionOnlyEditKeepsDeadline(t *testing.T) {
 	assert.True(t, got.Policy.NextRotation.After(deadline.Add(time.Hour)), "a new interval schedules from now, got %s", got.Policy.NextRotation)
 }
 
+// A retention-only edit that loses its conditional write to a writer that
+// moved the deadline is retried, and the retry keeps the deadline stored by
+// that writer: the deadline is chosen against the version the write
+// supersedes, never one read before a conflict.
+func TestSecretsService_RetentionOnlyEditKeepsDeadlineAfterConflict(t *testing.T) {
+	t.Parallel()
+	const path = "tenant/acme/db/conflict"
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	require.NoError(t, err)
+	wrapped := &interleavingSecretsManager{Manager: mgr}
+	svc := newSecretsService(wrapped, newMockLogger())
+	acme := tenantctx.WithTenant(context.Background(), "acme")
+	first := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
+	moved := first.Add(20 * time.Minute)
+	storeWithPolicy(t, svc, acme, "db/conflict", &SecretRotationPolicy{Enabled: true, Interval: time.Hour, NextRotation: first})
+
+	sys := tenantctx.WithSystem(context.Background())
+	interleaved := false
+	wrapped.before = func() {
+		interleaved = true
+		meta := rotationSpecMetadata()
+		meta[secretRotationEnabledKey] = "true"
+		meta[secretRotationIntervalKey] = time.Hour.String()
+		meta[secretRotationNextKey] = moved.Format(time.RFC3339Nano)
+		require.NoError(t, mgr.Store(sys, path, map[string][]byte{"data": []byte("rotated")}, meta))
+	}
+	resp, err := svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/conflict",
+		Policy: &SecretRotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 3}})
+	require.NoError(t, err)
+	require.True(t, interleaved, "the edit's first write was not interleaved")
+
+	assert.True(t, resp.Policy.NextRotation.Equal(moved), "the response reports %s, not the deadline the write kept", resp.Policy.NextRotation)
+	data, meta, err := mgr.Get(sys, path)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("rotated"), data["data"], "the interleaved write is not overwritten")
+	stored, err := time.Parse(time.RFC3339Nano, meta[secretRotationNextKey])
+	require.NoError(t, err)
+	assert.True(t, stored.Equal(moved), "the retried edit stored deadline %s, want the interleaved writer's %s", stored, moved)
+	assert.Equal(t, "3", meta[secretRotationRetainKey], "the retried edit applied the retention")
+}
+
+// A policy edit and the rotation scan read rotation_enabled the same way: a
+// stored policy the scan rotates (any spelling strconv.ParseBool reads as
+// true) keeps its deadline through a retention-only edit, and one the scan
+// skips does not.
+func TestSecretsService_RetentionOnlyEditReadsEnabledAsTheScanDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		stored string
+		kept   bool
+	}{
+		{"true", true}, {"TRUE", true}, {"True", true}, {"1", true}, {"t", true},
+		{"false", false}, {"0", false}, {"", false}, {"yes", false},
+	} {
+		t.Run("enabled="+tc.stored, func(t *testing.T) {
+			t.Parallel()
+			svc, mgr := newRotationTestService(t)
+			acme := tenantctx.WithTenant(context.Background(), "acme")
+			sys := tenantctx.WithSystem(context.Background())
+			deadline := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
+			meta := rotationSpecMetadata()
+			meta[secretRotationEnabledKey] = tc.stored
+			meta[secretRotationIntervalKey] = time.Hour.String()
+			meta[secretRotationNextKey] = deadline.Format(time.RFC3339Nano)
+			require.NoError(t, mgr.Store(sys, "tenant/acme/db/spelled", map[string][]byte{"data": []byte("x")}, meta))
+
+			assert.Equal(t, tc.kept, secretRotationDue(meta, deadline), "the scan's reading of %q", tc.stored)
+			resp, err := svc.SetRotationPolicy(acme, &SetRotationPolicyRequest{SecretID: "db/spelled",
+				Policy: &SecretRotationPolicy{Enabled: true, Interval: time.Hour, RetainVersions: 3}})
+			require.NoError(t, err)
+			assert.Equal(t, tc.kept, resp.Policy.NextRotation.Equal(deadline),
+				"stored rotation_enabled=%q: deadline %s, stored %s", tc.stored, resp.Policy.NextRotation, deadline)
+		})
+	}
+}
+
 // Rotation deadlines keep their fractional seconds: the first deadline the
 // service schedules, a deadline set by the caller, and the deadline each
 // rotation advances to are all kept to the nanosecond.

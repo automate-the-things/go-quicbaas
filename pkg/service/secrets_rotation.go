@@ -58,8 +58,16 @@ func rotationKeep(metadata map[string]string) int {
 // interval with a readable deadline, that deadline is kept, so an edit that
 // changes only retention never moves the next rotation; otherwise the first
 // deadline is one interval from now.
+// rotationPolicyEnabled reports whether metadata carries an enabled rotation
+// policy. It is the one reading of rotation_enabled: the scan rotates exactly
+// the policies a policy edit treats as enabled.
+func rotationPolicyEnabled(metadata map[string]string) bool {
+	enabled, err := strconv.ParseBool(metadata[secretRotationEnabledKey])
+	return err == nil && enabled
+}
+
 func rotationDeadlineToKeep(metadata map[string]string, interval time.Duration) time.Time {
-	if metadata[secretRotationEnabledKey] == "true" {
+	if rotationPolicyEnabled(metadata) {
 		if stored, err := time.ParseDuration(metadata[secretRotationIntervalKey]); err == nil && stored == interval {
 			if next, err := time.Parse(time.RFC3339Nano, metadata[secretRotationNextKey]); err == nil && !next.IsZero() {
 				return next.UTC()
@@ -266,7 +274,7 @@ func (s *secretsService) RotateDueSecrets(ctx context.Context) (*schedulerhandle
 // secretRotationDue reports whether metadata carries an enabled rotation
 // policy whose next rotation is at or before now.
 func secretRotationDue(metadata map[string]string, now time.Time) bool {
-	if enabled, _ := strconv.ParseBool(metadata[secretRotationEnabledKey]); !enabled {
+	if !rotationPolicyEnabled(metadata) {
 		return false
 	}
 	next, err := time.Parse(time.RFC3339Nano, metadata[secretRotationNextKey])
