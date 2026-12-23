@@ -89,6 +89,11 @@ func (m *Module) MCPToolPermissions() map[string]qrdbsdk.Permission {
 // lazy backend resolution.
 func (m *Module) mcpToolHandler(spec mcpapi.ToolSpec) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		if spec.Resource != "" && spec.Action != "" {
+			if err := m.requireSecurityOfficer(ctx, qrdbsdk.Permission(spec.Resource+":"+spec.Action)); err != nil {
+				return mcpapi.ToolErrorResult(m.log, spec.Name, err), nil
+			}
+		}
 		backend := m.resolveMCP()
 		if backend == nil {
 			return mcpapi.ToolErrorResult(m.log, spec.Name, &SurfaceComposingError{Surface: "mcp surface"}), nil
