@@ -103,14 +103,21 @@ func runWithDaemon(m *testing.M) int {
 	return code
 }
 
-// startDaemon writes the fixture certificates to certsDir (or adopts the set
-// already there) and starts quicbaasd with every transport on, on a fresh data
-// dir under root, with extraConfig appended to its configuration. No `quicbaasd init` runs: first boot
-// happens in start, which binds the fixture admin certificate through the
-// config's auth.bootstrap_admin_piv_cert_path, as the docker stack does. A non-nil daemon is returned
-// whenever the process was started, so the caller can stop it and print its
-// log even when readiness failed.
+// startDaemon starts a standalone node: startDaemonAs with the verb `start`.
 func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
+	return startDaemonAs(root, certsDir, extraConfig, "start")
+}
+
+// startDaemonAs writes the fixture certificates to certsDir (or adopts the
+// set already there) and starts quicbaasd with every transport on, on a fresh
+// data dir under root, with extraConfig appended to its configuration. verb is
+// the quicbaasd verb: `start` for a standalone node, `cluster` for one node
+// with Raft; extraArgs follow the common flags. No `quicbaasd init` runs:
+// first boot happens in the verb, which binds the fixture admin certificate
+// through the config's auth.bootstrap_admin_piv_cert_path, as the docker stack
+// does. A non-nil daemon is returned whenever the process was started, so the
+// caller can stop it and print its log even when readiness failed.
+func startDaemonAs(root, certsDir, extraConfig, verb string, extraArgs ...string) (*daemon, error) {
 	binary, err := resolveDaemonBinary()
 	if err != nil {
 		return nil, err
@@ -161,15 +168,17 @@ func startDaemon(root, certsDir, extraConfig string) (*daemon, error) {
 	}
 	d.logFile = logFile
 
-	cmd := exec.Command(binary, // #nosec G204 -- test-built args
-		"start",
+	args := []string{
+		verb,
 		"--config", cfgPath,
 		"--data-dir", dataDir,
 		"--log-level", "info",
 		"--http-port", fmt.Sprint(d.restPort),
 		"--grpc-port", fmt.Sprint(d.grpcPort),
 		"--unix-socket", d.socket,
-	)
+	}
+	args = append(args, extraArgs...)
+	cmd := exec.Command(binary, args...) // #nosec G204 -- test-built args
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Env = daemonEnv(d, dataDir)
@@ -282,12 +291,22 @@ func daemonEnv(d *daemon, dataDir string) []string {
 }
 
 // exportEnvironment points test/integration/cli and helpers at the daemon:
-// every transport's address, the fixture CA and the system admin's
-// certificate.
+// it sets each entry of d.environment().
 func exportEnvironment(d *daemon) error {
+	for k, v := range d.environment() {
+		if err := os.Setenv(k, v); err != nil {
+			return fmt.Errorf("export %s: %w", k, err)
+		}
+	}
+	return nil
+}
+
+// environment is what points test/integration/cli and helpers at d: every
+// transport's address, the fixture CA and the system admin's certificate.
+func (d *daemon) environment() map[string]string {
 	ca := certfixture.CACertPath(d.certsDir)
 	rest := fmt.Sprintf("https://127.0.0.1:%d", d.restPort)
-	vars := map[string]string{
+	return map[string]string{
 		"QUICBAAS_NODE1_URL":         rest,
 		helpers.IntegrationCAFileEnv: ca,
 		"QUICBAAS_TEST_CERTS_DIR":    d.certsDir,
@@ -303,12 +322,6 @@ func exportEnvironment(d *daemon) error {
 		"QUICBAAS_UNIX_SOCKET":       d.socket,
 		"QUICBAAS_UNIX_ENABLED":      "true",
 	}
-	for k, v := range vars {
-		if err := os.Setenv(k, v); err != nil {
-			return fmt.Errorf("export %s: %w", k, err)
-		}
-	}
-	return nil
 }
 
 // waitReady polls REST readiness with the fixture CA, then the gRPC port and
