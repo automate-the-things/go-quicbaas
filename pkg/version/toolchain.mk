@@ -51,9 +51,9 @@ GH_SHA256_AARCH64 := 46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f446
 # The image builds it from source with GO_TOOL_DEPENDENCY_FLOORS: the release binaries link vulnerable modules.
 GITLEAKS_VERSION := v8.30.1
 # protoc, so a project with .proto files regenerates code inside the worker image.
-PROTOC_VERSION := 36.2
-PROTOC_SHA256_X86_64 := 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
-PROTOC_SHA256_AARCH64 := 8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f3f1852f6a
+PROTOC_VERSION := 37.1
+PROTOC_SHA256_X86_64 := 46f17ec11a31c78aee697c1e588924b8a3c85d72ffbd10690f6b617a331e4bd8
+PROTOC_SHA256_AARCH64 := 9a7af4dd2e1fbfd72d84cf8c98733198d0aae28966871e57dca5e90236cc7462
 # protoc-gen-go and protoc-gen-go-grpc, each `go install`ed at its own pin.
 PROTOC_GEN_GO_VERSION := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
