@@ -19,7 +19,6 @@ This document provides comprehensive documentation for all QuicBaaS services, th
    - [Cache Service](#cache-service)
 3. [Security Services](#security-services)
    - [Auth Service](#auth-service)
-   - [Seal Service](#seal-service)
    - [KMS Service](#kms-service)
    - [Secrets Service](#secrets-service)
    - [Crypto Service](#crypto-service)

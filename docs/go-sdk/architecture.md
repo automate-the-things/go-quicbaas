@@ -1,11 +1,10 @@
 # Go SDK — Architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
-> Design, component boundaries and data flow. Feature folder: `docs/go-sdk/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
 
 ## Overview
 
-The QuicBaaS Go SDK uses a layered architecture with transport abstraction, allowing applications to switch between gRPC, REST, QUIC, MCP, and Embedded protocols without changing business logic. The SDK provides both a unified client interface and standalone domain-specific clients.
+The Go SDK puts its clients over one transport interface, so an application switches between gRPC, REST, QUIC, Unix, MCP and embedded without changing its calls. It offers one `Client` with accessors, and standalone clients built over a transport.
 
 ## Components
 
@@ -18,14 +17,10 @@ The QuicBaaS Go SDK uses a layered architecture with transport abstraction, allo
 │                        quicbaas.Client                               │
 │                      (Unified Client)                                │
 ├─────────────────────────────────────────────────────────────────────┤
-│  ┌─────┐ ┌───────┐ ┌─────┐ ┌─────────┐ ┌────────┐ ┌──────────────┐ │
-│  │ KV  │ │Secrets│ │ KMS │ │ Crypto  │ │ Vector │ │  TimeSeries  │ │
-│  └──┬──┘ └───┬───┘ └──┬──┘ └────┬────┘ └───┬────┘ └──────┬───────┘ │
-│     │        │        │         │          │             │         │
-│  ┌──┴────────┴────────┴─────────┴──────────┴─────────────┴──┐      │
-│  │                    Domain Clients                         │      │
-│  │   (Batch, Transaction, Query, Cluster, Health, Seal,     │      │
-│  │    Auth, Backup)                                          │      │
+│  Groups: CoreData() ClusterMgmt() Security() Identity() Search()     │
+│          Storage() Async() AI() Compute() ...                        │
+│  ┌───────────────────────────────────────────────────────────┐      │
+│  │      Domain clients (sdk/go/client/<package>)              │      │
 │  └──────────────────────────┬────────────────────────────────┘      │
 └─────────────────────────────┼───────────────────────────────────────┘
                               │
@@ -84,7 +79,7 @@ type Transport interface {
 }
 ```
 
-All six transports implement this interface. The MCP transport maps service/method pairs to JSON-RPC tool calls (`quicbaas_<service>_<method>`). The Embedded transport dispatches directly to `service.QuicBaaS` handler functions via O(1) map lookup with no serialization.
+All six transports implement this interface. The MCP transport maps a service and method to a tool name, `quicbaas_<service>_<method>` with the method in snake case; some tools are named `quicbaas_<method>`. The embedded transport looks the method up in a handler map and calls `service.QuicBaaS` in-process, with no serialization.
 
 ### Hybrid Client Pattern
 
@@ -94,14 +89,14 @@ The SDK supports two usage patterns:
 ```go
 client, _ := quicbaas.NewClient("localhost:50051")
 client.KV().Put(ctx, req)
-client.KMS().GenerateKey(ctx, req)
-client.Secrets().Store(ctx, req)
+client.Security().KMS().GenerateKey(ctx, req)
+client.Security().Secrets().Store(ctx, req)
 ```
 
 **2. Standalone Clients** - Individual domain clients:
 ```go
-transport, _ := grpc.NewTransport("localhost:50051")
-kvClient := kv.NewClient(transport)
+t, _ := grpc.New(&transport.Config{Address: "localhost:50051"})
+kvClient := kv.NewClient(t)
 kvClient.Put(ctx, req)
 ```
 
@@ -153,73 +148,42 @@ For MCP transport, use `WithMCP()` with an HTTP address. For Embedded transport,
 └─────────────────────────────────────────────────────────────────┘
 ```
 
-### Retry with Backoff
+### Retry with backoff
 
-```
-Request Failed
-     │
-     ▼
-┌─────────────┐
-│ Retryable?  │──No──▶ Return Error
-└──────┬──────┘
-       │ Yes
-       ▼
-┌─────────────┐
-│ Max Retries │──Yes──▶ Return Error
-│  Exceeded?  │
-└──────┬──────┘
-       │ No
-       ▼
-┌─────────────┐
-│    Wait     │  Backoff: min(baseDelay * 2^attempt, maxDelay)
-│  (backoff)  │
-└──────┬──────┘
-       │
-       ▼
-    Retry Request
-```
+A transport retries a request that failed with a retryable error, up to `MaxRetries` times (default 3). The wait starts at `RetryBackoff` (default 100ms) and doubles after each attempt, up to `MaxRetryBackoff` (default 5s).
 
 ## Error Handling
 
-### Typed Errors
+### Typed errors
 
-All errors are typed for programmatic handling:
+Package `sdk/go/errors` returns `*QBError`:
 
 ```go
-type QRDBError struct {
-    Code      ErrorCode
-    Op        string                 // Operation that failed
-    Err       error                  // Underlying error
-    Context   map[string]interface{} // Additional context
-    Retryable bool                   // Can be retried
+type QBError struct {
+    Code    ErrorCode
+    Op      string                 // operation that failed
+    Message string
+    Err     error                  // underlying error
+    Context map[string]interface{} // additional context
 }
 ```
 
-### Error Codes
+### Retryable codes
 
-| Code | Description | Retryable |
-|------|-------------|-----------|
-| `NotFound` | Resource not found | No |
-| `AlreadyExists` | Resource already exists | No |
-| `InvalidInput` | Invalid request parameters | No |
-| `Timeout` | Operation timed out | Yes |
-| `Unavailable` | Service unavailable | Yes |
-| `Unauthorized` | Authentication failed | No |
-| `Forbidden` | Permission denied | No |
-| `Internal` | Internal server error | Sometimes |
+`IsRetryable(err)` is true for `CodeUnavailable`, `CodeTimeout`, `CodeResourceExhausted` and `CodeRateLimited`, and false for every other code. [api.md](api.md#errors) lists the codes.
 
-### Error Helpers
+### Error helpers
 
 ```go
 if errors.IsNotFound(err) {
-    // Handle not found
+    // not found
 }
 
 if errors.IsRetryable(err) {
-    // Safe to retry
+    // safe to retry
 }
 
-code := errors.Code(err)  // Get error code
+code := errors.Code(err)
 ```
 
 ## Watch Architecture
@@ -272,7 +236,7 @@ The watch system provides real-time change notifications:
 
 ### mTLS Authentication
 
-The SDK uses mutual TLS for authentication. API keys are not supported.
+The SDK authenticates with mutual TLS, or with a bearer token set by `WithAuthToken` (REST, gRPC, QUIC, Unix) or `WithMCPAuthToken` and `WithMCPCredentials` (MCP). `WithInsecure` is refused.
 
 ```
 ┌─────────────┐                           ┌─────────────┐
@@ -300,41 +264,18 @@ client, err := quicbaas.NewClient("localhost:50051",
 
 ```
 sdk/go/
-├── quicbaas.go           # Unified client entry point
+├── quicbaas.go           # Client and NewClient
+├── services*.go          # Accessor groups (Security(), Identity(), ...)
 ├── options.go            # Client options
 ├── doc.go                # Package documentation
 │
-├── transport/            # Transport abstraction
-│   ├── transport.go      # Transport interface
-│   ├── address.go        # Address parsing
-│   ├── tls.go            # TLS helpers
-│   ├── grpc/             # gRPC implementation
-│   ├── rest/             # REST implementation
-│   ├── quic/             # QUIC implementation
-│   ├── unix/             # Unix socket implementation
-│   ├── mcp/              # MCP (Model Context Protocol) implementation
-│   └── embedded/         # Embedded in-process implementation
+├── transport/            # Transport interface, address parsing, TLS
+│   ├── grpc/  rest/  quic/  unix/  mcp/  embedded/
 │
-├── client/               # Domain clients
-│   ├── kv/               # Key-value with Watch
-│   ├── batch/            # Batch operations
-│   ├── transaction/      # Transactions
-│   ├── query/            # Queries
-│   ├── cluster/          # Cluster management
-│   ├── health/           # Health checks
-│   ├── auth/             # Authentication
-│   ├── seal/             # Seal/unseal
-│   ├── kms/              # Key management
-│   ├── secrets/          # Secrets
-│   ├── crypto/           # Crypto operations
-│   ├── vector/           # Vector search
-│   ├── timeseries/       # Time-series
-│   └── backup/           # Backup/restore
+├── client/               # One package per area; see api.md
 │
-├── errors/               # Error types
-│   ├── errors.go
-│   └── codes.go
-│
-└── internal/             # Internal packages
-    └── proto/            # Proto converters
+├── errors/               # QBError, ErrorCode (errors.go, codes.go)
+├── tenantctx/            # Tenant context
+├── secret/               # Secret values
+└── xkms/                 # go-xkms re-exports
 ```
