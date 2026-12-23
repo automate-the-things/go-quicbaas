@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -2095,18 +2096,6 @@ func TestPolicyCRUD_AllProtocols(t *testing.T) {
 
 			policyName := fmt.Sprintf("policy-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// The gRPC policy RPCs take tenants:create/read/delete, a
-			// cross-scope grant only the system tenant holds, and the gRPC
-			// handlers give the system tenant no lift into another tenant
-			// (tenantctx.Target, #1150). The tenant's own admin is refused,
-			// as TestCLIPolicyApply asserts for a tenant session.
-			if expectCrossScopeRefusedOnGRPC(t, protocol, func() error {
-				_, err := client.CreatePolicy(ctx, tenantID, policyName, "Test Policy")
-				return err
-			}) {
-				return
-			}
-
 			// Create
 			t.Run("Create", func(t *testing.T) {
 				policy, err := client.CreatePolicy(ctx, tenantID, policyName, "Test Policy")
@@ -2167,14 +2156,16 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "MFA Test Tenant")
 			defer endTenant()
 
-			email := fmt.Sprintf("mfa-user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
-
-			user, err := client.CreateUser(ctx, tenantID, email, "MFA Test User")
-			require.NoError(t, err)
-			userID := strconv.FormatUint(user.ID, 10)
+			// An administrator may not enroll another account's MFA: the
+			// user, an administrator of the tenant, enrolls and cancels its
+			// own.
+			user := enrollPIVUser(t, cluster.asResolver(t, tenantID), tenantID,
+				"mfa-"+strings.ToLower(string(protocol))+"-"+generateUniqueUsername(),
+				builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
+			userID := user.id
 
 			// The system principal is refused the tenant's MFA state: the
-			// status reads and the cancel act as the tenant's admin.
+			// status reads act as the tenant's admin.
 			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
 			defer endAdmin()
 
@@ -2184,6 +2175,9 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			}) {
 				return
 			}
+
+			self := mfaSelfClient(ctx, t, protocol, cluster, user)
+			defer self.Close()
 
 			// Get MFA Status (not enrolled)
 			t.Run("StatusNotEnrolled", func(t *testing.T) {
@@ -2196,7 +2190,7 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			// Begin MFA Enrollment
 			var enrollmentID string
 			t.Run("BeginEnrollment", func(t *testing.T) {
-				id, secret, err := client.BeginMFAEnrollment(ctx, tenantID, userID, "totp")
+				id, secret, err := self.BeginMFAEnrollment(ctx, tenantID, userID, "totp")
 				require.NoError(t, err, "Failed to begin MFA enrollment via %s", protocol)
 				assert.NotEmpty(t, id, "Enrollment ID should not be empty")
 				assert.NotEmpty(t, secret, "Secret should not be empty")
@@ -2205,7 +2199,7 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 
 			// Cancel MFA Enrollment
 			t.Run("CancelEnrollment", func(t *testing.T) {
-				err := admin.CancelMFAEnrollment(ctx, tenantID, userID, enrollmentID)
+				err := self.CancelMFAEnrollment(ctx, tenantID, userID, enrollmentID)
 				require.NoError(t, err, "Failed to cancel MFA enrollment via %s", protocol)
 
 				// Verify still not enrolled
@@ -2214,6 +2208,26 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 				assert.False(t, enabled, "MFA should not be enabled after cancellation")
 			})
 		})
+	}
+}
+
+// mfaSelfClient returns the REST or QUIC client that acts as user itself, for
+// the MFA calls an account makes on its own behalf.
+func mfaSelfClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, user pivUser) ProtocolClient {
+	t.Helper()
+	self := pivUserView(t, cluster, user)
+	switch protocol {
+	case ProtocolREST:
+		return NewRESTClient(t, self)
+	case ProtocolQUIC:
+		bearer, err := self.bearer(ctx)
+		require.NoError(t, err, "[%s] bearer of user %s", protocol, user.id)
+		quicClient, err := NewQUICClient(cluster.quicEndpoint, bearer)
+		require.NoError(t, err, "[%s] QUIC client as user %s", protocol, user.id)
+		return quicClient
+	default:
+		t.Fatalf("[%s] no self client: the gRPC transports refuse MFA calls", protocol)
+		return nil
 	}
 }
 
