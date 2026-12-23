@@ -40,6 +40,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/pluginns"
@@ -72,8 +73,9 @@ const (
 var manifests embed.FS
 
 var (
-	dnsLabel   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	permission = regexp.MustCompile(`^[a-z][a-z0-9_]*(:[a-z][a-z0-9_]*)+$`)
+	dnsLabel      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	permission    = regexp.MustCompile(`^[a-z][a-z0-9_]*(:[a-z][a-z0-9_]*)+$`)
+	contractRange = regexp.MustCompile(`^(>=|<=|>|<|=)?\d+(\.\d+){1,2}( (>=|<=|>|<|=)?\d+(\.\d+){1,2})*$`)
 )
 
 // Unit is one first-party service outside the core, run as a unit of the
@@ -295,6 +297,12 @@ func loadUnit(fsys fs.FS, name string) (Unit, error) {
 	return u, nil
 }
 
+// isSemver reports whether v is a full semantic version MAJOR.MINOR.PATCH
+// with a leading v.
+func isSemver(v string) bool {
+	return semver.IsValid(v) && semver.Canonical(v)+semver.Build(v) == v
+}
+
 func checkPlugin(file, name string, pm *PluginManifest) error {
 	refuse := func(field, reason string) error {
 		return &ManifestError{File: file, Field: field, Reason: reason}
@@ -306,8 +314,12 @@ func checkPlugin(file, name string, pm *PluginManifest) error {
 		return refuse("id", fmt.Sprintf("is %q, want %q", pm.ID, pluginIDPrefix+name))
 	case strings.TrimSpace(pm.Version) == "":
 		return refuse("version", "is empty")
+	case !isSemver("v" + pm.Version):
+		return refuse("version", fmt.Sprintf("is %q, want a semantic version MAJOR.MINOR.PATCH", pm.Version))
 	case strings.TrimSpace(pm.Contract) == "":
 		return refuse("contract", "is empty")
+	case !contractRange.MatchString(pm.Contract):
+		return refuse("contract", fmt.Sprintf("is %q, want a version range such as \">=1.0 <2.0\"", pm.Contract))
 	case len(pm.Runs) == 0:
 		return refuse("runs", "is empty")
 	case pm.Scope != "system":
@@ -316,6 +328,8 @@ func checkPlugin(file, name string, pm *PluginManifest) error {
 		return refuse("tenancy", fmt.Sprintf("is %q, want tenant or shared", pm.Tenancy))
 	case strings.TrimSpace(pm.Isolation) == "":
 		return refuse("isolation", "is empty")
+	case pm.Isolation != "container" && pm.Isolation != "vm" && pm.Isolation != "confidential-vm":
+		return refuse("isolation", fmt.Sprintf("is %q, want container, vm or confidential-vm", pm.Isolation))
 	case len(pm.Units) != 1 || pm.Units[0] != unitTemplateFile:
 		return refuse("units", fmt.Sprintf("is %v, want [%s]: one unit per service", pm.Units, unitTemplateFile))
 	case len(pm.Permissions.Calls) == 0:
