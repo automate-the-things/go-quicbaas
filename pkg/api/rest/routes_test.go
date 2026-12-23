@@ -188,7 +188,9 @@ import (
 // under objstore:get, objstore:put and objstore:delete.
 // MINUS 11 for the removed cluster status, shards, leader, nodes and
 // rebalance routes; go-qrdb's cluster services replace them.
-const baseRouteTableSize = 700
+// MINUS 7 for the path-addressed DEK routes (/api/v1/kms/deks…), retired by
+// row #1653 (R4, owner decision 2026-12-09).
+const baseRouteTableSize = 693
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
