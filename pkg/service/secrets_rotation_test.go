@@ -448,7 +448,7 @@ func TestSecretsService_RetentionOnlyEditKeepsDeadline(t *testing.T) {
 func TestSecretsService_RetentionOnlyEditKeepsDeadlineAfterConflict(t *testing.T) {
 	t.Parallel()
 	const path = "tenant/acme/db/conflict"
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend(), AtRestEncrypted: true})
 	require.NoError(t, err)
 	wrapped := &interleavingSecretsManager{Manager: mgr}
 	svc := newSecretsService(wrapped, newMockLogger())
