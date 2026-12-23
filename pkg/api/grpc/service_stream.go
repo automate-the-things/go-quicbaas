@@ -30,18 +30,18 @@ import (
 // the server log, where an operator can act on it.
 const errMsgServerFailure = "the request could not be completed"
 
-// requestErrorCodes are the error classes that describe the caller's request,
-// so their text is safe and useful to echo. It is the set REST echoes; every
-// other class, including any added later, gets errMsgServerFailure.
-var requestErrorCodes = map[errors.ErrorCode]bool{
-	errors.ErrNotFound:          true,
-	errors.ErrInvalidInput:      true,
-	errors.ErrValidation:        true,
-	errors.ErrUnauthorized:      true,
-	errors.ErrForbidden:         true,
-	errors.ErrCrossTenantAccess: true,
-	errors.ErrConflict:          true,
-	errors.ErrAlreadyExists:     true,
+// serverStatusCodes are the gRPC codes that describe the server rather than
+// the caller's request. A status error carrying one of them, whoever built it
+// (a sink, a store, a peer), keeps its code but not its text: the text is
+// that component's, and may name a path, a peer or a shard. Every other code
+// describes the request, as errors.DescribesRequest's classes do, and keeps
+// its text.
+var serverStatusCodes = map[codes.Code]bool{
+	codes.Unknown:           true,
+	codes.Internal:          true,
+	codes.Unavailable:       true,
+	codes.DataLoss:          true,
+	codes.ResourceExhausted: true,
 }
 
 // startServiceStream runs a streaming service call in its own goroutine and
@@ -75,8 +75,14 @@ func toSanitizedServiceError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if _, ok := status.FromError(err); ok {
-		return err
+	if st, ok := status.FromError(err); ok {
+		// A wrapped status is found too; either way a server-class status
+		// is rebuilt from its code alone, so its upstream message and
+		// details never reach the caller.
+		if serverStatusCodes[st.Code()] {
+			return status.Error(st.Code(), errMsgServerFailure)
+		}
+		return st.Err()
 	}
 	if stderrors.Is(err, context.Canceled) || stderrors.Is(err, context.DeadlineExceeded) {
 		return status.FromContextError(err).Err()
@@ -86,7 +92,10 @@ func toSanitizedServiceError(err error) error {
 	if !stderrors.As(err, &qbErr) {
 		return status.Error(codes.Internal, errMsgServerFailure)
 	}
-	if requestErrorCodes[qbErr.Code] {
+	// The request classes are REST's (errors.DescribesRequest): one list, so
+	// a class REST echoes is echoed here, and a class added later is
+	// sanitized on both until someone decides it is safe.
+	if errors.DescribesRequest(qbErr.Code) {
 		return toProtoError(qbErr)
 	}
 	return status.Error(errorCodeToGRPCCode(qbErr.Code), errMsgServerFailure)

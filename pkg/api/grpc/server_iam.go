@@ -2381,7 +2381,7 @@ func convertIAMError(err error) error {
 		return status.Error(codes.Internal, errMsgServerFailure)
 	}
 	message := dErr.Error()
-	if !requestErrorCodes[dErr.Code] {
+	if !errors.DescribesRequest(dErr.Code) {
 		message = errMsgServerFailure
 	}
 

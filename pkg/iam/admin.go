@@ -194,10 +194,11 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 		return nil, err
 	}
 
-	// The audit record is written BEFORE the grant is stored, so no
-	// assignment is ever usable without the record of who granted it
-	// (#3060, SPEC row audit-record-before-grant). A failed audit write
-	// leaves nothing behind: the grant was never stored.
+	// The attempt is recorded BEFORE the grant is stored, and resolved
+	// once storage confirms what happened (recordAuditedGrant, #3060).
+	if m.auditLogger == nil {
+		return nil, ErrAdminAuditLoggerRequired
+	}
 	auditID, err := generateAuditLogID()
 	if err != nil {
 		return nil, err
@@ -209,7 +210,7 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 		Action:    "admin.assignment.create",
 		EventType: AuditEventUserManagement,
 		Category:  AuditCategoryAdministration,
-		Outcome:   AuditOutcomeSuccess,
+		Outcome:   AuditOutcomePending,
 		Actor: &AuditActor{
 			UserID: opts.GrantedBy,
 		},
@@ -223,21 +224,14 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 			"tenant_ids":     opts.TenantIDs,
 		},
 	}
-	if err := m.logAuditEvent(ctx, event); err != nil {
-		return nil, api.NewOperationFailedError("audit admin.assignment.create", err)
+	err = m.recordAuditedGrant(ctx, event, "create assignment",
+		func(ctx context.Context) error { return m.adminStorage.CreateAssignment(ctx, assignment) },
+		func(ctx context.Context) (bool, error) {
+			return grantPersisted(func() (*AdminAssignment, error) { return m.adminStorage.GetAssignment(ctx, assignmentID) })
+		})
+	if err != nil {
+		return nil, err
 	}
-
-	// Store assignment. A failed store leaves a record of a grant that
-	// never took effect: it is corrected by a failure record naming the
-	// same assignment, so the trail reads what happened.
-	if err := m.adminStorage.CreateAssignment(ctx, assignment); err != nil {
-		storeErr := api.NewOperationFailedError("create assignment", err)
-		if auditErr := m.logAuditOutcomeFailure(ctx, event); auditErr != nil {
-			return nil, errors.Join(storeErr, auditErr)
-		}
-		return nil, storeErr
-	}
-
 	return assignment, nil
 }
 
@@ -890,11 +884,8 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 		AuditLogID:     auditID,
 	}
 
-	// The audit record of the session start is written BEFORE the session
-	// is stored, so no impersonation session is ever usable without the
-	// record of who opened it (#3060, SPEC row audit-record-before-grant).
-	// A failed audit write leaves nothing behind: the session was never
-	// stored.
+	// The attempt is recorded BEFORE the session is stored, and resolved
+	// once storage confirms what happened (recordAuditedGrant, #3060).
 	event := &AuditEvent{
 		ID:                     session.AuditLogID,
 		TenantID:               opts.TenantID,
@@ -902,7 +893,7 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 		Action:                 "admin.impersonation.start",
 		EventType:              AuditEventSessionEvent,
 		Category:               AuditCategorySecurity,
-		Outcome:                AuditOutcomeSuccess,
+		Outcome:                AuditOutcomePending,
 		ImpersonationSessionID: sessionID,
 		CorrelationID:          sessionID, // Use session ID as correlation for all related events
 		Actor: &AuditActor{
@@ -921,20 +912,18 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 			"expires_at":      session.ExpiresAt.Format(time.RFC3339),
 		},
 	}
-	if err := m.logAuditEvent(ctx, event); err != nil {
-		return nil, api.NewOperationFailedError("audit admin.impersonation.start", err)
+	err = m.recordAuditedGrant(ctx, event, "create impersonation session",
+		func(ctx context.Context) error {
+			return m.impersonationStorage.CreateImpersonationSession(ctx, session)
+		},
+		func(ctx context.Context) (bool, error) {
+			return grantPersisted(func() (*ImpersonationSession, error) {
+				return m.impersonationStorage.GetImpersonationSession(ctx, sessionID)
+			})
+		})
+	if err != nil {
+		return nil, err
 	}
-
-	// Store session. A failed store leaves a record of a session that never
-	// opened: it is corrected by a failure record naming the same session.
-	if err := m.impersonationStorage.CreateImpersonationSession(ctx, session); err != nil {
-		storeErr := api.NewOperationFailedError("create impersonation session", err)
-		if auditErr := m.logAuditOutcomeFailure(ctx, event); auditErr != nil {
-			return nil, errors.Join(storeErr, auditErr)
-		}
-		return nil, storeErr
-	}
-
 	return session, nil
 }
 
@@ -1212,29 +1201,114 @@ func (m *AdminManager) logAuditEvent(ctx context.Context, event *AuditEvent) err
 	return m.auditLogger.Log(ctx, event)
 }
 
-// logAuditOutcomeFailure records that the change an earlier success record
-// announced did not take effect: the same action and resource, a fresh
-// event ID, outcome failure, and a fixed reason: the store's error text
-// stays with the caller's error, out of a record a tenant may query. It is used when the audit record was
-// written first and the store then failed (#3060), so the trail never
-// shows a grant that does not exist without saying so.
-func (m *AdminManager) logAuditOutcomeFailure(ctx context.Context, recorded *AuditEvent) error {
+// grantFollowUpTimeout bounds the reads and writes that follow a grant's
+// store. They run on a context detached from the caller's cancellation, so a
+// deadline that aborted the store cannot also abort the record of what the
+// store did.
+const grantFollowUpTimeout = 10 * time.Second
+
+// recordAuditedGrant stores an admin assignment or an impersonation session
+// under the audit-record-before-grant rule (#3060, docs/SPEC.md row
+// audit-record-before-grant):
+//
+//  1. With no audit logger nothing is stored: ErrAdminAuditLoggerRequired.
+//  2. A record of the attempt, outcome pending, is written first. If it
+//     cannot be written nothing is stored, so no grant is ever usable
+//     without a record of who made it.
+//  3. The grant is stored.
+//  4. A store error is not taken as proof the grant is absent: a write
+//     whose acknowledgement was lost may have committed, so persisted asks
+//     storage for the grant by its ID.
+//  5. A second record resolves the pending one with the confirmed outcome:
+//     success when the grant is persisted, failure when it is confirmed
+//     absent. When neither can be confirmed nothing more is written: the
+//     pending record stands, an indeterminate outcome rather than a false
+//     one, and the caller gets ErrAdminGrantOutcomeUnconfirmed.
+//
+// If the process stops between the steps, the trail holds a pending record
+// and never a success for a grant that does not exist. It returns nil when
+// the grant is persisted and its success is recorded.
+func (m *AdminManager) recordAuditedGrant(
+	ctx context.Context,
+	pending *AuditEvent,
+	storeOp string,
+	store func(context.Context) error,
+	persisted func(context.Context) (bool, error),
+) error {
+	if m.auditLogger == nil {
+		return ErrAdminAuditLoggerRequired
+	}
+	pending.Outcome = AuditOutcomePending
+	if err := m.auditLogger.Log(ctx, pending); err != nil {
+		return api.NewOperationFailedError("audit "+pending.Action, err)
+	}
+
+	storeErr := store(ctx)
+
+	followCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grantFollowUpTimeout)
+	defer cancel()
+
+	if storeErr != nil {
+		failed := api.NewOperationFailedError(storeOp, storeErr)
+		found, lookupErr := persisted(followCtx)
+		if lookupErr != nil {
+			return errors.Join(failed, ErrAdminGrantOutcomeUnconfirmed)
+		}
+		if !found {
+			// The store's error text stays with the caller's error, out
+			// of a record a tenant may query.
+			if auditErr := m.logAuditResolution(followCtx, pending, AuditOutcomeFailure,
+				"store failed after the attempt was recorded"); auditErr != nil {
+				return errors.Join(failed, auditErr)
+			}
+			return failed
+		}
+		// The write committed though its acknowledgement was lost: the
+		// grant exists and is usable, so it is reported and recorded as
+		// the success it is.
+	}
+
+	if err := m.logAuditResolution(followCtx, pending, AuditOutcomeSuccess, ""); err != nil {
+		return errors.Join(ErrAdminGrantOutcomeUnrecorded, err)
+	}
+	return nil
+}
+
+// grantPersisted reports whether get finds the grant: a not-found answer is
+// a confirmed absence, any other error leaves the question open.
+func grantPersisted[T any](get func() (T, error)) (bool, error) {
+	if _, err := get(); err != nil {
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// logAuditResolution writes the record that resolves a pending one: the same
+// action and resource, a fresh event ID, the confirmed outcome, and the
+// pending record's ID in Details["resolves_event_id"]. A failure carries a
+// fixed reason, never the store's error text.
+func (m *AdminManager) logAuditResolution(ctx context.Context, pending *AuditEvent, outcome AuditOutcome, failure string) error {
 	id, err := generateAuditLogID()
 	if err != nil {
 		return err
 	}
-	failed := *recorded
-	failed.ID = id
-	failed.Timestamp = time.Now().UTC()
-	failed.Outcome = AuditOutcomeFailure
-	failed.Details = make(map[string]interface{}, len(recorded.Details)+2)
-	for k, v := range recorded.Details {
-		failed.Details[k] = v
+	resolved := *pending
+	resolved.ID = id
+	resolved.Timestamp = time.Now().UTC()
+	resolved.Outcome = outcome
+	resolved.Details = make(map[string]interface{}, len(pending.Details)+2)
+	for k, v := range pending.Details {
+		resolved.Details[k] = v
 	}
-	failed.Details["corrects_event_id"] = recorded.ID
-	failed.Details["failure"] = "store failed after the audit record was written"
-	if err := m.logAuditEvent(ctx, &failed); err != nil {
-		return api.NewOperationFailedError("audit "+recorded.Action+" failure", err)
+	resolved.Details["resolves_event_id"] = pending.ID
+	if failure != "" {
+		resolved.Details["failure"] = failure
+	}
+	if err := m.auditLogger.Log(ctx, &resolved); err != nil {
+		return api.NewOperationFailedError("audit "+pending.Action+" "+string(outcome), err)
 	}
 	return nil
 }
