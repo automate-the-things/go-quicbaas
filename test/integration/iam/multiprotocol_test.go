@@ -217,7 +217,7 @@ func (c *RESTClient) CreateRole(ctx context.Context, tenantID, id, name, descrip
 	}
 
 	var role iam.Role
-	err := c.cluster.inTenant(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), req, &role)
+	err := c.cluster.asRoleCreator(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), req, &role)
 	return &role, err
 }
 
@@ -235,12 +235,12 @@ func (c *RESTClient) UpdateRole(ctx context.Context, tenantID, roleID, name, des
 	}
 
 	var role iam.Role
-	err := c.cluster.inTenant(c.t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), req, &role)
+	err := c.cluster.asRoleCreator(c.t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), req, &role)
 	return &role, err
 }
 
 func (c *RESTClient) DeleteRole(ctx context.Context, tenantID, roleID string) error {
-	return c.cluster.inTenant(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
+	return c.cluster.asRoleCreator(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
 }
 
 func (c *RESTClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role, error) {
@@ -2025,9 +2025,22 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 				return
 			}
 
+			// Role writes belong to the tenant's built-in security officer
+			// role. A QUIC client sends one fixed bearer, so the writes go
+			// through a second client that carries the officer's bearer.
+			writer := client
+			if protocol == ProtocolQUIC {
+				bearer, err := cluster.asRoleCreator(t, tenantID).bearer(ctx)
+				require.NoError(t, err, "[%s] security officer bearer for %s", protocol, tenantID)
+				quicWriter, err := NewQUICClient(cluster.quicEndpoint, bearer)
+				require.NoError(t, err, "[%s] QUIC client as the security officer of %s", protocol, tenantID)
+				defer func() { _ = quicWriter.Close() }()
+				writer = quicWriter
+			}
+
 			// Create
 			t.Run("Create", func(t *testing.T) {
-				role, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				role, err := writer.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
 				require.NoError(t, err, "Failed to create role via %s", protocol)
 				assert.Equal(t, roleID, role.ID)
 				assert.Equal(t, "Test Role", role.Name)
@@ -2058,7 +2071,7 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				role, err := client.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{"kv:get", "kv:put", "kv:delete"})
+				role, err := writer.UpdateRole(ctx, tenantID, roleID, "Updated Role", "Updated Description", []string{"kv:get", "kv:put", "kv:delete"})
 				require.NoError(t, err, "Failed to update role via %s", protocol)
 				assert.Equal(t, "Updated Role", role.Name)
 				assert.Contains(t, role.Permissions, "kv:delete")
@@ -2066,7 +2079,7 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 
 			// Delete
 			t.Run("Delete", func(t *testing.T) {
-				err := client.DeleteRole(ctx, tenantID, roleID)
+				err := writer.DeleteRole(ctx, tenantID, roleID)
 				require.NoError(t, err, "Failed to delete role via %s", protocol)
 
 				// Verify deletion

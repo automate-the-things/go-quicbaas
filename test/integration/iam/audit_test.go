@@ -635,6 +635,12 @@ func TestAuditEventGeneration(t *testing.T) {
 	tenantID, auditor := sharedTenantForAuditTests(t, cluster)
 	defer cleanupAuditTests(cluster, tenantID)
 
+	// The role create is the tenant's security officer's: role writes belong
+	// to the built-in security officer role. It is enrolled here, before any
+	// operation, so its enrolment's own audit events cannot satisfy the
+	// count an operation waits for.
+	roleCreator := cluster.asRoleCreator(t, tenantID)
+
 	tests := []struct {
 		name          string
 		operation     func() error
@@ -662,8 +668,8 @@ func TestAuditEventGeneration(t *testing.T) {
 					"name":        fmt.Sprintf("test-role-%d", time.Now().UnixNano()),
 					"description": "Test role for audit events",
 				}
-				// The role create acts in the test's tenant as its owner.
-				return cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), createRoleReq, nil)
+				// The role create acts in the test's tenant as its security officer.
+				return roleCreator.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), createRoleReq, nil)
 			},
 			expectedEvent: "role_management",
 		},
