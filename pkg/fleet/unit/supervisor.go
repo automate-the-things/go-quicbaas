@@ -173,6 +173,9 @@ type supervised struct {
 	ready  chan struct{}
 	cancel context.CancelFunc
 	done   chan struct{}
+	// stopping is set by Stop on the current run: a Start waits for that run
+	// to end and launches a new one instead of joining it.
+	stopping bool
 	// socket is the notify socket of the running process, nil when none.
 	socket *NotifySocket
 }
@@ -279,6 +282,19 @@ func (s *Supervisor) Start(ctx context.Context, name string) error {
 	}
 
 	s.mu.Lock()
+	for u.cancel != nil && u.stopping {
+		// A Stop is tearing the last run down; that run, not the Stop
+		// caller, publishes the end, so a Stop that gave up waiting never
+		// leaves this Start joined to a dying run.
+		done := u.done
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		s.mu.Lock()
+	}
 	if s.stopped {
 		s.mu.Unlock()
 		return &SupervisorStoppedError{}
@@ -318,25 +334,22 @@ func (s *Supervisor) Stop(ctx context.Context, name string) error {
 		return &UnknownUnitError{Unit: name}
 	}
 	cancel, done := u.cancel, u.done
+	if cancel != nil {
+		u.stopping = true
+	}
 	s.mu.Unlock()
 	if cancel == nil {
 		return nil
 	}
 	cancel()
+	// The run publishes its own end (ended), so a caller whose ctx expires
+	// here leaves nothing stale behind.
 	select {
 	case <-done:
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	s.mu.Lock()
-	if u.done == done {
-		u.cancel, u.done = nil, nil
-		if u.state != Exhausted {
-			u.state = Stopped
-		}
-	}
-	s.mu.Unlock()
-	return nil
 }
 
 // Restart stops one unit and starts it again.
@@ -374,6 +387,7 @@ func (s *Supervisor) Shutdown(ctx context.Context) error {
 // process behind.
 func (s *Supervisor) run(ctx context.Context, u *supervised, ready, done chan struct{}) {
 	defer close(done)
+	defer s.ended(u, done)
 	var readyOnce sync.Once
 	markReady := func() { readyOnce.Do(func() { close(ready) }) }
 	defer markReady()
@@ -391,6 +405,24 @@ func (s *Supervisor) run(ctx context.Context, u *supervised, ready, done chan st
 			return
 		case <-s.cfg.Clock.After(backoff):
 		}
+	}
+}
+
+
+// ended publishes the end of a unit's run: the launch slot is released and a
+// unit that was not left down by its budget is Stopped. The run calls it
+// itself, so the state is right whether or not any Stop caller is still
+// waiting.
+func (s *Supervisor) ended(u *supervised, done chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u.done != done {
+		return
+	}
+	u.cancel, u.done, u.stopping = nil, nil, false
+	u.pid, u.upSince = 0, time.Time{}
+	if u.state != Exhausted {
+		u.state = Stopped
 	}
 }
 
