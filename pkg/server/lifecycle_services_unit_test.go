@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
@@ -356,6 +357,38 @@ func TestContainerLauncher_UnansweredCreateRemovesNothing(t *testing.T) {
 			// The sidecar started before it, and the sandbox, are removed.
 			assertUnwound(t, engine, "proxy")
 		})
+	}
+}
+
+// hangingEngine is a sandboxEngine whose Wait blocks until its context is
+// done.
+type hangingEngine struct{ *sandboxEngine }
+
+func (e hangingEngine) Wait(ctx context.Context, id string) (int, error) {
+	e.record("wait %s", e.short(id))
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// A hung init container ends the launch at the launcher's limit, although
+// the launch's own context has no deadline; the launch unwinds and starts
+// no main or sidecar.
+func TestContainerLauncher_HungInitIsBounded(t *testing.T) {
+	svc := fullUnit()
+	engine := newSandboxEngine(svc)
+	l := testLauncher(t, hangingEngine{engine})
+	l.initTimeout = 20 * time.Millisecond
+	start := time.Now()
+	err := l.Launch(context.Background(), svc)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Launch = %v, want the init limit's DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("Launch took %s with a 20ms init limit", elapsed)
+	}
+	assertUnwound(t, engine, "migrate")
+	if got := engine.started(); !reflect.DeepEqual(got, []string{"migrate"}) {
+		t.Fatalf("started %v, want only the hung init container", got)
 	}
 }
 

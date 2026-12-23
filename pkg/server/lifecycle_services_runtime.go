@@ -84,6 +84,11 @@ type serviceSandboxes interface {
 // hung init container held past its deadline).
 const serviceCleanupTimeout = 30 * time.Second
 
+// serviceInitTimeout bounds the init containers of one launch together: an
+// init container that hangs ends the launch, which unwinds, rather than
+// holding it, and every later recovery pass, without end.
+const serviceInitTimeout = 10 * time.Minute
+
 // newServiceContainers builds the engine the configured launcher runs
 // services on. Tests replace it with a fake; production detects docker or
 // podman.
@@ -164,6 +169,9 @@ type containerLauncher struct {
 	// "udp"), or reports that want, when non-zero, is free by answering
 	// it. Nil uses the host's own allocator (freeHostPort).
 	freePort func(proto string, want int) (int, error)
+	// initTimeout bounds the init containers of one launch together; zero
+	// means serviceInitTimeout.
+	initTimeout time.Duration
 }
 
 // hostPort picks the host port an instance's port is published at: want,
@@ -281,6 +289,14 @@ func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *servicepla
 	spec.Env[serviceEnvSVID] = serviceIdentityMount + "/svid.pem"
 	spec.Env[serviceEnvTLS] = serviceIdentityMount + "/tls.pem"
 	return nil
+}
+
+// initLimit is the limit on the init containers of one launch together.
+func (l *containerLauncher) initLimit() time.Duration {
+	if l.initTimeout > 0 {
+		return l.initTimeout
+	}
+	return serviceInitTimeout
 }
 
 // Refresh hands a running instance the renewed SVID and TLS leaf: the
@@ -539,7 +555,7 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 		if err := launchOne(ctx, engine, svc, base, unit.mains[0]); err != nil {
 			return err
 		}
-	} else if err := launchUnit(ctx, engine, sandboxes, svc, base, unit); err != nil {
+	} else if err := launchUnit(ctx, engine, sandboxes, svc, base, unit, l.initLimit()); err != nil {
 		return err
 	}
 	svc.Endpoint = endpoint
@@ -572,14 +588,17 @@ func launchOne(ctx context.Context, engine serviceContainers, svc *serviceplane.
 
 // launchUnit runs a unit in one sandbox. Every image is pulled before the
 // sandbox exists, so a pull that fails starts nothing. The sandbox takes
-// the unit's network, ports and resource limits; each init container runs
-// in manifest order and must exit 0 before the next container starts, and
-// is removed once it has; then the sidecars and the main containers start,
-// in that order. A failure at any step stops and removes every container
-// the launch started, then the sandbox: an init container that exits with
-// another code is reported as *serviceplane.UnitInitFailedError.
+// the unit's network, ports, resource limits and volume claims; each init
+// container runs in manifest order and must exit 0 before the next
+// container starts, and is removed once it has; the init containers
+// together must finish within initLimit. Then the sidecars and the main
+// containers start, in that order. A failure at any step stops and removes
+// every container the launch started, then the sandbox: an init container
+// that exits with another code is reported as
+// *serviceplane.UnitInitFailedError, and one still running at the limit
+// with an error wrapping context.DeadlineExceeded.
 func launchUnit(ctx context.Context, engine serviceContainers, sandboxes serviceSandboxes, svc *serviceplane.Service,
-	base *orchestration.ContainerSpec, unit serviceUnit) error {
+	base *orchestration.ContainerSpec, unit serviceUnit, initLimit time.Duration) error {
 	pulled := map[string]bool{}
 	for _, c := range append(append([]serviceplane.Container(nil), unit.inits...), unit.running()...) {
 		image := containerImage(c)
@@ -653,12 +672,20 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 		}
 		return id, nil
 	}
+	// The init containers share one limit, initLimit, which the launch's
+	// context need not carry: a hung init container ends the launch.
+	initCtx, cancelInit := context.WithTimeout(ctx, initLimit)
+	defer cancelInit()
 	for _, c := range unit.inits {
 		id, err := run(c)
 		if err != nil {
 			return fail(err)
 		}
-		code, err := sandboxes.Wait(ctx, id)
+		code, err := sandboxes.Wait(initCtx, id)
+		if err != nil && ctx.Err() == nil && errors.Is(initCtx.Err(), context.DeadlineExceeded) {
+			return fail(fmt.Errorf("init container %q of %s/%s still runs: the init containers of a launch must finish within %s: %w",
+				c.Name, svc.Tenant, svc.Name, initLimit, context.DeadlineExceeded))
+		}
 		if err != nil {
 			return fail(fmt.Errorf("wait for init container %q of %s/%s: %w", c.Name, svc.Tenant, svc.Name, err))
 		}
@@ -670,6 +697,7 @@ func launchUnit(ctx context.Context, engine serviceContainers, sandboxes service
 		}
 		started = started[:len(started)-1]
 	}
+	cancelInit()
 	for _, c := range unit.running() {
 		if _, err := run(c); err != nil {
 			return fail(err)
