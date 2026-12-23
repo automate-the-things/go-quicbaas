@@ -25,15 +25,15 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
-// TestNewServiceModule_StandaloneHostRefusesTenantAdminSharedStateWrite
+// TestNewServiceModule_StandaloneHostRefusesTenantAdminSharedStateManage
 // drives the standalone SDK host path: a host that mounts the module with
 // NewServiceModule and never builds server.NewServer (the other caller of
 // permission.Register). The module's fallback grants must not make the
-// declared shared_state:write a self-scope Admin permission: it stays the
+// declared shared_state:manage a self-scope Admin permission: it stays the
 // cross-tenant permission of the system Security Officer alone (#3156), so a
 // tenant Admin is refused the shared cache and embedding-provider writes in
 // its own tenant.
-func TestNewServiceModule_StandaloneHostRefusesTenantAdminSharedStateWrite(t *testing.T) {
+func TestNewServiceModule_StandaloneHostRefusesTenantAdminSharedStateManage(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	if err != nil {
 		t.Fatalf("logger.New: %v", err)
@@ -42,7 +42,7 @@ func TestNewServiceModule_StandaloneHostRefusesTenantAdminSharedStateWrite(t *te
 		t.Fatalf("NewServiceModule: %v", err)
 	}
 
-	const shared qrdbsdk.Permission = "shared_state:write"
+	const shared qrdbsdk.Permission = "shared_state:manage"
 	if !qrdbsdk.IsPermissionRegistered(shared) {
 		t.Fatalf("%s is not registered by module construction", shared)
 	}
@@ -58,8 +58,8 @@ func TestNewServiceModule_StandaloneHostRefusesTenantAdminSharedStateWrite(t *te
 	authz := rbac.New(authtest.BuiltInRoles(t, qrdbsdk.SystemTenantID, "tenant-a"))
 	admin := authtest.AdminIdentity("tenant-a", "tenant-admin")
 	ctx := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
-	if err := authz.Authorize(ctx, admin, "shared_state", "write"); err == nil {
-		t.Fatal("a tenant Admin was admitted to shared_state:write in its own tenant on a standalone module host")
+	if err := authz.Authorize(ctx, admin, "shared_state", "manage"); err == nil {
+		t.Fatal("a tenant Admin was admitted to shared_state:manage in its own tenant on a standalone module host")
 	}
 
 	so := &qrdbsdk.Identity{
@@ -67,7 +67,7 @@ func TestNewServiceModule_StandaloneHostRefusesTenantAdminSharedStateWrite(t *te
 		TenantID: qrdbsdk.SystemTenantID,
 		Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameSO)},
 	}
-	if err := authz.Authorize(ctx, so, "shared_state", "write"); err != nil {
-		t.Fatalf("the system Security Officer was refused shared_state:write: %v", err)
+	if err := authz.Authorize(ctx, so, "shared_state", "manage"); err != nil {
+		t.Fatalf("the system Security Officer was refused shared_state:manage: %v", err)
 	}
 }

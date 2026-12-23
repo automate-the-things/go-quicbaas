@@ -166,11 +166,11 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
 	// A credential header never goes out over plaintext http unless the
-	// caller set WithInsecurePlaintextCredentials (#3200). The guard sits
-	// beneath the PIN guards, which keep their typed refusals first.
-	if !t.insecurePlaintextCredentials {
-		base = plaintextCredentialRoundTripper{base: base}
-	}
+	// caller set WithInsecurePlaintextCredentials (#3200): the shared
+	// policy's plaintext refusal, with the opt-in as its option. The guard
+	// sits beneath the PIN guards, which keep their typed refusals first.
+	base = transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
+		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
@@ -461,6 +461,10 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Health probes decode into the health client's response type.
 	if verb, ok := healthVerbs[method]; ok && isMCPHealthService(service) {
 		return t.requestToolVerb(ctx, "mcp.health."+method, verb, reqBody)
+	}
+	// ClearCache decodes into the cache client's response type.
+	if verb, ok := cacheVerbs[method]; ok && isMCPCacheService(service) {
+		return t.requestToolVerb(ctx, "mcp.cache."+method, verb, reqBody)
 	}
 
 	// Batch Execute decodes into the client type; the rest keep the generic
@@ -1286,6 +1290,11 @@ func ToolName(service, method string) string {
 	}
 	if isMCPHealthService(service) {
 		if verb, ok := healthVerbs[method]; ok {
+			return verb.tool
+		}
+	}
+	if isMCPCacheService(service) {
+		if verb, ok := cacheVerbs[method]; ok {
 			return verb.tool
 		}
 	}

@@ -36,7 +36,7 @@ import (
 
 // sharedStateRoutes are the REST routes that change process-wide cache and
 // embedding-provider state every tenant shares (#3156). Each requires
-// shared_state:write, which qrdb scopes cross-tenant.
+// shared_state:manage, which qrdb scopes cross-tenant.
 var sharedStateRoutes = []struct{ method, path, body string }{
 	{http.MethodPost, "/api/v1/cache/clear", `{"type":"all"}`},
 	{http.MethodPut, "/api/v1/cache/config", `{}`},
@@ -54,7 +54,7 @@ func TestSharedState_TenantAdminRefused(t *testing.T) {
 
 // TestSharedState_SystemAdminOnlyRefused drives each shared-state REST route
 // as a system-tenant user bound to the Admin role alone and asserts 403: the
-// cross-tenant scope of the system tenant is not enough, shared_state:write
+// cross-tenant scope of the system tenant is not enough, shared_state:manage
 // is the Security Officer's (#3156, SPEC multi-tenancy row).
 func TestSharedState_SystemAdminOnlyRefused(t *testing.T) {
 	assertSharedStateRoutesRefused(t, helpers.NewSystemAdminOnlyHTTPClient(t, 30*time.Second), "system Admin-only")

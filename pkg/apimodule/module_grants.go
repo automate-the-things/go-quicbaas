@@ -107,13 +107,13 @@ var builtInRoleNames = []string{
 // agent_accounts:* family (pkg/permission, go-quicbaas#734 and #1355).
 func registerRoleGrants() {
 	roleGrantOnce.Do(func() {
-		// The declared vocabulary first: its scopes, duties and role grants
-		// (pkg/permission.Register). A host that mounts the module without
-		// server.NewServer (sdk/go.NewServiceModule) never ran it, so a
-		// declared permission such as shared_state:write, the system
-		// Security Officer's alone (#3156), would otherwise reach the
-		// fallback below as novel: self scope and an Admin grant.
-		// Register is idempotent; NewServer calling it again is harmless.
+		// QuicBaaS's own vocabulary first, with the scope, duty and role
+		// placement its author declared. A host may build this module without
+		// server.NewServer, the other caller of permission.Register; the
+		// derivation below would then meet a QuicBaaS permission such as
+		// shared_state:manage as novel, declare it self-scope and grant it to
+		// Admin and Owner, handing a tenant Admin what only the Security
+		// Officer may hold (#1656). Register is idempotent.
 		quicbaaspermission.Register()
 
 		perms := derivedPermissions()
