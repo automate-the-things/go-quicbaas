@@ -184,8 +184,6 @@ func (m *CgroupManager) Remove(ctx context.Context, name string) error {
 	return nil
 }
 
-// awaitEmpty returns once the leaf at path holds no process. A leaf, or a
-// cgroup.events file, that does not exist holds nothing to wait for.
 // Kill ends every process in a unit's leaf with SIGKILL, including one that
 // left the unit's process group: through cgroup.kill where the kernel has it
 // (5.14), else one by one from cgroup.procs. An absent leaf holds nothing to
@@ -224,6 +222,8 @@ func (m *CgroupManager) Kill(name string) error {
 	return nil
 }
 
+// awaitEmpty returns once the leaf at path holds no process. A leaf, or a
+// cgroup.events file, that does not exist holds nothing to wait for.
 func awaitEmpty(ctx context.Context, path string) (err error) {
 	events := filepath.Join(path, "cgroup.events")
 	if _, statErr := os.Stat(events); os.IsNotExist(statErr) {

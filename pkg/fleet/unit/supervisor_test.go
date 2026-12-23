@@ -291,7 +291,6 @@ func TestSupervisor_ADependencyCycleRefusesEveryStart(t *testing.T) {
 	require.ErrorAs(t, s.Start(testCtx(t), "a"), &cycle)
 }
 
-
 // Every unit name is one path component of its own, used as is for its
 // notify socket and its cgroup leaf, so two units never share either: a name
 // that is not one, or one listed twice, refuses every Start (#3689).
@@ -427,7 +426,6 @@ func TestStopUnit_KillsAChildThatIgnoresTheGracefulStop(t *testing.T) {
 	assert.True(t, processGone(pid), "the unit that ignored SIGTERM was not killed")
 }
 
-
 // A Stop whose caller gives up during the graceful teardown still ends the
 // run: the run itself publishes the end, so the unit is Stopped once its
 // process is gone, and a later Start launches a new process rather than
@@ -466,7 +464,6 @@ func TestStopThatTimesOut_ALaterStartLaunchesAFreshProcess(t *testing.T) {
 	assert.True(t, processGone(second))
 }
 
-
 // Readiness belongs to one launch: a Start while the unit waits out its
 // backoff after a crash does not fail on the crashed launch's old READY=1,
 // it waits for the next launch to report ready (#3689).
@@ -491,7 +488,6 @@ func TestStartDuringBackoff_WaitsForTheNextLaunchToBeReady(t *testing.T) {
 	assert.NotZero(t, second)
 	assert.NotEqual(t, first, second)
 }
-
 
 // descendantPid reads the pid a fork-mode helper wrote.
 func descendantPid(t *testing.T, path string) int {
@@ -548,7 +544,6 @@ func TestCrashedLeader_DescendantsAreGoneBeforeTheRelaunch(t *testing.T) {
 	assert.True(t, processDead(first), "the crashed leader's descendant outlived it into the backoff")
 }
 
-
 // noCgroupLauncher launches without the leaf descriptor, so a fake cgroup
 // tree can stand in for the kernel's.
 type noCgroupLauncher struct{ ExecLauncher }
@@ -582,7 +577,6 @@ func TestStop_ReportsALeafThatNeverEmpties(t *testing.T) {
 	require.NoError(t, os.RemoveAll(leaf))
 	require.NoError(t, s.Start(testCtx(t), "a"))
 }
-
 
 // A crashed unit is torn down before its next launch, which can take
 // StopTimeout; in that time it is Starting, and a Start waits instead of
@@ -620,7 +614,6 @@ func TestCrashedUnit_IsNotRunningWhileItIsTornDown(t *testing.T) {
 		return state == Failed
 	}, 10*time.Second, 10*time.Millisecond)
 }
-
 
 // identityLauncher records the notify socket a unit with its own identity
 // is given, then launches it as the test's own user.

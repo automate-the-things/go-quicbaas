@@ -80,7 +80,6 @@ func TestExecLauncher_RefusesAUnitWithoutACommand(t *testing.T) {
 	}
 }
 
-
 // A unit with an identity is dropped to it, with no supplementary groups.
 func TestSysProcAttr_DropsToTheUnitsIdentity(t *testing.T) {
 	attr := sysProcAttr(Spec{Definition: Definition{User: &Identity{UID: 1234, GID: 5678}}, CgroupFD: -1})

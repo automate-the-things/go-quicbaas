@@ -14,7 +14,6 @@ func defs(after map[string][]string, names ...string) []Definition {
 	return out
 }
 
-
 func TestValidateName(t *testing.T) {
 	for _, name := range []string{"proxy", "routing-1", "data_path.v2", "A"} {
 		if err := ValidateName(name); err != nil {

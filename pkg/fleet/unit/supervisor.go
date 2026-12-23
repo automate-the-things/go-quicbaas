@@ -165,7 +165,6 @@ func (s State) String() string {
 	return "unknown"
 }
 
-
 // leftDown reports a state the supervisor leaves a unit in after a failure,
 // with the failure recorded.
 func (s State) leftDown() bool { return s == Exhausted || s == Failed }
@@ -186,7 +185,7 @@ type supervised struct {
 	// exhaustion.
 	changed chan struct{}
 	cancel  context.CancelFunc
-	done   chan struct{}
+	done    chan struct{}
 	// stopping is set by Stop on the current run: a Start waits for that run
 	// to end and launches a new one instead of joining it.
 	stopping bool
@@ -203,8 +202,8 @@ type Supervisor struct {
 	orderErr error
 	order    []string
 
-	mu      sync.Mutex
-	units   map[string]*supervised
+	mu       sync.Mutex
+	units    map[string]*supervised
 	stopped  bool
 	dirReady bool
 	dirErr   error
@@ -552,7 +551,6 @@ func (s *Supervisor) run(ctx context.Context, u *supervised, done chan struct{})
 	}
 }
 
-
 // ended publishes the end of a unit's run: the launch slot is released and a
 // unit that was not left down by its budget is Stopped. The run calls it
 // itself, so the state is right whether or not any Stop caller is still
@@ -667,8 +665,6 @@ func (s *Supervisor) watch(ctx context.Context, u *supervised, sock *NotifySocke
 	}
 }
 
-// readNotify turns the socket's messages into signals until the socket is
-// closed.
 // notifySignals is what one launch's notify socket tells its run. No
 // message is queued: READY=1 closes ready, which no later datagram can
 // displace, and WATCHDOG=1 coalesces into one pending keep-alive. Status and
@@ -683,6 +679,8 @@ func newNotifySignals() notifySignals {
 	return notifySignals{ready: make(chan struct{}), keepAlive: make(chan struct{}, 1)}
 }
 
+// readNotify turns the socket's messages into signals until the socket is
+// closed.
 func readNotify(sock *NotifySocket, signals notifySignals) {
 	readyOnce := false
 	for {

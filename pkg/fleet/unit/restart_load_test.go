@@ -140,7 +140,6 @@ func TestSupervisor_StopAndStartOneUnitLeavesTheOthersRunning(t *testing.T) {
 	})
 }
 
-
 // An operator stops a dependency while its dependent stays up: restarting
 // the dependent under load neither brings the dependency back nor touches
 // the dependent or any other unit; it is refused (#3689).

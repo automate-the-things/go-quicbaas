@@ -65,7 +65,6 @@ func TestCgroupManager_ARelaunchResetsALeftoverSwapLimit(t *testing.T) {
 	assert.Equal(t, "max", string(swap))
 }
 
-
 // A name that is not one path component never reaches the file system, so no
 // unit's leaf sits outside Parent or is shared with another unit (#3689).
 func TestCgroupManager_RefusesANameThatIsNotOneComponent(t *testing.T) {
@@ -82,7 +81,6 @@ func TestCgroupManager_RefusesANameThatIsNotOneComponent(t *testing.T) {
 	_, err := os.Stat(filepath.Join(root, "escape"))
 	assert.True(t, os.IsNotExist(err))
 }
-
 
 // Kill ends every process of a leaf, also one outside the unit's process
 // group: through cgroup.kill where the kernel has it, else each process of

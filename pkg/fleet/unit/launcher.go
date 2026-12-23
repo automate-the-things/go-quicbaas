@@ -45,13 +45,13 @@ type Definition struct {
 	Watchdog time.Duration
 }
 
-// Spec is one unit launch: the unit's definition, with the supervisor's
-// defaults applied, and what the supervisor prepared for it.
 // Identity is a unit's user and group ids.
 type Identity struct {
 	UID, GID uint32
 }
 
+// Spec is one unit launch: the unit's definition, with the supervisor's
+// defaults applied, and what the supervisor prepared for it.
 type Spec struct {
 	// Definition is the unit being launched.
 	Definition Definition
