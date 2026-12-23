@@ -820,11 +820,16 @@ Registration write-through enrolls the credential as a go-qrdb `fido2` user
 auth factor, so login can resolve it and it appears under
 `GET /v1/users/factors/list`.
 
-The mount's login token is not an OIDC bearer. Clients that need the
-OIDC access/refresh pair (SPA, TypeScript SDK, CLI) authenticate
-through the unified login ceremony instead:
-`POST /api/v1/auth/login/begin` (`type: fido2`) then
-`POST /api/v1/auth/login/finish`, which verifies the assertion and
+A successful `POST /api/v1/iam/{tenant_id}/webauthn/login/finish` answers
+with the access and refresh tokens the node's OIDC provider issues (`token`,
+`access_token`, `id_token`, `refresh_token`, `amr` `webauthn`), bound to the
+tenant in the path, and only after checking the passkey's account is a user
+of that tenant: a user of another tenant is refused with 401 and no token.
+The public `POST /api/v1/webauthn/login/finish`, which names no tenant,
+issues a bearer to a system-tenant user only and refuses a tenant user's.
+A login names its tenant. Clients can also authenticate through the
+unified login ceremony: `POST /api/v1/auth/login/begin` (`type: fido2`)
+then `POST /api/v1/auth/login/finish`, which verifies the assertion and
 mints the bearer plus rotating refresh token.
 
 ### Credential Management
