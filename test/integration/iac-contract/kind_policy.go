@@ -69,11 +69,11 @@ var policyKind = Kind{
 	ElementSkip: map[string]string{
 		"Rules[].Subjects":               "refused: the engine selects subjects once per policy (spec.subjects), not per rule",
 		"Rules[].Conditions":             "refused: the engine's rule has no structured conditions; write them as when and unless in SpecYAML",
-		"Rules[].Description":            "not stored: the engine's rule has no description; refused on REST, gRPC and MCP, dropped on embedded",
-		"Rules[].Actions[].Negate":       "not stored: the engine's rule holds action patterns only; refused on REST, gRPC and MCP, dropped on embedded",
-		"Rules[].Resources[].Type":       "not stored: the engine's rule holds resource patterns only; refused on REST, gRPC and MCP, dropped on embedded",
-		"Rules[].Resources[].Attributes": "not stored: the engine's rule holds resource patterns only; refused on REST, gRPC and MCP, dropped on embedded",
-		"Rules[].Resources[].Negate":     "not stored: the engine's rule holds resource patterns only; refused on REST, gRPC and MCP, dropped on embedded",
+		"Rules[].Description":            "not stored: the engine's rule has no description; refused on every transport",
+		"Rules[].Actions[].Negate":       "not stored: the engine's rule holds action patterns only; refused on every transport",
+		"Rules[].Resources[].Type":       "not stored: the engine's rule holds resource patterns only; refused on every transport",
+		"Rules[].Resources[].Attributes": "not stored: the engine's rule holds resource patterns only; refused on every transport",
+		"Rules[].Resources[].Negate":     "not stored: the engine's rule holds resource patterns only; refused on every transport",
 	},
 	CLI: CLIOps{
 		Create: func(t *testing.T, tenant string, req any) []string {

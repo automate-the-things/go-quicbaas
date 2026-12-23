@@ -22,7 +22,6 @@ package embedded
 
 import (
 	"context"
-	"strconv"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -135,13 +134,8 @@ func checkNoUntranslatableUpdateFields(req *iamsdk.UpdatePolicyRequest) error {
 	if len(req.Targets) > 0 {
 		return refuse("targets")
 	}
-	for i, r := range req.Rules {
-		if len(r.Conditions) > 0 {
-			return refuse("rules[" + strconv.Itoa(i) + "].conditions")
-		}
-		if len(r.Subjects) > 0 {
-			return refuse("rules[" + strconv.Itoa(i) + "].subjects")
-		}
+	if field := untranslatableRuleField(req.Rules); field != "" {
+		return refuse(field)
 	}
 	return nil
 }

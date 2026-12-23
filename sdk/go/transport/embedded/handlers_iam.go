@@ -1069,15 +1069,49 @@ func checkNoUntranslatableFields(req *iamsdk.CreatePolicyRequest) error {
 	if len(req.Targets) > 0 {
 		return refuse("targets")
 	}
-	for i, r := range req.Rules {
-		if len(r.Conditions) > 0 {
-			return refuse("rules[" + strconv.Itoa(i) + "].conditions")
-		}
-		if len(r.Subjects) > 0 {
-			return refuse("rules[" + strconv.Itoa(i) + "].subjects")
-		}
+	if field := untranslatableRuleField(req.Rules); field != "" {
+		return refuse(field)
 	}
 	return nil
+}
+
+// untranslatableRuleField names the first rule field the engine's policy
+// cannot store, or returns "" when every rule translates. iamRulesFromSDK
+// keeps only a rule's name, effect, action patterns and resource patterns,
+// so any other field would be dropped silently: a dropped Negate would turn
+// "every action except X" into "X". REST, gRPC and MCP refuse the same
+// fields.
+func untranslatableRuleField(rules []iamsdk.Rule) string {
+	for i, r := range rules {
+		prefix := "rules[" + strconv.Itoa(i) + "]."
+		if r.Description != "" {
+			return prefix + "description"
+		}
+		if len(r.Conditions) > 0 {
+			return prefix + "conditions"
+		}
+		if len(r.Subjects) > 0 {
+			return prefix + "subjects"
+		}
+		for j, a := range r.Actions {
+			if a.Negate {
+				return prefix + "actions[" + strconv.Itoa(j) + "].negate"
+			}
+		}
+		for j, res := range r.Resources {
+			at := prefix + "resources[" + strconv.Itoa(j) + "]."
+			if res.Negate {
+				return at + "negate"
+			}
+			if res.Type != "" {
+				return at + "type"
+			}
+			if len(res.Attributes) > 0 {
+				return at + "attributes"
+			}
+		}
+	}
+	return ""
 }
 
 // sdkRulesFromInternal maps the engine's stored rules to the SDK model, as

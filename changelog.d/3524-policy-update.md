@@ -6,3 +6,4 @@
 - A gRPC policy update whose `spec_yaml` parses and names the policy now repairs a policy flagged with a load error (#3524)
 - A policy or rule priority outside the int32 range is now refused with an invalid-input error before the SDK's gRPC transport makes the call, instead of reaching the server as a different number (#3524)
 - A policy update can now clear the description, the priority or the labels: a present empty or zero value replaces the stored one, and an omitted value stays as stored (#3524)
+- A policy create or update on the embedded transport now refuses a rule description, a negated action or resource matcher, and a resource matcher's type or attributes, naming the field, instead of dropping them; a dropped negation had turned "every action except X" into "X" (#3524)
