@@ -1,13 +1,15 @@
 # Plugin data
 
-> **Status: NORMATIVE** · Scope: go-quicbaas · Last verified: 2026-12-19
-> Conflicts with this document are defects. Fix them here first.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Planned: nothing on this page is on main yet.
 
 ## Scope
 
 A plugin's data lives in the enabling tenant's store, under the tenant's key, in namespaces that belong to the plugin. It reaches them only through the host API under its own identity: never a store handle, a file or a Raft group.
 
 ## Acceptance
+
+This feature is done when all of the following hold.
 
 A plugin reads and writes only its own namespaces (`ext/<id>/`) in the enabling tenant's store and object storage and uses only its own key ring; a test shows it refused every other namespace and key; uninstall destroys the key ring and the namespaces
 
