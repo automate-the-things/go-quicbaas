@@ -47,7 +47,7 @@ func runBuildTarget(t *testing.T, env ...string) pushRun {
 	logPath := filepath.Join(t.TempDir(), "calls")
 	cmd := exec.CommandContext(t.Context(), "make", "--no-print-directory", "-C", root, "build-worker-image",
 		"DOCKER="+self+" docker")
-	base := environWithoutAny("DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY")
+	base := environWithoutAny("DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY", "DEVCACHE_APT_PROXY")
 	cmd.Env = append(base, append([]string{fakeToolEnv + "=1", fakeLogEnv + "=" + logPath}, env...)...)
 	out, err := cmd.CombinedOutput()
 	run := pushRun{output: string(out), err: err}
@@ -90,6 +90,7 @@ func TestBuildWorkerImage_PassesDevcacheValuesAsSecretsOnly(t *testing.T) {
 	run := runBuildTarget(t,
 		"DEVCACHE_GOPROXY=http://cache.example:3000",
 		"DEVCACHE_NPM_REGISTRY=http://cache.example:4873",
+		"DEVCACHE_APT_PROXY=http://cache.example:3142",
 	)
 	if run.err != nil {
 		t.Fatalf("make build-worker-image: %v\n%s", run.err, run.output)
@@ -98,6 +99,7 @@ func TestBuildWorkerImage_PassesDevcacheValuesAsSecretsOnly(t *testing.T) {
 	for name, id := range map[string]string{
 		"DEVCACHE_GOPROXY":      "devcache_goproxy",
 		"DEVCACHE_NPM_REGISTRY": "devcache_npm_registry",
+		"DEVCACHE_APT_PROXY":    "devcache_apt_proxy",
 	} {
 		if !strings.Contains(log, "--secret id="+id+",env="+name) {
 			t.Errorf("docker build was not passed --secret id=%s,env=%s: %s", id, name, log)
@@ -106,7 +108,7 @@ func TestBuildWorkerImage_PassesDevcacheValuesAsSecretsOnly(t *testing.T) {
 			t.Errorf("the Makefile must never pass %s as a build arg: %s", name, log)
 		}
 	}
-	for _, value := range []string{"http://cache.example:3000", "http://cache.example:4873"} {
+	for _, value := range []string{"http://cache.example:3000", "http://cache.example:4873", "http://cache.example:3142"} {
 		for _, line := range run.calls {
 			if !strings.HasPrefix(line, "ENV ") && strings.Contains(line, value) {
 				t.Errorf("a DEVCACHE_* value reached docker's command line: %s", line)
@@ -122,6 +124,9 @@ func TestBuildWorkerImage_PassesDevcacheValuesAsSecretsOnly(t *testing.T) {
 	if v := devcacheEnvValue(t, log, "DEVCACHE_NPM_REGISTRY"); v != "http://cache.example:4873" {
 		t.Errorf("DEVCACHE_NPM_REGISTRY reached docker's environment as %q, want the value make was given", v)
 	}
+	if v := devcacheEnvValue(t, log, "DEVCACHE_APT_PROXY"); v != "http://cache.example:3142" {
+		t.Errorf("DEVCACHE_APT_PROXY reached docker's environment as %q, want the value make was given", v)
+	}
 }
 
 // TestBuildWorkerImage_BuildsWithNoDevcacheVariablesSet proves the target
@@ -133,7 +138,7 @@ func TestBuildWorkerImage_BuildsWithNoDevcacheVariablesSet(t *testing.T) {
 		t.Fatalf("make build-worker-image: %v\n%s", run.err, run.output)
 	}
 	log := strings.Join(run.calls, "\n")
-	for _, name := range []string{"DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY"} {
+	for _, name := range []string{"DEVCACHE_GOPROXY", "DEVCACHE_NPM_REGISTRY", "DEVCACHE_APT_PROXY"} {
 		if v := devcacheEnvValue(t, log, name); v != "" {
 			t.Errorf("%s reached docker's environment as %q, want empty: nothing set it", name, v)
 		}
