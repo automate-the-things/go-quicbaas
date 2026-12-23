@@ -45,6 +45,9 @@ const qrdbServicePrincipal = "quicbaas"
 //     (issuerRoleClient), such as the role names a token states.
 //   - permissions:resolve -- a subject's effective permissions at token
 //     issuance and the application grantor gate (issuerRBACClient).
+//   - vector:namespace_list, vector:namespace_info, vector:list, vector:get --
+//     the vector service's boot load of its namespaces (startVector): reads
+//     only. A request's vector call still runs as its caller.
 var qrdbServicePrincipalGrant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -61,6 +64,10 @@ var qrdbServicePrincipalGrant = []qrdbsdk.Permission{
 	"index:create",
 	"index:query",
 	"index:scan",
+	"vector:namespace_list",
+	"vector:namespace_info",
+	"vector:list",
+	"vector:get",
 }
 
 var registerQRDBServicePrincipalOnce sync.Once
