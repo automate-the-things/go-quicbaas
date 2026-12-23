@@ -18,8 +18,13 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"log/slog"
 	"time"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
@@ -86,18 +91,13 @@ func (s *Server) startRESTServer() error {
 
 	s.logger.Info("Initializing REST server (unified-server binding, no local listener)...")
 
-	// The unified listeners serve s.tlsConfig, so the operator and PIV CAs
-	// are composed into it once here, before any REST server is built.
-	if err := s.trustIAMClientCAs(); err != nil {
-		return err
-	}
-
 	restServer, err := s.buildRESTServer()
 	if err != nil {
 		return err
 	}
 
 	s.setRESTServer(restServer)
+	s.syncRESTCA()
 
 	// Wire mTLS authenticators from operator config (rest && iam builds only;
 	// other build combinations compile a no-op stub).
@@ -117,9 +117,9 @@ func (s *Server) startRESTServer() error {
 func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// Clone TLS config to avoid concurrent writes from HTTP/2 setup
 	// racing with other servers (QUIC, gRPC) that share s.tlsConfig.
-	// The operator and PIV client CAs are already in s.tlsConfig
-	// (trustIAMClientCAs, called once from startRESTServer), so the clone
-	// inherits them and nothing is appended here.
+	// The operator's client trust anchors are already in s.tlsConfig
+	// (appendClientTrustAnchors at TLS setup), so the clone inherits them
+	// and nothing is appended here.
 	clonedTLSConfig := cloneTLSConfig(s.serverTLSConfigRef())
 
 	// Create REST server configuration
@@ -153,7 +153,6 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 		// PIV login configuration: thread operator config into REST handler.
 		PIVClientCert: restapi.PIVClientCertConfig{
 			Enabled:                      s.config.IAM.PIVLogin.Enabled,
-			TrustedRootsFile:             s.config.IAM.PIVLogin.CAFile,
 			TrustedIssuers:               s.config.IAM.PIVLogin.TrustedIssuers,
 			AttestationCAFile:            s.config.IAM.PIVLogin.AttestationCAFile,
 			AttestationIntermediatesFile: s.config.IAM.PIVLogin.AttestationIntermediatesFile,
@@ -238,8 +237,9 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 		// runtime condition — the original 404 path remains as a
 		// safety net.
 		recoverer, recErr := restapi.NewIAMHeartbeatRecoverer(restapi.IAMHeartbeatRecovererDeps{
-			Registrar: registrar,
-			Logger:    s.logger,
+			Registrar:   registrar,
+			Logger:      s.logger,
+			TrustDomain: s.config.IAM.SPIFFETrustDomain,
 		})
 		if recErr != nil {
 			s.logger.Warnf("agent heartbeat recoverer disabled: %v", recErr)
@@ -262,18 +262,14 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 
 	// Wire the embedded TrustedCA into the REST server so the
 	// /api/v1/xkms/ca/* endpoints delegate to go-xkms's production
-	// CA handlers instead of returning 503. The REST server builds
-	// its own adapter around the CA; we only pass the handle.
-	if s.xkmsCA != nil {
-		restServer.SetCertificateAuthority(s.xkmsCA)
-	}
-
-	// Mount the cluster CA secret-delivery endpoint (tpm-kek) when the active
-	// cluster CA key strategy delivers post-enrollment material. Inert for
-	// barrier/hsm and non-cluster deployments.
-	if delivery := s.ClusterSecretDeliveryService(); delivery != nil {
-		restServer.SetClusterSecretHandler(delivery.Handler())
-	}
+	// CA handlers instead of returning 503, and mount the cluster CA
+	// secret-delivery endpoint (tpm-kek) when the active cluster CA key
+	// strategy delivers post-enrollment material (inert for barrier/hsm and
+	// non-cluster deployments). Both come from one read of the CA; the
+	// caller that stores the server runs syncRESTCA, and so does UpdateCA,
+	// so a server built while the CA changed serves the current one.
+	ca := s.clientCASnapshot().ca
+	wireRESTCA(restServer, ca, s.clusterSecretDeliveryFor(ca))
 
 	// Mount the forge webhook ingress when the SDLC module is running. Nil when
 	// it is disabled, and the route stays registered either way so a delivery
@@ -318,6 +314,10 @@ func (s *Server) buildRESTServer() (*restapi.Server, error) {
 	// Serve the OCI distribution registry at /v2 over the object-storage
 	// service (503 until it can be built).
 	s.wireOCIRegistry(restServer)
+
+	// Serve the OpenTofu http state backend at /api/v1/state/{name} over
+	// the object-storage service and its catalog's KV (503 until both run).
+	s.wireStateBackend(restServer)
 
 	// Keep the module's qrdb ModuleAuthFallback seam wired for compatibility
 	// with qrdb's module extension contract. The node-level authenticator is the
@@ -382,7 +382,69 @@ func (s *Server) ModuleRESTServer() *restapi.Server {
 	s.mu.Lock()
 	s.moduleREST = srv
 	s.mu.Unlock()
+	s.syncRESTCA()
 	return srv
+}
+
+func init() {
+	resyncRESTCA = (*Server).syncRESTCA
+}
+
+// syncRESTCA sets the CA current now, and the cluster secret delivery built
+// from it, on every REST server this node holds. The CA is read under
+// restCAMu, so of two calls the later one installs the CA current at its
+// read: UpdateCA calls it after adopting a CA, and a builder after storing
+// its server, so neither leaves a REST server on the CA it replaced.
+func (s *Server) syncRESTCA() {
+	s.restCAMu.Lock()
+	defer s.restCAMu.Unlock()
+	s.mu.RLock()
+	servers := [...]*restapi.Server{s.restServer, s.moduleREST}
+	s.mu.RUnlock()
+	ca := s.clientCASnapshot().ca
+	delivery := s.clusterSecretDeliveryFor(ca)
+	for _, rs := range servers {
+		if rs != nil {
+			wireRESTCA(rs, ca, delivery)
+			rs.SetNodeLinkTrustSource(s.NodeLinkTrustBundle)
+		}
+	}
+}
+
+// wireRESTCA hands ca to rs's /api/v1/xkms/ca/* handlers and mounts
+// delivery's handler. A nil ca or delivery leaves that part as it is.
+func wireRESTCA(rs *restapi.Server, ca xkmssdk.TrustedCA, delivery *clustercasdk.SecretDeliveryService) {
+	if ca != nil {
+		rs.SetCertificateAuthority(ca)
+	}
+	if delivery != nil {
+		rs.SetClusterSecretHandler(delivery.Handler())
+	}
+}
+
+// clusterSecretDeliveryFor is ClusterSecretDeliveryService for the CA ca, a
+// value the caller read through clientCASnapshot: the requester's
+// certificate is checked against ca's bundle. Nil when the strategy delivers
+// no enrollment material or no cluster strategy is active.
+func (s *Server) clusterSecretDeliveryFor(ca xkmssdk.TrustedCA) *clustercasdk.SecretDeliveryService {
+	if s.clusterCAKeyStrategy == nil {
+		return nil
+	}
+	es, ok := clustercasdk.EnrollmentSecretStrategyOf(s.clusterCAKeyStrategy)
+	if !ok {
+		return nil
+	}
+	var pool *x509.CertPool
+	if ca != nil {
+		if p, err := ca.CABundleCertPool(); err == nil {
+			pool = p
+		}
+	}
+	svc := clustercasdk.NewSecretDeliveryService(slog.Default(), pool, es.SecretProvider())
+	if !svc.HasProviders() {
+		return nil
+	}
+	return svc
 }
 
 // cloneTLSConfig returns a clone of cfg, or nil if cfg is nil.

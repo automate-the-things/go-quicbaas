@@ -106,7 +106,8 @@ func writeTrustTestFile(t *testing.T, name string, data []byte) string {
 }
 
 // unifiedTrustFixture is a server whose s.tlsConfig trusts only the platform
-// CA, configured with an operator CA and a PIV CA issued separately from it.
+// CA, configured with one security.tls_ca_file that holds an operator CA and a
+// PIV CA, both issued separately from it.
 type unifiedTrustFixture struct {
 	srv                      *Server
 	platform, operator, piv  *trustTestCA
@@ -137,10 +138,23 @@ func newUnifiedTrustFixture(t *testing.T) *unifiedTrustFixture {
 	f.publishedBefore = f.srv.tlsConfig
 	f.publishedPoolBeforeTrust = pool.Clone()
 
-	f.srv.config.IAM.MTLS.TLSClientAuthCAFile = writeTrustTestFile(t, "operator-ca.pem", f.operator.pem)
+	// The operator's trust anchors come from one place, security.tls_ca_file;
+	// the operator and PIV CAs are both in it.
+	anchors := append(append([]byte{}, f.operator.pem...), f.piv.pem...)
+	f.srv.config.Security.TLSCAFile = writeTrustTestFile(t, "trust-anchors.pem", anchors)
+	f.srv.tlsCAFileDefaulted = false
 	f.srv.config.IAM.PIVLogin.Enabled = true
-	f.srv.config.IAM.PIVLogin.CAFile = writeTrustTestFile(t, "piv-ca.pem", f.piv.pem)
 	return f
+}
+
+// trustOperatorAnchors loads the operator's trust anchors and composes them
+// into s.tlsConfig, as initializeCA does before the config is served.
+func (f *unifiedTrustFixture) trustOperatorAnchors(t *testing.T) {
+	t.Helper()
+	if err := f.srv.loadOperatorClientTrustAnchors(); err != nil {
+		t.Fatalf("loadOperatorClientTrustAnchors: %v", err)
+	}
+	f.srv.appendClientTrustAnchors(f.srv.tlsConfig)
 }
 
 // servedConfig returns the config the unified listeners hand a client.
@@ -161,12 +175,10 @@ func verifiesAgainst(pool *x509.CertPool, cert tls.Certificate) bool {
 	return err == nil
 }
 
-func TestTrustIAMClientCAs_UnifiedConfigTrustsOperatorAndPIVCAs(t *testing.T) {
+func TestUnifiedTLSTrust_UnifiedConfigTrustsOperatorAndPIVCAs(t *testing.T) {
 	f := newUnifiedTrustFixture(t)
 
-	if err := f.srv.trustIAMClientCAs(); err != nil {
-		t.Fatalf("trustIAMClientCAs: %v", err)
-	}
+	f.trustOperatorAnchors(t)
 	served := f.servedConfig(t)
 
 	for name, ca := range map[string]*trustTestCA{"platform": f.platform, "operator": f.operator, "piv": f.piv} {
@@ -177,21 +189,31 @@ func TestTrustIAMClientCAs_UnifiedConfigTrustsOperatorAndPIVCAs(t *testing.T) {
 	if served.ClientAuth != tls.VerifyClientCertIfGiven {
 		t.Errorf("served ClientAuth = %v, want VerifyClientCertIfGiven", served.ClientAuth)
 	}
-	if served == f.publishedBefore {
-		t.Fatal("trustIAMClientCAs mutated the published config instead of swapping in a new one")
+
+	// The anchor pool holds the operator's anchors only, and composing them
+	// into the served config leaves it unchanged.
+	anchorPool := f.srv.clientTrustAnchors.certPool()
+	if anchorPool == nil {
+		t.Fatal("no client trust anchor pool was loaded")
 	}
-	if !f.publishedBefore.ClientCAs.Equal(f.publishedPoolBeforeTrust) {
-		t.Error("trustIAMClientCAs mutated the pool of the config it replaced")
+	if !verifiesAgainst(anchorPool, f.operator.issueClient(t, "operator-client")) {
+		t.Error("the anchor pool does not trust an operator-issued client certificate")
+	}
+	if verifiesAgainst(anchorPool, f.platform.issueClient(t, "platform-client")) {
+		t.Error("the anchor pool trusts a platform-issued client certificate")
+	}
+	anchorPoolBefore := anchorPool.Clone()
+	f.srv.appendClientTrustAnchors(f.srv.tlsConfig)
+	if !f.srv.clientTrustAnchors.certPool().Equal(anchorPoolBefore) {
+		t.Error("appendClientTrustAnchors changed the anchor pool")
 	}
 }
 
-func TestTrustIAMClientCAs_KeepsFullMTLSClientAuth(t *testing.T) {
+func TestUnifiedTLSTrust_KeepsFullMTLSClientAuth(t *testing.T) {
 	f := newUnifiedTrustFixture(t)
 	f.srv.tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
 
-	if err := f.srv.trustIAMClientCAs(); err != nil {
-		t.Fatalf("trustIAMClientCAs: %v", err)
-	}
+	f.trustOperatorAnchors(t)
 	if got := f.servedConfig(t).ClientAuth; got != tls.RequireAndVerifyClientCert {
 		t.Errorf("served ClientAuth = %v, want RequireAndVerifyClientCert kept", got)
 	}
@@ -238,11 +260,9 @@ func handshakeUnified(t *testing.T, f *unifiedTrustFixture, clientCert tls.Certi
 	return serverErr
 }
 
-func TestTrustIAMClientCAs_HandshakeWithOperatorIssuedClientCert(t *testing.T) {
+func TestUnifiedTLSTrust_HandshakeWithOperatorIssuedClientCert(t *testing.T) {
 	f := newUnifiedTrustFixture(t)
-	if err := f.srv.trustIAMClientCAs(); err != nil {
-		t.Fatalf("trustIAMClientCAs: %v", err)
-	}
+	f.trustOperatorAnchors(t)
 
 	if err := handshakeUnified(t, f, f.operator.issueClient(t, "operator-client")); err != nil {
 		t.Errorf("handshake with an operator-issued client certificate failed: %v", err)
@@ -255,11 +275,9 @@ func TestTrustIAMClientCAs_HandshakeWithOperatorIssuedClientCert(t *testing.T) {
 	}
 }
 
-func TestTrustIAMClientCAs_BuildRESTServerTwiceAddsNoRootsAndMutatesNoServedPool(t *testing.T) {
+func TestUnifiedTLSTrust_BuildRESTServerTwiceAddsNoRootsAndMutatesNoServedPool(t *testing.T) {
 	f := newUnifiedTrustFixture(t)
-	if err := f.srv.trustIAMClientCAs(); err != nil {
-		t.Fatalf("trustIAMClientCAs: %v", err)
-	}
+	f.trustOperatorAnchors(t)
 	served := f.servedConfig(t)
 	servedPool := served.ClientCAs.Clone()
 
@@ -298,31 +316,42 @@ func TestTrustIAMClientCAs_BuildRESTServerTwiceAddsNoRootsAndMutatesNoServedPool
 	}
 }
 
-func TestTrustIAMClientCAs_MalformedOperatorCAFileIsRefused(t *testing.T) {
+func TestUnifiedTLSTrust_MalformedOperatorCAFileIsRefused(t *testing.T) {
 	f := newUnifiedTrustFixture(t)
-	f.srv.config.IAM.MTLS.TLSClientAuthCAFile = writeTrustTestFile(t, "bad.pem", []byte("not a certificate"))
+	f.srv.config.Security.TLSCAFile = writeTrustTestFile(t, "bad.pem", []byte("not a certificate"))
 
-	err := f.srv.trustIAMClientCAs()
-	var caErr *MTLSClientCAsError
-	if !errors.As(err, &caErr) {
-		t.Fatalf("trustIAMClientCAs = %v, want *MTLSClientCAsError", err)
+	err := f.srv.loadOperatorClientTrustAnchors()
+	var anchorsErr *ClientTrustAnchorsError
+	if !errors.As(err, &anchorsErr) {
+		t.Fatalf("loadOperatorClientTrustAnchors = %v, want *ClientTrustAnchorsError", err)
 	}
 	var emptyErr *CertPoolEmptyError
 	if !errors.As(err, &emptyErr) {
-		t.Errorf("trustIAMClientCAs = %v, want a *CertPoolEmptyError cause", err)
+		t.Errorf("loadOperatorClientTrustAnchors = %v, want a *CertPoolEmptyError cause", err)
 	}
-	if f.servedConfig(t) != f.publishedBefore {
-		t.Error("a refused operator CA file still replaced the served config")
+	if f.srv.clientTrustAnchors != nil {
+		t.Error("a refused trust anchor file still left client trust anchors loaded")
+	}
+	served := f.servedConfig(t)
+	if served != f.publishedBefore {
+		t.Error("a refused trust anchor file replaced the served config")
+	}
+	if !served.ClientCAs.Equal(f.publishedPoolBeforeTrust) {
+		t.Error("a refused trust anchor file changed the served ClientCAs pool")
 	}
 }
 
-func TestTrustIAMClientCAs_NoServerTLSConfigIsNoOp(t *testing.T) {
+func TestUnifiedTLSTrust_NoServerTLSConfigIsNoOp(t *testing.T) {
 	srv := withTempServer(t)
+	srv.config.Security.TLSCAFile = ""
 	srv.tlsConfig = nil
-	if err := srv.trustIAMClientCAs(); err != nil {
-		t.Fatalf("trustIAMClientCAs without a TLS config = %v, want nil", err)
+	if err := srv.loadOperatorClientTrustAnchors(); err != nil {
+		t.Fatalf("loadOperatorClientTrustAnchors without a trust anchor file = %v, want nil", err)
+	}
+	if srv.clientTrustAnchors != nil {
+		t.Error("client trust anchors were loaded where no file is configured")
 	}
 	if srv.serverTLSConfigRef() != nil {
-		t.Error("trustIAMClientCAs published a config where there was none")
+		t.Error("a config was published where there was none")
 	}
 }
