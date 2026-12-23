@@ -47,8 +47,9 @@ type ClusterManagementService interface {
 	Cache() CacheClient
 	Registry() RegistryClient
 	// QRDBCluster returns go-qrdb's cluster membership and rebalance
-	// clients. The caller's bearer rides each call over gRPC and Unix;
-	// with credentials set, REST, QUIC and MCP get Unimplemented. Rebalance
+	// clients. The caller's credentials ride each call: the bearer over
+	// gRPC, Unix, REST and QUIC, and the MCP token or login over MCP (see
+	// client.QRDBCluster for the transport rules). Rebalance
 	// is nil when the transport has no rebalance service (on the embedded
 	// transport unless QRDBEmbeddedServicers.Rebalance is set).
 	QRDBCluster() (*qrdbcluster.Clients, error)
