@@ -56,7 +56,7 @@ func (rt *statusRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	rec.last.Store(0)
 	resp, err := rt.base.RoundTrip(req)
 	if err == nil && resp != nil {
-		rec.last.Store(int32(resp.StatusCode)) //nolint:gosec // an HTTP status fits an int32
+		rec.last.Store(int32(resp.StatusCode))
 	}
 	return resp, err
 }
