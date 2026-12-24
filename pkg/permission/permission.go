@@ -71,6 +71,8 @@
 package permission
 
 import (
+	"slices"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -921,20 +923,24 @@ func Register() {
 // The scopes are the point: a permission such as worker_images:refresh is
 // cross-tenant because the refresher it drives is host-wide, and a permission
 // no transport annotation names (federation_linking:manage, checked on a
-// request field) must still be admitted by role validation. Every other
-// built-in role grant stays as the host composed it (#3453). Register stays
-// the composition root's call.
+// request field) must still be admitted by role validation. It records no
+// other role grant (#3453): the module then gives Admin and Owner the
+// permissions its transports name that no built-in role holds, except those
+// WithheldFromTenantAdmin reports. Register stays the composition root's call.
 func RegisterVocabulary() {
 	registerContributions(contributions, func(c contribution) bool { return c.securityOfficerOnly })
 }
 
-// Declares reports whether p is one of the permissions QuicBaaS contributes,
-// whose scope, duty and role placement are therefore this package's
-// decision and not a module's derivation.
-func Declares(p qrdbsdk.Permission) bool {
+// WithheldFromTenantAdmin reports whether QuicBaaS declares p in a way that
+// bars granting it to Admin on a host that never called Register: p reaches
+// past the caller's own tenant, is reserved for the Security Officer, or is
+// declared without Admin among its roles (agent:runtime:*, held only through
+// a tenant role). A permission QuicBaaS does not declare is not withheld.
+func WithheldFromTenantAdmin(p qrdbsdk.Permission) bool {
 	for _, c := range contributions {
 		if c.permission == p {
-			return true
+			return c.scope != scopeSelf || c.securityOfficerOnly ||
+				!slices.Contains(c.roles, qrdbsdk.PermissionRoleAdmin)
 		}
 	}
 	return false
