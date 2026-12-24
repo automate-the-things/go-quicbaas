@@ -1173,6 +1173,22 @@ their health.
 
 Register a new storage backend.
 
+Each backend type accepts only the settings below. A credential is never sent
+in plain text: it is given by a `_secret_ref` setting whose value is the short
+name of a secret in the caller's tenant. The secret is read when the backend's
+store is opened and is not stored with the backend, so every stored setting
+can be read back. A plaintext credential, an unknown setting and an `endpoint`
+that carries user information (`@`) or a query (`?`) are refused with 400.
+
+| Type | Settings | Secret references |
+|---|---|---|
+| `local` | `path`, `lifecycleManagerType`, `lifecyclePolicyFile`, `runLifecycle` | none |
+| `s3` | `bucket`, `region`, `endpoint`, `forcePathStyle` | `accessKey_secret_ref`, `secretKey_secret_ref` |
+| `minio` | `bucket`, `region`, `endpoint` | `accessKey_secret_ref`, `secretKey_secret_ref` |
+| `gcs` | `bucket`, `skip_client` | none (ambient credentials) |
+| `azure` | `accountName`, `containerName`, `endpoint`, `subscriptionID`, `resourceGroup` | `accountKey_secret_ref` |
+| `memory` | none | none |
+
 **REST API**
 
 ```http
@@ -1186,7 +1202,9 @@ Authorization: Bearer {token}
   "tier": "hot",
   "config": {
     "bucket": "my-bucket",
-    "region": "us-west-2"
+    "region": "us-west-2",
+    "accessKey_secret_ref": "storage/s3-west/access-key",
+    "secretKey_secret_ref": "storage/s3-west/secret-key"
   },
   "enabled": true
 }
@@ -1200,6 +1218,16 @@ Authorization: Bearer {token}
   "created_at": 1704067200000000000
 }
 ```
+
+**Errors**
+
+- `400` with code `reference_not_found`: a `_secret_ref` setting names a
+  secret that does not exist in the caller's tenant. The message names the
+  setting.
+- `400`: a plaintext credential, an unknown setting, an endpoint that carries
+  a credential, an invalid secret name or an empty secret.
+- `503` with code `reference_unavailable`: the secrets store could not answer.
+  The request can be retried.
 
 **gRPC**
 
@@ -1224,11 +1252,18 @@ Authorization: Bearer {token}
 
 {
   "config": {
-    "prefix": "archive/"
+    "region": "us-east-1"
   },
   "tier": "warm"
 }
 ```
+
+The settings and secret references are those of Create Backend above, with
+the same errors. A `_secret_ref` setting replaces the plain setting of the
+same credential. A backend's secret references belong to the tenant that set
+them: an update that sends settings for a backend whose references name
+another tenant's secrets is refused with 403. An update of the tier alone is
+allowed, and the references are still read in the tenant that owns them.
 
 **Response**
 

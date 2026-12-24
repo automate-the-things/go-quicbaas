@@ -24,6 +24,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // testStorage implements objectstore.Store for testing.
@@ -577,6 +579,59 @@ func TestBackendManager_GetBackendConfig(t *testing.T) {
 		_, err := mgr.GetBackendConfig("test")
 		assert.True(t, IsBackendManagerClosed(err))
 	})
+}
+
+func TestBackendManager_OpenSettingsReachTheStoreOnly(t *testing.T) {
+	m, err := NewBackendManager(nil)
+	require.NoError(t, err)
+	defer m.Close()
+
+	mgr := m.(*backendManager)
+	var opened map[string]string
+	mgr.open = func(_ string, settings map[string]string) (objectstore.Store, error) {
+		opened = settings
+		return newTestStorage(), nil
+	}
+
+	settings := map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}
+	err = mgr.RegisterBackend("b1", &BackendConfig{
+		Type:         "s3",
+		Enabled:      true,
+		Settings:     settings,
+		OpenSettings: map[string]string{"accessKey": "value-1"},
+		SecretTenant: "tenant-1",
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]string{
+		"bucket":               "b",
+		"accessKey_secret_ref": "s3/id",
+		"accessKey":            "value-1",
+	}, opened)
+
+	cfg, err := mgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, cfg.Settings)
+	assert.Equal(t, "tenant-1", cfg.SecretTenant)
+	assert.Nil(t, cfg.OpenSettings)
+
+	assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, settings,
+		"the caller's settings must not be written into")
+}
+
+func TestBackendConfig_CloneLeavesOpenSettingsOut(t *testing.T) {
+	cfg := &BackendConfig{
+		Type:         "s3",
+		Settings:     map[string]string{"accessKey_secret_ref": "s3/id"},
+		SecretTenant: "tenant-1",
+		OpenSettings: map[string]string{"accessKey": "value-1"},
+	}
+
+	clone := cfg.Clone()
+	assert.Equal(t, cfg.Settings, clone.Settings)
+	assert.Equal(t, "tenant-1", clone.SecretTenant)
+	assert.Nil(t, clone.OpenSettings)
+	assert.Equal(t, map[string]string{"accessKey": "value-1"}, cfg.OpenSettings)
 }
 
 // TestBackendManager_ListBackends tests ListBackends.

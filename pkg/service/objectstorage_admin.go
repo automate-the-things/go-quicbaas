@@ -54,6 +54,21 @@ type objectStorageAdminService struct {
 	closed         atomic.Bool
 	mu             sync.RWMutex
 	gcOperations   map[string]*GCOperation
+
+	// secrets reads the secrets a backend's credential references name. With
+	// none, a reference is refused as unavailable.
+	secrets SecretsService
+}
+
+// ObjectStorageAdminOption configures the object storage admin service.
+type ObjectStorageAdminOption func(*objectStorageAdminService)
+
+// WithBackendSecrets sets the secrets service that a backend's credential
+// references are resolved in.
+func WithBackendSecrets(secrets SecretsService) ObjectStorageAdminOption {
+	return func(s *objectStorageAdminService) {
+		s.secrets = secrets
+	}
 }
 
 // objectStorageAdminMetrics holds Prometheus metrics for admin operations.
@@ -73,6 +88,7 @@ func NewObjectStorageAdminService(
 	backendMgr catalog.BackendManager,
 	configResolver config.ObjectStoreConfigResolver,
 	logger interfaces.Logger,
+	opts ...ObjectStorageAdminOption,
 ) (ObjectStorageAdminService, error) {
 	if catalogMgr == nil {
 		return nil, api.NewNilFieldError("service.NewObjectStorageAdminService", "catalog manager")
@@ -92,6 +108,11 @@ func NewObjectStorageAdminService(
 		configResolver: configResolver,
 		logger:         logger.WithField("component", "objectstorage_admin_service"),
 		gcOperations:   make(map[string]*GCOperation),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
 	}
 
 	// Initialize metrics (only once across all instances)
@@ -195,7 +216,8 @@ func (s *objectStorageAdminService) CreateBackend(ctx context.Context, req *Crea
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := backendCallerTenant(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -219,12 +241,32 @@ func (s *objectStorageAdminService) CreateBackend(ctx context.Context, req *Crea
 		}
 	}
 
+	// Credentials are accepted only as secret references, read now to open
+	// the store and not kept with the backend.
+	if err := checkBackendSettings(string(req.Type), req.Config); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("create_backend", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	openSettings, err := resolveBackendSecrets(ctx, s.secrets, tenantID, req.Config)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("create_backend", "reference_error").Inc()
+		}
+		return nil, err
+	}
+
 	// Create backend configuration
 	backendCfg := &catalog.BackendConfig{
-		Type:     string(req.Type),
-		Enabled:  req.Enabled,
-		Tier:     convertStorageTier(req.Tier),
-		Settings: req.Config,
+		Type:         string(req.Type),
+		Enabled:      req.Enabled,
+		Tier:         convertStorageTier(req.Tier),
+		Settings:     copyBackendSettings(req.Config),
+		OpenSettings: openSettings,
+	}
+	if backendHasSecretRefs(backendCfg.Settings) {
+		backendCfg.SecretTenant = tenantID
 	}
 
 	// Register the backend
@@ -274,7 +316,8 @@ func (s *objectStorageAdminService) UpdateBackend(ctx context.Context, req *Upda
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := backendCallerTenant(ctx)
+	if err != nil {
 		return nil, err
 	}
 
@@ -294,6 +337,20 @@ func (s *objectStorageAdminService) UpdateBackend(ctx context.Context, req *Upda
 		return nil, api.NewNotFoundByNameError("admin.UpdateBackend", "backend", req.Name)
 	}
 
+	if err := checkBackendSettings(existingCfg.Type, req.Config); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("update_backend", "invalid_input").Inc()
+		}
+		return nil, err
+	}
+	hadRefs := backendHasSecretRefs(existingCfg.Settings)
+	if err := checkBackendSecretOwner(existingCfg, tenantID, req.Config); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("update_backend", "forbidden").Inc()
+		}
+		return nil, err
+	}
+
 	// Update configuration
 	updatedCfg := existingCfg.Clone()
 	if req.Config != nil {
@@ -303,24 +360,31 @@ func (s *objectStorageAdminService) UpdateBackend(ctx context.Context, req *Upda
 		for k, v := range req.Config {
 			updatedCfg.Settings[k] = v
 		}
+		// A reference replaces the plain setting of the same credential.
+		for k := range req.Config {
+			if credential, ok := backendSecretRefCredential(k); ok {
+				delete(updatedCfg.Settings, credential)
+			}
+		}
 	}
 	if req.Tier != StorageTierUnspecified {
 		updatedCfg.Tier = convertStorageTier(req.Tier)
 	}
+	if !hadRefs && backendHasSecretRefs(updatedCfg.Settings) {
+		updatedCfg.SecretTenant = tenantID
+	}
+	openSettings, err := resolveBackendSecrets(ctx, s.secrets, updatedCfg.SecretTenant, updatedCfg.Settings)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("update_backend", "reference_error").Inc()
+		}
+		return nil, err
+	}
+	updatedCfg.OpenSettings = openSettings
 
 	// Unregister and re-register with new config
-	if err := s.backendMgr.UnregisterBackend(req.Name); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("update_backend", "unregister_error").Inc()
-		}
-		return nil, api.NewOperationFailedError("unregister backend for update", err)
-	}
-
-	if err := s.backendMgr.RegisterBackend(req.Name, updatedCfg); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("update_backend", "register_error").Inc()
-		}
-		return nil, api.NewOperationFailedError("re-register backend", err)
+	if err := s.replaceBackend(ctx, "update_backend", "unregister backend for update", req.Name, existingCfg, updatedCfg); err != nil {
+		return nil, err
 	}
 
 	now := time.Now().UnixNano()
@@ -479,23 +543,22 @@ func (s *objectStorageAdminService) SetBackendStatus(ctx context.Context, req *S
 		return nil, api.NewNotFoundByNameError("admin.SetBackendStatus", "backend", req.Name)
 	}
 
-	// Update enabled status
+	// Update enabled status. The store is opened again, so the references
+	// are resolved again, in the tenant that owns them.
 	updatedCfg := existingCfg.Clone()
 	updatedCfg.Enabled = req.Enabled
+	openSettings, err := resolveBackendSecrets(ctx, s.secrets, updatedCfg.SecretTenant, updatedCfg.Settings)
+	if err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("set_backend_status", "reference_error").Inc()
+		}
+		return nil, err
+	}
+	updatedCfg.OpenSettings = openSettings
 
 	// Unregister and re-register with new config
-	if err := s.backendMgr.UnregisterBackend(req.Name); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("set_backend_status", "unregister_error").Inc()
-		}
-		return nil, api.NewOperationFailedError("unregister backend", err)
-	}
-
-	if err := s.backendMgr.RegisterBackend(req.Name, updatedCfg); err != nil {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("set_backend_status", "register_error").Inc()
-		}
-		return nil, api.NewOperationFailedError("re-register backend", err)
+	if err := s.replaceBackend(ctx, "set_backend_status", "unregister backend", req.Name, existingCfg, updatedCfg); err != nil {
+		return nil, err
 	}
 
 	now := time.Now().UnixNano()
@@ -510,6 +573,50 @@ func (s *objectStorageAdminService) SetBackendStatus(ctx context.Context, req *S
 		Enabled:   req.Enabled,
 		UpdatedAt: now,
 	}, nil
+}
+
+// replaceBackend unregisters a backend and registers it again with next.
+// previous is the configuration registered now. When the second registration
+// fails, previous is registered again, so the backend is not left gone; the
+// original error is returned. metricOp and unregisterMsg keep each caller's
+// metric label and error text.
+func (s *objectStorageAdminService) replaceBackend(ctx context.Context, metricOp, unregisterMsg, name string, previous, next *catalog.BackendConfig) error {
+	// The way back opens the previous store again, so its references are
+	// resolved before the backend is unregistered. When they do not resolve
+	// the replacement goes on without a way back.
+	restore := previous.Clone()
+	if openSettings, err := resolveBackendSecrets(ctx, s.secrets, restore.SecretTenant, restore.Settings); err != nil {
+		s.logger.WithFields(map[string]interface{}{
+			"name": name,
+		}).Warn("previous backend configuration cannot be restored: its secret references do not resolve")
+		restore = nil
+	} else {
+		restore.OpenSettings = openSettings
+	}
+
+	if err := s.backendMgr.UnregisterBackend(name); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues(metricOp, "unregister_error").Inc()
+		}
+		return api.NewOperationFailedError(unregisterMsg, err)
+	}
+
+	if err := s.backendMgr.RegisterBackend(name, next); err != nil {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues(metricOp, "register_error").Inc()
+		}
+		if restore == nil {
+			s.logger.WithFields(map[string]interface{}{
+				"name": name,
+			}).Error("backend re-registration failed and the previous configuration could not be restored")
+		} else if restoreErr := s.backendMgr.RegisterBackend(name, restore); restoreErr != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"name": name,
+			}).Error("backend re-registration failed and restoring the previous configuration failed too")
+		}
+		return api.NewOperationFailedError("re-register backend", err)
+	}
+	return nil
 }
 
 // =============================================================================

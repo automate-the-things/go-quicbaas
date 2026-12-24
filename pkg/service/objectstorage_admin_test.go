@@ -543,7 +543,7 @@ func TestUpdateBackend_Success(t *testing.T) {
 
 	req := &UpdateBackendRequest{
 		Name:   "test-backend",
-		Config: map[string]string{"new-setting": "value"},
+		Config: map[string]string{"path": "/tmp/updated"},
 		Tier:   StorageTierWarm,
 	}
 
@@ -552,6 +552,10 @@ func TestUpdateBackend_Success(t *testing.T) {
 	assert.NotNil(t, resp)
 	assert.Equal(t, "test-backend", resp.Name)
 	assert.NotZero(t, resp.UpdatedAt)
+
+	stored, err := backendMgr.GetBackendConfig("test-backend")
+	require.NoError(t, err)
+	assert.Equal(t, "/tmp/updated", stored.Settings["path"])
 }
 
 func TestUpdateBackend_ValidationError_NilRequest(t *testing.T) {
