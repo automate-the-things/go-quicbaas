@@ -196,6 +196,9 @@ services:
       # Opt into the env-gated init matrix suite (test/integration/init).
       - INTEGRATION_TEST=1
       - QUICBAASD_BINARY=/usr/local/bin/quicbaasd
+      # The node-package tests (#3522): the daemon with the TPM simulator, and the CLI.
+      - QUICBAASD_TPMSIM_BINARY=/usr/local/bin/quicbaasd-tpmsim
+      - QUICBAAS_BINARY=/workspace/go-quicbaas/bin/quicbaas
       - QUICBAAS_LOG_LEVEL=debug
       - QUICBAAS_LOG_FORMAT=text
       - CGO_ENABLED=0
@@ -437,7 +440,6 @@ services:
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH=/etc/quicbaas/certs/admin.crt
       - QUICBAAS_IAM_PIV_LOGIN_ENABLED=true
-      - QUICBAAS_IAM_PIV_LOGIN_CA_FILE=/etc/quicbaas/certs/ca.crt
       # Fixtures use ordinary PKI client certificates, so no slot attestation exists.
       - QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true
       - QUICBAAS_AUTH_JWT_SECRET=integration-test-secret-key-at-least-32-characters-long
@@ -565,7 +567,6 @@ services:
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH=/etc/quicbaas/certs/admin.crt
       - QUICBAAS_IAM_PIV_LOGIN_ENABLED=true
-      - QUICBAAS_IAM_PIV_LOGIN_CA_FILE=/etc/quicbaas/certs/ca.crt
       # Fixtures use ordinary PKI client certificates, so no slot attestation exists.
       - QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true
       - QUICBAAS_AUTH_JWT_SECRET=integration-test-secret-key-at-least-32-characters-long
@@ -695,7 +696,6 @@ services:
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH=/etc/quicbaas/certs/admin.crt
       - QUICBAAS_IAM_PIV_LOGIN_ENABLED=true
-      - QUICBAAS_IAM_PIV_LOGIN_CA_FILE=/etc/quicbaas/certs/ca.crt
       # Fixtures use ordinary PKI client certificates, so no slot attestation exists.
       - QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true
       - QUICBAAS_AUTH_JWT_SECRET=integration-test-secret-key-at-least-32-characters-long
@@ -808,7 +808,6 @@ services:
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH=/etc/quicbaas/certs/admin.crt
       - QUICBAAS_IAM_PIV_LOGIN_ENABLED=true
-      - QUICBAAS_IAM_PIV_LOGIN_CA_FILE=/etc/quicbaas/certs/ca.crt
       # Fixture client certificates carry no slot attestation; see test-node1.
       - QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true
       - QUICBAAS_AUTH_JWT_SECRET=integration-test-secret-key-at-least-32-characters-long
@@ -927,7 +926,6 @@ services:
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH=/etc/quicbaas/certs/admin.crt
       - QUICBAAS_IAM_PIV_LOGIN_ENABLED=true
-      - QUICBAAS_IAM_PIV_LOGIN_CA_FILE=/etc/quicbaas/certs/ca.crt
       # Fixtures use ordinary PKI client certificates, so no slot attestation exists.
       - QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true
       - QUICBAAS_AUTH_JWT_SECRET=integration-test-secret-key-at-least-32-characters-long
@@ -1045,7 +1043,6 @@ services:
       - QUICBAAS_AUTH_ENABLED=true
       - QUICBAAS_AUTH_BOOTSTRAP_ADMIN_PIV_CERT_PATH=/etc/quicbaas/certs/admin.crt
       - QUICBAAS_IAM_PIV_LOGIN_ENABLED=true
-      - QUICBAAS_IAM_PIV_LOGIN_CA_FILE=/etc/quicbaas/certs/ca.crt
       # Fixtures use ordinary PKI client certificates, so no slot attestation exists.
       - QUICBAAS_IAM_PIV_LOGIN_ALLOW_UNATTESTED=true
       - QUICBAAS_AUTH_JWT_SECRET=integration-test-secret-key-at-least-32-characters-long

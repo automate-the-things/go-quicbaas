@@ -14,6 +14,24 @@ func defs(after map[string][]string, names ...string) []Definition {
 	return out
 }
 
+func TestValidateName(t *testing.T) {
+	for _, name := range []string{"proxy", "routing-1", "data_path.v2", "A"} {
+		if err := ValidateName(name); err != nil {
+			t.Errorf("ValidateName(%q) = %v", name, err)
+		}
+	}
+	long := make([]byte, maxNameLen+1)
+	for i := range long {
+		long[i] = 'a'
+	}
+	for _, name := range []string{"", ".", "..", ".x", "a/b", "a b", "a\x00b", string(long)} {
+		var invalid *InvalidUnitNameError
+		if err := ValidateName(name); !errors.As(err, &invalid) {
+			t.Errorf("ValidateName(%q) = %v, want InvalidUnitNameError", name, err)
+		}
+	}
+}
+
 func TestOrder_NoDependenciesKeepsTheGivenOrder(t *testing.T) {
 	got, err := Order(defs(nil, "c", "a", "b"))
 	if err != nil {

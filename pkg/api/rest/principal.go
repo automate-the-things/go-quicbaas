@@ -108,6 +108,14 @@ func (s *Server) callerAccountID(w http.ResponseWriter, r *http.Request) (uint64
 // any other failure is reported as the service error it is. Writes the
 // response and returns false on failure.
 func (s *Server) resolveCallerAccount(w http.ResponseWriter, r *http.Request, subject interfaces.Subject) (uint64, bool) {
+	// A service token names no account: its subject may equal a username or
+	// email in the tenant, and resolving it would make that user the caller,
+	// as self and as the actor an audit event records.
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(r.Context())) {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "caller is not a user"))
+		return 0, false
+	}
 	resolver, ok := s.service.(service.CallerAccountResolver)
 	if !ok {
 		RespondIAMError(w, r, http.StatusInternalServerError,
@@ -222,7 +230,7 @@ func (s *Server) requireSelfOrPermissionInTenant(w http.ResponseWriter, r *http.
 	}
 	// A service token carries no bound user (UserID 0); its subject may still
 	// equal a username, so it never takes the self exemption.
-	if id := qrdbsdk.IdentityFromContext(r.Context()); auth.IsTokenSubject(id) && auth.SubjectFromIdentity(id).UserID == 0 {
+	if auth.IsUnboundTokenSubject(qrdbsdk.IdentityFromContext(r.Context())) {
 		return s.authorizePermissionInTenant(w, r, tenantID, resource, action)
 	}
 	userID := chi.URLParam(r, userIDParam)

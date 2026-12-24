@@ -106,8 +106,19 @@ type Factory interface {
 type tenantContextKey struct{}
 
 // ContextWithTenant returns a new context with the tenant ID set.
-// Transports that send requests over the wire (e.g., MCP) can extract the
-// tenant from context and include it in the request payload.
+// The embedded transport binds it as the server's tenant on every call,
+// refusing it when it names a tenant other than the caller's authenticated
+// one. Over the wire it reaches only the calls that carry it: gRPC sends it
+// as x-tenant-id metadata on every call, which the server reads on KV and
+// secrets calls only, and REST and MCP add it on some services' calls
+// (docs/go-sdk/api.md lists them). No network transport scopes a PEP call
+// with it: that call names its tenant in CheckRequest.TenantID and
+// CheckRequest.Subject.TenantID.
+//
+// It is request metadata, not the server's tenant binding: it never writes
+// go-qrdb's central tenant key, so a named tenant cannot overwrite an
+// authenticated one. A host that calls the IAM or policy (PEP) layer in
+// process binds the tenant those layers read with sdk/go/tenantctx.WithTenant.
 func ContextWithTenant(ctx context.Context, tenantID string) context.Context {
 	return context.WithValue(ctx, tenantContextKey{}, tenantID)
 }

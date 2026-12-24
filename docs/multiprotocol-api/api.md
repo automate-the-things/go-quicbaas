@@ -1852,10 +1852,10 @@ if resp.Succeeded {
 
 **Response Fields:**
 - `succeeded` (bool) - Whether all comparisons succeeded
-- `responses` ([]TransactionOpResponse) - Results of executed operations
+- `responses` ([]TransactionOpResponse) - Results of executed operations; a committed put's `version` is the key's stored version at the transaction's revision, a delete's is 0, and a version that could not be read is 0 with the read's failure in that operation's `error` (the write has still committed)
 - `timestamp` (int64) - Transaction completion time
 - `message` (string) - Additional information
-- `revision` (uint64) - MVCC revision
+- `revision` (uint64) - The MVCC revision at which qrdb committed the compares and the branch as one transaction
 
 **Common Patterns:**
 
