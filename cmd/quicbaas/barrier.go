@@ -592,7 +592,8 @@ func runBarrierUnsealSharesCommand(_ *cobra.Command, _ []string) error {
 // The SDK's BarrierSeal takes no request, so the SO PIN rides the call
 // context: the verb binds it with WithSOPIN and the server verifies it
 // against its PIN backend before sealing (#946). The PIN is read from
-// --so-pin-stdin or QUICBAAS_BARRIER_SO_PIN. There is no --so-pin: a PIN on
+// --so-pin-stdin, QUICBAAS_SO_PIN or QUICBAAS_BARRIER_SO_PIN, in that order.
+// There is no --so-pin: a PIN on
 // argv sits in /proc/<pid>/cmdline for every local process to read (#491,
 // #226).
 //
