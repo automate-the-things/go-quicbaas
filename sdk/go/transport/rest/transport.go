@@ -31,6 +31,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -107,6 +108,22 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// Apply options
 	for _, opt := range opts {
 		opt(t)
+	}
+
+	// The bearer set in Config.AuthToken goes on every request, as on the
+	// other transports. An Authorization header set by an option, in any
+	// spelling, wins over it.
+	if cfg.AuthToken != "" {
+		set := false
+		for k := range t.headers {
+			if strings.EqualFold(k, "Authorization") {
+				set = true
+				break
+			}
+		}
+		if !set {
+			t.headers["Authorization"] = "Bearer " + cfg.AuthToken
+		}
 	}
 
 	// Build base URL. It comes before the HTTP client, whose SO PIN guard
@@ -345,6 +362,10 @@ func closeRequestBody(req *http.Request) {
 
 // Request sends a unary request and returns the response.
 func (t *Transport) Request(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+	if requestCarriesBodySecret(service, method) {
+		ctx = bodysecret.With(ctx)
+	}
+
 	// Route Auth requests through the Auth handler
 	if isAuthService(service) {
 		return t.authHandler.handleRequest(ctx, service, method, req)
@@ -625,6 +646,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Execute request
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRequest")
 	}
 	defer resp.Body.Close()
@@ -757,6 +779,7 @@ func (t *Transport) doRawRequestAnyStatus(ctx context.Context, httpMethod, endpo
 
 	resp, err := t.client.Do(httpReq)
 	if err != nil {
+		err = bodysecret.SanitizeError(httpReq.Context(), err)
 		return nil, t.convertHTTPError(err, "rest.doRawRequest")
 	}
 	defer resp.Body.Close()
