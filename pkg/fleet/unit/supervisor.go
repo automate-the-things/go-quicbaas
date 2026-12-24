@@ -759,12 +759,21 @@ func (s *Supervisor) terminate(child Child, exited <-chan error) {
 		_ = child.Signal(syscall.SIGKILL)
 	}
 	select {
-	case <-exited:
+	case err := <-exited:
+		s.logExit(err)
 		return
 	case <-s.cfg.Clock.After(s.cfg.StopTimeout):
 	}
 	_ = child.Signal(syscall.SIGKILL)
-	<-exited
+	s.logExit(<-exited)
+}
+
+// logExit logs the error a terminated process exited with; a process ended
+// by a signal always has one, so it is no warning.
+func (s *Supervisor) logExit(err error) {
+	if err != nil {
+		s.cfg.Logger.Debug("unit supervisor: terminated process exited", slog.Any("error", err))
+	}
 }
 
 // teardown ends what is left of a launch once its leader is reaped: it
