@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -217,6 +218,14 @@ type BarrierService struct {
 	// Initialize checks a request against it while the barrier reports no
 	// strategy yet (a fresh barrier). Empty leaves that check to the status.
 	configuredStrategy string
+
+	// initMu serializes the first-init checks (refuseInitializePINs,
+	// refuseStrategyMismatch) and the forward to client for both initialize
+	// verbs on this node, so two concurrent initializers cannot both pass
+	// the "never initialized, no SO PIN" check before either enrolls its
+	// PINs. Within one node this facade is the single entry for every
+	// transport; go-qrdb's backend owns atomicity across nodes.
+	initMu sync.Mutex
 }
 
 // BarrierSealRequest carries the Security Officer PIN that authorises a
@@ -260,11 +269,16 @@ func (s *BarrierService) BarrierStatus(ctx context.Context) (*transport.BarrierS
 // a never-initialized barrier with no SO PIN set. A requested BarrierStrategy
 // must equal the node's configured strategy; a different one is refused with
 // ErrInvalidInput, because the barrier backend does not switch strategy per
-// request. An empty BarrierStrategy uses the configured one.
+// request. An empty BarrierStrategy uses the configured one. The checks and
+// the forward run under initMu, so of two concurrent first initializers on
+// this node only one passes the first-init check and enrolls its PINs; the
+// other sees the initialized barrier and is refused.
 func (s *BarrierService) BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error {
 	if s.client == nil {
 		return &BarrierServiceMissingError{}
 	}
+	s.initMu.Lock()
+	defer s.initMu.Unlock()
 	carriesPIN := false
 	if req != nil {
 		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
@@ -361,10 +375,16 @@ func VerifyBarrierSealSOPIN(backend qrdbsdk.PINBackend, soPIN []byte) error {
 }
 
 // BarrierInitializeShamir initialises the barrier with Shamir secret sharing.
+// PINs are accepted only on a never-initialized barrier with no SO PIN set.
+// The check and the forward run under initMu, shared with BarrierInitialize,
+// so of two concurrent first initializers on this node (of either verb) only
+// one enrolls its PINs; the other sees the initialized barrier and is refused.
 func (s *BarrierService) BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
 	if s.client == nil {
 		return nil, &BarrierServiceMissingError{}
 	}
+	s.initMu.Lock()
+	defer s.initMu.Unlock()
 	if req != nil {
 		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
 			return nil, err
