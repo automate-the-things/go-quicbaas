@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/netport"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -821,9 +822,7 @@ func runSecretsRefusedWithoutSeal(t *testing.T) {
 	requireSealRefusal := func(op string, err error) {
 		t.Helper()
 		require.Error(t, err, "%s must be refused without a seal", op)
-		require.True(t,
-			stderrors.Is(err, secrets.ErrAtRestEncryptionRequired) || strings.Contains(err.Error(), "seal.enabled"),
-			"%s refusal must be the typed seal error naming seal.enabled, got: %v", op, err)
+		require.NoError(t, checkSealRefusal(err), "%s refusal", op)
 	}
 
 	_, err = client.Security().Secrets().Store(ctx, &quicbaas.StoreSecretRequest{
@@ -834,6 +833,34 @@ func runSecretsRefusedWithoutSeal(t *testing.T) {
 
 	_, err = client.Security().Secrets().Get(ctx, secretPath)
 	requireSealRefusal("Get", err)
+}
+
+// checkSealRefusal returns an error unless err is the seal refusal as the
+// embedded SDK gives it: the typed error, the SDK's precondition code, and the
+// name of the setting to change.
+func checkSealRefusal(err error) error {
+	if !stderrors.Is(err, secrets.ErrAtRestEncryptionRequired) {
+		return fmt.Errorf("the error is not secrets.ErrAtRestEncryptionRequired: %w", err)
+	}
+	if code := sdkerrors.Code(err); code != sdkerrors.CodePreconditionFailed {
+		return fmt.Errorf("the SDK code is %s, want %s: %w", code, sdkerrors.CodePreconditionFailed, err)
+	}
+	if !strings.Contains(err.Error(), "seal.enabled") {
+		return fmt.Errorf("the message does not name seal.enabled: %w", err)
+	}
+	return nil
+}
+
+// TestSealRefusalCheck_NeedsTheType: the message alone, or the typed error
+// under another code, is not the seal refusal.
+func TestSealRefusalCheck_NeedsTheType(t *testing.T) {
+	const op = "embedded.Secrets.Get"
+	typed := secrets.ErrAtRestEncryptionRequired
+	require.NoError(t, checkSealRefusal(sdkerrors.Wrap(typed, sdkerrors.CodePreconditionFailed, op, typed.Error())))
+
+	require.Error(t, checkSealRefusal(sdkerrors.New(sdkerrors.CodePreconditionFailed, op, typed.Error())), "an untyped error with the text")
+	require.Error(t, checkSealRefusal(sdkerrors.Wrap(typed, sdkerrors.CodeInternal, op, typed.Error())), "the typed error with another code")
+	require.Error(t, checkSealRefusal(typed), "the typed error without an SDK code")
 }
 
 // TestEmbedded_SecretsLifecycle_ErrorHandling verifies that secrets operations
