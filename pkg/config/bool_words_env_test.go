@@ -58,6 +58,77 @@ func TestLoaderLoad_ObjectStorageEnabledBoolWords(t *testing.T) {
 	})
 }
 
+// The words are normalized for the object storage variable alone: it is
+// rewritten to true or false, an unset or empty one stays as it is, and a
+// word that is no boolean is refused by name and left alone.
+func TestNormalizeObjectStorageEnv(t *testing.T) {
+	for value, want := range map[string]string{
+		"yes": "true", "on": "true", "YES": "true", "1": "true", "true": "true",
+		"no": "false", "off": "false", "Off": "false", "0": "false", "false": "false",
+		"": "",
+	} {
+		t.Run("value "+value, func(t *testing.T) {
+			t.Setenv(ObjectStorageEnabledEnv, value)
+			t.Setenv("QUICBAAS_BACKUP_ENABLED", "yes")
+			require.NoError(t, NormalizeObjectStorageEnv())
+			require.Equal(t, want, os.Getenv(ObjectStorageEnabledEnv))
+			require.Equal(t, "yes", os.Getenv("QUICBAAS_BACKUP_ENABLED"), "another variable was rewritten")
+		})
+	}
+
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv(ObjectStorageEnabledEnv, "") // restores the caller's value
+		require.NoError(t, os.Unsetenv(ObjectStorageEnabledEnv))
+		require.NoError(t, NormalizeObjectStorageEnv())
+		_, set := os.LookupEnv(ObjectStorageEnabledEnv)
+		require.False(t, set)
+	})
+
+	t.Run("maybe", func(t *testing.T) {
+		t.Setenv(ObjectStorageEnabledEnv, "maybe")
+		var envErr *InvalidEnvValueError
+		require.ErrorAs(t, NormalizeObjectStorageEnv(), &envErr)
+		require.Equal(t, ObjectStorageEnabledEnv, envErr.Name)
+		require.Equal(t, "maybe", os.Getenv(ObjectStorageEnabledEnv))
+	})
+}
+
+// A malformed value over a file that names the key is refused by the
+// variable's name, not by the decoder's.
+func TestLoaderLoad_ObjectStorageEnabledMalformedNamesVariable(t *testing.T) {
+	path := writeBoolWordsConfig(t, "object_storage:\n  enabled: false\n")
+	t.Setenv(ObjectStorageEnabledEnv, "maybe")
+	_, err := NewLoader().Load(path)
+	var envErr *InvalidEnvValueError
+	require.ErrorAs(t, err, &envErr)
+	require.Equal(t, ObjectStorageEnabledEnv, envErr.Name)
+	require.Equal(t, "maybe", envErr.Value)
+}
+
+// No other boolean takes the words: a quoted word in the file is refused for
+// any key, object_storage.enabled included, and so is another key's variable
+// over a file that names the key.
+func TestLoaderLoad_BoolWordsElsewhereRefused(t *testing.T) {
+	for _, file := range []string{
+		"backup:\n  enabled: \"off\"\n",
+		"timeseries:\n  enabled: \"yes\"\n",
+		"object_storage:\n  enabled: \"off\"\n",
+	} {
+		t.Run(file, func(t *testing.T) {
+			cfg, err := NewLoader().Load(writeBoolWordsConfig(t, file))
+			require.ErrorContains(t, err, "enabled")
+			require.Nil(t, cfg)
+		})
+	}
+
+	t.Run("another variable", func(t *testing.T) {
+		t.Setenv("QUICBAAS_BACKUP_ENABLED", "off")
+		cfg, err := NewLoader().Load(writeBoolWordsConfig(t, "backup:\n  enabled: true\n"))
+		require.Error(t, err)
+		require.Nil(t, cfg)
+	})
+}
+
 // A duration and a comma list set from the environment over the file still
 // decode alongside the boolean words.
 func TestLoaderLoad_DurationAndListFromEnvironmentOverFile(t *testing.T) {

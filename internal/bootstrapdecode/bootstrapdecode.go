@@ -26,7 +26,6 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 )
 
@@ -161,23 +160,6 @@ func BlankNulls(m map[string]any) {
 	}
 }
 
-// boolWordsHook reads the words yes and on as true and no and off as false,
-// in any case, when a string decodes into a boolean. Any other value is
-// returned unchanged for the decoder to parse, so a malformed boolean such
-// as "maybe" is still refused.
-func boolWordsHook(from, to reflect.Kind, data any) (any, error) {
-	if from != reflect.String || to != reflect.Bool {
-		return data, nil
-	}
-	switch strings.ToLower(reflect.ValueOf(data).String()) {
-	case "yes", "on":
-		return true, nil
-	case "no", "off":
-		return false, nil
-	}
-	return data, nil
-}
-
 // Decode unmarshals every source v holds into out, then settles the
 // bootstrap.seed and bootstrap.seed_trust keys in seed and trust: a key
 // Unmarshal did not enumerate (one only the environment sets, which viper
@@ -192,15 +174,8 @@ func boolWordsHook(from, to reflect.Kind, data any) (any, error) {
 // the key nil. An empty variable is no value, as viper reads it.
 //
 // A configuration a viper built without Option decodes keeps no null.
-//
-// A boolean key also accepts yes, on, no and off, in any case (see
-// boolWordsHook), as well as what viper reads as a boolean: an environment
-// variable such as QUICBAAS_OBJECT_STORAGE_ENABLED=yes enables the key, and
-// a quoted config file value "yes" or "off" is now accepted too.
 func Decode(v *viper.Viper, out any, seed, trust **string) error {
-	if err := v.Unmarshal(out, func(c *mapstructure.DecoderConfig) {
-		c.DecodeHook = mapstructure.ComposeDecodeHookFunc(boolWordsHook, c.DecodeHook)
-	}); err != nil {
+	if err := v.Unmarshal(out); err != nil {
 		return err
 	}
 	for key, field := range map[string]**string{
