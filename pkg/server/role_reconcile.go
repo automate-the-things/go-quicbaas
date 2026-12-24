@@ -115,6 +115,11 @@ func reconcileTargets(ctx context.Context, tenants tenantLister) ([]string, erro
 		if t == nil || t.ID == "" || t.ID == qrdbsdk.SystemTenantID {
 			continue
 		}
+		// An unfinished creation may have no engine tenant yet, and seeds the
+		// tenant itself when it is resumed.
+		if t.Provisioning != nil {
+			continue
+		}
 		ids = append(ids, t.ID)
 	}
 	return ids, nil

@@ -22,6 +22,7 @@ type fakeServiceTenantServicer struct {
 
 	createErr error
 	deleteErr error
+	getErr    error
 
 	lastCreateID   string
 	lastCreateName string
@@ -42,6 +43,34 @@ func (f *fakeServiceTenantServicer) CreateTenant(_ context.Context, id, name str
 func (f *fakeServiceTenantServicer) DeleteTenant(_ context.Context, id string) error {
 	f.lastDeleteID = id
 	return f.deleteErr
+}
+
+func (f *fakeServiceTenantServicer) GetTenant(_ context.Context, id string) (*qrdbtenant.TenantInfo, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	return &qrdbtenant.TenantInfo{ID: id}, nil
+}
+
+func TestQRDBTenantProvisionerAdapter_EngineTenantExists(t *testing.T) {
+	down := errors.New("store down")
+	for _, tc := range []struct {
+		name            string
+		getErr, wantErr error
+		want            bool
+	}{
+		{name: "live", want: true},
+		{name: "missing", getErr: qrdbtenant.ErrTenantNotFound},
+		{name: "unknown", getErr: down, wantErr: down},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := &qrdbTenantProvisionerAdapter{svc: &fakeServiceTenantServicer{getErr: tc.getErr}}
+			got, err := adapter.EngineTenantExists(context.Background(), "acme")
+			if got != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("EngineTenantExists = %v, %v, want %v, %v", got, err, tc.want, tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestQRDBTenantProvisionerAdapter_CreateTenant(t *testing.T) {
