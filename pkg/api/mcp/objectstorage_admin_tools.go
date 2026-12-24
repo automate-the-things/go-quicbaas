@@ -17,6 +17,8 @@ package mcp
 
 import (
 	"context"
+	"fmt"
+	"sort"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -47,8 +49,9 @@ func (r *ToolRegistry) registerObjectStorageAdminTools() {
 					"enum":        []string{"hot", "warm", "cold"},
 				},
 				"config": map[string]interface{}{
-					"type":        "object",
-					"description": "Backend-specific configuration (e.g., bucket, region, endpoint). Credentials are given as <name>_secret_ref (accessKey_secret_ref, secretKey_secret_ref, accountKey_secret_ref), the name of a secret in the caller's tenant; a plaintext credential is refused",
+					"type":                 "object",
+					"additionalProperties": map[string]interface{}{"type": "string"},
+					"description":          "Backend-specific configuration (e.g., bucket, region, endpoint). Credentials are given as <name>_secret_ref (accessKey_secret_ref, secretKey_secret_ref, accountKey_secret_ref), the name of a secret in the caller's tenant; a plaintext credential is refused",
 				},
 				"enabled": map[string]interface{}{
 					"type":        "boolean",
@@ -71,8 +74,9 @@ func (r *ToolRegistry) registerObjectStorageAdminTools() {
 					"description": "Backend name to update",
 				},
 				"config": map[string]interface{}{
-					"type":        "object",
-					"description": "Updated configuration (only specified keys are updated). Credentials are given as <name>_secret_ref (accessKey_secret_ref, secretKey_secret_ref, accountKey_secret_ref), the name of a secret in the caller's tenant; a plaintext credential is refused",
+					"type":                 "object",
+					"additionalProperties": map[string]interface{}{"type": "string"},
+					"description":          "Updated configuration (only specified keys are updated; an empty _secret_ref removes that reference). Credentials are given as <name>_secret_ref (accessKey_secret_ref, secretKey_secret_ref, accountKey_secret_ref), the name of a secret in the caller's tenant, which needs secrets:read; a plaintext credential is refused",
 				},
 				"tier": map[string]interface{}{
 					"type":        "string",
@@ -253,6 +257,34 @@ func (r *ToolRegistry) getObjectStorageAdminService() (service.ObjectStorageAdmi
 // Backend Management Operations
 // =============================================================================
 
+// backendConfigArg decodes the config argument of the backend tools. A value
+// that is not a string is refused: dropping it would report success while
+// the backend kept its old setting.
+func backendConfigArg(args map[string]interface{}) (map[string]string, error) {
+	raw, ok := args["config"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	entries, ok := raw.(map[string]interface{})
+	if !ok {
+		return nil, api.NewInvalidInputError("config must be an object with string values")
+	}
+	keys := make([]string, 0, len(entries))
+	for key := range entries {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	config := make(map[string]string, len(entries))
+	for _, key := range keys {
+		value, ok := entries[key].(string)
+		if !ok {
+			return nil, api.NewInvalidInputError(fmt.Sprintf("config setting %q must be a string", key))
+		}
+		config[key] = value
+	}
+	return config, nil
+}
+
 func (r *ToolRegistry) executeObjectAdminCreateBackend(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	svc, err := r.getObjectStorageAdminService()
 	if err != nil {
@@ -286,14 +318,8 @@ func (r *ToolRegistry) executeObjectAdminCreateBackend(ctx context.Context, args
 		Enabled: enabled,
 	}
 
-	// Extract config
-	if configRaw, ok := args["config"].(map[string]interface{}); ok {
-		req.Config = make(map[string]string)
-		for k, v := range configRaw {
-			if s, ok := v.(string); ok {
-				req.Config[k] = s
-			}
-		}
+	if req.Config, err = backendConfigArg(args); err != nil {
+		return nil, err
 	}
 
 	resp, err := svc.CreateBackend(ctx, req)
@@ -325,14 +351,8 @@ func (r *ToolRegistry) executeObjectAdminUpdateBackend(ctx context.Context, args
 		Tier: service.StorageTier(getString(args, "tier")),
 	}
 
-	// Extract config
-	if configRaw, ok := args["config"].(map[string]interface{}); ok {
-		req.Config = make(map[string]string)
-		for k, v := range configRaw {
-			if s, ok := v.(string); ok {
-				req.Config[k] = s
-			}
-		}
+	if req.Config, err = backendConfigArg(args); err != nil {
+		return nil, err
 	}
 
 	resp, err := svc.UpdateBackend(ctx, req)

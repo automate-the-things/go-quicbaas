@@ -188,6 +188,16 @@ type BackendManager interface {
 	// UnregisterBackend removes a backend from the manager.
 	UnregisterBackend(name string) error
 
+	// ReplaceBackend opens a store for cfg and swaps it in for the
+	// registered one, which is then closed. When the new store cannot be
+	// opened, the registered backend is left as it was. A failure to close
+	// the old store is reported after the swap has happened.
+	ReplaceBackend(name string, cfg *BackendConfig) error
+
+	// SetBackendAttributes changes whether a backend is enabled and its
+	// tier. The store stays open, so no credential is needed.
+	SetBackendAttributes(name string, enabled bool, tier StorageTier) error
+
 	// SelectBackend selects a backend based on criteria.
 	SelectBackend(criteria *SelectionCriteria) (string, objectstore.Store, error)
 
@@ -340,9 +350,25 @@ func (m *backendManager) RegisterBackend(name string, cfg *BackendConfig) error 
 		return NewBackendExistsError(name)
 	}
 
-	// Create the storage backend using the factory. Resolved credentials are
-	// laid over the settings in a new map, so neither of the caller's maps is
-	// written into and only the settings are kept.
+	entry, err := m.openEntry(name, cfg)
+	if err != nil {
+		return err
+	}
+
+	m.backends[name] = entry
+
+	// Update default if this is the first backend or marked as default
+	if cfg.Default || m.config.DefaultBackend == "" {
+		m.config.DefaultBackend = name
+	}
+
+	return nil
+}
+
+// openEntry opens a store for cfg and returns the entry to keep for it.
+// Resolved credentials are laid over the settings in a new map, so neither of
+// the caller's maps is written into and only the settings are kept.
+func (m *backendManager) openEntry(name string, cfg *BackendConfig) (*backendEntry, error) {
 	settings := cfg.Settings
 	if len(cfg.OpenSettings) > 0 {
 		settings = make(map[string]string, len(cfg.Settings)+len(cfg.OpenSettings))
@@ -355,7 +381,7 @@ func (m *backendManager) RegisterBackend(name string, cfg *BackendConfig) error 
 	}
 	storage, err := m.open(cfg.Type, settings)
 	if err != nil {
-		return NewBackendCreationError(name, err)
+		return nil, NewBackendCreationError(name, err)
 	}
 
 	entry := &backendEntry{
@@ -372,12 +398,81 @@ func (m *backendManager) RegisterBackend(name string, cfg *BackendConfig) error 
 	}
 	entry.health.Store(health)
 
-	m.backends[name] = entry
+	return entry, nil
+}
 
-	// Update default if this is the first backend or marked as default
-	if cfg.Default || m.config.DefaultBackend == "" {
-		m.config.DefaultBackend = name
+// closeStore closes a backend's store, when it can be closed.
+func closeStore(name string, storage objectstore.Store) error {
+	if closer, ok := storage.(interface{ Close() error }); ok {
+		if err := closer.Close(); err != nil {
+			return NewBackendCloseError(name, err)
+		}
 	}
+	return nil
+}
+
+// ReplaceBackend swaps a new store in for a registered backend.
+func (m *backendManager) ReplaceBackend(name string, cfg *BackendConfig) error {
+	if err := m.checkClosed(); err != nil {
+		return err
+	}
+	if name == "" {
+		return ErrBackendNameEmpty
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	// Refuse an unknown name before anything is opened for it.
+	if _, err := m.GetBackendConfig(name); err != nil {
+		return err
+	}
+
+	// Opened outside the lock, so the registered store keeps serving.
+	entry, err := m.openEntry(name, cfg)
+	if err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	old, ok := m.backends[name]
+	if ok {
+		m.backends[name] = entry
+		if cfg.Default {
+			m.config.DefaultBackend = name
+		}
+	}
+	m.mu.Unlock()
+
+	if !ok {
+		return errors.Join(NewBackendNotFoundError(name), closeStore(name, entry.storage))
+	}
+	return closeStore(name, old.storage)
+}
+
+// SetBackendAttributes changes whether a backend is enabled and its tier.
+func (m *backendManager) SetBackendAttributes(name string, enabled bool, tier StorageTier) error {
+	if err := m.checkClosed(); err != nil {
+		return err
+	}
+	if name == "" {
+		return ErrBackendNameEmpty
+	}
+	if !isValidBackendTier(tier) {
+		return ErrInvalidStorageTier
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	entry, ok := m.backends[name]
+	if !ok {
+		return NewBackendNotFoundError(name)
+	}
+
+	next := entry.config.Clone()
+	next.Enabled = enabled
+	next.Tier = tier
+	entry.config = next
 
 	return nil
 }
@@ -882,6 +977,12 @@ func IsBackendExists(err error) bool {
 		return ce.Code == ErrCodeBackendExists
 	}
 	return false
+}
+
+// IsBackendCloseFailed reports whether err is a failure to close a store.
+func IsBackendCloseFailed(err error) bool {
+	var ce *CatalogError
+	return errors.As(err, &ce) && ce.Code == ErrCodeBackendCloseFailed
 }
 
 // IsBackendManagerClosed returns true if the error is a backend manager closed error.

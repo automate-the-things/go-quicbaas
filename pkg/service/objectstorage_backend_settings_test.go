@@ -79,11 +79,8 @@ type backendCalls struct {
 func newBackendSecretsAdmin(t *testing.T, secrets SecretsService) (*objectStorageAdminService, *adminMockBackendManager, *backendCalls) {
 	t.Helper()
 	backendMgr := newAdminMockBackendManager()
-	var opts []ObjectStorageAdminOption
-	if secrets != nil {
-		opts = append(opts, WithBackendSecrets(secrets))
-	}
-	svc, err := NewObjectStorageAdminService(newAdminMockCatalogManager(), backendMgr, nil, newObjstoreMockLogger(), opts...)
+	svc, err := newObjectStorageAdminService(newAdminMockCatalogManager(), backendMgr, nil, newObjstoreMockLogger(),
+		backendSecrets{service: secrets})
 	require.NoError(t, err)
 
 	calls := &backendCalls{}
@@ -165,7 +162,7 @@ func TestBackendSettings_Check(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := checkBackendSettings(c.backendType, map[string]string{c.key: c.value})
+			err := checkBackendSettings(c.backendType, map[string]string{c.key: c.value}, false)
 			if c.ok {
 				assert.NoError(t, err)
 				return
@@ -185,20 +182,20 @@ func TestBackendSettings_Check(t *testing.T) {
 			for _, name := range names.accepted() {
 				settings[name] = "a/b"
 			}
-			assert.NoError(t, checkBackendSettings(backendType, settings), backendType)
+			assert.NoError(t, checkBackendSettings(backendType, settings, false), backendType)
 		}
 	})
 
 	t.Run("unknown type with no settings is left to the catalog", func(t *testing.T) {
-		assert.NoError(t, checkBackendSettings("ftp", nil))
+		assert.NoError(t, checkBackendSettings("ftp", nil, false))
 	})
 
 	t.Run("type is matched without case", func(t *testing.T) {
-		assert.NoError(t, checkBackendSettings("S3", map[string]string{"bucket": "b"}))
+		assert.NoError(t, checkBackendSettings("S3", map[string]string{"bucket": "b"}, false))
 	})
 
 	t.Run("plain credential names the reference setting", func(t *testing.T) {
-		err := checkBackendSettings("s3", map[string]string{"secretKey": "plain-8"})
+		err := checkBackendSettings("s3", map[string]string{"secretKey": "plain-8"}, false)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "secretKey_secret_ref")
 	})
@@ -206,7 +203,7 @@ func TestBackendSettings_Check(t *testing.T) {
 	t.Run("the first key in sorted order is reported", func(t *testing.T) {
 		settings := map[string]string{"zeta": "1", "alpha": "2", "mid": "3"}
 		for i := 0; i < 5; i++ {
-			err := checkBackendSettings("s3", settings)
+			err := checkBackendSettings("s3", settings, false)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), `"alpha"`)
 		}
@@ -354,7 +351,9 @@ func TestUpdateBackend_MissingSecretKeepsTheBackend(t *testing.T) {
 	requireQBCode(t, err, dberrors.ErrInvalidInput)
 	assert.Zero(t, calls.unregisters)
 	assert.Empty(t, calls.registers)
-	assert.Contains(t, backendMgr.ListBackends(), "b1")
+	cfg, err := backendMgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, cfg.Settings)
 }
 
 func TestUpdateBackend_ReferenceReplacesThePlainSetting(t *testing.T) {
@@ -392,57 +391,41 @@ func TestUpdateBackend_AnotherTenantsReferenceRefused(t *testing.T) {
 
 	_, err = svc.UpdateBackend(ctx, &UpdateBackendRequest{Name: "b1", Tier: StorageTierWarm})
 	require.NoError(t, err)
-	require.Len(t, calls.registers, 1)
-	assert.Equal(t, map[string]string{"accessKey": "AKID-tenant-1"}, calls.registers[0].openSettings)
-	assert.Equal(t, "tenant-1", calls.registers[0].secretTenant)
+	assert.Empty(t, calls.registers, "a tier change must not reopen the store")
+	cfg, err := backendMgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+	assert.Equal(t, catalog.TierWarm, cfg.Tier)
+	assert.Equal(t, "tenant-1", cfg.SecretTenant)
 }
 
-func TestSetBackendStatus_ResolvesReferencesAgain(t *testing.T) {
-	svc, backendMgr, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
+func TestSetBackendStatus_DisablesWithoutReadingSecrets(t *testing.T) {
+	// The secret the backend names has been revoked.
+	svc, backendMgr, calls := newBackendSecretsAdmin(t, &tenantSecrets{})
 	addTenant1Backend(backendMgr)
-	ctx := tenantctx.WithTenant(context.Background(), "tenant-2")
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
 
 	_, err := svc.SetBackendStatus(ctx, &SetBackendStatusRequest{Name: "b1", Enabled: false})
 	require.NoError(t, err)
-	require.Len(t, calls.registers, 1)
-	assert.False(t, calls.registers[0].enabled)
-	assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, calls.registers[0].settings)
-	assert.Equal(t, map[string]string{"accessKey": "AKID-tenant-1"}, calls.registers[0].openSettings)
-	assert.Equal(t, "tenant-1", calls.registers[0].secretTenant)
+	assert.Empty(t, calls.registers)
+	cfg, err := backendMgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+	assert.False(t, cfg.Enabled)
 }
 
-func TestBackendReRegister_FailureRestoresThePrevious(t *testing.T) {
-	previous := map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}
+func TestUpdateBackend_FailedReplacementKeepsThePrevious(t *testing.T) {
+	svc, backendMgr, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
+	addTenant1Backend(backendMgr)
+	calls.fail = 1
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
 
-	for _, op := range []struct {
-		name string
-		call func(svc *objectStorageAdminService, ctx context.Context) error
-	}{
-		{"update", func(svc *objectStorageAdminService, ctx context.Context) error {
-			_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{Name: "b1", Config: map[string]string{"region": "eu-west-1"}})
-			return err
-		}},
-		{"status", func(svc *objectStorageAdminService, ctx context.Context) error {
-			_, err := svc.SetBackendStatus(ctx, &SetBackendStatusRequest{Name: "b1", Enabled: false})
-			return err
-		}},
-	} {
-		t.Run(op.name, func(t *testing.T) {
-			svc, backendMgr, calls := newBackendSecretsAdmin(t, twoTenantSecrets())
-			addTenant1Backend(backendMgr)
-			calls.fail = 1
-			ctx := tenantctx.WithTenant(context.Background(), "tenant-1")
+	_, err := svc.UpdateBackend(ctx, &UpdateBackendRequest{Name: "b1", Config: map[string]string{"region": "eu-west-1"}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "re-register backend")
 
-			err := op.call(svc, ctx)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "re-register backend")
-
-			require.Len(t, calls.registers, 2)
-			restored := calls.registers[1]
-			assert.Equal(t, previous, restored.settings)
-			assert.Equal(t, map[string]string{"accessKey": "AKID-tenant-1"}, restored.openSettings)
-			assert.True(t, restored.enabled)
-			assert.Contains(t, backendMgr.ListBackends(), "b1")
-		})
-	}
+	require.Len(t, calls.registers, 1)
+	assert.Zero(t, calls.unregisters)
+	cfg, err := backendMgr.GetBackendConfig("b1")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"bucket": "b", "accessKey_secret_ref": "s3/id"}, cfg.Settings)
+	assert.True(t, cfg.Enabled)
 }

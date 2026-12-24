@@ -42,7 +42,7 @@ func TestReferenceErrorsMapOnEveryResponder(t *testing.T) {
 		{"not found", &quicbaaserrors.ReferenceNotFoundError{Field: "forge.token_secret_ref", Kind: quicbaaserrors.ReferenceKindSecret, Ref: "tok"},
 			http.StatusBadRequest, referenceNotFoundCode, `forge.token_secret_ref: secret "tok" does not exist`},
 		{"unavailable", &quicbaaserrors.ReferenceUnavailableError{Field: "forge.token_secret_ref", Kind: quicbaaserrors.ReferenceKindSecret, Ref: "tok", Err: sealed},
-			http.StatusServiceUnavailable, referenceUnavailableCode, `forge.token_secret_ref: secret "tok" cannot be verified: ` + sealed.Error()},
+			http.StatusServiceUnavailable, referenceUnavailableCode, `forge.token_secret_ref: secret "tok" cannot be verified`},
 	}
 	responders := map[string]func(http.ResponseWriter, *http.Request, error){
 		"sdlc":          respondSDLCError,

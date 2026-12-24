@@ -760,16 +760,12 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	}
 	// Initialize Object Storage Admin service if all dependencies are provided
 	if b.catalogManager != nil && b.backendManager != nil && b.objectStoreConfigResolver != nil {
-		var adminOpts []ObjectStorageAdminOption
-		if svc.secretsService != nil {
-			adminOpts = append(adminOpts, WithBackendSecrets(svc.secretsService))
-		}
-		objStorageAdminSvc, err := NewObjectStorageAdminService(
+		objStorageAdminSvc, err := newObjectStorageAdminService(
 			b.catalogManager,
 			b.backendManager,
 			b.objectStoreConfigResolver,
 			logger,
-			adminOpts...,
+			backendSecrets{service: svc.secretsService, authz: b.secretReadAuthorizer},
 		)
 		if err != nil {
 			if logger != nil {
