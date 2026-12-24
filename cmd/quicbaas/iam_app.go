@@ -126,9 +126,10 @@ func runIAMAppRegisterCommand(cmd *cobra.Command, args []string) error {
 	// Register application using SDK sub-client
 	log.Debugf("Registering application: %s in tenant: %s", iamAppName, globalTenantID)
 	app, err := iamClient.App().Register(ctx, globalTenantID, &iam.RegisterAppRequest{
-		Name:         iamAppName,
-		RedirectURIs: redirectURIs,
-		GrantTypes:   []iam.GrantType{iam.GrantTypeClientCredentials},
+		Name:           iamAppName,
+		RedirectURIs:   redirectURIs,
+		GrantTypes:     []iam.GrantType{iam.GrantTypeClientCredentials},
+		ResourcePrefix: iamAppResourcePrefix,
 	})
 	if err != nil {
 		return formatError(err)
@@ -148,6 +149,9 @@ func runIAMAppRegisterCommand(cmd *cobra.Command, args []string) error {
 		for _, uri := range app.RedirectURIs {
 			fmt.Printf("    - %s\n", uri)
 		}
+	}
+	if app.ResourcePrefix != "" {
+		fmt.Printf("  Resource Prefix: %s\n", app.ResourcePrefix)
 	}
 	fmt.Printf("  Created: %s\n", app.CreatedAt.Format("2006-01-02 15:04:05"))
 	fmt.Println("\nWARNING: Store the client secret securely. It will not be shown again.")
@@ -429,13 +433,13 @@ func runIAMAppListCommand(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	fmt.Printf("%-30s %-30s %-20s %s\n", "CLIENT ID", "NAME", "TYPE", "CREATED")
-	fmt.Println(strings.Repeat("-", 110))
+	fmt.Printf("%-30s %-30s %-34s %s\n", "CLIENT ID", "NAME", "AUTH METHOD", "CREATED")
+	fmt.Println(strings.Repeat("-", 114))
 	for _, app := range resp.Applications {
-		fmt.Printf("%-30s %-30s %-20s %s\n",
+		fmt.Printf("%-30s %-30s %-34s %s\n",
 			app.ClientID,
 			app.Name,
-			app.Type.String(),
+			app.TokenEndpointAuthMethod.String(),
 			app.CreatedAt.Format("2006-01-02 15:04"))
 	}
 	fmt.Printf("\nTotal: %d applications\n", len(resp.Applications))
