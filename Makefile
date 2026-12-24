@@ -5388,10 +5388,12 @@ integration-test-init: build-daemon ## Run canonical init/start/transport matrix
 # configuration file on an empty data directory, with no `quicbaasd init`.
 # The virtual-TPM test needs the in-process TPM simulator (tag tpm_simulator,
 # cgo); the no-hardware test uses the release build. The CLI is built without
-# the desktop GUI, so the target needs no webkit.
+# the desktop GUI, so the target needs no webkit. The image tests build the
+# runtime stage of ./Dockerfile around these binaries and run it, so the target
+# needs a docker engine with buildx.
 NODE_PACKAGE_BIN_DIR := $(BIN_DIR)/node-package
 .PHONY: integration-test-node-package
-integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, mTLS; all five transports)
+integration-test-node-package: build-daemon ## Run the node-package first-start tests (virtual TPM, no hardware, released image, mTLS; all five transports; needs docker)
 	@echo "$(BLUE)Running node-package first-start integration tests...$(NC)"
 	@mkdir -p $(NODE_PACKAGE_BIN_DIR)
 	CGO_ENABLED=1 $(GOBUILD) -tags '$(strip $(BUILD_TAGS)) tpm_simulator' -ldflags "$(LDFLAGS)" -o $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim ./$(DAEMON_CMD_DIR)
@@ -5400,7 +5402,7 @@ integration-test-node-package: build-daemon ## Run the node-package first-start 
 		QUICBAASD_BINARY="$(abspath $(BIN_DIR)/$(APP_NAME)d)" \
 		QUICBAASD_TPMSIM_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME)d-tpmsim)" \
 		QUICBAAS_BINARY="$(abspath $(NODE_PACKAGE_BIN_DIR)/$(APP_NAME))" \
-		go test -v -tags integration -timeout 10m -count 1 ./test/integration/node-package/...
+		go test -v -tags integration -timeout 20m -count 1 ./test/integration/node-package/...
 
 .PHONY: integration-test-agent
 integration-test-agent: ## Run agent orchestration integration tests (requires Docker + Ollama)
