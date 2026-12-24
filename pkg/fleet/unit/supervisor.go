@@ -254,7 +254,7 @@ func (s *Supervisor) runtimeDir() (string, error) {
 		}
 		dir = created
 	} else if _, err := os.Stat(dir); os.IsNotExist(err) {
-		if err := os.MkdirAll(dir, runtimeDirMode); err != nil {
+		if err := os.MkdirAll(dir, runtimeDirMode); err != nil { // #nosec G301 -- search-only for others, see above
 			s.dirErr = &SocketDirError{Path: dir, Op: "create", Cause: err}
 			return "", s.dirErr
 		}
