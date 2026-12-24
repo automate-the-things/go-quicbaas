@@ -14,8 +14,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +30,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/fleet/deploy"
@@ -76,9 +83,11 @@ var (
 // The factory indirection lets tests substitute a stub service without
 // opening a real SSH connection.
 
-// FleetDeployServiceFactory returns a configured FleetDeployService.
+// FleetDeployServiceFactory returns a configured FleetDeployService whose
+// deploys write nodeLinkTrust, the complete set of member CAs, to each node's
+// server-ca.crt. Nil when the caller writes no node identity.
 // Follows the same pattern as orchestratorClientFactory.
-type FleetDeployServiceFactory func() (service.FleetDeployService, error)
+type FleetDeployServiceFactory func(nodeLinkTrust []byte) (service.FleetDeployService, error)
 
 // fleetDeployServiceFactory is the production wiring: SSH primitives
 // from pkg/fleet/deploy + an SDK-backed fleet node lister.
@@ -98,7 +107,7 @@ var fleetDeployServiceFactory FleetDeployServiceFactory = createFleetDeployServi
 // when the CLI is running alongside quicbaasd (embedded transport);
 // external transports return an error that surfaces to the operator so
 // they know the CLI needs to be run from the QuicBaaS host.
-func createFleetDeployService() (service.FleetDeployService, error) {
+func createFleetDeployService(nodeLinkTrust []byte) (service.FleetDeployService, error) {
 	deps := service.FleetDeployServiceDeps{}
 
 	// Orchestrator client is only required when --wait-online > 0, and
@@ -140,9 +149,13 @@ func createFleetDeployService() (service.FleetDeployService, error) {
 	// certificate may carry one.
 	deps.ControlPlaneNames = resolveDeployControlPlaneNames()
 
-	// The CAs of every control-plane member that may dial the node link:
-	// deploy writes them to the node's server-ca.crt.
-	deps.NodeLinkTrust = resolveDeployNodeLinkTrust
+	// The CAs of every control-plane member that may dial the node link,
+	// read complete before the deploy starts: deploy writes them to the
+	// node's server-ca.crt.
+	if nodeLinkTrust != nil {
+		trust := append([]byte(nil), nodeLinkTrust...)
+		deps.NodeLinkTrust = func() []byte { return trust }
+	}
 
 	// The configured SPIFFE trust domain: every node certificate the deploy
 	// issues carries the node's SPIFFE ID under it.
@@ -318,8 +331,9 @@ func runFleetDeploy(cmd *cobra.Command, args []string) error {
 	}
 	spec.SkipPreflight = deploySkipPreflight
 
-	svc, err := fleetDeployServiceFactory()
-	if err != nil {
+	// A local deploy is checked against the CA's fleet-node profile before
+	// anything is issued or written.
+	if err := checkLocalDeployNames(spec); err != nil {
 		return formatError(err)
 	}
 
@@ -328,6 +342,21 @@ func runFleetDeploy(cmd *cobra.Command, args []string) error {
 	// deploys share the same budget as other CLI commands.
 	ctx, cancel := context.WithTimeout(deployContext(context.Background(), spec), globalTimeout+spec.WaitOnline)
 	defer cancel()
+
+	// A deploy writes server-ca.crt only with every member's CA: the set
+	// is read before anything is issued or written, and an incomplete set
+	// fails the deploy. Preflight reads it the same way, so it fails where
+	// the deploy would, and probes the control plane under the roots the
+	// deploy installs.
+	nodeLinkTrust, err := readCompleteNodeLinkTrust(ctx)
+	if err != nil {
+		return formatError(err)
+	}
+
+	svc, err := fleetDeployServiceFactory(nodeLinkTrust)
+	if err != nil {
+		return formatError(err)
+	}
 
 	if deployPreflightOnly {
 		report, err := svc.Preflight(ctx, spec)
@@ -498,11 +527,175 @@ var resolveDeploySPIFFETrustDomain = func() string { return "" }
 
 // resolveDeployNodeLinkTrust returns the CA certificates (PEM) of every
 // control-plane member that may dial a deployed node's link: the platform CA
-// and every cluster member's published CA. The default returns none: the
-// CLI-only build has no in-process server, and the node then trusts the
-// issuing CA's chain only. The desktop build overrides this seam to read the
-// bundle of the embedded server.
-var resolveDeployNodeLinkTrust = func() []byte { return nil }
+// and every cluster member's published CA, read from the control plane at the
+// call. It returns an error naming the members whose CA is missing while the
+// set is incomplete. The default reads the target control plane's
+// GET /api/v1/xkms/ca/node-link-trust over the CLI's authenticated transport
+// (--address and the --tls* flags), and refuses when that read cannot be
+// made, so a deploy that cannot establish the complete set fails before
+// anything is issued or written. The desktop build overrides this seam to
+// read the embedded server.
+var resolveDeployNodeLinkTrust = readControlPlaneNodeLinkTrust
+
+// readControlPlaneNodeLinkTrust reads the member CAs from the control plane
+// the CLI is configured to reach. A control plane that is not configured or
+// not reachable, or that refuses the caller, is an unavailable source; a set
+// it reports incomplete is an ordinary error, read again by
+// readCompleteNodeLinkTrust.
+func readControlPlaneNodeLinkTrust(ctx context.Context) ([]byte, error) {
+	issuer, err := newSDKFleetNodeCertIssuer()
+	if err != nil {
+		return nil, &deployNodeLinkTrustUnavailableError{Cause: err}
+	}
+	return issuer.fetchNodeLinkTrust(ctx)
+}
+
+// deployNodeLinkTrustUnavailableError reports that no source of the
+// control-plane members' CAs is available to this process, so the
+// completeness of the set a deploy writes cannot be established. Cause, when
+// set, is why the control plane could not be read.
+type deployNodeLinkTrustUnavailableError struct {
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *deployNodeLinkTrustUnavailableError) Error() string {
+	if e.Cause != nil {
+		return "agent deploy: the control-plane member CAs could not be read: " + e.Cause.Error()
+	}
+	return "agent deploy: no source of the control-plane member CAs is available — pass --address of the QuicBaaS server so the deploy reads every member's CA"
+}
+
+// Unwrap returns the cause.
+func (e *deployNodeLinkTrustUnavailableError) Unwrap() error { return e.Cause }
+
+// deployNodeLinkTrustAttempts bounds how often a deploy reads the member CAs
+// while the set is incomplete; deployNodeLinkTrustRetryDelay is the wait
+// between reads, the interval at which members' published CAs are re-read.
+var (
+	deployNodeLinkTrustAttempts   = 5
+	deployNodeLinkTrustRetryDelay = 2 * time.Second
+)
+
+// readCompleteNodeLinkTrust reads the member CAs through
+// resolveDeployNodeLinkTrust, retrying up to deployNodeLinkTrustAttempts
+// times while the read fails. It returns the last error, which names the
+// missing members, when the set stays incomplete. An unavailable source and
+// an empty bundle are refused at once: neither establishes the set.
+func readCompleteNodeLinkTrust(ctx context.Context) ([]byte, error) {
+	var lastErr error
+	for attempt := 0; attempt < deployNodeLinkTrustAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: errors.Join(lastErr, ctx.Err())}
+			case <-time.After(deployNodeLinkTrustRetryDelay):
+			}
+		}
+		trust, err := resolveDeployNodeLinkTrust(ctx)
+		var unavailable *deployNodeLinkTrustUnavailableError
+		switch {
+		case errors.As(err, &unavailable):
+			return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: err}
+		case err == nil && strings.TrimSpace(string(trust)) == "":
+			return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: &deployNodeLinkTrustUnavailableError{}}
+		case err == nil:
+			if invalid := checkMemberCAs(trust); invalid != nil {
+				return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: &deployNodeLinkTrustUnavailableError{Cause: invalid}}
+			}
+			return trust, nil
+		}
+		lastErr = err
+	}
+	return nil, &OpError{Op: "agent deploy: read the control-plane member CAs", Cause: lastErr}
+}
+
+// deployNodeLinkTrustInvalidError reports a member-CA set that is not a set
+// of CA certificates: the deploy would otherwise install no member trust
+// and fall back to the issuing chain alone.
+type deployNodeLinkTrustInvalidError struct {
+	Reason string
+}
+
+// Error implements the error interface.
+func (e *deployNodeLinkTrustInvalidError) Error() string {
+	return "the control plane's member-CA set is not usable: " + e.Reason
+}
+
+// checkMemberCAs reports whether bundle is a nonempty set of PEM-encoded CA
+// certificates and nothing else: every block a CERTIFICATE that parses and
+// is a CA, no text outside the blocks.
+func checkMemberCAs(bundle []byte) error {
+	rest := bundle
+	n := 0
+	for {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		rest = next
+		n++
+		if block.Type != "CERTIFICATE" {
+			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("block %d is a %s, not a CERTIFICATE", n, block.Type)}
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("certificate %d does not parse: %v", n, err)}
+		}
+		if !cert.BasicConstraintsValid || !cert.IsCA {
+			return &deployNodeLinkTrustInvalidError{Reason: fmt.Sprintf("certificate %d (%s) is not a CA", n, cert.Subject)}
+		}
+	}
+	if len(bytes.TrimSpace(rest)) != 0 {
+		return &deployNodeLinkTrustInvalidError{Reason: "it holds text outside its certificates"}
+	}
+	if n == 0 {
+		return &deployNodeLinkTrustInvalidError{Reason: "it holds no CA certificate"}
+	}
+	return nil
+}
+
+// resolveDeployFleetNodeProfile returns the template check of the CA's
+// fleet-node profile (service.FleetNodeCertProfile): the function the CA runs
+// before it signs a fleet node certificate, which refuses a wildcard name and
+// a name on the control plane's certificate. The default returns none: the
+// CLI-only build has no in-process CA, and the remote CA runs the check when
+// it signs. The desktop build overrides this seam to read the embedded CA's
+// profile registry.
+var resolveDeployFleetNodeProfile = func() (xkmssdk.TemplateValidator, error) { return nil, nil }
+
+// checkLocalDeployNames refuses a local deploy whose node certificate would
+// carry a name the CA's fleet-node profile refuses. The template holds the
+// names the deploy requests: the node identity as common name and the DNS
+// names service.FleetNodeDNSNames gives for the target host, the hostname
+// left out where the control plane holds it. It runs before anything is
+// issued or written.
+func checkLocalDeployNames(spec *deploy.Spec) error {
+	if spec == nil || !spec.Local {
+		return nil
+	}
+	profile, err := resolveDeployFleetNodeProfile()
+	if err != nil {
+		return &OpError{Op: "agent deploy: read the fleet node profile", Cause: err}
+	}
+	if profile == nil {
+		return nil
+	}
+	hostname := deploy.Hostname(spec.Host)
+	cn := "agent-" + hostname
+	dns, err := service.FleetNodeDNSNames(&service.FleetNodeCertificateRequest{
+		Hostname:      hostname,
+		ReservedNames: resolveDeployControlPlaneNames(),
+	}, cn)
+	if err != nil {
+		return &OpError{Op: "agent deploy: check the node certificate names", Cause: err}
+	}
+	template := &x509.Certificate{Subject: pkix.Name{CommonName: cn}, DNSNames: dns}
+	if err := profile.ValidateTemplate(template); err != nil {
+		return &OpError{Op: "agent deploy: check the node certificate names", Cause: err}
+	}
+	return nil
+}
 
 // defaultResolveFleetNodeCertIssuer falls back to the SDK-backed issuer,
 // which calls the running daemon's /api/v1/xkms/ca/* surface over

@@ -15,9 +15,6 @@ package fleet
 
 import (
 	"context"
-	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -64,7 +61,7 @@ func (b *callbackBackend) ToolGuidance() string { return "" }
 func TestRuntime_SetEventForwarder_PromptForwardsEvents(t *testing.T) {
 	rt, err := NewRuntime(RuntimeConfig{
 		Backends: map[string]orchestration.AgentBackend{"acp": &callbackBackend{}},
-		Logger:   &testLogger{t: t},
+		Logger:   newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
@@ -135,72 +132,5 @@ func TestRuntime_Prompt_UnknownBackend(t *testing.T) {
 	_, err := rt.Prompt(context.Background(), "nope", &orchestration.PromptRequest{SessionID: "s"})
 	if err == nil {
 		t.Fatal("expected unknown backend error")
-	}
-}
-
-// -----------------------------------------------------------------------------
-// writeAtomic error paths
-// -----------------------------------------------------------------------------
-
-// TestWriteAtomic_Success exercises the happy path and verifies the
-// resulting file mode is 0600.
-func TestWriteAtomic_Success(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "out.json")
-	if err := writeAtomic(path, []byte("payload")); err != nil {
-		t.Fatalf("writeAtomic: %v", err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode=%o want 600", info.Mode().Perm())
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "payload" {
-		t.Fatalf("content=%q", data)
-	}
-}
-
-// TestWriteAtomic_TempCreateFails drives the temp-create error branch by
-// pointing at a non-existent parent directory.
-func TestWriteAtomic_TempCreateFails(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing-subdir", "out.json")
-	err := writeAtomic(path, []byte("x"))
-	if err == nil {
-		t.Fatal("expected temp-create failure")
-	}
-	var ioErr *PersistSessionIOError
-	if !errors.As(err, &ioErr) {
-		t.Fatalf("want PersistSessionIOError, got %T", err)
-	}
-	if ioErr.Op != "temp-create" {
-		t.Fatalf("op=%q want temp-create", ioErr.Op)
-	}
-}
-
-// TestWriteAtomic_RenameFails forces the rename to fail by making the
-// destination a non-empty directory (rename of a file onto a non-empty
-// directory fails on Linux).
-func TestWriteAtomic_RenameFails(t *testing.T) {
-	dir := t.TempDir()
-	dest := filepath.Join(dir, "dest")
-	if err := os.MkdirAll(filepath.Join(dest, "child"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	err := writeAtomic(dest, []byte("x"))
-	if err == nil {
-		t.Fatal("expected rename failure")
-	}
-	var ioErr *PersistSessionIOError
-	if !errors.As(err, &ioErr) {
-		t.Fatalf("want PersistSessionIOError, got %T", err)
-	}
-	if ioErr.Op != "rename" {
-		t.Fatalf("op=%q want rename", ioErr.Op)
 	}
 }

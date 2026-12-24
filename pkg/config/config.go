@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -989,6 +990,59 @@ type SDLCConfig struct {
 	// WorkerImage configures the scheduled, gated refresh of the Software
 	// Factory worker image (pkg/sdlc/workerimage).
 	WorkerImage SDLCWorkerImage `mapstructure:"worker_image"`
+
+	// Inference names the inference providers the factory's agents run on
+	// and the model families its independence rule is decided on. The
+	// factory names none of its own (row extract-software-factory), so an
+	// enabled module with no provider refuses to start.
+	//
+	// Default: a local ollama provider reviewed through opencode, and the
+	// anthropic (refused as a reviewer, owner ruling 2026-09-13), openai and
+	// qwen families.
+	Inference SDLCInference `mapstructure:"inference"`
+}
+
+// SDLCInference is the factory's inference configuration (sdlc.Inference).
+type SDLCInference struct {
+	// Providers are the inference providers the factory's agents run on. At
+	// least one when the module is enabled.
+	Providers []SDLCInferenceProvider `mapstructure:"providers"`
+
+	// Families are the model families the independence rule is decided on.
+	Families []SDLCModelFamily `mapstructure:"families"`
+}
+
+// SDLCInferenceProvider is one inference provider (sdlc.InferenceProvider).
+type SDLCInferenceProvider struct {
+	// ID is the provider prefix a model reference names: "<id>/<model>".
+	ID string `mapstructure:"id"`
+
+	// Local marks a provider whose models run on a model server the fleet
+	// operates; a review seat on one is handed the seat's endpoint.
+	Local bool `mapstructure:"local"`
+
+	// ReviewerBackend is the CLI a reviewer on this local provider runs on.
+	// Required when Local, refused otherwise.
+	ReviewerBackend string `mapstructure:"reviewer_backend"`
+
+	// DisplayName is what the reviewer's CLI shows for the endpoint. Empty
+	// takes ID.
+	DisplayName string `mapstructure:"display_name"`
+}
+
+// SDLCModelFamily is one model family (sdlc.ModelFamilyRule).
+type SDLCModelFamily struct {
+	// Name is the family.
+	Name string `mapstructure:"name"`
+
+	// Backends are the backend names whose sessions are always this family.
+	Backends []string `mapstructure:"backends"`
+
+	// Prefixes are the model-name prefixes of this family.
+	Prefixes []string `mapstructure:"prefixes"`
+
+	// RefusesReview marks a family that reviews nothing in this fleet.
+	RefusesReview bool `mapstructure:"refuses_review"`
 }
 
 // SDLCWorkerImage configures the worker image refresh: how often it looks for
@@ -1059,8 +1113,14 @@ type SDLCWorkerImage struct {
 	// Default: workerimage.DefaultPassTimeout (1h). Zero takes the default.
 	PassTimeout time.Duration `mapstructure:"pass_timeout"`
 
-	// SmokeModel is the Claude model the gate always proves the new image can
-	// run, whatever the bindings name.
+	// SmokeBackend is the agent backend the gate's default smoke runs on,
+	// whatever the bindings name. The factory names no backend of its own.
+	//
+	// Default: claude.
+	SmokeBackend string `mapstructure:"smoke_backend"`
+
+	// SmokeModel is the model the gate always proves the new image can run on
+	// SmokeBackend, whatever the bindings name.
 	//
 	// Default: claude-opus-5-5.
 	SmokeModel string `mapstructure:"smoke_model"`
@@ -1336,6 +1396,7 @@ var SDLCWorkerImageKeys = []string{
 	"sdlc.worker_image.npm_registry_url",
 	"sdlc.worker_image.refresh_interval",
 	"sdlc.worker_image.pass_timeout",
+	"sdlc.worker_image.smoke_backend",
 	"sdlc.worker_image.smoke_model",
 	"sdlc.worker_image.smoke_host",
 }
@@ -3077,6 +3138,26 @@ type CAConfig struct {
 	// secret registry after the credential store is online — so any reference
 	// scheme supported by the registry is valid here.
 	RootKeyPassword string `mapstructure:"root_key_password"`
+
+	// TCG names the trust anchors the CA verifies a TPM endorsement key (EK)
+	// certificate chain against before it issues an IAK or IDevID
+	// certificate (TCG DevID v1.10 §6.1.2 step 5b).
+	TCG CATCGConfig `mapstructure:"tcg"`
+}
+
+// CATCGConfig is the ca.tcg section: the PEM files of the TCG EK trust
+// anchors. It holds file paths only; the go-xkms TCG configuration is built
+// from them, and go-quicbaas keeps no copy of that type.
+type CATCGConfig struct {
+	// TrustAnchorPaths lists PEM files, each holding one or more CA
+	// certificates: TPM-manufacturer roots and the platform EK-issuer
+	// intermediate (TCG EK Credential Profile v2.6 §2.2). The go-quicbaas
+	// root is never an EK anchor: Validate refuses a self-signed certificate
+	// whose subject is the configured or default root subject
+	// (ca.root_common_name, ca.root_organization). Empty means no anchors:
+	// every EK chain check is refused and IAK/IDevID issuance is disabled.
+	// Environment: QUICBAAS_CA_TCG_TRUST_ANCHOR_PATHS (comma-separated).
+	TrustAnchorPaths []string `mapstructure:"trust_anchor_paths"`
 }
 
 // NetworkServing reports whether any network protocol is enabled. Network
@@ -3125,6 +3206,11 @@ func (c *Config) Clone() *Config {
 	if c.Databases.AllowedBackends != nil {
 		clone.Databases.AllowedBackends = make([]string, len(c.Databases.AllowedBackends))
 		copy(clone.Databases.AllowedBackends, c.Databases.AllowedBackends)
+	}
+
+	// Deep copy the EK trust anchor paths, so the clone does not share them.
+	if c.CA.TCG.TrustAnchorPaths != nil {
+		clone.CA.TCG.TrustAnchorPaths = slices.Clone(c.CA.TCG.TrustAnchorPaths)
 	}
 
 	// Deep copy SealConfig.PreferenceOrder slice

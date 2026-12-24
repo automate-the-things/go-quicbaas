@@ -42,7 +42,7 @@ func newTestAPIAccountStore(t *testing.T, central *fakeCentral) (*apiAccountStor
 		TenantID:   central.tenantID,
 		HTTPClient: central.server.Client(),
 		Tokens:     &staticTokenSource{},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewAccountAPIClient() error = %v", err)
@@ -229,7 +229,7 @@ func TestAPIAccountStore_ToleratesNoObserver(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: central.server.Client(),
 		Tokens:     &staticTokenSource{},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewAccountAPIClient() error = %v", err)
@@ -257,7 +257,7 @@ func TestAccountAPIClient_AccountTokensReadsTheCentralLedger(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: central.server.Client(),
 		Tokens:     &staticTokenSource{},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewAccountAPIClient() error = %v", err)
@@ -292,7 +292,7 @@ func TestAccountAPIClient_GetAccountRejectsAnEmptyEnvelope(t *testing.T) {
 		TenantID:   "tenant-a",
 		HTTPClient: empty.server.Client(),
 		Tokens:     &staticTokenSource{},
-		Logger:     &testLogger{t: t},
+		Logger:     newTestLogger(t),
 	})
 	if err != nil {
 		t.Fatalf("NewAccountAPIClient() error = %v", err)

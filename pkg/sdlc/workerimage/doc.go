@@ -16,10 +16,9 @@
 // publishes a newer agent CLI than the bound image carries, proves the new
 // image, publishes it and only then rebinds projects to it.
 //
-// WHY IT EXISTS. The worker image installs Claude Code and Codex at build time
-// and nothing else ever changes them, so a model release a newer CLI is needed
-// for (claude-opus-5-5 needs Claude Code 2.1.280) strands every project until
-// somebody rebuilds by hand — and every remote node then needs the new image
+// WHY IT EXISTS. The worker image installs its agent CLIs at build time and
+// nothing else ever changes them, so a model only a newer CLI accepts strands
+// every project until somebody rebuilds by hand — and every remote node then needs the new image
 // copied to it by hand as well.
 //
 // WHY IT IS NOT AN UPDATE AT CONTAINER START. A worker that upgrades its own
@@ -30,11 +29,13 @@
 //
 // ONE PASS, FIVE STEPS (Refresher.Refresh):
 //
-//  1. Detect — read the latest @anthropic-ai/claude-code and @openai/codex
-//     from the registry, and the versions every bound image of the managed
-//     repository carries from its labels. Nothing behind means nothing to do.
+//  1. Detect — read the latest of every agent CLI the image lists
+//     (softwarefactoryworker.Agents.CLIs) from the registry, and the versions
+//     every bound image of the managed repository carries from its labels.
+//     Nothing behind means nothing to do.
 //  2. Build — the embedded Dockerfile with this binary's toolchain pins and
-//     the newer CLIs, under the content tag "<base>-cc<claude>-cx<codex>".
+//     the newer CLIs, under the image's content tag
+//     (softwarefactoryworker.Build.Tag).
 //  3. Gate — the image's probes against exactly the built image ID, then a
 //     real session per agent the promotion would run in it, through the
 //     orchestrator's own spawn path on the pooled credential.

@@ -164,6 +164,15 @@ row); policy distribution through the PEP has no clean-up row yet.
   `pkg/api/grpc/server_pep.go`): `Check` and `CheckBatch` forward to the
   authorizer above; `Subscribe` streams a snapshot plus polled changes from
   the QuicBaaS policy store to external enforcement points.
+- **Allow attribution.** An allow from `Check` names the ABAC policy and rule
+  that granted it (`matched_policy`, `matched_rule`). The caller is the
+  authenticated identity of the request, never the subject the check names.
+  A caller sees the names only of its own tenant's policies; a system-tenant
+  caller sees every name. A grant by a policy of another tenant, the system
+  tenant's platform-wide policies included, is reported as
+  `(system tenant policy)` or `(another tenant's policy)` with no rule name,
+  and the reason names no policy; so is every grant when the request carries
+  no authenticated caller bound to a tenant. An RBAC grant names no policy.
 
 Policy simulation (`pkg/server/abac_simulator.go`) runs a candidate policy
 through go-qrdb's ABAC decorator over a deny-all base.
@@ -730,7 +739,10 @@ itself is go-xkms's: [TPM 2.0 — Architecture](../../../go-xkms/docs/tpm2/archi
 
 ### id_token Claims
 
-When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the following claims:
+When a user authenticates, QuicBaaS issues an `id_token` (JWT). The example
+below is the ID token of a hardware-attested login. An unattested PIV login
+(`iam.piv_login.allow_unattested`) reports `amr: ["mtls"]` and no `acr`; other
+ID tokens omit `acr`, `amr` and the attestation claims.
 
 ```json
 {
@@ -739,7 +751,7 @@ When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the followin
   "aud": "client_id_xyz",
   "iat": 1234567890,
   "exp": 1234571490,
-  "acr": "urn:mace:incommon:iap:silver",
+  "acr": "urn:quicbaas:auth:hardware-attested",
   "amr": ["webauthn", "hwk"],
   "attest_method": "webauthn",
   "attest_aaguid": "00000000-0000-0000-0000-000000000000"
@@ -748,7 +760,7 @@ When a user authenticates, QuicBaaS issues an `id_token` (JWT) with the followin
 
 | Claim | Meaning |
 |---|---|
-| `acr` | Authentication Context Class Reference (NIST AAL level) |
+| `acr` | Authentication Context Class Reference; `urn:quicbaas:auth:hardware-attested` on a hardware-attested login, otherwise absent |
 | `amr` | Authentication Methods References: `webauthn`, `smartcard`, `mtls`, `hwk` (hardware key), `mfa` (multi-factor) |
 | `attest_method` | `webauthn`, `tpm`, `xkey`, or `manual` |
 | `attest_aaguid` | FIDO2 authenticator GUID (for WebAuthn only) |
