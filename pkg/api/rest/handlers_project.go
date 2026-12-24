@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -240,6 +241,11 @@ type ProjectRESTResponse struct {
 	ProvisioningState     orchestration.ProjectProvisioningState `json:"provisioning_state,omitempty"`
 	ProvisioningError     string                                 `json:"provisioning_error,omitempty"`
 	ProvisioningUpdatedAt time.Time                              `json:"provisioning_updated_at,omitzero"`
+
+	// Writer is the class that manages the project and, for a controller, its
+	// owner. The server sets it and never reads it from a request; it is
+	// absent on a project without a record.
+	Writer writerclass.Record `json:"writer,omitzero"`
 }
 
 // CreateProjectRESTResponse is returned on successful project creation.
@@ -693,6 +699,8 @@ func projectToREST(p *orchestration.Project) *ProjectRESTResponse {
 		ProvisioningState:     p.Provisioning.State,
 		ProvisioningError:     p.Provisioning.Error,
 		ProvisioningUpdatedAt: p.Provisioning.UpdatedAt,
+
+		Writer: p.Writer,
 	}
 	if p.Permissions.FleetNodeRoles != nil {
 		resp.FleetNodeRoles = p.Permissions.FleetNodeRoles
