@@ -143,10 +143,15 @@ func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierIn
 	}
 	secret := req.GetSecret()
 	defer secure.Wipe(secret)
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
+	userPIN := req.GetUserPin()
+	defer secure.Wipe(userPIN)
 	if err := s.barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
-		Secret:  secret,
-		SOPin:   req.GetSoPin(),
-		UserPin: req.GetUserPin(),
+		Secret: secret,
+		//secure:unwiped injected-interface the go-qrdb sdk/go transport request PIN fields (SOPin, UserPin) are strings, so the copy the request carries is unwipeable.
+		SOPin:   string(soPIN),
+		UserPin: string(userPIN),
 	}); err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -222,12 +227,17 @@ func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.Bar
 	}
 	secret := req.GetSecret()
 	defer secure.Wipe(secret)
+	soPIN := req.GetSoPin()
+	defer secure.Wipe(soPIN)
+	userPIN := req.GetUserPin()
+	defer secure.Wipe(userPIN)
 	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
 		Secret:      secret,
 		Threshold:   int(req.GetThreshold()),
 		TotalShares: int(req.GetTotalShares()),
-		SOPin:       req.GetSoPin(),
-		UserPin:     req.GetUserPin(),
+		//secure:unwiped injected-interface the go-qrdb sdk/go transport request PIN fields (SOPin, UserPin) are strings, so the copy the request carries is unwipeable.
+		SOPin:   string(soPIN),
+		UserPin: string(userPIN),
 	})
 	if err != nil {
 		return nil, mapBarrierError(err)

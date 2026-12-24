@@ -42,9 +42,11 @@ type BarrierInitializeRequest struct {
 	// secret is the raw master-key material, carried as bytes end to end.
 	Secret []byte `protobuf:"bytes,1,opt,name=secret,proto3" json:"secret,omitempty"`
 	// so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-	SoPin string `protobuf:"bytes,2,opt,name=so_pin,json=soPin,proto3" json:"so_pin,omitempty"`
+	// bytes so the handler can wipe it.
+	SoPin []byte `protobuf:"bytes,2,opt,name=so_pin,json=soPin,proto3" json:"so_pin,omitempty"`
 	// user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-	UserPin       string `protobuf:"bytes,3,opt,name=user_pin,json=userPin,proto3" json:"user_pin,omitempty"`
+	// bytes so the handler can wipe it.
+	UserPin       []byte `protobuf:"bytes,3,opt,name=user_pin,json=userPin,proto3" json:"user_pin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -86,18 +88,18 @@ func (x *BarrierInitializeRequest) GetSecret() []byte {
 	return nil
 }
 
-func (x *BarrierInitializeRequest) GetSoPin() string {
+func (x *BarrierInitializeRequest) GetSoPin() []byte {
 	if x != nil {
 		return x.SoPin
 	}
-	return ""
+	return nil
 }
 
-func (x *BarrierInitializeRequest) GetUserPin() string {
+func (x *BarrierInitializeRequest) GetUserPin() []byte {
 	if x != nil {
 		return x.UserPin
 	}
-	return ""
+	return nil
 }
 
 // BarrierUnsealRequest unseals the barrier with a master key.
@@ -288,9 +290,11 @@ type BarrierShamirInitializeRequest struct {
 	Threshold   int32  `protobuf:"varint,2,opt,name=threshold,proto3" json:"threshold,omitempty"`
 	TotalShares int32  `protobuf:"varint,3,opt,name=total_shares,json=totalShares,proto3" json:"total_shares,omitempty"`
 	// so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-	SoPin string `protobuf:"bytes,4,opt,name=so_pin,json=soPin,proto3" json:"so_pin,omitempty"`
+	// bytes so the handler can wipe it.
+	SoPin []byte `protobuf:"bytes,4,opt,name=so_pin,json=soPin,proto3" json:"so_pin,omitempty"`
 	// user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-	UserPin       string `protobuf:"bytes,5,opt,name=user_pin,json=userPin,proto3" json:"user_pin,omitempty"`
+	// bytes so the handler can wipe it.
+	UserPin       []byte `protobuf:"bytes,5,opt,name=user_pin,json=userPin,proto3" json:"user_pin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -346,18 +350,18 @@ func (x *BarrierShamirInitializeRequest) GetTotalShares() int32 {
 	return 0
 }
 
-func (x *BarrierShamirInitializeRequest) GetSoPin() string {
+func (x *BarrierShamirInitializeRequest) GetSoPin() []byte {
 	if x != nil {
 		return x.SoPin
 	}
-	return ""
+	return nil
 }
 
-func (x *BarrierShamirInitializeRequest) GetUserPin() string {
+func (x *BarrierShamirInitializeRequest) GetUserPin() []byte {
 	if x != nil {
 		return x.UserPin
 	}
-	return ""
+	return nil
 }
 
 // BarrierShamirInitializeResponse is go-qrdb's share-free answer: each share
@@ -1057,8 +1061,8 @@ const file_api_proto_barrier_proto_rawDesc = "" +
 	"\x17api/proto/barrier.proto\x12\x13quicbaas.barrier.v1\x1a\x1bgoogle/protobuf/empty.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"d\n" +
 	"\x18BarrierInitializeRequest\x12\x16\n" +
 	"\x06secret\x18\x01 \x01(\fR\x06secret\x12\x15\n" +
-	"\x06so_pin\x18\x02 \x01(\tR\x05soPin\x12\x19\n" +
-	"\buser_pin\x18\x03 \x01(\tR\auserPin\".\n" +
+	"\x06so_pin\x18\x02 \x01(\fR\x05soPin\x12\x19\n" +
+	"\buser_pin\x18\x03 \x01(\fR\auserPin\".\n" +
 	"\x14BarrierUnsealRequest\x12\x16\n" +
 	"\x06secret\x18\x01 \x01(\fR\x06secret\"+\n" +
 	"\x12BarrierSealRequest\x12\x15\n" +
@@ -1074,8 +1078,8 @@ const file_api_proto_barrier_proto_rawDesc = "" +
 	"\x06secret\x18\x01 \x01(\fR\x06secret\x12\x1c\n" +
 	"\tthreshold\x18\x02 \x01(\x05R\tthreshold\x12!\n" +
 	"\ftotal_shares\x18\x03 \x01(\x05R\vtotalShares\x12\x15\n" +
-	"\x06so_pin\x18\x04 \x01(\tR\x05soPin\x12\x19\n" +
-	"\buser_pin\x18\x05 \x01(\tR\auserPin\"\x91\x01\n" +
+	"\x06so_pin\x18\x04 \x01(\fR\x05soPin\x12\x19\n" +
+	"\buser_pin\x18\x05 \x01(\fR\auserPin\"\x91\x01\n" +
 	"\x1fBarrierShamirInitializeResponse\x12\x1c\n" +
 	"\tthreshold\x18\x02 \x01(\x05R\tthreshold\x12!\n" +
 	"\ftotal_shares\x18\x03 \x01(\x05R\vtotalShares\x12\x1f\n" +
