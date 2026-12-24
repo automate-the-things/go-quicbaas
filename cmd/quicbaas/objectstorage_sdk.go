@@ -97,18 +97,22 @@ func releaseObjectSDKClient() {
 	setEmbeddedStateDir("")
 }
 
-// buildObjectSDKClientOptions is the shared SDK client's options followed by
-// the object command's retry policy.
 // embeddedObjectStateDir is where the object verbs' embedded node keeps its
-// state between invocations: <data-dir>/embedded.
+// state between invocations: <storage.data_dir>/embedded, where the directory
+// comes from --data-dir, QUICBAAS_STORAGE_DATA_DIR or the config file.
 func embeddedObjectStateDir() string {
 	dir := dataDir
+	if cfg != nil && cfg.Storage.DataDir != "" {
+		dir = cfg.Storage.DataDir
+	}
 	if dir == "" {
 		dir = "data"
 	}
 	return filepath.Join(dir, "embedded")
 }
 
+// buildObjectSDKClientOptions is the shared SDK client's options followed by
+// the object command's retry policy.
 func buildObjectSDKClientOptions() ([]quicbaas.Option, error) {
 	if objectMaxRetries < 0 {
 		return nil, errors.Newf(errors.ErrInvalidInput, "object", "--max-retries cannot be negative: %d", objectMaxRetries)
@@ -239,6 +243,7 @@ func objectHeadRespToProto(r *objectstorage.HeadObjectResponse) *pb.HeadObjectRe
 		Checksum:     r.Checksum,
 		ContentType:  r.ContentType,
 		Version:      r.Version,
+		CreatedAt:    nanosToTimestamp(r.CreatedAt),
 		ModifiedAt:   nanosToTimestamp(r.ModifiedAt),
 		Tags:         r.Tags,
 		Status:       objectStatusToProto(r.Status),
