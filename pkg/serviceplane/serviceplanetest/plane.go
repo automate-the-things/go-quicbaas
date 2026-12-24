@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -310,6 +311,29 @@ func (r *Runtime) Sign(t testing.TB, tenant, name string) *serviceplane.SignedMa
 		t.Fatal(err)
 	}
 	return sm
+}
+
+// manifestDomain is the domain of pkg/serviceplane's manifest signatures,
+// which that package does not export.
+const manifestDomain = "quicbaas.serviceplane.manifest.v1\n"
+
+// SignIsolationClass signs Manifest(tenant, name) naming the isolation class
+// given with the runtime's key. serviceplane.Sign refuses an unknown class
+// before it signs; this signs any class, so a test can send what a server
+// must refuse.
+func (r *Runtime) SignIsolationClass(t testing.TB, tenant, name string, class serviceplane.IsolationClass) *serviceplane.SignedManifest {
+	t.Helper()
+	m := Manifest(tenant, name)
+	m.IsolationClass = class
+	payload, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &serviceplane.SignedManifest{
+		Payload:   payload,
+		KeyID:     KeyID,
+		Signature: ed25519.Sign(r.Key, append([]byte(manifestDomain), payload...)),
+	}
 }
 
 // guard arbitrates writes over an in-memory store, as cas.Writer does over
