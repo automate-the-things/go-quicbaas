@@ -165,3 +165,21 @@ func TestPluginHost_GateCatchesAnUntaggedFile(t *testing.T) {
 		}
 	}
 }
+
+// TestPluginHost_LinkedIntoDaemonAndAgent: both binaries link the package in
+// both kinds of build, so the switch is answered in every one of them.
+func TestPluginHost_LinkedIntoDaemonAndAgent(t *testing.T) {
+	for _, cmd := range []string{"./cmd/quicbaasd", "./cmd/quicbaas"} {
+		for _, tags := range []string{"", pluginhost.BuildTag} {
+			t.Run(cmd+" tags="+tags, func(t *testing.T) {
+				pkgs := goListPackages(t, tags, "-deps", cmd)
+				if len(pkgs) <= 100 {
+					t.Fatalf("go list -deps %s listed %d packages, want more than 100", cmd, len(pkgs))
+				}
+				if !slices.Contains(pkgs, modulePath+"/"+pluginHostDir) {
+					t.Errorf("%s does not link %s", cmd, pluginHostDir)
+				}
+			})
+		}
+	}
+}
