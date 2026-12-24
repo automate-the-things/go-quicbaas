@@ -544,6 +544,114 @@ func TestBarrierServer_RekeyForwardsSOPIN(t *testing.T) {
 	}
 }
 
+// TestBarrierServer_ShareRPCsForwardAndWipe pins that the share, recovery-key
+// and seal RPCs hand their secret material to the facade and zero the
+// request bytes once the call returns.
+func TestBarrierServer_ShareRPCsForwardAndWipe(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("unseal-share", func(t *testing.T) {
+		var got string
+		mock := &mockBarrierService{unsealShareFn: func(_ context.Context, share string) (*transport.BarrierUnsealShareResponse, error) {
+			got = share
+			return &transport.BarrierUnsealShareResponse{}, nil
+		}}
+		req := &pb.BarrierShamirUnsealShareRequest{Share: []byte("share-1")}
+		if _, err := newTestBarrierServer(mock).BarrierShamirUnsealShare(ctx, req); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "share-1" {
+			t.Fatalf("facade did not get the share (length %d)", len(got))
+		}
+		if !allZero(req.GetShare()) {
+			t.Fatal("request Share bytes were not wiped after the call")
+		}
+	})
+
+	sharesCases := []struct {
+		name string
+		call func(mock *mockBarrierService, shares [][]byte) error
+		set  func(mock *mockBarrierService, got *[]string)
+	}{
+		{
+			name: "unseal-shares",
+			set: func(mock *mockBarrierService, got *[]string) {
+				mock.unsealSharesFn = func(_ context.Context, shares []string) error {
+					*got = append([]string(nil), shares...)
+					return nil
+				}
+			},
+			call: func(mock *mockBarrierService, shares [][]byte) error {
+				_, err := newTestBarrierServer(mock).BarrierShamirUnsealShares(ctx, &pb.BarrierShamirUnsealSharesRequest{Shares: shares})
+				return err
+			},
+		},
+		{
+			name: "recovery-recover",
+			set: func(mock *mockBarrierService, got *[]string) {
+				mock.recoverWithKeysFn = func(_ context.Context, keys []string) error {
+					*got = append([]string(nil), keys...)
+					return nil
+				}
+			},
+			call: func(mock *mockBarrierService, shares [][]byte) error {
+				_, err := newTestBarrierServer(mock).BarrierRecoveryRecover(ctx, &pb.BarrierRecoveryRecoverRequest{Keys: shares})
+				return err
+			},
+		},
+		{
+			name: "root-token",
+			set: func(mock *mockBarrierService, got *[]string) {
+				mock.generateRootTokenFn = func(_ context.Context, shares []string) (*transport.BarrierRootTokenResponse, error) {
+					*got = append([]string(nil), shares...)
+					return &transport.BarrierRootTokenResponse{}, nil
+				}
+			},
+			call: func(mock *mockBarrierService, shares [][]byte) error {
+				_, err := newTestBarrierServer(mock).BarrierRootToken(ctx, &pb.BarrierRootTokenRequest{Shares: shares})
+				return err
+			},
+		},
+	}
+	for _, tc := range sharesCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			mock := &mockBarrierService{}
+			tc.set(mock, &got)
+			shares := [][]byte{[]byte("share-a"), []byte("share-b")}
+			if err := tc.call(mock, shares); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(got) != 2 || got[0] != "share-a" || got[1] != "share-b" {
+				t.Fatalf("facade did not get the shares (count %d)", len(got))
+			}
+			for i, s := range shares {
+				if !allZero(s) {
+					t.Fatalf("request share %d was not wiped after the call", i)
+				}
+			}
+		})
+	}
+
+	t.Run("seal", func(t *testing.T) {
+		var got string
+		mock := &mockBarrierService{sealFn: func(_ context.Context, req *service.BarrierSealRequest) error {
+			got = string(req.SOPIN)
+			return nil
+		}}
+		req := &pb.BarrierSealRequest{SoPin: []byte("so-seal")}
+		if _, err := newTestBarrierServer(mock).BarrierSeal(ctx, req); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "so-seal" {
+			t.Fatalf("facade did not get the SO PIN (length %d)", len(got))
+		}
+		if !allZero(req.GetSoPin()) {
+			t.Fatal("request SoPin bytes were not wiped after the call")
+		}
+	})
+}
+
 func TestBarrierServer_RecoveryGenerateForwardsSOPIN(t *testing.T) {
 	mock := &mockBarrierService{}
 	srv := newTestBarrierServer(mock)
