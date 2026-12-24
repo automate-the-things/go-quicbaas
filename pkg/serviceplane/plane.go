@@ -93,6 +93,14 @@ type Config struct {
 	// anything is granted or launched.
 	// Nil takes them from a Launcher that implements BrokerLauncher.
 	BrokerTenants []string
+	// ServicePlacer is the placement engine the plane asks for the node of
+	// each service's instance before its first launch, with the manifest's
+	// PlacementRequest; the launcher then launches on the node the record
+	// names. Nil leaves the choice to the launcher, which records its own
+	// node. It is apart from Placer, which serves job runs: a node that
+	// runs jobs still leaves its services' node to its launcher unless it
+	// is given one.
+	ServicePlacer Placer
 	// Placer places each instance of a job run and releases it; a plane
 	// without one serves no job (ErrConfig). With one, the Launcher must
 	// implement ExitWaiter, the Verifier JobVerifier, and Node is required.
@@ -109,8 +117,11 @@ type Config struct {
 // plane's Config sets no JobPoll.
 const DefaultJobPoll = time.Second
 
-// Placer places and releases a job run's instances: *placement.Placer
-// fills it. Both calls act in the job's tenant's placement namespace.
+// Placer places and releases a job run's instances (Config.Placer) and a
+// service's instance (Config.ServicePlacer): *placement.Placer, the
+// placement engine (pkg/scheduler/placement), fills it. Both calls act in
+// the tenant's own placement namespace, so an instance is placed only among
+// the nodes registered there.
 type Placer interface {
 	Place(ctx context.Context, tenant string, req *placement.PlacementRequest) (*placement.PlaceResult, error)
 	Release(ctx context.Context, tenant, workloadID string) error
@@ -175,6 +186,8 @@ type Plane struct {
 	placer     Placer
 	node       string
 	jobPoll    time.Duration
+	// servicePlacer places service instances (Config.ServicePlacer).
+	servicePlacer Placer
 }
 
 // NewPlane checks cfg and returns the Plane.
@@ -239,7 +252,7 @@ func NewPlane(cfg Config) (*Plane, error) {
 		poll = DefaultJobPoll
 	}
 	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers,
-		placer: cfg.Placer, node: cfg.Node, jobPoll: poll}, nil
+		placer: cfg.Placer, node: cfg.Node, jobPoll: poll, servicePlacer: cfg.ServicePlacer}, nil
 }
 
 // classAllowed refuses a broker-class manifest of a tenant that is not one
@@ -289,8 +302,18 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 	if svc.Generation, err = newGeneration(); err != nil {
 		return nil, p.fail(string(VerbDeploy), svc, ErrStore, err)
 	}
+	// The record names the placement before the engine makes it, so an
+	// undeploy after an interrupted deploy releases it.
+	if p.servicePlacer != nil {
+		svc.Placement = m.InstanceName(0)
+	}
 	cur, err := p.store.create(ctx, svc)
 	if err != nil {
+		return nil, err
+	}
+	// The instance is placed before anything is granted, so a placement
+	// the engine refuses leaves nothing to roll back.
+	if cur, err = p.place(ctx, cur, svc, m); err != nil {
 		return nil, err
 	}
 	cur, grants, _, err := p.grant(ctx, VerbDeploy, "", cur, svc, m, nil)
@@ -305,12 +328,7 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 			next.Grants, next.Cleanup = grants, true
 			return nil, p.settleNext(ctx, VerbDeploy, cur, &next, ErrGrant, err)
 		}
-		sctx, cancel := settleCtx(ctx)
-		defer cancel()
-		if rmErr := p.store.remove(sctx, string(VerbDeploy), cur); rmErr != nil {
-			err = errors.Join(err, rmErr)
-		}
-		return nil, p.fail(string(VerbDeploy), svc, ErrGrant, err)
+		return nil, p.abandonDeploy(ctx, cur, svc, ErrGrant, err, cur.svc.Placement)
 	}
 	next := *cur.svc
 	next.Grants = grants
@@ -370,7 +388,7 @@ type OwnedDeleter interface {
 }
 
 // Undeploy halts a service, revokes its grants, deletes the records it owns
-// (OwnedDeleter) and removes it. A grant whose
+// (OwnedDeleter), releases its placement and removes it. A grant whose
 // revoke fails with ErrLeftToExpire (its issuer is not reachable from this
 // node) is settled as revoked: it is dropped from the record and left to
 // expire, never revoked at another CA.
@@ -380,7 +398,12 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 		return err
 	}
 	running := cur.svc
-	if err := p.held(ctx, string(VerbUndeploy), &cur, func(c context.Context) error { return p.launcher.Halt(c, running) }); err != nil {
+	if err := p.held(ctx, string(VerbUndeploy), &cur, func(c context.Context) error {
+		if neverLaunched(running) {
+			return nil
+		}
+		return p.launcher.Halt(c, running)
+	}); err != nil {
 		if lostClaim(err) {
 			return err
 		}
@@ -473,6 +496,16 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 			}
 			return p.settleNext(ctx, VerbUndeploy, cur, &next, sentinel, fmt.Errorf("delete owned records: %w", err))
 		}
+	}
+	// The placement is released last, right before the record is removed:
+	// a record an earlier step keeps can still be redeployed, so it keeps
+	// its placement too, and a deploy of the name again never races this
+	// release. A failed release keeps the record for a retried undeploy.
+	if err := p.held(ctx, string(VerbUndeploy), &cur, func(c context.Context) error { return p.unplace(c, &next) }); err != nil {
+		if lostClaim(err) {
+			return err
+		}
+		return p.settleNext(ctx, VerbUndeploy, cur, &next, ErrPlacement, err)
 	}
 	sctx, cancel = settleCtx(ctx)
 	defer cancel()

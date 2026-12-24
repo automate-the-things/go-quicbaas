@@ -229,6 +229,9 @@ type Runtime struct {
 	Key      ed25519.PrivateKey
 	// Now is the clock of the planes Plane builds; nil is time.Now.
 	Now func() time.Time
+	// Placer is the service placer (serviceplane.Config.ServicePlacer) of
+	// the planes Plane builds; nil leaves the node to the launcher.
+	Placer serviceplane.Placer
 	// writes is how many more store swaps land before every later one is
 	// lost, as a crashed node's would be; negative is no limit.
 	writes atomic.Int64
@@ -373,7 +376,7 @@ func (r *Runtime) PlaneOn(t testing.TB, launcher serviceplane.Launcher) *service
 	t.Helper()
 	plane, err := serviceplane.NewPlane(serviceplane.Config{
 		Store: r.store(t), Verifier: r.Verifier, Launcher: launcher, Grants: r.Grants,
-		Now: r.Now,
+		Now: r.Now, ServicePlacer: r.Placer,
 	})
 	if err != nil {
 		t.Fatal(err)

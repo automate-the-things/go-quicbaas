@@ -90,6 +90,13 @@ type ServicePlaneRuntime struct {
 	// (<name>.<tenant>.<Domain>) when the node builds the grants. Empty
 	// means the operator SPIFFE trust domain.
 	Domain string
+	// Placer is the placement engine the plane asks for the node of each
+	// service's instance before its first launch
+	// (serviceplane.Config.ServicePlacer); the node's *placement.Placer
+	// serves. It is apart from the placer the node composes for job runs.
+	// Nil leaves the node choice to the Launcher, which runs the instance
+	// on the node that serves the deploy.
+	Placer serviceplane.Placer
 }
 
 // ServicePlaneResolver answers the node's plane, built on first use, or why
@@ -272,7 +279,8 @@ func servicesErrorCode(err error) errors.ErrorCode {
 	case stderrors.Is(err, serviceplane.ErrConfig):
 		return errors.ErrPreconditionFailed
 	default:
-		// ErrGrant, ErrLaunch and ErrStore: a dependency of the plane failed.
+		// ErrGrant, ErrPlacement, ErrLaunch and ErrStore: a dependency of
+		// the plane failed.
 		return errors.ErrUnavailable
 	}
 }

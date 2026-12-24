@@ -56,7 +56,7 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 		if err != nil {
 			return nil, err
 		}
-		cfg := serviceplane.Config{Store: store, Verifier: rt.Verifier, Launcher: rt.Launcher, Grants: gs}
+		cfg := serviceplane.Config{Store: store, Verifier: rt.Verifier, Launcher: rt.Launcher, Grants: gs, ServicePlacer: rt.Placer}
 		// Jobs run where the node's own container launcher runs them: its
 		// instances are placed through the placement engine on the same
 		// shard, and this node launches the ones placed on it. A composed

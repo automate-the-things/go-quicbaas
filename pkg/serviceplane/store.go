@@ -84,6 +84,14 @@ type Service struct {
 	// halt goes to that agent only: a container is never taken for halted
 	// because some other host's engine does not know it.
 	Node string `json:"node,omitempty"`
+	// Placement is the workload ID (Manifest.InstanceName) under which the
+	// plane's placer holds the node of the service's instance. Deploy names
+	// it when it creates the record if the plane has a placer, before the
+	// engine places the instance, so an interrupted deploy leaves no
+	// placement the record does not name; Node is set once the engine has
+	// answered, and Undeploy releases it. Empty when the launcher chose the
+	// node itself.
+	Placement string `json:"placement,omitempty"`
 	// Slot is the A/B slot the service's running instance occupies; empty
 	// for the instance Deploy launched.
 	Slot string `json:"slot,omitempty"`
