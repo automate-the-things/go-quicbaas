@@ -186,7 +186,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"qrdb_barrier_initialize":               {"tenant_barrier", "init"},
 	"qrdb_barrier_unseal":                   {"tenant_barrier", "unseal"},
 	"qrdb_barrier_seal":                     {"tenant_barrier", "seal"},
-	"qrdb_barrier_shamir_initialize":        toolPerm(qrdbsdk.PermissionSealInitializeShamir),
 	"qrdb_barrier_shamir_unseal_share":      toolPerm(qrdbsdk.PermissionBarrierUnsealShare),
 	"qrdb_barrier_shamir_unseal_shares":     toolPerm(qrdbsdk.PermissionBarrierUnsealShare),
 	"qrdb_barrier_rekey":                    toolPerm(qrdbsdk.PermissionSealRekey),
@@ -202,7 +201,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 
 	// Cache (admin capabilities)
 	"quicbaas_cache_stats": toolPerm(qrdbsdk.PermissionAdminStatus),
-	"quicbaas_cache_clear": {"admin", "capabilities"},
+	// The flush acts on the cache every tenant shares: the Security
+	// Officer's cross-tenant shared-state permission (#1656).
+	"quicbaas_cache_clear": toolPerm(quicbaaspermission.SharedStateManage),
 
 	// Aggregate / time-series
 	"quicbaas_aggregate": {"timeseries", "aggregate"},

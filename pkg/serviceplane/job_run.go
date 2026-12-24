@@ -216,6 +216,13 @@ func (p *Plane) DeployJob(ctx context.Context, tenant string, sj *SignedJob) (*J
 	if j.Tenant != tenant {
 		return nil, p.jobFail("deploy", tenant, j.Name, "", ErrTenant, nil)
 	}
+	// A manifest the launcher would refuse at every launch is refused
+	// before the job is stored or granted anything.
+	if a, ok := p.launcher.(ManifestAdmitter); ok {
+		if err := a.AdmitManifest(&j.Manifest); err != nil {
+			return nil, p.jobFail("deploy", tenant, j.Name, "", ErrInvalidManifest, err)
+		}
+	}
 	gen, err := newGeneration()
 	if err != nil {
 		return nil, p.jobFail("deploy", tenant, j.Name, "", ErrStore, err)

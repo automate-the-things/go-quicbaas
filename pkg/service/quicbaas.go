@@ -53,7 +53,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
@@ -2637,9 +2636,6 @@ func transactionOpResponses(ctx context.Context, mvccOf func() (qrdbtransport.MV
 	return responses
 }
 
-// committedKeyVersion reads key's per-key version at the transaction's commit
-// revision. A revision that is not positive, or a read that finds no key,
-// is an error: a committed put always leaves its key at its revision.
 // mvccClient returns client's MVCC client. qrdb's Client.MVCC panics when the
 // transport does not implement MVCC; that is returned as an error, so the
 // transaction that has already committed is not lost to a panic.
@@ -2652,6 +2648,12 @@ func mvccClient(client *qrdbsdk.Client) (mvcc qrdbtransport.MVCCClient, err erro
 	return client.MVCC(), nil
 }
 
+// committedKeyVersion reads key's per-key version at the transaction's commit
+// revision. A revision that is not positive, or a read that finds no key,
+// is an error: a committed put always leaves its key at its revision. The
+// read runs on the node's own in-process client, which authorizes no caller,
+// so it needs no permission beyond the transaction:execute already checked at
+// the entry point.
 func committedKeyVersion(ctx context.Context, mvcc qrdbtransport.MVCCClient, key []byte, revision int64) (uint64, error) {
 	if revision <= 0 {
 		return 0, fmt.Errorf("transaction reply carries no commit revision (%d)", revision)
@@ -5583,15 +5585,15 @@ func (s *quicBaaS) SetPolicyDocumentService(svc documents.Servicer) {
 	s.policyDocumentService.Store(&policyDocumentsHolder{servicer: svc})
 }
 
-// SetProjectBindingReader wires the SDLC binding store project deletes are
-// checked against, so a bound project is refused rather than deleted out
-// from under its binding.
-func (s *quicBaaS) SetProjectBindingReader(bindings sdlc.BindingReader) {
+// SetProjectBindingReader wires the project-in-use checker project deletes
+// are checked against (the SDLC's binding store on a node today), so a
+// project in use is refused rather than deleted out from under its use.
+func (s *quicBaaS) SetProjectBindingReader(checker ProjectInUseChecker) {
 	projects, ok := s.projectService.(*projectServiceImpl)
 	if !ok {
 		return
 	}
-	projects.SetBindingReader(bindings)
+	projects.SetInUseChecker(checker)
 }
 
 // Messaging returns the Messaging notification service (returns nil if not configured).
