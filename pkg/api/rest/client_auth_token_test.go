@@ -35,7 +35,7 @@ func TestRESTClient_AuthToken(t *testing.T) {
 				mu  sync.Mutex
 				got = map[string][]string{}
 			)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				got[r.Method+" "+r.URL.Path] = r.Header.Values("Authorization")
 				mu.Unlock()
