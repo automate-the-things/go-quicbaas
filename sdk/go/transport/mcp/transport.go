@@ -36,6 +36,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
@@ -182,7 +183,9 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// WithAuthToken or login, or one set through SetHeader) never follows
 	// a redirect to http or to another host:port. c is the built client or
 	// the shallow copy, so the caller's client is never mutated.
-	c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
+	// The policy refuses a redirect before the PIN guards see it, so
+	// pinRedirectPolicy adds their typed error to the refusal.
+	c.CheckRedirect = pinRedirectPolicy(transport.CredentialRedirectPolicy(c.CheckRedirect), host)
 	t.client = c
 
 	// Mark as healthy initially
@@ -944,6 +947,10 @@ func (t *Transport) authenticate(ctx context.Context) error {
 	})
 	password = ""
 	if err != nil {
+		if stderrors.Is(err, transport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {
+			return errors.Wrap(err, errors.CodeForbidden, "mcp.authenticate",
+				"refused to send the login credentials")
+		}
 		return errors.Wrap(err, errors.CodeUnauthorized, "mcp.authenticate",
 			"failed to authenticate")
 	}
@@ -1136,6 +1143,9 @@ func (t *Transport) callToolExact(ctx context.Context, name string, arguments ma
 }
 
 func (t *Transport) callToolDecoded(ctx context.Context, name string, arguments map[string]interface{}, exact bool) (interface{}, error) {
+	if bodySecretTools[name] {
+		ctx = bodysecret.With(ctx)
+	}
 	result, err := t.mcpClient.CallTool(ctx, mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      name,
@@ -1174,6 +1184,12 @@ func (t *Transport) sendRPC(ctx context.Context, method string, params interface
 		ID:      mcp.NewRequestId(id),
 		Method:  method,
 		Params:  params,
+	}
+
+	// The MCP server reads a raw tools/call as it reads callTool's, so a
+	// secret in its arguments gets the same credential policy (#3153).
+	if method == string(mcp.MethodToolsCall) && rawCallCarriesSecret(params) {
+		ctx = bodysecret.With(ctx)
 	}
 
 	resp, err := raw.SendRequest(ctx, req)
@@ -1741,11 +1757,11 @@ func (t *Transport) convertHTTPError(err error, op string) error {
 		return errors.Wrap(err, errors.CodeUnauthorized, op, "unauthorized")
 	}
 
-	// A redirect the credential redirect policy or the object hop guard
-	// refused is a refusal, not an outage: retrying it cannot succeed and
-	// must not resend the request.
-	if stderrors.Is(err, transport.ErrInsecureRedirect) {
-		return errors.Wrap(err, errors.CodeForbidden, op, "redirect refused")
+	// A refusal of the shared credential policy or of the object hop guard is
+	// a policy decision: it is forbidden, and never retried as a network
+	// failure (#3153).
+	if stderrors.Is(err, transport.ErrInsecureRedirect) || stderrors.Is(err, ErrPlaintextBearer) {
+		return errors.Wrap(err, errors.CodeForbidden, op, "refused to send credentials")
 	}
 
 	// Check for network errors
