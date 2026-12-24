@@ -182,6 +182,7 @@ func (l *Loader) Load(configFile string) (*Config, error) {
 	BindStorageDirEnv(l.v)
 	BindDevClusterHost(l.v)
 	BindAddressEnv(l.v)
+	BindPluginHostEnv(l.v)
 
 	// A null bootstrap key a host merged into the layer since the last Load
 	// is present, as a bare key in a file is. A file this Load reads
@@ -293,6 +294,15 @@ const walSubdir = "wal"
 func BindStorageDirEnv(v *viper.Viper) {
 	_ = v.BindEnv("storage.data_dir")
 	_ = v.BindEnv("storage.wal_dir")
+}
+
+// pluginHostEnabledKey turns the sandboxed-plugin host on.
+const pluginHostEnabledKey = "plugin_host.enabled"
+
+// BindPluginHostEnv binds QUICBAAS_PLUGIN_HOST_ENABLED, so an environment-only
+// value is decoded. Both viper instances that load the daemon call it.
+func BindPluginHostEnv(v *viper.Viper) {
+	_ = v.BindEnv(pluginHostEnabledKey)
 }
 
 // decode unmarshals every source v holds into cfg through the decode

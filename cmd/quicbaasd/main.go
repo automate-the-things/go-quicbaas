@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginhost"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/version"
 )
@@ -428,6 +429,7 @@ func bindEnvVars() {
 	config.BindSDLCWorkerImageEnv(viper.GetViper())
 	config.BindIAMSelfServiceRegistrationEnv(viper.GetViper())
 	config.BindIAMScalarEnv(viper.GetViper())
+	config.BindPluginHostEnv(viper.GetViper())
 
 	// Server configuration - nested protocol configs. server.host and the
 	// other address keys are bound by bindAddressKeys.
@@ -955,6 +957,22 @@ func runDaemon(modeName string) error {
 	if err := config.Validate(cfg); err != nil {
 		log.WithError(err).Error("Invalid configuration")
 		return err
+	}
+
+	// The sandboxed-plugin host, off unless plugin_host.enabled. It opens
+	// before the server and closes after it.
+	plugins, err := pluginhost.Open(cfg.PluginHost, pluginhost.Member)
+	if err != nil {
+		log.WithError(err).Error("Failed to open the plugin host")
+		return &OpError{Op: "start: open plugin host", Cause: err}
+	}
+	defer func() {
+		if err := plugins.Close(); err != nil {
+			log.WithError(err).Error("Failed to close the plugin host")
+		}
+	}()
+	if plugins.On() {
+		log.Info("Plugin host is on")
 	}
 
 	// Create the server. The daemon reads no seal credential: a go-quicbaas
