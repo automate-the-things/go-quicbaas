@@ -1,0 +1,219 @@
+//go:build !integration
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+var errOwnPermissionsRefused = errors.New("own permissions refused")
+
+// recordedRBACCall is one call a recordingRBAC received.
+type recordedRBACCall struct {
+	method      string
+	argument    *qrdbtransport.Identity
+	caller      *qrdbsdk.Identity
+	tenant      string
+	tenantBound bool
+}
+
+// recordingRBAC records each call with the identity and tenant its context
+// carries, and answers from its fields.
+type recordingRBAC struct {
+	calls  []recordedRBACCall
+	perms  []qrdbtransport.PermissionInfo
+	ownErr error
+}
+
+func (r *recordingRBAC) record(ctx context.Context, method string, argument *qrdbtransport.Identity) {
+	tenant, bound := qrdbsdk.TenantFromContext(ctx)
+	r.calls = append(r.calls, recordedRBACCall{
+		method:      method,
+		argument:    argument,
+		caller:      qrdbsdk.IdentityFromContext(ctx),
+		tenant:      tenant,
+		tenantBound: bound,
+	})
+}
+
+func (r *recordingRBAC) Authorize(ctx context.Context, identity *qrdbtransport.Identity, _, _ string) error {
+	r.record(ctx, "Authorize", identity)
+	return nil
+}
+
+func (r *recordingRBAC) ListPermissions(ctx context.Context, identity *qrdbtransport.Identity) ([]qrdbtransport.PermissionInfo, error) {
+	r.record(ctx, "ListPermissions", identity)
+	return r.perms, nil
+}
+
+func (r *recordingRBAC) ListOwnPermissions(ctx context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	r.record(ctx, "ListOwnPermissions", nil)
+	if r.ownErr != nil {
+		return nil, r.ownErr
+	}
+	return r.perms, nil
+}
+
+func TestTokenRBACClient_TenantUserReadsItsOwnPermissions(t *testing.T) {
+	inner := &recordingRBAC{perms: []qrdbtransport.PermissionInfo{{Name: "audit:query"}}}
+	subject := &qrdbtransport.Identity{Subject: "alice", TenantID: "acme", Roles: []string{"role-1", "role-2"}}
+
+	perms, err := (&tokenRBACClient{RBACClient: inner}).ListPermissions(context.Background(), subject)
+	require.NoError(t, err)
+	assert.Equal(t, inner.perms, perms)
+
+	require.Len(t, inner.calls, 1)
+	call := inner.calls[0]
+	assert.Equal(t, "ListOwnPermissions", call.method)
+	assert.Equal(t, &qrdbsdk.Identity{Subject: "alice", TenantID: "acme", Roles: []string{"role-1", "role-2"}}, call.caller)
+	assert.True(t, call.tenantBound)
+	assert.Equal(t, "acme", call.tenant)
+}
+
+func TestTokenRBACClient_SystemTenantUserStaysWithTheServicePrincipal(t *testing.T) {
+	inner := &recordingRBAC{perms: []qrdbtransport.PermissionInfo{{Name: "roles:list"}}}
+	subject := &qrdbtransport.Identity{Subject: "root", TenantID: tenantctx.SystemTenantID, Roles: []string{"role-1"}}
+
+	perms, err := (&tokenRBACClient{RBACClient: inner}).ListPermissions(context.Background(), subject)
+	require.NoError(t, err)
+	assert.Equal(t, inner.perms, perms)
+
+	require.Len(t, inner.calls, 1)
+	assert.Equal(t, "ListPermissions", inner.calls[0].method)
+	assert.Same(t, subject, inner.calls[0].argument)
+	assert.Nil(t, inner.calls[0].caller)
+}
+
+func TestTokenRBACClient_CallerIdentityIsKept(t *testing.T) {
+	inner := &recordingRBAC{perms: []qrdbtransport.PermissionInfo{{Name: "audit:query"}}}
+	caller := &qrdbsdk.Identity{Subject: "bob", TenantID: "acme", Roles: []string{"role-9"}}
+	subject := &qrdbtransport.Identity{Subject: "alice", TenantID: "acme", Roles: []string{"role-1"}}
+
+	perms, err := (&tokenRBACClient{RBACClient: inner}).ListPermissions(qrdbsdk.WithIdentity(context.Background(), caller), subject)
+	require.NoError(t, err)
+	assert.Equal(t, inner.perms, perms)
+
+	require.Len(t, inner.calls, 1)
+	assert.Equal(t, "ListPermissions", inner.calls[0].method)
+	assert.Same(t, subject, inner.calls[0].argument)
+	assert.Same(t, caller, inner.calls[0].caller)
+}
+
+func TestTokenRBACClient_InvalidSubjectIsRefused(t *testing.T) {
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		subject *qrdbtransport.Identity
+	}{
+		{"nil identity", context.Background(), nil},
+		{"empty subject", context.Background(), &qrdbtransport.Identity{TenantID: "acme"}},
+		{"empty tenant", context.Background(), &qrdbtransport.Identity{Subject: "alice"}},
+		{
+			"context bound to another tenant",
+			qrdbsdk.ContextWithTenant(context.Background(), "other"),
+			&qrdbtransport.Identity{Subject: "alice", TenantID: "acme"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inner := &recordingRBAC{perms: []qrdbtransport.PermissionInfo{{Name: "audit:query"}}}
+			perms, err := (&tokenRBACClient{RBACClient: inner}).ListPermissions(tt.ctx, tt.subject)
+			var invalid *qrdbtransport.InvalidIdentityError
+			require.ErrorAs(t, err, &invalid)
+			assert.Empty(t, perms)
+			assert.Empty(t, inner.calls)
+		})
+	}
+}
+
+func TestTokenRBACClient_OwnPermissionsErrorIsReturned(t *testing.T) {
+	inner := &recordingRBAC{
+		perms:  []qrdbtransport.PermissionInfo{{Name: "audit:query"}},
+		ownErr: errOwnPermissionsRefused,
+	}
+	perms, err := (&tokenRBACClient{RBACClient: inner}).ListPermissions(context.Background(),
+		&qrdbtransport.Identity{Subject: "alice", TenantID: "acme"})
+	require.ErrorIs(t, err, errOwnPermissionsRefused)
+	assert.Empty(t, perms)
+}
+
+func TestTokenPermissionResolver_NoNodeReturnsNil(t *testing.T) {
+	rbac := (&tokenPermissionResolver{server: &Server{}}).RBACClient()
+	require.True(t, rbac == nil, "expected a nil RBAC client without a node, got %T", rbac)
+}
+
+// TestTokenPermissionResolver_TenantUserGetsAToken issues a session token on a
+// real node to a user of a tenant that is not the system tenant, from a
+// context without identity, as a login request does.
+func TestTokenPermissionResolver_TenantUserGetsAToken(t *testing.T) {
+	srv, components, _ := newIntegrationLikeNode(t)
+	ctx := context.Background()
+
+	for _, id := range []string{"acme", "other"} {
+		_, err := components.GetTenantManager().CreateTenant(tenantctx.WithSystem(ctx), iam.CreateTenantOptions{ID: id, Name: id})
+		require.NoError(t, err, "create tenant %s", id)
+	}
+	identities := components.GetIdentityStore()
+	user, err := identities.CreateUser(ctx, "acme", iam.CreateUserOptions{
+		Email:     "auditor@example.com",
+		Username:  "auditor",
+		Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	role, err := identities.CreateRole(ctx, "acme", iam.CreateRoleOptions{
+		Name:        "audit-query-only",
+		Description: "grants only audit:query",
+		Permissions: []string{"audit:query"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, identities.AssignRole(ctx, "acme", user.ID, role.ID))
+
+	provider := components.GetOIDCProvider()
+	token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
+		Subject:    user.Username,
+		UserID:     user.ID,
+		TenantID:   "acme",
+		AuthMethod: "mtls",
+	})
+	require.NoError(t, err, "a tenant user obtains a session token")
+	claims, err := provider.ValidateAccessToken(ctx, token)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"audit:query"}, claims.SCP)
+
+	// The role of acme grants nothing to the same subject in another tenant.
+	perms, err := (&tokenPermissionResolver{server: srv}).RBACClient().ListPermissions(ctx,
+		&qrdbtransport.Identity{Subject: user.Username, TenantID: "other", Roles: []string{role.ID}})
+	require.Error(t, err)
+	assert.Empty(t, perms)
+
+	// The service principal still may not resolve a tenant user's permissions.
+	perms, err = (&serverPermissionResolver{server: srv}).RBACClient().ListPermissions(
+		qrdbsdk.ContextWithTenant(ctx, "acme"),
+		&qrdbtransport.Identity{Subject: user.Username, TenantID: "acme", Roles: []string{role.ID}})
+	require.Error(t, err)
+	assert.Empty(t, perms)
+}
