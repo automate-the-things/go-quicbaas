@@ -57,13 +57,22 @@ func (r *Runtime) bundlesDir() string {
 	return filepath.Join(r.config.RunRoot, "bundles")
 }
 
-// writeContainerRecord records a container in its bundle.
+// writeContainerRecord records a container in its bundle, atomically and
+// durably: ListLeftovers fails for every container when one record does not
+// parse, so a crash during the write must leave no record or a whole one. A
+// record whose directory sync fails is removed, since its create fails.
 func writeContainerRecord(bundleDir string, record LeftoverContainer) error {
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(bundleDir, containerRecordFile), data, 0600)
+	if err := replaceBundleFile(bundleDir, containerRecordFile, data); err != nil {
+		return err
+	}
+	if err := syncUnitStateDir(bundleDir); err != nil {
+		return errors.Join(err, os.Remove(filepath.Join(bundleDir, containerRecordFile)))
+	}
+	return nil
 }
 
 // ListLeftovers enumerates the containers an earlier process of this runtime
