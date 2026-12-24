@@ -54,6 +54,40 @@ func (s *tenantObjectStore) handler(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"key": "docs:a", "success": true, "permanent": true})
 }
 
+// ListByTenant lists the tenant bound to the context when the request names
+// none, leaves the caller's request alone, and is refused with nothing sent
+// when neither names a tenant.
+func TestObjectStorageREST_ListByTenantContextOnly(t *testing.T) {
+	var paths []string
+	client := newObjectStorageRESTClient(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"objects":[{"key":"docs:a"}]}`))
+	})
+
+	req := &objectstorage.ListByTenantRequest{}
+	resp, err := client.ListByTenant(transport.ContextWithTenant(context.Background(), "tenant-b"), req)
+	if err != nil {
+		t.Fatalf("list under the bound tenant: %v", err)
+	}
+	if len(resp.Objects) != 1 || resp.Objects[0].Key != "docs:a" {
+		t.Fatalf("objects = %+v, want docs:a", resp.Objects)
+	}
+	if len(paths) != 1 || paths[0] != objectStorageByTenantPath+"tenant-b" {
+		t.Fatalf("listed %v, want the bound tenant's route", paths)
+	}
+	if req.TenantID != "" {
+		t.Fatalf("the caller's request now names tenant %q", req.TenantID)
+	}
+
+	if _, err := client.ListByTenant(context.Background(), req); !sdkerrors.IsInvalidInput(err) {
+		t.Fatalf("no tenant named: got %v, want an invalid-input refusal", err)
+	}
+	if len(paths) != 1 {
+		t.Fatalf("the refused list reached the server: %v", paths)
+	}
+}
+
 // The tenant bound to the context by transport.ContextWithTenant is the
 // target when the request names none, and a request naming another tenant
 // is refused before anything is sent: the bound tenant's object survives.

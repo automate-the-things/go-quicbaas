@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -171,7 +172,12 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// sits beneath the PIN guards, which keep their typed refusals first.
 	base = transport.PlaintextCredentialGuard(base, ErrPlaintextBearer,
 		transport.AllowPlaintextCredentials(t.insecurePlaintextCredentials))
-	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
+	// An endpoint that does not parse leaves no origin: object calls are refused.
+	endpoint, err := url.Parse(t.endpoint)
+	if err != nil {
+		endpoint = nil
+	}
+	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host, endpoint: endpoint}, "mcp", host)
 	// A request carrying a credential header (the bearer from
 	// WithAuthToken or login, or one set through SetHeader) never follows
 	// a redirect to http or to another host:port. c is the built client or

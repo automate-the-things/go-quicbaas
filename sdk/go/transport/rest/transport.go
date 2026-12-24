@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/origin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -160,7 +161,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			// before; it keeps doing so through the guard.
 			t.baseTransport = httpTransport
 		}
-		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: t.credentialGuard(base)}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
+		c.Transport = qrdbtransport.SOPINRoundTripper(t.hopGuard(base), "rest", qrdbtransport.ConfiguredHost(t.baseURL))
 		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
 		c.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
 		t.client = &c
@@ -280,7 +281,7 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	// secret; it sits on every hop either way, and leaves a bound PIN's
 	// refusals to the SO PIN guard's typed errors.
 	return &http.Client{
-		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: t.credentialGuard(httpTransport)}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
+		Transport: qrdbtransport.SOPINRoundTripper(t.hopGuard(httpTransport), "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
 		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
 		CheckRedirect: transport.CredentialRedirectPolicy(nil),
@@ -312,13 +313,28 @@ func withSecretHop(ctx context.Context, verb string) context.Context {
 // else; go-qrdb's SOPINRoundTripper does the same for a bound SO PIN.
 // Credentials on a plaintext hop are left to base, the shared policy's
 // guard (see credentialGuard), which runs after these checks.
+//
+// It also holds every hop of an object storage request to origin, the base
+// URL (see refuseForeignObjectHop).
 type secretHopRoundTripper struct {
-	base http.RoundTripper
+	base   http.RoundTripper
+	origin *url.URL
+}
+
+// hopGuard puts secretHopRoundTripper and the credential guard over base. A
+// base URL that does not parse leaves no origin, so object requests are
+// refused.
+func (t *Transport) hopGuard(base http.RoundTripper) http.RoundTripper {
+	configured, err := url.Parse(t.baseURL)
+	if err != nil {
+		configured = nil
+	}
+	return secretHopRoundTripper{base: t.credentialGuard(base), origin: configured}
 }
 
 // RoundTrip implements http.RoundTripper.
 func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := refuseForeignObjectHop(req); err != nil {
+	if err := refuseForeignObjectHop(req, s.origin); err != nil {
 		closeRequestBody(req)
 		return nil, err
 	}
@@ -372,33 +388,31 @@ func withObjectHop(ctx context.Context, method string) context.Context {
 
 // refuseForeignObjectHop refuses a hop of an object storage request that
 // is not https, unless it goes to a loopback host the base URL could name
-// too, any redirect that leaves https, and any redirect to another origin
-// (scheme, host name or port, the default port filled in) than the hop it
-// came from. The base URL check (refusePlaintextObjectRequest) covers only
+// too, any hop that leaves an https base URL, and any hop to another origin
+// (scheme, host name or port, the default port filled in) than configured,
+// the base URL's. A supplied RoundTripper may leave Response.Request unset,
+// so the hop a redirect came from is not what it is compared with. The base
+// URL check (refusePlaintextObjectRequest) covers only
 // the first hop; without this a server, or anyone answering for it, could
 // redirect an upload's data and tenant header to plaintext http, or to
 // another host, whether or not a credential rides along: a client that
 // authenticates with mutual TLS only sends no credential header, so the
 // shared CredentialRedirectPolicy does not stop that redirect.
-func refuseForeignObjectHop(req *http.Request) error {
+func refuseForeignObjectHop(req *http.Request, configured *url.URL) error {
 	method, ok := req.Context().Value(objectHopKey{}).(string)
 	if !ok {
 		return nil
 	}
-	var prev *url.URL
-	if req.Response != nil && req.Response.Request != nil {
-		prev = req.Response.Request.URL
-	}
 	if req.URL.Scheme != "https" {
-		downgrade := prev != nil && prev.Scheme == "https"
+		downgrade := configured != nil && strings.EqualFold(configured.Scheme, "https")
 		if downgrade || !isLoopbackHost(req.URL.Hostname()) {
 			return errors.New(errors.CodeForbidden, "rest.objectstorage."+method,
 				"refusing to send an object request over "+req.URL.Scheme+" to "+req.URL.Host+": object operations need https")
 		}
 	}
-	if prev != nil && !transport.SameOrigin(req.URL, prev) {
+	if !origin.Same(req.URL, configured) {
 		return errors.New(errors.CodeForbidden, "rest.objectstorage."+method,
-			"refusing to follow a redirect of an object request from "+prev.Host+" to "+req.URL.Host+": an object request stays on its origin")
+			"refusing to send an object request to "+req.URL.Host+", which is not the configured origin: an object request stays on its origin")
 	}
 	return nil
 }

@@ -17,7 +17,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/origin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -41,8 +43,9 @@ func pinHopGuarded(ctx context.Context) bool {
 // arguments carry the object body and tenant. The marker holds no secret.
 type objectHopKey struct{}
 
-// withObjectHopGuard marks ctx so that a redirect of a request made with it
-// must stay on the origin (scheme, host and port) of the hop it came from.
+// withObjectHopGuard marks ctx so that every hop of a request made with it,
+// redirects included, must stay on the endpoint's origin (scheme, host and
+// port).
 func withObjectHopGuard(ctx context.Context) context.Context {
 	return context.WithValue(ctx, objectHopKey{}, true)
 }
@@ -52,22 +55,19 @@ func objectHopGuarded(ctx context.Context) bool {
 	return v
 }
 
-// checkObjectHop refuses a redirect hop of a marked object tool call whose
-// origin differs from the previous hop's, with an error wrapping
-// transport.ErrInsecureRedirect. The shared CredentialRedirectPolicy stops
+// checkObjectHop refuses a hop of a marked object tool call whose origin is
+// not that of endpoint, the configured one, with an error wrapping
+// transport.ErrInsecureRedirect. A supplied RoundTripper may leave
+// Response.Request unset, so the previous hop is not consulted. The shared CredentialRedirectPolicy stops
 // such a redirect only when the call carries a credential header; a client
 // that authenticates with mutual TLS only sends none, so without this its
 // object body would go to the other host.
-func checkObjectHop(req *http.Request) error {
-	if !objectHopGuarded(req.Context()) || req.Response == nil || req.Response.Request == nil {
+func checkObjectHop(req *http.Request, endpoint *url.URL) error {
+	if !objectHopGuarded(req.Context()) || origin.Same(req.URL, endpoint) {
 		return nil
 	}
-	prev := req.Response.Request.URL
-	if transport.SameOrigin(req.URL, prev) {
-		return nil
-	}
-	return fmt.Errorf("%w: an object request redirected from %s to %s stays on its origin",
-		transport.ErrInsecureRedirect, prev.Host, req.URL.Redacted())
+	return fmt.Errorf("%w: an object request to %s, which is not the configured origin, stays on its origin",
+		transport.ErrInsecureRedirect, req.URL.Redacted())
 }
 
 // PINRequiresTLSError is returned when a barrier or ceremony call that
@@ -92,10 +92,12 @@ func (e *PINForeignHostError) Error() string {
 // pinHopRoundTripper refuses a request whose context carries the pinHopKey
 // marker on any hop that is not https or names a host other than host.
 // A request whose context carries the dekHopKey marker is held to the tenant
-// DEK rules of checkDEKHop first. Other requests pass through unchanged.
+// DEK rules of checkDEKHop first, and one marked objectHopKey to endpoint's
+// origin (nil refuses it). Other requests pass through unchanged.
 type pinHopRoundTripper struct {
-	base http.RoundTripper
-	host string
+	base     http.RoundTripper
+	host     string
+	endpoint *url.URL
 }
 
 func (rt *pinHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -107,7 +109,7 @@ func (rt *pinHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			return nil, hopErr
 		}
 	}
-	if hopErr := checkObjectHop(req); hopErr != nil {
+	if hopErr := checkObjectHop(req, rt.endpoint); hopErr != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()
 		}
