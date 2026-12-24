@@ -264,12 +264,12 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 }
 
 // tenantAdminPrincipal and tenantOperatorPrincipal are the name prefixes of
-// the PIV identities the helpers enrol: the tenant admin's certificate
-// CommonName is "tenant-admin@<tenant>"; any other principal's CommonName is
-// its username "<principal>-<tenant>", because qrdb resolves an mTLS caller's
-// account by CommonName == username. The email is
-// "<principal>-<tenant>@integration.test" and the username
-// "<principal>-<tenant>". A tenant operator enrolled in a
+// the PIV identities the helpers enrol. A principal's username is
+// "<principal>-<tenant>", and its certificate's CommonName is that username,
+// because qrdb resolves an mTLS caller's account by CommonName == username and
+// the CommonName is the last segment of the certificate's SPIFFE ID, which may
+// hold only letters, digits, '.', '-' and '_'. The email is
+// "<principal>-<tenant>@integration.test". A tenant operator enrolled in a
 // tenant that already has its tenant admin must not reuse the admin's names.
 const (
 	tenantAdminPrincipal    = "tenant-admin"
@@ -290,22 +290,24 @@ func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (c
 		return nil, nil, err
 	}
 
-	sanitized := sanitizeTenantID(tenantID)
-	commonName := principal + "@" + tenantID
-	if principal != tenantAdminPrincipal {
-		// The username createTenantAdminUser gives this principal.
-		commonName = principal + "-" + sanitized
-	}
-	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
-		CommonName:   commonName,
-		Email:        fmt.Sprintf("%s-%s@integration.test", principal, sanitized),
-		TenantID:     sanitized,
-		ValidityDays: 1,
-	})
+	issued, err := authority.IssueClient(ctx, tenantClientFixture(tenantID, principal))
 	if err != nil {
 		return nil, nil, err
 	}
 	return issued.CertificatePEM, issued.PrivateKeyPEM, nil
+}
+
+// tenantClientFixture describes the client certificate of the named principal
+// in the tenant.
+func tenantClientFixture(tenantID, principal string) certfixture.ClientFixture {
+	sanitized := sanitizeTenantID(tenantID)
+	return certfixture.ClientFixture{
+		// The username createTenantAdminUser gives this principal.
+		CommonName:   principal + "-" + sanitized,
+		Email:        fmt.Sprintf("%s-%s@integration.test", principal, sanitized),
+		TenantID:     sanitized,
+		ValidityDays: 1,
+	}
 }
 
 // createTenantAdminUser creates a pending user under tenantID using the

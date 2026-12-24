@@ -33,6 +33,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/certfixture"
 )
 
 // tenantCertLoginPath is the route that serves a tenant-scoped cert login on
@@ -115,4 +117,28 @@ func TestPostLoginWithCert_RejectedLoginIsTyped(t *testing.T) {
 	require.ErrorAs(t, err, &statusErr)
 	require.Equal(t, http.StatusUnauthorized, statusErr.Status)
 	require.Equal(t, server.URL+tenantCertLoginPath, statusErr.URL)
+}
+
+// TestTenantClientFixture_IssuesUnderTheUsername asserts the CA issues every
+// tenant principal's certificate, and that it names the principal by the
+// username its user record carries.
+func TestTenantClientFixture_IssuesUnderTheUsername(t *testing.T) {
+	const tenantID = "acme-1"
+	ctx := context.Background()
+	authority, err := certfixture.Open(ctx, certfixture.Config{Dir: t.TempDir(), SPIFFETrustDomain: "helpers.test"})
+	require.NoError(t, err)
+
+	for _, principal := range []string{tenantAdminPrincipal, tenantOperatorPrincipal} {
+		t.Run(principal, func(t *testing.T) {
+			issued, err := authority.IssueClient(ctx, tenantClientFixture(tenantID, principal))
+			require.NoError(t, err)
+
+			username := principal + "-" + tenantID
+			cert := issued.Certificate
+			require.Equal(t, username, cert.Subject.CommonName)
+			require.Len(t, cert.URIs, 1)
+			require.Equal(t, "spiffe://"+tenantID+"/user/"+username, cert.URIs[0].String())
+			require.Equal(t, []string{username + "@integration.test"}, cert.EmailAddresses)
+		})
+	}
 }
