@@ -78,6 +78,7 @@ func agentSPIFFEPeerCert(t *testing.T, certOrg, spiffeTenant, commonName string)
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		URIs:        []*url.URL{spiffeID},
 	}
+	asFleetNodeCert(tmpl)
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
 	require.NoError(t, err)
 

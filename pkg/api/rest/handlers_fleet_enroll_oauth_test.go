@@ -119,6 +119,7 @@ func agentOAuthSignedPeerCert(t *testing.T, tenantID, commonName string) *x509.C
 		NotAfter:    time.Now().Add(time.Hour),
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}
+	asFleetNodeCert(tmpl)
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
 	require.NoError(t, err)
 

@@ -8,6 +8,9 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/pluginns"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 )
 
 // Manifest is what a service is: the image it runs, the policies it runs
@@ -43,6 +46,13 @@ type Manifest struct {
 	// Class is the privilege class the service runs in. Empty means
 	// standard. The broker class is refused until its grants exist.
 	Class Class `json:"class,omitempty"`
+	// Scale is how many instances the service runs. Absent is one replica;
+	// an absent scale leaves the signed payload as it was before scale
+	// existed.
+	Scale *Scale `json:"scale,omitempty"`
+	// Rollout is how a release replaces the running instances. Absent is
+	// ab-switch.
+	Rollout *RolloutSpec `json:"rollout,omitempty"`
 }
 
 // Class is a service's privilege class.
@@ -92,10 +102,267 @@ type Port struct {
 	Protocol string `json:"protocol"`
 }
 
-// Placement constrains where a service runs: every label in NodeSelector must
-// match the node's.
+// Placement is where a service's instances may run, declared in the
+// placement engine's own terms (pkg/scheduler/placement, PlacementRequest)
+// with the engine's field names (docs/native-descriptor/engineering.md
+// §3.1). It is applied once per instance (Manifest.PlacementRequest): the
+// workload is the instance and the group is the service's full name. The
+// fleet PlacementSpec is not used.
 type Placement struct {
-	NodeSelector map[string]string `json:"node_selector,omitempty"`
+	// Constraints are hard requirements on node labels: In, NotIn, Exists
+	// or DoesNotExist, the last two with no values.
+	Constraints []placement.Constraint `json:"constraints,omitempty"`
+	// Affinity attracts each instance to the nodes hosting the services
+	// whose full names (<name>.<namespace>) the terms' groups are.
+	Affinity []placement.AffinityTerm `json:"affinity,omitempty"`
+	// AntiAffinity repels each instance from those nodes.
+	AntiAffinity []placement.AffinityTerm `json:"anti_affinity,omitempty"`
+	// Spread spreads the service's instances across a topology domain.
+	Spread *placement.SpreadConstraint `json:"spread,omitempty"`
+	// Strategy ranks the feasible nodes: binpack or spread, spread when
+	// empty.
+	Strategy placement.Strategy `json:"strategy,omitempty"`
+}
+
+// Scale is the instance count of a service: a replica count, or one
+// instance on every node PerNode matches.
+type Scale struct {
+	// Replicas is the instance count, 0 or more; absent is 1. Mutually
+	// exclusive with PerNode.
+	Replicas *int `json:"replicas,omitempty"`
+	// PerNode runs one instance on every node these label constraints
+	// match; an empty list matches every node. Nil is no perNode: a
+	// pointer, so an empty list survives signing as "perNode": [].
+	PerNode *[]placement.Constraint `json:"perNode,omitempty"`
+	// StableIdentity keeps each ordinal's name and volumes, and rolls the
+	// instances out in ordinal order.
+	StableIdentity bool `json:"stableIdentity,omitempty"`
+	// MinAvailable is the instance count kept available during drain and
+	// rollout: 0 to Replicas.
+	MinAvailable int `json:"minAvailable,omitempty"`
+}
+
+// RolloutSpec is the strategy a release rolls out by.
+type RolloutSpec struct {
+	// Strategy is ab-switch or rolling; empty is ab-switch.
+	Strategy string `json:"strategy,omitempty"`
+	// MaxSurge is how many instances rolling may run above the scale;
+	// absent is 1.
+	MaxSurge *int `json:"maxSurge,omitempty"`
+	// MaxUnavailable is how many instances rolling may take below the
+	// scale; absent is 0. MaxSurge and MaxUnavailable are not both 0.
+	MaxUnavailable *int `json:"maxUnavailable,omitempty"`
+}
+
+// The rollout strategies a manifest may name.
+const (
+	strategyABSwitch = "ab-switch"
+	strategyRolling  = "rolling"
+)
+
+// replicas is the manifest's replica count, 1 when it declares none. A
+// perNode scale has no count of its own: it answers 0.
+func (m *Manifest) replicas() int {
+	switch {
+	case m.Scale == nil:
+		return 1
+	case m.Scale.Replicas != nil:
+		return *m.Scale.Replicas
+	case m.Scale.PerNode != nil:
+		return 0
+	}
+	return 1
+}
+
+// perNode reports whether the manifest runs one instance per matching node.
+func (m *Manifest) perNode() bool { return m.Scale != nil && m.Scale.PerNode != nil }
+
+// minAvailable is the manifest's minimum available instance count, 0 when
+// it declares none.
+func (m *Manifest) minAvailable() int {
+	if m.Scale == nil {
+		return 0
+	}
+	return m.Scale.MinAvailable
+}
+
+// strategy is the manifest's rollout strategy, ab-switch when it names none.
+func (m *Manifest) strategy() string {
+	if m.Rollout == nil || m.Rollout.Strategy == "" {
+		return strategyABSwitch
+	}
+	return m.Rollout.Strategy
+}
+
+// maxSurge is the rolling surge bound, 1 when the manifest declares none.
+func (m *Manifest) maxSurge() int {
+	if m.Rollout == nil || m.Rollout.MaxSurge == nil {
+		return 1
+	}
+	return *m.Rollout.MaxSurge
+}
+
+// maxUnavailable is the rolling unavailable bound, 0 when the manifest
+// declares none.
+func (m *Manifest) maxUnavailable() int {
+	if m.Rollout == nil || m.Rollout.MaxUnavailable == nil {
+		return 0
+	}
+	return *m.Rollout.MaxUnavailable
+}
+
+// validateScale checks the scale and rollout fields.
+func (m *Manifest) validateScale() error {
+	if sc := m.Scale; sc != nil {
+		switch {
+		case sc.Replicas != nil && sc.PerNode != nil:
+			return &ManifestError{Field: "scale", Reason: "replicas and perNode are mutually exclusive"}
+		case sc.PerNode != nil && *sc.PerNode == nil:
+			// A pointer to a nil list signs as "perNode": null, which
+			// verification refuses: an empty list is written [].
+			return &ManifestError{Field: "scale.perNode", Reason: "is null: give a list, empty for every node"}
+		case sc.Replicas != nil && *sc.Replicas < 0:
+			return &ManifestError{Field: "scale.replicas", Reason: "must be 0 or more"}
+		case sc.MinAvailable < 0:
+			return &ManifestError{Field: "scale.minAvailable", Reason: "must be 0 or more"}
+		case m.minAvailable() > m.replicas():
+			// A perNode scale has no count of its own (replicas answers
+			// 0), so its minAvailable is bounded at 0 as the plan reads.
+			return &ManifestError{Field: "scale.minAvailable", Reason: "exceeds replicas"}
+		}
+		if sc.PerNode != nil {
+			req, err := m.PlacementRequest(m.InstanceName(0))
+			if err != nil {
+				return err
+			}
+			req.Constraints = append(req.Constraints, *sc.PerNode...)
+			if err := placement.ValidatePlacementRequest(req); err != nil {
+				return &ManifestError{Field: "scale.perNode", Reason: err.Error()}
+			}
+		}
+	}
+	if ro := m.Rollout; ro != nil {
+		switch {
+		case ro.Strategy != "" && ro.Strategy != strategyABSwitch && ro.Strategy != strategyRolling:
+			return &ManifestError{Field: "rollout.strategy", Reason: "must be ab-switch or rolling"}
+		case ro.MaxSurge != nil && *ro.MaxSurge < 0:
+			return &ManifestError{Field: "rollout.maxSurge", Reason: "must be 0 or more"}
+		case ro.MaxUnavailable != nil && *ro.MaxUnavailable < 0:
+			return &ManifestError{Field: "rollout.maxUnavailable", Reason: "must be 0 or more"}
+		case m.maxSurge() == 0 && m.maxUnavailable() == 0:
+			return &ManifestError{Field: "rollout", Reason: "maxSurge and maxUnavailable are both 0"}
+		}
+	}
+	return nil
+}
+
+// perNodeProbe reads a manifest's perNode as the JSON it was written as. A
+// struct decode gives "perNode": null the same nil as an absent perNode,
+// which runs one replica; the probe tells the two apart. It decodes with
+// encoding/json, so it matches the key the struct decode matched.
+type perNodeProbe struct {
+	Scale *struct {
+		PerNode json.RawMessage `json:"perNode"`
+	} `json:"scale"`
+}
+
+// refuse refuses a perNode written as null, as an empty perNode is.
+func (p *perNodeProbe) refuse() error {
+	if p.Scale != nil && string(p.Scale.PerNode) == "null" {
+		return &ManifestError{Field: "scale.perNode", Reason: "is null: omit it, or give the node constraints"}
+	}
+	return nil
+}
+
+// refuseNullPerNode refuses a manifest payload that writes "perNode": null.
+// payload has already decoded as a Manifest.
+func refuseNullPerNode(payload []byte) error {
+	var p perNodeProbe
+	if err := json.Unmarshal(payload, &p); err != nil {
+		return &ManifestError{Field: "manifest", Reason: "does not decode: " + err.Error()}
+	}
+	return p.refuse()
+}
+
+// Placement resources an instance requests: the engine's resource names.
+const (
+	PlacementResourceCPU    = "cpu_millis"
+	PlacementResourceMemory = "memory_bytes"
+)
+
+// FullName is the service's full name, <name>.<namespace>, the namespace
+// "default" when the manifest gives none. It is the placement group of the
+// service's instances.
+func (m *Manifest) FullName() string {
+	return m.Name + "." + m.NamespaceOrDefault()
+}
+
+// InstanceName is the name of the service's instance of the given ordinal:
+// <name>-<ordinal>.<namespace>.
+func (m *Manifest) InstanceName(ordinal int) string {
+	return m.Name + "-" + strconv.Itoa(ordinal) + "." + m.NamespaceOrDefault()
+}
+
+// PlacementRequest is the placement engine's request for one instance of
+// the service: the workload is the instance, the group the service's full
+// name, the resources the manifest's, and the constraints, affinity,
+// anti-affinity, spread and strategy the manifest's placement, the strategy
+// spread when the manifest names none. A request the engine would refuse
+// is refused here with a ManifestError on placement, and an empty instance
+// is refused.
+func (m *Manifest) PlacementRequest(instance string) (*placement.PlacementRequest, error) {
+	if strings.TrimSpace(instance) == "" {
+		return nil, &ManifestError{Field: "placement", Reason: "the instance to place is empty"}
+	}
+	p := m.Placement
+	strategy := p.Strategy
+	if strategy == "" {
+		strategy = placement.StrategySpread
+	}
+	req := &placement.PlacementRequest{
+		WorkloadID: instance,
+		Group:      m.FullName(),
+		Resources: map[string]int64{
+			PlacementResourceCPU:    m.Resources.MilliCPU,
+			PlacementResourceMemory: m.Resources.MemoryBytes,
+		},
+		Constraints:  append([]placement.Constraint(nil), p.Constraints...),
+		Affinity:     append([]placement.AffinityTerm(nil), p.Affinity...),
+		AntiAffinity: append([]placement.AffinityTerm(nil), p.AntiAffinity...),
+		Strategy:     strategy,
+	}
+	if p.Spread != nil {
+		spread := *p.Spread
+		req.Spread = &spread
+	}
+	if err := validatePlacement(m.FullName(), req); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
+// validatePlacement refuses a request the placement engine would refuse,
+// an affinity or anti-affinity group that is not a service's full name, and
+// a strategy other than binpack or spread.
+func validatePlacement(self string, req *placement.PlacementRequest) error {
+	if err := placement.ValidatePlacementRequest(req); err != nil {
+		return &ManifestError{Field: "placement", Reason: err.Error()}
+	}
+	for field, terms := range map[string][]placement.AffinityTerm{"affinity": req.Affinity, "anti_affinity": req.AntiAffinity} {
+		for _, t := range terms {
+			name, ns, ok := strings.Cut(t.Group, ".")
+			if !ok || !dnsLabel.MatchString(name) || !dnsLabel.MatchString(ns) {
+				return &ManifestError{Field: "placement." + field, Reason: "group " + strconv.Quote(t.Group) + " is not a service's full name <name>.<namespace>"}
+			}
+			if t.Group == self {
+				return &ManifestError{Field: "placement." + field, Reason: "group " + strconv.Quote(t.Group) + " is the service itself; spread places a service's own instances"}
+			}
+		}
+	}
+	if req.Strategy != placement.StrategyBinPack && req.Strategy != placement.StrategySpread {
+		return &ManifestError{Field: "placement.strategy", Reason: "must be binpack or spread"}
+	}
+	return nil
 }
 
 var (
@@ -115,7 +382,7 @@ func (m *Manifest) Validate() error {
 		return &ManifestError{Field: "name", Reason: "is not a DNS label"}
 	case m.Namespace != "" && !dnsLabel.MatchString(m.Namespace):
 		return &ManifestError{Field: "namespace", Reason: "is not a DNS label"}
-	case reservedNamespace(m.Namespace) && !qrdbsdk.IsSystemTenant(m.Tenant):
+	case pluginns.IsReserved(pluginns.SurfaceDescriptor, m.Namespace) && !qrdbsdk.IsSystemTenant(m.Tenant):
 		return &ManifestError{Field: "namespace", Reason: "begins sys- or ext-, which a tenant's own manifest may not use"}
 	case strings.TrimSpace(m.Image.Reference) == "":
 		return &ManifestError{Field: "image.reference", Reason: "is empty"}
@@ -139,7 +406,17 @@ func (m *Manifest) Validate() error {
 	if err := validateVolumes(m.Volumes); err != nil {
 		return err
 	}
-	return validatePorts(m.Ports)
+	if err := validatePorts(m.Ports); err != nil {
+		return err
+	}
+	if err := m.validateScale(); err != nil {
+		return err
+	}
+	// The placement is checked as the engine will receive it, for a
+	// stand-in instance: the instance's own name is the only part of the
+	// request the manifest does not give.
+	_, err := m.PlacementRequest(m.FullName() + "-0")
+	return err
 }
 
 func validateDigest(d string) error {
@@ -175,12 +452,6 @@ func (m *Manifest) NamespaceOrDefault() string {
 		return DefaultNamespace
 	}
 	return m.Namespace
-}
-
-// reservedNamespace reports whether ns begins with a prefix the platform
-// keeps: sys- for its own services, ext- for installed packages.
-func reservedNamespace(ns string) bool {
-	return strings.HasPrefix(ns, "sys-") || strings.HasPrefix(ns, "ext-")
 }
 
 func validateVolumes(vols []Volume) error {

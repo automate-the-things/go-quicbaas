@@ -132,6 +132,17 @@ func (b *EmbeddedServerBinding) Start(opts EmbeddedStartOptions) error {
 		return NewGUIEmbeddedStartError("EmbeddedServerBinding.Start", err)
 	}
 
+	// The names on the server's certificate: no node certificate the same
+	// process's `quicbaas fleet deploy` issues may carry one.
+	controlPlaneNames, err := srv.ControlPlaneCertNames()
+	if err != nil {
+		srv.Shutdown(context.Background())
+		if tempDir != "" {
+			os.RemoveAll(tempDir)
+		}
+		return NewGUIEmbeddedStartError("EmbeddedServerBinding.Start", err)
+	}
+
 	b.server = srv
 	b.tempDir = tempDir
 	b.bindAddr = restConnectionURL(cfg)
@@ -147,6 +158,8 @@ func (b *EmbeddedServerBinding) Start(opts EmbeddedStartOptions) error {
 	// Publish the reachable MCP endpoint so the same desktop process's
 	// `quicbaas fleet deploy` can start deployed daemons with --mcp-endpoint.
 	installEmbeddedMCPEndpoint(embeddedMCPEndpoint(cfg))
+	installEmbeddedControlPlaneNames(controlPlaneNames)
+	installEmbeddedNodeLinkTrust(srv.NodeLinkTrustBundle)
 
 	b.logger.Infof("embedded quicbaasd started at %s", b.bindAddr)
 	return nil
@@ -179,6 +192,8 @@ func (b *EmbeddedServerBinding) Stop() error {
 
 	uninstallEmbeddedFleetCA()
 	uninstallEmbeddedMCPEndpoint()
+	uninstallEmbeddedControlPlaneNames()
+	uninstallEmbeddedNodeLinkTrust()
 	b.server = nil
 	b.tempDir = ""
 	b.bindAddr = ""

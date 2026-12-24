@@ -45,12 +45,11 @@ func SmartTruncate(results []Result, maxTokens int, tokenizer Tokenizer) []Resul
 	availableTokens := maxTokens - formattingOverhead
 
 	if availableTokens <= 0 {
-		// If maxTokens is too low, return at least 1 result, cut to half
-		// the budget so it cannot exceed the budget on its own. The copy
-		// leaves the caller's slice untouched.
-		result := results[0]
-		result.Content = TruncateContent(result.Content, max(maxTokens/2, 1), tokenizer)
-		return []Result{result}
+		// The overhead estimate alone uses the budget: keep the first
+		// result, its passage shortened only when it exceeds the budget on
+		// its own. The builder renders it and shortens it further only
+		// while the rendered context is over the budget.
+		return []Result{fitFirstResult(results[0], maxTokens, tokenizer)}
 	}
 
 	truncated := make([]Result, 0, len(results))
@@ -70,9 +69,12 @@ func SmartTruncate(results []Result, maxTokens int, tokenizer Tokenizer) []Resul
 			if len(truncated) > 0 {
 				break
 			}
-			// If this is the first result and it's too large, truncate its content
-			result.Content = TruncateContent(result.Content, availableTokens-metadataOverhead, tokenizer)
-			truncated = append(truncated, result)
+			// The first result is over the estimate. The estimate is not
+			// the rendered size, so the passage is not cut to the budget
+			// left after it (which is negative below 250 tokens and would
+			// erase the passage): it is kept whole when it fits the
+			// budget, and the rendered size decides any further cut.
+			truncated = append(truncated, fitFirstResult(result, maxTokens, tokenizer))
 			break
 		}
 
@@ -80,14 +82,18 @@ func SmartTruncate(results []Result, maxTokens int, tokenizer Tokenizer) []Resul
 		currentTokens += totalResultTokens
 	}
 
-	// Ensure at least 1 result is included
-	if len(truncated) == 0 && len(results) > 0 {
-		result := results[0]
-		result.Content = TruncateContent(result.Content, availableTokens/2, tokenizer)
-		truncated = append(truncated, result)
-	}
-
 	return truncated
+}
+
+// fitFirstResult returns a copy of result whose passage fits maxTokens on its
+// own: whole when it already does, cut at a word boundary otherwise. It
+// never returns an empty passage for a non-empty one.
+func fitFirstResult(result Result, maxTokens int, tokenizer Tokenizer) Result {
+	if tokenizer.Count(result.Content) <= maxTokens {
+		return result
+	}
+	result.Content = TruncateContent(result.Content, max(maxTokens, 1), tokenizer)
+	return result
 }
 
 // TruncateContent truncates content to fit within maxTokens

@@ -83,7 +83,12 @@ func bufTLS(t *testing.T) (server, client *tls.Config) {
 			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}},
 			MinVersion:   tls.VersionTLS12,
 		}
-		bufTLSClient = &tls.Config{RootCAs: roots, ServerName: bufTLSServerName, MinVersion: tls.VersionTLS12}
+		// The client presents the same certificate: the node link is mutual TLS,
+		// so a backend that dials itself needs the control plane's certificate.
+		bufTLSClient = &tls.Config{
+			Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}},
+			RootCAs:      roots, ServerName: bufTLSServerName, MinVersion: tls.VersionTLS12,
+		}
 	})
 	return bufTLSServer, bufTLSClient.Clone()
 }

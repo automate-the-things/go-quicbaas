@@ -113,6 +113,92 @@ func TestPlaneRoller_RollsAReleaseIntoTheInactiveSlot(t *testing.T) {
 	}
 }
 
+// A release the plane's admission refuses, rolled out through the
+// controller directly (not Plane.Redeploy's preflight) with both slots
+// holding a release, is refused as the rollout is planned: no rollout is
+// recorded, nothing is launched, and the inactive slot keeps the previous
+// release, which a refused fill's rollback would drain.
+func TestPlaneRoller_AdmissionRefusesBeforeAnySlotIsTouched(t *testing.T) {
+	ctx := context.Background()
+	r := newPlaneRig(t, appraisal{})
+	for _, v := range []string{"2.0.0", "3.0.0"} {
+		if _, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", v, serviceplane.ReleaseService)); err != nil {
+			t.Fatalf("Redeploy %s: %v", v, err)
+		}
+	}
+	before, err := r.c.Slots(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	launched := len(r.w.rt.Launcher.Launched())
+
+	cases := []struct {
+		name  string
+		edit  func(*serviceplane.Manifest)
+		field string
+	}{
+		{"replicas 2", func(m *serviceplane.Manifest) { two := 2; m.Scale = &serviceplane.Scale{Replicas: &two} }, "scale.replicas"},
+		{"rolling", func(m *serviceplane.Manifest) { m.Rollout = &serviceplane.RolloutSpec{Strategy: "rolling"} }, "rollout.strategy"},
+		{"maxSurge 2", func(m *serviceplane.Manifest) { two := 2; m.Rollout = &serviceplane.RolloutSpec{MaxSurge: &two} }, "rollout.maxSurge"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := serviceplanetest.Manifest("acme", "web")
+			tc.edit(m)
+			sr, err := serviceplane.SignRelease(&serviceplane.Release{
+				Kind:         serviceplane.ReleaseService,
+				Version:      "4.0.0",
+				Manifest:     *m,
+				PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+				Provenance:   "slsa://registry/web/4.0.0",
+			}, serviceplanetest.KeyID, r.w.rt.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.c.Roll(ctx, "acme", sr)
+			var me *serviceplane.ManifestError
+			if !errors.Is(err, serviceplane.ErrInvalidManifest) || !errors.As(err, &me) || me.Field != tc.field {
+				t.Fatalf("Roll = %v, want ErrInvalidManifest on %s", err, tc.field)
+			}
+			if errors.Is(err, ErrRolledBack) || errors.Is(err, ErrRollback) {
+				t.Fatalf("Roll = %v: the refusal rolled back a fill", err)
+			}
+			after, err := r.c.Slots(ctx, "acme", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Active != before.Active || after.Rollout == nil || after.Rollout.Epoch != before.Rollout.Epoch || after.Rollout.Phase != PhaseDone {
+				t.Fatalf("slots = %+v, want them as before the refusal: %+v", after, before)
+			}
+			if got := len(r.w.rt.Launcher.Launched()); got != launched {
+				t.Fatalf("launched %d instances after the refusal, want %d", got, launched)
+			}
+			svc, err := r.plane.Get(ctx, "acme", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held, ok := svc.Slots[string(SlotA)]; !ok || held.Version != "2.0.0" {
+				t.Fatalf("inactive slot a = %+v (%t), want release 2.0.0 kept", held, ok)
+			}
+			if held, ok := svc.Slots[string(SlotB)]; !ok || held.Version != "3.0.0" || svc.Slot != string(SlotB) {
+				t.Fatalf("active slot %s, b = %+v (%t), want release 3.0.0 active in b", svc.Slot, held, ok)
+			}
+		})
+	}
+
+	// Admission refuses a nil release and another tenant's.
+	rel := serviceplane.Release{Kind: serviceplane.ReleaseService, Manifest: *serviceplanetest.Manifest("acme", "web")}
+	if err := r.plane.AdmitRelease("acme", nil); !errors.Is(err, serviceplane.ErrInvalidManifest) {
+		t.Fatalf("AdmitRelease(nil) = %v, want ErrInvalidManifest", err)
+	}
+	if err := r.plane.AdmitRelease("other", &rel); !errors.Is(err, serviceplane.ErrInvalidManifest) {
+		t.Fatalf("AdmitRelease of another tenant's release = %v, want ErrInvalidManifest", err)
+	}
+	if err := r.plane.AdmitRelease("acme", &rel); err != nil {
+		t.Fatalf("AdmitRelease of a served release: %v", err)
+	}
+}
+
 // A release signed by a key other than the deploy manifest's is reported
 // under its own key once a rollout switches the service to it, and the
 // record keeps the signed envelope through a reload.

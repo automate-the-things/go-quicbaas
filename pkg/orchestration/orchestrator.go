@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/fleetnodecert"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
 
@@ -5271,6 +5272,12 @@ func (s *agentServiceImpl) resolveBackendForSpawn(ctx context.Context, name, pro
 		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &refused) {
 			return nil, false, refused
 		}
+		// The node the spawn was placed on could not be used: the spawn
+		// fails rather than run somewhere it was not placed.
+		var unusable *RemoteNodeUnusableError
+		if errors.As(ResolveErrorHolderFromContext(ctx).Err(), &unusable) {
+			return nil, false, unusable
+		}
 		if err := strictAffinityRefusal(ctx, name); err != nil {
 			return nil, false, err
 		}
@@ -5636,7 +5643,9 @@ func (s *agentServiceImpl) RegisterFleetNode(ctx context.Context, req *RegisterF
 		Capabilities: req.Capabilities,
 		WorkDir:      req.WorkDir,
 		Status:       FleetNodeStatusRegistered,
-		Metadata:     req.Metadata,
+		// The cert_ keys are the enrolling certificate's to fill; a caller
+		// never sets one.
+		Metadata: fleetnodecert.CallerMetadata(req.Metadata),
 	}
 
 	if err := s.fleetRegistry.RegisterFleetNode(ctx, agent); err != nil {

@@ -39,6 +39,7 @@ import (
 	dane "github.com/jeremyhahn/go-xkms/sdk/go/dane"
 	xkmsspiffe "github.com/jeremyhahn/go-xkms/sdk/go/spiffe"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
@@ -863,6 +864,14 @@ type Server struct {
 	// Each shard gets its own embedded-transport SDK client on first access.
 	qrdbClient *ShardedClient
 
+	// clusterClientCAs caches the cluster members' published platform CA
+	// bundles the listeners trust as client CAs (cluster_client_cas.go).
+	clusterClientCAs clusterClientCACache
+
+	// nodeLinkCredential caches the client credential this server dials a
+	// fleet node's runtime link with (node_link_credential.go).
+	nodeLinkCredential nodeLinkCredentialCache
+
 	// Embedded agent state — non-nil when the in-process agent runtime is
 	// running. Initialized by startEmbeddedFleetNode; cleaned up by
 	// stopEmbeddedFleetNode during graceful shutdown.
@@ -941,6 +950,18 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	// is unreachable while appearing wired. See pkg/permission for the single
 	// list of contributed permissions.
 	quicbaaspermission.Register()
+
+	// The bootstrap guard runs here, not only in the daemon's start-up
+	// validation: a host that loads a config and builds the server directly
+	// must not reach first boot with a configured seed that is refused
+	// (#3736). The block is empty unless the operator configured it.
+	if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.NewServer",
+			Err:  err,
+		}
+	}
 
 	// Apply functional options
 	var options serverOptions
@@ -1117,6 +1138,18 @@ func (s *Server) validateServerMode() error {
 // All components are started synchronously in the following order:
 // Storage -> Barrier -> TimeSeriesStorage -> Indexes -> KMS -> Secrets -> Vector -> TimeSeries -> RAG -> Embedding -> Catalog -> Backup -> Service -> Messaging -> gRPC -> REST -> MCP.
 func (s *Server) initialize() error {
+	// The effective bootstrap block is checked again here, before storage
+	// or first boot: NewServer checked the block it was given, but the
+	// config stays mutable through GetConfig, so a seed a host set after
+	// construction must be refused too.
+	if err := seedguard.CheckStartup(s.config.Bootstrap.Seed, s.config.Bootstrap.SeedTrust); err != nil {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.initialize",
+			Err:  err,
+		}
+	}
+
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
@@ -1246,10 +1279,8 @@ func (s *Server) initialize() error {
 		return err
 	}
 
-	// Initialize Secrets if enabled
-	if err := s.startSecrets(); err != nil {
-		return err
-	}
+	// The secrets manager starts inside startService, once the node's client
+	// exists: secrets live only on the node.
 
 	// Initialize Vector service (uses pre-created storage)
 	if err := s.startVector(); err != nil {

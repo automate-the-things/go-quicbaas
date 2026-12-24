@@ -1,6 +1,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -50,6 +51,17 @@ func (m *mockKVStore) Get(_ context.Context, key string) ([]byte, error) {
 func (m *mockKVStore) Delete(_ context.Context, key string) error {
 	delete(m.data, key)
 	return nil
+}
+
+// CompareAndDelete is the guarded delete the server's stores have: it removes
+// key only while it holds expected.
+func (m *mockKVStore) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
 }
 
 func (m *mockKVStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
@@ -1407,6 +1419,17 @@ func (m *mockKVStore91) Get(_ context.Context, key string) ([]byte, error) {
 func (m *mockKVStore91) Delete(_ context.Context, key string) error {
 	delete(m.data, key)
 	return nil
+}
+
+// CompareAndDelete is the guarded delete the server's stores have: it removes
+// key only while it holds expected.
+func (m *mockKVStore91) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
 }
 
 func (m *mockKVStore91) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {

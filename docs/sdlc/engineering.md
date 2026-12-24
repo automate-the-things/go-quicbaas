@@ -62,7 +62,7 @@ the operator has to fix.
 | Error | HTTP | gRPC |
 |---|---|---|
 | `sdlc.ErrNotFound`, an orchestration not-found error, `service.ProjectNotFoundError` | `404` | `NotFound` |
-| `sdlc.BindInProgressError` (another bind or unbind holds the project's bind lease) | `409` | `FailedPrecondition` |
+| `sdlc.BindInProgressError` (another bind, unbind or onboard holds the project's bind lease) | `409` | `FailedPrecondition` |
 | `sdlc.ErrAlreadyExists`, `sdlc.ErrVersionConflict`, `sdlc.ErrWebhookRouteConflict`, `orchestration.ErrTaskSourceAlreadyAdopted` | `409` | `AlreadyExists` |
 | `sdlc.ErrAdoptionRefused`, `orchestration.ErrTaskInvalidState` (an attention item another caller already resolved) | `409` | `FailedPrecondition` |
 | `sdlc.ErrInvalidInput`, `sdlc.ForgeNotRegisteredError`, `sdlc.StrategyNotRegisteredError`, `orchestration.ErrWorkflowValidation`, `orchestration.ErrInvalidInput` | `400` | `InvalidArgument` |
@@ -336,7 +336,7 @@ sdlc:
     registry_username: ""           # these three together, or none
     registry_token_secret: ""       # a tenant secret name, never a file
     registry_token_tenant: ""
-    npm_registry_url: https://registry.npmjs.org
+    npm_registry_url: https://registry.npmjs.org  # must be https; an http URL is refused
     refresh_interval: 24h
     pass_timeout: 1h
     smoke_model: claude-opus-5-5

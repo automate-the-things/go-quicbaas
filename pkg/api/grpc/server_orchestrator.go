@@ -2283,6 +2283,13 @@ func convertOrchestratorError(err error) error {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
 
+	// A project whose intake is closed -- parked, or closed by its signed
+	// intake policy (admission.RefusedError) -- refuses new work on purpose:
+	// the caller's condition, as REST's 409 says, never a server fault.
+	if stderrors.Is(err, orchestration.ErrProjectParked) {
+		return status.Error(codes.FailedPrecondition, err.Error())
+	}
+
 	var agentSvcErr *orchestration.AgentServiceError
 	if stderrors.As(err, &agentSvcErr) {
 		return status.Error(codes.Internal, agentSvcErr.Error())

@@ -328,6 +328,17 @@ func (s *IAMServer) authorizeArguments(ctx context.Context, fullMethod, tenantID
 		}
 		perms = append([]string{resource + ":" + action}, perms...)
 	}
+	return s.authorizeStoredPermissions(ctx, identity, tenantID, perms)
+}
+
+// authorizeStoredPermissions asks go-qrdb's authorizer, in tenantID, for
+// each of perms on the caller's current stored grants, so a grant revoked
+// since the token was issued no longer authorizes. identity is go-qrdb's on
+// the unified path (held to its token scope first, as authorizeArguments
+// describes) and nil on the legacy path, where the token-validated subject
+// the interceptor bound is asked. It fails closed: a caller with no identity
+// and a missing authorizer are refused.
+func (s *IAMServer) authorizeStoredPermissions(ctx context.Context, identity *qrdbsdk.Identity, tenantID string, perms []string) error {
 	if len(perms) == 0 {
 		return nil
 	}

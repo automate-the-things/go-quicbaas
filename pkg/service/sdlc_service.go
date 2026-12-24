@@ -179,7 +179,7 @@ type SDLCService struct {
 	auditor       sdlc.IssueAuditor
 	adopter       *sdlc.IssueAdopter
 
-	// bindLeaseTicks is a test seam: the ticks a bind or unbind renews its
+	// bindLeaseTicks is a test seam: the ticks a bind, unbind or onboard renews its
 	// lease on. Nil means a ticker every bindLeaseRenewEvery.
 	bindLeaseTicks <-chan time.Time
 
@@ -527,7 +527,7 @@ func (s *SDLCService) Bind(ctx context.Context, tenantID string, binding *sdlc.P
 	if err := hold.confirm(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := s.onboardAndRecord(ctx, tenantID, binding); err != nil {
+	if _, err := s.onboardAndRecord(ctx, tenantID, binding, hold); err != nil {
 		if ctx.Err() != nil {
 			// The lease was lost mid-onboard: report why, not a bare cancel.
 			return nil, context.Cause(ctx)
@@ -789,7 +789,7 @@ func (s *SDLCService) acquireBindLease(ctx context.Context, tenantID, projectID 
 	return leaseCtx, hold, nil
 }
 
-// bindLeaseHold is a bind or unbind's hold on its project's bind lease: a
+// bindLeaseHold is a bind, unbind or onboard's hold on its project's bind lease: a
 // heartbeat renews it, confirm checks it is still this holder's, and release
 // stops the heartbeat and frees it.
 type bindLeaseHold struct {
@@ -929,13 +929,22 @@ func (s *SDLCService) retirePriorDelivery(ctx context.Context, tenantID string, 
 // onboardAndRecord provisions the binding and stores the delivery URL
 // onboarding recorded on it when that changed, so that Offboard later
 // deletes exactly that delivery.
-func (s *SDLCService) onboardAndRecord(ctx context.Context, tenantID string, binding *sdlc.ProjectBinding) (*sdlc.OnboardingReport, error) {
+//
+// The caller holds the project's bind lease. PutBinding replaces whatever
+// binding is stored, so the lease is confirmed again right before the write:
+// a holder whose lease went stale while the forge was provisioned may have
+// been overtaken by an unbind or a rebind, and writing its binding then would
+// resurrect the unbound project or overwrite the newer binding.
+func (s *SDLCService) onboardAndRecord(ctx context.Context, tenantID string, binding *sdlc.ProjectBinding, hold *bindLeaseHold) (*sdlc.OnboardingReport, error) {
 	before := binding.ProvisionedWebhookURL
 	report, err := s.onboarder.Onboard(ctx, tenantID, binding)
 	if err != nil {
 		return nil, err
 	}
 	if binding.ProvisionedWebhookURL != before {
+		if err := hold.confirm(ctx); err != nil {
+			return nil, err
+		}
 		if _, err := s.store.PutBinding(ctx, tenantID, binding); err != nil {
 			return nil, err
 		}
@@ -969,10 +978,25 @@ func orphansDelivery(prior, next *sdlc.ProjectBinding) bool {
 // operator who reads a report and wants it fixed calls this — a separate act
 // on a separate route, rather than a read that quietly rewrote a repository's
 // configuration.
+//
+// ONBOARD HOLDS THE BIND LEASE, like Bind and Unbind. It writes the binding
+// back when onboarding records a new delivery, and that write replaces
+// whatever is stored: without the lease an Unbind or a rebind that landed
+// between the read and the write would be undone. So the binding is read
+// only under the lease, which is renewed while the forge is provisioned; a
+// concurrent Bind or Unbind is refused with *sdlc.BindInProgressError while
+// it is held. An Onboard whose lease went stale stops with the error that
+// lost it, before the forge is told to deliver and before the write.
 func (s *SDLCService) Onboard(ctx context.Context, tenantID, projectID string) (*sdlc.OnboardingReport, error) {
 	if tenantID == "" {
 		return nil, &sdlc.InvalidInputError{Field: "tenant_id", Message: "onboarding is tenant-scoped"}
 	}
+	leaseCtx, hold, err := s.acquireBindLease(ctx, tenantID, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer hold.release()
+	ctx = leaseCtx
 	binding, err := s.store.GetBinding(ctx, tenantID, projectID)
 	if err != nil {
 		return nil, err
@@ -982,7 +1006,21 @@ func (s *SDLCService) Onboard(ctx context.Context, tenantID, projectID string) (
 	if err := binding.CheckVerification(s.verification); err != nil {
 		return nil, err
 	}
-	return s.onboardAndRecord(ctx, tenantID, binding)
+	// An Onboard whose lease went stale since it read may have been
+	// overtaken by an unbind or a rebind, so it stops before the forge is
+	// told to deliver what it read.
+	if err := hold.confirm(ctx); err != nil {
+		return nil, err
+	}
+	report, err := s.onboardAndRecord(ctx, tenantID, binding, hold)
+	if err != nil {
+		if ctx.Err() != nil {
+			// The lease was lost mid-onboard: report why, not a bare cancel.
+			return nil, context.Cause(ctx)
+		}
+		return nil, err
+	}
+	return report, nil
 }
 
 // Conformance reports whether the project is correctly onboarded. It changes

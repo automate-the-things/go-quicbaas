@@ -51,7 +51,7 @@ import (
 // draft field on the create API, only this title convention. The prefix is
 // server-configurable (repository.PULL_REQUEST_WORK_IN_PROGRESS_PREFIXES) and
 // this is the shipped default; CreatePullRequest verifies by read-back rather
-// than trusting it.
+// than trusting it. A refresh never rewrites a Gitea title (refreshTitle).
 const giteaDraftPrefix = "WIP:"
 
 // maxLabelPages bounds label pagination.

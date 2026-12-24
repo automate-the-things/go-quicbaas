@@ -121,6 +121,9 @@ func iamManagedRouteSpecs() []RouteSpec {
 		{Method: "DELETE", Pattern: user, Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.DeleteUser })},
 		{Method: "POST", Pattern: user + "/roles", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.AssignRole })},
 		{Method: "DELETE", Pattern: user + "/roles/{role}", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.RevokeRole })},
+		{Method: "GET", Pattern: user + "/role-bindings", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.ListUserRoleBindings })},
+		{Method: "POST", Pattern: user + "/role-bindings", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.AddUserRoleBinding })},
+		{Method: "DELETE", Pattern: user + "/role-bindings/{role}", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.RemoveUserRoleBinding })},
 
 		// ---- User sessions (admin-scoped, tenant-nested) ----
 		{Method: "GET", Pattern: user + "/sessions/", Group: GroupIAM, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.ListUserSessions })},

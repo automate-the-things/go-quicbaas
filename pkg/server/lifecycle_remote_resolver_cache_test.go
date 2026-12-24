@@ -26,6 +26,7 @@ package server
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"net"
@@ -72,6 +73,7 @@ func cachePool(regs ...*orchestration.FleetNode) *remoteBackendPool {
 		tokenURL:    "https://127.0.0.1:19999/oauth2/token",
 		logger:      strictNoopLogger{},
 		entries:     map[string]*pooledDaemon{},
+		nodeLinkTLS: constructionNodeLinkTLS,
 	}
 }
 
@@ -176,6 +178,13 @@ func TestRemoteBackendPool_NetworkBackendSendsTheBearerTokenOnlyOverVerifiedTLS(
 		pool := cachePool(reg)
 		pool.tokenURL = tokenSrv.URL + "/oauth2/token"
 		pool.caCertPath = caPath
+		// The node link verifies the daemon against the same CA and presents
+		// the control plane's certificate (mutual TLS).
+		roots := x509.NewCertPool()
+		roots.AddCert(tokenSrv.Certificate())
+		pool.nodeLinkTLS = func() *tls.Config {
+			return &tls.Config{Certificates: tokenSrv.TLS.Certificates, RootCAs: roots, MinVersion: tls.VersionTLS12}
+		}
 		remote := remoteBackendOrFail(t, pool, reg, "ollama")
 		t.Cleanup(func() { _ = remote.CloseAll() })
 		_, err := remote.ListModels(cacheCtx())
@@ -358,11 +367,81 @@ func TestBackendFor_StaleEvictionOnNewRegistration(t *testing.T) {
 	pool.mu.Lock()
 	entry := pool.entries[host]
 	pool.mu.Unlock()
-	if entry == nil || entry.registrationID != replacement.ID {
-		t.Fatalf("cache must hold the replacement registration id, got %+v", entry)
+	if entry == nil || entry.binding != pool.backendBinding(replacement) {
+		t.Fatalf("cache must hold the replacement registration's binding, got %+v", entry)
 	}
 	if len(entry.backends) != 2 {
 		t.Fatalf("cache must hold both rebuilt backends, got %d", len(entry.backends))
+	}
+}
+
+// A daemon that enrols again under a new key keeps its registration id, but
+// the backends dialed before pin the old key: every one is rebuilt.
+func TestBackendFor_ReEnrolmentUnderANewKeyRebuilds(t *testing.T) {
+	t.Parallel()
+
+	const host = "10.0.0.15:9090"
+	reg := remoteDaemonReg("daemon-rekeyed", host, "claude", "codex")
+	reg.Metadata = map[string]string{
+		orchestration.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
+		orchestration.FleetNodePrincipalKeyMetadataKey: "key-before",
+	}
+	pool := cachePool(reg)
+	before := remoteBackendOrFail(t, pool, reg, "claude")
+	beforeCodex := remoteBackendOrFail(t, pool, reg, "codex")
+	if again := remoteBackendOrFail(t, pool, reg, "claude"); again != before {
+		t.Fatal("an unchanged registration must reuse its backend")
+	}
+
+	rekeyed := *reg
+	rekeyed.Metadata = map[string]string{
+		orchestration.FleetNodePrincipalMetadataKey:    "agent-rekeyed",
+		orchestration.FleetNodePrincipalKeyMetadataKey: "key-after",
+	}
+	after := remoteBackendOrFail(t, pool, &rekeyed, "claude")
+	if after == before {
+		t.Fatal("a re-enrolment under a new key must rebuild the backend that pins the old key")
+	}
+	if after.Registration().Metadata[orchestration.FleetNodePrincipalKeyMetadataKey] != "key-after" {
+		t.Fatal("the rebuilt backend must be bound to the new key")
+	}
+	if codex := remoteBackendOrFail(t, pool, &rekeyed, "codex"); codex == beforeCodex {
+		t.Fatal("every backend of the re-enrolled daemon must be rebuilt")
+	}
+
+	renamed := rekeyed
+	renamed.Metadata = map[string]string{
+		orchestration.FleetNodePrincipalMetadataKey:    "agent-renamed",
+		orchestration.FleetNodePrincipalKeyMetadataKey: "key-after",
+	}
+	if got := remoteBackendOrFail(t, pool, &renamed, "claude"); got == after {
+		t.Fatal("a registration under another principal must rebuild the backend")
+	}
+}
+
+// A change of the CAs fleet nodes verify under retires the backends dialed
+// under the old trust.
+func TestBackendFor_TrustChangeRebuilds(t *testing.T) {
+	t.Parallel()
+
+	reg := remoteDaemonReg("daemon-trust", "10.0.0.16:9090", "claude")
+	pool := cachePool(reg)
+	var mu sync.Mutex
+	generation := "trust-1"
+	pool.trustGeneration = func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return generation
+	}
+	before := remoteBackendOrFail(t, pool, reg, "claude")
+	if again := remoteBackendOrFail(t, pool, reg, "claude"); again != before {
+		t.Fatal("unchanged trust must reuse the backend")
+	}
+	mu.Lock()
+	generation = "trust-2"
+	mu.Unlock()
+	if after := remoteBackendOrFail(t, pool, reg, "claude"); after == before {
+		t.Fatal("a backend dialed under the old trust must be rebuilt")
 	}
 }
 
@@ -381,7 +460,7 @@ func newPooledRemoteBackend(
 		Backend:         backend,
 		Logger:          strictNoopLogger{},
 		TokenSource:     cachePool().newTokenSource(),
-		ClientTLSConfig: cachePool().daemonTLSConfig(),
+		ClientTLSConfig: constructionNodeLinkTLS(),
 	})
 	if err != nil {
 		t.Fatalf("NewRemoteACPBackend(backend=%q): %v", backend, err)
@@ -403,13 +482,13 @@ func TestStoreBackend_FirstWriterWinsForOnePair(t *testing.T) {
 	first := remoteBackendOrFail(t, pool, reg, "claude")
 	loser := newPooledRemoteBackend(t, reg, "claude")
 
-	if got := pool.storeBackend(reg, "claude", loser); got != first {
+	if got, ok := pool.storeBackend(reg, "claude", pool.backendBinding(reg), loser); !ok || got != first {
 		t.Fatal("storeBackend must return the instance already cached for the pair")
 	}
 
 	// A different backend on the same host is stored BESIDE it, not over it.
 	codex := newPooledRemoteBackend(t, reg, "codex")
-	if got := pool.storeBackend(reg, "codex", codex); got != codex {
+	if got, ok := pool.storeBackend(reg, "codex", pool.backendBinding(reg), codex); !ok || got != codex {
 		t.Fatal("a second backend on one host must be stored, not collapsed onto the first")
 	}
 	if cached := remoteBackendOrFail(t, pool, reg, "claude"); cached != first {
@@ -432,14 +511,14 @@ func TestStoreBackend_StaleEntryIsReplaced(t *testing.T) {
 	stale := remoteBackendOrFail(t, pool, old, "claude")
 
 	fresh := newPooledRemoteBackend(t, replacement, "claude")
-	if got := pool.storeBackend(replacement, "claude", fresh); got != fresh {
+	if got, ok := pool.storeBackend(replacement, "claude", pool.backendBinding(replacement), fresh); !ok || got != fresh {
 		t.Fatal("a store under a new registration id must not return the stale instance")
 	}
 
 	pool.mu.Lock()
 	entry := pool.entries[host]
 	pool.mu.Unlock()
-	if entry == nil || entry.registrationID != replacement.ID {
+	if entry == nil || entry.binding != pool.backendBinding(replacement) {
 		t.Fatalf("entry must be rebuilt for the replacement, got %+v", entry)
 	}
 	if len(entry.backends) != 1 {

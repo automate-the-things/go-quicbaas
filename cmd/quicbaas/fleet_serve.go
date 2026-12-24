@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -77,10 +78,13 @@ var (
 	serveNodeCertFile     string
 	serveNodeKeyFile      string
 	serveServerCAFile     string
+	serveMemberCAFile     string
 	serveHeartbeatEvery   time.Duration
 	serveShutdownGrace    time.Duration
 	serveMaxJobs          int
 	serveMCPEndpoint      string
+	serveMCPCertFile      string
+	serveMCPKeyFile       string
 	serveEnrollRetry      time.Duration
 	serveEnrollRetryMax   time.Duration
 	serveConfigFile       string
@@ -156,12 +160,15 @@ Examples:
 	cmd.Flags().StringVar(&serveNodeCertFile, "node-cert", "", "Path to the daemon's PEM-encoded mTLS client certificate (required)")
 	cmd.Flags().StringVar(&serveNodeKeyFile, "node-key", "", "Path to the daemon's PEM-encoded mTLS private key (required)")
 	cmd.Flags().StringVar(&serveServerCAFile, "server-ca", "", "Path to the PEM-encoded CA bundle the daemon trusts when dialing --server (required)")
+	cmd.Flags().StringVar(&serveMemberCAFile, "member-ca", "", "Path to the PEM-encoded CA bundle of the cluster members that may dial this node's runtime link; a runtime caller's client certificate is verified against this bundle alone (required to serve the runtime link)")
 	cmd.Flags().DurationVar(&serveHeartbeatEvery, "heartbeat-interval", 30*time.Second, "How often to heartbeat into the fleet registry")
 	cmd.Flags().DurationVar(&serveShutdownGrace, "shutdown-grace", 30*time.Second, "How long to wait for in-flight sessions to drain on shutdown")
 	cmd.Flags().DurationVar(&serveEnrollRetry, "enroll-retry-base", time.Second, "First backoff wait before retrying an enrollment that failed because the server was unreachable. Doubles per attempt up to --enroll-retry-max. Rejections (bad credentials, untrusted certificate) are never retried.")
 	cmd.Flags().DurationVar(&serveEnrollRetryMax, "enroll-retry-max", time.Minute, "Upper bound on a single enrollment backoff wait")
 	cmd.Flags().StringSliceVar(&serveAllowedMounts, "allowed-mount-root", nil, "Absolute host directory a sandboxed spawn may bind-mount from; repeatable. Every requested work_dir and extra mount must resolve under one of these. Omitting the flag denies all host mounts.")
 	cmd.Flags().StringVar(&serveMCPEndpoint, "mcp-endpoint", "", "Fully-qualified https://host:port/mcp address spawned agents dial for the \"quicbaas\" MCP preset. Empty leaves the preset unresolved.")
+	cmd.Flags().StringVar(&serveMCPCertFile, "mcp-cert", "", "Path to the PEM-encoded client certificate spawned agents present to --mcp-endpoint: a client-auth-only certificate of their own, never the node certificate")
+	cmd.Flags().StringVar(&serveMCPKeyFile, "mcp-key", "", "Path to the PEM-encoded private key of --mcp-cert")
 
 	for _, flag := range serveRequiredFlags {
 		if err := cmd.MarkFlagRequired(flag); err != nil {
@@ -293,19 +300,15 @@ func runFleetServe(cmd *cobra.Command, args []string) error {
 		return formatError(hbErr)
 	}
 
-	// The control plane dials this listener over verified TLS and refuses a
-	// plaintext one, so the listener serves the node certificate the control
-	// plane's CA issued. Without it enrollment and heartbeats still succeed
-	// while every spawn, prompt and inference fails at the handshake.
-	serverTLS, stErr := buildFleetServerTLSConfig(cfg)
-	if stErr != nil {
-		return formatError(stErr)
+	linkTLS, linkErr := buildNodeLinkServerTLS(cfg)
+	if linkErr != nil {
+		return formatError(linkErr)
 	}
 	spawnServer, ssErr := fleet.NewGRPCSpawnServer(fleet.GRPCSpawnServerDeps{
 		Runtime:         runtime,
 		BindAddr:        cfg.BindAddr,
 		Logger:          logger,
-		ServerTLSConfig: serverTLS,
+		ServerTLSConfig: linkTLS,
 	})
 	if ssErr != nil {
 		return formatError(ssErr)
@@ -474,21 +477,62 @@ func buildFleetRuntime(cfg *fleet.Config, backends map[string]orchestration.Agen
 // buildFleetServeMCPResolver constructs the QuicBaaS MCP preset resolver for a
 // remotely deployed fleet node daemon, or returns nil when no MCP endpoint was
 // configured (cfg.MCPEndpoint empty) so the preset stays unresolved and current
-// behavior is preserved. The resolver reuses the long-lived fleet node.crt/agent.key/
-// server-ca.crt the deploy flow already uploaded — it mints nothing. A
+// behavior is preserved. Spawned agents present the workers' own client-only
+// credential (cfg.MCPCertFile, cfg.MCPKeyFile, checked by
+// checkWorkerMCPCredential), never the node's enrollment key; without one the
+// preset stays unresolved. The resolver mints nothing. A
 // construction failure is logged and degrades to nil rather than aborting the
 // daemon, matching the embedded fleet node's graceful behavior.
 func buildFleetServeMCPResolver(cfg *fleet.Config, logger interfaces.Logger) orchestration.MCPPresetResolver {
 	if strings.TrimSpace(cfg.MCPEndpoint) == "" {
 		return nil
 	}
-	resolver, err := fleet.NewFileMCPPresetResolver(cfg.MCPEndpoint, cfg.NodeCertFile, cfg.NodeKeyFile, cfg.ServerCAFile)
+	if err := checkWorkerMCPCredential(cfg); err != nil {
+		logger.Warnf("fleet node daemon: quicbaas MCP preset resolver disabled: %v", err)
+		return nil
+	}
+	resolver, err := fleet.NewFileMCPPresetResolver(cfg.MCPEndpoint, cfg.MCPCertFile, cfg.MCPKeyFile, cfg.ServerCAFile)
 	if err != nil {
 		logger.Warnf("fleet node daemon: quicbaas MCP preset resolver disabled: %v", err)
 		return nil
 	}
 	logger.Infof("fleet node daemon: quicbaas MCP preset resolver wired; endpoint=%s", cfg.MCPEndpoint)
 	return resolver
+}
+
+// checkWorkerMCPCredential accepts the credential spawned agents present to
+// the MCP endpoint (cfg.MCPCertFile, cfg.MCPKeyFile) only when it is the
+// workers' own and for client authentication only: its certificate's sole
+// extended key usage is clientAuth, and its key is not the node's enrollment
+// key, which also serves the node link.
+func checkWorkerMCPCredential(cfg *fleet.Config) error {
+	if strings.TrimSpace(cfg.MCPCertFile) == "" || strings.TrimSpace(cfg.MCPKeyFile) == "" {
+		return errors.New("no worker MCP credential is configured (--mcp-cert, --mcp-key)")
+	}
+	worker, err := tls.LoadX509KeyPair(cfg.MCPCertFile, cfg.MCPKeyFile)
+	if err != nil {
+		return fmt.Errorf("load the worker MCP credential: %w", err)
+	}
+	leaf, err := x509.ParseCertificate(worker.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse the worker MCP certificate: %w", err)
+	}
+	if len(leaf.ExtKeyUsage) != 1 || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(leaf.UnknownExtKeyUsage) != 0 {
+		return fmt.Errorf("the worker MCP certificate %q is not for client authentication only", leaf.Subject.CommonName)
+	}
+	node, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
+	if err != nil {
+		return fmt.Errorf("load the node certificate to compare keys: %w", err)
+	}
+	nodeLeaf, err := x509.ParseCertificate(node.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("parse the node certificate: %w", err)
+	}
+	type comparableKey interface{ Equal(crypto.PublicKey) bool }
+	if k, ok := leaf.PublicKey.(comparableKey); !ok || k.Equal(nodeLeaf.PublicKey) {
+		return errors.New("the worker MCP credential holds the node's key")
+	}
+	return nil
 }
 
 // cliLoggerForFleetServe returns a minimal interfaces.Logger writing to the
@@ -573,34 +617,29 @@ func buildFleetTLSConfig(cfg *fleet.Config) *tls.Config {
 	return tlsCfg
 }
 
-// buildFleetServerTLSConfig is the TLS the FleetRuntime listener serves: the
-// node certificate and key, the same pair the daemon enrolled with, which the
-// control plane verifies against the CA that issued it. A caller that
-// presents a client certificate must chain to the server CA. A key pair that
-// cannot be loaded is an error rather than a fall-back to plaintext, which
-// the control plane refuses to dial.
-func buildFleetServerTLSConfig(cfg *fleet.Config) (*tls.Config, error) {
+// buildNodeLinkServerTLS returns the TLS the node serves its runtime link
+// with: its enrollment certificate and key, and client certificates verified
+// against the cluster members' CAs in MemberCAFile (--member-ca) alone, never
+// the ServerCAFile roots. The spawn server accepts
+// only a member's node-link client credential among those certificates. A
+// file that cannot be read is an error; the link has no plain-text fallback.
+func buildNodeLinkServerTLS(cfg *fleet.Config) (*tls.Config, error) {
 	cert, err := tls.LoadX509KeyPair(cfg.NodeCertFile, cfg.NodeKeyFile)
 	if err != nil {
-		return nil, &OpError{Op: "agent serve: load the listener key pair", Cause: err}
+		return nil, fmt.Errorf("fleet serve: load the node certificate for the node link: %w", err)
 	}
-	tlsCfg := &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS12,
+	if strings.TrimSpace(cfg.MemberCAFile) == "" {
+		return nil, fmt.Errorf("fleet serve: the node link needs --member-ca, the CA bundle of the cluster members that may dial it")
 	}
-	if cfg.ServerCAFile != "" {
-		pemBytes, err := os.ReadFile(cfg.ServerCAFile)
-		if err != nil {
-			return nil, &OpError{Op: "agent serve: read server CA", Cause: err}
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pemBytes) {
-			return nil, &MessageError{Message: fmt.Sprintf("agent serve: no PEM certificates parsed from %s", cfg.ServerCAFile)}
-		}
-		tlsCfg.ClientCAs = pool
-		tlsCfg.ClientAuth = tls.VerifyClientCertIfGiven
+	pemBytes, err := os.ReadFile(cfg.MemberCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("fleet serve: read the --member-ca bundle for the node link: %w", err)
 	}
-	return tlsCfg, nil
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pemBytes) {
+		return nil, fmt.Errorf("fleet serve: the --member-ca file %s holds no certificate", cfg.MemberCAFile)
+	}
+	return fleet.NodeLinkServerTLSConfig(cert, pool), nil
 }
 
 // oauth2TokenAdapter bridges pkg/fleet.TokenSource to
@@ -715,12 +754,15 @@ func buildServeConfig() (*fleet.Config, error) {
 		NodeCertFile:             serveNodeCertFile,
 		NodeKeyFile:              serveNodeKeyFile,
 		ServerCAFile:             serveServerCAFile,
+		MemberCAFile:             serveMemberCAFile,
 		HeartbeatInterval:        serveHeartbeatEvery,
 		ShutdownGrace:            serveShutdownGrace,
 		MaxConcurrentJobs:        serveMaxJobs,
 		EnrollRetryBase:          serveEnrollRetry,
 		EnrollRetryMax:           serveEnrollRetryMax,
 		MCPEndpoint:              serveMCPEndpoint,
+		MCPCertFile:              serveMCPCertFile,
+		MCPKeyFile:               serveMCPKeyFile,
 	}
 	return cfg, nil
 }

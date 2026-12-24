@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
@@ -650,6 +652,38 @@ func (m *MemoryStorage) SwapUserRoles(ctx context.Context, tenantID string, user
 	return true, nil
 }
 
+// SwapUserRoleBindings implements UserRoleBindingsSwapper: under the store
+// lock it replaces the user's role bindings with next only when the stored
+// bindings equal prev.
+func (m *MemoryStorage) SwapUserRoleBindings(ctx context.Context, tenantID string, userID uint64, prev, next []qrdbsdk.RoleBinding) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := userKey{tenantID: tenantID, id: userID}
+	oldUser, exists := m.users[key]
+	if !exists {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.user.update"}
+	}
+	if !slices.Equal(oldUser.RoleBindings, prev) {
+		return false, nil
+	}
+
+	// Replace the record with a copy so a reader holding the old pointer
+	// never sees the bindings change under it. The secondary indexes point
+	// at the record, so they move to the copy too.
+	u := *oldUser
+	u.RoleBindings = slices.Clone(next)
+	u.Updated = time.Now()
+	m.users[key] = &u
+	if u.Email != "" {
+		m.usersByEmail[makeKey(u.TenantID, u.Email)] = &u
+	}
+	for _, tp := range u.PIVThumbprints() {
+		m.usersByPIVThumbprint[tp] = &u
+	}
+	return true, nil
+}
+
 // MarkUserDeleting claims the record for deletion. Marking an already-marked
 // record is a no-op, which is what makes a retried deletion resumable.
 func (m *MemoryStorage) MarkUserDeleting(ctx context.Context, tenantID string, userID uint64) error {
@@ -1159,6 +1193,22 @@ func (m *MemoryStorage) DeleteAuthCode(ctx context.Context, code string) error {
 
 	delete(m.authCodes, code)
 	return nil
+}
+
+// TakeAuthCode removes an authorization code and returns it under the store's
+// lock, so of concurrent takes of one code exactly one gets it.
+func (m *MemoryStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	authCode, exists := m.authCodes[code]
+	if !exists {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.authcode.take"}
+	}
+	delete(m.authCodes, code)
+
+	c := *authCode
+	return &c, nil
 }
 
 func (m *MemoryStorage) StoreToken(ctx context.Context, token *Token) error {

@@ -357,8 +357,23 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 		}
 	}
 
-	// Check if secret is disabled
-	if statusStr, ok := metadata["status"]; ok && statusStr == string(SecretStatusDisabled) {
+	// Check if secret is disabled: a disabled secret refuses every version,
+	// not only the latest one that records the disabled status.
+	disabled := metadata["status"] == string(SecretStatusDisabled)
+	if !disabled && req.Version > 0 {
+		disabled, err = s.secretDisabled(ctx, scopedID, metadata)
+	}
+	if err != nil {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get", "status_failed").Inc()
+		}
+		return nil, &errors.QBError{
+			Code: secretLookupCode(err),
+			Op:   "secrets.GetSecret",
+			Err:  &api.OperationFailedError{Operation: "read secret status", Cause: err},
+		}
+	}
+	if disabled {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get", "disabled").Inc()
 		}
@@ -721,6 +736,32 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 		}
 	}
 
+	// A disabled secret is refused as GetSecret refuses it: no version's
+	// payload leaves the service. The secret's status is that of its latest
+	// version, so an older version written while it was enabled is refused
+	// too.
+	disabled, err := s.secretDisabled(ctx, scopedID, metadata)
+	if err != nil {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get_version", "status_failed").Inc()
+		}
+		return nil, &errors.QBError{
+			Code: secretLookupCode(err),
+			Op:   "secrets.GetSecretVersion",
+			Err:  &api.OperationFailedError{Operation: "read secret status", Cause: err},
+		}
+	}
+	if disabled {
+		if s.metrics != nil {
+			s.metrics.operationErrors.With("get_version", "disabled").Inc()
+		}
+		return nil, &errors.QBError{
+			Code: errors.ErrForbidden,
+			Op:   "secrets.GetSecretVersion",
+			Err:  &api.InvalidInputError{Message: "secret is disabled"},
+		}
+	}
+
 	// Extract secret data
 	secretData, ok := data["data"]
 	if !ok {
@@ -734,7 +775,7 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	// The version's author lives in the backend's per-version record, which
 	// GetVersion does not return. An outage reading it fails the call rather
 	// than answering with an empty created_by that reads as "nobody" (#862).
-	createdBy, err := s.secretVersionCreatedBy(ctx, scopedID, versionNumber)
+	record, err := s.secretVersionRecord(ctx, scopedID, versionNumber)
 	if err != nil {
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_version", "list_failed").Inc()
@@ -752,8 +793,8 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 		Version:   req.Version,
 		Data:      secretData,
 		Metadata:  metadata,
-		CreatedAt: time.Now(),
-		CreatedBy: createdBy,
+		CreatedAt: record.CreatedAt,
+		CreatedBy: record.CreatedBy,
 	}
 
 	return &GetSecretVersionResponse{
@@ -762,19 +803,37 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	}, nil
 }
 
-// secretVersionCreatedBy returns the principal recorded as the author of one
-// version of the secret at scopedID, "" when the version records none.
-func (s *secretsService) secretVersionCreatedBy(ctx context.Context, scopedID string, version int) (string, error) {
+// secretDisabled reports whether the secret at scopedID is disabled. A read
+// of version N carries version N's metadata, but the secret's status is the
+// one its latest version records: UpdateSecretStatus writes a new version and
+// leaves the earlier ones as they were. metadata, the metadata of the version
+// read, answers when it is disabled itself; otherwise the latest version's
+// status is read, and an error reading it fails closed.
+func (s *secretsService) secretDisabled(ctx context.Context, scopedID string, metadata map[string]string) (bool, error) {
+	if metadata["status"] == string(SecretStatusDisabled) {
+		return true, nil
+	}
+	_, latest, err := s.secretsManager.Get(ctx, scopedID)
+	if err != nil {
+		return false, err
+	}
+	return latest["status"] == string(SecretStatusDisabled), nil
+}
+
+// secretVersionRecord returns the backend's record of one version of the
+// secret at scopedID: its author and write time. A version the backend lists
+// no record for yields a record carrying only the version number.
+func (s *secretsService) secretVersionRecord(ctx context.Context, scopedID string, version int) (*interfaces.SecretVersionMetadata, error) {
 	versions, err := s.secretsManager.ListVersions(ctx, scopedID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, vm := range versions {
-		if vm.Version == version {
-			return vm.CreatedBy, nil
+		if vm != nil && vm.Version == version {
+			return vm, nil
 		}
 	}
-	return "", nil
+	return &interfaces.SecretVersionMetadata{Version: version}, nil
 }
 
 // secretWriteTimes is what the store records about when each version of a
@@ -1186,46 +1245,8 @@ func (s *secretsService) SetRotationPolicy(ctx context.Context, req *SetRotation
 		}).Debug("Setting rotation policy")
 	}
 
-	// Get current secret metadata using tenant-scoped ID
-	_, metadata, err := s.secretsManager.Get(ctx, scopedID)
-	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("set_rotation_policy", "not_found").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: secretLookupCode(err),
-			Op:   "secrets.SetRotationPolicy",
-			Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
-		}
-	}
-
-	// Store rotation policy in metadata
-	metadata["rotation_enabled"] = fmt.Sprintf("%t", req.Policy.Enabled)
-	metadata["rotation_interval"] = req.Policy.Interval.String()
-	metadata["rotation_next"] = req.Policy.NextRotation.Format(time.RFC3339)
-	metadata["rotation_retain_versions"] = fmt.Sprintf("%d", req.Policy.RetainVersions)
-
-	// Retrieve current secret data for re-storing with updated metadata
-	data, _, err := s.secretsManager.Get(ctx, scopedID)
-	if err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("set_rotation_policy", "retrieve_failed").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "secrets.SetRotationPolicy",
-			Err:  &api.OperationFailedError{Operation: "retrieve secret data", Cause: err},
-		}
-	}
-	if _, err := s.storeSecretVersion(ctx, req.SecretID, scopedID, data, metadata, nil); err != nil {
-		if s.metrics != nil {
-			s.metrics.operationErrors.With("set_rotation_policy", "update_failed").Inc()
-		}
-		return nil, &errors.QBError{
-			Code: errors.ErrInternal,
-			Op:   "secrets.SetRotationPolicy",
-			Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: err},
-		}
+	if err := s.storeRotationPolicy(ctx, req, scopedID); err != nil {
+		return nil, err
 	}
 
 	// Return the original (unscoped) secret ID to callers
@@ -1234,6 +1255,79 @@ func (s *secretsService) SetRotationPolicy(ctx context.Context, req *SetRotation
 		Policy:    req.Policy,
 		Timestamp: time.Now(),
 	}, nil
+}
+
+// secretsConditionalStorer is the optional compare-and-store half of the
+// secrets manager: a store that lands only while the secret's current
+// version is the one the caller read (secrets.Manager).
+type secretsConditionalStorer interface {
+	StoreVersionIfCurrent(ctx context.Context, path string, expected int, data map[string][]byte, metadata map[string]string) (int, error)
+}
+
+// rotationPolicyWriteAttempts bounds how often SetRotationPolicy re-reads
+// a secret whose version moved under it before giving up with Conflict.
+const rotationPolicyWriteAttempts = 5
+
+// storeRotationPolicy writes req's policy into the secret's metadata as a
+// new version carrying the payload it was read with. The payload and
+// metadata come from one read, and the write is conditional on that
+// read's version: a rotation committed in between is never overwritten by
+// the stale payload; the setter re-reads and retries instead.
+func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotationPolicyRequest, scopedID string) error {
+	const op = "secrets.SetRotationPolicy"
+	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
+		data, metadata, err := s.secretsManager.Get(ctx, scopedID)
+		if err != nil {
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("set_rotation_policy", "not_found").Inc()
+			}
+			return &errors.QBError{
+				Code: secretLookupCode(err),
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "find secret", Cause: err},
+			}
+		}
+		readVersion, versionErr := strconv.Atoi(metadata[secretVersionKey])
+
+		metadata["rotation_enabled"] = fmt.Sprintf("%t", req.Policy.Enabled)
+		metadata["rotation_interval"] = req.Policy.Interval.String()
+		metadata["rotation_next"] = req.Policy.NextRotation.Format(time.RFC3339)
+		metadata["rotation_retain_versions"] = strconv.Itoa(req.Policy.RetainVersions)
+		metadata["rotation_lambda"] = req.Policy.RotationLambda
+
+		conditional, ok := s.secretsManager.(secretsConditionalStorer)
+		switch {
+		case !ok:
+			_, err = s.storeSecretVersion(ctx, req.SecretID, scopedID, data, metadata, nil)
+		case versionErr != nil:
+			err = &SecretVersionNotReportedError{Operation: "read", SecretID: req.SecretID}
+		default:
+			delete(metadata, secretVersionKey)
+			_, err = conditional.StoreVersionIfCurrent(ctx, scopedID, readVersion, data, metadata)
+			if err != nil && stderrors.Is(err, secrets.ErrVersionConflict) {
+				continue
+			}
+		}
+		if err != nil {
+			if s.metrics != nil {
+				s.metrics.operationErrors.With("set_rotation_policy", "update_failed").Inc()
+			}
+			return &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   op,
+				Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: err},
+			}
+		}
+		return nil
+	}
+	if s.metrics != nil {
+		s.metrics.operationErrors.With("set_rotation_policy", "conflict").Inc()
+	}
+	return &errors.QBError{
+		Code: errors.ErrConflict,
+		Op:   op,
+		Err:  &api.OperationFailedError{Operation: "set rotation policy", Cause: secrets.ErrVersionConflict},
+	}
 }
 
 // GetRotationPolicy retrieves the current rotation policy for a secret.
@@ -1309,6 +1403,12 @@ func (s *secretsService) GetRotationPolicy(ctx context.Context, req *GetRotation
 			policy.NextRotation = t
 		}
 	}
+	if retain, ok := metadata["rotation_retain_versions"]; ok {
+		if n, err := strconv.Atoi(retain); err == nil {
+			policy.RetainVersions = n
+		}
+	}
+	policy.RotationLambda = metadata["rotation_lambda"]
 
 	// Return the original (unscoped) secret ID to callers
 	return &GetRotationPolicyResponse{

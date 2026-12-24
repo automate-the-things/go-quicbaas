@@ -74,19 +74,31 @@ every call that returns without an error is told the store's decision: at
 most one is told `true`, the others are told `false`, and the key holds the
 winner's value.
 
-InvalidInput and Unimplemented are returned before any request is sent:
-the call wrote nothing. Any other error, such as a deadline, a cancellation
-or a transport failure, may come after the request reached the store, and
-then leaves the outcome unknown. The node may have committed the write and
-lost the reply: the key then holds this caller's value, no caller was told
-`true`, and a retry is told `false`. After such an error, read the key to
+InvalidInput, Unimplemented and the embedded client's local tenant refusal
+(Forbidden) are returned before any request is sent: the call wrote
+nothing. The embedded client prepares the call's tenant before it reaches
+the node: a context that binds conflicting tenants (for example a go-qrdb
+binding of one tenant and a QuicBaaS SDK binding of another), or a tenant
+the embedded data service does not serve, is refused Forbidden without
+dispatch, and a read with the same binding is refused the same way, so a
+read-back cannot help and is not needed. Any other error, such as a
+deadline, a cancellation or a transport failure, may come after the
+request reached the store, and then leaves the outcome unknown. The node
+may have committed the write and lost the reply: the key then holds this
+caller's value, no caller was told `true`, and a retry is told `false`.
+Only after such an error, where dispatch is uncertain, read the key to
 learn whether it holds the value written.
 
 - `true`, nil: this call stored the value.
 - `false`, nil: the key already existed and was left as it was.
-- InvalidInput: `kv` is nil or `key` is empty.
+- InvalidInput: `kv` is nil or `key` is empty; nothing was sent.
 - Unimplemented: `kv` does not offer go-qrdb's store-decided `PutIfAbsent`
-  (`QRDBGuardedKVClient`, alias of `GuardedKVClient`).
+  (`QRDBGuardedKVClient`, alias of `GuardedKVClient`); nothing was sent.
+- Forbidden from the embedded client: the call's context binds conflicting
+  tenants, or a tenant the embedded data service does not serve; nothing
+  was sent.
+- Forbidden from the node: the tenant guard refused the key, as it does
+  for `Put`.
 - Forbidden: the tenant guard refused the key, as it does for `Put`.
 
 Permission: `kv:put`. Transports: embedded, gRPC and Unix serve it, with or

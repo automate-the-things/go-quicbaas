@@ -80,6 +80,15 @@ func (m *mockTokenStorage) DeleteAuthCode(ctx context.Context, code string) erro
 	return nil
 }
 
+func (m *mockTokenStorage) TakeAuthCode(ctx context.Context, code string) (*AuthCodeData, error) {
+	authCode, ok := m.authCodes[code]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	delete(m.authCodes, code)
+	return authCode, nil
+}
+
 func (m *mockTokenStorage) StoreToken(ctx context.Context, token *Token) error {
 	m.tokens[token.JTI] = token
 	return nil

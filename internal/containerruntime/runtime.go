@@ -939,6 +939,10 @@ func (r *Runtime) startInit(id string, attach func(init *processSpec)) error {
 	if attach != nil {
 		attach(&init)
 	}
+	// The unit state names each log attach left on the init's stream:
+	// an attached start keeps stderr on its log and sends stdout away.
+	stdoutToLog := init.Stdout == logs.stdout
+	stderrToLog := init.Stderr == logs.stderr
 
 	process, err := r.backends.engine.Start(state.ID, init)
 	if err != nil {
@@ -955,6 +959,16 @@ func (r *Runtime) startInit(id string, attach func(init *processSpec)) error {
 	state.State = ContainerStateRunning
 	state.StartedAt = &now
 	state.exited = make(chan struct{})
+
+	// The unit state file is how a later process of the agent tells this
+	// init from a process that reused its pid. Without it that process
+	// reclaims the container instead of adopting it, so a failure here
+	// costs the container its handover, not its start.
+	if unit, err := newUnitState(state.ID, state.BundleDir, state.PID, stdoutToLog, stderrToLog); err != nil {
+		r.logger.Warn("container has no unit state: its init is not readable", "id", id, "error", err)
+	} else if err := writeUnitState(state.BundleDir, unit); err != nil {
+		r.logger.Warn("container has no unit state: write failed", "id", id, "error", err)
+	}
 
 	go r.awaitExit(state, process, logs)
 
@@ -1106,6 +1120,8 @@ func (r *Runtime) RemoveContainer(ctx context.Context, id string, force bool) er
 	if err := r.backends.rootfs.Remove(state.ID); err != nil {
 		return NewContainerError(id, "remove", err)
 	}
+	// The bundle holds the container record and the unit state file: both
+	// go with it.
 	if state.BundleDir != "" {
 		if err := os.RemoveAll(state.BundleDir); err != nil {
 			return NewContainerError(id, "remove", err)
