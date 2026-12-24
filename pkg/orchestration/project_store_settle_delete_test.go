@@ -35,7 +35,7 @@ func newSettleProjectStore(t *testing.T, kv qrdbsdk.AtomicKVStore) (*projectStor
 		t.Fatal("NewProjectStore returned an unexpected type")
 	}
 	project := newTestProject("proj-settle", settleTenant, "settle-me")
-	if err := store.Create(context.Background(), project); err != nil {
+	if err := store.Create(asAPIWriter(context.Background()), project); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 	return store, project
@@ -132,7 +132,7 @@ func TestProjectStore_DeleteRefusesARecordChangedAfterItsRead(t *testing.T) {
 	kv := &changeBeforeDeleteKV{AtomicKVStore: inner}
 	store, project := newSettleProjectStore(t, kv)
 
-	err := store.Delete(ctx, settleTenant, project.ID)
+	err := store.Delete(asAPIWriter(ctx), settleTenant, project.ID)
 	var storeErr *ProjectStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("Delete = %v, want a ProjectStoreError", err)
@@ -170,7 +170,7 @@ func TestProjectStore_DeleteIfUnchangedRefusesARestampedRecord(t *testing.T) {
 		t.Fatalf("SettleDelete = %v, %v; want false, nil", gone, err)
 	}
 
-	err = store.DeleteIfUnchanged(ctx, settleTenant, project.ID, read.UpdatedAt)
+	err = store.DeleteIfUnchanged(asAPIWriter(ctx), settleTenant, project.ID, read.UpdatedAt)
 	var storeErr *ProjectStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("DeleteIfUnchanged on the pre-settle version = %v, want a ProjectStoreError", err)
@@ -194,7 +194,7 @@ func TestProjectStore_DeleteIfUnchangedRefusesARestampedRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get after the settle: %v", err)
 	}
-	if err := store.DeleteIfUnchanged(ctx, settleTenant, project.ID, fresh.UpdatedAt); err != nil {
+	if err := store.DeleteIfUnchanged(asAPIWriter(ctx), settleTenant, project.ID, fresh.UpdatedAt); err != nil {
 		t.Fatalf("DeleteIfUnchanged on the current version = %v, want nil", err)
 	}
 	_, err = store.Get(ctx, settleTenant, project.ID)
@@ -218,11 +218,11 @@ func TestProjectStore_MarkDeletingRefusesAChangedRecord(t *testing.T) {
 	}
 	changed := *read
 	changed.Description = "changed after the delete read it"
-	if err := store.Update(ctx, &changed); err != nil {
+	if err := store.Update(asAPIWriter(ctx), &changed); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 
-	_, err = store.MarkDeleting(ctx, settleTenant, project.ID, read.UpdatedAt)
+	_, err = store.MarkDeleting(asAPIWriter(ctx), settleTenant, project.ID, read.UpdatedAt)
 	var storeErr *ProjectStoreError
 	if !errors.As(err, &storeErr) {
 		t.Fatalf("MarkDeleting on a stale version = %v, want a ProjectStoreError", err)
@@ -238,18 +238,18 @@ func TestProjectStore_MarkDeletingRefusesAChangedRecord(t *testing.T) {
 		t.Fatalf("description = %q, want the update kept", current.Description)
 	}
 
-	marked, err := store.MarkDeleting(ctx, settleTenant, project.ID, current.UpdatedAt)
+	marked, err := store.MarkDeleting(asAPIWriter(ctx), settleTenant, project.ID, current.UpdatedAt)
 	if err != nil {
 		t.Fatalf("MarkDeleting on the current version: %v", err)
 	}
 	if !marked.After(current.UpdatedAt) {
 		t.Fatalf("marked version %v does not follow the read version %v", marked, current.UpdatedAt)
 	}
-	again, err := store.MarkDeleting(ctx, settleTenant, project.ID, current.UpdatedAt)
+	again, err := store.MarkDeleting(asAPIWriter(ctx), settleTenant, project.ID, current.UpdatedAt)
 	if err != nil {
 		t.Fatalf("a retried mark of a deleting record: %v", err)
 	}
-	if err := store.DeleteIfUnchanged(ctx, settleTenant, project.ID, again); err != nil {
+	if err := store.DeleteIfUnchanged(asAPIWriter(ctx), settleTenant, project.ID, again); err != nil {
 		t.Fatalf("DeleteIfUnchanged on the marked version: %v", err)
 	}
 }
@@ -265,7 +265,7 @@ func TestProjectStore_UpdateRefusesADeletingRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	if _, err := store.MarkDeleting(ctx, settleTenant, project.ID, read.UpdatedAt); err != nil {
+	if _, err := store.MarkDeleting(asAPIWriter(ctx), settleTenant, project.ID, read.UpdatedAt); err != nil {
 		t.Fatalf("MarkDeleting: %v", err)
 	}
 	before := rawProjectRecord(t, inner, project.ID)
@@ -273,7 +273,7 @@ func TestProjectStore_UpdateRefusesADeletingRecord(t *testing.T) {
 	changed := *read
 	changed.Description = "changed during the teardown"
 	changed.Provisioning.State = ProvisioningStateReady
-	err = store.Update(ctx, &changed)
+	err = store.Update(asAPIWriter(ctx), &changed)
 	var deleting *ProjectDeletingError
 	if !errors.As(err, &deleting) {
 		t.Fatalf("Update of a deleting record = %v, want a ProjectDeletingError", err)
