@@ -293,3 +293,212 @@ func TestRunner_LockedTestChangeIsSentBack(t *testing.T) {
 		t.Errorf("removals = %v, want the snapshot's throwaway index %s", rig.container.removals, want)
 	}
 }
+
+// TestFormatChangesCommand_ListsWhatAFormatterChanged runs the line against
+// real git: a clean tree lists nothing, and an edit, a deletion, a rename and a
+// new file are each listed by the path alone.
+func TestFormatChangesCommand_ListsWhatAFormatterChanged(t *testing.T) {
+	r := newHookProofRepo(t)
+	changed, err := formatChanges(hookProofExec, r.dir)
+	if err != nil || len(changed) != 0 {
+		t.Fatalf("a clean tree: changed = %v, err = %v, want nothing", changed, err)
+	}
+	r.write(t, "new dir/a b.go", "package a\n")
+	r.run(t, "mv", "test/x_test.go", "test/y_test.go")
+	changed, err = formatChanges(hookProofExec, r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(changed)
+	if want := []string{"new dir/a b.go", "test/x_test.go", "test/y_test.go"}; !slices.Equal(changed, want) {
+		t.Errorf("changed = %v, want %v", changed, want)
+	}
+}
+
+func TestFormatChanges_AFailedListingIsNotAPass(t *testing.T) {
+	for name, run := range map[string]sessionExecFunc{
+		"exec fails": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+			return nil, errors.New("the container is gone")
+		},
+		"no result": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) { return nil, nil },
+		"git fails": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+			return &orchestration.ExecResult{ExitCode: 128, Stderr: "fatal: not a git repository"}, nil
+		},
+		"no path": func(*orchestration.ExecSpec) (*orchestration.ExecResult, error) {
+			return &orchestration.ExecResult{Stdout: " M \x00"}, nil
+		},
+	} {
+		if changed, err := formatChanges(run, "/workspace/api"); err == nil {
+			t.Errorf("%s: changed = %v and no error", name, changed)
+		}
+	}
+}
+
+// ranIn answers the directories command ran in, in order.
+func ranIn(rig *runnerRig, command string) []string {
+	rig.container.mu.Lock()
+	defer rig.container.mu.Unlock()
+	var dirs []string
+	for _, call := range rig.container.execs {
+		if len(call.Cmd) == 3 && call.Cmd[0] == verificationShell && call.Cmd[2] == command {
+			dirs = append(dirs, call.WorkDir)
+		}
+	}
+	return dirs
+}
+
+// requireNoWorktree asserts that no throwaway worktree outlived the run.
+func requireNoWorktree(t *testing.T, rig *runnerRig) {
+	t.Helper()
+	rig.container.mu.Lock()
+	defer rig.container.mu.Unlock()
+	if len(rig.container.worktrees) != 0 {
+		t.Errorf("the throwaway worktree outlived the attempt: %v", rig.container.worktrees)
+	}
+}
+
+func TestRunner_UnformattedHeadIsSentBack(t *testing.T) {
+	rig := hookProofRig(t, func(b *ProjectBinding) {
+		oneRound(b)
+		b.Hooks = HookConfig{Format: []string{"make fmt"}}
+	})
+	rig.container.scriptMergeResultVerification("make fmt", &orchestration.ExecResult{})
+	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &orchestration.ExecResult{Stdout: " M pkg/thing/x.go\x00"})
+
+	err := rig.runner.Run(context.Background(), rig.job(t, "make fmt"))
+	requireSentBack(t, rig, err, "the pushed head is not formatted", "- pkg/thing/x.go\n", "- make fmt\n", "commit the formatted files")
+	requireNoWorktree(t, rig)
+	// The formatter judged the work, uncommitted files included.
+	if adds := rig.container.worktreeAdds; len(adds) != 2 || adds[0].Ref != "snapshot-1" {
+		t.Errorf("worktree adds = %+v, want one for each turn, the first from snapshot-1", adds)
+	}
+}
+
+func TestRunner_FormattedHeadGoesOn(t *testing.T) {
+	rig := hookProofRig(t, func(b *ProjectBinding) {
+		b.Hooks = HookConfig{Format: []string{"make fmt"}}
+		b.Verification = []string{"make test"}
+	})
+	rig.container.scriptMergeResultVerification("make fmt", &orchestration.ExecResult{})
+	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &orchestration.ExecResult{})
+	rig.container.scriptVerification("make test", &orchestration.ExecResult{Stdout: "ok\n"})
+
+	if err := rig.runner.Run(context.Background(), rig.job(t, "make fmt", "make test")); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if prompts := rig.agents.promptTexts(); len(prompts) != 1 {
+		t.Fatalf("prompts = %d, want the first turn alone", len(prompts))
+	}
+	rig.forge.mu.Lock()
+	if len(rig.forge.prs) != 1 {
+		t.Errorf("pull requests = %d, want one", len(rig.forge.prs))
+	}
+	rig.forge.mu.Unlock()
+	checkout := rig.container.checkout
+	if dirs := ranIn(rig, "make fmt"); !slices.Equal(dirs, []string{mergeResultDir(checkout)}) {
+		t.Errorf("the formatter ran in %v, want the throwaway worktree alone", dirs)
+	}
+	if dirs := ranIn(rig, "make test"); !slices.Equal(dirs, []string{checkout}) {
+		t.Errorf("verification ran in %v, want the checkout %s", dirs, checkout)
+	}
+	requireNoWorktree(t, rig)
+}
+
+func TestRunner_FormatCommandFailureIsSentBack(t *testing.T) {
+	rig := hookProofRig(t, func(b *ProjectBinding) {
+		oneRound(b)
+		b.Hooks = HookConfig{Format: []string{"make fmt"}}
+	})
+	rig.container.scriptMergeResultVerification("make fmt", &orchestration.ExecResult{
+		ExitCode: 2, Stderr: "x.go:3:1: expected declaration\n",
+	})
+
+	err := rig.runner.Run(context.Background(), rig.job(t, "make fmt"))
+	requireSentBack(t, rig, err, "the format command failed", "make fmt", "x.go:3:1: expected declaration")
+	requireNoWorktree(t, rig)
+}
+
+// TestRunner_AFormatWorktreeThatWillNotGoIsAudited: the clean-up failure is on
+// the record and the formatter's answer still decides the round.
+func TestRunner_AFormatWorktreeThatWillNotGoIsAudited(t *testing.T) {
+	rig := hookProofRig(t, func(b *ProjectBinding) {
+		b.Hooks = HookConfig{Format: []string{"make fmt"}}
+	})
+	rig.container.scriptMergeResultVerification("make fmt", &orchestration.ExecResult{})
+	rig.container.scriptMergeResultVerification(FormatChangesCommand(), &orchestration.ExecResult{})
+	rig.container.worktreeRemoveErr = errors.New("device or resource busy")
+
+	if err := rig.runner.Run(context.Background(), rig.job(t, "make fmt")); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	audits := strings.Join(rig.auditDetails(auditVerification), "\n")
+	for _, want := range []string{"the format worktree was not thrown away", "device or resource busy", "format: passed"} {
+		if !strings.Contains(audits, want) {
+			t.Errorf("the job does not record %q:\n%s", want, audits)
+		}
+	}
+}
+
+// TestRunner_LintFailureIsSentBack has no verification commands: lint runs
+// without them.
+func TestRunner_LintFailureIsSentBack(t *testing.T) {
+	rig := hookProofRig(t, func(b *ProjectBinding) {
+		oneRound(b)
+		b.Hooks = HookConfig{Lint: []string{"make lint"}}
+	})
+	rig.container.scriptVerification("make lint", &orchestration.ExecResult{
+		ExitCode: 1, Stdout: "x.go:3:1: unused variable\n",
+	})
+
+	err := rig.runner.Run(context.Background(), rig.job(t, "make lint"))
+	requireSentBack(t, rig, err, "lint failed", "make lint", "x.go:3:1: unused variable")
+}
+
+// TestRunner_LintRunsOnTheMergeResult: behind its base, lint and verification
+// each judge a merge result of their own, and both are thrown away.
+func TestRunner_LintRunsOnTheMergeResult(t *testing.T) {
+	rig := hookProofRig(t, func(b *ProjectBinding) {
+		b.Hooks = HookConfig{Lint: []string{"make lint"}}
+		b.Verification = []string{"make test"}
+	})
+	rig.container.behind = 1
+	rig.container.scriptMergeResultVerification("make lint", &orchestration.ExecResult{})
+	rig.container.scriptMergeResultVerification("make test", &orchestration.ExecResult{})
+
+	if err := rig.runner.Run(context.Background(), rig.job(t, "make lint", "make test")); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if adds := rig.container.worktreeAdds; len(adds) != 2 {
+		t.Errorf("worktree adds = %+v, want one for lint and one for verification", adds)
+	}
+	requireNoWorktree(t, rig)
+}
+
+func TestRunner_HookCommandOutsideTheAllowlistStartsNoWorker(t *testing.T) {
+	for want, hooks := range map[string]HookConfig{
+		`hooks.format[1] "make fmt"`: {Format: []string{"true", " make fmt "}},
+		`hooks.lint[0] "make lint"`:  {Format: []string{"true"}, Lint: []string{"make lint"}},
+	} {
+		t.Run(want, func(t *testing.T) {
+			rig := hookProofRig(t, func(b *ProjectBinding) { b.Hooks = hooks })
+			job := rig.job(t, "true")
+			if err := rig.runner.Run(context.Background(), job); err != nil && !errors.Is(err, ErrRunner) {
+				t.Fatalf("Run: %v", err)
+			}
+			if got := len(rig.agents.promptTexts()); got != 0 || rig.agents.sessionCount() != 0 {
+				t.Fatalf("a worker was started for a command this node refuses: %d prompt(s)", got)
+			}
+			parked := job.Parked()
+			if parked == nil {
+				t.Fatal("the task was not parked")
+			}
+			if parked.FaultClass != orchestration.FaultConfigError || !strings.Contains(parked.Message, want) {
+				t.Errorf("park = %q (%s), want a config error naming %s", parked.Message, parked.FaultClass, want)
+			}
+			err := (&ProjectBinding{Hooks: hooks}).checkHookCommands(testGuard(t, "true"))
+			if !errors.Is(err, ErrInvalidInput) || !errors.Is(err, orchestration.ErrCommandRefused) {
+				t.Errorf("err = %v, want refused input and a refused command", err)
+			}
+		})
+	}
+}

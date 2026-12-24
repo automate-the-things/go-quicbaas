@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -662,6 +663,9 @@ func (s *runnerRun) initialize(ctx context.Context) (orchestration.JobState, err
 	// A BINDING THIS NODE WILL NOT VERIFY STARTS NO WORKER. See
 	// refusedVerification.
 	if err := s.attempt.binding.CheckVerification(s.job.Guard()); err != nil {
+		return s.refusedVerification(err)
+	}
+	if err := s.attempt.binding.checkHookCommands(s.job.Guard()); err != nil {
 		return s.refusedVerification(err)
 	}
 	if state, err := s.prepareWorkspace(ctx); state != "" || err != nil {
@@ -2372,6 +2376,12 @@ func (s *runnerRun) validate(ctx context.Context) (orchestration.JobState, error
 	if state, done, err := s.guardLockedTests(ctx); done {
 		return state, err
 	}
+	if state, done, err := s.checkFormat(ctx); done {
+		return state, err
+	}
+	if state, done, err := s.checkLint(ctx); done {
+		return state, err
+	}
 	criteria := verificationCriteria(s.attempt.binding.Verification)
 	if len(criteria) == 0 {
 		s.job.Emit(orchestration.JobStateReviewing, "no verification commands configured; the forge's own checks are the gate")
@@ -2417,6 +2427,197 @@ func (s *runnerRun) validate(ctx context.Context) (orchestration.JobState, error
 	return s.nextRoundWithEvidence(ctx, "verification failed", func(budget int) string {
 		return publicVerificationSummary(s.job.JobID, failed, budget)
 	})
+}
+
+// FormatChangesCommand lists, NUL separated, every file the checkout it runs
+// in holds changed, deleted or new, in git's porcelain form: two status
+// letters, a space and the path. Renames are off, so an entry is one path.
+func FormatChangesCommand() string {
+	return diffGuardGitEnv + "git --no-replace-objects -c core.fsmonitor=false status --porcelain -z --no-renames --untracked-files=all"
+}
+
+// formatRun is what the binding's format commands said and did.
+type formatRun struct {
+	// results are the commands' answers, and failed those that did not pass.
+	results []orchestration.ValidationResult
+	failed  []orchestration.ValidationResult
+
+	// changed are the files the commands changed, read only when every
+	// command passed.
+	changed []string
+}
+
+// checkFormat runs the binding's format commands on the work and sends it back
+// when they change a file. done is false when validation goes on.
+func (s *runnerRun) checkFormat(ctx context.Context) (state orchestration.JobState, done bool, err error) {
+	criteria := verificationCriteria(s.attempt.binding.Hooks.Format)
+	if len(criteria) == 0 {
+		return "", false, nil
+	}
+	ran, err := s.runFormat(ctx, criteria)
+	if err != nil {
+		s.job.Audit(auditVerification, "format: failed: "+err.Error())
+		state, err = s.refusedVerification(err)
+		return state, true, err
+	}
+	if len(ran.failed) > 0 {
+		s.feedback = jobPrompts(s.job).MustRender("verification_failed", prompts.Vars{
+			"failures": renderFailures(ran.results),
+		})
+		s.job.Memory().AddFeedback(s.feedback)
+		state, err = s.nextRoundWithEvidence(ctx, "the format command failed", func(budget int) string {
+			return publicVerificationSummary(s.job.JobID, ran.failed, budget)
+		})
+		return state, true, err
+	}
+	if len(ran.changed) == 0 {
+		s.job.Audit(auditVerification, "format: passed")
+		return "", false, nil
+	}
+	files := strings.Join(ran.changed, ", ")
+	s.job.Audit(auditVerification, "format: refused: the format commands change "+files)
+	s.feedback = unformattedFeedback(ran.changed, criteria)
+	s.job.Memory().AddFeedback(s.feedback)
+	state, err = s.nextRoundWithEvidence(ctx, "the pushed head is not formatted", func(budget int) string {
+		if len(files) <= budget {
+			return files
+		}
+		return ""
+	})
+	return state, true, err
+}
+
+// runFormat runs the format commands in a throwaway worktree of the work and
+// reads what they changed. The worker's checkout is never written, and nothing
+// the commands change is committed.
+func (s *runnerRun) runFormat(ctx context.Context, criteria []orchestration.ReviewCriterion) (*formatRun, error) {
+	if err := s.guardCheckout(ctx); err != nil {
+		return nil, err
+	}
+	commits, err := s.judgedCommits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pub, plan := s.publisher(ctx), s.publishPlan()
+	dir := mergeResultDir(plan.WorkDir)
+	// What an earlier round left behind is removed, never adopted.
+	if err := pub.RemoveMergeResult(plan, dir); err != nil {
+		return nil, err
+	}
+	// A clean-up that failed is said and does not hide the result. The binding
+	// goes back first: a worktree that will not go away must not leave the job
+	// pointing at it.
+	defer func() {
+		rebound := s.job.SetContainer(s.sessionID, s.containerDir)
+		if err := errors.Join(rebound, pub.RemoveMergeResult(plan, dir)); err != nil {
+			s.job.Audit(auditVerification, "the format worktree was not thrown away: "+err.Error())
+		}
+	}()
+	// The last commit carries what the checkout has not committed, too.
+	if _, err := pub.git(plan, "worktree", "add", "--detach", dir, commits[len(commits)-1]); err != nil {
+		return nil, err
+	}
+	if err := s.job.SetContainer(s.sessionID, dir); err != nil {
+		return nil, err
+	}
+	results, _, err := s.job.Verify(ctx, criteria)
+	ran := &formatRun{results: results, failed: auditVerificationResults(s.job, results)}
+	if err != nil {
+		return nil, err
+	}
+	if len(ran.failed) > 0 {
+		return ran, nil
+	}
+	ran.changed, err = formatChanges(sessionExec(ctx, s.job, s.sessionID), dir)
+	if err != nil {
+		return nil, err
+	}
+	return ran, nil
+}
+
+// formatChanges lists the files that differ from the commit the worktree at
+// workDir was made from. A listing that cannot be read is an error, never "no
+// change".
+func formatChanges(exec sessionExecFunc, workDir string) ([]string, error) {
+	line := FormatChangesCommand()
+	listed, err := exec(&orchestration.ExecSpec{Cmd: []string{verificationShell, "-c", line}, WorkDir: workDir})
+	if err != nil {
+		return nil, fmt.Errorf("the files the format commands changed could not be listed: %w", err)
+	}
+	if listed == nil {
+		return nil, fmt.Errorf("the format check's %q returned no result", line)
+	}
+	if listed.ExitCode != 0 {
+		return nil, fmt.Errorf("the files the format commands changed could not be listed: git exited %d: %s",
+			listed.ExitCode, diagnosticTail(listed.Stderr))
+	}
+	const status = len("XY ")
+	var changed []string
+	for _, entry := range strings.Split(listed.Stdout, "\x00") {
+		if entry == "" {
+			continue
+		}
+		if len(entry) <= status {
+			return nil, fmt.Errorf("the format check's git status answered %q, which names no file", entry)
+		}
+		changed = append(changed, entry[status:])
+	}
+	return changed, nil
+}
+
+// unformattedFeedback tells the worker which files the project's format
+// commands change and what to do about it.
+func unformattedFeedback(changed []string, criteria []orchestration.ReviewCriterion) string {
+	var b strings.Builder
+	b.WriteString("The daemon ran this project's format commands on your work, and they change these files:\n\n")
+	for _, file := range changed {
+		b.WriteString("- " + file + "\n")
+	}
+	b.WriteString("\nThe format commands:\n\n")
+	for _, criterion := range criteria {
+		b.WriteString("- " + criterion.Name + "\n")
+	}
+	b.WriteString("\nRun them and commit the formatted files.\n")
+	return b.String()
+}
+
+// checkLint runs the binding's lint commands where the verification commands
+// run, on the merge result when the branch is behind its base, and sends the
+// work back when one fails. done is false when validation goes on.
+func (s *runnerRun) checkLint(ctx context.Context) (state orchestration.JobState, done bool, err error) {
+	criteria := verificationCriteria(s.attempt.binding.Hooks.Lint)
+	if len(criteria) == 0 {
+		return "", false, nil
+	}
+	merged, err := s.mergeResultForVerification(ctx)
+	if err != nil {
+		return "", true, err
+	}
+	// Released before the verification commands prepare a merge result of
+	// their own.
+	defer func() {
+		if err := merged.Release(); err != nil {
+			s.job.Audit(auditVerification, "the merge result was not thrown away: "+err.Error())
+		}
+	}()
+	results, passed, err := s.job.Verify(ctx, criteria)
+	failed := auditVerificationResults(s.job, results)
+	s.failedChecks = failed
+	if err != nil {
+		state, err = s.refusedVerification(err)
+		return state, true, err
+	}
+	if passed {
+		return "", false, nil
+	}
+	s.feedback = jobPrompts(s.job).MustRender("verification_failed", prompts.Vars{
+		"failures": leadWith(merged.Note(), renderFailures(results)),
+	})
+	s.job.Memory().AddFeedback(s.feedback)
+	state, err = s.nextRoundWithEvidence(ctx, "lint failed", func(budget int) string {
+		return publicVerificationSummary(s.job.JobID, failed, budget)
+	})
+	return state, true, err
 }
 
 // verificationCriteria turns the binding's commands into criteria the
