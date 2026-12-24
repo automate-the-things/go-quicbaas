@@ -24,8 +24,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Note: S3Storage tests have been removed because we now use go-objstore's
-// unified storage interface. To use cloud providers (S3, GCS, Azure), build
+// Note: there are no per-provider storage tests here: every backend comes
+// from go-qrdb's object-storage engine. To use cloud providers (S3, GCS, Azure), build
 // with the appropriate tags: -tags awss3, -tags gcpstorage, -tags azureblob
 
 // TestNewLocalStorage moved to storage_integration_test.go
@@ -140,9 +140,23 @@ func TestNewStorageBackend(t *testing.T) {
 		config      *Config
 		wantErr     bool
 		errContains string
+		wantType    any
 	}{
-		// NOTE: Local backend test is in integration tests because go-objstore
-		// file backend requires proper initialization with real filesystem.
+		{
+			name: "local",
+			config: &Config{
+				StorageBackend: "local",
+				StorageConfig:  map[string]string{"path": t.TempDir()},
+			},
+		},
+		{
+			name: "mock",
+			config: &Config{
+				StorageBackend: "mock",
+				StorageConfig:  map[string]string{},
+			},
+			wantType: &MockStorage{},
+		},
 		{
 			name: "unsupported backend",
 			config: &Config{
@@ -165,10 +179,13 @@ func TestNewStorageBackend(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.NotNil(t, backend)
-
-			// Note: go-objstore backends don't implement io.Closer directly
-			// They are stateless and don't require cleanup
+			require.NotNil(t, backend)
+			if tt.wantType != nil {
+				assert.IsType(t, tt.wantType, backend)
+			}
+			if c, ok := backend.(io.Closer); ok {
+				_ = c.Close()
+			}
 		})
 	}
 }

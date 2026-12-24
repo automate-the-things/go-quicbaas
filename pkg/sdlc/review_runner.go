@@ -145,11 +145,6 @@ type ReviewRunnerConfig struct {
 	// container's clone.
 	Tokens ForgeTokenReader
 
-	// Trains is the merge train ledger. A train's pull request is reviewed
-	// only while its train is waiting on that verdict, and the ledger is the
-	// record that says so.
-	Trains TrainStore
-
 	// Signing starts the ephemeral, KMS-backed ssh agent the reviewer's
 	// container AUTHENTICATES ITS CLONE against when the project's remote is
 	// ssh. It is required, for the reason go-quicbaas#929 records: a reader
@@ -187,7 +182,6 @@ type ReviewRunnerConfig struct {
 type ReviewRunner struct {
 	bindings BindingReader
 	forges   ForgeResolver
-	trains   TrainStore
 	agents   AgentCatalog
 
 	// access is the one seam every runner's container reaches the forge
@@ -213,8 +207,6 @@ func NewReviewRunner(cfg ReviewRunnerConfig) (*ReviewRunner, error) {
 		return nil, &InvalidInputError{Field: "bindings", Message: "the reviewer and the review policy live on the binding"}
 	case cfg.Forges == nil:
 		return nil, &InvalidInputError{Field: "forges", Message: "the verdict is read from and written to the forge"}
-	case cfg.Trains == nil:
-		return nil, &InvalidInputError{Field: "trains", Message: "whether a merge train is waiting on this review is on its ledger"}
 	case cfg.Agents == nil:
 		return nil, &InvalidInputError{Field: "agents", Message: "a review seat's model family is read from its Agent"}
 	}
@@ -227,7 +219,7 @@ func NewReviewRunner(cfg ReviewRunnerConfig) (*ReviewRunner, error) {
 		repromptTimeout = ReviewTurnTimeout
 	}
 	return &ReviewRunner{
-		bindings: cfg.Bindings, forges: cfg.Forges, trains: cfg.Trains, agents: cfg.Agents, access: access,
+		bindings: cfg.Bindings, forges: cfg.Forges, agents: cfg.Agents, access: access,
 		repromptTimeout: repromptTimeout,
 	}, nil
 }
@@ -397,11 +389,6 @@ type reviewRun struct {
 	issue      *ForgeIssue
 	discussion []ForgeComment
 
-	// train is the merge train this pull request is, when it is one whose
-	// train is waiting on this verdict. Its changes, not an issue, are what
-	// the prompt describes.
-	train *MergeTrain
-
 	// issueUnavailable says why the issue is absent, empty when it is not.
 	// It is RENDERED INTO THE PROMPT: a reviewer that knows the criteria could
 	// not be fetched can say its conformance verdict is unverified and still
@@ -411,6 +398,10 @@ type reviewRun struct {
 
 	sessionID    string
 	containerDir string
+
+	// reviewGuide is REVIEW.md as the pull request's base branch holds it,
+	// read only for an ai-native binding; empty when there is none.
+	reviewGuide string
 
 	// spec is the workspace spec this review materialized for its spawn:
 	// the same bytes the container reads at $QUICBAAS_WORKSPACE_SPEC, and
@@ -593,6 +584,9 @@ func (s *reviewRun) initialize(ctx context.Context) (orchestration.JobState, err
 	if err := s.openCheckout(ctx); err != nil {
 		return "", err
 	}
+	if err := s.readReviewGuide(ctx); err != nil {
+		return "", err
+	}
 	s.job.Emit(orchestration.JobStateExecuting,
 		"reviewer session "+s.sessionID+" reading "+s.subject.String()+" at "+shortSHA(s.headSHA))
 	return orchestration.JobStateExecuting, nil
@@ -721,17 +715,6 @@ func (s *reviewRun) skipDecision(ctx context.Context) (reviewSkip, error) {
 	if state := pullRequestStateFor(s.pr); state != PullRequestOpen {
 		return reviewSkip{skip: true, reason: s.subject.String() + " is " + state.String() + "; there is nothing to review"}, nil
 	}
-	// A MERGE TRAIN'S PULL REQUEST IS REVIEWED WHEN ITS TRAIN ASKS, AND ONLY
-	// THEN. The train verifies prefixes of itself in CI while it bisects a
-	// red, and only the one it decided to land is ever waiting on a verdict;
-	// reviewing any other would be a bill for a head that will never land.
-	// The ledger, not the payload that started this job, says which it is.
-	if IsTrainBranch(s.pr.HeadRef) && sameRepo(s.pr.HeadRepo, s.repo()) {
-		skip, err := s.trainSkip(ctx)
-		if err != nil || skip.skip {
-			return skip, err
-		}
-	}
 	if s.pr.Draft {
 		return reviewSkip{
 			skip:   true,
@@ -756,57 +739,6 @@ func (s *reviewRun) skipDecision(ctx context.Context) (reviewSkip, error) {
 			shortSHA(s.headSHA) + "; the standing verdict is re-asserted, not replaced",
 		status: s.statusForVerdict(verdict, standing.Body),
 	}, nil
-}
-
-// trainSkip decides whether a merge train's pull request is this run's to
-// review, and records the train when it is.
-//
-// NO STATUS IS WRITTEN ON A SKIP. A prefix the train is not landing has no
-// verdict to wait for, and a status there would be read by nothing but a
-// person wondering why a pull request that is about to be closed was judged.
-func (s *reviewRun) trainSkip(ctx context.Context) (reviewSkip, error) {
-	train, err := s.awaitedTrain(ctx)
-	if err != nil {
-		return reviewSkip{}, err
-	}
-	if train == nil {
-		return reviewSkip{
-			skip: true,
-			reason: s.subject.String() + " is merge train branch " + s.pr.HeadRef + " at " + shortSHA(s.headSHA) +
-				", which its train is not waiting to have reviewed",
-		}, nil
-	}
-	// THE TRAIN'S REVIEWER, NOT ANY REVIEWER. The train lands on the verdict
-	// of the profile it asked (ProjectBinding.TrainReviewer); an operator's
-	// override or an advisory profile reviewing it would be a verdict the
-	// train does not read.
-	if wanted, ok := s.binding.TrainReviewer(); !ok || wanted.Name != s.reviewer.Name {
-		return reviewSkip{
-			skip: true,
-			reason: s.subject.String() + " is merge train #" + strconv.Itoa(train.Number) + ", which is reviewed by " +
-				"the project's counting reviewer profile, not " + s.reviewer.Name,
-		}, nil
-	}
-	s.train = train
-	return reviewSkip{}, nil
-}
-
-// awaitedTrain returns the merge train waiting on a verdict for this pull
-// request at this head, nil when none is.
-func (s *reviewRun) awaitedTrain(ctx context.Context) (*MergeTrain, error) {
-	ledger, err := s.runner.trains.GetTrainLedger(ctx, s.job.TenantID, s.binding.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	train := ledger.Active
-	if train == nil || train.Phase != TrainReviewing {
-		return nil, nil
-	}
-	probe := train.ProbeOf(train.Land)
-	if probe == nil || probe.PullRequest != s.pr.Number || !strings.EqualFold(probe.HeadSHA, s.headSHA) {
-		return nil, nil
-	}
-	return train, nil
 }
 
 // standingVerdict returns the reviewer's own operative DECISION on one head,
@@ -855,9 +787,7 @@ func (s *reviewRun) prepareReading(ctx context.Context, pr *ForgePullRequest) er
 		return err
 	}
 	s.files = files
-	if s.train == nil {
-		s.loadIssue(ctx)
-	}
+	s.loadIssue(ctx)
 	return nil
 }
 
@@ -1095,6 +1025,26 @@ func (s *reviewRun) openCheckout(ctx context.Context) error {
 	return checkout.Verify(ctx)
 }
 
+// readReviewGuide loads REVIEW.md from the pull request's base branch into
+// the run, for an ai-native binding only. A guide over the prompt-append
+// limit returns *ReviewGuideTooLargeError, so the reviewer is never prompted.
+func (s *reviewRun) readReviewGuide(ctx context.Context) error {
+	s.reviewGuide = ""
+	if s.binding == nil || s.binding.Profile != ProfileAINative {
+		return nil
+	}
+	steps := &gitSteps{exec: sessionExec(ctx, s.job, s.sessionID), taskID: s.subject.String(), sessionID: s.sessionID}
+	guide, err := loadReviewGuide(steps, s.containerDir, s.pr.BaseRef)
+	if evidence := steps.Evidence(); evidence != "" {
+		s.job.Audit(auditReviewGuide, evidence)
+	}
+	if err != nil {
+		return err
+	}
+	s.reviewGuide = guide
+	return nil
+}
+
 // =============================================================================
 // 2. executing — one verdict, and at most one reminder to state it
 // =============================================================================
@@ -1292,11 +1242,7 @@ func (s *reviewRun) reviewPrompt() string {
 	b.WriteString("Checkout: " + s.containerDir + ", already on the head under review.\n")
 	b.WriteString("Its diff against the base is `git diff " + gitRemote + "/" + s.pr.BaseRef + "...HEAD`.\n")
 
-	if s.train != nil {
-		b.WriteString(s.trainSection())
-	} else {
-		b.WriteString(s.issueSection())
-	}
+	b.WriteString(s.issueSection())
 
 	b.WriteString("\n## What the author wrote\n\n")
 	if body := strings.TrimSpace(s.pr.Body); body != "" {
@@ -1320,34 +1266,13 @@ func (s *reviewRun) reviewPrompt() string {
 		b.WriteString(" +" + strconv.Itoa(file.Additions) + "/-" + strconv.Itoa(file.Deletions) + "\n")
 	}
 	b.WriteString("\nThat list is the whole change. Review all of it, then declare your verdict.\n")
-	return b.String()
-}
 
-// trainSection renders what a merge train's reviewer is asked to judge: which
-// changes the train carries, that each was already approved on its own, and
-// that what is left to review is how they combine.
-func (s *reviewRun) trainSection() string {
-	cars := s.train.Cars[:s.train.Land]
-	var members strings.Builder
-	for _, car := range cars {
-		members.WriteString("- #" + strconv.Itoa(car.PullRequest) + " " + strings.TrimSpace(car.Title) +
-			" (branch " + car.Branch + "), approved at `" + car.HeadSHA + "`\n")
+	if guide := strings.TrimSpace(s.reviewGuide); guide != "" {
+		b.WriteString("\n## Review guide (" + ReviewGuidePath + " on " + s.pr.BaseRef + ")\n\n")
+		b.WriteString("The repository's own rules for its reviewer, as the base branch holds them. Apply them to this change.\n\n")
+		b.WriteString(guide + "\n")
 	}
-	issues := "none"
-	if closes := trainCloses(cars); len(closes) > 0 {
-		refs := make([]string, 0, len(closes))
-		for _, issue := range closes {
-			refs = append(refs, "#"+strconv.Itoa(issue))
-		}
-		issues = strings.Join(refs, ", ")
-	}
-	return "\n" + jobPrompts(s.job).MustRender("train_review", prompts.Vars{
-		"train":   strconv.Itoa(s.train.Number),
-		"target":  s.train.Target,
-		"base":    s.train.BaseSHA,
-		"members": strings.TrimRight(members.String(), "\n"),
-		"issues":  issues,
-	})
+	return b.String()
 }
 
 // maxIssueBodyBytes and maxCommentBytes bound what one issue may contribute to
@@ -1527,7 +1452,6 @@ func (s *reviewRun) resetForNextRound(ctx context.Context) {
 	s.reviews = nil
 	s.issue = nil
 	s.discussion = nil
-	s.train = nil
 	s.issueUnavailable = ""
 	s.headSHA = ""
 	s.outcome = ReviewOutcome{}

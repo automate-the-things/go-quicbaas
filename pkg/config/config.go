@@ -476,6 +476,7 @@ type Config struct {
 	IAM           IAMConfig           `mapstructure:"iam"`
 	Backup        BackupConfig        `mapstructure:"backup"`
 	ObjectStorage ObjectStorageConfig `mapstructure:"object_storage"`
+	OCIRegistry   OCIRegistryConfig   `mapstructure:"oci_registry"`
 	Logging       LoggingConfig       `mapstructure:"logging"`
 	Discovery     DiscoveryConfig     `mapstructure:"discovery"`
 	Cache         EnhancedCacheConfig `mapstructure:"cache"`
@@ -958,15 +959,6 @@ type SDLCConfig struct {
 	// Default: sdlc.DefaultUnblockSweepInterval (10m). Zero takes the default.
 	UnblockSweepInterval time.Duration `mapstructure:"unblock_sweep_interval"`
 
-	// TrainSweepInterval is how often the merge-train backstop visits every
-	// trained project and starts a train where a change waits in the queue
-	// with no train running. A queued change ordinarily wakes its train at
-	// once; this pass closes the window in which that wake is refused because
-	// a finishing train still holds the project.
-	//
-	// Default: sdlc.DefaultTrainSweepInterval (5m). Zero takes the default.
-	TrainSweepInterval time.Duration `mapstructure:"train_sweep_interval"`
-
 	// WorkerImage configures the scheduled, gated refresh of the Software
 	// Factory worker image (pkg/sdlc/workerimage).
 	WorkerImage SDLCWorkerImage `mapstructure:"worker_image"`
@@ -1264,7 +1256,6 @@ var SDLCKeys = []string{
 	"sdlc.triage_sweep_interval",
 	"sdlc.review_sweep_interval",
 	"sdlc.unblock_sweep_interval",
-	"sdlc.train_sweep_interval",
 	"sdlc.webhook.max_body",
 	"sdlc.webhook.public_url",
 	"sdlc.forge.read_timeout",
@@ -1608,9 +1599,8 @@ type OrchestrationConfig struct {
 	// tenant-writable — is accepted, matched exactly, and re-checked where
 	// it would execute.
 	//
-	// Default: the standard verification shapes (make test / make build /
-	// make lint / make security). An empty list configured explicitly
-	// refuses every command.
+	// Default: empty, so every command is refused until the operator names
+	// it (owner decision F7).
 	VerificationCommands []string `mapstructure:"verification_commands"`
 
 	// AgentShellAllow is the shell command prefixes a Claude Code worker
@@ -2001,6 +1991,21 @@ type ObjectStorageConfig struct {
 	PrimaryBackend string `mapstructure:"primary_backend"`
 }
 
+// OCIRegistryConfig configures the OCI distribution registry a node serves
+// at /v2 over its object-storage service. The registry is served when the
+// object-storage service runs and iam.spiffe_trust_domain is set.
+type OCIRegistryConfig struct {
+	// AllowUnattested serves a verified workload identity without TPM
+	// attestation. Default: false (attestation required).
+	AllowUnattested bool `mapstructure:"allow_unattested"`
+
+	// RequireEncryptedLayers refuses a manifest that lists a layer whose
+	// media type is not an ocicrypt encrypted-layer media type (one ending
+	// in +encrypted). The registry reads only the layer media types of the
+	// pushed manifest. Default: false.
+	RequireEncryptedLayers bool `mapstructure:"require_encrypted_layers"`
+}
+
 // StorageBackendConfig defines configuration for a single storage backend.
 type StorageBackendConfig struct {
 	// Type specifies the backend type.
@@ -2008,7 +2013,7 @@ type StorageBackendConfig struct {
 	Type string `mapstructure:"type"`
 
 	// Config contains type-specific configuration as key-value pairs.
-	// This maps directly to go-objstore factory configuration.
+	// These are passed as the provider settings of go-qrdb's object-storage engine.
 	Config map[string]string `mapstructure:"config"`
 
 	// Description is an optional human-readable description of this backend.

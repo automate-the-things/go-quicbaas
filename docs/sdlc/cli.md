@@ -137,7 +137,7 @@ The `table` rendering of a binding is one line per decision an operator
 checks: project, forge, trigger label, strategy, worker, worker prompt append
 (its size, not its text), verification commands, review policy, triage, triage
 prompt append, whether triage may close, the default reviewer and each
-alternate profile, review rounds, merge train, issue clustering, discovery,
+alternate profile, review rounds, issue clustering, the open-PR cap, discovery,
 rulers, whether a webhook secret is configured, and the pinned SSH host key
 rendered as its algorithm and comment only. `delivery` prints the branch, the
 base, the head SHA, the pull request, then one line per review (reviewer,

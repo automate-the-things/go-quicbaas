@@ -118,7 +118,7 @@ func auditDeleteCtx(t *testing.T, reg *ToolRegistry, grant bool) context.Context
 	if grant {
 		mgr, err := reg.getAdminManager(context.Background())
 		require.NoError(t, err)
-		_, err = mgr.CreateAssignment(context.Background(), iam.CreateAdminAssignmentOptions{
+		_, err = mgr.CreateAssignment(sysCtx(), iam.CreateAdminAssignmentOptions{
 			UserID:      userID,
 			AdminRole:   iam.AdminRoleAuditAdmin,
 			TenantIDs:   []string{auditDeleteTenant},

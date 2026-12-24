@@ -123,14 +123,8 @@ description is the reason, such as "no usable codex account: re-login needed on
 is kept in process memory, so a restart posts it once more. It is never posted
 over a verdict the head already carries.
 
-A merge train asks the same check before it requests its review. While no
-account is usable, the train starts no review job and counts no ask. It audits
-`sdlc:train_review_held` and posts the same pending status on the train's head,
-once per reason. It ejects nobody, because an account nobody can use is the
-environment's fault, not any change's. It asks again on every pass and reviews
-once an account is usable. The account's own Needs-you item says
-what to fix ("needs a re-login" for a rejected login) and that reviews on it are
-held. The sweep re-checks on every
+The account's own Needs-you item says what to fix ("needs a re-login" for a
+rejected login) and that reviews on it are held. The sweep re-checks on every
 pass, so review resumes by itself once an account is usable. An availability
 that cannot be read is an error, never read as usable.
 
@@ -879,7 +873,6 @@ Node-level, in `sdlc:`:
 | `review_sweep_interval` | `5m` | how often the review floor visits every bound project |
 | `triage_sweep_interval` | `15m` | how often the triage backstop visits every bound project |
 | `unblock_sweep_interval` | `10m` | how often the unblock sweep re-examines every blocked task and returns the ones whose condition has cleared |
-| `train_sweep_interval` | `5m` | how often the merge-train backstop starts a train for a project with a change queued or a train in flight (see [merge-train.md](merge-train.md)) |
 
 The three share one goroutine and keep separate intervals: a triage pass starts
 a job per bound project, a review pass makes forge reads and starts work only

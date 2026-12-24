@@ -127,7 +127,7 @@ func AuthSystemAdminContext(ctx context.Context, baseURL string) (string, error)
 	ctx, cancel := withDefaultDeadline(ctx, systemAdminLoginRetryTimeout)
 	defer cancel()
 	var bearer string
-	err := retryUnavailable(ctx, func() error {
+	_, err := retryUnavailable(ctx, "system admin login", func() error {
 		var loginErr error
 		bearer, _, loginErr = authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
 		return loginErr

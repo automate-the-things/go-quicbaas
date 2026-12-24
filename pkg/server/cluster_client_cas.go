@@ -1,0 +1,385 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
+)
+
+// clusterClientCAPrefix namespaces the platform CA bundles cluster members
+// publish on the replicated KV of the cluster CA shard.
+//
+// Each node's platform CA (s.xkmsCA) is a per-node root: it is created over
+// the node's own data directory on first boot. A principal enrolled at one
+// node holds a certificate that node's CA signed, and must be able to log in
+// at any member. So every member publishes its bundle here, under
+// "node-<raft node ID>", and every member's listener trusts the published
+// bundle of every node that is a current member of the platform shard. A
+// bundle whose node has been removed from the platform shard is no longer
+// trusted on the next refresh, and the shard leader deletes it.
+const clusterClientCAPrefix = "cluster-client-cas/"
+
+const (
+	clusterClientCAPublishMinBackoff = 250 * time.Millisecond
+	clusterClientCAPublishMaxBackoff = 5 * time.Second
+	// clusterClientCAListTimeout bounds one refresh: the scan, the
+	// membership read and the deletes of removed members' bundles.
+	clusterClientCAListTimeout = 2 * time.Second
+	// clusterClientCARefreshInterval is how often the trusted set is
+	// re-read from the replicated store and the platform shard's membership.
+	clusterClientCARefreshInterval = 2 * time.Second
+)
+
+// clusterClientCAKey is the key a member publishes its bundle under.
+func clusterClientCAKey(nodeID uint64) string {
+	return "node-" + strconv.FormatUint(nodeID, 10)
+}
+
+// parseClusterClientCAKey returns the node ID a published bundle's key names.
+func parseClusterClientCAKey(key string) (uint64, bool) {
+	rest, ok := strings.CutPrefix(key, "node-")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(rest, 10, 64)
+	if err != nil || id == 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+// clusterClientCAMembers is the platform shard's membership as a refresh
+// reads it.
+type clusterClientCAMembers struct {
+	ids map[uint64]bool
+	// leader is the leader's replica ID, 0 when no leader is known.
+	leader uint64
+}
+
+// clusterClientCASource is what a refresh reads and deletes: the published
+// bundles and the platform shard's membership. A seam so tests can stub the
+// replicated store.
+type clusterClientCASource interface {
+	bundles(ctx context.Context) (map[string][]byte, error)
+	members(ctx context.Context) (clusterClientCAMembers, error)
+	remove(ctx context.Context, key string) error
+}
+
+// serverClusterClientCASource reads the server's replicated store.
+type serverClusterClientCASource struct{ s *Server }
+
+func (src serverClusterClientCASource) bundles(ctx context.Context) (map[string][]byte, error) {
+	kv, err := src.s.clusterClientCABackend()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte)
+	err = kv.Scan(ctx, "", func(key string, value []byte) error {
+		out[key] = bytes.Clone(value)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scan %s: %w", clusterClientCAPrefix, err)
+	}
+	return out, nil
+}
+
+func (src serverClusterClientCASource) members(ctx context.Context) (clusterClientCAMembers, error) {
+	if src.s.qrdbClient == nil {
+		return clusterClientCAMembers{}, fmt.Errorf("cluster client CAs: qrdb client not ready")
+	}
+	client, err := src.s.qrdbClient.ForShard(qbshards.PlatformShardID)
+	if err != nil {
+		return clusterClientCAMembers{}, fmt.Errorf("open platform shard %d: %w", qbshards.PlatformShardID, err)
+	}
+	ms, err := client.Cluster().Members(ctx, qbshards.PlatformShardID)
+	if err != nil {
+		return clusterClientCAMembers{}, fmt.Errorf("read platform shard %d membership: %w", qbshards.PlatformShardID, err)
+	}
+	out := clusterClientCAMembers{ids: make(map[uint64]bool, len(ms))}
+	for _, m := range ms {
+		out.ids[m.ReplicaID] = true
+		if m.IsLeader {
+			out.leader = m.ReplicaID
+		}
+	}
+	return out, nil
+}
+
+func (src serverClusterClientCASource) remove(ctx context.Context, key string) error {
+	kv, err := src.s.clusterClientCABackend()
+	if err != nil {
+		return err
+	}
+	return kv.Delete(ctx, key)
+}
+
+// clusterClientCABackend opens the replicated prefix the same way the cluster
+// CA's runtime backend does.
+func (s *Server) clusterClientCABackend() (xkmssdk.StorageBackend, error) {
+	if s.qrdbClient == nil {
+		return nil, fmt.Errorf("cluster client CAs: qrdb client not ready")
+	}
+	shardClient, err := s.qrdbClient.ForShard(clusterCAShardID)
+	if err != nil {
+		return nil, err
+	}
+	kv := xkmssdk.NewQRDBStorageBackend(shardClient.KV())
+	return xkmssdk.NewStoragePrefixBackend(kv, clusterClientCAPrefix)
+}
+
+func (s *Server) isClusterMode() bool {
+	return config.IsClusterLikeMode(s.getEffectiveMode())
+}
+
+// publishClusterClientCA writes this node's platform CA bundle to the
+// replicated store so every other member trusts certificates it issued. It
+// retries with backoff until written or ctx is done.
+func (s *Server) publishClusterClientCA(ctx context.Context) error {
+	if !s.isClusterMode() || s.xkmsCA == nil || s.qrdbClient == nil {
+		return nil
+	}
+	key := clusterClientCAKey(s.config.Raft.NodeID)
+	backoff := clusterClientCAPublishMinBackoff
+	for {
+		err := s.writeClusterClientCA(ctx, key)
+		if err == nil {
+			s.logger.Infof("Published platform CA bundle for cluster client trust (%s)", key)
+			return nil
+		}
+		s.logger.Warnf("Publishing platform CA bundle for cluster client trust failed, retrying in %s: %v", backoff, err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+		if backoff > clusterClientCAPublishMaxBackoff {
+			backoff = clusterClientCAPublishMaxBackoff
+		}
+	}
+}
+
+// runClusterClientCAPublisher publishes this node's bundle, then refreshes
+// the trusted set every clusterClientCARefreshInterval, until the server
+// shuts down.
+func (s *Server) runClusterClientCAPublisher() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if s.shutdownChan != nil {
+		go func() {
+			select {
+			case <-s.shutdownChan:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	if err := s.publishClusterClientCA(ctx); err != nil {
+		return
+	}
+	ticker := time.NewTicker(clusterClientCARefreshInterval)
+	defer ticker.Stop()
+	for {
+		s.startClusterClientCARefresh()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) writeClusterClientCA(ctx context.Context, key string) error {
+	bundle, err := s.xkmsCA.CABundle()
+	if err != nil {
+		return fmt.Errorf("read platform CA bundle: %w", err)
+	}
+	if len(bundle) == 0 {
+		return fmt.Errorf("platform CA bundle is empty")
+	}
+	kv, err := s.clusterClientCABackend()
+	if err != nil {
+		return err
+	}
+	return kv.Put(ctx, key, bundle)
+}
+
+// clusterClientCACache holds the member bundles the last good refresh
+// trusted and the listener config built from them. It is a field of Server;
+// its zero value is ready to use.
+type clusterClientCACache struct {
+	mu sync.Mutex
+	// source overrides the server's replicated store; nil reads the server's.
+	source clusterClientCASource
+	// loaded is set once a refresh has succeeded.
+	loaded bool
+	// bundles are the current members' bundles, sorted; sum is their digest.
+	bundles [][]byte
+	sum     [sha256.Size]byte
+	// cfg is base with bundles added to its ClientCAs.
+	base *tls.Config
+	cfg  *tls.Config
+	// checked is when the last refresh started; refreshing is set while one
+	// runs, so at most one runs at a time.
+	checked    time.Time
+	refreshing bool
+}
+
+func (s *Server) clusterClientCASource() clusterClientCASource {
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.source != nil {
+		return c.source
+	}
+	return serverClusterClientCASource{s: s}
+}
+
+// clusterClientCAConfig returns base with every current member's published
+// platform CA added to its ClientCAs, so a certificate any member issued
+// verifies here. Outside cluster mode, before the first refresh succeeds, or
+// with no member bundles, base is returned unchanged. Only ClientCAs differs
+// from base; ClientAuth, Certificates and every other field are kept.
+//
+// It runs on every handshake and never reads the store: it serves the cached
+// set and, when that is older than clusterClientCARefreshInterval, starts a
+// refresh in the background, so a slow scan cannot stall a handshake.
+func (s *Server) clusterClientCAConfig(base *tls.Config) *tls.Config {
+	if base == nil || !s.isClusterMode() {
+		return base
+	}
+	s.startClusterClientCARefresh()
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.loaded || len(c.bundles) == 0 {
+		return base
+	}
+	if c.base == base && c.cfg != nil {
+		return c.cfg
+	}
+	var pool *x509.CertPool
+	if base.ClientCAs != nil {
+		pool = base.ClientCAs.Clone()
+	} else {
+		pool = x509.NewCertPool()
+	}
+	for _, b := range c.bundles {
+		// Every cached bundle parsed when the refresh admitted it.
+		pool.AppendCertsFromPEM(b)
+	}
+	cfg := base.Clone()
+	cfg.ClientCAs = pool
+	c.base, c.cfg = base, cfg
+	return cfg
+}
+
+// startClusterClientCARefresh starts a background refresh when the cached set
+// is older than clusterClientCARefreshInterval and none is running.
+func (s *Server) startClusterClientCARefresh() {
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	if c.refreshing || (!c.checked.IsZero() && time.Since(c.checked) < clusterClientCARefreshInterval) {
+		c.mu.Unlock()
+		return
+	}
+	c.refreshing, c.checked = true, time.Now()
+	c.mu.Unlock()
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			c.refreshing = false
+			c.mu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), clusterClientCAListTimeout)
+		defer cancel()
+		if err := s.refreshClusterClientCAs(ctx); err != nil {
+			s.logger.Warnf("Refreshing cluster member client CAs: %v", err)
+		}
+	}()
+}
+
+// refreshClusterClientCAs re-reads the published bundles and the platform
+// shard's membership and caches the bundles of current members only. A
+// bundle that does not parse, or whose key names no node, is left out. When
+// this node leads the platform shard it deletes the bundles of removed
+// members. A list or membership error, or an empty membership, keeps the
+// last good set and is returned.
+func (s *Server) refreshClusterClientCAs(ctx context.Context) error {
+	src := s.clusterClientCASource()
+	entries, err := src.bundles(ctx)
+	if err != nil {
+		return fmt.Errorf("list published cluster client CAs, keeping the last good set: %w", err)
+	}
+	members, err := src.members(ctx)
+	if err != nil {
+		return fmt.Errorf("read cluster membership, keeping the last good client CA set: %w", err)
+	}
+	if len(members.ids) == 0 {
+		return fmt.Errorf("platform shard %d membership is empty, keeping the last good client CA set", qbshards.PlatformShardID)
+	}
+
+	var trusted [][]byte
+	var removed []string
+	for key, b := range entries {
+		id, ok := parseClusterClientCAKey(key)
+		if !ok {
+			s.logger.Warnf("Ignoring a published cluster client CA under an unrecognised key %q", key)
+			continue
+		}
+		if !members.ids[id] {
+			removed = append(removed, key)
+			continue
+		}
+		if !x509.NewCertPool().AppendCertsFromPEM(b) {
+			s.logger.Warnf("Ignoring the published cluster client CA %q: it is not parsable", key)
+			continue
+		}
+		trusted = append(trusted, b)
+	}
+	sort.Slice(trusted, func(i, j int) bool { return bytes.Compare(trusted[i], trusted[j]) < 0 })
+	h := sha256.New()
+	for _, b := range trusted {
+		h.Write(b)
+		h.Write([]byte{0})
+	}
+	var sum [sha256.Size]byte
+	copy(sum[:], h.Sum(nil))
+
+	c := &s.clusterClientCAs
+	c.mu.Lock()
+	if !c.loaded || c.sum != sum {
+		c.bundles, c.sum, c.base, c.cfg = trusted, sum, nil, nil
+	}
+	c.loaded = true
+	c.mu.Unlock()
+
+	if len(removed) == 0 || s.config == nil || members.leader == 0 || members.leader != s.config.Raft.NodeID {
+		return nil
+	}
+	sort.Strings(removed)
+	var errs []error
+	for _, key := range removed {
+		if err := src.remove(ctx, key); err != nil {
+			errs = append(errs, fmt.Errorf("delete the published client CA %s of a removed cluster member: %w", key, err))
+			continue
+		}
+		s.logger.Infof("Deleted the published client CA %s of a removed cluster member", key)
+	}
+	return errors.Join(errs...)
+}

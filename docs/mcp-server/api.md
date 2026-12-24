@@ -211,6 +211,8 @@ The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicb
 - `quicbaas_fleet_*` — fleet nodes and placement declarations
 - `quicbaas_scheduler_*` — scheduler nodes, jobs and placements
 - `quicbaas_registry_*` — service registry: register, renew, resolve, watch
+- `quicbaas_services_*` — the service plane: deploy, redeploy, undeploy,
+  start, stop, resume and restart a tenant's signed services
 
 ### Identity, sessions and access
 
@@ -268,6 +270,7 @@ served by go-xkms's module and documented there:
 - `quicbaas_agents_*` — agent definitions
 - `quicbaas_agent_account_*` — agent accounts and their sessions
 - `quicbaas_agent_pools_*` — agent pools
+- `quicbaas_policy_documents_*` — a tenant's signed policy documents (put, get)
 - `prompt_get`, `prompt_put`, `prompt_list`, `prompt_history`, `prompt_diff`,
   `prompt_effective`, `prompt_reset`, `prompt_rollback` — the prompt store
 

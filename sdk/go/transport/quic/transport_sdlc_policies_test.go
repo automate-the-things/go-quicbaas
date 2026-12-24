@@ -26,9 +26,9 @@ import (
 	sdlcclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/sdlc"
 )
 
-// TestRequest_ARebindOverHTTP3KeepsTheTrainAndClustering is the QUIC half of
-// the rebind regression for the throughput policies.
-func TestRequest_ARebindOverHTTP3KeepsTheTrainAndClustering(t *testing.T) {
+// TestRequest_ARebindOverHTTP3KeepsClustering is the QUIC half of the rebind
+// regression for the clustering policy.
+func TestRequest_ARebindOverHTTP3KeepsClustering(t *testing.T) {
 	var mu sync.Mutex
 	var held []byte
 	addr, shutdown := startTestHTTP3Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,8 +53,8 @@ func TestRequest_ARebindOverHTTP3KeepsTheTrainAndClustering(t *testing.T) {
 	ctx := context.Background()
 	want := sdlcclient.ProjectBinding{
 		ProjectID:  "p1",
-		MergeTrain: sdlcclient.MergeTrainPolicy{Disabled: true, MaxSize: 7},
 		Clustering: sdlcclient.ClusteringPolicy{MaxSize: 3},
+		OpenPRCap:  3,
 	}
 	_, err = tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlcclient.BindRequest{ProjectID: "p1", Binding: want})
 	require.NoError(t, err)
@@ -63,8 +63,8 @@ func TestRequest_ARebindOverHTTP3KeepsTheTrainAndClustering(t *testing.T) {
 	rebound, err := tr.Request(ctx, "quicbaas.SDLC", "Bind", &sdlcclient.BindRequest{ProjectID: "p1", Binding: *read.(*sdlcclient.ProjectBinding)})
 	require.NoError(t, err)
 	got := rebound.(*sdlcclient.ProjectBinding)
-	assert.Equal(t, want.MergeTrain, got.MergeTrain)
 	assert.Equal(t, want.Clustering, got.Clustering)
+	assert.Equal(t, 3, got.OpenPRCap, "open_pr_cap after a rebind")
 }
 
 // TestRequest_APausedBindOverHTTP3SendsPaused: the paused flag reaches the

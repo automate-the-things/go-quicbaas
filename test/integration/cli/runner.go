@@ -18,6 +18,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -377,7 +378,11 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// CLI gets the chance to emit a clean timeout error, and bounds the wait
 	// for its output pipes. A call that runs past its deadline fails the test
 	// below, naming the command and the elapsed time.
-	stdout, stderr, _, err = runWithDeadline(timeout, r.binary, args, env, nil)
+	var stdin io.Reader
+	if cmd.Stdin != "" {
+		stdin = strings.NewReader(cmd.Stdin)
+	}
+	stdout, stderr, _, err = runWithDeadline(timeout, r.binary, args, env, stdin)
 
 	r.t.Logf("[%s] %s %s", r.transport, r.binary, strings.Join(args, " "))
 	if stdout != "" {

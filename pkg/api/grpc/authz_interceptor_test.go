@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -110,6 +111,9 @@ func TestGRPCResourceAndAction_Mapped(t *testing.T) {
 		{"/quicbaas.project.v1.ProjectService/GetProjectByName", "project", "read"},
 		{"/quicbaas.ollama.v1.OllamaService/Embed", "ollama", "embed"},
 		{"/quicbaas.ollama.v1.OllamaService/GetModelInfo", "ollama", "model_info"},
+		// RAG takes rag:query, as on REST and MCP (#1611).
+		{"/quicbaas.rag.v1.RAGService/Query", "rag", "query"},
+		{"/quicbaas.rag.v1.RAGService/BuildContext", "rag", "query"},
 		// Embedding mirrors REST /api/v1/embedding and the MCP embedding tools.
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate", "embedding", "embed"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate", "embedding", "embed"},
@@ -135,10 +139,9 @@ func TestGRPCResourceAndAction_Mapped(t *testing.T) {
 
 func TestGRPCResourceAndAction_Unmapped(t *testing.T) {
 	// Surfaces with no qrdb permission family must be unmapped (default-deny).
-	// Agent runtime and RAG remain unregistered after Stage 0.5.
+	// Agent runtime remains unregistered after Stage 0.5.
 	for _, m := range []string{
 		"/quicbaas.fleet.v1.FleetRuntime/DoThing",
-		"/quicbaas.rag.v1.RAGService/Query",
 		"/quicbaas.unknown.v1.Mystery/DoThing",
 	} {
 		_, _, ok := grpcResourceAndAction(m)
@@ -573,6 +576,25 @@ func TestGRPCPermissions_EveryMethodMapped(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestGRPCPermissions_DEKManagementRetired pins that the path-addressed
+// DEKManagement service is retired and not mounted: it is absent from the
+// broker's service list and carries no permission rows, so default-deny
+// covers any call that still names it.
+func TestGRPCPermissions_DEKManagementRetired(t *testing.T) {
+	for _, desc := range brokerServiceDescs {
+		if desc.ServiceName == "quicbaas.kms.v1.DEKManagement" {
+			t.Errorf("brokerServiceDescs still lists the retired service %q", desc.ServiceName)
+		}
+	}
+	for method := range grpcMethodPermissions {
+		if strings.HasPrefix(method, "/quicbaas.kms.v1.DEKManagement/") {
+			t.Errorf("grpcMethodPermissions still maps the retired method %q", method)
+		}
+	}
+	_, _, mapped := grpcResourceAndAction("/quicbaas.kms.v1.DEKManagement/CreateDEK")
+	assert.False(t, mapped, "a retired DEKManagement method must resolve unmapped (default-deny)")
 }
 
 // TestValidatorGRPCStatus_Mapping pins the error -> code mapping fail-closed.

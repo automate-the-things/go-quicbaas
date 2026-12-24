@@ -234,41 +234,6 @@ func sdlcSetSpec() prompts.SetSpec {
 				},
 			},
 			{
-				Name: "train_ejected",
-				Description: "how a pull request the merge train ejected for a red pipeline is sent back to its " +
-					"worker, with the train's failure",
-				Default: sdlcDefaults["train_ejected"],
-				Variables: []prompts.Variable{
-					{Name: "train", Description: "the train's number", Required: true},
-					{Name: "target", Description: "the branch the train lands on", Required: true},
-					{Name: "findings", Description: "the train's red pipeline, rendered as the gate renders its own", Required: true},
-				},
-			},
-			{
-				Name: "train_review_refused",
-				Description: "how a pull request the merge train carried alone, and whose train its reviewer refused, " +
-					"is sent back to its worker with the review",
-				Default: sdlcDefaults["train_review_refused"],
-				Variables: []prompts.Variable{
-					{Name: "train", Description: "the train's number", Required: true},
-					{Name: "target", Description: "the branch the train lands on", Required: true},
-					{Name: "findings", Description: "what the train's reviewer wrote", Required: true},
-				},
-			},
-			{
-				Name: "train_review",
-				Description: "what a merge train's reviewer is told in place of an issue: the changes the train carries, " +
-					"that each was approved on its own, and that how they combine is what is left to judge",
-				Default: sdlcDefaults["train_review"],
-				Variables: []prompts.Variable{
-					{Name: "train", Description: "the train's number", Required: true},
-					{Name: "target", Description: "the branch the train lands on", Required: true},
-					{Name: "base", Description: "the target commit the train was built on", Required: true},
-					{Name: "members", Description: "one line per change: its pull request, title, branch and approved head", Required: true},
-					{Name: "issues", Description: "the issues the changes close between them, or \"none\"", Required: true},
-				},
-			},
-			{
 				Name:        "changes_requested",
 				Description: "one reviewer's refusal, for the worker's next round",
 				Default:     sdlcDefaults["changes_requested"],

@@ -9,8 +9,10 @@ QuicBaaS exposes six transports — REST, gRPC, QUIC, MCP, Unix, and
 **embedded**. The first five reach the server through a network
 listener. Embedded mode does not: the SDK client lives in the same
 process as `*server.Server`, and every method call resolves directly to
-in-memory state. go-qrdb itself is embedded only: it always runs inside
+in-memory state. go-qrdb itself is embedded today: it runs inside
 the server process, and no transport reaches a separate go-qrdb daemon.
+A dedicated go-qrdb or go-xkms cluster behind the same client is SPEC rows
+`remote-qrdb` and `remote-xkms`.
 
 Embedded mode is the foundation of:
 

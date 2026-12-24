@@ -68,6 +68,9 @@ var nonGatingJobs = map[string]bool{
 	// ci-template v1.81: the failure-issue job calls failure-issue.yml on a
 	// schedule run only; it is not in CI Gate's needs and is not required.
 	"failure-issue": true,
+	// ci-template v1.86.0: the merge queue sweep (merge_group only; it
+	// cancels superseded group runs) is outside the gate.
+	"queue-sweep": true,
 }
 
 // gateNeeds returns the jobs listed in the gate job's `needs: [...]` line.
@@ -474,8 +477,26 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 			if !strings.Contains(cond, "(github.event_name == 'pull_request' || github.event_name == 'merge_group')") || !strings.Contains(cond, verdictRun) {
 				t.Errorf("job %q is tagged diff but its `if:` (%s) is not pull_request and merge_group only, on the guard's run", j, cond)
 			}
+		case "once":
+			// ci-template v1.85.0: the toolchain job hands the run's one
+			// toolchain image to the jobs, GitHub-hosted, when the toolchain
+			// jobs run hosted: on a hit it takes main's image with one pull,
+			// on a miss it builds it once, so its `if:` does not depend on
+			// the hit; a skip passes.
+			for _, term := range []string{
+				"github.server_url == 'https://github.com'",
+				verdictRun,
+				"!contains(needs.preflight.outputs.runner_docker, 'self-hosted')",
+			} {
+				if !strings.Contains(cond, term) {
+					t.Errorf("job %q is tagged once but its `if:` (%s) lacks %s", j, cond, term)
+				}
+			}
+			if strings.Contains(cond, "toolchain_hit") {
+				t.Errorf("job %q is tagged once but its `if:` (%s) depends on toolchain_hit; it runs on a hit and a miss", j, cond)
+			}
 		default:
-			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full, nightly or diff",
+			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full, nightly, diff or once",
 				j, gateJobName, tiers[j])
 		}
 	}
@@ -690,7 +711,7 @@ var stageInvocations = []struct {
 		{role: "secure-analyzer integration-tagged", count: 1, cmd: regexp.MustCompile(`secure-analyzer\.sh integration-tagged `), tags: secureTags},
 		{role: "secure-analyzer hardware-unit", count: 1, cmd: regexp.MustCompile(`secure-analyzer\.sh hardware-unit `), tags: secureTags},
 		{role: "secure-analyzer hardware-integration", count: 1, cmd: regexp.MustCompile(`secure-analyzer\.sh hardware-integration `), tags: secureTags},
-		{role: "secure-analyzer self-test", count: 1, cmd: regexp.MustCompile(`scripts/secure-analyzer_test\.sh `), tags: selfTestTags},
+		{role: "secure-analyzer self-test", count: 3, cmd: regexp.MustCompile(`scripts/secure-analyzer_test\.sh `), tags: selfTestTags},
 		{role: "golangci-lint run", count: 1, cmd: regexp.MustCompile(`golangci-lint run `), tags: golangciTags},
 	}},
 	{target: "gosec", invocations: []stageInvocation{

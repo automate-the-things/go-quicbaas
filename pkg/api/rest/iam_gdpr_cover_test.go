@@ -71,6 +71,9 @@ func setupGDPRHandler(t *testing.T) (*IAMHandler, func()) {
 	server, err := NewServer(mockSvc.MockQuicBaaS, cfg, log)
 	require.NoError(t, err)
 	server.service = mockSvc
+	// The caller holds every permission it is asked for; tests of a denial
+	// bind their own authorizer.
+	server.SetBarrierScopeAuthorizer(&deleteGrantAuthorizer{allow: true})
 
 	handler := NewIAMHandler(IAMHandlerDependencies{Server: server})
 	return handler, func() { server.Close() }
