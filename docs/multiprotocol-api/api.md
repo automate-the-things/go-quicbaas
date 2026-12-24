@@ -1266,10 +1266,6 @@ service QuicBaaS {
   rpc Query(QueryRequest) returns (stream QueryResponse);
   rpc ScanIndex(ScanRequest) returns (stream ScanResponse);
 
-  // Cluster Management
-  rpc ClusterStatus(ClusterStatusRequest) returns (ClusterStatusResponse);
-  rpc GetLeader(GetLeaderRequest) returns (GetLeaderResponse);
-
   // Time-Series Operations
   rpc Aggregate(AggregateRequest) returns (AggregateResponse);
   rpc TimeSeriesQuery(TimeSeriesQueryRequest) returns (stream TimeSeriesQueryResponse);
@@ -1696,28 +1692,8 @@ for {
 
 #### Cluster Status
 
-```go
-req := &proto.ClusterStatusRequest{
-    IncludeMetrics: true,
-}
-
-resp, err := client.ClusterStatus(ctx, req)
-if err != nil {
-    log.Fatal(err)
-}
-
-fmt.Printf("Cluster ID: %s\n", resp.ClusterId)
-for _, node := range resp.Nodes {
-    fmt.Printf("Node %d: %s (Leader: %v, Health: %s)\n",
-        node.NodeId, node.Address, node.IsLeader, node.HealthStatus)
-}
-```
-
-**Response Fields:**
-- `cluster_id` (string) - Unique cluster identifier
-- `nodes` ([]NodeInfo) - Information about all nodes
-- `shards` ([]ShardInfo) - Information about all shards
-- `timestamp` (int64) - Status collection time (Unix nanoseconds)
+The `QuicBaaS` gRPC service has no cluster call. Cluster status and membership
+are go-qrdb's; see [Cluster Operations](#cluster-operations).
 
 #### Batch Put
 
