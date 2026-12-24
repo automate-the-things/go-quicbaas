@@ -12,7 +12,7 @@ import (
 )
 
 func TestLaunchEnv_ReplacesTheInheritedNotifySocketAndWatchdog(t *testing.T) {
-	base := []string{"PATH=/bin", NotifySocketEnv + "=/old.sock", WatchdogUsecEnv + "=1", "HOME=/"}
+	base := []string{"PATH=/bin", NotifySocketEnv + "=/old.sock", WatchdogUsecEnv + "=1", "HOME=/", watchdogPidEnv + "=1"}
 	spec := Spec{
 		Definition:   Definition{Name: "a", Watchdog: 1500 * time.Millisecond},
 		NotifySocket: "/new.sock",
@@ -28,7 +28,7 @@ func TestLaunchEnv_ReplacesTheInheritedNotifySocketAndWatchdog(t *testing.T) {
 }
 
 func TestLaunchEnv_NoWatchdogAndNoSocketDropBoth(t *testing.T) {
-	base := []string{NotifySocketEnv + "=/old.sock", WatchdogUsecEnv + "=1", "A=b"}
+	base := []string{NotifySocketEnv + "=/old.sock", WatchdogUsecEnv + "=1", "A=b", watchdogPidEnv + "=1"}
 	got := launchEnv(base, Spec{Definition: Definition{Name: "a"}})
 	if !slices.Equal(got, []string{"A=b"}) {
 		t.Fatalf("launchEnv = %q, want [A=b]", got)
