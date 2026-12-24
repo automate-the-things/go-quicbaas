@@ -25,6 +25,7 @@ package main
 
 import (
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -86,9 +87,15 @@ func addPINFlags(cmd *cobra.Command, note string, inputs ...pinInput) {
 // is built with a nil target, so resolvePINs never consults a flag value.
 func addPINFileFlags(cmd *cobra.Command, note string, inputs ...pinInput) {
 	for _, in := range inputs {
-		cmd.Flags().String(in.fileFlag, "",
-			"Read the "+in.label+" from this file; - reads standard input ("+
-				note+"or set "+in.envs[0]+")")
+		usage := "Read the " + in.label + " from this file; - reads standard input"
+		clause := strings.TrimSuffix(note, "; ")
+		if len(in.envs) > 0 {
+			clause = note + "or set " + in.envs[0]
+		}
+		if clause != "" {
+			usage += " (" + clause + ")"
+		}
+		cmd.Flags().String(in.fileFlag, "", usage)
 	}
 }
 
