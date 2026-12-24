@@ -407,11 +407,8 @@ func postLoginWithCert(ctx context.Context, baseURL string, certPEM, keyPEM []by
 	}
 
 	client := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig:     tlsCfg,
-			TLSHandshakeTimeout: 10 * time.Second,
-		},
+		Timeout:   30 * time.Second,
+		Transport: newHelperTransport(tlsCfg),
 	}
 
 	// This helper logs in at quicbaas's OIDC-session PIVLogin,
