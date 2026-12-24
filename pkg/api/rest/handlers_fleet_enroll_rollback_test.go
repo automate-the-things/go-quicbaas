@@ -196,10 +196,12 @@ func TestHandleAgentRegister_FailedEnrolmentKeepsAConcurrentWinnersCredentials(t
 func TestLockFleetNodeEnrolment_SerializesOneIdentity(t *testing.T) {
 	release := lockFleetNodeEnrolment("acme", "node-a")
 	acquired := make(chan struct{})
+	released := make(chan struct{})
 	go func() {
 		r := lockFleetNodeEnrolment("acme", "node-a")
 		close(acquired)
 		r()
+		close(released)
 	}()
 	other := lockFleetNodeEnrolment("acme", "node-b")
 	other()
@@ -210,6 +212,8 @@ func TestLockFleetNodeEnrolment_SerializesOneIdentity(t *testing.T) {
 	}
 	release()
 	<-acquired
+	// The table is inspected only once the second holder has released.
+	<-released
 	fleetEnrolmentLocks.mu.Lock()
 	defer fleetEnrolmentLocks.mu.Unlock()
 	assert.Empty(t, fleetEnrolmentLocks.locks)
