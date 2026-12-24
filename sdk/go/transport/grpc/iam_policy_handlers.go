@@ -607,6 +607,9 @@ func (h *iamHandler) handleListApps(ctx context.Context, client iampb.IAMService
 	requestData, _ := getMap(reqMap, "request")
 
 	pageSize, _ := getInt(requestData, "page_size")
+	if pageSize <= 0 {
+		return listAllApps(ctx, client, tenantID)
+	}
 
 	pbReq := &iampb.ListAppsRequest{
 		TenantId: tenantID,
@@ -628,6 +631,55 @@ func (h *iamHandler) handleListApps(ctx context.Context, client iampb.IAMService
 	return &iam.ListAppsResponse{
 		Applications: apps,
 		TotalCount:   int(resp.Total),
+	}, nil
+}
+
+// appListPageSize is the page size listAllApps requests.
+const appListPageSize = 1000
+
+// listAllApps reads every page of a tenant's application list. The SDK's
+// App().List has no paging parameter and promises the whole list, while the
+// server returns 100 applications to a request without a limit. A page
+// shorter than requested does not end the walk, since a server may cap the
+// limit lower: it ends at the reply's Total, which is above the end of the
+// page while more applications follow, or at a page with nothing new.
+func listAllApps(ctx context.Context, client iampb.IAMServiceClient, tenantID string) (interface{}, error) {
+	apps := []iam.Application{}
+	seen := map[string]bool{}
+	for offset := 0; ; {
+		resp, err := client.ListApps(ctx, &iampb.ListAppsRequest{
+			TenantId: tenantID,
+			Limit:    appListPageSize,
+			Offset:   int32(offset),
+		})
+		if err != nil {
+			return nil, convertGRPCError(err, "handleListApps")
+		}
+
+		foundNew := false
+		for _, a := range resp.Apps {
+			app := convertProtoAppToSDK(a)
+			if app == nil {
+				continue
+			}
+			if app.ClientID != "" {
+				if seen[app.ClientID] {
+					continue
+				}
+				seen[app.ClientID] = true
+				foundNew = true
+			}
+			apps = append(apps, *app)
+		}
+		offset += len(resp.Apps)
+		if !foundNew || offset >= int(resp.Total) {
+			break
+		}
+	}
+
+	return &iam.ListAppsResponse{
+		Applications: apps,
+		TotalCount:   len(apps),
 	}, nil
 }
 
