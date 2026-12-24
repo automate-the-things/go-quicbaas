@@ -1353,6 +1353,13 @@ func (s *Server) startSecrets() error {
 	// process-local sync.Mutex keyed by secret path, which is correct for
 	// single-node deployments. Distributed locking via qrdb's lock.Service
 	// can be wired here in a future phase for multi-node cluster mode.
+	atRestEncrypted, err := secretsAtRestEncrypted(s.config)
+	if err != nil {
+		return api.NewOperationFailedError("resolve secrets seal state", err)
+	}
+	if !atRestEncrypted {
+		s.logger.Warn("Secrets require a configured seal: secret reads and writes are refused until seal.enabled is true with a strategy other than none")
+	}
 	logAdapter := logger.NewAdapter(s.logger)
 	secretsMgr, err := newSecretsMgr(&secrets.ManagerOptions{
 		Backend: backend,
@@ -1360,7 +1367,8 @@ func (s *Server) startSecrets() error {
 		Locker:  nil,
 		// Bounds the versions each secret keeps; scheduled rotations
 		// write a version per interval, so without it they grow forever.
-		MaxVersions: secretsMaxVersions(s.config),
+		MaxVersions:     secretsMaxVersions(s.config),
+		AtRestEncrypted: atRestEncrypted,
 	})
 	if err != nil {
 		return api.NewOperationFailedError("create secrets manager", err)

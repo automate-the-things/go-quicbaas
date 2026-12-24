@@ -270,6 +270,9 @@ func (s *secretsService) StoreSecret(ctx context.Context, req *StoreSecretReques
 	// Store the secret; the backend assigns its version.
 	version, err := s.storeSecretVersion(ctx, path, scopedPath, secretData, metadata, opts)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("store", "store_failed").Inc()
 		}
@@ -441,6 +444,9 @@ func (s *secretsService) GetSecret(ctx context.Context, req *GetSecretRequest) (
 	}
 
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get", "not_found").Inc()
 		}
@@ -571,6 +577,9 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	// List secrets from secrets manager with tenant-scoped prefix
 	paths, err := s.secretsManager.List(ctx, scopedPrefix)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("list", "list_failed").Inc()
 		}
@@ -592,6 +601,9 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 		// Get metadata for each secret
 		_, metadata, err := s.secretsManager.Get(ctx, path)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			continue // Skip secrets we can't read
 		}
 
@@ -792,6 +804,9 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	}
 	data, metadata, err := s.secretsManager.GetVersion(ctx, scopedID, versionNumber)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_version", "not_found").Inc()
 		}
@@ -844,6 +859,9 @@ func (s *secretsService) GetSecretVersion(ctx context.Context, req *GetSecretVer
 	// A version pruned between the two reads is reported not-found.
 	record, err := s.secretVersionRecord(ctx, scopedID, versionNumber)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_version", "list_failed").Inc()
 		}
@@ -1164,6 +1182,9 @@ func (s *secretsService) RollbackSecret(ctx context.Context, req *RollbackSecret
 		return nil, err
 	}
 	if err := s.secretsManager.Rollback(ctx, scopedID, targetVersion); err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("rollback", "rollback_failed").Inc()
 		}
@@ -1282,6 +1303,9 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 	for attempt := 0; attempt < manualRotationWriteAttempts; attempt++ {
 		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
+			if sealRefusal(err) {
+				return 0, 0, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("rotate", "not_found").Inc()
 			}
@@ -1314,6 +1338,9 @@ func (s *secretsService) rotateSecretIfCurrent(ctx context.Context, req *RotateS
 			err = &SecretVersionNotReportedError{Operation: "write", SecretID: req.SecretID}
 		}
 		if err != nil {
+			if sealRefusal(err) {
+				return 0, 0, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("rotate", "store_failed").Inc()
 			}
@@ -1427,6 +1454,9 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
 		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "not_found").Inc()
 			}
@@ -1475,6 +1505,9 @@ func (s *secretsService) storeRotationPolicy(ctx context.Context, req *SetRotati
 			continue
 		}
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("set_rotation_policy", "update_failed").Inc()
 			}
@@ -1541,6 +1574,9 @@ func (s *secretsService) GetRotationPolicy(ctx context.Context, req *GetRotation
 	// Get secret metadata using tenant-scoped ID
 	_, metadata, err := s.secretsManager.Get(ctx, scopedID)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_rotation_policy", "not_found").Inc()
 		}
@@ -1668,6 +1704,9 @@ func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecre
 	for attempt := 0; attempt < rotationPolicyWriteAttempts; attempt++ {
 		data, metadata, lifetime, err := s.readSecretForWrite(ctx, scopedID)
 		if err != nil {
+			if sealRefusal(err) {
+				return "", err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("update_status", "not_found").Inc()
 			}
@@ -1703,6 +1742,9 @@ func (s *secretsService) storeSecretStatus(ctx context.Context, req *UpdateSecre
 			continue
 		}
 		if err != nil {
+			if sealRefusal(err) {
+				return "", err
+			}
 			if s.metrics != nil {
 				s.metrics.operationErrors.With("update_status", "update_failed").Inc()
 			}
@@ -2072,6 +2114,9 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 	// List secrets with tenant-scoped prefix
 	paths, err := s.secretsManager.List(ctx, scopedPrefix)
 	if err != nil {
+		if sealRefusal(err) {
+			return nil, err
+		}
 		if s.metrics != nil {
 			s.metrics.operationErrors.With("get_by_prefix", "list_failed").Inc()
 		}
@@ -2102,6 +2147,9 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 
 		data, meta, err := s.secretsManager.Get(ctx, path)
 		if err != nil {
+			if sealRefusal(err) {
+				return nil, err
+			}
 			// Skip secrets we can't read
 			if s.logger != nil {
 				s.logger.WithFields(map[string]interface{}{
@@ -2478,4 +2526,9 @@ func secretLookupCode(err error) errors.ErrorCode {
 	default:
 		return errors.ErrUnavailable
 	}
+}
+
+// sealRefusal reports a secrets Manager refusal for want of a configured seal; it is returned to the caller unchanged.
+func sealRefusal(err error) bool {
+	return stderrors.Is(err, secrets.ErrAtRestEncryptionRequired)
 }

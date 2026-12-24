@@ -45,6 +45,9 @@ type RESTClient struct {
 	logger     *logger.Logger
 	// namedTenant is sent as X-Tenant-ID on every request (WithNamedTenant).
 	namedTenant string
+	// authToken is sent as a bearer in Authorization on every request
+	// (WithAuthToken). It is never logged.
+	authToken string
 }
 
 // ClientOption configures the REST client.
@@ -134,6 +137,23 @@ func WithNamedTenant(tenantID string) ClientOption {
 func (c *RESTClient) setNamedTenant(req *http.Request) {
 	if c.namedTenant != "" {
 		req.Header.Set("X-Tenant-ID", c.namedTenant)
+	}
+}
+
+// WithAuthToken sends token as "Authorization: Bearer <token>" on every
+// request, so the server authenticates the caller's session. An empty token
+// sends no Authorization header.
+func WithAuthToken(token string) ClientOption {
+	return func(c *RESTClient) error {
+		c.authToken = token
+		return nil
+	}
+}
+
+// setAuthToken sends the client's session token (WithAuthToken) as a bearer.
+func (c *RESTClient) setAuthToken(req *http.Request) {
+	if c.authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.authToken)
 	}
 }
 
@@ -716,6 +736,7 @@ func (c *RESTClient) WatchSecretsByPrefix(ctx context.Context, req *service.Watc
 	httpReq.Header.Set("Cache-Control", "no-cache")
 	httpReq.Header.Set("Connection", "keep-alive")
 	c.setNamedTenant(httpReq)
+	c.setAuthToken(httpReq)
 
 	// Execute request
 	resp, err := c.httpClient.Do(httpReq)
@@ -1255,6 +1276,7 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 	}
 	req.Header.Set("Accept", "application/json")
 	c.setNamedTenant(req)
+	c.setAuthToken(req)
 
 	// Execute request
 	resp, err := c.httpClient.Do(req)
