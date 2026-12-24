@@ -1737,13 +1737,14 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 	if req.ContainerConfig != nil {
 		containerMounts = req.ContainerConfig.Mounts
 	}
-	effectiveNetwork, launchErr := s.authorizeSandboxLaunch(ctx, backend, sandboxLaunch{
+	launch := sandboxLaunch{
 		extraMounts:      req.ExtraMounts,
 		workDir:          workDir,
 		containerMounts:  containerMounts,
 		mode:             effectiveMode,
 		requestedNetwork: containerConfigNetwork(req),
-	})
+	}
+	effectiveNetwork, launchErr := s.authorizeSandboxLaunch(ctx, backend, launch)
 	if launchErr != nil {
 		return nil, launchErr
 	}
@@ -1876,7 +1877,16 @@ func (s *agentServiceImpl) SpawnSession(ctx context.Context, req *SpawnSessionRe
 
 	session, backend, err := callResolvingRetired(backend,
 		func() (AgentBackend, error) {
-			return s.resolveRetiredSpawnBackend(ctx, req, sessionHost, spawnedOnAgent)
+			next, resolveErr := s.resolveRetiredSpawnBackend(ctx, req, sessionHost, spawnedOnAgent)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			// The node enrolled again and may report another sandbox network,
+			// which the tenant's policy has not decided yet.
+			if _, authErr := s.authorizeSandboxLaunch(ctx, next, launch); authErr != nil {
+				return nil, authErr
+			}
+			return next, nil
 		},
 		func(b AgentBackend) (*Session, error) { return b.Spawn(ctx, spawnReq) })
 	if err != nil {
