@@ -8,7 +8,8 @@
 # their own go test -timeout, and no package's go test is given -failfast.
 # The untimed pre-build runs once, before the first package, over every
 # package with -exec /bin/true; it logs the binaries it built, and when it
-# fails the run exits 1 but every package still runs.
+# fails the run exits 1 but every package still runs. With
+# QUICBAAS_PREBUILD_ONLY=1 only the pre-build runs, and its exit is the run's.
 # A cli top-level test that runs past CLI_TEST_LIMIT_SECONDS is named and
 # stopped with SIGQUIT (a fail), a finished test is not, and other packages
 # get no per-test watchdog. A cli-N QUICBAAS_TEST_SHARD runs the cli package
@@ -296,8 +297,8 @@ want_run=$(sh "$here/shard_packages.sh" --run cli-2)
 grep -qF -- " -run $want_run example/integration/cli" "$tmp/ran.args" ||
 	fail "cli-2 shard: go test did not carry shard_packages.sh --run cli-2"
 
-# (xix) Shard rest, and no shard, run the cli package with no -run.
-for s in rest -; do
+# (xix) Shard rest1, and no shard, run the cli package with no -run.
+for s in rest1 -; do
 	run_shard "$s" "" || fail "shard '$s': exit $?, want 0"
 	if grep -qF -- '-run' "$tmp/ran.args"; then
 		fail "shard '$s': a -run flag was passed: '$(cat "$tmp/ran.args")'"
@@ -322,6 +323,18 @@ script_under_test=$tmp/fx/run_packages.sh run_shard cli-2 "" || status=$?
 grep -q '^package example/integration/cli: [0-9]*s fail$' "$tmp/out" ||
 	fail "cli-2 without its files: cli not reported as fail: '$(cat "$tmp/out")'"
 
+# (xxii) QUICBAAS_PREBUILD_ONLY=1 runs the pre-build only: no package runs and
+# the exit status is the pre-build's.
+for want in 0 3; do
+	rm -f "$tmp/ran.prebuild"
+	: >"$tmp/ran"
+	status=0
+	PATH="$tmp/bin:$PATH" STUB_RAN="$tmp/ran" STUB_GO_PREBUILD_EXIT=$want QUICBAAS_PREBUILD_ONLY=1 \
+		sh "$script" "$tmp/log" "integration" "" example/a example/b >"$tmp/out" 2>&1 || status=$?
+	[ "$status" = "$want" ] || fail "prebuild only: exit $status, want $want"
+	[ -s "$tmp/ran.prebuild" ] || fail "prebuild only (exit $want): no pre-build ran"
+	[ ! -s "$tmp/ran" ] || fail "prebuild only (exit $want): ran '$(ran)'"
+done
 # Too few arguments are refused, in both modes.
 if sh "$script" --filter "$tmp/log" integration 2>/dev/null; then
 	fail "a --filter call without a filter was accepted"

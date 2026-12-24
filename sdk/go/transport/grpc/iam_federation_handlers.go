@@ -49,6 +49,9 @@ func (h *iamHandler) handleCreateProvider(ctx context.Context, client iampb.Fede
 	if !ok {
 		return nil, errors.NewInvalidInput("handleCreateProvider", "invalid request type")
 	}
+	if err := refuseEmailDomains(req, reqMap, "handleCreateProvider"); err != nil {
+		return nil, err
+	}
 
 	tenantID, _ := getString(reqMap, "tenant_id")
 	providerID, _ := getString(reqMap, "provider_id")
@@ -115,6 +118,9 @@ func (h *iamHandler) handleUpdateProvider(ctx context.Context, client iampb.Fede
 	if !ok {
 		return nil, errors.NewInvalidInput("handleUpdateProvider", "invalid request type")
 	}
+	if err := refuseEmailDomains(req, reqMap, "handleUpdateProvider"); err != nil {
+		return nil, err
+	}
 
 	tenantID, _ := getString(reqMap, "tenant_id")
 	providerID, _ := getString(reqMap, "provider_id")
@@ -161,6 +167,33 @@ func (h *iamHandler) handleUpdateProvider(ctx context.Context, client iampb.Fede
 	}
 
 	return convertProtoProviderToSDK(resp), nil
+}
+
+// refuseEmailDomains refuses a request that names allowed email domains: the
+// gRPC provider messages have no field for them, and dropping the list would
+// silently configure a different provider than the caller asked for. Any
+// explicit list refuses, an empty one included (clearing the list is a change
+// too): a non-nil list on the typed options, whose JSON tag drops an empty
+// slice before reqMap is built, or the key's presence in a map request.
+func refuseEmailDomains(req interface{}, reqMap map[string]interface{}, op string) error {
+	explicit := false
+	switch r := req.(type) {
+	case *cli.UpdateProviderOptions:
+		explicit = r != nil && r.AllowedEmailDomains != nil
+	case cli.UpdateProviderOptions:
+		explicit = r.AllowedEmailDomains != nil
+	case *cli.CreateProviderOptions:
+		explicit = r != nil && r.AllowedEmailDomains != nil
+	case cli.CreateProviderOptions:
+		explicit = r.AllowedEmailDomains != nil
+	}
+	if _, ok := reqMap["allowed_email_domains"]; ok {
+		explicit = true
+	}
+	if explicit {
+		return errors.NewInvalidInput(op, "allowed email domains cannot be set over the gRPC transport")
+	}
+	return nil
 }
 
 // handleDeleteProvider handles DeleteProvider requests.

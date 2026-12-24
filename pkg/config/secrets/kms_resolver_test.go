@@ -60,7 +60,77 @@ func (m *mockSecretsClient) GetSecret(ctx context.Context, secretID string) ([]b
 	if !ok {
 		return nil, NewSecretNotFoundError("mockSecretsClient.GetSecret", secretID, "local_kms")
 	}
-	return data, nil
+	// Hand out a fresh buffer, as a real KMS client does: the resolver
+	// owns and wipes what it is given.
+	return append([]byte(nil), data...), nil
+}
+
+// keepingKMSClient hands out a fresh plaintext buffer per call and keeps a
+// reference to it, so a test can see whether the resolver wiped it.
+type keepingKMSClient struct {
+	value  string
+	err    error
+	handed [][]byte
+}
+
+func (c *keepingKMSClient) hand() []byte {
+	b := []byte(c.value)
+	c.handed = append(c.handed, b)
+	return b
+}
+
+func (c *keepingKMSClient) GetSecret(context.Context, string) ([]byte, error) {
+	return c.hand(), c.err
+}
+
+func (c *keepingKMSClient) EnsureSecret(context.Context, string, int, string) ([]byte, error) {
+	return c.hand(), c.err
+}
+
+// TestLocalKMSResolver_WipesPlaintextBuffer: NewSecretValue copies the
+// plaintext into a sealed enclave, so the resolver must wipe the buffer the
+// KMS client returned, on the GetSecret and ensure paths, on success and on
+// error, while the sealed value keeps the secret.
+func TestLocalKMSResolver_WipesPlaintextBuffer(t *testing.T) {
+	const plaintext = "super-secret-plaintext-value"
+	for _, tc := range []struct {
+		name string
+		uri  string
+		err  error
+	}{
+		{"get success", "kms://config/app/key", nil},
+		{"ensure success", "kms://config/app/key?ensure=true&len=32&enc=base64", nil},
+		{"get error", "kms://config/app/key", errors.New("backend down")},
+		{"ensure error", "kms://config/app/key?ensure=true&len=32&enc=base64", errors.New("backend down")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &keepingKMSClient{value: plaintext, err: tc.err}
+			sv, err := NewLocalKMSResolver(client).Resolve(context.Background(), tc.uri)
+			if tc.err == nil {
+				if err != nil {
+					t.Fatalf("Resolve: %v", err)
+				}
+				if err := sv.WithBytes(func(b []byte) error {
+					if string(b) != plaintext {
+						t.Errorf("sealed value = %q, want the secret", b)
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("WithBytes: %v", err)
+				}
+			} else if err == nil {
+				t.Fatal("Resolve succeeded with a failing KMS client")
+			}
+			if len(client.handed) != 1 {
+				t.Fatalf("client handed %d buffers, want 1", len(client.handed))
+			}
+			for i, c := range client.handed[0] {
+				if c != 0 {
+					t.Fatalf("plaintext buffer byte %d = %q after Resolve, want wiped", i, c)
+				}
+			}
+		})
+	}
 }
 
 func TestLocalKMSResolver_Scheme(t *testing.T) {

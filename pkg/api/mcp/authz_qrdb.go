@@ -756,11 +756,12 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	//                                    session:* family is registered);
 	//   impersonation                 -> users:read / users:update (no
 	//                                    impersonation:* family is registered);
-	//   audit                         -> audit:query (filtered list, and the
+	//   audit                         -> audit:query (filtered list) /
+	//                                    audit:read / audit_events:delete (the
 	//                                    retention prune, whose executor
-	//                                    then requires audit:delete on the
+	//                                    checks audit_events:delete again on the
 	//                                    target tenant, as REST and embedded
-	//                                    do) / audit:read;
+	//                                    do);
 	//   delegated-admin assignments   -> roles:read / list / assign / unassign;
 	//   permission checks             -> permissions:resolve;
 	//   federation, gdpr and policies -> exactly their REST route's grant.
@@ -848,7 +849,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_impersonation_list":      {"users", "read"},
 	"quicbaas_iam_audit_query":             {"audit", "query"},
 	"quicbaas_iam_audit_get":               {"audit", "read"},
-	"quicbaas_iam_audit_delete":            {"audit", "query"},
+	"quicbaas_iam_audit_delete":            {"audit_events", "delete"},
 	"quicbaas_iam_admin_assignment_create": {"roles", "assign"},
 	"quicbaas_iam_admin_assignment_update": {"roles", "assign"},
 	"quicbaas_iam_admin_assignment_delete": {"roles", "unassign"},

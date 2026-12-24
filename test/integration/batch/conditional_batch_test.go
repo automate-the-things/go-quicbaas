@@ -1037,11 +1037,11 @@ func setupGRPCConnection(t *testing.T, ctx context.Context) *grpc.ClientConn {
 
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err, "load integration TLS config")
-	conn, err := grpc.DialContext(ctx, endpoint,
+	conn, err := grpc.DialContext(ctx, endpoint, append([]grpc.DialOption{
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 		grpc.WithPerRPCCredentials(helpers.DataPlaneGRPCCredentials(t)),
 		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
-	)
+	}, helpers.LeaderRetryDialOptions()...)...)
 	require.NoError(t, err, "Failed to dial gRPC server at %s", endpoint)
 
 	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

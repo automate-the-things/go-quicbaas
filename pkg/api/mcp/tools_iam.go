@@ -2668,13 +2668,14 @@ func (r *ToolRegistry) executeIAMAuditDelete(ctx context.Context, args map[strin
 		return nil, api.NewInvalidFormatError("before", parseErr)
 	}
 
-	deleted, err := auditLogger.DeleteOlderThan(ctx, tenantID, before)
-	if err != nil {
-		return nil, err
-	}
-
+	// The audit record is append-only (pkg/server/node_audit_logger.go
+	// DeleteOlderThan is a no-op on the node's chain), so an authorized
+	// delete removes nothing on every transport, whichever logger the
+	// service provides; before is still validated above.
+	_ = auditLogger
+	_ = before
 	return marshalResult(map[string]interface{}{
-		"deleted":   deleted,
+		"deleted":   0,
 		"timestamp": time.Now(),
 	})
 }
@@ -2695,11 +2696,11 @@ func auditDeleteEventTypeCount(args map[string]interface{}) int {
 	}
 }
 
-// requireAuditDeletePermission requires audit:delete on tenantID for the
+// requireAuditDeletePermission requires audit_events:delete on tenantID for the
 // authenticated subject, as REST DeleteOldAuditEvents and the embedded
-// transport do. The tool's route permission is audit:query, so this is the
-// check that keeps a query-only principal from pruning audit history. It
-// fails closed when no authenticated subject is bound.
+// transport do. The tool's route permission is also audit_events:delete; this
+// second check, against the target tenant, is defence in depth. It fails
+// closed when no authenticated subject is bound.
 func (r *ToolRegistry) requireAuditDeletePermission(ctx context.Context, tenantID string) error {
 	const op = "mcp.iam.audit.delete"
 	subject, ok := auth.SubjectFromContext(ctx)

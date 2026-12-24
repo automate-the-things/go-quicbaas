@@ -428,19 +428,21 @@ type TSListMetricsResponse struct {
 
 // Provider represents an external identity provider.
 type Provider struct {
-	ID            string    `json:"id"`
-	TenantID      string    `json:"tenant_id"`
-	Name          string    `json:"name"`
-	Type          string    `json:"type"` // oidc, oauth2, saml
-	Enabled       bool      `json:"enabled"`
-	ClientID      string    `json:"client_id,omitempty"`
-	IssuerURL     string    `json:"issuer_url,omitempty"`
-	Scopes        []string  `json:"scopes,omitempty"`
-	AutoProvision bool      `json:"auto_provision"`
-	AllowLinking  bool      `json:"allow_linking"`
-	DefaultRoles  []string  `json:"default_roles,omitempty"`
-	Created       time.Time `json:"created"`
-	Updated       time.Time `json:"updated"`
+	ID            string   `json:"id"`
+	TenantID      string   `json:"tenant_id"`
+	Name          string   `json:"name"`
+	Type          string   `json:"type"` // oidc, oauth2, saml
+	Enabled       bool     `json:"enabled"`
+	ClientID      string   `json:"client_id,omitempty"`
+	IssuerURL     string   `json:"issuer_url,omitempty"`
+	Scopes        []string `json:"scopes,omitempty"`
+	AutoProvision bool     `json:"auto_provision"`
+	AllowLinking  bool     `json:"allow_linking"`
+	// AllowedEmailDomains lists the email domains whose accounts may be linked.
+	AllowedEmailDomains []string  `json:"allowed_email_domains,omitempty"`
+	DefaultRoles        []string  `json:"default_roles,omitempty"`
+	Created             time.Time `json:"created"`
+	Updated             time.Time `json:"updated"`
 }
 
 // CreateProviderOptions represents options for creating an identity provider.
@@ -455,7 +457,9 @@ type CreateProviderOptions struct {
 	Scopes        []string `json:"scopes,omitempty"`
 	AutoProvision bool     `json:"auto_provision"`
 	AllowLinking  bool     `json:"allow_linking"`
-	DefaultRoles  []string `json:"default_roles,omitempty"`
+	// AllowedEmailDomains is required when AllowLinking is set.
+	AllowedEmailDomains []string `json:"allowed_email_domains,omitempty"`
+	DefaultRoles        []string `json:"default_roles,omitempty"`
 }
 
 // UpdateProviderOptions represents options for updating an identity provider.
@@ -470,7 +474,9 @@ type UpdateProviderOptions struct {
 	Scopes        []string `json:"scopes,omitempty"`
 	AutoProvision *bool    `json:"auto_provision,omitempty"`
 	AllowLinking  *bool    `json:"allow_linking,omitempty"`
-	DefaultRoles  []string `json:"default_roles,omitempty"`
+	// AllowedEmailDomains, when non-nil, replaces the provider's domain list.
+	AllowedEmailDomains []string `json:"allowed_email_domains,omitempty"`
+	DefaultRoles        []string `json:"default_roles,omitempty"`
 }
 
 // ListProvidersResponse represents a list of providers.

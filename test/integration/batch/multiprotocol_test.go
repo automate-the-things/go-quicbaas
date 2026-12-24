@@ -828,11 +828,11 @@ func (c *grpcBatchClient) Setup(t *testing.T, ctx context.Context) error {
 	if err != nil {
 		return &qberrors.WrappedMessageError{Message: "load integration TLS config", Cause: err}
 	}
-	conn, err := grpc.DialContext(dialCtx, endpoints[0],
+	conn, err := grpc.DialContext(dialCtx, endpoints[0], append([]grpc.DialOption{
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
 		grpc.WithPerRPCCredentials(helpers.DataPlaneGRPCCredentials(t)),
 		grpc.WithBlock(),
-	)
+	}, helpers.LeaderRetryDialOptions()...)...)
 	if err != nil {
 		return &qberrors.WrappedMessageError{Message: "gRPC dial to " + endpoints[0] + " failed", Cause: err}
 	}
@@ -982,12 +982,14 @@ func (c *unixSocketBatchClient) Setup(t *testing.T, ctx context.Context) error {
 	}
 	conn, err := grpc.DialContext(dialCtx,
 		"unix://"+socketPath,
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
-		grpc.WithPerRPCCredentials(helpers.DataPlaneGRPCCredentials(t)),
-		grpc.WithBlock(),
-		grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
-			return net.DialTimeout("unix", socketPath, 10*time.Second)
-		}),
+		append([]grpc.DialOption{
+			grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+			grpc.WithPerRPCCredentials(helpers.DataPlaneGRPCCredentials(t)),
+			grpc.WithBlock(),
+			grpc.WithContextDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+				return net.DialTimeout("unix", socketPath, 10*time.Second)
+			}),
+		}, helpers.LeaderRetryDialOptions()...)...,
 	)
 	if err != nil {
 		return &qberrors.WrappedMessageError{Message: "Unix socket dial to " + socketPath + " failed", Cause: err}

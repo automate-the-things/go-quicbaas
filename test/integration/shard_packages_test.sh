@@ -1,9 +1,11 @@
 #!/bin/sh
 # shard_packages_test.sh runs shard_packages.sh against a fixed package list:
-# each shard prints exactly its packages, the non-cli shards and one cli shard
-# together partition the list, --run prints each cli shard's -run pattern, an empty shard prints every package, an unknown shard and a missing
-# argument exit 2, a shard that selects no package exits 1, and input whose
-# last line has no newline selects the same packages.
+# each shard prints exactly its packages, the non-cli shards and any one cli
+# shard together partition the list (the cli package runs in each of cli-1,
+# cli-2 and cli-3, every other package in exactly one shard), --run prints each
+# cli shard's -run pattern, an empty shard prints every package, an unknown
+# shard and a missing argument exit 2, a shard that selects no package exits 1,
+# and input whose last line has no newline selects the same packages.
 #
 # Run by `make check-workspace-script`.
 set -eu
@@ -28,8 +30,12 @@ printf '%s\n' \
 	"$it/cluster" \
 	"$it/iam" \
 	"$it/iamx" \
+	"$it/kms" \
 	"$it/scheduler" \
+	"$it/secrets" \
+	"$it/secrets-resolver" \
 	"$it/storage/object" \
+	"$it/vector/grpcauthz" \
 	"$m/cmd/quicbaasd" >"$work/pkgs"
 
 # expect SHARD WANT...: the shard prints exactly WANT, in input order.
@@ -50,21 +56,24 @@ want:
 $(cat "$work/want")"
 }
 
-# (i) Each shard's exact output.
+# (i) Each shard's exact output. vector/grpcauthz is in rest2 by its own
+# exact pattern; secrets-resolver is not in secrets.
 expect cli-1 "$it/cli"
 expect cli-2 "$it/cli"
 expect cli-3 "$it/cli"
 expect iam "$it/iam"
 expect core "$it/api/grpc" "$it/auth" "$it/cluster" "$it/scheduler"
-expect rest "$it/api/rest" "$it/iamx" "$it/storage/object" "$m/cmd/quicbaasd"
+expect secrets "$it/secrets"
+expect rest1 "$it/iamx" "$it/secrets-resolver" "$m/cmd/quicbaasd"
+expect rest2 "$it/api/rest" "$it/kms" "$it/storage/object" "$it/vector/grpcauthz"
 
 # (ii) --list names the shards, and together they partition the list.
-[ "$(sh "$script" --list)" = 'cli-1 cli-2 cli-3 iam core rest' ] ||
+[ "$(sh "$script" --list)" = 'cli-1 cli-2 cli-3 iam core secrets rest1 rest2' ] ||
 	fail "--list printed '$(sh "$script" --list)'"
 : >"$work/all"
 # The cli-N shards all select the cli package and split it by test, so the
 # non-cli shards plus any one cli shard partition the list.
-for s in cli-1 iam core rest; do
+for s in cli-1 iam core secrets rest1 rest2; do
 	cat "$work/got.$s" >>"$work/all"
 done
 sort "$work/all" >"$work/all.sorted"
@@ -81,7 +90,7 @@ rc=0
 sh "$script" nosuch <"$work/pkgs" >/dev/null 2>"$work/err" || rc=$?
 [ "$rc" -eq 2 ] || fail "unknown shard exited $rc, want 2"
 case "$(cat "$work/err")" in
-*'cli-1 cli-2 cli-3 iam core rest'*) ;;
+*'cli-1 cli-2 cli-3 iam core secrets rest1 rest2'*) ;;
 *) fail "unknown shard message does not name the shards: $(cat "$work/err")" ;;
 esac
 
@@ -106,7 +115,7 @@ nonl cli-1 "$it/cli"
 nonl cli-3 "$it/cli"
 nonl iam "$it/iam"
 nonl core "$it/api/grpc"
-nonl rest "$it/api/rest"
+nonl rest2 "$it/api/rest"
 nonl '' "$it/api/grpc
 $it/api/rest
 $it/iam
@@ -134,7 +143,7 @@ sh "$script" cli <"$work/pkgs" >/dev/null 2>&1 || rc=$?
 
 # (ix) --run: the non-cli shards and the empty shard print nothing, each cli
 # shard prints one ^(Test...|...)$ line, and an unknown shard exits 2.
-for s in iam core rest ''; do
+for s in iam core secrets rest1 rest2 ''; do
 	got=$(sh "$script" --run "$s") || fail "--run '$s' exited $?"
 	[ -z "$got" ] || fail "--run '$s' printed '$got', want nothing"
 done
