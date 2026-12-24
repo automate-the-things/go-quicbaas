@@ -61,7 +61,7 @@ func newSecretRefFixture(t *testing.T) *secretRefFixture {
 func newSecretRefFixtureWrapping(t *testing.T, wrap func(orchestration.AccountStore) orchestration.AccountStore) *secretRefFixture {
 	t.Helper()
 	kv := newTenantNamespacedKV()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewKVBackend(kv)})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewKVBackend(kv)})
 	if err != nil {
 		t.Fatalf("secrets.NewManager() error = %v", err)
 	}
