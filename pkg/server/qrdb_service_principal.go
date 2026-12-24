@@ -124,6 +124,10 @@ func (s *Server) bindServicePrincipalWhenAnonymous(ctx context.Context) (context
 // System role work (see systemRoleWorkIn) does not run as the service
 // principal: when the node has an in-process role service, it runs there
 // with no principal, which is go-qrdb's path for system work.
+//
+// Role reads (GetRole, GetRoleByName, ListRoles) also run on the in-process
+// role service when the node has one, in the tenant the context binds and
+// without a principal (see systemRoleReader).
 type serviceRoleClient struct {
 	inner  transport.RoleClient
 	bind   serviceContextFunc
@@ -151,8 +155,8 @@ func (c *serviceRoleClient) CreateRole(ctx context.Context, req *transport.Creat
 }
 
 func (c *serviceRoleClient) GetRole(ctx context.Context, id string) (*transport.Role, error) {
-	if svc := c.systemRoleService(ctx); svc != nil {
-		rl, err := svc.GetRole(ctx, id)
+	if rctx, svc := c.systemRoleReader(ctx); svc != nil {
+		rl, err := svc.GetRole(rctx, id)
 		if err != nil {
 			return nil, err
 		}
@@ -166,8 +170,8 @@ func (c *serviceRoleClient) GetRole(ctx context.Context, id string) (*transport.
 }
 
 func (c *serviceRoleClient) GetRoleByName(ctx context.Context, req *transport.GetRoleByNameRequest) (*transport.Role, error) {
-	if svc := c.systemRoleService(ctx); svc != nil && req != nil {
-		rl, err := svc.GetRoleByName(ctx, req.TenantID, req.Name)
+	if rctx, svc := c.systemRoleReader(ctx); svc != nil && req != nil {
+		rl, err := svc.GetRoleByName(rctx, req.TenantID, req.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -211,8 +215,8 @@ func (c *serviceRoleClient) DeleteRole(ctx context.Context, id string) error {
 }
 
 func (c *serviceRoleClient) ListRoles(ctx context.Context, req *transport.ListRolesRequest) (*transport.ListRolesResponse, error) {
-	if svc := c.systemRoleService(ctx); svc != nil && req != nil {
-		resp, err := svc.ListRoles(ctx, &role.ListRolesRequest{
+	if rctx, svc := c.systemRoleReader(ctx); svc != nil && req != nil {
+		resp, err := svc.ListRoles(rctx, &role.ListRolesRequest{
 			TenantID: req.TenantID,
 			Page:     req.Page,
 			PageSize: req.PageSize,

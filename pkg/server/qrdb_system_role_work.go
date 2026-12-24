@@ -145,6 +145,25 @@ func (c *serviceRoleClient) systemRoleService(ctx context.Context) role.RoleServ
 	return c.system()
 }
 
+// systemRoleReader returns the in-process role service for a role read and
+// the context to read with, or ctx and nil when the node has no such service.
+//
+// A role read made for a signed-in caller carries that caller's principal.
+// Run as the service principal it would be refused in every tenant but the
+// system tenant, where that principal lives. It therefore runs as system role
+// work, with no principal. The tenant is neither bound nor changed here:
+// go-qrdb's role store answers a bound tenant only with that tenant's roles.
+func (c *serviceRoleClient) systemRoleReader(ctx context.Context) (context.Context, role.RoleServicer) {
+	if c.system == nil {
+		return ctx, nil
+	}
+	svc := c.system()
+	if svc == nil {
+		return ctx, nil
+	}
+	return withSystemRoleWork(ctx), svc
+}
+
 // roleFromService converts a role of the in-process role service to the
 // transport form the role client returns, as go-qrdb's embedded transport
 // does.
