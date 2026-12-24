@@ -27,6 +27,9 @@ const floorLoop = "for floor "
 // GO_TOOL_DEPENDENCY_FLOORS without resolving the tool again in between. A
 // raised module can import a module go.sum does not have yet, which `go build`
 // refuses (#3965: grpc v1.86.0 raised otel, which imports otel/log).
+// It also names each tool whose floors do not go to one `go get`: applied one
+// at a time, a later floor below what an earlier one requires silently lowers
+// the earlier one; resolved together, such a list fails the build (#3746).
 func floorBuildProblems(recipe string, tools []string) []string {
 	var problems []string
 	for _, tool := range tools {
@@ -46,6 +49,15 @@ func floorBuildProblems(recipe string, tools []string) []string {
 		if build < 0 {
 			problems = append(problems, tool+" is not built after its floors")
 			continue
+		}
+		// The Makefile doubles its dollars.
+		text := strings.ReplaceAll(rest[:build], "$$", "$")
+		body, _, _ := strings.Cut(text, "done;")
+		if strings.Contains(body, "go get ") {
+			problems = append(problems, tool+" raises its floors one go get each")
+		}
+		if !strings.Contains(text, "go get $floors;") {
+			problems = append(problems, tool+" never applies its floors together")
 		}
 		if !strings.Contains(rest[:build], tool+"@") {
 			problems = append(problems, tool+" is not resolved again between its floors and go build")
@@ -79,7 +91,11 @@ func TestFloorBuilds_ResolveTheToolAgain(t *testing.T) {
 }
 
 func TestFloorBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
-	const loop = "for floor in $F; do go get $floor; done; "
+	const (
+		collect = "for floor in $F; do floors=\"$floors $floor\"; done; "
+		loop    = collect + "go get $floors; "
+		oneEach = "for floor in $F; do go get $floor; done; "
+	)
 	for name, tc := range map[string]struct{ recipe, want string }{
 		"resolved again":  {"go get tool@v1; " + loop + "go get tool@v1; go build tool", ""},
 		"not again":       {"go get tool@v1; " + loop + "go build tool", "not resolved again"},
@@ -87,6 +103,8 @@ func TestFloorBuildProblems_NamesEachBrokenRecipe(t *testing.T) {
 		"never resolved":  {loop + "go build tool", "never resolved"},
 		"no floors":       {"go get tool@v1; go build tool", "no floors"},
 		"no build at all": {"go get tool@v1; " + loop, "not built"},
+		"one get each":    {"go get tool@v1; " + oneEach + "go get tool@v1; go build tool", "one go get each"},
+		"never applied":   {"go get tool@v1; " + collect + "go get tool@v1; go build tool", "never applies its floors together"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := strings.Join(floorBuildProblems(tc.recipe, []string{"tool"}), "\n")
