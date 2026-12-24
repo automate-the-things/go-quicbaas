@@ -91,6 +91,15 @@ type Pins struct {
 	GHSHA256X86_64  string
 	GHSHA256Aarch64 string
 
+	// Gitleaks is the credential scanner the ai-native diff guard runs on
+	// every pushed diff in the worker's container (pkg/sdlc/diff_guard.go).
+	// It is installed from its release tarball, whose SHA-256 per
+	// architecture is pinned beside it in toolchain.mk (GITLEAKS_VERSION,
+	// GITLEAKS_SHA256_X86_64, GITLEAKS_SHA256_AARCH64).
+	Gitleaks              string
+	GitleaksSHA256X86_64  string
+	GitleaksSHA256Aarch64 string
+
 	// Protoc is the protobuf compiler a Go project's .proto files regenerate
 	// code with inside this image, rather than a host-mounted protoc (the
 	// container-only tooling rule). Installed from its release zip, whose
@@ -173,6 +182,10 @@ func ToolchainPins() (Pins, error) {
 		GHSHA256X86_64:  toolchain["GH_SHA256_X86_64"],
 		GHSHA256Aarch64: toolchain["GH_SHA256_AARCH64"],
 
+		Gitleaks:              toolchain["GITLEAKS_VERSION"],
+		GitleaksSHA256X86_64:  toolchain["GITLEAKS_SHA256_X86_64"],
+		GitleaksSHA256Aarch64: toolchain["GITLEAKS_SHA256_AARCH64"],
+
 		Protoc:              toolchain["PROTOC_VERSION"],
 		ProtocSHA256X86_64:  toolchain["PROTOC_SHA256_X86_64"],
 		ProtocSHA256Aarch64: toolchain["PROTOC_SHA256_AARCH64"],
@@ -252,6 +265,9 @@ func (p Pins) named() []namedPin {
 		{buildArg: "GH_VERSION", label: LabelGHVersion, value: p.GH},
 		{buildArg: "GH_SHA256_X86_64", value: p.GHSHA256X86_64},
 		{buildArg: "GH_SHA256_AARCH64", value: p.GHSHA256Aarch64},
+		{buildArg: "GITLEAKS_VERSION", label: LabelGitleaksVersion, value: p.Gitleaks},
+		{buildArg: "GITLEAKS_SHA256_X86_64", value: p.GitleaksSHA256X86_64},
+		{buildArg: "GITLEAKS_SHA256_AARCH64", value: p.GitleaksSHA256Aarch64},
 		{buildArg: "PROTOC_VERSION", label: LabelProtocVersion, value: p.Protoc},
 		{buildArg: "PROTOC_SHA256_X86_64", value: p.ProtocSHA256X86_64},
 		{buildArg: "PROTOC_SHA256_AARCH64", value: p.ProtocSHA256Aarch64},
@@ -303,6 +319,7 @@ const (
 	LabelShellcheckVersion      = "io.quicbaas.worker.shellcheck.version"
 	LabelOpencodeVersion        = "io.quicbaas.worker.opencode.version"
 	LabelGHVersion              = "io.quicbaas.worker.gh.version"
+	LabelGitleaksVersion        = "io.quicbaas.worker.gitleaks.version"
 	LabelProtocVersion          = "io.quicbaas.worker.protoc.version"
 	LabelProtocGenGoVersion     = "io.quicbaas.worker.protoc-gen-go.version"
 	LabelProtocGenGoGRPCVersion = "io.quicbaas.worker.protoc-gen-go-grpc.version"
@@ -335,6 +352,14 @@ const (
 // too so the test suite can check the Dockerfile's embedded bytes against it
 // independently of the build.
 const DevcacheEnvSHA256 = "54ebcd1955daa328f31ebe8c93b50b71fcb9489a4a45a0a2986c530d4517cd29"
+
+// GitleaksGuardDir is the root-owned directory the image carries for the
+// ai-native pushed-diff guard (pkg/sdlc/diff_guard.go): gitleaks.toml (the
+// scanner's built-in rules, nothing allowlisted) and an empty .gitleaksignore.
+// The guard passes both to gitleaks and scans with this directory as its
+// source, so a repository's own .gitleaks.toml or .gitleaksignore is never
+// read. The Dockerfile writes both files; it builds from an empty context.
+const GitleaksGuardDir = "/etc/quicbaas/gitleaks"
 
 // Agents are the npm-installed agent-CLI versions an image carries. Gemini is
 // installed for operators to use by hand; it is not in the content tag (Tag).

@@ -21,11 +21,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,6 +114,18 @@ type e2eForge struct {
 	// leaves it unreviewed. It is how the test speaks as the reviewer and
 	// the pipeline without racing the runner to the gate.
 	verdictOnOpen string
+
+	// The pipeline's red side, for CI-failure classification. redLogOnOpen,
+	// when set, fails the "ci" check of the head a pull request is opened on
+	// and is that run's log; red holds the failed heads and their logs.
+	// RerunCheckRun turns a red head green, as a runner that died does on a
+	// second try, and records the ask in reruns. checkLogs and rerunChecks are
+	// the capabilities the forge reports; zero, like a forge without them.
+	redLogOnOpen string
+	red          map[string]string
+	reruns       []sdlc.ForgeCheckRun
+	checkLogs    bool
+	rerunChecks  bool
 }
 
 var loopForge = newE2EForge()
@@ -144,11 +158,18 @@ func (f *e2eForge) reset(repoDir string) {
 	f.merged = map[int]bool{}
 	f.repoLabels = nil
 	f.webhooks = nil
+	f.redLogOnOpen = ""
+	f.red = map[string]string{}
+	f.reruns = nil
+	f.checkLogs = false
+	f.rerunChecks = false
 }
 
 func (f *e2eForge) Type() sdlc.ForgeType { return loopE2EForge }
 func (f *e2eForge) Capabilities() sdlc.ForgeCapabilities {
-	return sdlc.ForgeCapabilities{}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return sdlc.ForgeCapabilities{CheckRunLogs: f.checkLogs, RerunCheckRuns: f.rerunChecks}
 }
 
 func (f *e2eForge) AuthenticatedUser(context.Context) (*sdlc.TokenIdentity, error) {
@@ -324,6 +345,10 @@ func (f *e2eForge) CreatePullRequest(_ context.Context, _ sdlc.RepoRef, spec sdl
 		f.refused[pr.Number] = pr.HeadSHA
 		f.green[pr.HeadSHA] = true
 	}
+	if f.redLogOnOpen != "" {
+		f.red[pr.HeadSHA] = f.redLogOnOpen
+		delete(f.green, pr.HeadSHA)
+	}
 	return pr, nil
 }
 
@@ -404,26 +429,80 @@ func (f *e2eForge) ListReviews(_ context.Context, _ sdlc.RepoRef, number int) ([
 	defer f.mu.Unlock()
 	var out []sdlc.ForgeReview
 	if head, ok := f.refused[number]; ok {
-		out = append(out, sdlc.ForgeReview{ID: 1, Reviewer: "codex", State: "REQUEST_CHANGES",
+		out = append(out, sdlc.ForgeReview{ID: e2eReviewID("REQUEST_CHANGES", head), Reviewer: "codex", State: "REQUEST_CHANGES",
 			Body: "keep the change inside the task's scope", HeadSHA: head, Submitted: time.Now()})
 	}
 	if head, ok := f.approved[number]; ok {
-		out = append(out, sdlc.ForgeReview{ID: 2, Reviewer: "codex", State: "APPROVED", Body: "lgtm", HeadSHA: head, Submitted: time.Now()})
+		out = append(out, sdlc.ForgeReview{ID: e2eReviewID("APPROVED", head), Reviewer: "codex", State: "APPROVED", Body: "lgtm", HeadSHA: head, Submitted: time.Now()})
 	}
 	return out, nil
+}
+
+// e2eReviewID is the forge's id for a verdict on a head. A real forge gives
+// every review its own id, and the engine records a review once per id, so a
+// fixed id would make an approval of a later head look like the approval it
+// already recorded on an earlier one. Derived from the verdict and the head,
+// it stays the same each time one review is listed and differs for a new one.
+func e2eReviewID(verdict, head string) int64 {
+	switch verdict {
+	case string(sdlc.VerdictApprove):
+		verdict = "APPROVED"
+	case string(sdlc.VerdictRequestChanges):
+		verdict = "REQUEST_CHANGES"
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(verdict + "\x00" + head))
+	return int64(h.Sum64() >> 1)
 }
 
 func (f *e2eForge) ListCheckRuns(_ context.Context, _ sdlc.RepoRef, sha string) ([]sdlc.ForgeCheckRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, failed := f.red[sha]; failed {
+		// Finished long enough ago that the failure has settled.
+		return []sdlc.ForgeCheckRun{{ID: "1", Name: "ci", HeadSHA: sha, Status: "completed", Conclusion: "failure",
+			Completed: time.Now().Add(-time.Hour)}}, nil
+	}
 	if !f.green[sha] {
 		return nil, nil
 	}
-	return []sdlc.ForgeCheckRun{{ID: "1", Name: "ci", HeadSHA: sha, Status: "completed", Conclusion: "success", Completed: time.Now()}}, nil
+	return []sdlc.ForgeCheckRun{{ID: strconv.Itoa(1 + f.rerunsOf(sha)), Name: "ci", HeadSHA: sha, Status: "completed",
+		Conclusion: "success", Completed: time.Now()}}, nil
 }
 
-func (f *e2eForge) CheckRunLogs(context.Context, sdlc.RepoRef, sdlc.ForgeCheckRun, int) (string, error) {
-	return "", nil
+// rerunsOf counts the re-runs asked of a head's checks; the caller holds f.mu.
+func (f *e2eForge) rerunsOf(sha string) int {
+	n := 0
+	for _, run := range f.reruns {
+		if run.HeadSHA == sha {
+			n++
+		}
+	}
+	return n
+}
+
+// rerunsAsked is what the engine asked the pipeline to re-run.
+func (f *e2eForge) rerunsAsked() []sdlc.ForgeCheckRun {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sdlc.ForgeCheckRun(nil), f.reruns...)
+}
+
+// failChecksOnOpen fails the "ci" check of the head each pull request is
+// opened on, with log as the run's output, and makes the forge report the
+// capabilities to read that log and to re-run the check.
+func (f *e2eForge) failChecksOnOpen(log string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.redLogOnOpen = log
+	f.checkLogs = true
+	f.rerunChecks = true
+}
+
+func (f *e2eForge) CheckRunLogs(_ context.Context, _ sdlc.RepoRef, run sdlc.ForgeCheckRun, _ int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.red[run.HeadSHA], nil
 }
 
 // SubmitReview records a verdict as the review runner posts one, and stores
@@ -442,7 +521,7 @@ func (f *e2eForge) SubmitReview(_ context.Context, _ sdlc.RepoRef, number int, s
 		f.refused[number] = submission.HeadSHA
 	}
 	return &sdlc.ForgeReview{
-		ID: 3, Reviewer: "codex", State: string(submission.Verdict),
+		ID: e2eReviewID(string(submission.Verdict), submission.HeadSHA), Reviewer: "codex", State: string(submission.Verdict),
 		Body: submission.Body, HeadSHA: submission.HeadSHA, Submitted: time.Now(),
 	}, nil
 }
@@ -476,7 +555,15 @@ func (f *e2eForge) ClosePullRequest(_ context.Context, _ sdlc.RepoRef, number in
 }
 
 func (f *e2eForge) CancelCheckRun(context.Context, sdlc.RepoRef, string) error { return nil }
-func (f *e2eForge) RerunCheckRun(context.Context, sdlc.RepoRef, sdlc.ForgeCheckRun) error {
+
+// RerunCheckRun records the ask and answers it as a died runner's second try
+// does: the head's check now passes.
+func (f *e2eForge) RerunCheckRun(_ context.Context, _ sdlc.RepoRef, run sdlc.ForgeCheckRun) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reruns = append(f.reruns, run)
+	delete(f.red, run.HeadSHA)
+	f.green[run.HeadSHA] = true
 	return nil
 }
 func (f *e2eForge) VerifyWebhook([]byte, string, []byte) error { return nil }
@@ -1491,10 +1578,17 @@ type factoryRig struct {
 // holding one triggered issue.
 func startFactory(t *testing.T, issue int, labels ...string) *factoryRig {
 	t.Helper()
+	return startSeededFactory(t, func() { loopForge.putIssue(issue, "Fix the widget", labels...) })
+}
+
+// startSeededFactory starts the factory after seed filled the fake forge, so
+// the first poll of the bound project already sees every seeded issue.
+func startSeededFactory(t *testing.T, seed func()) *factoryRig {
+	t.Helper()
 	registerLoopForge(t)
 	repo := bareFactoryRepo(t)
 	loopForge.reset(repo)
-	loopForge.putIssue(issue, "Fix the widget", labels...)
+	seed()
 	dataDir := t.TempDir()
 	srv := startFactoryNode(t, dataDir, true, time.Hour, 1)
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
@@ -1581,6 +1675,175 @@ func TestSDLCRunner_IssueToMergedPullRequestThroughOneWorker(t *testing.T) {
 	require.Contains(t, loopForge.issueLabels(71), "factory:merged")
 	t.Logf("OBSERVED: sessions=%d prompts=%d branch=%s head=%s merged=%v",
 		rig.backend.spawnCount(), rig.backend.promptCount(), delivery.Branch, delivery.HeadSHA, prs[0].Merged)
+}
+
+// TestSDLCRunner_LabelledIssueBecomesBranchPullRequestReviewMerge proves SPEC
+// row sdlc (#1688), line 1, through the daemon: the issue that carries the
+// project's trigger label becomes a branch on the remote, a pull request from
+// that branch to the trunk, an independent review of its head and a merge of
+// exactly that head. The issue beside it, without the trigger label, is left
+// alone: no branch, no pull request, its labels untouched.
+func TestSDLCRunner_LabelledIssueBecomesBranchPullRequestReviewMerge(t *testing.T) {
+	rig := startSeededFactory(t, func() {
+		loopForge.putIssue(71, "Fix the widget", "task:ready")
+		loopForge.putIssue(72, "Polish the gadget", "bug")
+	})
+	loopForge.setVerdictOnOpen("APPROVED")
+
+	job := awaitJob(t, rig.srv, orchestration.JobStateCompleted)
+	require.Equal(t, sdlc.JobRunnerName, job.Runner, "the job was not driven by the sdlc runner")
+	require.Equal(t, 1, rig.backend.spawnCount(), "only the labelled issue may be adopted")
+
+	delivery, err := rig.srv.SDLCService().Delivery(factoryCtx(), loopE2ETenant, taskOfJob(t, rig.srv, job))
+	require.NoError(t, err)
+	require.Equal(t, "issue/71-fix-the-widget", delivery.Branch)
+	require.NotEmpty(t, delivery.HeadSHA, "no head was recorded for the reviewed change")
+
+	// A branch: the worker's commit is on the remote under the issue's branch.
+	require.Equal(t, delivery.HeadSHA, headOfBranch(t, rig.repo, delivery.Branch),
+		"the delivered head is not the head of the issue's branch on the remote")
+	require.Empty(t, branchHeadOrEmpty(t, rig.repo, "issue/72-polish-the-gadget"),
+		"an issue without the trigger label got a branch")
+
+	// A pull request: one, from the issue's branch to the trunk.
+	prs := loopForge.pullRequests()
+	require.Len(t, prs, 1, "expected exactly one pull request, for the labelled issue only")
+	pr := prs[0]
+	require.Equal(t, delivery.Branch, pr.HeadRef, "the pull request is not from the issue's branch")
+	require.Equal(t, "main", pr.BaseRef, "the pull request does not target the trunk")
+	require.Equal(t, delivery.HeadSHA, pr.HeadSHA)
+
+	// A review: the independent reviewer approved exactly the delivered head.
+	reviews, err := loopForge.ListReviews(context.Background(), sdlc.RepoRef{}, pr.Number)
+	require.NoError(t, err)
+	approvedHead := false
+	for _, review := range reviews {
+		if review.Reviewer == "codex" && review.State == "APPROVED" && review.HeadSHA == delivery.HeadSHA {
+			approvedHead = true
+		}
+	}
+	require.True(t, approvedHead, "no independent approval of the delivered head: %+v", reviews)
+
+	// A merge: of that pull request, and the issue is labelled merged.
+	require.True(t, pr.Merged, "the pull request was not merged")
+	require.Contains(t, loopForge.issueLabels(71), "factory:merged")
+
+	// The unlabelled issue is untouched.
+	require.Equal(t, []string{"bug"}, loopForge.issueLabels(72), "an issue without the trigger label was relabelled")
+	require.Empty(t, loopForge.commentsOn(72), "an issue without the trigger label was commented on")
+}
+
+// CI logs the classification e2e tests feed the pipeline, one per verdict of
+// pkg/cifault. They are the shapes pkg/sdlc's checks triage tests pin.
+const (
+	e2eLogStamp = "2026-09-12T17:58:40.5536932Z "
+
+	// e2eLogGenuine is the change's own failure: a failing package and make
+	// stopping on it.
+	e2eLogGenuine = e2eLogStamp + "FAIL\tgithub.com/jeremyhahn/go-quicbaas/pkg/fleet\t1.161s\n" +
+		e2eLogStamp + "make: *** [Makefile:516: vet] Error 1\n" +
+		e2eLogStamp + "Cleaning up container for job Lint\n" +
+		e2eLogStamp + "Job failed\n"
+
+	// e2eLogRunnerDied is a suite that simply stops: nothing failed.
+	e2eLogRunnerDied = e2eLogStamp + "=== RUN   TestSession_ConcurrentCloseDetection\n" +
+		e2eLogStamp + "--- PASS: TestSession_ConcurrentCloseDetection (0.00s)\n" +
+		e2eLogStamp + "PASS\n" +
+		e2eLogStamp + "ok  \tgithub.com/jeremyhahn/go-quicbaas/pkg/api/websocket\t35.451s\n"
+
+	// e2eLogHostDefect is a job container the OCI runtime refused.
+	e2eLogHostDefect = e2eLogStamp + "docker run image=forge.internal:3000/jeremyhahn/ci-runner:latest\n" +
+		e2eLogStamp + "failed to start container: Error response from daemon: failed to create task for container: " +
+		"failed to create shim task: OCI runtime create failed: runc create failed: unable to start " +
+		"container process: error during container init: error mounting \"/var/lib/lxcfs/proc/diskstats\"\n"
+)
+
+// openedPullRequest waits for round one's pull request and returns it.
+func openedPullRequest(t *testing.T) *sdlc.ForgePullRequest {
+	t.Helper()
+	var opened *sdlc.ForgePullRequest
+	require.Eventually(t, func() bool {
+		prs := loopForge.pullRequests()
+		if len(prs) != 1 || prs[0].HeadSHA == "" {
+			return false
+		}
+		opened = prs[0]
+		return true
+	}, 90*time.Second, 50*time.Millisecond, "round one never opened its pull request")
+	return opened
+}
+
+// TestSDLCRunner_AGenuineCIFailureIsQuotedToTheWorker proves the CI-failure
+// classification of SPEC row sdlc (#1688), line 2, through the daemon: a red
+// check whose log is the change's own failure goes back to the worker, named
+// and quoted, for another round on the same branch, and nothing is re-run.
+func TestSDLCRunner_AGenuineCIFailureIsQuotedToTheWorker(t *testing.T) {
+	rig := startFactory(t, 71)
+	loopForge.setVerdictOnOpen("APPROVED")
+	loopForge.failChecksOnOpen(e2eLogGenuine)
+
+	red := openedPullRequest(t)
+	require.Eventually(t, func() bool {
+		return rig.backend.promptCount() >= 2 && branchHeadOrEmpty(t, rig.repo, red.HeadRef) != red.HeadSHA
+	}, 90*time.Second, 50*time.Millisecond, "a genuine CI failure never sent the work back for another round")
+	loopForge.approveEveryOpenPullRequest()
+
+	job := awaitJob(t, rig.srv, orchestration.JobStateCompleted)
+	require.Equal(t, sdlc.JobRunnerName, job.Runner)
+	findings := rig.backend.promptTexts()[1]
+	require.Contains(t, findings, "FAILED: ci", "the failed check was not named to the worker")
+	require.Contains(t, findings, "Makefile:516", "the failing log was not quoted to the worker")
+	require.Empty(t, loopForge.rerunsAsked(), "a genuine failure was re-run instead of fixed")
+
+	prs := loopForge.pullRequests()
+	require.Len(t, prs, 1, "the fix round opened a second pull request")
+	require.True(t, prs[0].Merged, "the fixed pull request was not merged")
+	require.NotEqual(t, red.HeadSHA, prs[0].HeadSHA, "the red head was merged")
+}
+
+// TestSDLCRunner_ACIRunnerThatDiedIsRerunNotSentToTheWorker proves the other
+// side of the same classification: a red check whose runner died is void, so
+// the engine re-runs it and merges the same head once it passes. The worker
+// is not handed a failure that is not the change's.
+func TestSDLCRunner_ACIRunnerThatDiedIsRerunNotSentToTheWorker(t *testing.T) {
+	rig := startFactory(t, 71)
+	loopForge.setVerdictOnOpen("APPROVED")
+	loopForge.failChecksOnOpen(e2eLogRunnerDied)
+
+	red := openedPullRequest(t)
+	job := awaitJob(t, rig.srv, orchestration.JobStateCompleted)
+	require.Equal(t, sdlc.JobRunnerName, job.Runner)
+
+	reruns := loopForge.rerunsAsked()
+	require.Len(t, reruns, 1, "the void check was not re-run exactly once")
+	require.Equal(t, "ci", reruns[0].Name)
+	require.Equal(t, red.HeadSHA, reruns[0].HeadSHA, "the re-run was asked of another head")
+	require.Equal(t, 1, rig.backend.promptCount(), "a runner that died was handed to the worker as its failure")
+
+	prs := loopForge.pullRequests()
+	require.Len(t, prs, 1)
+	require.True(t, prs[0].Merged, "the re-run passed and the pull request was not merged")
+	require.Equal(t, red.HeadSHA, prs[0].HeadSHA, "the head changed although the worker was never asked to")
+}
+
+// TestSDLCRunner_ACIHostDefectParksTheTaskForAPerson proves the third verdict:
+// a red check the host caused is neither the worker's nor worth a re-run, so
+// the task is parked and the issue labelled escalated, with nothing merged.
+func TestSDLCRunner_ACIHostDefectParksTheTaskForAPerson(t *testing.T) {
+	rig := startFactory(t, 71)
+	loopForge.setVerdictOnOpen("APPROVED")
+	loopForge.failChecksOnOpen(e2eLogHostDefect)
+
+	openedPullRequest(t)
+	require.Eventually(t, func() bool {
+		return slices.Contains(loopForge.issueLabels(71), "factory:escalated")
+	}, 90*time.Second, 50*time.Millisecond, "a host defect did not park the task for a person")
+
+	require.Empty(t, loopForge.rerunsAsked(), "a host defect was re-run")
+	require.Equal(t, 1, rig.backend.promptCount(), "a host defect was handed to the worker as its failure")
+	prs := loopForge.pullRequests()
+	require.Len(t, prs, 1)
+	require.False(t, prs[0].Merged, "a pull request with a red pipeline was merged")
 }
 
 // taskOfJob returns the task the job is an attempt at.

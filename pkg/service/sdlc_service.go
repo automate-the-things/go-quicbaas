@@ -348,6 +348,14 @@ func (s *SDLCService) Bind(ctx context.Context, tenantID string, binding *sdlc.P
 	}
 	if binding != nil {
 		binding.Forge.ApplyDefaults()
+		// The profile supplies the strategy a binding leaves blank and
+		// refuses one it does not admit (owner decision F4); the stored
+		// binding always names its strategy.
+		strategy, err := binding.Profile.ResolveStrategy(binding.Strategy)
+		if err != nil {
+			return nil, err
+		}
+		binding.Strategy = strategy
 	}
 	if err := binding.Validate(); err != nil {
 		return nil, err

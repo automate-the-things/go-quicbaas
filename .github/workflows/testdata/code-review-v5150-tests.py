@@ -300,8 +300,13 @@ def section_v(src):
     check("\n# v5.15.0 (" in head and head.find("\n# v5.15.0 (") < head.find("\n# v5.14.8 ("),
           "V2 the v5.15.0 changelog entry comes before v5.14.8's")
     entry = head[head.find("\n# v5.15.0 ("):head.find("\n# v5.14.8 (")]
-    check("OLLAMA_URL" in entry and "code-review-v5150-tests.py" in entry,
-          "V3 the entry names the OLLAMA_URL choice and this test file")
+    # The handbook's template names this suite in the entry. A repository's
+    # copy may trim that pointer line (go-luks2, Tenant Agent order 14:06Z,
+    # 2026-12-05); its entry still names the OLLAMA_URL choice.
+    template = WORKFLOW.resolve() == (HERE.parent / "code-review.yml").resolve() and \
+        HERE.parent.parts[-3:] == ("software", "templates", "github-actions")
+    check("OLLAMA_URL" in entry and ("code-review-v5150-tests.py" in entry or not template),
+          "V3 the entry names the OLLAMA_URL choice" + (" and this test file" if template else " (a repository's copy)"))
     check(re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", src) is None, "V4 the workflow holds no IP address")
     check(re.search(r"\bCA\b", entry) is None, "V5 the entry says Tenant Agent, never the abbreviation")
 
