@@ -120,6 +120,9 @@ type Child interface {
 
 // Launcher starts unit processes. ExecLauncher is the plain one; a unit
 // class that needs more (a privilege drop, a sandbox) implements its own.
+//
+// The ctx of Launch bounds the start only: once a Child is returned, a
+// cancellation of ctx does not touch it, and the supervisor alone signals it.
 type Launcher interface {
 	Launch(ctx context.Context, spec Spec) (Child, error)
 }
@@ -135,13 +138,17 @@ type ExecLauncher struct {
 	Stdout, Stderr *os.File
 }
 
-// Launch implements Launcher.
+// Launch implements Launcher. ctx bounds the start only: a ctx that has ended
+// starts nothing, and one that ends later leaves the started unit alone.
 func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 	def := spec.Definition
 	if def.Command == "" {
 		return nil, &UnitLaunchError{Unit: def.Name, Cause: errors.New("no command")}
 	}
-	cmd := exec.CommandContext(ctx, def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
+	if err := ctx.Err(); err != nil {
+		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
+	}
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), def.Command, def.Args...) // #nosec G204 -- the command is the unit's definition
 	base := l.Env
 	if base == nil {
 		base = os.Environ()
@@ -157,15 +164,8 @@ func (l *ExecLauncher) Launch(ctx context.Context, spec Spec) (Child, error) {
 		cmd.Stderr = l.Stderr
 	}
 	cmd.SysProcAttr = sysProcAttr(spec)
-	// exec.CommandContext's default cancellation is Process.Kill. A unit is
-	// asked to stop instead, so it can run its own stop path; escalating to
-	// SIGKILL is the supervisor's job, bounded by StopTimeout.
-	cmd.Cancel = func() error {
-		if err := signalGroup(cmd.Process.Pid, syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return err
-		}
-		return nil
-	}
+	// A later cancellation of ctx does not signal the unit: the supervisor
+	// sends SIGTERM once and escalates to SIGKILL after StopTimeout.
 	if err := cmd.Start(); err != nil {
 		return nil, &UnitLaunchError{Unit: def.Name, Cause: err}
 	}
