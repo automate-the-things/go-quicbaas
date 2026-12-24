@@ -438,6 +438,13 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		return t.requestToolVerb(ctx, "mcp.parameterstore."+method, verb, reqBody)
 	}
 
+	// These Secrets verbs send the arguments their tools read and answer with
+	// the client's types; a map request and the other verbs keep the generic
+	// path below.
+	if verb, ok := secretsToolVerbs[method]; ok && isMCPSecretsService(service) && isStructRequest(reqBody) {
+		return t.requestSecrets(ctx, method, verb, reqBody)
+	}
+
 	// RAG is the closed quicbaas_rag_* tool set: string-typed arguments and
 	// typed answers.
 	if isMCPRAGService(service) {
