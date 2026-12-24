@@ -178,19 +178,21 @@ func TestTokenPermissionResolver_TenantUserGetsAToken(t *testing.T) {
 		require.NoError(t, err, "create tenant %s", id)
 	}
 	identities := components.GetIdentityStore()
-	user, err := identities.CreateUser(ctx, "acme", iam.CreateUserOptions{
+	// go-qrdb creates a user only in the tenant its context is bound to.
+	acme := tenantctx.WithTenant(ctx, "acme")
+	user, err := identities.CreateUser(acme, "acme", iam.CreateUserOptions{
 		Email:     "auditor@example.com",
 		Username:  "auditor",
 		Lifecycle: iam.LifecycleActive,
 	})
 	require.NoError(t, err)
-	role, err := identities.CreateRole(ctx, "acme", iam.CreateRoleOptions{
+	role, err := identities.CreateRole(acme, "acme", iam.CreateRoleOptions{
 		Name:        "audit-query-only",
 		Description: "grants only audit:query",
 		Permissions: []string{"audit:query"},
 	})
 	require.NoError(t, err)
-	require.NoError(t, identities.AssignRole(ctx, "acme", user.ID, role.ID))
+	require.NoError(t, identities.AssignRole(acme, "acme", user.ID, role.ID))
 
 	provider := components.GetOIDCProvider()
 	token, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
