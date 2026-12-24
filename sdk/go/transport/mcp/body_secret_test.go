@@ -31,8 +31,6 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/account"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/dynamicsecrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
@@ -474,15 +472,6 @@ func TestBodySecretMethods_MCP(t *testing.T) {
 		name string
 		call func(*Transport) error
 	}{
-		{"ShamirSealVote", func(tr *Transport) error {
-			_, err := tr.ShamirSealVote(context.Background(), &qrdbtransport.ShamirSealVoteRequest{Share: mcpBodySecret})
-			return err
-		}},
-		{"CeremonyEnrollExternalOfficer", func(tr *Transport) error {
-			_, err := tr.CeremonyEnrollExternalOfficer(context.Background(), &qrdbtransport.EnrollExternalOfficerRequest{
-				Username: "officer", ShareIndex: 1, AuthFactor: "piv", PubKeyPEM: "public", ShareBytes: secret})
-			return err
-		}},
 		{"Auth Logout", request("quicbaas.Auth", "Logout", &service.LogoutRequest{AccessToken: mcpBodySecret})},
 		{"Secrets Store", request("quicbaas.Secrets", "Store", &secrets.StoreSecretRequest{Path: "app/value", Raw: secret})},
 		{"Secrets Rotate", request("quicbaas.Secrets", "Rotate", &secrets.RotateSecretRequest{SecretID: "s1", NewData: secret})},

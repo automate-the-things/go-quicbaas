@@ -36,13 +36,13 @@ func pinErrorsOf(err error) pinErrors {
 // by the shared credential policy still carries the typed error of the PIN
 // guards when the call carries a PIN, and none when it does not.
 func TestPINRedirectPolicy_RefusalKeepsTypedError(t *testing.T) {
-	boundRekey := func(tr *Transport) error {
+	boundRecovery := func(tr *Transport) error {
 		ctx, release, err := qrdbtransport.WithSOPIN(context.Background(), []byte(testSOPIN))
 		if err != nil {
 			return err
 		}
 		defer release()
-		return boundPINRekey(ctx, tr)
+		return boundPINRecovery(ctx, tr)
 	}
 	noPIN := func(tr *Transport) error {
 		return tr.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
@@ -59,7 +59,7 @@ func TestPINRedirectPolicy_RefusalKeepsTypedError(t *testing.T) {
 			plain: pinErrors{userTLS: true}, other: pinErrors{userHost: true}},
 		{name: "user PIN, bearer", bearer: "test-bearer", call: userPINInitialize,
 			plain: pinErrors{userTLS: true}, other: pinErrors{userHost: true}},
-		{name: "bound SO PIN, bearer", bearer: "test-bearer", call: boundRekey,
+		{name: "bound SO PIN, bearer", bearer: "test-bearer", call: boundRecovery,
 			plain: pinErrors{soTLS: true}, other: pinErrors{soHost: true}},
 		{name: "no PIN, bearer", bearer: "test-bearer", call: noPIN},
 	}

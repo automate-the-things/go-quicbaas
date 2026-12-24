@@ -31,7 +31,8 @@ import (
 
 // stubBarrier answers the barrier routes the way a node's sealed window does:
 // status is open to anyone while sealed and asks for a credential (401) once
-// the node is unsealed and booted in full.
+// the node is unsealed and booted in full. A sealed node reports only whether
+// it is sealed and initialized, no initialization time.
 type stubBarrier struct {
 	mu          sync.Mutex
 	sealed      bool
@@ -50,10 +51,7 @@ func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		st := qrdbtransport.BarrierStatusResponse{Sealed: true, InitializedAt: "0001-01-01T00:00:00Z"}
-		if b.initialized {
-			st.InitializedAt = "2026-12-22T00:00:00Z"
-		}
+		st := qrdbtransport.BarrierStatusResponse{Sealed: true, Initialized: b.initialized}
 		_ = json.NewEncoder(w).Encode(st)
 	case "POST /api/v1/barrier/initialize":
 		b.posts = append(b.posts, "initialize")
