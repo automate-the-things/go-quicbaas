@@ -118,10 +118,6 @@ func makePrint(t *testing.T, env []string, variable string, vars ...string) stri
 	return strings.TrimSpace(string(out))
 }
 
-// cleanMakeEnv is the process environment without the names that steer the
-// CPU budget (GOMAXPROCS, TEST_CPU_BUDGET, TEST_P, TEST_CPU_MAX_FILE) or
-// that carry a calling make's command-line variables into a nested make
-// (MAKEFLAGS, MFLAGS, MAKELEVEL), plus GOPROXY=off and extra.
 // strippedMakeEnv is the process environment without the names that steer
 // the CPU budget (GOMAXPROCS, TEST_CPU_BUDGET, TEST_P, TEST_CPU_MAX_FILE) or
 // that carry a calling make's command-line variables into a nested make
