@@ -965,7 +965,7 @@ func redactToolArgValue(v interface{}) interface{} {
 		return redactToolArgs(t)
 	case []interface{}:
 		if t == nil {
-			return t
+			return []interface{}(nil)
 		}
 		out := make([]interface{}, len(t))
 		for i, e := range t {
