@@ -934,12 +934,14 @@ var credentialArgNames = map[string]struct{}{
 	"password":   {},
 	"token":      {},
 	"files":      {},
+	"credential": {},
 }
 
 // redactToolArgs returns a new map holding args with the value of every
-// credential argument (credentialArgNames) replaced by "[REDACTED]" and
-// every other value as is, so tool arguments can be logged without
-// leaking a credential. The caller's map is never modified; nil gives nil.
+// credential argument (credentialArgNames) replaced by "[REDACTED]", at any
+// depth of nested objects and lists, and every other value as is, so tool
+// arguments can be logged without leaking a credential. The caller's map
+// (and every nested map or list) is never modified; nil gives nil.
 func redactToolArgs(args map[string]interface{}) map[string]interface{} {
 	if args == nil {
 		return nil
@@ -950,9 +952,29 @@ func redactToolArgs(args map[string]interface{}) map[string]interface{} {
 			out[k] = "[REDACTED]"
 			continue
 		}
-		out[k] = v
+		out[k] = redactToolArgValue(v)
 	}
 	return out
+}
+
+// redactToolArgValue returns a redacted copy of a nested object or list
+// (redactToolArgs on each object) and any other value as is.
+func redactToolArgValue(v interface{}) interface{} {
+	switch t := v.(type) {
+	case map[string]interface{}:
+		return redactToolArgs(t)
+	case []interface{}:
+		if t == nil {
+			return t
+		}
+		out := make([]interface{}, len(t))
+		for i, e := range t {
+			out[i] = redactToolArgValue(e)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // ExecuteTool executes a tool by name with the given arguments.

@@ -18,6 +18,7 @@ package mcp
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -266,6 +267,34 @@ func TestRedactToolArgs_HidesCredentialArgs(t *testing.T) {
 	assert.True(t, args["passphrase"] == "pass", "passphrase changed in the input map")
 
 	assert.Nil(t, redactToolArgs(nil))
+}
+
+func TestRedactToolArgs_HidesNestedCredentials(t *testing.T) {
+	args := map[string]interface{}{
+		"credential": map[string]interface{}{"access_token": "tok"},
+		"items":      []interface{}{map[string]interface{}{"password": "p", "name": "n"}},
+		"tenant":     "t1",
+	}
+
+	got := redactToolArgs(args)
+	printed := fmt.Sprintf("%v", got)
+	assert.NotContains(t, printed, "tok", "a credential object must not be logged")
+	assert.NotContains(t, printed, ":p ", "a nested password must not be logged")
+	assert.NotContains(t, printed, ":p]", "a nested password must not be logged")
+	assert.Equal(t, "[REDACTED]", got["credential"])
+	items, ok := got["items"].([]interface{})
+	require.True(t, ok && len(items) == 1, "items must stay a one-element list")
+	item, ok := items[0].(map[string]interface{})
+	require.True(t, ok, "items[0] must stay an object")
+	assert.Equal(t, "[REDACTED]", item["password"])
+	assert.Equal(t, "n", item["name"], "a nested non-credential value must be kept")
+	assert.Equal(t, "t1", got["tenant"])
+
+	// The caller's nested values are untouched (compare without printing).
+	inItem := args["items"].([]interface{})[0].(map[string]interface{})
+	assert.True(t, inItem["password"] == "p", "nested password changed in the input map")
+	inCred := args["credential"].(map[string]interface{})
+	assert.True(t, inCred["access_token"] == "tok", "credential changed in the input map")
 }
 
 // TestBarrierTools_ForwardPINs pins Codex round-7 finding #1: the
