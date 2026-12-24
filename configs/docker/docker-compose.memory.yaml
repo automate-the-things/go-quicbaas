@@ -20,6 +20,10 @@ services:
       - QUICBAAS_SERVER_REST_PORT=8443
       - QUICBAAS_LOGGING_LEVEL=debug
       - QUICBAAS_LOGGING_FORMAT=console
+      # Secrets require a seal; supply the passphrase from the host environment.
+      - QUICBAAS_SEAL_ENABLED=true
+      - QUICBAAS_SEAL_STRATEGY=passphrase
+      - QUICBAAS_SEAL_PASSPHRASE=${QUICBAAS_SEAL_PASSPHRASE:?set QUICBAAS_SEAL_PASSPHRASE: secrets require a seal}
     healthcheck:
       test: ["CMD", "quicbaas", "health"]
       interval: 10s
