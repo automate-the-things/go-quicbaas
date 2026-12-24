@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/fleetregistry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -93,7 +94,7 @@ type HeartbeatStatus struct {
 	// (HostMetricsSampler), nil when the daemon samples none. The control
 	// plane judges the node's health from it; a node that reports none is
 	// unmeasured and so unhealthy.
-	HostMetrics *orchestration.HostMetrics
+	HostMetrics *fleetregistry.HostMetrics
 }
 
 // SpawnServer exposes the FleetRuntime gRPC service on the daemon's bind
