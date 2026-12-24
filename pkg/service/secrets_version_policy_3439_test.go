@@ -28,7 +28,7 @@ import (
 
 func newSecretsService3439(t *testing.T) (*secretsService, *secrets.Manager) {
 	t.Helper()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	return newSecretsService(mgr, newMockLogger()), mgr
 }
@@ -140,7 +140,7 @@ func (m *rotatingManager) StoreVersionIfCurrent(ctx context.Context, path string
 // the policy on top of the rotated value (go-quicbaas#3439).
 func TestSecretsService_SetRotationPolicy_DoesNotRestoreSupersededValue(t *testing.T) {
 	t.Parallel()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	rm := &rotatingManager{Manager: mgr}
 	svc := newSecretsService(rm, newMockLogger())
@@ -172,7 +172,7 @@ func TestSecretsService_SetRotationPolicy_DoesNotRestoreSupersededValue(t *testi
 // current with ErrVersionConflict, and stores it while it is.
 func TestManager_StoreVersionIfCurrent_Conflict(t *testing.T) {
 	t.Parallel()
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	require.NoError(t, err)
 	ctx := context.Background()
 

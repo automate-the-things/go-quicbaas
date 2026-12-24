@@ -206,7 +206,7 @@ func TestServiceGrantCA_RevokeReachesTheIssuerAfterUpdateCA(t *testing.T) {
 	}
 	srv.caAdapter = adapter
 	srv.caWired.Store(true)
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager: %v", err)
 	}
@@ -267,7 +267,7 @@ func TestServiceGrantCA_IssuerRecordSurvivesARestart(t *testing.T) {
 	oldCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants old "+t.Name())}
 	newCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants new "+t.Name())}
 	srv := grantsRestartServer(t, oldCA, guard, kv)
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager: %v", err)
 	}
@@ -329,7 +329,7 @@ func TestServiceGrantCA_RestartAfterUpdateCALeavesTheOldCredentialToExpire(t *te
 	oldCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants old "+t.Name())}
 	newCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants new "+t.Name())}
 	srv := grantsRestartServer(t, oldCA, guard, kv)
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager: %v", err)
 	}
@@ -378,7 +378,7 @@ func TestServiceGrantCA_UndeployAfterUpdateCAAndRestartFreesTheName(t *testing.T
 	oldCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants old "+t.Name())}
 	newCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants new "+t.Name())}
 	srv := grantsRestartServer(t, oldCA, guard, kv)
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager: %v", err)
 	}
@@ -507,7 +507,7 @@ func TestServiceGrantCA_UpdateCARefusesAnUnsupportedKey(t *testing.T) {
 	if got := srv.serviceGrantCA(); got != prior {
 		t.Fatalf("serviceGrantCA after a refused UpdateCA = %T; want the prior CA", got)
 	}
-	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{AtRestEncrypted: true, Backend: secrets.NewMemoryBackend()})
 	if err != nil {
 		t.Fatalf("secrets.NewManager: %v", err)
 	}
