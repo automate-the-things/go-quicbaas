@@ -191,7 +191,7 @@ Examples:
 	cmd.Flags().StringVar(&oauth2ClientCertPEM, "cert-pem", "",
 		"Path to PEM-encoded client certificate (required for tls_client_auth and self_signed_tls_client_auth)")
 	cmd.Flags().StringVar(&oauth2ClientThumbprint, "cert-thumbprint", "",
-		"SHA-256 hex thumbprint of the client cert (alternative to --cert-pem for self_signed_tls_client_auth)")
+		"Base64url SHA-256 thumbprint of the client cert, without padding (alternative to --cert-pem for tls_client_auth and self_signed_tls_client_auth)")
 
 	if err := cmd.MarkFlagRequired("name"); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to mark name flag as required: %v\n", err)

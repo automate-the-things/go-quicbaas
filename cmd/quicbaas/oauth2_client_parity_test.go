@@ -18,6 +18,7 @@ package main
 import (
 	"context"
 	stderrors "errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +128,17 @@ func TestNewOAuth2ClientRegisterCommand_Flags(t *testing.T) {
 		assert.NotNilf(t, cmd.Flags().Lookup(name), "register must expose --%s", name)
 	}
 	assert.Contains(t, cmd.Aliases, "create", "register must be reachable as create")
+}
+
+// TestNewOAuth2ClientRegisterCommand_CertThumbprintHelp verifies the help names
+// the encoding the server accepts: a base64url digest, not a hex one.
+func TestNewOAuth2ClientRegisterCommand_CertThumbprintHelp(t *testing.T) {
+	flag := newOAuth2ClientRegisterCommand().Flags().Lookup("cert-thumbprint")
+	require.NotNil(t, flag)
+
+	usage := strings.ToLower(flag.Usage)
+	assert.Contains(t, usage, "base64url")
+	assert.NotContains(t, usage, "hex")
 }
 
 // =============================================================================
