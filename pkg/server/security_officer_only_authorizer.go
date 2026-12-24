@@ -85,7 +85,10 @@ func (r securityOfficerRoleStore) StoredRoleIDs(ctx context.Context, tenantID st
 	if user == nil {
 		return nil, nil
 	}
-	return user.Roles, nil
+	// The roles granted through a binding in the account's own tenant count
+	// as its direct roles do: an officer assigned only by binding holds the
+	// role.
+	return iam.EffectiveRoleIDs(user), nil
 }
 
 // securityOfficerRoleResolver returns the role store the IAM components

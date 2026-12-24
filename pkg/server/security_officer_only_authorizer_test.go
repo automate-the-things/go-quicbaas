@@ -346,3 +346,45 @@ type denyAuthorizer struct{ err error }
 func (d denyAuthorizer) Authorize(context.Context, *qrdbsdk.Identity, string, string) error {
 	return d.err
 }
+
+// boundOfficerStore answers role names from the seeded system roles and an
+// account's current roles from the server's own adapter over a real identity
+// store.
+type boundOfficerStore struct {
+	*firstBootRoleStore
+	accounts securityOfficerRoleStore
+}
+
+func (s boundOfficerStore) StoredRoleIDs(ctx context.Context, tenantID string, userID uint64) ([]string, error) {
+	return s.accounts.StoredRoleIDs(ctx, tenantID, userID)
+}
+
+// An officer assigned the system Security Officer role only through a role
+// binding in the system tenant holds it: the identity store's adapter counts
+// the account's bindings in its own tenant as IAM does, and a platform
+// bearer of that account flushes.
+func TestSecurityOfficerRoleStore_CountsSystemTenantBindings(t *testing.T) {
+	base := newFirstBootRoleStore(t, "")
+	soID := base.roleID(t, qrdbsdk.RoleNameSO)
+	ctx := context.Background()
+	storage := iam.NewMemoryStorage()
+	bound := &iam.User{TenantID: qrdbsdk.SystemTenantID, Email: "officer@example.test",
+		RoleBindings: []qrdbsdk.RoleBinding{{RoleID: soID, TenantID: qrdbsdk.SystemTenantID}}}
+	require.NoError(t, storage.CreateUser(ctx, bound))
+	owner := &iam.User{TenantID: qrdbsdk.SystemTenantID, Email: "owner@example.test",
+		Roles: []string{base.roleID(t, qrdbsdk.RoleNameOwner)}}
+	require.NoError(t, storage.CreateUser(ctx, owner))
+	accounts := securityOfficerRoleStore{store: iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: storage})}
+
+	held, err := accounts.StoredRoleIDs(ctx, qrdbsdk.SystemTenantID, bound.ID)
+	require.NoError(t, err)
+	assert.Contains(t, held, soID, "a system-tenant binding grants the role")
+
+	store := boundOfficerStore{firstBootRoleStore: base, accounts: accounts}
+	authz := &securityOfficerOnlyAuthorizer{inner: allowAllAuthorizer{}, roles: func() qrdbsdk.RoleNameResolver { return store }}
+	sysCtx := tenant.WithTenantID(ctx, qrdbsdk.SystemTenantID)
+	scope := string(permission.SharedStateManage)
+	assert.NoError(t, authz.Authorize(sysCtx, scopedSystemCaller("officer", bound.ID, scope), "shared_state", "manage"))
+	requireSecurityOfficerDenial(t, authz.Authorize(sysCtx, scopedSystemCaller("owner", owner.ID, scope), "shared_state", "manage"),
+		securityOfficerOnlyRoleMissing)
+}
