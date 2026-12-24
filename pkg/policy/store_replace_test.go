@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +21,22 @@ func (passEval) Evaluate(context.Context, json.RawMessage, any) (Decision, error
 	return Decision{Allow: true}, nil
 }
 func (p passEval) ReadOnly() bool { return p.readOnly }
+
+// tenantPeerEval is passEval bound to the document's tenant: like the real
+// workload-network evaluator, which this package cannot import, it refuses a
+// peer identity under another tenant's /tenant/<other>/ path.
+type tenantPeerEval struct{ passEval }
+
+func (tenantPeerEval) ValidateFor(tenant string, spec json.RawMessage) error {
+	if strings.Contains(string(spec), "/tenant/") && !strings.Contains(string(spec), "/tenant/"+tenant+"/") {
+		return fmt.Errorf("peer identity is not tenant %q's", tenant)
+	}
+	return nil
+}
+
+func (tenantPeerEval) EvaluateFor(context.Context, string, json.RawMessage, any) (Decision, error) {
+	return Decision{Allow: true}, nil
+}
 
 func storeWith(t *testing.T, evs ...Evaluator) (*Store, *memResolver) {
 	t.Helper()
@@ -40,8 +58,8 @@ func storeWith(t *testing.T, evs ...Evaluator) (*Store, *memResolver) {
 // still refused (#3776).
 func TestStorePutReplacesStoredDocumentTheValidatorNowRefuses(t *testing.T) {
 	ctx := context.Background()
-	s, r := storeWith(t, passEval{kind: KindWorkloadNetwork})
-	foreign := `{"ingress":[{"peers":[{"identity":"spiffe://other/w"}]}]}`
+	s, r := storeWith(t, tenantPeerEval{passEval{kind: KindWorkloadNetwork}})
+	foreign := `{"ingress":[{"peers":[{"identity":"spiffe://td.example/tenant/other/svc/w.default"}]}]}`
 	old := Document{Kind: KindWorkloadNetwork, Name: "net", Tenant: "acme", Version: 1, Spec: json.RawMessage(foreign)}
 	raw, err := json.Marshal(mustSign(t, old))
 	if err != nil {
@@ -56,7 +74,7 @@ func TestStorePutReplacesStoredDocumentTheValidatorNowRefuses(t *testing.T) {
 	}
 
 	fixed := old
-	fixed.Spec = json.RawMessage(`{"ingress":[{"peers":[{"identity":"spiffe://acme/w"}]}]}`)
+	fixed.Spec = json.RawMessage(`{"ingress":[{"peers":[{"identity":"spiffe://td.example/tenant/acme/svc/w.default"}]}]}`)
 	skip := fixed
 	skip.Version = 3
 	if err := s.Put(ctx, "acme", mustSign(t, skip)); !errors.Is(err, ErrStaleVersion) {

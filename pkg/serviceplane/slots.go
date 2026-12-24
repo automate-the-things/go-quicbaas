@@ -15,8 +15,11 @@ package serviceplane
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // Roller rolls a tenant's service out to a signed release: the one
@@ -53,6 +56,9 @@ func (p *Plane) Redeploy(ctx context.Context, tenant string, sr *SignedRelease) 
 	if err := p.admitRelease(tenant, sr); err != nil {
 		return nil, err
 	}
+	if err := p.redeployManager(ctx, tenant, sr); err != nil {
+		return nil, err
+	}
 	name, err := p.roller.Roll(ctx, tenant, sr)
 	if err != nil {
 		var se *ServiceError
@@ -86,8 +92,36 @@ func (p *Plane) admitRelease(tenant string, sr *SignedRelease) error {
 	return p.AdmitRelease(tenant, rel)
 }
 
+// redeployManager refuses a redeploy whose writer (writerclass.WithWriter
+// on ctx) does not manage the service sr names, before the roller writes a
+// slot record or fills a slot. The name is read from the payload before it
+// is verified: it only selects the record whose manager is checked, so it
+// can add a refusal, never admit a release. A payload that does not decode,
+// or names another tenant, a job or no name, is left to the roller, which
+// refuses every such release when it verifies it; a service not deployed
+// is left to it too. slotClaim checks the same writer again on the record
+// the rollout's first slot change claims.
+func (p *Plane) redeployManager(ctx context.Context, tenant string, sr *SignedRelease) error {
+	var rel Release
+	if err := json.Unmarshal(sr.Payload, &rel); err != nil {
+		return nil
+	}
+	m := &rel.Manifest
+	if tenant == "" || m.Tenant != tenant || m.Name == "" || rel.Kind != ReleaseService {
+		return nil
+	}
+	cur, err := p.store.load(ctx, string(VerbRedeploy), tenant, m.Name)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return p.store.checkWriter(ctx, string(VerbRedeploy), writerclass.OpUpdate, tenant, m.Name, cur.svc.Writer)
+}
+
 // AdmitRelease runs the admission FillSlot runs (the manifest's class,
-// scale and rollout) on rel, a release of tenant's that verified against
+// scale and rollout, and the launcher's ManifestAdmitter) on rel, a release of tenant's that verified against
 // the caller's keyring. The rollout controller calls it as it plans a
 // rollout, before any slot is filled: a release refused here never reaches
 // a slot, so no rollback drains what the inactive slot holds. A nil
@@ -101,7 +135,10 @@ func (p *Plane) AdmitRelease(tenant string, rel *Release) error {
 	if err := p.classAllowed(string(VerbRedeploy), m); err != nil {
 		return err
 	}
-	return admitScale(string(VerbRedeploy), tenant, m)
+	if err := admitScale(string(VerbRedeploy), tenant, m); err != nil {
+		return err
+	}
+	return p.admitLaunch(string(VerbRedeploy), tenant, m)
 }
 
 // FillSlot starts rel in slot beside the service's active instance,
@@ -110,6 +147,9 @@ func (p *Plane) AdmitRelease(tenant string, rel *Release) error {
 // not change. An epoch older than the newest the service took is refused
 // with ErrFenced, and so is filling the active slot.
 func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Release) error {
+	// A slot change is status the platform sets on the service; slotClaim
+	// checks the writer a redeploy carries.
+	ctx = asPlatform(ctx)
 	if rel == nil || slot == "" {
 		return &ServiceError{Op: "fill", Sentinel: ErrInvalidManifest, Cause: errors.New("a slot and a release are required")}
 	}
@@ -122,6 +162,9 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		return err
 	}
 	if err := admitScale("fill", m.Tenant, m); err != nil {
+		return err
+	}
+	if err := p.admitLaunch("fill", m.Tenant, m); err != nil {
 		return err
 	}
 	cur, prior, err := p.slotClaim(ctx, "fill", m.Tenant, m.Name, epoch)
@@ -149,6 +192,7 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		return p.slotSettle(ctx, "fill", cur, prior, ErrLaunch, err, func(next *Service) {
 			delete(next.Slots, slot)
 			next.SlotEndpoints = slotEndpoints(next.SlotEndpoints, slot, "")
+			next.SlotConfig = slotConfig(next.SlotConfig, slot, nil)
 		})
 	}
 	// The slot's instance is published at its own endpoint; its name is
@@ -156,6 +200,7 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 	return p.slotSettle(ctx, "fill", cur, prior, nil, nil, func(next *Service) {
 		next.Slots[slot] = *rel
 		next.SlotEndpoints = slotEndpoints(next.SlotEndpoints, slot, inst.Endpoint)
+		next.SlotConfig = slotConfig(next.SlotConfig, slot, inst.Config)
 	})
 }
 
@@ -170,6 +215,7 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 // is relaunched, and only if that relaunch fails is the service settled
 // halted.
 func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot string) error {
+	ctx = asPlatform(ctx)
 	cur, prior, err := p.slotClaim(ctx, "switch", tenant, name, epoch)
 	if err != nil {
 		return err
@@ -226,6 +272,9 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 				next.Grants[k] = ref
 			}
 			next.Cleanup = cleanup || incomplete
+			if deployed != nil && relaunchErr == nil {
+				next.Config = deployed.Config
+			}
 			if next.Slot == "" && (deployed == nil || relaunchErr != nil) {
 				// The deployed instance was halted for the switch and
 				// could not be relaunched.
@@ -235,6 +284,12 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 	}
 	return p.slotSettle(ctx, "switch", last, prior, nil, nil, func(next *Service) {
 		r := rel
+		// The slot the service leaves stays up: a switch back needs what
+		// its instance resolved.
+		if next.Slot != "" {
+			next.SlotConfig = slotConfig(next.SlotConfig, next.Slot, next.Config)
+		}
+		next.Config = next.SlotConfig[slot]
 		next.Release, next.Manifest, next.Slot = &r, r.Manifest, slot
 		next.Endpoint = endpoint
 		next.Grants, next.Cleanup = grants, false
@@ -289,6 +344,7 @@ func (p *Plane) switchBack(ctx context.Context, cur *stored, prior State, slot s
 // it. Draining an empty slot changes nothing; draining the active slot is
 // refused.
 func (p *Plane) DrainSlot(ctx context.Context, epoch uint64, tenant, name, slot string) error {
+	ctx = asPlatform(ctx)
 	cur, prior, err := p.slotClaim(ctx, "drain", tenant, name, epoch)
 	if err != nil {
 		return err
@@ -309,6 +365,7 @@ func (p *Plane) DrainSlot(ctx context.Context, epoch uint64, tenant, name, slot 
 	}
 	return p.slotSettle(ctx, "drain", cur, prior, nil, nil, func(next *Service) {
 		delete(next.Slots, slot)
+		next.SlotConfig = slotConfig(next.SlotConfig, slot, nil)
 	})
 }
 
@@ -320,6 +377,7 @@ func slotInstance(svc *Service, slot string, rel *Release) *Service {
 	inst.Release, inst.Manifest, inst.Slot = &r, r.Manifest, slot
 	// The slot's own endpoint, never the active instance's.
 	inst.Endpoint = svc.SlotEndpoints[slot]
+	inst.Config = svc.SlotConfig[slot]
 	return &inst
 }
 
@@ -341,6 +399,24 @@ func slotEndpoints(eps map[string]string, slot, endpoint string) map[string]stri
 	return out
 }
 
+// slotConfig returns a copy of cfgs with what slot's instance resolved set,
+// or removed when it resolved nothing; nil when none is left.
+func slotConfig(cfgs map[string][]ConfigResolution, slot string, cfg []ConfigResolution) map[string][]ConfigResolution {
+	out := make(map[string][]ConfigResolution, len(cfgs)+1)
+	for s, c := range cfgs {
+		out[s] = c
+	}
+	if len(cfg) == 0 {
+		delete(out, slot)
+	} else {
+		out[slot] = cfg
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // slotClaim claims the service for a slot change under epoch, as claim
 // does for a verb, and answers the state the change leaves it in. An epoch
 // older than the newest the service took is refused with ErrFenced; the
@@ -355,6 +431,15 @@ func (p *Plane) slotClaim(ctx context.Context, op, tenant, name string, epoch ui
 	}
 	if epoch < cur.svc.Epoch {
 		return nil, "", p.fail(op, cur.svc, ErrFenced, fmt.Errorf("epoch %d, the newest is %d", epoch, cur.svc.Epoch))
+	}
+	// A slot change driven by a redeploy carries the redeploy's writer,
+	// checked here against the record that holds the generation the
+	// rollout is bound to; a resumed rollout carries none and continues
+	// under that generation, whose manager no write changes.
+	if _, ok := writerclass.WriterFrom(ctx); ok {
+		if err := p.store.checkWriter(ctx, op, writerclass.OpUpdate, tenant, name, cur.svc.Writer); err != nil {
+			return nil, "", err
+		}
 	}
 	legal := false
 	for _, s := range allowed[VerbRedeploy] {
