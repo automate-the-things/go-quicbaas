@@ -115,7 +115,7 @@ func (s *secretsService) storeSecretKeepingPolicy(ctx context.Context, secretID,
 	delete(metadata, secretVersionKey)
 	for attempt := 0; attempt < storeSecretWriteAttempts; attempt++ {
 		version, err := s.storeOverCurrent(ctx, secretID, scopedID, data, metadata, opts)
-		if err == nil || !(stderrors.Is(err, secrets.ErrWriteConflict) || stderrors.Is(err, secrets.ErrVersionNotFound)) {
+		if err == nil || (!stderrors.Is(err, secrets.ErrWriteConflict) && !stderrors.Is(err, secrets.ErrVersionNotFound)) {
 			return version, err
 		}
 	}
