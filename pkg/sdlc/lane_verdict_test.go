@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,7 +52,7 @@ func (f *fakeLaneGateVerifier) Verify(_ context.Context, criteria []orchestratio
 func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	const (
 		base    = "origin/main"
-		mainRef = "origin/main"
+		mainSHA = "5555555555555555555555555555555555555555"
 		tip     = "1111111111111111111111111111111111111111"
 		c2      = "2222222222222222222222222222222222222222"
 		tree    = "3333333333333333333333333333333333333333"
@@ -75,13 +76,17 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	argvEmptyTree := pinned("hash-object", "-t", "tree", "/dev/null")
 	argvTreeStat := pinned("diff-tree", "-r", "--no-renames", "--shortstat", emptyTree, tip)
-	argvIndex := pinned("ls-files", "-v", "-z")
+	// The index is read through a fixed script that answers in two lines
+	// at most, however large the listing is.
+	const indexScript = `n=$("$@" | /usr/bin/wc -l); { "$@"; printf 'X %d %d\n' "$?" "$n"; } | /usr/bin/grep -v '^H ' | /usr/bin/head -n 2`
+	argvIndex := append([]string{"/usr/bin/env", "LC_ALL=C", "/bin/sh", "-c", indexScript, "lane-index"}, pinned("ls-files", "-v")...)
 	argvCount := pinned("rev-list", "--count", rangeSpec)
 	argvSig := pinned("-c", "gpg.format=ssh", "-c", "gpg.ssh.program="+keygen,
 		"-c", "gpg.ssh.allowedSignersFile="+signers, "log", "--format=%H%x1f%G?%x1f%ae%x1f%GF", rangeSpec)
 	argvBody := pinned("log", "-z", "--format=%H%x1f%B", rangeSpec)
-	argvMerge := pinned("merge-tree", "--write-tree", "--name-only", "--no-messages", mainRef, tip)
+	argvMerge := pinned("merge-tree", "--write-tree", "--name-only", "--no-messages", mainSHA, tip)
 	argvReadMerge := pinned("read-tree", "-u", "--reset", tree)
+	argvClean := pinned("clean", "-ffdx", "-q")
 	argvReadTip := pinned("read-tree", "-u", "--reset", tip)
 	key := func(argv []string) string { return strings.Join(argv, " ") }
 	sigLine := func(sha string) string {
@@ -95,7 +100,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 			key(argvStatus):    {Stdout: ""},
 			key(argvEmptyTree): {Stdout: emptyTree + "\n"},
 			key(argvTreeStat):  {Stdout: " 1 file changed, 3 insertions(+)\n"},
-			key(argvIndex):     {Stdout: "H go.mod\x00"},
+			key(argvIndex):     {Stdout: "X 0 1\n"},
 			key(argvCount):     {Stdout: "2\n"},
 			key(argvSig):       {Stdout: sigLine(tip) + "\n" + sigLine(c2) + "\n"},
 			key(argvBody): {Stdout: tip + "\x1ffeat: one\n\nRefs #1\n\x00" +
@@ -108,7 +113,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		return LaneVerifyInput{
 			TipSHA:             tip,
 			LaneBaseRef:        base,
-			MainRef:            mainRef,
+			MainSHA:            mainSHA,
 			AllowedSignersPath: signers,
 			SSHKeygenPath:      keygen,
 			AgentEmail:         agent,
@@ -131,8 +136,8 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
-		if !got.Passed || got.Gate != "" || got.Check != "" {
-			t.Fatalf("verdict = %+v, want pass", got)
+		if !got.Passed || got.Gate != "" || got.Check != "" || got.MainSHA != mainSHA {
+			t.Fatalf("verdict = %+v, want pass on main %s", got, mainSHA)
 		}
 		wantGates := []LaneGateLog{
 			{Gate: LaneGateProvenance, Name: "provenance", Passed: true, Log: "passed"},
@@ -144,7 +149,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 			t.Fatalf("gates = %+v\nwant %+v", got.Gates, wantGates)
 		}
 		wantCalls := [][]string{argvConfig, argvShallow, argvHead, argvStatus, argvEmptyTree, argvTreeStat, argvIndex, argvCount, argvSig, argvBody, argvMerge,
-			argvReadMerge, argvReadTip}
+			argvReadMerge, argvClean, argvReadTip}
 		if !reflect.DeepEqual(r.calls, wantCalls) {
 			t.Fatalf("calls = %q\nwant %q", r.calls, wantCalls)
 		}
@@ -214,6 +219,51 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		}
 	})
 
+	// The clean removes what the verify commands left, before the tip is put
+	// back; a clean that fails is an infrastructure error, and the tip is
+	// put back all the same.
+	for name, failing := range map[string]struct {
+		res *orchestration.ExecResult
+		err error
+	}{
+		"exits non-zero": {res: &orchestration.ExecResult{ExitCode: 1, Stderr: "warning: failed to remove out/"}},
+		"cannot run":     {err: errors.New("container gone")},
+	} {
+		t.Run("a clean that "+name+" is an error and the tip is still put back", func(t *testing.T) {
+			res := cleanResults()
+			r := &fakeProvenanceRunner{results: res, errs: map[string]error{}}
+			if failing.err != nil {
+				r.errs[key(argvClean)] = failing.err
+			} else {
+				res[key(argvClean)] = failing.res
+			}
+			got, err := RunLaneVerifyGates(ctx, r, passing(), input())
+			if err == nil || !strings.Contains(err.Error(), "clean the verify output") || !reflect.DeepEqual(got, LaneVerdict{}) {
+				t.Fatalf("verdict = %+v, err = %v; want a clean error and the zero verdict", got, err)
+			}
+			if failing.err != nil && !errors.Is(err, failing.err) {
+				t.Fatalf("err = %v, want it to wrap %v", err, failing.err)
+			}
+			n := len(r.calls)
+			if n < 2 || key(r.calls[n-2]) != key(argvClean) || key(r.calls[n-1]) != key(argvReadTip) {
+				t.Fatalf("calls end %q, want the clean then the tip checked out again", r.calls[max(0, n-2):])
+			}
+		})
+	}
+
+	t.Run("a clean and a verifier that both fail are both in the error", func(t *testing.T) {
+		boom := errors.New("verifier down")
+		cleanErr := errors.New("container gone")
+		r := &fakeProvenanceRunner{results: cleanResults(), errs: map[string]error{key(argvClean): cleanErr}}
+		got, err := RunLaneVerifyGates(ctx, r, &fakeLaneGateVerifier{err: boom}, input())
+		if !errors.Is(err, boom) || !errors.Is(err, cleanErr) || !reflect.DeepEqual(got, LaneVerdict{}) {
+			t.Fatalf("verdict = %+v, err = %v", got, err)
+		}
+		if last := r.calls[len(r.calls)-1]; key(last) != key(argvReadTip) {
+			t.Fatalf("last call = %q, want the tip checked out again", last)
+		}
+	})
+
 	t.Run("provenance refusal stops before merge-tree", func(t *testing.T) {
 		res := cleanResults()
 		res[key(argvStatus)] = &orchestration.ExecResult{Stdout: " M pkg/x.go\n"}
@@ -223,7 +273,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
-		if got.Passed || got.Gate != LaneGateProvenance || got.Check != string(LaneProvenanceCleanClone) {
+		if got.Passed || got.Gate != LaneGateProvenance || got.Check != string(LaneProvenanceCleanClone) || got.MainSHA != mainSHA {
 			t.Fatalf("verdict = %+v", got)
 		}
 		if len(got.Gates) != 1 || got.Gates[0].Passed || !strings.HasPrefix(got.Gates[0].Log, "clean_clone at ") {
@@ -232,6 +282,9 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		for _, c := range r.calls {
 			if key(c) == key(argvMerge) {
 				t.Fatal("merge-tree ran after a provenance refusal")
+			}
+			if key(c) == key(argvClean) {
+				t.Fatal("the clone was cleaned after a provenance refusal")
 			}
 		}
 		if len(v.calls) != 0 {
@@ -247,7 +300,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}
-		if got.Passed || got.Gate != LaneGateMergeTree || got.Check != "conflict" {
+		if got.Passed || got.Gate != LaneGateMergeTree || got.Check != "conflict" || got.MainSHA != mainSHA {
 			t.Fatalf("verdict = %+v", got)
 		}
 		if got.Detail != "conflicts: pkg/a.go, pkg/b.go" {
@@ -271,7 +324,7 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 		summary := verificationSummary(v.results[1])
-		if got.Passed || got.Gate != LaneGateProjectVerify || got.Check != "make lint" || got.Detail != firstLine(summary) {
+		if got.Passed || got.Gate != LaneGateProjectVerify || got.Check != "make lint" || got.Detail != firstLine(summary) || got.MainSHA != mainSHA {
 			t.Fatalf("verdict = %+v", got)
 		}
 		if len(got.Gates) != 4 || got.Gates[2].Name != "make test" || !got.Gates[2].Passed ||
@@ -334,8 +387,8 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		if !errors.Is(err, boom) || !reflect.DeepEqual(got, LaneVerdict{}) {
 			t.Fatalf("verdict = %+v, err = %v", got, err)
 		}
-		if last := r.calls[len(r.calls)-1]; key(last) != key(argvReadTip) {
-			t.Fatalf("last call = %q, want the tip checked out again after a verifier error", last)
+		if n := len(r.calls); key(r.calls[n-2]) != key(argvClean) || key(r.calls[n-1]) != key(argvReadTip) {
+			t.Fatalf("calls end %q, want the clean then the tip checked out again after a verifier error", r.calls[n-2:])
 		}
 	})
 
@@ -362,10 +415,12 @@ func TestSF_VG_04_LaneVerifyGates(t *testing.T) {
 		}
 	})
 
-	for _, ref := range []string{"-x", "", "  "} {
-		t.Run("main ref "+strings.TrimSpace(ref+" ")+" refused", func(t *testing.T) {
+	// Main is a commit the caller pinned on the forge: a ref, a branch name
+	// or a short commit could name an older main in the lane's clone.
+	for _, ref := range []string{"origin/main", "main", "5555555", "-x", "", "  "} {
+		t.Run("main "+strconv.Quote(ref)+" refused", func(t *testing.T) {
 			in := input()
-			in.MainRef = ref
+			in.MainSHA = ref
 			r := &fakeProvenanceRunner{results: cleanResults()}
 			v := passing()
 			if _, err := RunLaneVerifyGates(ctx, r, v, in); err == nil || len(r.calls) != 0 || len(v.calls) != 0 {
