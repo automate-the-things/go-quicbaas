@@ -52,7 +52,7 @@ func TestUnifiedLogin_PIV_AcrossTransports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
-	cred := newSoftwarePIVCredential(t, "login-test-piv.admin@integration.test")
+	cred := newSoftwarePIVCredential(t, "login-test-piv.admin")
 
 	// Enroll the piv factor against the admin user.
 	enrollClient, err := newLoginClient(t, transportREST, mtlsTLSConfig(t))
@@ -134,7 +134,7 @@ func TestUnifiedLogin_PIV_BadSignatureRejected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	cred := newSoftwarePIVCredential(t, "login-test-piv-badsig.admin@integration.test")
+	cred := newSoftwarePIVCredential(t, "login-test-piv-badsig.admin")
 
 	enrollClient, err := newLoginClient(t, transportREST, mtlsTLSConfig(t))
 	require.NoError(t, err)
@@ -176,7 +176,7 @@ func TestUnifiedLogin_PIV_SignatureOverWrongNonceRejected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	cred := newSoftwarePIVCredential(t, "login-test-piv-replay.admin@integration.test")
+	cred := newSoftwarePIVCredential(t, "login-test-piv-replay.admin")
 
 	enrollClient, err := newLoginClient(t, transportREST, mtlsTLSConfig(t))
 	require.NoError(t, err)

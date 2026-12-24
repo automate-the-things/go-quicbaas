@@ -61,12 +61,13 @@ func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label, roleID string
 	defer cancel()
 
 	// The certificate's tenant-scoped SPIFFE SAN is what PIV login resolves
-	// the tenant from; its email and common name name this user.
+	// the tenant from; its common name is the username.
 	email := fmt.Sprintf("%s-user-%s@integration.test", label, tenantID)
+	username := generateUniqueUsername()
 	authority, err := helpers.FixtureAuthority(ctx)
 	require.NoError(t, err, "fixture CA for the %s user", label)
 	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
-		CommonName:   email,
+		CommonName:   username,
 		Email:        email,
 		TenantID:     tenantID,
 		ValidityDays: 1,
@@ -79,7 +80,7 @@ func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label, roleID string
 	}
 	require.NoError(t, tc.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
 		"email":        email,
-		"username":     generateUniqueUsername(),
+		"username":     username,
 		"name":         label + " test user",
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
