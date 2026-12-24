@@ -480,9 +480,9 @@ func TestManager_GetSurvivesAWriteThatPrunesTheVersionItRead(t *testing.T) {
 	backendA, backendB := NewKVBackend(store), NewKVBackend(store)
 	backendA.writeLocks = new([32]sync.Mutex)
 	backendB.writeLocks = new([32]sync.Mutex)
-	managerA, err := NewManager(&ManagerOptions{Backend: backendA, MaxVersions: 1})
+	managerA, err := NewManager(&ManagerOptions{Backend: backendA, MaxVersions: 1, AtRestEncrypted: true})
 	require.NoError(t, err)
-	managerB, err := NewManager(&ManagerOptions{Backend: backendB, MaxVersions: 1})
+	managerB, err := NewManager(&ManagerOptions{Backend: backendB, MaxVersions: 1, AtRestEncrypted: true})
 	require.NoError(t, err)
 	const path = "nodes/read-during-prune"
 	require.NoError(t, managerA.Store(ctx, path, map[string][]byte{"k": []byte("one")}, nil))
@@ -567,7 +567,7 @@ func TestManager_MaxVersionsBoundsEveryWrite(t *testing.T) {
 	ctx := context.Background()
 	for name, b := range pruneBackends(t) {
 		t.Run(name, func(t *testing.T) {
-			m, err := NewManager(&ManagerOptions{Backend: b, MaxVersions: 3})
+			m, err := NewManager(&ManagerOptions{Backend: b, MaxVersions: 3, AtRestEncrypted: true})
 			require.NoError(t, err)
 
 			for i := 1; i <= 5; i++ {
@@ -597,7 +597,7 @@ func TestManager_MaxVersionsBoundsEnsureSecretRegeneration(t *testing.T) {
 	ctx := context.Background()
 	for name, b := range pruneBackends(t) {
 		t.Run(name, func(t *testing.T) {
-			m, err := NewManager(&ManagerOptions{Backend: b, MaxVersions: 2})
+			m, err := NewManager(&ManagerOptions{Backend: b, MaxVersions: 2, AtRestEncrypted: true})
 			require.NoError(t, err)
 			spec := &SecretSpec{Length: 8, Encoding: EncodingNumeric}
 
@@ -624,7 +624,7 @@ func TestManager_NoMaxVersionsKeepsEveryVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	b := NewMemoryBackend()
-	m, err := NewManager(&ManagerOptions{Backend: b})
+	m, err := NewManager(&ManagerOptions{Backend: b, AtRestEncrypted: true})
 	require.NoError(t, err)
 	for i := 1; i <= 4; i++ {
 		require.NoError(t, m.Store(ctx, "app/s", map[string][]byte{"k": []byte(fmt.Sprintf("v%d", i))}, nil))
@@ -677,7 +677,7 @@ func TestManager_RollbackToAPrunedVersionIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	for name, b := range pruneBackends(t) {
 		t.Run(name, func(t *testing.T) {
-			m, err := NewManager(&ManagerOptions{Backend: b, MaxVersions: 1})
+			m, err := NewManager(&ManagerOptions{Backend: b, MaxVersions: 1, AtRestEncrypted: true})
 			require.NoError(t, err)
 			require.NoError(t, m.Store(ctx, "app/s", map[string][]byte{"k": []byte("v1")}, nil))
 			require.NoError(t, m.Store(ctx, "app/s", map[string][]byte{"k": []byte("v2")}, nil))

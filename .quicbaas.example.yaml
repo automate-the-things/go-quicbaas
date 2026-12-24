@@ -216,6 +216,11 @@ kms:
     shard_id: 1000  # Dedicated Raft shard for KMS operations
   auto_generate_key: true  # Auto-generate default DEK on startup
 
+# Secrets require a seal. Supply the passphrase with QUICBAAS_SEAL_PASSPHRASE or unseal with quicbaasd barrier unseal.
+seal:
+  enabled: true
+  strategy: passphrase
+
 # Secrets Engine configuration
 secrets:
   enabled: true  # Enable/disable Secrets service

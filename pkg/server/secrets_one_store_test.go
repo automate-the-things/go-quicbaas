@@ -52,6 +52,8 @@ func TestStartSecrets_NoNodeBuildsNoSecondStore(t *testing.T) {
 // through the secrets manager is in the embedded node's platform shard.
 func TestStartSecrets_SecretsAreTheOneEmbeddedNode(t *testing.T) {
 	srv := withSecretsTestNode(t, withTempServer(t))
+	srv.config.Seal.Enabled = true
+	srv.config.Seal.Strategy = "passphrase"
 	require.NoError(t, srv.startSecrets())
 	require.NotNil(t, srv.secretsManager)
 

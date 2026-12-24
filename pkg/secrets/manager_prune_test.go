@@ -41,7 +41,7 @@ func newPruneTestManager(t *testing.T, b Backend) *Manager {
 	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
-	m, err := NewManager(&ManagerOptions{Backend: b, Logger: logger.NewAdapter(log)})
+	m, err := NewManager(&ManagerOptions{Backend: b, Logger: logger.NewAdapter(log), AtRestEncrypted: true})
 	require.NoError(t, err)
 	return m
 }
