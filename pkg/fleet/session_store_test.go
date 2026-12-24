@@ -12,6 +12,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
@@ -50,10 +51,10 @@ func seedPersistedSession(t *testing.T, rt *Runtime, tenantID, sessionID string)
 	}
 }
 
-func openTestSessionStore(t *testing.T) (*sessionStore, qrdbsdk.Storage) {
+func openTestSessionStore(t *testing.T) (*sessionStore, qrdbstorage.Storage) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "sessions")
-	stg, err := qrdbsdk.NewFileStorage(dir)
+	stg, err := qrdbstorage.NewFileStorage(dir)
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
@@ -233,7 +234,7 @@ func TestSessionStore_AnUnreadableRecordIsReported(t *testing.T) {
 func TestSessionStore_UnopenableStoreIsTyped(t *testing.T) {
 	t.Parallel()
 	workDir := t.TempDir()
-	stg, err := qrdbsdk.NewFileStorage(workDir)
+	stg, err := qrdbstorage.NewFileStorage(workDir)
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
@@ -255,7 +256,7 @@ func TestSessionStore_UnopenableStoreIsTyped(t *testing.T) {
 // TestStorageKVStore_GuardedWrites drives each conditional write's refusal.
 func TestStorageKVStore_GuardedWrites(t *testing.T) {
 	t.Parallel()
-	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
+	stg, err := qrdbstorage.NewFileStorage(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestStorageKVStore_GuardedWrites(t *testing.T) {
 // declaration of one and every index query are refused, never silently empty.
 func TestStorageKVStore_RefusesIndexes(t *testing.T) {
 	t.Parallel()
-	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
+	stg, err := qrdbstorage.NewFileStorage(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}

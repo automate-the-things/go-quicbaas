@@ -181,7 +181,7 @@ func TestBarrierClient_InitializeShamirRemoved(t *testing.T) {
 	t.Cleanup(func() { _ = tr.Close() })
 
 	resp, err := tr.Barrier().BarrierInitializeShamir(context.Background(), &qrdbtransport.BarrierInitializeShamirRequest{
-		Secret: []byte("secret"), Threshold: 2, TotalShares: 3, SOPin: qrdbtransport.Secret("123456"), UserPin: qrdbtransport.Secret("654321"),
+		Threshold: 2, TotalShares: 3, SOPin: qrdbtransport.Secret("123456"), UserPin: qrdbtransport.Secret("654321"),
 	})
 	if err == nil || !strings.Contains(err.Error(), "#1830") {
 		t.Fatalf("BarrierInitializeShamir: got resp=%v err=%v, want the #1830 removal error", resp, err)

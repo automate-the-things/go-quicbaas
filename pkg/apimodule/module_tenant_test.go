@@ -264,7 +264,7 @@ func dynamicSecretsTenantModule(t *testing.T) (*Module, func() []string) {
 }
 
 func TestModule_UnifiedGRPC_DynamicSecretsGenerateSeesCallerTenant(t *testing.T) {
-	const tenantSPIFFE = "spiffe://quicbaas.integration/tenant/tenant-a/user/admin"
+	const tenantSPIFFE = "spiffe://tenant-a/user/admin"
 	cases := []struct {
 		name  string
 		extra []grpc.UnaryServerInterceptor
@@ -276,7 +276,7 @@ func TestModule_UnifiedGRPC_DynamicSecretsGenerateSeesCallerTenant(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			m, seen := dynamicSecretsTenantModule(t)
 			ca := newTestCA(t)
-			cert := ca.clientCert(t, tenantSPIFFE)
+			cert := ca.clientCert(t, tenantSPIFFE, "tenant-a")
 			client := pb.NewDynamicSecretsServiceClient(startMTLSModule(t, m, ca, &cert, tc.extra...))
 
 			resp, err := client.GenerateCredential(context.Background(), &pb.GenerateCredentialRequest{RoleName: "app-token"})

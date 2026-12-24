@@ -123,13 +123,13 @@ func TestBarrierInitialize_ForwardsStrategy(t *testing.T) {
 // TestBarrierInitializeShamir_Removed pins #1830:
 // go-quicbaas registers no qrdb_barrier_shamir_initialize tool, so the SDK's
 // MCP BarrierInitializeShamir fails without calling a tool, even against a
-// server that still offers one, and so never sends the secret or a PIN.
+// server that still offers one, and so never sends a PIN.
 func TestBarrierInitializeShamir_Removed(t *testing.T) {
 	const tool = "qrdb_barrier_shamir_initialize"
 	got := map[string]map[string]interface{}{}
 	tr, _ := newMultiToolMCPServerTLS(t, []string{tool}, recordArgs(got, nil))
 	resp, err := tr.BarrierInitializeShamir(boundSOPIN(t), &qrdbtransport.BarrierInitializeShamirRequest{
-		Secret: []byte("pw"), Threshold: 2, TotalShares: 3, SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN),
+		Threshold: 2, TotalShares: 3, SOPin: qrdbtransport.Secret(testSOPIN), UserPin: qrdbtransport.Secret(testUserPIN),
 	})
 	if err == nil || !strings.Contains(err.Error(), "#1830") {
 		t.Fatalf("BarrierInitializeShamir: got resp=%v err=%v, want the #1830 removal error", resp, err)

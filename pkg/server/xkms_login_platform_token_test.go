@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -50,13 +51,13 @@ var errPlatformTokenStubAuth = errors.New("stub module refuses every bearer")
 // exchange needs.
 type platformTokenBareModule struct{}
 
-func (m *platformTokenBareModule) Name() string                              { return "bare" }
-func (m *platformTokenBareModule) RegisterGRPC(grpc.ServiceRegistrar)        {}
-func (m *platformTokenBareModule) RegisterQUIC(grpc.ServiceRegistrar)        {}
-func (m *platformTokenBareModule) RegisterHTTP(*qrdbsdk.ModuleHTTPRegistrar) {}
-func (m *platformTokenBareModule) RegisterMCP(*mcpserver.MCPServer)          {}
-func (m *platformTokenBareModule) Start(context.Context) error               { return nil }
-func (m *platformTokenBareModule) Stop(context.Context) error                { return nil }
+func (m *platformTokenBareModule) Name() string                                 { return "bare" }
+func (m *platformTokenBareModule) RegisterGRPC(grpc.ServiceRegistrar)           {}
+func (m *platformTokenBareModule) RegisterQUIC(grpc.ServiceRegistrar)           {}
+func (m *platformTokenBareModule) RegisterHTTP(*qrdbsdksrv.ModuleHTTPRegistrar) {}
+func (m *platformTokenBareModule) RegisterMCP(*mcpserver.MCPServer)             {}
+func (m *platformTokenBareModule) Start(context.Context) error                  { return nil }
+func (m *platformTokenBareModule) Stop(context.Context) error                   { return nil }
 
 // platformTokenStubModule answers both of its public routes with a fixed
 // status and body, and carries every extension the exchange forwards.
@@ -66,7 +67,7 @@ type platformTokenStubModule struct {
 	body   string
 }
 
-func (m *platformTokenStubModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *platformTokenStubModule) RegisterHTTP(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 	answer := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Module", "stub")
@@ -176,7 +177,7 @@ func TestXKMSLoginPlatformToken_NoUserNoTokens(t *testing.T) {
 func TestXKMSLoginPlatformToken_BearerFallbackDefersToModule(t *testing.T) {
 	hosted, err := newXKMSLoginPlatformTokenModule(&Server{}, &platformTokenStubModule{}, nil, nil)
 	require.NoError(t, err)
-	fallback, ok := hosted.(qrdbsdk.ModuleAuthFallback)
+	fallback, ok := hosted.(qrdbsdksrv.ModuleAuthFallback)
 	require.True(t, ok)
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -204,7 +205,7 @@ type passkeyStubModule struct {
 	identity *qrdbsdk.Identity
 }
 
-func (m *passkeyStubModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *passkeyStubModule) RegisterHTTP(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 	answer := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Module", "stub")
@@ -288,7 +289,7 @@ func (c *passkeyFactorCheck) CheckActiveLoginFactor(_ context.Context, tenantID 
 
 // usePasskeyLoginFactors makes hosted's passkey exchange ask check whether
 // the asserted credential is an active login factor.
-func usePasskeyLoginFactors(t *testing.T, hosted qrdbsdk.ServiceModule, check xkmsPasskeyLoginFactors) {
+func usePasskeyLoginFactors(t *testing.T, hosted qrdbsdksrv.ServiceModule, check xkmsPasskeyLoginFactors) {
 	t.Helper()
 	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
 	require.True(t, ok, "hosted module is %T", hosted)
@@ -298,7 +299,7 @@ func usePasskeyLoginFactors(t *testing.T, hosted qrdbsdk.ServiceModule, check xk
 // acceptPasskeyLoginFactors makes hosted's passkey exchange treat every
 // asserted credential as an active login factor, for tests of what follows
 // the check.
-func acceptPasskeyLoginFactors(t *testing.T, hosted qrdbsdk.ServiceModule) {
+func acceptPasskeyLoginFactors(t *testing.T, hosted qrdbsdksrv.ServiceModule) {
 	t.Helper()
 	usePasskeyLoginFactors(t, hosted, &passkeyFactorCheck{})
 }
@@ -559,7 +560,7 @@ type lifecycleStubModule struct {
 	logoutBody   string
 }
 
-func (m *lifecycleStubModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *lifecycleStubModule) RegisterHTTP(r *qrdbsdksrv.ModuleHTTPRegistrar) {
 	m.passkeyStubModule.RegisterHTTP(r)
 	r.HandlePublic(http.MethodPost, "/api/v1/auth/refresh", func(w http.ResponseWriter, req *http.Request) {
 		raw, _ := io.ReadAll(req.Body)

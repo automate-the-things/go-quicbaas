@@ -25,6 +25,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -212,7 +213,7 @@ func newPasskeyJWKSNode(t *testing.T) (*Server, service.IAMComponents) {
 // ceremony, configured as the node configures it except that public
 // registration is open: the tests register their passkey through the
 // ceremony before they log in with it.
-func newXKMSPasskeyLoginModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule {
+func newXKMSPasskeyLoginModule(t *testing.T, srv *Server) qrdbsdksrv.ServiceModule {
 	t.Helper()
 	decorator, err := srv.xkmsModuleWebAuthnCredentialStoreDecorator()
 	require.NoError(t, err)

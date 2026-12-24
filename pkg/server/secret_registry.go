@@ -190,7 +190,7 @@ func (s *Server) currentSystemCredentialRetriever() qrdbsecret.CredentialRetriev
 // while there is no barrier registry, or for a tenant with no barrier in it,
 // is refused, never served from the
 // system store. A call made while there is no system credential service
-// answers qrdbsecret.ErrNilSystemCredentialService.
+// answers errNilSystemCredentialService.
 func credentialRetrieveFrom(
 	registry func() *qrdbsdk.BarrierRegistry,
 	system func() qrdbsecret.CredentialRetriever,
@@ -201,7 +201,7 @@ func credentialRetrieveFrom(
 			svc = system()
 		}
 		if svc == nil {
-			return nil, qrdbsecret.ErrNilSystemCredentialService
+			return nil, errNilSystemCredentialService
 		}
 		if tid, ok := credentialTenant(ctx); ok {
 			var br *qrdbsdk.BarrierRegistry
@@ -222,6 +222,10 @@ func credentialRetrieveFrom(
 		return svc.CredentialRetrieveBuffer(ctx, name)
 	}
 }
+
+// errNilSystemCredentialService refuses a credential:// read made while the
+// node has no system credential service.
+var errNilSystemCredentialService = errors.New("credential: no system credential service")
 
 // errTenantCredentialStoreUnavailable refuses a tenant's credential:// read
 // while the node has no barrier registry to reach the tenant's store.

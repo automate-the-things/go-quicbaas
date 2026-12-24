@@ -53,14 +53,6 @@ import (
 // tenantIDFromCtx adapter — the closure wired in buildSecretRegistry()
 // =============================================================================
 
-// tenantIDAdapter is the exact function shape wired inside buildSecretRegistry.
-// It is extracted here so both tests and the production code share one
-// canonical implementation.
-func tenantIDAdapter(ctx context.Context) (string, bool) {
-	tid := boundTenant(ctx)
-	return tid, tid != ""
-}
-
 func TestTenantIDAdapter_NoTenant_ReturnsFalse(t *testing.T) {
 	t.Parallel()
 	tid, ok := tenantIDAdapter(context.Background())
@@ -79,35 +71,6 @@ func TestTenantIDAdapter_WithTenant_ReturnsTrue(t *testing.T) {
 // =============================================================================
 // Helpers — in-memory BarrierRegistry
 // =============================================================================
-
-// buildTestBarrierRegistry creates a minimal BarrierRegistry backed by
-// in-memory barriers. It uses the SDK-exported constructors so the test
-// does not need to import pkg/seal directly. The registry is pre-unsealed
-// with a known passphrase and has no tenants registered by default.
-func buildTestBarrierRegistry(t *testing.T) *qrdbsdk.BarrierRegistry {
-	t.Helper()
-	ctx := context.Background()
-	log := slog.Default()
-
-	sysStrategy, err := qrdbsdk.NewSoftwareStrategy(ctx, []byte("test-sys-pass"))
-	require.NoError(t, err)
-
-	sysBarrier, err := qrdbsdk.NewStorageBarrier(
-		log,
-		qrdbsdk.NewMemoryBackend(),
-		qrdbsdk.BarrierConfig{RootKeyPath: "system/root"},
-		sysStrategy,
-	)
-	require.NoError(t, err)
-	sysCreds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("test-sys-pass"))
-	require.NoError(t, err)
-	defer sysCreds.Secret.Destroy()
-	require.NoError(t, sysBarrier.Initialize(ctx, sysCreds))
-
-	reg, err := qrdbsdk.NewBarrierRegistry(log, sysBarrier)
-	require.NoError(t, err)
-	return reg
-}
 
 // memTenantHomes is an in-memory tenant.HomeStoreSource: each tenant gets a
 // home store of its own, as the node's per-tenant Raft groups provide.

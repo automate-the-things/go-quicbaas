@@ -11,6 +11,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // sessionEntityType is the DAO entity type of a node's persisted session
@@ -79,7 +80,7 @@ type sessionStore struct {
 
 // openSessionStore opens the session records rooted at dir.
 func openSessionStore(dir string) (*sessionStore, error) {
-	stg, err := qrdbsdk.NewFileStorage(dir)
+	stg, err := qrdbstorage.NewFileStorage(dir)
 	if err != nil {
 		return nil, &PersistSessionIOError{Op: "open-store", Path: dir, Err: err}
 	}
@@ -167,10 +168,10 @@ func (s *sessionStore) list(ctx context.Context) ([]PersistedSession, error) {
 // process, which the node's work-directory lock makes the only writer.
 type storageKVStore struct {
 	mu  sync.Mutex
-	stg qrdbsdk.Storage
+	stg qrdbstorage.Storage
 }
 
-func newStorageKVStore(stg qrdbsdk.Storage) *storageKVStore {
+func newStorageKVStore(stg qrdbstorage.Storage) *storageKVStore {
 	return &storageKVStore{stg: stg}
 }
 

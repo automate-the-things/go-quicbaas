@@ -420,8 +420,7 @@ func agentCertificate(t *testing.T, tenantID, commonName string) *x509.Certifica
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	require.NoError(t, err)
 
-	spiffeID, err := url.Parse("spiffe://burnin.example.internal/tenant/" +
-		tenantID + "/svc/" + commonName)
+	spiffeID, err := url.Parse("spiffe://" + tenantID + "/svc/" + commonName)
 	require.NoError(t, err)
 
 	tmpl := &x509.Certificate{

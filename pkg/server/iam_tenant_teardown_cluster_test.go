@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -37,6 +38,17 @@ type nodeRoleClient struct {
 
 func (r nodeRoleClient) RoleClient(context.Context) (qrdbtransport.RoleClient, error) {
 	return r.rc, nil
+}
+
+// newNodeRoleClient wraps node's role client as platformRoleClientResolver
+// wraps it in production: calls run as the service principal, and system
+// role work runs on the node's in-process role service.
+func newNodeRoleClient(node *qrdbnode.Node) nodeRoleClient {
+	return nodeRoleClient{rc: &serviceRoleClient{
+		inner:  node.Client().Roles(),
+		bind:   nodeServiceContext(node),
+		system: nodeSystemRoleService(node),
+	}}
 }
 
 // teardownClusterFixture is a clustered pebble node with the raft timing and
