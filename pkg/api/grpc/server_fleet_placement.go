@@ -185,6 +185,60 @@ func fleetPlacementConsentToProto(in *orchestration.PlacementConsentRequest) *pb
 	return out
 }
 
+// ListFleetPlacementActuations lists one page of the tenant's actuation
+// records, of one spec when the request names it.
+func (s *OrchestratorServer) ListFleetPlacementActuations(ctx context.Context, req *pb.ListFleetPlacementActuationsRequest) (*pb.ListFleetPlacementActuationsResponse, error) {
+	svc, err := s.fleetPlacementSvc()
+	if err != nil {
+		return nil, err
+	}
+	page, err := pageFromRPC(req.GetLimit(), req.GetOffset(), req.GetSort(), req.GetQ())
+	if err != nil {
+		return nil, err
+	}
+	result, err := svc.ListActuationsPage(ctx, req.GetTenantId(), req.GetSpec(), page)
+	if err != nil {
+		return nil, convertListError(err, ToGRPCError)
+	}
+	out := &pb.ListFleetPlacementActuationsResponse{
+		Actuations: make([]*pb.FleetPlacementActuation, 0, len(result.Items)),
+		Total:      pageInt32(result.Total),
+		Limit:      pageInt32(result.Limit),
+		Offset:     pageInt32(result.Offset),
+		NextOffset: pageInt32(result.NextOffset),
+	}
+	for _, r := range result.Items {
+		out.Actuations = append(out.Actuations, fleetPlacementActuationToProto(r))
+	}
+	out.Count = pageInt32(len(out.Actuations))
+	return out, nil
+}
+
+// fleetPlacementActuationToProto maps an actuation record to its message. A
+// zero time is left unset.
+func fleetPlacementActuationToProto(in *orchestration.ActuationRecord) *pb.FleetPlacementActuation {
+	if in == nil {
+		return nil
+	}
+	out := &pb.FleetPlacementActuation{
+		Id:             in.ID,
+		TenantId:       in.TenantID,
+		SpecName:       in.SpecName,
+		SpecGeneration: in.SpecGeneration,
+		Role:           in.Role,
+		WorkId:         in.WorkID,
+		FromHost:       in.FromHost,
+		ToHost:         in.ToHost,
+		FindingKind:    string(in.FindingKind),
+		Outcome:        string(in.Outcome),
+		Detail:         in.Detail,
+	}
+	if !in.OrderedAt.IsZero() {
+		out.OrderedAt = timestamppb.New(in.OrderedAt)
+	}
+	return out
+}
+
 func fleetPlacementSpecFromProto(in *pb.FleetPlacementSpec) *orchestration.PlacementSpec {
 	out := &orchestration.PlacementSpec{
 		TenantID:             in.GetTenantId(),

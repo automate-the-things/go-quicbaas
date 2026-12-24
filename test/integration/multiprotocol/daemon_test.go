@@ -3,7 +3,10 @@
 package multiprotocol
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -37,8 +40,8 @@ func requireEveryTransportServed(t *testing.T) map[cli.Transport]cli.TransportCo
 }
 
 // TestDaemon_ServesEveryTransport checks the package daemon serves REST,
-// gRPC, QUIC, MCP and the Unix socket: each answers the system admin's
-// `cluster status`.
+// gRPC, QUIC, MCP and the Unix socket: each answers a write and a read back
+// by the system admin.
 func TestDaemon_ServesEveryTransport(t *testing.T) {
 	configs := requireEveryTransportServed(t)
 	for _, tr := range everyTransport {
@@ -49,9 +52,7 @@ func TestDaemon_ServesEveryTransport(t *testing.T) {
 			// A write and a read back as the system admin. No single verb
 			// family is served on all five transports (data is not on MCP),
 			// so the probe takes data on REST, gRPC, QUIC and Unix and
-			// secrets on MCP. cluster status is not the probe: on REST, QUIC
-			// and MCP the SDK cluster client rejects the single-node
-			// daemon's reply ("invalid response type"), a client defect.
+			// secrets on MCP. cluster status has its own test below.
 			key := cli.UniqueKey("mp-probe")
 			value := cli.UniqueKey("v")
 			put, get := cli.DataPutCommand("mpprobe", key, value), cli.DataGetCommand("mpprobe", key)
@@ -68,6 +69,39 @@ func TestDaemon_ServesEveryTransport(t *testing.T) {
 			stdout, stderr, err = runner.Run(get)
 			require.NoError(t, err, "[%s] %s: stdout=%s stderr=%s", tr, get.Name, stdout, stderr)
 			require.Contains(t, stdout, value, "[%s] %s did not read back the written value", tr, get.Name)
+		})
+	}
+}
+
+// TestDaemon_ClusterStatusOnEveryTransport checks the SDK cluster client's
+// Status, which `cluster status` calls, decodes the single-node daemon's
+// reply on every transport (#3159: REST, QUIC and MCP rejected it as
+// "invalid response type"), and the CLI prints it as JSON.
+func TestDaemon_ClusterStatusOnEveryTransport(t *testing.T) {
+	configs := requireEveryTransportServed(t)
+	status := cli.CommandDef{
+		Name:          "cluster status output=json",
+		Args:          []string{"cluster", "status", "--output", "json"},
+		ExpectSuccess: true,
+		Timeout:       30 * time.Second,
+	}
+	for _, tr := range everyTransport {
+		cfg := configs[tr]
+		t.Run(string(tr), func(t *testing.T) {
+			runner := cli.NewTestRunner(t, cfg.Transport, cfg.Address)
+			require.NoError(t, runner.Authenticate(), "[%s] system admin login", tr)
+			stdout, stderr, err := runner.Run(status)
+			require.NoError(t, err, "[%s] cluster status: stdout=%s stderr=%s", tr, stdout, stderr)
+			require.NotContains(t, stdout+stderr, "invalid response type", "[%s] cluster status", tr)
+			start := strings.Index(stdout, "{")
+			require.GreaterOrEqual(t, start, 0, "[%s] cluster status printed no JSON: %s", tr, stdout)
+			var got struct {
+				Healthy   *bool `json:"healthy"`
+				NodeCount *int  `json:"node_count"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(stdout[start:]), &got), "[%s] cluster status JSON: %s", tr, stdout)
+			require.NotNil(t, got.Healthy, "[%s] cluster status JSON has no healthy: %s", tr, stdout)
+			require.NotNil(t, got.NodeCount, "[%s] cluster status JSON has no node_count: %s", tr, stdout)
 		})
 	}
 }

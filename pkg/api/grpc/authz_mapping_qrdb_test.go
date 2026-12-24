@@ -446,6 +446,7 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 		{"dek_rotate", "/qrdb.v1.QRDBService/TenantDEKRotate", "dek:rotate", "dek:status"},
 		{"placement_consent_answer", "/quicbaas.orchestrator.v1.OrchestratorService/AnswerFleetPlacementConsent", "placement:consent", "placement:read"},
 		{"placement_consent_list", "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementConsents", "placement:read", "placement:consent"},
+		{"placement_actuation_list", "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementActuations", "placement:read", "placement:consent"},
 	}
 
 	for _, c := range cases {

@@ -792,6 +792,29 @@ func (m *DefaultFederationManager) beginLoginForProvider(ctx context.Context, pr
 	}, nil
 }
 
+// takeStateFailure classifies a failed state take other than not-found. The
+// failure is the server's (a storage error, or a store without a guarded
+// delete), never the request's, so it keeps a server-class 5xx code: a transport
+// then logs the cause and answers the caller a stable sentence instead of
+// echoing the backend's text as a validation message.
+func takeStateFailure(err error) error {
+	code := dberrors.ErrStorage
+	var qbErr *dberrors.QBError
+	if errors.As(err, &qbErr) && serverFailureCode(qbErr.Code) {
+		code = qbErr.Code
+	}
+	return dberrors.Wrapf(err, code, "iam.federation.callback", "failed to take state")
+}
+
+// serverFailureCode reports whether a cause's code may stand for a failure
+// of the server: it must not describe the request (so its text is withheld)
+// and must map to a 5xx status. A code such as precondition-failed is
+// neither request-class nor 5xx; kept, it would answer a storage failure
+// with a 4xx, so it gives way to ErrStorage and survives only as the cause.
+func serverFailureCode(code dberrors.ErrorCode) bool {
+	return !dberrors.DescribesRequest(code) && code.HTTPStatus() >= 500
+}
+
 // HandleCallback processes the OAuth2 callback.
 func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToken, authCode string) (*FederationResult, error) {
 	if stateToken == "" || authCode == "" {
@@ -799,20 +822,16 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 			"state token and auth code are required", nil)
 	}
 
-	// Retrieve and validate state
-	state, err := m.stateStorage.GetState(ctx, stateToken)
+	// Take the state (one-time use): of concurrent callbacks with one state
+	// exactly one takes it. An expired state is consumed as well, and a
+	// failed take refuses the callback.
+	state, err := m.stateStorage.TakeState(ctx, stateToken)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrFederationStateNotFound
 		}
-		return nil, NewIAMError(ErrFederationStateInvalid, "iam.federation.callback",
-			"failed to get state", err)
+		return nil, takeStateFailure(err)
 	}
-
-	// Delete state (one-time use)
-	defer func() {
-		_ = m.stateStorage.DeleteState(ctx, stateToken)
-	}()
 
 	// Check expiry (5-minute window) against the manager clock so freshness is
 	// deterministic in tests and consistent with state creation in BeginLogin.
@@ -875,6 +894,13 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 	return result, nil
 }
 
+// FederationCodeLinker links an account from an OAuth authorization code: it
+// exchanges the code at the provider's token endpoint and links the identity
+// the issued access token names. DefaultFederationManager implements it.
+type FederationCodeLinker interface {
+	LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error
+}
+
 // LinkAccount links an existing user account to an external provider. Its
 // lookups and writes run in tenantID, whatever tenant the context binds.
 func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint64, tenantID, providerID, externalToken string) error {
@@ -882,6 +908,37 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
 			"user ID, tenant ID, provider ID, and external token are required", nil)
 	}
+	return m.linkAccount(ctx, userID, tenantID, providerID, func(context.Context, *ExternalProvider) (*oauth2.Token, error) {
+		return &oauth2.Token{AccessToken: externalToken}, nil
+	})
+}
+
+// LinkAccountWithCode links an existing user account to an external provider
+// from the authorization code of the provider's OAuth callback. The code is
+// exchanged for an access token only once the provider allows linking, and the
+// claims come from that token, never from the code itself.
+func (m *DefaultFederationManager) LinkAccountWithCode(ctx context.Context, userID uint64, tenantID, providerID, authCode string) error {
+	if userID == 0 || tenantID == "" || providerID == "" || authCode == "" {
+		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
+			"user ID, tenant ID, provider ID, and auth code are required", nil)
+	}
+	return m.linkAccount(ctx, userID, tenantID, providerID, func(ctx context.Context, provider *ExternalProvider) (*oauth2.Token, error) {
+		oauthConfig, err := m.getOAuthConfig(ctx, provider)
+		if err != nil {
+			return nil, err
+		}
+		token, err := oauthConfig.Exchange(context.WithValue(ctx, oauth2.HTTPClient, m.httpClient), authCode)
+		if err != nil {
+			return nil, NewIAMError(ErrOIDCTokenExchangeFailed, "iam.federation.link",
+				"token exchange failed", err)
+		}
+		return token, nil
+	})
+}
+
+// linkAccount runs the account link with the access token that token answers
+// for the resolved provider.
+func (m *DefaultFederationManager) linkAccount(ctx context.Context, userID uint64, tenantID, providerID string, token func(context.Context, *ExternalProvider) (*oauth2.Token, error)) error {
 	ctx = withTenant(ctx, tenantID)
 
 	// Verify user exists
@@ -915,8 +972,10 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 			&EmailDomainNotAllowedError{}))
 	}
 
-	// Create OAuth2 token from the external token string
-	oauthToken := &oauth2.Token{AccessToken: externalToken}
+	oauthToken, err := token(ctx, provider)
+	if err != nil {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalCodeExchange, err)
+	}
 
 	// Extract claims. Account linking presents an access token (not an OIDC
 	// authorize result), so there is no ID-token nonce to verify; claims are

@@ -15,6 +15,7 @@ package containerruntime
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -48,8 +49,10 @@ func openContainerLogs(bundleDir string) (*containerLogs, error) {
 }
 
 // openContainerLog opens one log file for appending, creating it if needed.
+// It never follows a symbolic link or opens anything but a regular file, so
+// the log stays inside the bundle.
 func openContainerLog(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600) // #nosec G304 -- path is inside the runtime's own bundle directory.
+	return openBundleFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 }
 
 // close closes both log files.
@@ -59,10 +62,16 @@ func (l *containerLogs) close() error {
 
 // readContainerLog returns the contents of a log file. A log that was never
 // written, because the container has not started, is empty.
+// Like openContainerLog it reads only a regular file in the bundle, never
+// through a symbolic link.
 func readContainerLog(path string) ([]byte, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- path is inside the runtime's own bundle directory.
+	file, err := openBundleFile(path, os.O_RDONLY, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(file)
+	return data, errors.Join(err, file.Close())
 }

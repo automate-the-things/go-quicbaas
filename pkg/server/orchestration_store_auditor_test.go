@@ -170,6 +170,34 @@ func TestOrchestrationStoreAuditor_AttributesTheCaller(t *testing.T) {
 	}
 }
 
+// An event that names its operator is attributed to that operator, even when
+// the context carries no user or another one: clearing an orphaned turn
+// admission names the operator it cleared it for (#3065).
+func TestOrchestrationStoreAuditor_AttributesTheNamedOperator(t *testing.T) {
+	for _, ctx := range []context.Context{
+		context.Background(),
+		iam.ContextWithUser(context.Background(), "user-42"),
+	} {
+		logger := &recordingAuditLogger{}
+		auditor := newOrchestrationStoreAuditor(func() iam.AuditLogger { return logger })
+		auditor.RecordStoreEvent(ctx, orchestration.StoreAuditEvent{
+			TenantID:   "tenant-a",
+			Resource:   orchestration.AuditResourceTurnAdmission,
+			ResourceID: "acct-1/sess-1 held by node-a/turn-1",
+			Action:     orchestration.AuditActionClearOrphan,
+			Actor:      "operator-7",
+			Success:    true,
+		})
+		recorded := logger.recorded()
+		if len(recorded) != 1 {
+			t.Fatalf("want 1 audit event, got %d", len(recorded))
+		}
+		if recorded[0].Actor == nil || recorded[0].Actor.UserID != "operator-7" {
+			t.Fatalf("event must be attributed to the named operator, got actor %+v", recorded[0].Actor)
+		}
+	}
+}
+
 // An unattributed mutation must still be recorded. Dropping the event because
 // the actor is unknown would hide that the change happened at all.
 func TestOrchestrationStoreAuditor_RecordsUnattributedMutations(t *testing.T) {

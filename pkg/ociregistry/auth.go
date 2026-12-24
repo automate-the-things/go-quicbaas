@@ -445,17 +445,57 @@ func (h *RegistryAuthHandler) AuthorizeIdentity(ctx context.Context, clientID st
 	return nil
 }
 
+// The actions a registry request takes on a repository, as the policy
+// input's "action" names them.
+const (
+	// PolicyActionPull reads a repository: blobs, manifests, tags and
+	// referrers.
+	PolicyActionPull = "pull"
+	// PolicyActionPush writes a repository: uploads and manifest puts.
+	PolicyActionPush = "push"
+	// PolicyActionDelete deletes from a repository.
+	PolicyActionDelete = "delete"
+)
+
+// PolicyScope is what a registry request acts on: the repository its
+// route names ("" for a route that names none, such as the version check
+// or the catalog) and the action it takes.
+type PolicyScope struct {
+	Repository string
+	Action     string
+}
+
+type policyScopeKey struct{}
+
+// WithPolicyScope returns ctx carrying scope. The /v2/ gates set it from
+// the matched route, and the policy sees it as the input's "repository"
+// and "action".
+func WithPolicyScope(ctx context.Context, scope PolicyScope) context.Context {
+	return context.WithValue(ctx, policyScopeKey{}, scope)
+}
+
+// policyScopeFrom returns the scope ctx carries, or the zero scope.
+func policyScopeFrom(ctx context.Context) PolicyScope {
+	scope, _ := ctx.Value(policyScopeKey{}).(PolicyScope)
+	return scope
+}
+
 // registryPolicyInput is the access policy's input for req made by the
-// attested client clientID with the given AIK and verified PCRs.
+// attested client clientID with the given AIK and verified PCRs. The
+// repository and action are the scope req's context carries
+// (WithPolicyScope); both are "" when it carries none.
 func registryPolicyInput(clientID string, aik []byte, pcrs map[int][]byte, req *http.Request) map[string]any {
+	scope := policyScopeFrom(req.Context())
 	return map[string]any{
-		"pcrs":      pcrs,
-		"aik":       base64.StdEncoding.EncodeToString(aik),
-		"client_id": clientID,
-		"client_ip": req.RemoteAddr,
-		"requested": req.URL.Path,
-		"method":    req.Method,
-		"timestamp": time.Now().UTC().Format(time.RFC3339),
+		"pcrs":       pcrs,
+		"aik":        base64.StdEncoding.EncodeToString(aik),
+		"client_id":  clientID,
+		"client_ip":  req.RemoteAddr,
+		"requested":  req.URL.Path,
+		"method":     req.Method,
+		"repository": scope.Repository,
+		"action":     scope.Action,
+		"timestamp":  time.Now().UTC().Format(time.RFC3339),
 	}
 }
 

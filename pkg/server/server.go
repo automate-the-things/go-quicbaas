@@ -38,6 +38,7 @@ import (
 	dane "github.com/jeremyhahn/go-xkms/sdk/go/dane"
 	xkmsspiffe "github.com/jeremyhahn/go-xkms/sdk/go/spiffe"
 
+	"github.com/jeremyhahn/go-quicbaas/internal/seedguard"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
@@ -370,6 +371,10 @@ type Server struct {
 
 	// Object storage catalog components
 	catalogManager catalog.CatalogManager
+	// catalogKV is the KV catalogManager's storage runs on. The state
+	// backend keeps its locks in it (lifecycle_statebackend.go), so that a
+	// state write's catalog transaction can be conditional on its lock.
+	catalogKV      catalog.KV
 	backendManager catalog.BackendManager
 	workerManager  *catalog.WorkerManager
 
@@ -600,6 +605,16 @@ type Server struct {
 	// certificate, empty when none.
 	operatorListenerCAFile string
 
+	// clientTrustAnchors is the operator's security.tls_ca_file set, loaded
+	// once by initializeCA. The handshake and the client-certificate
+	// authenticators share it; nil when no tls_ca_file is configured.
+	clientTrustAnchors *clientTrustAnchors
+
+	// tlsCAFileDefaulted is true once initializeCA filled an empty
+	// security.tls_ca_file with defaultTLSCAFile(). Only then is that file the
+	// server's own chain; an operator may configure the same path.
+	tlsCAFileDefaulted bool
+
 	// dataPlaneBarrier is the concrete StorageBarrier used to encrypt the
 	// data-plane stores (KV, time-series, vector). Set during startService()
 	// when buildDataPlaneBarrierService succeeds. Nil when seal is disabled or
@@ -812,6 +827,15 @@ type Server struct {
 	// revocable by the same RevokeLease. Nil until startDynamicSecrets runs.
 	leaseManager lease.LeaseManager
 
+	// stopTenantLeaseReaper stops the per-tenant lease expiry pass that
+	// startDynamicSecrets runs beside the lease manager's own loop.
+	stopTenantLeaseReaper func()
+
+	// dynamicCredentialLeases checks a generated credential's lease on every
+	// credential:// read of it. Nil until startDynamicSecrets runs, and a
+	// dynamic credential read is refused while it is nil.
+	dynamicCredentialLeases service.DynamicCredentialLeaseValidator
+
 	// generatorRegistry holds the dynamic secrets credential generators.
 	// Nil until startDynamicSecrets runs.
 	generatorRegistry *credentials.GeneratorRegistry
@@ -848,8 +872,11 @@ type Server struct {
 	// serving that failure until restart.
 	moduleREST   *restapi.Server
 	moduleRESTMu sync.Mutex
-	moduleMCP    *mcpapi.Server
-	moduleMCPMu  sync.Mutex
+	// restCAMu serialises installing the CA on the REST servers
+	// (syncRESTCA).
+	restCAMu    sync.Mutex
+	moduleMCP   *mcpapi.Server
+	moduleMCPMu sync.Mutex
 
 	// Health checking
 	health *HealthChecker
@@ -861,6 +888,14 @@ type Server struct {
 	// QRDB sharded client - manages per-shard SDK clients for multi-shard routing.
 	// Each shard gets its own embedded-transport SDK client on first access.
 	qrdbClient *ShardedClient
+
+	// clusterClientCAs caches the cluster members' published platform CA
+	// bundles the listeners trust as client CAs (cluster_client_cas.go).
+	clusterClientCAs clusterClientCACache
+
+	// nodeLinkCredential caches the client credential this server dials a
+	// fleet node's runtime link with (node_link_credential.go).
+	nodeLinkCredential nodeLinkCredentialCache
 
 	// Embedded agent state — non-nil when the in-process agent runtime is
 	// running. Initialized by startEmbeddedFleetNode; cleaned up by
@@ -940,6 +975,18 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 	// is unreachable while appearing wired. See pkg/permission for the single
 	// list of contributed permissions.
 	quicbaaspermission.Register()
+
+	// The bootstrap guard runs here, not only in the daemon's start-up
+	// validation: a host that loads a config and builds the server directly
+	// must not reach first boot with a configured seed that is refused
+	// (#3736). The block is empty unless the operator configured it.
+	if err := seedguard.CheckStartup(cfg.Bootstrap.Seed, cfg.Bootstrap.SeedTrust); err != nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.NewServer",
+			Err:  err,
+		}
+	}
 
 	// Apply functional options
 	var options serverOptions
@@ -1116,6 +1163,18 @@ func (s *Server) validateServerMode() error {
 // All components are started synchronously in the following order:
 // Storage -> Barrier -> TimeSeriesStorage -> Indexes -> KMS -> Secrets -> Vector -> TimeSeries -> RAG -> Embedding -> Catalog -> Backup -> Service -> Messaging -> gRPC -> REST -> MCP.
 func (s *Server) initialize() error {
+	// The effective bootstrap block is checked again here, before storage
+	// or first boot: NewServer checked the block it was given, but the
+	// config stays mutable through GetConfig, so a seed a host set after
+	// construction must be refused too.
+	if err := seedguard.CheckStartup(s.config.Bootstrap.Seed, s.config.Bootstrap.SeedTrust); err != nil {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "server.initialize",
+			Err:  err,
+		}
+	}
+
 	s.mu.Lock()
 	if s.started {
 		s.mu.Unlock()
@@ -1245,10 +1304,8 @@ func (s *Server) initialize() error {
 		return err
 	}
 
-	// Initialize Secrets if enabled
-	if err := s.startSecrets(); err != nil {
-		return err
-	}
+	// The secrets manager starts inside startService, once the node's client
+	// exists: secrets live only on the node.
 
 	// Initialize Vector service (uses pre-created storage)
 	if err := s.startVector(); err != nil {
@@ -2154,12 +2211,12 @@ func (s *Server) GetBackupManager() *backup.BackupManager {
 
 // CA returns the Certificate Authority (nil if TLS is disabled).
 func (s *Server) CA() xkmssdk.TrustedCA {
-	return s.xkmsCA
+	return s.clientCASnapshot().ca
 }
 
 // GetCertificateAuthority returns the CA (nil if TLS is disabled).
 func (s *Server) GetCertificateAuthority() xkmssdk.TrustedCA {
-	return s.xkmsCA
+	return s.clientCASnapshot().ca
 }
 
 // UpdateCA replaces the Certificate Authority used by the QuicBaaS
@@ -2168,6 +2225,11 @@ func (s *Server) GetCertificateAuthority() xkmssdk.TrustedCA {
 // takes effect. Returns UpdateCANotReadyError until startService has wired the
 // CA adapter into the certificate service, which it never does for a server
 // with TLS disabled and no external CA. Passing nil is a no-op.
+//
+// In cluster mode it returns once the replicated store holds the new CA's
+// bundle as this member's, so no peer reads the replaced CA after it
+// returns; when the store does not take it in time the CA stays adopted,
+// the write goes on in the background and an error is returned.
 //
 // On a node whose service plane grants are built, a CA whose key the grants
 // cannot verify (ML-DSA) is refused here with *ServiceGrantCAKeyError and the
@@ -2188,8 +2250,17 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 		}
 	}
 	s.adoptCA(ca)
-	return nil
+	// Node links verified only under the replaced CA are closed now.
+	s.notifyNodeLinkTrustChange()
+	if resyncRESTCA != nil {
+		resyncRESTCA(s)
+	}
+	return s.publishAdoptedCA()
 }
+
+// resyncRESTCA, set in builds with the REST server, installs the current CA
+// on the REST servers the node holds (syncRESTCA). Nil without REST.
+var resyncRESTCA func(*Server)
 
 // GetQRDBClient returns the sharded qrdb client (nil if not initialized).
 // Use ForShard(shardID) on the returned client to obtain a per-shard SDK client.

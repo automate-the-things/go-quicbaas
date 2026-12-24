@@ -172,6 +172,22 @@ func (s *Server) clusterCARevocationStore() (xkmssdk.StorageBackend, error) {
 	return xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), "cluster-ca-revocations/")
 }
 
+// clusterCASerialsPrefix keys the cluster CA's used serial numbers in the
+// control-plane shard.
+const clusterCASerialsPrefix = "cluster-ca-serials/"
+
+// clusterCASerialStore returns the cluster CA's serial-number store on the
+// one embedded qrdb node, beside its revocations. Any node can issue, so the
+// collision check behind each new serial must see every node's serials, and
+// they must outlive a replaced node: a node-local file store gives neither.
+func (s *Server) clusterCASerialStore() (xkmssdk.StorageBackend, error) {
+	shardClient, err := s.qrdbClient.ForShard(clusterCAShardID)
+	if err != nil {
+		return nil, err
+	}
+	return xkmssdk.NewStoragePrefixBackend(xkmssdk.NewQRDBStorageBackend(shardClient.KV()), clusterCASerialsPrefix)
+}
+
 // ClusterSecretDeliveryService builds the post-enrollment secret-delivery
 // service for the active cluster CA key strategy, or nil when the strategy
 // delivers no enrollment material (barrier/hsm) or no cluster strategy is

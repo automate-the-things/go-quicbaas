@@ -1,0 +1,7 @@
+{
+  "name": "sdlc",
+  "namespace": "sys-sdlc",
+  "policy": {"sandbox": "default", "mount": "ro-root", "network": "egress-none"},
+  "resources": {"milli_cpu": 500, "memory_bytes": 268435456},
+  "role": "ext.quicbaas.sdlc"
+}
