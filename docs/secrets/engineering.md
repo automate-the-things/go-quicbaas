@@ -815,7 +815,7 @@ Examples:
 2. **Versioning**: Full version history maintained
 3. **Access Control**: Path-based permissions
 4. **Audit Logging**: All access logged
-5. **TTL Support**: Auto-expiration of temporary secrets
+5. **Expiry**: A secret past its `expires_at` is not returned by any read, list or watch; its record stays until it is deleted
 6. **Soft Delete**: Accidental deletions can be recovered
 
 ### Go SDK
@@ -875,7 +875,7 @@ secrets:
 4. **Audit**: Enable audit logging for compliance
 5. **Encryption**: Always use encrypted backend in production
 6. **Naming**: Use consistent hierarchical path structure
-7. **TTL**: Set expiration for temporary credentials
+7. **Expiry**: Set `expires_at` on temporary credentials
 
 ### See Also
 

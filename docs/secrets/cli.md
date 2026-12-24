@@ -1035,7 +1035,7 @@ quicbaas secrets rollback database/prod --version 2
 
 - Secrets are automatically encrypted before storage
 - Each secret can have multiple key-value pairs
-- TTL causes automatic deletion after expiration
+- After the TTL the secret is no longer returned; its record stays until it is deleted
 - Soft-deleted secrets can be recovered by fetching previous version
 - Permanent deletion (destroy) is irreversible
 - Rollback creates a new version with the old data

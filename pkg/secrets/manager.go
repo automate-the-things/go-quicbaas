@@ -318,6 +318,38 @@ func (m *Manager) StoreVersionIfCurrent(ctx context.Context, path string, expect
 	return version, nil
 }
 
+// StoreVersionIfAbsent stores a secret only while path has no current,
+// undeleted record, and returns the version the backend assigned. A path that
+// holds one is refused with an error that is both ErrVersionConflict and
+// ErrWriteConflict, and nothing is stored.
+func (m *Manager) StoreVersionIfAbsent(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) (int, error) {
+	const op = "Manager.StoreVersionIfAbsent"
+	if err := validateStoreArgs(ctx, op, path, data); err != nil {
+		return 0, err
+	}
+	release, err := m.acquireWriteLock(ctx, path)
+	if err != nil {
+		return 0, &errors.QBError{Code: errors.ErrUnavailable, Op: op, Err: err}
+	}
+	defer release()
+
+	backend, ok := m.backend.(AbsentConditionalBackend)
+	if !ok {
+		return 0, &errors.QBError{Code: errors.ErrInternal, Op: op, Err: ErrConditionalWriteUnsupported}
+	}
+	version, err := backend.StoreVersionIfAbsent(ctx, path, data, metadata)
+	if err != nil {
+		code := errors.ErrInternal
+		if stderrors.Is(err, ErrWriteConflict) {
+			code = errors.ErrConflict
+			err = fmt.Errorf("%w: %w", ErrVersionConflict, err)
+		}
+		return 0, &errors.QBError{Code: code, Op: op, Err: err}
+	}
+	m.enforceRetention(ctx, path)
+	return version, nil
+}
+
 // StoreVersionWithOptions saves a secret as StoreWithOptions does and
 // returns the version the backend assigned to this write. A backend that
 // applies options (BackendWithOptions) cannot report that version, so it
@@ -677,10 +709,10 @@ func (m *Manager) ListVersions(ctx context.Context, path string) ([]*interfaces.
 	return result, nil
 }
 
-// Rollback restores a previous version as the current version.
-func (m *Manager) Rollback(ctx context.Context, path string, version int) error {
+// RollbackVersion returns the version it stored. It restores a previous version as the current version.
+func (m *Manager) RollbackVersion(ctx context.Context, path string, version int) (int, error) {
 	if path == "" {
-		return &errors.QBError{
+		return 0, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "Manager.Rollback",
 			Err:  ErrInvalidPath,
@@ -688,7 +720,7 @@ func (m *Manager) Rollback(ctx context.Context, path string, version int) error 
 	}
 
 	if version < 1 {
-		return &errors.QBError{
+		return 0, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "Manager.Rollback",
 			Err:  ErrVersionMustBePositive,
@@ -696,22 +728,31 @@ func (m *Manager) Rollback(ctx context.Context, path string, version int) error 
 	}
 
 	if ctx.Err() != nil {
-		return &errors.QBError{
+		return 0, &errors.QBError{
 			Code: errors.ErrTimeout,
 			Op:   "Manager.Rollback",
 			Err:  ctx.Err(),
 		}
 	}
 
-	if err := m.backend.Rollback(ctx, path, version); err != nil {
+	backend, ok := m.backend.(RollbackVersioner)
+	if !ok {
+		return 0, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "Manager.Rollback",
+			Err:  ErrVersionNotReported,
+		}
+	}
+	newVersion, err := backend.RollbackVersion(ctx, path, version)
+	if err != nil {
 		if stderrors.Is(err, ErrSecretNotFound) || stderrors.Is(err, ErrVersionNotFound) || stderrors.Is(err, ErrVersionDestroyed) {
-			return &errors.QBError{
+			return 0, &errors.QBError{
 				Code: errors.ErrNotFound,
 				Op:   "Manager.Rollback",
 				Err:  err,
 			}
 		}
-		return &errors.QBError{
+		return 0, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "Manager.Rollback",
 			Err:  err,
@@ -722,11 +763,18 @@ func (m *Manager) Rollback(ctx context.Context, path string, version int) error 
 		m.logger.WithFields(map[string]interface{}{
 			"path":    path,
 			"version": version,
+			"stored":  newVersion,
 		}).Info("Secret rolled back")
 	}
 	m.enforceRetention(ctx, path)
 
-	return nil
+	return newVersion, nil
+}
+
+// Rollback restores a previous version as RollbackVersion does.
+func (m *Manager) Rollback(ctx context.Context, path string, version int) error {
+	_, err := m.RollbackVersion(ctx, path, version)
+	return err
 }
 
 // PruneVersions removes every version of path older than the newest keep
