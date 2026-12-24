@@ -22,7 +22,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
 	"encoding/json"
 	"math/big"
 	"net/http"
@@ -51,9 +50,6 @@ import (
 // every heartbeat was refused 403.
 // =============================================================================
 
-// oidOrganizationalUnit is the X.520 organizationalUnitName attribute.
-var oidOrganizationalUnit = asn1.ObjectIdentifier{2, 5, 4, 11}
-
 // fleetNodeSPIFFEURI is the tenant-scoped svc SAN the fleet issuer mints
 // (pkg/service/fleet_cert_issuer.go).
 func fleetNodeSPIFFEURI(t *testing.T, tenantID, commonName string) *url.URL {
@@ -64,9 +60,9 @@ func fleetNodeSPIFFEURI(t *testing.T, tenantID, commonName string) *url.URL {
 }
 
 // agentSPIFFEPeerCert mints an agent certificate shaped like the deploy
-// service's: Organization = tenant, OU = [tenant, agents], ClientAuth EKU,
-// and the tenant SPIFFE SAN (spiffe://<tenant>/svc/<cn>) go-qrdb derives
-// the identity's tenant from.
+// service's: Organization and OU = tenant, ClientAuth EKU, and the tenant
+// SPIFFE SAN (spiffe://<tenant>/svc/<cn>) go-qrdb derives the identity's
+// tenant from.
 func agentSPIFFEPeerCert(t *testing.T, certOrg, spiffeTenant, commonName string) *x509.Certificate {
 	t.Helper()
 
@@ -81,14 +77,9 @@ func agentSPIFFEPeerCert(t *testing.T, certOrg, spiffeTenant, commonName string)
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName:   commonName,
-			Organization: []string{certOrg},
-			// One RDN per OU: a multi-valued RDN is a DER SET, which sorts
-			// its values, and go-qrdb reads the tenant from OU[0].
-			ExtraNames: []pkix.AttributeTypeAndValue{
-				{Type: oidOrganizationalUnit, Value: spiffeTenant},
-				{Type: oidOrganizationalUnit, Value: fleetRegistrarOU},
-			},
+			CommonName:         commonName,
+			Organization:       []string{certOrg},
+			OrganizationalUnit: []string{certOrg},
 		},
 		NotBefore:   time.Now().Add(-time.Hour),
 		NotAfter:    time.Now().Add(24 * time.Hour),
