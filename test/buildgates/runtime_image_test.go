@@ -14,6 +14,7 @@
 package buildgates
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -90,4 +91,30 @@ func TestIntegrationRunnerCarriesBuildx(t *testing.T) {
 		}
 	}
 	t.Error("test/integration/Dockerfile does not install docker-cli-buildx")
+}
+
+// TestIntegrationRunnerCarriesTheReleasedDockerfile: the node-package image
+// tests build the repository's Dockerfile from inside the test-runner image,
+// whose source tree is the build context .dockerignore leaves.
+func TestIntegrationRunnerCarriesTheReleasedDockerfile(t *testing.T) {
+	const name = "Dockerfile"
+	excluded, by := false, ""
+	for line := range strings.SplitSeq(readRepoFile(t, ".dockerignore"), "\n") {
+		pattern := strings.TrimSpace(line)
+		if pattern == "" || strings.HasPrefix(pattern, "#") {
+			continue
+		}
+		pattern, keep := strings.CutPrefix(pattern, "!")
+		match, err := filepath.Match(strings.TrimPrefix(pattern, "**/"), name)
+		if err != nil {
+			t.Fatalf(".dockerignore pattern %q: %v", line, err)
+		}
+		// The last pattern that matches decides.
+		if match {
+			excluded, by = !keep, line
+		}
+	}
+	if excluded {
+		t.Errorf(".dockerignore keeps %s out of the test-runner image (%q)", name, by)
+	}
 }
