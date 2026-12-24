@@ -80,10 +80,6 @@ type CLIOps struct {
 	// SkipReason saying why.
 	Skip       []cli.Transport
 	SkipReason string
-	// SystemAdminWrites marks a kind whose writes run as the system admin,
-	// so the transports that refuse a system admin acting for another tenant
-	// must refuse them.
-	SystemAdminWrites bool
 }
 
 // SDKOps calls a kind's verbs through sdk/go. Requests and results are
