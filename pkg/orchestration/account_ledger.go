@@ -17,6 +17,8 @@ import (
 	"context"
 	"strconv"
 	"time"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 )
 
 // =============================================================================
@@ -294,7 +296,7 @@ type ConsumptionEntry struct {
 	// busy fraction scaled by the configured draw, or estimated from the
 	// configured draw and the turn's duration alone. Unknown (omitted) on an
 	// entry with no energy figure.
-	EnergyProvenance Provenance `json:"energy_provenance,omitempty"`
+	EnergyProvenance measure.Provenance `json:"energy_provenance,omitempty"`
 
 	// Billing is how the paying account is billed, stamped when the turn is
 	// recorded, and BilledMicros what this turn adds to the bill under it:

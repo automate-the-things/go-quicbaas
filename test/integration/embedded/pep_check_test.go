@@ -190,3 +190,51 @@ func TestEmbedded_PEPCheckBatch_HolderAllowedOthersDenied(t *testing.T) {
 	assert.Equal(t, 1, resp.AllowedCount)
 	assert.Equal(t, 2, resp.DeniedCount)
 }
+
+// TestEmbedded_PEPCheckBatch_MixedItems proves that a PEP CheckBatch on the
+// embedded node decides every item with its own subject, roles and action:
+// an item never takes the decision input of another item (#2745).
+func TestEmbedded_PEPCheckBatch_MixedItems(t *testing.T) {
+	f := newPEPFixture(t)
+
+	item := func(subjectID string, roles []string, action string) iamsdk.CheckRequest {
+		return iamsdk.CheckRequest{
+			TenantID: f.tenantID,
+			Resource: "users",
+			Action:   action,
+			Subject: iamsdk.CheckSubject{
+				ID:       subjectID,
+				TenantID: f.tenantID,
+				Roles:    roles,
+			},
+		}
+	}
+	requests := []iamsdk.CheckRequest{
+		item("holder", []string{f.holderID}, "read"),
+		item("other-role", []string{f.otherID}, "read"),
+		item("holder", []string{f.holderID}, "delete"),
+		item("holder", []string{f.holderID}, "read"),
+	}
+	want := []bool{true, false, false, true}
+
+	resp, err := f.client.PEP().CheckBatch(f.ctx, &iamsdk.CheckBatchRequest{Requests: requests})
+	require.NoError(t, err, "PEP().CheckBatch")
+	require.NotNil(t, resp)
+	require.Len(t, resp.Results, len(want))
+	for i, allowed := range want {
+		assert.Equal(t, allowed, resp.Results[i].Allowed, "item %d: %s", i, resp.Results[i].Reason)
+	}
+	assert.False(t, resp.AllAllowed)
+	assert.Equal(t, 2, resp.AllowedCount)
+	assert.Equal(t, 2, resp.DeniedCount)
+
+	stopped, err := f.client.PEP().CheckBatch(f.ctx, &iamsdk.CheckBatchRequest{
+		Requests:   requests,
+		StopOnDeny: true,
+	})
+	require.NoError(t, err, "PEP().CheckBatch stop_on_deny")
+	require.NotNil(t, stopped)
+	require.Len(t, stopped.Results, 2, "stop_on_deny ends at the first denial")
+	assert.True(t, stopped.Results[0].Allowed, stopped.Results[0].Reason)
+	assert.False(t, stopped.Results[1].Allowed)
+}
