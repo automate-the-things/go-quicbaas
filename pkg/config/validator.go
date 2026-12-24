@@ -14,6 +14,9 @@
 package config
 
 import (
+	"bytes"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -153,6 +156,7 @@ func (v *Validator) Validate(cfg *Config) error {
 	v.validateAuth(&cfg.Auth)
 	v.validateLogging(&cfg.Logging)
 	v.validateKMS(&cfg.KMS)
+	v.validateCA(&cfg.CA)
 	v.validateCrypto(&cfg.Crypto)
 	v.validateOrchestration(&cfg.Orchestration)
 	v.validateSDLC(&cfg.SDLC)
@@ -626,6 +630,135 @@ func (v *Validator) validateTrust(cfg *xkmsresolver.Config) {
 	}
 }
 
+// The refusals of a ca.tcg.trust_anchor_paths entry. Each is reachable with
+// errors.Is from the error Validate returns.
+var (
+	// ErrTCGAnchorUnreadable: the anchor path is empty or cannot be read.
+	ErrTCGAnchorUnreadable = errors.New("config: TCG EK trust anchor file cannot be read")
+	// ErrTCGAnchorNoCertificate: the file holds no PEM certificate, a block
+	// that is not a certificate, or a certificate that does not parse.
+	ErrTCGAnchorNoCertificate = errors.New("config: TCG EK trust anchor file holds no valid certificate")
+	// ErrTCGAnchorNotCA: a certificate in the file is not a CA certificate.
+	ErrTCGAnchorNotCA = errors.New("config: TCG EK trust anchor is not a CA certificate")
+	// ErrTCGAnchorIsPlatformRoot: a certificate in the file is the
+	// go-quicbaas root, which is never an EK anchor (TCG EK Credential
+	// Profile v2.6 §2.2: the EK issuer is not the root).
+	ErrTCGAnchorIsPlatformRoot = errors.New("config: the go-quicbaas root CA is never a TCG EK trust anchor")
+)
+
+// validateCA checks the ca section. Each ca.tcg.trust_anchor_paths entry
+// must name a readable PEM file of CA certificates, none of which is the
+// go-quicbaas root: a self-issued certificate whose subject is the
+// configured root subject (ca.root_common_name, ca.root_organization) or
+// the default one. An empty list is accepted: with no anchors every EK
+// chain check is refused downstream.
+func (v *Validator) validateCA(cfg *CAConfig) {
+	if cfg == nil {
+		return
+	}
+	roots := caRootSubjects(cfg)
+	for i, path := range cfg.TCG.TrustAnchorPaths {
+		if err := checkTCGTrustAnchorFile(path, roots); err != nil {
+			v.errors = append(v.errors, ValidationError{
+				Field:   fmt.Sprintf("ca.tcg.trust_anchor_paths[%d]", i),
+				Message: err.Error(),
+				Cause:   err,
+			})
+		}
+	}
+}
+
+// caRootSubject is the common name and organization of a go-quicbaas root.
+// An empty organization is a root whose subject names none.
+type caRootSubject struct {
+	commonName   string
+	organization string
+}
+
+// caRootSubjects returns the root subjects the server creates from cfg and
+// the default root subject. An empty name takes the default. An empty
+// organization takes the default on a standalone start, and is left out of
+// the subject when a cluster's first node creates the root, so both forms
+// are returned.
+func caRootSubjects(cfg *CAConfig) []caRootSubject {
+	def := DefaultCAConfig()
+	configured := caRootSubject{commonName: cfg.RootCommonName, organization: cfg.RootOrganization}
+	if configured.commonName == "" {
+		configured.commonName = def.RootCommonName
+	}
+	if configured.organization == "" {
+		configured.organization = def.RootOrganization
+	}
+	roots := []caRootSubject{
+		configured,
+		{commonName: def.RootCommonName, organization: def.RootOrganization},
+	}
+	if cfg.RootOrganization == "" {
+		roots = append(roots, caRootSubject{commonName: configured.commonName})
+	}
+	return roots
+}
+
+// checkTCGTrustAnchorFile reads one anchor file and checks every PEM block
+// in it. Any block that is not an acceptable anchor refuses the whole file.
+func checkTCGTrustAnchorFile(path string, roots []caRootSubject) error {
+	if path == "" {
+		return fmt.Errorf("%w: the path is empty", ErrTCGAnchorUnreadable)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrTCGAnchorUnreadable, path, err)
+	}
+	count := 0
+	for rest := data; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		count++
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("%w: %s: block %d is %q, not CERTIFICATE", ErrTCGAnchorNoCertificate, path, count, block.Type)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("%w: %s: block %d: %w", ErrTCGAnchorNoCertificate, path, count, err)
+		}
+		if isCARootSubject(cert, roots) {
+			return fmt.Errorf("%w: %s: block %d is the self-issued root %q", ErrTCGAnchorIsPlatformRoot, path, count, cert.Subject.String())
+		}
+		if !cert.BasicConstraintsValid || !cert.IsCA {
+			return fmt.Errorf("%w: %s: block %d (%q)", ErrTCGAnchorNotCA, path, count, cert.Subject.String())
+		}
+	}
+	if count == 0 {
+		return fmt.Errorf("%w: %s: no PEM block found", ErrTCGAnchorNoCertificate, path)
+	}
+	return nil
+}
+
+// isCARootSubject reports whether cert is self-issued (its subject is its
+// issuer) and its subject is one of the go-quicbaas root subjects. The
+// signature is not checked: a self-issued certificate with the root's
+// subject is refused whether or not its signature verifies.
+func isCARootSubject(cert *x509.Certificate, roots []caRootSubject) bool {
+	if !bytes.Equal(cert.RawSubject, cert.RawIssuer) {
+		return false
+	}
+	for _, r := range roots {
+		if cert.Subject.CommonName != r.commonName {
+			continue
+		}
+		if r.organization == "" && len(cert.Subject.Organization) == 0 {
+			return true
+		}
+		if slices.Contains(cert.Subject.Organization, r.organization) {
+			return true
+		}
+	}
+	return false
+}
+
 // validateBootstrap checks the bootstrap block, so a node refuses to start
 // with a seed that has no pinned public key or with a seed_trust that is
 // not one. A well-formed seed is refused too (errSeedNotApplied): this
@@ -1052,6 +1185,22 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 			"a single post allowed more than a day is not a deadline; zero takes the default")
 	}
 	v.validateSDLCWorkerImage(&cfg.WorkerImage)
+	v.validateSDLCInference(&cfg.Inference)
+}
+
+// validateSDLCInference refuses an enabled module with no inference provider:
+// the factory names none of its own, and every runner it owns spawns a model.
+// The rest of the configuration is checked where it is installed
+// (sdlc.UseInference), so the two cannot disagree.
+func (v *Validator) validateSDLCInference(cfg *SDLCInference) {
+	if len(cfg.Providers) == 0 {
+		v.addError("sdlc.inference.providers", "must name at least one inference provider; the software factory names none of its own")
+	}
+	for i, provider := range cfg.Providers {
+		if strings.TrimSpace(provider.ID) == "" {
+			v.addError("sdlc.inference.providers["+strconv.Itoa(i)+"].id", "must name the provider prefix a model reference carries")
+		}
+	}
 }
 
 // validateSDLCWorkerImageCredential validates the push credential: a registry
@@ -1097,8 +1246,11 @@ func (v *Validator) validateSDLCWorkerImage(cfg *SDLCWorkerImage) {
 		v.addError("sdlc.worker_image.npm_registry_url",
 			"must be an absolute https URL: the versions read become image tags and build arguments")
 	}
+	if strings.TrimSpace(cfg.SmokeBackend) == "" {
+		v.addError("sdlc.worker_image.smoke_backend", "must name the agent backend every refresh's default smoke runs on")
+	}
 	if strings.TrimSpace(cfg.SmokeModel) == "" {
-		v.addError("sdlc.worker_image.smoke_model", "must name the Claude model every refresh proves the new image runs")
+		v.addError("sdlc.worker_image.smoke_model", "must name the model every refresh proves the new image runs")
 	}
 	// Zero takes the module's default; negative would make a ticker the
 	// runtime panics on.

@@ -371,6 +371,10 @@ type Server struct {
 
 	// Object storage catalog components
 	catalogManager catalog.CatalogManager
+	// catalogKV is the KV catalogManager's storage runs on. The state
+	// backend keeps its locks in it (lifecycle_statebackend.go), so that a
+	// state write's catalog transaction can be conditional on its lock.
+	catalogKV      catalog.KV
 	backendManager catalog.BackendManager
 	workerManager  *catalog.WorkerManager
 
@@ -512,12 +516,19 @@ type Server struct {
 	// started by startOrchestration and stopped at shutdown.
 	orchSweeps *orchestrationSweeps
 
+	// orchSweepStarting, when set, is called with the sweeper just before
+	// its goroutine starts. Tests set it to see what the first sweep sees.
+	orchSweepStarting func(sweeper jobSweeper)
+
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
 	// servicePlaneRecovery settles abandoned service claims, stopped at
 	// shutdown.
 	servicePlaneRecovery *orchestrationSweeps
+	// serviceVolumes releases the locks of the node launcher's volume
+	// runtime, closed at shutdown; nil when the launcher attaches no volumes.
+	serviceVolumes io.Closer
 
 	// gdprDeletionSweep is the hourly pass that processes the GDPR deletion
 	// requests whose grace window has ended, stopped at shutdown.
@@ -823,6 +834,15 @@ type Server struct {
 	// revocable by the same RevokeLease. Nil until startDynamicSecrets runs.
 	leaseManager lease.LeaseManager
 
+	// stopTenantLeaseReaper stops the per-tenant lease expiry pass that
+	// startDynamicSecrets runs beside the lease manager's own loop.
+	stopTenantLeaseReaper func()
+
+	// dynamicCredentialLeases checks a generated credential's lease on every
+	// credential:// read of it. Nil until startDynamicSecrets runs, and a
+	// dynamic credential read is refused while it is nil.
+	dynamicCredentialLeases service.DynamicCredentialLeaseValidator
+
 	// generatorRegistry holds the dynamic secrets credential generators.
 	// Nil until startDynamicSecrets runs.
 	generatorRegistry *credentials.GeneratorRegistry
@@ -859,8 +879,11 @@ type Server struct {
 	// serving that failure until restart.
 	moduleREST   *restapi.Server
 	moduleRESTMu sync.Mutex
-	moduleMCP    *mcpapi.Server
-	moduleMCPMu  sync.Mutex
+	// restCAMu serialises installing the CA on the REST servers
+	// (syncRESTCA).
+	restCAMu    sync.Mutex
+	moduleMCP   *mcpapi.Server
+	moduleMCPMu sync.Mutex
 
 	// Health checking
 	health *HealthChecker
@@ -1527,6 +1550,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.stopWorkspaceSweep()
 		s.stopGDPRDeletionSweep()
 		s.stopServicePlaneRecovery()
+		if err := s.closeServiceVolumes(); err != nil {
+			errs = append(errs, err)
+			s.logger.WithError(err).Error("Failed to close the service volume runtime")
+		}
 
 		// Nothing starts new jobs from here on, so the running ones can be
 		// drained: they get a bounded window to conclude while the stores
@@ -2195,12 +2222,12 @@ func (s *Server) GetBackupManager() *backup.BackupManager {
 
 // CA returns the Certificate Authority (nil if TLS is disabled).
 func (s *Server) CA() xkmssdk.TrustedCA {
-	return s.xkmsCA
+	return s.clientCASnapshot().ca
 }
 
 // GetCertificateAuthority returns the CA (nil if TLS is disabled).
 func (s *Server) GetCertificateAuthority() xkmssdk.TrustedCA {
-	return s.xkmsCA
+	return s.clientCASnapshot().ca
 }
 
 // UpdateCA replaces the Certificate Authority used by the QuicBaaS
@@ -2209,6 +2236,11 @@ func (s *Server) GetCertificateAuthority() xkmssdk.TrustedCA {
 // takes effect. Returns UpdateCANotReadyError until startService has wired the
 // CA adapter into the certificate service, which it never does for a server
 // with TLS disabled and no external CA. Passing nil is a no-op.
+//
+// In cluster mode it returns once the replicated store holds the new CA's
+// bundle as this member's, so no peer reads the replaced CA after it
+// returns; when the store does not take it in time the CA stays adopted,
+// the write goes on in the background and an error is returned.
 //
 // On a node whose service plane grants are built, a CA whose key the grants
 // cannot verify (ML-DSA) is refused here with *ServiceGrantCAKeyError and the
@@ -2229,8 +2261,17 @@ func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 		}
 	}
 	s.adoptCA(ca)
-	return nil
+	// Node links verified only under the replaced CA are closed now.
+	s.notifyNodeLinkTrustChange()
+	if resyncRESTCA != nil {
+		resyncRESTCA(s)
+	}
+	return s.publishAdoptedCA()
 }
+
+// resyncRESTCA, set in builds with the REST server, installs the current CA
+// on the REST servers the node holds (syncRESTCA). Nil without REST.
+var resyncRESTCA func(*Server)
 
 // GetQRDBClient returns the sharded qrdb client (nil if not initialized).
 // Use ForShard(shardID) on the returned client to obtain a per-shard SDK client.

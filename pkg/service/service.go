@@ -44,7 +44,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
 
@@ -252,10 +251,11 @@ type QuicBaaS interface {
 	// the prompt store is mounted.
 	SetPromptService(svc *PromptService)
 
-	// SetProjectBindingReader attaches the SDLC binding store a project
-	// delete is checked against. Called by the server on every node whose
-	// qrdb node has a tenant store resolver, with or without the SDLC module.
-	SetProjectBindingReader(bindings sdlc.BindingReader)
+	// SetProjectBindingReader attaches the project-in-use checker a project
+	// delete is checked against (the SDLC's binding store). Called by the
+	// server on every node whose qrdb node has a tenant store resolver, with
+	// or without the SDLC module.
+	SetProjectBindingReader(checker ProjectInUseChecker)
 
 	// SetDatabaseService sets the Database lifecycle management service.
 	// This is called after the database manager is initialized.
@@ -1892,6 +1892,12 @@ type serviceBuilder struct {
 	qrdbClient                interface{}
 	ollamaService             OllamaService
 	sshClient                 xkmsssh.Client
+
+	// secretsRotationScanInterval is how often the secrets rotation system
+	// job runs. It is internal, not a ServiceConfig setting: zero (every
+	// production build) selects handlers.DefaultSecretsRotationScanInterval;
+	// tests shorten it.
+	secretsRotationScanInterval time.Duration
 }
 
 func (b *serviceBuilder) WithRaftNode(raftNode interface{}) ServiceBuilder {
