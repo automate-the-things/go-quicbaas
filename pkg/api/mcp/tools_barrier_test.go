@@ -257,6 +257,19 @@ func TestToolArgNames_LogsNoArgumentValue(t *testing.T) {
 // TestBarrierTools_ForwardPINs pins Codex round-7 finding #1: the
 // so_pin/user_pin/barrier_strategy args the SDK MCP client sends reach the
 // barrier facade on every PIN-gated verb, and the schemas declare them.
+// TestBarrierTools_ShamirInitializeRemoved pins #1830 (owner ruling 142 (a)):
+// go-quicbaas registers no system init-shamir tool, and calling it by name
+// fails without reaching the barrier service.
+func TestBarrierTools_ShamirInitializeRemoved(t *testing.T) {
+	r := newBarrierTestRegistry(t, &fakeBarrierService{})
+	for _, tool := range r.ListTools() {
+		assert.NotEqual(t, "qrdb_barrier_shamir_initialize", tool.Name)
+	}
+	_, err := r.ExecuteTool(context.Background(), "qrdb_barrier_shamir_initialize",
+		map[string]interface{}{"threshold": 2, "total_shares": 3})
+	assert.Error(t, err)
+}
+
 func TestBarrierTools_ForwardPINs(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeBarrierService{
@@ -276,14 +289,6 @@ func TestBarrierTools_ForwardPINs(t *testing.T) {
 		assert.Equal(t, "user-1", fake.gotInitReq.UserPin)
 		assert.Equal(t, "software", fake.gotInitReq.BarrierStrategy)
 	})
-	t.Run("shamir initialize", func(t *testing.T) {
-		_, err := r.ExecuteTool(ctx, "qrdb_barrier_shamir_initialize", map[string]interface{}{
-			"threshold": 2, "total_shares": 3, "so_pin": "so-2", "user_pin": "user-2",
-		})
-		require.NoError(t, err)
-		assert.Equal(t, "so-2", fake.gotShamirReq.SOPin)
-		assert.Equal(t, "user-2", fake.gotShamirReq.UserPin)
-	})
 	t.Run("rekey", func(t *testing.T) {
 		_, err := r.ExecuteTool(ctx, "qrdb_barrier_rekey", map[string]interface{}{
 			"threshold": 2, "total": 3, "so_pin": "so-3",
@@ -301,7 +306,6 @@ func TestBarrierTools_ForwardPINs(t *testing.T) {
 	t.Run("schemas declare the optional PIN args", func(t *testing.T) {
 		want := map[string][]string{
 			"qrdb_barrier_initialize":        {"so_pin", "user_pin", "barrier_strategy"},
-			"qrdb_barrier_shamir_initialize": {"so_pin", "user_pin"},
 			"qrdb_barrier_rekey":             {"so_pin"},
 			"qrdb_barrier_recovery_generate": {"so_pin"},
 		}
@@ -409,18 +413,6 @@ func TestBarrierToolsExecuteSuccess(t *testing.T) {
 		out, err := r.ExecuteTool(ctx, "qrdb_barrier_seal", nil)
 		require.NoError(t, err)
 		assert.Equal(t, "sealed", out.(map[string]interface{})["status"])
-	})
-
-	t.Run("shamir_initialize", func(t *testing.T) {
-		out, err := r.ExecuteTool(ctx, "qrdb_barrier_shamir_initialize", map[string]interface{}{
-			"secret":       "boot",
-			"threshold":    2,
-			"total_shares": 3,
-		})
-		require.NoError(t, err)
-		// go-qrdb's response carries counts only, never share material.
-		assert.Same(t, fake.shamirInit, out)
-		assert.Equal(t, "boot", fake.gotShamirSecret)
 	})
 
 	t.Run("shamir_unseal_share", func(t *testing.T) {
@@ -636,24 +628,6 @@ func TestBarrierToolsValidation(t *testing.T) {
 			expectedErr: &BarrierThresholdInvalidError{},
 		},
 		{
-			name:        "shamir_initialize threshold zero",
-			tool:        "qrdb_barrier_shamir_initialize",
-			args:        map[string]interface{}{"threshold": 0, "total_shares": 3},
-			expectedErr: &BarrierThresholdInvalidError{},
-		},
-		{
-			name:        "shamir_initialize total zero",
-			tool:        "qrdb_barrier_shamir_initialize",
-			args:        map[string]interface{}{"threshold": 1, "total_shares": 0},
-			expectedErr: &BarrierThresholdInvalidError{},
-		},
-		{
-			name:        "shamir_initialize threshold>total",
-			tool:        "qrdb_barrier_shamir_initialize",
-			args:        map[string]interface{}{"threshold": 5, "total_shares": 3},
-			expectedErr: &BarrierThresholdInvalidError{},
-		},
-		{
 			name:        "shamir_unseal_share missing",
 			tool:        "qrdb_barrier_shamir_unseal_share",
 			args:        map[string]interface{}{},
@@ -816,7 +790,6 @@ func TestBarrierToolsPropagatesServiceError(t *testing.T) {
 		{"qrdb_barrier_initialize", map[string]interface{}{"secret": "x"}},
 		{"qrdb_barrier_unseal", map[string]interface{}{"secret": "x"}},
 		{"qrdb_barrier_seal", nil},
-		{"qrdb_barrier_shamir_initialize", map[string]interface{}{"threshold": 1, "total_shares": 2}},
 		{"qrdb_barrier_shamir_unseal_share", map[string]interface{}{"share": "x"}},
 		{"qrdb_barrier_shamir_unseal_shares", map[string]interface{}{"shares": []interface{}{"x"}}},
 		{"qrdb_barrier_rekey", map[string]interface{}{"threshold": 1, "total": 2}},

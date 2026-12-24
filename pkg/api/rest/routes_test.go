@@ -168,7 +168,9 @@ import (
 // handlers_capabilities.go), authenticated with no RBAC permission.
 // PLUS 1 for the namespace-less vector index progress poll
 // (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
-const baseRouteTableSize = 684
+// MINUS 2 for the system init-shamir routes (POST /api/v1/barrier/shamir/initialize
+// and POST /v1/barrier/shamir/initialize), removed by #1830.
+const baseRouteTableSize = 682
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -524,7 +526,6 @@ func TestModuleRoutes_ExcludesInitOnly(t *testing.T) {
 		"DELETE /api/v1/barrier/recovery",
 		"POST /api/v1/barrier/root-token",
 		"POST /api/v1/barrier/initialize",
-		"POST /api/v1/barrier/shamir/initialize",
 		"POST /api/v1/barrier/shamir/unseal-share",
 		"POST /api/v1/barrier/shamir/unseal-shares",
 		"POST /api/v1/barrier/enable-encryption",
