@@ -35,6 +35,15 @@ func withSecretsTestNode(t *testing.T, srv *Server) *Server {
 	return srv
 }
 
+// withSealedSecretsTestNode starts a really sealed node, as startService
+// leaves it when it calls startSecrets.
+func withSealedSecretsTestNode(t *testing.T) *Server {
+	t.Helper()
+	srv := newSealedStandaloneServer(t)
+	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
+	return srv
+}
+
 // TestStartSecrets_NoNodeBuildsNoSecondStore proves startSecrets never
 // builds a store beside the embedded node: without the node's client it
 // refuses and leaves no secrets manager.

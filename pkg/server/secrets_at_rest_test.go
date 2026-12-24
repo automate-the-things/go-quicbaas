@@ -85,15 +85,6 @@ func TestStartSecrets_WithoutSealRefuses(t *testing.T) {
 	require.ErrorIs(t, err, secrets.ErrAtRestEncryptionRequired)
 }
 
-// withSealedSecretsTestNode starts a really sealed node, as startService
-// leaves it when it calls startSecrets.
-func withSealedSecretsTestNode(t *testing.T) *Server {
-	t.Helper()
-	srv := newSealedStandaloneServer(t)
-	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)
-	return srv
-}
-
 // TestStartSecrets_ConfigCannotClaimASeal: the node runs without a barrier, so
 // a configuration that says otherwise does not let secrets through.
 func TestStartSecrets_ConfigCannotClaimASeal(t *testing.T) {
