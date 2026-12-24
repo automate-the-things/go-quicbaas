@@ -22,6 +22,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,19 +37,30 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // RESTClient implements the QuicBaaS SDK client interfaces using REST API.
 type RESTClient struct {
-	baseURL    string
+	baseURL string
+	// httpClient is the client the options built or supplied, without the
+	// credential guard. Requests go out through guardedClient; Close needs
+	// this one to reach the transport's idle connections.
 	httpClient *http.Client
-	logger     *logger.Logger
+	// guardedClient is a copy of httpClient that sends a credential neither
+	// in clear text nor across a redirect to another address.
+	guardedClient *http.Client
+	logger        *logger.Logger
 	// namedTenant is sent as X-Tenant-ID on every request (WithNamedTenant).
 	namedTenant string
 	// authToken is sent as a bearer in Authorization on every request
 	// (WithAuthToken). It is never logged.
 	authToken string
 }
+
+// errPlaintextToken refuses a request that would carry a credential, such as
+// the session token, over anything but https.
+var errPlaintextToken = stderrors.New("rest client: refusing to send a credential over a connection that is not https")
 
 // ClientOption configures the REST client.
 type ClientOption func(*RESTClient) error
@@ -77,8 +89,31 @@ func NewRESTClient(baseURL string, log *logger.Logger, opts ...ClientOption) (*R
 			return nil, api.NewConfigurationError("rest.NewRESTClient", "apply client option", err)
 		}
 	}
+	client.guardedClient = guardCredentials(client.httpClient)
 
 	return client, nil
+}
+
+// guardCredentials returns a copy of c with the SDK's shared credential
+// policy: a request that carries a credential is refused over anything but
+// https, and follows no redirect to another address. c is not changed.
+func guardCredentials(c *http.Client) *http.Client {
+	guarded := *c
+	guarded.Transport = transport.PlaintextCredentialGuard(unguardedTransport{c}, errPlaintextToken)
+	guarded.CheckRedirect = transport.CredentialRedirectPolicy(c.CheckRedirect)
+	return &guarded
+}
+
+// unguardedTransport sends requests through client's transport, or
+// http.DefaultTransport when it has none.
+type unguardedTransport struct{ client *http.Client }
+
+// RoundTrip implements http.RoundTripper.
+func (u unguardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if u.client.Transport == nil {
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	return u.client.Transport.RoundTrip(req)
 }
 
 // WithTimeout sets the HTTP client timeout.
@@ -194,7 +229,8 @@ func WithTLS(certFile, keyFile, caFile string) ClientOption {
 	}
 }
 
-// Close closes the REST client.
+// Close closes the REST client's idle connections. The guard in front of the
+// transport does not forward that call, so it goes to the unguarded client.
 func (c *RESTClient) Close() error {
 	c.httpClient.CloseIdleConnections()
 	return nil
@@ -739,7 +775,7 @@ func (c *RESTClient) WatchSecretsByPrefix(ctx context.Context, req *service.Watc
 	c.setAuthToken(httpReq)
 
 	// Execute request
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.guardedClient.Do(httpReq)
 	if err != nil {
 		return nil, api.NewOperationFailedError("HTTP request", err)
 	}
@@ -1279,7 +1315,7 @@ func (c *RESTClient) doRequest(ctx context.Context, method, path string, reqBody
 	c.setAuthToken(req)
 
 	// Execute request
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.guardedClient.Do(req)
 	if err != nil {
 		return api.NewOperationFailedError("HTTP request", err)
 	}
