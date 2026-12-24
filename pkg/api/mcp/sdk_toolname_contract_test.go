@@ -124,12 +124,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.Certificate", "GenerateCRL"}:      gapAmbiguous + "xkms.ca.generateCRL",
 	{"quicbaas.Certificate", "GetCABundle"}:      gapAmbiguous + "quicbaas_certificate_chain",
 
-	// --- Crypto ------------------------------------------------------------
-	{"quicbaas.Crypto", "GenerateDataKey"}:        gapNameDrift + "quicbaas_crypto_datakey",
-	{"quicbaas.Crypto", "GenerateWrappedDataKey"}: gapNameDrift + "quicbaas_crypto_datakey_wrapped",
-	{"quicbaas.Crypto", "GenerateHMAC"}:           gapNameDrift + "quicbaas_crypto_hmac",
-	{"quicbaas.Crypto", "GenerateRandom"}:         gapNameDrift + "quicbaas_crypto_random",
-
 	// --- DEK ---------------------------------------------------------------
 	// The path-addressed DEK verbs are retired (owner decision 2026-12-09,
 	// row #1653 R4): the server no longer registers a quicbaas_dek_* tool.
@@ -166,11 +160,6 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 	{"quicbaas.IAM.Invite", "GetInvite"}:           gapNoTool,
 
 	{"quicbaas.IAM.Policy", "GetEffectivePermissions"}: gapNoTool,
-
-	// --- Object storage ----------------------------------------------------
-	// The whole admin surface is registered under quicbaas_object_admin_*; the
-	// SDK collapses ObjectStorageAdmin to the quicbaas_object_ prefix.
-	{"quicbaas.ObjectTransfer", "FetchObject"}: gapNameDrift + "quicbaas_object_transfer_fetch",
 
 	// --- OCI registry --------------------------------------------------------
 	// The /v2 distribution exchange carries raw blob and manifest bytes. It is
