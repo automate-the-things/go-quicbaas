@@ -1175,10 +1175,11 @@ Register a new storage backend.
 
 Each backend type accepts only the settings below. A credential is never sent
 in plain text: it is given by a `_secret_ref` setting whose value is the short
-name of a secret in the caller's tenant. The secret is read when the backend's
-store is opened and is not stored with the backend, so every stored setting
-can be read back. A plaintext credential, an unknown setting and an `endpoint`
-that carries user information (`@`) or a query (`?`) are refused with 400.
+name of a secret in the caller's tenant. A caller that names a secret needs
+the `secrets:read` permission as well as the one for the backend. The secret
+is read when the backend's store is opened and is not stored with the backend.
+A plaintext credential, an unknown setting and an `endpoint` that carries user
+information (`@`) or a query (`?`) are refused with 400.
 
 | Type | Settings | Secret references |
 |---|---|---|
@@ -1225,9 +1226,12 @@ Authorization: Bearer {token}
   secret that does not exist in the caller's tenant. The message names the
   setting.
 - `400`: a plaintext credential, an unknown setting, an endpoint that carries
-  a credential, an invalid secret name or an empty secret.
-- `503` with code `reference_unavailable`: the secrets store could not answer.
-  The request can be retried.
+  a credential, an invalid or empty secret name or an empty secret.
+- `403`: the caller does not hold `secrets:read`, or the secrets store denied
+  the read.
+- `503` with code `reference_unavailable`: the secrets store could not answer,
+  or the caller's `secrets:read` permission could not be checked. The request
+  can be retried.
 
 **gRPC**
 
@@ -1259,11 +1263,22 @@ Authorization: Bearer {token}
 ```
 
 The settings and secret references are those of Create Backend above, with
-the same errors. A `_secret_ref` setting replaces the plain setting of the
-same credential. A backend's secret references belong to the tenant that set
-them: an update that sends settings for a backend whose references name
-another tenant's secrets is refused with 403. An update of the tier alone is
-allowed, and the references are still read in the tenant that owns them.
+the same errors. Only the settings sent are changed.
+
+- A `_secret_ref` setting replaces the plain setting of the same credential.
+  A backend that holds several plaintext credentials needs a reference for each
+  of them in the same update; an update that leaves one is refused with 400.
+- A `_secret_ref` setting with an empty value removes that reference.
+- An update that sends settings opens the store again and reads every secret
+  the backend names, so it needs `secrets:read` even when it changes only the
+  `endpoint`. It is also how a backend takes up a changed secret. When the new
+  store cannot be opened, the update fails and the backend keeps the store and
+  settings it had.
+- A backend's secret references belong to the tenant that set them: an update
+  that sends settings for a backend whose references name another tenant's
+  secrets is refused with 403.
+- An update of the tier alone, and enabling or disabling a backend, keep the
+  store open and read no secret.
 
 **Response**
 
