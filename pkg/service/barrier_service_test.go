@@ -490,7 +490,8 @@ func TestBarrierService_InitializeWithoutPINs_StaysIdempotent(t *testing.T) {
 
 // racingInitClient is a race-safe barrier client for concurrent first
 // initialization. BarrierStatus waits (at most 200ms) for a second
-// concurrent BarrierStatus call before it answers, so two initializers that
+// concurrent BarrierStatus call and answers with the state at its arrival,
+// so two initializers that
 // are not serialized both observe the never-initialized barrier. Both
 // initialize verbs mark the barrier initialized and record the PIN pair
 // they were forwarded.
@@ -512,7 +513,10 @@ func newRacingInitClient() *racingInitClient {
 }
 
 func (c *racingInitClient) BarrierStatus(_ context.Context) (*transport.BarrierStatusResponse, error) {
+	// The answer is the state when the call arrived: two unserialized
+	// callers both see the barrier as it was before either forwarded.
 	c.mu.Lock()
+	resp := &transport.BarrierStatusResponse{Sealed: true, InitializedAt: c.initializedAt}
 	c.statusCalls++
 	if c.statusCalls == 2 {
 		close(c.bothArrived)
@@ -522,9 +526,7 @@ func (c *racingInitClient) BarrierStatus(_ context.Context) (*transport.BarrierS
 	case <-c.bothArrived:
 	case <-time.After(200 * time.Millisecond):
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return &transport.BarrierStatusResponse{Sealed: true, InitializedAt: c.initializedAt}, nil
+	return resp, nil
 }
 
 func (c *racingInitClient) record(soPIN, userPIN string) {
