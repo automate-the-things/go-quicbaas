@@ -2367,6 +2367,11 @@ func (s *runnerRun) validate(ctx context.Context) (orchestration.JobState, error
 	if state, done, err := s.guardPushedDiff(ctx); done {
 		return state, err
 	}
+	// THE BINDING'S HOOK SETTINGS ARE PROVED HERE, not trusted to the worker
+	// image: each check only adds a refusal, and an empty setting runs nothing.
+	if state, done, err := s.guardLockedTests(ctx); done {
+		return state, err
+	}
 	criteria := verificationCriteria(s.attempt.binding.Verification)
 	if len(criteria) == 0 {
 		s.job.Emit(orchestration.JobStateReviewing, "no verification commands configured; the forge's own checks are the gate")
