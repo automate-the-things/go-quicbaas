@@ -230,6 +230,12 @@ func runOAuth2ClientRegisterCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Refuse an unknown --output before the server is asked to change anything
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
 	iamClient, err := createIAMClient()
 	if err != nil {
 		return err
@@ -241,11 +247,6 @@ func runOAuth2ClientRegisterCommand(cmd *cobra.Command, args []string) error {
 	app, err := iamClient.App().Register(ctx, globalTenantID, req)
 	if err != nil {
 		return formatError(err)
-	}
-
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
-		return err
 	}
 
 	switch format {
@@ -709,6 +710,12 @@ func runOAuth2ClientUpdateCommand(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Refuse an unknown --output before the server is asked to change anything
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
 	iamClient, err := createIAMClient()
 	if err != nil {
 		return err
@@ -720,11 +727,6 @@ func runOAuth2ClientUpdateCommand(cmd *cobra.Command, args []string) error {
 	app, err := iamClient.App().Update(ctx, globalTenantID, clientID, req)
 	if err != nil {
 		return formatError(err)
-	}
-
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
-		return err
 	}
 
 	switch format {
@@ -796,6 +798,12 @@ Examples:
 func runOAuth2ClientRotateSecretCommand(cmd *cobra.Command, args []string) error {
 	clientID := args[0]
 
+	// Refuse an unknown --output before the server is asked to change anything
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
 	if !iamForce {
 		fmt.Printf("Rotating the secret for '%s' immediately invalidates the current one. Continue? (y/N): ", clientID)
 		var response string
@@ -820,11 +828,6 @@ func runOAuth2ClientRotateSecretCommand(cmd *cobra.Command, args []string) error
 	resp, err := iamClient.App().RotateSecret(ctx, globalTenantID, clientID)
 	if err != nil {
 		return formatError(err)
-	}
-
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
-		return err
 	}
 
 	switch format {

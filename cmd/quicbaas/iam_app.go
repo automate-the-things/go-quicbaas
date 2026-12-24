@@ -108,6 +108,12 @@ func runIAMAppRegisterCommand(cmd *cobra.Command, args []string) error {
 		redirectURIs = append([]string{iamAppRedirectURI}, redirectURIs...)
 	}
 
+	// Refuse an unknown --output before the server is asked to change anything
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
 	// Create IAM client with token
 	iamClient, err := createIAMClient()
 	if err != nil {
@@ -127,12 +133,6 @@ func runIAMAppRegisterCommand(cmd *cobra.Command, args []string) error {
 	})
 	if err != nil {
 		return formatError(err)
-	}
-
-	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
-		return err
 	}
 
 	switch format {
@@ -275,6 +275,11 @@ func runIAMAppUpdateCommand(cmd *cobra.Command, args []string) error {
 	redirectURIs := iamAppRedirectURIs
 	if cmd.Flags().Changed("redirect-uri") && iamAppRedirectURI != "" {
 		redirectURIs = append([]string{iamAppRedirectURI}, redirectURIs...)
+	}
+
+	// Refuse an unknown --output before the server is asked to change anything
+	if _, err := cli.ParseOutputFormat(iamOutputFormat); err != nil {
+		return err
 	}
 
 	// Create IAM client with token
@@ -470,6 +475,12 @@ Examples:
 func runIAMAppRotateSecretCommand(cmd *cobra.Command, args []string) error {
 	clientID := args[0]
 
+	// Refuse an unknown --output before the server is asked to change anything
+	format, err := cli.ParseOutputFormat(iamOutputFormat)
+	if err != nil {
+		return err
+	}
+
 	// Create IAM client with token
 	iamClient, err := createIAMClient()
 	if err != nil {
@@ -485,12 +496,6 @@ func runIAMAppRotateSecretCommand(cmd *cobra.Command, args []string) error {
 	resp, err := iamClient.App().RotateSecret(ctx, globalTenantID, clientID)
 	if err != nil {
 		return formatError(err)
-	}
-
-	// Format output
-	format, err := cli.ParseOutputFormat(iamOutputFormat)
-	if err != nil {
-		return err
 	}
 
 	switch format {
