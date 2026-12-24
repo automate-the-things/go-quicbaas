@@ -86,6 +86,9 @@ func (k Keyring) Verify(sm *SignedManifest) (*Manifest, error) {
 	if err := refuseNullPerNode(sm.Payload); err != nil {
 		return nil, err
 	}
+	if err := refuseNullHealth(sm.Payload); err != nil {
+		return nil, err
+	}
 	if err := m.Validate(); err != nil {
 		return nil, err
 	}

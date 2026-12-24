@@ -160,8 +160,8 @@ func TestGDPRExportLifecycle(t *testing.T) {
 
 	// Request export -> 202
 	w := httptest.NewRecorder()
-	handler.RequestDataExport(w, gdprRequest(t, http.MethodPost,
-		map[string]interface{}{"format": "json"}, userParams))
+	handler.RequestDataExport(w, asAccountOwner(gdprRequest(t, http.MethodPost,
+		map[string]interface{}{"format": "json"}, userParams)))
 	require.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
 	var exp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&exp))
