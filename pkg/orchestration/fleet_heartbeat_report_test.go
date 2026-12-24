@@ -47,7 +47,7 @@ func TestFleetHeartbeatReport_ObservationCopiesEveryField(t *testing.T) {
 		SigningAgents:     &agents,
 		SigningRelay:      &relay,
 		Images:            &images,
-		Devices:           []DeviceSample{{Kind: DeviceKind("gpu"), ID: "g0"}},
+		Devices:           []fleetregistry.DeviceSample{{Kind: fleetregistry.DeviceKind("gpu"), ID: "g0"}},
 		HostMetrics:       sample,
 	}
 
