@@ -44,6 +44,25 @@ func (e *LoginRequestNilError) Error() string {
 	return "login: nil request for " + e.Op
 }
 
+// FIDO2LookupKeyEncodingError is returned when a fido2 FinishLogin request
+// carries a lookup key that is not the unpadded base64url text of a credential
+// ID, an empty one included. The request is refused before the node sees it.
+// The error does not name the key.
+type FIDO2LookupKeyEncodingError struct {
+	// Cause is the decode failure, or nil for an empty key.
+	Cause error
+}
+
+func (e *FIDO2LookupKeyEncodingError) Error() string {
+	msg := "login: the fido2 lookup key is not an unpadded base64url credential id"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+func (e *FIDO2LookupKeyEncodingError) Unwrap() error { return e.Cause }
+
 // LoginRefreshIssuanceError reports that a login completed its factor ceremony
 // but the session's renewal credential could not be minted. The login is
 // rejected rather than handing back a bearer that dies at its first expiry.

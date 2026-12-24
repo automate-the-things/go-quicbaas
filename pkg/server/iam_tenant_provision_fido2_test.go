@@ -173,10 +173,11 @@ func (f *passkeyFixture) restLogin(t *testing.T, tenantID, email string) (*servi
 	status, data = f.n.postJSON(t, finishPath, map[string]any{
 		"session_id": begin.SessionID,
 		"type":       string(qrdbtransport.FactorTypeFIDO2),
-		"lookup_key": append([]byte(nil), f.key.cred.ID...),
+		"lookup_key": []byte(f.key.credentialID()),
 		"signature":  []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		"method_metadata": map[string]string{
-			"session_id": begin.ChallengeMetadata["session_id"],
+			"session_id":    begin.ChallengeMetadata["session_id"],
+			"credential_id": f.key.credentialID(),
 		},
 	}, nil)
 	if status != http.StatusOK {
@@ -216,10 +217,11 @@ func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*se
 	return login.FinishLogin(ctx, &qrdbtransport.FinishLoginRequest{
 		SessionID: begin.SessionID,
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: append([]byte(nil), f.key.cred.ID...),
+		LookupKey: []byte(f.key.credentialID()),
 		Signature: []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		MethodMetadata: map[string]string{
-			"session_id": begin.ChallengeMetadata["session_id"],
+			"session_id":    begin.ChallengeMetadata["session_id"],
+			"credential_id": f.key.credentialID(),
 		},
 	})
 }
@@ -368,6 +370,12 @@ func (a *passkeyAuthenticator) register(options map[string]interface{}) map[stri
 	response["attestationObject"] = base64.RawURLEncoding.EncodeToString(rebuilt)
 	credential["response"] = response
 	return credential
+}
+
+// credentialID is this passkey's credential ID as a client sends it: unpadded
+// base64url text.
+func (a *passkeyAuthenticator) credentialID() string {
+	return base64.RawURLEncoding.EncodeToString(a.cred.ID)
 }
 
 // assert answers a login ceremony's request options with this passkey's
