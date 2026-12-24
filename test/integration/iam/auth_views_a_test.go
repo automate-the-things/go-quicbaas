@@ -45,10 +45,11 @@ func (tc *testCluster) asTenantAuditor(t *testing.T, tenantID string) *testClust
 	defer cancel()
 
 	email := fmt.Sprintf("auditor-%s@integration.test", tenantID)
+	username := generateUniqueUsername()
 	authority, err := helpers.FixtureAuthority(ctx)
 	require.NoError(t, err, "fixture CA for the tenant auditor")
 	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
-		CommonName:   email,
+		CommonName:   username,
 		Email:        email,
 		TenantID:     tenantID,
 		ValidityDays: 1,
@@ -61,7 +62,7 @@ func (tc *testCluster) asTenantAuditor(t *testing.T, tenantID string) *testClust
 	}
 	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
 		"email":        email,
-		"username":     generateUniqueUsername(),
+		"username":     username,
 		"name":         "Audit Test Auditor",
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
