@@ -569,6 +569,9 @@ func formatSecretsRotateResponse(resp *service.RotateSecretResponse, format stri
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -640,6 +643,9 @@ func formatSecretsStoreResponse(resp *service.StoreSecretResponse, format string
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -670,12 +676,15 @@ func formatSecretsGetResponse(resp *service.GetSecretResponse, format string, w 
 	}
 
 	switch outputFormat {
-	case cli.OutputFormatJSON:
+	case cli.OutputFormatYAML, cli.OutputFormatJSON:
 		output := map[string]interface{}{
 			"secret_id": resp.SecretID,
 			"version":   resp.Version,
 			"data":      dataMap,
 			"created":   resp.CreatedAt.Format(time.RFC3339),
+		}
+		if outputFormat == cli.OutputFormatYAML {
+			return writeSecretsYAML(w, output)
 		}
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -707,6 +716,9 @@ func formatSecretsListResponse(resp *service.ListSecretsResponse, format string,
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -746,6 +758,9 @@ func formatSecretsDeleteResponse(resp *service.DeleteSecretResponse, format stri
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -775,6 +790,9 @@ func formatSecretsVersionsResponse(resp *service.ListSecretVersionsResponse, for
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -822,6 +840,9 @@ func formatSecretsRollbackResponse(resp *service.RollbackSecretResponse, format 
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -935,6 +956,9 @@ func formatSecretsStatusResponse(resp *service.UpdateSecretStatusResponse, forma
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, resp)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -1122,7 +1146,7 @@ func formatSecretsGetPrefixResponse(resp *service.GetSecretsByPrefixResponse, fo
 	}
 
 	switch outputFormat {
-	case cli.OutputFormatJSON:
+	case cli.OutputFormatYAML, cli.OutputFormatJSON:
 		output := map[string]interface{}{
 			"secrets":     resp.Secrets,
 			"metadata":    resp.Metadata,
@@ -1131,6 +1155,9 @@ func formatSecretsGetPrefixResponse(resp *service.GetSecretsByPrefixResponse, fo
 			"has_more":    resp.HasMore,
 			"total_count": resp.TotalCount,
 			"timestamp":   resp.Timestamp.Format(time.RFC3339),
+		}
+		if outputFormat == cli.OutputFormatYAML {
+			return writeSecretsYAML(w, output)
 		}
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
@@ -1171,7 +1198,7 @@ func formatSecretsWatchChange(change *service.SecretChange, format string, w io.
 	}
 
 	switch outputFormat {
-	case cli.OutputFormatJSON:
+	case cli.OutputFormatYAML, cli.OutputFormatJSON:
 		output := map[string]interface{}{
 			"path":        change.Path,
 			"change_type": string(change.ChangeType),
@@ -1183,6 +1210,13 @@ func formatSecretsWatchChange(change *service.SecretChange, format string, w io.
 		}
 		if len(change.Metadata) > 0 {
 			output["metadata"] = change.Metadata
+		}
+		if outputFormat == cli.OutputFormatYAML {
+			// Each change is one document of the stream.
+			if _, err := fmt.Fprintln(w, "---"); err != nil {
+				return err
+			}
+			return writeSecretsYAML(w, output)
 		}
 		encoder := json.NewEncoder(w)
 		return encoder.Encode(output)
@@ -1360,6 +1394,9 @@ func formatFetchResult(result *clisecrets.FetchResult, format string, w io.Write
 	}
 
 	switch outputFormat {
+	case cli.OutputFormatYAML:
+		return writeSecretsYAML(w, result)
+
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
