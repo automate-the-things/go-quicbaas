@@ -59,8 +59,10 @@ also fails a case whose curl command line carries the token.
      merge_group run, which stays hosted without a queue label (#3979).
   Q. ci-template v1.82 and #3979: under self-hosted or balanced a
      merge_group run with a valid CI_QUEUE_RUNNER_LABEL takes both
-     self-hosted lists with that label beside the pool label, with no count
-     and no call; without a valid one it stays hosted with a ::notice. A push
+     self-hosted lists with that label beside the pool label, with no count,
+     when every pull request the group builds comes from this repository; one
+     of a fork, or one that cannot be read, keeps the run hosted. Without a
+     valid label it stays hosted with a ::notice and no call. A push
      to main (main-only lists included), a pull request and a hosted
      selection never take the label, with no notice or warning.
 
@@ -554,7 +556,8 @@ case("P15 hosted, push to main with the main-only labels: hosted, the labels unr
 
 # Q. v1.82 and #3979: a merge_group run with a valid CI_QUEUE_RUNNER_LABEL
 # takes both self-hosted lists with that label beside the pool label, with no
-# count; without a valid one it stays hosted. A push to main does not read it
+# count, unless it builds a fork's code (Q17 on); without a valid one it stays
+# hosted. A push to main does not read it
 # at all: no notice and no warning, even for an invalid value; a pull request
 # never takes it.
 V67 = "ci-template v1.67"
@@ -568,9 +571,31 @@ case("Q2 push to main, CI_QUEUE_RUNNER_LABEL unset: unchanged",
 case("Q3 push to main, CI_QUEUE_RUNNER_LABEL empty: unchanged",
      WIN, SELF, SELF_D, ["run on the Dells"], QNONE, ql="")
 DELLS_FULL = pool(h=0, s1=10, s2=10)   # where a count would pick hosted
+QSHA = "0123456789abcdef0123456789abcdef01234567"   # QREF's base
+QSHA2 = "89abcdef0123456789abcdef0123456789abcdef"  # the base of the group QREF is stacked on
+
+
+def qpr(n, repo="o/r"):
+    return [f"/repos/o/r/pulls/{n}", 200, json.dumps({"number": n, "head": {"repo": repo and {"full_name": repo}}})]
+
+
+def qcmp(sha, status):
+    return [f"/repos/o/r/compare/main...{sha}", 200, json.dumps({"status": status})]
+
+
+def qrefs(*refs):
+    return ["/repos/o/r/git/matching-refs/heads/gh-readonly-queue/main/", 200,
+            json.dumps([{"ref": f"refs/heads/gh-readonly-queue/main/{name}", "object": {"sha": sha}} for name, sha in refs])]
+
+
+QOURS = [qpr(1), qcmp(QSHA, "identical")]           # PR 1 of this repository, on main's tip
+QSTACK = [qcmp(QSHA, "ahead"), qcmp(QSHA2, "behind"), qrefs(("pr-1-" + QSHA, "f" * 40), ("pr-2-" + QSHA2, QSHA))]
+QNOCAP = "with no count, and no cap or share is read"
+QFORK = "builds a fork's code"
+QUNKNOWN = "could not all be shown to come from this repository"
 QTAKEN = "a merge_group run; every self-hosted job"
-case("Q4 merge_group, label set, balanced, where a count would pick hosted: both lists with the label, no call (#3979)",
-     DELLS_FULL, SELF_Q, SELF_DQ, ["::notice::", QTAKEN], [REFUSED, "::warning::"], calls=0,
+case("Q4 merge_group, label set, balanced, where a count would pick hosted: both lists with the label, no count (#3979)",
+     QOURS + DELLS_FULL, SELF_Q, SELF_DQ, ["::notice::", QTAKEN, QNOCAP], [REFUSED, "::warning::"], calls=2,
      event="merge_group", ref=QREF, ql="merge-queue")
 case("Q5 same-repository pull request, label set: never taken",
      WIN, SELF, SELF_D, ["run on the Dells"], QNONE, event="pull_request", head="o/r",
@@ -589,8 +614,8 @@ case("Q10 a fork's pull request, label set: hosted, no label",
      ref="refs/pull/7/merge", ql="merge-queue")
 case("Q11 off github.com, label set: no selection, no label",
      [], HOSTED, HOSTED, ["not github.com"], QNONE, calls=0, server="gitea", ql="merge-queue")
-case("Q12 merge_group, label set, self-hosted: both lists with the label, no call",
-     DELLS_FULL, SELF_Q, SELF_DQ, ["::notice::", QTAKEN], [REFUSED, "::warning::"], calls=0,
+case("Q12 merge_group, label set, self-hosted: both lists with the label, no count",
+     QOURS + DELLS_FULL, SELF_Q, SELF_DQ, ["::notice::", QTAKEN, QNOCAP], [REFUSED, "::warning::"], calls=2,
      pool="self-hosted", event="merge_group", ref=QREF, ql="merge-queue")
 case("Q13 merge_group, label set, hosted: hosted, no label",
      DELLS_FULL, HOSTED, HOSTED, [HOSTED_NOTE], [QTAKEN, REFUSED, "::warning::"], calls=0,
@@ -604,6 +629,44 @@ case("Q15 merge_group, an invalid label: hosted, a notice and a warning naming t
 case("Q16 merge_group, label set, CI_RUNNER_POOL unset: preflight fails, no output",
      WIN, None, None, ["::error::", POOL_ERR], [QTAKEN], calls=0, rc_want=1,
      pool=None, event="merge_group", ref=QREF, ql="merge-queue")
+
+
+def qcase(label, resp, taken, want, calls=None, ref=QREF, **kw):
+    """A merge_group run with the label set: on the queue runners, or hosted with want's reason."""
+    for p in ("balanced", "self-hosted"):
+        case(f"{label} ({p})", resp + DELLS_FULL, SELF_Q if taken else HOSTED, SELF_DQ if taken else HOSTED,
+             want, [REFUSED] + (["::warning::"] if taken else [QTAKEN, QNOCAP]), calls=calls,
+             event="merge_group", ref=ref, ql="merge-queue", pool=p, **kw)
+
+
+# Q17 on: #3979, a fork's code never reaches the merge-queue runners, and a
+# group whose pull requests cannot be read counts as one that may hold it.
+qcase("Q17 a fork's pull request in the queue: hosted", [qpr(1, "fork/r"), qcmp(QSHA, "identical")], False,
+      ["::notice::", QFORK, "pull request #1"], calls=1)
+qcase("Q18 a queued pull request whose head repository is gone: hosted", [qpr(1, None), qcmp(QSHA, "identical")], False,
+      ["::notice::", QFORK], calls=1)
+qcase("Q19 main moved past the group's base: still on main, the queue runners", [qpr(1), qcmp(QSHA, "behind")], True,
+      [QTAKEN], calls=2)
+qcase("Q20 stacked on this repository's pull request: the queue runners", [qpr(1), qpr(2)] + QSTACK, True, [QTAKEN], calls=5)
+qcase("Q21 stacked on a fork's pull request: hosted", [qpr(1), qpr(2, "fork/r")] + QSTACK, False,
+      ["::notice::", QFORK, "pull request #2"], calls=4)
+qcase("Q22 stacked on a commit no queue ref holds: hosted", [qpr(1), qcmp(QSHA, "ahead"), qrefs()], False,
+      ["::warning::", QUNKNOWN, "names no pull request"], calls=3)
+qcase("Q23 stacked on a commit two queue refs hold: hosted",
+      [qpr(1), qcmp(QSHA, "ahead"), qrefs(("pr-2-" + QSHA2, QSHA), ("pr-3-" + QSHA2, QSHA))], False,
+      ["::warning::", QUNKNOWN], calls=3)
+qcase("Q24 a queue ref stacked on itself: hosted, the walk ends",
+      [qpr(1), qcmp(QSHA, "diverged"), qrefs(("pr-1-" + QSHA, QSHA))], False, ["::warning::", "more than 50 pull requests"], calls=101)
+for what, resp in (("the pull request", [["/pulls/1", 403, "{}"]]),
+                   ("the comparison", [qpr(1), ["/compare/", 403, "{}"]]),
+                   ("the queue refs", [qpr(1), qcmp(QSHA, "ahead"), ["/matching-refs/", 403, "{}"]])):
+    qcase(f"Q25 a 403 on {what}: hosted, a warning", resp, False, ["::warning::", QUNKNOWN, "403"])
+qcase("Q26 a pull request reply that is not JSON: hosted", [["/pulls/1", 200, "<html>"]], False, ["::warning::", QUNKNOWN], calls=1)
+qcase("Q27 a comparison with no status: hosted", [qpr(1), ["/compare/", 200, "{}"]], False, ["::warning::", QUNKNOWN, "no status"], calls=2)
+qcase("Q28 queue refs that are not a list: hosted", [qpr(1), qcmp(QSHA, "ahead"), ["/matching-refs/", 200, "7"]], False,
+      ["::warning::", QUNKNOWN], calls=3)
+for r in ("refs/heads/gh-readonly-queue/main/pr-1-abc", "refs/heads/gh-readonly-queue/other/pr-1-" + QSHA, "refs/heads/main", ""):
+    qcase(f"Q29 merge_group on ref '{r}': hosted, no call", QOURS, False, ["::warning::", QUNKNOWN], calls=0, ref=r)
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)

@@ -964,8 +964,10 @@ func TestCIPreflightRunsOn(t *testing.T) {
 
 // TestCodeReviewJobsRunHosted keeps code-review.yml's scope and gate jobs on
 // ubuntu-latest. The workflow's triggers are pull_request_target and
-// merge_group (code-review v5.14); its jobs name ubuntu-latest themselves and
-// read no selection.
+// merge_group (code-review v5.14). Both run for pull requests that may come
+// from a fork, and no step of the workflow picks a runner by where the head
+// comes from, so its jobs must not move to a self-hosted runner, the
+// merge-queue runners (#3979) included.
 func TestCodeReviewJobsRunHosted(t *testing.T) {
 	b, err := os.ReadFile(codeReviewWorkflowPath)
 	if err != nil {
@@ -1475,6 +1477,20 @@ func TestRunnerSelect(t *testing.T) {
 	shortJobsHostedFull.list(t, jobsURL(1, 1), "jobs", hs+5, hsJobs)
 	shortJobsHostedFull.list(t, jobsURL(1, 2), "jobs", hs+5, nil)
 
+	// #3979: the merge group of pull request 7 on main's tip, and what the
+	// API says of that pull request's head repository.
+	const (
+		repoAPI  = "https://api.github.com/repos/o/r"
+		queueSHA = "0123456789abcdef0123456789abcdef01234567"
+		queueRef = "refs/heads/gh-readonly-queue/main/pr-7-" + queueSHA
+	)
+	queued := func(headRepo string) apiFixture {
+		f := load()
+		f[repoAPI+"/pulls/7"] = apiReply{200, `{"head":{"repo":{"full_name":"` + headRepo + `"}}}`}
+		f[repoAPI+"/compare/main..."+queueSHA+"?per_page=1"] = apiReply{200, `{"status":"identical"}`}
+		return f
+	}
+
 	hostedFull := load(h(hs, "in_progress"))
 	notOK := load(h(hs, "in_progress"))
 	notOK[runsURL("queued", 1)] = apiReply{502, ""}
@@ -1577,8 +1593,14 @@ func TestRunnerSelect(t *testing.T) {
 		// CI_QUEUE_RUNNER_LABEL beside the pool label, with no count (load()
 		// is where a count would pick hosted); an invalid one leaves it hosted.
 		{name: "a same-repository pull request with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "pull_request", "HEAD_REPO": "o/r", "QL": "merge-queue"}, fix: hostedFull, overflow: true, notice: toDells},
-		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: load(), queue: true, notice: toQueue, noCall: true},
-		{name: "CI_RUNNER_POOL self-hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue", "POOL": "self-hosted"}, fix: load(), queue: true, notice: toQueue, noCall: true},
+		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue"}, fix: queued("o/r"), queue: true, notice: toQueue, notice2: "no cap or share is read", notCall: "/actions/"},
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue", "POOL": "self-hosted"}, fix: queued("o/r"), queue: true, notice: toQueue, notCall: "/actions/"},
+		// #3979: a fork's code stays off the merge-queue runners, and so does
+		// a group whose pull request cannot be read. Stacked groups are in
+		// runner-select-tests.py Q17 to Q29.
+		{name: "a merge_group of a fork's pull request with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue"}, fix: queued("someone/r"), notice: "builds a fork's code (pull request #7's", call: "/pulls/7"},
+		{name: "CI_RUNNER_POOL self-hosted, a merge_group of a fork's pull request: hosted", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue", "POOL": "self-hosted"}, fix: queued("someone/r"), notice: "builds a fork's code (pull request #7's", call: "/pulls/7"},
+		{name: "a merge_group whose pull request cannot be read: hosted", env: map[string]string{"EVENT": "merge_group", "REF": queueRef, "QL": "merge-queue"}, fix: load(), warning: "could not all be shown to come from this repository (pull request #7: 404)", call: "/pulls/7"},
 		{name: "CI_RUNNER_POOL hosted, a merge_group with CI_QUEUE_RUNNER_LABEL set: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue", "POOL": "hosted"}, fix: load(), notice: poolHosted, noCall: true},
 		{name: "a merge_group with an invalid CI_QUEUE_RUNNER_LABEL: hosted", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "bad\"x"}, fix: load(), warning: "CI_QUEUE_RUNNER_LABEL=", notice: noQueue, noCall: true},
 		{name: "a push to main hosted by the balance with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"QL": "merge-queue"}, fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: toHosted},
@@ -1646,7 +1668,16 @@ func TestRunnerSelect(t *testing.T) {
 
 // TestRunnerSelect_ForkEnv: the selector reads where the pull request comes
 // from out of the event, not out of anything the pull request controls.
+//
+// #3979: a merge_group run asks the API where its pull requests come from, so
+// the job's token must be able to read them; without that every run is hosted.
 func TestRunnerSelect_ForkEnv(t *testing.T) {
+	perms := mapValue(ciJobNode(readCI(t), "preflight"), "permissions")
+	for _, k := range []string{"contents", "pull-requests"} {
+		if p := mapValue(perms, k); p == nil || p.Value != "read" {
+			t.Errorf("ci.yml's preflight job does not have permission %s: read", k)
+		}
+	}
 	env, _ := selectorStep(t)
 	for k, want := range map[string]string{
 		"EVENT":     "${{ github.event_name }}",
