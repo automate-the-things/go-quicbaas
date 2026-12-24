@@ -468,7 +468,7 @@ func (s *Server) startSDLC() error {
 	if err != nil {
 		return &SDLCInitError{Component: "route index arbiter", Cause: err}
 	}
-	routes, err := sdlc.NewWebhookRouteIndex(transactor, shard.KV())
+	routes, err := sdlc.NewWebhookRouteIndex(transactor, newSystemKVClient(shard.KV()))
 	if err != nil {
 		return &SDLCInitError{Component: "webhook route index", Cause: err}
 	}
@@ -894,9 +894,10 @@ func (s *Server) stopSDLC() {
 // must reach the transaction plane, and failing to is fatal.
 func (s *Server) sdlcTransactor(shard *qrdbsdk.Client) (cas.Transactor, error) {
 	if !config.IsClusterLikeMode(s.getEffectiveMode()) {
-		return cas.NewLocalTransactor(shard.KV())
+		return cas.NewLocalTransactor(newSystemKVClient(shard.KV()))
 	}
-	tx := shard.Transaction()
+	// The keyspaces it arbitrates are the platform's, so it runs as the system tenant.
+	tx := newSystemTransactionClient(shard.Transaction())
 	if err := verifyTransactionPlane(context.Background(), tx); err != nil {
 		return nil, err
 	}
