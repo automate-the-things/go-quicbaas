@@ -526,8 +526,6 @@ crypto:
       key_ref: ""
     pin:
       backend: ""
-    barrier_aead:
-      backend: ""
 ```
 
 #### `crypto.backend` / `crypto.key_ref`
@@ -551,7 +549,6 @@ Each subsystem resolves its backend independently. A zero-value `BackendSpec`
 | `kms` | The KMS service key universe (key management, signing, symmetric encryption) | any | Persistent key store survives restarts. |
 | `ca` | The **CA signing key** store only | `software`, `tpm2`, `pkcs11` | The TLS server **leaf** key always stays `software` (it must be exportable for transport). A non-software type puts only the CA signing key in hardware. |
 | `pin` | The barrier credential (PIN) backend | `software`, `tpm2` | Never auto-selects hardware — see below. |
-| `barrier_aead` | The data-plane barrier's per-epoch symmetric key wrapping | `software`, `tpm2` | Envelope model: stays software. See below. |
 
 The CA signing-key store is the only subsystem with a go-xkms key-store
 constant; cloud and quantum backends are not valid CA stores
@@ -594,7 +591,6 @@ back. `auto`/`""` at any level means "inherit / hardware-prefer".
 | **KMS** | `crypto.subsystems.kms.backend` → `crypto.backend` → `kms.backend` (legacy) → `auto` |
 | **CA** | `crypto.subsystems.ca.backend` → `crypto.backend` → `ca.keystore_type` (legacy) → `auto` (= software) |
 | **PIN** | `crypto.subsystems.pin.backend` → `crypto.backend` → `software` |
-| **barrier_aead** | `crypto.subsystems.barrier_aead.backend` → (software default) |
 
 The legacy `kms.backend` and `ca.keystore_type` fields are honored only when no
 `crypto.*` backend is configured, so older configs keep working unchanged. See
@@ -621,7 +617,6 @@ it returns:
 | `UnknownBackendError` | Backend value is neither `auto`/`""` nor a recognized go-xkms type (typically a typo). Also caught at config-validation time as a typed `ValidationError`. |
 | `BackendConstructError` | The go-xkms constructor failed (e.g. unreachable device/endpoint). Wraps the underlying cause. |
 | `StoreTypeUnsupportedError` | A non-`software`/`tpm2`/`pkcs11` backend was selected for the CA signing-key store. |
-| `AEADUnsupportedError` | A non-`software`/`tpm2` backend was selected for `barrier_aead`. |
 
 This silent-downgrade fix was the original motivation for the central resolver:
 before it, `startKMS` hardcoded the software backend and ignored a configured
@@ -631,8 +626,7 @@ before it, `startKMS` hardcoded the software backend and ignored a configured
 ### Worked example
 
 A node that prefers hardware everywhere, pins the CA signing key into the TPM,
-keeps the KMS service on the software backend, and leaves the PIN/barrier
-defaults:
+keeps the KMS service on the software backend, and leaves the PIN default:
 
 ```yaml
 crypto:
@@ -649,8 +643,6 @@ crypto:
       backend: ""          # inherits crypto.backend, but PIN never auto-promotes:
                            #   resolves to software unless crypto.backend is an
                            #   explicit tpm2
-    barrier_aead:
-      backend: ""          # envelope model — stays software (AES-256-GCM)
 ```
 
 With this config on a host **without** a TPM, every `auto` resolves to software
@@ -668,7 +660,7 @@ The two are orthogonal: a TPM-sealed root key (`seal.strategy: tpm2`) can coexis
 with software-stored KMS keys, and vice versa. See
 [Seal/Unseal](../barrier/engineering.md) and [Barrier](../barrier/architecture.md).
 
-The data-plane `barrier_aead` deliberately stays software even under `tpm2`: the
+The barrier's bulk AEAD has no backend key and stays software even under `tpm2`: the
 hardware boundary is the **root-key seal**, while the per-epoch bulk AEAD remains
 software AES-256-GCM for throughput (the envelope-encryption model).
 

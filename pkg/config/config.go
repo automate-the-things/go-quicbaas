@@ -3009,11 +3009,6 @@ type SealConfig struct {
 	// (resolveBarrierStrategy) for the precedence rules.
 	StrategyExplicit bool `mapstructure:"-"`
 
-	// Mode specifies manual (Shamir shares) or auto (TPM/Cloud KMS) unseal.
-	// Options: "manual", "auto"
-	// Default: "manual"
-	Mode string `mapstructure:"mode"`
-
 	// Threshold is the minimum number of Shamir shares needed to unseal.
 	// Default: 2
 	Threshold int `mapstructure:"threshold"`
@@ -3025,23 +3020,6 @@ type SealConfig struct {
 	// BarrierDir is the directory for the sealed root key blob.
 	// Default: "$DataDir/barrier"
 	BarrierDir string `mapstructure:"barrier_dir"`
-
-	// PreferenceOrder is the strategy preference order for sealing.
-	// Options: "passphrase", "tpm2", "pkcs11", "awskms", "gcpkms", "azurekv"
-	// Default: ["passphrase"]
-	PreferenceOrder []string `mapstructure:"preference_order"`
-
-	// RecoveryEnabled enables generation of recovery keys.
-	// Default: true
-	RecoveryEnabled bool `mapstructure:"recovery_enabled"`
-
-	// RecoveryThreshold is the minimum recovery keys needed.
-	// Default: 3
-	RecoveryThreshold int `mapstructure:"recovery_threshold"`
-
-	// RecoveryTotal is the total recovery keys to generate.
-	// Default: 5
-	RecoveryTotal int `mapstructure:"recovery_total"`
 
 	// AWSKMS configures the AWS KMS sealing strategy (strategy "awskms").
 	// Consulted only when Strategy is "awskms". See AWSSealConfig.
@@ -3211,12 +3189,6 @@ func (c *Config) Clone() *Config {
 	// Deep copy the EK trust anchor paths, so the clone does not share them.
 	if c.CA.TCG.TrustAnchorPaths != nil {
 		clone.CA.TCG.TrustAnchorPaths = slices.Clone(c.CA.TCG.TrustAnchorPaths)
-	}
-
-	// Deep copy SealConfig.PreferenceOrder slice
-	if c.Seal.PreferenceOrder != nil {
-		clone.Seal.PreferenceOrder = make([]string, len(c.Seal.PreferenceOrder))
-		copy(clone.Seal.PreferenceOrder, c.Seal.PreferenceOrder)
 	}
 
 	// Deep copy the seed path and pinned key, so the clone does not share
