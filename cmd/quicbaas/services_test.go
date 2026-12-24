@@ -179,6 +179,51 @@ func TestServicesCLI_DeployReadsTheSignedManifest(t *testing.T) {
 	}
 }
 
+func TestServicesCLI_DeployKeepsProbes(t *testing.T) {
+	fake := &fakeServicesClient{}
+	withFakeServices(t, fake)
+	rt := serviceplanetest.NewRuntime(t)
+	n := func(v int) *int { return &v }
+	m := serviceplanetest.Manifest("acme", "web")
+	m.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}}
+	m.Containers[0].LivenessProbe = &serviceplane.Probe{
+		HTTPGet:       &serviceplane.HTTPGetProbe{Path: "/healthz", Port: "http"},
+		PeriodSeconds: n(7), TimeoutSeconds: n(2), FailureThreshold: n(4), SuccessThreshold: n(1), InitialDelaySeconds: n(3),
+	}
+	m.Containers[0].ReadinessProbe = &serviceplane.Probe{
+		Exec:          &serviceplane.ExecProbe{Command: []string{"/bin/ready", "--quick"}},
+		PeriodSeconds: n(5), TimeoutSeconds: n(1), FailureThreshold: n(2), SuccessThreshold: n(2), InitialDelaySeconds: n(0),
+	}
+	m.Containers[0].StartupProbe = &serviceplane.Probe{
+		TCPSocket:     &serviceplane.TCPSocketProbe{Port: "http"},
+		PeriodSeconds: n(1), TimeoutSeconds: n(3), FailureThreshold: n(30), SuccessThreshold: n(1), InitialDelaySeconds: n(4),
+	}
+	m.RestartPolicy = serviceplane.RestartOnFailure
+	sm, err := serviceplane.Sign(m, serviceplanetest.KeyID, rt.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := json.Marshal(sm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runServicesCLI(t, "deploy", "--manifest", writeSignedManifest(t, string(file))); err != nil {
+		t.Fatal(err)
+	}
+	if fake.signed == nil {
+		t.Fatal("the CLI sent no manifest")
+	}
+	got, err := rt.Verifier.Verify(&serviceplane.SignedManifest{
+		Payload: fake.signed.Payload, KeyID: fake.signed.KeyID, Signature: fake.signed.Signature,
+	})
+	if err != nil {
+		t.Fatalf("the sent manifest does not verify: %v", err)
+	}
+	if !reflect.DeepEqual(got.Containers, m.Containers) || got.RestartPolicy != m.RestartPolicy {
+		t.Fatalf("sent containers = %+v, policy %q; want %+v, %q", got.Containers, got.RestartPolicy, m.Containers, m.RestartPolicy)
+	}
+}
+
 func TestServicesCLI_NamedVerbsAndList(t *testing.T) {
 	fake := &fakeServicesClient{}
 	withFakeServices(t, fake)

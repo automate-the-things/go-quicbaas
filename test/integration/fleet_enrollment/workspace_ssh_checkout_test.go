@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,7 +137,9 @@ func startSSHForge(t *testing.T) *sshForge {
 	image := sshForgeImage(t)
 	runCtx, cancelRun := context.WithTimeout(context.Background(), time.Minute)
 	defer cancelRun()
-	idOut, err := exec.CommandContext(runCtx, "docker", "run", "-d", "--rm",
+	// --pull=never: were the image gone by now, docker's default policy would
+	// ask a registry for it.
+	idOut, err := exec.CommandContext(runCtx, "docker", "run", "-d", "--rm", "--pull=never",
 		"--user", "0:0", "--entrypoint", "/bin/sh", image, "-c", sshCheckoutEntrypoint).CombinedOutput()
 	require.NoError(t, err, "docker run of the fixture forge image %s failed: %s", image, idOut)
 	forge := &sshForge{container: strings.TrimSpace(string(idOut))}
@@ -154,7 +157,9 @@ func startSSHForge(t *testing.T) *sshForge {
 	return forge
 }
 
-// sshForgeImage returns the image the fixture forge runs on. A tag named in
+// sshForgeImage returns the ID of the image the fixture forge runs on, never
+// its tag: a tag can be moved or removed between this check and the run, and
+// the fixture must run the image that was checked. A tag named in
 // QUICBAAS_SSH_FORGE_IMAGE must already be present on the docker daemon: the
 // test never pulls or builds it. With none named, the integration image
 // refuses (its compose service always names one, and a build would fetch
@@ -163,11 +168,9 @@ func sshForgeImage(t *testing.T) string {
 	t.Helper()
 
 	if image := strings.TrimSpace(os.Getenv(sshForgeImageEnv)); image != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		out, err := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image).CombinedOutput()
-		require.NoError(t, err, "the fixture forge image %s=%s is not on the docker daemon; it is built before the tests run, never during them: %s", sshForgeImageEnv, image, out)
-		return image
+		id, err := dockerImageID(image)
+		require.NoError(t, err, "the fixture forge image %s=%s is not on the docker daemon; it is built before the tests run, never during them", sshForgeImageEnv, image)
+		return id
 	}
 	require.NotEqual(t, "integration", os.Getenv("QUICBAAS_TEST_MODE"),
 		"%s is unset in the integration image: the fixture forge would be built, fetching packages while the test runs", sshForgeImageEnv)
@@ -184,7 +187,28 @@ func sshForgeImage(t *testing.T) string {
 		defer cancel()
 		_ = exec.CommandContext(rmCtx, "docker", "rmi", "-f", tag).Run()
 	})
-	return tag
+	id, err := dockerImageID(tag)
+	require.NoError(t, err, "the developer-host fixture forge image %s is gone right after its build", tag)
+	return id
+}
+
+// dockerImageID returns the ID of an image already on the docker daemon. Only
+// stdout is the ID; what docker says on stderr goes into the error.
+func dockerImageID(image string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var stderr strings.Builder
+	cmd := exec.CommandContext(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", image)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("docker image inspect %s: %w: %s", image, err, strings.TrimSpace(stderr.String()))
+	}
+	id := strings.TrimSpace(string(out))
+	if id == "" {
+		return "", fmt.Errorf("docker image inspect %s returned no image ID", image)
+	}
+	return id, nil
 }
 
 // exec runs one command inside the fixture container with env applied, and
@@ -335,6 +359,58 @@ func TestE2E_SSHCheckout_ClonesWithThePinnedHostKeyAndRefusesAWrongOne(t *testin
 		_, gitErr := forge.exec(t, nil, "test", "-d", "/tmp/clone-wrong/.git")
 		require.Error(t, gitErr, "the refused clone left a repository behind")
 	})
+}
+
+// fakeDockerImageID is the ID fakeDockerScript reports for every image.
+const fakeDockerImageID = "sha256:749f00d"
+
+// fakeDockerScript stands in for the docker CLI and records the arguments of
+// `docker run`, one per line, in $FAKE_DOCKER_RUN_ARGS. Every other command
+// succeeds; inspect also warns on stderr, which must not end up in the ID.
+const fakeDockerScript = `#!/bin/sh
+case "$1" in
+image)
+	echo "WARNING: a docker CLI warning" >&2
+	echo "` + fakeDockerImageID + `"
+	;;
+run)
+	printf '%s\n' "$@" > "$FAKE_DOCKER_RUN_ARGS"
+	echo fake-container
+	;;
+esac
+`
+
+// TestSSHForge_RunsTheInspectedImageAndNeverPulls pins how the fixture starts:
+// the run names the image ID the check returned, not the tag, and forbids a
+// pull, so a tag removed between the two calls cannot send docker to a
+// registry (#3598). The docker CLI is a stub: no daemon can be made to lose a
+// tag at exactly that point.
+func TestSSHForge_RunsTheInspectedImageAndNeverPulls(t *testing.T) {
+	for name, image := range map[string]string{
+		"image named by the stack":        "quicbaas-integration-test:local",
+		"image built on a developer host": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			binDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(binDir, "docker"), []byte(fakeDockerScript), 0o755))
+			argsFile := filepath.Join(t.TempDir(), "run-args")
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("FAKE_DOCKER_RUN_ARGS", argsFile)
+			t.Setenv("QUICBAAS_TEST_MODE", "")
+			t.Setenv(sshForgeImageEnv, image)
+
+			forge := startSSHForge(t)
+			require.Equal(t, "fake-container", forge.container)
+
+			recorded, err := os.ReadFile(argsFile)
+			require.NoError(t, err)
+			options, _, found := strings.Cut(string(recorded), "\n-c\n")
+			require.True(t, found, "the fixture's entrypoint is not passed to the shell: %s", recorded)
+			args := strings.Split(options, "\n")
+			require.Contains(t, args, "--pull=never", "docker may pull the fixture image while the test runs")
+			require.Equal(t, fakeDockerImageID, args[len(args)-1], "the fixture does not run the image it inspected")
+		})
+	}
 }
 
 // TestE2E_SSHCheckout_AnUnpinnedForgeIsRefusedBeforeAnythingRuns is the other

@@ -48,7 +48,7 @@ quicbaas data delete user john --yes
 | Command | Description | Documentation |
 |---------|-------------|---------------|
 | auth | Authentication + N-factor management | Passwordless login, factor list/add/remove/rotate/relabel |
-| barrier | Cryptographic barrier management (canonical) | status / init / init-shamir / unseal / unseal-shares / seal / rekey |
+| barrier | Cryptographic barrier management (canonical) | status / init / unseal / unseal-shares / seal / rekey |
 | ceremony | Initialisation ceremony state machine | status / claim-cert / claim-share (begin+complete handshake) / sign-csr / enroll-external-officer |
 | bootstrap | Trust-bootstrap the CA bundle | auto / dane / noise / spki / direct |
 | ca | Certificate Authority operations | info / bundle / list / issue / revoke / export-bundle |
@@ -673,6 +673,7 @@ This document provides a comprehensive overview of all CLI commands in QuicBaaS,
 | Command | gRPC | REST | QUIC | Unix | MCP | Tests | Status |
 |---------|------|------|------|------|-----|-------|--------|
 | `iam policy apply` | Y | Y | Y | - | Y | B | Complete |
+| `iam policy update` | Y | Y | - | - | Y | B | Complete |
 | `iam policy get` | Y | Y | Y | - | Y | B | Complete |
 | `iam policy delete` | Y | Y | Y | - | Y | B | Complete |
 | `iam policy list` | Y | Y | Y | - | Y | B | Complete |

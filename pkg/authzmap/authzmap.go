@@ -198,8 +198,8 @@ var operations = map[Operation]Permission{
 	DeletionRequest: {"users", "delete"},
 	DeletionRead:    {"users", "read"},
 	DeletionCancel:  {"users", "delete"},
-	// GDPR export keeps the tenant-admin grant (main's #3130): REST pins it
-	// in its own table, so it has no entry here.
+	// GDPR export is REST only: REST pins its grants in its own table
+	// (go-quicbaas#2945), so it has no entry here.
 
 	MFAList:            {"users", "read"},
 	MFAEnroll:          {"users", "update"},
@@ -208,8 +208,8 @@ var operations = map[Operation]Permission{
 	MFAVerifyChallenge: {"users", "update"},
 	MFARevoke:          {"users", "delete"},
 	MFABackupCodesRead: {"users", "read"},
-	// Regenerating backup codes keeps tenants:create (main's #3130); REST
-	// pins it in its own table.
+	// Regenerating backup codes is REST only: REST pins its grant in its own
+	// table (go-quicbaas#2945).
 }
 
 const tenantPrefix = "/api/v1/tenants/{tenant_id}"

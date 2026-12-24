@@ -121,7 +121,7 @@ func (p *Plane) redeployManager(ctx context.Context, tenant string, sr *SignedRe
 }
 
 // AdmitRelease runs the admission FillSlot runs (the manifest's class,
-// scale and rollout) on rel, a release of tenant's that verified against
+// scale and rollout, and the launcher's ManifestAdmitter) on rel, a release of tenant's that verified against
 // the caller's keyring. The rollout controller calls it as it plans a
 // rollout, before any slot is filled: a release refused here never reaches
 // a slot, so no rollback drains what the inactive slot holds. A nil
@@ -135,7 +135,10 @@ func (p *Plane) AdmitRelease(tenant string, rel *Release) error {
 	if err := p.classAllowed(string(VerbRedeploy), m); err != nil {
 		return err
 	}
-	return admitScale(string(VerbRedeploy), tenant, m)
+	if err := admitScale(string(VerbRedeploy), tenant, m); err != nil {
+		return err
+	}
+	return p.admitLaunch(string(VerbRedeploy), tenant, m)
 }
 
 // FillSlot starts rel in slot beside the service's active instance,
@@ -159,6 +162,9 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		return err
 	}
 	if err := admitScale("fill", m.Tenant, m); err != nil {
+		return err
+	}
+	if err := p.admitLaunch("fill", m.Tenant, m); err != nil {
 		return err
 	}
 	cur, prior, err := p.slotClaim(ctx, "fill", m.Tenant, m.Name, epoch)
@@ -186,6 +192,7 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		return p.slotSettle(ctx, "fill", cur, prior, ErrLaunch, err, func(next *Service) {
 			delete(next.Slots, slot)
 			next.SlotEndpoints = slotEndpoints(next.SlotEndpoints, slot, "")
+			next.SlotConfig = slotConfig(next.SlotConfig, slot, nil)
 		})
 	}
 	// The slot's instance is published at its own endpoint; its name is
@@ -193,6 +200,7 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 	return p.slotSettle(ctx, "fill", cur, prior, nil, nil, func(next *Service) {
 		next.Slots[slot] = *rel
 		next.SlotEndpoints = slotEndpoints(next.SlotEndpoints, slot, inst.Endpoint)
+		next.SlotConfig = slotConfig(next.SlotConfig, slot, inst.Config)
 	})
 }
 
@@ -264,6 +272,9 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 				next.Grants[k] = ref
 			}
 			next.Cleanup = cleanup || incomplete
+			if deployed != nil && relaunchErr == nil {
+				next.Config = deployed.Config
+			}
 			if next.Slot == "" && (deployed == nil || relaunchErr != nil) {
 				// The deployed instance was halted for the switch and
 				// could not be relaunched.
@@ -273,6 +284,12 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 	}
 	return p.slotSettle(ctx, "switch", last, prior, nil, nil, func(next *Service) {
 		r := rel
+		// The slot the service leaves stays up: a switch back needs what
+		// its instance resolved.
+		if next.Slot != "" {
+			next.SlotConfig = slotConfig(next.SlotConfig, next.Slot, next.Config)
+		}
+		next.Config = next.SlotConfig[slot]
 		next.Release, next.Manifest, next.Slot = &r, r.Manifest, slot
 		next.Endpoint = endpoint
 		next.Grants, next.Cleanup = grants, false
@@ -348,6 +365,7 @@ func (p *Plane) DrainSlot(ctx context.Context, epoch uint64, tenant, name, slot 
 	}
 	return p.slotSettle(ctx, "drain", cur, prior, nil, nil, func(next *Service) {
 		delete(next.Slots, slot)
+		next.SlotConfig = slotConfig(next.SlotConfig, slot, nil)
 	})
 }
 
@@ -359,6 +377,7 @@ func slotInstance(svc *Service, slot string, rel *Release) *Service {
 	inst.Release, inst.Manifest, inst.Slot = &r, r.Manifest, slot
 	// The slot's own endpoint, never the active instance's.
 	inst.Endpoint = svc.SlotEndpoints[slot]
+	inst.Config = svc.SlotConfig[slot]
 	return &inst
 }
 
@@ -373,6 +392,24 @@ func slotEndpoints(eps map[string]string, slot, endpoint string) map[string]stri
 		delete(out, slot)
 	} else {
 		out[slot] = endpoint
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// slotConfig returns a copy of cfgs with what slot's instance resolved set,
+// or removed when it resolved nothing; nil when none is left.
+func slotConfig(cfgs map[string][]ConfigResolution, slot string, cfg []ConfigResolution) map[string][]ConfigResolution {
+	out := make(map[string][]ConfigResolution, len(cfgs)+1)
+	for s, c := range cfgs {
+		out[s] = c
+	}
+	if len(cfg) == 0 {
+		delete(out, slot)
+	} else {
+		out[slot] = cfg
 	}
 	if len(out) == 0 {
 		return nil

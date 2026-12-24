@@ -376,7 +376,6 @@ POST /api/v1/barrier/recovery/recover permission seal:recover_with_keys
 POST /api/v1/barrier/rekey permission seal:rekey
 POST /api/v1/barrier/root-token permission seal:bootstrap
 POST /api/v1/barrier/seal permission tenant_barrier:seal
-POST /api/v1/barrier/shamir/initialize permission seal:initialize_shamir
 POST /api/v1/barrier/shamir/unseal-share permission barrier:unseal-share
 POST /api/v1/barrier/shamir/unseal-shares permission barrier:unseal-share
 POST /api/v1/barrier/unseal permission tenant_barrier:unseal
@@ -388,7 +387,7 @@ POST /api/v1/bootstrap/auto permission trust:write
 POST /api/v1/bootstrap/dane permission trust:write
 POST /api/v1/bootstrap/noise permission trust:write
 POST /api/v1/bootstrap/spki permission trust:write
-POST /api/v1/cache/clear permission admin:capabilities
+POST /api/v1/cache/clear permission shared_state:manage
 POST /api/v1/certificate/chain permission certs:generate
 POST /api/v1/certificate/cross-sign permission ca:create
 POST /api/v1/certificate/device-identity permission certs:generate
@@ -547,9 +546,9 @@ POST /api/v1/tenants/{tenant_id}/roles/reconcile permission roles:create
 POST /api/v1/tenants/{tenant_id}/users/ permission users:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion permission users:delete
-POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission tenants:create
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission users:read
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission tenants:create
-POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission tenants:create
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify permission users:update
@@ -625,7 +624,6 @@ POST /v1/barrier/recovery/recover permission seal:recover_with_keys
 POST /v1/barrier/rekey permission seal:rekey
 POST /v1/barrier/root-token permission seal:bootstrap
 POST /v1/barrier/seal permission tenant_barrier:seal
-POST /v1/barrier/shamir/initialize permission seal:initialize_shamir
 POST /v1/barrier/shamir/unseal-share permission barrier:unseal-share
 POST /v1/barrier/shamir/unseal-shares permission barrier:unseal-share
 POST /v1/barrier/unseal permission tenant_barrier:unseal

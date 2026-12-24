@@ -39,7 +39,7 @@ func TestIAMMFAStatus(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-status")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
@@ -69,7 +69,7 @@ func TestIAMMFAStatusJSON(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-json")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := CommandDef{
@@ -111,7 +111,7 @@ func TestIAMMFAEnroll(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-enroll")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		// MFA is a verb a user runs on itself: a fresh user of the tenant,
 		// bound to the built-in Admin role, runs every MFA command on its own ID.
 		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
@@ -154,7 +154,7 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-method")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		// MFA is a verb a user runs on itself: a fresh user of the tenant,
 		// bound to the built-in Admin role, runs every MFA command on its own ID.
 		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
@@ -206,7 +206,7 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-verify")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		// MFA is a verb a user runs on itself: a fresh user of the tenant,
 		// bound to the built-in Admin role, runs every MFA command on its own ID.
 		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
@@ -273,7 +273,7 @@ func TestIAMMFADisableNotEnrolled(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-dis-nop")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		disableCmd := IAMMFADisableCommand(tenantID, userID)
@@ -318,7 +318,7 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-bcs")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		// MFA is a verb a user runs on itself: a fresh user of the tenant,
 		// bound to the built-in Admin role, runs every MFA command on its own ID.
 		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
@@ -374,7 +374,7 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-bcj")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 
 		statusCmd := CommandDef{
@@ -403,8 +403,13 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 // IAM MFA Backup Codes Generate Tests
 // =============================================================================
 
-// TestIAMMFABackupCodesGenerate verifies that generating backup codes for a
-// user succeeds and returns code data in the output.
+// TestIAMMFABackupCodesGenerate verifies who may generate backup codes for
+// another user of the tenant. The system admin is refused on every
+// transport, before and independently of MFA enrollment: REST refuses it in
+// another tenant, MCP leaves the tool unmapped, and gRPC and the Unix socket
+// refuse it too (UNIMPLEMENTED on a node with no MFA manager). Once enrollment has begun, the tenant admin on REST, which holds
+// the tenant-admin grant (tenants:delete) in its tenant, is not refused for
+// the caller (go-quicbaas#2945, #3864).
 func TestIAMMFABackupCodesGenerate(t *testing.T) {
 	RunForTransports(t, "MFABackupCodesGenerate", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -413,18 +418,34 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-bcg")
 
-		runner.ActAsTenantAdmin(tenantID)
-		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
+		// MFA enrollment is a verb a user runs on itself, so a fresh user of
+		// the tenant enrolls and disables; the backup-code calls below are
+		// other callers' requests for that user.
+		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
+		defer runner.AsTenantOperator(self, func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-		}()
+		})
+
+		// Another tenant's recovery codes are its own: the system admin is
+		// refused, enrolled or not. On gRPC and the Unix socket a node with no
+		// MFA manager does not serve MFAService (skipIfNoMFAService), so the
+		// call is refused there as UNIMPLEMENTED and the test ends; every
+		// other refusal must be FORBIDDEN.
+		genCmd := IAMMFABackupCodesGenerateCommand(tenantID, userID)
+		genCmd.ExpectSuccess = false
+		expectBackupCodesRefusedToSystemAdmin(t, runner, genCmd)
 
 		// Enroll user in MFA first (backup codes typically require MFA enrollment).
 		// Note: BeginEnrollment starts MFA but does not complete it. The server
 		// may require completed enrollment (verified TOTP code) before backup
 		// codes can be generated.
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
-		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
+		var enrollStdout, enrollStderr string
+		var enrollErr error
+		runner.AsTenantOperator(self, func() {
+			enrollStdout, enrollStderr, enrollErr = runner.Run(enrollCmd)
+		})
 		if runner.IsSkipped(enrollCmd) {
 			return
 		}
@@ -434,31 +455,14 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
 		require.NoError(t, enrollErr, "MFA enrollment should succeed before generating backup codes")
 
-		genCmd := IAMMFABackupCodesGenerateCommand(tenantID, userID)
-		genCmd.ExpectSuccess = false // May fail if enrollment is not completed
-		stdout, stderr, err := runner.Run(genCmd)
-		if runner.IsSkipped(genCmd) {
-			return
-		}
-
-		combined := stdout + stderr
-		if err != nil {
-			// Enrollment was begun but not completed; "not enrolled" is acceptable.
-			combinedLower := strings.ToLower(combined)
-			assert.True(t,
-				strings.Contains(combinedLower, "not enrolled") ||
-					strings.Contains(combinedLower, "not found") ||
-					strings.Contains(combinedLower, "not enabled"),
-				"backup codes generate error should indicate MFA not enrolled, got: %s", combined)
-		} else {
-			// Backup codes generation should return codes or a confirmation
-			hasCodeData := strings.Contains(combined, "code") ||
-				strings.Contains(combined, "Code") ||
-				strings.Contains(combined, "generated") ||
-				strings.Contains(combined, "Generated") ||
-				strings.Contains(combined, userID)
-			assert.True(t, hasCodeData,
-				"backup codes generate should return code data or confirmation, got: %s", combined)
+		// Another user's recovery codes keep the tenant-admin grant, which the
+		// tenant admin holds: on REST it is not refused for the caller. The
+		// server may still require completed enrollment before it issues
+		// codes, so only the authorization outcome is asserted.
+		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, genCmd)
+		if ran && !runner.IsSkipped(genCmd) && err != nil {
+			assert.NotContains(t, stdout+stderr, "FORBIDDEN",
+				"[%s] the tenant admin passes the grant for another user's backup codes", runner.transport)
 		}
 	})
 }
@@ -478,7 +482,7 @@ func TestIAMMFALifecycle(t *testing.T) {
 
 		tenantID := SharedTenantKey(t, "mfa-life")
 
-		runner.ActAsTenantAdmin(tenantID)
+		runner.ActAsTenantAdminWithOwnLogin(tenantID)
 		// MFA is a verb a user runs on itself: a fresh user of the tenant,
 		// bound to the built-in Admin role, runs every MFA command on its own ID.
 		self, userID := runner.NewTenantAdminRoleUserSession("mfa-user")
@@ -591,6 +595,27 @@ func extractEnrollmentID(stdout string) string {
 // MFAService: pkg/server registers it only on nodes with an MFA manager, and
 // the integration node has none, so gRPC/unix answer UNIMPLEMENTED. Any other
 // error is left for the caller's assertions.
+// expectBackupCodesRefusedToSystemAdmin runs cmd, which generates backup codes
+// for a user of the runner's tenant, as the system admin, selected explicitly,
+// and requires it to be refused: another tenant's recovery codes are that
+// tenant's own (go-quicbaas#2945). REST and MCP refuse it with FORBIDDEN. On
+// gRPC and the Unix socket a node with no MFA manager does not serve
+// MFAService, so the refusal is UNIMPLEMENTED and skipIfNoMFAService ends the
+// test; any other gRPC refusal must be FORBIDDEN as well.
+func expectBackupCodesRefusedToSystemAdmin(t *testing.T, runner *TestRunner, cmd CommandDef) {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		stdout, stderr, err := runner.Run(cmd)
+		if runner.IsSkipped(cmd) {
+			return
+		}
+		require.Error(t, err, "[%s] %s: a system admin acting for another tenant must be refused: stdout=%s stderr=%s",
+			runner.transport, cmd.Name, stdout, stderr)
+		skipIfNoMFAService(t, err, stdout+stderr)
+		require.Contains(t, stdout+stderr, "FORBIDDEN", "[%s] %s should be refused with FORBIDDEN", runner.transport, cmd.Name)
+	})
+}
+
 func skipIfNoMFAService(t *testing.T, err error, output string) {
 	t.Helper()
 	if err == nil {
