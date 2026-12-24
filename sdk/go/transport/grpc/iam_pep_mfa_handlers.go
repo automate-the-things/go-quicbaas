@@ -15,7 +15,10 @@ package grpc
 
 import (
 	"context"
+	"fmt"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
@@ -82,94 +85,179 @@ func (h *iamHandler) handlePEPCheckBatch(ctx context.Context, client iampb.PEPSe
 		reqMap = nested
 	}
 
-	var subject *iampb.Subject
-	var action string
-	var resources []string
-	var contextMap map[string]string
-
-	// Check for SDK's CheckBatchRequest format with requests array.
-	if requestsVal, ok := reqMap["requests"]; ok {
-		// Handle as array of requests.
-		var requests []interface{}
-		switch r := requestsVal.(type) {
-		case []interface{}:
-			requests = r
-		case []map[string]interface{}:
-			for _, m := range r {
-				requests = append(requests, m)
-			}
-		}
-
-		if len(requests) > 0 {
-			// Extract subject and action from first request.
-			if firstReq, ok := requests[0].(map[string]interface{}); ok {
-				if subjectMap, ok := getMap(firstReq, "subject"); ok && subjectMap != nil {
-					subject = extractSubjectFromMap(subjectMap)
-				}
-				action, _ = getString(firstReq, "action")
-				contextMap, _ = getStringMap(firstReq, "context")
-			}
-
-			// Collect all resources from all requests.
-			for _, r := range requests {
-				if reqItem, ok := r.(map[string]interface{}); ok {
-					if resource, ok := getString(reqItem, "resource"); ok {
-						resources = append(resources, resource)
-					}
-				}
-			}
-		}
-	} else {
-		// Fall back to proto format (subject/action/resources at top level).
-		subjectMap, _ := getMap(reqMap, "subject")
-		if subjectMap != nil {
-			subject = extractSubjectFromMap(subjectMap)
-		}
-		action, _ = getString(reqMap, "action")
-		resources, _ = getStringSlice(reqMap, "resources")
-		contextMap, _ = getStringMap(reqMap, "context")
+	// Parse every item before the first RPC, so a malformed item sends nothing.
+	groups, err := parsePEPBatchGroups(reqMap)
+	if err != nil {
+		return nil, err
 	}
-
 	stopOnDeny, _ := getBool(reqMap, "stop_on_deny")
 
-	pbReq := &iampb.CheckBatchRequest{
-		Subject:    subject,
-		Action:     action,
-		Resources:  resources,
-		Context:    contextMap,
-		StopOnDeny: stopOnDeny,
+	out := &iam.CheckBatchResponse{Results: []iam.CheckResponse{}, AllAllowed: true}
+	for _, group := range groups {
+		resp, err := sendPEPBatchGroup(ctx, client, group, stopOnDeny)
+		if err != nil {
+			return nil, err
+		}
+		denied := appendPEPBatchResults(out, resp)
+		if denied && stopOnDeny {
+			break
+		}
+	}
+	return out, nil
+}
+
+// pepBatchGroup is one run of consecutive batch items that share a subject,
+// an action and a context. The wire CheckBatch request carries one subject,
+// action and context, so each group is one RPC.
+type pepBatchGroup struct {
+	subject   *iampb.Subject
+	action    string
+	context   map[string]string
+	resources []string
+}
+
+// sameDecisionInput reports whether an item with this subject, action and
+// context is decided exactly like the items of the group.
+func (g *pepBatchGroup) sameDecisionInput(subject *iampb.Subject, action string, contextMap map[string]string) bool {
+	return proto.Equal(
+		&iampb.CheckBatchRequest{Subject: g.subject, Action: g.action, Context: g.context},
+		&iampb.CheckBatchRequest{Subject: subject, Action: action, Context: contextMap},
+	)
+}
+
+// parsePEPBatchGroups turns a CheckBatch request into the groups to send, in
+// request order. The SDK shape lists one item per request; the proto shape
+// (subject, action, resources and context at the top level) is one group.
+func parsePEPBatchGroups(reqMap map[string]interface{}) ([]pepBatchGroup, error) {
+	requestsVal, ok := reqMap["requests"]
+	if !ok {
+		group := pepBatchGroup{}
+		if subjectMap, _ := getMap(reqMap, "subject"); subjectMap != nil {
+			group.subject = extractSubjectFromMap(subjectMap)
+		}
+		group.action, _ = getString(reqMap, "action")
+		group.resources, _ = getStringSlice(reqMap, "resources")
+		group.context, _ = getStringMap(reqMap, "context")
+		return []pepBatchGroup{group}, nil
 	}
 
-	resp, err := client.CheckBatch(ctx, pbReq)
+	var items []interface{}
+	switch r := requestsVal.(type) {
+	case []interface{}:
+		items = r
+	case []map[string]interface{}:
+		for _, m := range r {
+			items = append(items, m)
+		}
+	default:
+		return nil, errors.NewInvalidInput("handlePEPCheckBatch", "requests must be a list of check requests")
+	}
+	if len(items) == 0 {
+		return nil, errors.NewInvalidInput("handlePEPCheckBatch", "at least one request is required")
+	}
+
+	var groups []pepBatchGroup
+	for i, raw := range items {
+		item, err := parsePEPBatchItem(i, raw)
+		if err != nil {
+			return nil, err
+		}
+		// Join consecutive items only, so the answers stay in request order.
+		if n := len(groups); n > 0 && groups[n-1].sameDecisionInput(item.subject, item.action, item.context) {
+			groups[n-1].resources = append(groups[n-1].resources, item.resources...)
+			continue
+		}
+		groups = append(groups, item)
+	}
+	return groups, nil
+}
+
+// parsePEPBatchItem turns one item of the requests list into a group of one
+// resource with the item's own subject, action, context and tenant.
+func parsePEPBatchItem(index int, raw interface{}) (pepBatchGroup, error) {
+	invalid := func(message string) (pepBatchGroup, error) {
+		return pepBatchGroup{}, errors.NewInvalidInput("handlePEPCheckBatch", message).
+			WithContext("request_index", index)
+	}
+
+	item, ok := raw.(map[string]interface{})
+	if !ok {
+		return invalid("request is not an object")
+	}
+	subjectMap, _ := getMap(item, "subject")
+	if subjectMap == nil {
+		return invalid("subject is required")
+	}
+	subject := extractSubjectFromMap(subjectMap)
+	if subject.GetId() == "" {
+		return invalid("subject ID is required")
+	}
+	action, _ := getString(item, "action")
+	if action == "" {
+		return invalid("action is required")
+	}
+	resource, _ := getString(item, "resource")
+	if resource == "" {
+		return invalid("resource is required")
+	}
+	contextMap, _ := getStringMap(item, "context")
+
+	// The item's own tenant, when set, is the tenant the subject is decided in.
+	if tenantID, _ := getString(item, "tenant_id"); tenantID != "" {
+		subject.TenantId = tenantID
+	}
+
+	return pepBatchGroup{
+		subject:   subject,
+		action:    action,
+		context:   contextMap,
+		resources: []string{resource},
+	}, nil
+}
+
+// sendPEPBatchGroup sends one group and checks that the answer has one
+// result for each resource, or, with stop_on_deny, ends with a denial.
+func sendPEPBatchGroup(ctx context.Context, client iampb.PEPServiceClient, group pepBatchGroup, stopOnDeny bool) (*iampb.CheckBatchResponse, error) {
+	resp, err := client.CheckBatch(ctx, &iampb.CheckBatchRequest{
+		Subject:    group.subject,
+		Action:     group.action,
+		Resources:  group.resources,
+		Context:    group.context,
+		StopOnDeny: stopOnDeny,
+	})
 	if err != nil {
 		return nil, convertGRPCError(err, "handlePEPCheckBatch")
 	}
 
-	// Convert proto results ([]bool) to SDK CheckResponse slice.
-	results := make([]iam.CheckResponse, 0, len(resp.Results))
-	allAllowed := true
-	allowedCount := 0
-	deniedCount := 0
-	for _, allowed := range resp.Results {
-		cr := iam.CheckResponse{
-			Allowed: allowed,
-		}
-		results = append(results, cr)
-		if allowed {
-			allowedCount++
-		} else {
-			allAllowed = false
-			deniedCount++
-		}
+	got, want := len(resp.GetResults()), len(group.resources)
+	if got == want {
+		return resp, nil
 	}
+	if stopOnDeny && got > 0 && got < want && !resp.GetResults()[got-1] {
+		return resp, nil
+	}
+	return nil, errors.NewInternal("handlePEPCheckBatch",
+		fmt.Sprintf("server returned %d results for %d resources", got, want))
+}
 
-	return &iam.CheckBatchResponse{
-		Results:               results,
-		AllAllowed:            allAllowed,
-		AllowedCount:          allowedCount,
-		DeniedCount:           deniedCount,
-		TotalEvaluationTimeNs: resp.EvaluationTimeNs,
-	}, nil
+// appendPEPBatchResults adds the results of one group to the batch answer and
+// reports whether the group holds a denial.
+func appendPEPBatchResults(out *iam.CheckBatchResponse, resp *iampb.CheckBatchResponse) bool {
+	denied := false
+	for _, allowed := range resp.GetResults() {
+		cr := iam.CheckResponse{Allowed: allowed, Effect: iam.EffectDeny}
+		if allowed {
+			cr.Effect = iam.EffectAllow
+			out.AllowedCount++
+		} else {
+			denied = true
+			out.AllAllowed = false
+			out.DeniedCount++
+		}
+		out.Results = append(out.Results, cr)
+	}
+	out.TotalEvaluationTimeNs += resp.GetEvaluationTimeNs()
+	return denied
 }
 
 // extractSubjectFromMap extracts a Subject proto from a map representation.

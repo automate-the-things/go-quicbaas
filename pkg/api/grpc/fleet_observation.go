@@ -15,6 +15,7 @@ package grpc
 
 import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/measure"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 )
 
@@ -81,9 +82,9 @@ func hostMetricsFromProto(in *pb.FleetHostMetrics) *orchestration.HostMetrics {
 	return sample
 }
 
-func readingFromProto(in *pb.FleetReading) orchestration.Reading {
+func readingFromProto(in *pb.FleetReading) measure.Reading {
 	if in == nil {
-		return orchestration.Unread()
+		return measure.Unread()
 	}
-	return orchestration.ParseReading(in.Value, in.GetProvenance())
+	return measure.ParseReading(in.Value, in.GetProvenance())
 }
