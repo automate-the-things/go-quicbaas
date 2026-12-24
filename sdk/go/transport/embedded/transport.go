@@ -345,34 +345,6 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.KMS/ClearKeySafety":          handleKMSClearKeySafety,
 	"quicbaas.KMS/SafetyCheck":             handleKMSSafetyCheck,
 	"quicbaas.KMS/SafetyReport":            handleKMSSafetyReport,
-	"quicbaas.KMS/CreateDEK":               handleKMSCreateDEK,
-	"quicbaas.KMS/GetDEK":                  handleKMSGetDEK,
-	"quicbaas.KMS/ListDEKs":                handleKMSListDEKs,
-	"quicbaas.KMS/RotateDEK":               handleKMSRotateDEK,
-	"quicbaas.KMS/DeleteDEK":               handleKMSDeleteDEK,
-	"quicbaas.KMS/GetDEKStatus":            handleKMSGetDEKStatus,
-	"quicbaas.KMS/SetDefaultDEK":           handleKMSSetDefaultDEK,
-	"quicbaas.KMS/SetDEKSafety":            handleKMSSetDEKSafety,
-	"quicbaas.KMS/ClearDEKSafety":          handleKMSClearDEKSafety,
-	"quicbaas.KMS/StartReencryption":       handleKMSStartReencryption,
-	"quicbaas.KMS/GetReencryptionProgress": handleKMSGetReencryptionProgress,
-
-	// DEK operations — the dek/Client SDK package addresses operations
-	// at quicbaas.DEK/* whereas the historical KMS service hosted them
-	// under quicbaas.KMS/*. Dispatch both to the same handlers so
-	// SDK clients constructed via dek.NewClient / kms.NewClient both
-	// resolve correctly through embedded transport.
-	"quicbaas.DEK/CreateDEK":               handleKMSCreateDEK,
-	"quicbaas.DEK/GetDEK":                  handleKMSGetDEK,
-	"quicbaas.DEK/ListDEKs":                handleKMSListDEKs,
-	"quicbaas.DEK/RotateDEK":               handleKMSRotateDEK,
-	"quicbaas.DEK/DeleteDEK":               handleKMSDeleteDEK,
-	"quicbaas.DEK/GetDEKStatus":            handleKMSGetDEKStatus,
-	"quicbaas.DEK/SetDefaultDEK":           handleKMSSetDefaultDEK,
-	"quicbaas.DEK/SetDEKSafety":            handleKMSSetDEKSafety,
-	"quicbaas.DEK/ClearDEKSafety":          handleKMSClearDEKSafety,
-	"quicbaas.DEK/StartReencryption":       handleKMSStartReencryption,
-	"quicbaas.DEK/GetReencryptionProgress": handleKMSGetReencryptionProgress,
 
 	// Crypto operations
 	"quicbaas.Crypto/Encrypt":                handleCryptoEncrypt,
