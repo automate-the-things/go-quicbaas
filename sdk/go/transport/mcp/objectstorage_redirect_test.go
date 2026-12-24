@@ -55,12 +55,28 @@ func redirectObjectPut(next http.Handler, code int, puts *atomic.Int32, location
 	})
 }
 
-func newObjectRedirectTransport(t *testing.T, srv *httptest.Server) *Transport {
+// noResponseRequest is a RoundTripper that leaves Response.Request unset, as
+// a caller's own may, so a redirected hop does not name the one before it.
+type noResponseRequest struct{ base http.RoundTripper }
+
+func (n noResponseRequest) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := n.base.RoundTrip(req)
+	if resp != nil {
+		resp.Request = nil
+	}
+	return resp, err
+}
+
+func newObjectRedirectTransport(t *testing.T, srv *httptest.Server, bare bool) *Transport {
 	t.Helper()
+	client := srv.Client()
+	if bare {
+		client.Transport = noResponseRequest{client.Transport}
+	}
 	tr, err := New(&transport.Config{
 		Address: srv.URL, Timeout: 5 * time.Second,
 		MaxRetries: 3, RetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond,
-	}, WithHTTPClient(srv.Client()))
+	}, WithHTTPClient(client))
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -78,21 +94,21 @@ func TestObjectHop_RedirectToAnotherOriginRefused(t *testing.T) {
 	t.Cleanup(foreignSrv.Close)
 
 	for _, code := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
-		for _, target := range []string{"other-port", "other-host"} {
+		for _, target := range []string{"other-port", "other-host", "other-port-no-response-request"} {
 			t.Run(http.StatusText(code)+"/"+target, func(t *testing.T) {
 				srv, _ := newMultiToolServer(t, objectPutTools, nil)
 				var puts atomic.Int32
 				var tlsSrv *httptest.Server
 				tlsSrv = httptest.NewTLSServer(redirectObjectPut(mcpserver.NewStreamableHTTPServer(srv), code, &puts,
 					func(r *http.Request) string {
-						if target == "other-port" {
+						if target != "other-host" {
 							return foreignSrv.URL + r.URL.Path
 						}
 						u, _ := url.Parse(tlsSrv.URL)
 						return "https://localhost:" + u.Port() + r.URL.Path
 					}))
 				t.Cleanup(tlsSrv.Close)
-				tr := newObjectRedirectTransport(t, tlsSrv)
+				tr := newObjectRedirectTransport(t, tlsSrv, target == "other-port-no-response-request")
 
 				_, err := tr.Request(context.Background(), "quicbaas.ObjectStorage", "PutObject",
 					&osclient.PutObjectRequest{Key: "ns:a", TenantID: "acme", Value: []byte("object data")})
@@ -133,7 +149,7 @@ func TestObjectHop_SameOriginRedirectFollowed(t *testing.T) {
 			return r.URL.Path + "?hop=1"
 		}))
 	t.Cleanup(tlsSrv.Close)
-	tr := newObjectRedirectTransport(t, tlsSrv)
+	tr := newObjectRedirectTransport(t, tlsSrv, true)
 
 	const body = "the whole object body"
 	if _, err := tr.Request(context.Background(), "quicbaas.ObjectStorage", "PutObject",

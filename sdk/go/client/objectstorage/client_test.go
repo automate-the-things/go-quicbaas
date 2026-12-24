@@ -747,6 +747,26 @@ func TestClient_ListByTenant_Success(t *testing.T) {
 	}
 }
 
+// The client itself refuses a request naming another tenant than the
+// context's, so the rule holds on every transport.
+func TestClient_ListByTenant_ConflictingTenants(t *testing.T) {
+	calls := 0
+	c := NewClient(&mockTransport{requestFn: func(context.Context, string, string, interface{}) (interface{}, error) {
+		calls++
+		return &ListByTenantResponse{}, nil
+	}})
+	ctx := transport.ContextWithTenant(context.Background(), "tenant-b")
+	if _, err := c.ListByTenant(ctx, &ListByTenantRequest{TenantID: "tenant-a"}); err == nil {
+		t.Fatal("conflicting tenants were accepted")
+	}
+	if calls != 0 {
+		t.Fatalf("the refused list was sent %d times", calls)
+	}
+	if _, err := c.ListByTenant(ctx, &ListByTenantRequest{TenantID: "tenant-b"}); err != nil {
+		t.Fatalf("the same tenant twice: %v", err)
+	}
+}
+
 func TestClient_ListByTenant_EmptyResult(t *testing.T) {
 	mockT := &mockTransport{
 		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {

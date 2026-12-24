@@ -11,14 +11,14 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package transport
+package origin
 
 import (
 	"net/url"
 	"testing"
 )
 
-func TestSameOrigin(t *testing.T) {
+func TestSame(t *testing.T) {
 	cases := []struct {
 		a, b string
 		want bool
@@ -41,8 +41,14 @@ func TestSameOrigin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := SameOrigin(a, b); got != c.want {
-			t.Errorf("SameOrigin(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
+		if got := Same(a, b); got != c.want {
+			t.Errorf("Same(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
 		}
+		if Same(a, nil) || Same(nil, b) {
+			t.Errorf("a nil URL matched %q or %q", c.a, c.b)
+		}
+	}
+	if Same(nil, nil) {
+		t.Error("two nil URLs name the same origin")
 	}
 }

@@ -169,8 +169,21 @@ func TestObjectStorageSameOriginRedirectIsFollowed(t *testing.T) {
 	}
 }
 
-// objectOriginTransports returns a REST transport rest.New builds and one
-// it is supplied with WithHTTPClient, both for origin, trusting the
+// noResponseRequest is a RoundTripper that leaves Response.Request unset, as
+// a caller's own may, so a redirected hop does not name the one before it.
+type noResponseRequest struct{ base http.RoundTripper }
+
+func (n noResponseRequest) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := n.base.RoundTrip(req)
+	if resp != nil {
+		resp.Request = nil
+	}
+	return resp, err
+}
+
+// objectOriginTransports returns a REST transport rest.New builds and two
+// it is supplied with WithHTTPClient (one over noResponseRequest), all for
+// origin, trusting the
 // certificates of origin and of trusted, with no credential header and
 // MaxRetries 3, so a retried refusal would show as more than one hit.
 func objectOriginTransports(t *testing.T, origin *httptest.Server, trusted ...*httptest.Server) map[string]*Transport {
@@ -190,8 +203,13 @@ func objectOriginTransports(t *testing.T, origin *httptest.Server, trusted ...*h
 	if err != nil {
 		t.Fatalf("New WithHTTPClient: %v", err)
 	}
-	t.Cleanup(func() { _ = built.Close(); _ = supplied.Close() })
-	return map[string]*Transport{"built": built, "supplied": supplied}
+	bareClient := &http.Client{Timeout: 5 * time.Second, Transport: noResponseRequest{&http.Transport{TLSClientConfig: tlsCfg}}}
+	bare, err := New(&transport.Config{Address: origin.URL, MaxRetries: 3, RetryBackoff: time.Millisecond}, WithHTTPClient(bareClient))
+	if err != nil {
+		t.Fatalf("New WithHTTPClient: %v", err)
+	}
+	t.Cleanup(func() { _ = built.Close(); _ = supplied.Close(); _ = bare.Close() })
+	return map[string]*Transport{"built": built, "supplied": supplied, "supplied-no-response-request": bare}
 }
 
 func checkObjectPlaintextRefusal(t *testing.T, err error) {
