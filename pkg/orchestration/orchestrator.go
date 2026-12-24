@@ -6334,7 +6334,54 @@ func (s *agentServiceImpl) resolveJobFacts(ctx context.Context, tenantID string,
 	return facts
 }
 
+// recordJobCancelled marks the stored record of a job that was cancelled while
+// it ran as failed, best-effort. The rest of the record is kept, and a record
+// that says the job completed while it was being cancelled is left unchanged.
+func (s *agentServiceImpl) recordJobCancelled(tenantID, jobID string, run *JobRun) {
+	if s.kvStore == nil {
+		return
+	}
+
+	const reason = "cancelled by user"
+	err := s.updateJobStatus(tenantID, jobID, func(status *JobStatus) bool {
+		if status.State == JobStateCompleted {
+			return false
+		}
+		status.State = JobStateFailed
+		status.Error = reason
+		status.UpdatedAt = time.Now().UnixNano()
+		return true
+	})
+	if err == nil {
+		return
+	}
+	if !jobStatusAbsent(err) {
+		s.logger.Warnf("orchestration: failed to record job cancellation: job=%s: %s",
+			jobID, err.Error())
+		return
+	}
+
+	// The store holds no record yet: write one from what the run published.
+	cancelledStatus := &JobStatus{
+		JobID:     jobID,
+		TenantID:  tenantID,
+		State:     JobStateFailed,
+		Error:     reason,
+		UpdatedAt: time.Now().UnixNano(),
+	}
+	if existing := run.Status(); existing != nil {
+		cancelledStatus.Iteration = existing.Iteration
+		cancelledStatus.TaskCount = existing.TaskCount
+		cancelledStatus.Completed = existing.Completed
+		cancelledStatus.Failed = existing.Failed
+		cancelledStatus.Description = existing.Description
+		cancelledStatus.StartedAt = existing.StartedAt
+	}
+	s.persistJobStatus(tenantID, cancelledStatus)
+}
+
 // CancelJob cancels a running orchestration job and removes it from the jobs map.
+// Cancelling a job that has already ended leaves its record unchanged.
 func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string) error {
 	if err := s.validateTenant(ctx); err != nil {
 		return err
@@ -6367,6 +6414,10 @@ func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string
 		}
 	}
 
+	// Read before the cancel: a cancelled run writes its own failure.
+	status := job.run.Status()
+	ended := status != nil && IsTerminalJobState(status.State)
+
 	job.cancel()
 	s.jobs.Delete(jobKey)
 
@@ -6379,24 +6430,8 @@ func (s *agentServiceImpl) CancelJob(ctx context.Context, tenantID, jobID string
 	s.cleanupJobSubscribers(tenantID, jobID)
 
 	// Persist final cancelled status (best-effort).
-	if s.kvStore != nil {
-		cancelledStatus := &JobStatus{
-			JobID:     jobID,
-			TenantID:  tenantID,
-			State:     JobStateFailed,
-			Error:     "cancelled by user",
-			UpdatedAt: time.Now().UnixNano(),
-		}
-		// Preserve existing status fields if available.
-		if existing := job.run.Status(); existing != nil {
-			cancelledStatus.Iteration = existing.Iteration
-			cancelledStatus.TaskCount = existing.TaskCount
-			cancelledStatus.Completed = existing.Completed
-			cancelledStatus.Failed = existing.Failed
-			cancelledStatus.Description = existing.Description
-			cancelledStatus.StartedAt = existing.StartedAt
-		}
-		s.persistJobStatus(tenantID, cancelledStatus)
+	if !ended {
+		s.recordJobCancelled(tenantID, jobID, job.run)
 	}
 
 	return nil
