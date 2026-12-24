@@ -918,11 +918,48 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 	r.tenantGovernance = g
 }
 
+// credentialArgNames is the set of tool argument names that carry a
+// credential (a PIN, a Shamir share, a recovery key, a secret value, a
+// password or a token). redactToolArgs replaces their values before the
+// arguments reach a log.
+var credentialArgNames = map[string]struct{}{
+	"secret":     {},
+	"passphrase": {},
+	"so_pin":     {},
+	"user_pin":   {},
+	"pin":        {},
+	"share":      {},
+	"shares":     {},
+	"keys":       {},
+	"password":   {},
+	"token":      {},
+	"files":      {},
+}
+
+// redactToolArgs returns a new map holding args with the value of every
+// credential argument (credentialArgNames) replaced by "[REDACTED]" and
+// every other value as is, so tool arguments can be logged without
+// leaking a credential. The caller's map is never modified; nil gives nil.
+func redactToolArgs(args map[string]interface{}) map[string]interface{} {
+	if args == nil {
+		return nil
+	}
+	out := make(map[string]interface{}, len(args))
+	for k, v := range args {
+		if _, secret := credentialArgNames[k]; secret {
+			out[k] = "[REDACTED]"
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	r.logger.WithFields(map[string]interface{}{
 		"tool": name,
-		"args": args,
+		"args": redactToolArgs(args),
 	}).Debug("Executing tool")
 
 	// Add timeout to context if not present

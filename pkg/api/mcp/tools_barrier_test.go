@@ -230,6 +230,44 @@ func newBarrierTestRegistry(t *testing.T, fake service.BarrierServicer) *ToolReg
 	return r
 }
 
+// TestRedactToolArgs_HidesCredentialArgs pins that the Debug log of a tool
+// call never carries a PIN, share, recovery key, secret or passphrase, and
+// that redaction copies: the map the tool runs with keeps its values.
+func TestRedactToolArgs_HidesCredentialArgs(t *testing.T) {
+	shares := []interface{}{"s1", "s2"}
+	args := map[string]interface{}{
+		"so_pin":     "so-secret",
+		"user_pin":   "user-secret",
+		"secret":     "root-secret",
+		"share":      "share-1",
+		"shares":     shares,
+		"keys":       []interface{}{"k1"},
+		"passphrase": "pass",
+		"threshold":  float64(3),
+	}
+	credential := []string{"so_pin", "user_pin", "secret", "share", "shares", "keys", "passphrase"}
+
+	got := redactToolArgs(args)
+	require.Len(t, got, len(args))
+	for _, k := range credential {
+		assert.Equal(t, "[REDACTED]", got[k], "credential arg %s must be redacted", k)
+	}
+	assert.Equal(t, float64(3), got["threshold"], "non-credential arg must be kept")
+
+	// The caller's map is untouched (compare without printing values).
+	assert.True(t, args["so_pin"] == "so-secret", "so_pin changed in the input map")
+	assert.True(t, args["user_pin"] == "user-secret", "user_pin changed in the input map")
+	assert.True(t, args["secret"] == "root-secret", "secret changed in the input map")
+	assert.True(t, args["share"] == "share-1", "share changed in the input map")
+	gotShares, ok := args["shares"].([]interface{})
+	assert.True(t, ok && len(gotShares) == 2 && gotShares[0] == "s1", "shares changed in the input map")
+	gotKeys, ok := args["keys"].([]interface{})
+	assert.True(t, ok && len(gotKeys) == 1 && gotKeys[0] == "k1", "keys changed in the input map")
+	assert.True(t, args["passphrase"] == "pass", "passphrase changed in the input map")
+
+	assert.Nil(t, redactToolArgs(nil))
+}
+
 // TestBarrierTools_ForwardPINs pins Codex round-7 finding #1: the
 // so_pin/user_pin/barrier_strategy args the SDK MCP client sends reach the
 // barrier facade on every PIN-gated verb, and the schemas declare them.
