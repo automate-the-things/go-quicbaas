@@ -15,10 +15,14 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/origin"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -67,7 +71,7 @@ func checkObjectHop(req *http.Request, endpoint *url.URL) error {
 		return nil
 	}
 	return fmt.Errorf("%w: an object request to %s, which is not the configured origin, stays on its origin",
-		transport.ErrInsecureRedirect, req.URL.Redacted())
+		transport.ErrInsecureRedirect, bodysecret.Origin(req.URL))
 }
 
 // PINRequiresTLSError is returned when a barrier or ceremony call that
@@ -87,6 +91,48 @@ type PINForeignHostError struct {
 
 func (e *PINForeignHostError) Error() string {
 	return "mcp transport: refusing to send a barrier PIN to " + e.Host + ", which is not the configured host"
+}
+
+// pinRedirectPolicy wraps next, the client's redirect policy, so that a
+// redirect it refuses with transport.ErrInsecureRedirect also carries the
+// typed error the PIN guards return for that hop: the policy runs before the
+// round trippers, which therefore never see it. host is the configured host.
+// Any other result of next is returned unchanged, and a refusal stays one.
+func pinRedirectPolicy(next func(*http.Request, []*http.Request) error, host string) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		err := next(req, via)
+		if err == nil || !errors.Is(err, transport.ErrInsecureRedirect) {
+			return err
+		}
+		if typed := pinRedirectError(req, host); typed != nil {
+			return fmt.Errorf("%w: %w", err, typed)
+		}
+		return err
+	}
+}
+
+// pinRedirectError returns the typed PIN error for a refused redirect, or nil
+// when the call carries no PIN or the redirect is https on host.
+func pinRedirectError(req *http.Request, host string) error {
+	plaintext := req.URL.Scheme != "https"
+	if !plaintext && req.URL.Host == host {
+		return nil
+	}
+	if pinHopGuarded(req.Context()) {
+		if plaintext {
+			return &PINRequiresTLSError{}
+		}
+		return &PINForeignHostError{Host: req.URL.Host}
+	}
+	pin, bound, err := qrdbtransport.SOPINFromContext(req.Context())
+	clear(pin)
+	if err != nil || !bound {
+		return nil
+	}
+	if plaintext {
+		return &qrdbtransport.SOPINRequiresTLSError{Transport: "mcp"}
+	}
+	return &qrdbtransport.SOPINForeignHostError{Transport: "mcp", Host: req.URL.Host}
 }
 
 // pinHopRoundTripper refuses a request whose context carries the pinHopKey
